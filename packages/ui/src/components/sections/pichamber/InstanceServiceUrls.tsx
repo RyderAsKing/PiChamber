@@ -5,79 +5,80 @@ import { Button } from '@/components/ui/button';
 import { Icon } from '@/components/icon/Icon';
 import { cn } from '@/lib/utils';
 
-type InstanceServiceInfo = {
-  port: number | null;
-  tunnelUrl: string | null;
-};
-
 type InstanceService = {
   key: string;
   label: string;
   url: string;
 };
 
+const readHttpUrl = (value: unknown): string | null => {
+  if (typeof value !== 'string' || !value.trim()) return null;
+  try {
+    const url = new URL(value.trim());
+    return url.protocol === 'http:' || url.protocol === 'https:' ? url.origin : null;
+  } catch {
+    return null;
+  }
+};
+
+const fetchJson = async (path: string, signal?: AbortSignal): Promise<Record<string, unknown> | null> => {
+  const response = await runtimeFetch(path, { signal, headers: { Accept: 'application/json' } });
+  if (!response.ok) return null;
+  const data: unknown = await response.json().catch(() => null);
+  return data && typeof data === 'object' ? data as Record<string, unknown> : null;
+};
+
+// The configured public URL first, then the address this client reached the
+// server at, which behind a reverse proxy or a Docker port mapping is not the
+// server's own port. A server without /api/system/addresses (older than the
+// client) gets the old `localhost:<port>` entry from /api/system/info.
+const loadServices = async (signal?: AbortSignal): Promise<InstanceService[]> => {
+  const addresses = await fetchJson('/api/system/addresses', signal);
+  if (addresses) {
+    const publicUrl = readHttpUrl(addresses.publicUrl);
+    const requestUrl = readHttpUrl(addresses.requestUrl);
+    const services: InstanceService[] = [];
+    if (publicUrl) services.push({ key: 'public', label: 'Public address', url: `${publicUrl}/` });
+    if (requestUrl && requestUrl !== publicUrl) {
+      services.push({ key: 'application', label: 'This address', url: `${requestUrl}/` });
+    }
+    return services;
+  }
+  const info = await fetchJson('/api/system/info', signal);
+  const port = typeof info?.port === 'number' && Number.isFinite(info.port) && info.port > 0 ? info.port : null;
+  return port === null ? [] : [{ key: 'application', label: 'Application', url: `http://localhost:${port}/` }];
+};
+
 /**
- * Shows the active instance's service URLs (local server port + tunnel URL,
- * when a tunnel is active) as labeled buttons that open the URL in the
- * browser. The data comes from `/api/system/info`, which the server derives
- * from its own runtime state — this is what makes each Git-worktree instance
- * distinguishable in the UI without reading terminal output.
+ * Shows the active instance's addresses as labeled buttons that open the URL
+ * in the browser: the configured public URL (PICHAMBER_PUBLIC_URL) and the
+ * address this client is using. The server reports both, so each Git-worktree
+ * instance is distinguishable in the UI without reading terminal output.
  *
- * The section stays hidden when the endpoint is unavailable or reports no
- * port/tunnel (e.g. VS Code runtime), so a failed fetch never renders stale
- * or wrong URLs.
+ * The section stays hidden when the endpoints are unavailable, so a failed
+ * fetch never renders stale or wrong URLs.
  */
 export const InstanceServiceUrls: React.FC<{ className?: string }> = ({ className }) => {
-  
-  const [info, setInfo] = React.useState<InstanceServiceInfo | null>(null);
+  const [services, setServices] = React.useState<InstanceService[]>([]);
 
   React.useEffect(() => {
     let cancelled = false;
     const controller = typeof AbortController !== 'undefined' ? new AbortController() : undefined;
 
-    const load = async () => {
-      try {
-        const response = await runtimeFetch('/api/system/info', {
-          signal: controller?.signal,
-          headers: { Accept: 'application/json' },
-        });
-        if (!response.ok) return;
-        const data = await response.json().catch(() => null) as { port?: unknown; tunnelUrl?: unknown } | null;
-        if (!data || cancelled) return;
-        const port = typeof data.port === 'number' && Number.isFinite(data.port) && data.port > 0 ? data.port : null;
-        const tunnelUrl = typeof data.tunnelUrl === 'string' && data.tunnelUrl.trim().length > 0
-          ? data.tunnelUrl.trim()
-          : null;
-        setInfo({ port, tunnelUrl });
-      } catch {
+    loadServices(controller?.signal)
+      .then((next) => {
+        if (!cancelled) setServices(next);
+      })
+      .catch(() => {
         // Best-effort: a failed fetch keeps the section hidden instead of
         // showing data we cannot verify.
-      }
-    };
-
-    void load();
+      });
 
     return () => {
       cancelled = true;
       controller?.abort();
     };
   }, []);
-
-  const services: InstanceService[] = [];
-  if (info?.port !== null && info?.port !== undefined) {
-    services.push({
-      key: 'application',
-      label: "Application",
-      url: `http://localhost:${info.port}/`,
-    });
-  }
-  if (info?.tunnelUrl) {
-    services.push({
-      key: 'tunnel',
-      label: "Tunnel",
-      url: info.tunnelUrl,
-    });
-  }
 
   if (services.length === 0) {
     return null;
@@ -92,6 +93,7 @@ export const InstanceServiceUrls: React.FC<{ className?: string }> = ({ classNam
           variant="outline"
           size="sm"
           title={service.label}
+          aria-label={`${service.label}: ${service.url}`}
           className="max-w-full gap-1.5 px-2.5"
           onClick={() => {
             void openExternalUrl(service.url);

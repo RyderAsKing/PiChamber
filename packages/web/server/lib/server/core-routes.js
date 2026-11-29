@@ -1162,6 +1162,21 @@ export const registerAuthAndAccessRoutes = (app, dependencies) => {
       next(err);
     }
   });
+
+  // Addresses Settings → About lists for this server: the configured public
+  // URL, and the address this request reached it at (from X-Forwarded-Host or
+  // Host, so a reverse proxy or a Docker port mapping shows the address the
+  // client used, not the container's own port). Registered after the /api gate
+  // because /api/system/info is unauthenticated and the public URL is the
+  // operator's to share.
+  app.get('/api/system/addresses', (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const normalized = normalizeCandidateUrl(requestOrigin(req));
+    res.json({
+      publicUrl: configuredPublicUrl(),
+      requestUrl: normalized ? new URL(normalized).origin : null,
+    });
+  });
 };
 
 export const registerCommonRequestMiddleware = (app, dependencies) => {

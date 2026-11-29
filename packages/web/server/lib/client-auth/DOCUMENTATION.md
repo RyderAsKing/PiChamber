@@ -203,6 +203,14 @@ LAN URLs; the mobile refresh learns `lan`, `tunnel`, and `tailscale` entries.
 either as a reachable route, so a server bound to loopback behind a proxy
 still gets a QR code.
 
+Settings → About reads `GET /api/system/addresses` (in `../server/core-routes.js`,
+behind the `/api` auth gate, unlike the open `/api/system/info`): `publicUrl`
+as above, and `requestUrl`, the request origin even when it is loopback, so a
+Docker port mapping shows the host port the client used. Instance URLs lists
+the public URL, then the request origin when it differs. Against an older
+server without the route, it falls back to `http://localhost:<port>/` from
+`/api/system/info`.
+
 ## Verification
 
 ```sh

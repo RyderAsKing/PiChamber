@@ -196,3 +196,39 @@ describe('connection candidates refresh', () => {
     expect(response.body.candidates).toEqual([{ type: 'lan', url: LAN, priority: 10 }]);
   });
 });
+
+describe('system addresses (Settings → About)', () => {
+  test('reports the configured public URL and the address the request used', async () => {
+    const app = createApp({ getPublicUrl: () => 'https://pichamber.example.com' });
+    const response = await request(app)
+      .get('/api/system/addresses')
+      .set('Host', '172.17.0.2:3000')
+      .set('X-Forwarded-Host', 'pichamber.example.com')
+      .set('X-Forwarded-Proto', 'https');
+    expect(response.status).toBe(200);
+    expect(response.body).toEqual({
+      publicUrl: 'https://pichamber.example.com',
+      requestUrl: 'https://pichamber.example.com',
+    });
+  });
+
+  test('keeps a loopback request address, with the mapped port the client used', async () => {
+    const response = await request(createApp())
+      .get('/api/system/addresses')
+      .set('Host', '127.0.0.1:32145');
+    expect(response.body).toEqual({ publicUrl: null, requestUrl: 'http://127.0.0.1:32145' });
+  });
+
+  test('sits behind the /api auth gate', async () => {
+    const app = createApp({
+      getPublicUrl: () => 'https://pichamber.example.com',
+      uiAuthController: {
+        resolveAuthContext: async () => null,
+        requireAuth: (_req, res) => res.status(401).json({ error: 'auth required' }),
+      },
+    });
+    const response = await request(app).get('/api/system/addresses').set('Host', '192.168.1.20:3000');
+    expect(response.status).toBe(401);
+    expect(JSON.stringify(response.body)).not.toContain('pichamber.example.com');
+  });
+});
