@@ -60,7 +60,7 @@ describe('STT runtime upgrade', () => {
       upgradedOrigins.push(req.headers.origin ?? null);
       return undefined;
     };
-    const security = createRequestSecurityRuntime({ readSettingsFromDiskMigrated: async () => ({}) });
+    const security = createRequestSecurityRuntime();
     const rejections = [];
     const server = new EventEmitter();
     const runtime = createSttRuntime({

@@ -1,11 +1,23 @@
 import { describe, expect, test } from 'bun:test';
 import { createRequestSecurityRuntime } from './request-security.js';
 
-const createRuntime = () => createRequestSecurityRuntime({
-  readSettingsFromDiskMigrated: async () => ({}),
-});
+const createRuntime = (deps = {}) => createRequestSecurityRuntime(deps);
 
 describe('request security runtime', () => {
+  test('allows the configured public URL behind a proxy that rewrites Host', async () => {
+    const request = {
+      headers: { origin: 'https://pichamber.example.com', host: 'pichamber:3000', 'x-forwarded-proto': 'https' },
+      socket: {},
+    };
+    await expect(createRuntime().isRequestOriginAllowed(request)).resolves.toBe(false);
+    const runtime = createRuntime({ getPublicUrl: () => 'https://pichamber.example.com' });
+    await expect(runtime.isRequestOriginAllowed(request)).resolves.toBe(true);
+    await expect(runtime.isRequestOriginAllowed({
+      ...request,
+      headers: { ...request.headers, origin: 'https://evil.example.com' },
+    })).resolves.toBe(false);
+  });
+
   test('allows packaged client origins for remote client transports', async () => {
     const runtime = createRuntime();
 

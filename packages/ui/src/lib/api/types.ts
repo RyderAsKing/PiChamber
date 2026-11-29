@@ -1255,6 +1255,8 @@ export interface PairingTransports {
   publicUrl?: string | null;
   /** Non-loopback address this request reached the server at; pairing links lead with it. */
   requestUrl?: string | null;
+  /** The server runs in a container, so it lists no interface address (`lan` is null). */
+  inContainer?: boolean;
 }
 
 export interface RemoteClientRecord {

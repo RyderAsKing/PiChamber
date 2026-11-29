@@ -6,8 +6,11 @@ const SAFE_METHODS = new Set(['GET', 'HEAD', 'OPTIONS']);
 // strips them) and the dev server's own pages may send any Origin.
 const PREVIEW_PROXY_PREFIX = '/api/preview/proxy/';
 
-export const createRequestSecurityRuntime = (deps) => {
-  const { readSettingsFromDiskMigrated } = deps;
+export const createRequestSecurityRuntime = (deps = {}) => {
+  // The configured public URL (PICHAMBER_PUBLIC_URL / serve --public-url):
+  // pages served from it are PiChamber's own even when a reverse proxy
+  // rewrites Host and sends no X-Forwarded-Host.
+  const { getPublicUrl = () => null } = deps;
   const packagedClientOrigins = PACKAGED_CLIENT_ORIGINS;
 
   const getUiSessionTokenFromRequest = (req) => {
@@ -89,9 +92,9 @@ export const createRequestSecurityRuntime = (deps) => {
     }
 
     try {
-      const settings = await readSettingsFromDiskMigrated();
-      if (typeof settings?.publicOrigin === 'string' && settings.publicOrigin.trim().length > 0) {
-        origins.add(new URL(settings.publicOrigin.trim()).origin);
+      const publicUrl = getPublicUrl();
+      if (typeof publicUrl === 'string' && publicUrl.trim().length > 0) {
+        origins.add(new URL(publicUrl.trim()).origin);
       }
     } catch {
     }

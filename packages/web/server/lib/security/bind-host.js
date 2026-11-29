@@ -42,3 +42,20 @@ export const getUnauthenticatedLanErrorMessage = (host) =>
   `PiChamber refuses to bind to ${host || 'a network-exposed host'} without UI authentication. `
   + 'Set --ui-password or PICHAMBER_UI_PASSWORD before exposing it over LAN, '
   + 'or set PICHAMBER_ALLOW_UNAUTHENTICATED_LAN=true to accept the risk.';
+
+// A configured public URL (PICHAMBER_PUBLIC_URL / --public-url) means a
+// reverse proxy publishes this server to other devices, even while it binds
+// to loopback, so it needs UI authentication just like a network bind.
+export const isNetworkExposedPublicUrl = (publicUrl) => {
+  if (typeof publicUrl !== 'string' || !publicUrl) return false;
+  try {
+    return !isLoopbackBindHost(new URL(publicUrl).hostname);
+  } catch {
+    return false;
+  }
+};
+
+export const getUnauthenticatedPublicUrlErrorMessage = () =>
+  'PiChamber refuses to serve a public URL (PICHAMBER_PUBLIC_URL or --public-url) without UI authentication. '
+  + 'Set --ui-password or PICHAMBER_UI_PASSWORD, '
+  + 'or set PICHAMBER_ALLOW_UNAUTHENTICATED_LAN=true if the proxy authenticates users itself.';

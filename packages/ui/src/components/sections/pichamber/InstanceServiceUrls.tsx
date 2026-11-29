@@ -1,5 +1,7 @@
 import React from 'react';
 import { runtimeFetch } from '@/lib/runtime-fetch';
+import { isDesktopShell } from '@/lib/desktop';
+import { isCapacitorApp } from '@/lib/platform';
 import { openExternalUrl } from '@/lib/url';
 import { Button } from '@/components/ui/button';
 import { Icon } from '@/components/icon/Icon';
@@ -21,31 +23,50 @@ const readHttpUrl = (value: unknown): string | null => {
   }
 };
 
-const fetchJson = async (path: string, signal?: AbortSignal): Promise<Record<string, unknown> | null> => {
+type JsonResult = { status: number; data: Record<string, unknown> | null };
+
+const fetchJson = async (path: string, signal?: AbortSignal): Promise<JsonResult> => {
   const response = await runtimeFetch(path, { signal, headers: { Accept: 'application/json' } });
-  if (!response.ok) return null;
+  if (!response.ok) return { status: response.status, data: null };
   const data: unknown = await response.json().catch(() => null);
-  return data && typeof data === 'object' ? data as Record<string, unknown> : null;
+  return { status: response.status, data: data && typeof data === 'object' ? data as Record<string, unknown> : null };
 };
 
-// The configured public URL first, then the address this client reached the
-// server at, which behind a reverse proxy or a Docker port mapping is not the
-// server's own port. A server without /api/system/addresses (older than the
-// client) gets the old `localhost:<port>` entry from /api/system/info.
+const isLoopbackUrl = (url: string): boolean => {
+  const hostname = new URL(url).hostname.replace(/^\[|\]$/g, '').toLowerCase();
+  return hostname === 'localhost' || /^127\.\d+\.\d+\.\d+$/.test(hostname) || hostname === '::1';
+};
+
+// The address this client uses. A browser page knows it exactly. The desktop
+// shell and the phone app load their pages from elsewhere, so they take the
+// address the server saw; on a phone a loopback one is the relay's own leg
+// and means nothing there.
+const resolveCurrentUrl = (serverReported: string | null): string | null => {
+  if (isCapacitorApp()) return serverReported && !isLoopbackUrl(serverReported) ? serverReported : null;
+  if (isDesktopShell() || typeof window === 'undefined') return serverReported;
+  return readHttpUrl(window.location.origin) ?? serverReported;
+};
+
+// The configured public URL first, then the address this client uses, which
+// behind a reverse proxy or a Docker port mapping is not the server's own
+// port. Only a server without /api/system/addresses (404, older than the
+// client) gets the old `localhost:<port>` entry from /api/system/info; any
+// other failure hides the row.
 const loadServices = async (signal?: AbortSignal): Promise<InstanceService[]> => {
   const addresses = await fetchJson('/api/system/addresses', signal);
-  if (addresses) {
-    const publicUrl = readHttpUrl(addresses.publicUrl);
-    const requestUrl = readHttpUrl(addresses.requestUrl);
+  if (addresses.data) {
+    const publicUrl = readHttpUrl(addresses.data.publicUrl);
+    const currentUrl = resolveCurrentUrl(readHttpUrl(addresses.data.requestUrl));
     const services: InstanceService[] = [];
     if (publicUrl) services.push({ key: 'public', label: 'Public address', url: `${publicUrl}/` });
-    if (requestUrl && requestUrl !== publicUrl) {
-      services.push({ key: 'application', label: 'This address', url: `${requestUrl}/` });
+    if (currentUrl && currentUrl !== publicUrl) {
+      services.push({ key: 'application', label: 'This address', url: `${currentUrl}/` });
     }
     return services;
   }
+  if (addresses.status !== 404) return [];
   const info = await fetchJson('/api/system/info', signal);
-  const port = typeof info?.port === 'number' && Number.isFinite(info.port) && info.port > 0 ? info.port : null;
+  const port = typeof info.data?.port === 'number' && Number.isFinite(info.data.port) && info.data.port > 0 ? info.data.port : null;
   return port === null ? [] : [{ key: 'application', label: 'Application', url: `http://localhost:${port}/` }];
 };
 

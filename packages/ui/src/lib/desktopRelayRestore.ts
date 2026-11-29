@@ -67,7 +67,9 @@ export const refreshDesktopHostCandidates = async (hostId: string): Promise<void
     for (const entry of reported) {
       if (!entry || typeof entry !== 'object') continue;
       const record = entry as Record<string, unknown>;
-      if ((record.type !== 'lan' && record.type !== 'tailscale') || typeof record.url !== 'string') continue;
+      // `tunnel` is an https direct address such as the server's public URL;
+      // it counts as direct, as on mobile.
+      if ((record.type !== 'lan' && record.type !== 'tunnel' && record.type !== 'tailscale') || typeof record.url !== 'string') continue;
       const url = normalizeHostUrl(record.url);
       // Tailscale URLs are https and survive DHCP churn like tunnel
       // hostnames, but unlike those the server knows them — adopt one when no

@@ -189,11 +189,34 @@ describe('connection candidates refresh', () => {
     });
   });
 
-  test('is unchanged without a configured public URL', async () => {
+  test('is unchanged without a configured public URL for a loopback request', async () => {
     const response = await request(createApp())
       .get('/api/client-auth/connection/candidates')
-      .set('Host', 'pichamber.example.com');
+      .set('Host', '127.0.0.1:3000');
     expect(response.body.candidates).toEqual([{ type: 'lan', url: LAN, priority: 10 }]);
+  });
+
+  test('keeps the address the device reached the server at, as pairing does', async () => {
+    const response = await request(createApp({ getDirectCandidateUrls: () => ['http://172.17.0.2:3000'] }))
+      .get('/api/client-auth/connection/candidates')
+      .set('Host', '192.168.1.10:32145');
+    expect(response.body.candidates).toEqual([
+      { type: 'lan', url: 'http://192.168.1.10:32145', priority: 10 },
+      { type: 'lan', url: 'http://172.17.0.2:3000', priority: 10 },
+    ]);
+  });
+
+  test('lists a request address once, and leaves the Tailscale URL to its own entry', async () => {
+    const tailscale = { type: 'tailscale', url: 'https://box.tail1234.ts.net', priority: 20 };
+    const app = createApp({ getTailscalePairingCandidate: () => tailscale });
+    const viaLan = await request(app).get('/api/client-auth/connection/candidates').set('Host', '192.168.1.20:3000');
+    expect(viaLan.body.candidates).toEqual([{ type: 'lan', url: LAN, priority: 10 }, tailscale]);
+    const viaTailscale = await request(app)
+      .get('/api/client-auth/connection/candidates')
+      .set('Host', '127.0.0.1:3000')
+      .set('X-Forwarded-Host', 'box.tail1234.ts.net')
+      .set('X-Forwarded-Proto', 'https');
+    expect(viaTailscale.body.candidates).toEqual([{ type: 'lan', url: LAN, priority: 10 }, tailscale]);
   });
 });
 

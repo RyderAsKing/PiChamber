@@ -113,7 +113,7 @@ const parseStoredPasskey = (record) => {
 
 export const createUiPasskeys = ({
   passwordBinding,
-  readSettingsFromDiskMigrated,
+  getPublicUrl = () => null,
   storeFile = PASSKEY_STORE_FILE,
   rpName = DEFAULT_RP_NAME,
   challengeTtlMs = DEFAULT_CHALLENGE_TTL_MS,
@@ -194,9 +194,9 @@ export const createUiPasskeys = ({
     }
 
     try {
-      const settings = await readSettingsFromDiskMigrated?.();
-      if (typeof settings?.publicOrigin === 'string' && settings.publicOrigin.trim().length > 0) {
-        origins.add(new URL(settings.publicOrigin.trim()).origin);
+      const publicUrl = getPublicUrl();
+      if (typeof publicUrl === 'string' && publicUrl.trim().length > 0) {
+        origins.add(new URL(publicUrl.trim()).origin);
       }
     } catch {
     }

@@ -38,6 +38,8 @@ export interface AddDeviceApi {
   phase: AddDevicePhase;
   creating: boolean;
   loopbackOnly: boolean;
+  /** The server runs in a container: PICHAMBER_PUBLIC_URL, not --lan, makes it reachable. */
+  inContainer: boolean;
   pairingUrl: string | null;
   pairingQrDataUrl: string | null;
   pairingCopied: boolean;
@@ -70,6 +72,7 @@ export const useAddDeviceState = (
   const [candidates, setCandidates] = React.useState<PairingEndpointCandidate[]>([]);
   const [lanUrl, setLanUrl] = React.useState<string | null>(null);
   const [publicUrl, setPublicUrl] = React.useState<string | null>(null);
+  const [inContainer, setInContainer] = React.useState(false);
   const [error, setError] = React.useState<string | null>(null);
   const [nowMs, setNowMs] = React.useState(() => Date.now());
   const [succeeded, setSucceeded] = React.useState(false);
@@ -130,6 +133,7 @@ export const useAddDeviceState = (
       if (createGenerationRef.current !== generation) return;
       setLanUrl(transports.lan);
       setPublicUrl(transports.publicUrl ?? null);
+      setInContainer(transports.inContainer === true);
       if (isLoopbackOnlyTransports(transports)) {
         setLoopbackOnly(true);
         return;
@@ -253,6 +257,7 @@ export const useAddDeviceState = (
     phase,
     creating,
     loopbackOnly: loopbackOnly && open && !creating && !pairingUrl,
+    inContainer,
     pairingUrl,
     pairingQrDataUrl,
     pairingCopied,

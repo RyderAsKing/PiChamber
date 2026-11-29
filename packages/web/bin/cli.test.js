@@ -748,6 +748,21 @@ describe('network-exposed auth validation', () => {
     expect(() => assertAuthenticatedNetworkExposure({ host: '0.0.0.0', uiPassword: 'secret' })).not.toThrow();
   });
 
+  it('requires a UI password for a public URL even on a loopback bind', () => {
+    const publicUrl = 'https://pichamber.example.com';
+    expect(() => assertAuthenticatedNetworkExposure({ host: '127.0.0.1', publicUrl })).toThrow(/public URL/);
+    expect(() => assertAuthenticatedNetworkExposure({ host: '127.0.0.1', publicUrl, uiPassword: 'secret' })).not.toThrow();
+    expect(() => assertAuthenticatedNetworkExposure({ host: '127.0.0.1', publicUrl: 'http://localhost:3000' })).not.toThrow();
+    const previous = process.env.PICHAMBER_ALLOW_UNAUTHENTICATED_LAN;
+    process.env.PICHAMBER_ALLOW_UNAUTHENTICATED_LAN = 'true';
+    try {
+      expect(() => assertAuthenticatedNetworkExposure({ host: '127.0.0.1', publicUrl })).not.toThrow();
+    } finally {
+      if (typeof previous === 'string') process.env.PICHAMBER_ALLOW_UNAUTHENTICATED_LAN = previous;
+      else delete process.env.PICHAMBER_ALLOW_UNAUTHENTICATED_LAN;
+    }
+  });
+
   it('allows explicit unsafe LAN override from process env only', () => {
     const previous = process.env.PICHAMBER_ALLOW_UNAUTHENTICATED_LAN;
     process.env.PICHAMBER_ALLOW_UNAUTHENTICATED_LAN = 'true';
@@ -1519,9 +1534,29 @@ describe('lifecycle commands with unmanaged explicit ports', () => {
           await captureStdout(() => commands.restart.call({
             stop: async () => {},
             serve: async (options) => { served.push(options.publicUrl); return options.port; },
-          }, { explicitPort: true, port: server.port, host: '127.0.0.1', json: true }));
+          }, { explicitPort: true, port: server.port, host: '127.0.0.1', uiPassword: 'test-only', json: true }));
         });
         expect(served).toEqual(['https://pichamber.example.com']);
+      } finally {
+        await server.close();
+      }
+    });
+  });
+
+  it('restart refuses a public URL without a UI password before stopping the server', async () => {
+    await withTempPiChamberDataDir(async () => {
+      const server = await startMockPiChamberServer();
+      const calls = [];
+      try {
+        await withRestartPublicUrlEnv('https://pichamber.example.com', async () => {
+          const error = await commands.restart.call({
+            stop: async () => { calls.push('stop'); },
+            serve: async (options) => { calls.push('serve'); return options.port; },
+          }, { explicitPort: true, port: server.port, host: '127.0.0.1', json: true }).catch((caught) => caught);
+          expect(error).toBeInstanceOf(TunnelCliError);
+          expect(error.exitCode).toBe(EXIT_CODE.AUTH_CONFIG_ERROR);
+        });
+        expect(calls).toEqual([]);
       } finally {
         await server.close();
       }

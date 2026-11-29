@@ -392,6 +392,7 @@ function enableStartupService(options = {}, deps = {}) {
   assertAuthenticatedNetworkExposure({
     host: serveOptions.host,
     uiPassword: serveOptions.uiPassword,
+    publicUrl: serveOptions.publicUrl,
   });
   const finish = (status) => (
     resolvedUiPassword.generated === true

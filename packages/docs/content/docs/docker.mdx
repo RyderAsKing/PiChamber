@@ -167,13 +167,15 @@ docker compose -f docker-compose.yml -f docker-compose.build.yml up --build -d
 
 ## Pair phones through a reverse proxy
 
-Inside the container, PiChamber only knows its container address, such as `172.17.0.2`, which phones cannot reach. When a reverse proxy publishes PiChamber at its own address, pass that address in:
+Inside the container, PiChamber only knows its container address, such as `172.17.0.2`, which phones cannot reach, so it never offers that address to phones. Settings → Remote access shows Local network as Not detected. When a reverse proxy publishes PiChamber at its own address, pass that address in:
 
 ```sh
 PICHAMBER_PUBLIC_URL=https://pichamber.example.com docker compose up -d
 ```
 
 **Add a device** then puts that address first in the QR code, Settings → Remote access shows it under **Public address**, and Settings → About lists it under **Instance URLs**. Paired phones keep it when they refresh their saved addresses. The value must be the site root (`https://host` or `https://host:port`, no path).
+
+Without a proxy, set it to the address and port your host publishes, such as `PICHAMBER_PUBLIC_URL=http://192.168.1.10:32145`, with `PICHAMBER_BIND_ADDRESS=0.0.0.0` so the port is open to your network. The same goes for host or macvlan networking, where PiChamber cannot tell that its interface address is reachable.
 
 Without the setting, PiChamber leads the QR code with the address your browser opened. That works when the proxy passes the original host (in `Host` or `X-Forwarded-Host`) and sets `X-Forwarded-Proto`. If it doesn't, the code gets the wrong host or `http://`, so set `PICHAMBER_PUBLIC_URL`.
 
