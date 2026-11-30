@@ -167,7 +167,7 @@ docker compose -f docker-compose.yml -f docker-compose.build.yml up --build -d
 
 ## Pair phones through a reverse proxy
 
-Inside the container, PiChamber only knows its container address, such as `172.17.0.2`, which phones cannot reach, so it never offers that address to phones. Settings → Remote access shows Local network as Not detected. When a reverse proxy publishes PiChamber at its own address, pass that address in:
+Inside the container, PiChamber only knows its container address, such as `172.17.0.2`, which phones usually cannot reach, so it does not list it. It offers the address only when a browser opened PiChamber at it, such as on a macvlan network. Settings → Remote access shows Local network as Not detected. When a reverse proxy publishes PiChamber at its own address, pass that address in:
 
 ```sh
 PICHAMBER_PUBLIC_URL=https://pichamber.example.com docker compose up -d

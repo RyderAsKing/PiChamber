@@ -305,7 +305,7 @@ The [CLI guide](/cli/) describes other connection options.
 ## Docker hosts
 
 The browser UI has an **Add a device** control under Settings → Remote Access → Ways to connect.
-Inside a container PiChamber only knows its container address, which other devices cannot reach, so it never puts that address in a code, and Local network shows Not detected.
+Inside a container PiChamber only knows its container address, which other devices usually cannot reach, so it does not list it, and Local network shows Not detected. A code includes it only when the browser opened PiChamber at that address.
 Set `PICHAMBER_PUBLIC_URL` to the address other devices use, such as your reverse proxy's HTTPS URL or `http://HOST-IP:32145`, and **Add a device** leads its QR code with it.
 The CLI requires an address that the receiving device can reach.
 Without `--server` or `PICHAMBER_PUBLIC_URL`, `connect-url` warns that the container's own address is unreachable.

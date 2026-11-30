@@ -200,7 +200,10 @@ refresh endpoint lists the configured public URL first, then the non-loopback
 origin the refresh request reached the server at (unless it is the Tailscale
 URL, which stays the `tailscale` entry), then the interface LAN URLs, each URL
 once; the mobile and desktop refreshes learn `lan`, `tunnel`, and `tailscale`
-entries. In Docker (`PICHAMBER_DEPLOYMENT_KIND=docker`) the server lists no
+entries. The desktop probes them in order and saves the first that proves the
+host's identity; when none answers it still saves a moved http LAN address but
+never an unverified https one, since a saved https address ends later
+refreshes. In Docker (`PICHAMBER_DEPLOYMENT_KIND=docker`) the server lists no
 interface URLs, since they are the container's own, and `pairing/transports`
 adds `inContainer: true` so the UI points to `PICHAMBER_PUBLIC_URL`.
 `pairing/transports` also reports `publicUrl` (configured, or null) and
@@ -219,7 +222,8 @@ older than the route) falls back to `http://localhost:<port>/` from
 `/api/system/info`; any other failure hides the row.
 
 The configured public URL is also one of the origins the request-security
-runtime (`../security/request-security.js`) and passkey ceremonies accept, and
+runtime (`../security/request-security.js`) and passkey ceremonies accept
+(their relying party ID still comes from `X-Forwarded-Host` or `Host`), and
 a non-loopback public URL needs a UI password (`../security/bind-host.js`),
 like a network bind.
 
