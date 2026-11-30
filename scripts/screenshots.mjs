@@ -870,6 +870,18 @@ const PAGES = {
     viewports: ['desktop'],
     settledScript: ADD_DEVICE_SETTLED,
   },
+  'settings-about': {
+    // About with its Instance URLs: the public URL when PICHAMBER_PUBLIC_URL
+    // is set on the dev server, then the address the page uses.
+    path: '/?settings=about',
+    readyText: ['Instance URLs'],
+    // A phone-size web page does not open settings from the URL.
+    viewports: ['desktop'],
+    settledScript: `(() => {
+      const label = [...document.querySelectorAll('span')].find((el) => el.textContent.trim() === 'Instance URLs');
+      return Boolean(label?.parentElement?.querySelector('button'));
+    })()`,
+  },
   'settings-projects': {
     // Project rows with icons, paths, and actions.
     path: '/?settings=projects',

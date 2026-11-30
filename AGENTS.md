@@ -175,6 +175,9 @@ first step, desktop only); `add-folder-browse`, `add-folder-clone`, and
 `add-folder-new` (its three steps, each pointed at the seed's `~/code`,
 desktop only); `settings-appearance` (a dense settings page, desktop only);
 `settings-projects` (project cards with their icons, desktop only);
+`settings-about` (About with its Instance URLs: the public URL when
+`PICHAMBER_PUBLIC_URL` is set on the dev server, then the page's own
+address, desktop only);
 `settings-snippets` (the seeded snippet cards and the header's search,
 copy file path, and refresh actions, desktop only);
 `remote-access` (Remote access at Ways to connect; with
