@@ -1,6 +1,6 @@
 {
   "name": "pichamber-monorepo",
-  "version": "1.0.8-rc.7",
+  "version": "1.0.8-rc.8",
   "description": "PiChamber monorepo workspace for web, ui, and desktop runtimes",
   "private": true,
   "type": "module",
