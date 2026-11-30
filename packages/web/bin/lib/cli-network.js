@@ -4,7 +4,9 @@ import { randomInt } from 'node:crypto';
 import { EXIT_CODE, TunnelCliError } from './cli-errors.js';
 import {
   getUnauthenticatedLanErrorMessage,
+  getUnauthenticatedPublicUrlErrorMessage,
   isNetworkExposedBindHost,
+  isNetworkExposedPublicUrl,
   isUnsafeUnauthenticatedLanAllowed,
 } from '../../server/lib/security/bind-host.js';
 import { parsePublicUrl, PublicUrlError } from '../../server/lib/server/public-url.js';
@@ -156,18 +158,22 @@ function resolveServeUiPassword({ uiPassword, explicitUiPassword }) {
   return { password: undefined, generated: false };
 }
 
-function assertAuthenticatedNetworkExposure({ host, uiPassword }) {
+// A public URL counts as exposure too: a reverse proxy publishes the server
+// to other devices even while it binds to loopback.
+function assertAuthenticatedNetworkExposure({ host, uiPassword, publicUrl = null }) {
   const bindHost = resolveConfiguredBindHost(host);
   if (hasUiPasswordConfigured(uiPassword)) {
-    return;
-  }
-  if (!isNetworkExposedBindHost(bindHost)) {
     return;
   }
   if (isUnsafeUnauthenticatedLanAllowed(process.env)) {
     return;
   }
-  throw new TunnelCliError(getUnauthenticatedLanErrorMessage(bindHost), EXIT_CODE.AUTH_CONFIG_ERROR);
+  if (isNetworkExposedBindHost(bindHost)) {
+    throw new TunnelCliError(getUnauthenticatedLanErrorMessage(bindHost), EXIT_CODE.AUTH_CONFIG_ERROR);
+  }
+  if (isNetworkExposedPublicUrl(publicUrl)) {
+    throw new TunnelCliError(getUnauthenticatedPublicUrlErrorMessage(), EXIT_CODE.AUTH_CONFIG_ERROR);
+  }
 }
 
 // The public URL a reverse proxy serves PiChamber at: `--public-url` (already

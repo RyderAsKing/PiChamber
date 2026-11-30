@@ -234,7 +234,11 @@ const rateLimitMaxForKey = (key) => {
   return CONNECT_RATE_LIMIT_MAX_ATTEMPTS;
 };
 
-export const createTunnelAuth = () => {
+// `getPublicUrl`: the configured public URL (PICHAMBER_PUBLIC_URL). Requests
+// to its host come through the operator's own reverse proxy, so they classify
+// like local ones (still behind the UI password) rather than as an unknown
+// public host while a managed tunnel is active.
+export const createTunnelAuth = ({ getPublicUrl = () => null } = {}) => {
   let activeTunnelId = null;
   let activeTunnelHost = null;
   let activeTunnelMode = null;
@@ -273,6 +277,18 @@ export const createTunnelAuth = () => {
 
     if (activeTunnelHost && reqHost === activeTunnelHost) {
       return 'tunnel';
+    }
+
+    const publicHost = (() => {
+      try {
+        const publicUrl = getPublicUrl();
+        return typeof publicUrl === 'string' && publicUrl ? normalizeHost(new URL(publicUrl).host) : null;
+      } catch {
+        return null;
+      }
+    })();
+    if (publicHost && reqHost === publicHost) {
+      return 'local';
     }
 
     if (isLocalHost(reqHost, req)) {

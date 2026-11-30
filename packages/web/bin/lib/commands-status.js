@@ -63,6 +63,7 @@ async function statusCommand(options = {}) {
         pid: instance.pid,
         launchMode: instance.launchMode || 'daemon',
         passwordProtected: instance.source === 'probe' ? null : passwordProtected,
+        ...(typeof storedOptions.publicUrl === 'string' && storedOptions.publicUrl ? { publicUrl: storedOptions.publicUrl } : {}),
         ...(tailscale ? { tailscale } : {}),
       };
     }));
@@ -103,7 +104,7 @@ async function statusCommand(options = {}) {
         ? ` tailscale:${instance.tailscale.state}${instance.tailscale.url ? ` tailscale-url:${instance.tailscale.url}` : ''}${typeof instance.tailscale.publicDns === 'string' && instance.tailscale.publicDns ? ` tailscale-public-dns:${instance.tailscale.publicDns}` : ''}`
         : '';
       process.stdout.write(
-        `port ${instance.port} mode:${instance.launchMode || 'n/a'} pass:${toPasswordProtectionLabel(instance.passwordProtected)}${tailscaleSuffix}\n`
+        `port ${instance.port} mode:${instance.launchMode || 'n/a'} pass:${toPasswordProtectionLabel(instance.passwordProtected)}${instance.publicUrl ? ` public-url:${instance.publicUrl}` : ''}${tailscaleSuffix}\n`
       );
     }
     return;
@@ -124,7 +125,8 @@ async function statusCommand(options = {}) {
     const tailscaleDetail = instance.tailscale?.state && instance.tailscale.state !== 'off'
       ? `tailscale: ${instance.tailscale.state}${instance.tailscale.url ? ` (${instance.tailscale.url})` : ''}${instance.tailscale.publicDns === 'pending' ? '; public DNS pending' : ''}${instance.tailscale.publicDns === 'unknown' ? '; public DNS unknown' : ''}`
       : '';
-    const detail = [modeDetail, protectionDetail, tailscaleDetail].filter(Boolean).join('; ');
+    const publicDetail = instance.publicUrl ? `public: ${instance.publicUrl}` : '';
+    const detail = [modeDetail, protectionDetail, publicDetail, tailscaleDetail].filter(Boolean).join('; ');
     if (instance.runtime === 'desktop') {
       logStatus('info', `desktop app on port ${instance.port}${pidSuffix}`, detail);
     } else {

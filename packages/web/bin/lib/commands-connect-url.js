@@ -240,6 +240,16 @@ async function resolveConnectUrlServerUrl(options) {
     };
   }
 
+  // In a container the interface address is the container's own (172.17.x.x
+  // on Docker's bridge, with the unmapped port), which other devices cannot
+  // reach. Only the public URL or --server can name the published address.
+  if (process.env.PICHAMBER_DEPLOYMENT_KIND === 'docker') {
+    return {
+      serverUrl: buildLocalUrl(options.port, '/').replace(/\/+$/, ''),
+      source: 'docker-container',
+    };
+  }
+
   const lanAddress = await detectLanIPv4Address();
   if (!lanAddress) {
     return {
@@ -451,6 +461,10 @@ function createConnectUrlCommand({ serveCommand }) {
     }
     if (resolvedServerUrl.source === 'lan-detected') {
       clackLog.info('Detected a LAN address because PiChamber is bound to all interfaces. Use --server to override it.');
+    } else if (resolvedServerUrl.source === 'docker-container') {
+      if (!publicUrl) {
+        logStatus('warn', '[LAN_UNREACHABLE]', 'PiChamber runs in a container, and other devices cannot reach its own address. Set PICHAMBER_PUBLIC_URL, or use --server with the address and port the host publishes.');
+      }
     } else if (resolvedServerUrl.source === 'loopback-fallback') {
       clackLog.warn('PiChamber is bound to all interfaces, but no LAN address was detected. Use --server to provide a reachable URL.');
     } else if (!publicUrl && isLoopbackServerUrl(serverUrl)) {

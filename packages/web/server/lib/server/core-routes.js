@@ -983,6 +983,24 @@ export const registerAuthAndAccessRoutes = (app, dependencies) => {
       // keeps it instead of learning only interface addresses.
       const publicUrl = configuredPublicUrl();
       if (publicUrl) candidates.push({ type: directCandidateType(publicUrl), url: publicUrl, priority: 10 });
+      const tailscaleCandidate = (() => {
+        try {
+          const candidate = getTailscalePairingCandidate();
+          return candidate && typeof candidate.url === 'string' ? candidate : null;
+        } catch {
+          // Tailscale status failure must not break the direct-candidate refresh.
+          return null;
+        }
+      })();
+      // The address this device reached the server at, as pairing links lead
+      // with it: behind a plain-http proxy or a Docker port mapping it is the
+      // only direct address that works, and the device must not trade it for
+      // interface addresses. The Tailscale URL stays the tailscale entry.
+      const requestUrl = reachableRequestOrigin(req);
+      const tailscaleUrl = tailscaleCandidate ? normalizeCandidateUrl(tailscaleCandidate.url) : null;
+      if (requestUrl && requestUrl !== publicUrl && requestUrl !== tailscaleUrl) {
+        candidates.push({ type: directCandidateType(requestUrl), url: requestUrl, priority: 10 });
+      }
       const directUrls = (() => {
         try {
           const urls = getDirectCandidateUrls(req);
@@ -993,16 +1011,11 @@ export const registerAuthAndAccessRoutes = (app, dependencies) => {
       })();
       for (const url of directUrls) {
         const normalized = normalizeCandidateUrl(url);
-        if (normalized && normalized !== publicUrl) candidates.push({ type: 'lan', url: normalized, priority: 10 });
-      }
-      try {
-        const tailscaleCandidate = getTailscalePairingCandidate();
-        if (tailscaleCandidate && typeof tailscaleCandidate.url === 'string') {
-          candidates.push(tailscaleCandidate);
+        if (normalized && normalized !== publicUrl && normalized !== requestUrl) {
+          candidates.push({ type: 'lan', url: normalized, priority: 10 });
         }
-      } catch {
-        // Tailscale status failure must not break the direct-candidate refresh.
       }
+      if (tailscaleCandidate) candidates.push(tailscaleCandidate);
       try {
         const relayCandidate = await getRelayPairingCandidate({ ensureEnabled: false });
         if (relayCandidate) candidates.push(relayCandidate);
@@ -1161,6 +1174,21 @@ export const registerAuthAndAccessRoutes = (app, dependencies) => {
     } catch (err) {
       next(err);
     }
+  });
+
+  // Addresses Settings → About lists for this server: the configured public
+  // URL, and the address this request reached it at (from X-Forwarded-Host or
+  // Host, so a reverse proxy or a Docker port mapping shows the address the
+  // client used, not the container's own port). Registered after the /api gate
+  // because /api/system/info is unauthenticated and the public URL is the
+  // operator's to share.
+  app.get('/api/system/addresses', (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const normalized = normalizeCandidateUrl(requestOrigin(req));
+    res.json({
+      publicUrl: configuredPublicUrl(),
+      requestUrl: normalized ? new URL(normalized).origin : null,
+    });
   });
 };
 

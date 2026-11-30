@@ -30,6 +30,7 @@ export const AddDeviceDialogBody: React.FC<{ addDevice: AddDeviceApi; isDesktop:
     phase,
     creating,
     loopbackOnly,
+    inContainer,
     pairingUrl,
     pairingQrDataUrl,
     pairingCopied,
@@ -55,7 +56,9 @@ export const AddDeviceDialogBody: React.FC<{ addDevice: AddDeviceApi; isDesktop:
             </div>
             {!isDesktop ? (
               <p className="typography-meta text-muted-foreground">
-                {'Local network needs the server started with --lan.'}
+                {inContainer
+                  ? 'PiChamber runs in a container. Set PICHAMBER_PUBLIC_URL to the address other devices use, then restart it.'
+                  : 'Local network needs the server started with --lan.'}
               </p>
             ) : null}
             <div className="flex flex-wrap gap-2">

@@ -67,4 +67,17 @@ describe('LAN pairing addresses', () => {
       mode: 'private',
     });
   });
+
+  it('advertises no interface addresses in a container', () => {
+    const resolvers = createPairingTransportResolvers({
+      getPort: () => 3000,
+      bindHost: '0.0.0.0',
+      advertiseInterfaces: false,
+      networkInterfaces: {
+        eth0: [{ family: 'IPv4', internal: false, address: '172.17.0.2' }],
+      },
+    });
+    expect(resolvers.getPairingTransports()).toMatchObject({ lan: null, inContainer: true });
+    expect(resolvers.getDirectCandidateUrls()).toEqual([]);
+  });
 });

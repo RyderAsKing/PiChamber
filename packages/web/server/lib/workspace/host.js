@@ -57,7 +57,7 @@ const resolveProjectDirectory = async (req) => {
 
 export const registerWorkspaceIntegrations = ({
   app, server, express, uiAuthController, dataDir, liveRevocation = null,
-  security = createRequestSecurityRuntime({ readSettingsFromDiskMigrated: async () => ({}) }),
+  security = createRequestSecurityRuntime(),
 }) => {
   registerGitRoutes(app);
   registerGitHubRoutes(app);

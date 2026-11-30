@@ -1,7 +1,7 @@
 import { EXIT_CODE, TunnelCliError } from './cli-errors.js';
 import { requestServerShutdown } from './cli-http.js';
 import { isPortAvailable } from './cli-ports.js';
-import { resolvePublicUrlOption } from './cli-network.js';
+import { assertAuthenticatedNetworkExposure, resolvePublicUrlOption } from './cli-network.js';
 import {
   discoverLifecycleInstances,
   discoverUnconfirmedRegistryInstanceOnPort,
@@ -338,6 +338,12 @@ async function restartCommand(options, serveCommand) {
       const restartPublicUrl = isForeground
         ? null
         : (options.publicUrl || storedOptions.publicUrl || resolvePublicUrlOption({}, process.env));
+      const restartUiPassword = options.explicitUiPassword ? options.uiPassword : (storedOptions.uiPassword || options.uiPassword);
+      // The same exposure rule serve applies, checked before the stop so a
+      // public URL without a UI password cannot leave the server down.
+      if (!isForeground) {
+        assertAuthenticatedNetworkExposure({ host: instanceHost, uiPassword: restartUiPassword, publicUrl: restartPublicUrl });
+      }
 
       const restartSpin = showOutput ? createSpinner(options) : null;
       if (showOutput && !restartSpin) {
@@ -372,7 +378,7 @@ async function restartCommand(options, serveCommand) {
           port: restartPort,
           host: instanceHost,
           explicitPort: true,
-          uiPassword: options.explicitUiPassword ? options.uiPassword : (storedOptions.uiPassword || options.uiPassword),
+          uiPassword: restartUiPassword,
           apiOnly: storedOptions.apiOnly === true || options.apiOnly === true,
           ...(restartPublicUrl ? { publicUrl: restartPublicUrl } : {}),
           suppressStartupSummary: true,

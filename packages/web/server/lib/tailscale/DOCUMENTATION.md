@@ -142,7 +142,10 @@ fail-safe because the auth gate above rejects enabling.
 
 Funnel traffic is classified as `local` request scope by tunnel-auth
 `classifyRequestScope` (it arrives from the loopback socket with a
-forwarded Host). `local` scope is transport classification only and must
+forwarded Host). Requests whose `Host` is the configured public URL's
+(`PICHAMBER_PUBLIC_URL`) are `local` too, checked after the managed tunnel's
+hostname, so a reverse proxy on the same machine is not treated as tunnel
+traffic. `local` scope is transport classification only and must
 never relax authentication.
 
 ## Trust-proxy / rate-limit / cookie / passkey findings

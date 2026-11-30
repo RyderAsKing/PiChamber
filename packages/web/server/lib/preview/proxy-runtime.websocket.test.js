@@ -51,7 +51,7 @@ describe('preview proxy WebSockets', () => {
     servers.push(server);
     const port = await listen(server);
     const ownOrigin = `http://127.0.0.1:${port}`;
-    const security = createRequestSecurityRuntime({ readSettingsFromDiskMigrated: async () => ({}) });
+    const security = createRequestSecurityRuntime();
     createPreviewProxyRuntime({ crypto, URL, createProxyMiddleware, responseInterceptor }).attach(app, {
       server,
       express,

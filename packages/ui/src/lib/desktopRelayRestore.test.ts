@@ -10,6 +10,10 @@ let relayActive = false;
 let hostsConfig: DesktopHostsConfig | null = null;
 let localClientToken = '';
 const switchCalls: Array<Record<string, unknown>> = [];
+const savedConfigs: DesktopHostsConfig[] = [];
+const probedUrls: string[] = [];
+let probeStatus: (url: string) => string = () => 'ok';
+let candidatesPayload: unknown = null;
 
 const remote: DesktopHost = {
   id: 'remote-a',
@@ -24,8 +28,13 @@ mock.module('@/lib/desktop', () => ({
 }));
 mock.module('@/lib/desktopHosts', () => ({
   desktopHostsGet: async () => hostsConfig,
-  desktopHostsSet: async () => undefined,
-  desktopHostProbe: async () => ({ status: 'ok', latencyMs: 1 }),
+  desktopHostsSet: async (config: DesktopHostsConfig) => {
+    savedConfigs.push(config);
+  },
+  desktopHostProbe: async (url: string) => {
+    probedUrls.push(url);
+    return { status: probeStatus(url), latencyMs: 1 };
+  },
   desktopLocalClientTokenGet: async () => localClientToken,
   getDesktopHostApiUrl: (host: DesktopHost) => host.apiUrl || host.url,
   normalizeHostUrl: (value: string) => value.replace(/\/+$/, ''),
@@ -42,7 +51,9 @@ mock.module('@/lib/runtime-auth', () => ({
   getRuntimeBearerTokenSync: () => bearerToken,
 }));
 mock.module('@/lib/runtime-fetch', () => ({
-  runtimeFetch: async () => null,
+  runtimeFetch: async () => (candidatesPayload
+    ? { ok: true, json: async () => candidatesPayload }
+    : null),
 }));
 mock.module('@/lib/runtime-switch', () => ({
   getRuntimeKey: () => runtimeKey,
@@ -58,7 +69,7 @@ mock.module('@/lib/relay/runtime-tunnel', () => ({
   isRelayModeActive: () => relayActive,
 }));
 
-const { restoreDesktopRelayRuntime } = await import('./desktopRelayRestore');
+const { refreshDesktopHostCandidates, restoreDesktopRelayRuntime } = await import('./desktopRelayRestore');
 
 describe('restoreDesktopRelayRuntime', () => {
   beforeEach(() => {
@@ -158,5 +169,88 @@ describe('restoreDesktopRelayRuntime', () => {
         Reflect.deleteProperty(globalThis, 'window');
       }
     }
+  });
+});
+
+describe('refreshDesktopHostCandidates', () => {
+  const relayHost: DesktopHost = {
+    id: 'relay-a',
+    label: 'Relay',
+    url: 'relay://srv_1',
+    apiUrl: 'http://192.168.1.10:3000',
+    clientToken: 'relay-token',
+    relay: {
+      relayUrl: 'wss://relay.example/tunnel',
+      serverId: 'srv_1',
+      hostEncPubJwk: { kty: 'EC', crv: 'P-256', x: 'x', y: 'y' },
+    },
+  };
+
+  const savedApiUrl = () => savedConfigs.at(-1)?.hosts.find((entry) => entry.id === 'relay-a')?.apiUrl;
+
+  beforeEach(() => {
+    electronShell = true;
+    runtimeKey = 'host:relay-a';
+    switchCalls.length = 0;
+    savedConfigs.length = 0;
+    probedUrls.length = 0;
+    probeStatus = () => 'ok';
+    hostsConfig = {
+      hosts: [relayHost],
+      defaultHostId: 'relay-a',
+      initialHostChoiceCompleted: true,
+      localOrigin: 'http://127.0.0.1:3000',
+    };
+    candidatesPayload = {
+      serverId: 'srv_1',
+      candidates: [
+        { type: 'tunnel', url: 'https://pichamber.example.com', priority: 5 },
+        { type: 'lan', url: 'http://192.168.1.20:3000', priority: 10 },
+      ],
+    };
+  });
+
+  test('adopts a public URL that proves the host identity', async () => {
+    await refreshDesktopHostCandidates('relay-a');
+    expect(probedUrls).toEqual(['https://pichamber.example.com']);
+    expect(savedApiUrl()).toBe('https://pichamber.example.com');
+    expect(switchCalls[0]?.apiBaseUrl).toBe('https://pichamber.example.com');
+  });
+
+  test('falls through a public URL that does not answer to a working LAN address', async () => {
+    probeStatus = (url) => (url.startsWith('https://') ? 'unreachable' : 'ok');
+    await refreshDesktopHostCandidates('relay-a');
+    expect(probedUrls).toEqual(['https://pichamber.example.com', 'http://192.168.1.20:3000']);
+    expect(savedApiUrl()).toBe('http://192.168.1.20:3000');
+    expect(switchCalls[0]?.apiBaseUrl).toBe('http://192.168.1.20:3000');
+  });
+
+  test('never saves an https address that did not answer', async () => {
+    probeStatus = () => 'unreachable';
+    candidatesPayload = {
+      serverId: 'srv_1',
+      candidates: [{ type: 'tunnel', url: 'https://pichamber.example.com', priority: 5 }],
+    };
+    await refreshDesktopHostCandidates('relay-a');
+    expect(savedConfigs).toHaveLength(0);
+    expect(switchCalls).toHaveLength(0);
+  });
+
+  test('still learns a moved LAN address when nothing answers', async () => {
+    probeStatus = () => 'unreachable';
+    candidatesPayload = {
+      serverId: 'srv_1',
+      candidates: [{ type: 'lan', url: 'http://192.168.1.20:3000', priority: 10 }],
+    };
+    await refreshDesktopHostCandidates('relay-a');
+    expect(savedApiUrl()).toBe('http://192.168.1.20:3000');
+    expect(switchCalls).toHaveLength(0);
+  });
+
+  test('ignores candidates from another server', async () => {
+    candidatesPayload = { serverId: 'srv_other', candidates: [{ type: 'lan', url: 'http://10.0.0.5:3000' }] };
+    await refreshDesktopHostCandidates('relay-a');
+    expect(probedUrls).toHaveLength(0);
+    expect(savedConfigs).toHaveLength(0);
   });
 });
