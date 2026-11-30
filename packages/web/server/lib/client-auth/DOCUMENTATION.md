@@ -196,12 +196,36 @@ candidate while another direct URL remains; when it is the only one it stays,
 because clients older than the `tailscale` type drop that candidate. Within
 one priority the phone tries https before http, so an http public URL can
 follow an https request origin. An https direct URL is typed `tunnel`, an http one `lan`. The
-refresh endpoint lists the configured public URL first, then the interface
-LAN URLs; the mobile refresh learns `lan`, `tunnel`, and `tailscale` entries.
+refresh endpoint lists the configured public URL first, then the non-loopback
+origin the refresh request reached the server at (unless it is the Tailscale
+URL, which stays the `tailscale` entry), then the interface LAN URLs, each URL
+once; the mobile and desktop refreshes learn `lan`, `tunnel`, and `tailscale`
+entries. The desktop probes them in order and saves the first that proves the
+host's identity; when none answers it still saves a moved http LAN address but
+never an unverified https one, since a saved https address ends later
+refreshes. In Docker (`PICHAMBER_DEPLOYMENT_KIND=docker`) the server lists no
+interface URLs, since they are the container's own, and `pairing/transports`
+adds `inContainer: true` so the UI points to `PICHAMBER_PUBLIC_URL`.
 `pairing/transports` also reports `publicUrl` (configured, or null) and
 `requestUrl` (the non-loopback request origin, or null); the dialog treats
 either as a reachable route, so a server bound to loopback behind a proxy
 still gets a QR code.
+
+Settings → About reads `GET /api/system/addresses` (in `../server/core-routes.js`,
+behind the `/api` auth gate, unlike the open `/api/system/info`): `publicUrl`
+as above, and `requestUrl`, the request origin even when it is loopback, so a
+Docker port mapping shows the host port the client used. Instance URLs lists
+the public URL, then the address the client uses when it differs: a browser
+page's own origin, else (desktop shell, phone app) `requestUrl`, which the
+phone app hides when it is loopback (the relay's leg). Only a 404 (a server
+older than the route) falls back to `http://localhost:<port>/` from
+`/api/system/info`; any other failure hides the row.
+
+The configured public URL is also one of the origins the request-security
+runtime (`../security/request-security.js`) and passkey ceremonies accept
+(their relying party ID still comes from `X-Forwarded-Host` or `Host`), and
+a non-loopback public URL needs a UI password (`../security/bind-host.js`),
+like a network bind.
 
 ## Verification
 

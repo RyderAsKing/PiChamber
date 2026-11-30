@@ -23,8 +23,8 @@ public page in the server browser) could open the terminal on a server
 without UI auth. `security/request-security.js` owns the rule:
 
 - `isCrossSiteRequest(req)` is true when the request names an `Origin` that is
-  not PiChamber's own (`Host`, `X-Forwarded-Host`), a packaged client's, or a
-  loopback page's (the origins CORS allows), and the browser does not mark it
+  not PiChamber's own (`Host`, `X-Forwarded-Host`, or the configured public
+  URL, `PICHAMBER_PUBLIC_URL`), a packaged client's, or a loopback page's (the origins CORS allows), and the browser does not mark it
   `Sec-Fetch-Site: same-origin`. A request with no `Origin` is not a page's,
   so it passes.
 - `rejectCrossSiteRequests`, registered right after CORS in `server/index.js`,
@@ -37,9 +37,13 @@ without UI auth. `security/request-security.js` owns the rule:
   keep the stricter rule: an `Origin` is required and must pass
   `isRequestOriginAllowed`.
 
-Browsers send `Sec-Fetch-Site` only to secure origins (HTTPS or localhost), so
-a proxy that rewrites `Host` on plain HTTP must set `X-Forwarded-Host`; the
-Vite development proxy does, on requests and WebSocket upgrades. A proxy must
+Browsers send `Sec-Fetch-Site` only to secure origins (HTTPS or localhost),
+and authenticated WebSocket upgrades ignore it, so a proxy that rewrites `Host`
+must set `X-Forwarded-Host` or the server must have the public URL configured;
+the Vite development proxy sets the header, on requests and WebSocket upgrades.
+Passkey ceremonies accept the public URL as an origin too, but their relying
+party ID still comes from `X-Forwarded-Host` or `Host`, so passkeys behind such
+a proxy need one of those to carry the public host. A proxy must
 never rewrite `Origin` to the server's own: every page would then pass. DNS rebinding (another name resolving to the
 server, so `Origin` and `Host` agree) is not caught.
 
@@ -50,7 +54,7 @@ server, so `Origin` and `Host` agree) is not caught.
 - `packages/web/server/lib/client-auth/pairing.js`: short-lived Pairing v2 sessions and one-time secret redemption into trusted-device client tokens.
 
 ## Public exports (ui-auth.js)
-- `createUiAuth({ password, cookieName, sessionTtlMs, readSettingsFromDiskMigrated, clientAuthController, requireClientAuth, liveRevocation })`: creates UI auth controller with methods:
+- `createUiAuth({ password, cookieName, sessionTtlMs, getPublicUrl, clientAuthController, requireClientAuth, liveRevocation })`: creates UI auth controller with methods:
   - `enabled`
   - `requireAuth(req, res, next)` — also registers authenticated `/api/pi/events` GET requests under their verified principal with `liveRevocation`
   - `requireSessionAuth(req, res, next)`
@@ -101,7 +105,7 @@ separate tailnet devices' normal budgets while the socket bucket is not
 exhausted.
 
 ## Public exports (ui-passkeys.js)
-- `createUiPasskeys({ passwordBinding, readSettingsFromDiskMigrated, storeFile, rpName, challengeTtlMs })`: creates passkey runtime with methods:
+- `createUiPasskeys({ passwordBinding, getPublicUrl, storeFile, rpName, challengeTtlMs })`: creates passkey runtime with methods:
   - `enabled`
   - `getStatus(req)`
   - `listPasskeys(req)`

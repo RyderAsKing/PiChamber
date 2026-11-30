@@ -4,6 +4,16 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [1.0.8-rc.8] - 2026-11-30
+
+The eighth 1.0.8 candidate finishes reverse-proxy and Docker support: About shows the address you use, a public URL needs a UI password, the terminal works behind a proxy that rewrites `Host`, Docker stops offering its container address, and the Nginx sample in the reverse proxy guide works.
+
+- **Settings → About shows the address you actually use (#274).** Instance URLs listed only `http://localhost:<port>/`, which behind a reverse proxy or a Docker port mapping leads nowhere. It now lists the configured public URL, then the address this browser or phone reached the server at (#273).
+- **A public URL needs a UI password (#274).** A `PICHAMBER_PUBLIC_URL` (or `serve --public-url`) whose host is not loopback means a reverse proxy publishes the server, even one bound to loopback, so `serve`, `startup enable`, `restart` and the server itself now refuse it without a UI password, as they do for a LAN bind. Set `PICHAMBER_ALLOW_UNAUTHENTICATED_LAN=true` only if the proxy authenticates users itself. The desktop app ignores the setting with a warning instead.
+- **Terminal and other WebSockets work behind a proxy that rewrites `Host` (#274).** PiChamber accepts pages and WebSockets from the configured public URL, so a proxy that sends the upstream address as `Host` (and no `X-Forwarded-Host`) no longer gets `Invalid origin`. Passkeys still need the public hostname in `Host` or `X-Forwarded-Host`, because they are tied to the host the request names. Requests to the public URL are not locked out while a managed tunnel is active either.
+- **Docker no longer offers its container address to phones (#274).** Inside a container the interface address (such as `172.17.0.2:3000`) is the container's own, so pairing links, the address refresh and `pichamber pair` leave it out (unless a browser opened PiChamber at it), and Remote access says Local network is Not detected and points to `PICHAMBER_PUBLIC_URL`. Paired phones and desktop hosts also keep the address they connected through when they refresh their saved addresses, and learn an https public URL; the desktop app saves one only after it answers.
+- **The reverse proxy guide's Nginx sample works (#274).** It set headers inside each location, which made Nginx drop `Host` and `X-Forwarded-*` there, so the terminal and dictation failed with `Invalid origin`; the server browser and previews had no WebSocket upgrade at all. The sample now sets every header once, with `$http_host` so a non-default port survives, and the guide covers `PICHAMBER_PUBLIC_URL`. `serve` and `status` print the public URL.
+
 ## [1.0.8-rc.7] - 2026-11-27
 
 The seventh 1.0.8 candidate lets phones pair with a server behind a reverse proxy, such as PiChamber in Docker behind a TLS proxy.

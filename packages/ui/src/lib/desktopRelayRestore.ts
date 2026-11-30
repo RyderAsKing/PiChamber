@@ -28,11 +28,12 @@ let candidateRefreshInFlight = false;
 
 /**
  * Background candidate refresh for a relay-connected desktop host: ask the
- * server (over the live authenticated transport) for its CURRENT LAN addresses,
- * update the stored host's direct `apiUrl` if it moved (pairing-time addresses
- * go stale when DHCP reassigns the host machine's IP), then probe the fresh
- * address — identity-gated by the host's pinned relay serverId — and hot-switch
- * relay → direct when it is reachable. The runtime key stays `host:<id>`, so the
+ * server (over the live authenticated transport) for its CURRENT direct
+ * addresses, probe them in order — identity-gated by the host's pinned relay
+ * serverId — and save and hot-switch relay → direct to the first that answers.
+ * When none answers, a moved LAN address is still saved (pairing-time
+ * addresses go stale when DHCP reassigns the host machine's IP), but an
+ * unverified https one never is. The runtime key stays `host:<id>`, so the
  * swap is a transport change, not an instance switch.
  *
  * This rewrites only the direct address of an ALREADY-TRUSTED host, learned from
@@ -67,7 +68,9 @@ export const refreshDesktopHostCandidates = async (hostId: string): Promise<void
     for (const entry of reported) {
       if (!entry || typeof entry !== 'object') continue;
       const record = entry as Record<string, unknown>;
-      if ((record.type !== 'lan' && record.type !== 'tailscale') || typeof record.url !== 'string') continue;
+      // `tunnel` is an https direct address such as the server's public URL;
+      // it counts as direct, as on mobile.
+      if ((record.type !== 'lan' && record.type !== 'tunnel' && record.type !== 'tailscale') || typeof record.url !== 'string') continue;
       const url = normalizeHostUrl(record.url);
       // Tailscale URLs are https and survive DHCP churn like tunnel
       // hostnames, but unlike those the server knows them — adopt one when no
@@ -80,27 +83,47 @@ export const refreshDesktopHostCandidates = async (hostId: string): Promise<void
     const reachableUrls = lanUrls.length > 0 ? lanUrls : tailscaleUrls;
     if (reachableUrls.length === 0) return;
 
-    const nextApiUrl = currentApiUrl && reachableUrls.includes(currentApiUrl) ? currentApiUrl : reachableUrls[0];
-    if (nextApiUrl !== currentApiUrl) {
+    const saveApiUrl = async (apiUrl: string) => {
+      if (apiUrl === currentApiUrl) return;
       await desktopHostsSet({
-        hosts: config.hosts.map((entry) => (entry.id === hostId ? { ...entry, apiUrl: nextApiUrl } : entry)),
+        hosts: config.hosts.map((entry) => (entry.id === hostId ? { ...entry, apiUrl } : entry)),
         defaultHostId: config.defaultHostId,
         initialHostChoiceCompleted: config.initialHostChoiceCompleted,
       }).catch(() => undefined);
-    }
+    };
 
     // We are on the relay for this host (the refresh call itself proves the
-    // tunnel works) — if the fresh direct address answers AND proves the same
-    // server identity, hot-switch to it.
-    const probe = await desktopHostProbe(nextApiUrl, {
-      clientToken: host.clientToken || null,
-      requestHeaders: host.requestHeaders || null,
-      expectedServerId: host.serverId ?? host.relay.serverId,
-    }).catch(() => ({ status: 'unreachable' as const, latencyMs: 0 }));
-    if (probe.status === 'unreachable' || probe.status === 'wrong-service' || probe.status === 'incompatible') return;
+    // tunnel works). Try the stored address first, then the rest in the
+    // server's order; the first that answers AND proves the same server
+    // identity is saved and hot-switched to.
+    const ordered = currentApiUrl && reachableUrls.includes(currentApiUrl)
+      ? [currentApiUrl, ...reachableUrls.filter((url) => url !== currentApiUrl)]
+      : reachableUrls;
+    let verifiedUrl: string | null = null;
+    for (const url of ordered) {
+      const probe = await desktopHostProbe(url, {
+        clientToken: host.clientToken || null,
+        requestHeaders: host.requestHeaders || null,
+        expectedServerId: host.serverId ?? host.relay.serverId,
+      }).catch(() => ({ status: 'unreachable' as const, latencyMs: 0 }));
+      if (probe.status === 'unreachable' || probe.status === 'wrong-service' || probe.status === 'incompatible') continue;
+      verifiedUrl = url;
+      break;
+    }
+
+    if (!verifiedUrl) {
+      // Nothing answered (the host may be away from its network): still learn
+      // a moved LAN address so the next start tries it. Never save an
+      // unverified https one: a saved https address stops later refreshes,
+      // so a down public URL would hide a working LAN address for good.
+      const fallback = ordered[0];
+      if (fallback.startsWith('http://')) await saveApiUrl(fallback);
+      return;
+    }
+    await saveApiUrl(verifiedUrl);
     if (getRuntimeKey() !== runtimeKey) return; // user switched away meanwhile
     switchRuntimeEndpoint({
-      apiBaseUrl: nextApiUrl,
+      apiBaseUrl: verifiedUrl,
       clientToken: host.clientToken || null,
       requestHeaders: host.requestHeaders || null,
       runtimeKey,

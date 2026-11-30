@@ -38,7 +38,9 @@ import { createProjectSandboxManager } from './lib/pi/sandbox/project-sandbox-ma
 import { createTrustAskStore } from './lib/pi/sandbox/trust-ask.js';
 import {
   getUnauthenticatedLanErrorMessage,
+  getUnauthenticatedPublicUrlErrorMessage,
   isNetworkExposedBindHost,
+  isNetworkExposedPublicUrl,
   isUnsafeUnauthenticatedLanAllowed,
 } from './lib/security/bind-host.js';
 import { applyUiCorsHeaders } from './lib/server/cors.js';
@@ -150,10 +152,18 @@ export async function startWebUiServer(options = {}) {
   // keep the app from opening.
   const publicUrl = (() => {
     try {
-      if (typeof options.publicUrl !== 'string') return parsePublicUrl(process.env.PICHAMBER_PUBLIC_URL);
-      const flagValue = parsePublicUrl(options.publicUrl, { source: '--public-url' });
-      if (!flagValue) throw new PublicUrlError('--public-url needs a value, such as https://pichamber.example.com.');
-      return flagValue;
+      const value = typeof options.publicUrl !== 'string'
+        ? parsePublicUrl(process.env.PICHAMBER_PUBLIC_URL)
+        : parsePublicUrl(options.publicUrl, { source: '--public-url' });
+      if (typeof options.publicUrl === 'string' && !value) {
+        throw new PublicUrlError('--public-url needs a value, such as https://pichamber.example.com.');
+      }
+      // A proxy publishes a loopback-bound server too, so the public URL
+      // needs a UI password like a network bind does.
+      if (isNetworkExposedPublicUrl(value) && !uiPassword?.trim() && !isUnsafeUnauthenticatedLanAllowed(process.env)) {
+        throw new PublicUrlError(getUnauthenticatedPublicUrlErrorMessage());
+      }
+      return value;
     } catch (error) {
       if (process.env.PICHAMBER_RUNTIME === 'desktop' && error instanceof PublicUrlError) {
         console.warn(`[public-url] ${error.message} Ignored in the desktop app.`);
@@ -181,8 +191,8 @@ export async function startWebUiServer(options = {}) {
   });
   liveRevocation.start();
   const clientPairingRuntime = createClientPairingRuntime({ fsPromises: fs.promises, path, crypto: await import('node:crypto'), storePath: dataPath('client-pairing-sessions.json'), remoteClientAuthRuntime });
-  const tunnelAuthController = createTunnelAuth();
-  const uiAuthController = createUiAuth({ password: uiPassword, readSettingsFromDiskMigrated: async () => ({}), clientAuthController: remoteClientAuthRuntime, liveRevocation });
+  const tunnelAuthController = createTunnelAuth({ getPublicUrl: () => publicUrl });
+  const uiAuthController = createUiAuth({ password: uiPassword, getPublicUrl: () => publicUrl, clientAuthController: remoteClientAuthRuntime, liveRevocation });
   // One daemon per server profile. The supervisor is created after HTTP
   // listen so the profile key uses the bound port; routes observe it through
   // the getter and report unavailable until it exists.
@@ -230,6 +240,7 @@ export async function startWebUiServer(options = {}) {
     getPort: boundPort,
     bindHost: host,
     getTailscaleCandidate: () => tailscaleService.getPairingCandidate(),
+    advertiseInterfaces: process.env.PICHAMBER_DEPLOYMENT_KIND !== 'docker',
   });
   let stopped = false;
 
@@ -250,7 +261,7 @@ export async function startWebUiServer(options = {}) {
     if (applyUiCorsHeaders(req, res)) return res.status(204).end();
     next();
   });
-  const requestSecurity = createRequestSecurityRuntime({ readSettingsFromDiskMigrated: async () => ({}) });
+  const requestSecurity = createRequestSecurityRuntime({ getPublicUrl: () => publicUrl });
   app.use(requestSecurity.rejectCrossSiteRequests);
   app.use(compression({ filter: (req, res) => req.path === '/api/pi/events' || req.headers.accept?.includes('text/event-stream') ? false : compression.filter(req, res) }));
 

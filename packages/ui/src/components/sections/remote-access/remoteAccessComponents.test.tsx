@@ -61,6 +61,7 @@ const addDeviceStub = (overrides: Partial<AddDeviceApi> = {}): AddDeviceApi => (
   phase: 'ready',
   creating: false,
   loopbackOnly: false,
+  inContainer: false,
   pairingUrl: 'pichamber://connect?v=2&p=abc',
   pairingQrDataUrl: 'data:image/png;base64,qr',
   pairingCopied: false,
@@ -173,6 +174,17 @@ describe('AddDeviceDialog body', () => {
     );
     expect(web).toContain('Set up Tailscale');
     expect(web).not.toContain('Turn on local network');
+  });
+
+  test('in a container, web points to PICHAMBER_PUBLIC_URL instead of --lan', () => {
+    const web = renderToStaticMarkup(
+      <AddDeviceDialogBody
+        addDevice={addDeviceStub({ loopbackOnly: true, inContainer: true, pairingUrl: null, pairingQrDataUrl: null, routeChips: [] })}
+        isDesktop={false}
+      />,
+    );
+    expect(web).toContain('PICHAMBER_PUBLIC_URL');
+    expect(web).not.toContain('--lan');
   });
 });
 

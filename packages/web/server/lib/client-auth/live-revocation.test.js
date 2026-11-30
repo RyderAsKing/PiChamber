@@ -94,11 +94,10 @@ describe('live credential revocation across transports', () => {
 
     const uiAuthController = createUiAuth({
       password: 'secret',
-      readSettingsFromDiskMigrated: async () => ({}),
       clientAuthController: remoteClientAuthRuntime,
       liveRevocation,
     });
-    const security = createRequestSecurityRuntime({ readSettingsFromDiskMigrated: async () => ({}) });
+    const security = createRequestSecurityRuntime();
 
     const app = express();
     app.use(express.json({ limit: '1mb' }));
@@ -296,11 +295,10 @@ describe('live credential revocation across transports', () => {
     });
     const uiAuthController = createUiAuth({
       password: 'secret',
-      readSettingsFromDiskMigrated: async () => ({}),
       clientAuthController: remoteClientAuthRuntime,
       liveRevocation,
     });
-    const security = createRequestSecurityRuntime({ readSettingsFromDiskMigrated: async () => ({}) });
+    const security = createRequestSecurityRuntime();
     const app = express();
     app.post('/auth/url-token', (req, res) => {
       void uiAuthController.handleUrlAuthToken(req, res);
@@ -380,11 +378,10 @@ describe('live credential revocation across transports', () => {
     });
     const uiAuthController = createUiAuth({
       password: 'secret',
-      readSettingsFromDiskMigrated: async () => ({}),
       clientAuthController: remoteClientAuthRuntime,
       liveRevocation,
     });
-    const security = createRequestSecurityRuntime({ readSettingsFromDiskMigrated: async () => ({}) });
+    const security = createRequestSecurityRuntime();
     const app = express();
     app.post('/auth/url-token', (req, res) => {
       void uiAuthController.handleUrlAuthToken(req, res);
@@ -483,7 +480,6 @@ describe('live credential revocation across transports', () => {
     });
     const uiAuthController = createUiAuth({
       password: 'secret',
-      readSettingsFromDiskMigrated: async () => ({}),
       clientAuthController: remoteClientAuthRuntime,
       liveRevocation,
     });

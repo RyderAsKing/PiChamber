@@ -179,6 +179,26 @@ describe('pair public URL', () => {
     });
   });
 
+  it('in a container, pairs through the public URL only, never the container address', async () => {
+    const previous = process.env.PICHAMBER_DEPLOYMENT_KIND;
+    process.env.PICHAMBER_DEPLOYMENT_KIND = 'docker';
+    try {
+      await withTempPiChamberDataDir(async () => {
+        await withRelayEnv(undefined, async () => {
+          await withPublicUrlEnv('https://pichamber.example.com', async () => {
+            const body = JSON.parse(await captureStdout(() => runConnectUrl({ json: true, host: '0.0.0.0' })));
+            expect(body.candidates).toEqual([
+              { type: 'tunnel', url: 'https://pichamber.example.com', priority: 10 },
+            ]);
+          });
+        });
+      });
+    } finally {
+      if (typeof previous === 'string') process.env.PICHAMBER_DEPLOYMENT_KIND = previous;
+      else delete process.env.PICHAMBER_DEPLOYMENT_KIND;
+    }
+  });
+
   it('stores serve --public-url in the instance file and reuses it in pair', async () => {
     await withTempPiChamberDataDir(async () => {
       await withRelayEnv(undefined, async () => {

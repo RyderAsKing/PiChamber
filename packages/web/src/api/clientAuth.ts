@@ -95,6 +95,7 @@ export const createWebClientAuthAPI = (): ClientAuthAPI => ({
       ...(tailscale ? { tailscale } : {}),
       publicUrl: typeof payload.publicUrl === 'string' && payload.publicUrl ? payload.publicUrl : null,
       requestUrl: typeof payload.requestUrl === 'string' && payload.requestUrl ? payload.requestUrl : null,
+      ...(payload.inContainer === true ? { inContainer: true } : {}),
     };
   },
 

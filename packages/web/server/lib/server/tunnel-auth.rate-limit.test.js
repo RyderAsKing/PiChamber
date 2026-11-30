@@ -162,3 +162,15 @@ describe('connect rate limit socket bucket (F1)', () => {
     expect(locked).toMatchObject({ ok: false, reason: 'rate-limited' });
   });
 });
+
+describe('request scope with a configured public URL', () => {
+  const scopeReq = (host) => ({ headers: { host }, hostname: host.replace(/:\d+$/, ''), socket: { remoteAddress: '127.0.0.1' } });
+
+  it('treats the public URL host as local while a managed tunnel is active', () => {
+    const tunnel = createTunnelAuth({ getPublicUrl: () => 'https://pichamber.example.com' });
+    tunnel.setActiveTunnel({ tunnelId: 't1', publicUrl: 'https://tunnel.example.net', mode: 'managed' });
+    expect(tunnel.classifyRequestScope(scopeReq('tunnel.example.net'))).toBe('tunnel');
+    expect(tunnel.classifyRequestScope(scopeReq('pichamber.example.com'))).toBe('local');
+    expect(tunnel.classifyRequestScope(scopeReq('other.example.org'))).toBe('unknown-public');
+  });
+});

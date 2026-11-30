@@ -17,8 +17,9 @@ authentication.
 
 - `GET /api/pi/events` is the authenticated Server-Sent Events stream. Disable
   buffering and compression for this route.
-- `/api/terminal/ws` is the authenticated terminal WebSocket.
-- `/api/stt/ws` is the authenticated dictation WebSocket.
+- `/api/terminal/ws`, `/api/stt/ws`, and `/api/server-browser/ws` are the
+  authenticated terminal, dictation, and server browser WebSockets. Previews
+  of your dev servers also open WebSockets under `/api/preview/proxy/`.
 - `/api/pi/*`, `/api/git/*`, `/api/fs/*`, and other API paths need normal
   authenticated proxying and a request body limit large enough for attachments.
 - Long-lived API and WebSocket requests need a read timeout of at least one hour.
@@ -29,7 +30,9 @@ short-lived `oc_url_token` when a transport cannot send an authorization header.
 ## General rules
 
 - Use HTTP/1.1 for WebSocket locations.
-- Forward `Host`, `X-Forwarded-For`, and `X-Forwarded-Proto`.
+- Forward `Host`, `X-Forwarded-Host`, `X-Forwarded-For`, and
+  `X-Forwarded-Proto`. Passkeys need the public hostname in `Host` or
+  `X-Forwarded-Host`.
 - Disable buffering for the Pi event stream.
 - Disable compression for the event stream. Compress ordinary responses in one
   layer only.
@@ -39,45 +42,35 @@ short-lived `oc_url_token` when a transport cannot send an authorization header.
 
 ## Nginx
 
+Put the `map` in the `http` block and the rest in the `server` block for your
+PiChamber hostname:
+
+```nginx
+map $http_upgrade $connection_upgrade {
+    default upgrade;
+    ''      close;
+}
+```
+
 ```nginx
 client_max_body_size 50M;
 proxy_http_version 1.1;
-proxy_set_header Host $host;
+proxy_set_header Host $http_host;
 proxy_set_header X-Real-IP $remote_addr;
 proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
 proxy_set_header X-Forwarded-Proto $scheme;
-proxy_set_header X-Forwarded-Host $host;
+proxy_set_header X-Forwarded-Host $http_host;
+# Every WebSocket route: terminal, dictation, server browser, and previews.
+proxy_set_header Upgrade $http_upgrade;
+proxy_set_header Connection $connection_upgrade;
 
 location = /api/pi/events {
     proxy_pass http://127.0.0.1:3000;
-    proxy_set_header Connection "";
-    proxy_set_header Accept "text/event-stream";
-    proxy_set_header Cache-Control "no-cache";
     proxy_buffering off;
     proxy_cache off;
     gzip off;
     add_header X-Accel-Buffering "no" always;
     add_header Cache-Control "no-cache, no-transform" always;
-    proxy_read_timeout 3600s;
-    proxy_send_timeout 3600s;
-}
-
-location = /api/terminal/ws {
-    proxy_pass http://127.0.0.1:3000;
-    proxy_set_header Upgrade $http_upgrade;
-    proxy_set_header Connection "upgrade";
-    proxy_buffering off;
-    proxy_cache off;
-    proxy_read_timeout 3600s;
-    proxy_send_timeout 3600s;
-}
-
-location = /api/stt/ws {
-    proxy_pass http://127.0.0.1:3000;
-    proxy_set_header Upgrade $http_upgrade;
-    proxy_set_header Connection "upgrade";
-    proxy_buffering off;
-    proxy_cache off;
     proxy_read_timeout 3600s;
     proxy_send_timeout 3600s;
 }
@@ -93,9 +86,14 @@ location / {
 }
 ```
 
+Keep every `proxy_set_header` line at the `server` level. Nginx drops all of
+them in a `location` that sets even one of its own, and without `Host` and
+`X-Forwarded-*` PiChamber refuses the terminal and other WebSockets with
+`Invalid origin`.
+
 For Nginx Proxy Manager, enable **Websockets Support** for the host and add the
-three route-specific locations in the Advanced configuration. Keep the same
-body limit, forwarded headers, buffering, and timeout values.
+`/api/pi/events` location in the Advanced configuration. Keep the same body
+limit, buffering, and timeout values.
 
 ## Caddy
 
@@ -126,6 +124,14 @@ A normal Cloudflare Tunnel can carry the authenticated HTTP, SSE, and
 WebSocket routes above. Use a managed tunnel or another proxy for a
 persistent server. (PiChamber's built-in ephemeral quick tunnels were
 removed because their URL changed on every restart.)
+
+## Pair phones
+
+Set `PICHAMBER_PUBLIC_URL` (or `pichamber serve --public-url`) to the address
+the proxy serves PiChamber at, such as `https://pichamber.example.com`.
+Add a device then puts it first in the QR code, paired phones keep it, and
+PiChamber accepts pages from it even if the proxy rewrites `Host`. It must be
+the site root: PiChamber does not run under a path such as `/pichamber`.
 
 ## Check the result
 

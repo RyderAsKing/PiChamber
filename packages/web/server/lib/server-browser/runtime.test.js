@@ -16,7 +16,7 @@ describe('server browser WebSocket upgrade', () => {
       upgradedOrigins.push(req.headers.origin);
       return undefined;
     };
-    const security = createRequestSecurityRuntime({ readSettingsFromDiskMigrated: async () => ({}) });
+    const security = createRequestSecurityRuntime();
     const rejections = [];
     const server = new EventEmitter();
     const runtime = createServerBrowserRuntime({

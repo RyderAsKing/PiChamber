@@ -18,7 +18,17 @@ export const listLanIPv4Addresses = (networkInterfaces = os.networkInterfaces())
 
 const formatHostForUrl = (host) => (host.includes(':') ? `[${host}]` : host);
 
-export const createPairingTransportResolvers = ({ getPort, bindHost, networkInterfaces, getTailscaleCandidate = () => null } = {}) => {
+// `advertiseInterfaces: false` (Docker) lists no interface addresses: inside a
+// container they are the container's own, which other devices cannot reach,
+// and the port is the unmapped one. The public URL or the address the browser
+// used takes their place.
+export const createPairingTransportResolvers = ({
+  getPort,
+  bindHost,
+  networkInterfaces,
+  getTailscaleCandidate = () => null,
+  advertiseInterfaces = true,
+} = {}) => {
   const localUrl = () => {
     const port = getPort();
     return Number.isInteger(port) && port > 0 ? `http://127.0.0.1:${port}` : null;
@@ -26,6 +36,7 @@ export const createPairingTransportResolvers = ({ getPort, bindHost, networkInte
 
   const lanUrls = () => {
     const port = getPort();
+    if (!advertiseInterfaces) return [];
     if (!Number.isInteger(port) || port <= 0 || !isNetworkExposedBindHost(bindHost)) return [];
     return listLanIPv4Addresses(networkInterfaces).map((ip) => `http://${formatHostForUrl(ip)}:${port}`);
   };
@@ -46,6 +57,9 @@ export const createPairingTransportResolvers = ({ getPort, bindHost, networkInte
         lan: lanUrls()[0] ?? null,
         relayAvailable: false,
         tailscale,
+        // Tells the UI why `lan` is null in Docker, so it can point to
+        // PICHAMBER_PUBLIC_URL instead of --lan.
+        ...(advertiseInterfaces ? {} : { inContainer: true }),
       };
     },
     getDirectCandidateUrls: () => lanUrls(),

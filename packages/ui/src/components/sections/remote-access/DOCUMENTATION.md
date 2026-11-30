@@ -6,7 +6,10 @@
   Devices with access, Security (desktop password or web password state),
   passkeys, and the Add-a-device dialog.
 - `LocalNetworkRouteRow.tsx`: desktop LAN toggle (local origin) or web
-  read-only LAN status from pairing transports.
+  read-only LAN status from pairing transports. When the server reports
+  `inContainer` (Docker lists no interface address), it says Not detected
+  and points to `PICHAMBER_PUBLIC_URL` instead of `--lan`, or Not used once a
+  public URL is set; the Add a device callout does the same.
 - `PublicUrlRouteRow.tsx`: read-only Public address row, shown only while
   the server reports a configured `publicUrl` (any runtime).
 - `usePairingTransportsState.ts`: the page's single read of pairing

@@ -77,6 +77,25 @@ const WebLocalNetworkRouteRow: React.FC<{ state: PairingTransportsState }> = ({ 
     );
   }
 
+  if (!transports.lan && transports.inContainer) {
+    return (
+      <RouteRow
+        id="remote-access-lan-row"
+        icon="home"
+        title={'Local network'}
+        pill={<RouteStatusPill tone="neutral">{transports.publicUrl ? 'Not used' : 'Not detected'}</RouteStatusPill>}
+        description={'Phones and computers on your Wi-Fi reach this server directly.'}
+        settingsItem="remote-access.lan"
+      >
+        <p className="typography-meta text-muted-foreground text-pretty">
+          {transports.publicUrl
+            ? 'PiChamber runs in a container, so devices connect through the public address.'
+            : "PiChamber runs in a container and can't see the address your network uses. Set PICHAMBER_PUBLIC_URL to the address other devices use, such as http://192.168.1.10:32145, then restart it."}
+        </p>
+      </RouteRow>
+    );
+  }
+
   if (!transports.lan) {
     return (
       <RouteRow
