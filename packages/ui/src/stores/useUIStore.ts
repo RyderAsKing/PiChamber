@@ -38,6 +38,9 @@ import {
   BROWSER_TAB_DEDUPE_KEY,
   BROWSER_TAB_ID,
   updateBrowserTabPages,
+  buildContextPanelTabID,
+  AGENTS_PANEL_RAIL_ID,
+  LEGACY_AGENTS_MODE,
 } from './ui/contextPanel';
 import {
   activateBrowserPage,
@@ -107,6 +110,8 @@ interface UIStore {
   hasManuallyResizedLeftSidebar: boolean;
   contextPanelByDirectory: Record<string, ContextPanelDirectoryState>;
   contextRailOrder: string[];
+  /** Panel rail ids the user hid from the rail; the Extensions panel still lists them. */
+  contextRailHidden: string[];
   contextEditorTreeVisible: boolean;
   /**
    * A folder the Files tree should show: set by the open file's path bar,
@@ -237,12 +242,21 @@ interface UIStore {
   setSidebarOpen: (open: boolean) => void;
   setSidebarWidth: (width: number) => void;
   setContextRailOrder: (order: string[]) => void;
+  setContextRailPanelHidden: (railId: string, hidden: boolean) => void;
   toggleContextEditorTree: () => void;
   revealInFileTree: (path: string) => void;
   clearFileTreeReveal: () => void;
   setContextEditorTreeWidth: (width: number) => void;
   setGitHubSelectedRepo: (directory: string, repoRef: string | null) => void;
   openContextSurface: (directory: string, mode: ContextPanelMode) => void;
+  /**
+   * Rail entry point for a panel (`ext:<id>`, `plugin:<id>/<id>`): shows its
+   * tab, or closes the panel when that tab is already showing (unless
+   * `toggle` is false, as when the chat opens it).
+   */
+  openContextRailPanel: (directory: string, railId: string, label: string, options?: { toggle?: boolean }) => void;
+  /** Closes a rail panel's tab in one folder (Close on a panel this session does not run). */
+  closeContextRailPanel: (directory: string, railId: string) => void;
   openContextPanelTab: (directory: string, tab: ContextPanelTabDescriptor) => void;
   openContextDiff: (directory: string, filePath: string, staged?: boolean, scope?: PendingDiffScope | null) => void;
   openContextFile: (directory: string, filePath: string) => void;
@@ -423,6 +437,7 @@ export const useUIStore = create<UIStore>()(
         browserRoutePreference: null,
         chatLinkTarget: 'system',
         contextRailOrder: [],
+        contextRailHidden: [],
         contextEditorTreeVisible: true,
         fileTreeReveal: null,
         gitReturnToFile: null,
@@ -575,6 +590,25 @@ export const useUIStore = create<UIStore>()(
           set({ contextRailOrder: sanitized });
         },
 
+        setContextRailPanelHidden: (railId, hidden) => {
+          set((state) => {
+            const has = state.contextRailHidden.includes(railId);
+            if (has === hidden) return state;
+            return {
+              contextRailHidden: hidden
+                ? [...state.contextRailHidden, railId].slice(-200)
+                : state.contextRailHidden.filter((id) => id !== railId),
+            };
+          });
+          if (!hidden) return;
+          // An open tab keeps its rail item, so hiding closes the panel's
+          // tabs; otherwise Hide would change nothing the user can see.
+          const tabId = buildContextPanelTabID('extension-panel', railId);
+          for (const [directory, panelState] of Object.entries(get().contextPanelByDirectory)) {
+            if (panelState?.tabs.some((tab) => tab.id === tabId)) get().closeContextPanelTab(directory, tabId);
+          }
+        },
+
         toggleContextEditorTree: () => {
           set((state) => ({ contextEditorTreeVisible: !state.contextEditorTreeVisible }));
         },
@@ -657,6 +691,28 @@ export const useUIStore = create<UIStore>()(
           }
 
           state.openContextPanelTab(normalizedDirectory, { mode: requestedMode });
+        },
+
+        openContextRailPanel: (directory, railId, label, options) => {
+          const normalizedDirectory = normalizeDirectoryPathKey((directory || '').trim());
+          if (!normalizedDirectory || !railId) return;
+          const state = get();
+          const panelState = state.contextPanelByDirectory[normalizedDirectory];
+          const tabId = buildContextPanelTabID('extension-panel', railId);
+          if (options?.toggle !== false && panelState?.isOpen && panelState.activeTabId === tabId) {
+            state.closeContextPanel(normalizedDirectory);
+            return;
+          }
+          state.openContextPanelTab(normalizedDirectory, { mode: 'extension-panel', targetPath: railId, label });
+        },
+
+        closeContextRailPanel: (directory, railId) => {
+          const normalizedDirectory = normalizeDirectoryPathKey((directory || '').trim());
+          if (!normalizedDirectory || !railId) return;
+          const tabId = buildContextPanelTabID('extension-panel', railId);
+          if (get().contextPanelByDirectory[normalizedDirectory]?.tabs.some((tab) => tab.id === tabId)) {
+            get().closeContextPanelTab(normalizedDirectory, tabId);
+          }
         },
 
         openContextPanelTab: (directory, tab) => {
@@ -1684,12 +1740,21 @@ export const useUIStore = create<UIStore>()(
       {
         name: 'ui-store',
         storage: createDeferredSafeJSONStorage(),
-        version: 21,
+        version: 22,
         migrate: (persistedState, version) => {
           if (!persistedState || typeof persistedState !== 'object') {
             return persistedState;
           }
           const state = persistedState as Record<string, unknown>;
+
+          // v21 -> v22: the Agents surface is the Sub-agents plugin's panel,
+          // opened through the generic `extension-panel` mode.
+          if (version < 22) {
+            state.contextPanelByDirectory = sanitizeContextPanelByDirectory(state.contextPanelByDirectory);
+            if (Array.isArray(state.contextRailOrder)) {
+              state.contextRailOrder = (state.contextRailOrder as unknown[]).map((id) => (id === LEGACY_AGENTS_MODE ? AGENTS_PANEL_RAIL_ID : id));
+            }
+          }
 
           // v20 -> v21: diff line wrap is now a persisted default
           // (wrapLinesByDefault) plus a session-only override. Drop any
@@ -1930,6 +1995,10 @@ export const useUIStore = create<UIStore>()(
             ? (state.contextRailOrder as unknown[]).filter((id): id is string => typeof id === 'string' && id.trim() !== '' && id !== 'pr' && id !== 'diff' && id !== 'chat' && id !== 'notes')
             : [];
 
+          state.contextRailHidden = Array.isArray(state.contextRailHidden)
+            ? (state.contextRailHidden as unknown[]).filter((id): id is string => typeof id === 'string' && id.trim() !== '').slice(-200)
+            : [];
+
           return state;
         },
         partialize: (state) => ({
@@ -1940,6 +2009,7 @@ export const useUIStore = create<UIStore>()(
           browserRoutePreference: state.browserRoutePreference,
           chatLinkTarget: state.chatLinkTarget,
           contextRailOrder: state.contextRailOrder,
+          contextRailHidden: state.contextRailHidden,
           contextEditorTreeVisible: state.contextEditorTreeVisible,
           contextEditorTreeWidth: state.contextEditorTreeWidth,
           githubSelectedRepoByDirectory: state.githubSelectedRepoByDirectory,

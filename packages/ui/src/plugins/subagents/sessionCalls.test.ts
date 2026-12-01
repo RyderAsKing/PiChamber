@@ -52,11 +52,13 @@ describe('sessionHasSubagentCall', () => {
       toolCallId: 't2', partId: 'p-agent', messageId: 'm1', name: 'subagent', state: 'running',
       input: { agent: 'scout', task: 'Map the billing module' },
     })).state;
-    expect(has(state)).toBe(true);
+    // Whose call it is shows with its first update.
+    expect(has(state)).toBe(false);
     state = applyPiEvent(state, event('session.tool.update', 5, {
       toolCallId: 't2', partId: 'p-agent', messageId: 'm1', name: 'subagent', state: 'running',
-      metadata: { mode: 'single', results: [{ agent: 'scout', task: 'Map the billing module', status: 'running' }] },
+      metadata: { pichamberPlugin: 'subagents', mode: 'single', agentScope: 'user', results: [{ agent: 'scout', task: 'Map the billing module', status: 'running' }] },
     })).state;
+    expect(has(state)).toBe(true);
     state = applyPiEvent(state, event('session.tool.end', 6, {
       toolCallId: 't2', partId: 'p-agent', messageId: 'm1', name: 'subagent', state: 'completed', endedAt: 2_000,
     })).state;
@@ -72,9 +74,26 @@ describe('sessionHasSubagentCall', () => {
         parts: [{
           id: 'p-agent', index: 0, type: 'tool', toolCallId: 't2', name: 'subagent', state: 'completed',
           input: { agent: 'scout', task: 'Map the billing module' },
+          metadata: { pichamberPlugin: 'subagents', mode: 'single', agentScope: 'user', results: [{ agent: 'scout', task: 'Map the billing module', status: 'done' }] },
         }],
       }],
-    } as Parameters<typeof hydrateSessionFromDetail>[0]);
+    } as unknown as Parameters<typeof hydrateSessionFromDetail>[0]);
     expect(sessionHasSubagentCall(session)).toBe(true);
+  });
+
+  test('ignores another extension\'s subagent calls', () => {
+    const { session } = hydrateSessionFromDetail({
+      session: { id: SESSION, directory: '/work' },
+      lastSequence: 9,
+      messages: [{
+        message: { id: 'm1', role: 'assistant', createdAt: 1_000, text: '', parentId: 'u1' },
+        parts: [{
+          id: 'p-agent', index: 0, type: 'tool', toolCallId: 't2', name: 'subagent', state: 'completed',
+          input: { agent: 'worker', task: 'Say hi' },
+          metadata: { mode: 'single', runId: 'r1', results: [{ agent: 'worker', task: '[prompt redacted]', exitCode: -2, detached: true }] },
+        }],
+      }],
+    } as unknown as Parameters<typeof hydrateSessionFromDetail>[0]);
+    expect(sessionHasSubagentCall(session)).toBe(false);
   });
 });

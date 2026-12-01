@@ -63,6 +63,7 @@ export const getOrCreateSession = (
     queue: { steering: 0, followUp: 0 },
     extensionStatuses: new Map(),
     extensionControls: new Map(),
+    extensionPanels: new Map(),
     extensionWidgets: new Map(),
     extensionDialogs: [],
     extensionNotices: [],

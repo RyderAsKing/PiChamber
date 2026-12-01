@@ -1,4 +1,5 @@
 import { CowMap } from '../cow-map';
+import type { ExtensionPanel } from '../extension-blocks';
 import type {
   PiBashExecution,
   PiComposerControl,
@@ -158,6 +159,8 @@ export interface PiReducerSessionState {
   extensionStatuses: Map<string, string>;
   /** Composer controls extensions declared (`pichamber.control`). Id → control; absent means none. */
   extensionControls?: Map<string, PiComposerControl>;
+  /** Rail panels extensions declared (`pichamber.panel`), parsed. Id → panel; absent means none. Replaced copy-on-write. */
+  extensionPanels?: Map<string, ExtensionPanel>;
   /** Live extension widgets (`ctx.ui.setWidget`). Key → lines + placement. */
   extensionWidgets: Map<string, { lines: string[]; placement: 'aboveEditor' | 'belowEditor' }>;
   /** Blocking extension dialogs awaiting a user answer, in arrival order. */

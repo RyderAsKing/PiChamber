@@ -9,6 +9,7 @@ import {
 } from '../extension-protocol.js';
 import { handleBrowserArguments, isHttpUrl } from '../../open-url/browser-handler.mjs';
 import { createComposerControls, parseComposerControl } from './extension-controls.js';
+import { createExtensionPanels } from './extension-panels.js';
 import { resolveExtensionName } from './extension-name.js';
 import { createExtensionTheme } from './extension-theme.js';
 import { PICHAMBER_API } from './pichamber-api.js';
@@ -66,6 +67,8 @@ export const createExtensionBridge = ({
   customHost,
   // The `ctx.mode` new bindings report (extension-ui-mode.js).
   resolveExtensionMode = () => 'tui',
+  // Clock and timers for panel coalescing and the stale grace (tests inject them).
+  panelTimers,
 }) => {
   const extensionStatusesBySession = new Map();
   const extensionWidgetsBySession = new Map();
@@ -84,6 +87,11 @@ export const createExtensionBridge = ({
   // Composer controls extensions declare with `pichamber.control` (extension-controls.js).
   const composerControls = createComposerControls({
     publish: (sessionId, payload) => publishForSession('extension.control', payload, sessionId),
+  });
+  // Rail panels extensions declare with `pichamber.panel` (extension-panels.js).
+  const extensionPanels = createExtensionPanels({
+    publish: (sessionId, payload) => publishForSession('extension.panel', payload, sessionId),
+    ...panelTimers,
   });
 
   const cancelPendingExtensionDialogs = (sessionId, reason = 'aborted') => {
@@ -262,6 +270,11 @@ export const createExtensionBridge = ({
     extensionDraftBySession.delete(sessionId);
     extensionDraftTrackedSessions.delete(sessionId);
     composerControls.clear(sessionId);
+    // A reload or runtime recreation keeps panels, marked stale, so an open
+    // panel does not flash closed; `extensionSessionStarted` gives the new
+    // runtime 3 seconds to declare them again. Anything else ends them.
+    if (reason === 'reload' || reason === 'recreate') extensionPanels.markStale(sessionId);
+    else extensionPanels.clear(sessionId);
     cancelPendingExtensionDialogs(sessionId, 'session-closed');
   };
 
@@ -280,8 +293,11 @@ export const createExtensionBridge = ({
       ...extensionDraftBySession.keys(),
       ...extensionDraftTrackedSessions.keys(),
       ...composerControls.sessionIds(),
+      ...extensionPanels.sessionIds(),
     ]);
-    for (const id of sessionIds) clearOneExtensionState(id);
+    // `recreate` (every runtime disposed to be created again) keeps panels
+    // stale; a daemon stop drops them.
+    for (const id of sessionIds) clearOneExtensionState(id, reason === 'recreate' ? 'recreate' : undefined);
     cancelPendingExtensionDialogs(undefined, 'daemon-stopped');
   };
 
@@ -430,9 +446,15 @@ export const createExtensionBridge = ({
       // A control in the composer; `{ id, remove: true }` takes it away.
       control: async (control) => {
         if (!parseComposerControl(control)) {
-          throw new TypeError('pichamber.control needs a valid control: an id, a kind (toggle, cycle or action), a label and a command.');
+          throw new TypeError('pichamber.control needs a valid control: an id, a kind (toggle, cycle, action or menu), a label, and a command (for a menu, one per item).');
         }
         composerControls.set(sessionId, control);
+      },
+      // A panel on the rail. Given top-level fields replace, missing ones
+      // stay; `{ id, remove: true }` takes it away.
+      panel: async (panel) => {
+        const result = extensionPanels.set(sessionId, panel);
+        if (result.error) throw new TypeError(`pichamber.panel: ${result.error}.`);
       },
     };
 
@@ -663,6 +685,9 @@ export const createExtensionBridge = ({
       await session.reload();
     } finally {
       if (providerObserver) providerObserver.suppress = false;
+      // `session_start` ran inside reload(); a failed reload starts the
+      // grace too, so stale panels never outlive it.
+      extensionPanels.sessionStarted(session.sessionId);
     }
     publishCatalogChange(session.sessionId, { providers: true, resources: true, commands: true });
   };
@@ -833,9 +858,11 @@ export const createExtensionBridge = ({
     const draftTracked = extensionDraftTrackedSessions.has(sessionId);
     const surfaces = customHost?.snapshot(sessionId);
     const controls = composerControls.snapshot(sessionId);
+    const panels = extensionPanels.snapshot(sessionId);
     return {
       ...(statuses?.size ? { statuses: [...statuses.entries()].map(([key, text]) => ({ key, text })) } : {}),
       ...(controls ? { controls } : {}),
+      ...(panels ? { panels } : {}),
       ...(widgets?.size ? { widgets: [...widgets.entries()].map(([key, widget]) => ({ key, ...widget })) } : {}),
       ...(dialogs.length ? { dialogs } : {}),
       ...(title ? { title } : {}),
@@ -855,5 +882,12 @@ export const createExtensionBridge = ({
     resolveExtensionDialog,
     updateExtensionDraft,
     resolveComposerControl: composerControls.resolve,
+    // A new runtime's `session_start` has run (`createRuntime`'s
+    // `afterSessionStart` hook).
+    extensionSessionStarted: extensionPanels.sessionStarted,
+    // After a recreation, drop stale panels of sessions that did not come back.
+    removeStaleExtensionPanels: extensionPanels.removeStaleWhere,
+    // A draft dies with a recreation: its panels end at once (marked draft).
+    clearExtensionPanels: extensionPanels.clear,
   };
 };

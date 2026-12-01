@@ -10,7 +10,7 @@ import type { PiModelRef, PiThinkingLevel } from '@/lib/pi/types';
 import { getRuntimeKey } from '@/lib/runtime-switch';
 import { useConfigStore } from '@/stores/useConfigStore';
 import type { NewSessionDraftState } from '@/sync/session-ui-types';
-import type { ControlValue } from './extensionControls';
+import { controlHasValue, type ControlValue } from './extensionControls';
 import { rememberControls } from './rememberedControls';
 
 /**
@@ -299,7 +299,7 @@ const unchoose = (draftId: string, id: string) => {
   const values = { ...chosen.values };
   const entry = get().entry;
   const reported = entry?.draftId === draftId ? entry.controls?.find((candidate) => candidate.id === id) : undefined;
-  if (reported && reported.kind !== 'action') values[id] = reported.value;
+  if (reported && controlHasValue(reported)) values[id] = reported.value;
   else delete values[id];
   chosen = { draftId, values };
 };
@@ -377,7 +377,7 @@ const restoreChosenPicks = (draftId: string, controls: readonly PiComposerContro
   for (const [id, value] of Object.entries(chosenFor(draftId))) {
     if (id in values) continue;
     const control = controls.find((candidate) => candidate.id === id);
-    if (!control || control.kind === 'action' || control.value === value) continue;
+    if (!control || !controlHasValue(control) || control.value === value) continue;
     values[id] = { value };
     changed = true;
   }
@@ -403,7 +403,7 @@ const followRuntimeControls = (
     if (id in picks) continue;
     const before = previous.some((candidate) => candidate.id === id);
     const control = controls.find((candidate) => candidate.id === id);
-    if (!control || control.kind === 'action') {
+    if (!control || !controlHasValue(control)) {
       if (before) {
         next = { ...(next ?? values) };
         delete next[id];
@@ -446,7 +446,7 @@ const drainPicks = async (): Promise<void> => {
     const { draftId, sessionId } = entry;
     const control = (entry.controls ?? []).find((candidate) => candidate.id === id);
     // Gone from this folder's extensions, or already what was asked for.
-    if (!control || (control.kind !== 'action' && control.value === pick.value)) {
+    if (!control || (controlHasValue(control) && control.value === pick.value)) {
       dropPick(draftId, id, pick);
       continue;
     }
@@ -460,15 +460,15 @@ const drainPicks = async (): Promise<void> => {
         { sessionId, id, ...(pick.value !== undefined ? { value: pick.value } : {}), clientId: getTabClientId() },
         { directory: entry.directory, runtimeKey: entry.runtimeKey },
       );
-      if (ran && control.kind !== 'action') continue;
-      if (!ran && control.kind !== 'action') {
+      if (ran && controlHasValue(control)) continue;
+      if (!ran && controlHasValue(control)) {
         const now = get().entry;
         const reported = now?.sessionId === sessionId
           ? (now.controls ?? []).find((candidate) => candidate.id === id)
           : undefined;
         // Not run, yet the runtime shows another value: the draft session
         // is gone on the daemon.
-        if (reported && reported.kind !== 'action' && reported.value !== pick.value) {
+        if (reported && controlHasValue(reported) && reported.value !== pick.value) {
           restartGoneDraft(sessionId);
           return;
         }
@@ -492,7 +492,7 @@ const settlePicks = (controls: readonly PiComposerControl[]) => {
   for (const [id, pick] of Object.entries(picks.values)) {
     if (!pick.sentAt) continue;
     const control = controls.find((candidate) => candidate.id === id);
-    if (!control || (control.kind !== 'action' && control.value === pick.value)) dropPick(picks.draftId, id, pick);
+    if (!control || (controlHasValue(control) && control.value === pick.value)) dropPick(picks.draftId, id, pick);
   }
 };
 
@@ -504,15 +504,15 @@ const settlePicks = (controls: readonly PiComposerControl[]) => {
 export const pickDraftControl = (draftId: string, control: PiComposerControl, value: ControlValue): void => {
   const entry = get().entry;
   const live = entry?.draftId === draftId && entry.status === 'ready' ? entry : null;
-  if (control.kind === 'action' && !live) return;
+  if (!controlHasValue(control) && !live) return;
   const current = draftPicksFor(draftId);
   if (current[control.id]?.sentAt) return;
-  if (control.kind !== 'action') {
+  if (controlHasValue(control)) {
     choose(draftId, control.id, value);
     // Back to the value the live draft session reported: nothing to ask for.
     // A remembered value (before it reported) is no proof: the click is kept.
     const reported = live?.controls?.find((candidate) => candidate.id === control.id);
-    if (reported && reported.kind !== 'action' && reported.value === value) {
+    if (reported && controlHasValue(reported) && reported.value === value) {
       dropPick(draftId, control.id);
       return;
     }
@@ -579,7 +579,7 @@ export const applyDraftControlPicks = async (
   const failed: string[] = [];
   for (const [id, value] of Object.entries(wanted)) {
     const before = sessionControl(sessionId, id);
-    if (before && before.kind !== 'action' && before.value === value) continue;
+    if (before && controlHasValue(before) && before.value === value) continue;
     try {
       const { ran } = await piClient.runExtensionControl(
         { sessionId, id, ...(value !== undefined ? { value } : {}), clientId: getTabClientId() },
@@ -587,7 +587,7 @@ export const applyDraftControlPicks = async (
       );
       if (ran) continue;
       const after = sessionControl(sessionId, id);
-      if (after && after.kind !== 'action' && after.value === value) continue;
+      if (after && controlHasValue(after) && after.value === value) continue;
       failed.push(id);
     } catch {
       failed.push(id);

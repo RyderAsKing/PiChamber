@@ -290,8 +290,21 @@ Choose button works, desktop only); `session-wallpaper`
 at the top, faded out above the messages, desktop only);
 `subagents-turn` (a finished scout-then-reviewer chain, a card per run);
 `subagents-run` (the reviewer's card pressed: the run on its own, in the
-Agents panel on desktop and a sheet on phones); and `subagents-panel` (the
-whole chain in the Agents panel from Open in panel, desktop only).
+Agents panel on desktop and a sheet on phones); `subagents-panel` (the
+whole chain in the Agents panel from Open in panel, desktop only). The seed's
+global `demo-crew` extension rebuilds Sub-agents with public calls only, and a
+backdated session holds one finished `crew` call:
+`extension-tool-view` (its tool view, a card per agent with Open in panel);
+`extension-panel` (the Crew panel it declares with `pichamber.panel`, opened
+from its rail item, which carries the failed run's warning dot, desktop
+only); and `extension-panel-item` (the tester's card pressed: the panel at
+that run with Run again, as a tab on desktop and a sheet on phones). The
+seed's global `demo-board` extension draws its own HTML page instead of
+blocks, and a backdated session holds one `release_board` call:
+`extension-page` (the page in the chat, seven checks with Run again on the
+two failing ones) and `extension-page-panel` (the same page filling the
+Board panel, from Open in panel, desktop only); both clear local storage
+first so earlier captures' panel tabs stay closed.
 Desktop captures report a mouse, so `hover:` styles apply; a page's
 `hoverScript` returns the point to rest the pointer on before the shot. Server-route captures need Chrome on the server: under the throwaway
 `HOME`, set `PICHAMBER_BROWSER_CHROME`, and as root

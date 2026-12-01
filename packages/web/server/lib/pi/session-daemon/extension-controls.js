@@ -13,20 +13,52 @@
 //   pichamber.control(ctx, { id: 'mode', remove: true });
 //
 // Kinds: `toggle` (`value: boolean`, `command` flips it), `cycle` (`value`,
-// 2 to 12 `options`, each with its own command), `action` (`command` only).
+// 2 to 12 `options`, each with its own command), `action` (`command` only),
+// `menu` (1 to 12 `items`, each with its own command, plus `separator`
+// entries; an item can be `disabled`). A menu has no value: picking an item
+// runs its command, like an action.
 
 // Command names and arguments follow the rule every extension surface shares.
 import { parseExtensionCommandText } from '../extension-commands.js';
 
 const ID_PATTERN = /^[a-z0-9][a-z0-9-]{0,39}$/;
 const ICON_PATTERN = /^[a-z0-9][a-z0-9-]{0,47}$/;
-const KINDS = new Set(['toggle', 'cycle', 'action']);
+const KINDS = new Set(['toggle', 'cycle', 'action', 'menu']);
 export const MAX_CONTROLS_PER_SESSION = 16;
 const MAX_OPTIONS = 12;
+const MAX_MENU_ITEMS = 12;
 
 const cleanText = (value, max) => (typeof value === 'string'
   ? value.replace(/[\u0000-\u001f\u007f-\u009f]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, max)
   : '');
+
+/**
+ * A menu's entries: items (`id`, `label`, `command`, optional `description`
+ * and `disabled`) and `{ separator: true }`. Separators only ever sit between
+ * items, one at a time. Null when an item is malformed, two share an id,
+ * there are more than 12 items, or none.
+ */
+const parseMenuItems = (raw) => {
+  if (!Array.isArray(raw)) return null;
+  const items = [];
+  let count = 0;
+  for (const entry of raw) {
+    if (entry?.separator === true) {
+      if (items.length > 0 && !items[items.length - 1].separator) items.push({ separator: true });
+      continue;
+    }
+    const id = typeof entry?.id === 'string' && ID_PATTERN.test(entry.id) ? entry.id : null;
+    const label = cleanText(entry?.label, 40);
+    const command = parseExtensionCommandText(entry?.command);
+    if (!id || !label || !command || items.some((item) => item.id === id)) return null;
+    count += 1;
+    if (count > MAX_MENU_ITEMS) return null;
+    const description = cleanText(entry.description, 200);
+    items.push({ id, label, command, ...(description ? { description } : {}), ...(entry.disabled === true ? { disabled: true } : {}) });
+  }
+  if (items.length > 0 && items[items.length - 1].separator) items.pop();
+  return count > 0 ? items : null;
+};
 
 /**
  * Validate one `pichamber.control` payload. Returns the control,
@@ -61,6 +93,10 @@ export const parseComposerControl = (raw) => {
     if (options.length < 2) return null;
     const value = typeof raw.value === 'string' && options.some((option) => option.value === raw.value) ? raw.value : undefined;
     return { ...common, options, ...(value !== undefined ? { value } : {}) };
+  }
+  if (raw.kind === 'menu') {
+    const items = parseMenuItems(raw.items);
+    return items ? { ...common, items } : null;
   }
   const command = parseExtensionCommandText(raw.command);
   if (!command) return null;
@@ -109,14 +145,20 @@ export const createComposerControls = ({ publish }) => {
 
   /**
    * The command a click asks for. `value` is the value the client wants:
-   * `true`/`false` for a toggle, an option value for a cycle, nothing for an
-   * action. A value the control already has needs no command (`{ command:
-   * null }`), so a repeated click cannot flip a toggle twice.
+   * `true`/`false` for a toggle, an option value for a cycle, an item id for
+   * a menu, nothing for an action. A value the control already has needs no
+   * command (`{ command: null }`), so a repeated click cannot flip a toggle
+   * twice; neither does a menu item the extension has since disabled.
    */
   const resolve = (sessionId, id, value) => {
     const control = bySession.get(sessionId)?.get(id);
     if (!control) return { error: 'CONTROL_NOT_FOUND' };
     if (control.kind === 'action') return { control, command: control.command };
+    if (control.kind === 'menu') {
+      const item = control.items.find((candidate) => !candidate.separator && candidate.id === value);
+      if (!item) return { error: 'INVALID_ARGUMENT' };
+      return { control, command: item.disabled ? null : item.command };
+    }
     if (control.kind === 'toggle') {
       if (typeof value !== 'boolean') return { error: 'INVALID_ARGUMENT' };
       return { control, command: value === control.value ? null : control.command };

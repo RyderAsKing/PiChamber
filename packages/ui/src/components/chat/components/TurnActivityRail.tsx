@@ -171,9 +171,12 @@ const TurnActivityRail: React.FC<{
     activeStreamingMessageId?: string | null;
     activeStreamingPhase?: StreamPhase | null;
     onContentChange?: (reason?: ContentChangeReason) => void;
+    /** The turn draws its text between tool calls beside its artifacts; the rail keeps the calls only. */
+    hideText?: boolean;
 }> = ({
     turn,
     notices = EMPTY_RAIL_NOTICES,
+    hideText = false,
     isExpanded,
     isLiveTurn,
     activeStreamingMessageId,
@@ -294,6 +297,7 @@ const TurnActivityRail: React.FC<{
         }
 
         if (activity.kind === 'justification') {
+            if (hideText) return null;
             return (
                 <AssistantTextPart
                     key={activity.id}
@@ -328,6 +332,7 @@ const TurnActivityRail: React.FC<{
         effectiveExpandedTools,
         handleShowPopup,
         handleToggleTool,
+        hideText,
         isLiveTurn,
         isMobile,
         notifyContentChange,

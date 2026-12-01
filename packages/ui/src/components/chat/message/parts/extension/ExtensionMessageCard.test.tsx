@@ -2,6 +2,11 @@ import { describe, expect, mock, test } from 'bun:test';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 
+// Item tiles load provider logos through Vite's import.meta.glob.
+mock.module('@/hooks/useProviderLogo', () => ({
+    useProviderLogo: () => ({ src: null, onError: () => {}, hasLogo: false }),
+}));
+
 mock.module('../../../MarkdownRenderer', () => ({
     MarkdownRenderer: (props: { content?: unknown }) => {
         const text = typeof props.content === 'string' ? props.content : '';
@@ -24,6 +29,31 @@ describe('ExtensionMessageCard', () => {
         expect(markup).toContain('Indexing');
         expect(markup).toContain('20%');
         expect(markup).toContain('progressbar');
+    });
+
+    test('draws a card of blocks: its rows as a list, with their states', () => {
+        const markup = renderCard({
+            customType: 'pichamber.card',
+            data: {
+                title: 'Parallel of 2',
+                blocks: [{
+                    component: 'items',
+                    props: {
+                        layout: 'cards',
+                        items: [
+                            { id: 'a', title: 'scout', number: 1, status: { state: 'done' } },
+                            { id: 'b', title: 'reviewer', number: 2, status: { state: 'failed' } },
+                        ],
+                    },
+                }],
+            },
+        });
+        expect(markup).toContain('<h3');
+        expect(markup).toContain('Parallel of 2');
+        expect(markup).toContain('aria-label="scout, 1: Done"');
+        expect(markup).toContain('aria-label="reviewer, 2: Failed"');
+        // Rows, not cards inside the card.
+        expect(markup).not.toContain('grid-cols-[repeat(auto-fill');
     });
 
     test('renders kv rows and badges with tones', () => {

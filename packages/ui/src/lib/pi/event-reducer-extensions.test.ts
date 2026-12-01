@@ -214,7 +214,7 @@ describe("composer controls", () => {
     let state = applyPiEvent(createReducerState(), baseEvent("extension.control", 1, { control: mode("economy") })).state
     state = applyPiEvent(state, baseEvent("extension.control", 2, { control: plan })).state
     state = applyPiEvent(state, baseEvent("extension.control", 3, { control: mode("balance") })).state
-    expect(ids(state).map((control) => [control.id, control.kind === "action" ? null : control.value])).toEqual([
+    expect(ids(state).map((control) => [control.id, "value" in control ? control.value : null])).toEqual([
       ["mode", "balance"],
       ["plan", false],
     ])
@@ -231,6 +231,75 @@ describe("composer controls", () => {
     expect(ids(state).map((control) => control.id)).toEqual(["mode"])
     state = applyPiEvent(state, snapshot(4, { extensionControls: [] })).state
     expect(ids(state)).toEqual([])
+  })
+})
+
+describe("extension panels", () => {
+  const snapshot = (sequence: number, extra: Record<string, unknown>) => baseEvent("session.snapshot", sequence, {
+    snapshot: {
+      sessionId: "sess-1",
+      directory: "/work",
+      isStreaming: false,
+      lifecycle: "idle",
+      queue: { steering: 0, followUp: 0 },
+      lastSequence: sequence,
+      ...extra,
+    },
+  } as never)
+  const crew = (count: number) => ({
+    id: "crew",
+    title: "Crew",
+    count,
+    body: { blocks: [{ component: "items", props: { items: [{ id: "run-1", title: "scout" }] } }] },
+  })
+  const panels = (state: ReturnType<typeof createReducerState>) => [...(state.bySession.get("sess-1")!.extensionPanels?.values() ?? [])]
+
+  test("an event sets, replaces, and removes a panel by id", () => {
+    let state = applyPiEvent(createReducerState(), baseEvent("extension.panel", 1, { panel: crew(2) })).state
+    state = applyPiEvent(state, baseEvent("extension.panel", 2, { panel: { id: "deploys", title: "Deploys" } })).state
+    state = applyPiEvent(state, baseEvent("extension.panel", 3, { panel: crew(0) })).state
+    expect(panels(state).map((panel) => [panel.id, panel.count ?? null])).toEqual([["crew", 0], ["deploys", null]])
+    expect(panels(state)[0]?.blocks[0]).toMatchObject({ component: "items", layout: "list" })
+    state = applyPiEvent(state, baseEvent("extension.panel", 4, { id: "deploys", removed: true })).state
+    state = applyPiEvent(state, baseEvent("extension.panel", 5, { id: "never-there", removed: true })).state
+    expect(panels(state).map((panel) => panel.id)).toEqual(["crew"])
+  })
+
+  test("a header-only update keeps the blocks this client has, by reference", () => {
+    let state = applyPiEvent(createReducerState(), baseEvent("extension.panel", 1, { panel: crew(2) })).state
+    const blocks = panels(state)[0]?.blocks
+    state = applyPiEvent(state, baseEvent("extension.panel", 2, { panel: { id: "crew", title: "Crew", count: 1, attention: "warning" }, keepBody: true } as never)).state
+    expect(panels(state)[0]).toMatchObject({ count: 1, attention: "warning" })
+    expect(panels(state)[0]?.blocks).toBe(blocks)
+  })
+
+  test("an HTML panel keeps its page for keepHtml and keepBody updates", () => {
+    const page = "<p>Board</p>"
+    let state = applyPiEvent(createReducerState(), baseEvent("extension.panel", 1, { panel: { id: "board", title: "Board", body: { html: page, data: { n: 1 } } } })).state
+    expect(panels(state)[0]).toMatchObject({ html: page, data: { n: 1 }, blocks: [] })
+    state = applyPiEvent(state, baseEvent("extension.panel", 2, { panel: { id: "board", title: "Board", body: { data: { n: 2 } } }, keepHtml: true } as never)).state
+    expect(panels(state)[0]).toMatchObject({ html: page, data: { n: 2 } })
+    state = applyPiEvent(state, baseEvent("extension.panel", 3, { panel: { id: "board", title: "Board", count: 4 }, keepBody: true } as never)).state
+    expect(panels(state)[0]).toMatchObject({ html: page, data: { n: 2 }, count: 4 })
+    // Data for a page this client never got is dropped until the next snapshot.
+    state = applyPiEvent(state, baseEvent("extension.panel", 4, { panel: { id: "other", title: "Other", body: { data: 1 } }, keepHtml: true } as never)).state
+    expect(panels(state).map((panel) => panel.id)).toEqual(["board"])
+  })
+
+  test("a panel without a valid id or title is ignored", () => {
+    let state = applyPiEvent(createReducerState(), baseEvent("extension.panel", 1, { panel: { id: "Bad Id", title: "X" } })).state
+    state = applyPiEvent(state, baseEvent("extension.panel", 2, { panel: { id: "ok", title: "" } })).state
+    expect(panels(state)).toEqual([])
+  })
+
+  test("a snapshot list is the whole set, and a snapshot without one keeps the panels", () => {
+    let state = applyPiEvent(createReducerState(), baseEvent("extension.panel", 1, { panel: { id: "deploys", title: "Deploys" } })).state
+    state = applyPiEvent(state, snapshot(2, { extensionPanels: [crew(1)] })).state
+    expect(panels(state).map((panel) => panel.id)).toEqual(["crew"])
+    state = applyPiEvent(state, snapshot(3, {})).state
+    expect(panels(state).map((panel) => panel.id)).toEqual(["crew"])
+    state = applyPiEvent(state, snapshot(4, { extensionPanels: [] })).state
+    expect(panels(state)).toEqual([])
   })
 })
 

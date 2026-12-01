@@ -4,7 +4,13 @@ import { createBrowserPages, sanitizeBrowserPages, type BrowserPages } from './b
 
 export type MainTab = 'chat' | 'git' | 'diff' | 'terminal' | 'files' | 'context' | 'diagram';
 export type PendingDiffScope = 'all' | 'working' | 'staged' | 'turn' | 'branch';
-export type ContextPanelMode = 'diff' | 'file' | 'context' | 'preview' | 'browser' | 'git' | 'terminal' | 'pull-requests' | 'issues' | 'extensions' | 'agents';
+// `extension-panel` tabs show one rail panel (an extension's, or a native
+// plugin's); their `targetPath` is the rail id (`ext:<id>`, `plugin:<id>/<id>`).
+export type ContextPanelMode = 'diff' | 'file' | 'context' | 'preview' | 'browser' | 'git' | 'terminal' | 'pull-requests' | 'issues' | 'extensions' | 'extension-panel';
+
+/** Where the Sub-agents plugin's Agents panel lived before panels were generic. */
+export const LEGACY_AGENTS_MODE = 'agents';
+export const AGENTS_PANEL_RAIL_ID = 'plugin:subagents/agents';
 // Where a PiChamber browser page runs: in the server's Chrome, streamed to
 // the device, or on the device itself (a webview or iframe).
 export type BrowserRoute = 'server' | 'device';
@@ -66,7 +72,7 @@ export const CONTEXT_PANEL_SHARED_WIDTH_FALLBACK_MODES: ContextPanelMode[] = [
   'pull-requests',
   'issues',
   'extensions',
-  'agents',
+  'extension-panel',
 ];
 
 // Shared with rail/panel consumers so contextPanelByDirectory lookups agree on keys.
@@ -152,6 +158,10 @@ export const buildDefaultContextPanelTabDedupeKey = (
   }
 
   if (mode === 'preview') {
+    return targetPath || mode;
+  }
+
+  if (mode === 'extension-panel') {
     return targetPath || mode;
   }
 
@@ -266,7 +276,7 @@ export const sanitizeContextPanelTabs = (tabs: unknown): ContextPanelTab[] => {
       continue;
     }
 
-    const candidate = entry as {
+    const candidate = { ...entry } as {
       mode?: unknown;
       targetPath?: unknown;
       dedupeKey?: unknown;
@@ -280,6 +290,13 @@ export const sanitizeContextPanelTabs = (tabs: unknown): ContextPanelTab[] => {
       touchedAt?: unknown;
     };
 
+    // Agents tabs saved before panels were generic open the same panel.
+    if (candidate.mode === LEGACY_AGENTS_MODE) {
+      candidate.mode = 'extension-panel';
+      candidate.targetPath = AGENTS_PANEL_RAIL_ID;
+      candidate.dedupeKey = null;
+    }
+
     if (
       candidate.mode !== 'diff' &&
       candidate.mode !== 'file' &&
@@ -291,7 +308,7 @@ export const sanitizeContextPanelTabs = (tabs: unknown): ContextPanelTab[] => {
       candidate.mode !== 'pull-requests' &&
       candidate.mode !== 'issues' &&
       candidate.mode !== 'extensions' &&
-      candidate.mode !== 'agents'
+      candidate.mode !== 'extension-panel'
     ) {
       continue;
     }
@@ -299,6 +316,10 @@ export const sanitizeContextPanelTabs = (tabs: unknown): ContextPanelTab[] => {
     const targetPath = normalizeContextTargetPath(
       typeof candidate.targetPath === 'string' ? candidate.targetPath : null,
     );
+    // A panel tab without its rail id has nothing to show.
+    if (candidate.mode === 'extension-panel' && !targetPath) {
+      continue;
+    }
     const dedupeKey = normalizeContextPanelTabDedupeKey(
       candidate.mode,
       targetPath,
@@ -556,6 +577,11 @@ export const sanitizeContextPanelByDirectory = (
 
     let tabs = collapseDiffTabsToGit(sanitizeContextPanelTabs(candidate.tabs));
     let activeTabId = typeof candidate.activeTabId === 'string' ? candidate.activeTabId : null;
+    // An active Agents tab saved before panels were generic stays active
+    // under the panel tab's id.
+    if (activeTabId === LEGACY_AGENTS_MODE || activeTabId?.startsWith(`${LEGACY_AGENTS_MODE}:`)) {
+      activeTabId = buildContextPanelTabID('extension-panel', AGENTS_PANEL_RAIL_ID);
+    }
 
     if (
       tabs.length === 0 &&

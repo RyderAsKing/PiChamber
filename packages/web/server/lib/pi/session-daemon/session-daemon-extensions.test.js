@@ -902,10 +902,64 @@ describe('Pi session daemon extension cards and forms', () => {
   it('exposes globalThis.pichamber with every function, and keeps the released markers', () => {
     expect(Object.isFrozen(globalThis.pichamber)).toBe(true);
     expect(globalThis.pichamber.apiVersion).toBe(1);
-    expect(Object.keys(globalThis.pichamber).sort()).toEqual(['apiVersion', 'card', 'choose', 'control', 'form', 'openUrl']);
+    expect(Object.keys(globalThis.pichamber).sort()).toEqual(['apiVersion', 'card', 'choose', 'control', 'form', 'openUrl', 'panel']);
     expect(globalThis.__PICHAMBER__.version).toBe(1);
     expect(process.env.PICHAMBER).toBe('1');
   });
+
+  it('keeps pichamber.panel live: event, snapshot, merge, removal, and the reload grace', async () => {
+    const { client, session, endpoint } = await startWithExtensibleSession();
+    const ctx = { ui: session.boundBindings.uiContext };
+    const { pichamber } = globalThis;
+    const body = { blocks: [{ component: 'items', props: { items: [{ id: 'run-1', title: 'Scout', status: { label: 'working' } }] } }] };
+
+    await pichamber.panel(ctx, { id: 'crew', title: 'Crew', count: 2, body });
+    await pichamber.panel(ctx, { id: 'crew', badge: '1 working', count: 1 });
+    await pichamber.panel(ctx, { id: 'notes', title: 'Notes' });
+    const published = await client.next((message) => message.event === 'extension.panel' && message.payload?.panel?.id === 'crew');
+    expect(published.payload).toEqual({
+      sessionId: session.sessionId,
+      directory: expect.any(String),
+      panel: { id: 'crew', title: 'Crew', badge: '1 working', count: 1, body },
+    });
+    // Coalesced: the first state never went out on its own.
+    expect(client.events.filter((message) => message.event === 'extension.panel' && message.payload?.panel?.id === 'crew')).toHaveLength(1);
+    const opened = await client.request('sessions.open', { sessionId: session.sessionId });
+    expect(opened.result.extensionPanels.map((panel) => panel.id)).toEqual(['crew', 'notes']);
+    // Live only: nothing reached the session file.
+    expect(session.entries).toEqual([]);
+
+    // A page needs its HTML before data alone can update it.
+    await expect(pichamber.panel(ctx, { id: 'crew', body: { data: { n: 1 } } })).rejects.toThrow(/no `body.html`/);
+    await expect(pichamber.panel(ctx, { id: 'crew', body: { html: '<p>', blocks: [] } })).rejects.toThrow(/not both/);
+    await expect(pichamber.panel(ctx, { id: 'fresh', count: 1 })).rejects.toBeInstanceOf(TypeError);
+
+    await pichamber.panel(ctx, { id: 'notes', remove: true });
+    await expect(client.next((message) => message.event === 'extension.panel' && message.payload?.removed === true))
+      .resolves.toMatchObject({ payload: { id: 'notes', removed: true } });
+
+    // A reload keeps the panels; `crew` declared again stays, the rest would go after 3 s.
+    await pichamber.panel(ctx, { id: 'old', title: 'Old' });
+    await session.boundBindings.commandContextActions.reload();
+    await pichamber.panel(ctx, { id: 'crew', count: 0 });
+    const reopened = await client.request('sessions.open', { sessionId: session.sessionId });
+    expect(reopened.result.extensionPanels.map((panel) => panel.id)).toEqual(['crew', 'old']);
+    expect(client.events.some((message) => message.event === 'extension.panel' && message.payload?.id === 'old')).toBe(false);
+    await new Promise((resolve) => setTimeout(resolve, 3_100));
+    expect(client.events.filter((message) => message.event === 'extension.panel' && message.payload?.removed === true).map((message) => message.payload.id))
+      .toEqual(['notes', 'old']);
+    const settled = connectClient(endpoint);
+    await settled.authenticate();
+    const after = await settled.request('sessions.open', { sessionId: session.sessionId });
+    expect(after.result.extensionPanels).toEqual([{ id: 'crew', title: 'Crew', badge: '1 working', count: 0, body }]);
+
+    // A deleted session ends its panels with a removal each.
+    await settled.request('sessions.delete', { sessionId: session.sessionId });
+    await expect(settled.next((message) => message.event === 'extension.panel' && message.payload?.id === 'crew' && message.payload?.removed === true))
+      .resolves.toBeTruthy();
+    await settled.close();
+    await client.close();
+  }, 15_000);
 
   it('keeps form and openUrl off ctx.ui, and refuses a URL that is not http(s)', async () => {
     const { session } = await startWithExtensibleSession();
@@ -919,7 +973,7 @@ describe('Pi session daemon extension cards and forms', () => {
 
   it('rejects a pichamber call without a PiChamber ctx, never synchronously', async () => {
     const { pichamber } = globalThis;
-    for (const name of ['choose', 'form', 'openUrl', 'card', 'control']) {
+    for (const name of ['choose', 'form', 'openUrl', 'card', 'control', 'panel']) {
       let promise;
       expect(() => { promise = pichamber[name](undefined, 'T', []); }).not.toThrow();
       await expect(promise).rejects.toBeInstanceOf(TypeError);
@@ -1022,7 +1076,8 @@ describe('Pi session daemon extension cards and forms', () => {
     });
 
     const openRes = await client.request('sessions.open', { sessionId: session.sessionId });
-    expect(openRes.result).not.toHaveProperty('extensionPanels');
+    // Saved 1.0.6 panels never become live panels: the list is empty.
+    expect(openRes.result.extensionPanels).toEqual([]);
     expect(openRes.result).not.toHaveProperty('extensionApps');
     // The panel entries (an `id`) and the app surface never showed and still
     // do not; the card saved as `pichamber.ui` does.

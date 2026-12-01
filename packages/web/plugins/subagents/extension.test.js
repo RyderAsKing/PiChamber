@@ -139,7 +139,8 @@ describe('subagents extension', () => {
     const result = await run({ agent: 'scout', task: 'look around' });
     expect(result.content[0].text).toBe('All done');
     expect(result.isError).toBeUndefined();
-    expect(keys(result.details)).toEqual(['agentScope', 'mode', 'results']);
+    expect(keys(result.details)).toEqual(['agentScope', 'mode', 'pichamberPlugin', 'results']);
+    expect(result.details.pichamberPlugin).toBe('subagents');
     expect(result.details).toMatchObject({ mode: 'single', agentScope: 'user' });
     const [r] = result.details.results;
     expect(keys(r)).toEqual([...RESULT_KEYS, 'model'].sort());

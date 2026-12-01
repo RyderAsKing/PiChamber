@@ -29,7 +29,7 @@ import { getGitRailPresentation } from '@/lib/surfaces/registry';
 import { useIsGitRepo } from '@/stores/useGitStore';
 import { ContextPanelContent } from './ContextSidebarTab';
 import { ExtensionsSurface } from '@/components/chat/extension/ExtensionsSurface';
-import { AgentsSurface } from '@/plugins/subagents/LazyAgentsSurface';
+import { RailPanelTab, RailPanelTabIcon, RailPanelTabTitle } from '@/components/extensions/RailPanelTab';
 import { useSessionUIStore } from '@/sync/session-ui-store';
 import { Icon } from "@/components/icon/Icon";
 import { CONTEXT_SURFACE_DEFAULT_WIDTH_FRACTION } from '@/lib/surfaces/registry';
@@ -87,7 +87,7 @@ const getModeLabel = (mode: ContextPanelMode, isGitRepo: boolean | null = null):
   if (mode === 'pull-requests') return "Pull requests";
   if (mode === 'issues') return "Issues";
   if (mode === 'extensions') return "Extensions";
-  if (mode === 'agents') return "Agents";
+  if (mode === 'extension-panel') return "Panel";
   return "Context";
 };
 
@@ -142,7 +142,11 @@ const getTabLabel = (
   return getModeLabel(tab.mode, isGitRepo);
 };
 
-const getTabIcon = (tab: { mode: ContextPanelMode; targetPath: string | null }, isGitRepo: boolean | null = null): React.ReactNode | undefined => {
+const getTabIcon = (
+  tab: { mode: ContextPanelMode; targetPath: string | null },
+  isGitRepo: boolean | null = null,
+  sessionId: string | null = null,
+): React.ReactNode | undefined => {
   if (tab.mode === 'file') {
     return tab.targetPath
       ? <FileTypeIcon filePath={tab.targetPath} className="h-3.5 w-3.5" />
@@ -186,8 +190,8 @@ const getTabIcon = (tab: { mode: ContextPanelMode; targetPath: string | null }, 
     return <Icon name="plug-2" className="h-3.5 w-3.5" />;
   }
 
-  if (tab.mode === 'agents') {
-    return <Icon name="robot-2" className="h-3.5 w-3.5" />;
+  if (tab.mode === 'extension-panel') {
+    return <RailPanelTabIcon railId={tab.targetPath} sessionId={sessionId} />;
   }
 
   return undefined;
@@ -475,15 +479,16 @@ export const ContextPanel: React.FC = () => {
   const tabItems = React.useMemo(() => activeModeTabs.map((tab) => {
     const rawLabel = getTabLabel(tab, isGitRepo);
     const label = truncateTabLabel(rawLabel, CONTEXT_TAB_LABEL_MAX_CHARS);
-    const tabPathLabel = getRelativePathLabel(tab.targetPath, effectiveDirectory);
+    // A panel tab's target is its rail id, not a path.
+    const tabPathLabel = tab.mode === 'extension-panel' ? '' : getRelativePathLabel(tab.targetPath, effectiveDirectory);
     return {
       id: tab.id,
       label,
-      icon: getTabIcon(tab, isGitRepo),
+      icon: getTabIcon(tab, isGitRepo, currentSessionId),
       title: tabPathLabel ? `${rawLabel}: ${tabPathLabel}` : rawLabel,
       closeLabel: `Close ${label} tab`,
     };
-  }), [activeModeTabs, effectiveDirectory, isGitRepo]);
+  }), [activeModeTabs, effectiveDirectory, isGitRepo, currentSessionId]);
 
   const isPullRequestsPanelActive = activeTab?.mode === 'pull-requests';
   const isIssuesPanelActive = activeTab?.mode === 'issues';
@@ -496,8 +501,16 @@ export const ContextPanel: React.FC = () => {
         ? <ContextPanelContent />
         : activeTab?.mode === 'extensions'
             ? <ExtensionsSurface sessionId={currentSessionId} />
-            : activeTab?.mode === 'agents'
-                ? <React.Suspense fallback={null}><AgentsSurface sessionId={currentSessionId} /></React.Suspense>
+            : activeTab?.mode === 'extension-panel'
+                ? (
+                  <RailPanelTab
+                    key={activeTab.id}
+                    railId={activeTab.targetPath}
+                    sessionId={currentSessionId}
+                    directory={directoryKey}
+                    onClose={() => closeContextPanelTab(directoryKey, activeTab.id)}
+                  />
+                )
             : activeTab?.mode === 'git'
                 ? <React.Suspense fallback={null}><GitView isActive={isOpen} gitHeaderSlot={activeTab?.mode === 'git' ? gitHeaderSlot : null} onlyFilePath={gitFocusPath} /></React.Suspense>
             : activeTab?.mode === 'pull-requests'
@@ -656,9 +669,11 @@ export const ContextPanel: React.FC = () => {
         </div>
       ) : (
         <div className="flex min-w-0 flex-1 items-center gap-1.5 px-3">
-          {activeTab ? getTabIcon(activeTab, isGitRepo) : null}
+          {activeTab ? getTabIcon(activeTab, isGitRepo, currentSessionId) : null}
           <span className="truncate typography-ui-label font-medium text-foreground">
-            {activeTab ? getModeLabel(activeTab.mode, isGitRepo) : null}
+            {activeTab?.mode === 'extension-panel'
+              ? <RailPanelTabTitle railId={activeTab.targetPath} sessionId={currentSessionId} fallback={getTabLabel(activeTab, isGitRepo)} />
+              : activeTab ? getModeLabel(activeTab.mode, isGitRepo) : null}
           </span>
         </div>
       )}

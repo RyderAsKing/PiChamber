@@ -45,6 +45,37 @@ export default function (pi) {
 }
 `;
 
+// Panels: declared at session_start; after `crew-reload` the extension
+// declares `crew` again but not `old`, which goes 3 s later.
+const PANELS_EXTENSION = `
+export default function (pi) {
+  const body = { blocks: [{ component: 'items', props: { items: [{ id: 'run-1', title: 'Scout', status: { label: 'working' } }] } }] };
+  pi.registerCommand('crew-count', {
+    description: 'Set the crew count',
+    handler: async (args, ctx) => { await globalThis.pichamber.panel(ctx, { id: 'crew', count: Number(args) }); },
+  });
+  pi.registerCommand('crew-drop', {
+    description: 'Remove the crew panel',
+    handler: async (_args, ctx) => { await globalThis.pichamber.panel(ctx, { id: 'crew', remove: true }); },
+  });
+  pi.registerCommand('crew-reload', {
+    description: 'Reload extensions',
+    handler: async (_args, ctx) => {
+      globalThis.__panelsE2eReloaded = true;
+      await ctx.reload();
+    },
+  });
+  pi.on('session_start', async (_event, ctx) => {
+    if (globalThis.__panelsE2eReloaded) {
+      await globalThis.pichamber.panel(ctx, { id: 'crew', title: 'Crew', badge: 'reloaded' });
+      return;
+    }
+    await globalThis.pichamber.panel(ctx, { id: 'crew', title: 'Crew', count: 2, body });
+    await globalThis.pichamber.panel(ctx, { id: 'old', title: 'Old' });
+  });
+}
+`;
+
 function connectClient(endpoint) {
   const socket = createConnection({ path: endpoint });
   let buffer = '';
@@ -91,6 +122,7 @@ function connectClient(endpoint) {
       return response.result;
     },
     next,
+    messages: () => messages,
     lastSequence: () => Math.max(0, ...messages.map((message) => message.sequence ?? 0)),
     async close() {
       socket.end();
@@ -107,6 +139,7 @@ describe('session daemon composer controls end-to-end with real SDK', () => {
     daemon = undefined;
     delete globalThis.__controlsE2eRuns;
     delete globalThis.__controlsE2eArgs;
+    delete globalThis.__panelsE2eReloaded;
   });
 
   it('keeps a declared control and runs its command for a click', async () => {
@@ -207,6 +240,83 @@ describe('session daemon composer controls end-to-end with real SDK', () => {
     await check.authenticate();
     expect((await check.request('sessions.open', { sessionId })).messages ?? []).toEqual([]);
     await check.close();
+  }, 60_000);
+
+  it('keeps extension panels live: declare, update, merge, remove, snapshot, reload grace, drafts, and session end', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'pichamber-panels-e2e-'));
+    const projectDir = join(root, 'project');
+    const agentDir = join(root, 'agent');
+    await mkdir(projectDir, { recursive: true });
+    await mkdir(join(agentDir, 'extensions'), { recursive: true });
+    await writeFile(join(agentDir, 'extensions', 'panels.ts'), PANELS_EXTENSION);
+    const endpoint = process.platform === 'win32' ? `\\\\.\\pipe\\pichamber-panels-e2e-${Date.now()}` : join(root, 'daemon.sock');
+
+    daemon = createSessionDaemon({ endpoint, credential, cwd: projectDir, agentDir });
+    await daemon.start();
+    const client = connectClient(endpoint);
+    await client.authenticate();
+
+    const created = await client.request('sessions.create', { cwd: projectDir });
+    const sessionId = created.session.id;
+    const opened = await client.request('sessions.open', { sessionId });
+    expect(opened.extensionPanels).toEqual([
+      expect.objectContaining({ id: 'crew', title: 'Crew', count: 2 }),
+      { id: 'old', title: 'Old' },
+    ]);
+    expect(opened.extensionPanels[0].body.blocks[0].props.items[0]).toMatchObject({ id: 'run-1', title: 'Scout' });
+
+    // An update merges: the count changes, the body stays.
+    let sequence = client.lastSequence();
+    const counted = client.next((message) => message.sequence > sequence && message.event === 'extension.panel'
+      && message.payload?.panel?.id === 'crew' && message.payload.panel.count === 5);
+    await expect(client.request('extensions.command', { sessionId, command: 'crew-count', args: '5' })).resolves.toEqual({ ran: true });
+    expect((await counted).payload.panel.body).toEqual(opened.extensionPanels[0].body);
+    // Live only: nothing reached the transcript.
+    expect((await client.request('sessions.open', { sessionId })).messages ?? []).toEqual([]);
+
+    // A reload keeps both, marked stale; `crew` is declared again, `old` is not.
+    sequence = client.lastSequence();
+    const oldRemoved = client.next((message) => message.sequence > sequence && message.event === 'extension.panel'
+      && message.payload?.id === 'old' && message.payload.removed === true);
+    await client.request('extensions.command', { sessionId, command: 'crew-reload' });
+    const reloadedAt = Date.now();
+    const duringGrace = await client.request('sessions.open', { sessionId });
+    expect(duringGrace.extensionPanels.map((panel) => panel.id)).toEqual(['crew', 'old']);
+    await oldRemoved;
+    expect(Date.now() - reloadedAt).toBeGreaterThanOrEqual(2_500);
+    const afterGrace = await client.request('sessions.open', { sessionId });
+    expect(afterGrace.extensionPanels).toEqual([expect.objectContaining({ id: 'crew', badge: 'reloaded', count: 5 })]);
+    expect(client.messages().some((message) => message.sequence > sequence && message.event === 'extension.panel'
+      && message.payload?.id === 'crew' && message.payload.removed === true)).toBe(false);
+
+    // A removal goes out at once.
+    sequence = client.lastSequence();
+    const dropped = client.next((message) => message.sequence > sequence && message.event === 'extension.panel'
+      && message.payload?.id === 'crew' && message.payload.removed === true);
+    await client.request('extensions.command', { sessionId, command: 'crew-drop' });
+    await dropped;
+    expect((await client.request('sessions.open', { sessionId })).extensionPanels).toEqual([]);
+
+    // A draft carries panels, marked; adoption keeps them.
+    delete globalThis.__panelsE2eReloaded;
+    const draft = await client.request('sessions.create', { cwd: projectDir, draft: true });
+    const draftId = draft.session.id;
+    expect(draft.extensionPanels.map((panel) => panel.id)).toEqual(['crew', 'old']);
+    const draftPanel = await client.next((message) => message.event === 'extension.panel' && message.payload?.sessionId === draftId);
+    expect(draftPanel.draft).toBe(true);
+    const adopted = await client.request('sessions.create', { cwd: projectDir, draftSessionId: draftId, title: 'Adopted' });
+    expect(adopted.session.id).toBe(draftId);
+    expect(adopted.extensionPanels.map((panel) => panel.id)).toEqual(['crew', 'old']);
+
+    // Session end drops them with a removal each.
+    sequence = client.lastSequence();
+    await client.request('sessions.delete', { sessionId: draftId });
+    await client.next((message) => message.sequence > sequence && message.event === 'extension.panel'
+      && message.payload?.sessionId === draftId && message.payload.id === 'old' && message.payload.removed === true);
+    expect(client.messages().filter((message) => message.sequence > sequence && message.event === 'extension.panel'
+      && message.payload?.sessionId === draftId && message.payload.removed === true).map((message) => message.payload.id).sort())
+      .toEqual(['crew', 'old']);
+    await client.close();
   }, 60_000);
 
   it('holds a settings change until a running shell command ends, then drops the control', async () => {

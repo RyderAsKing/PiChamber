@@ -503,12 +503,14 @@ export const createSubagentsExtension = ({
         const hasTasks = (params.tasks?.length ?? 0) > 0;
         const hasSingle = Boolean(params.agent && params.task);
         const mode = hasChain ? 'chain' : hasTasks ? 'parallel' : 'single';
-        const details = (runs) => ({ mode, agentScope, results: runs.map(publicRun) });
+        // `pichamberPlugin` says these runs are this plugin's: PiChamber draws
+        // only its own `subagent` calls, never another extension's.
+        const details = (runs) => ({ pichamberPlugin: 'subagents', mode, agentScope, results: runs.map(publicRun) });
 
         if (Number(hasChain) + Number(hasTasks) + Number(hasSingle) !== 1) {
           return {
             content: [{ type: 'text', text: `Invalid parameters. Provide exactly one mode.\nAvailable agents: ${available}` }],
-            details: { mode: 'single', agentScope, results: [] },
+            details: { pichamberPlugin: 'subagents', mode: 'single', agentScope, results: [] },
           };
         }
 

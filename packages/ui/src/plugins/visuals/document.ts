@@ -15,6 +15,8 @@
  * relays its messages to the app.
  */
 
+import { PAGE_PARTS_STYLE, STANDARD_THEME_ALIASES, pagePartsScript } from './pageParts';
+
 export const VISUAL_MESSAGE_KEY = '__pichamberVisual';
 
 /** Theme values handed to the page as CSS variables. */
@@ -39,6 +41,12 @@ interface VisualDocumentOptions {
   html: string;
   theme: VisualTheme;
   allowNetwork: boolean;
+  /**
+   * An extension's page: adds `window.pichamber` (its data, the open item,
+   * `run` and `open`), seeded with the state at build time; later changes
+   * arrive as messages, so they never reload the page.
+   */
+  extension?: { data: unknown; item: string | null };
 }
 
 const OFFLINE_POLICY = [
@@ -124,7 +132,7 @@ const BASE_STYLE = [
 ].join('');
 
 const themeStyle = (theme: VisualTheme): string => (
-  `:root{color-scheme:${theme.colorScheme};${themeVariables(theme)}}${BASE_STYLE}`
+  `:root{color-scheme:${theme.colorScheme};${themeVariables(theme)};${STANDARD_THEME_ALIASES}}${BASE_STYLE}`
 );
 
 /**
@@ -151,6 +159,87 @@ var url;try{url=new URL(href,'https://invalid.local/').href}catch(x){return}
 if(/^https?:/i.test(url)&&url.indexOf('https://invalid.local/')!==0)post({type:'open',url:url})},true);
 })();`;
 
+/** JSON for an inline script: `<` escaped so the data cannot end the script. */
+const scriptJson = (value: unknown): string => {
+  let json: string | undefined;
+  try {
+    json = JSON.stringify(value);
+  } catch {
+    json = undefined;
+  }
+  return (json ?? 'undefined').replace(/</g, '\\u003c').replace(/\u2028/g, '\\u2028').replace(/\u2029/g, '\\u2029');
+};
+
+/**
+ * `<pc-working>` for an extension's page: the app's working mark (the
+ * agent's pixel grid), with its `label` attribute shimmering beside it the
+ * way the agent's working line does. Opacity and transform only, so a page
+ * that keeps a few running costs no repaints; reduced motion stills both.
+ * Same timings as `WorkingMark` and the `oc-shimmer-*` rules in index.css.
+ */
+const WORKING_STYLE = [
+  ':where(pc-working){display:inline-flex;align-items:center;gap:6px;color:var(--pc-muted);vertical-align:middle;min-width:0;flex:none}',
+  'pc-working>.pcw-grid{display:grid;grid-template-columns:repeat(3,3px);gap:1px;flex:none}',
+  'pc-working>.pcw-grid>i{width:3px;height:3px;border-radius:50%;background:currentColor;opacity:.15;animation:pcw-on 650ms ease-in-out infinite}',
+  '@keyframes pcw-on{0%,100%{opacity:.15}50%{opacity:1}}',
+  'pc-working>.pcw-label{position:relative;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}',
+  'pc-working .pcw-clip{position:absolute;inset:0;overflow:hidden;pointer-events:none;user-select:none}',
+  'pc-working .pcw-band{position:absolute;top:0;bottom:0;left:0;width:600%;display:flex;align-items:center;'
+    + '-webkit-mask-image:linear-gradient(90deg,transparent 35%,#000 50%,transparent 65%);mask-image:linear-gradient(90deg,transparent 35%,#000 50%,transparent 65%);'
+    + '-webkit-mask-size:33.3333% 100%;mask-size:33.3333% 100%;animation:pcw-band 1.4s linear infinite}',
+  'pc-working .pcw-band::after{content:attr(data-text);display:block;width:calc(100% / 6);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--pc-fg);animation:pcw-glint 1.4s linear infinite}',
+  '@keyframes pcw-band{from{transform:translateX(-66.6667%)}to{transform:translateX(0)}}',
+  '@keyframes pcw-glint{from{transform:translateX(400%)}to{transform:translateX(0)}}',
+  '@media (prefers-reduced-motion:reduce){pc-working>.pcw-grid>i{animation:none}pc-working .pcw-clip{display:none}}',
+].join('');
+
+const workingElement = `(function(){
+if(typeof customElements==='undefined'||customElements.get('pc-working'))return;
+var D=[90,180,270,0,90,180,90,180,270];
+customElements.define('pc-working',class extends HTMLElement{
+static get observedAttributes(){return['label']}
+connectedCallback(){this.draw()}attributeChangedCallback(){if(this.isConnected)this.draw()}
+draw(){var grid=document.createElement('span');grid.className='pcw-grid';grid.setAttribute('aria-hidden','true');
+D.forEach(function(d){var c=document.createElement('i');c.style.animationDelay=d+'ms';grid.append(c)});
+var parts=[grid];var label=this.getAttribute('label');
+if(label){var l=document.createElement('span');l.className='pcw-label';l.textContent=label;
+var clip=document.createElement('span');clip.className='pcw-clip';clip.setAttribute('aria-hidden','true');
+var band=document.createElement('span');band.className='pcw-band';band.setAttribute('data-text',label);clip.append(band);l.append(clip);parts.push(l);
+this.removeAttribute('role');this.removeAttribute('aria-label')}
+else{this.setAttribute('role','img');this.setAttribute('aria-label','Working')}
+this.replaceChildren.apply(this,parts)}});
+})();`;
+
+/**
+ * `window.pichamber` for an extension's page. `data` and `item` are the
+ * current values; `onData` and `onItem` call back now (when there is a
+ * value) and on every change, and return an unsubscribe. `run(command, args)`
+ * asks the app to run one of the session's commands and settles when it
+ * answers; `open(panel, item)` asks it to open a panel. The app honours both
+ * only right after a click in the page. Messages from anything but the
+ * frame's parent are ignored.
+ */
+const extensionBridge = (state: { data: unknown; item: string | null }): string => `(function(){
+var K=${JSON.stringify(VISUAL_MESSAGE_KEY)};var seq=0;var pending={};var dataCbs=[];var itemCbs=[];
+function post(m){m[K]=true;try{parent.postMessage(m,'*')}catch(e){}}
+function call(cbs,v){cbs.slice().forEach(function(cb){try{cb(v)}catch(x){setTimeout(function(){throw x})}})}
+function sub(cbs,cb,has,v){if(typeof cb!=='function')return function(){};cbs.push(cb);if(has)try{cb(v)}catch(x){setTimeout(function(){throw x})}
+return function(){var i=cbs.indexOf(cb);if(i>=0)cbs.splice(i,1)}}
+var api={data:${scriptJson(state.data)},item:${scriptJson(state.item)},
+onData:function(cb){return sub(dataCbs,cb,api.data!==undefined,api.data)},
+onItem:function(cb){return sub(itemCbs,cb,true,api.item)},
+run:function(command,args){return new Promise(function(resolve,reject){var id=++seq;pending[id]={resolve:resolve,reject:reject};
+post({type:'run',id:id,command:String(command),args:args==null?undefined:String(args)})})},
+open:function(panel,item){post({type:'open-panel',panel:String(panel),item:item==null?undefined:String(item)})}};
+window.pichamber=api;
+addEventListener('message',function(e){if(e.source!==parent)return;var d=e.data;if(!d||typeof d!=='object'||d[K]!==true)return;
+if(d.type==='data'){api.data=d.data;call(dataCbs,d.data)}
+else if(d.type==='item'){api.item=typeof d.item==='string'?d.item:null;call(itemCbs,api.item)}
+else if(d.type==='result'){var p=pending[d.id];if(!p)return;delete pending[d.id];
+if(d.ok)p.resolve();else p.reject(new Error(typeof d.error==='string'?d.error:'The command did not run'))}});
+post({type:'ready'});
+})();`;
+
 const DOCTYPE_RE = /^\s*<!doctype[^>]*>/i;
 
 /**
@@ -158,7 +247,7 @@ const DOCTYPE_RE = /^\s*<!doctype[^>]*>/i;
  * the page's own markup; the page's doctype is dropped and replaced with
  * ours so the page still renders in standards mode.
  */
-const buildPageDocument = ({ html, theme, allowNetwork }: VisualDocumentOptions): string => {
+const buildPageDocument = ({ html, theme, allowNetwork, extension }: VisualDocumentOptions): string => {
   const body = html.replace(DOCTYPE_RE, '');
   return '<!doctype html>'
     + `<meta http-equiv="Content-Security-Policy" content="${visualContentSecurityPolicy(allowNetwork)}">`
@@ -166,22 +255,29 @@ const buildPageDocument = ({ html, theme, allowNetwork }: VisualDocumentOptions)
     + '<meta name="viewport" content="width=device-width, initial-scale=1">'
     + `<style>${themeStyle(theme)}</style>`
     + `<script>${hostBridge}</script>`
+    + (extension
+      ? `<style>${WORKING_STYLE}${PAGE_PARTS_STYLE}</style><script>${extensionBridge(extension)}${workingElement}${pagePartsScript}</script>`
+      : '')
     + body;
 };
 
-/** The outer document: blocks the inner frame's navigation while network is off. */
-export const visualOuterPolicy = (allowNetwork: boolean): string => [
-  "default-src 'none'",
-  "script-src 'unsafe-inline'",
-  "style-src 'unsafe-inline'",
-  allowNetwork ? 'frame-src * data: blob:' : "frame-src 'none'",
-].join('; ');
+/**
+ * The outer document's policy. Its `frame-src 'none'` blocks the inner
+ * frame's navigation while network is off. A srcdoc frame inherits this
+ * policy on top of its own, so it is the page's own policy: anything
+ * narrower here would block the page's data: images, fonts and media.
+ */
+export const visualOuterPolicy = (allowNetwork: boolean): string => visualContentSecurityPolicy(allowNetwork);
 
-/** Forwards the inner page's own messages, and nothing else, to the app. */
-const outerRelay = `(function(){
+/**
+ * Forwards the inner page's own messages, and nothing else, to the app. For
+ * an extension's page it also forwards the app's messages to the page.
+ */
+const outerRelay = (twoWay: boolean): string => `(function(){
 var K=${JSON.stringify(VISUAL_MESSAGE_KEY)};var f=document.getElementById('p');
-addEventListener('message',function(e){if(!f||e.source!==f.contentWindow)return;
-var d=e.data;if(!d||typeof d!=='object'||d[K]!==true)return;try{parent.postMessage(d,'*')}catch(x){}});
+addEventListener('message',function(e){if(!f)return;var d=e.data;if(!d||typeof d!=='object'||d[K]!==true)return;
+if(e.source===f.contentWindow){try{parent.postMessage(d,'*')}catch(x){}return}
+${twoWay ? "if(e.source===parent&&f.contentWindow){try{f.contentWindow.postMessage(d,'*')}catch(x){}}" : ''}});
 })();`;
 
 const escapeAttribute = (value: string): string => value.replace(/&/g, '&amp;').replace(/"/g, '&quot;');
@@ -194,7 +290,7 @@ export const buildVisualDocument = (options: VisualDocumentOptions): string => (
     + `<style>:root{color-scheme:${options.theme.colorScheme}}html,body{margin:0;height:100%;overflow:hidden;background:transparent}`
     + 'iframe{display:block;border:0;width:100%;height:100%}</style>'
     + `<iframe id="p" sandbox="allow-scripts" referrerpolicy="no-referrer" srcdoc="${escapeAttribute(buildPageDocument(options))}"></iframe>`
-    + `<script>${outerRelay}</script>`
+    + `<script>${outerRelay(Boolean(options.extension))}</script>`
 );
 
 /** Reads the app's current theme from its CSS variables. */
@@ -251,12 +347,14 @@ const OPEN_INTERVAL_MS = 1_000;
 /**
  * Whether a page's link message may open a window: the click that sent it
  * focused the page's frame and still counts as a user action (when the
- * browser can tell), and the last open was at least a second ago.
+ * browser can tell), and the last open was at least a second ago (or
+ * `intervalMs`: an extension's run and open requests use a shorter one).
  */
-export const canOpenLink = ({ frameFocused, userActive, now, lastOpenAt }: {
+export const canOpenLink = ({ frameFocused, userActive, now, lastOpenAt, intervalMs = OPEN_INTERVAL_MS }: {
   frameFocused: boolean;
   /** `navigator.userActivation.isActive`; undefined where unsupported. */
   userActive: boolean | undefined;
   now: number;
   lastOpenAt: number;
-}): boolean => frameFocused && userActive !== false && now - lastOpenAt >= OPEN_INTERVAL_MS;
+  intervalMs?: number;
+}): boolean => frameFocused && userActive !== false && now - lastOpenAt >= intervalMs;

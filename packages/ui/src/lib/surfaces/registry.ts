@@ -1,5 +1,6 @@
 import type { IconName } from '@/components/icon/icons';
 import type { ContextPanelMode } from '@/stores/useUIStore';
+import { EXTENSION_PANEL_MODE, type RailPanelEntry, type RailPanelId } from './panels';
 
 export type ContextSurfaceId =
   | 'editor'
@@ -10,8 +11,7 @@ export type ContextSurfaceId =
   | 'preview'
   | 'pull-requests'
   | 'issues'
-  | 'extensions'
-  | 'agents';
+  | 'extensions';
 
 export type ContextSurfaceDescriptor = {
   id: ContextSurfaceId;
@@ -28,11 +28,10 @@ export type ContextSurfaceDescriptor = {
    * directory: visible when scope has >=1 GitHub repo, hidden while scope is
    * loading, visible when scope resolution FAILED so the failure renders.
    * 'extensions' surfaces are visible when the selected session has
-   * `ctx.ui.setWidget` content or an extensions tab is already open.
-   * 'agents' surfaces are visible when the selected session has a sub-agent
-   * call or an agents tab is already open.
+   * `ctx.ui.setWidget` content, a panel that is not on the rail, or an
+   * extensions tab is already open.
    */
-  availability: 'always' | 'has-content' | 'github-repo' | 'extensions' | 'agents';
+  availability: 'always' | 'has-content' | 'github-repo' | 'extensions';
   /** Short tooltip explanation shown on the rail. */
   description: string;
 };
@@ -114,17 +113,20 @@ export const CONTEXT_SURFACES: readonly ContextSurfaceDescriptor[] = [
     label: "Extensions",
     availability: 'extensions',
   },
-  {
-    // Sub-agents plugin. On the rail once the session has a sub-agent call,
-    // and while its tab exists.
-    id: 'agents',
-    description: "Sub-agent runs in this session",
-    mode: 'agents',
-    icon: 'robot-2',
-    label: "Agents",
-    availability: 'agents',
-  },
 ];
+
+/**
+ * One rail item: a built-in surface, or a panel (an extension's, or a native
+ * plugin's such as Agents) after the built-ins. Panels all open the
+ * `extension-panel` mode with their rail id as the tab's `targetPath`.
+ */
+export type ContextRailItem =
+  | { kind: 'surface'; id: ContextSurfaceId; surface: ContextSurfaceDescriptor }
+  | { kind: 'panel'; id: RailPanelId; panel: RailPanelEntry };
+
+export const railItemMode = (item: ContextRailItem): ContextPanelMode => (
+  item.kind === 'surface' ? item.surface.mode : EXTENSION_PANEL_MODE
+);
 
 const SURFACE_BY_ID = new Map(CONTEXT_SURFACES.map((surface) => [surface.id, surface]));
 
@@ -231,10 +233,11 @@ type VisibleRailSurfacesOptions = {
    * previous behavior for non-github surfaces; github-repo surfaces hide
    * until scope state is supplied (loading). */
   githubScope?: GitHubRailScopeState;
-  /** Whether the selected session has `ctx.ui.setWidget` content. */
+  /**
+   * Whether the Extensions surface has something to list: the selected
+   * session's `ctx.ui.setWidget` content, or panels not on the rail.
+   */
   hasExtensionContent?: boolean;
-  /** Whether the selected session has a sub-agent call. */
-  hasAgentContent?: boolean;
 };
 
 /**
@@ -259,10 +262,17 @@ export const getVisibleContextRailSurfaces = (options: VisibleRailSurfacesOption
       if (options.tabs.some((tab) => tab.mode === surface.mode)) return true;
       return Boolean(options.hasExtensionContent);
     }
-    if (surface.availability === 'agents') {
-      if (options.tabs.some((tab) => tab.mode === surface.mode)) return true;
-      return Boolean(options.hasAgentContent);
-    }
     return true;
   });
 };
+
+/**
+ * The rail's items in order: the visible built-ins, then the panels
+ * (`buildRailPanels(...).rail`). Digits count through both.
+ */
+export const getContextRailItems = (
+  options: VisibleRailSurfacesOptions & { panels: readonly RailPanelEntry[] },
+): ContextRailItem[] => [
+  ...getVisibleContextRailSurfaces(options).map((surface): ContextRailItem => ({ kind: 'surface', id: surface.id, surface })),
+  ...options.panels.map((panel): ContextRailItem => ({ kind: 'panel', id: panel.railId, panel })),
+];

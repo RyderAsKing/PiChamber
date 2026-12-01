@@ -7,23 +7,40 @@ import type { PiComposerControl } from '@/lib/pi/protocol';
  * picked, and the new value arrives as an `extension.control` event.
  */
 
-/** A toggle's or cycle's value; an action has none. */
+/** A toggle's or cycle's value; an action has none; a menu click names its item. */
 export type ControlValue = boolean | string | undefined;
+
+/** A toggle or cycle: a control whose value the extension keeps. An action or menu only runs commands. */
+type ValuedControl = Extract<PiComposerControl, { kind: 'toggle' | 'cycle' }>;
+export const controlHasValue = (control: PiComposerControl): control is ValuedControl => (
+  control.kind === 'toggle' || control.kind === 'cycle'
+);
+
+/**
+ * A cycle with more than 3 options opens its list on desktop too (stepping
+ * through 12 one click at a time is slow); a menu always does. These pills
+ * show a chevron; a pill that runs or steps at once does not.
+ */
+const MAX_STEPPED_OPTIONS = 3;
+export const controlOpensList = (control: PiComposerControl): boolean => (
+  control.kind === 'menu' || (control.kind === 'cycle' && control.options.length > MAX_STEPPED_OPTIONS)
+);
 
 /** The value a control shows: the one on its way while a click lands, else the extension's own. */
 export const shownControlValue = (control: PiComposerControl, pending: ControlValue): ControlValue => {
-  if (control.kind === 'action') return undefined;
+  if (!controlHasValue(control)) return undefined;
   return pending !== undefined ? pending : control.value;
 };
 
 /**
  * The value a click asks for: a toggle flips, a cycle moves to the option
  * after the shown one (the first when none is shown, wrapping after the
- * last), an action asks for nothing.
+ * last), an action asks for nothing. A menu has no next value: a click
+ * names the item it picked.
  */
 export const nextControlValue = (control: PiComposerControl, shown: ControlValue): ControlValue => {
   if (control.kind === 'toggle') return shown !== true;
-  if (control.kind === 'action') return undefined;
+  if (control.kind !== 'cycle') return undefined;
   const index = control.options.findIndex((option) => option.value === shown);
   return control.options[(index + 1) % control.options.length]?.value;
 };
@@ -48,13 +65,15 @@ export const controlAccessibleName = (control: PiComposerControl, shown: Control
 export const controlHintText = (control: PiComposerControl, shown: ControlValue): string => {
   if (control.kind === 'toggle') return shown === true ? 'On. Click to turn off' : 'Off. Click to turn on';
   if (control.kind === 'action') return `Runs /${control.command}`;
+  if (control.kind === 'menu') return '';
+  if (controlOpensList(control)) return 'Click to choose';
   const next = cycleOptionLabel(control, nextControlValue(control, shown));
   return next ? `Next: ${next}` : '';
 };
 
 /** True when the extension's value has caught up with the one a click asked for. */
 export const controlSettled = (control: PiComposerControl | undefined, pending: ControlValue): boolean => (
-  !control || control.kind === 'action' || control.value === pending
+  !control || !controlHasValue(control) || control.value === pending
 );
 
 /** Same controls in the same order with the same content: a snapshot rerender needs nothing new. */

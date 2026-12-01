@@ -3,6 +3,7 @@ import React from 'react';
 import { Button } from '@/components/ui/button';
 import { MobileOverlayPanel } from '@/components/ui/MobileOverlayPanel';
 import type { TurnArtifactProps } from '@/plugins/types';
+import { AGENTS_PANEL_RAIL_ID } from '@/stores/ui/contextPanel';
 import { useUIStore } from '@/stores/useUIStore';
 import { MODE_LABEL, parseSubagentDetails, runsFromInput, summarizeRuns } from './details';
 import { SubagentRunDetail } from './RunDetail';
@@ -28,7 +29,7 @@ export default function SubagentsArtifact({ part, directory }: TurnArtifactProps
   const openPanel = (index: number | null) => {
     if (!directory) return;
     useSubagentSelection.getState().select(index === null ? null : { callId: part.id, index });
-    useUIStore.getState().openContextPanelTab(directory, { mode: 'agents' });
+    useUIStore.getState().openContextRailPanel(directory, AGENTS_PANEL_RAIL_ID, 'Agents', { toggle: false });
   };
   const openRun = canOpenPanel ? openPanel : isMobile ? setSheetIndex : undefined;
   const sheetRun = sheetIndex !== null ? details.runs[sheetIndex] : undefined;

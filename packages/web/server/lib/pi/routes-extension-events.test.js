@@ -675,6 +675,36 @@ describe('composer controls', () => {
     expect(projectEventFrame(frame('extension.control', { control: { id: 'mode', remove: true } }))).toBeNull();
   });
 
+  it('projects extension.panel and snapshot panels with the daemon parser', () => {
+    const panel = {
+      id: 'crew',
+      title: 'Crew',
+      count: 2,
+      extra: 'dropped',
+      body: { blocks: [{ component: 'actions', props: { actions: [{ label: 'Open', open: { panel: 'crew', item: 'run-1' }, extra: 1 }] } }] },
+    };
+    const projected = projectEventFrame(frame('extension.panel', { panel }));
+    expect(projected).toMatchObject({ name: 'extension.panel', payload: { panel: { id: 'crew', title: 'Crew', count: 2 } } });
+    expect(projected.payload.panel).not.toHaveProperty('extra');
+    expect(projected.payload.panel.body.blocks[0].props.actions).toEqual([{ label: 'Open', open: { panel: 'crew', item: 'run-1' } }]);
+    expect(projectEventFrame(frame('extension.panel', { id: 'crew', removed: true }))).toMatchObject({ payload: { id: 'crew', removed: true } });
+    expect(projectEventFrame(frame('extension.panel', { panel: { ...panel, body: { html: '<p>', blocks: [] } } }))).toBeNull();
+    expect(projectEventFrame(frame('extension.panel', { panel: { ...panel, body: { html: '<p>' } } })).payload.panel.body).toEqual({ html: '<p>' });
+    expect(projectEventFrame(frame('extension.panel', { panel: { id: 'crew', title: 'Crew', body: { data: 2 } }, keepHtml: true })).payload)
+      .toEqual({ panel: { id: 'crew', title: 'Crew', body: { data: 2 } }, keepHtml: true });
+    expect(projectEventFrame(frame('extension.panel', { panel: { id: 'crew', count: 1 } }))).toBeNull();
+    expect(projectEventFrame(frame('extension.panel', { panel: { id: 'crew', remove: true } }))).toBeNull();
+    // A header-only update passes `keepBody`; a whole panel never claims it.
+    expect(projectEventFrame(frame('extension.panel', { panel: { id: 'crew', title: 'Crew', count: 3 }, keepBody: true })).payload)
+      .toEqual({ panel: { id: 'crew', title: 'Crew', count: 3 }, keepBody: true });
+    expect(projectEventFrame(frame('extension.panel', { panel, keepBody: true })).payload).not.toHaveProperty('keepBody');
+
+    const snapshot = (extensionPanels) => projectEventFrame(frame('session.snapshot', { lifecycle: 'idle', extensionControls: [], extensionPanels })).payload.snapshot;
+    expect(snapshot([panel, { id: 'Bad', title: 'x' }]).extensionPanels).toEqual([projected.payload.panel]);
+    // An empty list is authoritative and passes through.
+    expect(snapshot([]).extensionPanels).toEqual([]);
+  });
+
   it('forwards a click and answers whether a command ran', async () => {
     const calls = [];
     let answer = { ran: true };
