@@ -1,5 +1,7 @@
 import React from 'react';
+import { File as PierreFile } from '@pierre/diffs/react';
 
+import { usePierreThemeConfig } from '@/components/chat/message/usePierreThemeConfig';
 import { Icon } from '@/components/icon/Icon';
 import { WorkingMark } from '@/components/ui/WorkingMark';
 import { toast } from '@/components/ui';
@@ -175,17 +177,21 @@ function FrameActions({ details }: { details: VisualDetails }) {
   );
 }
 
-/** The page's HTML, as written. */
-function PageCode({ html, className, style }: { html: string; className?: string; style?: React.CSSProperties }) {
+/**
+ * The page's HTML, as written, in the Files panel's code view: highlighted,
+ * with line numbers. Long lines wrap, since a model often writes a page on
+ * one line.
+ */
+function PageCode({ html, className }: { html: string; className?: string }) {
+  const { theme, themeType } = usePierreThemeConfig();
   return (
-    <pre
-      className={cn('m-0 overflow-auto whitespace-pre p-4 font-mono typography-code text-foreground', className)}
-      style={style}
-      tabIndex={0}
-      aria-label="Page HTML"
-    >
-      {html}
-    </pre>
+    <div className={cn('overflow-auto', className)} tabIndex={0} aria-label="Page HTML">
+      <PierreFile
+        file={{ name: 'page.html', contents: html, lang: 'html' }}
+        options={{ disableFileHeader: true, overflow: 'wrap', theme, themeType }}
+        className="block w-full"
+      />
+    </div>
   );
 }
 

@@ -20,6 +20,7 @@ mock.module('@/hooks/useProviderLogo', () => ({
 }));
 mock.module('@/contexts/useThemeSystem', () => ({
     useThemeSystem: () => ({ currentTheme: null }),
+    useOptionalThemeSystem: () => null,
 }));
 
 const { TurnBlock } = await import('./TurnBlock');

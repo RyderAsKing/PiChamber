@@ -412,7 +412,9 @@ names a manifest may use and falls back to `puzzle` for any other.
   until the page reports. It mounts when it nears the viewport. More (Copy HTML, Download page) and Expand sit at its top right,
   shown on hover or focus; on touch screens they sit in a row under the page
   so they never cover it. Expand opens a
-  full-window dialog with the Page/Code switch, Copy, and Download. While
+  full-window dialog with the Page/Code switch, Copy, and Download; Code
+  shows the HTML as written in the Files panel's code view (highlighted,
+  line numbers, long lines wrapped). While
   the call streams, `PageDrawing` shows one muted line with the title and
   the page's size. `render_choices` keeps its framed look and
   `VisualDrawing` placeholder.
