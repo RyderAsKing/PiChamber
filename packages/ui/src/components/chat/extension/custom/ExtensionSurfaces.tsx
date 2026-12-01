@@ -63,6 +63,8 @@ const LINE_HEIGHT = 18;
 const SCREEN_PAD = 12;
 /** Horizontal padding of the inline card body (px-3 on each side). */
 const INLINE_PAD_X = 24;
+/** Horizontal padding of an overlay box (p-1 on each side). */
+const OVERLAY_BOX_PAD_X = 8;
 /** Rows a touch screen keeps free under overlays for the key bar. */
 const KEY_BAR_ROWS = 3;
 const MONO = 'font-mono text-[13px] leading-[18px] [font-variant-ligatures:none]';
@@ -395,6 +397,25 @@ const useScrollsVertically = (ref: React.RefObject<HTMLElement | null>): boolean
   return scrolls;
 };
 
+/** The chat column's content width: stable under the panel's own zoom, so the
+    fit scale cannot chase itself down as the panel shrinks. */
+const useColumnContentWidth = (panelRef: React.RefObject<HTMLElement | null>): number => {
+  const [width, setWidth] = React.useState(0);
+  React.useEffect(() => {
+    const column = panelRef.current?.parentElement;
+    if (!column) return;
+    const measure = () => {
+      const style = getComputedStyle(column);
+      setWidth(Math.max(0, column.clientWidth - parseFloat(style.paddingLeft || '0') - parseFloat(style.paddingRight || '0')));
+    };
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(column);
+    return () => observer.disconnect();
+  }, [panelRef]);
+  return width;
+};
+
 /**
  * The tallest an inline card's body may grow: the chat pane less the card's
  * header and footer and the column's bottom padding. Extensions size
@@ -501,28 +522,77 @@ const InlineSurface: React.FC<{ sessionId: string; surface: PiExtensionSurfaceSt
   );
 };
 
+/** An expanded hidden overlay: drawn inline like `InlineSurface`, shrunk to
+    fit the column (floor 0.5, then the panel scrolls) since the surface was
+    sized for a wider screen. The fit target is the column width, never the
+    panel's own width: the panel shrinks with the zoom, which would chase the
+    scale down to the floor even when the surface fits at full size. */
+const ExpandedOverlayPanel: React.FC<{ sessionId: string; surface: PiExtensionSurfaceState }> = ({ sessionId, surface }) => {
+  const { hasTouchOnlyPointer } = useDeviceInfo();
+  const body = React.useRef<HTMLDivElement | null>(null);
+  const probe = React.useRef<HTMLSpanElement | null>(null);
+  const metrics = useBoxMetrics(body, probe);
+  const columnWidth = useColumnContentWidth(body);
+  const scrolls = useScrollsVertically(body);
+  const scale = metrics.cell > 0 && surface.frame && columnWidth > 0
+    ? fitScale({ width: surface.frame.columns * metrics.cell }, { width: columnWidth - OVERLAY_BOX_PAD_X })
+    : 1;
+  return (
+    <div ref={body} className="unshown-overlay-panel relative overflow-auto rounded-lg border border-border/60 bg-card" style={{ maxHeight: '40vh' }}>
+      <div className="relative">
+        <OverlayBox sessionId={sessionId} surface={surface} scale={scale} unclipped nativeTouchScroll={scrolls} />
+        <span ref={probe} aria-hidden className={cn('invisible absolute left-0 top-0', MONO)}>0000000000</span>
+      </div>
+      {hasTouchOnlyPointer && surface.capturing ? (
+        <SurfaceKeyBar sessionId={sessionId} surfaceId={surface.surfaceId} className="border-t border-border/40 px-3 py-1.5" />
+      ) : null}
+    </div>
+  );
+};
+
 /** Overlays open but not drawn: hidden by the extension, or too big for this window. */
 const UnshownOverlays: React.FC<{ sessionId: string; surfaces: PiExtensionSurfaceState[] }> = ({ sessionId, surfaces }) => {
   // Pi gives keys back to the editor while an overlay is hidden, but input
   // still waits for the running command, so say where messages go.
   const commandRunning = useSessionRunningCommand(sessionId) !== null;
+  // One expanded at a time: the panel below the row shows the surface.
+  const [expandedId, setExpandedId] = React.useState<string | null>(null);
   if (surfaces.length === 0) return null;
   return (
     <div className="chat-input-column mb-2 flex flex-col gap-1">
-      {surfaces.map((surface) => (
-        <div
-          key={surface.surfaceId}
-          className="flex items-center justify-between gap-2 rounded-lg bg-[var(--surface-muted)] px-3 py-1"
-        >
-          <span className="min-w-0 typography-meta text-muted-foreground [text-wrap:pretty]">
-            {surface.hidden
-              ? `${surface.title} is hidden by the extension.`
-              : `${surface.title} is hidden because the screen is too narrow.`}
-            {commandRunning ? ' New messages wait until it closes.' : null}
-          </span>
-          <EscButton sessionId={sessionId} surface={surface} />
-        </div>
-      ))}
+      {surfaces.map((surface) => {
+        const expanded = expandedId === surface.surfaceId;
+        return (
+          <React.Fragment key={surface.surfaceId}>
+            <div className="flex items-center justify-between gap-2 rounded-lg bg-[var(--surface-muted)] px-3 py-1">
+              <span className="min-w-0 typography-meta text-muted-foreground [text-wrap:pretty]">
+                {surface.hidden
+                  ? `${surface.title} is hidden by the extension.`
+                  : `${surface.title} is hidden because the screen is too narrow.`}
+                {commandRunning ? ' New messages wait until it closes.' : null}
+              </span>
+              <div className="flex shrink-0 items-center gap-1">
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="xs"
+                  className="shrink-0 text-muted-foreground hover:text-foreground"
+                  onClick={() => setExpandedId(expanded ? null : surface.surfaceId)}
+                  aria-expanded={expanded}
+                  aria-label={expanded ? `Hide ${surface.title}` : `Show ${surface.title}`}
+                  title={expanded ? `Hide ${surface.title}` : `Show ${surface.title}`}
+                >
+                  <Icon name={expanded ? 'arrow-up-s' : 'arrow-down-s'} className="size-4" />
+                </Button>
+                <EscButton sessionId={sessionId} surface={surface} />
+              </div>
+            </div>
+            {expanded ? (
+              <ExpandedOverlayPanel sessionId={sessionId} surface={surface} />
+            ) : null}
+          </React.Fragment>
+        );
+      })}
     </div>
   );
 };
@@ -609,8 +679,21 @@ const OVERLAY_SURFACE = 'rounded-lg border border-border/80 bg-card shadow-md';
  * loose text over the chat, so every overlay gets the same edge, just
  * outside its cells.
  */
-const OverlayBox: React.FC<{ sessionId: string; surface: PiExtensionSurfaceState; scale: number }> = ({ sessionId, surface, scale }) => {
-  const layout = surface.frame?.layout ?? { row: 0, col: 0, width: 40, height: 1 };
+const OverlayBox: React.FC<{
+  sessionId: string;
+  surface: PiExtensionSurfaceState;
+  scale: number;
+  /** Preview (unshown-overlay panel): keep the full frame width so the scroll
+      container can scroll it instead of clipping it here. Positioned overlays
+      keep the constrained box. */
+  unclipped?: boolean;
+  /** Leave swipes to the browser: the box around the lines scrolls. */
+  nativeTouchScroll?: boolean;
+}> = ({ sessionId, surface, scale, unclipped = false, nativeTouchScroll = false }) => {
+  // A frame without a layout still retains its size: never fall back to a
+  // one-line box that clips every retained row.
+  const frame = surface.frame;
+  const layout = frame?.layout ?? { row: 0, col: 0, width: frame?.columns ?? 40, height: frame?.lines.length || 1 };
   const paletteStyle = useExtensionPaletteStyle();
   // Frames redraw this up to 30 times a second; keep the style object stable.
   const style = React.useMemo(
@@ -624,9 +707,11 @@ const OverlayBox: React.FC<{ sessionId: string; surface: PiExtensionSurfaceState
     >
       <div
         className="relative overflow-hidden"
-        style={{ width: `${layout.width}ch`, maxWidth: '100%', height: layout.height * LINE_HEIGHT }}
+        style={unclipped
+          ? { width: `${layout.width}ch`, height: layout.height * LINE_HEIGHT }
+          : { width: `${layout.width}ch`, maxWidth: '100%', height: layout.height * LINE_HEIGHT }}
       >
-        <TerminalLines sessionId={sessionId} surface={surface} scale={scale} />
+        <TerminalLines sessionId={sessionId} surface={surface} scale={scale} nativeTouchScroll={nativeTouchScroll} />
       </div>
     </div>
   );

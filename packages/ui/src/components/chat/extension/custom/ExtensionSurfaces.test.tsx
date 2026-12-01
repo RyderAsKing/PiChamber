@@ -90,6 +90,8 @@ describe('ExtensionSurfaceComposer', () => {
     const markup = composer();
     expect(markup).toContain('Extension is hidden because the screen is too narrow.');
     expect(markup).toContain('/hidden is hidden by the extension.');
+    expect(markup).toContain('aria-label="Show Extension"');
+    expect(markup).toContain('aria-expanded="false"');
     expect(markup).not.toContain('New messages wait');
     expect(markup).not.toContain('hidden=""');
   });

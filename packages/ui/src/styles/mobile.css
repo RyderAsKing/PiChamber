@@ -34,6 +34,18 @@
     padding-inline: calc(clamp(0.625rem, 2.5vw, 0.75rem) * var(--padding-scale, 1));
   }
 
+  /* An open hidden-overlay panel hugs the right edge at its own width,
+     mirroring the daemon's right-anchored placement, instead of
+     stretching full width around a narrow surface. The negative right
+     margin cancels only that side's column gutter. Desktop keeps the
+     full-width card look. */
+  :root:is(.mobile-pointer, .device-mobile):not(.desktop-runtime) .unshown-overlay-panel {
+    align-self: flex-end;
+    width: fit-content;
+    max-width: 100%;
+    margin-right: calc(-1 * clamp(0.75rem, 2.5vw, 1rem) * var(--padding-scale, 1));
+  }
+
   :root:is(.mobile-pointer, .device-mobile):not(.desktop-runtime) [data-chat-activity-list] > :not(:first-child) {
     margin-block-start: 0;
   }
