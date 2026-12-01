@@ -24,6 +24,7 @@ import type {
   TunnelMode,
   TunnelState,
 } from './tunnelTypes';
+import { WorkingMark } from '@/components/ui/WorkingMark';
 
 export interface TunnelStartControlsProps {
   tunnelMode: TunnelMode;
@@ -170,7 +171,7 @@ export const TunnelStartControls: React.FC<TunnelStartControlsProps> = ({
       >
         {state === 'starting' ? (
           <>
-            <Icon name="loader-4" className="size-3.5 animate-spin" />{' '}
+            <WorkingMark size="sm" className="size-3.5" />{' '}
             {'Starting tunnel...'}
           </>
         ) : (

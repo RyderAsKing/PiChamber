@@ -16,6 +16,7 @@ import { getFileDiffSelection, getFileStageLabel, isPartlyStaged } from './diff/
 import { MultiFileDiffEntry } from './diff/MultiFileDiffEntry';
 import type { DiffScope } from './diff/diffTypes';
 import { useDiffViewState } from './diff/useDiffViewState';
+import { WorkingMark } from '@/components/ui/WorkingMark';
 
 export type { DiffScope };
 
@@ -298,7 +299,7 @@ export const DiffView: React.FC<DiffViewProps> = ({
     if (activeDiffScope !== 'turn' && isLoadingStatus && !status) {
       return (
         <div className="flex flex-1 items-center justify-center gap-2 text-sm text-muted-foreground">
-          <Icon name="loader-4" className="size-4 animate-spin" />
+          <WorkingMark className="size-4" />
           {"Loading repository status..."}
         </div>
       );
@@ -315,7 +316,7 @@ export const DiffView: React.FC<DiffViewProps> = ({
     if (activeDiffScope === 'branch' && branchDiffLoading) {
       return (
         <div className="flex flex-1 items-center justify-center gap-2 text-sm text-muted-foreground">
-          <Icon name="loader-4" className="size-4 animate-spin" />
+          <WorkingMark className="size-4" />
           {"Loading branch changes..."}
         </div>
       );

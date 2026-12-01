@@ -5,6 +5,7 @@ import { Button } from '@/components/ui/button';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
 import { cn } from '@/lib/utils';
 import { useMessageHistoryAction } from './useMessageHistoryActions';
+import { WorkingMark } from '@/components/ui/WorkingMark';
 
 type MessageForkActionProps = {
   sessionId?: string | null;
@@ -44,7 +45,7 @@ export const MessageForkAction: React.FC<MessageForkActionProps> = React.memo(
             onClick={handleClick}
           >
             {busy ? (
-              <Icon name="loader-4" className={cn(iconSize, 'animate-spin')} aria-hidden="true" />
+              <WorkingMark className={iconSize} />
             ) : (
               <Icon name="git-branch" className={iconSize} aria-hidden="true" />
             )}

@@ -15,6 +15,7 @@ import { GoToLineDialog } from '../GoToLineDialog';
 import { PreviewToggleButton } from '../PreviewToggleButton';
 import { OpenInAppListIcon } from './FilesViewChrome';
 import { isHtmlFile, type FileNode } from './filesViewModel';
+import { WorkingMark } from '@/components/ui/WorkingMark';
 
 export interface FileViewerToolbarProps {
   selectedFile: FileNode | null;
@@ -157,7 +158,7 @@ export const FileViewerToolbar: React.FC<FileViewerToolbarProps> = ({
         <>
           {isSaving ? (
             <span className="flex items-center gap-1 px-1 text-muted-foreground typography-meta">
-              <Icon name="loader-4" className="size-3.5 animate-spin" />
+              <WorkingMark size="sm" className="size-3.5" />
               Saving...
             </span>
           ) : autoSaveEnabled && autoSaveStatus === 'saved' && !isDirty ? (

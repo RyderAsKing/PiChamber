@@ -16,6 +16,7 @@ import {
 } from '@/lib/projectActions';
 import { AUTO_DISCOVER_ACTION_ID } from './projectActionUrlHelpers';
 import { useProjectActionsRunner } from './useProjectActionsRunner';
+import { WorkingMark } from '@/components/ui/WorkingMark';
 
 export interface ProjectActionsButtonProps {
   projectRef: ProjectRef | null;
@@ -88,7 +89,7 @@ export const ProjectActionsButton = ({
                 : `Run ${resolvedSelected.name}`}
             >
               {isStoppingSelected || isWaitingForSelectedPreview
-                ? <Icon name="loader-4" className="h-5 w-5 animate-spin text-[var(--status-warning)]" />
+                ? <WorkingMark className="h-5 w-5 text-[var(--status-warning)]" />
                 : selectedRunning
                   ? <Icon name="stop" className="h-5 w-5 text-[var(--status-warning)]" />
                   : <Icon name={selectedIconName} className="h-5 w-5" />}
@@ -150,7 +151,7 @@ export const ProjectActionsButton = ({
                   <Icon name={iconName} className="h-4 w-4" />
                   <span className="typography-ui-label text-foreground truncate">{entry.name}</span>
                   {isStopping || runState?.status === 'waiting-for-preview'
-                    ? <Icon name="loader-4" className="ml-auto h-4 w-4 animate-spin text-[var(--status-warning)]" />
+                    ? <WorkingMark className="ml-auto h-4 w-4 text-[var(--status-warning)]" />
                     : isRunning
                       ? <Icon name="stop" className="ml-auto h-4 w-4 text-[var(--status-warning)]" />
                       : null}
@@ -190,7 +191,7 @@ export const ProjectActionsButton = ({
           >
             <span className="inline-flex h-4 w-4 shrink-0 items-center justify-center">
               {isStoppingSelected || isWaitingForSelectedPreview
-                ? <Icon name="loader-4" className="h-4 w-4 animate-spin text-[var(--status-warning)]" />
+                ? <WorkingMark className="h-4 w-4 text-[var(--status-warning)]" />
                 : selectedRunning
                   ? <Icon name="stop" className="h-4 w-4 text-[var(--status-warning)]" />
                   : <Icon name={selectedIconName} className="h-4 w-4" />}
@@ -263,7 +264,7 @@ export const ProjectActionsButton = ({
                 <Icon name={iconName} className="h-4 w-4" />
                 <span className="typography-ui-label text-foreground truncate">{entry.name}</span>
                 {isStopping || runState?.status === 'waiting-for-preview'
-                  ? <Icon name="loader-4" className="ml-auto h-4 w-4 animate-spin text-[var(--status-warning)]" />
+                  ? <WorkingMark className="ml-auto h-4 w-4 text-[var(--status-warning)]" />
                   : isRunning
                     ? <Icon name="stop" className="ml-auto h-4 w-4 text-[var(--status-warning)]" />
                     : null}

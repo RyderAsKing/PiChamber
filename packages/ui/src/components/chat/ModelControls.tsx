@@ -45,6 +45,7 @@ import { ModelTooltipContent } from './controls/ModelTooltipContent';
 import { MobileModelTooltipPanel } from './controls/MobileModelTooltipPanel';
 import { MobileVariantPanel } from './controls/MobileVariantPanel';
 import { MobileModelPickerPanel } from './controls/MobileModelPickerPanel';
+import { WorkingMark } from '@/components/ui/WorkingMark';
 
 type ProviderModel = Record<string, unknown> & { id?: string; name?: string };
 
@@ -1154,7 +1155,7 @@ export const ModelControls: React.FC<ModelControlsProps> = ({
                                 >
                                     {!isReady ? (
                                         <>
-                                            <Icon name="loader-4" className={cn(controlIconSize, 'animate-spin text-muted-foreground flex-shrink-0')} />
+                                            <WorkingMark className={cn(controlIconSize, 'text-muted-foreground flex-shrink-0')} />
                                             <span className={cn(
                                                 'model-controls__model-label',
                                                 controlTextSize,
@@ -1262,7 +1263,7 @@ export const ModelControls: React.FC<ModelControlsProps> = ({
                     >
                         {!isReady ? (
                             <>
-                                <Icon name="loader-4" className={cn(controlIconSize, 'animate-spin text-muted-foreground flex-shrink-0')} />
+                                <WorkingMark className={cn(controlIconSize, 'text-muted-foreground flex-shrink-0')} />
                                 <span className="typography-meta font-normal text-muted-foreground min-w-0">
                                     {readinessLabel}
                                 </span>

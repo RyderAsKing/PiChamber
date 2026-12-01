@@ -19,6 +19,7 @@ import { getCommitFileDiff as getCommitFileDiffHttp } from '@/lib/gitApiHttp';
 import { toast } from '@/components/ui/toast';
 import { formatDateTimeForPreference } from '@/lib/timeFormat';
 import { useUIStore, type TimeFormatPreference } from '@/stores/useUIStore';
+import { WorkingMark } from '@/components/ui/WorkingMark';
 
 const HISTORY_DIFF_REQUEST_TIMEOUT_MS = 15000;
 const HISTORY_DIFF_LARGE_CHANGED_LINES = 500;
@@ -467,7 +468,7 @@ export const HistoryCommitRow = React.memo(({
                 onClick={(e) => { e.stopPropagation(); void confirmPendingAction(); }}
               >
                 {actionLoading !== null
-                  ? <Icon name="loader-4" className="size-3 animate-spin mr-1" />
+                  ? <WorkingMark size="sm" className="size-3 mr-1" />
                   : null}
                 {"Confirm"}
               </Button>
@@ -505,7 +506,7 @@ export const HistoryCommitRow = React.memo(({
                     onClick={(e) => { e.stopPropagation(); void handleCreateBranch(); }}
                   >
                     {actionLoading === 'createBranch'
-                      ? <Icon name="loader-4" className="size-3 animate-spin mr-1" />
+                      ? <WorkingMark size="sm" className="size-3 mr-1" />
                       : null}
                     {"Create"}
                   </Button>
@@ -543,7 +544,7 @@ export const HistoryCommitRow = React.memo(({
                     onClick={(e) => e.stopPropagation()}
                   >
                     {actionLoading === 'reset'
-                      ? <Icon name="loader-4" className="size-3 animate-spin mr-1" />
+                      ? <WorkingMark size="sm" className="size-3 mr-1" />
                       : null}
                     {"Reset..."}
                   </Button>
@@ -582,7 +583,7 @@ export const HistoryCommitRow = React.memo(({
 
           {isLoadingFiles ? (
             <div className="flex items-center gap-2 py-2">
-              <Icon name="loader-4" className="size-4 animate-spin text-muted-foreground" />
+              <WorkingMark className="size-4 text-muted-foreground" />
               <span className="typography-micro text-muted-foreground">{"Loading files..."}</span>
             </div>
           ) : files.length === 0 ? (

@@ -5,6 +5,7 @@ import { Icon } from '@/components/icon/Icon';
 import { useUIStore } from '@/stores/useUIStore';
 import { cn } from '@/lib/utils';
 import { getMessagePreview } from '../lib/messagePreview';
+import { WorkingMark } from '@/components/ui/WorkingMark';
 
 type PromptEntry = {
     turnId: string;
@@ -559,7 +560,7 @@ export function PromptNavigatorRail({
                         }}
                     >
                         {isLoadingOlder ? (
-                            <Icon name="loader-4" className="size-3.5 animate-spin" />
+                            <WorkingMark size="sm" className="size-3.5" />
                         ) : (
                             <Icon name="arrow-up-s" className="size-3.5" />
                         )}

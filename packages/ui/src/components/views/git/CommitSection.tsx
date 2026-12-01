@@ -3,6 +3,7 @@ import { CommitInput } from './CommitInput';
 import { useDeviceInfo } from '@/lib/device';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
 import { Icon } from "@/components/icon/Icon";
+import { WorkingMark } from '@/components/ui/WorkingMark';
 
 type CommitAction = 'commit' | 'commitAndPush' | null;
 
@@ -68,7 +69,7 @@ export const CommitSection: React.FC<CommitSectionProps> = ({
           >
             {commitAction === 'commit' ? (
               <>
-                <Icon name="loader-4" className="size-4 animate-spin" />
+                <WorkingMark className="size-4" />
                 <span className="commit-actions__label">{"Committing..."}</span>
               </>
             ) : (
@@ -91,7 +92,7 @@ export const CommitSection: React.FC<CommitSectionProps> = ({
                   aria-label={"Commit and sync"}
                 >
                   {commitAction === 'commitAndPush' ? (
-                    <Icon name="loader-4" className="size-4 animate-spin" />
+                    <WorkingMark className="size-4" />
                   ) : (
                     <Icon name="arrow-up" className="size-3.5" />
                   )}
@@ -112,7 +113,7 @@ export const CommitSection: React.FC<CommitSectionProps> = ({
             >
               {commitAction === 'commitAndPush' ? (
                 <>
-                  <Icon name="loader-4" className="size-4 animate-spin" />
+                  <WorkingMark className="size-4" />
                   <span className="commit-actions__label commit-actions__label--push">{"Syncing..."}</span>
                 </>
               ) : (

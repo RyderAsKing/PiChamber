@@ -6,6 +6,7 @@ import { DesktopHostSwitcherInline } from '@/components/desktop/DesktopHostSwitc
 import { PiChamberLogo } from '@/components/ui/PiChamberLogo';
 import { Icon } from '@/components/icon/Icon';
 import type { PasskeyStatus } from '@/lib/passkeys';
+import { WorkingMark } from '@/components/ui/WorkingMark';
 
 export const AuthShell: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const titlebarDragStyle = React.useMemo<React.CSSProperties>(() => {
@@ -149,7 +150,7 @@ export const AuthLockCard: React.FC<AuthLockCardProps> = ({
                 disabled={isSubmitting || (isPasskeyBusy && activePasskeyAction !== 'auth')}
               >
                 {isPasskeyBusy ? (
-                  <Icon name="loader-4" className="h-4 w-4 animate-spin" />
+                  <WorkingMark className="h-4 w-4" />
                 ) : (
                   <Icon name="lock-unlock" className="h-4 w-4" />
                 )}
@@ -189,7 +190,7 @@ export const AuthLockCard: React.FC<AuthLockCardProps> = ({
                 aria-label={isSubmitting ? "Unlocking" : "Unlock"}
               >
                 {isSubmitting ? (
-                  <Icon name="loader-4" className="h-4 w-4 animate-spin" />
+                  <WorkingMark className="h-4 w-4" />
                 ) : (
                   <Icon name="lock-unlock" className="h-4 w-4" />
                 )}

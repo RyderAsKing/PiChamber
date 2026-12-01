@@ -4,6 +4,7 @@ import { FileTypeIcon } from '@/components/icons/FileTypeIcon';
 import { Icon } from "@/components/icon/Icon";
 import type { GitStatus } from '@/lib/api/types';
 import { describeGitChange } from './gitChangeDescriptors';
+import { WorkingMark } from '@/components/ui/WorkingMark';
 
 interface ChangeRowProps {
   file: GitStatus['files'][number];
@@ -146,7 +147,7 @@ export const ChangeRow = React.memo<ChangeRowProps>(function ChangeRow({
                 aria-label={`Revert changes in ${file.path}`}
               >
                 {isReverting ? (
-                  <Icon name="loader-4" className="size-3.5 animate-spin" />
+                  <WorkingMark size="sm" className="size-3.5" />
                 ) : (
                   <Icon name="arrow-go-back" className="size-3.5" />
                 )}

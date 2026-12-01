@@ -16,6 +16,7 @@ import { cn } from '@/lib/utils';
 import { describeSandboxSendError } from '@/lib/pi/sandboxText';
 import { useSessionUIStore } from '@/sync/session-ui-store';
 import { useRevertNavigation } from '@/sync/revert-navigation-store';
+import { WorkingMark } from '@/components/ui/WorkingMark';
 
 type RevertedMessageDockProps = {
     sessionId: string | null;
@@ -117,7 +118,7 @@ export const RevertedMessageDock: React.FC<RevertedMessageDockProps> = React.mem
                                     onClick={() => { void handleFork(item.id); }}
                                 >
                                     {forkingId === item.id ? (
-                                        <Icon name="loader-4" className="h-3 w-3 animate-spin" aria-hidden="true" />
+                                        <WorkingMark size="sm" className="h-3 w-3" />
                                     ) : (
                                         <Icon name="git-branch" className="h-3 w-3" aria-hidden="true" />
                                     )}
@@ -131,7 +132,7 @@ export const RevertedMessageDock: React.FC<RevertedMessageDockProps> = React.mem
                                     onClick={() => { void handleRestore(item.id); }}
                                 >
                                     {restoringId === item.id ? (
-                                        <Icon name="loader-4" className="h-3 w-3 animate-spin" aria-hidden="true" />
+                                        <WorkingMark size="sm" className="h-3 w-3" />
                                     ) : (
                                         <Icon name="arrow-go-forward" className="h-3 w-3" aria-hidden="true" />
                                     )}

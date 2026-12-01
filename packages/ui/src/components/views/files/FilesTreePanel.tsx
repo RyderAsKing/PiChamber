@@ -10,6 +10,7 @@ import { FileRow, type FileStatus } from './FilesViewChrome';
 import { FileListRow } from './FileListRow';
 import { getDisplayPath, type FileNode } from './filesViewModel';
 import { createExpansionSet } from './fileTreeStatus';
+import { WorkingMark } from '@/components/ui/WorkingMark';
 
 export interface FilesTreePanelProps {
   root: string;
@@ -258,7 +259,7 @@ export const FilesTreePanel: React.FC<FilesTreePanelProps> = ({
         <ul className="flex flex-col">
           {searchActive && searching ? (
             <li className="flex items-center gap-1.5 px-2 py-1 typography-meta text-muted-foreground">
-              <Icon name="loader-4" className="size-4 animate-spin" />
+              <WorkingMark className="size-4" />
               Searching...
             </li>
           ) : searchActive && searchFailed ? (

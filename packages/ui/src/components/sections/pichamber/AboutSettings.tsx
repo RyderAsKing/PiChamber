@@ -15,6 +15,7 @@ import {
   SettingsSection,
   SETTINGS_FIELD_LABEL_CLASS,
 } from '@/components/sections/shared/SettingsSection';
+import { WorkingMark } from '@/components/ui/WorkingMark';
 
 const GITHUB_URL = 'https://github.com/RyderAsKing/PiChamber';
 const PI_URL = 'https://pi.dev/';
@@ -129,7 +130,7 @@ export const AboutSettings: React.FC<AboutSettingsProps> = ({ initialUpdateDialo
   if (isChecking) {
     versionStatus = (
       <span className="flex items-center gap-1.5">
-        <Icon name="loader" className="size-3.5 animate-spin" aria-hidden="true" />
+        <WorkingMark size="sm" className="size-3.5" />
         {"Checking..."}
       </span>
     );

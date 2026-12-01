@@ -19,6 +19,7 @@ import {
   getParentDirectory,
   resolveChildPath,
 } from './mobileFilesPaths';
+import { WorkingMark } from '@/components/ui/WorkingMark';
 
 type MobileFilesChromeEntry = {
   name: string;
@@ -164,7 +165,7 @@ export const MobileFilesChrome: React.FC<MobileFilesChromeProps> = ({
             onClick={onRefresh}
             style={{ touchAction: 'manipulation' }}
           >
-            <Icon name="refresh" className={cn('size-4', refreshing && 'animate-spin')} />
+            {refreshing ? <WorkingMark className="size-4" /> : <Icon name="refresh" className="size-4" />}
           </Button>
         }
       />
@@ -286,7 +287,7 @@ const MobileSearchResults: React.FC<{
 const MobileFilesState: React.FC<{ message: string; loading?: boolean }> = ({ message, loading = false }) => (
   <div className="flex h-full items-center justify-center px-6 text-center">
     <div className="flex max-w-sm flex-col items-center gap-2">
-      {loading ? <Icon name="loader-4" className="size-5 animate-spin text-muted-foreground" /> : <Icon name="folder-open-fill" className="size-6 text-muted-foreground" />}
+      {loading ? <WorkingMark className="size-5 text-muted-foreground" /> : <Icon name="folder-open-fill" className="size-6 text-muted-foreground" />}
       <p className="typography-ui-label font-semibold text-foreground">{message}</p>
     </div>
   </div>

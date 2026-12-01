@@ -9,6 +9,7 @@ import { cn } from '@/lib/utils';
 import { MessageForkAction } from './MessageForkAction';
 import { MessageMoreActions } from './MessageMoreActions';
 import { MessageRevertAction } from './MessageRevertAction';
+import { WorkingMark } from '@/components/ui/WorkingMark';
 
 export interface AssistantMessageActionButtonsProps {
     hasCopyableText: boolean;
@@ -197,7 +198,7 @@ export const AssistantMessageActionButtons = React.memo(({
                         }}
                     >
                         {isSharing ? (
-                            <Icon name="loader-4" className="h-4 w-4 animate-spin" />
+                            <WorkingMark className="h-4 w-4" />
                         ) : (
                             <Icon name="image-download" className="h-4 w-4" />
                         )}
