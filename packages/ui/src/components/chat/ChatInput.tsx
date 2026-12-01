@@ -2966,8 +2966,8 @@ const ChatInputComponent: React.FC<ChatInputProps> = ({
                             Boolean(currentSessionId || newSessionDraftOpen) &&
                             !isComposerLocked
                           }
-                          autoCorrect={false}
-                          autoCapitalize="none"
+                          autoCorrect={inputMode !== "shell"}
+                          autoCapitalize={inputMode !== "shell" ? "sentences" : "none"}
                           spellCheck={isMobile}
                           fillContainer={isComposerExpanded}
                           maxLines={
