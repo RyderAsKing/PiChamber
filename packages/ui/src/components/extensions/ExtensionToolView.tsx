@@ -2,6 +2,7 @@ import * as React from 'react';
 
 import { Button } from '@/components/ui/button';
 import type { ToolPart } from '@/lib/chat/types';
+import { useUIStore } from '@/stores/useUIStore';
 import { parseExtensionToolView } from '@/lib/pi/extension-blocks';
 import { ExtensionBlocks } from './ExtensionBlocks';
 import { ExtensionPanelOpenerProvider } from './ExtensionPanelOpener';
@@ -22,22 +23,26 @@ const ToolViewBody: React.FC<ExtensionToolViewProps & { view: NonNullable<Return
     const panels = useSessionExtensionPanels(sessionId);
     const live = panel ? panels.has(panel) : false;
     const openPanel = open && panel && live ? open : null;
+    // Phones have no side panel: like Sub-agents, the header has no link
+    // there, and the view's rows (or the page's own links) open the sheet.
+    const isMobile = useUIStore((state) => state.isMobile);
+    const headerOpen = isMobile ? null : openPanel;
     return (
         <section
             className="my-3 flex flex-col gap-2"
             data-extension-tool-view={part.tool ?? ''}
             aria-label={view.title ?? part.tool ?? 'Tool'}
         >
-            {view.title || view.meta || openPanel ? (
+            {view.title || view.meta || headerOpen ? (
                 <header className="flex min-h-7 items-center gap-2">
                     {view.title ? <h3 className="min-w-0 truncate typography-meta font-medium text-foreground">{view.title}</h3> : null}
                     {view.meta ? <span className="shrink-0 typography-micro text-subtle-foreground">{view.meta}</span> : null}
-                    {openPanel && panel ? (
+                    {headerOpen && panel ? (
                         <Button
                             variant="ghost"
                             size="xs"
                             className="ml-auto text-muted-foreground"
-                            onClick={() => openPanel(panel, view.item)}
+                            onClick={() => headerOpen(panel, view.item)}
                         >
                             Open in panel
                         </Button>

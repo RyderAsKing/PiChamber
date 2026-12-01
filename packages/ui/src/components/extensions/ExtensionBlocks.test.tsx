@@ -27,6 +27,7 @@ const { ExtensionPanelSurface } = await import('./ExtensionPanelSurface');
 const { ExtensionPanelOpenerProvider } = await import('./ExtensionPanelOpener');
 const { parseExtensionBlocks } = await import('@/lib/pi/extension-blocks');
 const { getPiSessionStore } = await import('@/apps/pi-session-store');
+const { useUIStore } = await import('@/stores/useUIStore');
 const { createReducerPartMap } = await import('@/lib/pi/reducers/reducerTypes');
 
 const CREW = { id: 'crew', title: 'Crew', blocks: [{ component: 'items' as const, layout: 'list' as const, items: [{ id: 'run-1', title: 'scout' }] }] };
@@ -185,6 +186,31 @@ describe('ExtensionToolView', () => {
         const markup = renderToStaticMarkup(<ExtensionToolView part={part as never} sessionId="sess-gone" directory="/work" />);
         expect(markup).toContain('scout');
         expect(markup).not.toContain('Open in panel');
+    });
+
+    test('has no Open in panel on phones, where its rows open the sheet', () => {
+        const part = {
+            id: 'part-3',
+            type: 'tool' as const,
+            tool: 'crew',
+            state: {
+                status: 'completed',
+                metadata: { pichamber: { view: { title: 'Crew', blocks: [{ component: 'items', props: { items: [{ id: 'run-1', title: 'scout' }] } }] }, open: { panel: 'crew' } } },
+            },
+        };
+        loadSession('sess-phone', [CREW]);
+        // A static render reads a store's initial state, so the phone flag goes there.
+        const initial = useUIStore.getInitialState();
+        const wasMobile = initial.isMobile;
+        initial.isMobile = true;
+        try {
+            const markup = renderToStaticMarkup(<ExtensionToolView part={part as never} sessionId="sess-phone" directory="/work" />);
+            expect(markup).not.toContain('Open in panel');
+            // The row is still a button that opens the panel at that run.
+            expect(markup).toContain('aria-label="scout"');
+        } finally {
+            initial.isMobile = wasMobile;
+        }
     });
 
     test('draws a page view in a frame that fits its page', () => {

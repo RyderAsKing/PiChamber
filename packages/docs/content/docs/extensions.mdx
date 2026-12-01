@@ -537,7 +537,8 @@ const view = (runs) => ({
   ignored (a page, 256 KB).
 - With `open`, the view has "Open in panel" and each row opens the panel at
   that row, while the session has that panel. A saved view whose panel is
-  not running draws without links.
+  not running draws without links. Phones have no side panel, so there the
+  view has no "Open in panel": a row opens the panel as a sheet at that row.
 - Nothing checks a view when your tool returns, because the result is
   already saved: a view PiChamber cannot draw is ignored and the call keeps
   its usual look, and an invalid row or button is dropped. Try your view in
