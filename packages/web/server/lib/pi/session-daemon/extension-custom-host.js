@@ -1257,6 +1257,13 @@ export const createExtensionCustomHost = ({
     const surface = findSurface(state, surfaceId);
     if (!surface) return { accepted: false };
     recordClient(state, clientId, viewport, true);
+    // A press, not a drag: a size waiting to settle applies now, so the rule
+    // is judged at the screen the user is looking at, not the one it replaces.
+    if (state.sizeTimer) {
+      clearTimer(state.sizeTimer);
+      state.sizeTimer = undefined;
+      resizeTo(state);
+    }
     const next = revealed === true && Boolean(surface.overlay) && !surface.parentId && !fitsScreen(state, surface);
     if (surface.revealed === next) return { accepted: true };
     surface.revealed = next;

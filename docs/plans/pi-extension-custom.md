@@ -364,7 +364,9 @@ Commands, as `POST /api/pi/sessions/:id/extensions/custom/:action` through
   the sender becomes the driver.
 - `reveal` `{ surfaceId, clientId, viewport?, revealed: boolean }`: Show
   (`true`) or Hide (`false`) for a command's own overlay that its `visible()`
-  rule hides at the driver's size. The sender becomes the driver. It changes
+  rule hides at the driver's size. The sender becomes the driver, and its
+  size applies at once, without the settle delay, so the rule is judged at
+  the screen that asked. It changes
   nothing for an inline surface, a nested panel, or an overlay that already
   fits, and never overrides `setHidden(true)`. The flag is live state only:
   it ends with the surface, and the daemon clears it once a driver's size

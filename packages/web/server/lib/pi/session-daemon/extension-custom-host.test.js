@@ -569,6 +569,20 @@ describe('createExtensionCustomHost', () => {
       expect(harness.frames(surfaceId).at(-1).payload).toMatchObject({ visible: true, screenColumns: 140, layout: { width: 64 } });
     });
 
+    it('judges the rule at the size of the client that asked, not the size it replaces', async () => {
+      const harness = createHarness();
+      const { surfaceId } = await openOnPhone(harness);
+      harness.host.reportViewport({ sessionId: SESSION, clientId: 'desktop', viewport: desktop, claim: true });
+      vi.advanceTimersByTime(200);
+      expect(harness.frames(surfaceId).at(-1).payload).toMatchObject({ visible: true, screenColumns: 140 });
+      // The phone's Show arrives while the desktop's size is still applied.
+      expect(reveal(harness, surfaceId, true)).toEqual({ accepted: true });
+      expect(harness.lastMeta(surfaceId)).toMatchObject({ revealed: true, focused: true });
+      vi.advanceTimersByTime(200);
+      expect(harness.lastMeta(surfaceId).revealed).toBe(true);
+      expect(harness.frames(surfaceId).at(-1).payload).toMatchObject({ visible: true, screenColumns: 46 });
+    });
+
     it('reveals only a hidden top-level overlay, and answers not-open for a closed one', async () => {
       const harness = createHarness();
       void harness.host.open(SESSION, (_tui, _theme, _kb, done) => listComponent(['a'], done));
