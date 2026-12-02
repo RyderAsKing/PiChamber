@@ -583,6 +583,26 @@ describe('createExtensionCustomHost', () => {
       expect(harness.frames(surfaceId).at(-1).payload).toMatchObject({ visible: true, screenColumns: 46 });
     });
 
+    it('answers not-open when the resize ends the surface', async () => {
+      const harness = createHarness();
+      let closeOnResize = false;
+      const result = harness.host.open(SESSION, (_tui, _theme, _kb, done) => ({
+        render: () => ['prompt'],
+        invalidate: () => {
+          if (closeOnResize) done('closed');
+        },
+      }), { overlay: true, overlayOptions: { width: 64, visible: (columns) => columns >= 80 } });
+      await flushPromises();
+      const [surfaceId] = harness.opened();
+      harness.host.reportViewport({ sessionId: SESSION, clientId: 'desktop', viewport: desktop, claim: true });
+      vi.advanceTimersByTime(200);
+      closeOnResize = true;
+      expect(reveal(harness, surfaceId, true)).toEqual({ accepted: false });
+      await expect(result).resolves.toBe('closed');
+      expect(harness.host.hasOpenSurfaces(SESSION)).toBe(false);
+      expect(harness.lastMeta(surfaceId)?.revealed).toBeUndefined();
+    });
+
     it('reveals only a hidden top-level overlay, and answers not-open for a closed one', async () => {
       const harness = createHarness();
       void harness.host.open(SESSION, (_tui, _theme, _kb, done) => listComponent(['a'], done));

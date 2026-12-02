@@ -1263,6 +1263,8 @@ export const createExtensionCustomHost = ({
       clearTimer(state.sizeTimer);
       state.sizeTimer = undefined;
       resizeTo(state);
+      // `invalidate()` is extension code and may have ended the surface.
+      if (!state.surfaces.includes(surface)) return { accepted: false };
     }
     const next = revealed === true && Boolean(surface.overlay) && !surface.parentId && !fitsScreen(state, surface);
     if (surface.revealed === next) return { accepted: true };
