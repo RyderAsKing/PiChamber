@@ -1841,6 +1841,11 @@ export interface PiExtensionSurfaceMeta {
   capturing: boolean;
   /** Hidden by the extension (`handle.setHidden`). */
   hidden: boolean;
+  /**
+   * The user asked to see an overlay its own `visible()` rule keeps off
+   * this screen size. The daemon then shows it and lets it take input.
+   */
+  revealed?: boolean;
   /** Holds the session's key focus. */
   focused: boolean;
   /** Stacking order; higher draws in front. */
