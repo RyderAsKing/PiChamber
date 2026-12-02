@@ -69,7 +69,7 @@ export const normalizeExtensionCard = (raw) => {
 };
 
 /** The id a saved `pichamber.card` entry updates by, or `undefined`. */
-const cardEntryId = (entry) => {
+export const cardEntryId = (entry) => {
   if (entry?.type !== 'custom' || entry.customType !== CARD_ENTRY_TYPE || !isRecord(entry.data)) return undefined;
   const { id } = entry.data;
   return typeof id === 'string' && CARD_ID_PATTERN.test(id) ? id : undefined;

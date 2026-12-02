@@ -32,7 +32,7 @@ import {
   isRetiredExtensionEntry,
 } from './extension-bridge.js';
 import { commandName, normalizeExtensionCommandArgs, parseExtensionCommandName } from '../extension-commands.js';
-import { cardEntryAnchor, collapseCardEntries } from '../extension-card.js';
+import { cardEntryAnchor, cardEntryId, collapseCardEntries } from '../extension-card.js';
 import { resolveExtensionName } from './extension-name.js';
 import { createExtensionTheme } from './extension-theme.js';
 import {
@@ -4773,7 +4773,9 @@ export function createSessionDaemon({
         if (entry?.type !== 'custom' || !isDisplayedExtensionEntryType(entry.customType)) break;
         if (isRetiredExtensionEntry(entry)) break;
         // A card saved again under its id replaces the one already shown.
-        const branch = owningRuntime?.session?.sessionManager?.getBranch?.();
+        // Only such a card has an earlier entry to find, so every other
+        // entry skips reading the branch.
+        const branch = cardEntryId(entry) !== undefined ? owningRuntime?.session?.sessionManager?.getBranch?.() : undefined;
         const anchor = Array.isArray(branch) ? cardEntryAnchor(branch, entry) : entry;
         const timestamp = Date.parse(anchor.timestamp);
         publish('extension.entry', {
