@@ -264,8 +264,8 @@ export const createExtensionCustomHost = ({
     return surface.lastOptions;
   };
 
-  const isVisibleAt = (state, surface) => {
-    if (surface.hidden) return false;
+  /** Whether an overlay's own `visible()` rule shows it at the driver's size. */
+  const fitsScreen = (state, surface) => {
     if (!surface.overlay) return true;
     const visible = resolveOptions(surface)?.visible;
     if (typeof visible !== 'function') return true;
@@ -275,6 +275,13 @@ export const createExtensionCustomHost = ({
       return true;
     }
   };
+
+  /**
+   * Shown, focusable and able to take input. The extension's own
+   * `setHidden(true)` always hides; the size rule yields to the user's Show
+   * (`reveal`).
+   */
+  const isVisibleAt = (state, surface) => !surface.hidden && (surface.revealed === true || fitsScreen(state, surface));
 
   // ---------------------------------------------------------------- focus
 
@@ -332,6 +339,7 @@ export const createExtensionCustomHost = ({
     mode: surface.overlay ? 'overlay' : 'inline',
     capturing: surface.capturing,
     hidden: surface.hidden,
+    ...(surface.revealed ? { revealed: true } : {}),
     focused: state.focus?.surface === surface,
     z: surface.z,
     ...(surface.blocked ? { blocked: { ...surface.blocked } } : {}),
@@ -623,6 +631,7 @@ export const createExtensionCustomHost = ({
       blocked: fields.blocked,
       capturing: true,
       hidden: false,
+      revealed: false,
       z: state.z,
       frame: null,
       settle: fields.settle ?? null,
@@ -905,6 +914,13 @@ export const createExtensionCustomHost = ({
       } catch {
         // A failing invalidate still renders at the new size.
       }
+    }
+    // An overlay the user asked to see that fits the new size is shown by
+    // its own rule again, so a later, narrower size hides it as before.
+    for (const surface of state.surfaces) {
+      if (!surface.revealed || !fitsScreen(state, surface)) continue;
+      surface.revealed = false;
+      publishMeta(state, surface);
     }
     // `visible()` can change with the size; focus follows what is shown.
     if (state.focus?.surface && !isVisibleAt(state, state.focus.surface)) focusSurface(state, topFocusable(state));
@@ -1224,6 +1240,40 @@ export const createExtensionCustomHost = ({
     return { focused: true };
   };
 
+  /**
+   * The user's Show and Hide for an overlay its own `visible()` rule keeps
+   * off the driver's screen (`extensions.custom.reveal`), such as a prompt
+   * that asks for 80 columns, opened from a phone. Pi has no such switch: a
+   * terminal that narrow goes without the overlay. Here the session may be
+   * waiting on it, so the user can ask for it. While revealed it is laid
+   * out, focused and takes input like any other overlay, at the size of the
+   * client that asked (pi-tui clamps its width to that screen). Hide puts it
+   * away again without ending it. Only a command's own overlay is offered,
+   * as only it has a row in the browser, and `setHidden(true)` still hides
+   * it: that is the extension's choice, not a size rule.
+   */
+  const reveal = ({ sessionId, surfaceId, clientId, viewport, revealed } = {}) => {
+    const state = sessions.get(sessionId);
+    const surface = findSurface(state, surfaceId);
+    if (!surface) return { accepted: false };
+    recordClient(state, clientId, viewport, true);
+    const next = revealed === true && Boolean(surface.overlay) && !surface.parentId && !fitsScreen(state, surface);
+    if (surface.revealed === next) return { accepted: true };
+    surface.revealed = next;
+    // Focus follows what is shown, as with `setHidden`.
+    if (next && surface.capturing && isVisibleAt(state, surface)) {
+      state.z += 1;
+      surface.z = state.z;
+      focusSurface(state, surface);
+    }
+    if (!next && state.focus?.surface === surface && !isVisibleAt(state, surface)) {
+      focusSurface(state, topFocusable(state, surface));
+    }
+    publishMeta(state, surface);
+    scheduleRender(state, surface);
+    return { accepted: true };
+  };
+
   /** Publishes full frames again, for a client that missed a patch. */
   const refresh = ({ sessionId, surfaceId } = {}) => {
     const state = sessions.get(sessionId);
@@ -1283,6 +1333,7 @@ export const createExtensionCustomHost = ({
     reportViewport,
     close,
     focus,
+    reveal,
     refresh,
     clear,
     snapshot,

@@ -915,6 +915,11 @@ export function createSessionDaemon({
       case 'extensions.custom.focus':
         if (!surfaceId) throw new SessionDaemonProtocolError('INVALID_ARGUMENT', 'The extension surface is invalid.');
         return customHost.focus({ sessionId, surfaceId, clientId, viewport });
+      case 'extensions.custom.reveal':
+        if (!surfaceId || typeof payload.revealed !== 'boolean') {
+          throw new SessionDaemonProtocolError('INVALID_ARGUMENT', 'The extension surface is invalid.');
+        }
+        return customHost.reveal({ sessionId, surfaceId, clientId, viewport, revealed: payload.revealed });
       default:
         return customHost.refresh({ sessionId, surfaceId });
     }
@@ -5179,7 +5184,7 @@ export function createSessionDaemon({
               'extensions.config.list', 'extensions.config.set', 'extensions.packages.remove',
               'extensions.packages.install', 'extensions.packages.update',
               'openUrl.publish', 'archive.publish', 'plugins.configure',
-              'extensions.custom.input', 'extensions.custom.viewport', 'extensions.custom.close', 'extensions.custom.focus', 'extensions.custom.refresh',
+              'extensions.custom.input', 'extensions.custom.viewport', 'extensions.custom.close', 'extensions.custom.focus', 'extensions.custom.reveal', 'extensions.custom.refresh',
             ],
             ...(Number.isInteger(healthMetadata.daemonPid) ? { daemonPid: healthMetadata.daemonPid } : {}),
             ...(typeof profileKey === 'string' && profileKey.length > 0 ? { profileKey } : {}),
@@ -5435,6 +5440,7 @@ export function createSessionDaemon({
       case 'extensions.custom.viewport':
       case 'extensions.custom.close':
       case 'extensions.custom.focus':
+      case 'extensions.custom.reveal':
       case 'extensions.custom.refresh': {
         const result = handleCustomCommand(message.command, message.payload);
         writeFrame(socket, { protocolVersion: PROTOCOL_VERSION, kind: 'response', requestId: message.requestId, result });

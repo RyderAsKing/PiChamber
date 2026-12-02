@@ -476,6 +476,115 @@ describe('createExtensionCustomHost', () => {
     expect(harness.host.input({ sessionId: SESSION, surfaceId, items: ['x'] })).toEqual({ accepted: true, delivered: false });
   });
 
+  describe('Show and Hide for an overlay its visible() rule hides', () => {
+    const phone = { columns: 44, rows: 40, screenColumns: 46 };
+    const desktop = { columns: 100, rows: 40, screenColumns: 140 };
+
+    /** A 64-column prompt that asks for 80 columns, opened and then driven by a phone. */
+    const openOnPhone = async (harness, extra = {}) => {
+      let handle;
+      const result = harness.host.open(SESSION, (_tui, _theme, _kb, done) => listComponent(DATABASES, done), {
+        overlay: true,
+        overlayOptions: { width: 64, anchor: 'center', visible: (columns) => columns >= 80, ...extra },
+        onHandle: (value) => {
+          handle = value;
+        },
+      });
+      await flushPromises();
+      const [surfaceId] = harness.opened();
+      harness.host.reportViewport({ sessionId: SESSION, clientId: 'phone', viewport: phone });
+      vi.advanceTimersByTime(200);
+      expect(harness.frames(surfaceId).at(-1).payload.visible).toBe(false);
+      return { surfaceId, result, handle };
+    };
+    const reveal = (harness, surfaceId, revealed, clientId = 'phone', viewport = phone) => {
+      const answer = harness.host.reveal({ sessionId: SESSION, surfaceId, clientId, viewport, revealed });
+      vi.advanceTimersByTime(40);
+      return answer;
+    };
+
+    it('shows it at the phone size, focused, and its keys reach the component', async () => {
+      const harness = createHarness();
+      const { surfaceId, result } = await openOnPhone(harness);
+      expect(harness.host.input({ sessionId: SESSION, surfaceId, clientId: 'phone', items: ['\x1b[B'] })).toEqual({ accepted: true, delivered: false });
+
+      expect(reveal(harness, surfaceId, true)).toEqual({ accepted: true });
+      expect(harness.lastMeta(surfaceId)).toMatchObject({ revealed: true, hidden: false, focused: true });
+      const frame = harness.frames(surfaceId).at(-1).payload;
+      expect(frame.visible).toBe(true);
+      // pi-tui clamps the 64-column box to the phone's 46-column screen.
+      expect(frame.layout.width).toBeLessThanOrEqual(46);
+      expect(frame.layout.col + frame.layout.width).toBeLessThanOrEqual(46);
+
+      expect(harness.host.input({ sessionId: SESSION, surfaceId, clientId: 'phone', items: ['\x1b[B', '\r'] })).toEqual({ accepted: true });
+      await expect(result).resolves.toBe('SQLite');
+    });
+
+    it('hides it again without ending it', async () => {
+      const harness = createHarness();
+      const { surfaceId } = await openOnPhone(harness);
+      reveal(harness, surfaceId, true);
+      expect(reveal(harness, surfaceId, false)).toEqual({ accepted: true });
+      const meta = harness.lastMeta(surfaceId);
+      expect(meta.revealed).toBeUndefined();
+      expect(meta.focused).toBe(false);
+      expect(harness.frames(surfaceId).at(-1).payload.visible).toBe(false);
+      expect(harness.host.input({ sessionId: SESSION, surfaceId, clientId: 'phone', items: ['\r'] })).toEqual({ accepted: true, delivered: false });
+      expect(harness.host.hasOpenSurfaces(SESSION)).toBe(true);
+    });
+
+    it('lets the extension hide a revealed overlay', async () => {
+      const harness = createHarness();
+      const { surfaceId, handle } = await openOnPhone(harness);
+      reveal(harness, surfaceId, true);
+      handle.setHidden(true);
+      vi.advanceTimersByTime(40);
+      expect(harness.lastMeta(surfaceId)).toMatchObject({ hidden: true, focused: false });
+      expect(harness.frames(surfaceId).at(-1).payload.visible).toBe(false);
+      expect(harness.host.input({ sessionId: SESSION, surfaceId, clientId: 'phone', items: ['\r'] })).toEqual({ accepted: true, delivered: false });
+    });
+
+    it('goes back to the overlay rule once a screen that fits takes over', async () => {
+      const harness = createHarness();
+      const { surfaceId } = await openOnPhone(harness);
+      reveal(harness, surfaceId, true);
+      harness.host.reportViewport({ sessionId: SESSION, clientId: 'desktop', viewport: desktop, claim: true });
+      vi.advanceTimersByTime(200);
+      expect(harness.lastMeta(surfaceId).revealed).toBeUndefined();
+      expect(harness.frames(surfaceId).at(-1).payload).toMatchObject({ visible: true, screenColumns: 140 });
+      // Back on the phone it is hidden as before, until asked for again.
+      harness.host.reportViewport({ sessionId: SESSION, clientId: 'phone', viewport: phone, claim: true });
+      vi.advanceTimersByTime(200);
+      expect(harness.frames(surfaceId).at(-1).payload.visible).toBe(false);
+    });
+
+    it('draws at the size of the client that asked', async () => {
+      const harness = createHarness();
+      const { surfaceId } = await openOnPhone(harness);
+      // A desktop that only watched sees the row too. Its Show takes the
+      // size, and the overlay then fits by its own rule.
+      expect(reveal(harness, surfaceId, true, 'desktop', desktop)).toEqual({ accepted: true });
+      vi.advanceTimersByTime(200);
+      expect(harness.lastMeta(surfaceId).revealed).toBeUndefined();
+      expect(harness.frames(surfaceId).at(-1).payload).toMatchObject({ visible: true, screenColumns: 140, layout: { width: 64 } });
+    });
+
+    it('reveals only a hidden top-level overlay, and answers not-open for a closed one', async () => {
+      const harness = createHarness();
+      void harness.host.open(SESSION, (_tui, _theme, _kb, done) => listComponent(['a'], done));
+      void harness.host.open(SESSION, () => ({ render: () => ['fits'] }), { overlay: true, overlayOptions: { width: 20 } });
+      await flushPromises();
+      const [inlineId, overlayId] = harness.opened();
+      for (const surfaceId of [inlineId, overlayId]) {
+        expect(reveal(harness, surfaceId, true)).toEqual({ accepted: true });
+        expect(harness.lastMeta(surfaceId).revealed).toBeUndefined();
+      }
+      expect(reveal(harness, 'custom-gone', true)).toEqual({ accepted: false });
+      expect(projectCustomSurface({ surfaceId: overlayId, mode: 'overlay', z: 1, revealed: true })).toMatchObject({ revealed: true });
+      expect(projectCustomSurface({ surfaceId: overlayId, mode: 'overlay', z: 1, revealed: 'yes' }).revealed).toBeUndefined();
+    });
+  });
+
   it('keeps non-capturing overlays out of focus and pending input', async () => {
     const harness = createHarness();
     void harness.host.open(SESSION, () => ({ render: () => ['ci'], handleInput: vi.fn() }), {
