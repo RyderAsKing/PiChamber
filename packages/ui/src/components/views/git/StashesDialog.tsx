@@ -8,6 +8,7 @@ import { Icon } from "@/components/icon/Icon";
 import { cn } from '@/lib/utils';
 import type { GitStashEntry } from '@/lib/api/types';
 import { useRuntimeAPIs } from '@/hooks/useRuntimeAPIs';
+import { WorkingMark } from '@/components/ui/WorkingMark';
 
 interface StashesDialogProps {
   open: boolean;
@@ -141,7 +142,7 @@ export const StashesDialog: React.FC<StashesDialogProps> = ({
               className="flex-1"
             />
             <Button onClick={handleCreate} disabled={!hasUncommittedChanges || isOperating || !directory}>
-              {operation === 'create' ? <Icon name="loader-4" className="size-4 animate-spin" /> : <Icon name="inbox-archive" className="size-4" />}
+              {operation === 'create' ? <WorkingMark className="size-4" /> : <Icon name="inbox-archive" className="size-4" />}
               {`Stash ${uncommittedFileCount} files`}
             </Button>
           </div>
@@ -155,7 +156,7 @@ export const StashesDialog: React.FC<StashesDialogProps> = ({
 
         <div className="flex-1 overflow-y-auto">
           {isLoading ? (
-            <div className="flex items-center justify-center py-10 text-muted-foreground"><Icon name="loader-4" className="size-5 animate-spin" /></div>
+            <div className="flex items-center justify-center py-10 text-muted-foreground"><WorkingMark className="size-5" /></div>
           ) : filtered.length === 0 ? (
             <div className="py-8 text-center text-muted-foreground">{query ? "No matching stashes." : "No stashes yet."}</div>
           ) : filtered.map((stash, index) => (
@@ -189,7 +190,7 @@ const StashIconButton: React.FC<{ label: string; loading: boolean; disabled: boo
   <Tooltip>
     <TooltipTrigger asChild>
       <button type="button" aria-label={label} aria-busy={loading || undefined} className={cn('flex h-6 w-6 items-center justify-center transition-colors disabled:opacity-50', destructive ? 'text-[var(--status-error)] hover:text-[var(--status-error)]' : 'text-muted-foreground hover:text-foreground')} onClick={onClick} disabled={disabled}>
-        {loading ? <Icon name="loader-4" className="size-4 animate-spin" /> : children}
+        {loading ? <WorkingMark className="size-4" /> : children}
       </button>
     </TooltipTrigger>
     <TooltipContent sideOffset={6}>{label}</TooltipContent>

@@ -19,7 +19,43 @@ const MODES = {
   ],
 };
 
+const TOOLS = {
+  id: 'tools',
+  kind: 'menu',
+  label: 'Tools',
+  items: [
+    { separator: true },
+    { id: 'review', label: 'Review', command: '/review --staged', description: 'Staged changes only' },
+    { separator: true },
+    { separator: true },
+    { id: 'deploy', label: 'Deploy', command: 'deploy', disabled: true },
+    { separator: true },
+  ],
+};
+
 describe('parseComposerControl', () => {
+  it('keeps a menu, with one separator between items and none at the ends', () => {
+    expect(parseComposerControl(TOOLS)).toEqual({
+      id: 'tools',
+      kind: 'menu',
+      label: 'Tools',
+      items: [
+        { id: 'review', label: 'Review', command: 'review --staged', description: 'Staged changes only' },
+        { separator: true },
+        { id: 'deploy', label: 'Deploy', command: 'deploy', disabled: true },
+      ],
+    });
+  });
+
+  it('rejects a menu with no items, a bad item, a repeated id, or more than 12 items', () => {
+    const item = (id) => ({ id, label: id, command: id });
+    expect(parseComposerControl({ ...TOOLS, items: [{ separator: true }] })).toBeNull();
+    expect(parseComposerControl({ ...TOOLS, items: [item('a'), { id: 'b', label: 'B' }] })).toBeNull();
+    expect(parseComposerControl({ ...TOOLS, items: [item('a'), item('a')] })).toBeNull();
+    expect(parseComposerControl({ ...TOOLS, items: Array.from({ length: 13 }, (_, index) => item(`i${index}`)) })).toBeNull();
+    expect(parseComposerControl({ ...TOOLS, items: Array.from({ length: 12 }, (_, index) => item(`i${index}`)) })?.items).toHaveLength(12);
+  });
+
   it('keeps a cycle control and strips the slash from commands', () => {
     expect(parseComposerControl(MODES)).toEqual({
       id: 'mode',
@@ -147,5 +183,14 @@ describe('createComposerControls', () => {
     expect(controls.resolve('s1', 'review')).toMatchObject({ command: 'review --staged' });
     expect(controls.resolve('s1', 'gone', true)).toEqual({ error: 'CONTROL_NOT_FOUND' });
     expect(controls.resolve('s2', 'mode', 'premium')).toEqual({ error: 'CONTROL_NOT_FOUND' });
+  });
+
+  it('resolves a menu item to its command, and a disabled one to none', () => {
+    const { controls } = setup();
+    controls.set('s1', TOOLS);
+    expect(controls.resolve('s1', 'tools', 'review')).toMatchObject({ command: 'review --staged' });
+    expect(controls.resolve('s1', 'tools', 'deploy')).toMatchObject({ command: null });
+    expect(controls.resolve('s1', 'tools', 'other')).toEqual({ error: 'INVALID_ARGUMENT' });
+    expect(controls.resolve('s1', 'tools')).toEqual({ error: 'INVALID_ARGUMENT' });
   });
 });

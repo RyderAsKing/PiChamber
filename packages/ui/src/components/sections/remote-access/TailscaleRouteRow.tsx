@@ -25,6 +25,7 @@ import {
 } from './tailscaleViewModel';
 import { RouteAddress, RouteRow, RouteStatusPill } from './RouteRow';
 import { useCopyFeedback } from './useCopyFeedback';
+import { WorkingMark } from '@/components/ui/WorkingMark';
 
 const TAILSCALE_DOWNLOAD_URL = 'https://tailscale.com/download';
 const OPERATOR_FIX_COMMAND = 'sudo tailscale set --operator=$USER';
@@ -271,7 +272,7 @@ export const TailscaleRouteRow: React.FC = () => {
               />
               {presentation?.publicDnsNote === 'pending' ? (
                 <p className="flex items-center gap-2 typography-meta text-muted-foreground" role="status">
-                  <Icon name="loader-4" className="h-3.5 w-3.5 animate-spin" aria-hidden />
+                  <WorkingMark size="sm" className="h-3.5 w-3.5" />
                   {'Public link is waiting for DNS. New Funnel links can take 10–15 minutes to work outside your tailnet; devices on your tailnet can connect now.'}
                 </p>
               ) : null}
@@ -362,7 +363,7 @@ export const TailscaleRouteRow: React.FC = () => {
 
           {status?.state === 'starting' ? (
             <p className="flex items-center gap-2 typography-meta text-muted-foreground" role="status">
-              <Icon name="loader-4" className="h-3.5 w-3.5 animate-spin" aria-hidden />
+              <WorkingMark size="sm" className="h-3.5 w-3.5" />
               {'Setting up…'}
             </p>
           ) : null}

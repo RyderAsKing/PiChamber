@@ -11,6 +11,7 @@ import {
   normalizeContextTargetPath,
   normalizePendingDiffScope,
   reorderContextPanelTabs,
+  sanitizeContextPanelByDirectory,
   sanitizeContextPanelTabs,
   resolveSharedContextPanelWidth,
   touchContextPanelState,
@@ -101,6 +102,44 @@ describe('contextPanel domain logic', () => {
       expect(tab.targetPath).toBe('src/index.ts');
       expect(tab.diffScope).toBe('working');
       expect(tab.readOnly).toBe(false);
+    });
+  });
+
+  describe('extension panel tabs', () => {
+    test('one tab per panel, keyed by its rail id', () => {
+      const crew = createContextPanelTab({ mode: 'extension-panel', targetPath: 'ext:crew', label: 'Crew' });
+      const agents = createContextPanelTab({ mode: 'extension-panel', targetPath: 'plugin:subagents/agents' });
+      expect(crew.id).toBe('extension-panel:ext:crew');
+      expect(agents.id).toBe('extension-panel:plugin:subagents/agents');
+    });
+
+    test('a saved Agents tab becomes the Sub-agents panel tab; a panel tab without a rail id is dropped', () => {
+      const saved = [
+        { mode: 'agents', targetPath: null, dedupeKey: 'agents', touchedAt: 1 },
+        { mode: 'extension-panel', targetPath: null, touchedAt: 2 },
+        { mode: 'extension-panel', targetPath: 'ext:crew', label: 'Crew', touchedAt: 3 },
+      ];
+      const tabs = sanitizeContextPanelTabs(saved);
+      expect(tabs.map((tab) => [tab.mode, tab.targetPath, tab.id])).toEqual([
+        ['extension-panel', 'plugin:subagents/agents', 'extension-panel:plugin:subagents/agents'],
+        ['extension-panel', 'ext:crew', 'extension-panel:ext:crew'],
+      ]);
+      // The saved object is not changed in place.
+      expect(saved[0]?.mode).toBe('agents');
+    });
+
+    test('a saved active Agents tab stays active after the move', () => {
+      const migrated = sanitizeContextPanelByDirectory({
+        '/work': {
+          isOpen: true,
+          tabs: [
+            { mode: 'context', targetPath: null, touchedAt: 1 },
+            { mode: 'agents', targetPath: null, dedupeKey: 'agents', touchedAt: 2 },
+          ],
+          activeTabId: 'agents',
+        },
+      });
+      expect(migrated['/work']?.activeTabId).toBe('extension-panel:plugin:subagents/agents');
     });
   });
 

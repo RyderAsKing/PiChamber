@@ -1581,12 +1581,14 @@ export class PiService {
   /**
    * Sends one `ctx.ui.custom()` request: keys (`input`), this client's
    * viewport (`viewport`, `claim` makes it drive the size), the host Close
-   * button (`close`), or a full-frame refresh after a missed patch
-   * (`refresh`). A surface that already closed rejects with
+   * button (`close`), a panel picked in a tab stack (`focus`), Show or Hide
+   * for an overlay its own `visible()` rule keeps off this screen
+   * (`reveal`), or a full-frame refresh after a missed patch (`refresh`). A
+   * surface that already closed rejects with
    * `EXTENSION_SURFACE_NOT_OPEN`.
    */
   async sendExtensionSurface(
-    action: 'input' | 'viewport' | 'close' | 'focus' | 'refresh',
+    action: 'input' | 'viewport' | 'close' | 'focus' | 'reveal' | 'refresh',
     input: {
       sessionId: string;
       directory?: string;
@@ -1595,6 +1597,7 @@ export class PiService {
       viewport?: PiExtensionSurfaceViewport;
       items?: string[];
       claim?: boolean;
+      revealed?: boolean;
     },
     scope?: PiClientScope,
   ): Promise<void> {

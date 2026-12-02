@@ -23,6 +23,7 @@ import {
   refreshSurface,
   reportSurfaceViewport,
   resetSurfaceViewport,
+  revealSurface,
   sendSurfaceInput,
 } from './surfaceTransport';
 import {
@@ -317,6 +318,34 @@ const EscButton: React.FC<{ sessionId: string; surface: PiExtensionSurfaceState 
   );
 };
 
+/**
+ * Show, on the row of an overlay its own `visible()` rule keeps off this
+ * screen, and Hide, on its title tab once shown. The daemon does both, so
+ * the overlay it shows is the real one: laid out for this screen, focused,
+ * and taking keys.
+ */
+const RevealButton: React.FC<{ sessionId: string; surface: PiExtensionSurfaceState; show: boolean }> = ({ sessionId, surface, show }) => {
+  const [sending, setSending] = React.useState(false);
+  return (
+    <Button
+      type="button"
+      variant={show ? 'outline' : 'ghost'}
+      size="xs"
+      className={cn('shrink-0 font-sans', !show && 'px-1.5 text-muted-foreground hover:text-foreground')}
+      aria-label={`${show ? 'Show' : 'Hide'} ${surface.title}`}
+      disabled={sending}
+      // A click keeps focus (and the keys) where it is.
+      onPointerDown={(event) => event.preventDefault()}
+      onClick={() => {
+        setSending(true);
+        void revealSurface(sessionId, surface, show).finally(() => setSending(false));
+      }}
+    >
+      {show ? 'Show' : 'Hide'}
+    </Button>
+  );
+};
+
 /** Asks for full frames when a missed patch left a surface stale. */
 const useRefreshStale = (sessionId: string, surfaces: PiExtensionSurfaceState[]): void => {
   const staleIds = surfaces.filter((surface) => surface.stale).map((surface) => surface.surfaceId).join('\u0000');
@@ -501,7 +530,12 @@ const InlineSurface: React.FC<{ sessionId: string; surface: PiExtensionSurfaceSt
   );
 };
 
-/** Overlays open but not drawn: hidden by the extension, or too big for this window. */
+/**
+ * Overlays open but not drawn. One the extension hid stays hidden until the
+ * extension shows it. One its own `visible()` rule keeps off this screen
+ * gets Show: the session may be waiting on it, and a phone has no wider
+ * window to offer.
+ */
 const UnshownOverlays: React.FC<{ sessionId: string; surfaces: PiExtensionSurfaceState[] }> = ({ sessionId, surfaces }) => {
   // Pi gives keys back to the editor while an overlay is hidden, but input
   // still waits for the running command, so say where messages go.
@@ -517,10 +551,13 @@ const UnshownOverlays: React.FC<{ sessionId: string; surfaces: PiExtensionSurfac
           <span className="min-w-0 typography-meta text-muted-foreground [text-wrap:pretty]">
             {surface.hidden
               ? `${surface.title} is hidden by the extension.`
-              : `${surface.title} is hidden because the screen is too narrow.`}
+              : `${surface.title} is hidden at this screen size.`}
             {commandRunning ? ' New messages wait until it closes.' : null}
           </span>
-          <EscButton sessionId={sessionId} surface={surface} />
+          <div className="flex shrink-0 items-center gap-1">
+            {surface.hidden ? null : <RevealButton sessionId={sessionId} surface={surface} show />}
+            <EscButton sessionId={sessionId} surface={surface} />
+          </div>
         </div>
       ))}
     </div>
@@ -1033,6 +1070,7 @@ export const ExtensionSurfaceOverlays: React.FC<{ sessionId: string | null | und
                     )}
                   >
                     <span className="typography-micro text-muted-foreground">{surface.title}</span>
+                    {surface.revealed ? <RevealButton sessionId={sessionId} surface={surface} show={false} /> : null}
                     <EscButton sessionId={sessionId} surface={surface} />
                   </div>
                 )}

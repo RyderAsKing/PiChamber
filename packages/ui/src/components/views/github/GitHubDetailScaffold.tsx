@@ -12,6 +12,7 @@ import { copyTextToClipboard } from '@/lib/clipboard';
 import { toast } from '@/components/ui';
 import { cn } from '@/lib/utils';
 import { useDeviceInfo } from '@/lib/device';
+import { WorkingMark } from '@/components/ui/WorkingMark';
 
 /**
  * Detail scaffold shared by PR and issue detail views.
@@ -157,7 +158,7 @@ export const GitHubChecksGlyph: React.FC<{ state?: string | null }> = ({ state }
   if (state === 'pending') {
     return (
       <span className="inline-flex items-center gap-1 text-[var(--status-warning)]" title="Checks pending" aria-label="Checks pending">
-        <Icon name="loader-4" className="size-3.5 animate-spin" />
+        <WorkingMark size="sm" className="size-3.5" />
       </span>
     );
   }

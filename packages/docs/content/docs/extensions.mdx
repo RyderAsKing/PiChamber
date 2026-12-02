@@ -7,7 +7,7 @@ description: Run Pi extensions and render their dialogs, widgets, and cards in P
 
 PiChamber runs your existing [pi extensions](https://pi.dev/docs/latest/extensions/) inside every session. Extensions load from the same locations as the pi CLI — `~/.pi/agent/extensions/` (global) and `.pi/extensions/` (project-local, after project trust) — and keep their tools, commands, events, and session state.
 
-On top of that, an extension can ask questions, add cards to the chat and put controls in the composer through five functions on `globalThis.pichamber` (see [The PiChamber extension API](#the-pichamber-extension-api)).
+On top of that, an extension can ask questions, add cards to the chat, put controls in the composer and panels on the rail through six functions on `globalThis.pichamber` (see [The PiChamber extension API](#the-pichamber-extension-api)), and a tool can draw its own view of a call in the chat (see [Tool views](#tool-views)). Views and panels can be blocks or your own HTML page (see [Your own pages](#your-own-pages)).
 
 ## What works out of the box
 
@@ -20,9 +20,9 @@ On top of that, an extension can ask questions, add cards to the chat and put co
 | `ctx.ui.notify` | Shown as a row in the chat where it arrived; live only, not saved to the session |
 | `ctx.ui.setStatus(key, text)` | Shown above the composer until cleared |
 | `ctx.ui.setWidget(key, lines)` | Lines shown above (or below) the composer |
-| `pi.appendEntry()` / `pi.sendMessage()` | Visible in the chat transcript (see below) |
-| `registerMessageRenderer()` (custom message renderers) | Rendered lines shown as the message body; expanded lines behind Show more, raw text under Raw message (see below) |
-| `ctx.ui.custom()` | Drawn in the chat on a terminal screen in the colours of your Pi theme (Pi's default theme follows PiChamber's light or dark mode; a theme you set in Pi keeps its own colours): inline components take the composer's place, overlays float over the chat. Keys, clicks, drags and the mouse wheel go to the component (Shift+drag selects text). On a phone or tablet a tap is a click, a swipe scrolls, and a key bar adds Esc, Tab, the arrows, Enter and the on-screen keyboard; with a mouse, Show key buttons adds the same bar and Copy text copies what the component drew. `ctx.mode` is `"tui"`, so extensions that check for it run (see [Extension interface](#extension-interface)) |
+| `pi.appendEntry()` / `pi.sendMessage()` | Visible in the chat transcript (see below). Text laid out for the terminal (a box, bars, lined-up columns) reads as a report: the box as a title, `Label: value` lines as fields, a line over an indented block as its section label, columns and bars in mono, sentences as text |
+| `registerMessageRenderer()` (custom message renderers) | Rendered lines shown as the message body; Show more (expanded lines) and Raw (raw text) on its header line (see below). A box background filling every line, its padding, and "press the expand key" hints are left out; plain lines that only repeat the message text show the text instead |
+| `ctx.ui.custom()` | Drawn in the chat on a terminal screen in the colours of your Pi theme (Pi's default theme follows PiChamber's light or dark mode; a theme you set in Pi keeps its own colours): inline components take the composer's place, overlays float over the chat. Keys, clicks, drags and the mouse wheel go to the component (Shift+drag selects text). On a phone or tablet a tap is a click, a swipe scrolls, and a key bar adds Esc, Tab, the arrows, Enter and the on-screen keyboard; with a mouse, Show key buttons adds the same bar and Copy text copies what the component drew. An overlay that an extension hides below a certain screen size (`visible` in its overlay options) is listed above the composer instead; Show draws it at your screen's width so you can answer it, and Hide on its title puts it away again. `ctx.mode` is `"tui"`, so extensions that check for it run (see [Extension interface](#extension-interface)) |
 | Other TUI-only surfaces (`setHeader`/`setFooter`, `onTerminalInput`, `setEditorComponent`, autocomplete providers, theme switching) | Intentional no-ops; use the PiChamber extension API instead |
 
 Lines an extension draws with Pi's theme (`theme.fg("accent", ...)` and the like) take your Pi theme's colours wherever Pi would draw them: `custom()` components, tool renders, message renderers, widgets and statuses. Outside a `custom()` component they sit on PiChamber's background, so a Pi theme made for the other appearance (Pi's `dark` theme while PiChamber is light) falls back to PiChamber's colours there. Dialogs and notices use PiChamber's colours.
@@ -164,6 +164,7 @@ pi.registerCommand('status', {
 | `pichamber.openUrl(ctx, url)` | A link to open on their device | `true` when shown or opened |
 | `pichamber.card(ctx, card)` | A card in the chat, saved with the session | nothing |
 | `pichamber.control(ctx, control)` | A control in the composer | nothing |
+| `pichamber.panel(ctx, panel)` | A panel on the rail, live while the session runs | nothing |
 | `pichamber.apiVersion` | | `1` |
 
 The rules are the same for every function:
@@ -171,8 +172,10 @@ The rules are the same for every function:
 - **`ctx` first.** It is the `ctx` pi hands your tool, command or event
   handler, and tells PiChamber which session is asking.
 - **A promise back.** Bad input (a card with an unknown component, a control without a command), or a `ctx` from outside a PiChamber session,
-  rejects with a `TypeError` that names the function.
-- **Clicks run your commands.** A card button or a composer control names one
+  rejects with a `TypeError` that names the function. Await the call to see
+  that error; a call you do not await fails quietly and never stops the
+  server.
+- **Clicks run your commands.** A card button, a panel button or a composer control names one
   of your registered commands, with or without the leading `/`: a letter or
   digit first, then letters, digits, `_`, `.`, `:` or `-`, up to 128
   characters. A click runs it at once, also while the agent works, and adds
@@ -271,9 +274,26 @@ await pichamber.card(ctx, {
 });
 ```
 
-A card is one component with an optional title and up to 8 buttons. It is
-saved with the session, so it is there after a reload and on a device that
-opens the session later. Each call adds a new card.
+A card is one component, or a few blocks (below), with an optional title and
+up to 8 buttons. It is saved with the session, so it is there after a reload
+and on a device that opens the session later. Each call adds a new card, unless you give an `id`.
+
+### Updating a card
+
+Give a card an `id` (lowercase letters, digits, `.`, `_` and `-`, up to 64),
+and calling `pichamber.card` again with that id replaces it where it is in
+the chat. Use it for something that changes after you first show it, such as a
+job that starts and later finishes:
+
+```ts
+await pichamber.card(ctx, { id: `deploy-${run}`, title: 'Deploy', component: 'badges', props: { items: [{ label: 'running', tone: 'info' }] } });
+// later
+await pichamber.card(ctx, { id: `deploy-${run}`, title: 'Deploy', component: 'badges', props: { items: [{ label: 'live', tone: 'success' }] } });
+```
+
+Every call is still saved in the session, so update when something changes,
+not on every tick. A card the session cannot show with its own id (an id
+used in another branch of the session, for example) is drawn on its own.
 
 ```ts
 // markdown
@@ -296,13 +316,49 @@ opens the session later. Each call adds a new card.
 
 // code block
 { component: "code", props: { language: "ts", code: "const x = 1;" } }
+
+// a run's steps, oldest first: tool calls in mono, what the agent said in text
+{ component: "steps", props: { steps: [
+  { kind: "text", text: "Looking at the failing test first." },
+  { kind: "tool", text: "$ npm test", state: "failed" },
+  { kind: "tool", text: "read src/app.ts", state: "working" },
+] } }
 ```
+
+`steps` lists a run the way PiChamber's own Sub-agents view does: each step
+is a `tool` call or `text` the agent said, `state: "failed"` marks a failed
+call and `state: "working"` the one in progress. The latest 200 steps show,
+each up to 2,000 characters. Inside a panel row's `detail`, a `section` per
+part (Task, Steps, Answer) gives the same layout as that view.
+
+### Cards of blocks
+
+Instead of one component, a card can hold `blocks`, the ones a panel or tool
+view uses (see [Panels](#panels)), up to 50. Use them for work you track as
+it goes, such as runs you started in the background: an `items` row per run,
+with its state, updated through the card's `id`.
+
+```ts
+await pichamber.card(ctx, {
+  id: `crew-${run}`,
+  title: 'Parallel of 2',
+  blocks: [{ component: 'items', props: { items: [
+    { id: 'scout', number: 1, title: 'scout', description: 'Map the API routes', status: { state: 'done' }, meta: '12s' },
+    { id: 'tester', number: 2, title: 'tester', description: 'Run the unit tests', status: { state: 'working' } },
+  ] } }],
+  actions: [{ label: 'Open in panel', variant: 'ghost', open: { panel: 'acme-crew' } }],
+});
+```
+
+In a card, `items` always draw as rows. When the card has an action that
+opens a panel, pressing a row opens that panel at the row with the same id.
 
 
 An action has a `label` and a `command`, and optionally `args`, `variant`
 (`default`, `outline`, `ghost`), `icon`, `disabled`, `loading`, `confirm` (a
 question asked before it runs) and `promptForArgs` (`{ label, placeholder }`,
-asks for the arguments first).
+asks for the arguments first). An action can open one of the session's panels
+instead: `{ label: 'Open run', open: { panel: 'acme-crew', item: 'run-1' } }`.
 
 A card is stored as a session entry labelled `pichamber.card`, the entry
 `pi.appendEntry('pichamber.card', card)` writes, and
@@ -338,20 +394,37 @@ pichamber.control(ctx, {
 });
 // A button that runs a command.
 pichamber.control(ctx, { id: 'review', kind: 'action', label: 'Review', command: 'review --staged' });
+// A menu: one pill for several commands.
+pichamber.control(ctx, {
+  id: 'tools', kind: 'menu', label: 'Tools',
+  items: [
+    { id: 'review', label: 'Review', command: 'review --staged', description: 'Staged changes only' },
+    { id: 'lint', label: 'Lint', command: 'lint' },
+    { separator: true },
+    { id: 'deploy', label: 'Deploy', command: 'deploy', disabled: !ready },
+  ],
+});
 // Take a control away.
 pichamber.control(ctx, { id: 'plan', remove: true });
 ```
 
 - `id`: lowercase letters, digits and dashes, up to 40 characters. Declaring
   the same id again replaces the control.
-- `kind`: `toggle`, `cycle` (2 to 12 `options`), or `action`.
+- `kind`: `toggle`, `cycle` (2 to 12 `options`), `action`, or `menu` (1 to
+  12 `items`, with `{ separator: true }` between groups). A menu item has an
+  `id` (unique in the menu), `label`, `command`, and optional `description`
+  and `disabled`.
+- If you have several actions, put them in one menu rather than a pill
+  each.
 - `label` (up to 40 characters), `description` (up to 200) and `icon` are the
   pill's text, tooltip and icon.
 - A session shows its first 16 controls. Controls clear when the session
   reloads, so declare them at `session_start`.
 
 On desktop each control is a pill beside the model picker; on phones they are
-rows in the composer controls sheet. If a control's command changes the model
+rows in the composer controls sheet. A toggle, an action, or a cycle with up
+to 3 options acts when clicked. A menu, or a cycle with more options, opens a
+list, and its pill shows a chevron. If a control's command changes the model
 or thinking level, the composer follows it.
 
 A new session has its controls before you send anything. When you open one,
@@ -364,6 +437,196 @@ pick another folder, the background session ends. Nothing is written to disk
 until you send, and the session list never shows it. Your extension sees an
 ordinary `session_start`, so it needs no changes.
 
+## Panels
+
+```ts
+await pichamber.panel(ctx, {
+  id: 'acme-crew',            // per session: prefix it with your package name
+  title: 'Crew',              // up to 40 characters, needed the first time
+  icon: 'robot-2',
+  badge: '2 working',         // up to 24 characters
+  count: 2,                   // 0 to 999, on the rail item
+  attention: 'warning',       // or 'error'; null clears it
+  body: { blocks: [
+    { component: 'section', props: { title: 'Runs', count: 2, blocks: [
+      { component: 'items', props: { items: [
+        { id: 'run-1', title: 'Scout', status: { label: 'working', tone: 'info' }, progress: 0.4,
+          step: 'read src/app.ts', detail: [{ component: 'markdown', props: { body: 'Log…' } }] },
+      ] } },
+    ] } },
+    { component: 'actions', props: { actions: [{ label: 'Stop all', command: 'crew-stop' }] } },
+  ] },
+});
+await pichamber.panel(ctx, { id: 'acme-crew', count: 1 });       // the rest stays
+await pichamber.panel(ctx, { id: 'acme-crew', remove: true });
+```
+
+A panel is live: it is not saved with the session, and it ends with the
+session. Declare it at `session_start`. Each call replaces the fields it
+gives and keeps the others; `null` clears an optional field.
+
+- A body is a list of blocks: the card components plus `section`
+  (`{ title, count?, collapsed?, blocks }`), `items`
+  (`{ layout?: 'list' | 'cards', items }`) and `actions` (`{ actions }`).
+- An item has an `id` (lowercase letters, digits, `.`, `_`, `-`, up to 64,
+  unique in its block), a `title` (80), and optionally `description` (200),
+  `meta` (40), `status`, `icon`, `number` (0 to 9999, before the title),
+  `progress` (0 to 1), `step` (120) and `detail` (blocks the row opens).
+- `status` is `{ label?, tone?, state? }`. A `state` (`done`, `failed`,
+  `working`, `waiting` or `stopped`) draws its icon and fills in the word
+  and tone you leave out: `{ state: 'done' }` is a green "Done". `working`
+  draws like the agent's own working line, the pixel grid with the word
+  shimmering, in place of any tone.
+- `icon` is a tile beside the title: `{ provider: 'anthropic' }` for a
+  model provider's logo, or an icon name. Leave it out when it would only
+  repeat what the title says.
+- Limits: 8 panels per session, 200 blocks and 500 items per body counted
+  through sections and details, blocks nested at most 4 deep, 200 items per
+  `items` block, 8 actions per `actions` block, 256 KB per panel.
+- Updates reach the browser at most every 100 ms, latest state first. An
+  update that changes nothing is not sent, and one that leaves the body as
+  it was sends only the rest, so a counter or badge you update often stays
+  cheap.
+- A session may call `pichamber.panel` 10 times a second, with bursts of 60.
+  Calls past that are held, not rejected: the held calls for a panel merge
+  the way updates do, and apply as soon as the limit allows, so the last
+  state you send always lands. A held call that turns out invalid is
+  dropped, since it has already resolved.
+- A body can be your own page instead of blocks; see [Your own
+  pages](#your-own-pages).
+- When extensions reload, panels stay on screen. Your extension has 3 seconds
+  after its new `session_start` to declare them again; the rest close.
+- A tab stays open per folder, so it can show while a session without that
+  panel is open; it then says the panel is not running in this session.
+
+## Tool views
+
+A tool can draw its own view of a call in the chat: put `pichamber` on the
+result's `details`. Put it on partial `onUpdate` details too, and the view
+updates while the call runs.
+
+```ts
+pi.registerTool({
+  name: 'crew',
+  // ...
+  async execute(toolCallId, params, signal, onUpdate, ctx) {
+    const runs = await runCrew(params, (partial) => onUpdate?.({
+      content: [{ type: 'text', text: 'Working…' }],
+      details: { runs: partial, pichamber: view(partial) },
+    }));
+    return { content: [{ type: 'text', text: summary(runs) }], details: { runs, pichamber: view(runs) } };
+  },
+});
+
+const view = (runs) => ({
+  view: {
+    title: 'Crew',                       // up to 80 characters
+    meta: `${runs.length} agents`,       // up to 40
+    blocks: [{ component: 'items', props: { layout: 'cards', items: runs.map((run) => ({
+      id: run.id, title: run.agent, description: run.task, status: { label: run.state, tone: 'info' },
+    })) } }],
+  },
+  open: { panel: 'acme-crew' },          // optional: rows open this panel at their item
+});
+```
+
+- The view draws between the turn's activity and its reply, in place of the
+  call's usual look. It uses the same blocks as panels.
+- Details are saved with the session, so the view is drawn again after a
+  reload. Keep `details` small: a `view` of blocks over 64 KB as JSON is
+  ignored (a page, 256 KB).
+- With `open`, the view has "Open in panel" and each row opens the panel at
+  that row, while the session has that panel. A saved view whose panel is
+  not running draws without links. Phones have no side panel, so there the
+  view has no "Open in panel": a row opens the panel as a sheet at that row.
+- Nothing checks a view when your tool returns, because the result is
+  already saved: a view PiChamber cannot draw is ignored and the call keeps
+  its usual look, and an invalid row or button is dropped. Try your view in
+  PiChamber while you write it.
+- `PiChamberToolDetails` in `pichamber.d.ts` types `details.pichamber`.
+
+## Your own pages
+
+When blocks are not enough, draw the view or panel yourself: give `html`
+(and `data`) in place of `blocks`.
+
+```ts
+const page = `
+  <ul id="runs"></ul>
+  <script>
+    pichamber.onData((runs) => {
+      document.getElementById('runs').replaceChildren(...runs.map((run) => {
+        const row = document.createElement('li');
+        const rerun = document.createElement('button');
+        rerun.textContent = 'Run again';
+        rerun.onclick = () => pichamber.run('crew-rerun', run.id).catch(() => {});
+        row.append(run.agent + ' ', rerun);
+        return row;
+      }));
+    });
+  </script>`;
+
+// A tool view: send the same html with each update; only the data changes.
+details: { runs, pichamber: { view: { title: 'Crew', html: page, data: runs }, open: { panel: 'acme-crew' } } }
+
+// A panel, then new data without reloading the page.
+await pichamber.panel(ctx, { id: 'acme-crew', title: 'Crew', body: { html: page, data: runs } });
+await pichamber.panel(ctx, { id: 'acme-crew', body: { data: runs } });
+```
+
+- The page runs in the sandboxed frame Visuals pages use. It cannot reach
+  PiChamber, its storage or cookies, or the network: put your scripts,
+  styles and images (as `data:` URLs) in the HTML.
+- It gets the theme as CSS variables (`--pc-bg`, `--pc-fg`, `--pc-muted`,
+  `--pc-border`, `--pc-surface`, `--pc-accent`, `--pc-good`, `--pc-warn`,
+  `--pc-bad`, `--pc-c1` to `--pc-c5`, `--pc-font`, `--pc-mono`), and plain
+  headings, tables, buttons and inputs already look like PiChamber. The
+  standard MCP Apps names (`--color-background-primary`,
+  `--color-text-secondary`, `--color-border-primary`, `--font-sans`,
+  `--border-radius-md` and the rest) are set too, so a page written for
+  those hosts picks up PiChamber's theme.
+- For something in progress, use `<pc-working></pc-working>`: the app's
+  working mark, the pixel grid the agent shows while it works.
+  `<pc-working label="Reviewing"></pc-working>` adds the word, shimmering
+  like the agent's working line. Please use it instead of a spinner, so
+  work in progress looks the same everywhere.
+- Three more elements draw what panels draw, so a page looks the same
+  without styling it:
+  - `<pc-row heading="scout" description="Map the repo" meta="1m 20s"
+    state="done" interactive></pc-row>`: a panel item row. Use `number`
+    in front of the heading, `step` in place of `description` for what a
+    working run is doing, and `status` and `tone` to change the status word
+    and colour. With `interactive` it is a button: listen for `click`.
+  - `<pc-status state="failed"></pc-status>`: a status mark and word.
+    `state` is `done`, `failed`, `working`, `waiting` or `stopped`; `label`
+    changes the word, `tone` (`success`, `error`, `warning`, `info`,
+    `neutral`) the colour, and `show="mark"` or `show="word"` draws one half.
+  - `<pc-markdown>## Answer …</pc-markdown>`: Markdown drawn like the
+    chat's, from its text or its `text` property. Links open only for
+    `http`, `https` and `mailto`, and no HTML in the text is drawn.
+- `window.pichamber` in the page: `data` and `onData(callback)`, `item` and
+  `onItem(callback)` (the panel row the user opened), `run(command, args?)`
+  and `open(panel, item?)`. The callbacks run at once and on every change.
+  `PiChamberPage` in `pichamber.d.ts` types it.
+- `run` runs one of your session's registered commands, like a card button,
+  and `open` opens a panel; in a panel, opening the same panel sets its
+  `item`, so a page can do list then detail. Both count only right after a
+  click in the page, so a page cannot act on its own.
+- A page can run any command and open any panel of its session, not only
+  your extension's. Write the page's markup yourself, and put text you did
+  not write (a fetched page, a tool's output, the model's words) in with
+  `textContent` or `<pc-markdown>`, never as HTML.
+- When a panel page opens one of its rows, PiChamber shows its own Back bar
+  above the page, which goes back to the list. Don't draw a back link of
+  your own.
+- The page loads once and stays loaded while its `data` changes. It reloads
+  when its HTML or PiChamber's theme changes, starting from the latest data.
+- In the chat, the frame grows to fit the page, and opens at the height the
+  page had last time, so the chat doesn't jump when you scroll back. In a
+  panel, it fills the panel and the page scrolls.
+- A tool view's page may be up to 256 KB with its data; a panel, 256 KB in
+  all. `data` is anything JSON can carry.
+
 ## What pi's own API shows as
 
 ### Custom message renderers
@@ -371,13 +634,15 @@ ordinary `session_start`, so it needs no changes.
 When an extension registers a message renderer (for example a
 `subagent-notification` renderer), the daemon renders the custom message at
 100 columns and attaches the ANSI lines to the message. PiChamber shows those
-lines as the message body. Longer output hides behind a Show more toggle that
-swaps to the expanded lines, and the original text plus details stay
-available under a collapsed-by-default Raw message disclosure. Messages
-without a renderer keep the existing note display.
+lines as the message body. Show more on the message's header line swaps to
+the expanded lines, and Raw beside it opens the original text plus details.
+A background filling every line (a terminal box), the box's padding, and
+lines naming a terminal key to expand are left out, and prose lines wrap.
+Plain lines that only repeat the message text show the text instead.
+Messages without a renderer keep the existing note display.
 
 Live state (`ctx.ui.setStatus`, `ctx.ui.setWidget`, open dialogs, composer
-controls) is kept per session on the server and sent with the session
+controls, panels) is kept per session on the server and sent with the session
 snapshot, so a device that connects later sees it. All of it travels through
 the normal authenticated event stream (`/api/pi/events`).
 
@@ -390,12 +655,19 @@ Project-local extensions participate in pi's standard trust flow. When PiChamber
 - Declarative payloads are validated and truncated (keys ≤128, titles ≤256,
   badge items ≤24, table rows ≤200, messages ≤50k). Unknown card components
   never execute code.
-- Card actions and composer controls run only slash commands the
-  session's extensions register, through an authenticated request — never
-  arbitrary function calls, and never a message to the model.
+- Card actions, panel actions, tool view buttons and composer controls run
+  only slash commands the session's extensions register, through an
+  authenticated request — never arbitrary function calls, and never a
+  message to the model. A tool view's buttons come from the tool that wrote
+  the details, so they are as trustworthy as that tool.
 - Extension UI state is scoped per `sessionId` and never leaks across sessions
   or directory scopes.
 - Raw HTML in extension messages is rendered as inert text and sanitized.
+  Pages you draw yourself (`html` in a tool view or panel) run in a
+  sandboxed frame with no network and no access to PiChamber; their `run`
+  and `open` count only right after a click in the page. A click elsewhere
+  in PiChamber does not count, and a browser that cannot tell where the
+  click was runs nothing for the page.
 - `GET /api/pi/extensions` returns opaque extension ids only — server
   filesystem paths never cross the API boundary.
 

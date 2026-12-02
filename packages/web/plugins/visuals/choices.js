@@ -128,20 +128,20 @@ export const choiceResult = (choices, answer) => {
   if (!answer.asked) {
     return {
       content: [{ type: 'text', text: `Showed ${choices.options.length} options for "${choices.title}", but this client cannot ask for a choice. Ask the user which one they want in your reply.` }],
-      details: { ...choices },
+      details: { ...choices, pichamberPlugin: 'visuals' },
     };
   }
   const chosen = choices.options.find((option) => option.id === answer.id);
   if (!chosen) {
     return {
       content: [{ type: 'text', text: 'The user closed the question without choosing. The options stay visible in the chat. Do not show them again; wait for what the user says next.' }],
-      details: { ...choices, answer: null },
+      details: { ...choices, pichamberPlugin: 'visuals', answer: null },
     };
   }
   const note = answer.note ? ` Their note: ${JSON.stringify(answer.note)}` : '';
   return {
     content: [{ type: 'text', text: `The user chose ${chosen.id.toUpperCase()}: ${JSON.stringify(chosen.label)}.${note}` }],
-    details: { ...choices, answer: { id: chosen.id, ...(answer.note ? { note: answer.note } : {}) } },
+    details: { ...choices, pichamberPlugin: 'visuals', answer: { id: chosen.id, ...(answer.note ? { note: answer.note } : {}) } },
   };
 };
 
@@ -159,7 +159,7 @@ export const registerChoicesTool = (pi, getCwd) => {
       const choices = await renderChoices(params, { cwd: ctx?.cwd ?? getCwd() });
       // The variants reach the chat before the question, so the user sees
       // what they are choosing between while the call waits.
-      onUpdate?.({ content: [{ type: 'text', text: 'Waiting for the user to choose.' }], details: { ...choices } });
+      onUpdate?.({ content: [{ type: 'text', text: 'Waiting for the user to choose.' }], details: { ...choices, pichamberPlugin: 'visuals' } });
       // Pi delivers that update after this turn of the event loop. Asking
       // only then keeps the question from arriving before its variants.
       await new Promise((resolve) => setImmediate(resolve));

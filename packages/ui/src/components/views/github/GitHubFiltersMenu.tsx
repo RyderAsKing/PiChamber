@@ -14,7 +14,7 @@ import {
   DropdownMenuSubTrigger,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
-import { cn } from '@/lib/utils';
+import { WorkingMark } from '@/components/ui/WorkingMark';
 
 /**
  * List toolbar menus (t3code `PullRequestListFilters` contract, PiChamber
@@ -223,7 +223,7 @@ export const GitHubRefreshButton: React.FC<{
         aria-label={label ?? 'Refresh GitHub data'}
         className="h-8 w-8 shrink-0 p-0"
       >
-        <Icon name="refresh" className={cn('size-4', isRefreshing && 'animate-spin')} aria-hidden="true" />
+        {isRefreshing ? <WorkingMark className="size-4" /> : <Icon name="refresh" className="size-4" aria-hidden="true" />}
       </Button>
     );
   }
@@ -239,7 +239,7 @@ export const GitHubRefreshButton: React.FC<{
         aria-label={label ?? 'Refresh GitHub data'}
         className="shrink-0"
       >
-        <Icon name="refresh" className={cn('size-4', isRefreshing && 'animate-spin')} aria-hidden="true" />
+        {isRefreshing ? <WorkingMark className="size-4" /> : <Icon name="refresh" className="size-4" aria-hidden="true" />}
       </Button>
     );
   }
@@ -254,7 +254,7 @@ export const GitHubRefreshButton: React.FC<{
       aria-label={label ?? 'Refresh GitHub data'}
       className="h-8 w-8 shrink-0 p-0"
     >
-      <Icon name="refresh" className={cn('size-4', isRefreshing && 'animate-spin')} aria-hidden="true" />
+      {isRefreshing ? <WorkingMark className="size-4" /> : <Icon name="refresh" className="size-4" aria-hidden="true" />}
     </Button>
   );
 };

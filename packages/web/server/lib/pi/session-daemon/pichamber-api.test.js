@@ -13,6 +13,24 @@ describe('the pichamber API object', () => {
     await expect(api.card({ ui: {} }, {})).rejects.toThrow(/pichamber\.card needs the tool or handler `ctx`/);
   });
 
+  it('a call nobody awaits does not raise an unhandled rejection', async () => {
+    const api = createPichamberApi();
+    const unhandled = [];
+    const onUnhandled = (reason) => unhandled.push(reason);
+    process.on('unhandledRejection', onUnhandled);
+    try {
+      const ctx = { ui: { [PICHAMBER_API]: { panel: () => { throw new TypeError('pichamber.panel: bad.'); } } } };
+      void api.panel(ctx, {});
+      void api.card({ ui: {} }, {});
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(unhandled).toEqual([]);
+      // An awaiting caller still gets the rejection.
+      await expect(api.panel(ctx, {})).rejects.toThrow('pichamber.panel: bad.');
+    } finally {
+      process.off('unhandledRejection', onUnhandled);
+    }
+  });
+
   // Authors read `pichamber.d.ts`; it must name what the object really has.
   it('is declared in full by pichamber.d.ts', async () => {
     const types = await readFile(new URL('../../../../pichamber.d.ts', import.meta.url), 'utf8');

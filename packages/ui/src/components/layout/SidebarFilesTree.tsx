@@ -51,6 +51,7 @@ import { MemoizedFileRow } from './sidebar/SidebarFileRow';
 import { FileListRow } from '@/components/views/files/FileListRow';
 import { useOpenContextEditorFile } from './context-panel/useOpenContextEditorFile';
 import type { FileStatus } from './sidebar/sidebarFileRowHelpers';
+import { WorkingMark } from '@/components/ui/WorkingMark';
 
 
 // --- Main component ---
@@ -731,7 +732,7 @@ export const SidebarFilesTree: React.FC<SidebarFilesTreeProps> = ({ onBackToFile
         <ul ref={treeListRef} className="flex flex-col">
           {searchActive && searching ? (
             <li className="flex items-center gap-1.5 px-2 py-1 typography-meta text-muted-foreground">
-              <Icon name="loader-4" className="size-4 animate-spin" />
+              <WorkingMark className="size-4" />
               {"Searching..."}
             </li>
           ) : searchActive && searchFailed ? (
@@ -818,7 +819,7 @@ export const SidebarFilesTree: React.FC<SidebarFilesTreeProps> = ({ onBackToFile
               onClick={() => void handleDialogSubmit()}
               disabled={isDialogSubmitting || (activeDialog !== 'delete' && !dialogInputValue.trim())}
             >
-              {isDialogSubmitting ? <Icon name="loader-4" className="size-4 animate-spin" /> : (
+              {isDialogSubmitting ? <WorkingMark className="size-4" /> : (
                 activeDialog === 'delete' ? "Delete" : "Confirm"
               )}
             </Button>

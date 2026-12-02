@@ -30,6 +30,7 @@ import {
   FULL_CONTEXT_DIFF_LINES,
   LARGE_DIFF_CHANGED_LINES,
 } from './diffConstants';
+import { WorkingMark } from '@/components/ui/WorkingMark';
 
 export interface MultiFileDiffEntryProps {
   directory: string;
@@ -335,7 +336,7 @@ export const MultiFileDiffEntry = React.memo<MultiFileDiffEntryProps>(function M
                 disabled={isOpeningInEditor}
               >
                 {isOpeningInEditor ? (
-                  <Icon name="loader-4" className="size-3.5 animate-spin" />
+                  <WorkingMark size="sm" className="size-3.5" />
                 ) : (
                   <Icon name="edit" className="size-3.5" />
                 )}
@@ -433,7 +434,7 @@ export const MultiFileDiffEntry = React.memo<MultiFileDiffEntryProps>(function M
           ) : null}
           {isMounted && isLoading && !diffData && !diffLoadError ? (
             <div className="flex items-center justify-center gap-2 px-4 py-8 text-sm text-muted-foreground">
-              <Icon name="loader-4" className="size-4 animate-spin" />
+              <WorkingMark className="size-4" />
               {"Loading diff..."}
             </div>
           ) : null}

@@ -32,7 +32,7 @@ describe('ExtensionsSurface', () => {
 
   test('renders empty state when session has no widgets', () => {
     const markup = renderToStaticMarkup(<ExtensionsSurface sessionId="sess-empty" />);
-    expect(markup).toContain('No extension widgets yet');
+    expect(markup).toContain('Nothing from extensions yet');
     expect(markup).toContain('data-testid="extensions-surface-empty"');
   });
 
@@ -52,6 +52,23 @@ describe('ExtensionsSurface', () => {
     expect(markup).toContain('color:rgb(255, 100, 100)');
     expect(markup).toContain('Branch: main');
     expect(markup).not.toContain('\x1b');
+  });
+
+  test('lists the session panels with their attention and rail controls', () => {
+    const session = createTestSession('sess-3', '/repo');
+    session.extensionPanels = new Map([
+      ['crew', { id: 'crew', title: 'Crew', badge: '3 agents, 1 failed', attention: 'warning', blocks: [] }],
+      ['deploys', { id: 'deploys', title: 'Deploys', blocks: [] }],
+    ]);
+    store.getState().reducer.bySession.set('sess-3', session);
+    const markup = renderToStaticMarkup(<ExtensionsSurface sessionId="sess-3" />);
+    expect(markup).toContain('aria-label="Panels"');
+    expect(markup).toContain('Crew');
+    expect(markup).toContain('Deploys');
+    expect(markup).toContain('3 agents, 1 failed');
+    expect(markup).toContain('aria-label="Warning"');
+    expect(markup.match(/Hide from rail/g)?.length).toBe(2);
+    expect(markup).not.toContain('aria-label="Widgets"');
   });
 
   test('does not render statuses', () => {

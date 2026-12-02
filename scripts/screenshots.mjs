@@ -159,6 +159,48 @@ const VISUALS_REPLY = 'The pass rate climbed from 82% to 96% this week.';
 const AGENTS_SESSION_ID = '0193f6a0-5b1e-7c2d-9e3f-4a5b6c7d8ea2';
 const AGENTS_SESSION_PATH = `/?session=${AGENTS_SESSION_ID}`;
 const AGENTS_REPLY = 'The reviewer found one blocking issue in billing.ts.';
+// A session whose `crew` tool (the seed's demo Crew extension, public calls
+// only) ran three agents: its tool view in the chat, and its Crew panel.
+const CREW_SESSION_ID = '0193f6a0-5b1e-7c2d-9e3f-4a5b6c7d8eb8';
+const CREW_SESSION_PATH = `/?session=${CREW_SESSION_ID}`;
+const CREW_REPLY = 'The crew finished: the tester found a failing invoice test.';
+const CREW_RUNS = [
+  {
+    id: 'scout-3c1d', agent: 'scout', status: 'done', model: 'openai/gpt-5-mini', time: '0:38', tokens: '8.2k',
+    task: 'Map the billing change and the code that calls it.',
+    answer: '`billing.ts` adds `paidAt` and formats amounts with `Intl.NumberFormat`. The invoice email and `src/index.ts` call `formatAmount`.',
+  },
+  {
+    id: 'tester-7f2a', agent: 'tester', status: 'failed', model: 'anthropic/claude-sonnet-4-5', time: '1:12', tokens: '11.4k',
+    task: 'Run the billing tests and add one for zero totals.',
+    step: 'bash node --test billing.test.ts',
+    answer: '`skips zero-amount invoices` fails: `charge()` throws `amount must be positive` before the invoice is marked paid.',
+  },
+  {
+    id: 'reviewer-9b44', agent: 'reviewer', status: 'done', model: 'anthropic/claude-sonnet-4-5', time: '0:51', tokens: '6.1k',
+    task: 'Review the change with the scout and tester findings.',
+    answer: '**Blocking:** the zero-total path. **Suggestion:** test `formatAmount` with a negative amount.',
+  },
+];
+
+// A session whose `release_board` tool (the seed's demo Board extension)
+// draws its own page: in the chat, and as the Board panel.
+const BOARD_SESSION_ID = '0193f6a0-5b1e-7c2d-9e3f-4a5b6c7d8eb9';
+const BOARD_SESSION_PATH = `/?session=${BOARD_SESSION_ID}`;
+const BOARD_REPLY = 'Five of seven release checks pass; the invoice tests still fail.';
+const BOARD_DATA = {
+  release: '1.4.0',
+  checks: [
+    { id: 'lint', name: 'Lint', area: 'web', status: 'pass', seconds: 14 },
+    { id: 'types', name: 'Type check', area: 'web', status: 'pass', seconds: 41 },
+    { id: 'unit', name: 'Unit tests', area: 'billing', status: 'fail', seconds: 72, log: ['billing.test.ts', '✗ skips zero-amount invoices', '  Error: amount must be positive'] },
+    { id: 'e2e', name: 'Checkout flow', area: 'web', status: 'pass', seconds: 188 },
+    { id: 'migrate', name: 'Migrations', area: 'db', status: 'pass', seconds: 23 },
+    { id: 'bundle', name: 'Bundle size', area: 'web', status: 'pass', seconds: 9 },
+    { id: 'invoice', name: 'Invoice emails', area: 'billing', status: 'fail', seconds: 35, log: ['invoice.test.ts', '✗ formats a zero total', '  Expected "$0.00", got "-"'] },
+  ],
+};
+
 // A finished turn that read, searched, edited, and ran a failing then a
 // passing command, for the turn's activity summary and its open rail.
 const TOOLS_SESSION_ID = '0193f6a0-5b1e-7c2d-9e3f-4a5b6c7d8eb7';
@@ -640,6 +682,41 @@ const PAGES = {
       if (toggle.getAttribute('aria-expanded') !== 'true') { toggle.click(); return false; }
       surface.focus({ preventScroll: true });
       return Boolean(document.querySelector('[data-extension-keybar]'));
+    })()`,
+    dismissAfter: 'button[aria-label^="Press Esc in"]',
+  },
+  'extension-overlay-hidden': {
+    focusEvents: true,
+    path: DEMO_SESSION_PATH,
+    readyText: [DEMO_REPLY],
+    // The seed's demo extension answers `!git rebase` with the same prompt
+    // as an overlay that asks for 80 columns. A phone has fewer, so the
+    // prompt is a row above the composer with Show and Esc.
+    typeIntoComposer: ['!', 'git rebase origin/main'],
+    submitComposer: true,
+    viewports: ['mobile'],
+    settledScript: `(() => {
+      document.querySelector('button[aria-label="Hide Extension"]')?.click();
+      return Boolean(document.querySelector('button[aria-label="Show Extension"]'));
+    })()`,
+  },
+  'extension-overlay-shown': {
+    focusEvents: true,
+    path: DEMO_SESSION_PATH,
+    readyText: [DEMO_REPLY],
+    // The same prompt after its row's Show: drawn at the phone's own width,
+    // with Hide on its title tab and the key bar at the bottom. Its Esc
+    // button answers the prompt afterwards, so capture it after the row.
+    typeIntoComposer: ['!', 'git rebase origin/main'],
+    submitComposer: true,
+    viewports: ['mobile'],
+    settledScript: `(() => {
+      const show = document.querySelector('button[aria-label="Show Extension"]');
+      if (show) { show.click(); return false; }
+      const surface = document.querySelector('[role="dialog"] [data-extension-surface]');
+      return Boolean(surface?.innerText.includes('Permission required'))
+        && Boolean(document.querySelector('button[aria-label="Hide Extension"]'))
+        && Boolean(document.querySelector('[role="toolbar"]'));
     })()`,
     dismissAfter: 'button[aria-label^="Press Esc in"]',
   },
@@ -1483,6 +1560,50 @@ const PAGES = {
     settledScript: `Boolean(document.querySelector('[data-testid="agents-surface"]'))`,
     viewports: ['desktop'],
   },
+  'extension-tool-view': {
+    // The demo Crew extension's tool result in the chat: a card per agent,
+    // drawn from the blocks in its details, with Open in panel.
+    path: CREW_SESSION_PATH,
+    readyText: [CREW_REPLY],
+    settledScript: `document.querySelectorAll('[data-extension-tool-view="crew"] [aria-label^="tester"]').length === 1`,
+  },
+  'extension-panel': {
+    // The Crew panel the extension declares with pichamber.panel when the
+    // session starts, opened from its rail item: Working and Finished, with
+    // the failed run's warning on the rail.
+    path: CREW_SESSION_PATH,
+    readyText: [CREW_REPLY],
+    openSelector: 'nav[aria-label="Panel surfaces"] button[aria-label^="Crew"]',
+    settledScript: `Boolean(document.querySelector('[data-extension-panel="crew"]'))`,
+    viewports: ['desktop'],
+  },
+  'extension-panel-item': {
+    // A tool view card pressed: the panel opens at that run, with its
+    // details and a Run again button that runs /crew-rerun.
+    path: CREW_SESSION_PATH,
+    readyText: [CREW_REPLY],
+    openSelector: '[data-extension-tool-view="crew"] button[aria-label^="tester"]',
+    settledScript: `Boolean(document.querySelector('[data-extension-panel="crew"]')) && document.body.innerText.includes('Run again')`,
+  },
+  'extension-page': {
+    // The demo Board extension's tool result: its own HTML page in the
+    // chat, from the html and data in its details, with Open in panel.
+    path: BOARD_SESSION_PATH,
+    readyText: [BOARD_REPLY],
+    // Earlier captures leave panel tabs open in the same folder.
+    freshStorage: true,
+    // The frame starts at a placeholder height and fits the page once it draws.
+    settledScript: `(document.querySelector('[data-extension-tool-view="release_board"] iframe')?.offsetHeight ?? 0) > 160`,
+  },
+  'extension-page-panel': {
+    // The same page as the Board panel, from Open in panel.
+    path: BOARD_SESSION_PATH,
+    readyText: [BOARD_REPLY],
+    freshStorage: true,
+    openSelector: '[data-extension-tool-view="release_board"] header button',
+    settledScript: `Boolean(document.querySelector('[data-extension-panel="board"] iframe'))`,
+    viewports: ['desktop'],
+  },
   'command-palette': {
     path: DEMO_SESSION_PATH,
     readyText: [DEMO_REPLY],
@@ -1763,10 +1884,11 @@ const capture = async (client, network, baseUrl, pageName, page, viewport, theme
     }),
   });
   if (!settings.ok) throw new Error(`${pageName}: could not set the sidebar view (${settings.status})`);
-  if (page.typeIntoComposer) {
+  if (page.typeIntoComposer || page.freshStorage) {
     // Viewports share one browser profile, so the previous capture's typed
-    // draft would be restored into this composer. Leave the page first so its
-    // last draft write lands, then drop the origin's local storage.
+    // draft, or the panel tabs it opened, would come back here. Leave the
+    // page first so its last write lands, then drop the origin's local
+    // storage.
     await client.send('Page.navigate', { url: 'about:blank' });
     await wait(300);
     await client.send('Storage.clearDataForOrigin', { origin: new URL(baseUrl).origin, storageTypes: 'local_storage' });
@@ -1871,10 +1993,11 @@ const capture = async (client, network, baseUrl, pageName, page, viewport, theme
         for (const type of ['keyDown', 'keyUp']) {
           await client.send('Input.dispatchKeyEvent', { type, key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, ...(type === 'keyDown' ? { text: '\r' } : {}) });
         }
-        // A phone composer takes Enter as a new line; send with its button.
+        // A phone composer takes Enter as a new line; send with its button
+        // (Run command for a `!` line).
         if (viewport.mobile) {
           await wait(300);
-          await client.evaluate(`document.querySelector('button[aria-label="Send message"]')?.click()`);
+          await client.evaluate(`document.querySelector('button[aria-label="Send message"], button[aria-label="Run command"]')?.click()`);
         }
         if (page.settledScript) await waitForSettled(client, page, network, `${pageName} settled after send`);
       }
@@ -1918,8 +2041,194 @@ const writeDemoExtension = async (home) => {
 `);
   await writeFile(join(dir, 'demo-surface.ts'), DEMO_SURFACE_EXTENSION);
   await writeFile(join(dir, 'demo-controls.ts'), DEMO_CONTROLS_EXTENSION);
+  await writeFile(join(dir, 'demo-crew.ts'), DEMO_CREW_EXTENSION);
+  await writeFile(join(dir, 'demo-board.ts'), DEMO_BOARD_EXTENSION);
   await writeDemoPackage(home);
 };
+
+// What a user can build for themselves in place of the Sub-agents plugin,
+// with public calls only: a `crew` tool whose details carry a tool view
+// (`details.pichamber`), a Crew panel declared with `pichamber.panel` and
+// rebuilt from the session's saved results when it starts, and a
+// `/crew-rerun` command its Run again buttons run. The seeded session holds
+// one finished call; the tool itself only replays the seeded runs.
+const DEMO_CREW_EXTENSION = `const RUNS = ${JSON.stringify(CREW_RUNS)};
+const STATE = { queued: 'waiting', running: 'working', done: 'done', failed: 'failed' };
+const summary = (runs) => {
+  const failed = runs.filter((run) => run.status === 'failed').length;
+  return runs.length + ' agents' + (failed ? ', ' + failed + ' failed' : '');
+};
+// The model's provider logo, the run's place in the chain, and its state's icon.
+const item = (run, withDetail) => ({
+  id: run.id,
+  title: run.agent,
+  number: RUNS.findIndex((each) => each.id === run.id) + 1,
+  icon: { provider: run.model.split('/')[0] },
+  description: run.task,
+  meta: run.time,
+  status: { state: STATE[run.status] },
+  ...(run.step ? { step: run.step } : {}),
+  ...(withDetail ? { detail: [
+    { component: 'kv', props: { rows: [
+      { label: 'Model', value: run.model },
+      { label: 'Took', value: run.time },
+      { label: 'Tokens', value: run.tokens },
+    ] } },
+    { component: 'markdown', props: { body: run.answer } },
+    { component: 'actions', props: { actions: [{ label: 'Run again', command: 'crew-rerun', args: run.id }] } },
+  ] } : {}),
+});
+const view = (runs) => ({
+  view: { title: 'Crew', meta: summary(runs), blocks: [{ component: 'items', props: { layout: 'cards', items: runs.map((run) => item(run, false)) } }] },
+  open: { panel: 'crew' },
+});
+const panel = (runs) => {
+  const working = runs.filter((run) => run.status === 'running' || run.status === 'queued');
+  const finished = runs.filter((run) => !working.includes(run));
+  return {
+    id: 'crew',
+    title: 'Crew',
+    icon: 'robot-2',
+    badge: working.length ? working.length + ' working' : summary(runs),
+    count: working.length,
+    ...(runs.some((run) => run.status === 'failed') ? { attention: 'warning' } : {}),
+    body: { blocks: [
+      ...(working.length ? [{ component: 'section', props: { title: 'Working', count: working.length, blocks: [{ component: 'items', props: { layout: 'cards', items: working.map((run) => item(run, true)) } }] } }] : []),
+      { component: 'section', props: { title: 'Finished', count: finished.length, blocks: [{ component: 'items', props: { items: finished.map((run) => item(run, true)) } }] } },
+    ] },
+  };
+};
+const savedRuns = (ctx) => ctx.sessionManager.getBranch().flatMap((entry) => (
+  entry.type === 'message' && entry.message.role === 'toolResult' && entry.message.toolName === 'crew'
+    ? entry.message.details?.runs ?? []
+    : []
+));
+
+export default function (pi) {
+  const publish = async (ctx, runs) => {
+    if (runs.length > 0) await globalThis.pichamber?.panel?.(ctx, panel(runs));
+  };
+  pi.on('session_start', async (event, ctx) => publish(ctx, savedRuns(ctx)));
+  pi.registerTool({
+    name: 'crew',
+    label: 'Crew',
+    description: 'Hand a task to a scout, a tester and a reviewer.',
+    parameters: { type: 'object', properties: { task: { type: 'string' } }, required: ['task'] },
+    execute: async (toolCallId, params, signal, onUpdate, ctx) => {
+      await publish(ctx, RUNS);
+      return { content: [{ type: 'text', text: summary(RUNS) }], details: { runs: RUNS, pichamber: view(RUNS) } };
+    },
+  });
+  pi.registerCommand('crew-rerun', {
+    description: 'Run one crew member again',
+    handler: async (args, ctx) => ctx.ui.notify('Running ' + args.trim() + ' again', 'info'),
+  });
+}
+`;
+
+// An extension that draws its own page instead of blocks: a `release_board`
+// tool whose view is HTML with its data, and a Board panel with the same
+// page, where a check opens on its own (`pichamber.open` sets the item).
+// Its Run again buttons call `pichamber.run('board-recheck', id)`.
+const DEMO_BOARD_PAGE = `<style>
+.top{display:flex;align-items:baseline;gap:8px;margin-bottom:10px}
+.top strong{font-size:14px;font-weight:600}.top span{color:var(--pc-muted);font-size:12px}
+.bar{display:flex;gap:2px;height:6px;margin-bottom:14px}.bar i{flex:1;border-radius:3px}
+/* One row height whether or not a row has a button, so the gaps stay even. */
+.rows{display:grid;grid-template-columns:8px minmax(0,1fr) auto 72px 40px auto;grid-auto-rows:30px;gap:0 12px;align-items:center;font-size:13px}
+.dot{width:8px;height:8px;border-radius:50%}
+.name{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.name a{color:inherit;text-decoration:none}.name a:hover{text-decoration:underline}
+.area{color:var(--pc-muted);font-size:12px}
+.time{height:4px;border-radius:2px;background:var(--pc-border)}.time i{display:block;height:100%;border-radius:2px;background:var(--pc-muted)}
+.secs{color:var(--pc-muted);font-size:12px;font-variant-numeric:tabular-nums;text-align:right}
+button{padding:0 8px;height:24px;font-size:12px}
+.back{background:none;border:0;padding:0;color:var(--pc-muted);font-size:12px;margin-bottom:8px}
+pre{margin:8px 0 12px}
+</style>
+<div id="board"></div>
+<script>
+const tone = { pass: 'var(--pc-good)', fail: 'var(--pc-bad)', running: 'var(--pc-c1)' };
+const el = (tag, props, ...children) => {
+  const node = Object.assign(document.createElement(tag), props);
+  node.append(...children);
+  return node;
+};
+const clock = (seconds) => Math.floor(seconds / 60) + ':' + String(seconds % 60).padStart(2, '0');
+const rerun = (check) => el('button', { onclick: () => pichamber.run('board-recheck', check.id).catch(() => {}) }, 'Run again');
+const render = () => {
+  const data = pichamber.data;
+  if (!data) return;
+  const board = document.getElementById('board');
+  const open = data.checks.find((check) => check.id === pichamber.item);
+  if (open) {
+    board.replaceChildren(
+      el('button', { className: 'back', onclick: () => pichamber.open('board') }, '‹ All checks'),
+      el('div', { className: 'top' }, el('strong', {}, open.name), el('span', {}, open.area + ' · ' + clock(open.seconds))),
+      el('pre', {}, (open.log || ['No output']).join('\\n')),
+      rerun(open),
+    );
+    return;
+  }
+  // The tool view and the panel header name the release; the page starts at the checks.
+  const longest = Math.max(...data.checks.map((check) => check.seconds));
+  board.replaceChildren(
+    el('div', { className: 'bar' }, ...data.checks.map((check) => el('i', { style: 'background:' + tone[check.status], title: check.name }))),
+    el('div', { className: 'rows' }, ...data.checks.flatMap((check) => [
+      el('span', { className: 'dot', style: 'background:' + tone[check.status] }),
+      el('span', { className: 'name' }, el('a', { href: '#', onclick: (event) => { event.preventDefault(); pichamber.open('board', check.id); } }, check.name)),
+      el('span', { className: 'area' }, check.area),
+      el('span', { className: 'time' }, el('i', { style: 'width:' + Math.round((check.seconds / longest) * 100) + '%' })),
+      el('span', { className: 'secs' }, clock(check.seconds)),
+      check.status === 'fail' ? rerun(check) : el('span'),
+    ])),
+  );
+};
+pichamber.onData(render);
+pichamber.onItem(render);
+</script>`;
+
+const DEMO_BOARD_EXTENSION = `const DATA = ${JSON.stringify(BOARD_DATA)};
+const PAGE = ${JSON.stringify(DEMO_BOARD_PAGE)};
+const failing = (data) => data.checks.filter((check) => check.status === 'fail').length;
+const saved = (ctx) => ctx.sessionManager.getBranch().flatMap((entry) => (
+  entry.type === 'message' && entry.message.role === 'toolResult' && entry.message.toolName === 'release_board' && entry.message.details?.board
+    ? [entry.message.details.board]
+    : []
+)).at(-1);
+
+export default function (pi) {
+  const publish = async (ctx, data) => {
+    if (!data) return;
+    await globalThis.pichamber?.panel?.(ctx, {
+      id: 'board',
+      title: 'Board',
+      icon: 'list-check-3',
+      badge: data.release + ', ' + failing(data) + ' failing',
+      ...(failing(data) ? { attention: 'error' } : {}),
+      body: { html: PAGE, data },
+    });
+  };
+  pi.on('session_start', async (event, ctx) => publish(ctx, saved(ctx)));
+  pi.registerTool({
+    name: 'release_board',
+    label: 'Release board',
+    description: 'Show the release checks.',
+    parameters: { type: 'object', properties: {} },
+    execute: async (toolCallId, params, signal, onUpdate, ctx) => {
+      await publish(ctx, DATA);
+      return {
+        content: [{ type: 'text', text: failing(DATA) + ' checks failing' }],
+        details: { board: DATA, pichamber: { view: { title: 'Release ' + DATA.release, meta: failing(DATA) + ' of ' + DATA.checks.length + ' failing', html: PAGE, data: DATA }, open: { panel: 'board' } } },
+      };
+    },
+  });
+  pi.registerCommand('board-recheck', {
+    description: 'Run one release check again',
+    handler: async (args, ctx) => ctx.ui.notify('Running ' + args.trim() + ' again', 'info'),
+  });
+}
+`;
 
 // A project's own extension with the tool name of the bundled Sub-agents
 // plugin. It is never called: the captures only open the folder's session.
@@ -2080,11 +2389,15 @@ export default function (pi) {
 // A permission prompt drawn the way terminal-first extensions draw theirs:
 // with ctx.ui.custom() under the terminal UI, and select() otherwise, which
 // is what Settings > Sessions > Extension interface > Standard dialogs gets.
+// `!git push` gets it inline; `!git rebase` gets it as an overlay that asks
+// for 80 columns, which a phone does not have.
 const DEMO_SURFACE_EXTENSION = `const OPTIONS = ['Allow once', 'Allow for this session', 'Deny', 'Deny with feedback'];
+const OVERLAY = { overlay: true, overlayOptions: { width: 64, anchor: 'center', visible: (columns) => columns >= 80 } };
 
 export default function (pi) {
   pi.on('user_bash', async (event, ctx) => {
-    if (!event.command.startsWith('git push')) return;
+    const overlay = event.command.startsWith('git rebase');
+    if (!overlay && !event.command.startsWith('git push')) return;
     if (ctx.mode !== 'tui') {
       await ctx.ui.select('Permission required\\nbash: ' + event.command, OPTIONS);
       return;
@@ -2104,7 +2417,7 @@ export default function (pi) {
             '',
             '   ' + theme.bold(command),
             '',
-            ' ' + theme.fg('muted', 'Rule  ') + theme.fg('text', "bash 'git push *' asks before it runs"),
+            ' ' + theme.fg('muted', 'Rule  ') + theme.fg('text', "bash '" + event.command.split(' ').slice(0, 2).join(' ') + " *' asks before it runs"),
             '',
             ...OPTIONS.map((option, index) => (index === selected
               ? theme.bg('selectedBg', ' ' + theme.fg('accent', '› ' + (index + 1) + '. ' + option) + ' '.repeat(Math.max(0, width - option.length - 6)))
@@ -2125,7 +2438,7 @@ export default function (pi) {
         },
         invalidate() {},
       };
-    });
+    }, overlay ? OVERLAY : undefined);
   });
 }
 `;
@@ -2274,6 +2587,47 @@ const writePluginSessions = async (home, data, repo) => {
     assistant([{ type: 'toolCall', id: 'call_agents_1', name: 'subagent', arguments: { chain } }]),
     result('call_agents_1', 'subagent', details.results[1].output, details),
     assistant([{ type: 'text', text: `${AGENTS_REPLY} \`formatAmount\` changed its output format, which the invoice email depends on.` }]),
+  ]);
+
+  const crewDetails = {
+    runs: CREW_RUNS,
+    pichamber: {
+      view: {
+        title: 'Crew',
+        meta: '3 agents, 1 failed',
+        blocks: [{ component: 'items', props: { layout: 'cards', items: CREW_RUNS.map((run, index) => ({
+          id: run.id,
+          title: run.agent,
+          number: index + 1,
+          icon: { provider: run.model.split('/')[0] },
+          description: run.task,
+          meta: run.time,
+          status: { state: run.status },
+          ...(run.step ? { step: run.step } : {}),
+        })) } }],
+      },
+      open: { panel: 'crew' },
+    },
+  };
+  await writeSessionFile(home, repo, CREW_SESSION_ID, Date.parse('2026-10-20T10:30:00.000Z'), [
+    { role: 'user', content: 'Have the crew check the billing change.' },
+    assistant([{ type: 'toolCall', id: 'call_crew_1', name: 'crew', arguments: { task: 'Check the billing change.' } }]),
+    result('call_crew_1', 'crew', '3 agents, 1 failed', crewDetails),
+    assistant([{ type: 'text', text: `${CREW_REPLY} \`charge()\` throws on a zero total before the invoice is marked paid.` }]),
+  ]);
+
+  const boardDetails = {
+    board: BOARD_DATA,
+    pichamber: {
+      view: { title: `Release ${BOARD_DATA.release}`, meta: '2 of 7 failing', html: DEMO_BOARD_PAGE, data: BOARD_DATA },
+      open: { panel: 'board' },
+    },
+  };
+  await writeSessionFile(home, repo, BOARD_SESSION_ID, Date.parse('2026-10-20T10:45:00.000Z'), [
+    { role: 'user', content: 'Is the release ready?' },
+    assistant([{ type: 'toolCall', id: 'call_board_1', name: 'release_board', arguments: {} }]),
+    result('call_board_1', 'release_board', '2 checks failing', boardDetails),
+    assistant([{ type: 'text', text: `${BOARD_REPLY} \`charge()\` rejects a zero total, and the invoice email prints a dash for it.` }]),
   ]);
 
   const failing = { ...result('call_tools_5', 'bash', 'billing.test.ts:\n✓ charges a positive invoice\n✗ skips zero-amount invoices\n  Error: amount must be positive\n\n1 pass\n1 fail\nExit code 1'), isError: true };

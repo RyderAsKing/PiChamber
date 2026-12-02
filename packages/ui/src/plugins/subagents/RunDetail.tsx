@@ -5,7 +5,8 @@ import { Button } from '@/components/ui/button';
 import { cn } from '@/lib/utils';
 import { formatRunUsage, type SubagentRun } from './details';
 import { splitRunModel, useRunModelName } from './model';
-import { SubagentAvatar, SubagentStatusLabel } from './SubagentRuns';
+import { ItemDetailHeader } from '@/components/extensions/ExtensionItems';
+import { runItem } from './runItem';
 
 const TASK_PREVIEW_CHARS = 480;
 
@@ -49,21 +50,7 @@ export function SubagentRunDetail({ run }: { run: SubagentRun }) {
 
   return (
     <div className="space-y-5">
-      <header className="flex min-w-0 items-start gap-3">
-        <SubagentAvatar model={run.model} size="lg" />
-        <div className="min-w-0 flex-1 space-y-0.5">
-          <div className="flex min-w-0 items-center gap-2">
-            <h2 className="truncate typography-ui-header font-semibold text-foreground">
-              {run.step !== undefined ? <span className="mr-1.5 font-normal tabular-nums text-subtle-foreground">{run.step}</span> : null}
-              {run.agent}
-            </h2>
-            <SubagentStatusLabel status={run.status} />
-          </div>
-          <p className="truncate typography-micro text-muted-foreground">
-            {[modelName || 'Session model', ...facts].join(' · ')}
-          </p>
-        </div>
-      </header>
+      <ItemDetailHeader item={runItem(run, 'run')} facts={[modelName || 'Session model', ...facts].join(' · ')} />
 
       <DetailSection title="Task">
         <TaskText task={run.task || 'No task given'} />

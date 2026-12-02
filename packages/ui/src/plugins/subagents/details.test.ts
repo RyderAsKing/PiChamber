@@ -1,10 +1,8 @@
 import { describe, expect, test } from 'bun:test';
 
-import { formatRunUsage, parseSubagentDetails, runFooterMeta, runsFromInput, summarizeRuns, summarizeToolCall, type SubagentRun } from './details';
+import { formatRunUsage, isOwnSubagentCall, parseSubagentDetails, runsFromInput, summarizeRuns, summarizeToolCall } from './details';
 
 const usage = { input: 1200, output: 300, cacheRead: 0, cacheWrite: 0, cost: 0.01, contextTokens: 900, turns: 2 };
-
-const assistant = (...content: unknown[]) => ({ role: 'assistant', content });
 
 describe('parseSubagentDetails: PiChamber shape', () => {
   test('reads runs as sent', () => {
@@ -27,44 +25,34 @@ describe('parseSubagentDetails: PiChamber shape', () => {
   });
 });
 
-describe('parseSubagentDetails: Pi example shape', () => {
-  test('single run in progress, then done', () => {
-    const live = {
-      mode: 'single',
-      results: [{ agent: 'scout', agentSource: 'user', task: 'Look', exitCode: 0, messages: [assistant({ type: 'toolCall', name: 'read', arguments: { path: 'src/a.ts' } })], stderr: '', usage }],
-    };
-    expect(parseSubagentDetails(live, 'running')?.runs[0]).toMatchObject({ status: 'running', activity: [{ kind: 'tool', name: 'read', text: 'read src/a.ts' }] });
-    const done = { ...live, results: [{ ...live.results[0], messages: [...live.results[0].messages, assistant({ type: 'text', text: 'Found it.' })] }] };
-    expect(parseSubagentDetails(done, 'completed')?.runs[0]).toMatchObject({ status: 'done', output: 'Found it.' });
+describe('isOwnSubagentCall', () => {
+  const run = { agent: 'scout', task: 'Look', status: 'done', usage, activity: [], output: 'ok' };
+
+  test('stamped details are the plugin\'s, on or off; another stamp is not', () => {
+    expect(isOwnSubagentCall({ pichamberPlugin: 'subagents', mode: 'single', agentScope: 'user', results: [run] })).toBe(true);
+    expect(isOwnSubagentCall({ pichamberPlugin: 'other', mode: 'single', agentScope: 'user', results: [run] })).toBe(false);
   });
 
-  test('parallel placeholders are waiting until they produce messages', () => {
-    const details = parseSubagentDetails({
-      mode: 'parallel',
-      results: [
-        { agent: 'a', task: '1', exitCode: -1, messages: [], usage },
-        { agent: 'b', task: '2', exitCode: -1, messages: [assistant({ type: 'text', text: 'hi' })], usage },
-        { agent: 'c', task: '3', exitCode: 1, messages: [], stderr: 'boom', usage },
-      ],
-    }, 'running');
-    expect(details?.runs.map((run) => run.status)).toEqual(['queued', 'running', 'failed']);
-    expect(details?.runs[2]?.error).toBe('boom');
+  test('older unstamped runs in the plugin\'s exact shape still count', () => {
+    expect(isOwnSubagentCall({ mode: 'single', agentScope: 'user', results: [run] })).toBe(true);
   });
 
-  test('chain: earlier steps are done, the last one runs', () => {
-    const details = parseSubagentDetails({
-      mode: 'chain',
-      results: [
-        { agent: 'scout', task: 'a', step: 1, exitCode: 0, messages: [assistant({ type: 'text', text: 'ctx' })], usage },
-        { agent: 'planner', task: 'b', step: 2, exitCode: 0, messages: [], usage },
-      ],
-    }, 'running');
-    expect(details?.runs.map((run) => [run.step, run.status])).toEqual([[1, 'done'], [2, 'running']]);
+  test('another extension\'s subagent details do not, Pi\'s example and pi-subagents included', () => {
+    // Pi's example: whole messages and an exit code, no status.
+    expect(isOwnSubagentCall({ mode: 'single', agentScope: 'user', results: [{ agent: 'a', task: 't', exitCode: 0, messages: [] }] })).toBe(false);
+    // pi-subagents: extra keys, a detached run with exit code -2.
+    expect(isOwnSubagentCall({ mode: 'single', runId: 'r1', results: [{ agent: 'worker', task: '[prompt redacted]', exitCode: -2, detached: true }] })).toBe(false);
+    // A management call with no runs.
+    expect(isOwnSubagentCall({ mode: 'management', agentScope: 'user', results: [] })).toBe(false);
   });
 
-  test('aborted stop reason', () => {
-    const details = parseSubagentDetails({ mode: 'single', results: [{ agent: 'a', task: 't', exitCode: 0, stopReason: 'aborted', messages: [] }] }, 'error');
-    expect(details?.runs[0]?.status).toBe('aborted');
+  test('a running call with no details yet is the plugin\'s only while it is on', () => {
+    expect(isOwnSubagentCall(undefined, { pluginOn: true })).toBe(true);
+    expect(isOwnSubagentCall({}, { pluginOn: true })).toBe(true);
+    expect(isOwnSubagentCall(undefined, { pluginOn: false })).toBe(false);
+    expect(isOwnSubagentCall(undefined)).toBe(false);
+    // Unstamped details while running are another extension's, even with the plugin on.
+    expect(isOwnSubagentCall({ mode: 'single', runId: 'r1', results: [] }, { pluginOn: true })).toBe(false);
   });
 });
 
@@ -90,21 +78,3 @@ test('summaries', () => {
   expect(summarizeRuns([done, { ...done, status: 'aborted' }, { ...done, status: 'failed' }])).toBe('1 of 3 done, 1 failed, 1 stopped');
 });
 
-describe('runFooterMeta', () => {
-  const base: SubagentRun = {
-    agent: 'scout', source: 'bundled', task: 't', status: 'running',
-    usage: { input: 1200, output: 300, cost: 0, contextTokens: 0, turns: 2 },
-    activity: [], output: '',
-  };
-
-  test('a working run shows its last tool, or Thinking', () => {
-    expect(runFooterMeta(base)).toBe('Thinking');
-    expect(runFooterMeta({ ...base, activity: [{ kind: 'tool', text: 'read billing.ts' }] })).toBe('read billing.ts');
-    expect(runFooterMeta({ ...base, activity: [{ kind: 'tool', text: 'read a' }, { kind: 'text', text: 'hm' }] })).toBe('Thinking');
-  });
-
-  test('a finished run shows usage; other states show nothing', () => {
-    expect(runFooterMeta({ ...base, status: 'done' })).toBe(formatRunUsage(base.usage));
-    expect(runFooterMeta({ ...base, status: 'failed' })).toBe('');
-  });
-});

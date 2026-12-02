@@ -6,6 +6,7 @@ import { Button } from '@/components/ui/button';
 import { PiChamberLogo } from '@/components/ui/PiChamberLogo';
 import { useNativeAndroidBackButton } from './mobileNativeChrome';
 import { restoreAndroidWebViewBackground } from './mobileQrScan';
+import { WorkingMark } from '@/components/ui/WorkingMark';
 
 export const MobileQrScannerOverlay: React.FC<{ onCancel: () => void }> = ({ onCancel }) => {
   
@@ -111,7 +112,7 @@ export const MobileQrConnectionLoading: React.FC = () => {
     <div role="status" className="fixed inset-0 z-[1000] flex flex-col items-center justify-center gap-5 bg-background px-6 text-foreground">
       <PiChamberLogo width={96} height={96} isAnimated />
       <div className="flex items-center gap-2 typography-ui-label text-muted-foreground">
-        <Icon name="loader-4" className="size-[18px] animate-spin" />
+        <WorkingMark className="size-[18px]" />
         <span>{"Connecting..."}</span>
       </div>
     </div>,

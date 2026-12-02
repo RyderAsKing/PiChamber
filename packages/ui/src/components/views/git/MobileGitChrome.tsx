@@ -18,6 +18,7 @@ import { SyncActions } from './SyncActions';
 import { BranchSelector } from './BranchSelector';
 import { WorktreeBranchDisplay } from './WorktreeBranchDisplay';
 import { PierreDiffViewer } from '../PierreDiffViewer';
+import { WorkingMark } from '@/components/ui/WorkingMark';
 
 const DiffView = lazyWithChunkRecovery(() =>
   import('../DiffView').then((module) => ({ default: module.DiffView })),
@@ -345,7 +346,7 @@ const MobileGitState: React.FC<{
 }> = ({ message, description, loading = false, icon = false }) => (
   <div className="flex h-full items-center justify-center px-6 text-center">
     <div className="flex max-w-sm flex-col items-center gap-2">
-      {loading ? <Icon name="loader-4" className="size-5 animate-spin text-muted-foreground" /> : null}
+      {loading ? <WorkingMark className="size-5 text-muted-foreground" /> : null}
       {icon ? <Icon name="git-branch" className="size-6 text-muted-foreground" /> : null}
       <p className="typography-ui-label font-semibold text-foreground">{message}</p>
       {description ? <p className="typography-meta text-muted-foreground">{description}</p> : null}

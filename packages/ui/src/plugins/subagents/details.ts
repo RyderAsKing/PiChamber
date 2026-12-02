@@ -1,13 +1,12 @@
 /**
- * Reads `subagent` tool details into one display model.
- *
- * Two shapes are accepted:
- * - PiChamber's Sub-agents plugin: each result carries `status`, a short
- *   `activity` list, and the final `output` (kept small so live updates stay
- *   cheap).
- * - Pi's `subagent` example extension, which a user may run instead: each
- *   result carries the child's whole `messages` list and an `exitCode`.
+ * Reads the Sub-agents plugin's `subagent` details into one display model:
+ * each result carries `status`, a short `activity` list, and the final
+ * `output` (kept small so live updates stay cheap). Only calls the plugin
+ * made are read (`ownership.ts`); another extension's `subagent` tool draws
+ * its own view, if any.
  */
+
+import { hasOnlyKeys, pluginMadeCall } from '../ownership';
 
 export type SubagentStatus = 'queued' | 'running' | 'done' | 'failed' | 'aborted';
 
@@ -65,6 +64,23 @@ const clip = (text: string, max = MAX_TEXT): string => (text.length > max ? `${t
 
 const STATUSES: ReadonlySet<string> = new Set(['queued', 'running', 'done', 'failed', 'aborted']);
 
+/** The plugin's details before it stamped them: these keys, and every run with its `status`. */
+export const isLegacySubagentDetails = (metadata: unknown): boolean => (
+  hasOnlyKeys(metadata, ['mode', 'agentScope', 'results'])
+  && typeof metadata.agentScope === 'string'
+  && Array.isArray(metadata.results)
+  && metadata.results.length > 0
+  && metadata.results.every((result) => isRecord(result) && STATUSES.has(str(result.status)))
+);
+
+/**
+ * Whether the Sub-agents plugin made this call. `pluginOn` matters only while
+ * the call runs and has no details yet.
+ */
+export const isOwnSubagentCall = (metadata: unknown, working?: { pluginOn: boolean }): boolean => (
+  pluginMadeCall({ pluginId: 'subagents', metadata, isLegacyResult: isLegacySubagentDetails, working })
+);
+
 const readUsage = (value: unknown): SubagentUsage => {
   const usage = isRecord(value) ? value : {};
   return {
@@ -115,86 +131,31 @@ const readActivity = (value: unknown): SubagentActivity[] => {
   }).slice(-MAX_ACTIVITY);
 };
 
-/** Activity and final text from Pi's message list (the example's shape). */
-const fromMessages = (messages: unknown[]): { activity: SubagentActivity[]; output: string } => {
-  const activity: SubagentActivity[] = [];
-  let output = '';
-  for (const message of messages) {
-    if (!isRecord(message) || message.role !== 'assistant' || !Array.isArray(message.content)) continue;
-    for (const part of message.content) {
-      if (!isRecord(part)) continue;
-      if (part.type === 'text' && str(part.text).trim()) {
-        activity.push({ kind: 'text', text: clip(str(part.text).trim()) });
-        output = str(part.text);
-      } else if (part.type === 'toolCall') {
-        const name = str(part.name) || 'tool';
-        activity.push({ kind: 'tool', name, text: summarizeToolCall(name, part.arguments) });
-      }
-    }
-  }
-  return { activity: activity.slice(-MAX_ACTIVITY), output };
-};
-
-const readRun = (
-  value: unknown,
-  index: number,
-  count: number,
-  mode: SubagentDetails['mode'],
-  callStatus: SubagentCallStatus,
-): SubagentRun | null => {
-  if (!isRecord(value)) return null;
-  const agent = str(value.agent) || 'agent';
-  const base = {
-    agent,
+const readRun = (value: unknown, callStatus: SubagentCallStatus): SubagentRun | null => {
+  if (!isRecord(value) || !STATUSES.has(str(value.status))) return null;
+  let status = str(value.status) as SubagentStatus;
+  // A run the call left behind (the call ended without updating it).
+  if ((status === 'running' || status === 'queued') && callStatus !== 'running') status = 'aborted';
+  return {
+    agent: str(value.agent) || 'agent',
     source: str(value.agentSource) || str(value.source) || 'unknown',
     task: str(value.task),
     ...(typeof value.step === 'number' ? { step: value.step } : {}),
     ...(str(value.model) ? { model: str(value.model) } : {}),
     usage: readUsage(value.usage),
+    status,
+    activity: readActivity(value.activity),
+    output: str(value.output),
+    ...(str(value.error) ? { error: str(value.error) } : {}),
   };
-
-  if (STATUSES.has(str(value.status))) {
-    let status = str(value.status) as SubagentStatus;
-    // A run the call left behind (the call ended without updating it).
-    if ((status === 'running' || status === 'queued') && callStatus !== 'running') status = 'aborted';
-    return {
-      ...base,
-      status,
-      activity: readActivity(value.activity),
-      output: str(value.output),
-      ...(str(value.error) ? { error: str(value.error) } : {}),
-    };
-  }
-
-  // Pi example shape.
-  const messages = Array.isArray(value.messages) ? value.messages : [];
-  const { activity, output } = fromMessages(messages);
-  const exitCode = typeof value.exitCode === 'number' ? value.exitCode : 0;
-  const stopReason = str(value.stopReason);
-  const running = callStatus === 'running';
-  let status: SubagentStatus;
-  if (exitCode === -1) {
-    status = running ? (messages.length > 0 ? 'running' : 'queued') : 'aborted';
-  } else if (running && mode !== 'parallel' && index === count - 1) {
-    status = 'running';
-  } else if (stopReason === 'aborted') {
-    status = 'aborted';
-  } else if (exitCode !== 0 || stopReason === 'error') {
-    status = 'failed';
-  } else {
-    status = 'done';
-  }
-  const error = status === 'failed' ? (str(value.errorMessage) || clip(str(value.stderr).trim(), 2000)) : '';
-  return { ...base, status, activity, output, ...(error ? { error } : {}) };
 };
 
-/** The tool's details as a display model, or `null` when it is not a sub-agent call. */
+/** The plugin's details as a display model, or `null` when they are not a sub-agent call's. */
 export const parseSubagentDetails = (metadata: unknown, callStatus: SubagentCallStatus): SubagentDetails | null => {
   if (!isRecord(metadata) || !Array.isArray(metadata.results)) return null;
   const mode = metadata.mode === 'parallel' || metadata.mode === 'chain' ? metadata.mode : 'single';
-  const results = metadata.results;
-  const runs = results.flatMap((result, index) => {
-    const run = readRun(result, index, results.length, mode, callStatus);
+  const runs = metadata.results.flatMap((result) => {
+    const run = readRun(result, callStatus);
     return run ? [run] : [];
   });
   return { mode, runs };
@@ -248,14 +209,4 @@ export const summarizeRuns = (runs: SubagentRun[]): string => {
   if (failed > 0) parts.push(`${failed} failed`);
   if (stopped > 0) parts.push(`${stopped} stopped`);
   return parts.join(', ');
-};
-
-/** What a card's footer shows on the right: the current step while working, usage after. */
-export const runFooterMeta = (run: SubagentRun): string => {
-  if (run.status === 'running') {
-    const last = run.activity[run.activity.length - 1];
-    return last?.kind === 'tool' ? last.text : 'Thinking';
-  }
-  if (run.status === 'done') return formatRunUsage(run.usage);
-  return '';
 };

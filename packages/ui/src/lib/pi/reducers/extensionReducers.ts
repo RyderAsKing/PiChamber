@@ -18,6 +18,7 @@ import {
 } from './reducerHelpers';
 import type { PiSessionId } from '../types';
 import { sanitizeExtensionMessageRender } from '../extension-ui';
+import { parseExtensionPanel, type ExtensionPanel } from '../extension-blocks';
 
 export const reduceExtensionEntry = (
   session: PiReducerSessionState,
@@ -91,6 +92,54 @@ export const reduceExtensionControl = (
   session.extensionControls = new Map(session.extensionControls);
   if (payload.control) session.extensionControls.set(id, payload.control);
   else session.extensionControls.delete(id);
+};
+
+/**
+ * Apply one `extension.panel` event: the whole panel, its header with
+ * `keepBody` (the body this client has stays, same reference, so readers of
+ * the body do not re-render), new `data` with `keepHtml` (the page stays),
+ * or its removal.
+ */
+export const reduceExtensionPanel = (
+  session: PiReducerSessionState,
+  payload: { panel?: unknown; id?: string; removed?: true; keepBody?: true; keepHtml?: true },
+): void => {
+  if (payload.removed === true) {
+    if (!payload.id || !session.extensionPanels?.has(payload.id)) return;
+    session.extensionPanels = new Map(session.extensionPanels);
+    session.extensionPanels.delete(payload.id);
+    return;
+  }
+  const parsed = parseExtensionPanel(payload.panel);
+  if (!parsed) return;
+  const previous = session.extensionPanels?.get(parsed.id);
+  let panel = parsed;
+  if (payload.keepBody === true && previous) {
+    // A header-only event parses with no page or data of its own.
+    panel = {
+      ...parsed,
+      blocks: previous.blocks,
+      ...(previous.html !== undefined ? { html: previous.html } : {}),
+      ...(previous.data !== undefined ? { data: previous.data } : {}),
+    };
+  } else if (payload.keepHtml === true) {
+    // Without the page (this client missed it), there is nothing to draw
+    // the data with: wait for the next snapshot.
+    if (previous?.html === undefined) return;
+    panel = { ...parsed, blocks: [], html: previous.html };
+  }
+  session.extensionPanels = new Map(session.extensionPanels);
+  session.extensionPanels.set(panel.id, panel);
+};
+
+/** A snapshot's panel list (even empty) is the whole set. */
+export const extensionPanelsFromSnapshot = (list: readonly unknown[]): Map<string, ExtensionPanel> => {
+  const panels = new Map<string, ExtensionPanel>();
+  for (const raw of list) {
+    const panel = parseExtensionPanel(raw);
+    if (panel) panels.set(panel.id, panel);
+  }
+  return panels;
 };
 
 export const reduceExtensionWidget = (

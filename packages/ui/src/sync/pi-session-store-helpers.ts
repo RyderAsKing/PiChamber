@@ -263,6 +263,7 @@ export const mergeHydratedSession = (
       ? {
           extensionStatuses: existing.extensionStatuses,
           extensionControls: existing.extensionControls,
+          extensionPanels: existing.extensionPanels,
           extensionWidgets: existing.extensionWidgets,
           extensionDialogs: existing.extensionDialogs,
           extensionTitle: existing.extensionTitle,

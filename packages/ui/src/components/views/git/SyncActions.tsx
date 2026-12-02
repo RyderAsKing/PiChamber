@@ -11,6 +11,7 @@ import { Icon } from "@/components/icon/Icon";
 import type { GitRemote } from '@/lib/api/types';
 import { cn } from '@/lib/utils';
 import { useDeviceInfo } from '@/lib/device';
+import { WorkingMark } from '@/components/ui/WorkingMark';
 
 type SyncAction = 'fetch' | 'pull' | 'push' | 'sync' | null;
 
@@ -99,7 +100,7 @@ export const SyncActions: React.FC<SyncActionsProps> = ({
               aria-label={"Sync changes"}
             >
               {syncAction === 'sync' ? (
-                <Icon name="loader-4" className="size-4 animate-spin" />
+                <WorkingMark className="size-4" />
               ) : (
                 <Icon name="refresh" className="size-4" />
               )}

@@ -15,6 +15,7 @@ import { toast } from '@/components/ui';
 import { Icon } from "@/components/icon/Icon";
 import type { MergeConflictDetails } from '@/lib/api/types';
 import { useRuntimeAPIs } from '@/hooks/useRuntimeAPIs';
+import { WorkingMark } from '@/components/ui/WorkingMark';
 
 interface ConflictDialogProps {
   open: boolean;
@@ -178,7 +179,7 @@ Inspect each conflicted file and both sides of every conflict. Report a concise 
 
           {isLoading && (
             <div className="flex items-center justify-center gap-2 py-4 text-muted-foreground">
-              <Icon name="loader-4" className="size-4 animate-spin" />
+              <WorkingMark className="size-4" />
               <span className="typography-meta">{"Loading conflict details..."}</span>
             </div>
           )}
@@ -232,7 +233,7 @@ Inspect each conflicted file and both sides of every conflict. Report a concise 
               className="w-full gap-2"
             >
               {isLoading ? (
-                <Icon name="loader-4" className="size-4 animate-spin" />
+                <WorkingMark className="size-4" />
               ) : (
                 <Icon name="add" className="size-4" />
               )}
@@ -245,7 +246,7 @@ Inspect each conflicted file and both sides of every conflict. Report a concise 
               className="w-full gap-2"
             >
               {isLoading ? (
-                <Icon name="loader-4" className="size-4 animate-spin" />
+                <WorkingMark className="size-4" />
               ) : (
                 <Icon name="chat-1" className="size-4" />
               )}

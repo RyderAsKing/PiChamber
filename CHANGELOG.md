@@ -4,6 +4,22 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [1.0.8-rc.9] - 2026-12-03
+
+The ninth 1.0.8 candidate gives extensions panels, tool views and pages of their own, lets you show an extension overlay your screen hides, and turns on phone keyboard help in the composer.
+
+- **Extensions can add panels (#278).** `pichamber.panel(ctx, panel)` puts a live panel on the context rail, drawn from blocks (sections, item rows that open a detail, actions) or from the extension's own HTML page in the sandboxed frame. A panel lasts as long as the session runs and is not saved, so an extension declares it again at `session_start`.
+- **A tool call can draw its own view (#278).** A tool result with `details.pichamber.view` shows as blocks or as a page between the turn's activity and its reply. The view appears when the call finishes. On desktop it has Open in panel; phones have no side panel, so there a row or the page's own link opens the panel as a sheet.
+- **Cards update in place and hold more (#278).** A card with an `id` replaces the earlier card with that id. A card can show a `steps` block, or up to 50 `blocks` checked like a panel body.
+- **Composer controls can be a menu (#278).** A `menu` control takes separators and disabled items, and a cycle over three options opens a list.
+- **Extension pages get standard parts (#278).** A page can use `pc-status`, `pc-row`, `pc-markdown` and `pc-working`, reads the MCP Apps theme variable names, and its frame opens at its last height.
+- **Sub-agents and Visuals use the same public calls (#278).** The Agents tab is now an ordinary extension panel. Run cards and that panel draw only the calls the bundled Sub-agents plugin made. A `subagent` tool from another extension shows as a plain tool call unless it sends its own `details.pichamber.view`.
+- **A subagent call says what it did (#278).** It reads as the agents it started, or as a list or status lookup. The turn summary counts only calls that started agents, so a two-agent chain reads "2 sub-agents" where it said 1.
+- **One working mark (#278).** Every spinning loader and refresh icon now draws the grid the agent's working line uses.
+- **Visuals shows a page's code like the Files panel (#278).** The Code tab of an expanded page is highlighted, has line numbers, and wraps long lines.
+- **Show an extension overlay your screen hides (#280).** An extension can keep an overlay off screens below a size it picks (`visible` in its overlay options), which on a phone left a prompt you could only dismiss with Esc. The row above the composer now has Show: the overlay is drawn at your screen's width, takes taps and the key bar like any other, and Hide on its title puts it back. An overlay the extension hid itself stays hidden. The row now reads "is hidden at this screen size".
+- **Phone keyboards help in the chat composer (#277).** Autocorrect and sentence capitals are on for a normal message. Shell mode keeps both off, so a command stays exactly as typed.
+
 ## [1.0.8-rc.8] - 2026-11-30
 
 The eighth 1.0.8 candidate finishes reverse-proxy and Docker support: About shows the address you use, a public URL needs a UI password, the terminal works behind a proxy that rewrites `Host`, Docker stops offering its container address, and the Nginx sample in the reverse proxy guide works.

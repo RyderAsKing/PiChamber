@@ -6,12 +6,12 @@ import { SettingsSection } from '@/components/sections/shared/SettingsSection';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { toast } from '@/components/ui';
-import { cn } from '@/lib/utils';
 import { useDeviceInfo } from '@/lib/device';
 import { useSkillsStore } from '@/stores/useSkillsStore';
 import { SkillCard, SkillCardSkeleton } from '@/components/sections/skills/SkillCard';
 import { SimpleMarkdownRenderer } from '@/components/chat/MarkdownRenderer';
 import { SnippetMarkdownEditor } from '@/components/sections/snippets/SnippetMarkdownEditor';
+import { WorkingMark } from '@/components/ui/WorkingMark';
 
 /** Pi-native skill discovery — grid browse + detail with markdown and inline editing when Pi marks the skill editable. */
 export const SkillsPage: React.FC = () => {
@@ -247,7 +247,7 @@ export const SkillsPage: React.FC = () => {
                 aria-label="Refresh skills"
                 title="Refresh skills"
               >
-                <Icon name="refresh" className={cn('size-4', refreshing && 'animate-spin')} />
+                {refreshing ? <WorkingMark className="size-4" /> : <Icon name="refresh" className="size-4" />}
               </Button>
             </div>
           }
@@ -303,7 +303,7 @@ export const SkillsPage: React.FC = () => {
                 aria-label="Refresh skills"
                 title="Refresh skills"
               >
-                <Icon name="refresh" className={cn('size-4', refreshing && 'animate-spin')} />
+                {refreshing ? <WorkingMark className="size-4" /> : <Icon name="refresh" className="size-4" />}
               </Button>
             </div>
           }
@@ -358,7 +358,7 @@ export const SkillsPage: React.FC = () => {
               aria-label="Refresh skills"
               title="Refresh skills"
             >
-              <Icon name="refresh" className={cn('size-4', refreshing && 'animate-spin')} />
+              {refreshing ? <WorkingMark className="size-4" /> : <Icon name="refresh" className="size-4" />}
             </Button>
           </div>
         }

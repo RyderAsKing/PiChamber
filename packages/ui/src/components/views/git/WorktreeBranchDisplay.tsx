@@ -2,6 +2,7 @@ import React from 'react';
 import { Button } from '@/components/ui/button';
 import { Icon } from "@/components/icon/Icon";
 import { MiddleTruncate } from '@/components/ui/MiddleTruncate';
+import { WorkingMark } from '@/components/ui/WorkingMark';
 
 interface WorktreeBranchDisplayProps {
   currentBranch: string | null | undefined;
@@ -104,7 +105,7 @@ export const WorktreeBranchDisplay: React.FC<WorktreeBranchDisplayProps> = ({
             className="shrink-0 text-muted-foreground hover:text-foreground disabled:opacity-50"
           >
             {isRenaming ? (
-              <Icon name="loader-4" className="size-4 animate-spin" />
+              <WorkingMark className="size-4" />
             ) : (
               <Icon name="check" className="size-4" />
             )}

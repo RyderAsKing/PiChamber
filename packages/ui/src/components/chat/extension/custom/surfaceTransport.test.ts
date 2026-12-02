@@ -3,7 +3,7 @@ import { afterEach, describe, expect, test } from 'bun:test';
 import { piClient } from '@/lib/pi/client';
 import { getTabClientId } from '@/lib/pi/tab-client-id';
 import type { PiExtensionSurfaceState } from '@/lib/pi/reducers/customSurfaceReducers';
-import { claimSurfaceSize, closeSurface, closedElsewhere, reportSurfaceViewport, resetSurfaceViewport, sendSurfaceInput } from './surfaceTransport';
+import { claimSurfaceSize, closeSurface, closedElsewhere, reportSurfaceViewport, resetSurfaceViewport, revealSurface, sendSurfaceInput } from './surfaceTransport';
 
 type Sent = { action: string; payload: Record<string, unknown> };
 
@@ -50,6 +50,20 @@ describe('surface size claims', () => {
     expect(sent.map((entry) => entry.payload.claim)).toEqual([undefined, true]);
     expect(sent[1]!.payload.viewport).toEqual(viewport);
     resetSurfaceViewport('s-3');
+  });
+});
+
+describe('Show and Hide for an overlay its size rule hides', () => {
+  test('asks the daemon, with this tab and its measured size', async () => {
+    const sent = capture();
+    reportSurfaceViewport('s-4', viewport);
+    await revealSurface('s-4', { surfaceId: 'custom-1', title: '/deploy' }, true);
+    await revealSurface('s-4', { surfaceId: 'custom-1', title: '/deploy' }, false);
+    expect(sent.slice(1)).toEqual([
+      { action: 'reveal', payload: { sessionId: 's-4', surfaceId: 'custom-1', clientId: getTabClientId(), viewport, revealed: true } },
+      { action: 'reveal', payload: { sessionId: 's-4', surfaceId: 'custom-1', clientId: getTabClientId(), viewport, revealed: false } },
+    ]);
+    resetSurfaceViewport('s-4');
   });
 });
 

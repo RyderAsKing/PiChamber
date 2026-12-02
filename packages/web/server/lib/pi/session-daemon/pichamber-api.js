@@ -16,22 +16,33 @@ export const PICHAMBER_API_VERSION = 1;
 export const PICHAMBER_API = Symbol.for('pichamber.api');
 
 /** Every function of the API. `pichamber.d.ts` declares the same names. */
-export const PICHAMBER_API_FUNCTIONS = Object.freeze(['choose', 'form', 'openUrl', 'card', 'control']);
+export const PICHAMBER_API_FUNCTIONS = Object.freeze(['choose', 'form', 'openUrl', 'card', 'control', 'panel']);
 
 /**
- * `{ apiVersion, choose, form, openUrl, card, control }`. Every call returns
+ * `{ apiVersion, choose, form, openUrl, card, control, panel }`. Every call returns
  * a promise; a `ctx` with no PiChamber session behind it rejects with a
  * `TypeError` and never throws synchronously.
+ *
+ * Extensions run inside the session daemon, which has no process-wide
+ * rejection handler, and Node ends a process on an unhandled rejection. A
+ * call an extension fires without awaiting must not take every session down
+ * with it, so each returned promise is marked handled: a caller that awaits
+ * still gets the rejection, and one that does not loses only its own error.
  */
 export const createPichamberApi = () => {
   const api = { apiVersion: PICHAMBER_API_VERSION };
   for (const name of PICHAMBER_API_FUNCTIONS) {
-    api[name] = async (ctx, ...args) => {
+    const call = async (ctx, ...args) => {
       const impl = ctx?.ui?.[PICHAMBER_API]?.[name];
       if (typeof impl !== 'function') {
         throw new TypeError(`pichamber.${name} needs the tool or handler \`ctx\` of a PiChamber session as its first argument.`);
       }
       return impl(...args);
+    };
+    api[name] = (ctx, ...args) => {
+      const result = call(ctx, ...args);
+      result.catch(() => {});
+      return result;
     };
   }
   return Object.freeze(api);

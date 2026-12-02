@@ -7,6 +7,11 @@ import { renderToStaticMarkup } from 'react-dom/server';
 // so any render through the assistant path is observable below.
 let chatMessageRenderCount = 0;
 const chatMessageRenderedIds: string[] = [];
+// Item tiles load provider logos through Vite's import.meta.glob.
+mock.module('@/hooks/useProviderLogo', () => ({
+    useProviderLogo: () => ({ src: null, onError: () => {}, hasLogo: false }),
+}));
+
 mock.module('../ChatMessage', () => ({
   default: (props: { message?: { info?: { id?: string } } }) => {
     chatMessageRenderCount += 1;

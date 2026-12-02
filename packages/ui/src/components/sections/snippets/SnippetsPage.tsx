@@ -31,6 +31,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
+import { WorkingMark } from '@/components/ui/WorkingMark';
 
 const parseAliasesInput = (value: string): string[] => {
   return value
@@ -614,10 +615,7 @@ export const SnippetsPage: React.FC = () => {
               aria-label="Refresh snippets"
               title="Refresh snippets"
             >
-              <Icon
-                name="refresh"
-                className={cn("size-4", refreshing && "animate-spin")}
-              />
+              {refreshing ? <WorkingMark className="size-4" /> : <Icon name="refresh" className="size-4" />}
             </Button>
           </div>
         }
@@ -680,10 +678,7 @@ export const SnippetsPage: React.FC = () => {
             aria-label="Refresh snippets"
             title="Refresh snippets"
           >
-            <Icon
-              name="refresh"
-              className={cn("size-4", refreshing && "animate-spin")}
-            />
+            {refreshing ? <WorkingMark className="size-4" /> : <Icon name="refresh" className="size-4" />}
           </Button>
           <Button
             variant="outline"

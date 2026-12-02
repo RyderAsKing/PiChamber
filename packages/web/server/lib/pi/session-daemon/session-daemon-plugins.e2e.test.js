@@ -225,7 +225,7 @@ describe('session daemon plugins end-to-end with real SDK', () => {
     const settled = client.next((message) => message.sequence > asked && message.event === 'session.lifecycle' && message.payload?.state === 'idle');
     await client.request('sessions.prompt', { sessionId, text: 'choose' });
     const shown = await client.next((message) => message.sequence > asked && message.event === 'session.tool.update' && message.payload?.toolCallId === 'call-choices-1');
-    expect(shown.payload.metadata).toEqual({ title: 'Which header?', options });
+    expect(shown.payload.metadata).toEqual({ title: 'Which header?', options, pichamberPlugin: 'visuals' });
     const question = await client.next((message) => message.sequence > asked && message.event === 'extension.dialog' && message.payload?.method === 'choose');
     expect(question.payload).toMatchObject({
       sessionId,
@@ -244,7 +244,7 @@ describe('session daemon plugins end-to-end with real SDK', () => {
       toolCallId: 'call-choices-1',
       state: 'running',
       output: 'Waiting for the user to choose.',
-      metadata: { title: 'Which header?', options },
+      metadata: { title: 'Which header?', options, pichamberPlugin: 'visuals' },
     })]);
     expect(waiting.extensionDialogs).toEqual([expect.objectContaining({ requestId: question.payload.requestId, method: 'choose', toolCallId: 'call-choices-1' })]);
 
@@ -254,7 +254,7 @@ describe('session daemon plugins end-to-end with real SDK', () => {
       toolName: 'render_choices',
       state: 'completed',
       output: 'The user chose B: "Tall". Their note: "but with the smaller logo"',
-      metadata: { title: 'Which header?', options, answer: { id: 'b', note: 'but with the smaller logo' } },
+      metadata: { title: 'Which header?', options, pichamberPlugin: 'visuals', answer: { id: 'b', note: 'but with the smaller logo' } },
     });
     await client.next((message) => message.sequence > asked && message.event === 'extension.dialog.dismiss' && message.payload?.requestId === question.payload.requestId);
     await settled;

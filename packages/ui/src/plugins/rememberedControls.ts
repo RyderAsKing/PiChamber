@@ -36,6 +36,16 @@ export const isRememberedControl = (value: unknown): value is PiComposerControl 
   if (!optionalString(control.description, 400) || !optionalString(control.icon, 64)) return false;
   if (control.kind === 'toggle') return typeof control.value === 'boolean' && isString(control.command, 200);
   if (control.kind === 'action') return isString(control.command, 200);
+  if (control.kind === 'menu') {
+    if (!Array.isArray(control.items) || control.items.length === 0 || control.items.length > 23) return false;
+    return control.items.every((entry) => {
+      if (!entry || typeof entry !== 'object') return false;
+      const item = entry as Record<string, unknown>;
+      if (item.separator === true) return true;
+      return isString(item.id, 64) && isString(item.label, 80) && isString(item.command, 200)
+        && optionalString(item.description, 400) && (item.disabled === undefined || typeof item.disabled === 'boolean');
+    });
+  }
   if (control.kind !== 'cycle' || !Array.isArray(control.options)) return false;
   if (control.options.length < 2 || control.options.length > 12) return false;
   if (!control.options.every((option) => option && typeof option === 'object'

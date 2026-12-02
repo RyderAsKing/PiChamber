@@ -38,6 +38,7 @@ import { createPiDaemonPool, MAIN_DAEMON_KEY, publicDaemonStreamId } from './ses
 import { decodePiEventCursor, subscribeMergedPiEvents } from './merged-event-stream.js';
 import { registerPiSandboxRoutes } from './sandbox/sandbox-routes.js';
 import { MAX_CONTROLS_PER_SESSION, parseComposerControl } from './session-daemon/extension-controls.js';
+import { MAX_PANELS_PER_SESSION, normalizeExtensionPanel, normalizeExtensionPanelEvent } from './session-daemon/extension-panels.js';
 import { EXTENSION_COMMAND_NAME_PATTERN, parseExtensionCommandName } from './extension-commands.js';
 import {
   DEFAULT_EVENT_STREAM_MAX_BUFFERED_BYTES,
@@ -883,8 +884,17 @@ const projectComposerControls = (value) => {
   return value.slice(0, MAX_CONTROLS_PER_SESSION).map(parseComposerControl).filter((control) => control && !control.remove);
 };
 
+// Extension panels too: a panel the daemon's parser would not accept never
+// reaches the browser.
+const projectExtensionPanels = (value) => {
+  if (!Array.isArray(value)) return undefined;
+  // An empty list stays: it tells the browser the session has none.
+  return value.slice(0, MAX_PANELS_PER_SESSION).map(normalizeExtensionPanel).filter(Boolean);
+};
+
 function projectExtensionSnapshotState(snapshot) {
   const extensionControls = projectComposerControls(snapshot.extensionControls);
+  const extensionPanels = projectExtensionPanels(snapshot.extensionPanels);
   const extensionStatuses = Array.isArray(snapshot.extensionStatuses)
     ? snapshot.extensionStatuses.filter((entry) => entry && typeof entry.key === 'string' && typeof entry.text === 'string' && entry.key.length > 0 && entry.key.length <= 128 && entry.text.length <= 1000).slice(0, 50).map((entry) => ({ key: entry.key.slice(0, 128), text: entry.text.slice(0, 1000) }))
     : undefined;
@@ -921,6 +931,7 @@ function projectExtensionSnapshotState(snapshot) {
   return {
     ...(extensionStatuses ? { extensionStatuses } : {}),
     ...(extensionControls ? { extensionControls } : {}),
+    ...(extensionPanels ? { extensionPanels } : {}),
     ...(extensionWidgets ? { extensionWidgets } : {}),
     ...(extensionDialogs ? { extensionDialogs } : {}),
     ...(typeof snapshot.extensionTitle === 'string' && snapshot.extensionTitle.length > 0
@@ -1189,6 +1200,10 @@ export const projectEventFrame = (frame) => {
       if (!control || control.remove) return null;
       return { ...common, payload: { control } };
     }
+    case 'extension.panel': {
+      const payload = normalizeExtensionPanelEvent(frame.payload);
+      return payload ? { ...common, payload } : null;
+    }
     case 'extension.widget': {
       if (typeof frame.payload.key !== 'string' || frame.payload.key.length === 0 || frame.payload.key.length > 128) return null;
       if (frame.payload.lines !== undefined) {
@@ -1299,7 +1314,7 @@ const sessionRouteDirectory = (req, res) => res.locals?.piRouteDirectory ?? sess
 const DRAINING_SESSION_COMMANDS = new Set([
   'sessions.open', 'sessions.messages', 'sessions.tree', 'sessions.abort', 'sessions.abortBash', 'sessions.steer',
   'sessions.sendReceipt', 'extensions.draft', 'sessions.discardDraft',
-  'extensions.custom.input', 'extensions.custom.viewport', 'extensions.custom.close', 'extensions.custom.focus', 'extensions.custom.refresh',
+  'extensions.custom.input', 'extensions.custom.viewport', 'extensions.custom.close', 'extensions.custom.focus', 'extensions.custom.reveal', 'extensions.custom.refresh',
 ]);
 
 const sessionInUse = () => Object.assign(new Error('The session is finishing a turn before it switches.'), { code: 'SESSION_IN_USE', reason: 'SESSION_SWITCHING' });
@@ -2896,13 +2911,16 @@ export const registerPiRuntimeRoutes = (app, {
   });
 
   // `ctx.ui.custom()` surfaces: keys, the sender's viewport, Close, picking a
-  // panel in a tab stack, and a full-frame refresh after a missed patch. A surface that already closed
-  // answers 404 so the browser drops it without retrying.
+  // panel in a tab stack, Show and Hide for an overlay its own `visible()`
+  // rule keeps off the screen, and a full-frame refresh after a missed patch.
+  // A surface that already closed answers 404 so the browser drops it
+  // without retrying.
   const CUSTOM_SURFACE_ACTIONS = new Map([
     ['input', 'extensions.custom.input'],
     ['viewport', 'extensions.custom.viewport'],
     ['close', 'extensions.custom.close'],
     ['focus', 'extensions.custom.focus'],
+    ['reveal', 'extensions.custom.reveal'],
     ['refresh', 'extensions.custom.refresh'],
   ]);
   app.post('/api/pi/sessions/:sessionId/extensions/custom/:action', async (req, res) => {
@@ -2934,12 +2952,17 @@ export const registerPiRuntimeRoutes = (app, {
       res.status(400).json({ error: { code: 'INVALID_ARGUMENT' } });
       return;
     }
+    if (command === 'extensions.custom.reveal' && (!surfaceId || typeof body.revealed !== 'boolean')) {
+      res.status(400).json({ error: { code: 'INVALID_ARGUMENT' } });
+      return;
+    }
     const result = await requestSessionOperation(req, res, daemonPool, command, {
       ...(surfaceId ? { surfaceId } : {}),
       ...(clientId ? { clientId } : {}),
       ...(viewport ? { viewport } : {}),
       ...(items ? { items } : {}),
       ...(body.claim === true ? { claim: true } : {}),
+      ...(command === 'extensions.custom.reveal' ? { revealed: body.revealed } : {}),
     }, sandboxManager);
     if (result === undefined) return;
     const ok = result && typeof result === 'object'

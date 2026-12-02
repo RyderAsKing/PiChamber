@@ -25,6 +25,7 @@
  * refuses unless the session's extensions register it.
  */
 
+import { parseAnsiSegments, stripAnsi } from './ansi';
 import { normalizeCommandArgs } from './command-triggers';
 import { parseExtensionCommandName } from './extension-command';
 import type { PiExtensionMessageRender } from './types';
@@ -41,13 +42,9 @@ export const PI_EXTENSION_UI_VERSION = 1;
 
 export type ExtensionUiTone = 'info' | 'success' | 'warning' | 'error' | 'neutral';
 
-export interface ExtensionUiAction {
+interface ExtensionUiActionBase {
   /** Button label. */
   label: string;
-  /** Registered extension command name without the leading `/`. */
-  command: string;
-  /** Optional argument string appended after the command. */
-  args?: string;
   variant?: 'default' | 'outline' | 'ghost';
   /** Optional icon name rendered before the label (PiChamber sprite name). */
   icon?: string;
@@ -55,7 +52,15 @@ export interface ExtensionUiAction {
   disabled?: boolean;
   /** Show a spinner instead of relying only on transport-level pending state. */
   loading?: boolean;
-  /** Ask for explicit confirmation (browser dialog) before invoking. */
+}
+
+/** A button that runs one of the extension's registered commands. */
+export interface ExtensionUiCommandAction extends ExtensionUiActionBase {
+  /** Registered extension command name without the leading `/`. */
+  command: string;
+  /** Optional argument string appended after the command. */
+  args?: string;
+  /** Ask for explicit confirmation before invoking. */
   confirm?: string;
   /** Collect an argument string through a blocking input before invoking. */
   promptForArgs?: {
@@ -63,6 +68,26 @@ export interface ExtensionUiAction {
     placeholder?: string;
   };
 }
+
+/** A button that opens one of the session's extension panels, at a row when `item` is set. */
+export interface ExtensionUiOpenAction extends ExtensionUiActionBase {
+  open: { panel: string; item?: string };
+}
+
+export type ExtensionUiAction = ExtensionUiCommandAction | ExtensionUiOpenAction;
+
+/** Panel ids follow the composer control id rule; item ids are a little wider. */
+export const EXTENSION_PANEL_ID_PATTERN = /^[a-z0-9][a-z0-9-]{0,39}$/;
+export const EXTENSION_ITEM_ID_PATTERN = /^[a-z0-9][a-z0-9._-]{0,63}$/;
+
+export const isOpenAction = (action: ExtensionUiAction): action is ExtensionUiOpenAction => 'open' in action;
+
+/** A stable React key for an action in a row of them. */
+export const extensionActionKey = (action: ExtensionUiAction): string => (
+  isOpenAction(action)
+    ? `open:${action.open.panel}:${action.open.item ?? ''}:${action.label}`
+    : `${action.command}:${action.label}`
+);
 
 export interface ExtensionUiRow {
   label: string;
@@ -81,14 +106,35 @@ export type ExtensionUiComponent =
   | ({ component: 'progress'; label?: string; value: number; max?: number } & ExtensionUiComponentBase)
   | ({ component: 'badges'; items: Array<{ label: string; tone?: ExtensionUiTone }> } & ExtensionUiComponentBase)
   | ({ component: 'list'; items: ExtensionUiRow[] } & ExtensionUiComponentBase)
-  | ({ component: 'code'; language?: string; code: string } & ExtensionUiComponentBase);
+  | ({ component: 'code'; language?: string; code: string } & ExtensionUiComponentBase)
+  | ({ component: 'steps'; steps: ExtensionUiStep[] } & ExtensionUiComponentBase);
+
+/**
+ * One step of a run, oldest first: a tool call (`$ npm test`, `read
+ * src/app.ts`) or something the agent said. `failed` marks a failed tool;
+ * `working` the step in progress.
+ */
+export interface ExtensionUiStep {
+  kind: 'tool' | 'text';
+  text: string;
+  state?: 'failed' | 'working';
+}
+
+const MAX_STEPS = 200;
+const MAX_STEP_TEXT = 2_000;
 
 export interface ExtensionUiDescriptor {
   /** Stable identity; later entries with the same id may replace this card. */
   id?: string;
   title?: string;
-  /** Validated, render-ready component description. */
+  /** Validated, render-ready component description; an empty markdown body when the card has `blocks`. */
   component: ExtensionUiComponent;
+  /**
+   * A card made of blocks, like a tool view's, as saved. The card parses
+   * them with `parseExtensionBlocks` (extension-blocks.ts), which builds on
+   * this module.
+   */
+  blocks?: readonly unknown[];
   actions?: ExtensionUiAction[];
 }
 
@@ -99,11 +145,11 @@ export type ParsedExtensionItem =
 
 const TONES: ReadonlySet<string> = new Set(['info', 'success', 'warning', 'error', 'neutral']);
 
-const asRecord = (value: unknown): Record<string, unknown> | null => (
+export const asRecord = (value: unknown): Record<string, unknown> | null => (
   value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : null
 );
 
-const asString = (value: unknown): string | undefined => (
+export const asString = (value: unknown): string | undefined => (
   typeof value === 'string' ? value : undefined
 );
 
@@ -111,7 +157,7 @@ const asFiniteNumber = (value: unknown): number | undefined => (
   typeof value === 'number' && Number.isFinite(value) ? value : undefined
 );
 
-const parseTone = (value: unknown): ExtensionUiTone => {
+export const parseTone = (value: unknown): ExtensionUiTone => {
   const candidate = asString(value);
   return candidate && TONES.has(candidate) ? candidate as ExtensionUiTone : 'neutral';
 };
@@ -141,26 +187,39 @@ const truncateActionText = (value: string, maxLength: number): string => (
 
 export const normalizeExtensionCommandArgs = (value: string | undefined): string => normalizeCommandArgs(value);
 
-const parseActions = (value: unknown): ExtensionUiAction[] | undefined => {
+export const parseActions = (value: unknown): ExtensionUiAction[] | undefined => {
   if (!Array.isArray(value)) return undefined;
   const actions: ExtensionUiAction[] = [];
   for (const raw of value.slice(0, 8)) {
     const record = asRecord(raw);
     if (!record) continue;
     const label = asString(record.label);
+    if (!label) continue;
+    const base = {
+      label: truncateActionText(label, MAX_ACTION_LABEL),
+      ...(record.variant === 'outline' || record.variant === 'ghost' ? { variant: record.variant as 'outline' | 'ghost' } : {}),
+      ...(asString(record.icon) !== undefined ? { icon: truncateActionText(asString(record.icon) ?? '', 64) } : {}),
+      ...(record.disabled === true ? { disabled: true } : {}),
+    };
+    const open = asRecord(record.open);
+    if (open) {
+      const panel = asString(open.panel);
+      const item = asString(open.item);
+      if (!panel || !EXTENSION_PANEL_ID_PATTERN.test(panel)) continue;
+      if (item !== undefined && !EXTENSION_ITEM_ID_PATTERN.test(item)) continue;
+      actions.push({ ...base, open: { panel, ...(item !== undefined ? { item } : {}) } });
+      continue;
+    }
     // The rule every extension surface shares: `review` or `/review`.
     const command = parseExtensionCommandName(record.command);
-    if (!label || !command) continue;
+    if (!command) continue;
     const promptForArgsSource = asRecord(record.promptForArgs);
     const promptLabel = promptForArgsSource ? asString(promptForArgsSource.label) : undefined;
     const promptPlaceholder = promptForArgsSource ? asString(promptForArgsSource.placeholder) : undefined;
     actions.push({
-      label: truncateActionText(label, MAX_ACTION_LABEL),
+      ...base,
       command,
       ...(asString(record.args) !== undefined ? { args: normalizeExtensionCommandArgs(asString(record.args)) } : {}),
-      ...(record.variant === 'outline' || record.variant === 'ghost' ? { variant: record.variant } : {}),
-      ...(asString(record.icon) !== undefined ? { icon: truncateActionText(asString(record.icon) ?? '', 64) } : {}),
-      ...(record.disabled === true ? { disabled: true } : {}),
       ...(record.loading === true ? { loading: true } : {}),
       ...(asString(record.confirm) !== undefined ? { confirm: truncateActionText(asString(record.confirm) ?? '', 500) } : {}),
       ...(promptForArgsSource
@@ -178,10 +237,13 @@ const parseActions = (value: unknown): ExtensionUiAction[] | undefined => {
 
 type DistributiveOmit<T, K extends keyof never> = T extends unknown ? Omit<T, K> : never;
 
-const parseProps = (
+/** A card component without its title: one block of a card, panel, or tool view. */
+export type ExtensionUiComponentBody = DistributiveOmit<ExtensionUiComponent, 'title'>;
+
+export const parseProps = (
   component: string,
   props: Record<string, unknown>,
-): DistributiveOmit<ExtensionUiComponent, 'title'> | null => {
+): ExtensionUiComponentBody | null => {
   switch (component) {
     case 'markdown': {
       const body = asString(props.body) ?? asString(props.text);
@@ -234,6 +296,23 @@ const parseProps = (
         .slice(0, 24);
       return items.length > 0 ? { component: 'badges', items } : null;
     }
+    case 'steps': {
+      if (!Array.isArray(props.steps)) return null;
+      const steps: ExtensionUiStep[] = [];
+      // The latest steps matter most: a long run keeps its last 200.
+      for (const raw of props.steps.slice(-MAX_STEPS)) {
+        const record = asRecord(raw);
+        const text = asString(record?.text) ?? asString(raw);
+        if (!text?.trim()) continue;
+        const state = record?.state === 'failed' || record?.state === 'working' ? record.state : undefined;
+        steps.push({
+          kind: record?.kind === 'tool' ? 'tool' : 'text',
+          text: text.length > MAX_STEP_TEXT ? `${text.slice(0, MAX_STEP_TEXT)}…` : text,
+          ...(state ? { state } : {}),
+        });
+      }
+      return steps.length > 0 ? { component: 'steps', steps } : null;
+    }
     case 'code': {
       const code = asString(props.code);
       return code !== undefined
@@ -276,6 +355,114 @@ export const sanitizeExtensionMessageRender = (value: unknown): PiExtensionMessa
   return messageExpanded ? { message, messageExpanded } : { message };
 };
 
+// eslint-disable-next-line no-control-regex
+const SGR = /\u001b\[([\d;]*)m/g;
+
+/** The line without background colours: SGR 40–49, 100–107, and 48;5;n / 48;2;r;g;b. */
+const withoutBackground = (line: string): string => line.replace(SGR, (whole, params: string) => {
+  if (!params) return whole;
+  const codes = params.split(';');
+  const kept: string[] = [];
+  for (let i = 0; i < codes.length; i += 1) {
+    const code = Number(codes[i]);
+    if (code === 48) {
+      i += codes[i + 1] === '5' ? 2 : codes[i + 1] === '2' ? 4 : 0;
+      continue;
+    }
+    if ((code >= 40 && code <= 49) || (code >= 100 && code <= 107)) continue;
+    kept.push(codes[i]);
+  }
+  return kept.length ? `\u001b[${kept.join(';')}m` : '';
+});
+
+/** Cut `count` leading spaces, stepping over escapes so styling stays. */
+const withoutLeadingSpaces = (line: string, count: number): string => {
+  let at = 0;
+  let kept = '';
+  let cut = 0;
+  while (cut < count && at < line.length) {
+    // eslint-disable-next-line no-control-regex
+    const escape = /^\u001b\[[\d;]*m/.exec(line.slice(at));
+    if (escape) {
+      kept += escape[0];
+      at += escape[0].length;
+    } else if (line[at] === ' ') {
+      cut += 1;
+      at += 1;
+    } else break;
+  }
+  return kept + line.slice(at);
+};
+
+// `Press the expand key for full output`, `ctrl+o to expand`: keys of Pi's terminal.
+const TERMINAL_KEY_HINT = /^\s*(?:press\s+(?:the\s+[\w-]+\s+key|\S+)\s+(?:for|to)\s.+|[\w-]+\+[\w-]+\s+to\s+(?:expand|collapse)\b.*)$/i;
+
+/**
+ * A message render as the chat's frame shows it. A terminal box fills its
+ * lines with one background and pads them to the terminal's width, which in
+ * the chat reads as stripes with gaps and scrolls sideways; so one fill over
+ * every line goes (the frame is the box), and so do the padding rows, the
+ * common indent, and trailing spaces. With `dropKeyHints` (the chat has its
+ * own Show more), lines that name a terminal key to expand go too.
+ */
+export const tidyMessageRender = (lines: readonly string[], options: { dropKeyHints?: boolean } = {}): string[] => {
+  const fills = new Set<string | undefined>();
+  for (const line of lines) {
+    for (const segment of parseAnsiSegments(line)) if (segment.text) fills.add(segment.bg);
+  }
+  const fill = fills.size === 1 && !fills.has(undefined);
+  let tidy = lines
+    .map((line) => (fill ? withoutBackground(line) : line))
+    // Spaces under a background are drawn (a bar), not padding.
+    // eslint-disable-next-line no-control-regex
+    .map((line) => (parseAnsiSegments(line).at(-1)?.bg ? line : line.replace(/(?:[ \t]|\u001b\[[\d;]*m)+$/, '')))
+    .filter((line) => !(options.dropKeyHints && TERMINAL_KEY_HINT.test(stripAnsi(line))));
+  const first = tidy.findIndex((line) => stripAnsi(line).trim());
+  if (first < 0) return [];
+  let last = tidy.length - 1;
+  while (!stripAnsi(tidy[last]).trim()) last -= 1;
+  tidy = tidy.slice(first, last + 1);
+  const indent = Math.min(...tidy.filter((line) => stripAnsi(line).trim()).map((line) => {
+    let spaces = 0;
+    for (const segment of parseAnsiSegments(line)) {
+      const lead = segment.text.length - segment.text.trimStart().length;
+      if (segment.bg) return spaces;
+      spaces += lead;
+      if (lead < segment.text.length) return spaces;
+    }
+    return spaces;
+  }));
+  return indent > 0 ? tidy.map((line) => withoutLeadingSpaces(line, indent)) : tidy;
+};
+
+/**
+ * Whether a message render only redraws the message's own text for the
+ * terminal: no colour or weight of its own (one background fill at most, the
+ * terminal box's), and its characters are the text's, hard-wrapped. The chat
+ * then shows the text, which can wrap and read as a report or Markdown,
+ * instead of a fixed-width copy with key hints that only work in a terminal.
+ * The full view (`messageExpanded`) is the one compared.
+ */
+export const renderRestatesText = (render: PiExtensionMessageRender | undefined, text: string | undefined): boolean => {
+  const lines = render?.messageExpanded ?? render?.message;
+  if (!lines?.length || !text?.trim()) return false;
+  const fills = new Set<string | undefined>();
+  for (const line of lines) {
+    for (const segment of parseAnsiSegments(line)) {
+      if (!segment.text) continue;
+      if (segment.fg || segment.bold || segment.dim || segment.italic || segment.underline
+        || segment.strikethrough || segment.inverse || segment.href) return false;
+      fills.add(segment.bg);
+    }
+  }
+  if (fills.size > 1) return false;
+  const squash = (value: string) => stripAnsi(value).replace(/\s+/g, '');
+  const drawn = squash(lines.join(''));
+  const said = squash(text);
+  // Mostly the text, not a summary of it: a heading or two may be left out.
+  return drawn.length > 0 && said.includes(drawn) && drawn.length >= said.length * 0.8;
+};
+
 /**
  * Parse one extension-authored chat item into its renderable form.
  * `payload` prefers the entry `data`; message details/text feed the fallback.
@@ -303,6 +490,20 @@ export const parseExtensionChatItem = (input: {
     } else if (version !== undefined && version !== PI_EXTENSION_UI_VERSION) {
       // Future version -> fallback (payload remains visible as JSON)
     } else {
+      if (Array.isArray(source.blocks) && source.blocks.length > 0) {
+        const title = asString(source.title);
+        const actions = parseActions(source.actions);
+        return {
+          kind: 'ui',
+          descriptor: {
+            ...(asString(source.id) !== undefined ? { id: asString(source.id)?.slice(0, 128) } : {}),
+            ...(title !== undefined ? { title: title.slice(0, 256) } : {}),
+            component: { component: 'markdown', body: '' },
+            blocks: source.blocks,
+            ...(actions ? { actions } : {}),
+          },
+        };
+      }
       const componentName = asString(source.component) ?? asString(source.type);
       if (componentName) {
         const rawProps = asRecord(source.props) ?? {};

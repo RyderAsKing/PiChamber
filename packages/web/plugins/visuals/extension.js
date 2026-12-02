@@ -57,7 +57,9 @@ export const renderHtml = async (params, { cwd } = {}) => {
   if (html.length > MAX_PAGE_CHARS) throw new Error(`The page is longer than ${MAX_PAGE_CHARS} characters.`);
   return {
     content: [{ type: 'text', text: `Rendered "${title}".` }],
-    details: { title, html, ...(height !== undefined ? { height } : {}) },
+    // `pichamberPlugin` marks the page as this plugin's, so PiChamber draws
+    // it and never another extension's `render_html`.
+    details: { pichamberPlugin: 'visuals', title, html, ...(height !== undefined ? { height } : {}) },
   };
 };
 

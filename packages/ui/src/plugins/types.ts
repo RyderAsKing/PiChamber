@@ -1,6 +1,8 @@
 import type React from 'react';
 
+import type { IconName } from '@/components/icon/icons';
 import type { ToolPart } from '@/lib/chat/types';
+import type { PiReducerSessionState } from '@/lib/pi/reducers/reducerTypes';
 import type { PiExtensionChoice } from '@/lib/pi/protocol';
 
 /**
@@ -44,4 +46,32 @@ export interface NativePluginUi {
    * tool call, keyed by tool name.
    */
   turnArtifacts?: Record<string, React.ComponentType<TurnArtifactProps>>;
+  /**
+   * The plugin's results from before it stamped them with
+   * `details.pichamberPlugin` (`ownership.ts`), so its older runs still draw.
+   */
+  isLegacyResult?: (toolName: string, metadata: unknown) => boolean;
+  /**
+   * Rail panels, on the same path as extension panels (`pichamber.panel`):
+   * rail id `plugin:<id>/<panel id>`, tab mode `extension-panel`.
+   */
+  panels?: NativePluginPanel[];
+}
+
+/** Props every native plugin panel receives. */
+export interface PluginPanelProps {
+  sessionId: string | null | undefined;
+}
+
+/** A rail panel a native plugin ships. */
+export interface NativePluginPanel {
+  /** Unique within the plugin. */
+  id: string;
+  title: string;
+  icon: IconName;
+  /** Rail tooltip line. */
+  description: string;
+  /** Whether the session has something to show; the rail item appears with it. */
+  hasContent: (session: PiReducerSessionState | undefined) => boolean;
+  component: React.ComponentType<PluginPanelProps>;
 }

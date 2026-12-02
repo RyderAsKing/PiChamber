@@ -6,6 +6,7 @@ import type { ChatMessageEntry, TurnRecord } from '../lib/turns/types';
 import TurnActivityRail from './TurnActivityRail';
 import TurnAssistantBlock from './TurnAssistantBlock';
 import TurnPluginArtifacts from './TurnPluginArtifacts';
+import { useTurnArtifacts } from './useTurnArtifacts';
 import TurnWorkingHeader from './TurnWorkingHeader';
 import { partitionTurnNotices } from '../lib/turns/placeTurnNotices';
 import { resolveTurnActivityDisclosure } from './turnActivityDisclosure';
@@ -70,6 +71,10 @@ const TurnItem: React.FC<TurnItemProps> = ({
         [turn.activityParts],
     );
     const hasFinalText = React.useMemo(() => hasFinalAnswerText(turn), [turn]);
+    // With artifacts, the text between tool calls moves out of the rail and
+    // sits in order with them (TurnPluginArtifacts); the rail keeps the calls.
+    const artifacts = useTurnArtifacts(turn);
+    const textBesideArtifacts = artifacts.length > 0;
     // Only a settled turn shows the counts; the live one shows its phase.
     const activitySummary = React.useMemo(
         () => (showWorkingStatus || !hasActivity ? undefined : summarizeTurnActivity(turn.activityParts)),
@@ -183,10 +188,20 @@ const TurnItem: React.FC<TurnItemProps> = ({
                     activeStreamingMessageId={activeStreamingMessageId}
                     activeStreamingPhase={activeStreamingPhase}
                     onContentChange={onActivityContentChange}
+                    hideText={textBesideArtifacts}
                 />
             ) : null}
 
-            {turn.hasTools ? <TurnPluginArtifacts turn={turn} /> : null}
+            {textBesideArtifacts ? (
+                <TurnPluginArtifacts
+                    turn={turn}
+                    artifacts={artifacts}
+                    isLiveTurn={showWorkingStatus}
+                    activeStreamingMessageId={activeStreamingMessageId}
+                    activeStreamingPhase={activeStreamingPhase}
+                    onContentChange={onActivityContentChange}
+                />
+            ) : null}
 
             <TurnAssistantBlock
                 turnId={turn.turnId}

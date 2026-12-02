@@ -21,6 +21,7 @@ import {
   isMarkdownFile,
   type FileNode,
 } from './filesViewModel';
+import { WorkingMark } from '@/components/ui/WorkingMark';
 
 type PreviewViewMode = 'preview' | 'edit';
 
@@ -166,7 +167,7 @@ export const FileViewerContent: React.FC<FileViewerContentProps> = ({
           ? <div className={contentPadding} />
           : (
             <div className={`${contentPadding} flex items-center gap-2 typography-ui text-muted-foreground`}>
-              <Icon name="loader-4" className="size-4 animate-spin" />
+              <WorkingMark className="size-4" />
               {spacious ? 'Loading…' : "Loading..."}
             </div>
           )
@@ -300,7 +301,7 @@ export const FileViewerContent: React.FC<FileViewerContentProps> = ({
           {shouldMaskEditorForPendingNavigation ? (
             <div className="pointer-events-none absolute inset-0 flex items-center justify-center bg-background">
               <div className="flex items-center gap-2 typography-ui text-muted-foreground">
-                <Icon name="loader-4" className="size-4 animate-spin" />
+                <WorkingMark className="size-4" />
                 {"Opening file at change..."}
               </div>
             </div>

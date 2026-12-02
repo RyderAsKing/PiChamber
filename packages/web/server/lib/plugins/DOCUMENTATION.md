@@ -145,6 +145,11 @@ When it pushes (`daemon-sync.js`):
 
 Listed in `packages/web/plugins/registry.json`, one folder each:
 
+Every result and partial update a bundled plugin's tool returns carries
+`details.pichamberPlugin` (its `pichamber.ui` id). The UI draws only stamped
+calls (see `packages/ui/src/plugins/DOCUMENTATION.md`), so another
+extension's tool of the same name is never drawn as the plugin's.
+
 - `visuals/`: two tools. `render_html` reads a page from the call's `html`
   or from a file inside the session's folder, and returns it as the result
   details for the UI to draw. `render_choices` (`choices.js`) takes a

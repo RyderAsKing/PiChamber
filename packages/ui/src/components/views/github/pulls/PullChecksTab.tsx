@@ -14,7 +14,7 @@ import { useGitHubPullRequestsStore } from '@/stores/useGitHubPullRequestsStore'
 import { useSendGitHubContextToComposer } from './useSendGitHubContextToComposer';
 import { describeChecksRollup, isFailedCheckRun } from './pullLogic';
 import { toast } from '@/components/ui';
-import { cn } from '@/lib/utils';
+import { WorkingMark } from '@/components/ui/WorkingMark';
 
 /**
  * Checks tab: the flat check rows moved out of Summary, with a rollup line
@@ -69,7 +69,7 @@ export const PullChecksTab: React.FC<{
           </Button>
         ) : null}
         <Button type="button" variant="ghost" size="xs" onClick={onRetryChecks} aria-label="Refresh checks" title="Refresh checks">
-          <Icon name="refresh" className={cn('size-3.5', checksLoading && 'animate-spin')} />
+          {checksLoading ? <WorkingMark size="sm" className="size-3.5" /> : <Icon name="refresh" className="size-3.5" />}
           Refresh
         </Button>
       </div>

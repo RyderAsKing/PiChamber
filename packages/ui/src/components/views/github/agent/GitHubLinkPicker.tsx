@@ -1,7 +1,6 @@
 import React from 'react';
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog';
-import { Icon } from '@/components/icon/Icon';
 import { useRuntimeAPIs } from '@/hooks/useRuntimeAPIs';
 import { useGitHubScopeStore, useGitHubSelectedRepo } from '@/stores/useGitHubScopeStore';
 import { toast } from '@/components/ui';
@@ -9,6 +8,7 @@ import { GitHubFilterTabBar, GitHubSearchInput } from '../GitHubListPrimitives';
 import { GitHubStateGlyph } from '../GitHubDetailScaffold';
 import { parseGitHubLinkInput } from '../issues/issueLogic';
 import { createInputStoreGitHubComposerActions, insertGitHubContextIntoComposer } from './githubLink';
+import { WorkingMark } from '@/components/ui/WorkingMark';
 
 /**
  * Composer "Link issue / pull request" picker.
@@ -271,7 +271,7 @@ export const GitHubLinkPicker: React.FC<{
             <div className="max-h-64 min-h-0 overflow-y-auto" role="list" aria-label="Matches">
               {searching ? (
                 <p className="flex items-center gap-2 p-2 typography-ui text-muted-foreground">
-                  <Icon name="loader-4" className="size-4 animate-spin" /> Searching…
+                  <WorkingMark className="size-4" /> Searching…
                 </p>
               ) : results.length === 0 && query.trim() && !direct.link ? (
                 <p className="p-2 typography-ui text-muted-foreground">No matches. Try #123 or a GitHub URL.</p>

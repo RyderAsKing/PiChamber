@@ -59,6 +59,12 @@ describe('custom() surfaces', () => {
     state = applyPiEvent(state, event('extension.custom', 4, meta({ focused: false }))).state;
     expect(surface(state)?.focused).toBe(false);
     expect(surface(state)?.frame?.lines).toEqual(['a', 'B', 'c', 'd']);
+
+    // The daemon's word on Show: kept while set, gone with the next update.
+    state = applyPiEvent(state, event('extension.custom', 5, meta({ revealed: true }))).state;
+    expect(surface(state)?.revealed).toBe(true);
+    state = applyPiEvent(state, event('extension.custom', 6, meta())).state;
+    expect(surface(state)?.revealed).toBeUndefined();
   });
 
   test('marks the surface stale when a patch does not match the held frame', () => {

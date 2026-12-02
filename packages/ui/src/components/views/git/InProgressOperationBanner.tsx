@@ -2,6 +2,7 @@ import React from 'react';
 import { Button } from '@/components/ui/button';
 import { Icon } from "@/components/icon/Icon";
 import type { GitMergeInProgress, GitRebaseInProgress } from '@/lib/api/types';
+import { WorkingMark } from '@/components/ui/WorkingMark';
 
 interface InProgressOperationBannerProps {
   mergeInProgress: GitMergeInProgress | null | undefined;
@@ -107,7 +108,7 @@ export const InProgressOperationBanner: React.FC<InProgressOperationBannerProps>
               className="gap-1.5"
             >
               {processingAction === 'abort' ? (
-                <Icon name="loader-4" className="size-4 animate-spin" />
+                <WorkingMark className="size-4" />
               ) : (
                 <Icon name="close" className="size-4" />
               )}
@@ -134,7 +135,7 @@ export const InProgressOperationBanner: React.FC<InProgressOperationBannerProps>
                   className="gap-1.5"
                 >
                   {processingAction === 'continue' ? (
-                    <Icon name="loader-4" className="size-4 animate-spin" />
+                    <WorkingMark className="size-4" />
                   ) : (
                     <Icon name="check" className="size-4" />
                   )}

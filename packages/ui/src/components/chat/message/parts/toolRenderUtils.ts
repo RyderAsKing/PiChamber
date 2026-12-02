@@ -1,5 +1,6 @@
 import type { ToolPart as ToolPartType, ToolState as ToolStateUnion, FilePart } from '@/lib/chat/types';
 import { getPatchText, getPrimaryToolPath } from './toolDiffUtils';
+import { describeSubagentCall } from '@/lib/chat/subagentCall';
 
 export type ToolStateWithMetadata = ToolStateUnion & {
     metadata?: Record<string, unknown>;
@@ -371,6 +372,11 @@ export const getToolDescription = (part: ToolPartType, state: ToolStateUnion, cu
 
     if (part.tool === 'lsp') {
         return getLspToolDescription(input, currentDirectory);
+    }
+
+    if (part.tool === 'subagent') {
+        const described = describeSubagentCall(input);
+        if (described) return described;
     }
 
     const desc = input?.description || metadata?.description || ('title' in state && state.title) || '';

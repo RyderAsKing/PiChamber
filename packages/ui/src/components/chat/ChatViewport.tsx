@@ -7,7 +7,6 @@ import { ScrollShadow } from '@/components/ui/ScrollShadow';
 import type { AnimationHandlers, ContentChangeReason } from '@/hooks/useChatAutoFollow';
 import { Button } from '@/components/ui/button';
 import { OverlayScrollbar } from '@/components/ui/OverlayScrollbar';
-import { Icon } from "@/components/icon/Icon";
 import { cn } from '@/lib/utils';
 import { isFullySyntheticMessage } from '@/lib/messages/synthetic';
 import { normalizeUserDisplayParts } from './message/normalizeUserDisplayParts';
@@ -19,6 +18,7 @@ import {
   type SessionMessageRecord,
   shouldIgnoreChatNavigationTarget,
 } from './chatContainerNavigation';
+import { WorkingMark } from '@/components/ui/WorkingMark';
 
 export type ChatViewportProps = {
   currentSessionId: string;
@@ -260,7 +260,7 @@ export const ChatViewport = React.memo(
                     disabled={isLoadingOlder}
                   >
                     {isLoadingOlder && (
-                      <Icon name="loader-4" className="size-4 animate-spin" />
+                      <WorkingMark className="size-4" />
                     )}
                     {"Load older messages"}
                   </Button>

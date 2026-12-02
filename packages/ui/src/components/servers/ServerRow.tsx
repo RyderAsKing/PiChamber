@@ -24,6 +24,7 @@ import {
   selectServerRouteByValue,
   serverRouteOptionValue,
 } from './serverRouteDisplay';
+import { WorkingMark } from '@/components/ui/WorkingMark';
 
 export type ServerRowHandlers = {
   onSwitch?: (item: ServerListItem) => void;
@@ -218,7 +219,7 @@ export const ServerRow: React.FC<ServerRowProps> = ({
               disabled={switchDisabled}
               aria-label={`${switchLabel} to ${item.label}`}
             />
-            {pending ? <Icon name="loader-4" className="h-4 w-4 animate-spin text-muted-foreground" aria-hidden="true" /> : null}
+            {pending ? <WorkingMark className="h-4 w-4 text-muted-foreground" /> : null}
             <span className={cn('pointer-events-none flex gap-2 flex-1 min-w-0 [&_[data-route-picker]]:pointer-events-auto [&_[data-route-picker]]:relative', touch ? 'items-start' : 'items-center')}>
               {mainBody}
             </span>
