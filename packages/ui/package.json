@@ -1,6 +1,6 @@
 {
   "name": "@pichamber/ui",
-  "version": "1.0.8-rc.8",
+  "version": "1.0.8-rc.9",
   "private": true,
   "type": "module",
   "main": "src/main.tsx",
