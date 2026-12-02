@@ -84,7 +84,7 @@ type Action =                  // card actions plus `open`
 ```
 
 Limits: 200 blocks and 500 items per body counted through
-`section`/`detail`, nesting depth 3, 200 items per `items` block, 8 actions
+`section`/`detail`, nesting depth 4, 200 items per `items` block, 8 actions
 per `actions` block, 256 KB
 serialized per panel. A browser that does not know a component draws a
 one-line "Needs a newer PiChamber" row in its place.

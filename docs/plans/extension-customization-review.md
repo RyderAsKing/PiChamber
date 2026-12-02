@@ -143,7 +143,7 @@ Two notes for later, so the first version does not block them:
 | Decision | Call | Reason |
 |---|---|---|
 | Panels per session | 8 (plan: 16, plus 8 per extension) | Per-extension caps cannot be enforced; 8 is already twice what the rail draws |
-| Blocks per panel | 200, nested depth 3, 256 KB serialized | Depth needs a cap once `section` holds blocks |
+| Blocks per panel | 200, nested depth 4, 256 KB serialized | Depth needs a cap once `section` holds blocks |
 | `items` rows | 200 per block, virtualized past 50 | A test list is the obvious use and can be long |
 | HTML page | 256 KB (plan), Visuals stays 512 KB | Panel HTML is a shell that gets `data`; pages are documents |
 | `data` patch | 64 KB, latest wins | As planned |

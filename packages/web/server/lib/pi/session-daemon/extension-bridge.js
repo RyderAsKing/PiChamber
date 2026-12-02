@@ -882,8 +882,9 @@ export const createExtensionBridge = ({
     resolveExtensionDialog,
     updateExtensionDraft,
     resolveComposerControl: composerControls.resolve,
-    // A new runtime's `session_start` has run (`createRuntime`'s
-    // `afterSessionStart` hook).
+    // A recreated runtime's `session_start` has run (the daemon calls this
+    // for each runtime once a recreation ends; `reloadSession` calls
+    // `sessionStarted` itself).
     extensionSessionStarted: extensionPanels.sessionStarted,
     // After a recreation, drop stale panels of sessions that did not come back.
     removeStaleExtensionPanels: extensionPanels.removeStaleWhere,

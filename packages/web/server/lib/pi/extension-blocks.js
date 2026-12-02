@@ -118,11 +118,11 @@ const normalizeItem = (raw, index, state, depth) => {
   if (meta) item.meta = meta;
   if (raw.status !== undefined) {
     const label = isRecord(raw.status) ? cleanLine(raw.status.label, 24) : '';
-    const state = isRecord(raw.status) && STATUS_STATES.has(raw.status.state) ? raw.status.state : undefined;
-    if (!label && !state) return { error: `item "${raw.id}" has a \`status\` without a \`label\` or \`state\`` };
+    const statusState = isRecord(raw.status) && STATUS_STATES.has(raw.status.state) ? raw.status.state : undefined;
+    if (!label && !statusState) return { error: `item "${raw.id}" has a \`status\` without a \`label\` or \`state\`` };
     item.status = {
       ...(label ? { label } : {}),
-      ...(state ? { state } : {}),
+      ...(statusState ? { state: statusState } : {}),
       ...(TONES.has(raw.status.tone) ? { tone: raw.status.tone } : {}),
     };
   }
