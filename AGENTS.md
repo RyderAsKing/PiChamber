@@ -200,7 +200,13 @@ mobile with its key bar); `extension-surface-unfocused`
 (the same prompt with focus on another control, so its footer offers to type
 to it, desktop only); `extension-surface-keys` (the same prompt with its
 footer's Show key buttons pressed; its Esc button answers the prompt afterwards, so capture it
-last of the three, desktop only); `settings-sandboxing` (Projects settings
+last of the three, desktop only); `extension-overlay-hidden` (the demo
+extension answers `!git rebase` with the same prompt as an overlay that asks
+for 80 columns: on a phone it is a row above the composer with Show and Esc,
+mobile only); `extension-overlay-shown` (the same prompt after Show, drawn at
+the phone's width with Hide on its title tab and the key bar; its Esc button
+answers the prompt afterwards, so capture it after the row, mobile only);
+`settings-sandboxing` (Projects settings
 scrolled to Sandboxing: whether nono can run on the server machine, with Check
 again, and the seed's Night Shift card labelled sandboxed or unavailable,
 desktop only); `settings-project-sandbox` (Night Shift's Sandbox section: nono

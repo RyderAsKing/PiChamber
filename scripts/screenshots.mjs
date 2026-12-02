@@ -685,6 +685,41 @@ const PAGES = {
     })()`,
     dismissAfter: 'button[aria-label^="Press Esc in"]',
   },
+  'extension-overlay-hidden': {
+    focusEvents: true,
+    path: DEMO_SESSION_PATH,
+    readyText: [DEMO_REPLY],
+    // The seed's demo extension answers `!git rebase` with the same prompt
+    // as an overlay that asks for 80 columns. A phone has fewer, so the
+    // prompt is a row above the composer with Show and Esc.
+    typeIntoComposer: ['!', 'git rebase origin/main'],
+    submitComposer: true,
+    viewports: ['mobile'],
+    settledScript: `(() => {
+      document.querySelector('button[aria-label="Hide Extension"]')?.click();
+      return Boolean(document.querySelector('button[aria-label="Show Extension"]'));
+    })()`,
+  },
+  'extension-overlay-shown': {
+    focusEvents: true,
+    path: DEMO_SESSION_PATH,
+    readyText: [DEMO_REPLY],
+    // The same prompt after its row's Show: drawn at the phone's own width,
+    // with Hide on its title tab and the key bar at the bottom. Its Esc
+    // button answers the prompt afterwards, so capture it after the row.
+    typeIntoComposer: ['!', 'git rebase origin/main'],
+    submitComposer: true,
+    viewports: ['mobile'],
+    settledScript: `(() => {
+      const show = document.querySelector('button[aria-label="Show Extension"]');
+      if (show) { show.click(); return false; }
+      const surface = document.querySelector('[role="dialog"] [data-extension-surface]');
+      return Boolean(surface?.innerText.includes('Permission required'))
+        && Boolean(document.querySelector('button[aria-label="Hide Extension"]'))
+        && Boolean(document.querySelector('[role="toolbar"]'));
+    })()`,
+    dismissAfter: 'button[aria-label^="Press Esc in"]',
+  },
   'files-panel': {
     path: DEMO_SESSION_PATH,
     // The right rail's Files button opens the tree beside the session.
@@ -1958,10 +1993,11 @@ const capture = async (client, network, baseUrl, pageName, page, viewport, theme
         for (const type of ['keyDown', 'keyUp']) {
           await client.send('Input.dispatchKeyEvent', { type, key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, ...(type === 'keyDown' ? { text: '\r' } : {}) });
         }
-        // A phone composer takes Enter as a new line; send with its button.
+        // A phone composer takes Enter as a new line; send with its button
+        // (Run command for a `!` line).
         if (viewport.mobile) {
           await wait(300);
-          await client.evaluate(`document.querySelector('button[aria-label="Send message"]')?.click()`);
+          await client.evaluate(`document.querySelector('button[aria-label="Send message"], button[aria-label="Run command"]')?.click()`);
         }
         if (page.settledScript) await waitForSettled(client, page, network, `${pageName} settled after send`);
       }
@@ -2353,11 +2389,15 @@ export default function (pi) {
 // A permission prompt drawn the way terminal-first extensions draw theirs:
 // with ctx.ui.custom() under the terminal UI, and select() otherwise, which
 // is what Settings > Sessions > Extension interface > Standard dialogs gets.
+// `!git push` gets it inline; `!git rebase` gets it as an overlay that asks
+// for 80 columns, which a phone does not have.
 const DEMO_SURFACE_EXTENSION = `const OPTIONS = ['Allow once', 'Allow for this session', 'Deny', 'Deny with feedback'];
+const OVERLAY = { overlay: true, overlayOptions: { width: 64, anchor: 'center', visible: (columns) => columns >= 80 } };
 
 export default function (pi) {
   pi.on('user_bash', async (event, ctx) => {
-    if (!event.command.startsWith('git push')) return;
+    const overlay = event.command.startsWith('git rebase');
+    if (!overlay && !event.command.startsWith('git push')) return;
     if (ctx.mode !== 'tui') {
       await ctx.ui.select('Permission required\\nbash: ' + event.command, OPTIONS);
       return;
@@ -2377,7 +2417,7 @@ export default function (pi) {
             '',
             '   ' + theme.bold(command),
             '',
-            ' ' + theme.fg('muted', 'Rule  ') + theme.fg('text', "bash 'git push *' asks before it runs"),
+            ' ' + theme.fg('muted', 'Rule  ') + theme.fg('text', "bash '" + event.command.split(' ').slice(0, 2).join(' ') + " *' asks before it runs"),
             '',
             ...OPTIONS.map((option, index) => (index === selected
               ? theme.bg('selectedBg', ' ' + theme.fg('accent', '› ' + (index + 1) + '. ' + option) + ' '.repeat(Math.max(0, width - option.length - 6)))
@@ -2398,7 +2438,7 @@ export default function (pi) {
         },
         invalidate() {},
       };
-    });
+    }, overlay ? OVERLAY : undefined);
   });
 }
 `;
