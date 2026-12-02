@@ -20,6 +20,7 @@ import { cn } from '@/lib/utils';
 import {
   VISUAL_MESSAGE_KEY,
   canOpenLink,
+  pageUserActive,
   visualFileName,
   type VisualDetails,
 } from './document';
@@ -81,13 +82,13 @@ export function PageFrame({
         return;
       }
       if (data.type === 'open' && typeof data.url === 'string') {
-        // Only right after a click in this frame, and at most once a second:
-        // the page cannot open windows on its own.
+        // Only right after a click in this frame (its outer document says
+        // so: a click elsewhere in the app does not count), and at most
+        // once a second: the page cannot open windows on its own.
         const now = Date.now();
-        const activation = (navigator as Navigator & { userActivation?: { isActive: boolean } }).userActivation;
         if (!canOpenLink({
           frameFocused: frame.ownerDocument.activeElement === frame,
-          userActive: activation?.isActive,
+          userActive: pageUserActive(data),
           now,
           lastOpenAt,
         })) return;

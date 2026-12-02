@@ -612,6 +612,10 @@ await pichamber.panel(ctx, { id: 'acme-crew', body: { data: runs } });
   and `open` opens a panel; in a panel, opening the same panel sets its
   `item`, so a page can do list then detail. Both count only right after a
   click in the page, so a page cannot act on its own.
+- A page can run any command and open any panel of its session, not only
+  your extension's. Write the page's markup yourself, and put text you did
+  not write (a fetched page, a tool's output, the model's words) in with
+  `textContent` or `<pc-markdown>`, never as HTML.
 - When a panel page opens one of its rows, PiChamber shows its own Back bar
   above the page, which goes back to the list. Don't draw a back link of
   your own.
@@ -661,7 +665,9 @@ Project-local extensions participate in pi's standard trust flow. When PiChamber
 - Raw HTML in extension messages is rendered as inert text and sanitized.
   Pages you draw yourself (`html` in a tool view or panel) run in a
   sandboxed frame with no network and no access to PiChamber; their `run`
-  and `open` count only right after a click in the page.
+  and `open` count only right after a click in the page. A click elsewhere
+  in PiChamber does not count, and a browser that cannot tell where the
+  click was runs nothing for the page.
 - `GET /api/pi/extensions` returns opaque extension ids only — server
   filesystem paths never cross the API boundary.
 

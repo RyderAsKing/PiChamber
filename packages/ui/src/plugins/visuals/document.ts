@@ -19,6 +19,16 @@ import { PAGE_PARTS_STYLE, STANDARD_THEME_ALIASES, pagePartsScript } from './pag
 
 export const VISUAL_MESSAGE_KEY = '__pichamberVisual';
 
+/**
+ * Set by the outer document on every message it forwards: whether the user
+ * acted in the page just now (`navigator.userActivation.isActive` in that
+ * document). A click or key press anywhere else in PiChamber activates the
+ * app's own document, never the page's frames, so the app's own activation
+ * cannot stand in for this: a page can take focus without a click. The page
+ * cannot write the field, since the outer document sets or removes it.
+ */
+const VISUAL_ACTIVE_KEY = '__pichamberActive';
+
 /** Theme values handed to the page as CSS variables. */
 export interface VisualTheme {
   colorScheme: 'light' | 'dark';
@@ -270,13 +280,16 @@ const buildPageDocument = ({ html, theme, allowNetwork, extension }: VisualDocum
 export const visualOuterPolicy = (allowNetwork: boolean): string => visualContentSecurityPolicy(allowNetwork);
 
 /**
- * Forwards the inner page's own messages, and nothing else, to the app. For
- * an extension's page it also forwards the app's messages to the page.
+ * Forwards the inner page's own messages, and nothing else, to the app, each
+ * marked with whether the user acted in the page just now
+ * (`VISUAL_ACTIVE_KEY`). For an extension's page it also forwards the app's
+ * messages to the page.
  */
 const outerRelay = (twoWay: boolean): string => `(function(){
-var K=${JSON.stringify(VISUAL_MESSAGE_KEY)};var f=document.getElementById('p');
+var K=${JSON.stringify(VISUAL_MESSAGE_KEY)};var A=${JSON.stringify(VISUAL_ACTIVE_KEY)};var f=document.getElementById('p');
 addEventListener('message',function(e){if(!f)return;var d=e.data;if(!d||typeof d!=='object'||d[K]!==true)return;
-if(e.source===f.contentWindow){try{parent.postMessage(d,'*')}catch(x){}return}
+if(e.source===f.contentWindow){var u=navigator.userActivation;if(u)d[A]=u.isActive===true;else delete d[A];
+try{parent.postMessage(d,'*')}catch(x){}return}
 ${twoWay ? "if(e.source===parent&&f.contentWindow){try{f.contentWindow.postMessage(d,'*')}catch(x){}}" : ''}});
 })();`;
 
@@ -345,6 +358,15 @@ export const visualFileName = (title: string): string => {
 const OPEN_INTERVAL_MS = 1_000;
 
 /**
+ * Whether the user acted in the page just now, as its outer document marked
+ * the message (`VISUAL_ACTIVE_KEY`); undefined where the browser cannot tell.
+ */
+export const pageUserActive = (message: Record<string, unknown>): boolean | undefined => {
+  const active = message[VISUAL_ACTIVE_KEY];
+  return typeof active === 'boolean' ? active : undefined;
+};
+
+/**
  * Whether a page's link message may open a window: the click that sent it
  * focused the page's frame and still counts as a user action (when the
  * browser can tell), and the last open was at least a second ago (or
@@ -352,7 +374,7 @@ const OPEN_INTERVAL_MS = 1_000;
  */
 export const canOpenLink = ({ frameFocused, userActive, now, lastOpenAt, intervalMs = OPEN_INTERVAL_MS }: {
   frameFocused: boolean;
-  /** `navigator.userActivation.isActive`; undefined where unsupported. */
+  /** `pageUserActive` of the message; undefined where the browser cannot tell. */
   userActive: boolean | undefined;
   now: number;
   lastOpenAt: number;

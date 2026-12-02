@@ -327,8 +327,15 @@ built, so the page has them as its scripts run, then `data`, `item` and
 messages in only for extension pages); the document is rebuilt only for new
 HTML or a theme change, so new data never reloads the page. The page's `run`
 and `open-panel` messages count only right after a click in it (the frame
-focused and the browser still counting the click as a user action, at most
-every 250 ms, the `canOpenLink` gate links use). `run` goes through
+focused and the browser still counting a click in the page as a user action,
+at most every 250 ms, the `canOpenLink` gate links use). The outer frame's
+relay marks every message it forwards with its own
+`navigator.userActivation.isActive` (`VISUAL_ACTIVE_KEY`, read with
+`pageUserActive`): a click or key press elsewhere in PiChamber activates the
+app's document but not the page's frames, and a page can take focus without
+a click, so the app's own activation is never used. A browser without
+`userActivation` opens links as before and runs nothing for a page. `run`
+goes through
 `runSessionCommand` like a card button, and the page's promise settles from
 the answer; `open` opens only panels the session has running, and in a panel
 on that panel it sets the open row, which the page reads as `item`.

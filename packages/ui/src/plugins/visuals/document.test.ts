@@ -3,6 +3,7 @@ import { describe, expect, test } from 'bun:test';
 import {
   buildVisualDocument,
   canOpenLink,
+  pageUserActive,
   parseVisualDetails,
   visualContentSecurityPolicy,
   visualOuterPolicy,
@@ -246,6 +247,45 @@ describe('buildVisualDocument', () => {
     expect(doc).toContain(':where(svg:not([font-size])){font-size:12px}');
     expect(/:where\(svg\)\{[^}]*(fill|font-size)/.test(doc)).toBe(false);
     expect(/svg text[^{]*\{fill/.test(doc)).toBe(false);
+  });
+});
+
+describe('the outer relay', () => {
+  // Runs the outer document's relay against stand-in frames.
+  const runRelay = (doc: string, userActivation: { isActive: boolean } | undefined) => {
+    const relay = /<\/iframe><script>([\s\S]*?)<\/script>$/.exec(doc)?.[1];
+    if (!relay) throw new Error('no relay');
+    const sent: Record<string, unknown>[] = [];
+    const page = {};
+    let onMessage: ((event: { source: unknown; data: unknown }) => void) | null = null;
+    new Function('document', 'parent', 'navigator', 'addEventListener', relay)(
+      { getElementById: () => ({ contentWindow: page }) },
+      { postMessage: (message: Record<string, unknown>) => sent.push(message) },
+      { userActivation },
+      (type: string, listener: typeof onMessage) => { if (type === 'message') onMessage = listener; },
+    );
+    const fromPage = (data: Record<string, unknown>) => onMessage?.({ source: page, data: { ...data, __pichamberVisual: true } });
+    return { sent, fromPage };
+  };
+  const doc = buildVisualDocument({ html: '<p>x</p>', theme, allowNetwork: false });
+
+  test('marks each forwarded message with whether the user acted in the page', () => {
+    const activation = { isActive: false };
+    const { sent, fromPage } = runRelay(doc, activation);
+    fromPage({ type: 'open', url: 'https://example.com' });
+    activation.isActive = true;
+    fromPage({ type: 'open', url: 'https://example.com' });
+    expect(sent.map(pageUserActive)).toEqual([false, true]);
+  });
+
+  test('the page cannot mark its own messages', () => {
+    const idle = runRelay(doc, { isActive: false });
+    idle.fromPage({ type: 'run', __pichamberActive: true });
+    expect(pageUserActive(idle.sent[0])).toBe(false);
+    // A browser that cannot tell: the mark is removed, not trusted.
+    const unknown = runRelay(doc, undefined);
+    unknown.fromPage({ type: 'run', __pichamberActive: true });
+    expect(pageUserActive(unknown.sent[0])).toBeUndefined();
   });
 });
 

@@ -5,7 +5,7 @@ import { parseExtensionCommandName } from '@/lib/pi/extension-command';
 import { EXTENSION_ITEM_ID_PATTERN, EXTENSION_PANEL_ID_PATTERN } from '@/lib/pi/extension-ui';
 import { cn } from '@/lib/utils';
 import { useSessionDirectory } from '@/sync/sync-context';
-import { VISUAL_MESSAGE_KEY, buildVisualDocument, canOpenLink, readVisualTheme } from '@/plugins/visuals/document';
+import { VISUAL_MESSAGE_KEY, buildVisualDocument, canOpenLink, pageUserActive, readVisualTheme } from '@/plugins/visuals/document';
 import { pageHeightKey, rememberPageHeight, rememberedPageHeight } from '@/plugins/visuals/frameHeights';
 import { useNearViewport } from '@/plugins/visuals/frameHooks';
 import { PageFrame } from '@/plugins/visuals/VisualFrame';
@@ -133,10 +133,13 @@ export const ExtensionFrame: React.FC<ExtensionFrameProps> = ({
         }
         if (message.type !== 'run' && message.type !== 'open-panel') return;
         const now = Date.now();
-        const activation = (navigator as Navigator & { userActivation?: { isActive: boolean } }).userActivation;
+        // The click must be in the page: its outer document says so. The
+        // app's own activation would also count a click or key press
+        // anywhere in PiChamber, and a page can take focus without one.
+        // A browser that cannot tell runs nothing for the page.
         const allowed = canOpenLink({
             frameFocused: frame.ownerDocument.activeElement === frame,
-            userActive: activation?.isActive,
+            userActive: pageUserActive(message) ?? false,
             now,
             lastOpenAt: lastActionAtRef.current,
             intervalMs: ACTION_INTERVAL_MS,
