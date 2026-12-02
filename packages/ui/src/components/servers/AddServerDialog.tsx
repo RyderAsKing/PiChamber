@@ -10,6 +10,7 @@ import {
 } from '@/components/ui/dialog';
 import { Icon } from '@/components/icon/Icon';
 import { createHeaderDraft, type HeaderDraft } from './serverHeaderDrafts';
+import { WorkingMark } from '@/components/ui/WorkingMark';
 
 export type AddServerManualInput = {
   label: string;
@@ -152,7 +153,7 @@ export const AddServerDialogBody: React.FC<AddServerDialogBodyProps> = ({
               {'Cancel'}
             </Button>
             <Button type="submit" size="xs" className="!font-normal" disabled={busy || !link.trim()}>
-              {importSaving ? <Icon name="loader-4" className="h-3.5 w-3.5 animate-spin" aria-hidden="true" /> : null}
+              {importSaving ? <WorkingMark size="sm" className="h-3.5 w-3.5" /> : null}
               {'Import link'}
             </Button>
           </div>

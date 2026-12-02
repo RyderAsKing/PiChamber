@@ -4,6 +4,15 @@ import { useMobileAppActions } from '@/apps/mobileAppContext';
 import { Icon } from '@/components/icon/Icon';
 import { toast } from '@/components/ui';
 import { Button } from '@/components/ui/button';
+import {
+    DropdownMenu,
+    DropdownMenuContent,
+    DropdownMenuItem,
+    DropdownMenuRadioGroup,
+    DropdownMenuRadioItem,
+    DropdownMenuSeparator,
+    DropdownMenuTrigger,
+} from '@/components/ui/dropdown-menu';
 import { MobileOverlayPanel } from '@/components/ui/MobileOverlayPanel';
 import { Switch } from '@/components/ui/switch';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
@@ -15,7 +24,9 @@ import { cn } from '@/lib/utils';
 import { listComposerToggles, type ComposerToggleItem } from '@/plugins/composerToggles';
 import {
     controlAccessibleName,
+    controlHasValue,
     controlHintText,
+    controlOpensList,
     controlPillText,
     controlSettled,
     nextControlValue,
@@ -181,16 +192,16 @@ function useSessionExtensionControls(sessionId: string | null, directory: string
         if (pending.size === 0) return;
         for (const [id, value] of pending) {
             const control = controls.find((candidate) => candidate.id === id);
-            if (control?.kind === 'action') continue;
+            if (control && !controlHasValue(control)) continue;
             if (controlSettled(control, value)) drop(id);
         }
     }, [controls, drop, pending]);
 
-    /** Asks for `choice.value` (a cycle option picked in the sheet), or else the next value. */
+    /** Asks for `choice.value` (a cycle option or menu item picked from a list), or else the next value. */
     const run = React.useCallback((control: PiComposerControl, choice?: { value: ControlValue }) => {
         if (!sessionId || pendingRef.current.has(control.id)) return;
         const value = choice ? choice.value : nextControlValue(control, shownControlValue(control, undefined));
-        if (control.kind !== 'action' && value === control.value) return;
+        if (controlHasValue(control) && value === control.value) return;
         setPending((current) => new Map(current).set(control.id, value));
         const timer = setTimeout(() => drop(control.id), PENDING_MS);
         void piClient.runExtensionControl(
@@ -199,14 +210,14 @@ function useSessionExtensionControls(sessionId: string | null, directory: string
         ).then(({ ran }) => {
             // Nothing ran (the value was already set, or the control went away):
             // there is no event to wait for. An action is done once it answers.
-            if (!ran || control.kind === 'action') {
+            if (!ran || !controlHasValue(control)) {
                 clearTimeout(timer);
                 drop(control.id);
             }
         }, () => {
             clearTimeout(timer);
             drop(control.id);
-            toast.error(control.kind === 'action' ? `Could not run ${control.label}` : `Could not change ${control.label}`);
+            toast.error(controlHasValue(control) ? `Could not change ${control.label}` : `Could not run ${control.label}`);
         });
     }, [directory, drop, sessionId]);
 
@@ -238,12 +249,12 @@ function useDraftExtensionControls(draftId: string | null) {
         return {
             control,
             shown: shownControlValue(control, pick?.value),
-            busy: Boolean(pick?.sentAt) || (control.kind === 'action' && !ready),
+            busy: Boolean(pick?.sentAt) || (!controlHasValue(control) && !ready),
         };
     }), [controls, picks, ready]);
 
     const run = React.useCallback((control: PiComposerControl, choice?: { value: ControlValue }) => {
-        if (!draftId || (control.kind === 'action' && !ready)) return;
+        if (!draftId || (!controlHasValue(control) && !ready)) return;
         const value = choice ? choice.value : nextControlValue(control, shownControlValue(control, picks[control.id]?.value));
         pickDraftControl(draftId, control, value);
     }, [draftId, picks, ready]);
@@ -307,40 +318,110 @@ function useCompactWhenNarrow(enabled: boolean, resetKey: string) {
     return { outerRef, innerRef, compact };
 }
 
-/** One desktop pill for an extension's control. */
-function ExtensionControlPill({ item, compact, onRun }: { item: ExtensionControlItem; compact: boolean; onRun: () => void }) {
+/**
+ * A pill's list: a menu's items (with their separators and disabled ones), or
+ * a long cycle's options with the current one checked.
+ */
+function ExtensionControlList({ item, onRun }: { item: ExtensionControlItem; onRun: (choice: { value: ControlValue }) => void }) {
+    const { control, shown } = item;
+    if (control.kind === 'menu') {
+        return (
+            <DropdownMenuContent side="top" align="start" className="min-w-44 max-w-72">
+                {control.items.map((entry, index) => (entry.separator ? (
+                    <DropdownMenuSeparator key={`separator-${index}`} />
+                ) : (
+                    <DropdownMenuItem
+                        key={entry.id}
+                        disabled={entry.disabled}
+                        onSelect={() => onRun({ value: entry.id })}
+                        className="flex-col items-start gap-0"
+                    >
+                        <span>{entry.label}</span>
+                        {entry.description ? (
+                            <span className="text-pretty typography-meta text-muted-foreground">{entry.description}</span>
+                        ) : null}
+                    </DropdownMenuItem>
+                )))}
+            </DropdownMenuContent>
+        );
+    }
+    if (control.kind !== 'cycle') return null;
+    return (
+        <DropdownMenuContent side="top" align="start" className="min-w-44 max-w-72">
+            <DropdownMenuRadioGroup
+                value={typeof shown === 'string' ? shown : ''}
+                onValueChange={(value) => {
+                    if (typeof value === 'string') onRun({ value });
+                }}
+            >
+                {control.options.map((option) => (
+                    <DropdownMenuRadioItem key={option.value} value={option.value}>
+                        {option.label}
+                    </DropdownMenuRadioItem>
+                ))}
+            </DropdownMenuRadioGroup>
+        </DropdownMenuContent>
+    );
+}
+
+/**
+ * One desktop pill for an extension's control. A toggle, action or short
+ * cycle acts on click; a menu or a cycle past 3 options opens its list and
+ * shows a chevron, so the pill tells which it does.
+ */
+function ExtensionControlPill({ item, compact, onRun }: { item: ExtensionControlItem; compact: boolean; onRun: (choice?: { value: ControlValue }) => void }) {
     const { control, shown, busy } = item;
     const on = control.kind === 'toggle' && shown === true;
     const icon = resolveExtensionControlIcon(control.icon, on);
+    const opensList = controlOpensList(control);
     // Without an icon there is nothing to shrink to, so the label stays.
     const iconOnly = compact && icon !== null;
     const hint = controlHintText(control, shown);
+    const pill = (
+        <button
+            type="button"
+            aria-pressed={control.kind === 'toggle' ? on : undefined}
+            aria-label={controlAccessibleName(control, shown)}
+            aria-disabled={busy || undefined}
+            onClick={opensList ? undefined : () => onRun()}
+            className={cn(
+                PILL_BASE,
+                iconOnly ? (opensList ? 'h-6 px-1.5' : 'size-6') : 'h-6 px-2',
+                opensList && !iconOnly && 'pr-1.5',
+                control.kind === 'toggle' ? (on ? PILL_ON : PILL_OFF) : PILL_NEUTRAL,
+            )}
+            data-extension-control={control.id}
+        >
+            {icon ? <Icon name={icon} className="size-3.5 shrink-0" /> : null}
+            {iconOnly ? null : (
+                <span className="typography-meta whitespace-nowrap font-normal">{controlPillText(control, shown)}</span>
+            )}
+            {opensList ? <Icon name="arrow-down-s" className="-ml-0.5 size-3.5 shrink-0" /> : null}
+        </button>
+    );
+    const tooltip = (
+        <TooltipContent side="top" align="center">
+            <span className="block typography-meta">{control.description ?? controlAccessibleName(control, shown)}</span>
+            {hint ? <span className="block typography-meta text-muted-foreground">{hint}</span> : null}
+        </TooltipContent>
+    );
+    if (!opensList) {
+        return (
+            <Tooltip delayDuration={600}>
+                <TooltipTrigger asChild>{pill}</TooltipTrigger>
+                {tooltip}
+            </Tooltip>
+        );
+    }
     return (
         <Tooltip delayDuration={600}>
-            <TooltipTrigger asChild>
-                <button
-                    type="button"
-                    aria-pressed={control.kind === 'toggle' ? on : undefined}
-                    aria-label={controlAccessibleName(control, shown)}
-                    aria-disabled={busy || undefined}
-                    onClick={onRun}
-                    className={cn(
-                        PILL_BASE,
-                        iconOnly ? 'size-6' : 'h-6 px-2',
-                        control.kind === 'toggle' ? (on ? PILL_ON : PILL_OFF) : PILL_NEUTRAL,
-                    )}
-                    data-extension-control={control.id}
-                >
-                    {icon ? <Icon name={icon} className="size-3.5 shrink-0" /> : null}
-                    {iconOnly ? null : (
-                        <span className="typography-meta whitespace-nowrap font-normal">{controlPillText(control, shown)}</span>
-                    )}
-                </button>
-            </TooltipTrigger>
-            <TooltipContent side="top" align="center">
-                <span className="block typography-meta">{control.description ?? controlAccessibleName(control, shown)}</span>
-                {hint ? <span className="block typography-meta text-muted-foreground">{hint}</span> : null}
-            </TooltipContent>
+            <DropdownMenu>
+                <TooltipTrigger asChild>
+                    <DropdownMenuTrigger asChild disabled={busy}>{pill}</DropdownMenuTrigger>
+                </TooltipTrigger>
+                <ExtensionControlList item={item} onRun={onRun} />
+            </DropdownMenu>
+            {tooltip}
         </Tooltip>
     );
 }
@@ -400,14 +481,14 @@ function DesktopToggles({ directory, target, className }: Pick<ComposerPluginTog
                     );
                 })}
                 {controls.map((item) => (
-                    <ExtensionControlPill key={`ext:${item.control.id}`} item={item} compact={compact} onRun={() => run(item.control)} />
+                    <ExtensionControlPill key={`ext:${item.control.id}`} item={item} compact={compact} onRun={(choice) => run(item.control, choice)} />
                 ))}
             </div>
         </div>
     );
 }
 
-/** One sheet row for an extension's control: a switch, a row of options, or a Run button. Text only, like the plugin rows, so every row starts at the same edge. */
+/** One sheet row for an extension's control: a switch, a row of options, a Run button, or a menu's items. Text only, like the plugin rows, so every row starts at the same edge. */
 function ExtensionControlRow({ item, onRun }: { item: ExtensionControlItem; onRun: (choice?: { value: ControlValue }) => void }) {
     const { control, shown, busy } = item;
     const on = control.kind === 'toggle' && shown === true;
@@ -435,6 +516,38 @@ function ExtensionControlRow({ item, onRun }: { item: ExtensionControlItem; onRu
                 <Button variant="outline" size="sm" disabled={busy} aria-label={`Run ${control.label}`} onClick={() => onRun()}>
                     {'Run'}
                 </Button>
+            </div>
+        );
+    }
+    if (control.kind === 'menu') {
+        // Each item reads like an action row, with its own Run button and its
+        // description (touch has no tooltips to carry it); separators stay.
+        return (
+            <div className="min-w-0 px-4 py-3.5">
+                {text}
+                <div role="group" aria-label={control.label} className="mt-1.5 flex flex-col">
+                    {control.items.map((entry, index) => (entry.separator ? (
+                        <span key={`separator-${index}`} aria-hidden="true" className="my-1 h-px bg-border/60" />
+                    ) : (
+                        <div key={entry.id} className="flex min-w-0 items-center gap-3 py-1.5">
+                            <span className={cn('min-w-0 flex-1', entry.disabled && 'opacity-60')}>
+                                <span className="block typography-ui-label text-foreground">{entry.label}</span>
+                                {entry.description ? (
+                                    <span className="mt-0.5 block text-pretty typography-meta text-muted-foreground">{entry.description}</span>
+                                ) : null}
+                            </span>
+                            <Button
+                                variant="outline"
+                                size="sm"
+                                disabled={busy || entry.disabled}
+                                aria-label={`Run ${entry.label}`}
+                                onClick={() => onRun({ value: entry.id })}
+                            >
+                                {'Run'}
+                            </Button>
+                        </div>
+                    )))}
+                </div>
             </div>
         );
     }

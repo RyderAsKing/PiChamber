@@ -13,6 +13,7 @@ import {
 } from '@/components/sections/shared/SettingsSection';
 import { copyTextToClipboard } from '@/lib/clipboard';
 import type { PiProviderLoginState } from '@/lib/pi/protocol';
+import { WorkingMark } from '@/components/ui/WorkingMark';
 
 type ProviderLoginFlowProps = {
   login: PiProviderLoginState;
@@ -122,7 +123,7 @@ const ProviderBrowserSignIn: React.FC<ProviderLoginFlowProps & { authUrl: string
       </form>
 
       <p className="flex items-center gap-2 typography-meta text-muted-foreground">
-        <Icon name="loader-4" className="size-4 shrink-0 animate-spin" />
+        <WorkingMark className="size-4 shrink-0" />
         {expectsRedirectUrl
           ? 'Waiting for sign-in. If your browser runs on the same machine as PiChamber, this finishes on its own.'
           : 'Waiting for the code…'}

@@ -74,6 +74,8 @@ import {
   reduceExtensionNotify,
   reduceExtensionStatus,
   reduceExtensionControl,
+  reduceExtensionPanel,
+  extensionPanelsFromSnapshot,
   reduceExtensionTitle,
   reduceExtensionWidget,
   reduceExtensionWorking,
@@ -195,6 +197,7 @@ export const applyPiEvent = (
         queue: { steering: 0, followUp: 0 },
         extensionStatuses: new Map(),
         extensionControls: new Map(),
+        extensionPanels: new Map(),
         extensionWidgets: new Map(),
         extensionDialogs: [],
         extensionNotices: [],
@@ -222,6 +225,9 @@ export const applyPiEvent = (
         // A list (even empty) is the whole set; no field leaves them as they are.
         if (Array.isArray(event.payload.snapshot.extensionControls)) {
           session.extensionControls = new Map(event.payload.snapshot.extensionControls.map((control) => [control.id, control]));
+        }
+        if (Array.isArray(event.payload.snapshot.extensionPanels)) {
+          session.extensionPanels = extensionPanelsFromSnapshot(event.payload.snapshot.extensionPanels);
         }
         if (Array.isArray(event.payload.snapshot.extensionWidgets)) {
           session.extensionWidgets = new Map(event.payload.snapshot.extensionWidgets.map((entry) => [entry.key, { lines: entry.lines, placement: entry.placement === 'belowEditor' ? 'belowEditor' : 'aboveEditor' }]));
@@ -424,6 +430,9 @@ export const applyPiEvent = (
       break;
     case 'extension.control':
       reduceExtensionControl(session, event.payload);
+      break;
+    case 'extension.panel':
+      reduceExtensionPanel(session, event.payload);
       break;
     case 'extension.widget':
       reduceExtensionWidget(session, event.payload);

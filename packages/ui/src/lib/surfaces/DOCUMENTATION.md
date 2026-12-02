@@ -19,17 +19,74 @@ edge (`components/layout/ContextPanelRail.tsx`) and rendered by
   when scope resolution FAILED so the failure renders instead of looking
   absent. An open tab keeps its surface visible even if scope went away.
   `availability: 'extensions'` surfaces (Extensions) are visible when the
-  selected session has Pi-native `ctx.ui.setWidget` content or an extensions
-  tab is already open. The surface renders only Pi SDK `ctx.ui` widgets;
-  statuses stay in the composer strip, and cards (`pichamber.card`) are
-  transcript rows, not part of this surface.
-- `availability: 'agents'` is Agents, the Sub-agents plugin's surface
-  (`plugins/subagents/AgentsSurface.tsx`): on the rail once the selected
-  session's loaded messages hold a `subagent` tool call
-  (`sessionHasSubagentCall` in `plugins/subagents/sessionCalls.ts`), and
-  while an agents tab is open. It never opens the panel by itself; the rail
-  item, a run card in the chat, or the call's "Open in panel" does. See
-  `packages/ui/src/plugins/DOCUMENTATION.md`.
+  selected session has Pi-native `ctx.ui.setWidget` content, a panel that is
+  not on the rail (hidden, or over the limit), or an extensions tab is
+  already open. The surface lists the session's extension panels (open,
+  Hide from rail, Show on rail) and its `ctx.ui.setWidget` widgets; statuses
+  stay in the composer strip, and cards (`pichamber.card`) are transcript
+  rows. A hidden panel's attention puts its dot on the Extensions item.
+
+## Panels
+
+Panels are rail items that are not built-in surfaces (`panels.ts`):
+
+- Extension panels, declared live by a session's extensions with
+  `pichamber.panel` (the daemon's `session-daemon/extension-panels.js`; the
+  reducer keeps them in `extensionPanels`). Rail id `ext:<panel id>`.
+- Native plugin panels (`NativePluginUi.panels` in `plugins/registry.ts`),
+  such as Sub-agents' Agents. Rail id `plugin:<plugin id>/<panel id>`. One
+  shows while the session has content for it (`hasContent`).
+
+All open in one tab mode, `extension-panel`, whose `targetPath` is the rail id
+(`openContextRailPanel` in `useUIStore`; the tab id is
+`extension-panel:<rail id>`). `components/extensions/RailPanelTab.tsx` draws
+the tab: a native panel's component, or `ExtensionPanelSurface` (the
+panel's blocks, list then detail, or its own page filling the tab, see
+`plugins/DOCUMENTATION.md`). Tabs are per folder and panels per
+session, so a tab can name a panel the open session does not have (removed
+by its extension, or opened in another session of the folder): it says "Not
+running in this session" with Close. Only the panel showing now (the
+active tab of an open context panel, `showingRailPanel` in
+`components/extensions/railPanels.ts`) keeps a rail item the session would
+not have, so a panel opened in one session does not follow you onto the rail
+of every other session in the folder. Before the session is loaded the tab draws nothing, so a reload
+never shows that message for a panel about to arrive. A card's `open`
+button whose panel the session does not have is disabled and says "Panel
+not running".
+
+Native and extension panels draw rows, cards and a row on its own with the
+same pieces (`components/extensions/ExtensionItems.tsx`: `ItemCard`,
+`ItemRow`, `ItemDetailHeader`; `PanelBackBar` over the detail), so a
+native panel and an extension's look and space alike. Work in progress is
+`WorkingMark` (`components/ui/WorkingMark.tsx`, the agent's pixel grid) with
+a shimmering word (`WorkingLabel`), never a spinner; extension pages get the
+same as `<pc-working>`.
+
+`buildRailPanels` decides what the rail shows: native panels with content,
+and at most `MAX_EXTENSION_RAIL_ITEMS` (4) extension panels, neither hidden
+(`useUIStore.contextRailHidden`, set from any panel item's context menu or
+the Extensions panel; native panels never count toward the limit). The
+panel showing now keeps its item on the rail, so hiding a panel also closes
+its tabs in every folder (`setContextRailPanelHidden`). The rest, native ones included,
+go to the Extensions panel, which lists every panel with Hide from rail or
+Show on rail. A panel the session does not run (`absent`) offers Close
+instead of Hide, in the rail menu and the Extensions panel: it is on the rail
+only because it is showing, so hiding it would close the tab and leave no row to
+bring it back from (`closeContextRailPanel` closes the tab in that folder).
+Every hidden panel the session does not run is still listed there
+(`hiddenElsewhere`, Hidden with Show on rail), so anything hidden can be
+shown again from any session; those rows alone do not put the Extensions
+item on the rail. Panels follow the built-ins after a divider, in the saved rail
+order (one order for native and extension panels), and take the next digits.
+Dragging reorders within its group only and fills the group's own slots in
+the saved order (`reorderRailGroup`), so an absent panel keeps its place.
+The rail item shows the panel's `count` as its badge, or its `attention` as
+a warning or error dot instead.
+
+Sub-agents' Agents was a surface of its own (mode `agents`) before 22 of the
+UI store: saved `agents` tabs become `extension-panel` tabs on
+`plugin:subagents/agents` in `sanitizeContextPanelTabs`, and the v22
+migration renames the rail order entry.
 - `CONTEXT_SURFACE_DEFAULT_WIDTH_FRACTION` is the panel width as a fraction of
   the content area for every surface. A user resize is stored once per
   directory (`contextPanelByDirectory[dir].width`) and applies to every rail
@@ -45,10 +102,11 @@ edge (`components/layout/ContextPanelRail.tsx`) and rendered by
   rail and the global surface-switch shortcut (`switch_context_surface` in
   `lib/shortcuts.ts`): it hides `has-content` surfaces until a tab of their mode exists
   and evaluates `github-repo` against the current directory's scope state
-  (`githubScope`: loading/has-result/has-repo/has-error), `extensions`
-  against `hasExtensionContent`, and `agents` against `hasAgentContent`.
-  Both consumers pass the same inputs, so the digit shown on a rail badge
-  always maps to the same surface the shortcut opens.
+  (`githubScope`: loading/has-result/has-repo/has-error), and `extensions`
+  against `hasExtensionContent`. `getContextRailItems` appends the panels.
+  Both consumers pass the same inputs (`selectRailPanels` outside React,
+  `useRailPanels` in the rail), so the digit shown on a rail badge always
+  maps to the same item the shortcut opens.
 
 ## Adding a surface
 
@@ -74,12 +132,14 @@ the `openContext*` actions in `useUIStore`.
 - Multi-instance and stateful surfaces (file/editor, browser, terminal) are
   keep-alive panes in `ContextPanel.tsx`: switching surfaces must not reset
   their state (open tabs, xterm session, scroll positions).
-  Singleton surfaces (git, context, pull-requests, issues, extensions, agents) and preview tabs intentionally
+  Singleton surfaces (git, context, pull-requests, issues, extensions), panel tabs, and preview tabs intentionally
   remount on switch and must restore themselves from their stores/snapshots
   instead. Git embeds a stacked diff list of changed files, collapsed until
   the user expands a file. Pull requests / Issues restore list filters,
   selection, and scroll from their stores. Extensions restores live widgets
-  from the live PiSession snapshot. A Git remount serves cached
+  from the live PiSession snapshot; extension panels redraw from the
+  session's `extensionPanels`, with the open row kept in
+  `components/extensions/panelState.ts`. A Git remount serves cached
   status/branches/log/remotes/ranged-logs immediately and revalidates only
   stale entries in the background (stale-while-revalidate, documented in
   `packages/ui/src/stores/DOCUMENTATION.md`); it must not refetch fresh data.
@@ -87,8 +147,10 @@ the `openContext*` actions in `useUIStore`.
   shell has its own layout and does not consume this registry: phone drawer +
   tablet side panel/header tabs live in `apps/mobileWorkspaceTabs.ts` and
   render the core tabs plus `PullRequestsSurface` / `IssuesSurface`. The Extensions
-  surface is intentionally omitted from the native Capacitor mobile drawer to preserve
-  the compact 5-tab drawer limit; hosted mobile / narrow web use the responsive rail path
+  surface and panels are intentionally omitted from the native Capacitor mobile drawer to preserve
+  the compact 5-tab drawer limit; there an extension panel opens as a sheet from a tool
+  view's "Open in panel", a tool view row, or a card's `open` action
+  (`components/extensions/ExtensionPanelOpener.tsx`); hosted mobile / narrow web use the responsive rail path
   directly (list → detail stack at narrow widths). Mobile reuses the
   same `github-repo` rule through `isGitHubRepoAvailable` /
   `toGitHubRailScopeState` (hidden while scope loads, visible with >=1 repo

@@ -20,6 +20,7 @@ import { isHiddenModelRef } from '@/lib/pi/hidden-models';
 import { ProviderModelRow } from './ProviderModelRow';
 import { ProviderLoginFlow } from './ProviderLoginFlow';
 import { useProvidersPageState } from './useProvidersPageState';
+import { WorkingMark } from '@/components/ui/WorkingMark';
 
 /** Pi-native provider authentication and model catalog settings. */
 export const ProvidersPage: React.FC = () => {
@@ -71,7 +72,7 @@ export const ProvidersPage: React.FC = () => {
         <div className="flex flex-col items-center justify-center gap-3 py-12 text-center">
           <p className="typography-meta text-[var(--status-error)]">Providers are unavailable.</p>
           <Button variant="outline" size="sm" onClick={() => void refreshProviders()} disabled={refreshing}>
-            <Icon name="refresh" className={cn('size-4', refreshing && 'animate-spin')} />
+            {refreshing ? <WorkingMark className="size-4" /> : <Icon name="refresh" className="size-4" />}
             {refreshing ? 'Retrying…' : 'Retry'}
           </Button>
         </div>
@@ -214,7 +215,7 @@ export const ProvidersPage: React.FC = () => {
                 aria-label="Refresh model catalog"
                 title="Refresh model catalog"
               >
-                <Icon name="refresh" className={cn('size-4', refreshingCatalog && 'animate-spin')} />
+                {refreshingCatalog ? <WorkingMark className="size-4" /> : <Icon name="refresh" className="size-4" />}
               </Button>
               {isConnected ? (
                 <>
@@ -305,7 +306,7 @@ export const ProvidersPage: React.FC = () => {
               aria-label="Refresh providers"
               title="Refresh providers"
             >
-              <Icon name="refresh" className={cn('size-4', refreshing && 'animate-spin')} />
+              {refreshing ? <WorkingMark className="size-4" /> : <Icon name="refresh" className="size-4" />}
             </Button>
           </div>
         }
@@ -348,7 +349,7 @@ export const ProvidersPage: React.FC = () => {
               aria-label="Refresh providers"
               title="Refresh providers"
             >
-              <Icon name="refresh" className={cn('size-4', refreshing && 'animate-spin')} />
+              {refreshing ? <WorkingMark className="size-4" /> : <Icon name="refresh" className="size-4" />}
             </Button>
             <Button variant="outline" size="sm" onClick={() => setSelectedProviderId(PI_CUSTOM_PROVIDER_SELECTION)}>
               <Icon name="add" className="size-4" />
@@ -406,7 +407,7 @@ export const ProvidersPage: React.FC = () => {
             aria-label="Refresh providers"
             title="Refresh providers"
           >
-            <Icon name="refresh" className={cn('size-4', refreshing && 'animate-spin')} />
+            {refreshing ? <WorkingMark className="size-4" /> : <Icon name="refresh" className="size-4" />}
           </Button>
           <Button variant="outline" size="sm" onClick={() => setSelectedProviderId(PI_CUSTOM_PROVIDER_SELECTION)}>
             <Icon name="add" className="size-4" />

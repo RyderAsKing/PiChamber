@@ -32,6 +32,7 @@ import {
   isRetiredExtensionEntry,
 } from './extension-bridge.js';
 import { commandName, normalizeExtensionCommandArgs, parseExtensionCommandName } from '../extension-commands.js';
+import { cardEntryAnchor, cardEntryId, collapseCardEntries } from '../extension-card.js';
 import { resolveExtensionName } from './extension-name.js';
 import { createExtensionTheme } from './extension-theme.js';
 import {
@@ -943,6 +944,9 @@ export function createSessionDaemon({
     resolveExtensionDialog,
     updateExtensionDraft,
     resetExtensionDraft,
+    extensionSessionStarted,
+    removeStaleExtensionPanels,
+    clearExtensionPanels,
   } = extensionBridge;
 
   // Thread extension hooks through our own default factory. Injected test or
@@ -1057,6 +1061,8 @@ export function createSessionDaemon({
         // Always sent: an empty list is authoritative (no controls), unlike a
         // missing field.
         extensionControls: extensionSnapshot.controls ?? [],
+        // Live only, never in the session file; empty is authoritative too.
+        extensionPanels: extensionSnapshot.panels ?? [],
         ...(extensionSnapshot.widgets ? { extensionWidgets: extensionSnapshot.widgets } : {}),
         ...(extensionSnapshot.dialogs ? { extensionDialogs: extensionSnapshot.dialogs } : {}),
         ...(extensionSnapshot.title ? { extensionTitle: extensionSnapshot.title } : {}),
@@ -1145,7 +1151,10 @@ export function createSessionDaemon({
     }
   };
 
-  const disposeRuntime = async () => {
+  // `recreate`: every runtime is disposed to be created again (a settings or
+  // plugin change). Extension panels then stay, marked stale, until the new
+  // runtimes declare them again (extension-panels.js).
+  const disposeRuntime = async ({ recreate = false } = {}) => {
     // Record the session the active runtime holds now (navigate, fork, or a
     // first message may have changed it since activation) so the dormant
     // entry names the file a later `ensureRuntime` would reopen.
@@ -1156,7 +1165,10 @@ export function createSessionDaemon({
     pendingResourceReloads.clear();
     await resourceReloadQueue.catch(() => {});
     resourceReloadsByRuntime.clear();
-    clearExtensionState(undefined);
+    // Drafts die with their runtimes, so their panels end now, while the
+    // removal still goes out marked `draft`.
+    if (recreate) for (const sessionId of draftSessionIds) clearExtensionPanels(sessionId);
+    clearExtensionState(undefined, recreate ? 'recreate' : undefined);
     pendingInput.clear();
     const leased = [];
     try {
@@ -1341,18 +1353,29 @@ export function createSessionDaemon({
 
     const task = (async () => {
       let recreated = false;
-      while (pendingRuntimeRecreation && !hasUnsafeRuntime()) {
-        const revision = runtimeRecreationRevision;
-        await disposeRuntime();
-        if (!pendingRuntimeRecreation) break;
-        const recreatedRuntime = await ensureRuntime();
-        recreated = true;
-        if (pendingProviderCatalogRevision > 0 && pendingProviderCatalogRevision <= revision) {
-          const publishedRevision = pendingProviderCatalogRevision;
-          publish('extension.catalog', { providers: true }, recreatedRuntime?.session?.sessionId, recreatedRuntime?.cwd);
-          if (pendingProviderCatalogRevision === publishedRevision) pendingProviderCatalogRevision = 0;
+      try {
+        while (pendingRuntimeRecreation && !hasUnsafeRuntime()) {
+          const revision = runtimeRecreationRevision;
+          await disposeRuntime({ recreate: true });
+          if (!pendingRuntimeRecreation) break;
+          const recreatedRuntime = await ensureRuntime();
+          recreated = true;
+          if (pendingProviderCatalogRevision > 0 && pendingProviderCatalogRevision <= revision) {
+            const publishedRevision = pendingProviderCatalogRevision;
+            publish('extension.catalog', { providers: true }, recreatedRuntime?.session?.sessionId, recreatedRuntime?.cwd);
+            if (pendingProviderCatalogRevision === publishedRevision) pendingProviderCatalogRevision = 0;
+          }
+          if (revision === runtimeRecreationRevision) pendingRuntimeRecreation = false;
         }
-        if (revision === runtimeRecreationRevision) pendingRuntimeRecreation = false;
+      } finally {
+        // Each runtime created again has run its `session_start`: its stale
+        // panels get the grace. A session that did not come back has no
+        // runtime to declare them, so they go now.
+        removeStaleExtensionPanels((sessionId) => !findRuntimeForSession(sessionId));
+        for (const targetRuntime of activeRuntimes()) {
+          const sessionId = targetRuntime?.session?.sessionId;
+          if (typeof sessionId === 'string') extensionSessionStarted(sessionId);
+        }
       }
       return recreated;
     })();
@@ -2111,7 +2134,8 @@ export function createSessionDaemon({
       });
     }
     let latestUserMessageId;
-    return entries.flatMap((entry) => {
+    // A card saved again under its id shows once, where it first appeared.
+    return collapseCardEntries(entries).flatMap((entry) => {
       // Extension-authored content: displayed custom messages (`sendMessage`)
       // and PiChamber cards (`pichamber.card`, or `pichamber.ui` from 1.0.6)
       // surface as extension-role transcript items. Other custom entries are
@@ -2437,6 +2461,8 @@ export function createSessionDaemon({
       // Always sent: an empty list is authoritative (no controls), unlike a
       // missing field.
       extensionControls: extensionSnapshot.controls ?? [],
+      // Live only, never in the session file; empty is authoritative too.
+      extensionPanels: extensionSnapshot.panels ?? [],
       ...(extensionSnapshot.widgets ? { extensionWidgets: extensionSnapshot.widgets } : {}),
       ...(extensionSnapshot.dialogs ? { extensionDialogs: extensionSnapshot.dialogs } : {}),
       ...(extensionSnapshot.title ? { extensionTitle: extensionSnapshot.title } : {}),
@@ -4746,9 +4772,14 @@ export function createSessionDaemon({
         const entry = event.entry;
         if (entry?.type !== 'custom' || !isDisplayedExtensionEntryType(entry.customType)) break;
         if (isRetiredExtensionEntry(entry)) break;
-        const timestamp = Date.parse(entry.timestamp);
+        // A card saved again under its id replaces the one already shown.
+        // Only such a card has an earlier entry to find, so every other
+        // entry skips reading the branch.
+        const branch = cardEntryId(entry) !== undefined ? owningRuntime?.session?.sessionManager?.getBranch?.() : undefined;
+        const anchor = Array.isArray(branch) ? cardEntryAnchor(branch, entry) : entry;
+        const timestamp = Date.parse(anchor.timestamp);
         publish('extension.entry', {
-          id: typeof entry.id === 'string' ? entry.id : `ext-${sessionId}-${sequence + 1}`,
+          id: typeof anchor.id === 'string' ? anchor.id : `ext-${sessionId}-${sequence + 1}`,
           customType: entry.customType,
           ...(entry.data !== undefined ? { data: redactAttachmentValues(entry.data) } : {}),
           createdAt: Number.isFinite(timestamp) ? timestamp : Date.now(),

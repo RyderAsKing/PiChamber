@@ -18,6 +18,7 @@ import { HistoryCommitRow } from './HistoryCommitRow';
 import type { GitLogEntry, CommitFileEntry } from '@/lib/api/types';
 import { assignLanes } from './gitGraph';
 import type { LanedCommit } from './gitGraph';
+import { WorkingMark } from '@/components/ui/WorkingMark';
 
 const LOG_SIZE_OPTIONS = [
   { label: "25 commits", value: 25 },
@@ -141,7 +142,7 @@ export const HistorySection: React.FC<HistorySectionProps> = ({
       >
         {isLogLoading ? (
           <span className="flex items-center gap-1">
-            <Icon name="loader-4" className="size-3 animate-spin" />
+            <WorkingMark size="sm" className="size-3" />
             {"Loading..."}
           </span>
         ) : (

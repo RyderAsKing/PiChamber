@@ -47,6 +47,7 @@ import {
   isStagedStatusFile,
   isWorkingStatusFile as isUnstagedStatusFile,
 } from './git/gitStatusPredicates';
+import { WorkingMark } from '@/components/ui/WorkingMark';
 
 const DiffView = lazyWithChunkRecovery(() => import('./DiffView').then((m) => ({ default: m.DiffView })));
 
@@ -1478,7 +1479,7 @@ export const GitView: React.FC<GitViewProps> = ({
     return (
       <div className="flex h-full items-center justify-center">
         <div className="flex items-center gap-2 text-muted-foreground">
-          <Icon name="loader-4" className="size-4 animate-spin" />
+          <WorkingMark className="size-4" />
           <span className="typography-ui-label">{"Checking repository..."}</span>
         </div>
       </div>

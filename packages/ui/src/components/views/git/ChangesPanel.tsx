@@ -23,6 +23,7 @@ import {
 import type { GitStatus } from '@/lib/api/types';
 import { cn } from '@/lib/utils';
 import { useUIStore } from '@/stores/useUIStore';
+import { WorkingMark } from '@/components/ui/WorkingMark';
 
 export interface ChangesGroupConfig {
   /** Stable id (e.g. 'staged' | 'unstaged'). */
@@ -389,7 +390,7 @@ export const ChangesPanel: React.FC<ChangesPanelProps> = ({
               title={"Revert folder changes"}
             >
               {isDirectoryReverting ? (
-                <Icon name="loader-4" className="size-3.5 animate-spin" />
+                <WorkingMark size="sm" className="size-3.5" />
               ) : (
                 <Icon name="arrow-go-back" className="size-3.5" />
               )}

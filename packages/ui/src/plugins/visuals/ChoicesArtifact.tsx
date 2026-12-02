@@ -18,6 +18,7 @@ import {
 } from './choices';
 import { useAllowNetwork } from './useAllowNetwork';
 import { useNearViewport, usePageDocument } from './frameHooks';
+import { pageHeightKey, rememberPageHeight, rememberedPageHeight } from './frameHeights';
 import { PageFrame, VisualDrawing, VisualExpandDialog, type FrameView } from './VisualFrame';
 
 /**
@@ -51,11 +52,15 @@ function OptionPage({
   const [view, setView] = React.useState<FrameView>('page');
   // Null until the page reports its height.
   const [fitted, setFitted] = React.useState<number | null>(null);
-  const height = fitted ?? PLACEHOLDER_HEIGHT;
+  // Until then, the height the page had last time it was shown.
+  const heightKey = React.useMemo(() => pageHeightKey(option.html), [option.html]);
+  const height = fitted ?? rememberedPageHeight(heightKey) ?? PLACEHOLDER_HEIGHT;
   const name = optionName(option);
   const handleHeight = React.useCallback((next: number) => {
-    setFitted(clamp(next, MIN_PAGE_HEIGHT, MAX_PAGE_HEIGHT));
-  }, []);
+    const clamped = clamp(next, MIN_PAGE_HEIGHT, MAX_PAGE_HEIGHT);
+    rememberPageHeight(heightKey, clamped);
+    setFitted(clamped);
+  }, [heightKey]);
 
   return (
     <div ref={hostRef} style={{ height }} data-choice-page={fitted === null ? 'loading' : 'fitted'}>

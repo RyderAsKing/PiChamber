@@ -279,6 +279,17 @@ export const usePluginsStore = create<PluginsStore>()((set, get) => ({
 
 const EMPTY_PLUGINS: PiPluginView[] = [];
 
+/**
+ * The UI ids (`contributes.ui`) of the plugins that are on, for a directory
+ * (or the global list), joined by newlines so equality is exact. Empty before
+ * the first read: until then no plugin counts as on.
+ */
+export const selectOnPluginUis = (directory?: string | null) => (state: PluginsStore): string => (
+  (state.entries[keyFor(directory)]?.plugins ?? state.entries['']?.plugins ?? EMPTY_PLUGINS)
+    .flatMap((plugin) => (plugin.enabled && plugin.contributes.ui ? [plugin.contributes.ui] : []))
+    .join('\n')
+);
+
 /** Plugins for a directory, or `[]` before the first read. */
 export const selectPlugins = (directory?: string | null) => (state: PluginsStore): PiPluginView[] => (
   state.entries[keyFor(directory)]?.plugins ?? EMPTY_PLUGINS

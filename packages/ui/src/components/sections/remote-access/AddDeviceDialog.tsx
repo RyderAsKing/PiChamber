@@ -10,6 +10,7 @@ import {
 import { Icon } from '@/components/icon/Icon';
 import { cn } from '@/lib/utils';
 import type { AddDeviceApi } from './useAddDeviceState';
+import { WorkingMark } from '@/components/ui/WorkingMark';
 
 export interface AddDeviceDialogProps {
   addDevice: AddDeviceApi;
@@ -85,7 +86,7 @@ export const AddDeviceDialogBody: React.FC<{ addDevice: AddDeviceApi; isDesktop:
           </div>
         ) : creating && !pairingUrl ? (
           <div className="flex items-center gap-2 py-6 typography-ui text-muted-foreground" role="status">
-            <Icon name="loader-4" className="h-4 w-4 animate-spin" aria-hidden />
+            <WorkingMark className="h-4 w-4" />
             {'Creating secure code…'}
           </div>
         ) : (

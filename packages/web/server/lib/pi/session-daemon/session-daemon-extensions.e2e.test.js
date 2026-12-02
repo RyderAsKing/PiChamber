@@ -32,6 +32,13 @@ export default function (pi) {
       pi.unregisterProvider("not-registered");
     },
   });
+  pi.registerCommand("demo-job", {
+    description: "Show a card, then update it in place",
+    handler: async (_args, ctx) => {
+      await globalThis.pichamber.card(ctx, { id: "job", title: "Job", component: "markdown", props: { body: "Started" } });
+      await globalThis.pichamber.card(ctx, { id: "job", title: "Job", component: "markdown", props: { body: "Done" } });
+    },
+  });
   pi.registerCommand("demo-reload", {
     description: "Reload extension resources",
     handler: async (_args, ctx) => {
@@ -196,6 +203,17 @@ describe('pi extensions end-to-end through the real SDK', () => {
     const opened = await client.request('sessions.open', { sessionId: created.result.session.id });
     const extensionItems = opened.result.messages.filter((item) => item.message.role === 'extension');
     expect(extensionItems.map((item) => item.message.customType).sort()).toEqual(['demo-note', 'pichamber.card', 'pichamber.card']);
+
+    // A card saved again under its id updates the one already shown.
+    const jobStarted = client.next((message) => message.event === 'extension.entry' && message.payload.data?.props?.body === 'Started');
+    const jobDone = client.next((message) => message.event === 'extension.entry' && message.payload.data?.props?.body === 'Done');
+    await client.request('sessions.prompt', { sessionId: created.result.session.id, text: '/demo-job' });
+    const [started, done] = await Promise.all([jobStarted, jobDone]);
+    expect(done.payload).toMatchObject({ id: started.payload.id, createdAt: started.payload.createdAt, data: { id: 'job' } });
+    const reopened = await client.request('sessions.open', { sessionId: created.result.session.id });
+    const jobCards = reopened.result.messages.filter((item) => item.message.data?.id === 'job');
+    expect(jobCards).toHaveLength(1);
+    expect(jobCards[0].message).toMatchObject({ id: started.payload.id, data: { props: { body: 'Done' } } });
 
     const sessionUpdated = client.next((message) => message.event === 'session.updated' && message.payload?.title === 'Extension-owned title');
     const treeUpdated = client.next((message) => message.event === 'session.tree.updated');

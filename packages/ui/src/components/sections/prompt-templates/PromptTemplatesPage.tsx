@@ -45,6 +45,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
+import { WorkingMark } from '@/components/ui/WorkingMark';
 
 const updatePinnedPromptReference = async ({
   previousName,
@@ -731,7 +732,7 @@ export const PromptTemplatesPage: React.FC = () => {
               aria-label="Refresh prompt templates"
               title="Refresh prompt templates"
             >
-              <Icon name="refresh" className={cn("size-4", refreshing && "animate-spin")} />
+              {refreshing ? <WorkingMark className="size-4" /> : <Icon name="refresh" className="size-4" />}
             </Button>
           </div>
         }
@@ -785,7 +786,7 @@ export const PromptTemplatesPage: React.FC = () => {
             aria-label="Refresh prompt templates"
             title="Refresh prompt templates"
           >
-            <Icon name="refresh" className={cn("size-4", refreshing && "animate-spin")} />
+            {refreshing ? <WorkingMark className="size-4" /> : <Icon name="refresh" className="size-4" />}
           </Button>
           <Button variant="outline" size="sm" onClick={() => void handleCreateNew()}>
             <Icon name="add" className="size-4" />

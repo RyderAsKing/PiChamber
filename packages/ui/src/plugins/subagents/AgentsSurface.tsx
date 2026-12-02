@@ -1,10 +1,11 @@
 import React from 'react';
 
 import { Icon } from '@/components/icon/Icon';
+import { PanelBackBar } from '@/components/extensions/PanelBackBar';
 import { Button } from '@/components/ui/button';
 import type { PiReducerMessagePart } from '@/lib/pi/reducers/reducerTypes';
 import { usePiSessionSnapshot } from '@/sync/pi-session-context';
-import { parseSubagentDetails, runsFromInput, type SubagentDetails, type SubagentRun } from './details';
+import { isOwnSubagentCall, parseSubagentDetails, type SubagentDetails, type SubagentRun } from './details';
 import { SubagentRunDetail } from './RunDetail';
 import { useSubagentSelection } from './selection';
 import { SUBAGENT_TOOL } from './sessionCalls';
@@ -78,8 +79,9 @@ export function AgentsSurface({ sessionId }: { sessionId: string | null | undefi
 
   const calls = React.useMemo<AgentCall[]>(() => parts.flatMap((part) => {
     const status = callStatus(part.tool?.state);
-    const details = parseSubagentDetails(part.tool?.metadata, status)
-      ?? (status === 'running' ? runsFromInput(part.tool?.input) : null);
+    // Only the plugin's own calls; one with no details yet shows with its first update.
+    if (!isOwnSubagentCall(part.tool?.metadata)) return [];
+    const details = parseSubagentDetails(part.tool?.metadata, status);
     if (!details || details.runs.length === 0) return [];
     return [{ id: part.id, startedAt: part.tool?.startedAt ?? 0, details }];
   }).sort((a, b) => b.startedAt - a.startedAt), [parts]);
@@ -107,13 +109,9 @@ export function AgentsSurface({ sessionId }: { sessionId: string | null | undefi
     const index = selected?.index ?? 0;
     return (
       <div className="@container flex h-full min-h-0 flex-col" data-testid="agents-surface">
-        <nav className="flex h-10 shrink-0 items-center gap-1 border-b border-border/60 px-1.5" aria-label="Sub-agent">
-          <Button variant="ghost" size="xs" className="text-muted-foreground" onClick={() => select(null)}>
-            <Icon name="arrow-left-s" className="size-4" />
-            {'All agents'}
-          </Button>
+        <PanelBackBar label="All agents" onBack={() => select(null)}>
           {runs.length > 1 ? (
-            <div className="ml-auto flex items-center gap-0.5">
+            <>
               <span className="mr-1 typography-micro tabular-nums text-subtle-foreground">{`${index + 1} of ${runs.length}`}</span>
               <Button
                 variant="ghost"
@@ -135,10 +133,10 @@ export function AgentsSurface({ sessionId }: { sessionId: string | null | undefi
               >
                 <Icon name="arrow-down-s" className="size-4" />
               </Button>
-            </div>
+            </>
           ) : null}
-        </nav>
-        <div className="min-h-0 flex-1 overflow-y-auto p-4">
+        </PanelBackBar>
+        <div className="min-h-0 flex-1 overflow-y-auto p-3">
           <SubagentRunDetail run={selectedRun} />
         </div>
       </div>
@@ -148,7 +146,6 @@ export function AgentsSurface({ sessionId }: { sessionId: string | null | undefi
   if (calls.length === 0) {
     return (
       <div className="flex h-full flex-col items-center justify-center gap-1.5 p-6 text-center">
-        <Icon name="robot-2" aria-hidden="true" className="size-6 text-subtle-foreground" />
         <p className="typography-ui-label font-medium text-foreground">{'No sub-agents in this session'}</p>
         <p className="max-w-64 text-balance typography-micro text-muted-foreground">
           {'When the agent hands work to sub-agents, each one shows up here with its steps and answer.'}
@@ -158,9 +155,9 @@ export function AgentsSurface({ sessionId }: { sessionId: string | null | undefi
   }
 
   return (
-    <div className="@container flex h-full min-h-0 flex-col gap-5 overflow-y-auto p-3" data-testid="agents-surface">
+    <div className="@container flex h-full min-h-0 flex-col gap-3 overflow-y-auto p-3" data-testid="agents-surface">
       {active.length > 0 ? (
-        <section className="space-y-2" aria-label="Working">
+        <section className="flex flex-col gap-2" aria-label="Working">
           <ListHeading title="Working" count={active.length} />
           <div className="grid grid-cols-[repeat(auto-fill,minmax(15rem,1fr))] gap-2">
             {active.map((item) => (
@@ -174,9 +171,9 @@ export function AgentsSurface({ sessionId }: { sessionId: string | null | undefi
         </section>
       ) : null}
       {finished.length > 0 ? (
-        <section className="space-y-1" aria-label="Finished">
+        <section className="flex flex-col gap-2" aria-label="Finished">
           <ListHeading title="Finished" count={finished.length} />
-          <ul className="-mx-1.5">
+          <ul className="-mx-2 flex flex-col">
             {finished.map((item) => (
               <li key={item.key}>
                 <SubagentRunRow

@@ -25,6 +25,7 @@ import {
 } from './visualSettingsConstants';
 import { WallpaperSettings } from './WallpaperSettings';
 import { ThemeSwatch } from './ThemeSwatch';
+import { WorkingMark } from '@/components/ui/WorkingMark';
 
 export interface ThemeSectionProps {
   themes: Theme[];
@@ -168,7 +169,7 @@ export const ThemeSection: React.FC<ThemeSectionProps> = ({
               onClick={reload}
               className="typography-settings-link inline-flex items-center gap-1.5 disabled:cursor-not-allowed disabled:opacity-50 disabled:no-underline"
             >
-              <Icon name="restart" className={cn('h-3.5 w-3.5', themesReloading && 'animate-spin')} />
+              {themesReloading ? <WorkingMark size="sm" className="h-3.5 w-3.5" /> : <Icon name="restart" className="h-3.5 w-3.5" />}
               {themesReloading ? 'Reloading themes...' : 'Reload themes'}
             </button>
             <SettingsInfoHint>{'Import custom themes from ~/.config/pichamber/themes/'}</SettingsInfoHint>

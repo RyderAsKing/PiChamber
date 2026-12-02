@@ -11,6 +11,7 @@ import React from 'react';
 import { Icon } from '@/components/icon/Icon';
 import { StopIcon } from '@/components/icons/StopIcon';
 import { cn } from '@/lib/utils';
+import { WorkingMark } from '@/components/ui/WorkingMark';
 
 type ComposerActionButtonsProps = {
     isMobile: boolean;
@@ -80,7 +81,7 @@ export const ComposerActionButtons = React.memo(function ComposerActionButtons(p
             title={isSending ? "Creating session…" : disabledReason || (isShellMode ? "Run command" : undefined)}
         >
             {isSending
-                ? <Icon name="loader-4" className={cn(sendIconSizeClass, 'animate-spin')} />
+                ? <WorkingMark className={sendIconSizeClass} />
                 : isShellMode
                     ? <><Icon name="play" className="size-3.5" />{'Run'}</>
                     : <Icon name="send-plane-2" className={cn(sendIconSizeClass, ready && 'size-3.5')} />}

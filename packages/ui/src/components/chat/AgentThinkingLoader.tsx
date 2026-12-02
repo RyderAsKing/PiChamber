@@ -1,14 +1,11 @@
 import React from 'react';
 import { cn } from '@/lib/utils';
 import { ShimmerGlint } from './ShimmerGlint';
+import { WorkingMark } from '@/components/ui/WorkingMark';
 
 /* ─────────────────────────────────────────────────────────
- * Pixel-grid loader for long-running work (Dots variant).
- *
- * 3x3 chevron wavefront driving right; the 650ms cycle is
- * shorter than the sweep, so two fronts are always in flight.
- * Cells are circular (Dots). Grid animates opacity only
- * (compositor-friendly).
+ * Pixel-grid loader for long-running work: `WorkingMark`
+ * (the app's one working mark).
  *
  * Paired with a shimmering label and a live elapsed timer
  * in mono tabular figures when text is present. Sidebar rows
@@ -21,40 +18,6 @@ import { ShimmerGlint } from './ShimmerGlint';
  * main-chat status line; sidebar indicators render grid-only
  * with no shimmer.
  * ───────────────────────────────────────────────────────── */
-
-const CHEVRON_DELAYS_MS: ReadonlyArray<number> = Array.from({ length: 9 }, (_, i) => {
-  const r = Math.floor(i / 3);
-  const c = i % 3;
-  return (c + Math.abs(r - 1)) * 90;
-});
-
-const GRID_CYCLE_MS = 650;
-
-function LoaderGrid({ compact = false }: { compact?: boolean }) {
-  return (
-    <span
-      aria-hidden="true"
-      className={
-        compact
-          ? "grid shrink-0 grid-cols-[repeat(3,3px)] gap-[1px]"
-          : "grid shrink-0 grid-cols-[repeat(3,4px)] gap-[1.5px]"
-      }
-    >
-      {CHEVRON_DELAYS_MS.map((delay, index) => (
-        <span
-          key={index}
-          className={compact
-            ? "pixel-loader-cell size-[3px] rounded-full bg-current"
-            : "pixel-loader-cell size-[4px] rounded-full bg-current"}
-          style={{
-            opacity: 0.15,
-            animation: `pixel-on ${GRID_CYCLE_MS}ms ease-in-out ${delay}ms infinite`,
-          }}
-        />
-      ))}
-    </span>
-  );
-}
 
 function useElapsed(enabled: boolean, startedAt?: number | null): string | null {
   const [tick, setTick] = React.useState(0);
@@ -146,7 +109,7 @@ export const AgentThinkingLoader: React.FC<AgentThinkingLoaderProps> = ({
         role="status"
         aria-live="polite"
       >
-        <LoaderGrid compact={!hasText} />
+        <WorkingMark size={hasText ? 'md' : 'sm'} />
         {labelEl}
         {elapsedEl}
       </span>
@@ -163,7 +126,7 @@ export const AgentThinkingLoader: React.FC<AgentThinkingLoaderProps> = ({
         role="status"
         aria-live="polite"
       >
-        <LoaderGrid compact={!hasText} />
+        <WorkingMark size={hasText ? 'md' : 'sm'} />
         {labelEl}
         {elapsedEl}
       </div>
@@ -176,7 +139,7 @@ export const AgentThinkingLoader: React.FC<AgentThinkingLoaderProps> = ({
       role="status"
       aria-live="polite"
     >
-      <LoaderGrid compact={!hasText} />
+      <WorkingMark size={hasText ? 'md' : 'sm'} />
       {labelEl}
       {elapsedEl}
     </span>

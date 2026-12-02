@@ -22,6 +22,7 @@ import {
   usePreviewOverlayState,
   usePreviewViewport,
 } from './previewDialogHelpers';
+import { WorkingMark } from '@/components/ui/WorkingMark';
 
 export const MermaidPreviewDialog: React.FC<{
   popup: ToolPopupContent;
@@ -329,7 +330,7 @@ export const MermaidPreviewDialog: React.FC<{
             <div className="h-full overflow-hidden">
               {status === 'loading' && (
                 <div className="h-full min-h-28 flex items-center justify-center gap-2 text-muted-foreground typography-meta">
-                  <Icon name="loader-4" className="h-4 w-4 animate-spin" />
+                  <WorkingMark className="h-4 w-4" />
                   <span>{'Loading diagram...'}</span>
                 </div>
               )}

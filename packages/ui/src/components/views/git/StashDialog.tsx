@@ -11,6 +11,7 @@ import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
 import { toast } from '@/components/ui';
 import { Icon } from "@/components/icon/Icon";
+import { WorkingMark } from '@/components/ui/WorkingMark';
 
 interface StashDialogProps {
   open: boolean;
@@ -114,7 +115,7 @@ export const StashDialog: React.FC<StashDialogProps> = ({
           >
             {isProcessing ? (
               <>
-                <Icon name="loader-4" className="size-4 animate-spin" />
+                <WorkingMark className="size-4" />
                 {"Processing..."}
               </>
             ) : (

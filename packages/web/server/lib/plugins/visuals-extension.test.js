@@ -44,7 +44,7 @@ describe('Visuals render_html', () => {
   it('returns a short line and the page in details', async () => {
     await expect(renderHtml({ title: ' Sales ', html: '<p>x</p>', height: 300 })).resolves.toEqual({
       content: [{ type: 'text', text: 'Rendered "Sales".' }],
-      details: { title: 'Sales', html: '<p>x</p>', height: 300 },
+      details: { pichamberPlugin: 'visuals', title: 'Sales', html: '<p>x</p>', height: 300 },
     });
     await expect(renderHtml({ title: 'No height', html: '<p>x</p>' })).resolves.toMatchObject({ details: { title: 'No height', html: '<p>x</p>' } });
     expect((await renderHtml({ title: 'No height', html: '<p>x</p>' })).details).not.toHaveProperty('height');
@@ -140,6 +140,7 @@ describe('Visuals extension', () => {
     }]);
     expect(result.content).toEqual([{ type: 'text', text: 'The user chose B: "Tall". Their note: "darker header"' }]);
     expect(result.details).toEqual({
+      pichamberPlugin: 'visuals',
       title: 'Which header?',
       options: [
         { id: 'a', label: 'Compact', description: 'One row', html: '<p>a</p>' },
@@ -227,13 +228,13 @@ describe('Visuals render_choices', () => {
     const choices = await renderChoices({ title: 'Which?', options: two });
     expect(choiceResult(choices, { asked: true, id: 'a' })).toEqual({
       content: [{ type: 'text', text: 'The user chose A: "One".' }],
-      details: { ...choices, answer: { id: 'a' } },
+      details: { ...choices, pichamberPlugin: 'visuals', answer: { id: 'a' } },
     });
     const closed = choiceResult(choices, { asked: true });
     expect(closed.content[0].text).toMatch(/^The user closed the question without choosing\./);
-    expect(closed.details).toEqual({ ...choices, answer: null });
+    expect(closed.details).toEqual({ ...choices, pichamberPlugin: 'visuals', answer: null });
     const unasked = choiceResult(choices, { asked: false });
     expect(unasked.content[0].text).toMatch(/cannot ask for a choice/);
-    expect(unasked.details).toEqual(choices);
+    expect(unasked.details).toEqual({ ...choices, pichamberPlugin: 'visuals' });
   });
 });

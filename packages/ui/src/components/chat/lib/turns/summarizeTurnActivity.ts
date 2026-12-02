@@ -1,6 +1,7 @@
 import type { ToolPart } from '@/lib/chat/types';
 import { normalizeToolName } from '../../message/parts/toolRenderUtils';
 import { getPrimaryToolPath } from '../../message/parts/toolDiffUtils';
+import { subagentLaunchCount } from '@/lib/chat/subagentCall';
 import type { TurnActivityRecord } from './types';
 
 export interface TurnActivitySummary {
@@ -11,6 +12,7 @@ export interface TurnActivitySummary {
     commands: number;
     searches: number;
     fetches: number;
+    /** Children started; a `subagent` call that starts none (guide, list, status) or fails is another tool. */
     subagents: number;
     /** Tools outside the named kinds (extension, MCP, plan, question, todo). */
     otherTools: number;
@@ -28,7 +30,6 @@ const SEARCH_TOOLS = new Set([
     'websearch', 'web-search', 'search_web',
 ]);
 const FETCH_TOOLS = new Set(['fetch', 'webfetch', 'curl', 'wget']);
-const SUBAGENT_TOOLS = new Set(['task', 'subagent']);
 const FAILED_STATUSES = new Set(['error', 'failed', 'timeout']);
 
 const asRecord = (value: unknown): Record<string, unknown> | undefined => (
@@ -88,8 +89,12 @@ export function summarizeTurnActivity(activityParts: readonly TurnActivityRecord
             summary.searches += 1;
         } else if (FETCH_TOOLS.has(name)) {
             summary.fetches += 1;
-        } else if (SUBAGENT_TOOLS.has(name)) {
+        } else if (name === 'task') {
             summary.subagents += 1;
+        } else if (name === 'subagent') {
+            const started = FAILED_STATUSES.has(status) ? 0 : subagentLaunchCount(input);
+            if (started > 0) summary.subagents += started;
+            else summary.otherTools += 1;
         } else {
             summary.otherTools += 1;
         }

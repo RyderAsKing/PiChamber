@@ -18,6 +18,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip
 import { Icon } from "@/components/icon/Icon";
 import { MiddleTruncate } from '@/components/ui/MiddleTruncate';
 import type { GitRemote } from '@/lib/api/types';
+import { WorkingMark } from '@/components/ui/WorkingMark';
 
 interface BranchInfo {
   ahead?: number;
@@ -224,7 +225,7 @@ export const BranchSelector: React.FC<BranchSelectorProps> = ({
                       >
                         <span className="typography-ui-label text-foreground">
                           {isCreating ? (
-                            <Icon name="loader-4" className="inline size-3 mr-1.5 animate-spin" />
+                            <WorkingMark size="sm" className="size-3 mr-1.5 align-middle" />
                           ) : null}
                           {remote.name}
                         </span>
@@ -267,7 +268,7 @@ export const BranchSelector: React.FC<BranchSelectorProps> = ({
                     className="shrink-0 text-muted-foreground hover:text-foreground disabled:opacity-50"
                   >
                     {isCreating ? (
-                      <Icon name="loader-4" className="size-4 animate-spin" />
+                      <WorkingMark className="size-4" />
                     ) : (
                       <Icon name="add" className="size-4" />
                     )}

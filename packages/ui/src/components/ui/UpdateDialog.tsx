@@ -18,6 +18,7 @@ import {
   waitForUpdateJob,
   type WebUpdateState,
 } from './web-update';
+import { WorkingMark } from '@/components/ui/WorkingMark';
 
 interface UpdateDialogProps {
   open: boolean;
@@ -316,7 +317,7 @@ export const UpdateDialog: React.FC<UpdateDialogProps> = ({
           {isWebRuntime && isWebUpdating && (
             <div className="rounded-lg bg-[var(--surface-elevated)]/30 p-5 border border-[var(--surface-subtle)]">
               <div className="flex items-center gap-3">
-                <Icon name="loader" className="h-5 w-5 animate-spin text-[var(--primary-base)]" />
+                <WorkingMark className="h-5 w-5 text-[var(--primary-base)]" />
                 <div className="typography-ui-label text-foreground">
                   {webUpdateState === 'updating' && "Installing update..."}
                   {webUpdateState === 'restarting' && "Server restarting..."}
@@ -464,7 +465,7 @@ export const UpdateDialog: React.FC<UpdateDialogProps> = ({
 
             {!isWebRuntime && !isMobileRuntime && downloading && (
               <Button disabled>
-                <Icon name="loader" className="h-4 w-4 animate-spin" />
+                <WorkingMark className="h-4 w-4" />
                 {"Downloading..."}
               </Button>
             )}
@@ -499,7 +500,7 @@ export const UpdateDialog: React.FC<UpdateDialogProps> = ({
 
             {isWebRuntime && isWebUpdating && (
               <Button disabled>
-                <Icon name="loader" className="h-4 w-4 animate-spin" />
+                <WorkingMark className="h-4 w-4" />
                 {"Updating..."}
               </Button>
             )}

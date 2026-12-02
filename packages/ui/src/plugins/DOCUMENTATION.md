@@ -262,13 +262,83 @@ Native plugins add to slots; none replaces a built-in control.
 
 | Slot | Where | Defined by |
 |---|---|---|
-| `composer.toggles` | `components/chat/composer/ui/ComposerPluginToggles.tsx`. Desktop (stacked footer, not the mini-chat pill): a borderless pill per toggle after the model controls (a tinted fill when on, plain text when off, spaced like the model controls), icons only when the footer is narrow. Phones: one sliders button beside Send (the same whatever is on, plus a dot while the session differs from the defaults), opening a sheet with a switch per toggle that says it changes this session only; the model controls then shrink to fit (`useHasComposerToggles` turns off `keepLabels`) | Manifest `contributes.controls` (kind `toggle`), each bound to one boolean state value (`composerToggles.ts` lists them). Changes the open session (or draft) only; the tooltip and sheet name the default when it differs. Optional: a plugin whose tool belongs in every session (Visuals) declares none. Drawn by the host; shown only while the plugin is on. The same slot then draws the open session's Pi extension controls (`extensionControls.ts`; declared with `pichamber.control(ctx, ...)`, see the session daemon's `extension-controls.js`): a toggle pill like a plugin toggle, a cycle pill showing its option and moving to the next on click, an action pill; on phones, sheet rows (a switch, chips for every option, a Run button). A click shows its value until the extension reports it (or 8 seconds pass) and runs the extension's command through `piClient.runExtensionControl`. A new-session draft gets its own (see Draft sessions below). Desktop pills draw an icon only for names `icons.ts` knows, never a fallback; sheet rows are text only, plugin rows included, so they line up |
-| `turn.artifacts` | `components/chat/components/TurnPluginArtifacts.tsx`, between a turn's activity rail and its reply, so it stays visible when the rail collapses | `NativePluginUi.turnArtifacts` in `registry.ts`, keyed by tool name, loaded lazily |
-| `rail.surface` | A context panel surface (`lib/surfaces/registry.ts`, `ContextPanel.tsx`) | One per native plugin that needs it; desktop only |
+| `composer.toggles` | `components/chat/composer/ui/ComposerPluginToggles.tsx`. Desktop (stacked footer, not the mini-chat pill): a borderless pill per toggle after the model controls (a tinted fill when on, plain text when off, spaced like the model controls), icons only when the footer is narrow. Phones: one sliders button beside Send (the same whatever is on, plus a dot while the session differs from the defaults), opening a sheet with a switch per toggle that says it changes this session only; the model controls then shrink to fit (`useHasComposerToggles` turns off `keepLabels`) | Manifest `contributes.controls` (kind `toggle`), each bound to one boolean state value (`composerToggles.ts` lists them). Changes the open session (or draft) only; the tooltip and sheet name the default when it differs. Optional: a plugin whose tool belongs in every session (Visuals) declares none. Drawn by the host; shown only while the plugin is on. The same slot then draws the open session's Pi extension controls (`extensionControls.ts`; declared with `pichamber.control(ctx, ...)`, see the session daemon's `extension-controls.js`): a toggle pill like a plugin toggle, a cycle pill showing its option and moving to the next on click, an action pill. A menu, and a cycle with more than 3 options (`controlOpensList`), open a dropdown instead (the menu's items with separators and disabled ones; the cycle's options with the current one checked), and only those pills show a chevron. On phones, sheet rows (a switch, chips for every option, a Run button, a menu's items as rows with their descriptions). An action or menu has no value (`controlHasValue`): a menu click sends the item id. A click shows its value until the extension reports it (or 8 seconds pass) and runs the extension's command through `piClient.runExtensionControl`. A new-session draft gets its own (see Draft sessions below). Desktop pills draw an icon only for names `icons.ts` knows, never a fallback; sheet rows are text only, plugin rows included, so they line up |
+| `turn.artifacts` | `components/chat/components/TurnPluginArtifacts.tsx`, between a turn's activity rail and its reply, so it stays visible when the rail collapses. In a turn with artifacts, the agent's text between tool calls is drawn there too, in order with them, and the rail lists only the calls (`useTurnArtifacts` decides) | `NativePluginUi.turnArtifacts` in `registry.ts`, keyed by tool name, loaded lazily. The same slot draws extension tool views (below) |
+| `rail.panel` | A rail item after the built-in surfaces, opening an `extension-panel` tab (`lib/surfaces/panels.ts`, see `lib/surfaces/DOCUMENTATION.md`) | `NativePluginUi.panels`: id, title, icon, description, `hasContent(session)`, a lazily loaded component; rail id `plugin:<plugin id>/<panel id>`. Extension panels (`pichamber.panel`) take the same path; desktop and hosted mobile |
 | `settings` | Settings → Extensions & Plugins, the Native plugins section (`components/sections/plugins/PluginsPage.tsx`): a list with a switch per plugin (All/On/Off filters), and a page per plugin with what it adds to the agent, what it adds to PiChamber, its options, and About | Manifest `stateSchema` and `contributes.settings` (field order); `NativePluginUi.features` for the "In PiChamber" lines |
 
-Turn artifacts draw any finished call whose details have the plugin's shape,
-also after the plugin was turned off: the result is part of the session.
+A native plugin's UI draws only the calls its own plugin made
+(`ownership.ts`). Bundled plugins stamp every result and partial update with
+`details.pichamberPlugin` (their `pichamber.ui` id); a stamped call draws
+whether the plugin is on or off, since the result is part of the session.
+Results from before the stamp draw when their details have exactly the
+plugin's old keys (`NativePluginUi.isLegacyResult`). A call still running
+with no details yet draws only while the plugin is on (`selectOnPluginUis`;
+no plugin counts as on before the first read). Anything else, including
+another extension's tool of the same name with the plugin on, is left to
+that extension's own tool view (`details.pichamber.view`) or the plain tool
+row. The Agents panel follows the same rule, counting a call once its first
+update arrives.
+
+### Extension tool views
+
+Any tool's result `details` (and its partial `onUpdate` details) may carry
+`details.pichamber = { view: { title?, meta?, blocks }, open?: { panel, item? } }`
+(`parseExtensionToolView` in `lib/pi/extension-blocks.ts`). Details are saved
+in the session file, so this shape is read for as long as old sessions are;
+`open` is the same target card and panel actions use, and sidebar marks will.
+`TurnPluginArtifacts` then draws `components/extensions/ExtensionToolView.tsx`
+in the same slot, live while the call runs and from the saved details after
+a reload, in place of a native plugin's component for that tool: a user's
+own extension can take over a tool a bundled plugin also draws. While the
+session has the `open` panel, the header has "Open in panel" and each row
+opens the panel at that row (desktop: an `extension-panel` tab; phones: a
+sheet); without it, the view draws with no links. Blocks are the shared
+vocabulary in `lib/pi/extension-blocks.ts` (the card components, `section`,
+`items`, `actions`), drawn by `components/extensions/ExtensionBlocks.tsx`,
+which cards and panels use too. A component this build does not know draws
+one "Needs a newer PiChamber" line.
+
+The daemon never sees tool views, so the browser is their only check: a
+`view` of blocks over 64 KB as JSON (a page, 256 KB), or with nothing it can
+draw, is ignored and the call keeps its usual rendering
+(`hasExtensionToolView` runs the same cached parse); an invalid row or
+action is dropped without an error. A view's buttons are as trustworthy as
+the tool that wrote the details, and still run only commands the session's
+extensions register.
+
+A view (`view: { html, data? }`) or panel (`body: { html, data? }`) may be
+the extension's own page instead of blocks.
+`components/extensions/ExtensionFrame.tsx` draws it in the Visuals sandbox
+(`visuals/document.ts` with its `extension` option; network always off),
+growing to fit in the chat and filling a panel. In the chat the frame opens
+at the height the same HTML last reported (`visuals/frameHeights.ts`, the 200
+most recent pages, keyed by length and hash), so a remounted row does not
+grow and shift the transcript; `VisualFrame` and `ChoicesArtifact` use the
+same cache. Extension pages also get the page parts in
+`visuals/pageParts.ts`: `<pc-row>`, `<pc-status>` and `<pc-markdown>`
+(Markdown parsed by a self-contained function and built with DOM calls
+only; links only for http(s) and mailto). A panel page with an open row
+gets the host's Back bar above the frame, which clears the row, and the
+panel badge is hidden meanwhile. The page gets
+`window.pichamber`: `data` and `item` seeded into the document when it is
+built, so the page has them as its scripts run, then `data`, `item` and
+`result` messages through the outer frame (its relay forwards the app's
+messages in only for extension pages); the document is rebuilt only for new
+HTML or a theme change, so new data never reloads the page. The page's `run`
+and `open-panel` messages count only right after a click in it (the frame
+focused and the browser still counting a click in the page as a user action,
+at most every 250 ms, the `canOpenLink` gate links use). The outer frame's
+relay marks every message it forwards with its own
+`navigator.userActivation.isActive` (`VISUAL_ACTIVE_KEY`, read with
+`pageUserActive`): a click or key press elsewhere in PiChamber activates the
+app's document but not the page's frames, and a page can take focus without
+a click, so the app's own activation is never used. A browser without
+`userActivation` opens links as before and runs nothing for a page. `run`
+goes through
+`runSessionCommand` like a card button, and the page's promise settles from
+the answer; `open` opens only panels the session has running, and in a panel
+on that panel it sets the open row, which the page reads as `item`.
 
 ### Questions
 
@@ -323,7 +393,10 @@ names a manifest may use and falls back to `puzzle` for any other.
   series, the rest for more series), `--pc-shade-1` to `--pc-shade-4`
   (shades of `--pc-c1` mixed toward the background, strongest first, for
   ordered values), and
-  `--pc-good`/`--pc-warn`/`--pc-bad` (status colours). The defaults put the
+  `--pc-good`/`--pc-warn`/`--pc-bad` (status colours). Every page also gets
+  the standard MCP Apps names (`--color-background-primary`,
+  `--color-text-secondary`, `--font-sans`, `--border-radius-md`, …) mapped
+  onto these (`STANDARD_THEME_ALIASES`). The defaults put the
   page on the chat background with an 8 px gutter on `html` (room for focus
   rings and shadows; scrollbar hidden), style body text, headings (16 px at
   most), tables, buttons, inputs, and code, and give `svg` a 12 px size and
@@ -346,7 +419,9 @@ names a manifest may use and falls back to `puzzle` for any other.
   until the page reports. It mounts when it nears the viewport. More (Copy HTML, Download page) and Expand sit at its top right,
   shown on hover or focus; on touch screens they sit in a row under the page
   so they never cover it. Expand opens a
-  full-window dialog with the Page/Code switch, Copy, and Download. While
+  full-window dialog with the Page/Code switch, Copy, and Download; Code
+  shows the HTML as written in the Files panel's code view (highlighted,
+  line numbers, long lines wrapped). While
   the call streams, `PageDrawing` shows one muted line with the title and
   the page's size. `render_choices` keeps its framed look and
   `VisualDrawing` placeholder.
@@ -375,21 +450,29 @@ names a manifest may use and falls back to `puzzle` for any other.
 
 ### Sub-agents (`subagents/`)
 
-- `details.ts` reads `subagent` details from the bundled plugin (compact
-  `status`/`activity`/`output` per run) and from Pi's own `subagent` example
-  (full `messages` per run), so a user's own `subagent` extension still draws.
-- `SubagentRuns.tsx` draws a run as a card (`SubagentRunCard`): the model's
-  provider logo (`SubagentAvatar`, robot mark when unknown), step, agent,
-  task, status, and the current tool or usage. `SubagentRunRow` is a
-  finished run on one line (status mark, agent, task, time). `model.ts`
-  turns the run's `provider/model` into the configured display name.
+- `details.ts` reads the plugin's `subagent` details (compact
+  `status`/`activity`/`output` per run) and says whether a call is the
+  plugin's (`isOwnSubagentCall`). Pi's `subagent` example and packages such
+  as pi-subagents register a tool by the same name; their calls are not read
+  here.
+- `runItem.ts` turns a run into an extension item, and `SubagentRuns.tsx`
+  draws it with the same card and row as an extension's items
+  (`components/extensions/ExtensionItems.tsx`), so the plugin's runs and an
+  extension's look alike: the provider's logo (no tile when the model is
+  unknown), step, agent, task, status (the working mark and a shimmering
+  word while running), and the current tool or usage. `SubagentRunRow` is a
+  finished run on one line with its time. `model.ts` turns the run's
+  `provider/model` into the configured display name.
 - `SubagentsArtifact.tsx` shows the call's cards in a grid, live from the
   tool's partial updates. A card opens that run on its own: on desktop it
-  sets `selection.ts` (`{ callId, index }`) and opens the Agents panel; on
-  phones it opens a sheet.
+  sets `selection.ts` (`{ callId, index }`) and opens the Agents panel
+  (`openContextRailPanel` on `plugin:subagents/agents`); on phones it opens a
+  sheet.
 - `RunDetail.tsx` (`SubagentRunDetail`) is one run on its own: model, usage,
-  task, steps, error, and answer.
-- `AgentsSurface.tsx` is the Agents rail surface (availability `agents`).
+  task, steps, error, and answer, under the header an extension panel's row
+  gets (`ItemDetailHeader`) and the shared back bar (`PanelBackBar`).
+- `AgentsSurface.tsx` is the Agents panel, the plugin's one `panels` entry
+  (rail id `plugin:subagents/agents`).
   Its list has two parts: Working, the runs that are `running` or `queued`
   now, as live cards; and Finished, every other run as a row, newest call
   first. A run moves from the first to the second when it ends. Either opens
@@ -397,17 +480,17 @@ names a manifest may use and falls back to `puzzle` for any other.
   It selects only `subagent` tool parts from the session reducer by identity,
   so other streaming activity does not re-render it. The artifact's "Open in
   panel" action opens the list.
-- `sessionCalls.ts` (`sessionHasSubagentCall`) tells the rail and the
-  surface-switch shortcut whether the session has a `subagent` call, which
-  puts Agents on the rail without opening it. It scans the session's parts
-  once per `toolsByCallId` map, which the reducer replaces only when a tool
-  call is added or the session is hydrated or paged, so text and tool
-  updates cost a lookup.
+- `sessionCalls.ts` (`sessionHasSubagentCall`) is the panel's `hasContent`:
+  whether the session has a `subagent` call the plugin made, which puts
+  Agents on the rail without opening it. It finds the session's `subagent`
+  parts once per `toolsByCallId` map, which the reducer replaces only when a
+  tool call is added or the session is hydrated or paged, then reads whose
+  each is on every ask, since a call's details arrive after it starts.
 
 ## Runtimes
 
 Web and Electron get every slot. Hosted mobile and the Capacitor app get
-Settings, composer toggles (one button and a sheet), and turn artifacts; rail surfaces are desktop only. All runtimes reach the connected
+Settings, composer toggles (one button and a sheet), and turn artifacts; rail surfaces and panels are desktop and hosted mobile only, and the Capacitor app opens an extension panel as a sheet. All runtimes reach the connected
 server through `piClient`.
 
 ## Adding a native plugin UI

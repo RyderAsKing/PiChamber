@@ -15,7 +15,8 @@ import {
   getEffectiveShortcutPrefix,
   normalizeCombo,
 } from '@/lib/shortcuts';
-import { getVisibleContextRailSurfaces } from '@/lib/surfaces/registry';
+import { getContextRailItems } from '@/lib/surfaces/registry';
+import { selectRailPanels, showingRailPanel } from '@/components/extensions/railPanels';
 import { useGitHubScopeStore } from '@/stores/useGitHubScopeStore';
 import { useDirectoryStore } from '@/stores/useDirectoryStore';
 import { useProjectsStore } from '@/stores/useProjectsStore';
@@ -26,7 +27,6 @@ import { addSelectionToChat } from '@/lib/addSelectionToChat';
 import { cycleDraftFolder, cycleSessionFolder } from '@/lib/folderCycle';
 import { hasOpenDropdown } from './keyboard-shortcut-dom';
 import { getPiSessionStore } from '@/apps/pi-session-store';
-import { sessionHasSubagentCall } from '@/plugins/subagents/sessionCalls';
 import { triggerPromptText } from '@/lib/pi/command-triggers';
 import { focusChatInput } from '@/components/chat/composer/editor/dom';
 import type { CommandTrigger } from '@/lib/pi/command-triggers';
@@ -402,20 +402,26 @@ export const useKeyboardShortcuts = () => {
         const railSession = currentSessionId
           ? getPiSessionStore().getState().reducer.bySession.get(currentSessionId)
           : undefined;
-        const visibleSurfaces = getVisibleContextRailSurfaces({
+        const railTabs = panelState?.tabs ?? [];
+        const railPanels = selectRailPanels(railSession, state.contextRailOrder, state.contextRailHidden, showingRailPanel(panelState));
+        const railItems = getContextRailItems({
           railOrder: state.contextRailOrder,
           screenWidth: window.innerWidth,
-          tabs: panelState?.tabs ?? [],
+          tabs: railTabs,
           githubScope,
-          hasExtensionContent: Boolean(railSession?.extensionWidgets.size),
-          hasAgentContent: sessionHasSubagentCall(railSession),
+          hasExtensionContent: Boolean(railSession?.extensionWidgets.size) || railPanels.overflow.length > 0,
+          panels: railPanels.rail,
         });
-        const target = visibleSurfaces[switchSurfaceDigit - 1];
+        const target = railItems[switchSurfaceDigit - 1];
         if (!target) {
           return;
         }
         e.preventDefault();
-        state.openContextSurface(directory, target.mode);
+        if (target.kind === 'panel') {
+          state.openContextRailPanel(directory, target.panel.railId, target.panel.label);
+        } else {
+          state.openContextSurface(directory, target.surface.mode);
+        }
         return;
       }
 

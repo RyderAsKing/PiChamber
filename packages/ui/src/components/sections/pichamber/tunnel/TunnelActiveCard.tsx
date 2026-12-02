@@ -3,6 +3,7 @@ import React from 'react';
 import { Icon } from '@/components/icon/Icon';
 import { Button } from '@/components/ui/button';
 import type { TunnelInfo, TunnelMode } from './tunnelTypes';
+import { WorkingMark } from '@/components/ui/WorkingMark';
 
 export interface TunnelActiveCardProps {
   tunnelInfo: TunnelInfo;
@@ -125,7 +126,7 @@ export const TunnelActiveCard: React.FC<TunnelActiveCardProps> = ({
           >
             {stopping ? (
               <>
-                <Icon name="loader-4" className="size-3.5 animate-spin" />{' '}
+                <WorkingMark size="sm" className="size-3.5" />{' '}
                 {'Stopping...'}
               </>
             ) : (

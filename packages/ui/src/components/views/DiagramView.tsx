@@ -11,6 +11,7 @@ import {
   type FileSaveConflictDetails,
 } from '@/components/views/files/FileSaveConflictDialog';
 import { Icon } from '@/components/icon/Icon';
+import { WorkingMark } from '@/components/ui/WorkingMark';
 
 type DiagramSaveConflict = FileSaveConflictDetails & {
   /** Runtime that owned the failed save; reload/overwrite must not run against a new runtime. */
@@ -346,7 +347,7 @@ export function DiagramView() {
   if (loading) {
     return (
       <div className="flex h-full items-center justify-center p-3">
-        <Icon name="loader-4" className="size-4 animate-spin" />
+        <WorkingMark className="size-4" />
       </div>
     );
   }

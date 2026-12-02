@@ -43,6 +43,21 @@ describe('summarizeTurnActivity', () => {
         expect(formatTurnActivityClauses(summary)).toEqual(['2 files read', '2 files edited']);
     });
 
+    test('counts the children a subagent call starts, not its guide, list or failed calls', () => {
+        const summary = summarizeTurnActivity([
+            tool('subagent', { action: 'guide', options: { topic: 'workflows' } }),
+            tool('subagent', { action: 'list' }),
+            tool('subagent', { cwd: '/repo', workflow: true }, 'error'),
+            tool('subagent', { agent: 'scout', task: 'Map the repo' }),
+            tool('subagent', { tasks: [{ agent: 'a', task: 'x' }, { agent: 'b', task: 'y' }] }),
+        ]);
+
+        expect(summary.subagents).toBe(3);
+        expect(summary.otherTools).toBe(3);
+        expect(summary.failed).toBe(1);
+        expect(formatTurnActivityClauses(summary)).toEqual(['3 sub-agents', '3 other tools']);
+    });
+
     test('names commands, searches, fetches, sub-agents and other tools in reading order', () => {
         const summary = summarizeTurnActivity([
             tool('bash', { command: 'bun test' }),

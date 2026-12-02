@@ -17,7 +17,7 @@
  * The shapes are consumed directly by the Pi bootstrap and event reducers.
  */
 
-import type { PiComposerControl, PiToolRender } from './protocol';
+import type { PiComposerControl, PiExtensionPanelPayload, PiToolRender } from './protocol';
 
 /**
  * Stable Pi session identity. Pi persists a unique `sessionId` per agent
@@ -332,6 +332,8 @@ export interface PiSessionSnapshot {
   extensionStatuses?: Array<{ key: string; text: string }>;
   /** Composer controls extensions declared, at snapshot time. */
   extensionControls?: PiComposerControl[];
+  /** Rail panels extensions declared (`pichamber.panel`), at snapshot time. Always sent; empty is authoritative. */
+  extensionPanels?: PiExtensionPanelPayload[];
   /** Live extension widgets at snapshot time. */
   extensionWidgets?: Array<{ key: string; lines: string[]; placement?: 'aboveEditor' | 'belowEditor' }>;
   /** Pending blocking extension dialogs at snapshot time. */

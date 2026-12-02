@@ -10,13 +10,15 @@ import {
 } from '@dnd-kit/core';
 import {
   SortableContext,
-  arrayMove,
   useSortable,
   verticalListSortingStrategy,
 } from '@dnd-kit/sortable';
 import { CSS } from '@dnd-kit/utilities';
 
 import { Icon } from '@/components/icon/Icon';
+import type { IconName } from '@/components/icon/icons';
+import { showingRailPanel, useRailPanels } from '@/components/extensions/railPanels';
+import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuTrigger } from '@/components/ui/context-menu';
 import { ContextProgressIcon } from '@/components/ui/ContextProgressIcon';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
 import { useEffectiveDirectory } from '@/hooks/useEffectiveDirectory';
@@ -25,7 +27,6 @@ import { useDeviceInfo } from '@/lib/device';
 import { useConfigStore } from '@/stores/useConfigStore';
 import { useSelectionStore } from '@/sync/selection-store';
 import { useSessionMessageRecords } from '@/sync/sync-context';
-import { sessionHasSubagentCall } from '@/plugins/subagents/sessionCalls';
 import { usePiSessionSnapshot } from '@/sync/pi-session-context';
 import { useSessionUIStore } from '@/sync/session-ui-store';
 import { computeCacheHitRate, computePiContextWindowTokens, extractSessionMessageBreakdown, type PiUsageLike } from '@/stores/utils/tokenUtils';
@@ -33,8 +34,8 @@ import {
   getGitRailPresentation,
   getVisibleContextRailSurfaces,
   sortContextSurfaces,
-  type ContextSurfaceDescriptor,
 } from '@/lib/surfaces/registry';
+import { isRailPanelId, reorderRailGroup, type RailPanelEntry } from '@/lib/surfaces/panels';
 import {
   getEffectiveShortcutPrefix,
   isShortcutPrefixHeld,
@@ -51,9 +52,15 @@ const RAIL_NUMBER_HOLD_DELAY_MS = 500;
 const EMPTY_TABS: never[] = [];
 
 type RailItemProps = {
-  surface: ContextSurfaceDescriptor;
+  /** Sortable id: a surface id or a panel's rail id. */
+  itemId: string;
+  icon: IconName;
+  /** The Context surface draws its live usage ring. */
+  isContext?: boolean;
   isActive: boolean;
   showActivityDot: boolean;
+  /** The dot's tone; info unless a panel asks for attention. */
+  dotTone?: 'info' | 'warning' | 'error';
   label: string;
   description: string;
   /** Numeric badge (e.g. the Git changed-files count); takes precedence over the activity dot. */
@@ -64,7 +71,9 @@ type RailItemProps = {
   badgeDescription?: string | null;
   orderNumber?: number | null;
   showOrderNumber?: boolean;
-  onSelect: (surface: ContextSurfaceDescriptor) => void;
+  onSelect: () => void;
+  /** Context menu items (panels: Hide from rail). */
+  menu?: React.ReactNode;
   /** When set and surface is "context", renders the live circular chart instead of the static icon. */
   chartPercentage?: number | null;
   /** Rich tooltip data that mirrors the mobile popover (progress + token breakdown + cache). */
@@ -103,9 +112,12 @@ const getRailPercentageColor = (pct: number): string => {
 };
 
 const ContextPanelRailItem: React.FC<RailItemProps> = ({
-  surface,
+  itemId,
+  icon,
+  isContext = false,
   isActive,
   showActivityDot,
+  dotTone = 'info',
   label,
   description,
   badgeCount,
@@ -114,14 +126,143 @@ const ContextPanelRailItem: React.FC<RailItemProps> = ({
   orderNumber,
   showOrderNumber,
   onSelect,
+  menu,
   chartPercentage,
   chartDetails,
 }) => {
   const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({
-    id: surface.id,
+    id: itemId,
   });
 
   const displayBadgeCount = badgeCount != null && badgeCount > 0 ? formatRailBadgeCount(badgeCount) : null;
+
+  const tooltip = (
+    <Tooltip delayDuration={RAIL_TOOLTIP_DELAY_MS}>
+      <TooltipTrigger asChild>
+        <button
+          type="button"
+          {...attributes}
+          {...listeners}
+          onClick={onSelect}
+          aria-label={badgeAriaLabel ?? label}
+          aria-pressed={isActive}
+          className={cn(
+            'flex h-9 w-9 touch-none select-none items-center justify-center rounded-md transition-colors',
+            // The open panel's button keeps a fill, so the rail shows where you are.
+            isActive
+              ? 'bg-interactive-selection text-foreground'
+              : 'text-muted-foreground hover:bg-interactive-hover hover:text-foreground',
+          )}
+        >
+          {isContext && typeof chartPercentage === 'number' ? (
+            <ContextProgressIcon percentage={chartPercentage} className="size-[18px] -rotate-90" />
+          ) : (
+            <Icon name={icon} className="h-[18px] w-[18px]" />
+          )}
+          {showOrderNumber && orderNumber != null ? (
+            <span
+              aria-hidden="true"
+              className="absolute right-0 top-0 flex h-4 min-w-4 items-center justify-center rounded-full bg-surface-muted px-1 text-[0.625rem] font-medium leading-none text-muted-foreground"
+            >
+              {orderNumber === 10 ? '0' : orderNumber}
+            </span>
+          ) : displayBadgeCount ? (
+            <span
+              aria-hidden="true"
+              // Muted digits on the muted surface sat at almost the same
+              // luminance as the glyph they overlap. The count is a live
+              // signal, so it takes the info tone on its own opaque chip.
+              className="absolute -right-0.5 -top-0.5 flex h-4 min-w-4 items-center justify-center rounded-full px-1 text-[0.625rem] font-semibold leading-none"
+              style={{
+                backgroundColor: 'var(--status-info-background)',
+                color: 'var(--status-info)',
+              }}
+            >
+              {displayBadgeCount}
+            </span>
+          ) : showActivityDot ? (
+            <span
+              aria-hidden="true"
+              className={cn(
+                'absolute right-1 top-1 h-1.5 w-1.5 rounded-full',
+                dotTone === 'error' ? 'bg-[var(--status-error)]' : dotTone === 'warning' ? 'bg-[var(--status-warning)]' : 'bg-[var(--status-info)]',
+              )}
+            />
+          ) : null}
+        </button>
+      </TooltipTrigger>
+      <TooltipContent side="left" sideOffset={8} className={isContext && chartDetails ? 'p-0 border-0 bg-transparent shadow-none' : undefined}>
+        {isContext && chartDetails ? (
+          <div className="w-[300px] overflow-hidden rounded-lg border border-border/70 bg-[var(--surface-elevated)] p-2 shadow-[0_8px_24px_rgb(0_0_0_/_0.18)]">
+            <div className="space-y-1">
+              <div className="flex min-w-0 items-center gap-3 rounded-xl px-2.5 py-2.5">
+                <span className="flex size-5 shrink-0 items-center justify-center text-muted-foreground">
+                  <ContextProgressIcon percentage={chartDetails.percentage} className="size-[18px] -rotate-90" />
+                </span>
+                <span className="shrink-0 typography-ui-label text-muted-foreground">{label}</span>
+                <span className="min-w-0 flex-1 truncate text-right typography-ui-label font-medium text-foreground">
+                  {chartDetails.hasData ? (
+                    <span className="inline-flex items-baseline gap-1.5 tabular-nums">
+                      <span className={cn('font-semibold', getRailPercentageColor(chartDetails.percentage))}>{chartDetails.percentage.toFixed(1)}%</span>
+                      <span className="text-muted-foreground">{`${formatTokensCompact(chartDetails.totalTokens)}/${formatTokensCompact(chartDetails.contextLimit)}`}</span>
+                    </span>
+                  ) : (
+                    <span className="typography-micro text-muted-foreground">{"No data yet"}</span>
+                  )}
+                </span>
+              </div>
+              {chartDetails.hasData ? (
+                <>
+                  <div className="flex justify-between rounded-xl px-2.5 py-1.5 typography-micro">
+                    <span className="text-muted-foreground">{"Used tokens"}</span>
+                    <span className="font-medium text-foreground tabular-nums">{formatTokensCompact(chartDetails.totalTokens)}</span>
+                  </div>
+                  <div className="flex justify-between rounded-xl px-2.5 py-1.5 typography-micro">
+                    <span className="text-muted-foreground">{"Context limit"}</span>
+                    <span className="font-medium text-foreground tabular-nums">{formatTokensCompact(chartDetails.contextLimit)}</span>
+                  </div>
+                  <div className="flex justify-between rounded-xl px-2.5 py-1.5 typography-micro">
+                    <span className="text-muted-foreground">{"Output limit"}</span>
+                    <span className="font-medium text-foreground tabular-nums">{formatTokensCompact(chartDetails.outputLimit)}</span>
+                  </div>
+                  {typeof chartDetails.cacheRead === 'number' && typeof chartDetails.cacheWrite === 'number' ? (
+                    <>
+                      <div className="flex justify-between rounded-xl px-2.5 py-1.5 typography-micro">
+                        <span className="text-muted-foreground">{"Cache read"}</span>
+                        <span className="font-medium text-foreground tabular-nums">{formatTokensCompact(chartDetails.cacheRead)}</span>
+                      </div>
+                      <div className="flex justify-between rounded-xl px-2.5 py-1.5 typography-micro">
+                        <span className="text-muted-foreground">{"Cache write"}</span>
+                        <span className="font-medium text-foreground tabular-nums">{formatTokensCompact(chartDetails.cacheWrite)}</span>
+                      </div>
+                    </>
+                  ) : null}
+                  {typeof chartDetails.cacheHitPercent === 'number' ? (
+                    <div className="flex justify-between rounded-xl px-2.5 py-1.5 typography-micro">
+                      <span className="text-muted-foreground">{"Cache hit"}</span>
+                      <span className="font-medium text-foreground tabular-nums">{`${chartDetails.cacheHitPercent.toFixed(1)}%`}</span>
+                    </div>
+                  ) : null}
+                </>
+              ) : (
+                <div className="px-2.5 py-2 typography-micro text-muted-foreground">
+                  {description}
+                </div>
+              )}
+            </div>
+          </div>
+        ) : (
+          <div className="flex flex-col gap-0.5">
+            <span>{label}</span>
+            <span className="typography-micro text-muted-foreground">{description}</span>
+            {badgeDescription ? (
+              <span className="typography-micro text-muted-foreground">{badgeDescription}</span>
+            ) : null}
+          </div>
+        )}
+      </TooltipContent>
+    </Tooltip>
+  );
 
   return (
     <div
@@ -129,128 +270,12 @@ const ContextPanelRailItem: React.FC<RailItemProps> = ({
       style={{ transform: CSS.Translate.toString(transform), transition }}
       className={cn('relative', isDragging && 'z-10 opacity-70')}
     >
-      <Tooltip delayDuration={RAIL_TOOLTIP_DELAY_MS}>
-        <TooltipTrigger asChild>
-          <button
-            type="button"
-            {...attributes}
-            {...listeners}
-            onClick={() => onSelect(surface)}
-            aria-label={badgeAriaLabel ?? label}
-            aria-pressed={isActive}
-            className={cn(
-              'flex h-9 w-9 touch-none select-none items-center justify-center rounded-md transition-colors',
-              // The open panel's button keeps a fill, so the rail shows where you are.
-              isActive
-                ? 'bg-interactive-selection text-foreground'
-                : 'text-muted-foreground hover:bg-interactive-hover hover:text-foreground',
-            )}
-          >
-            {surface.id === 'context' && typeof chartPercentage === 'number' ? (
-              <ContextProgressIcon percentage={chartPercentage} className="size-[18px] -rotate-90" />
-            ) : (
-              <Icon name={surface.icon} className="h-[18px] w-[18px]" />
-            )}
-            {showOrderNumber && orderNumber != null ? (
-              <span
-                aria-hidden="true"
-                className="absolute right-0 top-0 flex h-4 min-w-4 items-center justify-center rounded-full bg-surface-muted px-1 text-[0.625rem] font-medium leading-none text-muted-foreground"
-              >
-                {orderNumber === 10 ? '0' : orderNumber}
-              </span>
-            ) : displayBadgeCount ? (
-              <span
-                aria-hidden="true"
-                // Muted digits on the muted surface sat at almost the same
-                // luminance as the glyph they overlap. The count is a live
-                // signal, so it takes the info tone on its own opaque chip.
-                className="absolute -right-0.5 -top-0.5 flex h-4 min-w-4 items-center justify-center rounded-full px-1 text-[0.625rem] font-semibold leading-none"
-                style={{
-                  backgroundColor: 'var(--status-info-background)',
-                  color: 'var(--status-info)',
-                }}
-              >
-                {displayBadgeCount}
-              </span>
-            ) : showActivityDot ? (
-              <span
-                aria-hidden="true"
-                className="absolute right-1 top-1 h-1.5 w-1.5 rounded-full bg-[var(--status-info)]"
-              />
-            ) : null}
-          </button>
-        </TooltipTrigger>
-        <TooltipContent side="left" sideOffset={8} className={surface.id === 'context' && chartDetails ? 'p-0 border-0 bg-transparent shadow-none' : undefined}>
-          {surface.id === 'context' && chartDetails ? (
-            <div className="w-[300px] overflow-hidden rounded-lg border border-border/70 bg-[var(--surface-elevated)] p-2 shadow-[0_8px_24px_rgb(0_0_0_/_0.18)]">
-              <div className="space-y-1">
-                <div className="flex min-w-0 items-center gap-3 rounded-xl px-2.5 py-2.5">
-                  <span className="flex size-5 shrink-0 items-center justify-center text-muted-foreground">
-                    <ContextProgressIcon percentage={chartDetails.percentage} className="size-[18px] -rotate-90" />
-                  </span>
-                  <span className="shrink-0 typography-ui-label text-muted-foreground">{label}</span>
-                  <span className="min-w-0 flex-1 truncate text-right typography-ui-label font-medium text-foreground">
-                    {chartDetails.hasData ? (
-                      <span className="inline-flex items-baseline gap-1.5 tabular-nums">
-                        <span className={cn('font-semibold', getRailPercentageColor(chartDetails.percentage))}>{chartDetails.percentage.toFixed(1)}%</span>
-                        <span className="text-muted-foreground">{`${formatTokensCompact(chartDetails.totalTokens)}/${formatTokensCompact(chartDetails.contextLimit)}`}</span>
-                      </span>
-                    ) : (
-                      <span className="typography-micro text-muted-foreground">{"No data yet"}</span>
-                    )}
-                  </span>
-                </div>
-                {chartDetails.hasData ? (
-                  <>
-                    <div className="flex justify-between rounded-xl px-2.5 py-1.5 typography-micro">
-                      <span className="text-muted-foreground">{"Used tokens"}</span>
-                      <span className="font-medium text-foreground tabular-nums">{formatTokensCompact(chartDetails.totalTokens)}</span>
-                    </div>
-                    <div className="flex justify-between rounded-xl px-2.5 py-1.5 typography-micro">
-                      <span className="text-muted-foreground">{"Context limit"}</span>
-                      <span className="font-medium text-foreground tabular-nums">{formatTokensCompact(chartDetails.contextLimit)}</span>
-                    </div>
-                    <div className="flex justify-between rounded-xl px-2.5 py-1.5 typography-micro">
-                      <span className="text-muted-foreground">{"Output limit"}</span>
-                      <span className="font-medium text-foreground tabular-nums">{formatTokensCompact(chartDetails.outputLimit)}</span>
-                    </div>
-                    {typeof chartDetails.cacheRead === 'number' && typeof chartDetails.cacheWrite === 'number' ? (
-                      <>
-                        <div className="flex justify-between rounded-xl px-2.5 py-1.5 typography-micro">
-                          <span className="text-muted-foreground">{"Cache read"}</span>
-                          <span className="font-medium text-foreground tabular-nums">{formatTokensCompact(chartDetails.cacheRead)}</span>
-                        </div>
-                        <div className="flex justify-between rounded-xl px-2.5 py-1.5 typography-micro">
-                          <span className="text-muted-foreground">{"Cache write"}</span>
-                          <span className="font-medium text-foreground tabular-nums">{formatTokensCompact(chartDetails.cacheWrite)}</span>
-                        </div>
-                      </>
-                    ) : null}
-                    {typeof chartDetails.cacheHitPercent === 'number' ? (
-                      <div className="flex justify-between rounded-xl px-2.5 py-1.5 typography-micro">
-                        <span className="text-muted-foreground">{"Cache hit"}</span>
-                        <span className="font-medium text-foreground tabular-nums">{`${chartDetails.cacheHitPercent.toFixed(1)}%`}</span>
-                      </div>
-                    ) : null}
-                  </>
-                ) : (
-                  <div className="px-2.5 py-2 typography-micro text-muted-foreground">
-                    {description}
-                  </div>
-                )}
-              </div>
-            </div>
-          ) : (
-            <div className="flex flex-col gap-0.5">
-              <span>{label}</span>
-              <span className="typography-micro text-muted-foreground">{description}</span>
-              {badgeDescription ? (
-                <span className="typography-micro text-muted-foreground">{badgeDescription}</span>
-              ) : null}
-            </div>
-          )}
-        </TooltipContent>
-      </Tooltip>
+      {menu ? (
+        <ContextMenu>
+          <ContextMenuTrigger render={<div />}>{tooltip}</ContextMenuTrigger>
+          <ContextMenuContent className="min-w-[160px]">{menu}</ContextMenuContent>
+        </ContextMenu>
+      ) : tooltip}
     </div>
   );
 };
@@ -263,6 +288,10 @@ export const ContextPanelRail: React.FC = () => {
   const contextRailOrder = useUIStore((state) => state.contextRailOrder);
   const setContextRailOrder = useUIStore((state) => state.setContextRailOrder);
   const openContextSurface = useUIStore((state) => state.openContextSurface);
+  const openContextRailPanel = useUIStore((state) => state.openContextRailPanel);
+  const contextRailHidden = useUIStore((state) => state.contextRailHidden);
+  const setContextRailPanelHidden = useUIStore((state) => state.setContextRailPanelHidden);
+  const closeContextRailPanel = useUIStore((state) => state.closeContextRailPanel);
   const shortcutOverrides = useUIStore((state) => state.shortcutOverrides);
   const { screenWidth } = useDeviceInfo();
   const { git, github } = useRuntimeAPIs();
@@ -364,6 +393,7 @@ export const ContextPanelRail: React.FC = () => {
   const tabs = panelState?.tabs ?? EMPTY_TABS;
   const activeTab = tabs.find((tab) => tab.id === panelState?.activeTabId) ?? null;
   const activeMode = panelState?.isOpen ? activeTab?.mode ?? null : null;
+  const activePanelRailId = activeMode === 'extension-panel' ? activeTab?.targetPath ?? null : null;
   const changedFilesCount = gitStatus?.files.length ?? 0;
 
   // ── Live context chart for the "Context" rail entry ──────────────────────
@@ -471,7 +501,15 @@ export const ContextPanelRail: React.FC = () => {
       .join(';');
   }, [extensionWidgets]);
 
-  const hasExtensionContent = extensionSignature !== '';
+  // Panels: native plugins' (Agents) and the session's extensions', after
+  // the built-ins. Those hidden or over the limit are listed in Extensions,
+  // which then comes onto the rail and carries their attention dot.
+  const railPanels = useRailPanels(currentSessionId, contextRailOrder, contextRailHidden, showingRailPanel(panelState));
+  const overflowAttention = railPanels.overflow.some((panel) => panel.attention === 'error')
+    ? 'error'
+    : railPanels.overflow.some((panel) => panel.attention === 'warning') ? 'warning' : null;
+
+  const hasExtensionContent = extensionSignature !== '' || railPanels.overflow.length > 0;
   const lastSeenExtSigRef = React.useRef<Record<string, string>>({});
 
   React.useEffect(() => {
@@ -485,15 +523,6 @@ export const ContextPanelRail: React.FC = () => {
     activeMode !== 'extensions' &&
     extensionSignature !== '' &&
     lastSeenSig !== extensionSignature
-  );
-
-  // The Agents surface comes onto the rail with the session's first
-  // sub-agent call. The answer is kept per tool index, so text and tool
-  // updates do not scan the session's parts again.
-  const hasAgentContent = usePiSessionSnapshot(
-    (state) => (currentSessionId ? sessionHasSubagentCall(state.reducer.bySession.get(currentSessionId)) : false),
-    undefined,
-    currentSessionId ? `session:${currentSessionId}` : 'chrome',
   );
 
   const githubScopeEntry = useGitHubScopeStore((state) => (directoryKey ? state.entriesByDirectory[directoryKey] ?? null : null));
@@ -515,25 +544,45 @@ export const ContextPanelRail: React.FC = () => {
       tabs,
       githubScope,
       hasExtensionContent,
-      hasAgentContent,
     });
-  }, [contextRailOrder, screenWidth, tabs, githubScope, hasExtensionContent, hasAgentContent]);
+  }, [contextRailOrder, screenWidth, tabs, githubScope, hasExtensionContent]);
 
+  const panelRailIds = React.useMemo(() => railPanels.rail.map((panel) => panel.railId as string), [railPanels.rail]);
+
+  // Built-ins and panels sort in their own groups; a drag across the divider
+  // does nothing. Ids outside the dragged group keep their place, so an
+  // absent panel's spot survives.
   const handleDragEnd = React.useCallback((event: DragEndEvent) => {
     const { active, over } = event;
     if (!over || active.id === over.id) {
       return;
     }
+    const activeId = String(active.id);
+    const overId = String(over.id);
+    const railOrder = useUIStore.getState().contextRailOrder;
+    const panelDrag = isRailPanelId(activeId);
+    if (panelDrag !== isRailPanelId(overId)) return;
+    const groupIds = panelDrag
+      ? panelRailIds
+      : sortContextSurfaces(railOrder).map((surface) => surface.id as string);
+    const next = reorderRailGroup(railOrder, groupIds, activeId, overId);
+    if (next) setContextRailOrder(next);
+  }, [panelRailIds, setContextRailOrder]);
 
-    const orderedIds = sortContextSurfaces(useUIStore.getState().contextRailOrder).map((surface) => surface.id);
-    const fromIndex = orderedIds.indexOf(active.id as (typeof orderedIds)[number]);
-    const toIndex = orderedIds.indexOf(over.id as (typeof orderedIds)[number]);
-    if (fromIndex === -1 || toIndex === -1) {
-      return;
-    }
-
-    setContextRailOrder(arrayMove(orderedIds, fromIndex, toIndex));
-  }, [setContextRailOrder]);
+  // A panel this session does not run is on the rail only for its open tab:
+  // Close removes it. Hiding it would close the tab too and leave no row in
+  // the Extensions panel to bring it back from.
+  const panelMenu = (panel: RailPanelEntry) => (panel.absent ? (
+    <ContextMenuItem onClick={() => closeContextRailPanel(directoryKey, panel.railId)}>
+      <Icon name="close" className="mr-2 h-3.5 w-3.5" />
+      <span>{"Close"}</span>
+    </ContextMenuItem>
+  ) : (
+    <ContextMenuItem onClick={() => setContextRailPanelHidden(panel.railId, true)}>
+      <Icon name="eye-off" className="mr-2 h-3.5 w-3.5" />
+      <span>{"Hide from rail"}</span>
+    </ContextMenuItem>
+  ));
 
   if (!directoryKey) {
     return null;
@@ -553,13 +602,17 @@ export const ContextPanelRail: React.FC = () => {
             const gitChangedCount = surface.id === 'git' && isGitRepo === true ? changedFilesCount : 0;
             const badgeCount = gitChangedCount > 0 ? gitChangedCount : null;
             const isContextSurface = surface.id === 'context';
-            const showActivityDot = surface.id === 'extensions' ? showExtActivityDot : false;
+            const isExtensions = surface.id === 'extensions';
+            const showActivityDot = isExtensions ? showExtActivityDot || overflowAttention !== null : false;
             return (
               <ContextPanelRailItem
                 key={surface.id}
-                surface={railSurface}
+                itemId={surface.id}
+                icon={railSurface.icon}
+                isContext={isContextSurface}
                 isActive={activeMode === surface.mode}
                 showActivityDot={showActivityDot}
+                dotTone={isExtensions && overflowAttention ? overflowAttention : 'info'}
                 label={label}
                 description={railSurface.description}
                 badgeCount={badgeCount}
@@ -573,11 +626,40 @@ export const ContextPanelRail: React.FC = () => {
                 chartDetails={isContextSurface ? railChartDetails : undefined}
                 orderNumber={index + 1}
                 showOrderNumber={revealNumbers}
-                onSelect={(selected) => openContextSurface(directoryKey, selected.mode)}
+                onSelect={() => openContextSurface(directoryKey, surface.mode)}
               />
             );
           })}
         </SortableContext>
+        {railPanels.rail.length > 0 ? (
+          <>
+            <div aria-hidden="true" className="my-1 h-px w-5 shrink-0 bg-border/70" />
+            <SortableContext items={panelRailIds} strategy={verticalListSortingStrategy}>
+              {railPanels.rail.map((panel, index) => {
+                const count = panel.count ?? null;
+                return (
+                  <ContextPanelRailItem
+                    key={panel.railId}
+                    itemId={panel.railId}
+                    icon={panel.icon}
+                    isActive={activePanelRailId === panel.railId}
+                    showActivityDot={Boolean(panel.attention)}
+                    dotTone={panel.attention ?? 'info'}
+                    label={panel.label}
+                    description={panel.description}
+                    // An attention dot outranks the count, so a warning is never hidden.
+                    badgeCount={panel.attention ? null : count}
+                    badgeAriaLabel={count ? `${panel.label}, ${count}` : null}
+                    orderNumber={surfaces.length + index + 1}
+                    showOrderNumber={revealNumbers}
+                    onSelect={() => openContextRailPanel(directoryKey, panel.railId, panel.label)}
+                    menu={panelMenu(panel)}
+                  />
+                );
+              })}
+            </SortableContext>
+          </>
+        ) : null}
       </DndContext>
     </nav>
   );

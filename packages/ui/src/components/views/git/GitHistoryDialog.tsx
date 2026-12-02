@@ -9,9 +9,9 @@ import {
 } from '@/components/ui/dialog';
 import { Button } from '@/components/ui/button';
 import { Icon } from '@/components/icon/Icon';
-import { cn } from '@/lib/utils';
 import { HistorySection } from './HistorySection';
 import type { CommitFileEntry, GitLogResponse } from '@/lib/api/types';
+import { WorkingMark } from '@/components/ui/WorkingMark';
 
 export type HistoryBranchDivider = {
   insertBeforeIndex: number;
@@ -78,10 +78,7 @@ export const GitHistoryDialog = React.memo<GitHistoryDialogProps>(function GitHi
               title={"Refresh"}
               aria-label={"Refresh"}
             >
-              <Icon
-                name="refresh"
-                className={cn('size-4', isRefreshing && 'animate-spin')}
-              />
+              {isRefreshing ? <WorkingMark className="size-4" /> : <Icon name="refresh" className="size-4" />}
               {"Refresh"}
             </Button>
           </div>

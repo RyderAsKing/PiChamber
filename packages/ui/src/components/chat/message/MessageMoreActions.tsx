@@ -10,6 +10,7 @@ import {
 } from '@/components/ui/dropdown-menu';
 import { cn } from '@/lib/utils';
 import { useMessageHistoryAction } from './useMessageHistoryActions';
+import { WorkingMark } from '@/components/ui/WorkingMark';
 
 type MessageMoreActionsProps = {
   sessionId?: string | null;
@@ -50,7 +51,7 @@ export const MessageMoreActions: React.FC<MessageMoreActionsProps> = React.memo(
             onPointerDown={(event) => event.stopPropagation()}
           >
             {busy ? (
-              <Icon name="loader-4" className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+              <WorkingMark size="sm" className="h-3.5 w-3.5" />
             ) : (
               <Icon name="more-fill" className="h-3.5 w-3.5" aria-hidden="true" />
             )}

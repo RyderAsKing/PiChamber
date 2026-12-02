@@ -3,7 +3,9 @@ import { describe, expect, test } from 'bun:test';
 import {
   CONTEXT_SURFACES,
   getGitRailPresentation,
+  getContextRailItems,
   getVisibleContextRailSurfaces,
+  railItemMode,
 } from './registry';
 
 const baseOptions = {
@@ -42,17 +44,19 @@ describe('getVisibleContextRailSurfaces', () => {
     expect(getVisibleContextRailSurfaces({ ...baseOptions, tabs: [{ mode: ext.mode }] }).some((s) => s.id === 'extensions')).toBe(true);
   });
 
-  test('hides the agents surface until hasAgentContent or a matching tab exists', () => {
-    const agents = CONTEXT_SURFACES.find((surface) => surface.id === 'agents');
-    if (!agents) {
-      throw new Error('agents surface missing from registry');
-    }
-    expect(agents.availability).toBe('agents');
-    expect(getVisibleContextRailSurfaces(baseOptions).some((s) => s.id === 'agents')).toBe(false);
-    // Another surface's content does not bring it out.
-    expect(getVisibleContextRailSurfaces({ ...baseOptions, hasExtensionContent: true }).some((s) => s.id === 'agents')).toBe(false);
-    expect(getVisibleContextRailSurfaces({ ...baseOptions, hasAgentContent: true }).some((s) => s.id === 'agents')).toBe(true);
-    expect(getVisibleContextRailSurfaces({ ...baseOptions, tabs: [{ mode: agents.mode }] }).some((s) => s.id === 'agents')).toBe(true);
+  test('has no Agents surface of its own: Sub-agents ships a panel', () => {
+    expect(CONTEXT_SURFACES.map((surface) => surface.id as string)).not.toContain('agents');
+  });
+
+  test('lists panels after the visible built-ins, so digits count through both', () => {
+    const items = getContextRailItems({
+      ...baseOptions,
+      panels: [{ railId: 'ext:crew', label: 'Crew', icon: 'puzzle', description: 'Extension panel', native: false }],
+    });
+    const builtIns = getVisibleContextRailSurfaces(baseOptions);
+    expect(items).toHaveLength(builtIns.length + 1);
+    expect(items.at(-1)).toMatchObject({ kind: 'panel', id: 'ext:crew' });
+    expect(railItemMode(items.at(-1)!)).toBe('extension-panel');
   });
 
   test('respects the persisted user rail order', () => {

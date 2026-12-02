@@ -1,6 +1,9 @@
 import React from 'react';
+import { File as PierreFile } from '@pierre/diffs/react';
 
+import { usePierreThemeConfig } from '@/components/chat/message/usePierreThemeConfig';
 import { Icon } from '@/components/icon/Icon';
+import { WorkingMark } from '@/components/ui/WorkingMark';
 import { toast } from '@/components/ui';
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogTitle } from '@/components/ui/dialog';
@@ -17,10 +20,12 @@ import { cn } from '@/lib/utils';
 import {
   VISUAL_MESSAGE_KEY,
   canOpenLink,
+  pageUserActive,
   visualFileName,
   type VisualDetails,
 } from './document';
 import { useNearViewport, usePageDocument } from './frameHooks';
+import { pageHeightKey, rememberPageHeight, rememberedPageHeight } from './frameHeights';
 
 /**
  * Inline frames grow to fit their whole page, so it reads as part of the
@@ -40,7 +45,9 @@ interface VisualFrameProps {
 
 /**
  * One sandboxed page. Listens for its own frame's height and link messages
- * only (`event.source` must be this frame's window).
+ * only (`event.source` must be this frame's window). Any other message type
+ * goes to `onPageMessage` (an extension's page asks to run a command or open
+ * a panel this way), with the frame it came from.
  */
 export function PageFrame({
   title,
@@ -48,16 +55,20 @@ export function PageFrame({
   className,
   style,
   onHeight,
+  onPageMessage,
 }: {
   title: string;
   srcDoc: string;
   className?: string;
   style?: React.CSSProperties;
   onHeight?: (height: number) => void;
+  onPageMessage?: (data: Record<string, unknown>, frame: HTMLIFrameElement) => void;
 }) {
   const frameRef = React.useRef<HTMLIFrameElement | null>(null);
   const onHeightRef = React.useRef(onHeight);
   onHeightRef.current = onHeight;
+  const onPageMessageRef = React.useRef(onPageMessage);
+  onPageMessageRef.current = onPageMessage;
 
   React.useEffect(() => {
     let lastOpenAt = 0;
@@ -71,19 +82,21 @@ export function PageFrame({
         return;
       }
       if (data.type === 'open' && typeof data.url === 'string') {
-        // Only right after a click in this frame, and at most once a second:
-        // the page cannot open windows on its own.
+        // Only right after a click in this frame (its outer document says
+        // so: a click elsewhere in the app does not count), and at most
+        // once a second: the page cannot open windows on its own.
         const now = Date.now();
-        const activation = (navigator as Navigator & { userActivation?: { isActive: boolean } }).userActivation;
         if (!canOpenLink({
           frameFocused: frame.ownerDocument.activeElement === frame,
-          userActive: activation?.isActive,
+          userActive: pageUserActive(data),
           now,
           lastOpenAt,
         })) return;
         lastOpenAt = now;
         if (/^https?:\/\//i.test(data.url)) openChatLink(data.url);
+        return;
       }
+      onPageMessageRef.current?.(data, frame);
     };
     window.addEventListener('message', onMessage);
     return () => window.removeEventListener('message', onMessage);
@@ -165,17 +178,21 @@ function FrameActions({ details }: { details: VisualDetails }) {
   );
 }
 
-/** The page's HTML, as written. */
-function PageCode({ html, className, style }: { html: string; className?: string; style?: React.CSSProperties }) {
+/**
+ * The page's HTML, as written, in the Files panel's code view: highlighted,
+ * with line numbers. Long lines wrap, since a model often writes a page on
+ * one line.
+ */
+function PageCode({ html, className }: { html: string; className?: string }) {
+  const { theme, themeType } = usePierreThemeConfig();
   return (
-    <pre
-      className={cn('m-0 overflow-auto whitespace-pre p-4 font-mono typography-code text-foreground', className)}
-      style={style}
-      tabIndex={0}
-      aria-label="Page HTML"
-    >
-      {html}
-    </pre>
+    <div className={cn('overflow-auto', className)} tabIndex={0} aria-label="Page HTML">
+      <PierreFile
+        file={{ name: 'page.html', contents: html, lang: 'html' }}
+        options={{ disableFileHeader: true, overflow: 'wrap', theme, themeType }}
+        className="block w-full"
+      />
+    </div>
   );
 }
 
@@ -236,7 +253,7 @@ export function VisualDrawing({ title, size, label = 'Drawing page' }: { title?:
       </figcaption>
       <div className="flex h-40 flex-col items-center justify-center gap-1.5 text-muted-foreground">
         <span className="inline-flex items-center gap-1.5 typography-meta">
-          <Icon name="loader-4" aria-hidden="true" className="size-3.5 animate-spin" />
+          <WorkingMark size="sm" className="size-3.5" />
           {label}
         </span>
         {size > 0 ? <span className="typography-micro tabular-nums text-subtle-foreground">{writtenSize(size)}</span> : null}
@@ -257,7 +274,7 @@ export function PageDrawing({ title, size }: { title?: string; size: number }) {
   const name = title?.trim();
   return (
     <div className="my-3 flex min-w-0 items-center gap-1.5 typography-meta text-muted-foreground" data-plugin-artifact="visuals" aria-busy="true">
-      <Icon name="loader-4" aria-hidden="true" className="size-3.5 shrink-0 animate-spin" />
+      <WorkingMark size="sm" className="size-3.5" />
       <span className="min-w-0 truncate">{name ? `Drawing ${name}` : 'Drawing page'}</span>
       {size > 0 ? <span className="shrink-0 typography-micro tabular-nums text-subtle-foreground">{writtenSize(size)}</span> : null}
     </div>
@@ -306,18 +323,21 @@ export function VisualFrame({ details, allowNetwork }: VisualFrameProps) {
   const hostRef = React.useRef<HTMLDivElement | null>(null);
   const mounted = useNearViewport(hostRef);
 
+  const heightKey = React.useMemo(() => pageHeightKey(details.html), [details.html]);
   const handleHeight = React.useCallback((height: number) => {
-    setFittedHeight(clamp(height, MIN_HEIGHT, INLINE_MAX_HEIGHT));
-  }, []);
+    const fitted = clamp(height, MIN_HEIGHT, INLINE_MAX_HEIGHT);
+    rememberPageHeight(heightKey, fitted);
+    setFittedHeight(fitted);
+  }, [heightKey]);
 
   const handleExpand = React.useCallback(() => {
     setView('page');
     setExpanded(true);
   }, []);
 
-  // The page's own height wins once it reports one; the call's height only
-  // holds the space until then.
-  const height = fittedHeight ?? fixedHeight ?? PLACEHOLDER_HEIGHT;
+  // The page's own height wins once it reports one; until then, the height
+  // it had last time it was shown, or the call's height, holds the space.
+  const height = fittedHeight ?? rememberedPageHeight(heightKey) ?? fixedHeight ?? PLACEHOLDER_HEIGHT;
 
   // Pulled out by the page's 8px gutter, so its content lines up with the reply text.
   return (

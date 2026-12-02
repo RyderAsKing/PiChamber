@@ -4,6 +4,7 @@ import { Button } from '@/components/ui/button';
 import { Icon } from '@/components/icon/Icon';
 import { cn } from '@/lib/utils';
 import type { FileDiffAction } from './diffTypes';
+import { WorkingMark } from '@/components/ui/WorkingMark';
 
 export interface FileDiffActionButtonProps {
   /** Full name of the action, for assistive tech and the tooltip. */
@@ -43,7 +44,7 @@ export const FileDiffActionButton: React.FC<FileDiffActionButtonProps> = ({
     }}
   >
     {loading ? (
-      <Icon name="loader-4" className="size-3.5 animate-spin" />
+      <WorkingMark size="sm" className="size-3.5" />
     ) : (
       <Icon name={icon} className="size-3.5" />
     )}

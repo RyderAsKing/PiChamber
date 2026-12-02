@@ -21,6 +21,9 @@ const PRELOAD_LANGS: SupportedLanguages[] = [
   'jsx',
   'json',
   'markdown',
+  // Loaded on demand, HTML never highlights (its grammar embeds CSS and
+  // JavaScript); a Visuals page's Code view and .html files need it.
+  'html',
 ];
 
 interface DiffWorkerProviderProps {

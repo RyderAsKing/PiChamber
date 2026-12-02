@@ -32,6 +32,7 @@ import type {
 import { createReducerState } from './reducerTypes';
 import { applyBashSnapshot } from './bashReducers';
 import { surfacesFromSnapshot } from './customSurfaceReducers';
+import { extensionPanelsFromSnapshot } from './extensionReducers';
 import {
   getOrCreateSession,
   resolveParentId,
@@ -294,6 +295,7 @@ export const hydrateSessionFromDetail = (
     compaction?: PiCompactionInfo;
     extensionStatuses?: Array<{ key: string; text: string }>;
     extensionControls?: PiComposerControl[];
+    extensionPanels?: unknown[];
     extensionWidgets?: Array<{ key: string; lines: string[]; placement?: 'aboveEditor' | 'belowEditor' }>;
     extensionDialogs?: PiExtensionDialogPayload[];
     extensionTitle?: string;
@@ -354,6 +356,9 @@ export const hydrateSessionFromDetail = (
   // A list (even empty) is the whole set; no field leaves them as they are.
   if (Array.isArray(detail.extensionControls)) {
     session.extensionControls = new Map(detail.extensionControls.map((control) => [control.id, control]));
+  }
+  if (Array.isArray(detail.extensionPanels)) {
+    session.extensionPanels = extensionPanelsFromSnapshot(detail.extensionPanels);
   }
   if (Array.isArray(detail.extensionWidgets)) {
     session.extensionWidgets = new Map(detail.extensionWidgets.map((entry) => [

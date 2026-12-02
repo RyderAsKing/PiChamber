@@ -17,6 +17,7 @@ import { useDeviceInfo } from '@/lib/device';
 import { toast } from '@/components/ui';
 import type { PiSessionTreeNode } from '@/lib/pi/protocol';
 import { describeSandboxSendError } from '@/lib/pi/sandboxText';
+import { WorkingMark } from '@/components/ui/WorkingMark';
 
 interface TimelineDialogProps {
     open: boolean;
@@ -389,7 +390,7 @@ const TimelineDialogContent: React.FC<TimelineDialogProps> = ({
                             className="h-auto px-1 py-0 text-muted-foreground hover:text-foreground"
                         >
                             {isLoadingEarlier && (
-                                <Icon name="loader-4" className="size-4 animate-spin" />
+                                <WorkingMark className="size-4" />
                             )}
                             {"Load older messages"}
                         </Button>

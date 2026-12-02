@@ -6,6 +6,8 @@ import {
   controlAccessibleName,
   controlHintText,
   controlPillText,
+  controlHasValue,
+  controlOpensList,
   controlSettled,
   nextControlValue,
   sameControls,
@@ -26,7 +28,38 @@ const mode: PiComposerControl = {
 const plan: PiComposerControl = { id: 'plan', kind: 'toggle', label: 'Plan', value: false, command: 'plan' };
 const review: PiComposerControl = { id: 'review', kind: 'action', label: 'Review', command: 'review --staged' };
 
+const tools: PiComposerControl = {
+  id: 'tools',
+  kind: 'menu',
+  label: 'Tools',
+  items: [{ id: 'review', label: 'Review', command: 'review' }, { separator: true }, { id: 'deploy', label: 'Deploy', command: 'deploy' }],
+};
+const effort: PiComposerControl = {
+  ...mode,
+  id: 'effort',
+  options: [...mode.options, { value: 'max', label: 'Max', command: 'max' }],
+};
+
 describe('extension composer controls', () => {
+  test('a menu, and a cycle past 3 options, open a list; others run or step at once', () => {
+    expect(controlOpensList(tools)).toBe(true);
+    expect(controlOpensList(effort)).toBe(true);
+    expect(controlOpensList(mode)).toBe(false);
+    expect(controlOpensList(plan)).toBe(false);
+    expect(controlOpensList(review)).toBe(false);
+    expect(controlHintText(effort, 'balance')).toBe('Click to choose');
+  });
+
+  test('a menu keeps no value: it has no next one and settles at once', () => {
+    expect(controlHasValue(tools)).toBe(false);
+    expect(controlHasValue(review)).toBe(false);
+    expect(controlHasValue(mode)).toBe(true);
+    expect(nextControlValue(tools, undefined)).toBeUndefined();
+    expect(shownControlValue(tools, 'review')).toBeUndefined();
+    expect(controlPillText(tools, undefined)).toBe('Tools');
+    expect(controlSettled(tools, 'review')).toBe(true);
+  });
+
   test('a click flips a toggle and walks a cycle, wrapping after the last option', () => {
     expect(nextControlValue(plan, false)).toBe(true);
     expect(nextControlValue(plan, true)).toBe(false);

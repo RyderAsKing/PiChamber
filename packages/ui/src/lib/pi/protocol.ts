@@ -236,6 +236,7 @@ export interface PiSessionDetailResponse extends Pick<
   PiSessionSnapshot,
   | 'extensionStatuses'
   | 'extensionControls'
+  | 'extensionPanels'
   | 'extensionWidgets'
   | 'extensionDialogs'
   | 'extensionTitle'
@@ -1072,6 +1073,7 @@ export type PiEventName =
   | 'extension.title'
   | 'extension.status'
   | 'extension.control'
+  | 'extension.panel'
   | 'extension.widget'
   | 'extension.dialog'
   | 'extension.dialog.dismiss'
@@ -1467,15 +1469,46 @@ export interface PiComposerControlOption {
   label: string;
   command: string;
 }
+/** A menu entry: an item that runs its command, or a separator between groups. */
+export type PiComposerControlMenuEntry =
+  | { id: string; label: string; command: string; description?: string; disabled?: boolean; separator?: undefined }
+  | { separator: true; id?: undefined };
 export type PiComposerControl =
   | (PiComposerControlBase & { kind: 'toggle'; value: boolean; command: string })
   | (PiComposerControlBase & { kind: 'cycle'; options: PiComposerControlOption[]; value?: string })
-  | (PiComposerControlBase & { kind: 'action'; command: string });
+  | (PiComposerControlBase & { kind: 'action'; command: string })
+  | (PiComposerControlBase & { kind: 'menu'; items: PiComposerControlMenuEntry[] });
 
 /** A declared or changed control, or `removed` when it is gone. */
 export type PiExtensionControlEvent = PiEventEnvelope<
   'extension.control',
   { control: PiComposerControl; id?: undefined; removed?: undefined } | { id: string; removed: true; control?: undefined }
+>;
+
+/**
+ * A rail panel an extension declared with `pichamber.panel`, as the daemon
+ * publishes it: the whole panel after every change, or `removed`. The body's
+ * blocks are parsed in the browser (`lib/pi/extension-blocks.ts`).
+ */
+export interface PiExtensionPanelPayload {
+  id: string;
+  title: string;
+  icon?: string;
+  badge?: string;
+  count?: number;
+  attention?: 'warning' | 'error';
+  body?: { blocks?: unknown[]; html?: string; data?: unknown };
+}
+
+/**
+ * A declared or changed panel, or `removed` when it is gone. `keepBody`: the
+ * header only, its body unchanged since the last event. `keepHtml`: the body
+ * carries `data` only, its page unchanged.
+ */
+export type PiExtensionPanelEvent = PiEventEnvelope<
+  'extension.panel',
+  | { panel: PiExtensionPanelPayload; keepBody?: true; keepHtml?: true; id?: undefined; removed?: undefined }
+  | { id: string; removed: true; panel?: undefined; keepBody?: undefined; keepHtml?: undefined }
 >;
 
 /** Widget lines keyed like `ctx.ui.setWidget(key, lines)`; no `lines` clears. */
@@ -1912,6 +1945,7 @@ export type PiSessionEvent =
   | PiExtensionTitleEvent
   | PiExtensionStatusEvent
   | PiExtensionControlEvent
+  | PiExtensionPanelEvent
   | PiExtensionWidgetEvent
   | PiExtensionDialogEvent
   | PiExtensionDialogDismissEvent
@@ -1961,6 +1995,7 @@ export const PI_EVENT_KINDS = [
   'extension.title',
   'extension.status',
   'extension.control',
+  'extension.panel',
   'extension.widget',
   'extension.dialog',
   'extension.dialog.dismiss',

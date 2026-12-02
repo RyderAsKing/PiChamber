@@ -4,7 +4,7 @@ import { useSessionUIStore } from "@/sync/session-ui-store";
 import { useSessionMessages } from "@/sync/sync-context";
 import { ScrollableOverlay } from "@/components/ui/ScrollableOverlay";
 import { Button } from "@/components/ui/button";
-import { Icon } from "@/components/icon/Icon";
+import { WorkingMark } from '@/components/ui/WorkingMark';
 import { useUIStore } from "@/stores/useUIStore";
 import { useMobileAutocompleteMaxHeight } from "./useMobileAutocompleteMaxHeight";
 import {
@@ -296,11 +296,7 @@ export const CommandAutocomplete = React.forwardRef<
         >
           {loading ? (
             <div className="flex items-center justify-center py-8">
-              <Icon
-                name="refresh"
-                className="size-5 animate-spin text-muted-foreground"
-                aria-hidden
-              />
+              <WorkingMark className="size-5 text-muted-foreground" />
             </div>
           ) : (
             <div>
@@ -443,11 +439,7 @@ export const CommandAutocomplete = React.forwardRef<
       >
         {loading ? (
           <div className="flex items-center justify-center py-8">
-            <Icon
-              name="refresh"
-              className="size-5 animate-spin text-muted-foreground"
-              aria-hidden
-            />
+            <WorkingMark className="size-5 text-muted-foreground" />
           </div>
         ) : (
           <div>

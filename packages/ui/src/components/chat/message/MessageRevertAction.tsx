@@ -5,6 +5,7 @@ import { Button } from '@/components/ui/button';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
 import { cn } from '@/lib/utils';
 import { useMessageHistoryAction } from './useMessageHistoryActions';
+import { WorkingMark } from '@/components/ui/WorkingMark';
 
 type MessageRevertActionProps = {
   sessionId?: string | null;
@@ -62,7 +63,7 @@ export const MessageRevertAction: React.FC<MessageRevertActionProps> = React.mem
             onClick={handleClick}
           >
             {busy ? (
-              <Icon name="loader-4" className={cn(iconSize, 'animate-spin')} aria-hidden="true" />
+              <WorkingMark className={iconSize} />
             ) : (
               <Icon name="history" className={iconSize} aria-hidden="true" />
             )}

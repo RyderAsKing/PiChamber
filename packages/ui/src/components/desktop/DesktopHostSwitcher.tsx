@@ -14,6 +14,7 @@ import { useUIStore } from '@/stores/useUIStore';
 import { ServerList } from '@/components/servers/ServerList';
 import { useDesktopServers } from '@/components/servers/useDesktopServers';
 import { redactSensitiveUrl } from '@/lib/desktopHosts';
+import { WorkingMark } from '@/components/ui/WorkingMark';
 
 type DesktopHostSwitcherDialogProps = {
   open: boolean;
@@ -82,7 +83,7 @@ export function DesktopHostSwitcherDialog({
               disabled={!desktopAvailable || servers.loading || servers.probing}
               aria-label={"Refresh servers"}
             >
-              <Icon name="refresh" className={cn('h-4 w-4', servers.probing && 'animate-spin')} />
+              {servers.probing ? <WorkingMark className="h-4 w-4" /> : <Icon name="refresh" className="h-4 w-4" />}
             </button>
           </div>
         </div>
@@ -114,7 +115,7 @@ export function DesktopHostSwitcherDialog({
               onClick={() => void servers.probeAll(servers.allHosts)}
               disabled={!desktopAvailable || servers.loading || servers.probing}
             >
-              <Icon name="refresh" className={cn('h-4 w-4', servers.probing && 'animate-spin')} />
+              {servers.probing ? <WorkingMark className="h-4 w-4" /> : <Icon name="refresh" className="h-4 w-4" />}
               {"Refresh"}
             </Button>
           </div>
