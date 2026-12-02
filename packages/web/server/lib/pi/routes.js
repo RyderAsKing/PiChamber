@@ -1314,7 +1314,7 @@ const sessionRouteDirectory = (req, res) => res.locals?.piRouteDirectory ?? sess
 const DRAINING_SESSION_COMMANDS = new Set([
   'sessions.open', 'sessions.messages', 'sessions.tree', 'sessions.abort', 'sessions.abortBash', 'sessions.steer',
   'sessions.sendReceipt', 'extensions.draft', 'sessions.discardDraft',
-  'extensions.custom.input', 'extensions.custom.viewport', 'extensions.custom.close', 'extensions.custom.focus', 'extensions.custom.refresh',
+  'extensions.custom.input', 'extensions.custom.viewport', 'extensions.custom.close', 'extensions.custom.focus', 'extensions.custom.reveal', 'extensions.custom.refresh',
 ]);
 
 const sessionInUse = () => Object.assign(new Error('The session is finishing a turn before it switches.'), { code: 'SESSION_IN_USE', reason: 'SESSION_SWITCHING' });
@@ -2911,13 +2911,16 @@ export const registerPiRuntimeRoutes = (app, {
   });
 
   // `ctx.ui.custom()` surfaces: keys, the sender's viewport, Close, picking a
-  // panel in a tab stack, and a full-frame refresh after a missed patch. A surface that already closed
-  // answers 404 so the browser drops it without retrying.
+  // panel in a tab stack, Show and Hide for an overlay its own `visible()`
+  // rule keeps off the screen, and a full-frame refresh after a missed patch.
+  // A surface that already closed answers 404 so the browser drops it
+  // without retrying.
   const CUSTOM_SURFACE_ACTIONS = new Map([
     ['input', 'extensions.custom.input'],
     ['viewport', 'extensions.custom.viewport'],
     ['close', 'extensions.custom.close'],
     ['focus', 'extensions.custom.focus'],
+    ['reveal', 'extensions.custom.reveal'],
     ['refresh', 'extensions.custom.refresh'],
   ]);
   app.post('/api/pi/sessions/:sessionId/extensions/custom/:action', async (req, res) => {
@@ -2949,12 +2952,17 @@ export const registerPiRuntimeRoutes = (app, {
       res.status(400).json({ error: { code: 'INVALID_ARGUMENT' } });
       return;
     }
+    if (command === 'extensions.custom.reveal' && (!surfaceId || typeof body.revealed !== 'boolean')) {
+      res.status(400).json({ error: { code: 'INVALID_ARGUMENT' } });
+      return;
+    }
     const result = await requestSessionOperation(req, res, daemonPool, command, {
       ...(surfaceId ? { surfaceId } : {}),
       ...(clientId ? { clientId } : {}),
       ...(viewport ? { viewport } : {}),
       ...(items ? { items } : {}),
       ...(body.claim === true ? { claim: true } : {}),
+      ...(command === 'extensions.custom.reveal' ? { revealed: body.revealed } : {}),
     }, sandboxManager);
     if (result === undefined) return;
     const ok = result && typeof result === 'object'

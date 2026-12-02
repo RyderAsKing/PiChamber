@@ -237,6 +237,7 @@ export const projectCustomSurface = (value) => {
     mode: value.mode,
     capturing: value.capturing === true,
     hidden: value.hidden === true,
+    ...(value.revealed === true ? { revealed: true } : {}),
     focused: value.focused === true,
     z: value.z,
     ...(blocked ? { blocked } : {}),

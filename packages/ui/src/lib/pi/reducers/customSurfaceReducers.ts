@@ -41,6 +41,7 @@ const metaOf = (value: PiExtensionSurfaceMeta): PiExtensionSurfaceMeta => ({
   mode: value.mode,
   capturing: value.capturing,
   hidden: value.hidden,
+  ...(value.revealed ? { revealed: true } : {}),
   focused: value.focused,
   z: value.z,
   ...(value.blocked ? { blocked: { ...value.blocked } } : {}),

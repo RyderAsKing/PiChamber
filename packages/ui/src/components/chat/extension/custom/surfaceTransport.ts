@@ -214,6 +214,30 @@ export const focusSurface = async (sessionId: string, surfaceId: string): Promis
   }
 };
 
+/**
+ * Show or Hide for an overlay its own `visible()` rule keeps off this
+ * screen. The daemon decides: its next metadata and frame move the overlay
+ * between the pane and its row, and this tab sets the size (the user acted
+ * here), so the overlay is drawn at this screen's width.
+ */
+export const revealSurface = async (sessionId: string, surface: { surfaceId: string; title: string }, revealed: boolean): Promise<void> => {
+  try {
+    await piClient.sendExtensionSurface('reveal', {
+      sessionId,
+      surfaceId: surface.surfaceId,
+      clientId: surfaceClientId(),
+      ...(viewports.has(sessionId) ? { viewport: viewports.get(sessionId) } : {}),
+      revealed,
+    }, scope());
+  } catch (error) {
+    if (isNotOpen(error)) {
+      getPiSessionStore().dropExtensionSurface(sessionId, surface.surfaceId);
+      return;
+    }
+    toast.error(revealed ? `Could not show ${surface.title}. Try again.` : `Could not hide ${surface.title}. Try again.`);
+  }
+};
+
 const refreshing = new Set<string>();
 
 /** Asks for full frames after a missed patch; one request per surface at a time. */

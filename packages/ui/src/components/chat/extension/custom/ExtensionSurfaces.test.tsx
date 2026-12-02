@@ -88,8 +88,11 @@ describe('ExtensionSurfaceComposer', () => {
       overlay({ surfaceId: 'custom-3', title: '/hidden', hidden: true }),
     ]);
     const markup = composer();
-    expect(markup).toContain('Extension is hidden because the screen is too narrow.');
+    expect(markup).toContain('Extension is hidden at this screen size.');
     expect(markup).toContain('/hidden is hidden by the extension.');
+    // Show is for the size rule only: the extension's own hide is its call.
+    expect(markup).toContain('aria-label="Show Extension"');
+    expect(markup).not.toContain('aria-label="Show /hidden"');
     expect(markup).not.toContain('New messages wait');
     expect(markup).not.toContain('hidden=""');
   });
@@ -166,6 +169,18 @@ describe('ExtensionSurfaceOverlays', () => {
     const markup = renderToStaticMarkup(<ExtensionSurfaceOverlays sessionId="sess-1" />);
     expect(markup).not.toContain('role="tablist"');
     expect(markup.match(/data-extension-surface=/g)).toHaveLength(2);
+  });
+
+  test('an overlay the user asked to see is drawn like any other, with Hide on its title tab', () => {
+    seed([overlay({ title: '/deploy', revealed: true })]);
+    const markup = renderToStaticMarkup(<ExtensionSurfaceOverlays sessionId="sess-1" />);
+    expect(markup).toContain('aria-label="Extension: /deploy"');
+    expect(markup).toContain('aria-label="Hide /deploy"');
+    expect(markup).toContain('aria-label="Press Esc in /deploy"');
+    expect(composer()).not.toContain('is hidden at this screen size');
+
+    seed([overlay({ title: '/deploy' })]);
+    expect(renderToStaticMarkup(<ExtensionSurfaceOverlays sessionId="sess-1" />)).not.toContain('aria-label="Hide /deploy"');
   });
 
   test('renders nothing for inline-only or unshown overlays', () => {

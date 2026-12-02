@@ -145,9 +145,17 @@ command PiChamber dispatched, else "Extension" (decision 2).
   to the overlay.
 - An overlay whose `visible(w, h)` rejects the current size, or that the
   extension hid with `setHidden(true)`, neither captures nor dims. A strip
-  above the composer says it is open but needs a wider window (or is hidden
-  by the extension) and offers the Esc button, so it cannot block the
-  session unseen. One that ignores Esc stays, as it would in Pi.
+  above the composer says it is hidden at this screen size (or by the
+  extension) and offers the Esc button, so it cannot block the session
+  unseen. One that ignores Esc stays, as it would in Pi.
+- The strip of an overlay hidden by its size rule also has Show (decision
+  11). The daemon then treats it as shown: it is laid out on the screen of
+  the client that asked, focused if capturing, and takes keys and taps like
+  any other overlay, so a prompt can be answered from a phone. pi-tui clamps
+  its width to that screen, and the component redraws at the width it gets.
+  Its title tab has Hide, which puts it back in the strip without ending
+  it. An overlay the extension hid has no Show: that is the extension's
+  choice, not a size rule.
 - `onHandle` gets a real handle: `hide`, `setHidden`, `isHidden`, `focus`,
   `unfocus`, `isFocused` and `getBounds` change server state and publish
   updates. Overlays a component opens itself (`tui.showOverlay`) are nested
@@ -322,7 +330,7 @@ the inline column, `screenColumns` the overlay screen (the chat pane).
 
 Events (session-scoped):
 
-- `extension.custom` `{ surfaceId, parentId?, title, mode, capturing, hidden, focused, z, blocked? }`, replayed like other events.
+- `extension.custom` `{ surfaceId, parentId?, title, mode, capturing, hidden, revealed?, focused, z, blocked? }`, replayed like other events. `revealed` is set while the user's Show overrides the overlay's `visible()` rule.
 - `extension.custom.frame`, live only (`publishTransient`, not in the replay
   log). Full: `{ surfaceId, version, length, lines, cells?, cursor, layout, visible, columns, screenColumns, rows }`.
   Patch: the same without `lines`/`cells`, plus `base` and
@@ -354,6 +362,15 @@ Commands, as `POST /api/pi/sessions/:id/extensions/custom/:action` through
 - `focus` `{ surfaceId, clientId, viewport? }`: a tab in a stack was picked.
   Accepted only for a shown panel a command opened with `tui.showOverlay`;
   the sender becomes the driver.
+- `reveal` `{ surfaceId, clientId, viewport?, revealed: boolean }`: Show
+  (`true`) or Hide (`false`) for a command's own overlay that its `visible()`
+  rule hides at the driver's size. The sender becomes the driver, and its
+  size applies at once, without the settle delay, so the rule is judged at
+  the screen that asked. It changes
+  nothing for an inline surface, a nested panel, or an overlay that already
+  fits, and never overrides `setHidden(true)`. The flag is live state only:
+  it ends with the surface, and the daemon clears it once a driver's size
+  satisfies the rule, so a later, narrower size hides the overlay again.
 - `refresh` `{ surfaceId? }`
 
 204 on success, 404 `EXTENSION_SURFACE_NOT_OPEN` otherwise; the client then
@@ -395,7 +412,8 @@ only the MCP extension (and llama.cpp, which PiChamber skips) branches on it:
   with patch apply, stale marking, `dropExtensionSurface`.
 - `lib/pi/terminal-keys.ts`: key encoder and bracketed paste.
 - `components/chat/extension/custom/surfaceTransport.ts`: per-tab client id,
-  serialized input queue, viewport reports, Close and refresh.
+  serialized input queue, viewport reports, Close, Show and Hide, and
+  refresh.
 - `components/chat/extension/custom/ExtensionSurfaces.tsx`:
   `ExtensionSurfaceComposer` (wraps `ChatInput`, inline card, the strip for
   unshown overlays, the size probe) and `ExtensionSurfaceOverlays` (the pane
@@ -407,7 +425,7 @@ only the MCP extension (and llama.cpp, which PiChamber skips) branches on it:
 |---|---|---|---|
 | Web desktop | Composer card | Pane layer | Keyboard |
 | Electron | Same as web | Same as web | Keyboard |
-| Hosted mobile | Composer card, full width | Pane layer; `visible()` strip | Touch: taps, swipes, the key bar and the phone keyboard |
+| Hosted mobile | Composer card, full width | Pane layer; `visible()` strip with Show | Touch: taps, swipes, the key bar and the phone keyboard |
 | Capacitor | Same as hosted mobile | Same as hosted mobile | Same |
 
 ## 7. Delivery
@@ -532,3 +550,15 @@ Not done:
     hidden overlay on a wider virtual screen; a prototype of one (an opaque
     full-pane view scrolling sideways) was rejected as too awkward. A hidden
     overlay keeps Pi's behaviour: the one-line notice with Close.
+11. **Show for an overlay hidden by size (2026-12-03):** replaces decision
+    10 and the "no show anyway" part of 9. A session can wait on an overlay
+    a phone never draws, with only Esc to offer. The rejected prototype drew
+    the overlay on a wider virtual screen; this one keeps the real screen.
+    Show is a daemon override of `visible()` for that one overlay
+    (`extensions.custom.reveal`), so the overlay is laid out, focused and
+    takes input at the phone's own size, through the same pane layer as any
+    other overlay. It is enforced in the daemon, not the browser: a
+    browser-only view of a hidden overlay could show it but not answer it,
+    because the daemon drops input for an overlay that is not visible. An
+    extension that draws badly below the width it asked for is cut at the
+    screen edge, as Pi cuts any overlay wider than the terminal.
