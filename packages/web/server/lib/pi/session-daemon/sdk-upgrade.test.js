@@ -1,5 +1,5 @@
 import { createServer } from 'node:http';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -13,6 +13,7 @@ import {
 } from './builtin-extensions.js';
 import { createPiSessionRuntime } from './session-daemon.js';
 import { getPiSessionDirectory } from './session-jsonl.js';
+import { createReadOnlyAuthModelRuntime, loadReadOnlyAuthStorage, withReadOnlyAuth } from './read-only-auth.js';
 
 // Exercise the installed SDK, not mocked catalogs or a developer's Pi home.
 describe('pinned SDK upgrade compatibility', () => {
@@ -247,6 +248,33 @@ describe('pinned SDK upgrade compatibility', () => {
     expect(allModels.map((m) => m.id)).toContain('chat-model-1');
     expect(allModels.map((m) => m.id)).toContain('image-model-1');
     expect(allModels.map((m) => m.id)).toContain('classifier-model-1');
+  });
+
+  // Sandbox daemons import Pi's unexported ReadOnlyAuthStorage by path
+  // (read-only-auth.js); this fails if an upgrade moves or changes it.
+  it('reads a symlinked auth.json without locking it and refuses writes', async () => {
+    root = await mkdtemp(join(tmpdir(), 'pichamber-sdk-read-only-auth-'));
+    const realDir = join(root, 'real');
+    const shadowDir = join(root, 'shadow');
+    await mkdir(realDir, { recursive: true });
+    await mkdir(shadowDir, { recursive: true });
+    await writeFile(join(realDir, 'auth.json'), JSON.stringify({ anthropic: { type: 'api_key', key: 'test-key' } }));
+    await symlink(join(realDir, 'auth.json'), join(shadowDir, 'auth.json'));
+
+    const modelRuntime = await createReadOnlyAuthModelRuntime({ agentDir: shadowDir });
+    expect(await modelRuntime.listCredentials()).toEqual([{ providerId: 'anthropic', type: 'api_key' }]);
+    expect(modelRuntime.hasConfiguredAuth('anthropic')).toBe(true);
+    // Nothing is written beside the real file, where a sandbox cannot write.
+    expect(await readdir(realDir)).toEqual(['auth.json']);
+
+    const ReadOnlyAuthStorage = await loadReadOnlyAuthStorage();
+    const storage = new ReadOnlyAuthStorage(join(shadowDir, 'auth.json'));
+    await expect(storage.modify('anthropic', () => undefined)).rejects.toThrow(/cannot modify auth\.json/);
+    await expect(storage.delete('anthropic')).rejects.toThrow(/cannot modify auth\.json/);
+
+    let received;
+    await withReadOnlyAuth(async (options) => { received = options; })({ cwd: root, agentDir: shadowDir });
+    expect(received.modelRuntime).toBeInstanceOf(ModelRuntime);
   });
 
   it('accounts for every built-in extension the Pi CLI loads', async () => {
