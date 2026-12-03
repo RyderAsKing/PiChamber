@@ -384,11 +384,12 @@ export function useSessionAuthGateController() {
             if (!(await applyDesktopClientToken(clientToken, runtime, requestHeaders))) return;
           }
           if (enrollPasskey && supportsPasskeys) {
+            // One attempt per checked box, whatever its outcome: a later
+            // unlock on this screen does not enroll again unless asked.
+            setAddPasskey(false);
             try {
               await registerPasskeyForCurrentSession();
               if (!isRuntimeIdentityActive(runtime)) return;
-              // Done: a later unlock on this screen must not enroll again.
-              setAddPasskey(false);
               toast.success('Passkey added');
               setState('authenticated');
               return;

@@ -18,7 +18,8 @@ const HELP = `Usage: BASE_URL=http://127.0.0.1:5180 bun run screenshots [label] 
        bun run screenshots --seed <dir>
 
   label   Output subfolder, e.g. before or after (default: current)
-  page    One or more page names (default: all)
+  page    One or more page names (default: all but unlock and unlock-error,
+          which need a dev server with PICHAMBER_UI_PASSWORD)
   --seed  Recreate <dir>/repo (a git repo on a long branch with staged-only,
           staged-then-edited, and staged new files), <dir>/folders (more
           projects: one with a favicon, a monorepo, one without an icon),

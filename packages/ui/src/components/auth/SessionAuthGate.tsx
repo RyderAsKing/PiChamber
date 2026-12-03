@@ -64,7 +64,9 @@ export const SessionAuthGate: React.FC<SessionAuthGateProps> = ({
         onRetry={() => void checkStatus()}
         errorType="rate-limit"
         retryAfter={retryAfter}
-      />
+      >
+        {showHostSwitcher && <HostSwitcherFooter />}
+      </ErrorScreen>
     );
   }
 
