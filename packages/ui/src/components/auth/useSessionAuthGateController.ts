@@ -47,6 +47,12 @@ export function useSessionAuthGateController() {
   const [supportsPasskeys, setSupportsPasskeys] = React.useState(false);
   const [isPasskeyBusy, setIsPasskeyBusy] = React.useState(false);
   const [trustDevice, setTrustDevice] = React.useState<boolean>(() => readStoredTrustDevice());
+  // Unlock with the password, then register a passkey for this device: the
+  // server only registers one for a signed-in session.
+  const [addPasskey, setAddPasskey] = React.useState(false);
+  // A remote desktop host signs in through the shell and returns before
+  // enrollment, so it is not offered there.
+  const canAddPasskeyAfterUnlock = supportsPasskeys && !shouldUseDesktopShellPasswordLogin();
   const [activePasskeyAction, setActivePasskeyAction] = React.useState<'auth' | 'register' | null>(null);
   const passwordInputRef = React.useRef<HTMLInputElement | null>(null);
   const hasResyncedRef = React.useRef(skipAuth);
@@ -378,6 +384,9 @@ export function useSessionAuthGateController() {
             if (!(await applyDesktopClientToken(clientToken, runtime, requestHeaders))) return;
           }
           if (enrollPasskey && supportsPasskeys) {
+            // One attempt per checked box, whatever its outcome: a later
+            // unlock on this screen does not enroll again unless asked.
+            setAddPasskey(false);
             try {
               await registerPasskeyForCurrentSession();
               if (!isRuntimeIdentityActive(runtime)) return;
@@ -385,6 +394,8 @@ export function useSessionAuthGateController() {
               setState('authenticated');
               return;
             } catch (error) {
+              // The endpoint changed mid-ceremony; its own reset owns the gate.
+              if (!isRuntimeIdentityActive(runtime)) return;
               if (isPasskeyCeremonyAbort(error)) {
                 toast.message('Passkey setup canceled');
               } else {
@@ -514,43 +525,9 @@ export function useSessionAuthGateController() {
     trustDevice,
   ]);
 
-  const handlePasskeySetupOnly = React.useCallback(async () => {
-    if (isSubmitting || !supportsPasskeys) {
-      return;
-    }
-
-    if (isPasskeyBusy) {
-      cancelActivePasskey();
-      return;
-    }
-
-    const runtime = captureRuntimeIdentity();
-    setActivePasskeyAction('register');
-    setIsPasskeyBusy(true);
-    try {
-      await registerCurrentDevicePasskey();
-      if (!isRuntimeIdentityActive(runtime)) return;
-      toast.success('Passkey added');
-      await refreshPasskeyStatus(runtime);
-    } catch (error) {
-      if (!isRuntimeIdentityActive(runtime)) return;
-      if (isPasskeyCeremonyAbort(error)) {
-        toast.message('Passkey setup canceled');
-      } else {
-        const message = error instanceof Error ? error.message : 'Passkey setup failed.';
-        toast.error(message);
-      }
-    } finally {
-      if (isRuntimeIdentityActive(runtime)) {
-        setActivePasskeyAction(null);
-        setIsPasskeyBusy(false);
-      }
-    }
-  }, [cancelActivePasskey, isPasskeyBusy, isSubmitting, refreshPasskeyStatus, supportsPasskeys]);
-
   const handleSubmit = async (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    await handlePasswordUnlock(false);
+    await handlePasswordUnlock(addPasskey && canAddPasskeyAfterUnlock);
   };
 
   return {
@@ -568,6 +545,9 @@ export function useSessionAuthGateController() {
     isPasskeyBusy,
     trustDevice,
     setTrustDevice,
+    addPasskey,
+    setAddPasskey,
+    canAddPasskeyAfterUnlock,
     activePasskeyAction,
     showHostSwitcher,
     resetTransientRetry,
@@ -575,6 +555,5 @@ export function useSessionAuthGateController() {
     handleSubmit,
     handlePasswordUnlock,
     handlePasskeyUnlock,
-    handlePasskeySetupOnly,
   };
 }
