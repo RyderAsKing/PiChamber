@@ -456,6 +456,24 @@ const addFolderSettled = (plan, done) => `(() => {
 })()`;
 
 const PAGES = {
+  'unlock': {
+    // The unlock screen of a server with a UI password: start the dev server
+    // with PICHAMBER_UI_PASSWORD set. Passkeys need a secure origin, so a
+    // plain-http capture shows the password only.
+    path: '/',
+    locked: true,
+    freshStorage: true,
+    readyText: ['Unlock PiChamber'],
+  },
+  'unlock-error': {
+    // The same screen after a wrong password.
+    path: '/',
+    locked: true,
+    freshStorage: true,
+    readyText: ['Unlock PiChamber'],
+    typePassword: 'not-the-password',
+    settledScript: `document.body.innerText.includes('Incorrect password')`,
+  },
   'diff-all': {
     path: '/',
     // The right-rail changes button opens the panel's stacked diff in All scope.
@@ -1910,7 +1928,9 @@ const capture = async (client, network, baseUrl, pageName, page, viewport, theme
   });
   // The sidebar view and the new-session wallpaper are server settings;
   // pages without them use Workspace and no wallpaper.
-  const settings = await fetch(new URL('/api/pi/ui-settings', baseUrl), {
+  // A locked server (PICHAMBER_UI_PASSWORD on the dev server) refuses the
+  // settings write; its pages show the unlock screen and need none.
+  const settings = page.locked ? { ok: true } : await fetch(new URL('/api/pi/ui-settings', baseUrl), {
     method: 'PUT',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({
@@ -1955,6 +1975,14 @@ const capture = async (client, network, baseUrl, pageName, page, viewport, theme
     );
     if (page.expandSelector) {
       await client.evaluate(`document.querySelectorAll(${JSON.stringify(page.expandSelector)}).forEach((el) => el.click())`);
+    }
+    if (page.typePassword) {
+      // A wrong password, typed and sent, so the screen shows its error.
+      await client.evaluate(`document.getElementById('pichamber-ui-password')?.focus()`);
+      await client.send('Input.insertText', { text: page.typePassword });
+      for (const type of ['keyDown', 'keyUp']) {
+        await client.send('Input.dispatchKeyEvent', { type, key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, ...(type === 'keyDown' ? { text: '\r' } : {}) });
+      }
     }
     if (page.browserAddress) {
       // The panel can close again while the app finishes starting; press its

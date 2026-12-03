@@ -1,8 +1,8 @@
 import React from 'react';
-import { DesktopHostSwitcherInline } from '@/components/desktop/DesktopHostSwitcher';
 import {
   AuthLockCard,
   ErrorScreen,
+  HostSwitcherFooter,
   LoadingScreen,
 } from './AuthScreens';
 import { useSessionAuthGateController } from './useSessionAuthGateController';
@@ -29,13 +29,14 @@ export const SessionAuthGate: React.FC<SessionAuthGateProps> = ({
     isPasskeyBusy,
     trustDevice,
     setTrustDevice,
+    addPasskey,
+    setAddPasskey,
     activePasskeyAction,
     showHostSwitcher,
     resetTransientRetry,
     checkStatus,
     handleSubmit,
     handlePasskeyUnlock,
-    handlePasskeySetupOnly,
   } = useSessionAuthGateController();
 
   if (state === 'pending') {
@@ -51,14 +52,7 @@ export const SessionAuthGate: React.FC<SessionAuthGateProps> = ({
         }}
         errorType="network"
       >
-        {showHostSwitcher && (
-          <div className="w-full max-w-xs">
-            <DesktopHostSwitcherInline />
-            <p className="mt-1 text-center typography-micro text-muted-foreground">
-              {"Use Local if remote is unreachable."}
-            </p>
-          </div>
-        )}
+        {showHostSwitcher && <HostSwitcherFooter />}
       </ErrorScreen>
     );
   }
@@ -85,6 +79,8 @@ export const SessionAuthGate: React.FC<SessionAuthGateProps> = ({
         setErrorMessage={setErrorMessage}
         trustDevice={trustDevice}
         setTrustDevice={setTrustDevice}
+        addPasskey={addPasskey}
+        setAddPasskey={setAddPasskey}
         supportsPasskeys={supportsPasskeys}
         passkeyStatus={passkeyStatus}
         isPasskeyBusy={isPasskeyBusy}
@@ -92,7 +88,6 @@ export const SessionAuthGate: React.FC<SessionAuthGateProps> = ({
         showHostSwitcher={showHostSwitcher}
         onSubmit={handleSubmit}
         onPasskeyUnlock={handlePasskeyUnlock}
-        onPasskeySetupOnly={handlePasskeySetupOnly}
       />
     );
   }

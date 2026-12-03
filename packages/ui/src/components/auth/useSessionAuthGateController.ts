@@ -47,6 +47,9 @@ export function useSessionAuthGateController() {
   const [supportsPasskeys, setSupportsPasskeys] = React.useState(false);
   const [isPasskeyBusy, setIsPasskeyBusy] = React.useState(false);
   const [trustDevice, setTrustDevice] = React.useState<boolean>(() => readStoredTrustDevice());
+  // Unlock with the password, then register a passkey for this device: the
+  // server only registers one for a signed-in session.
+  const [addPasskey, setAddPasskey] = React.useState(false);
   const [activePasskeyAction, setActivePasskeyAction] = React.useState<'auth' | 'register' | null>(null);
   const passwordInputRef = React.useRef<HTMLInputElement | null>(null);
   const hasResyncedRef = React.useRef(skipAuth);
@@ -514,43 +517,9 @@ export function useSessionAuthGateController() {
     trustDevice,
   ]);
 
-  const handlePasskeySetupOnly = React.useCallback(async () => {
-    if (isSubmitting || !supportsPasskeys) {
-      return;
-    }
-
-    if (isPasskeyBusy) {
-      cancelActivePasskey();
-      return;
-    }
-
-    const runtime = captureRuntimeIdentity();
-    setActivePasskeyAction('register');
-    setIsPasskeyBusy(true);
-    try {
-      await registerCurrentDevicePasskey();
-      if (!isRuntimeIdentityActive(runtime)) return;
-      toast.success('Passkey added');
-      await refreshPasskeyStatus(runtime);
-    } catch (error) {
-      if (!isRuntimeIdentityActive(runtime)) return;
-      if (isPasskeyCeremonyAbort(error)) {
-        toast.message('Passkey setup canceled');
-      } else {
-        const message = error instanceof Error ? error.message : 'Passkey setup failed.';
-        toast.error(message);
-      }
-    } finally {
-      if (isRuntimeIdentityActive(runtime)) {
-        setActivePasskeyAction(null);
-        setIsPasskeyBusy(false);
-      }
-    }
-  }, [cancelActivePasskey, isPasskeyBusy, isSubmitting, refreshPasskeyStatus, supportsPasskeys]);
-
   const handleSubmit = async (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    await handlePasswordUnlock(false);
+    await handlePasswordUnlock(addPasskey);
   };
 
   return {
@@ -568,6 +537,8 @@ export function useSessionAuthGateController() {
     isPasskeyBusy,
     trustDevice,
     setTrustDevice,
+    addPasskey,
+    setAddPasskey,
     activePasskeyAction,
     showHostSwitcher,
     resetTransientRetry,
@@ -575,6 +546,5 @@ export function useSessionAuthGateController() {
     handleSubmit,
     handlePasswordUnlock,
     handlePasskeyUnlock,
-    handlePasskeySetupOnly,
   };
 }
