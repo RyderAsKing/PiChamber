@@ -86,6 +86,7 @@ import { createExtensionCustomHost } from './extension-custom-host.js';
 import { resolveExtensionMode } from './extension-ui-mode.js';
 import { createPichamberApi } from './pichamber-api.js';
 import { createExtensionPaletteResolver, isTerminalColors } from './extension-palette.js';
+import { withReadOnlyAuth } from './read-only-auth.js';
 
 const textFromContent = (content) => (
   Array.isArray(content)
@@ -169,7 +170,7 @@ export async function createPiSessionRuntime({ cwd, agentDir = getAgentDir(), se
     // Lets the daemon know a session's id before Pi starts it, so what its
     // extensions publish at `session_start` can already be attributed.
     hooks?.beforeSession?.(sessionManager);
-    const services = await createAgentSessionServices({
+    const services = await (hooks?.createServices ?? createAgentSessionServices)({
       cwd: runtimeCwd,
       agentDir: runtimeAgentDir,
       resourceLoaderOptions: {
@@ -218,8 +219,11 @@ export function createSessionDaemon({
   leaseAgentDir = agentDir,
   // A sandbox daemon's own lease folder (session-lease.js); unset otherwise.
   leaseScope,
+  // A sandbox daemon reads auth.json without locking or writing it
+  // (read-only-auth.js).
+  readOnlyAuth = false,
   createRuntime: injectCreateRuntime,
-  createServices: injectCreateServices = createAgentSessionServices,
+  createServices: baseCreateServices = createAgentSessionServices,
   healthMetadata = {},
   profileKey,
   serverInstanceId,
@@ -721,6 +725,7 @@ export function createSessionDaemon({
   // no watchers, intervals, or listeners), so dropping the reference lets GC
   // reclaim it. Retaining them only grew the daemon and fanned provider
   // refreshes out to orphan ModelRuntimes whose catalogs are never read.
+  const injectCreateServices = readOnlyAuth ? withReadOnlyAuth(baseCreateServices) : baseCreateServices;
   const createFreshPromptServices = async (targetCwd = defaultDirectory()) => injectCreateServices({
     cwd: outsideSandbox(targetCwd),
     agentDir,
@@ -961,6 +966,7 @@ export function createSessionDaemon({
   const createRuntime = (runtimeOptions, extraHooks) => baseCreateRuntime(runtimeOptions, {
     createExtensionBindings: buildExtensionBindings,
     pluginExtensionFactories: pluginHost.extensionFactories,
+    ...(readOnlyAuth ? { createServices: injectCreateServices } : {}),
     ...extraHooks,
   });
 

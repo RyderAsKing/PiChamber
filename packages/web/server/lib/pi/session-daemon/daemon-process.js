@@ -30,6 +30,7 @@ const daemonRuntime = argument('--runtime');
 const buildId = argument('--build-id');
 const openUrlSocket = argument('--open-url-socket');
 const sandboxedFoldersFile = argument('--sandboxed-folders-file');
+const readOnlyAuth = process.argv.includes('--read-only-auth');
 const startedAt = new Date().toISOString();
 
 // Pi's built-in MCP extension resolves mcp.json, mcp-auth.json, and mcp.log
@@ -134,6 +135,7 @@ if (!endpoint || !credentialFile || !stateFile || !cwd || !profileKey || !server
       ...(agentDir ? { agentDir } : {}),
       ...(leaseAgentDir ? { leaseAgentDir } : {}),
       ...(leaseScope ? { leaseScope } : {}),
+      ...(readOnlyAuth ? { readOnlyAuth } : {}),
       engines: sessionEngineFactories,
       profileKey,
       serverInstanceId,

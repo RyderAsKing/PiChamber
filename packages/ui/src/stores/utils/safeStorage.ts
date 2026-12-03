@@ -109,10 +109,10 @@ const createDeferredJSONStorage = <S>(
                 }
             };
             const value = storage.getItem(name);
-            if (value instanceof Promise) {
-                return value.then(parse);
+            if (typeof value === 'string' || value === null) {
+                return parse(value);
             }
-            return parse(value);
+            return Promise.resolve(value).then(parse);
         },
         setItem: (name, value) => {
             pendingWrites.set(name, value);
