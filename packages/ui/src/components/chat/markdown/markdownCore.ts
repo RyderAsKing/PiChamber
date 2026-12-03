@@ -1,6 +1,7 @@
 import { Marked, marked, type Tokens } from 'marked';
 import DOMPurify from 'dompurify';
 import { parseAgentHref, parseSkillHref } from '@/lib/messages/inlineMessageLinks';
+import { isLocalReferenceHref, toLocalLinkPath } from '../fileReferenceParser';
 import { highlightCodeInWorker } from './markdown-worker';
 import { escapeRawMarkdownHtml, MARKDOWN_FORBIDDEN_TAGS } from './markdownSecurity';
 import {
@@ -103,6 +104,17 @@ const sharedRenderer = {
       return `<a href="${escapeAttr(target)}" data-skill-name="${escapeAttr(skillName)}" class="text-primary hover:underline">${text}</a>`;
     }
     const titleAttr = title ? ` title="${escapeAttr(title)}"` : '';
+    // Paths on the server open in the Files viewer (fileReferenceInteractions),
+    // never in a new browser tab. The sanitizer drops `file:` and `C:/` hrefs,
+    // so the path rides in a data attribute; tabindex keeps a link whose href
+    // was dropped reachable by keyboard.
+    const localPath = toLocalLinkPath(target);
+    if (localPath && isLocalReferenceHref(localPath)) {
+      return `<a href="${escapeAttr(target)}" data-pichamber-local-path="${escapeAttr(localPath)}"${titleAttr} class="external-link" role="link" tabindex="0">${text}</a>`;
+    }
+    if (isLocalReferenceHref(target)) {
+      return `<a href="${escapeAttr(target)}"${titleAttr} class="external-link">${text}</a>`;
+    }
     return `<a href="${escapeAttr(target)}"${titleAttr} class="external-link" target="_blank" rel="noopener noreferrer">${text}</a>`;
   },
 };

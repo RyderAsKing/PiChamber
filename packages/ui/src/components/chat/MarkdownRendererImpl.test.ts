@@ -1,6 +1,11 @@
 import { describe, expect, test } from 'bun:test';
 
-import { parseFileReference, type ParsedFileReference } from './fileReferenceParser';
+import {
+    isLocalReferenceHref,
+    parseFileReference,
+    toLocalLinkPath,
+    type ParsedFileReference,
+} from './fileReferenceParser';
 
 const parse = (value: string): ParsedFileReference | null => parseFileReference(value);
 
@@ -94,5 +99,52 @@ describe('parseFileReference', () => {
     test('range form takes precedence over line-only when suffix matches digits-dash-digits', () => {
         const result = parse('src/foo.ts:42-58');
         expect(result).toEqual({ path: 'src/foo.ts', line: 42, endLine: 58 });
+    });
+});
+
+describe('toLocalLinkPath', () => {
+    test('turns file URLs into decoded paths', () => {
+        expect(toLocalLinkPath('file:///home/u/My%20Model.glb')).toBe('/home/u/My Model.glb');
+        expect(toLocalLinkPath('file://localhost/home/u/a.png')).toBe('/home/u/a.png');
+    });
+
+    test('drops the leading slash before a Windows drive', () => {
+        expect(toLocalLinkPath('file:///C:/Users/a%20b/bake.blend')).toBe('C:/Users/a b/bake.blend');
+    });
+
+    test('keeps a line suffix and drops other fragments', () => {
+        expect(toLocalLinkPath('file:///repo/src/a.ts#L12')).toBe('/repo/src/a.ts#L12');
+        expect(toLocalLinkPath('file:///repo/notes.md#intro')).toBe('/repo/notes.md');
+    });
+
+    test('passes Windows drive paths through, which the sanitizer would drop', () => {
+        expect(toLocalLinkPath('C:\\Users\\a.png')).toBe('C:\\Users\\a.png');
+        expect(toLocalLinkPath('D:/renders/a.png')).toBe('D:/renders/a.png');
+    });
+
+    test('ignores other hosts, malformed escapes, and non-file hrefs', () => {
+        expect(toLocalLinkPath('file://server/share/a.png')).toBeNull();
+        expect(toLocalLinkPath('file:///home/u/%E0%A4%A.png')).toBeNull();
+        expect(toLocalLinkPath('https://example.com/a.png')).toBeNull();
+        expect(toLocalLinkPath('/home/u/a.png')).toBeNull();
+    });
+});
+
+describe('isLocalReferenceHref', () => {
+    test('accepts absolute, relative, and Windows file paths', () => {
+        expect(isLocalReferenceHref('/home/u/renders/front.png')).toBe(true);
+        expect(isLocalReferenceHref('HANDOFF.md')).toBe(true);
+        expect(isLocalReferenceHref('src/a.ts:12')).toBe(true);
+        expect(isLocalReferenceHref('C:\\Users\\a.glb')).toBe(true);
+    });
+
+    test('rejects URLs, anchors, and links that do not look like files', () => {
+        expect(isLocalReferenceHref('https://example.com/a.png')).toBe(false);
+        expect(isLocalReferenceHref('mailto:a@example.com')).toBe(false);
+        expect(isLocalReferenceHref('file:///home/u/a.png')).toBe(false);
+        expect(isLocalReferenceHref('//cdn.example.com/a.png')).toBe(false);
+        expect(isLocalReferenceHref('#install')).toBe(false);
+        expect(isLocalReferenceHref('docs/')).toBe(false);
+        expect(isLocalReferenceHref('')).toBe(false);
     });
 });

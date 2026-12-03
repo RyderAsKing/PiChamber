@@ -24,6 +24,37 @@ export const normalizeReferencePath = (value: string): string => normalizeFilePa
 
 export const isAbsoluteReferencePath = (value: string): boolean => isAbsoluteFilePath(value);
 
+const hasFileExtension = (path: string): boolean => {
+    const base = path.split('/').filter(Boolean).pop() ?? '';
+    if (!base || base.endsWith('.')) {
+        return false;
+    }
+    return /\.[A-Za-z0-9_-]{1,16}$/.test(base);
+};
+
+export const isLikelyFilePathValue = (path: string): boolean => {
+    if (!path || path.startsWith('--') || path.includes('://')) {
+        return false;
+    }
+
+    if (/[<>]/.test(path) || /\s{2,}/.test(path)) {
+        return false;
+    }
+
+    const normalized = normalizeReferencePath(path);
+    const baseName = normalized.split('/').filter(Boolean).pop() ?? normalized;
+    if (!baseName || baseName === '.' || baseName === '..') {
+        return false;
+    }
+
+    const base = baseName.toLowerCase();
+    if (KNOWN_FILE_BASENAMES.has(base) || (base.startsWith('.') && base.length > 1)) {
+        return true;
+    }
+
+    return hasFileExtension(normalized);
+};
+
 const trimPathCandidate = (value: string): string => {
     let next = (value || '').trim();
     if (!next) {
@@ -141,6 +172,62 @@ export const parseFileReference = (value: string): ParsedFileReference | null =>
     }
 
     return { path: pathOnly };
+};
+
+const WINDOWS_DRIVE_HREF_RE = /^[A-Za-z]:[\\/]/;
+const URL_SCHEME_RE = /^[A-Za-z][A-Za-z0-9+.-]*:/;
+const LINE_HASH_RE = /^#L\d+(?:C\d+)?$/i;
+
+/**
+ * The local path a markdown link target names, when the sanitizer would drop
+ * the href itself: `file:` URLs (percent-decoded, `file:///C:/x` → `C:/x`,
+ * a `#L12` line suffix kept) and Windows drive paths. Returns null for every
+ * other href, including `file:` URLs on another host.
+ */
+export const toLocalLinkPath = (href: string): string | null => {
+    const trimmed = (href || '').trim();
+    if (WINDOWS_DRIVE_HREF_RE.test(trimmed)) {
+        return trimmed;
+    }
+    if (!/^file:/i.test(trimmed)) {
+        return null;
+    }
+
+    let url: URL;
+    let pathname: string;
+    try {
+        url = new URL(trimmed);
+        pathname = decodeURIComponent(url.pathname);
+    } catch {
+        return null;
+    }
+    if (url.host && url.host.toLowerCase() !== 'localhost') {
+        return null;
+    }
+    if (/^\/[A-Za-z]:[\\/]/.test(pathname)) {
+        pathname = pathname.slice(1);
+    }
+    if (!pathname || pathname === '/') {
+        return null;
+    }
+    return LINE_HASH_RE.test(url.hash) ? `${pathname}${url.hash}` : pathname;
+};
+
+/**
+ * True when a link target names a file on the server (`/abs/a.png`,
+ * `src/a.ts:12`, `C:\x\a.glb`) rather than a URL, an in-page anchor, or a
+ * relative link that does not look like a file.
+ */
+export const isLocalReferenceHref = (href: string): boolean => {
+    const trimmed = (href || '').trim();
+    if (!trimmed || trimmed.startsWith('#') || trimmed.startsWith('?') || trimmed.startsWith('//')) {
+        return false;
+    }
+    if (!WINDOWS_DRIVE_HREF_RE.test(trimmed) && URL_SCHEME_RE.test(trimmed)) {
+        return false;
+    }
+    const parsed = parseFileReference(trimmed);
+    return Boolean(parsed && isLikelyFilePathValue(parsed.path));
 };
 
 // Matches `path[:line[:col]]` or `path:start-end` inside shell/grep-style
