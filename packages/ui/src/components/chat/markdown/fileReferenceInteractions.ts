@@ -634,11 +634,22 @@ export const useFileReferenceInteractions = ({
         return;
       }
 
-      if (!isFilePathWithinDirectory(resolved.resolvedPath, effectiveDirectory)) {
-        await ensureOutsideFileGrantForDesktop(
+      // Outside files are marked on desktop without a stat (the grant reads
+      // them), so a failed grant is the first sign the file cannot be read.
+      if (
+        effectiveDirectory &&
+        isDesktopShell() &&
+        isDesktopLocalOriginActive() &&
+        !isFilePathWithinDirectory(resolved.resolvedPath, effectiveDirectory)
+      ) {
+        const grant = await ensureOutsideFileGrantForDesktop(
           resolved.resolvedPath,
           effectiveDirectory
         );
+        if (!grant) {
+          toast.error('Couldn\'t open the file', { description: resolved.resolvedPath });
+          return;
+        }
       }
 
       openResolvedReferenceInFilesView(resolved, effectiveDirectory);
