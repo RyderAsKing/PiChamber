@@ -133,6 +133,7 @@ export interface AuthLockCardProps {
   setTrustDevice: (checked: boolean) => void;
   addPasskey: boolean;
   setAddPasskey: (checked: boolean) => void;
+  canAddPasskeyAfterUnlock: boolean;
   supportsPasskeys: boolean;
   passkeyStatus: PasskeyStatus;
   isPasskeyBusy: boolean;
@@ -166,6 +167,7 @@ export const AuthLockCard: React.FC<AuthLockCardProps> = ({
   setTrustDevice,
   addPasskey,
   setAddPasskey,
+  canAddPasskeyAfterUnlock,
   supportsPasskeys,
   passkeyStatus,
   isPasskeyBusy,
@@ -177,7 +179,7 @@ export const AuthLockCard: React.FC<AuthLockCardProps> = ({
   const [showPassword, setShowPassword] = React.useState(false);
   const serverLabel = resolveServerLabel();
   const canUsePasskey = supportsPasskeys && passkeyStatus.hasPasskeys;
-  const canOfferPasskeySetup = supportsPasskeys && !passkeyStatus.hasPasskeys;
+  const canOfferPasskeySetup = canAddPasskeyAfterUnlock && !passkeyStatus.hasPasskeys;
   const isPasskeyAuthRunning = isPasskeyBusy && activePasskeyAction === 'auth';
 
   if (isTunnelLocked) {

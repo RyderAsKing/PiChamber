@@ -50,6 +50,9 @@ export function useSessionAuthGateController() {
   // Unlock with the password, then register a passkey for this device: the
   // server only registers one for a signed-in session.
   const [addPasskey, setAddPasskey] = React.useState(false);
+  // A remote desktop host signs in through the shell and returns before
+  // enrollment, so it is not offered there.
+  const canAddPasskeyAfterUnlock = supportsPasskeys && !shouldUseDesktopShellPasswordLogin();
   const [activePasskeyAction, setActivePasskeyAction] = React.useState<'auth' | 'register' | null>(null);
   const passwordInputRef = React.useRef<HTMLInputElement | null>(null);
   const hasResyncedRef = React.useRef(skipAuth);
@@ -384,10 +387,14 @@ export function useSessionAuthGateController() {
             try {
               await registerPasskeyForCurrentSession();
               if (!isRuntimeIdentityActive(runtime)) return;
+              // Done: a later unlock on this screen must not enroll again.
+              setAddPasskey(false);
               toast.success('Passkey added');
               setState('authenticated');
               return;
             } catch (error) {
+              // The endpoint changed mid-ceremony; its own reset owns the gate.
+              if (!isRuntimeIdentityActive(runtime)) return;
               if (isPasskeyCeremonyAbort(error)) {
                 toast.message('Passkey setup canceled');
               } else {
@@ -519,7 +526,7 @@ export function useSessionAuthGateController() {
 
   const handleSubmit = async (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    await handlePasswordUnlock(addPasskey);
+    await handlePasswordUnlock(addPasskey && canAddPasskeyAfterUnlock);
   };
 
   return {
@@ -539,6 +546,7 @@ export function useSessionAuthGateController() {
     setTrustDevice,
     addPasskey,
     setAddPasskey,
+    canAddPasskeyAfterUnlock,
     activePasskeyAction,
     showHostSwitcher,
     resetTransientRetry,

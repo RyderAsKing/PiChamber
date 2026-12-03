@@ -31,6 +31,7 @@ export const SessionAuthGate: React.FC<SessionAuthGateProps> = ({
     setTrustDevice,
     addPasskey,
     setAddPasskey,
+    canAddPasskeyAfterUnlock,
     activePasskeyAction,
     showHostSwitcher,
     resetTransientRetry,
@@ -81,6 +82,7 @@ export const SessionAuthGate: React.FC<SessionAuthGateProps> = ({
         setTrustDevice={setTrustDevice}
         addPasskey={addPasskey}
         setAddPasskey={setAddPasskey}
+        canAddPasskeyAfterUnlock={canAddPasskeyAfterUnlock}
         supportsPasskeys={supportsPasskeys}
         passkeyStatus={passkeyStatus}
         isPasskeyBusy={isPasskeyBusy}

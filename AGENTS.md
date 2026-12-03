@@ -316,6 +316,9 @@ blocks, and a backdated session holds one `release_board` call:
 two failing ones) and `extension-page-panel` (the same page filling the
 Board panel, from Open in panel, desktop only); both clear local storage
 first so earlier captures' panel tabs stay closed.
+`unlock` and `unlock-error` (the unlock screen, and the same after a wrong
+password) need a dev server started with `PICHAMBER_UI_PASSWORD`, so a run
+with no page names leaves them out; name them to capture them.
 Desktop captures report a mouse, so `hover:` styles apply; a page's
 `hoverScript` returns the point to rest the pointer on before the shot. Server-route captures need Chrome on the server: under the throwaway
 `HOME`, set `PICHAMBER_BROWSER_CHROME`, and as root

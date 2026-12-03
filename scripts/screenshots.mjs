@@ -2934,7 +2934,8 @@ const main = async () => {
     return;
   }
   const [label = 'current', ...requested] = args;
-  const pageNames = requested.length ? requested : Object.keys(PAGES);
+  // Locked pages need a server with a UI password; name them to capture them.
+  const pageNames = requested.length ? requested : Object.keys(PAGES).filter((name) => !PAGES[name].locked);
   for (const name of pageNames) {
     if (!PAGES[name]) throw new Error(`Unknown page "${name}". Pages: ${Object.keys(PAGES).join(', ')}`);
   }
