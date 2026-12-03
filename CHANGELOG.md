@@ -4,6 +4,13 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [1.0.8-rc.10] - 2026-12-03
+
+The tenth 1.0.8 candidate moves to Pi 1.7.0 with the latest patch and minor releases of the other dependencies, and opens files that chat replies link to.
+
+- **Pi 1.7.0 (#283).** PiChamber now runs Pi coding agent 1.7.0 (was 1.5.0), with GPT-6.2 Sol and Astra, more provider failures retried automatically, `!!` commands kept out of the context estimate, and Pi's telemetry removed. The find tool's path patterns are now relative to the search folder, so `src/*.ts` no longer matches `pkg/src/a.ts`; use `**/src/*.ts` for any depth. Extensions that change a component's `render()` output in place must copy it first. Sandboxed projects keep working: Pi 1.7 locks `auth.json` to read it, which a sandbox cannot do, so their sessions now read it through Pi's read-only store. Other dependencies move to their latest patch and minor releases, including the terminal's `bun-pty` 0.4.11, which no longer treats a briefly interrupted read or write as the end of the terminal.
+- **Links to files in chat open them (#281).** A reply that links a file with a `file://` URL, a Windows path, or a plain path now opens it in the Files panel, with images and PDFs previewed and other files offered to save. Before, `file://` links did nothing and path links opened a broken browser tab. The web server only reads files in the session's project, so a link to a file elsewhere shows a toast naming it; the desktop app on its own machine still opens those. A missing file says File not found, and on a phone a toast says chat can't open files there (#279).
+
 ## [1.0.8-rc.9] - 2026-12-03
 
 The ninth 1.0.8 candidate gives extensions panels, tool views and pages of their own, lets you show an extension overlay your screen hides, and turns on phone keyboard help in the composer.

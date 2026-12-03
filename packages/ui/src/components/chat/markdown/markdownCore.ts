@@ -1,6 +1,7 @@
 import { Marked, marked, type Tokens } from 'marked';
 import DOMPurify from 'dompurify';
 import { parseAgentHref, parseSkillHref } from '@/lib/messages/inlineMessageLinks';
+import { isExplicitLocalHref, toLocalLinkReference } from '../fileReferenceParser';
 import { highlightCodeInWorker } from './markdown-worker';
 import { escapeRawMarkdownHtml, MARKDOWN_FORBIDDEN_TAGS } from './markdownSecurity';
 import {
@@ -103,6 +104,18 @@ const sharedRenderer = {
       return `<a href="${escapeAttr(target)}" data-skill-name="${escapeAttr(skillName)}" class="text-primary hover:underline">${text}</a>`;
     }
     const titleAttr = title ? ` title="${escapeAttr(title)}"` : '';
+    // Paths on the server open in the Files viewer (fileReferenceInteractions),
+    // never in a new browser tab. The file rides in data attributes, decoded
+    // and apart from its line, because the sanitizer drops `file:` and `C:/`
+    // hrefs; tabindex keeps a link whose href was dropped reachable by keyboard.
+    const localReference = toLocalLinkReference(target);
+    if (localReference) {
+      const lineAttrs = localReference.line === undefined
+        ? ''
+        : ` data-pichamber-local-line="${localReference.line}"${localReference.column === undefined ? '' : ` data-pichamber-local-column="${localReference.column}"`}`;
+      const focusAttrs = isExplicitLocalHref(target) ? ' role="link" tabindex="0"' : '';
+      return `<a href="${escapeAttr(target)}" data-pichamber-local-path="${escapeAttr(localReference.path)}"${lineAttrs}${titleAttr} class="external-link"${focusAttrs}>${text}</a>`;
+    }
     return `<a href="${escapeAttr(target)}"${titleAttr} class="external-link" target="_blank" rel="noopener noreferrer">${text}</a>`;
   },
 };

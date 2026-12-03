@@ -160,6 +160,12 @@ const makeIsolatedRoot = async (prefix) => {
   return layout;
 };
 
+// Pi 1.7.0 reports a missing model in every mode, and this isolated home has no
+// credentials on purpose. Drop that one warning (its line and the indented doc
+// paths under it) so anything else on stderr still fails the smoke test.
+const withoutNoModelsWarning = (stderr) => String(stderr ?? '')
+  .replace(/^Warning: No models available\..*\r?\n(?:[ \t]+.*(?:\r?\n|$))*/m, '');
+
 const buildIsolatedEnv = ({ runtime, layout, extra = {} }) => {
   const runtimeDir = dirname(runtime);
   const isWindows = process.platform === 'win32';
@@ -180,7 +186,6 @@ const buildIsolatedEnv = ({ runtime, layout, extra = {} }) => {
     PI_CODING_AGENT_SESSION_DIR: layout.sessionDir,
     PI_OFFLINE: '1',
     PI_SKIP_VERSION_CHECK: '1',
-    PI_TELEMETRY: '0',
     NO_COLOR: '1',
     TERM: 'dumb',
     ...extra,
@@ -311,7 +316,7 @@ describe('portable Pi runtime smoke', () => {
     expect(result.stdout).toContain('Usage:');
     expect(result.stdout).toContain('--mode');
     expect(result.stdout).toContain('rpc');
-    expect(String(result.stderr ?? '')).toBe('');
+    expect(withoutNoModelsWarning(result.stderr)).toBe('');
   }, 30_000);
 
   it('runs bin.pi rpc get_state with id runtime-smoke to success', async () => {
@@ -329,7 +334,7 @@ describe('portable Pi runtime smoke', () => {
     });
     expect(result.error).toBeUndefined();
     expect(result.status).toBe(0);
-    expect(String(result.stderr ?? '')).toBe('');
+    expect(withoutNoModelsWarning(result.stderr)).toBe('');
     const frames = String(result.stdout ?? '')
       .split('\n')
       .map((line) => (line.endsWith('\r') ? line.slice(0, -1) : line))

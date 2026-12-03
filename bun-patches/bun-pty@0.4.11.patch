@@ -1,8 +1,8 @@
 diff --git a/src/terminal.ts b/src/terminal.ts
-index ec248d46a939f8a09cd669e853cefb126922c80a..c0473bc625edda7be2ade987e8aa3bd99160ce67 100644
+index 71ae27d..68867aa 100644
 --- a/src/terminal.ts
 +++ b/src/terminal.ts
-@@ -11,6 +11,7 @@ export const DEFAULT_COLS = 80;
+@@ -12,6 +12,7 @@ export const DEFAULT_COLS = 80;
  export const DEFAULT_ROWS = 24;
  export const DEFAULT_FILE = "sh";
  export const DEFAULT_NAME = "xterm";
@@ -10,7 +10,7 @@ index ec248d46a939f8a09cd669e853cefb126922c80a..c0473bc625edda7be2ade987e8aa3bd9
  
  /**
   * Quote a string for shell-words compatible splitting on the Rust side.
-@@ -136,6 +137,8 @@ export class Terminal implements IPty {
+@@ -152,6 +153,8 @@ export class Terminal implements IPty {
  
  	private _readLoop = false;
  	private _closing = false;
@@ -19,7 +19,7 @@ index ec248d46a939f8a09cd669e853cefb126922c80a..c0473bc625edda7be2ade987e8aa3bd9
  
  	// TextDecoder with streaming mode to properly handle UTF-8 across chunk boundaries
  	// Without this, multi-byte characters (like box-drawing ─) that span chunks become �
-@@ -191,12 +194,29 @@ export class Terminal implements IPty {
+@@ -208,12 +211,29 @@ export class Terminal implements IPty {
  	}
  
  	get onData() {
@@ -50,7 +50,7 @@ index ec248d46a939f8a09cd669e853cefb126922c80a..c0473bc625edda7be2ade987e8aa3bd9
  	/* ------------- IO methods ------------- */
  
  	write(data: string) {
-@@ -235,13 +255,13 @@ export class Terminal implements IPty {
+@@ -252,13 +272,13 @@ export class Terminal implements IPty {
  				// This prevents corruption when multi-byte chars span chunk boundaries
  				const decoded = this._decoder.decode(buf.subarray(0, n), { stream: true });
  				if (decoded) {
@@ -66,7 +66,7 @@ index ec248d46a939f8a09cd669e853cefb126922c80a..c0473bc625edda7be2ade987e8aa3bd9
  				}
  				const exitCode = lib.symbols.bun_pty_get_exit_code(this.handle);
  				this._onExit.fire({ exitCode });
-@@ -250,7 +270,7 @@ export class Terminal implements IPty {
+@@ -267,7 +287,7 @@ export class Terminal implements IPty {
  				// error - flush decoder before breaking
  				const remaining = this._decoder.decode();
  				if (remaining) {

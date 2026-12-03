@@ -279,6 +279,11 @@ only); `composer-controls-sheet` (the same controls in the phone sheet,
 mobile only); `composer-controls-draft` (a new-session draft whose draft
 session reported those controls before any send, desktop only);
 `visuals-expanded` (the same page from its Expand action, desktop only);
+`chat-file-link` (a backdated reply's `file://` link to the repo's
+favicon, clicked: the Files panel previews it; on a phone a toast says chat
+cannot open files there); `chat-file-link-outside` (the same reply's link to
+a file the seed puts in the throwaway `HOME`, outside every project, clicked:
+a toast names it, desktop only);
 `turn-activity` (a seeded turn that read, searched, edited and ran two
 commands, one failing: its `Worked for` line with the counts and `1 error`);
 `turn-activity-open` (the same line pressed, showing the activity rail);

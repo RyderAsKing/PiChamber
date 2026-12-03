@@ -33,16 +33,16 @@
     "@aparajita/capacitor-secure-storage": "^8.0.1",
     "@capacitor-mlkit/barcode-scanning": "^8.2.2",
     "@capacitor/app": "^8.1.2",
-    "@capacitor/core": "^8.6.0",
+    "@capacitor/core": "^8.6.3",
     "@capacitor/keyboard": "^8.0.6",
     "@capacitor/status-bar": "^8.0.4"
   },
   "devDependencies": {
-    "@capacitor/android": "^8.6.0",
-    "@capacitor/cli": "^8.6.0",
-    "@capacitor/ios": "^8.6.0",
-    "@types/node": "^24.19.2",
-    "serve-sim": "^0.1.48",
+    "@capacitor/android": "^8.6.3",
+    "@capacitor/cli": "^8.6.3",
+    "@capacitor/ios": "^8.6.3",
+    "@types/node": "^24.19.4",
+    "serve-sim": "^0.1.49",
     "typescript": "~5.9.3"
   }
 }

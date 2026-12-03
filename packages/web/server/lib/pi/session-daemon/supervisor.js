@@ -776,6 +776,9 @@ export const createPiSessionDaemonSupervisor = ({
         // A daemon started without a launcher is the main daemon: it must
         // stay out of the folders sandbox daemons own.
         ...(launch ? [] : ['--sandboxed-folders-file', join(paths.piDataDir, 'sandboxed-folders.json')]),
+        // A sandbox daemon may only read the real auth.json; Pi's default
+        // store locks it beside the real file (read-only-auth.js).
+        ...(launch ? ['--read-only-auth'] : []),
       ];
       let childEnv = buildSessionDaemonChildEnv({
         env,

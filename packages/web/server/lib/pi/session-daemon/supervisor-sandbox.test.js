@@ -173,6 +173,8 @@ describe('sandboxed Pi session daemon supervisor', () => {
       // In its own lease folder, the only one it is granted.
       '--lease-scope', sandbox.projectKey,
       '--open-url-socket', join(paths.runtimeDir, 'open-url.sock'),
+      // It may only read the real auth.json.
+      '--read-only-auth',
     ]);
     expect(options).toMatchObject({ cwd: ctx.project, detached: true });
     expect(options.env).toMatchObject({
