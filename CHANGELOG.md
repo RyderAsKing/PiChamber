@@ -4,6 +4,12 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [1.1.0-rc.1] - 2026-12-03
+
+The first 1.1.0 candidate. 1.1.0 replaces the planned 1.0.8 stable and includes everything from the 1.0.8 candidates; this one adds a redesigned unlock screen.
+
+- **A clearer unlock screen (#284).** A server with a UI password now asks for it on a screen that names the server, shows the password on request, and says what each option does. "Trust this device" is now "Stay unlocked on this device for 7 days", which is what it always did; without it you are signed in for 12 hours. The lock screen's Add passkey always failed, because the server only registers a passkey for a signed-in session; it is now "Add a passkey after unlocking", which signs in and then registers one. A device with a passkey gets Unlock with passkey first. The tunnel, unreachable-server and too-many-attempts screens use the same layout with new wording, and on desktop the last two offer Switch server.
+
 ## [1.0.8-rc.10] - 2026-12-03
 
 The tenth 1.0.8 candidate moves to Pi 1.7.0 with the latest patch and minor releases of the other dependencies, and opens files that chat replies link to.
