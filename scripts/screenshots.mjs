@@ -10,6 +10,7 @@ import { createServer } from 'node:net';
 import { homedir, tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import process from 'node:process';
+import { pathToFileURL } from 'node:url';
 
 import { encodePiSessionCwd } from '../packages/web/server/lib/pi/session-daemon/session-jsonl.js';
 
@@ -206,6 +207,25 @@ const BOARD_DATA = {
 const TOOLS_SESSION_ID = '0193f6a0-5b1e-7c2d-9e3f-4a5b6c7d8eb7';
 const TOOLS_SESSION_PATH = `/?session=${TOOLS_SESSION_ID}`;
 const TOOLS_REPLY = 'Zero-amount invoices now skip the charge and are still marked paid.';
+// A reply that links files with file:// URLs: one inside the demo repo and
+// one in the throwaway HOME, outside every project.
+const LINKS_SESSION_ID = '0193f6a0-5b1e-7c2d-9e3f-4a5b6c7d8eba';
+const LINKS_SESSION_PATH = `/?session=${LINKS_SESSION_ID}`;
+const LINKS_REPLY = 'Both exports are done.';
+const LINKS_INSIDE_LABEL = 'Project icon';
+const LINKS_OUTSIDE_LABEL = 'Baked model';
+// Clicks a link in the reply once, then settles when `doneCheck` holds or,
+// for a build whose links do nothing (the before capture), 2.5 s later.
+const clickReplyLinkScript = (label, doneCheck) => `(() => {
+  if (!window.__pcLinkClickedAt) {
+    const link = [...document.querySelectorAll('.markdown-content a')].find((a) => a.textContent === ${JSON.stringify(label)});
+    if (!link) return false;
+    link.click();
+    window.__pcLinkClickedAt = Date.now();
+    return false;
+  }
+  return Boolean(${doneCheck}) || Date.now() - window.__pcLinkClickedAt > 2500;
+})()`;
 const VISUALS_HTML = `<style>
 .wrap{display:grid;gap:14px}
 .head{display:flex;justify-content:space-between;align-items:baseline}
@@ -1530,6 +1550,25 @@ const PAGES = {
     readyText: [AGENTS_REPLY, 'Sub-agent chain'],
     settledScript: `document.querySelectorAll('[data-plugin-artifact="subagents"] button[aria-label*=": Done"]').length === 2`,
   },
+  'chat-file-link': {
+    // A reply's file:// link to a file in the project, clicked: the Files
+    // panel opens it (the icon previews as an image); on a phone a toast says
+    // chat cannot open files there.
+    path: LINKS_SESSION_PATH,
+    readyText: [LINKS_REPLY],
+    settledScript: clickReplyLinkScript(
+      LINKS_INSIDE_LABEL,
+      `document.querySelector('[data-sonner-toast]') || [...document.querySelectorAll('img')].some((img) => img.complete && /favicon\\.svg/.test(img.alt + img.src))`,
+    ),
+  },
+  'chat-file-link-outside': {
+    // The reply's link to a file outside every project, clicked: the web
+    // server only reads project files, so a toast names the file instead.
+    path: LINKS_SESSION_PATH,
+    viewports: ['desktop'],
+    readyText: [LINKS_REPLY],
+    settledScript: clickReplyLinkScript(LINKS_OUTSIDE_LABEL, `document.querySelector('[data-sonner-toast]')`),
+  },
   'turn-activity': {
     // A settled turn's one line: its duration and what its tools did, with
     // the failed command counted.
@@ -2712,6 +2751,24 @@ const demoIcon = (fill, glyph) =>
 // Extra folders give the sidebar a favicon, a monorepo, and no icon at all.
 // Safe to rerun; it replaces only <dir>/repo, <dir>/folders, <dir>/data, and
 // <dir>/home and leaves anything else in <dir> alone.
+// The reply for the chat-file-link pages. The model file sits in HOME, so it
+// exists but belongs to no project.
+const writeFileLinkSession = async (home, repo) => {
+  const model = join(home, 'renders', 'bake.glb');
+  await mkdir(dirname(model), { recursive: true });
+  await writeFile(model, 'glTF');
+  const fileUrl = (path) => pathToFileURL(path).href;
+  await writeSessionFile(home, repo, LINKS_SESSION_ID, Date.parse('2026-10-19T16:00:00.000Z'), [
+    { role: 'user', content: 'Where did the exports go?' },
+    {
+      role: 'assistant',
+      content: [{ type: 'text', text: `${LINKS_REPLY}\n\n- [${LINKS_INSIDE_LABEL}](${fileUrl(join(repo, 'public', 'favicon.svg'))})\n- [${LINKS_OUTSIDE_LABEL}](${fileUrl(model)})` }],
+      api: 'anthropic-messages', provider: 'demo', model: 'demo-model', stopReason: 'stop',
+      usage: { input: 900, output: 60, cacheRead: 0, cacheWrite: 0, totalTokens: 960, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+    },
+  ]);
+};
+
 const seed = async (dir) => {
   const root = resolve(dir);
   const repo = join(root, 'repo');
@@ -2826,6 +2883,7 @@ const seed = async (dir) => {
   await writeDemoSession(home, repo);
   await writeDemoExtension(home);
   await writePluginSessions(home, data, repo);
+  await writeFileLinkSession(home, repo);
   await writeShelfSessions(home, data, (name) => (name === 'repo' ? repo : join(folders, name)));
   // Folders for the Add folder dialog to list; home holds nothing else visible.
   for (const name of ['api-gateway', 'design-notes', 'sandbox']) {
