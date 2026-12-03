@@ -15,22 +15,34 @@ import {
   BLOCK_PATH_TOKEN_RE,
   isAbsoluteReferencePath,
   isLikelyFilePathValue,
-  isLocalReferenceHref,
   normalizeReferencePath,
   parseFileReference,
+  toLocalLinkReference,
   type ParsedFileReference,
 } from '../fileReferenceParser';
 
 const LOCAL_PATH_ATTR = 'data-pichamber-local-path';
+const LOCAL_LINE_ATTR = 'data-pichamber-local-line';
+const LOCAL_COLUMN_ATTR = 'data-pichamber-local-column';
 
-/** The file a link names, or null when it is a URL or an in-page anchor. */
-const getLocalLinkTarget = (anchor: HTMLAnchorElement): string | null => {
-  const localPath = anchor.getAttribute(LOCAL_PATH_ATTR)?.trim();
-  if (localPath) {
-    return localPath;
+const readPositiveIntAttr = (element: Element, name: string): number | undefined => {
+  const value = Number.parseInt(element.getAttribute(name) ?? '', 10);
+  return Number.isFinite(value) && value > 0 ? value : undefined;
+};
+
+/**
+ * The file a link names, or null when it is a URL or an in-page anchor. The
+ * markdown renderer leaves the decoded path and its line in data attributes;
+ * the href is read only for links it did not render.
+ */
+const readLinkReference = (anchor: Element): ParsedFileReference | null => {
+  const path = anchor.getAttribute(LOCAL_PATH_ATTR);
+  if (path) {
+    const line = readPositiveIntAttr(anchor, LOCAL_LINE_ATTR);
+    const column = line === undefined ? undefined : readPositiveIntAttr(anchor, LOCAL_COLUMN_ATTR);
+    return { path, line, column };
   }
-  const href = anchor.getAttribute('href') ?? '';
-  return isLocalReferenceHref(href) ? href : null;
+  return toLocalLinkReference(anchor.getAttribute('href') ?? '');
 };
 
 /**
@@ -77,11 +89,11 @@ export const useExternalLinkInteractions = ({
         return;
       }
 
-      const localTarget = getLocalLinkTarget(anchor);
-      if (localTarget) {
+      const localReference = readLinkReference(anchor);
+      if (localReference) {
         event.preventDefault();
         event.stopPropagation();
-        void openLocalFileLink(localTarget, effectiveDirectory);
+        void openLocalFileLink(localReference, effectiveDirectory);
         return;
       }
 
@@ -115,13 +127,13 @@ export const useExternalLinkInteractions = ({
       if (!anchor || anchor !== event.target || anchor.hasAttribute('href')) {
         return;
       }
-      const localTarget = getLocalLinkTarget(anchor);
-      if (!localTarget) {
+      const localReference = readLinkReference(anchor);
+      if (!localReference) {
         return;
       }
       event.preventDefault();
       event.stopPropagation();
-      void openLocalFileLink(localTarget, effectiveDirectory);
+      void openLocalFileLink(localReference, effectiveDirectory);
     };
 
     container.addEventListener('click', handleClick);
@@ -184,17 +196,6 @@ export const unwrapBlockCodePathTokens = (container: HTMLElement): void => {
 };
 
 export const extractPathCandidateFromElement = (element: HTMLElement): string => {
-  if (element.tagName.toLowerCase() === 'a') {
-    const localPath = element.getAttribute(LOCAL_PATH_ATTR)?.trim();
-    if (localPath && isLikelyFilePath(localPath)) {
-      return localPath;
-    }
-    const href = element.getAttribute('href')?.trim();
-    if (href && isLikelyFilePath(href)) {
-      return href;
-    }
-  }
-
   return (element.textContent || '').trim();
 };
 
@@ -270,15 +271,12 @@ export const wrapBlockCodePathTokens = (container: HTMLElement): void => {
   }
 };
 
-export const getResolvedReference = (
-  rawValue: string,
-  effectiveDirectory: string
-): (ParsedFileReference & { resolvedPath: string }) | null => {
-  const parsed = parseFileReference(rawValue);
-  if (!parsed || !isLikelyFilePathValue(parsed.path)) {
-    return null;
-  }
+type ResolvedFileReference = ParsedFileReference & { resolvedPath: string };
 
+const resolveParsedReference = (
+  parsed: ParsedFileReference,
+  effectiveDirectory: string
+): ResolvedFileReference | null => {
   const resolvedPath = isAbsolutePath(parsed.path)
     ? normalizePath(parsed.path)
     : toAbsolutePath(effectiveDirectory, parsed.path);
@@ -290,6 +288,35 @@ export const getResolvedReference = (
     ...parsed,
     resolvedPath,
   };
+};
+
+/** A path found in prose, kept only when it looks like a file. */
+export const getResolvedReference = (
+  rawValue: string,
+  effectiveDirectory: string
+): ResolvedFileReference | null => {
+  const parsed = parseFileReference(rawValue);
+  if (!parsed || !isLikelyFilePathValue(parsed.path)) {
+    return null;
+  }
+  return resolveParsedReference(parsed, effectiveDirectory);
+};
+
+/**
+ * The file an element refers to: a link's target when it names a file,
+ * otherwise the path its text spells out.
+ */
+const resolveElementReference = (
+  element: HTMLElement,
+  effectiveDirectory: string
+): ResolvedFileReference | null => {
+  if (element.tagName.toLowerCase() === 'a') {
+    const linkReference = readLinkReference(element);
+    if (linkReference) {
+      return resolveParsedReference(linkReference, effectiveDirectory);
+    }
+  }
+  return getResolvedReference(extractPathCandidateFromElement(element), effectiveDirectory);
 };
 
 // The server judges a path against the project in `directory`; without it
@@ -369,7 +396,7 @@ export const getContextDirectory = (
 };
 
 const openResolvedReferenceInFilesView = (
-  resolved: ParsedFileReference & { resolvedPath: string },
+  resolved: ResolvedFileReference,
   effectiveDirectory: string
 ): void => {
   const contextDirectory = getContextDirectory(effectiveDirectory, resolved.resolvedPath);
@@ -419,8 +446,11 @@ const readLocalFileState = async (path: string, directory: string): Promise<Loca
  * app on its own machine, which can grant access; the web server keeps reads
  * inside the project, so elsewhere a toast says why nothing opened.
  */
-const openLocalFileLink = async (raw: string, effectiveDirectory: string): Promise<void> => {
-  const resolved = getResolvedReference(raw, effectiveDirectory);
+const openLocalFileLink = async (
+  reference: ParsedFileReference,
+  effectiveDirectory: string
+): Promise<void> => {
+  const resolved = resolveParsedReference(reference, effectiveDirectory);
   if (!resolved) {
     return;
   }
@@ -480,7 +510,6 @@ export const useFileReferenceInteractions = ({
 
     const clearFileLinkAttributes = (candidate: HTMLElement) => {
       candidate.removeAttribute('data-pichamber-file-link');
-      candidate.removeAttribute('data-pichamber-file-ref');
       candidate.removeAttribute('data-pichamber-file-path');
       if (candidate.getAttribute('title') === 'Open file') {
         candidate.removeAttribute('title');
@@ -532,8 +561,7 @@ export const useFileReferenceInteractions = ({
       let linkedCount = 0;
 
       for (const candidate of Array.from(candidates)) {
-        const rawCandidate = extractPathCandidateFromElement(candidate);
-        const resolved = getResolvedReference(rawCandidate, effectiveDirectory);
+        const resolved = resolveElementReference(candidate, effectiveDirectory);
         clearFileLinkAttributes(candidate);
 
         if (!resolved) {
@@ -559,11 +587,7 @@ export const useFileReferenceInteractions = ({
             return;
           }
 
-          const latestRawCandidate = extractPathCandidateFromElement(candidate);
-          const latestResolved = getResolvedReference(
-            latestRawCandidate,
-            effectiveDirectory
-          );
+          const latestResolved = resolveElementReference(candidate, effectiveDirectory);
           if (
             !latestResolved ||
             latestResolved.resolvedPath !== resolved.resolvedPath
@@ -572,7 +596,6 @@ export const useFileReferenceInteractions = ({
           }
 
           candidate.setAttribute('data-pichamber-file-link', 'true');
-          candidate.setAttribute('data-pichamber-file-ref', latestRawCandidate);
           candidate.setAttribute(
             'data-pichamber-file-path',
             latestResolved.resolvedPath
@@ -587,10 +610,7 @@ export const useFileReferenceInteractions = ({
     };
 
     const openFileReference = async (sourceElement: HTMLElement) => {
-      const raw =
-        sourceElement.getAttribute('data-pichamber-file-ref') ||
-        extractPathCandidateFromElement(sourceElement);
-      const resolved = getResolvedReference(raw, effectiveDirectory);
+      const resolved = resolveElementReference(sourceElement, effectiveDirectory);
       if (!resolved) {
         return;
       }

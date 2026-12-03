@@ -3,7 +3,7 @@ import { describe, expect, test } from 'bun:test';
 import {
     isLocalReferenceHref,
     parseFileReference,
-    toLocalLinkPath,
+    toLocalLinkReference,
     type ParsedFileReference,
 } from './fileReferenceParser';
 
@@ -102,31 +102,54 @@ describe('parseFileReference', () => {
     });
 });
 
-describe('toLocalLinkPath', () => {
+describe('toLocalLinkReference', () => {
+    const ref = toLocalLinkReference;
+
     test('turns file URLs into decoded paths', () => {
-        expect(toLocalLinkPath('file:///home/u/My%20Model.glb')).toBe('/home/u/My Model.glb');
-        expect(toLocalLinkPath('file://localhost/home/u/a.png')).toBe('/home/u/a.png');
+        expect(ref('file:///home/u/My%20Model.glb')).toEqual({ path: '/home/u/My Model.glb' });
+        expect(ref('file://localhost/home/u/a.png')).toEqual({ path: '/home/u/a.png' });
+    });
+
+    test('takes file URL names as given, without the prose file heuristic', () => {
+        expect(ref('file:///repo/BUILD')).toEqual({ path: '/repo/BUILD' });
+        expect(ref('file:///repo/My%20%20Model.glb')).toEqual({ path: '/repo/My  Model.glb' });
+    });
+
+    test('keeps encoded # and ; in the file name', () => {
+        expect(ref('file:///repo/report.md%23backup.txt')).toEqual({ path: '/repo/report.md#backup.txt' });
+        expect(ref('file:///repo/x.md%3Bnotes')).toEqual({ path: '/repo/x.md;notes' });
+        expect(ref('file:///repo/a%3Bb.md#L4')).toEqual({ path: '/repo/a;b.md', line: 4 });
     });
 
     test('drops the leading slash before a Windows drive', () => {
-        expect(toLocalLinkPath('file:///C:/Users/a%20b/bake.blend')).toBe('C:/Users/a b/bake.blend');
+        expect(ref('file:///C:/Users/a%20b/bake.blend')).toEqual({ path: 'C:/Users/a b/bake.blend' });
     });
 
-    test('keeps a line suffix and drops other fragments', () => {
-        expect(toLocalLinkPath('file:///repo/src/a.ts#L12')).toBe('/repo/src/a.ts#L12');
-        expect(toLocalLinkPath('file:///repo/notes.md#intro')).toBe('/repo/notes.md');
+    test('reads a line fragment apart from the path and drops other fragments', () => {
+        expect(ref('file:///repo/src/a.ts#L12')).toEqual({ path: '/repo/src/a.ts', line: 12 });
+        expect(ref('file:///repo/src/a.ts#L12C3')).toEqual({ path: '/repo/src/a.ts', line: 12, column: 3 });
+        expect(ref('file:///repo/notes.md#intro')).toEqual({ path: '/repo/notes.md' });
     });
 
-    test('passes Windows drive paths through, which the sanitizer would drop', () => {
-        expect(toLocalLinkPath('C:\\Users\\a.png')).toBe('C:\\Users\\a.png');
-        expect(toLocalLinkPath('D:/renders/a.png')).toBe('D:/renders/a.png');
+    test('reads Windows drive paths, which the sanitizer would drop', () => {
+        expect(ref('C:\\Users\\a.png')).toEqual({ path: 'C:\\Users\\a.png' });
+        expect(ref('D:/renders/a.png')).toEqual({ path: 'D:/renders/a.png' });
     });
 
-    test('ignores other hosts, malformed escapes, and non-file hrefs', () => {
-        expect(toLocalLinkPath('file://server/share/a.png')).toBeNull();
-        expect(toLocalLinkPath('file:///home/u/%E0%A4%A.png')).toBeNull();
-        expect(toLocalLinkPath('https://example.com/a.png')).toBeNull();
-        expect(toLocalLinkPath('/home/u/a.png')).toBeNull();
+    test('decodes relative and absolute file hrefs after reading their line', () => {
+        expect(ref('public/My%20Model.glb')).toEqual({ path: 'public/My Model.glb' });
+        expect(ref('/home/u/a.png')).toEqual({ path: '/home/u/a.png' });
+        expect(ref('src/a%23b.ts:12')).toEqual({ path: 'src/a#b.ts', line: 12 });
+    });
+
+    test('ignores other hosts, malformed escapes, folders, and non-file hrefs', () => {
+        expect(ref('file://server/share/a.png')).toBeNull();
+        expect(ref('file:///home/u/%E0%A4%A.png')).toBeNull();
+        expect(ref('file:///repo/docs/')).toBeNull();
+        expect(ref('file:///')).toBeNull();
+        expect(ref('https://example.com/a.png')).toBeNull();
+        expect(ref('docs/')).toBeNull();
+        expect(ref('#install')).toBeNull();
     });
 });
 
