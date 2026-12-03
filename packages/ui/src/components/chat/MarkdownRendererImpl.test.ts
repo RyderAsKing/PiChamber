@@ -134,6 +134,8 @@ describe('toLocalLinkReference', () => {
     test('reads Windows drive paths, which the sanitizer would drop', () => {
         expect(ref('C:\\Users\\a.png')).toEqual({ path: 'C:\\Users\\a.png' });
         expect(ref('D:/renders/a.png')).toEqual({ path: 'D:/renders/a.png' });
+        expect(ref('C:\\dir\\BUILD')).toEqual({ path: 'C:\\dir\\BUILD' });
+        expect(ref('C:\\dir\\')).toBeNull();
     });
 
     test('decodes relative and absolute file hrefs after reading their line', () => {

@@ -464,7 +464,13 @@ const openLocalFileLink = async (
   const insideProject = Boolean(effectiveDirectory) && isFilePathWithinDirectory(path, effectiveDirectory);
   if (!insideProject) {
     if (effectiveDirectory && isDesktopShell() && isDesktopLocalOriginActive()) {
-      await ensureOutsideFileGrantForDesktop(path, effectiveDirectory);
+      // The grant fails when the desktop app cannot read the file (missing,
+      // a folder, no permission); the Files viewer would then show nothing.
+      const grant = await ensureOutsideFileGrantForDesktop(path, effectiveDirectory);
+      if (!grant) {
+        toast.error('Couldn\'t open the file', { description: path });
+        return;
+      }
       openResolvedReferenceInFilesView(resolved, effectiveDirectory);
       return;
     }
