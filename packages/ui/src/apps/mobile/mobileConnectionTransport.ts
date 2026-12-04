@@ -908,9 +908,12 @@ const runReprobeActiveConnection = async (): Promise<ReprobeOutcome> => {
     // credential and never commit — the selection is gone.
     if (isStale()) return 'no-connection';
   } else {
-    token = active.clientToken;
+    token = active.clientToken || undefined;
   }
-  if (!token) return 'unreachable';
+  // A connection saved without a token (a server with no UI password, or a
+  // password login that rides on its session cookie) is probed without one,
+  // as the server list connects it. Returning 'unreachable' here left the
+  // recovery cycle and its Retry button probing nothing, forever.
   if (isStale()) return 'no-connection';
 
   const currentIndex = active.candidates.findIndex((candidate) =>
@@ -945,7 +948,7 @@ const runReprobeActiveConnection = async (): Promise<ReprobeOutcome> => {
       closeChosenTransportTunnel(better.transport);
       return 'no-connection';
     }
-    switchToTransport(better.transport, token, {
+    switchToTransport(better.transport, token ?? null, {
       runtimeKey: secureTokenKeyOf(active),
     });
     return 'switched';
@@ -970,7 +973,7 @@ const runReprobeActiveConnection = async (): Promise<ReprobeOutcome> => {
       // now; without it every runtime request 401s unless a session cookie
       // happens to cover for it (password logins).
       const current = active.candidates[currentIndex];
-      if (current?.kind === 'direct' && getRuntimeBearerTokenSync() !== token.trim()) {
+      if (token && current?.kind === 'direct' && getRuntimeBearerTokenSync() !== token.trim()) {
         switchToTransport({ kind: 'direct', url: selection.apiBaseUrl }, token, {
           runtimeKey: secureTokenKeyOf(active),
         });
@@ -1004,7 +1007,7 @@ const runReprobeActiveConnection = async (): Promise<ReprobeOutcome> => {
       closeChosenTransportTunnel(fallback.transport);
       return 'no-connection';
     }
-    switchToTransport(fallback.transport, token, {
+    switchToTransport(fallback.transport, token ?? null, {
       runtimeKey: secureTokenKeyOf(active),
     });
     return 'switched';

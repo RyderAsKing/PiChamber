@@ -671,3 +671,57 @@ describe('reprobe restores the saved credential on a cold launch', () => {
     }
   });
 });
+
+describe('reprobe of a connection saved without a token', () => {
+  test('probes the current server instead of reporting it unreachable', async () => {
+    try {
+      const { betterUrl, currentUrl } = await seedDirectPair({ token: '' });
+      fetchHandler = async (url) => {
+        if (url.startsWith(betterUrl)) return null;
+        if (url === `${currentUrl}/health`) return okHealth();
+        if (url === `${currentUrl}/auth/session`) return Response.json({ authenticated: false, disabled: true });
+        return null;
+      };
+
+      const outcome = await transport.reprobeActiveConnection();
+
+      expect(outcome).toBe('unchanged');
+      expect(fetchCalls.some((c) => c.url === `${currentUrl}/auth/session`)).toBe(true);
+      expect(fetchCalls.every((c) => !c.headers['authorization'])).toBe(true);
+      expect(switchCalls).toHaveLength(0);
+    } finally {
+      restoreAfterEach();
+    }
+  });
+
+  test('switches to a better reachable candidate with no token', async () => {
+    try {
+      const { betterUrl } = await seedDirectPair({ token: '' });
+      fetchHandler = async (url) => {
+        if (url === `${betterUrl}/health`) return okHealth();
+        if (url === `${betterUrl}/auth/session`) return Response.json({ authenticated: false, disabled: true });
+        return null;
+      };
+
+      const outcome = await transport.reprobeActiveConnection();
+
+      expect(outcome).toBe('switched');
+      expect(switchCalls).toHaveLength(1);
+      expect(switchCalls[0]?.apiBaseUrl).toBe(betterUrl);
+      expect(switchCalls[0]?.clientToken ?? null).toBeNull();
+    } finally {
+      restoreAfterEach();
+    }
+  });
+
+  test('still reports unreachable when no candidate answers', async () => {
+    try {
+      await seedDirectPair({ token: '' });
+      fetchHandler = async () => null;
+
+      expect(await transport.reprobeActiveConnection()).toBe('unreachable');
+    } finally {
+      restoreAfterEach();
+    }
+  });
+});
