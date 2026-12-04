@@ -26,6 +26,7 @@ let tunnelFetchHandler:
   | ((path: string, init?: RequestInit) => Promise<{ ok: boolean; status: number; json: () => Promise<unknown> } | null>)
   | null = null;
 let adoptedTunnels: unknown[] = [];
+let runtimeFetchResponse: Response | null = null;
 
 const deferred = <T,>() => {
   let resolve!: (value: T) => void;
@@ -98,7 +99,7 @@ mock.module('@/lib/relay/tunnel-client', () => ({
 }));
 
 mock.module('@/lib/runtime-fetch', () => ({
-  runtimeFetch: async () => null,
+  runtimeFetch: async () => runtimeFetchResponse,
 }));
 
 mock.module('@/lib/mobile-error-log', () => ({
@@ -177,6 +178,7 @@ beforeEach(() => {
   tunnelCloseCount = 0;
   tunnelFetchHandler = null;
   adoptedTunnels = [];
+  runtimeFetchResponse = null;
   windowHandle = installWindow();
   runtimeAuth.setRuntimeBearerToken(null);
   transport.__resetMobileProbeStateForTests();
@@ -793,6 +795,34 @@ describe('reprobe when the current server refuses the credential', () => {
       answerCurrent(betterUrl, currentUrl, () => new Response(null, { status: 503 }));
 
       expect(await transport.reprobeActiveConnection()).toBe('unreachable');
+    } finally {
+      restoreAfterEach();
+    }
+  });
+});
+
+describe('reprobe relay session refused', () => {
+  test('a 401 over the relay keeps retrying instead of forcing a re-pair', async () => {
+    try {
+      const relay = {
+        relayUrl: 'wss://relay.example/tunnel',
+        serverId: 'srv_1',
+        hostEncPubJwk: { kty: 'EC', crv: 'P-256', x: 'x', y: 'y' },
+      };
+      const rows = await storage.upsertMobileConnection({
+        label: 'Relay only',
+        candidates: [{ kind: 'relay' as const, relay }],
+        clientToken: 'relay-token',
+      });
+      runtimeKey = storage.secureTokenKeyOf(rows[0]!);
+      apiBaseUrl = 'https://relay-virtual.example';
+      relayActive = true;
+      // The relay request carries the runtime's bearer, not the saved token,
+      // so its refusal says nothing certain about the saved credential.
+      runtimeFetchResponse = new Response(null, { status: 401 });
+
+      expect(await transport.reprobeActiveConnection()).toBe('unreachable');
+      expect(switchCalls).toHaveLength(0);
     } finally {
       restoreAfterEach();
     }

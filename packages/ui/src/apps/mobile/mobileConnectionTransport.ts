@@ -587,7 +587,9 @@ export const autoConnectLastInstance = async (): Promise<AutoConnectOutcome> => 
  */
 type SessionCheck = 'valid' | 'auth-rejected' | 'unreachable';
 
-const sessionCheckOf = async (session: Response | null): Promise<SessionCheck> => {
+const sessionCheckOf = async (
+  session: { ok: boolean; status: number; json: () => Promise<unknown> } | null
+): Promise<SessionCheck> => {
   if (!session) return 'unreachable';
   if (session.status === 401) return 'auth-rejected';
   if (!session.ok && session.status !== 404) return 'unreachable';
@@ -741,7 +743,11 @@ const checkActiveRuntimeSession = async (
   );
   // A timed-out or failed check never counts as healthy: a dead tunnel must
   // fall through to candidate failover / recovery, matching the direct path.
-  return sessionCheckOf(session);
+  const check = await sessionCheckOf(session);
+  // Over a relay the request carries whatever bearer the runtime holds, not
+  // the captured token, so a refusal here doesn't prove the saved credential
+  // is bad. Keep retrying rather than forcing a re-pair.
+  return check === 'auth-rejected' ? 'unreachable' : check;
 };
 
 export const validateActiveRuntimeSession = async (
