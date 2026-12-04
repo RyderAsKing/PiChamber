@@ -988,7 +988,11 @@ const runReprobeActiveConnection = async (): Promise<ReprobeOutcome> => {
     });
     return 'switched';
   }
-  if (better.status === 'needs-login') return 'needs-login';
+  // A preferred address that wants a login doesn't mean the current one does:
+  // a password login's session cookie belongs to the address it was made on.
+  // Check the current session first, and only go to login if it can't be used.
+  const betterNeedsLogin = better.status === 'needs-login';
+  if (betterNeedsLogin && currentIndex < 0) return 'needs-login';
 
   if (currentIndex >= 0) {
     if (isStale()) return 'no-connection';
@@ -1021,6 +1025,7 @@ const runReprobeActiveConnection = async (): Promise<ReprobeOutcome> => {
       scheduleCandidateRefresh();
       return 'unchanged';
     }
+    if (betterNeedsLogin) return 'needs-login';
   }
 
   const lower =

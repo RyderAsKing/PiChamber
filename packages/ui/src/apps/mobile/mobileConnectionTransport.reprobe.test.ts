@@ -828,3 +828,41 @@ describe('reprobe relay session refused', () => {
     }
   });
 });
+
+describe('reprobe when a preferred address wants a login', () => {
+  test('stays on the current address when its session still works', async () => {
+    try {
+      const { betterUrl, currentUrl } = await seedDirectPair({ token: '' });
+      // A password login's cookie covers the current address only.
+      fetchHandler = async (url) => {
+        if (url === `${betterUrl}/health`) return okHealth();
+        if (url === `${betterUrl}/auth/session`) return Response.json({ authenticated: false });
+        if (url === `${currentUrl}/health`) return okHealth();
+        if (url === `${currentUrl}/auth/session`) return okSession();
+        return null;
+      };
+
+      expect(await transport.reprobeActiveConnection()).toBe('unchanged');
+      expect(fetchCalls.some((c) => c.url === `${currentUrl}/auth/session`)).toBe(true);
+      expect(switchCalls).toHaveLength(0);
+    } finally {
+      restoreAfterEach();
+    }
+  });
+
+  test('goes to login when the current address does not answer', async () => {
+    try {
+      const { betterUrl } = await seedDirectPair({ token: '' });
+      fetchHandler = async (url) => {
+        if (url === `${betterUrl}/health`) return okHealth();
+        if (url === `${betterUrl}/auth/session`) return Response.json({ authenticated: false });
+        return null;
+      };
+
+      expect(await transport.reprobeActiveConnection()).toBe('needs-login');
+      expect(switchCalls).toHaveLength(0);
+    } finally {
+      restoreAfterEach();
+    }
+  });
+});
