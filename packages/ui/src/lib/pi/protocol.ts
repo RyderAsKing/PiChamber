@@ -1578,6 +1578,8 @@ export type PiExtensionDialogDismissEvent = PiEventEnvelope<
 /** Answer for a blocking extension dialog. Omit all answer fields to cancel. */
 export interface PiExtensionDialogResponseInput {
   requestId: string;
+  /** The session that asks: the server answers in the daemon running it. */
+  sessionId?: string;
   directory?: string;
   /** Explicit cancellation (Escape). */
   cancelled?: boolean;

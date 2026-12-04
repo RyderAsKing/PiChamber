@@ -339,6 +339,40 @@ describe('Pi routes for sandboxed projects', () => {
     expect(daemon.options.roots.some((root) => root.startsWith(ctx.projectB))).toBe(false);
   });
 
+  it('answers a sandboxed session\'s dialog in its sandbox when the client names the session but no folder', async () => {
+    // A `choose` question of a sandboxed session lives in the sandbox
+    // daemon. The answer must reach it, or the tool that asked waits forever.
+    const ctx = await setup({
+      mainAnswers: { 'extensions.respond': { resolved: false } },
+      sandboxAnswers: { 'extensions.respond': (p) => ({ resolved: p.requestId === 'dialog-in-box' }) },
+    });
+    await ctx.sandboxOn();
+    const sessions = getPiSessionDirectory({ cwd: ctx.projectA, agentDir: ctx.agentDir });
+    await mkdir(sessions, { recursive: true });
+    await writeFile(join(sessions, '2026-01-01_s-9.jsonl'), `${JSON.stringify({ type: 'session', id: 's-9', cwd: ctx.projectA, timestamp: '2026-01-01T00:00:00.000Z' })}\n`);
+
+    const respond = await ctx.call('/api/pi/extensions/respond', { method: 'POST', body: { requestId: 'dialog-in-box', sessionId: 's-9', value: 'b' } });
+    expect(respond.status).toBe(204);
+    const [daemon] = ctx.launched;
+    expect(daemon.calls.filter((c) => c.command === 'extensions.respond').map((c) => c.payload))
+      .toEqual([{ requestId: 'dialog-in-box', value: 'b' }]);
+    expect(ctx.main.commands()).not.toContain('extensions.respond');
+
+    // A wrong folder from the client does not send it elsewhere: the
+    // transcript decides. The folder only routes: the daemon checks any
+    // folder it is given, and one outside its sandbox would fail the answer.
+    const hinted = await ctx.call('/api/pi/extensions/respond', { method: 'POST', body: { requestId: 'dialog-in-box', sessionId: 's-9', directory: ctx.projectB, value: 'b' } });
+    expect(hinted.status).toBe(204);
+    expect(ctx.main.commands()).not.toContain('extensions.respond');
+    expect(daemon.calls.filter((c) => c.command === 'extensions.respond').map((c) => c.payload))
+      .toEqual([{ requestId: 'dialog-in-box', value: 'b' }, { requestId: 'dialog-in-box', value: 'b' }]);
+
+    // Naming neither the session nor a folder reaches the main daemon, which
+    // holds no dialog of a sandboxed session.
+    const unrouted = await ctx.call('/api/pi/extensions/respond', { method: 'POST', body: { requestId: 'dialog-in-box', value: 'b' } });
+    expect(unrouted.status).toBe(404);
+  });
+
   it('marks sandboxed sessions in lists, details and creation, and leaves other projects\' rows unchanged', async () => {
     const ctx = await setup();
     await ctx.sandboxOn();
@@ -932,6 +966,27 @@ describe('switching a project between daemons', () => {
     // fails closed.
     const other = await ctx.call('/api/pi/extensions/respond', { method: 'POST', body: { requestId: 'unknown', directory: ctx.projectA, cancelled: true } });
     expect(other.status).toBe(503);
+  });
+
+  it('answers a dialog of a session still finishing in the main daemon there alone when the client names the session', async () => {
+    // The session runs only in the daemon it is leaving, so its dialog can
+    // be nowhere else: an answer another device already gave is "not
+    // pending", never a sandbox that cannot start.
+    const ctx = await setup({
+      probe: { available: false, code: 'NOT_INSTALLED' },
+      mainAnswers: {
+        'sessions.release': (p) => ({ released: [], pending: [{ sessionId: 's-busy', directory: p.directories[0] }], streamEpoch: 'epoch-main' }),
+        'extensions.respond': (p) => ({ resolved: p.requestId === 'dialog-in-main' }),
+      },
+    });
+    await ctx.sandboxOn();
+    const respond = await ctx.call('/api/pi/extensions/respond', { method: 'POST', body: { requestId: 'dialog-in-main', sessionId: 's-busy', directory: ctx.projectA, value: 'a' } });
+    expect(respond.status).toBe(204);
+    const answered = await ctx.call('/api/pi/extensions/respond', { method: 'POST', body: { requestId: 'answered-elsewhere', sessionId: 's-busy', directory: ctx.projectA, cancelled: true } });
+    expect(answered.status).toBe(404);
+    expect(ctx.launched).toEqual([]);
+    expect(ctx.main.calls.filter((c) => c.command === 'extensions.respond').map((c) => c.payload))
+      .toEqual([{ requestId: 'dialog-in-main', value: 'a' }, { requestId: 'answered-elsewhere', cancelled: true }]);
   });
 
   it('turning a project off again while its session still runs in the main daemon leaves the session there', async () => {
