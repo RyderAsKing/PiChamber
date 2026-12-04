@@ -26,6 +26,7 @@ let tunnelFetchHandler:
   | ((path: string, init?: RequestInit) => Promise<{ ok: boolean; status: number; json: () => Promise<unknown> } | null>)
   | null = null;
 let adoptedTunnels: unknown[] = [];
+let runtimeFetchResponse: Response | null = null;
 
 const deferred = <T,>() => {
   let resolve!: (value: T) => void;
@@ -98,7 +99,7 @@ mock.module('@/lib/relay/tunnel-client', () => ({
 }));
 
 mock.module('@/lib/runtime-fetch', () => ({
-  runtimeFetch: async () => null,
+  runtimeFetch: async () => runtimeFetchResponse,
 }));
 
 mock.module('@/lib/mobile-error-log', () => ({
@@ -177,6 +178,7 @@ beforeEach(() => {
   tunnelCloseCount = 0;
   tunnelFetchHandler = null;
   adoptedTunnels = [];
+  runtimeFetchResponse = null;
   windowHandle = installWindow();
   runtimeAuth.setRuntimeBearerToken(null);
   transport.__resetMobileProbeStateForTests();
@@ -665,6 +667,199 @@ describe('reprobe restores the saved credential on a cold launch', () => {
       const outcome = await transport.reprobeActiveConnection();
 
       expect(outcome).toBe('unchanged');
+      expect(switchCalls).toHaveLength(0);
+    } finally {
+      restoreAfterEach();
+    }
+  });
+});
+
+describe('reprobe of a connection saved without a token', () => {
+  test('probes the current server instead of reporting it unreachable', async () => {
+    try {
+      const { betterUrl, currentUrl } = await seedDirectPair({ token: '' });
+      fetchHandler = async (url) => {
+        if (url.startsWith(betterUrl)) return null;
+        if (url === `${currentUrl}/health`) return okHealth();
+        if (url === `${currentUrl}/auth/session`) return Response.json({ authenticated: false, disabled: true });
+        return null;
+      };
+
+      const outcome = await transport.reprobeActiveConnection();
+
+      expect(outcome).toBe('unchanged');
+      expect(fetchCalls.some((c) => c.url === `${currentUrl}/auth/session`)).toBe(true);
+      expect(fetchCalls.every((c) => !c.headers['authorization'])).toBe(true);
+      expect(switchCalls).toHaveLength(0);
+    } finally {
+      restoreAfterEach();
+    }
+  });
+
+  test('switches to a better reachable candidate with no token', async () => {
+    try {
+      const { betterUrl } = await seedDirectPair({ token: '' });
+      fetchHandler = async (url) => {
+        if (url === `${betterUrl}/health`) return okHealth();
+        if (url === `${betterUrl}/auth/session`) return Response.json({ authenticated: false, disabled: true });
+        return null;
+      };
+
+      const outcome = await transport.reprobeActiveConnection();
+
+      expect(outcome).toBe('switched');
+      expect(switchCalls).toHaveLength(1);
+      expect(switchCalls[0]?.apiBaseUrl).toBe(betterUrl);
+      expect(switchCalls[0]?.clientToken ?? null).toBeNull();
+    } finally {
+      restoreAfterEach();
+    }
+  });
+
+  test('still reports unreachable when no candidate answers', async () => {
+    try {
+      await seedDirectPair({ token: '' });
+      fetchHandler = async () => null;
+
+      expect(await transport.reprobeActiveConnection()).toBe('unreachable');
+    } finally {
+      restoreAfterEach();
+    }
+  });
+});
+
+describe('reprobe when the current server refuses the credential', () => {
+  const answerCurrent = (
+    betterUrl: string,
+    currentUrl: string,
+    session: () => Response | null
+  ) => {
+    fetchHandler = async (url) => {
+      if (url.startsWith(betterUrl)) return null;
+      if (url === `${currentUrl}/health`) return okHealth();
+      if (url === `${currentUrl}/auth/session`) return session();
+      return null;
+    };
+  };
+
+  test('a server that needs a login sends a tokenless connection to login', async () => {
+    try {
+      const { betterUrl, currentUrl } = await seedDirectPair({ token: '' });
+      answerCurrent(betterUrl, currentUrl, () => new Response(null, { status: 401 }));
+
+      expect(await transport.reprobeActiveConnection()).toBe('needs-login');
+      expect(switchCalls).toHaveLength(0);
+    } finally {
+      restoreAfterEach();
+    }
+  });
+
+  test('an expired session (authenticated: false) also goes to login', async () => {
+    try {
+      const { betterUrl, currentUrl } = await seedDirectPair({ token: '' });
+      answerCurrent(betterUrl, currentUrl, () => Response.json({ authenticated: false }));
+
+      expect(await transport.reprobeActiveConnection()).toBe('needs-login');
+      expect(switchCalls).toHaveLength(0);
+    } finally {
+      restoreAfterEach();
+    }
+  });
+
+  test('a rejected saved token goes to login, as the candidate probe does', async () => {
+    try {
+      const { betterUrl, currentUrl } = await seedDirectPair();
+      answerCurrent(betterUrl, currentUrl, () => new Response(null, { status: 401 }));
+
+      expect(await transport.reprobeActiveConnection()).toBe('needs-login');
+      expect(switchCalls).toHaveLength(0);
+    } finally {
+      restoreAfterEach();
+    }
+  });
+
+  test('no answer from the session check stays unreachable', async () => {
+    try {
+      const { betterUrl, currentUrl } = await seedDirectPair({ token: '' });
+      answerCurrent(betterUrl, currentUrl, () => null);
+
+      expect(await transport.reprobeActiveConnection()).toBe('unreachable');
+    } finally {
+      restoreAfterEach();
+    }
+  });
+
+  test('a server error from the session check stays unreachable', async () => {
+    try {
+      const { betterUrl, currentUrl } = await seedDirectPair();
+      answerCurrent(betterUrl, currentUrl, () => new Response(null, { status: 503 }));
+
+      expect(await transport.reprobeActiveConnection()).toBe('unreachable');
+    } finally {
+      restoreAfterEach();
+    }
+  });
+});
+
+describe('reprobe relay session refused', () => {
+  test('a 401 over the relay keeps retrying instead of forcing a re-pair', async () => {
+    try {
+      const relay = {
+        relayUrl: 'wss://relay.example/tunnel',
+        serverId: 'srv_1',
+        hostEncPubJwk: { kty: 'EC', crv: 'P-256', x: 'x', y: 'y' },
+      };
+      const rows = await storage.upsertMobileConnection({
+        label: 'Relay only',
+        candidates: [{ kind: 'relay' as const, relay }],
+        clientToken: 'relay-token',
+      });
+      runtimeKey = storage.secureTokenKeyOf(rows[0]!);
+      apiBaseUrl = 'https://relay-virtual.example';
+      relayActive = true;
+      // The relay request carries the runtime's bearer, not the saved token,
+      // so its refusal says nothing certain about the saved credential.
+      runtimeFetchResponse = new Response(null, { status: 401 });
+
+      expect(await transport.reprobeActiveConnection()).toBe('unreachable');
+      expect(switchCalls).toHaveLength(0);
+    } finally {
+      restoreAfterEach();
+    }
+  });
+});
+
+describe('reprobe when a preferred address wants a login', () => {
+  test('stays on the current address when its session still works', async () => {
+    try {
+      const { betterUrl, currentUrl } = await seedDirectPair({ token: '' });
+      // A password login's cookie covers the current address only.
+      fetchHandler = async (url) => {
+        if (url === `${betterUrl}/health`) return okHealth();
+        if (url === `${betterUrl}/auth/session`) return Response.json({ authenticated: false });
+        if (url === `${currentUrl}/health`) return okHealth();
+        if (url === `${currentUrl}/auth/session`) return okSession();
+        return null;
+      };
+
+      expect(await transport.reprobeActiveConnection()).toBe('unchanged');
+      expect(fetchCalls.some((c) => c.url === `${currentUrl}/auth/session`)).toBe(true);
+      expect(switchCalls).toHaveLength(0);
+    } finally {
+      restoreAfterEach();
+    }
+  });
+
+  test('goes to login when the current address does not answer', async () => {
+    try {
+      const { betterUrl } = await seedDirectPair({ token: '' });
+      fetchHandler = async (url) => {
+        if (url === `${betterUrl}/health`) return okHealth();
+        if (url === `${betterUrl}/auth/session`) return Response.json({ authenticated: false });
+        return null;
+      };
+
+      expect(await transport.reprobeActiveConnection()).toBe('needs-login');
       expect(switchCalls).toHaveLength(0);
     } finally {
       restoreAfterEach();

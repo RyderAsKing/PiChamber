@@ -580,20 +580,39 @@ export const autoConnectLastInstance = async (): Promise<AutoConnectOutcome> => 
   return { status: 'connected' };
 };
 
-export const validateMobileConnectionSession = async (
+/**
+ * Outcome of a session check. 'auth-rejected' means the server answered and
+ * refused the credential (401, or `authenticated: false` with auth enabled);
+ * 'unreachable' covers no answer, a timeout, or any other failure.
+ */
+type SessionCheck = 'valid' | 'auth-rejected' | 'unreachable';
+
+const sessionCheckOf = async (
+  session: { ok: boolean; status: number; json: () => Promise<unknown> } | null
+): Promise<SessionCheck> => {
+  if (!session) return 'unreachable';
+  if (session.status === 401) return 'auth-rejected';
+  if (!session.ok && session.status !== 404) return 'unreachable';
+  const status = await readSessionStatus(session);
+  return status && status.disabled !== true && status.authenticated === false
+    ? 'auth-rejected'
+    : 'valid';
+};
+
+const checkMobileConnectionSession = async (
   input: {
     url: string;
     clientToken?: string | null;
   },
   options?: { fast?: boolean }
-): Promise<boolean> => {
+): Promise<SessionCheck> => {
   let url = '';
   try {
     url = normalizeConnectionUrl(input.url);
   } catch {
-    return false;
+    return 'unreachable';
   }
-  if (!url) return false;
+  if (!url) return 'unreachable';
 
   const token = input.clientToken?.trim() || undefined;
   const headers = token ? { Authorization: `Bearer ${token}` } : undefined;
@@ -606,7 +625,7 @@ export const validateMobileConnectionSession = async (
     { method: 'GET', headers },
     requestOptions
   );
-  if (!health?.ok) return false;
+  if (!health?.ok) return 'unreachable';
 
   const session = await requestWithTimeout(
     `${url}/auth/session`,
@@ -617,11 +636,17 @@ export const validateMobileConnectionSession = async (
     },
     requestOptions
   );
-  if (!session || (!session.ok && session.status !== 404)) return false;
-
-  const status = await readSessionStatus(session);
-  return !(status && status.disabled !== true && status.authenticated === false);
+  return sessionCheckOf(session);
 };
+
+export const validateMobileConnectionSession = async (
+  input: {
+    url: string;
+    clientToken?: string | null;
+  },
+  options?: { fast?: boolean }
+): Promise<boolean> =>
+  (await checkMobileConnectionSession(input, options)) === 'valid';
 
 export const establishLiveTransport = async (
   candidates: MobileTransportCandidate[],
@@ -701,15 +726,15 @@ export const pairingCandidatesToMobile = (
       return directCandidatesFromUrl(c.url);
     });
 
-export const validateActiveRuntimeSession = async (
+const checkActiveRuntimeSession = async (
   input: {
     url: string;
     clientToken?: string | null;
   },
   options?: { fast?: boolean }
-): Promise<boolean> => {
+): Promise<SessionCheck> => {
   if (!isRelayModeActive())
-    return validateMobileConnectionSession(input, options);
+    return checkMobileConnectionSession(input, options);
   const session = await raceWithTimeout(
     options?.fast ? RELAY_FAST_PROBE_TIMEOUT_MS : RELAY_CONNECT_TIMEOUT_MS,
     runtimeFetch('/auth/session')
@@ -718,11 +743,21 @@ export const validateActiveRuntimeSession = async (
   );
   // A timed-out or failed check never counts as healthy: a dead tunnel must
   // fall through to candidate failover / recovery, matching the direct path.
-  if (!session) return false;
-  if (!session.ok && session.status !== 404) return false;
-  const status = await readSessionStatus(session);
-  return !(status && status.disabled !== true && status.authenticated === false);
+  const check = await sessionCheckOf(session);
+  // Over a relay the request carries whatever bearer the runtime holds, not
+  // the captured token, so a refusal here doesn't prove the saved credential
+  // is bad. Keep retrying rather than forcing a re-pair.
+  return check === 'auth-rejected' ? 'unreachable' : check;
 };
+
+export const validateActiveRuntimeSession = async (
+  input: {
+    url: string;
+    clientToken?: string | null;
+  },
+  options?: { fast?: boolean }
+): Promise<boolean> =>
+  (await checkActiveRuntimeSession(input, options)) === 'valid';
 
 export const transportMatchesCurrentRuntime = (
   transport: ChosenTransport
@@ -908,9 +943,12 @@ const runReprobeActiveConnection = async (): Promise<ReprobeOutcome> => {
     // credential and never commit — the selection is gone.
     if (isStale()) return 'no-connection';
   } else {
-    token = active.clientToken;
+    token = active.clientToken || undefined;
   }
-  if (!token) return 'unreachable';
+  // A connection saved without a token (a server with no UI password, or a
+  // password login that rides on its session cookie) is probed without one,
+  // as the server list connects it. Returning 'unreachable' here left the
+  // recovery cycle and its Retry button probing nothing, forever.
   if (isStale()) return 'no-connection';
 
   const currentIndex = active.candidates.findIndex((candidate) =>
@@ -945,24 +983,32 @@ const runReprobeActiveConnection = async (): Promise<ReprobeOutcome> => {
       closeChosenTransportTunnel(better.transport);
       return 'no-connection';
     }
-    switchToTransport(better.transport, token, {
+    switchToTransport(better.transport, token ?? null, {
       runtimeKey: secureTokenKeyOf(active),
     });
     return 'switched';
   }
-  if (better.status === 'needs-login') return 'needs-login';
+  // A preferred address that wants a login doesn't mean the current one does:
+  // a password login's session cookie belongs to the address it was made on.
+  // Check the current session first, and only go to login if it can't be used.
+  const betterNeedsLogin = better.status === 'needs-login';
+  if (betterNeedsLogin && currentIndex < 0) return 'needs-login';
 
   if (currentIndex >= 0) {
     if (isStale()) return 'no-connection';
     // Validate against the CAPTURED base URL with the captured token, never
     // the current URL: after a host switch the current URL is a different host
     // and the old credential must not be sent there.
-    const stillValid = await validateActiveRuntimeSession(
+    const check = await checkActiveRuntimeSession(
       { url: selection.apiBaseUrl, clientToken: token },
       { fast: true }
     );
     if (isStale()) return 'no-connection';
-    if (stillValid) {
+    // The server answered and refused the credential: a rejected saved token,
+    // an expired password session, or a server that now needs a login. As in
+    // the candidate probe, that goes to login; retrying can't fix it.
+    if (check === 'auth-rejected') return 'needs-login';
+    if (check === 'valid') {
       // A cold launch restores the persisted endpoint but not the bearer,
       // which lives only in memory. `restoreColdLaunchCredential` normally
       // applies it before the first bootstrap; if that secure read failed,
@@ -970,7 +1016,7 @@ const runReprobeActiveConnection = async (): Promise<ReprobeOutcome> => {
       // now; without it every runtime request 401s unless a session cookie
       // happens to cover for it (password logins).
       const current = active.candidates[currentIndex];
-      if (current?.kind === 'direct' && getRuntimeBearerTokenSync() !== token.trim()) {
+      if (token && current?.kind === 'direct' && getRuntimeBearerTokenSync() !== token.trim()) {
         switchToTransport({ kind: 'direct', url: selection.apiBaseUrl }, token, {
           runtimeKey: secureTokenKeyOf(active),
         });
@@ -979,6 +1025,7 @@ const runReprobeActiveConnection = async (): Promise<ReprobeOutcome> => {
       scheduleCandidateRefresh();
       return 'unchanged';
     }
+    if (betterNeedsLogin) return 'needs-login';
   }
 
   const lower =
@@ -1004,7 +1051,7 @@ const runReprobeActiveConnection = async (): Promise<ReprobeOutcome> => {
       closeChosenTransportTunnel(fallback.transport);
       return 'no-connection';
     }
-    switchToTransport(fallback.transport, token, {
+    switchToTransport(fallback.transport, token ?? null, {
       runtimeKey: secureTokenKeyOf(active),
     });
     return 'switched';
