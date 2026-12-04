@@ -4,7 +4,7 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
-- **The mobile app reconnects to a server saved without a token.** A phone connected to a server with no UI password, or signed in with a password, showed "Can't reach" after the connection dropped and never got past it: Retry and the background retries gave up before trying the server, because the connection had no saved token. They now try it the way picking it from the server list does, so the app reconnects once the server answers.
+- **The mobile app reconnects to a server saved without a token.** A phone connected to a server with no UI password, or signed in with a password, showed "Can't reach" after the connection dropped and never got past it: Retry and the background retries gave up before trying the server, because the connection had no saved token. They now try it the way picking it from the server list does, so the app reconnects once the server answers. A server that answers but refuses the login now opens the login screen instead of retrying forever.
 
 - **A clearer unlock screen.** A server with a UI password now asks for it on a screen that names the server, shows the password on request, and says what each option does. "Trust this device" is now "Stay unlocked on this device for 7 days", which is what it always did; without it you are signed in for 12 hours. The lock screen's Add passkey always failed, because the server only registers a passkey for a signed-in session; it is now "Add a passkey after unlocking", which signs in and then registers one. A device with a passkey gets Unlock with passkey first. The tunnel, unreachable-server and too-many-attempts screens use the same layout with new wording.
 

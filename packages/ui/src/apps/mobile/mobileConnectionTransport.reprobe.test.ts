@@ -725,3 +725,76 @@ describe('reprobe of a connection saved without a token', () => {
     }
   });
 });
+
+describe('reprobe when the current server refuses the credential', () => {
+  const answerCurrent = (
+    betterUrl: string,
+    currentUrl: string,
+    session: () => Response | null
+  ) => {
+    fetchHandler = async (url) => {
+      if (url.startsWith(betterUrl)) return null;
+      if (url === `${currentUrl}/health`) return okHealth();
+      if (url === `${currentUrl}/auth/session`) return session();
+      return null;
+    };
+  };
+
+  test('a server that needs a login sends a tokenless connection to login', async () => {
+    try {
+      const { betterUrl, currentUrl } = await seedDirectPair({ token: '' });
+      answerCurrent(betterUrl, currentUrl, () => new Response(null, { status: 401 }));
+
+      expect(await transport.reprobeActiveConnection()).toBe('needs-login');
+      expect(switchCalls).toHaveLength(0);
+    } finally {
+      restoreAfterEach();
+    }
+  });
+
+  test('an expired session (authenticated: false) also goes to login', async () => {
+    try {
+      const { betterUrl, currentUrl } = await seedDirectPair({ token: '' });
+      answerCurrent(betterUrl, currentUrl, () => Response.json({ authenticated: false }));
+
+      expect(await transport.reprobeActiveConnection()).toBe('needs-login');
+      expect(switchCalls).toHaveLength(0);
+    } finally {
+      restoreAfterEach();
+    }
+  });
+
+  test('a rejected saved token goes to login, as the candidate probe does', async () => {
+    try {
+      const { betterUrl, currentUrl } = await seedDirectPair();
+      answerCurrent(betterUrl, currentUrl, () => new Response(null, { status: 401 }));
+
+      expect(await transport.reprobeActiveConnection()).toBe('needs-login');
+      expect(switchCalls).toHaveLength(0);
+    } finally {
+      restoreAfterEach();
+    }
+  });
+
+  test('no answer from the session check stays unreachable', async () => {
+    try {
+      const { betterUrl, currentUrl } = await seedDirectPair({ token: '' });
+      answerCurrent(betterUrl, currentUrl, () => null);
+
+      expect(await transport.reprobeActiveConnection()).toBe('unreachable');
+    } finally {
+      restoreAfterEach();
+    }
+  });
+
+  test('a server error from the session check stays unreachable', async () => {
+    try {
+      const { betterUrl, currentUrl } = await seedDirectPair();
+      answerCurrent(betterUrl, currentUrl, () => new Response(null, { status: 503 }));
+
+      expect(await transport.reprobeActiveConnection()).toBe('unreachable');
+    } finally {
+      restoreAfterEach();
+    }
+  });
+});

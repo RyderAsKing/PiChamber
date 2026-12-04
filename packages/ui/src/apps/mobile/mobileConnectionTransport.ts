@@ -580,20 +580,37 @@ export const autoConnectLastInstance = async (): Promise<AutoConnectOutcome> => 
   return { status: 'connected' };
 };
 
-export const validateMobileConnectionSession = async (
+/**
+ * Outcome of a session check. 'auth-rejected' means the server answered and
+ * refused the credential (401, or `authenticated: false` with auth enabled);
+ * 'unreachable' covers no answer, a timeout, or any other failure.
+ */
+type SessionCheck = 'valid' | 'auth-rejected' | 'unreachable';
+
+const sessionCheckOf = async (session: Response | null): Promise<SessionCheck> => {
+  if (!session) return 'unreachable';
+  if (session.status === 401) return 'auth-rejected';
+  if (!session.ok && session.status !== 404) return 'unreachable';
+  const status = await readSessionStatus(session);
+  return status && status.disabled !== true && status.authenticated === false
+    ? 'auth-rejected'
+    : 'valid';
+};
+
+const checkMobileConnectionSession = async (
   input: {
     url: string;
     clientToken?: string | null;
   },
   options?: { fast?: boolean }
-): Promise<boolean> => {
+): Promise<SessionCheck> => {
   let url = '';
   try {
     url = normalizeConnectionUrl(input.url);
   } catch {
-    return false;
+    return 'unreachable';
   }
-  if (!url) return false;
+  if (!url) return 'unreachable';
 
   const token = input.clientToken?.trim() || undefined;
   const headers = token ? { Authorization: `Bearer ${token}` } : undefined;
@@ -606,7 +623,7 @@ export const validateMobileConnectionSession = async (
     { method: 'GET', headers },
     requestOptions
   );
-  if (!health?.ok) return false;
+  if (!health?.ok) return 'unreachable';
 
   const session = await requestWithTimeout(
     `${url}/auth/session`,
@@ -617,11 +634,17 @@ export const validateMobileConnectionSession = async (
     },
     requestOptions
   );
-  if (!session || (!session.ok && session.status !== 404)) return false;
-
-  const status = await readSessionStatus(session);
-  return !(status && status.disabled !== true && status.authenticated === false);
+  return sessionCheckOf(session);
 };
+
+export const validateMobileConnectionSession = async (
+  input: {
+    url: string;
+    clientToken?: string | null;
+  },
+  options?: { fast?: boolean }
+): Promise<boolean> =>
+  (await checkMobileConnectionSession(input, options)) === 'valid';
 
 export const establishLiveTransport = async (
   candidates: MobileTransportCandidate[],
@@ -701,15 +724,15 @@ export const pairingCandidatesToMobile = (
       return directCandidatesFromUrl(c.url);
     });
 
-export const validateActiveRuntimeSession = async (
+const checkActiveRuntimeSession = async (
   input: {
     url: string;
     clientToken?: string | null;
   },
   options?: { fast?: boolean }
-): Promise<boolean> => {
+): Promise<SessionCheck> => {
   if (!isRelayModeActive())
-    return validateMobileConnectionSession(input, options);
+    return checkMobileConnectionSession(input, options);
   const session = await raceWithTimeout(
     options?.fast ? RELAY_FAST_PROBE_TIMEOUT_MS : RELAY_CONNECT_TIMEOUT_MS,
     runtimeFetch('/auth/session')
@@ -718,11 +741,17 @@ export const validateActiveRuntimeSession = async (
   );
   // A timed-out or failed check never counts as healthy: a dead tunnel must
   // fall through to candidate failover / recovery, matching the direct path.
-  if (!session) return false;
-  if (!session.ok && session.status !== 404) return false;
-  const status = await readSessionStatus(session);
-  return !(status && status.disabled !== true && status.authenticated === false);
+  return sessionCheckOf(session);
 };
+
+export const validateActiveRuntimeSession = async (
+  input: {
+    url: string;
+    clientToken?: string | null;
+  },
+  options?: { fast?: boolean }
+): Promise<boolean> =>
+  (await checkActiveRuntimeSession(input, options)) === 'valid';
 
 export const transportMatchesCurrentRuntime = (
   transport: ChosenTransport
@@ -960,12 +989,16 @@ const runReprobeActiveConnection = async (): Promise<ReprobeOutcome> => {
     // Validate against the CAPTURED base URL with the captured token, never
     // the current URL: after a host switch the current URL is a different host
     // and the old credential must not be sent there.
-    const stillValid = await validateActiveRuntimeSession(
+    const check = await checkActiveRuntimeSession(
       { url: selection.apiBaseUrl, clientToken: token },
       { fast: true }
     );
     if (isStale()) return 'no-connection';
-    if (stillValid) {
+    // The server answered and refused the credential: a rejected saved token,
+    // an expired password session, or a server that now needs a login. As in
+    // the candidate probe, that goes to login; retrying can't fix it.
+    if (check === 'auth-rejected') return 'needs-login';
+    if (check === 'valid') {
       // A cold launch restores the persisted endpoint but not the bearer,
       // which lives only in memory. `restoreColdLaunchCredential` normally
       // applies it before the first bootstrap; if that secure read failed,
