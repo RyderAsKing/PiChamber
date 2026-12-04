@@ -2790,6 +2790,7 @@ export const registerPiRuntimeRoutes = (app, {
     if (!body || typeof body !== 'object' || Array.isArray(body)
       || typeof body.requestId !== 'string' || body.requestId.length === 0
       || (body.directory !== undefined && typeof body.directory !== 'string')
+      || (body.sessionId !== undefined && (typeof body.sessionId !== 'string' || body.sessionId.length > 256))
       // A `choose` answer: the choice id travels as `value`, with an optional note.
       || (body.note !== undefined && (typeof body.note !== 'string' || body.note.length > MAX_EXTENSION_CHOICE_NOTE_CHARS
         || typeof body.value !== 'string' || body.value.length > MAX_EXTENSION_CHOICE_ID_CHARS))) {
@@ -2812,9 +2813,15 @@ export const registerPiRuntimeRoutes = (app, {
       }
     }
     try {
+      const sessionId = typeof body.sessionId === 'string' && body.sessionId.length > 0 ? body.sessionId : undefined;
+      const clientDirectory = typeof body.directory === 'string' && body.directory.length > 0 ? body.directory : undefined;
       const respondPayload = {
         requestId: body.requestId,
-        ...(typeof body.directory === 'string' && body.directory.length > 0 ? { directory: body.directory } : {}),
+        // The daemon finds the dialog by its request id, and it checks any
+        // folder it is given before it settles one: a session's folder that
+        // is gone, or outside the sandbox that holds the dialog, would fail
+        // every retry. With a session id the folder only routes the answer.
+        ...(clientDirectory && !sessionId ? { directory: clientDirectory } : {}),
         ...(body.cancelled === true ? { cancelled: true } : {}),
         ...(body.confirmed === true ? { confirmed: true } : {}),
         ...(typeof body.value === 'string' ? { value: body.value } : {}),
@@ -2827,13 +2834,31 @@ export const registerPiRuntimeRoutes = (app, {
       // (or cannot start), and it holds no dialog of that session. Request
       // ids are unique, so asking each in turn cannot answer the wrong
       // dialog.
-      const respondDirectory = await routeDirectoryFor(body.directory);
+      //
+      // The dialog lives in the daemon that runs its session. With the
+      // session's id the answer is routed like any session operation, by the
+      // transcript's folder while a project is sandboxed. Without it, a
+      // client that names no folder would always reach the main daemon, and
+      // a question from a sandboxed session would never be answered.
+      //
+      // A session still finishing its turn in a daemon it is leaving runs
+      // only there, so only there can its dialog be. It is asked alone and
+      // before any folder is worked out: a failing transcript lookup cannot
+      // strand the answer, and a sandbox that cannot start is never asked.
+      const drainingSession = sessionId ? sandboxManager?.drainingSession?.(sessionId) : undefined;
       let result = null;
-      for (const { runtime } of typeof respondDirectory === 'string' ? daemonPool.drainingFor(respondDirectory) : []) {
-        result = await runtime.request('extensions.respond', respondPayload).catch(() => null);
-        if (result?.resolved === true) break;
+      if (drainingSession) {
+        result = await drainingSession.runtime.request('extensions.respond', respondPayload);
+      } else {
+        const respondDirectory = sessionId
+          ? await sessionDaemonDirectory(res, sandboxManager, sessionId, clientDirectory)
+          : await routeDirectoryFor(body.directory);
+        for (const { runtime } of typeof respondDirectory === 'string' ? daemonPool.drainingFor(respondDirectory) : []) {
+          result = await runtime.request('extensions.respond', respondPayload).catch(() => null);
+          if (result?.resolved === true) break;
+        }
+        if (result?.resolved !== true) result = await daemonFor(respondDirectory).request('extensions.respond', respondPayload);
       }
-      if (result?.resolved !== true) result = await daemonFor(respondDirectory).request('extensions.respond', respondPayload);
       if (!result || typeof result !== 'object' || result.resolved !== true) {
         res.status(404).json({ error: { code: 'EXTENSION_DIALOG_NOT_PENDING' } });
         return;
