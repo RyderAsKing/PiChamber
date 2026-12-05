@@ -10,7 +10,7 @@ import {
   useSessionUIStore,
 } from './session-ui-store';
 import { clearAllRevertNavigations, setRevertNavigation } from './revert-navigation-store';
-import { isNewSessionDraftSendPending } from './session-ui-draft-helpers';
+import { isNewSessionDraftSendPending, persistDraftTarget } from './session-ui-draft-helpers';
 import { useProjectsStore } from '@/stores/useProjectsStore';
 import { useDirectoryStore } from '@/stores/useDirectoryStore';
 import { getRuntimeKey } from '@/lib/runtime-switch';
@@ -461,8 +461,36 @@ describe('routeMessage', () => {
       const draft = useSessionUIStore.getState().newSessionDraft;
       expect(draft.selectedProjectId).toBe('home');
       expect(draft.directoryOverride).toBe('/home/ryder');
+      // Selected like the folder picker would, so the composer keeps it on Home.
+      expect(useProjectsStore.getState().activeProjectId).toBe('home');
     } finally {
       useDirectoryStore.setState({ homeDirectory: originalHome });
+    }
+  });
+
+  test('opens a saved global target on the project registered at home and keeps it active', () => {
+    const originalDirectory = useDirectoryStore.getState();
+    useDirectoryStore.setState({ homeDirectory: '/home/ryder', currentDirectory: '' });
+    useProjectsStore.setState({
+      projects: [
+        { id: 'app', path: '/srv/app', label: 'App', addedAt: 1, lastOpenedAt: 1 },
+        { id: 'home', path: '/home/ryder', label: 'Home', addedAt: 2, lastOpenedAt: 2 },
+      ],
+      activeProjectId: 'app',
+    });
+    persistDraftTarget({ projectId: '__home__', directory: '~' });
+    try {
+      useSessionUIStore.getState().openNewSessionDraft();
+      const draft = useSessionUIStore.getState().newSessionDraft;
+      expect(draft.selectedProjectId).toBe('home');
+      expect(draft.directoryOverride).toBe('/home/ryder');
+      expect(useProjectsStore.getState().activeProjectId).toBe('home');
+    } finally {
+      useDirectoryStore.setState({
+        homeDirectory: originalDirectory.homeDirectory,
+        currentDirectory: originalDirectory.currentDirectory,
+      });
+      persistDraftTarget({ projectId: null, directory: null });
     }
   });
 

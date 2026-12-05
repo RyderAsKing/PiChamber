@@ -176,7 +176,8 @@ synchronous packs only for the lazy file viewer.
   identity-based "Don't work in a folder" target at literal `~` first, unless a
   project is registered at the home directory itself: that project owns home
   sessions, so the list drops the global target. `openNewSessionDraft` opens a
-  global request on the home project, and an open draft still set to the
+  global request on the home project and makes it active, so the sidebar's
+  active project does not pull the draft away; an open draft still set to the
   global target (restored, or opened before home was registered) moves to it
   and makes it the active project. Mini chat does not run that move; its draft
   still sends at home, which the home project owns. A project above or inside

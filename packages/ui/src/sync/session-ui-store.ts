@@ -271,13 +271,13 @@ export const useSessionUIStore = create<SessionUIState>()((set, get) => ({
     const GLOBAL_PROJECT_ID = '__home__'
     // A project registered at home replaces "Don't work in a folder": a draft
     // asking for the global target (explicitly or from persistence) opens on it.
-    const persistedTarget = (() => {
-      const stored = readPersistedDraftTarget()
-      return homeProject && stored?.projectId === GLOBAL_PROJECT_ID
-        ? { ...stored, projectId: homeProject.id, directory: normalizePath(homeProject.path) }
-        : stored
-    })()
-    if (homeProject && options?.selectedProjectId === GLOBAL_PROJECT_ID) {
+    const storedTarget = readPersistedDraftTarget()
+    const storedHomeRequest = Boolean(homeProject && storedTarget?.projectId === GLOBAL_PROJECT_ID)
+    const persistedTarget = storedHomeRequest && homeProject
+      ? { ...storedTarget, projectId: homeProject.id, directory: normalizePath(homeProject.path) }
+      : storedTarget
+    const explicitHomeRequest = Boolean(homeProject && options?.selectedProjectId === GLOBAL_PROJECT_ID)
+    if (explicitHomeRequest && homeProject) {
       options = { ...options, selectedProjectId: homeProject.id, directoryOverride: homeProject.path }
     }
 
@@ -323,6 +323,19 @@ export const useSessionUIStore = create<SessionUIState>()((set, get) => ({
 
     const draftSelectedProjectId = isGlobalExplicit ? GLOBAL_PROJECT_ID : (selectedProject?.id ?? null)
     persistDraftTarget({ projectId: draftSelectedProjectId, directory })
+
+    // A global request that opened on the home project selects it like the
+    // folder picker would, so the composer does not move the draft to
+    // whichever project was active.
+    const openedFromStoredTarget = !explicitProject && explicitDirectory === null && !currentDirectory
+    if (
+      homeProject
+      && draftSelectedProjectId === homeProject.id
+      && (explicitHomeRequest || (storedHomeRequest && openedFromStoredTarget))
+      && projectsState.activeProjectId !== homeProject.id
+    ) {
+      projectsState.setActiveProjectIdOnly(homeProject.id)
+    }
 
     const nextDraft: NewSessionDraftState = {
       id: createNewSessionDraftId(),
