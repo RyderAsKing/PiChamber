@@ -35,11 +35,12 @@ const compositeCentered = async (width, height, overlay, background = BRAND_BG) 
     create: { width, height, channels: 4, background },
   }).composite([{ input: overlay, gravity: 'centre' }]).png().toBuffer();
 
+// images: [{ size, buf }] — one square PNG per entry.
 const encodeIco = (images) => {
   const headerSize = 6 + (16 * images.length);
   let offset = headerSize;
-  const entries = images.map((buf) => {
-    const entry = { buf, offset, size: buf.length };
+  const entries = images.map(({ size: px, buf }) => {
+    const entry = { buf, px, offset, size: buf.length };
     offset += buf.length;
     return entry;
   });
@@ -48,8 +49,8 @@ const encodeIco = (images) => {
   out.writeUInt16LE(1, 2);
   out.writeUInt16LE(images.length, 4);
   let dir = 6;
-  for (const [index, entry] of entries.entries()) {
-    const size = [16, 24, 32, 48, 64, 128, 256][index];
+  for (const entry of entries) {
+    const size = entry.px;
     out[dir] = size === 256 ? 0 : size;
     out[dir + 1] = size === 256 ? 0 : size;
     out[dir + 2] = 0;
@@ -86,6 +87,7 @@ const appIconSvg = read(path.join(electronIcons, 'app-icon.svg'));
 const winIconSvg = read(path.join(electronIcons, 'icon-win.svg'));
 const glyphSvg = read(path.join(electronIcons, 'app-icon-glyph.svg'));
 const traySvg = read(path.join(electronIcons, 'tray/tray-glyph.svg'));
+const winTraySvg = read(path.join(electronIcons, 'tray/tray-glyph-win.svg'));
 const faviconSvg = read(path.join(webPublic, 'favicon.svg'));
 const appleSvg = read(path.join(webPublic, 'apple-touch-icon.svg'));
 const logoDarkSvg = read(path.join(webPublic, 'logo-dark-512x512.svg'));
@@ -96,8 +98,14 @@ write(path.join(electronIcons, 'icon.png'), iconPng);
 write(path.join(electronIcons, 'dev-icon.png'), iconPng);
 write(path.join(electronIcons, 'app-icon.png'), await png(appIconSvg, 512));
 
-const icoSizes = [16, 24, 32, 48, 64, 128, 256];
-write(path.join(electronIcons, 'icon.ico'), encodeIco(await Promise.all(icoSizes.map((size) => png(winIconSvg, size)))));
+const icoFrom = async (svg, sizes) => encodeIco(await Promise.all(
+  sizes.map(async (size) => ({ size, buf: await png(svg, size) })),
+));
+
+// Windows app icon (exe, installer, taskbar, window): a dark tile, because an
+// .ico cannot follow the system theme and a bare glyph vanishes on light or
+// dark surfaces.
+write(path.join(electronIcons, 'icon.ico'), await icoFrom(winIconSvg, [16, 24, 32, 48, 64, 128, 256]));
 
 const linuxIconDir = path.join(electronIcons, 'linux');
 fs.mkdirSync(linuxIconDir, { recursive: true });
@@ -120,6 +128,13 @@ const darkGlyph = await png(recolorSvg(glyphSvg, '#ffffff'), 1024);
 const lightGlyph = await png(recolorSvg(glyphSvg, '#000000'), 1024);
 write(path.join(electronIcons, 'AppIcon.icon/Assets/app-icon-glyph-dark 4.png'), darkGlyph);
 write(path.join(electronIcons, 'AppIcon.icon/Assets/app-icon-glyph-light 2.png'), lightGlyph);
+
+// Windows notification-area glyphs: main.mjs swaps between them by the
+// taskbar theme (white on a dark taskbar, dark on a light one). Sizes cover
+// 100%-400% display scaling of the 16 px small icon.
+const winTraySizes = [16, 20, 24, 32, 40, 48, 64];
+write(path.join(electronIcons, 'tray/tray-win-on-dark.ico'), await icoFrom(recolorSvg(winTraySvg, '#ffffff'), winTraySizes));
+write(path.join(electronIcons, 'tray/tray-win-on-light.ico'), await icoFrom(recolorSvg(winTraySvg, '#1c1917'), winTraySizes));
 
 const trayIdle = await png(traySvg, 18);
 const trayIdle2x = await png(traySvg, 36);

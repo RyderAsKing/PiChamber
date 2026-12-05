@@ -4,6 +4,8 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+- **Windows icons are visible on light taskbars (#288).** The app icon, used by the installer, the taskbar and the window, now sits on a dark tile instead of a bare white mark that faded into light backgrounds. The notification-area icon follows the Windows mode: white on a dark taskbar, dark on a light one, and it switches when you change modes.
+
 ## [1.1.0] - 2026-12-04
 
 The plugin release. 1.1.0 replaces the planned 1.0.8 and includes everything from the 1.0.8 and 1.1.0 release candidates since 1.0.7: plugins (Visuals and Sub-agents), Browse and Install for Pi packages, one API for extensions to add controls, panels, cards and views, per-project sandboxing with nono, theme tiles and wallpapers, phone pairing through a reverse proxy, an Arch Linux package, and Pi 1.7.0. One change breaks extensions that call `ctx.ui.form` or `ctx.ui.openUrl`.

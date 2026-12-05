@@ -118,10 +118,11 @@ export const createTrayController = ({ idleIconPath, unseenIconPath, breathIconP
   let lastMenuKey = null;
 
   // macOS auto-picks the @2x file next to each path and tints the alpha.
-  // Windows uses the regular app icon and ignores template tinting.
-  const idleFrame = toTemplateImage(idleIconPath);
-  const unseenFrame = toTemplateImage(unseenIconPath);
-  const breathFrames = breathIconPaths.map(toTemplateImage);
+  // Windows ignores template tinting, so main.mjs passes a glyph matching the
+  // taskbar theme and calls setIcons when that theme changes.
+  let idleFrame = toTemplateImage(idleIconPath);
+  let unseenFrame = toTemplateImage(unseenIconPath);
+  let breathFrames = breathIconPaths.map(toTemplateImage);
   // Per-row status icons (template images, tinted + vertically centred by macOS).
   const statusIcons = {};
   for (const [key, p] of Object.entries(statusIconPaths || {})) {
@@ -169,6 +170,18 @@ export const createTrayController = ({ idleIconPath, unseenIconPath, breathIconP
       stopAnim();
       tray.setImage(idleFrame);
     }
+  };
+
+  // Swap the tray icon set in place (Windows taskbar theme change). The
+  // current state is re-applied so the visible icon updates immediately.
+  const setIcons = (next) => {
+    idleFrame = toTemplateImage(next.idleIconPath);
+    unseenFrame = toTemplateImage(next.unseenIconPath);
+    breathFrames = next.breathIconPaths.map(toTemplateImage);
+    const current = iconState;
+    iconState = null;
+    stopAnim();
+    if (current) applyIconState(current);
   };
 
   const ensureTray = () => {
@@ -369,5 +382,5 @@ export const createTrayController = ({ idleIconPath, unseenIconPath, breathIconP
     iconState = null;
   };
 
-  return { update, destroy };
+  return { update, setIcons, destroy };
 };

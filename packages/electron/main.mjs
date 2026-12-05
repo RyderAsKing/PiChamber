@@ -298,6 +298,7 @@ const state = {
   miniChatWindowsBySession: new Map(),
   trayController: null,
   trayFocusListener: null,
+  trayThemeListener: null,
   lastFocusedWindowId: null,
   keepAwakeBlockerId: null,
 };
@@ -444,6 +445,10 @@ const prepareForQuit = ({ installingUpdate = false } = {}) => {
   if (state.trayFocusListener) {
     app.removeListener('browser-window-focus', state.trayFocusListener);
     state.trayFocusListener = null;
+  }
+  if (state.trayThemeListener) {
+    nativeTheme.removeListener('updated', state.trayThemeListener);
+    state.trayThemeListener = null;
   }
 
   if (state.mainWindow && !state.mainWindow.isDestroyed()) {
@@ -5087,13 +5092,28 @@ const resolveTraySurface = () => {
   return null;
 };
 
+// Windows ignores template images, so the notification area gets a glyph
+// matched to the taskbar: white on a dark taskbar, dark on a light one. The
+// taskbar follows the Windows mode, which can differ from the app mode and
+// from PiChamber's own theme (nativeTheme.themeSource), so read the system
+// value rather than shouldUseDarkColors.
+const windowsTrayIconPath = () => {
+  const fileName = nativeTheme.shouldUseDarkColorsForSystemIntegratedUI
+    ? 'tray-win-on-dark.ico'
+    : 'tray-win-on-light.ico';
+  const iconPath = path.join(resourceRoot(), 'icons', 'tray', fileName);
+  return fs.existsSync(iconPath)
+    ? iconPath
+    : (getWindowIconPath() || path.join(resourceRoot(), 'icons', 'icon.ico'));
+};
+
 const trayIconAssets = () => {
   const dir = path.join(resourceRoot(), 'icons', 'tray');
   const statusDir = path.join(dir, 'status');
   if (process.platform === 'win32' || process.platform === 'linux') {
     const iconPath = process.platform === 'linux'
       ? (getWindowIconPath() || path.join(resourceRoot(), 'icons', 'icon.png'))
-      : (getWindowIconPath() || path.join(resourceRoot(), 'icons', 'icon.ico'));
+      : windowsTrayIconPath();
     return {
       idleIconPath: iconPath,
       unseenIconPath: iconPath,
@@ -5147,6 +5167,16 @@ const setupTray = () => {
         }
       };
       app.on('browser-window-focus', state.trayFocusListener);
+    }
+    if (process.platform === 'win32' && !state.trayThemeListener) {
+      let trayIconPath = assets.idleIconPath;
+      state.trayThemeListener = () => {
+        const next = trayIconAssets();
+        if (next.idleIconPath === trayIconPath) return;
+        trayIconPath = next.idleIconPath;
+        state.trayController?.setIcons(next);
+      };
+      nativeTheme.on('updated', state.trayThemeListener);
     }
   } catch (error) {
     log.warn('[electron] failed to set up tray', error);
