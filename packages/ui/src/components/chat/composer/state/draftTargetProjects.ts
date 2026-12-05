@@ -1,5 +1,6 @@
 import type { ProjectEntry } from '@/lib/api/types';
 import { getProjectDisplayLabel } from '@/lib/projectDisplayLabel';
+import { findHomeProject } from '@/sync/global-session-directory';
 import { normalizePath } from '../attachments/filePaths';
 
 export const GLOBAL_PROJECT_ID = '__home__';
@@ -51,6 +52,7 @@ export const resolveDraftWelcomeProjectLabel = (input: {
 export function buildDraftTargetProjects(
   registeredProjects: ProjectEntry[],
   availableWorktreesByProject: ReadonlyMap<string, readonly { path: string; branch?: string | null; detached?: boolean; name?: string }[]>,
+  homeDirectory?: string | null,
 ): DraftTargetProject[] {
   const base = registeredProjects.flatMap((project) => {
     const root: DraftTargetProject = {
@@ -72,6 +74,9 @@ export function buildDraftTargetProjects(
       })),
     ];
   });
+  // A project registered at home owns the sessions started there, so
+  // "Don't work in a folder" would only start sessions in that project.
+  if (findHomeProject(registeredProjects, homeDirectory)) return base;
   const globalPath = getGlobalProjectPath();
   const globalEntry: DraftTargetProject = {
     id: GLOBAL_PROJECT_ID,

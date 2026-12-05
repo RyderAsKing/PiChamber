@@ -9,13 +9,23 @@ import {
 const project = (id: string, path: string): ProjectEntry => ({ id, path } as ProjectEntry);
 
 describe('buildDraftTargetProjects', () => {
-  test('keeps the global target when a registered project is the home directory', () => {
+  test('drops the global target when a registered project is the home directory', () => {
     const targets = buildDraftTargetProjects(
-      [project('home-project', '/root')],
+      [project('home-project', '/root'), project('app', '/srv/app')],
       new Map(),
+      '/root',
     );
 
-    expect(targets.map((target) => target.id)).toEqual(['__home__', 'home-project']);
+    expect(targets.map((target) => target.id)).toEqual(['home-project', 'app']);
+  });
+
+  test('keeps the global target when a project sits inside or above home', () => {
+    const targets = buildDraftTargetProjects(
+      [project('all-homes', '/home'), project('app', '/home/ryder/app')],
+      new Map(),
+      '/home/ryder',
+    );
+
     expect(targets[0]?.id).toBe('__home__');
     expect(targets[0]?.label).toBe("Don't work in a folder");
     expect(targets[0]?.path).toBe('~');

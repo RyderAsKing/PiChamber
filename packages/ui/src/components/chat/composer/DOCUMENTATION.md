@@ -172,9 +172,16 @@ synchronous packs only for the lazy file viewer.
   while a draft is being restored, and a deleted draft's empty signature is
   recorded before a queued write could resurrect it.
 - `state/useDraftTarget.ts` keeps directory selection separate from branch
-  intent. `state/draftTargetProjects.ts` builds the target list and always keeps
-  the identity-based "Don't work in a folder" target at literal `~`, even when
-  the home directory is not registered or is also a registered project. While a new-session
+  intent. `state/draftTargetProjects.ts` builds the target list with the
+  identity-based "Don't work in a folder" target at literal `~` first, unless a
+  project is registered at the home directory itself: that project owns home
+  sessions, so the list drops the global target. `openNewSessionDraft` opens a
+  global request on the home project and makes it active, so the sidebar's
+  active project does not pull the draft away; an open draft still set to the
+  global target (restored, or opened before home was registered) moves to it
+  and makes it the active project. Mini chat does not run that move; its draft
+  still sends at home, which the home project owns. A project above or inside
+  home keeps the global target. While a new-session
   draft is open, it paints cached local branches for that exact directory and
   then revalidates them on every draft entry. The cache must not hide refs
   created by agents or terminals. The sidebar's active project remains

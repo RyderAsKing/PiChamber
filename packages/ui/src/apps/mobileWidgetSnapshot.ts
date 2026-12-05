@@ -5,6 +5,8 @@ import { resolveGlobalSessionDirectory } from '@/lib/chat/sessionDirectory';
 import { getPiSessionStore } from '@/apps/pi-session-store';
 import { liveSessionRecordToUiSession } from '@/sync/pi-session-catalog';
 import { useProjectsStore } from '@/stores/useProjectsStore';
+import { useDirectoryStore } from '@/stores/useDirectoryStore';
+import { findHomeProject, isGlobalSessionDirectory } from '@/sync/global-session-directory';
 import { useSessionPinnedStore } from '@/stores/useSessionPinnedStore';
 import { useNotificationStore } from '@/sync/notification-store';
 import { createSessionLifecycleComparator, useSessionOrderingStore } from '@/sync/session-ordering';
@@ -51,8 +53,17 @@ const normalizeProjectPath = (path: string): string =>
   path.replace(/\\/g, '/').replace(/\/+$/, '');
 
 /** Project label for a session directory: longest matching project's name, else the folder name. */
-const projectLabelForDirectory = (directory: string | null, projects: ProjectEntry[]): string => {
+const projectLabelForDirectory = (
+  directory: string | null,
+  projects: ProjectEntry[],
+  homeDirectory: string | null,
+): string => {
   if (!directory) return '';
+  // A home session belongs only to a project registered at home, never to a folder above it.
+  if (isGlobalSessionDirectory(directory, homeDirectory)) {
+    const homeProject = findHomeProject(projects, homeDirectory);
+    return homeProject ? homeProject.label?.trim() || basename(homeProject.path) : basename(directory);
+  }
   let best: ProjectEntry | null = null;
   let bestLen = -1;
   for (const project of projects) {
@@ -82,6 +93,7 @@ export const buildMobileWidgetSnapshot = (): MobileWidgetSnapshot => {
   }
   const unseenBySession = useNotificationStore.getState().index.session.unseenCount;
   const projects = useProjectsStore.getState().projects;
+  const homeDirectory = useDirectoryStore.getState().homeDirectory ?? null;
   const pinnedSessionIds = useSessionPinnedStore.getState().ids;
   const sessionOrderRanks = useSessionOrderingStore.getState().rankById;
 
@@ -99,7 +111,7 @@ export const buildMobileWidgetSnapshot = (): MobileWidgetSnapshot => {
       topLevel.push({
         session,
         unread: needsAttention,
-        project: projectLabelForDirectory(resolveGlobalSessionDirectory(session), projects),
+        project: projectLabelForDirectory(resolveGlobalSessionDirectory(session), projects, homeDirectory),
       });
     }
   }

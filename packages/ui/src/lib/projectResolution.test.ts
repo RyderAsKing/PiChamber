@@ -27,3 +27,23 @@ describe('resolveProjectForSessionDirectory', () => {
     expect(resolveProjectForSessionDirectory(projects, '/projects/app/src')?.id).toBe('app');
   });
 });
+
+describe('resolveProjectForSessionDirectory for home sessions', () => {
+  const homeProjects: ProjectEntry[] = [
+    { id: 'all-homes', path: '/home' },
+    { id: 'app', path: '/home/ryder/app' },
+    { id: 'home', path: '/home/ryder' },
+  ];
+
+  test('gives literal and expanded home sessions to the project registered at home', () => {
+    expect(resolveProjectForSessionDirectory(homeProjects, new Map(), '~', '/home/ryder')?.id).toBe('home');
+    expect(resolveProjectForSessionDirectory(homeProjects, new Map(), '/home/ryder', '/home/ryder')?.id).toBe('home');
+    expect(resolveProjectForSessionDirectory(homeProjects, new Map(), '/home/ryder/app/src', '/home/ryder')?.id).toBe('app');
+  });
+
+  test('never lets a project above home claim a home session', () => {
+    const aboveOnly = homeProjects.filter((project) => project.id === 'all-homes');
+    expect(resolveProjectForSessionDirectory(aboveOnly, new Map(), '/home/ryder', '/home/ryder')).toBeNull();
+    expect(resolveProjectForSessionDirectory(aboveOnly, new Map(), '~', '/home/ryder')).toBeNull();
+  });
+});

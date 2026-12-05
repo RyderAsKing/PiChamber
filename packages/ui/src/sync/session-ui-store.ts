@@ -24,6 +24,7 @@ import { markPendingUserSendAnimation } from "@/lib/userSendAnimation"
 import { normalizePath } from "@/lib/pathNormalization"
 import { describeSandboxSendError } from "@/lib/pi/sandboxText"
 import { resolveProjectForSessionDirectory } from "@/lib/projectResolution"
+import { findHomeProject } from "@/sync/global-session-directory"
 import {
   getAllSyncSessions,
 } from "./sync-refs"
@@ -159,6 +160,7 @@ export const useSessionUIStore = create<SessionUIState>()((set, get) => ({
         projectsState.projects,
         buildAvailableWorktreesByProject(projectsState.projects, useWorktreeStore.getState()),
         resolvedDir,
+        directoryState.homeDirectory,
       )
       : null
 
@@ -264,9 +266,21 @@ export const useSessionUIStore = create<SessionUIState>()((set, get) => ({
     const availableWorktreesByProject = buildAvailableWorktreesByProject(projects, useWorktreeStore.getState())
     const activeProject = projectsState.getActiveProject()
     const currentDirectory = normalizePath(useDirectoryStore.getState().currentDirectory ?? null)
-    const persistedTarget = readPersistedDraftTarget()
-
+    const homeDirectory = useDirectoryStore.getState().homeDirectory
+    const homeProject = findHomeProject(projects, homeDirectory)
     const GLOBAL_PROJECT_ID = '__home__'
+    // A project registered at home replaces "Don't work in a folder": a draft
+    // asking for the global target (explicitly or from persistence) opens on it.
+    const storedTarget = readPersistedDraftTarget()
+    const storedHomeRequest = Boolean(homeProject && storedTarget?.projectId === GLOBAL_PROJECT_ID)
+    const persistedTarget = storedHomeRequest && homeProject
+      ? { ...storedTarget, projectId: homeProject.id, directory: normalizePath(homeProject.path) }
+      : storedTarget
+    const explicitHomeRequest = Boolean(homeProject && options?.selectedProjectId === GLOBAL_PROJECT_ID)
+    if (explicitHomeRequest && homeProject) {
+      options = { ...options, selectedProjectId: homeProject.id, directoryOverride: homeProject.path }
+    }
+
     const isGlobalExplicit = options?.selectedProjectId === GLOBAL_PROJECT_ID
     const explicitDirectory = options?.directoryOverride !== undefined
       ? normalizePath(options.directoryOverride)
@@ -275,7 +289,7 @@ export const useSessionUIStore = create<SessionUIState>()((set, get) => ({
       ? (isGlobalExplicit ? { id: GLOBAL_PROJECT_ID, path: explicitDirectory ?? '' } as unknown as typeof projects[number] : projects.find((p) => p.id === options.selectedProjectId) ?? null)
       : null
 
-    const inferredProjectFromDir = resolveProjectForSessionDirectory(projects, availableWorktreesByProject, explicitDirectory)
+    const inferredProjectFromDir = resolveProjectForSessionDirectory(projects, availableWorktreesByProject, explicitDirectory, homeDirectory)
     const fallbackProject = (() => {
       if (activeProject) return activeProject
       if (projectsState.activeProjectId) return projects.find((p) => p.id === projectsState.activeProjectId) ?? null
@@ -286,8 +300,8 @@ export const useSessionUIStore = create<SessionUIState>()((set, get) => ({
     const persistedProjectById = persistedTarget?.projectId
       ? (isPersistedGlobal ? { id: GLOBAL_PROJECT_ID, path: persistedTarget.directory ?? '' } as unknown as typeof projects[number] : projects.find((p) => p.id === persistedTarget.projectId) ?? null)
       : null
-    const persistedProjectByDir = resolveProjectForSessionDirectory(projects, availableWorktreesByProject, persistedTarget?.directory ?? null)
-    const currentDirProject = resolveProjectForSessionDirectory(projects, availableWorktreesByProject, currentDirectory)
+    const persistedProjectByDir = resolveProjectForSessionDirectory(projects, availableWorktreesByProject, persistedTarget?.directory ?? null, homeDirectory)
+    const currentDirProject = resolveProjectForSessionDirectory(projects, availableWorktreesByProject, currentDirectory, homeDirectory)
 
     const selectedProject = (() => {
       if (isGlobalExplicit) return explicitProject
@@ -309,6 +323,19 @@ export const useSessionUIStore = create<SessionUIState>()((set, get) => ({
 
     const draftSelectedProjectId = isGlobalExplicit ? GLOBAL_PROJECT_ID : (selectedProject?.id ?? null)
     persistDraftTarget({ projectId: draftSelectedProjectId, directory })
+
+    // A global request that opened on the home project selects it like the
+    // folder picker would, so the composer does not move the draft to
+    // whichever project was active.
+    const openedFromStoredTarget = !explicitProject && explicitDirectory === null && !currentDirectory
+    if (
+      homeProject
+      && draftSelectedProjectId === homeProject.id
+      && (explicitHomeRequest || (storedHomeRequest && openedFromStoredTarget))
+      && projectsState.activeProjectId !== homeProject.id
+    ) {
+      projectsState.setActiveProjectIdOnly(homeProject.id)
+    }
 
     const nextDraft: NewSessionDraftState = {
       id: createNewSessionDraftId(),

@@ -745,8 +745,14 @@ const SessionSidebarComponent: React.FC<SessionSidebarProps> = ({
   });
 
   const sessionOwnership = React.useMemo(
-    () => createSessionOwnershipIndex(sessions, normalizedProjects, availableWorktreesByProject, archivedSessions),
-    [archivedSessions, availableWorktreesByProject, normalizedProjects, sessions],
+    () => createSessionOwnershipIndex(
+      sessions,
+      normalizedProjects,
+      availableWorktreesByProject,
+      archivedSessions,
+      { homeDirectory },
+    ),
+    [archivedSessions, availableWorktreesByProject, homeDirectory, normalizedProjects, sessions],
   );
   useAuthoritativeSessionCleanup({
     enabled: isVisible,
@@ -862,13 +868,21 @@ const SessionSidebarComponent: React.FC<SessionSidebarProps> = ({
     alwaysIncludeArchived: sidebarViewMode === 'timeline',
   });
 
+  // A home session with no owner: when a project is registered at home, that
+  // project owns these sessions and No folder leaves them out.
+  const isGlobalSession = React.useCallback(
+    (session: Session) => (
+      isGlobalSessionDirectory(resolveGlobalSessionDirectory(session), homeDirectory)
+      && !sessionOwnership.bySessionId.has(session.id)
+    ),
+    [homeDirectory, sessionOwnership],
+  );
+
   const allFoldersOnlySection = React.useMemo(() => {
     // Like the folder sections: archived sessions join during a search or in Timeline.
     const includeArchived = hasSessionSearchQuery || sidebarViewMode === 'timeline';
     const candidates = includeArchived ? [...sessions, ...archivedSessions] : sessions;
-    const globalSessions = candidates.filter((session) => (
-      isGlobalSessionDirectory(resolveGlobalSessionDirectory(session), homeDirectory)
-    ));
+    const globalSessions = candidates.filter(isGlobalSession);
     if (globalSessions.length === 0) return null;
 
     const groups = buildGroupedSessions(globalSessions, '~', [], null, false)
@@ -892,16 +906,12 @@ const SessionSidebarComponent: React.FC<SessionSidebarProps> = ({
     buildGroupedSessions,
     filterSessionNodesForSearch,
     hasSessionSearchQuery,
-    homeDirectory,
+    isGlobalSession,
     normalizedSessionSearchQuery,
     sessions,
     sidebarViewMode,
   ]);
 
-  const isGlobalSession = React.useCallback(
-    (session: Session) => isGlobalSessionDirectory(resolveGlobalSessionDirectory(session), homeDirectory),
-    [homeDirectory],
-  );
   const archivedShelfItems = useArchivedShelfItems({
     viewMode: sidebarViewMode,
     enabled: !hasSessionSearchQuery && !showOnlyMainWorkspace,
