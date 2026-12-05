@@ -6,11 +6,56 @@
 
 <p align="center">Run agent work. Keep control. Ship from anywhere.</p>
 
+<p align="center">
+  <a href="https://pichamber.ryder.pro">Website</a> ·
+  <a href="https://github.com/RyderAsKing/PiChamber/releases/latest">Download</a> ·
+  <a href="https://pichamber.ryder.pro/docs">Docs</a> ·
+  <a href="https://pichamber.ryder.pro/blogs/pichamber-1-1-the-plugin-release">What's new in 1.1</a> ·
+  <a href="https://discord.gg/MQgt2YMtw6">Discord</a>
+</p>
+
 **PiChamber is an open-source workspace for [Pi Coding Agent](https://pi.dev). Run Pi from a desktop app or browser, then connect trusted devices to the same server.**
 
-![PiChamber Desktop](docs/references/chat_example.png)
+![A PiChamber session: the agent reads the project, runs commands, and explains it](docs/references/readme/workspace.webp)
 
-![PiChamber Mobile](docs/references/mobile_multi_preview.png)
+![The same PiChamber sessions open on desktop and on a phone](docs/references/readme/multi-device.webp)
+
+## New in 1.1
+
+PiChamber 1.1 is the plugin release. The [announcement](https://pichamber.ryder.pro/blogs/pichamber-1-1-the-plugin-release) has the full story, and the [changelog](CHANGELOG.md) has every change.
+
+**Pi extensions can build UI.** A few lines of PiChamber code give an extension a card in the chat, a panel on the rail, a control in the composer, or a form to answer. Here Pi's own `todo.ts` example gets a checklist card, a rail panel, and a composer switch.
+
+![Pi's todo extension in PiChamber: a checklist card in the chat, a panel on the rail, and a switch in the composer](docs/references/readme/extension-ui.webp)
+
+<table>
+  <tr>
+    <td width="50%" valign="top">
+      <img src="docs/references/readme/visuals.webp" alt="The Visuals plugin drawing a bar chart of test pass rates in the reply" />
+      <p><b>Visuals.</b> The agent answers with a chart, a table, or a few options to pick from, drawn right in the reply.</p>
+    </td>
+    <td width="50%" valign="top">
+      <img src="docs/references/readme/sub-agents.webp" alt="The Sub-agents plugin: a scout and a reviewer run in a chain, with the scout's steps open in the Agents panel" />
+      <p><b>Sub-agents.</b> The agent hands tasks to separate Pi runs, and an Agents panel on the rail follows each one.</p>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <img src="docs/references/readme/packages.webp" alt="Browsing Pi packages in Settings, Extensions and Plugins, with a search for todo" />
+      <p><b>Pi packages.</b> Browse and search Pi packages from npm, then install one for every project or only this one.</p>
+    </td>
+    <td width="50%" valign="top">
+      <img src="docs/references/readme/themes.webp" alt="PiChamber in the Ayu Light theme with the Git panel open" />
+      <p><b>Themes and wallpapers.</b> Pick a theme from tiles, light or dark, and a slowly moving wallpaper for new sessions.</p>
+    </td>
+  </tr>
+</table>
+
+Visuals and Sub-agents are plain Pi extensions bundled with the app, and both stay off until you turn them on. Anything they do, your own extension can do too. 1.1 also adds sandboxed projects with [nono](https://nono.sh) and phone pairing behind a reverse proxy.
+
+**Sidebar views.** Choose how sessions are listed in Settings → Appearance → Sidebar view: **Workspace** (one folder at a time), **By folder** (every folder, nested), or **Threads** (every session, by state).
+
+![The three sidebar views side by side: Workspace, By folder, and Threads](docs/references/readme/sidebar-views.webp)
 
 ## Why PiChamber?
 
