@@ -3,6 +3,8 @@ import type { Session } from '@/lib/chat/types';
 import { useCatalogUiSessions } from '@/sync/sync-context';
 import { resolveGlobalSessionDirectory } from '@/lib/chat/sessionDirectory';
 import { useProjectsStore } from '@/stores/useProjectsStore';
+import { useDirectoryStore } from '@/stores/useDirectoryStore';
+import { findHomeProject, isGlobalSessionDirectory } from '@/sync/global-session-directory';
 import { getProjectDisplayLabel } from '@/lib/projectDisplayLabel';
 import { useSessionPinnedStore } from '@/stores/useSessionPinnedStore';
 import { createSessionLifecycleComparator, useSessionOrderingStore } from '@/sync/session-ordering';
@@ -46,6 +48,7 @@ export const useSwitcherItems = (enabled: boolean, options: SwitcherItemsOptions
   const { scopeProjectId = null, maxParents = MAX_PARENT_SESSIONS } = options;
   const activeSessions = useCatalogUiSessions({ archived: false });
   const projects = useProjectsStore((state) => state.projects);
+  const homeDirectory = useDirectoryStore((state) => state.homeDirectory);
   const pinnedSessionIds = useSessionPinnedStore((state) => state.ids);
   const sessionOrderRanks = useSessionOrderingStore((state) => state.rankById);
   const branchesByDirectory = useGitAllBranches();
@@ -60,12 +63,16 @@ export const useSwitcherItems = (enabled: boolean, options: SwitcherItemsOptions
   const findProjectForDirectory = React.useCallback(
     (directory: string | null) => {
       if (!directory) return null;
+      // A home session belongs only to a project registered at home.
+      if (isGlobalSessionDirectory(directory, homeDirectory)) {
+        return findHomeProject(normalizedProjects, homeDirectory);
+      }
       const matches = normalizedProjects
         .filter((project) => isPathWithinProject(directory, project.normalizedPath))
         .sort((a, b) => (b.normalizedPath?.length ?? 0) - (a.normalizedPath?.length ?? 0));
       return matches[0] ?? null;
     },
-    [normalizedProjects],
+    [homeDirectory, normalizedProjects],
   );
 
   const items = React.useMemo<SwitcherItem[]>(() => {

@@ -89,7 +89,9 @@ export const createSessionOwnershipIndex = (
   projects: Project[],
   availableWorktreesByProject?: Map<string, any[]> | null,
   archivedSessions: Session[] = [],
+  options?: { homeDirectory?: string | null },
 ): SessionOwnershipIndex => {
+  const homeDirectory = options?.homeDirectory;
   const ownerByDirectory = new Map<string, DirectoryOwner>();
   const projectByRoot = new Map<string, Project>();
 
@@ -124,6 +126,14 @@ export const createSessionOwnershipIndex = (
         });
       }
     }
+  }
+
+  // A project registered at the home directory itself owns the home sessions.
+  // It is found by exact root only, so a project above home cannot claim them.
+  let homeOwner: DirectoryOwner | null = null;
+  for (const [directory, owner] of ownerByDirectory) {
+    if (owner.kind !== 'project' || !isGlobalSessionDirectory(directory, homeDirectory)) continue;
+    if (!homeOwner || shouldReplaceOwner(homeOwner, owner)) homeOwner = owner;
   }
 
   const resolvedOwners = new Map<string, DirectoryOwner | null>();
@@ -164,12 +174,12 @@ export const createSessionOwnershipIndex = (
   ): void => {
     for (const session of input) {
       const directory = resolveSessionDirectory(session);
-      if (isGlobalSessionDirectory(directory)) {
-        // A global/home session intentionally has no project owner. Attaching it
-        // to project buckets makes every folder show and select the same session.
-        continue;
-      }
-      const owner = resolveOwner(directory);
+      // A home session belongs only to a project registered at home. Without
+      // one it is global and has no owner: an ancestor folder must not claim
+      // it, or that folder would show and select every home session.
+      const owner = isGlobalSessionDirectory(directory, homeDirectory)
+        ? homeOwner
+        : resolveOwner(directory);
       if (!owner) continue;
       bySessionId.set(session.id, owner);
       const projectSessions = target.get(owner.projectId);

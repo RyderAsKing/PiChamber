@@ -37,6 +37,21 @@ describe('getHeaderLocationLabel', () => {
     })).toBeNull();
   });
 
+  test('names a project registered at home for a home session', () => {
+    expect(getHeaderLocationLabel({
+      activeProjectLabel: 'Home',
+      activeProjectPath: '/home/ryder',
+      openDirectory: '/home/ryder',
+      homeDirectory: '/home/ryder',
+    })).toBe('Home');
+    expect(getHeaderLocationLabel({
+      activeProjectLabel: 'Home',
+      activeProjectPath: '/home/ryder',
+      openDirectory: '~',
+      homeDirectory: '/home/ryder',
+    })).toBe('Home');
+  });
+
   test('keeps the active project label for a project session', () => {
     expect(getHeaderLocationLabel({
       activeProjectLabel: 'PiChamber',

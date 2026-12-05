@@ -107,6 +107,55 @@ describe('createSessionOwnershipIndex', () => {
     expect(ownership.sessionsByProject.get('docs')?.map((session) => session.id)).toEqual(['docs-session']);
   });
 
+  test('gives home sessions to a project registered at home', () => {
+    const ownership = createSessionOwnershipIndex(
+      [
+        { id: 'literal-home', directory: '~' } as Session,
+        { id: 'expanded-home', directory: '/home/ryder' } as Session,
+        { id: 'nested', directory: '/home/ryder/code/app' } as Session,
+        { id: 'tmp-session', directory: '/tmp' } as Session,
+      ],
+      [
+        { id: 'home', normalizedPath: '/home/ryder' },
+        { id: 'app', normalizedPath: '/home/ryder/code/app' },
+        { id: 'tmp', normalizedPath: '/tmp' },
+      ],
+      new Map(),
+      [{ id: 'archived-home', directory: '/home/ryder', time: { archived: 1 } } as unknown as Session],
+      { homeDirectory: '/home/ryder' },
+    );
+
+    expect(ownership.bySessionId.get('literal-home')).toEqual({
+      projectId: 'home',
+      projectRoot: '/home/ryder',
+      scopeDirectory: '/home/ryder',
+      kind: 'project',
+    });
+    expect(ownership.sessionsByProject.get('home')?.map((session) => session.id)).toEqual([
+      'literal-home',
+      'expanded-home',
+    ]);
+    expect(ownership.sessionsByProject.get('app')?.map((session) => session.id)).toEqual(['nested']);
+    expect(ownership.sessionsByProject.get('tmp')?.map((session) => session.id)).toEqual(['tmp-session']);
+    expect(ownership.archivedSessionsByProject.get('home')?.map((session) => session.id)).toEqual(['archived-home']);
+  });
+
+  test('keeps home sessions from a project above home', () => {
+    const ownership = createSessionOwnershipIndex(
+      [
+        { id: 'expanded-home', directory: '/home/ryder' } as Session,
+        { id: 'literal-home', directory: '~' } as Session,
+      ],
+      [{ id: 'all-homes', normalizedPath: '/home' }],
+      new Map(),
+      [{ id: 'archived-home', directory: '~', time: { archived: 1 } } as unknown as Session],
+      { homeDirectory: '/home/ryder' },
+    );
+
+    expect(ownership.bySessionId.size).toBe(0);
+    expect(ownership.archivedSessionsByProject.size).toBe(0);
+  });
+
   test('supports a Windows drive root project', () => {
     const ownership = createSessionOwnershipIndex(
       [{ id: 'windows-root', directory: 'c:\\Users\\name\\project' } as Session],

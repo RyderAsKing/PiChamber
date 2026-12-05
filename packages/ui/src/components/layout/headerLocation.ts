@@ -8,6 +8,7 @@ type HeaderOpenDirectoryOptions = {
 
 type HeaderLocationOptions = {
   activeProjectLabel: string | null;
+  activeProjectPath?: string | null;
   openDirectory: string;
   homeDirectory?: string | null;
 };
@@ -22,10 +23,15 @@ export const getHeaderOpenDirectory = ({
 
 export const getHeaderLocationLabel = ({
   activeProjectLabel,
+  activeProjectPath,
   openDirectory,
   homeDirectory,
 }: HeaderLocationOptions): string | null => {
-  if (isGlobalSessionDirectory(openDirectory, homeDirectory)) {
+  // A home session has no folder unless the active project is registered at home.
+  if (
+    isGlobalSessionDirectory(openDirectory, homeDirectory)
+    && !isGlobalSessionDirectory(activeProjectPath, homeDirectory)
+  ) {
     return null;
   }
   return activeProjectLabel;

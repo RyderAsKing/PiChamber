@@ -506,9 +506,10 @@ export const Header: React.FC<HeaderProps> = ({
   const currentBranchLabel = gitBranchForDirectory;
   const headerLocationLabel = React.useMemo(() => getHeaderLocationLabel({
     activeProjectLabel,
+    activeProjectPath: activeProject?.path ?? null,
     openDirectory,
     homeDirectory,
-  }), [activeProjectLabel, homeDirectory, openDirectory]);
+  }), [activeProject?.path, activeProjectLabel, homeDirectory, openDirectory]);
 
   // Whether the title carries inline metadata after a middle-dot separator.
   const showHeaderMetaRow = Boolean(headerLocationLabel || currentBranchLabel);

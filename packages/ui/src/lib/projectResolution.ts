@@ -1,5 +1,6 @@
 import type { ProjectEntry } from "@/lib/api/types";
 import { normalizePath } from "@/lib/pathNormalization";
+import { findHomeProject, isGlobalSessionDirectory } from "@/sync/global-session-directory";
 
 const normalizeProjectPath = normalizePath;
 
@@ -28,12 +29,19 @@ export const resolveProjectForSessionDirectory = (
   projects: ProjectEntry[],
   availableWorktreesOrDirectory?: ProjectWorktreeMap | string | null,
   directory?: string | null,
+  homeDirectory?: string | null,
 ): ProjectEntry | null => {
   const targetDir = typeof availableWorktreesOrDirectory === 'string'
     ? availableWorktreesOrDirectory
     : directory;
   const normalizedTarget = normalizeProjectPath(targetDir ?? null);
   if (!normalizedTarget) return null;
+
+  // A home directory (literal `~` or the expanded home) belongs only to a
+  // project registered at home, never to a folder above it.
+  if (isGlobalSessionDirectory(normalizedTarget, homeDirectory)) {
+    return findHomeProject(projects, homeDirectory);
+  }
 
   // An explicitly registered project owns its own tree even if a linked
   // worktree from another project happens to contain the same path.

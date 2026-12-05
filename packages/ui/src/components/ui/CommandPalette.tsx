@@ -19,7 +19,7 @@ import { useUIStore } from '@/stores/useUIStore';
 import { useSessionUIStore } from '@/sync/session-ui-store';
 import { useCatalogUiSessions } from '@/sync/sync-context';
 import { resolveGlobalSessionDirectory } from '@/lib/chat/sessionDirectory';
-import { isGlobalSessionDirectory } from '@/sync/global-session-directory';
+import { findHomeProject, isGlobalSessionDirectory } from '@/sync/global-session-directory';
 import { useSessionPinnedStore } from '@/stores/useSessionPinnedStore';
 import {
   EMPTY_SESSION_ORDER_RANKS,
@@ -562,7 +562,10 @@ export const CommandPalette: React.FC = () => {
                     {visibleSessions.map((session) => {
                       const title = getSessionDisplayTitle(session);
                       const dir = resolveGlobalSessionDirectory(session);
-                      const project = projectForDirectory(dir);
+                      // A project registered at home owns home sessions, including literal `~`.
+                      const project = isGlobalSessionDirectory(dir, homeDirectory)
+                        ? findHomeProject(projects, homeDirectory)
+                        : projectForDirectory(dir);
                       const branch = branchForSession(dir, project);
                       // Sessions started without a folder say so, as in the sidebar.
                       const projectName = project
