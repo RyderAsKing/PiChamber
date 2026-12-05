@@ -176,12 +176,9 @@ jobs:
           mkdir -p release-assets
           cp app/build/outputs/bundle/release/*.aab "release-assets/PiChamber-${VERSION_NAME}-${BUILD_NUMBER}-android.aab"
           cp app/build/outputs/apk/release/*.apk "release-assets/PiChamber-${VERSION_NAME}-${BUILD_NUMBER}-android.apk"
-          files=(
-            app/build/outputs/bundle/release/*.aab
-            app/build/outputs/apk/release/*.apk
-            release-assets/*
-          )
-          gh release upload "$RELEASE_TAG" "${files[@]}" --clobber --repo "${{ github.repository }}"
+          # Upload only the versioned copies. The raw Gradle outputs are always
+          # named app-release.*, which duplicates every build on the release.
+          gh release upload "$RELEASE_TAG" release-assets/* --clobber --repo "${{ github.repository }}"
         working-directory: ${{ env.ANDROID_PROJECT_DIR }}
 
   ios-testflight:
