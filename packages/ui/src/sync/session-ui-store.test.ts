@@ -12,6 +12,7 @@ import {
 import { clearAllRevertNavigations, setRevertNavigation } from './revert-navigation-store';
 import { isNewSessionDraftSendPending } from './session-ui-draft-helpers';
 import { useProjectsStore } from '@/stores/useProjectsStore';
+import { useDirectoryStore } from '@/stores/useDirectoryStore';
 import { getRuntimeKey } from '@/lib/runtime-switch';
 
 const store = getPiSessionStore();
@@ -443,6 +444,26 @@ describe('routeMessage', () => {
     expect(stateAfterTargetChange.newSessionDraft.selectedProjectId).toBe('proj-2');
     expect(stateAfterTargetChange.newSessionDraft.directoryOverride).toBe('/workspace/proj-2');
     expect(stateAfterTargetChange.currentSessionId).toBe(null);
+  });
+
+  test('opens a global draft on the project registered at home', () => {
+    const originalHome = useDirectoryStore.getState().homeDirectory;
+    useDirectoryStore.setState({ homeDirectory: '/home/ryder' });
+    useProjectsStore.setState({
+      projects: [
+        { id: 'app', path: '/home/ryder/app', label: 'App', addedAt: 1, lastOpenedAt: 1 },
+        { id: 'home', path: '/home/ryder', label: 'Home', addedAt: 2, lastOpenedAt: 2 },
+      ],
+      activeProjectId: 'app',
+    });
+    try {
+      useSessionUIStore.getState().openNewSessionDraft({ selectedProjectId: '__home__', directoryOverride: '~' });
+      const draft = useSessionUIStore.getState().newSessionDraft;
+      expect(draft.selectedProjectId).toBe('home');
+      expect(draft.directoryOverride).toBe('/home/ryder');
+    } finally {
+      useDirectoryStore.setState({ homeDirectory: originalHome });
+    }
   });
 
   test('refuses to materialize a draft with an unconfirmed branch intent', async () => {

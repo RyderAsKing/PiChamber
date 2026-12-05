@@ -8,7 +8,7 @@ import { useGitBranches, useGitStore, useIsGitRepo } from '@/stores/useGitStore'
 import { useProjectsStore } from '@/stores/useProjectsStore';
 import { buildAvailableWorktreesByProject, useWorktreeStore } from '@/stores/useWorktreeStore';
 import { useDirectoryStore } from '@/stores/useDirectoryStore';
-import { isGlobalSessionDirectory } from '@/sync/global-session-directory';
+import { findHomeProject, isGlobalSessionDirectory } from '@/sync/global-session-directory';
 import { useSessionUIStore } from '@/sync/session-ui-store';
 import { normalizePath } from '../attachments/filePaths';
 
@@ -34,8 +34,13 @@ export function useDraftTarget(enabled: boolean) {
     );
     const homeDirectory = useDirectoryStore((state) => state.homeDirectory);
     const projects = React.useMemo(
-        () => buildDraftTargetProjects(registeredProjects, availableWorktreesByProject),
-        [availableWorktreesByProject, registeredProjects],
+        () => buildDraftTargetProjects(registeredProjects, availableWorktreesByProject, homeDirectory),
+        [availableWorktreesByProject, homeDirectory, registeredProjects],
+    );
+    // A project registered at home replaces "Don't work in a folder": it owns home sessions.
+    const homeProjectId = React.useMemo(
+        () => findHomeProject(registeredProjects, homeDirectory)?.id ?? null,
+        [homeDirectory, registeredProjects],
     );
     const activeProjectId = useProjectsStore((state) => state.activeProjectId);
     const setActiveProjectIdOnly = useProjectsStore((state) => state.setActiveProjectIdOnly);
@@ -66,13 +71,17 @@ export function useDraftTarget(enabled: boolean) {
         } else if (currentSessionId) {
             const sessionDirectory = normalizePath(currentSessionDirectory ?? null);
             if (sessionDirectory && isGlobalSessionDirectory(sessionDirectory, homeDirectory)) {
-                const global = projects.find((project) => project.ownerProjectId === GLOBAL_PROJECT_ID) ?? null;
-                if (global) return global;
+                // A project registered at home owns home sessions; otherwise they have no folder.
+                const target = homeProjectId
+                    ? projects.find((project) => project.id === homeProjectId) ?? null
+                    : projects.find((project) => project.ownerProjectId === GLOBAL_PROJECT_ID) ?? null;
+                if (target) return target;
             }
             const fromSession = resolveProjectForSessionDirectory(
                 registeredProjects as ProjectEntry[],
                 availableWorktreesByProject,
                 currentSessionDirectory,
+                homeDirectory,
             );
             if (fromSession) {
                 const sessionDirectory = normalizePath(currentSessionDirectory ?? null);
@@ -93,6 +102,7 @@ export function useDraftTarget(enabled: boolean) {
         currentSessionDirectory,
         currentSessionId,
         homeDirectory,
+        homeProjectId,
         isDraftOpen,
         newSessionDraft?.directoryOverride,
         newSessionDraft?.selectedProjectId,
@@ -216,6 +226,14 @@ export function useDraftTarget(enabled: boolean) {
             worktreeIntent: null,
         });
     }, [activeProjectId, isDraftOpen, projects, setActiveProjectIdOnly, setNewSessionDraftTarget]);
+
+    // A draft left on "Don't work in a folder" (persisted, or opened before a
+    // project was registered at home) moves to the home project that replaced it.
+    React.useEffect(() => {
+        if (!enabled || !isDraftOpen || !homeProjectId) return;
+        if (newSessionDraft?.selectedProjectId !== GLOBAL_PROJECT_ID) return;
+        handleDraftProjectChange(homeProjectId);
+    }, [enabled, handleDraftProjectChange, homeProjectId, isDraftOpen, newSessionDraft?.selectedProjectId]);
 
     const handleDraftBranchChange = React.useCallback((branch: string) => {
         if (!isDraftOpen || !selectedDraftDirectory) return;

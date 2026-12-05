@@ -49,6 +49,7 @@ export function cycleSessionFolder(direction: 1 | -1 = 1): boolean {
       projects,
       buildAvailableWorktreesByProject(projects, useWorktreeStore.getState()),
       currentDir,
+      useDirectoryStore.getState().homeDirectory,
     )?.id ?? null;
   }
 
@@ -74,12 +75,13 @@ export function cycleSessionFolder(direction: 1 | -1 = 1): boolean {
   useUIStore.getState().closeMainSurfaces();
 
   const worktrees = buildAvailableWorktreesByProject(projects, useWorktreeStore.getState());
+  const homeDirectory = useDirectoryStore.getState().homeDirectory;
   const match = getSyncSessions().find((session) => {
     const dir = normalizePath((session as SessionWithDirectory).directory ?? null);
     if (!dir) {
       return false;
     }
-    return resolveProjectForSessionDirectory(projects, worktrees, dir)?.id === nextId;
+    return resolveProjectForSessionDirectory(projects, worktrees, dir, homeDirectory)?.id === nextId;
   });
   if (match) {
     const matchDir = normalizePath((match as SessionWithDirectory).directory ?? null);
@@ -95,7 +97,8 @@ export function cycleSessionFolder(direction: 1 | -1 = 1): boolean {
  * Draft folder change (Ctrl+Shift+D): same effect as picking another folder
  * in the composer's draft target selector. Draft-only; no-ops unless a new
  * session draft is open. Cycles the draft picker order (global `__home__`
- * first, then projects and worktrees in registration order), clearing branch
+ * first unless a project is registered at home, which replaces it, then
+ * projects and worktrees in registration order), clearing branch
  * and worktree intents like a manual picker change.
  *
  * Returns true when it acted, false when there was nothing to cycle.
@@ -112,6 +115,7 @@ export function cycleDraftFolder(): boolean {
   const targets = buildDraftTargetProjects(
     projects,
     buildAvailableWorktreesByProject(projects, useWorktreeStore.getState()),
+    useDirectoryStore.getState().homeDirectory,
   );
   if (targets.length <= 1) {
     return false;
