@@ -4,11 +4,18 @@
 
 <h1 align="center">PiChamber</h1>
 
-<p align="center">Run agent work. Keep control. Ship from anywhere.</p>
+<p align="center">
+  <a href="https://github.com/RyderAsKing/PiChamber/releases/latest"><img src="https://img.shields.io/github/v/release/RyderAsKing/PiChamber?style=flat" alt="Latest release" /></a>
+  <a href="./LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue?style=flat" alt="License: MIT" /></a>
+  <a href="https://discord.gg/MQgt2YMtw6"><img src="https://img.shields.io/badge/Discord-join-5865F2?style=flat&logo=discord&logoColor=white" alt="Discord" /></a>
+</p>
+
+<p align="center">The same Pi session on desktop, browser, and phone. Extensions, skills, and credentials stay on your machine.</p>
 
 <p align="center">
   <a href="https://pichamber.ryder.pro">Website</a> ·
   <a href="https://github.com/RyderAsKing/PiChamber/releases/latest">Download</a> ·
+  <a href="https://pichamber.ryder.pro/media/pichamber-session.mp4">Demo video</a> ·
   <a href="https://pichamber.ryder.pro/docs">Docs</a> ·
   <a href="https://pichamber.ryder.pro/blogs/pichamber-1-1-the-plugin-release">What's new in 1.1</a> ·
   <a href="https://discord.gg/MQgt2YMtw6">Discord</a>
@@ -16,7 +23,18 @@
 
 **PiChamber is an open-source workspace for [Pi Coding Agent](https://pi.dev). Run Pi from a desktop app or browser, then connect trusted devices to the same server.**
 
-![A PiChamber session: the agent reads the project, runs commands, and explains it](docs/references/readme/workspace.webp)
+**Try it:** download the desktop app for macOS, Windows, or Linux from [GitHub Releases](https://github.com/RyderAsKing/PiChamber/releases/latest), or run the server with Bun and follow the prompts:
+
+```bash
+bun add -g @pi-chamber/web
+pichamber serve
+```
+
+Other package managers, Docker, and runtime requirements are in [Quick start](#quick-start).
+
+[![A PiChamber session: the agent reads the project, runs commands, and explains it](docs/references/readme/workspace.webp)](https://pichamber.ryder.pro/media/pichamber-session.mp4)
+
+<p align="center"><a href="https://pichamber.ryder.pro/media/pichamber-session.mp4">Watch the 15-second demo (MP4)</a></p>
 
 ![The same PiChamber sessions open on desktop and on a phone](docs/references/readme/multi-device.webp)
 
@@ -108,12 +126,27 @@ bun run dev
 
 See [CONTRIBUTING.md](./CONTRIBUTING.md) for the development and release workflow.
 
+## Build a PiChamber-aware extension
+
+Any Pi extension runs in PiChamber unchanged: tools, commands, events, and `ctx.ui` dialogs work as they do in the Pi CLI. To go further, check for `globalThis.pichamber`. It exists only inside PiChamber, and its functions let an extension add cards to the chat, controls to the composer, panels to the rail, forms, and custom tool views. The same extension still loads as a plain Pi extension in the terminal.
+
+To list a package under Enhanced for PiChamber in Browse, add the `pichamber` keyword and an API version to its `package.json`:
+
+```json
+{
+  "keywords": ["pi-package", "pichamber"],
+  "pichamber": { "apiVersion": 1 }
+}
+```
+
+The [extension docs](https://pichamber.ryder.pro/docs/extensions) cover the full API ([source](packages/docs/content/docs/extensions.mdx)). Pi's own [extension guide](https://pi.dev/docs/latest/extensions/) covers the base extension format.
+
 ## Guides and community
 
 [Quick start](packages/docs/content/docs/quickstart.mdx) · [Install](packages/docs/content/docs/install.mdx) · [Connect devices](packages/docs/content/docs/connect-devices.mdx) · [Security](packages/docs/content/docs/security.mdx) · [Contributing](CONTRIBUTING.md)
 
-- [GitHub Discussions](https://github.com/RyderAsKing/PiChamber/discussions)
-- [Discord community](https://discord.gg/MQgt2YMtw6)
+- [Discord community](https://discord.gg/MQgt2YMtw6) for questions and discussion
+- [GitHub Issues](https://github.com/RyderAsKing/PiChamber/issues) for bugs and feature requests
 - [Security policy](SECURITY.md)
 
 ## Acknowledgments
