@@ -16,6 +16,8 @@ FROM deps AS builder
 WORKDIR /app
 COPY . .
 RUN bun run build:web
+# Passkeys load this bundle instead of the installed dependency (issue #290).
+RUN test -f packages/web/server/vendor/simplewebauthn-server.js
 
 FROM oven/bun:1.4.2 AS runtime
 WORKDIR /home/pichamber

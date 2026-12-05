@@ -6,6 +6,7 @@ dist
 **/dist
 build
 **/build
+packages/web/server/vendor
 .DS_Store
 .idea
 .vscode
