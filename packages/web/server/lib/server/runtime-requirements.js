@@ -157,7 +157,18 @@ export function resolveServerExecutable(options = {}) {
   const currentBun = getCurrentBunExecutable(options);
   if (currentBun) return { runtime: 'bun', executable: currentBun };
   if (isBunInstalled({ ...options, bunBin })) return { runtime: 'bun', executable: bunBin };
-  throw new Error(NO_SUPPORTED_RUNTIME_MESSAGE);
+  throw new Error(NO_SUPPORTED_RUNTIME_MESSAGE + describeCurrentRuntimeVersion(options));
+}
+
+// Package managers such as Bun install the CLI without checking engines, so
+// name the too-old runtime the CLI is running on instead of leaving users to
+// guess which version failed.
+function describeCurrentRuntimeVersion(options = {}) {
+  const current = getCurrentRuntime(options);
+  const version = current.kind === 'bun' ? current.bunVersion : current.nodeVersion;
+  if (typeof version !== 'string' || version.trim().length === 0) return '';
+  const label = current.kind === 'bun' ? 'Bun' : 'Node.js';
+  return ` This command is running on ${label} ${version.trim().replace(/^v/, '')}.`;
 }
 
 // Explicit foreground, startup enable, and in-process server startup validate
