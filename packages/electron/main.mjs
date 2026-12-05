@@ -298,6 +298,7 @@ const state = {
   miniChatWindowsBySession: new Map(),
   trayController: null,
   trayFocusListener: null,
+  trayThemeListener: null,
   lastFocusedWindowId: null,
   keepAwakeBlockerId: null,
 };
@@ -444,6 +445,10 @@ const prepareForQuit = ({ installingUpdate = false } = {}) => {
   if (state.trayFocusListener) {
     app.removeListener('browser-window-focus', state.trayFocusListener);
     state.trayFocusListener = null;
+  }
+  if (state.trayThemeListener) {
+    nativeTheme.removeListener('updated', state.trayThemeListener);
+    state.trayThemeListener = null;
   }
 
   if (state.mainWindow && !state.mainWindow.isDestroyed()) {
@@ -5087,13 +5092,42 @@ const resolveTraySurface = () => {
   return null;
 };
 
-const trayIconAssets = () => {
+// Windows ignores template images, so the notification area gets a glyph
+// matched to the taskbar: white on a dark taskbar, dark on a light one. The
+// taskbar follows the Windows mode, which can differ from the app mode and
+// from PiChamber's own theme (nativeTheme.themeSource), so never use
+// shouldUseDarkColors here.
+//
+// nativeTheme.shouldUseDarkColorsForSystemIntegratedUI reads the taskbar mode
+// only once Electron handles a native theme update; before that it reports the
+// app mode. Read the registry for the first icon, then trust nativeTheme in
+// the `updated` listener, where Electron has just re-read the same value.
+const readWindowsTaskbarDarkAtStartup = () => {
+  const value = queryWindowsRegistryValue(
+    'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize',
+    'SystemUsesLightTheme',
+  );
+  const usesLight = Number.parseInt(value, 16);
+  return Number.isNaN(usesLight)
+    ? nativeTheme.shouldUseDarkColorsForSystemIntegratedUI
+    : usesLight === 0;
+};
+
+const windowsTrayIconPath = (taskbarDark) => {
+  const fileName = taskbarDark ? 'tray-win-on-dark.ico' : 'tray-win-on-light.ico';
+  const iconPath = path.join(resourceRoot(), 'icons', 'tray', fileName);
+  return fs.existsSync(iconPath)
+    ? iconPath
+    : (getWindowIconPath() || path.join(resourceRoot(), 'icons', 'icon.ico'));
+};
+
+const trayIconAssets = ({ windowsTaskbarDark = false } = {}) => {
   const dir = path.join(resourceRoot(), 'icons', 'tray');
   const statusDir = path.join(dir, 'status');
   if (process.platform === 'win32' || process.platform === 'linux') {
     const iconPath = process.platform === 'linux'
       ? (getWindowIconPath() || path.join(resourceRoot(), 'icons', 'icon.png'))
-      : (getWindowIconPath() || path.join(resourceRoot(), 'icons', 'icon.ico'));
+      : windowsTrayIconPath(windowsTaskbarDark);
     return {
       idleIconPath: iconPath,
       unseenIconPath: iconPath,
@@ -5127,7 +5161,9 @@ const trayIconAssets = () => {
 const setupTray = () => {
   if (!['darwin', 'win32', 'linux'].includes(process.platform) || state.trayController) return;
   if (process.platform === 'darwin' && readSettingsRoot().desktopMacMenuBarEnabled === false) return;
-  const assets = trayIconAssets();
+  const assets = trayIconAssets({
+    windowsTaskbarDark: process.platform === 'win32' && readWindowsTaskbarDarkAtStartup(),
+  });
   if (!fs.existsSync(assets.idleIconPath)) {
     log.warn('[electron] tray icon missing, skipping tray setup', { iconPath: assets.idleIconPath });
     return;
@@ -5147,6 +5183,18 @@ const setupTray = () => {
         }
       };
       app.on('browser-window-focus', state.trayFocusListener);
+    }
+    if (process.platform === 'win32' && !state.trayThemeListener) {
+      let trayIconPath = assets.idleIconPath;
+      state.trayThemeListener = () => {
+        const next = trayIconAssets({
+          windowsTaskbarDark: nativeTheme.shouldUseDarkColorsForSystemIntegratedUI,
+        });
+        if (next.idleIconPath === trayIconPath) return;
+        trayIconPath = next.idleIconPath;
+        state.trayController?.setIcons(next);
+      };
+      nativeTheme.on('updated', state.trayThemeListener);
     }
   } catch (error) {
     log.warn('[electron] failed to set up tray', error);
