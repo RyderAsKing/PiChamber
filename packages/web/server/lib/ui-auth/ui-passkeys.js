@@ -1,15 +1,10 @@
 import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
-import {
-  generateAuthenticationOptions,
-  generateRegistrationOptions,
-  verifyAuthenticationResponse,
-  verifyRegistrationResponse,
-} from '@simplewebauthn/server';
 
 import { writeFileAtomicSync } from '../fs/atomic-write.js';
 import { resolvePiChamberDataDir, resolvePiChamberDataPath } from '../pichamber-data-dir.js';
+import { loadWebAuthnLibrary } from './webauthn-library.js';
 
 const DEFAULT_STORE_VERSION = 1;
 const DEFAULT_CHALLENGE_TTL_MS = 5 * 60 * 1000;
@@ -117,6 +112,7 @@ export const createUiPasskeys = ({
   storeFile = PASSKEY_STORE_FILE,
   rpName = DEFAULT_RP_NAME,
   challengeTtlMs = DEFAULT_CHALLENGE_TTL_MS,
+  loadLibrary = loadWebAuthnLibrary,
 } = {}) => {
   const registrationChallenges = new Map();
   const authenticationChallenges = new Map();
@@ -321,6 +317,7 @@ export const createUiPasskeys = ({
       throw error;
     }
 
+    const { generateRegistrationOptions } = await loadLibrary();
     const options = await generateRegistrationOptions({
       rpName,
       rpID,
@@ -358,6 +355,7 @@ export const createUiPasskeys = ({
   const finishRegistration = async (payload) => {
     assertEnabled();
     cleanupChallengeMap(registrationChallenges);
+    const { verifyRegistrationResponse } = await loadLibrary();
 
     const store = loadStore();
     const requestId = typeof payload?.requestId === 'string' ? payload.requestId : '';
@@ -432,6 +430,7 @@ export const createUiPasskeys = ({
       throw error;
     }
 
+    const { generateAuthenticationOptions } = await loadLibrary();
     const options = await generateAuthenticationOptions({
       rpID,
       userVerification: 'required',
@@ -459,6 +458,7 @@ export const createUiPasskeys = ({
   const finishAuthentication = async (payload) => {
     assertEnabled();
     cleanupChallengeMap(authenticationChallenges);
+    const { verifyAuthenticationResponse } = await loadLibrary();
 
     const requestId = typeof payload?.requestId === 'string' ? payload.requestId : '';
     const response = payload?.response;
