@@ -4,8 +4,8 @@ contact_links:
     url: https://github.com/RyderAsKing/PiChamber/discussions
     about: Ask questions and compare setups in GitHub Discussions.
   - name: Security vulnerability
-    url: https://github.com/RyderAsKing/PiChamber/security
-    about: Read the private reporting instructions. Do not open a public issue.
+    url: https://github.com/RyderAsKing/PiChamber/security/advisories/new
+    about: Report it privately through GitHub. Do not open a public issue.
   - name: Pi Coding Agent support
     url: https://pi.dev
     about: Check Pi's documentation for Pi SDK, provider, and extension questions.

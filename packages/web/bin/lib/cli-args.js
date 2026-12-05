@@ -576,7 +576,6 @@ OPTIONS:
   --lan                   Bind to 0.0.0.0 for LAN access
   --server <url>          Public/server URL for pairing links
   --public-url <url>      Address a reverse proxy serves PiChamber at; devices pair through it first
-  --relay                 pair: also include the end-to-end-encrypted relay transport (requires PICHAMBER_RELAY_URL)
   --tailscale             pair/serve: enable Tailscale remote access (tailnet-only serve)
   --public                With --tailscale: public internet via Funnel instead of tailnet-only
   --https-port <port>     Tailscale HTTPS port: 443, 8443, or 10000 (default: 443)
@@ -694,11 +693,6 @@ OPTIONS:
   --public-url <url>      Reverse-proxy address to put first in the link
                           (default: the running server's --public-url, then
                           PICHAMBER_PUBLIC_URL). Ignored with --server.
-  --relay                 Also include the end-to-end-encrypted relay transport
-                          so the link works away from the local network. The
-                          device prefers the direct connection when reachable;
-                          the instance brings the relay up on its own. Set
-                          PICHAMBER_RELAY_URL to use a self-hosted relay.
   --tailscale             Enable Tailscale remote access on the running server
                           (tailnet-only serve) and include its URL in the link.
   --public                With --tailscale: public internet via Tailscale Funnel
@@ -716,7 +710,6 @@ EXAMPLES:
   pichamber pair --port 3000 --qr
   pichamber pair --port 3000 --api-only --lan --server http://workstation.local:3000 --qr
   pichamber pair --server https://pichamber.example.com --name Workstation
-  pichamber pair --relay --name "My laptop"
   pichamber pair --tailscale --qr
   pichamber pair --tailscale --public --https-port 8443
 `);
@@ -744,11 +737,6 @@ OPTIONS:
   --public-url <url>      Reverse-proxy address to put first in the link
                           (default: the running server's --public-url, then
                           PICHAMBER_PUBLIC_URL). Ignored with --server.
-  --relay                 Also include the end-to-end-encrypted relay transport
-                          so the link works away from the local network. The
-                          device prefers the direct connection when reachable.
-                          Requires a relay URL via PICHAMBER_RELAY_URL
-                          (self-hosted relay).
   --name <label>          Label saved with the remote client token
   --ui-password <value>   Protect browser access when UI routes are enabled
   --api-only              Start in headless/API-only mode when starting
@@ -761,7 +749,6 @@ EXAMPLES:
   pichamber connect-url --port 3000 --qr
   pichamber connect-url --port 3000 --api-only --lan --server http://workstation.local:3000 --qr
   pichamber connect-url --server https://pichamber.example.com --name Workstation
-  pichamber connect-url --relay --name "My laptop"
 `);
 }
 
@@ -862,7 +849,7 @@ _pichamber_tunnel() {
   tunnel_commands="help providers ready doctor status start stop profile completion"
   profile_commands="list show add remove"
   common_flags="--port --host --lan --public-url --ui-password --api-only --foreground --no-daemon --json --all --help --version --plain --quiet --yes"
-  pair_flags="--server --server-url --relay --tailscale --public --https-port --name --qr --no-qr"
+  pair_flags="--server --server-url --tailscale --public --https-port --name --qr --no-qr"
   start_flags="--provider --mode --profile --config --token --token-file --token-stdin --hostname --connect-ttl --session-ttl --qr --no-qr --dry-run --show-secrets"
   update_flags="--channel --yes"
 

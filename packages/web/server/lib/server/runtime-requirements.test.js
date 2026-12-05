@@ -148,6 +148,19 @@ describe('Node-first automatic resolution', () => {
     })).toThrow(NO_SUPPORTED_RUNTIME_MESSAGE);
   });
 
+  it('names the old Bun the CLI runs on when nothing is usable', () => {
+    const spawnSyncFn = fakeSpawnSync({ nodeVersion: null, bunVersion: '1.3.0' });
+    expect(() => resolveServerExecutable({
+      isBun: true,
+      nodeVersion: 'v24.3.0',
+      bunVersion: '1.3.0',
+      execPath: '/mock/bun',
+      bunBin: '/mock/bun',
+      spawnSyncFn,
+      env: {},
+    })).toThrow(`${NO_SUPPORTED_RUNTIME_MESSAGE} This command is running on Bun 1.3.0.`);
+  });
+
   it('bounds Node probe errors to Bun fallback', () => {
     const spawnSyncFn = (bin) => {
       if (String(bin).includes('bun')) return { status: 0, stdout: '1.4.2\n' };
