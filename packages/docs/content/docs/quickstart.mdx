@@ -41,7 +41,7 @@ The CLI shows your choices before it starts the server.
 8. Open `http://127.0.0.1:3000` on the host.
 9. Enter the password.
 
-The browser shows your session list after successful authentication.
+After you unlock it, the browser opens a new session.
 
 For scripts, CI, and non-interactive terminals, use explicit flags:
 
@@ -56,6 +56,16 @@ Loopback (`127.0.0.1`) means **this computer only**.
 It is not the address to use on your phone.
 Foreground mode keeps the server attached to its terminal.
 For the flag-based command, `--foreground` selects this mode.
+
+## Add a provider
+
+The server uses the host's Pi configuration in `~/.pi/agent`, the same folder
+the Pi CLI uses. If you already use Pi on the host, your providers and models
+are already there.
+
+On a fresh host the model menu in the composer says **No models found**. Open
+it and choose **Add new provider**, or open Settings → Providers, and set up
+the provider you want to use. Credentials stay on the host.
 
 ## Check and stop
 

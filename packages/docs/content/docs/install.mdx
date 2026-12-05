@@ -29,6 +29,12 @@ These commands bypass a macOS security check. Do not use them on files from mirr
 
 PiChamber does not currently publish an iOS release through TestFlight or the App Store because iOS distribution also requires Apple Developer Program signing. Developers with Xcode can still build and run the iOS app locally.
 
+### Windows unsigned installer
+
+The Windows installer is not code-signed yet, so Windows SmartScreen may show **Windows protected your PC** when you run it. Choose **More info**, check that the file is `PiChamber-<version>-win-x64.exe` (or `win-arm64.exe`) from PiChamber's official GitHub Releases page, then choose **Run anyway**. Do not do this for an installer from a mirror, a message, or another untrusted source.
+
+Some managed work computers block unsigned applications entirely. On those, run the [server](#server) instead and open PiChamber in a browser.
+
 ### Linux
 
 On Linux, choose the package for your distribution when possible:
@@ -43,6 +49,8 @@ AppImage updates keep the existing file path so desktop shortcuts remain valid. 
 ## Server
 
 PiChamber server needs Node.js 22.19 or newer (24 recommended) or Bun 1.4 or newer (1.4.2 recommended). Install the CLI package with a package manager.
+
+Bun installs the package without checking these versions, so run `bun --version` first and update Bun if it is older than 1.4. If no supported runtime is found, `pichamber serve` stops and says which version it is running on.
 
 **Bun (recommended):**
 
