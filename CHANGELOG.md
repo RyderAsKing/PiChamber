@@ -4,8 +4,19 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [1.1.1] - 2026-12-06
+
+Fixes for Bun global installs, Windows icons and home-folder sessions, plus clearer install docs and security reporting. Includes everything from 1.1.1-rc.1.
+
 - **Bun global installs start again (#290).** `pichamber serve` could exit at startup with `Cannot get schema for 'AlgorithmIdentifier' target` when Bun's global install left several copies of a package that passkeys use. The package now ships its own built copy of the passkey library, so passkeys work whatever the install looks like. If that library ever fails to load, the server still starts, and passkeys answer with a message to sign in with the password.
 - **Windows icons are visible on light taskbars (#288).** The app icon, used by the installer, the taskbar and the window, now sits on a dark tile instead of a bare white mark that faded into light backgrounds. The notification-area icon follows the Windows mode: white on a dark taskbar, dark on a light one, and it switches when you change modes.
+- **A project at your home folder owns your home sessions (#291).** Sessions started in your home folder, which is where `pi` usually runs from, could never belong to a project. A project registered at the home folder listed nothing, and By folder put your whole home history under No folder. A project registered at the home folder itself now owns those sessions everywhere: the sidebar, the switcher, the header, the command palette and the phone widget. With such a project, the composer offers it instead of Don't work in a folder. Without one, nothing changes.
+- **Security reports go through GitHub (#295).** `SECURITY.md` named an email address that did not work. Report a vulnerability privately with GitHub's Report a vulnerability form on the repository's Security tab; the issue form's security link opens it directly.
+- **The npm package states its license (#295).** `@pi-chamber/web` now declares MIT and ships the `LICENSE` file, so npm shows the license.
+- **A clearer error on an old runtime (#295).** Bun installs the package without checking the Node or Bun version it needs. When `pichamber serve` finds no supported runtime, the error now also names the runtime the command is running on, such as Bun 1.3.0.
+- **`--relay` is out of the help (#295).** The private relay is not offered, so `pair`, `connect-url` and `serve` no longer list `--relay`, and the docs no longer mention it. Scripts that pass it behave as before.
+- **Install and quick start docs (#295).** The quick start now says to add a provider, since a fresh server shows No models found. The install guide says to check `bun --version` before installing, and how to get past SmartScreen for the Windows installer, which is not code-signed.
+- **One Android build per release (#295).** Releases listed the Android app twice for every build, once as `app-release`. Only the versioned `PiChamber-<version>-<build>-android` files are uploaded now.
 
 ## [1.1.0] - 2026-12-04
 
