@@ -50,6 +50,7 @@ server, so `Origin` and `Host` agree) is not caught.
 ## Entrypoints and structure
 - `packages/web/server/lib/ui-auth/ui-auth.js`: UI auth controller runtime, cookie/session issuance, rate limiting, auth route handlers, and the auth-owning boundary where authenticated SSE event streams are registered for live revocation.
 - `packages/web/server/lib/ui-auth/ui-passkeys.js`: passkey store and WebAuthn registration/authentication verification helpers.
+- `packages/web/server/lib/ui-auth/webauthn-library.js`: loads the WebAuthn library (`@simplewebauthn/server`) for the passkey ceremonies; see WebAuthn library loading below.
 - `packages/web/server/lib/client-auth/remote-clients.js`: trusted-device client token storage, bearer authentication, last-used tracking, and revocation.
 - `packages/web/server/lib/client-auth/pairing.js`: short-lived Pairing v2 sessions and one-time secret redemption into trusted-device client tokens.
 
@@ -105,7 +106,7 @@ separate tailnet devices' normal budgets while the socket bucket is not
 exhausted.
 
 ## Public exports (ui-passkeys.js)
-- `createUiPasskeys({ passwordBinding, getPublicUrl, storeFile, rpName, challengeTtlMs })`: creates passkey runtime with methods:
+- `createUiPasskeys({ passwordBinding, getPublicUrl, storeFile, rpName, challengeTtlMs, loadLibrary })`: creates passkey runtime with methods:
   - `enabled`
   - `getStatus(req)`
   - `listPasskeys(req)`
@@ -116,3 +117,38 @@ exhausted.
   - `beginAuthentication(req)`
   - `finishAuthentication(payload)`
   - `dispose()`
+
+`loadLibrary` defaults to `loadWebAuthnLibrary`; tests pass their own.
+
+## WebAuthn library loading
+
+The `@peculiar/asn1-*` packages under `@simplewebauthn/server` keep a registry
+per copy of `@peculiar/asn1-schema`. A package manager can leave several copies
+on disk (Bun global installs with an older global lockfile, issue #290), and
+the library then throws while it loads. Two rules keep that out of the server:
+
+- **Bundled library.** `packages/web` `build` runs `build:webauthn`
+  (`scripts/bundle-webauthn.mjs`), which bundles the library and everything it
+  imports from this repository's lockfile into
+  `server/vendor/simplewebauthn-server.js`: one copy of each package, no
+  package imports. Beside it goes `simplewebauthn-server.LICENSES.txt` with
+  each bundled package's licence. The script fails if the output still
+  imports a package or a bundled package has no licence file. The first line
+  of the bundle names the library version it was built from. Both files are
+  gitignored and kept out of the Docker build context; the npm tarball, the
+  Docker image, and the desktop app ship them, and the release workflow and
+  the Dockerfile refuse to continue without them.
+- **Loaded on first use.** `webauthn-library.js` loads the bundle on the first
+  passkey ceremony, never at startup. It falls back to the
+  `@simplewebauthn/server` dependency when there is no bundle (a source
+  checkout that has not built) or when the bundle names a different version
+  than `package.json` pins (a checkout that bumped the library after its last
+  build; this logs a warning naming `bun run build:webauthn`). The pin must
+  stay exact, which `webauthn-bundle.test.js` checks: with a range, published
+  installs would always skip the bundle. If loading fails, the error is
+  logged once with its stack, kept until restart, and every ceremony answers
+  503 `Passkeys are unavailable on this server. Sign in with the password
+  instead.` Status, list, revoke, and password sign-in keep working.
+
+`webauthn-bundle.test.js` builds the bundle and runs passkey setup and sign-in
+against both the bundle and the dependency with a software authenticator.

@@ -4,6 +4,7 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+- **Bun global installs start again (#290).** `pichamber serve` could exit at startup with `Cannot get schema for 'AlgorithmIdentifier' target` when Bun's global install left several copies of a package that passkeys use. The package now ships its own built copy of the passkey library, so passkeys work whatever the install looks like. If that library ever fails to load, the server still starts, and passkeys answer with a message to sign in with the password.
 - **Windows icons are visible on light taskbars (#288).** The app icon, used by the installer, the taskbar and the window, now sits on a dark tile instead of a bare white mark that faded into light backgrounds. The notification-area icon follows the Windows mode: white on a dark taskbar, dark on a light one, and it switches when you change modes.
 
 ## [1.1.0] - 2026-12-04

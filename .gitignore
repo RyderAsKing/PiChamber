@@ -48,6 +48,9 @@ build/
 .gradle/
 .*.bun-build
 
+# Bundled @simplewebauthn/server (packages/web build:webauthn)
+packages/web/server/vendor/
+
 # Built webview assets (generated during build)
 src/main/resources/webview/
 
