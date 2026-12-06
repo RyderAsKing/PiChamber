@@ -23,10 +23,12 @@ export const expandHomeDirectory = (
 ): string | undefined => {
     if (!directory) return undefined;
     if (directory !== '~' && !directory.startsWith('~/')) return directory;
-    if (!isHomeReady || !homeDirectory) return undefined;
+    // Choosing a folder marks the home ready while it may still be the `/`
+    // placeholder, so that placeholder never counts as a known home.
+    if (!isHomeReady || !homeDirectory || homeDirectory === '/') return undefined;
     const rest = directory.slice(1).replace(/^\/+/, '');
     if (!rest) return homeDirectory;
-    return homeDirectory.endsWith('/') ? `${homeDirectory}${rest}` : `${homeDirectory}/${rest}`;
+    return `${homeDirectory.replace(/\/+$/, '')}/${rest}`;
 };
 
 export const useEffectiveDirectory = (): string | undefined => {
