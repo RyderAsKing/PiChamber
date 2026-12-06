@@ -12,7 +12,7 @@ import {
   type DesktopHostsConfig,
 } from '@/lib/desktopHosts';
 import { isRelayModeActive } from '@/lib/relay/runtime-tunnel';
-import { getRuntimeBearerTokenSync } from '@/lib/runtime-auth';
+import { getRuntimeBearerTokenSync, setRuntimeAuthApiBaseUrl } from '@/lib/runtime-auth';
 import { runtimeFetch } from '@/lib/runtime-fetch';
 import { getRuntimeApiBaseUrl, getRuntimeKey, switchRuntimeEndpoint } from '@/lib/runtime-switch';
 
@@ -165,7 +165,14 @@ const resolveRestoreIdentity = (
 
 const applyHostTokenInPlace = (host: DesktopHost, runtimeKey: string): void => {
   const token = host.clientToken || '';
-  if (!token || getRuntimeBearerTokenSync() === token) return;
+  if (!token) {
+    // A host with no stored token has no bearer to install, so no switch
+    // runs. URL tokens must still come from it: this window's injected base
+    // names the app's own server, whose tokens this host rejects.
+    setRuntimeAuthApiBaseUrl(getRuntimeApiBaseUrl() || getDesktopHostApiUrl(host));
+    return;
+  }
+  if (getRuntimeBearerTokenSync() === token) return;
   switchRuntimeEndpoint({
     apiBaseUrl: getRuntimeApiBaseUrl() || getDesktopHostApiUrl(host),
     clientToken: token,

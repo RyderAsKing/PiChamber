@@ -56,6 +56,11 @@ export type PersistedDraftTarget = {
   directory: string | null;
 };
 
+// The target names a folder on one server, so it is stored with the runtime it
+// was chosen on and read back only there. An entry from another runtime (or one
+// written before entries carried a runtime) is ignored: after a switch its path
+// would become the new server's working directory, e.g. a Windows home sent to
+// a Linux server.
 export const readPersistedDraftTarget = (): PersistedDraftTarget | null => {
   try {
     const raw = safeStorage.getItem(DRAFT_TARGET_STORAGE_KEY);
@@ -63,7 +68,9 @@ export const readPersistedDraftTarget = (): PersistedDraftTarget | null => {
     const parsed = JSON.parse(raw) as {
       projectId?: unknown;
       directory?: unknown;
+      runtimeKey?: unknown;
     };
+    if (parsed?.runtimeKey !== getRuntimeKey()) return null;
     return {
       projectId:
         typeof parsed?.projectId === 'string' ? parsed.projectId : null,
@@ -78,7 +85,10 @@ export const readPersistedDraftTarget = (): PersistedDraftTarget | null => {
 
 export const persistDraftTarget = (target: PersistedDraftTarget): void => {
   try {
-    safeStorage.setItem(DRAFT_TARGET_STORAGE_KEY, JSON.stringify(target));
+    safeStorage.setItem(
+      DRAFT_TARGET_STORAGE_KEY,
+      JSON.stringify({ ...target, runtimeKey: getRuntimeKey() })
+    );
   } catch {
     /* ignored */
   }

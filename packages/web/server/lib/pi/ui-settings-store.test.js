@@ -27,6 +27,29 @@ describe('Pi UI settings store', () => {
     await expect(store.read()).rejects.toThrow('UI_SETTINGS_INVALID');
   });
 
+  it('neither stores nor returns a last directory that is not on this host', async () => {
+    const { runtimeFile, store } = await makeStore();
+    const here = await mkdtemp(join(tmpdir(), 'pichamber-ui-settings-dir-'));
+
+    await expect(store.write({ lastDirectory: here })).resolves.toMatchObject({ lastDirectory: here });
+    // Another machine's path leaves the stored one alone.
+    const kept = await store.write({ lastDirectory: 'C:/Users/elsewhere', fontSize: 15 });
+    expect(kept).toMatchObject({ lastDirectory: here, fontSize: 15 });
+
+    // A value an older server already stored is hidden, then dropped on the next write.
+    await writeFile(runtimeFile, JSON.stringify({ lastDirectory: 'C:/Users/elsewhere', homeDirectory: '/root' }));
+    expect(await store.read()).not.toHaveProperty('lastDirectory');
+    expect(await store.read()).toMatchObject({ homeDirectory: '/root' });
+    await store.write({ fontSize: 16 });
+    expect(await readJson(runtimeFile)).toEqual({ homeDirectory: '/root' });
+
+    // A sandbox change is a settings write too: it must not save the path again.
+    await writeFile(runtimeFile, JSON.stringify({ lastDirectory: 'C:/Users/elsewhere', homeDirectory: '/root' }));
+    const afterSandbox = await store.setSandboxDefaults({ mode: 'off' });
+    expect(afterSandbox).not.toHaveProperty('lastDirectory');
+    expect(await readJson(runtimeFile)).not.toHaveProperty('lastDirectory');
+  });
+
   it('builds Docker initial settings with a stable path-derived project id', async () => {
     const initialLocalSettings = createDockerInitialLocalSettings();
     expect(initialLocalSettings).toEqual({

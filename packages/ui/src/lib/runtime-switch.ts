@@ -1,4 +1,4 @@
-import { refreshRuntimeUrlAuthToken, setRuntimeBearerToken, setRuntimeExtraHeaders } from '@/lib/runtime-auth';
+import { refreshRuntimeUrlAuthToken, setRuntimeAuthApiBaseUrl, setRuntimeBearerToken, setRuntimeExtraHeaders } from '@/lib/runtime-auth';
 import { configureRuntimeUrlResolver } from '@/lib/runtime-url';
 import { getDeferredSafeStorage } from '@/stores/utils/safeStorage';
 import {
@@ -69,6 +69,9 @@ const hydratePersistedRuntime = (): void => {
   try {
     (window as typeof window & { __PICHAMBER_API_BASE_URL__?: string }).__PICHAMBER_API_BASE_URL__ = persisted.apiBaseUrl;
   } catch { /* read-only contextBridge */ }
+  // The URL-token base is left alone here: until the restore installs this
+  // runtime's bearer through `switchRuntimeEndpoint`, a mint would send the
+  // app's own local bearer to the restored server.
   configureRuntimeUrlResolver({ apiBaseUrl: persisted.apiBaseUrl, realtimeBaseUrl: persisted.apiBaseUrl });
 };
 
@@ -223,6 +226,7 @@ export const switchRuntimeEndpoint = (options: { apiBaseUrl: string; clientToken
     setWindowRuntimeValue(runtimeWindow, '__PICHAMBER_RUNTIME_HEADERS__', options.requestHeaders || undefined);
   }
   configureRuntimeUrlResolver({ apiBaseUrl, realtimeBaseUrl: apiBaseUrl });
+  setRuntimeAuthApiBaseUrl(apiBaseUrl);
   setRuntimeExtraHeaders(options.requestHeaders || null);
   setRuntimeBearerToken(options.clientToken || null);
   // Relay mode routes runtime HTTP/WS through an E2EE tunnel instead of the

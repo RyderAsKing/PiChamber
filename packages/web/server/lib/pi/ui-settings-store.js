@@ -1,4 +1,5 @@
-import { chmod, mkdir, readFile, readlink, realpath, rename, rm, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, readFile, readlink, realpath, rename, rm, stat, writeFile } from 'node:fs/promises';
+import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 
 import { writeFileAtomic } from '../fs/atomic-write.js';
@@ -186,13 +187,39 @@ const writeRecord = async (file, value, fs) => {
   await writeFileAtomic(file, serialized, { fs });
 };
 
+const expandHome = (value) => {
+  if (value === '~') return homedir();
+  if (value.startsWith('~/') || value.startsWith('~\\')) return join(homedir(), value.slice(2));
+  return value;
+};
+
+const isDirectoryOnThisHost = async (value) => {
+  try {
+    return (await stat(expandHome(value))).isDirectory();
+  } catch {
+    return false;
+  }
+};
+
 export const createPiUiSettingsStore = ({
   file = join(resolvePiChamberDataDir(), 'settings.json'),
   runtimeFile = join(dirname(file), 'runtime-state.json'),
   initialLocalSettings = {},
   fs = { chmod, mkdir, readFile, readlink, realpath, rename, rm, writeFile },
+  isDirectory = isDirectoryOnThisHost,
 } = {}) => {
   let mutation = Promise.resolve();
+
+  // `lastDirectory` becomes a client's working directory. A client that was
+  // just pointed at this server can send the path it had open on its previous
+  // one (a Windows path to a Linux host). Such a path is neither stored nor
+  // returned, so the client falls back to this host's home.
+  const isUsableLastDirectory = async (value) => typeof value === 'string' && value.length > 0 && await isDirectory(value);
+  const withUsableLastDirectory = async (settings) => {
+    if (!Object.hasOwn(settings, 'lastDirectory') || await isUsableLastDirectory(settings.lastDirectory)) return settings;
+    const { lastDirectory: _unusable, ...rest } = settings;
+    return rest;
+  };
 
   const readLocked = async () => {
     const portableRoot = await readRecord(file, fs);
@@ -250,7 +277,7 @@ export const createPiUiSettingsStore = ({
     return next;
   };
 
-  const read = () => runMutation(readLocked);
+  const read = () => runMutation(async () => withUsableLastDirectory(await readLocked()));
 
   const write = async (changes) => {
     validateRecord(changes);
@@ -276,15 +303,18 @@ export const createPiUiSettingsStore = ({
       // Like a project's setting, the sandbox default changes only through
       // `setSandboxDefaults`.
       delete localChanges.sandboxDefaults;
+      if (Object.hasOwn(localChanges, 'lastDirectory') && !await isUsableLastDirectory(localChanges.lastDirectory)) {
+        delete localChanges.lastDirectory;
+      }
       const nextPortable = {
         [PORTABLE_SETTINGS_MARKER]: PORTABLE_SETTINGS_VERSION,
         ...selectFields(current, PORTABLE_FIELDS),
         ...portableChanges,
       };
-      const nextRuntime = {
+      const nextRuntime = await withUsableLastDirectory({
         ...selectFields(current, LOCAL_FIELDS),
         ...localChanges,
-      };
+      });
       await writeRecord(runtimeFile, nextRuntime, fs);
       await writeRecord(file, nextPortable, fs);
       return { ...selectFields(nextPortable, PORTABLE_FIELDS), ...selectFields(nextRuntime, LOCAL_FIELDS) };
@@ -309,10 +339,10 @@ export const createPiUiSettingsStore = ({
         : undefined;
       if (!stored) throw new ProjectSandboxSettingError(undefined, 'PROJECT_NOT_FOUND');
       const sandbox = mergeProjectSandboxSetting(stored, patch);
-      const nextRuntime = {
+      const nextRuntime = await withUsableLastDirectory({
         ...selectFields(current, LOCAL_FIELDS),
         projects: projects.map((project) => (isRecord(project) && project.id === projectId ? { ...project, sandbox } : project)),
-      };
+      });
       await writeRecord(runtimeFile, nextRuntime, fs);
       return { ...selectFields(current, PORTABLE_FIELDS), ...selectFields(nextRuntime, LOCAL_FIELDS) };
     });
@@ -335,7 +365,7 @@ export const createPiUiSettingsStore = ({
       // would store that placeholder and run them unsandboxed.
       if (stored.invalid && patch.mode === undefined) throw new ProjectSandboxSettingError('MODE');
       const sandboxDefaults = mergeSandboxDefaults(stored.defaults, patch);
-      const nextRuntime = { ...selectFields(current, LOCAL_FIELDS), sandboxDefaults };
+      const nextRuntime = await withUsableLastDirectory({ ...selectFields(current, LOCAL_FIELDS), sandboxDefaults });
       await writeRecord(runtimeFile, nextRuntime, fs);
       return { ...selectFields(current, PORTABLE_FIELDS), ...selectFields(nextRuntime, LOCAL_FIELDS) };
     });

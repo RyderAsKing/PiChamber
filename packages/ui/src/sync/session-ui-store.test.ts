@@ -10,7 +10,8 @@ import {
   useSessionUIStore,
 } from './session-ui-store';
 import { clearAllRevertNavigations, setRevertNavigation } from './revert-navigation-store';
-import { isNewSessionDraftSendPending, persistDraftTarget } from './session-ui-draft-helpers';
+import { isNewSessionDraftSendPending, persistDraftTarget, readPersistedDraftTarget } from './session-ui-draft-helpers';
+import { getDeferredSafeStorage } from '@/stores/utils/safeStorage';
 import { useProjectsStore } from '@/stores/useProjectsStore';
 import { useDirectoryStore } from '@/stores/useDirectoryStore';
 import { getRuntimeKey } from '@/lib/runtime-switch';
@@ -490,6 +491,52 @@ describe('routeMessage', () => {
         homeDirectory: originalDirectory.homeDirectory,
         currentDirectory: originalDirectory.currentDirectory,
       });
+      persistDraftTarget({ projectId: null, directory: null });
+    }
+  });
+
+  test('reads a saved draft target only on the runtime it was chosen on', () => {
+    const storage = getDeferredSafeStorage();
+    const key = 'oc.chatInput.lastDraftTarget';
+    try {
+      persistDraftTarget({ projectId: 'app', directory: '/srv/app' });
+      expect(readPersistedDraftTarget()).toEqual({ projectId: 'app', directory: '/srv/app' });
+
+      // Chosen on another server: its path must not become this one's folder.
+      storage.setItem(key, JSON.stringify({ projectId: null, directory: 'C:/Users/me', runtimeKey: 'host:another' }));
+      expect(readPersistedDraftTarget()).toBeNull();
+
+      // Written before entries carried a runtime.
+      storage.setItem(key, JSON.stringify({ projectId: null, directory: 'C:/Users/me' }));
+      expect(readPersistedDraftTarget()).toBeNull();
+    } finally {
+      persistDraftTarget({ projectId: null, directory: null });
+    }
+  });
+
+  test('does not open a draft on the / placeholder while the home is unresolved', () => {
+    const directoryStore = useDirectoryStore;
+    const previous = directoryStore.getState();
+    const previousProjects = useProjectsStore.getState();
+    try {
+      useProjectsStore.setState({ projects: [], activeProjectId: null });
+      persistDraftTarget({ projectId: null, directory: null });
+      directoryStore.setState({ currentDirectory: '/', homeDirectory: '/', isHomeReady: false });
+      useSessionUIStore.getState().openNewSessionDraft();
+      expect(useSessionUIStore.getState().newSessionDraft.directoryOverride ?? null).toBeNull();
+      expect(readPersistedDraftTarget()?.directory ?? null).toBeNull();
+
+      // With the home known, '/' is a real folder the user can be in.
+      directoryStore.setState({ currentDirectory: '/', homeDirectory: '/home/me', isHomeReady: true });
+      useSessionUIStore.getState().openNewSessionDraft();
+      expect(useSessionUIStore.getState().newSessionDraft.directoryOverride).toBe('/');
+    } finally {
+      directoryStore.setState({
+        currentDirectory: previous.currentDirectory,
+        homeDirectory: previous.homeDirectory,
+        isHomeReady: previous.isHomeReady,
+      });
+      useProjectsStore.setState({ projects: previousProjects.projects, activeProjectId: previousProjects.activeProjectId });
       persistDraftTarget({ projectId: null, directory: null });
     }
   });

@@ -109,7 +109,9 @@ const registerStaticRoutes = (app, { apiOnly }) => {
     },
   }));
   app.get(/^(?!\/api|\/auth|\/health|.*\.(js|css|svg|png|jpg|jpeg|gif|ico|woff|woff2|ttf|eot|map)).*$/, (_req, res) => {
-    res.sendFile(path.join(distPath, 'index.html'));
+    // Send relative to a root: with an absolute path, a dot folder anywhere in
+    // the install path (~/.local, ~/.nvm) makes the response a 404.
+    res.sendFile('index.html', { root: distPath });
   });
 };
 

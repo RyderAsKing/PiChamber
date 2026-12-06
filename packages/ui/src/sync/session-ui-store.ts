@@ -265,13 +265,22 @@ export const useSessionUIStore = create<SessionUIState>()((set, get) => ({
     const projects = projectsState.projects
     const availableWorktreesByProject = buildAvailableWorktreesByProject(projects, useWorktreeStore.getState())
     const activeProject = projectsState.getActiveProject()
-    const currentDirectory = normalizePath(useDirectoryStore.getState().currentDirectory ?? null)
+    // Until the server reports its home, '/' is a placeholder, not a place
+    // the user chose. A draft must not adopt it: its directory is fixed once
+    // opened, so the terminal and files would stay at '/' after home arrives.
+    // Left empty, the draft follows the directory store instead.
+    const homeUnresolved = !useDirectoryStore.getState().isHomeReady
+    const withoutPlaceholder = (directory: string | null): string | null => (
+      homeUnresolved && directory === '/' ? null : directory
+    )
+    const currentDirectory = withoutPlaceholder(normalizePath(useDirectoryStore.getState().currentDirectory ?? null))
     const homeDirectory = useDirectoryStore.getState().homeDirectory
     const homeProject = findHomeProject(projects, homeDirectory)
     const GLOBAL_PROJECT_ID = '__home__'
     // A project registered at home replaces "Don't work in a folder": a draft
     // asking for the global target (explicitly or from persistence) opens on it.
-    const storedTarget = readPersistedDraftTarget()
+    const readTarget = readPersistedDraftTarget()
+    const storedTarget = readTarget ? { ...readTarget, directory: withoutPlaceholder(readTarget.directory) } : null
     const storedHomeRequest = Boolean(homeProject && storedTarget?.projectId === GLOBAL_PROJECT_ID)
     const persistedTarget = storedHomeRequest && homeProject
       ? { ...storedTarget, projectId: homeProject.id, directory: normalizePath(homeProject.path) }
@@ -914,3 +923,38 @@ export const useSessionUIStore = create<SessionUIState>()((set, get) => ({
     }
   },
 }))
+
+// The server's settings are the authority on the last directory. When they
+// arrive without one, the directory store drops the cached path it booted in;
+// a draft opened on that path before the settings arrived follows it, so the
+// path cannot reach the terminal, files or a new session as a working directory.
+if (typeof window !== "undefined") {
+  window.addEventListener("pichamber:settings-synced", (event: Event) => {
+    const detail = (event as CustomEvent<{ lastDirectory?: string } | null>).detail
+    if (!detail || typeof detail !== "object") return
+    if (detail.lastDirectory) {
+      useDirectoryStore.getState().confirmBootDirectory()
+      return
+    }
+    const stale = normalizePath(useDirectoryStore.getState().discardUnconfirmedBootDirectory())
+    if (!stale) return
+    const draft = useSessionUIStore.getState().newSessionDraft
+    if (!draft.open || normalizePath(draft.directoryOverride) !== stale) return
+    const directory = normalizePath(useDirectoryStore.getState().currentDirectory || null)
+    // The project goes with the directory: keeping the old one selected would
+    // show that project in the picker while the session starts elsewhere.
+    const projects = useProjectsStore.getState().projects
+    const project = resolveProjectForSessionDirectory(
+      projects,
+      buildAvailableWorktreesByProject(projects, useWorktreeStore.getState()),
+      directory,
+      useDirectoryStore.getState().homeDirectory,
+    )
+    // "Don't work in a folder" is not a project and stays chosen.
+    const selectedProjectId = draft.selectedProjectId === '__home__' ? '__home__' : (project?.id ?? null)
+    useSessionUIStore.setState({
+      newSessionDraft: { ...draft, selectedProjectId, directoryOverride: directory, branchIntent: null, worktreeIntent: null },
+    })
+    persistDraftTarget({ projectId: selectedProjectId, directory })
+  })
+}

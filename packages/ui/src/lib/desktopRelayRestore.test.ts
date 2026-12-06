@@ -47,8 +47,12 @@ mock.module('@/lib/desktopHosts', () => ({
   },
   redactSensitiveUrl: (value: string) => value,
 }));
+const authBaseCalls: string[] = [];
 mock.module('@/lib/runtime-auth', () => ({
   getRuntimeBearerTokenSync: () => bearerToken,
+  setRuntimeAuthApiBaseUrl: (value: string) => {
+    authBaseCalls.push(value);
+  },
 }));
 mock.module('@/lib/runtime-fetch', () => ({
   runtimeFetch: async () => (candidatesPayload
@@ -80,6 +84,7 @@ describe('restoreDesktopRelayRuntime', () => {
     relayActive = false;
     localClientToken = '';
     switchCalls.length = 0;
+    authBaseCalls.length = 0;
     hostsConfig = {
       hosts: [remote],
       defaultHostId: 'local',
@@ -109,6 +114,14 @@ describe('restoreDesktopRelayRuntime', () => {
     bearerToken = 'remembered-token';
     await restoreDesktopRelayRuntime();
     expect(switchCalls).toEqual([]);
+  });
+
+  test('points URL tokens at a hydrated host that has no stored token', async () => {
+    hostsConfig = { ...hostsConfig!, hosts: [{ ...remote, clientToken: undefined }] };
+    await restoreDesktopRelayRuntime();
+    // No bearer to install, so no switch; mints must still reach this host.
+    expect(switchCalls).toEqual([]);
+    expect(authBaseCalls).toEqual(['https://api.remote.example']);
   });
 
   test('reapplies the local client token for a hydrated local runtime', async () => {
