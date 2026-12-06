@@ -53,6 +53,16 @@ test('writes and removes the XDG autostart file', async () => {
     const contents = await fs.readFile(filePath, 'utf8');
     assert.match(contents, /Exec=\/opt\/PiChamber\.AppImage --background/);
 
+    await setLinuxAutostartEnabled({
+      enabled: true,
+      executable: 'pichamber',
+      backgroundArg: '--background',
+      env,
+      execPath: '/nix/store/abc-pichamber-1.1.1/opt/PiChamber/pichamber-bin',
+      homeDir,
+    });
+    assert.match(await fs.readFile(filePath, 'utf8'), /Exec=pichamber --background/);
+
     const disabled = await setLinuxAutostartEnabled({
       enabled: false,
       env,

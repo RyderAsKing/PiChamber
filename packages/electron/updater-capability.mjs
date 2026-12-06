@@ -2,6 +2,10 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 const SUPPORTED_LINUX_PACKAGE_TYPES = new Set(['AppImage', 'deb', 'rpm', 'pacman']);
+// The Nix package (flake.nix) rewrites `package-type` to `nix`. Its files live
+// in the read-only Nix store, so Nix owns updates and the in-app updater stays off.
+const NIX_PACKAGE_TYPE = 'nix';
+const RECOGNIZED_LINUX_PACKAGE_TYPES = new Set([...SUPPORTED_LINUX_PACKAGE_TYPES, NIX_PACKAGE_TYPE]);
 
 export const resolveLinuxPackageType = ({
   platform = process.platform,
@@ -16,7 +20,7 @@ export const resolveLinuxPackageType = ({
     try {
       const packageType = String(readFile(path.join(resourcesPath, 'package-type'), 'utf8')).trim().toLowerCase();
       const normalized = packageType === 'appimage' ? 'AppImage' : packageType;
-      if (SUPPORTED_LINUX_PACKAGE_TYPES.has(normalized)) return normalized;
+      if (RECOGNIZED_LINUX_PACKAGE_TYPES.has(normalized)) return normalized;
     } catch {
     }
   }
@@ -38,6 +42,11 @@ export const assertUpdaterCapability = ({
   const resolvedPackageType = packageType || (
     typeof appImagePath === 'string' && appImagePath.trim() ? 'AppImage' : null
   );
+  if (resolvedPackageType === NIX_PACKAGE_TYPE) {
+    throw new Error(
+      'PiChamber was installed with Nix, so it cannot update itself. Update it through Nix instead, for example with nix flake update or nix profile upgrade.',
+    );
+  }
   if (resolvedPackageType && resolvedPackageType !== 'AppImage') {
     if (!SUPPORTED_LINUX_PACKAGE_TYPES.has(resolvedPackageType)) {
       throw new Error(`Unsupported Linux package type: ${resolvedPackageType}`);
