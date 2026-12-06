@@ -42,6 +42,12 @@ describe('Pi UI settings store', () => {
     expect(await store.read()).toMatchObject({ homeDirectory: '/root' });
     await store.write({ fontSize: 16 });
     expect(await readJson(runtimeFile)).toEqual({ homeDirectory: '/root' });
+
+    // A sandbox change is a settings write too: it must not save the path again.
+    await writeFile(runtimeFile, JSON.stringify({ lastDirectory: 'C:/Users/elsewhere', homeDirectory: '/root' }));
+    const afterSandbox = await store.setSandboxDefaults({ mode: 'off' });
+    expect(afterSandbox).not.toHaveProperty('lastDirectory');
+    expect(await readJson(runtimeFile)).not.toHaveProperty('lastDirectory');
   });
 
   it('builds Docker initial settings with a stable path-derived project id', async () => {

@@ -931,15 +931,29 @@ export const useSessionUIStore = create<SessionUIState>()((set, get) => ({
 if (typeof window !== "undefined") {
   window.addEventListener("pichamber:settings-synced", (event: Event) => {
     const detail = (event as CustomEvent<{ lastDirectory?: string } | null>).detail
-    if (!detail || typeof detail !== "object" || detail.lastDirectory) return
+    if (!detail || typeof detail !== "object") return
+    if (detail.lastDirectory) {
+      useDirectoryStore.getState().confirmBootDirectory()
+      return
+    }
     const stale = normalizePath(useDirectoryStore.getState().discardUnconfirmedBootDirectory())
     if (!stale) return
     const draft = useSessionUIStore.getState().newSessionDraft
     if (!draft.open || normalizePath(draft.directoryOverride) !== stale) return
     const directory = normalizePath(useDirectoryStore.getState().currentDirectory || null)
+    // The project goes with the directory: keeping the old one selected would
+    // show that project in the picker while the session starts elsewhere.
+    const projects = useProjectsStore.getState().projects
+    const project = resolveProjectForSessionDirectory(
+      projects,
+      buildAvailableWorktreesByProject(projects, useWorktreeStore.getState()),
+      directory,
+      useDirectoryStore.getState().homeDirectory,
+    )
+    const selectedProjectId = project?.id ?? null
     useSessionUIStore.setState({
-      newSessionDraft: { ...draft, directoryOverride: directory, branchIntent: null, worktreeIntent: null },
+      newSessionDraft: { ...draft, selectedProjectId, directoryOverride: directory, branchIntent: null, worktreeIntent: null },
     })
-    persistDraftTarget({ projectId: draft.selectedProjectId ?? null, directory })
+    persistDraftTarget({ projectId: selectedProjectId, directory })
   })
 }

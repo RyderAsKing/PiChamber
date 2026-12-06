@@ -339,10 +339,10 @@ export const createPiUiSettingsStore = ({
         : undefined;
       if (!stored) throw new ProjectSandboxSettingError(undefined, 'PROJECT_NOT_FOUND');
       const sandbox = mergeProjectSandboxSetting(stored, patch);
-      const nextRuntime = {
+      const nextRuntime = await withUsableLastDirectory({
         ...selectFields(current, LOCAL_FIELDS),
         projects: projects.map((project) => (isRecord(project) && project.id === projectId ? { ...project, sandbox } : project)),
-      };
+      });
       await writeRecord(runtimeFile, nextRuntime, fs);
       return { ...selectFields(current, PORTABLE_FIELDS), ...selectFields(nextRuntime, LOCAL_FIELDS) };
     });
@@ -365,7 +365,7 @@ export const createPiUiSettingsStore = ({
       // would store that placeholder and run them unsandboxed.
       if (stored.invalid && patch.mode === undefined) throw new ProjectSandboxSettingError('MODE');
       const sandboxDefaults = mergeSandboxDefaults(stored.defaults, patch);
-      const nextRuntime = { ...selectFields(current, LOCAL_FIELDS), sandboxDefaults };
+      const nextRuntime = await withUsableLastDirectory({ ...selectFields(current, LOCAL_FIELDS), sandboxDefaults });
       await writeRecord(runtimeFile, nextRuntime, fs);
       return { ...selectFields(current, PORTABLE_FIELDS), ...selectFields(nextRuntime, LOCAL_FIELDS) };
     });

@@ -26,6 +26,7 @@ interface DirectoryStore {
   goHome: () => Promise<void>;
   resetForRuntimeSwitch: () => void;
   discardUnconfirmedBootDirectory: () => string | null;
+  confirmBootDirectory: () => void;
   synchronizeHomeDirectory: (path: string) => void;
 }
 
@@ -385,6 +386,14 @@ export const useDirectoryStore = create<DirectoryStore>()(
           isSwitchingDirectory: false,
         });
         return stale;
+      },
+
+      // The server's settings named a last directory: the boot question is
+      // answered. A later response without one (another client moved to a
+      // folder that has since gone) is not about the path this client booted
+      // in, and must not pull it out of the folder it is working in.
+      confirmBootDirectory: () => {
+        unconfirmedBootDirectory = null;
       },
 
       resetForRuntimeSwitch: () => {
