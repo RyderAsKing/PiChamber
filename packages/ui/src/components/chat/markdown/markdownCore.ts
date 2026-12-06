@@ -48,6 +48,9 @@ const renderKatex = async (math: string, raw: string, displayMode: boolean): Pro
   }
 };
 
+const markedMathPlaceholder = (math: string, raw: string, displayMode: boolean): string =>
+  `<span data-pichamber-math="${displayMode ? 'block' : 'inline'}:${encodeURIComponent(math)}:${encodeURIComponent(raw)}"></span>`;
+
 const inlineMathExtension = {
   name: 'inlineMath',
   level: 'inline' as const,
@@ -60,9 +63,9 @@ const inlineMathExtension = {
     if (!match) return undefined;
     return { type: 'inlineMath', raw: match[0], text: match[1] ?? '' };
   },
-  async renderer(token: Tokens.Generic) {
+  renderer(token: Tokens.Generic) {
     const math = token as MathToken;
-    return renderKatex(math.text, math.raw, false);
+    return markedMathPlaceholder(math.text, math.raw, false);
   },
 };
 
@@ -78,9 +81,9 @@ const blockMathExtension = {
     if (!match) return undefined;
     return { type: 'blockMath', raw: match[0], text: match[1] ?? '' };
   },
-  async renderer(token: Tokens.Generic) {
+  renderer(token: Tokens.Generic) {
     const math = token as MathToken;
-    return renderKatex(math.text, math.raw, true);
+    return markedMathPlaceholder(math.text, math.raw, true);
   },
 };
 
@@ -154,6 +157,31 @@ marked.use({
 // marked extensions above). `$$` survives marked untouched (no backslash), so
 // post-processing the parsed HTML — skipping code via renderMathExpressions —
 // stays correct and code-safe.
+const MARKED_MATH_PLACEHOLDER = /<span data-pichamber-math="(inline|block):([^:]*):([^"]*)"><\/span>/g;
+
+const renderMarkedMathExpressions = async (html: string): Promise<string> => {
+  const matches = [...html.matchAll(MARKED_MATH_PLACEHOLDER)];
+  if (matches.length === 0) return html;
+
+  const rendered = await Promise.all(matches.map(async ([placeholder, mode, encodedMath, encodedRaw]) => {
+    let math: string;
+    let raw: string;
+    try {
+      math = decodeURIComponent(encodedMath ?? '');
+      raw = decodeURIComponent(encodedRaw ?? '');
+    } catch {
+      return placeholder;
+    }
+    return renderKatex(math, raw, mode === 'block');
+  }));
+
+  let result = html;
+  matches.forEach(([placeholder], index) => {
+    result = result.replace(placeholder, () => rendered[index] ?? placeholder);
+  });
+  return result;
+};
+
 const renderMathInText = async (text: string): Promise<string> => {
   const segments = text.split(/(\$\$[\s\S]*?\$\$)/g);
   const rendered = await Promise.all(
@@ -301,10 +329,13 @@ const touch = (key: string, entry: { hash: string; html: string }): void => {
 
 const parseBlock = async (block: MarkdownBlock): Promise<string> => {
   const parsed = await (asyncParser.parse(block.src) as Promise<string>);
+  // Marked does not await asynchronous custom renderers, even with async mode
+  // enabled. Render synchronous placeholders here, then resolve KaTeX ourselves.
+  const withMarkedMath = block.highlight ? await renderMarkedMathExpressions(parsed) : parsed;
   // DeepSeek leaves KaTeX and Shiki off until the message settles. Cheap
   // stream blocks (`highlight: false`) skip both; the finalize pass re-parses
   // as `full` with highlighting.
-  const withMath = block.highlight ? await renderMathExpressions(parsed) : parsed;
+  const withMath = block.highlight ? await renderMathExpressions(withMarkedMath) : withMarkedMath;
   const highlighted = block.highlight ? await highlightCodeBlocks(withMath) : withMath;
   return sanitize(highlighted);
 };
