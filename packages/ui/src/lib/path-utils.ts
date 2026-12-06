@@ -105,7 +105,8 @@ export const isFilePathWithinDirectory = (filePath: string | null | undefined, d
 
   const comparablePath = toComparableFilePath(normalizedFilePath);
   const comparableDirectory = toComparableFilePath(normalizedDirectory);
-  return comparablePath === comparableDirectory || comparablePath.startsWith(`${comparableDirectory}/`);
+  const prefix = comparableDirectory.endsWith('/') ? comparableDirectory : `${comparableDirectory}/`;
+  return comparablePath === comparableDirectory || comparablePath.startsWith(prefix);
 };
 
 export const getRelativeFilePath = (filePath: string | null | undefined, directory: string | null | undefined): string => {
@@ -127,7 +128,10 @@ export const getRelativeFilePath = (filePath: string | null | undefined, directo
     return normalizedFilePath;
   }
 
-  return normalizedFilePath.slice(normalizedDirectory.length + 1);
+  const prefixLength = normalizedDirectory.endsWith('/')
+    ? normalizedDirectory.length
+    : normalizedDirectory.length + 1;
+  return normalizedFilePath.slice(prefixLength);
 };
 
 export const getDirectoryForFilePath = (currentDirectory: string | null | undefined, filePath: string | null | undefined): string => {

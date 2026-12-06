@@ -34,4 +34,14 @@ describe('mobileFilesPaths', () => {
     expect(getNameFromPath('/home/proj/src')).toBe('src');
     expect(getNameFromPath('/')).toBe('/');
   });
+
+  test('supports the filesystem root as project root', () => {
+    expect(normalizeMobileFilesPath('/')).toBe('/');
+    expect(normalizeMobileFilesPath('C:/')).toBe('C:/');
+    expect(canNavigateToParent('/bin', '/')).toBe(true);
+    expect(canNavigateToParent('/', '/')).toBe(false);
+    expect(resolveChildPath('bin', '/')).toBe('/bin');
+    expect(resolveChildPath('/bin', '/')).toBe('/bin');
+    expect(getParentDirectory('/bin')).toBe('/');
+  });
 });

@@ -24,6 +24,14 @@ describe('toRootRelativePath', () => {
     expect(toRootRelativePath(ROOT, ROOT)).toBe(ROOT);
     expect(toRootRelativePath('/repo2/x.ts', ROOT)).toBe('/repo2/x.ts');
   });
+
+  test('converts children of the filesystem root without doubling its slash', () => {
+    expect(toRootRelativePath('/a.ts', '/')).toBe('a.ts');
+    expect(toRootRelativePath('/a/b.ts', '/')).toBe('a/b.ts');
+    expect(toRootRelativePath('/', '/')).toBe('/');
+    expect(toRootRelativePath('C:/a/b.ts', 'C:/')).toBe('a/b.ts');
+    expect(toRootRelativePath('C:/', 'C:/')).toBe('C:/');
+  });
 });
 
 describe('classifyGitFileStatus', () => {

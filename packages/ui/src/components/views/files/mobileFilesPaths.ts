@@ -1,5 +1,10 @@
-export const normalizeMobileFilesPath = (value?: string | null): string =>
-  (value || '').replace(/\\/g, '/').replace(/\/+$/g, '');
+export const normalizeMobileFilesPath = (value?: string | null): string => {
+  const withSlashes = (value || '').replace(/\\/g, '/');
+  if (withSlashes === '/' || /^[A-Za-z]:\/$/.test(withSlashes)) {
+    return withSlashes;
+  }
+  return withSlashes.replace(/\/+$/g, '');
+};
 
 export const getNameFromPath = (path: string): string => {
   const normalized = normalizeMobileFilesPath(path);
@@ -22,7 +27,8 @@ const isPathWithinRoot = (path: string, root: string): boolean => {
   const normalizedPath = normalizeMobileFilesPath(path);
   const normalizedRoot = normalizeMobileFilesPath(root);
   if (!normalizedPath || !normalizedRoot) return false;
-  return normalizedPath === normalizedRoot || normalizedPath.startsWith(`${normalizedRoot}/`);
+  const prefix = normalizedRoot.endsWith('/') ? normalizedRoot : `${normalizedRoot}/`;
+  return normalizedPath === normalizedRoot || normalizedPath.startsWith(prefix);
 };
 
 export const resolveChildPath = (child: string, currentDirectory: string): string => {
@@ -32,7 +38,9 @@ export const resolveChildPath = (child: string, currentDirectory: string): strin
     return normalizedChild;
   }
   const current = normalizeMobileFilesPath(currentDirectory);
-  return current ? `${current}/${normalizedChild}` : normalizedChild;
+  if (!current) return normalizedChild;
+  if (current.endsWith('/')) return `${current}${normalizedChild}`;
+  return `${current}/${normalizedChild}`;
 };
 
 export const canNavigateToParent = (directory: string, root: string): boolean => {

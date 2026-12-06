@@ -56,4 +56,15 @@ describe('path-utils', () => {
     )).toBe('C:/Users/Bohdan Triapitsyn/projects/pichamber/packages/ui');
     expect(getDirectoryForFilePath('', '/tmp/file.txt')).toBe('/tmp');
   });
+
+  test('contains paths directly under filesystem and drive roots', () => {
+    expect(isFilePathWithinDirectory('/bin', '/')).toBe(true);
+    expect(isFilePathWithinDirectory('/', '/')).toBe(true);
+    expect(isFilePathWithinDirectory('relative/path', '/')).toBe(false);
+    expect(isFilePathWithinDirectory('C:/Windows', 'C:/')).toBe(true);
+    expect(isFilePathWithinDirectory('c:/windows', 'C:/')).toBe(true);
+    expect(isFilePathWithinDirectory('D:/other', 'C:/')).toBe(false);
+    expect(getRelativeFilePath('/bin/bash', '/')).toBe('bin/bash');
+    expect(getRelativeFilePath('C:/a/b.txt', 'C:/')).toBe('a/b.txt');
+  });
 });

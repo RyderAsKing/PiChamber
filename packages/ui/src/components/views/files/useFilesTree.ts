@@ -137,6 +137,10 @@ export function useFilesTree({
 
   const mapEntries = React.useCallback((directory: string, entries: DirectoryEntry[]): FileNode[] => {
     const nodes: FileNode[] = [];
+    // A root ('/' or 'C:/') already ends in a slash; a second one would read
+    // as a UNC prefix and survive normalization as '//name'.
+    const joinChildPath = (name: string): string =>
+      normalizePath(directory.endsWith('/') ? `${directory}${name}` : `${directory}/${name}`);
     for (const entry of entries) {
       if (!entry?.name) continue;
       if (isAlwaysHiddenEntryName(entry.name)) continue;
@@ -146,8 +150,8 @@ export function useFilesTree({
       const path = normalizedEntryPath
         ? isAbsolutePath(normalizedEntryPath)
           ? normalizedEntryPath
-          : normalizePath(`${directory}/${normalizedEntryPath}`)
-        : normalizePath(`${directory}/${entry.name}`);
+          : joinChildPath(normalizedEntryPath)
+        : joinChildPath(entry.name);
       const type = entry.isDirectory ? 'directory' : 'file';
       nodes.push({
         name: entry.name,
