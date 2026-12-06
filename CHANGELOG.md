@@ -4,6 +4,14 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [1.1.2-rc.2] - 2026-12-07
+
+Two more fixes on top of 1.1.2-rc.1: Files in a session that does not work in a folder, and the Chat error card after deleting the open session.
+
+- **Files works with Don't work in a folder (#306).** In a new session set to Don't work in a folder, clicking a folder in the Files panel did nothing, and opening a file answered "Outside workspace file access requires a grant". Files, the terminal and git now get your home folder itself for those sessions, so folders and files open.
+- **Deleting the open session no longer shows Chat error (#305, #307).** Deleting the session you had open could replace the chat with a Chat error card saying `Minified React error #185`. The deleted session kept taking the selection back from the next one until the page gave up. A deleted session can no longer be selected again.
+- **The Chat error card says what failed (#305, #307).** Its Error details now hold the full stack, the same is written to the browser console in every build, and the card no longer blames a network issue.
+
 ## [1.1.2-rc.1] - 2026-12-06
 
 The first 1.1.2 candidate: the desktop terminal on a remote server, the Files tree at `/`, and a Nix flake for the desktop app.
