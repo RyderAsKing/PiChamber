@@ -23,6 +23,21 @@ interface ChatErrorBoundaryTexts {
   persistentHint: string;
 }
 
+/**
+ * The text for the card's details block: the message, the stack, and the
+ * React component stack, so a production report names where it failed.
+ * V8 stacks start with the message; other engines leave it out.
+ */
+function formatErrorDetails(error: Error, errorInfo?: React.ErrorInfo): string {
+  const head = error.toString();
+  const stack = error.stack ?? '';
+  const parts = [stack.includes(head) ? stack : [head, stack].filter(Boolean).join('\n')];
+  if (errorInfo?.componentStack) {
+    parts.push(`Component stack:${errorInfo.componentStack}`);
+  }
+  return parts.join('\n\n');
+}
+
 interface ChatErrorBoundaryViewProps extends ChatErrorBoundaryProps {
   texts: ChatErrorBoundaryTexts;
 }
@@ -39,10 +54,8 @@ class ChatErrorBoundaryView extends React.Component<ChatErrorBoundaryViewProps, 
 
   componentDidCatch(error: Error, errorInfo: React.ErrorInfo) {
     this.setState({ error, errorInfo });
-
-    if (process.env.NODE_ENV === 'development') {
-      console.error('Chat error caught by boundary:', error, errorInfo);
-    }
+    // Logged in every build so a production report carries the stack.
+    console.error('Chat error caught by boundary:', error, errorInfo.componentStack);
   }
 
   handleReset = () => {
@@ -75,7 +88,7 @@ class ChatErrorBoundaryView extends React.Component<ChatErrorBoundaryViewProps, 
                 <details className="text-xs font-mono bg-muted p-3 rounded">
                   <summary className="cursor-pointer hover:bg-interactive-hover/80">{this.props.texts.detailsSummary}</summary>
                   <pre className="mt-2 max-h-48 overflow-auto">
-                    {this.state.error.toString()}
+                    {formatErrorDetails(this.state.error, this.state.errorInfo)}
                   </pre>
                 </details>
               )}
@@ -107,7 +120,7 @@ export function ChatErrorBoundary(props: ChatErrorBoundaryProps) {
       {...props}
       texts={{
         title: "Chat error",
-        description: "The chat interface encountered an error. This might be due to a temporary network issue or corrupted message data.",
+        description: "The chat view hit an error and stopped drawing. The session itself is not affected.",
         sessionLabel: "Session",
         detailsSummary: "Error details",
         resetAction: "Reset chat",
