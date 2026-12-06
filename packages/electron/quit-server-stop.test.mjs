@@ -33,14 +33,14 @@ describe('quit-server-stop', () => {
     assert.equal(second.stopped, true);
   });
 
-  it('resolves after the bounded timeout when the server hangs', async () => {
+  it('resolves after the bounded timeout when the server hangs', async ({ mock }) => {
+    mock.timers.enable({ apis: ['setTimeout'] });
     const stopper = createQuitServerStop({ timeoutMs: 20 });
-    const started = Date.now();
-    const result = await stopper.requestStop({
+    const stopping = stopper.requestStop({
       stop: () => new Promise(() => {}),
     });
-    assert.equal(result.stopped, true);
-    assert.ok(Date.now() - started < 2000, 'quit stays responsive');
+    mock.timers.tick(20);
+    assert.equal((await stopping).stopped, true);
   });
 
   it('reports stop failures instead of throwing', async () => {
