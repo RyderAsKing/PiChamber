@@ -950,7 +950,8 @@ if (typeof window !== "undefined") {
       directory,
       useDirectoryStore.getState().homeDirectory,
     )
-    const selectedProjectId = project?.id ?? null
+    // "Don't work in a folder" is not a project and stays chosen.
+    const selectedProjectId = draft.selectedProjectId === '__home__' ? '__home__' : (project?.id ?? null)
     useSessionUIStore.setState({
       newSessionDraft: { ...draft, selectedProjectId, directoryOverride: directory, branchIntent: null, worktreeIntent: null },
     })
