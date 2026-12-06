@@ -272,10 +272,11 @@ export const SidebarFilesTree: React.FC<SidebarFilesTreeProps> = ({ onBackToFile
       // and does not flash/collapse. Read expanded paths from the store at
       // call time so this callback stays stable when directories are toggled.
       const currentExpanded = useFilesViewTabsStore.getState().byRoot[root]?.expandedPaths ?? [];
+      const rootPrefix = root.endsWith('/') ? root : `${root}/`;
       const normalizedExpanded = currentExpanded
         .map((p) => normalizeDirectoryPathKey(p))
         .filter((normalized): normalized is string =>
-          Boolean(normalized) && normalized !== root && normalized.startsWith(`${root}/`),
+          Boolean(normalized) && normalized !== root && normalized.startsWith(rootPrefix),
         );
       const pathsToRefresh = [root, ...normalizedExpanded];
 
@@ -379,12 +380,13 @@ export const SidebarFilesTree: React.FC<SidebarFilesTreeProps> = ({ onBackToFile
     if (!root || expandedPaths.length === 0) return;
 
     // Sort by depth so parent dirs load before children
+    const rootPrefix = root.endsWith('/') ? root : `${root}/`;
     const toLoad = expandedPaths
       .map((p) => normalizeDirectoryPathKey(p))
       .filter((normalized): normalized is string =>
         !!normalized &&
         normalized !== root &&
-        normalized.startsWith(`${root}/`) &&
+        normalized.startsWith(rootPrefix) &&
         !loadedDirsRef.current.has(normalized) &&
         !inFlightDirsRef.current.has(normalized),
       )
@@ -440,7 +442,7 @@ export const SidebarFilesTree: React.FC<SidebarFilesTreeProps> = ({ onBackToFile
       if (segments.length <= 1) continue;
       let currentDir = root;
       for (let i = 0; i < segments.length - 1; i++) {
-        currentDir = `${currentDir}/${segments[i]}`;
+        currentDir = currentDir.endsWith('/') ? `${currentDir}${segments[i]}` : `${currentDir}/${segments[i]}`;
         let entry = map.get(currentDir);
         if (!entry) {
           entry = { modified: 0, added: 0 };
@@ -456,7 +458,8 @@ export const SidebarFilesTree: React.FC<SidebarFilesTreeProps> = ({ onBackToFile
   // A git change beats "open in a tab": open files already show as tabs. The
   // selected file's row is highlighted already, so it needs no open dot.
   const getFileStatus = React.useCallback((path: string): FileStatus | null => {
-    const relative = path.startsWith(root + '/') ? path.slice(root.length + 1) : path;
+    const rootPrefix = root.endsWith('/') ? root : `${root}/`;
+    const relative = path.startsWith(rootPrefix) ? path.slice(rootPrefix.length) : path;
     const change = statusByPath.get(relative);
     if (change) return change;
     return openContextFilePaths.has(path) && path !== selectedPath ? 'open' : null;

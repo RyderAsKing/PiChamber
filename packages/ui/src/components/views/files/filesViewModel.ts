@@ -83,7 +83,8 @@ export const isPathWithinRoot = (path: string, root: string): boolean => {
 
   const comparableRoot = toComparablePath(normalizedRoot);
   const comparablePath = toComparablePath(normalizedPath);
-  return comparablePath === comparableRoot || comparablePath.startsWith(`${comparableRoot}/`);
+  const prefix = comparableRoot.endsWith('/') ? comparableRoot : `${comparableRoot}/`;
+  return comparablePath === comparableRoot || comparablePath.startsWith(prefix);
 };
 
 export const getAncestorPaths = (filePath: string, root: string): string[] => {
@@ -99,7 +100,7 @@ export const getAncestorPaths = (filePath: string, root: string): string[] => {
   let current = normalizedRoot;
 
   for (let i = 0; i < parts.length - 1; i++) {
-    current = current ? `${current}/${parts[i]}` : parts[i];
+    current = current.endsWith('/') ? `${current}${parts[i]}` : current ? `${current}/${parts[i]}` : parts[i];
     ancestors.push(current);
   }
   return ancestors;

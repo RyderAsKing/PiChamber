@@ -14,8 +14,11 @@ export interface FolderBadge {
  * (outside-workspace paths, `root` itself, empty root edge cases) passes
  * through unchanged so lookups miss exactly as before.
  */
-export const toRootRelativePath = (path: string, root: string): string =>
-  path.startsWith(`${root}/`) ? path.slice(root.length + 1) : path;
+export const toRootRelativePath = (path: string, root: string): string => {
+  if (!root || path === root) return path;
+  const prefix = root.endsWith('/') ? root : `${root}/`;
+  return path.startsWith(prefix) ? path.slice(prefix.length) : path;
+};
 
 /**
  * Git code precedence preserving FilesView semantics:

@@ -694,3 +694,35 @@ describe('failure isolation (real hook)', () => {
     }
   });
 });
+
+describe('filesystem root children', () => {
+  test('children of / join without a double slash', async () => {
+    const root = setup();
+    const treeRoot = '/';
+    const { files } = makeFiles(() => [
+      { name: 'bin', path: '', isDirectory: true },
+      { name: 'etc', path: 'etc', isDirectory: true },
+      { name: 'vmlinuz', path: '/vmlinuz', isDirectory: false },
+    ]);
+    let latest!: ReturnType<typeof useFilesTree>;
+
+    const Harness = () => {
+      latest = useFilesTree({
+        files: files as never,
+        root: treeRoot,
+        ...baseProps,
+        enabled: true,
+        visible: true,
+      });
+      return null;
+    };
+
+    await act(async () => root.render(React.createElement(Harness)));
+    await flush();
+    expect(latest.childrenByDir[treeRoot]?.map((node) => node.path).sort()).toEqual([
+      '/bin',
+      '/etc',
+      '/vmlinuz',
+    ]);
+  });
+});

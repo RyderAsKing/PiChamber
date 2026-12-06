@@ -143,11 +143,13 @@ export function useFilesTree({
       if (chrome === 'desktop' && !showGitignored && shouldIgnoreEntryName(entry.name)) continue;
 
       const normalizedEntryPath = normalizePath(entry.path || '');
+      const joinChildPath = (name: string): string =>
+        normalizePath(directory.endsWith('/') ? `${directory}${name}` : `${directory}/${name}`);
       const path = normalizedEntryPath
         ? isAbsolutePath(normalizedEntryPath)
           ? normalizedEntryPath
-          : normalizePath(`${directory}/${normalizedEntryPath}`)
-        : normalizePath(`${directory}/${entry.name}`);
+          : joinChildPath(normalizedEntryPath)
+        : joinChildPath(entry.name);
       const type = entry.isDirectory ? 'directory' : 'file';
       nodes.push({
         name: entry.name,

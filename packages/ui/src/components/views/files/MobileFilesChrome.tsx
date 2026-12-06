@@ -65,7 +65,8 @@ const formatFileSize = (size?: number): string => {
 
 const getRelativePath = (path: string, root: string): string => {
   if (!root || path === root) return getNameFromPath(path);
-  if (path.startsWith(`${root}/`)) return path.slice(root.length + 1);
+  const prefix = root.endsWith('/') ? root : `${root}/`;
+  if (path.startsWith(prefix)) return path.slice(prefix.length);
   return path;
 };
 
