@@ -7,7 +7,7 @@ import {
   subscribeRuntimeEndpointWillChange,
   switchRuntimeEndpoint,
 } from './runtime-switch';
-import { clearRuntimeUrlAuthToken, refreshRuntimeUrlAuthToken, setRuntimeAuthApiBaseUrl, setRuntimeExtraHeaders } from './runtime-auth';
+import { clearRuntimeUrlAuthToken, refreshRuntimeUrlAuthToken, setRuntimeAuthApiBaseUrl, setRuntimeAuthCredentialProvider, setRuntimeBearerToken, setRuntimeExtraHeaders } from './runtime-auth';
 import {
   activateRelayTunnel,
   deactivateRelayTunnel,
@@ -87,6 +87,44 @@ describe('runtime endpoint switching', () => {
       } else {
         Reflect.deleteProperty(globalThis, 'window');
       }
+    }
+  });
+
+  test('drops a mint whose runtime changed while its credential resolved', async () => {
+    const previousFetch = globalThis.fetch;
+    try {
+      clearRuntimeUrlAuthToken();
+      setRuntimeExtraHeaders(null);
+      const sent: Array<{ url: string; authorization: string | null }> = [];
+      globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+        sent.push({ url: String(input), authorization: new Headers(init?.headers).get('Authorization') });
+        return new Response(JSON.stringify({ token: 'url-token', expiresAt: Date.now() + 60_000 }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }) as typeof fetch;
+
+      let releaseCredential: (token: string) => void = () => undefined;
+      setRuntimeAuthApiBaseUrl('https://first.example');
+      setRuntimeAuthCredentialProvider(() => new Promise((resolve) => {
+        releaseCredential = (token) => resolve({ type: 'bearer', token });
+      }));
+      const mint = refreshRuntimeUrlAuthToken();
+
+      // The switch lands while the first server's credential is still resolving.
+      setRuntimeAuthApiBaseUrl('https://second.example');
+      setRuntimeBearerToken('second-token');
+      releaseCredential('first-token');
+
+      let thrown: unknown = null;
+      await mint.catch((error) => { thrown = error; });
+      expect(thrown).toBeInstanceOf(Error);
+      expect(sent.filter((request) => request.authorization === 'Bearer first-token')).toEqual([]);
+    } finally {
+      globalThis.fetch = previousFetch;
+      setRuntimeBearerToken(null);
+      setRuntimeAuthApiBaseUrl(null);
+      clearRuntimeUrlAuthToken();
     }
   });
 

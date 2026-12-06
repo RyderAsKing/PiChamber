@@ -110,7 +110,9 @@ const resetRuntimeAuthGeneration = (): void => {
 // Names the server that mints URL tokens for callers that pass no base. A URL
 // token is only valid on the server that signed it, so every mint must follow
 // the active runtime, and the proactive refresh drops a base it was given for
-// the previous one.
+// the previous one. Set it only together with that runtime's bearer: a mint
+// sends the bearer to this base, so a base that runs ahead of its bearer hands
+// one server's credential to another.
 export const setRuntimeAuthApiBaseUrl = (apiBaseUrl: string | null | undefined): void => {
   const next = typeof apiBaseUrl === 'string' ? apiBaseUrl.trim() : '';
   if (next === runtimeAuthApiBaseUrl) return;
@@ -225,6 +227,12 @@ const mintRuntimeUrlAuthToken = (apiBaseUrl?: string | null): Promise<string> =>
 
   const refreshPromise = (async () => {
     const credential = await getRuntimeAuthCredential();
+    // A runtime switch while the credential resolved changed both the bearer
+    // and the server this request would reach. Sending now would hand the
+    // previous server's bearer to the new one.
+    if (generation !== runtimeAuthGeneration) {
+      throw new Error('Runtime URL auth token request is stale');
+    }
     const headers = new Headers();
     for (const [key, value] of Object.entries(getRuntimeExtraHeadersSync())) {
       headers.set(key, value);

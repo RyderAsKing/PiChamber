@@ -69,7 +69,9 @@ const hydratePersistedRuntime = (): void => {
   try {
     (window as typeof window & { __PICHAMBER_API_BASE_URL__?: string }).__PICHAMBER_API_BASE_URL__ = persisted.apiBaseUrl;
   } catch { /* read-only contextBridge */ }
-  setRuntimeAuthApiBaseUrl(persisted.apiBaseUrl);
+  // The URL-token base is left alone here: until the restore installs this
+  // runtime's bearer through `switchRuntimeEndpoint`, a mint would send the
+  // app's own local bearer to the restored server.
   configureRuntimeUrlResolver({ apiBaseUrl: persisted.apiBaseUrl, realtimeBaseUrl: persisted.apiBaseUrl });
 };
 
