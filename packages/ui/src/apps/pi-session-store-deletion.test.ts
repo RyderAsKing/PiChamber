@@ -729,6 +729,30 @@ describe('session deletion propagation', () => {
     }
   });
 
+  test('a late select of the deleted session cannot take the selection back', async () => {
+    // Deleting the open session: a chat surface still rendering the old id
+    // asks to select it again after the deletion moved the selection. If that
+    // select won, the bridge and the chat would swap the two ids on every
+    // commit until React threw "Maximum update depth exceeded" (#305).
+    await withStore({}, async (store) => {
+      seed(store, { sessions: ['s1', 's2'], selectedSessionId: 's1' });
+      internal(store).commitEvents([deletionEvent('s1', '/repo-a', 1)]);
+      expect(store.getState().selectedSessionId).toBe('s2');
+
+      let emits = 0;
+      const unsubscribe = store.subscribe(() => { emits += 1; });
+      try {
+        await store.select('s1', '/repo-a');
+        await store.select('s1');
+      } finally {
+        unsubscribe();
+      }
+
+      expect(store.getState().selectedSessionId).toBe('s2');
+      expect(emits).toBe(0);
+    });
+  });
+
   test('deleting the last active session does not auto-select an archived row', () => {
     const store = new PiSessionStore();
     try {
