@@ -1063,7 +1063,15 @@ jobs:
   # instead of pushing to main; prereleases keep the flake on the last stable.
   update-nix-package:
     needs: [create-release, finalize-release]
-    if: ${{ github.event.inputs.dry_run != 'true' && needs.create-release.outputs.is_prerelease != 'true' }}
+    # !cancelled() stops the skipped optional jobs that finalize-release
+    # tolerates (publish-npm on tag pushes) from skipping this job too.
+    if: >-
+      ${{
+        !cancelled() &&
+        needs.finalize-release.result == 'success' &&
+        github.event.inputs.dry_run != 'true' &&
+        needs.create-release.outputs.is_prerelease != 'true'
+      }}
     runs-on: ubuntu-latest
     permissions:
       contents: write

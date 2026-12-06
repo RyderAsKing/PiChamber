@@ -29,6 +29,7 @@
   nss,
   pango,
   systemd,
+  util-linux,
   xdg-utils,
   xorg,
 }:
@@ -126,11 +127,25 @@ stdenv.mkDerivation {
     runHook postInstall
   '';
 
-  # A shell wrapper, because the Wayland flags below need shell expansion.
+  # Chromium sandboxes with unprivileged user namespaces. The .deb falls back
+  # to a setuid chrome-sandbox, which the Nix store cannot hold. Where user
+  # namespaces are blocked, the wrapper stops with an explanation instead of
+  # letting Chromium abort. PICHAMBER_DISABLE_SANDBOX=1 is the explicit opt-out.
+  sandboxCheck = ''
+    if [ -z "''${PICHAMBER_DISABLE_SANDBOX:-}" ] && ! ${util-linux}/bin/unshare --user true 2>/dev/null; then
+      echo "pichamber: this system blocks unprivileged user namespaces, which Chromium's sandbox needs." >&2
+      echo "pichamber: allow them (on NixOS: security.allowUserNamespaces = true), or set PICHAMBER_DISABLE_SANDBOX=1 to run without the sandbox." >&2
+      exit 1
+    fi
+  '';
+
+  # A shell wrapper, because the sandbox check and the flags below need shell expansion.
   postFixup = ''
     makeShellWrapper "$out/opt/PiChamber/pichamber-bin" "$out/bin/pichamber" \
       "''${gappsWrapperArgs[@]}" \
       --suffix PATH : ${lib.makeBinPath [ xdg-utils ]} \
+      --run "$sandboxCheck" \
+      --add-flags "\''${PICHAMBER_DISABLE_SANDBOX:+--no-sandbox}" \
       --add-flags "\''${NIXOS_OZONE_WL:+\''${WAYLAND_DISPLAY:+--ozone-platform-hint=auto --enable-features=WaylandWindowDecorations --enable-wayland-ime=true}}"
   '';
 
