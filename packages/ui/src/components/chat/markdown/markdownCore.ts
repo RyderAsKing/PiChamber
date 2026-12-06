@@ -159,7 +159,8 @@ marked.use({
 // stays correct and code-safe.
 const MARKED_MATH_PLACEHOLDER = /<span data-pichamber-math="(inline|block):([^:]*):([^"]*)"><\/span>/g;
 
-const renderMarkedMathExpressions = async (html: string): Promise<string> => {
+const renderMarkedMathExpressions = async (html: string, renderMath: boolean): Promise<string> => {
+  if (!html.includes('data-pichamber-math=')) return html;
   const matches = [...html.matchAll(MARKED_MATH_PLACEHOLDER)];
   if (matches.length === 0) return html;
 
@@ -172,7 +173,7 @@ const renderMarkedMathExpressions = async (html: string): Promise<string> => {
     } catch {
       return placeholder;
     }
-    return renderKatex(math, raw, mode === 'block');
+    return renderMath ? renderKatex(math, raw, mode === 'block') : escapeAttr(raw);
   }));
 
   let result = html;
@@ -331,7 +332,7 @@ const parseBlock = async (block: MarkdownBlock): Promise<string> => {
   const parsed = await (asyncParser.parse(block.src) as Promise<string>);
   // Marked does not await asynchronous custom renderers, even with async mode
   // enabled. Render synchronous placeholders here, then resolve KaTeX ourselves.
-  const withMarkedMath = block.highlight ? await renderMarkedMathExpressions(parsed) : parsed;
+  const withMarkedMath = await renderMarkedMathExpressions(parsed, block.highlight);
   // DeepSeek leaves KaTeX and Shiki off until the message settles. Cheap
   // stream blocks (`highlight: false`) skip both; the finalize pass re-parses
   // as `full` with highlighting.

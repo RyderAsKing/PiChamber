@@ -31,4 +31,25 @@ describe('markdown math rendering', () => {
     expect(html).not.toContain('[object Promise]');
     expect(html).not.toContain('data-pichamber-math=');
   });
+
+  test('keeps early math readable during streaming and renders it after settle', async () => {
+    const text = String.raw`Early formula: \(x^2\)
+
+First later paragraph.
+
+Second later paragraph.
+
+Third later paragraph.`;
+    const streamingBlocks = await renderMarkdownBlocks(text, true, 'math-stream-regression');
+    const earlyBlock = streamingBlocks.find((block) => block.mode === 'full');
+
+    expect(earlyBlock?.html).toContain(String.raw`\(x^2\)`);
+    expect(earlyBlock?.html).not.toContain('data-pichamber-math=');
+    expect(earlyBlock?.html).not.toContain('[object Promise]');
+
+    const settledBlocks = await renderMarkdownBlocks(text, false, 'math-stream-regression');
+    const settledHtml = settledBlocks.map((block) => block.html).join('');
+    expect(settledHtml).toContain('class="katex"');
+    expect(settledHtml).not.toContain('data-pichamber-math=');
+  });
 });
