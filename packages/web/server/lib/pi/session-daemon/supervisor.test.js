@@ -438,7 +438,8 @@ describe('Pi session daemon supervisor', () => {
   }, 20_000);
 
   it('keeps per-profile daemons independent across one data directory', async () => {
-    const root = await mkdtemp(join(tmpdir(), 'pichamber-pi-supervisor-profiles-run-'));
+    // Leave room for the runtime and profile suffixes in a Unix socket path.
+    const root = await mkdtemp(join(tmpdir(), 'pi-profiles-'));
     const cwd = join(root, 'project');
     const agentDir = join(root, 'agent');
     await Promise.all([mkdir(cwd), mkdir(agentDir)]);
@@ -495,7 +496,7 @@ describe('Pi session daemon supervisor', () => {
   }, 60_000);
 
   it('refuses to claim a same-profile daemon while its server owner is alive', async () => {
-    const root = await mkdtemp(join(tmpdir(), 'pichamber-pi-supervisor-live-owner-'));
+    const root = await mkdtemp(join(tmpdir(), 'pi-owner-'));
     const cwd = join(root, 'project');
     const agentDir = join(root, 'agent');
     await Promise.all([mkdir(cwd), mkdir(agentDir)]);
