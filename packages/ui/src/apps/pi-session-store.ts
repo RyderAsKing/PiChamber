@@ -2674,6 +2674,10 @@ export class PiSessionStore {
 
   async select(sessionId: PiSessionId, targetDirectory?: string): Promise<void> {
     if (!sessionId) return;
+    // A deleted session never takes the selection back. The deletion already
+    // chose the next session; a surface still rendering the old id would
+    // otherwise swap the two with the UI-store bridge on every commit (#305).
+    if (this.deletedSessionIds.has(sessionId)) return;
     const sessionDir = targetDirectory
       ?? this.state.reducer.bySession.get(sessionId)?.directory
       ?? this.state.sessions.find((item) => item.session.id === sessionId)?.session.directory;
