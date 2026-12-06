@@ -265,13 +265,22 @@ export const useSessionUIStore = create<SessionUIState>()((set, get) => ({
     const projects = projectsState.projects
     const availableWorktreesByProject = buildAvailableWorktreesByProject(projects, useWorktreeStore.getState())
     const activeProject = projectsState.getActiveProject()
-    const currentDirectory = normalizePath(useDirectoryStore.getState().currentDirectory ?? null)
+    // Until the server reports its home, '/' is a placeholder, not a place
+    // the user chose. A draft must not adopt it: its directory is fixed once
+    // opened, so the terminal and files would stay at '/' after home arrives.
+    // Left empty, the draft follows the directory store instead.
+    const homeUnresolved = !useDirectoryStore.getState().isHomeReady
+    const withoutPlaceholder = (directory: string | null): string | null => (
+      homeUnresolved && directory === '/' ? null : directory
+    )
+    const currentDirectory = withoutPlaceholder(normalizePath(useDirectoryStore.getState().currentDirectory ?? null))
     const homeDirectory = useDirectoryStore.getState().homeDirectory
     const homeProject = findHomeProject(projects, homeDirectory)
     const GLOBAL_PROJECT_ID = '__home__'
     // A project registered at home replaces "Don't work in a folder": a draft
     // asking for the global target (explicitly or from persistence) opens on it.
-    const storedTarget = readPersistedDraftTarget()
+    const readTarget = readPersistedDraftTarget()
+    const storedTarget = readTarget ? { ...readTarget, directory: withoutPlaceholder(readTarget.directory) } : null
     const storedHomeRequest = Boolean(homeProject && storedTarget?.projectId === GLOBAL_PROJECT_ID)
     const persistedTarget = storedHomeRequest && homeProject
       ? { ...storedTarget, projectId: homeProject.id, directory: normalizePath(homeProject.path) }

@@ -421,7 +421,15 @@ export const useDirectoryStore = create<DirectoryStore>()(
             !state.currentDirectory
           );
 
-        if (!needsUpdate && !shouldReplaceCurrent) {
+        // Still on the '/' placeholder from a boot that did not know the home,
+        // while the server's saved directory arrived in storage meanwhile:
+        // that saved directory is where this client belongs, not '/'.
+        const savedDirectoryToAdopt =
+          hasSavedLastDirectory && !state.isHomeReady && (state.currentDirectory === '/' || !state.currentDirectory)
+            ? resolveDirectoryPath(savedLastDirectory as string, resolvedHome)
+            : null;
+
+        if (!needsUpdate && !shouldReplaceCurrent && !savedDirectoryToAdopt) {
           if (!state.isHomeReady) {
             set({ isHomeReady: true });
           }
@@ -430,10 +438,13 @@ export const useDirectoryStore = create<DirectoryStore>()(
 
         const resolvedReady = typeof resolvedHome === 'string' && resolvedHome !== '' && resolvedHome !== '/';
 
-        const resolvedCurrent = state.currentDirectory
-          ? resolveDirectoryPath(state.currentDirectory, resolvedHome)
-          : state.currentDirectory;
-        const resolvedHistory = state.directoryHistory.map((entry) => resolveDirectoryPath(entry, resolvedHome));
+        const resolvedCurrent = savedDirectoryToAdopt
+          ?? (state.currentDirectory
+            ? resolveDirectoryPath(state.currentDirectory, resolvedHome)
+            : state.currentDirectory);
+        const resolvedHistory = savedDirectoryToAdopt
+          ? [savedDirectoryToAdopt]
+          : state.directoryHistory.map((entry) => resolveDirectoryPath(entry, resolvedHome));
         const historyChanged = resolvedHistory.some((entry, index) => entry !== state.directoryHistory[index]);
         const currentChanged = Boolean(resolvedCurrent && resolvedCurrent !== state.currentDirectory);
 
