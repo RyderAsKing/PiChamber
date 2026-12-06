@@ -4,6 +4,15 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [1.1.2-rc.1] - 2026-12-06
+
+The first 1.1.2 candidate: the desktop terminal on a remote server, the Files tree at `/`, and a Nix flake for the desktop app.
+
+- **The desktop terminal opens on a remote server (#296, #299).** After the desktop app connected to another server, the Terminal panel could stay blank: it asked that server to start in a folder from the previous one, such as a Windows path on a Linux host, and the server refused. A new-session folder is now remembered per server, a server no longer stores or returns a last folder it does not have, and after a restart the app waits for the server's own home folder instead of settling on `/`. The terminal's sign-in token is also requested from the server the window is connected to, so the terminal keeps working after the app restarts on a remote server.
+- **Folders open when Files starts at `/` (#300).** With the file tree rooted at `/` or at a Windows drive such as `C:/`, clicking a folder did nothing. Folders now open, files in them open, and change marks and the changed-files list work at those roots, in the Files panel, the sidebar tree and on phones.
+- **Pages load from an install under a dot folder (#299).** A server installed under a folder whose name starts with a dot, such as `~/.bun` or `~/.local`, answered 404 for page addresses like `/settings/appearance` on reload. They now load.
+- **A Nix flake for the desktop app (#298, #304).** `nix run github:RyderAsKing/PiChamber` starts the desktop app on NixOS by repackaging the release `.deb` for x86_64 and aarch64 Linux. A Nix install leaves updates to Nix, so the in-app updater says to update through Nix, and launch at login starts `pichamber` instead of a versioned store path. The flake follows stable releases: each one opens a pull request that points it at the new packages.
+
 ## [1.1.1] - 2026-12-06
 
 Fixes for Bun global installs, Windows icons and home-folder sessions, plus clearer install docs and security reporting. Includes everything from 1.1.1-rc.1.
