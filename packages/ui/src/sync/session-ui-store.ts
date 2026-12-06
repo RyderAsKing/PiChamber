@@ -914,3 +914,23 @@ export const useSessionUIStore = create<SessionUIState>()((set, get) => ({
     }
   },
 }))
+
+// The server's settings are the authority on the last directory. When they
+// arrive without one, the directory store drops the cached path it booted in;
+// a draft opened on that path before the settings arrived follows it, so the
+// path cannot reach the terminal, files or a new session as a working directory.
+if (typeof window !== "undefined") {
+  window.addEventListener("pichamber:settings-synced", (event: Event) => {
+    const detail = (event as CustomEvent<{ lastDirectory?: string } | null>).detail
+    if (!detail || typeof detail !== "object" || detail.lastDirectory) return
+    const stale = normalizePath(useDirectoryStore.getState().discardUnconfirmedBootDirectory())
+    if (!stale) return
+    const draft = useSessionUIStore.getState().newSessionDraft
+    if (!draft.open || normalizePath(draft.directoryOverride) !== stale) return
+    const directory = normalizePath(useDirectoryStore.getState().currentDirectory || null)
+    useSessionUIStore.setState({
+      newSessionDraft: { ...draft, directoryOverride: directory, branchIntent: null, worktreeIntent: null },
+    })
+    persistDraftTarget({ projectId: draft.selectedProjectId ?? null, directory })
+  })
+}

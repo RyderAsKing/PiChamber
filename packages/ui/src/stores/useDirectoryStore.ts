@@ -25,6 +25,7 @@ interface DirectoryStore {
   goToParent: () => void;
   goHome: () => Promise<void>;
   resetForRuntimeSwitch: () => void;
+  discardUnconfirmedBootDirectory: () => string | null;
   synchronizeHomeDirectory: (path: string) => void;
 }
 
@@ -238,6 +239,10 @@ const initialCurrentDirectory = (() => {
 if (initialCurrentDirectory) {
   piClient.setDirectory(initialCurrentDirectory);
 }
+// The directory this client booted in when it came from the local cache of the
+// server's `lastDirectory`. It stays unconfirmed until the server's own
+// settings arrive.
+let unconfirmedBootDirectory: string | null = initialHasPersistedDirectory ? initialCurrentDirectory : null;
 const initialIsHomeReady = Boolean(initialHomeDirectory && initialHomeDirectory !== '/');
 
 export const useDirectoryStore = create<DirectoryStore>()(
@@ -357,7 +362,33 @@ export const useDirectoryStore = create<DirectoryStore>()(
         get().setDirectory(homeDir);
       },
 
+      // The server's settings arrived without a last directory, so it no longer
+      // vouches for the cached one this client booted in (the folder is gone,
+      // or another machine's path had been stored). Leave it for home and
+      // report the dropped path so the open draft can let go of it too.
+      discardUnconfirmedBootDirectory: () => {
+        const stale = unconfirmedBootDirectory;
+        unconfirmedBootDirectory = null;
+        const state = get();
+        if (!stale || state.currentDirectory !== stale) return null;
+        // '/' is the placeholder until the server reports its home; the home
+        // sync fills an empty directory in, but would leave a draft on '/'.
+        const home = state.isHomeReady && state.homeDirectory !== '/' ? state.homeDirectory : '';
+        safeStorage.removeItem('lastDirectory');
+        piClient.setDirectory(home);
+        invalidateFileSearchCache();
+        set({
+          currentDirectory: home,
+          directoryHistory: home ? [home] : [],
+          historyIndex: home ? 0 : -1,
+          hasPersistedDirectory: false,
+          isSwitchingDirectory: false,
+        });
+        return stale;
+      },
+
       resetForRuntimeSwitch: () => {
+        unconfirmedBootDirectory = null;
         cachedHomeDirectory = null;
         homeResolveGeneration += 1;
         safeStorage.removeItem('lastDirectory');
@@ -444,22 +475,34 @@ export const useDirectoryStore = create<DirectoryStore>()(
   )
 );
 
-if (typeof window !== 'undefined') {
-  const initialGeneration = homeResolveGeneration;
-  initializeHomeDirectory(initialGeneration).then((home) => {
-    if (initialGeneration !== homeResolveGeneration) return;
+// A restored remote runtime answers `/api/fs/home` with 401 until this
+// client's credential is applied, a moment after boot. A failed read is not an
+// answer: it is retried, and only the last attempt falls back to '/'.
+const HOME_RETRY_DELAYS_MS = [500, 1500, 4000, 10000];
+const isUnresolvedHome = (home: string): boolean => !home || home === '/';
+
+const resolveHomeForRuntime = (generation: number, attempt = 0): void => {
+  void initializeHomeDirectory(generation).then((home) => {
+    if (generation !== homeResolveGeneration) return;
+    const retryDelay = isUnresolvedHome(home) ? HOME_RETRY_DELAYS_MS[attempt] : undefined;
+    if (retryDelay !== undefined) {
+      setTimeout(() => {
+        if (generation === homeResolveGeneration) resolveHomeForRuntime(generation, attempt + 1);
+      }, retryDelay);
+      return;
+    }
     useDirectoryStore.getState().synchronizeHomeDirectory(home);
   });
+};
+
+if (typeof window !== 'undefined') {
+  resolveHomeForRuntime(homeResolveGeneration);
 
   // Host switches happen in place (no page reload), so the home directory
   // must be re-resolved from the new runtime's authoritative source instead
   // of keeping the previous host's value cached.
   subscribeRuntimeEndpointChanged(() => {
     cachedHomeDirectory = null;
-    const generation = ++homeResolveGeneration;
-    initializeHomeDirectory().then((home) => {
-      if (generation !== homeResolveGeneration) return;
-      useDirectoryStore.getState().synchronizeHomeDirectory(home);
-    });
+    resolveHomeForRuntime(++homeResolveGeneration);
   });
 }

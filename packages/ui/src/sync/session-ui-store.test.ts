@@ -10,7 +10,8 @@ import {
   useSessionUIStore,
 } from './session-ui-store';
 import { clearAllRevertNavigations, setRevertNavigation } from './revert-navigation-store';
-import { isNewSessionDraftSendPending, persistDraftTarget } from './session-ui-draft-helpers';
+import { isNewSessionDraftSendPending, persistDraftTarget, readPersistedDraftTarget } from './session-ui-draft-helpers';
+import { getDeferredSafeStorage } from '@/stores/utils/safeStorage';
 import { useProjectsStore } from '@/stores/useProjectsStore';
 import { useDirectoryStore } from '@/stores/useDirectoryStore';
 import { getRuntimeKey } from '@/lib/runtime-switch';
@@ -490,6 +491,25 @@ describe('routeMessage', () => {
         homeDirectory: originalDirectory.homeDirectory,
         currentDirectory: originalDirectory.currentDirectory,
       });
+      persistDraftTarget({ projectId: null, directory: null });
+    }
+  });
+
+  test('reads a saved draft target only on the runtime it was chosen on', () => {
+    const storage = getDeferredSafeStorage();
+    const key = 'oc.chatInput.lastDraftTarget';
+    try {
+      persistDraftTarget({ projectId: 'app', directory: '/srv/app' });
+      expect(readPersistedDraftTarget()).toEqual({ projectId: 'app', directory: '/srv/app' });
+
+      // Chosen on another server: its path must not become this one's folder.
+      storage.setItem(key, JSON.stringify({ projectId: null, directory: 'C:/Users/me', runtimeKey: 'host:another' }));
+      expect(readPersistedDraftTarget()).toBeNull();
+
+      // Written before entries carried a runtime.
+      storage.setItem(key, JSON.stringify({ projectId: null, directory: 'C:/Users/me' }));
+      expect(readPersistedDraftTarget()).toBeNull();
+    } finally {
       persistDraftTarget({ projectId: null, directory: null });
     }
   });
