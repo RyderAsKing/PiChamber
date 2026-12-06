@@ -7,7 +7,7 @@ import {
   subscribeRuntimeEndpointWillChange,
   switchRuntimeEndpoint,
 } from './runtime-switch';
-import { clearRuntimeUrlAuthToken, setRuntimeExtraHeaders } from './runtime-auth';
+import { clearRuntimeUrlAuthToken, refreshRuntimeUrlAuthToken, setRuntimeAuthApiBaseUrl, setRuntimeExtraHeaders } from './runtime-auth';
 import {
   activateRelayTunnel,
   deactivateRelayTunnel,
@@ -90,7 +90,7 @@ describe('runtime endpoint switching', () => {
     }
   });
 
-  test('does not throw when Electron preload globals are read-only', () => {
+  test('mints URL tokens from the switched server when the injected global still names another one', async () => {
     const previousWindow = Object.getOwnPropertyDescriptor(globalThis, 'window');
     const previousFetch = globalThis.fetch;
     const runtimeWindow = {
@@ -102,10 +102,14 @@ describe('runtime endpoint switching', () => {
     try {
       clearRuntimeUrlAuthToken();
       setRuntimeExtraHeaders(null);
-      globalThis.fetch = (async () => new Response(JSON.stringify({ token: 'url-token', expiresAt: Date.now() + 60_000 }), {
-        status: 200,
-        headers: { 'Content-Type': 'application/json' },
-      })) as typeof fetch;
+      const mintUrls: string[] = [];
+      globalThis.fetch = (async (input: RequestInfo | URL) => {
+        mintUrls.push(String(input));
+        return new Response(JSON.stringify({ token: `url-token-${mintUrls.length}`, expiresAt: Date.now() + 60_000 }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }) as typeof fetch;
       Object.defineProperty(runtimeWindow, '__PICHAMBER_API_BASE_URL__', {
         configurable: true,
         value: 'http://127.0.0.1:3000',
@@ -138,9 +142,18 @@ describe('runtime endpoint switching', () => {
       }
       expect(thrown).toBeNull();
       expect(getRuntimeApiBaseUrl()).toBe('https://remote.example');
+
+      // A later renewal (terminal, dictation, events) passes no base: it must
+      // reach the switched server, not the one the injected global names.
+      await refreshRuntimeUrlAuthToken();
+      clearRuntimeUrlAuthToken();
+      await refreshRuntimeUrlAuthToken();
+      expect(mintUrls.length).toBeGreaterThan(1);
+      expect(new Set(mintUrls)).toEqual(new Set(['https://remote.example/auth/url-token']));
     } finally {
       globalThis.fetch = previousFetch;
       clearRuntimeUrlAuthToken();
+      setRuntimeAuthApiBaseUrl(null);
       setRuntimeExtraHeaders(null);
       if (previousWindow) {
         Object.defineProperty(globalThis, 'window', previousWindow);

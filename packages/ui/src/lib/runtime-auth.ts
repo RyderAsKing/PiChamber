@@ -19,6 +19,12 @@ let localRuntimeUrlAuthRefreshPromise: Promise<string> | null = null;
 let localRuntimeUrlAuthRefreshOrigin = '';
 let localRuntimeUrlAuthGeneration = 0;
 let runtimeAuthGeneration = 0;
+// The active runtime's API base, set by runtime switching. The injected
+// `__PICHAMBER_API_BASE_URL__` global cannot stand in for it: on every desktop
+// launch it names the app's own local server, while the window restores the
+// remote server it last used. A token minted from the global is then signed by
+// the wrong server and the remote rejects it.
+let runtimeAuthApiBaseUrl = '';
 
 const URL_AUTH_REFRESH_SKEW_MS = 10_000;
 
@@ -60,7 +66,7 @@ const readInjectedApiBaseUrl = (): string => {
 const buildAuthUrl = (apiBaseUrl: string | null | undefined, path: string): string => {
   const base = typeof apiBaseUrl === 'string' && apiBaseUrl.trim()
     ? apiBaseUrl.trim()
-    : readInjectedApiBaseUrl();
+    : runtimeAuthApiBaseUrl || readInjectedApiBaseUrl();
   if (!base) return path;
   try {
     return new URL(path, `${base.replace(/\/+$/, '')}/`).toString();
@@ -99,6 +105,17 @@ const resetRuntimeAuthGeneration = (): void => {
   clearRuntimeUrlAuthToken();
   // Credentials changed: if a consumer is active, re-mint promptly.
   scheduleUrlAuthRefresh();
+};
+
+// Names the server that mints URL tokens for callers that pass no base. A URL
+// token is only valid on the server that signed it, so every mint must follow
+// the active runtime, and the proactive refresh drops a base it was given for
+// the previous one.
+export const setRuntimeAuthApiBaseUrl = (apiBaseUrl: string | null | undefined): void => {
+  const next = typeof apiBaseUrl === 'string' ? apiBaseUrl.trim() : '';
+  if (next === runtimeAuthApiBaseUrl) return;
+  runtimeAuthApiBaseUrl = next;
+  urlAuthApiBaseUrl = null;
 };
 
 export const setRuntimeAuthCredentialProvider = (provider: RuntimeAuthCredentialProvider): void => {
