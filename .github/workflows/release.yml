@@ -1058,3 +1058,41 @@ jobs:
             }
           }
           JSON
+
+  # Points the Nix flake at the new stable release. It opens a pull request
+  # instead of pushing to main; prereleases keep the flake on the last stable.
+  update-nix-package:
+    needs: [create-release, finalize-release]
+    if: ${{ github.event.inputs.dry_run != 'true' && needs.create-release.outputs.is_prerelease != 'true' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          ref: main
+
+      - name: Open a pull request updating nix/sources.json
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION: ${{ needs.create-release.outputs.version }}
+        run: |
+          set -euo pipefail
+          node scripts/update-nix-sources.mjs "$VERSION"
+          if git diff --quiet -- nix/sources.json; then
+            echo "nix/sources.json already points at v${VERSION}."
+            exit 0
+          fi
+          branch="chore/nix-${VERSION}"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git switch -c "$branch"
+          git add nix/sources.json
+          git commit -m "chore(nix): point the flake at v${VERSION}"
+          git push --force origin "$branch"
+          if [ -z "$(gh pr list --head "$branch" --state open --json number --jq '.[].number')" ]; then
+            gh pr create --base main --head "$branch" \
+              --title "chore(nix): point the flake at v${VERSION}" \
+              --body "Updates \`nix/sources.json\` to the v${VERSION} Linux \`.deb\` packages. Hashes come from the release asset digests."
+          fi
