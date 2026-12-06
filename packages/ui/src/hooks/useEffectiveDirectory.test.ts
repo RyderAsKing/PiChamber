@@ -9,12 +9,12 @@ describe('expandHomeDirectory', () => {
     expect(expandHomeDirectory('~/notes', '/root/', true)).toBe('/root/notes');
   });
 
-  test('gives no directory while the home is unknown', () => {
-    expect(expandHomeDirectory('~', '/', false)).toBeUndefined();
-    expect(expandHomeDirectory('~', '', true)).toBeUndefined();
+  test('keeps the name while the home is unknown, so no other folder stands in', () => {
+    expect(expandHomeDirectory('~', '/', false)).toBe('~');
+    expect(expandHomeDirectory('~', '', true)).toBe('~');
     // A folder choice marks the home ready before /api/fs/home has answered.
-    expect(expandHomeDirectory('~', '/', true)).toBeUndefined();
-    expect(expandHomeDirectory('~/notes', '/', true)).toBeUndefined();
+    expect(expandHomeDirectory('~', '/', true)).toBe('~');
+    expect(expandHomeDirectory('~/notes', '/', true)).toBe('~/notes');
   });
 
   test('leaves real paths alone', () => {
