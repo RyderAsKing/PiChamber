@@ -47,7 +47,7 @@ export const FilesEmptyState: React.FC<{ directory: string }> = ({ directory }) 
               <ul className="mt-1 flex flex-col">
                 {changed.map(({ path, status }) => (
                   <li key={path}>
-                    <FileListRow path={path} status={status} onClick={() => void openFile(`${root}/${path}`)} />
+                    <FileListRow path={path} status={status} onClick={() => void openFile(root.endsWith('/') ? `${root}${path}` : `${root}/${path}`)} />
                   </li>
                 ))}
               </ul>

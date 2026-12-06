@@ -15,7 +15,7 @@ export interface FolderBadge {
  * through unchanged so lookups miss exactly as before.
  */
 export const toRootRelativePath = (path: string, root: string): string => {
-  if (!root || path === root) return path;
+  if (path === root) return path;
   const prefix = root.endsWith('/') ? root : `${root}/`;
   return path.startsWith(prefix) ? path.slice(prefix.length) : path;
 };
