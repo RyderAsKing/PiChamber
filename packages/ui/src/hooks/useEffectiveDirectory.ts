@@ -10,22 +10,43 @@ import { useDirectoryStore } from '@/stores/useDirectoryStore';
  * 2. Draft session directoryOverride (when creating a new session)
  * 3. Fallback directory from DirectoryStore
  */
+/**
+ * "Don't work in a folder" carries `~` as its directory. That is a name for
+ * the server's home, not a path: entries listed under it come back absolute,
+ * so the Files tree, the terminal and git must be given the home itself.
+ * Until the home is known there is no directory to give.
+ */
+export const expandHomeDirectory = (
+    directory: string | null | undefined,
+    homeDirectory: string | null | undefined,
+    isHomeReady: boolean,
+): string | undefined => {
+    if (!directory) return undefined;
+    if (directory !== '~' && !directory.startsWith('~/')) return directory;
+    if (!isHomeReady || !homeDirectory) return undefined;
+    const rest = directory.slice(1).replace(/^\/+/, '');
+    if (!rest) return homeDirectory;
+    return homeDirectory.endsWith('/') ? `${homeDirectory}${rest}` : `${homeDirectory}/${rest}`;
+};
+
 export const useEffectiveDirectory = (): string | undefined => {
     const currentSessionId = useSessionUIStore((s) => s.currentSessionId);
     const newSessionDraft = useSessionUIStore((s) => s.newSessionDraft);
     const currentSessionDirectory = useSessionDirectory(currentSessionId);
     const fallbackDirectory = useDirectoryStore((s) => s.currentDirectory);
+    const homeDirectory = useDirectoryStore((s) => s.homeDirectory);
+    const isHomeReady = useDirectoryStore((s) => s.isHomeReady);
 
     // If we have an active session, use its directory
     if (currentSessionId && currentSessionDirectory) {
-        return currentSessionDirectory;
+        return expandHomeDirectory(currentSessionDirectory, homeDirectory, isHomeReady);
     }
 
     // If a draft session is open, use its directoryOverride
     if (newSessionDraft?.open && newSessionDraft.directoryOverride) {
-        return newSessionDraft.directoryOverride;
+        return expandHomeDirectory(newSessionDraft.directoryOverride, homeDirectory, isHomeReady);
     }
 
     // Fall back to the global directory
-    return fallbackDirectory ?? undefined;
+    return expandHomeDirectory(fallbackDirectory, homeDirectory, isHomeReady);
 };
