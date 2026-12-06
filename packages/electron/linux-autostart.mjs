@@ -74,6 +74,7 @@ export const readLinuxAutostartEnabled = async (options = {}) => {
 export const setLinuxAutostartEnabled = async ({
   enabled,
   appName = 'PiChamber',
+  executable,
   backgroundArg,
   env = process.env,
   execPath = process.execPath,
@@ -90,6 +91,7 @@ export const setLinuxAutostartEnabled = async ({
   await fsp.mkdir(directory, { recursive: true });
   const contents = buildLinuxAutostartDesktopEntry({
     appName,
+    executable,
     backgroundArg,
     env,
     execPath,

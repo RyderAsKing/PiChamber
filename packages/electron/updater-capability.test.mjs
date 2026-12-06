@@ -89,3 +89,17 @@ test('resolves AppImage and package-manager identities', () => {
     readFile: () => 'deb\n',
   }), 'deb');
 });
+
+test('leaves Nix installations to Nix', () => {
+  assert.equal(resolveLinuxPackageType({
+    platform: 'linux',
+    packaged: true,
+    appImagePath: '',
+    resourcesPath: '/nix/store/abc-pichamber/opt/PiChamber/resources',
+    readFile: () => 'nix\n',
+  }), 'nix');
+  assert.throws(
+    () => assertUpdaterCapability({ platform: 'linux', packaged: true, packageType: 'nix' }),
+    /installed with Nix.*Update it through Nix/,
+  );
+});

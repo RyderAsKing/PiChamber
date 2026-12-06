@@ -1197,6 +1197,9 @@ const currentLinuxPackageType = () => resolveLinuxPackageType({
   appImagePath: process.env.APPIMAGE,
   resourcesPath: resourceRoot(),
 });
+// Nix store paths change with every upgrade and are removed by garbage
+// collection, so a Nix install autostarts the `pichamber` command on PATH.
+const linuxAutostartExecutable = () => currentLinuxPackageType() === 'nix' ? 'pichamber' : undefined;
 const resolveWebDistDir = () => path.join(resourceRoot(), 'web-dist');
 const shouldUsePackagedUi = () => {
   if (process.env.PICHAMBER_ELECTRON_LOAD_SERVER_UI === '1') return false;
@@ -3805,6 +3808,7 @@ const handleInvoke = async (browserWindow, command, args = {}, senderContext) =>
         return setLinuxAutostartEnabled({
           enabled,
           appName: app.getName(),
+          executable: linuxAutostartExecutable(),
           backgroundArg: BACKGROUND_START_ARG,
         });
       }
@@ -5458,6 +5462,7 @@ app.whenReady().then(async () => {
         await setLinuxAutostartEnabled({
           enabled: true,
           appName: app.getName(),
+          executable: linuxAutostartExecutable(),
           backgroundArg: BACKGROUND_START_ARG,
         });
       }
