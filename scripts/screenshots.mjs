@@ -4,7 +4,7 @@
 // scripts/profile-browser.mjs. See "Screenshots" in CLAUDE.md for setup.
 import { execFileSync, spawn } from 'node:child_process';
 import { existsSync, readdirSync } from 'node:fs';
-import { mkdir, rm, utimes, writeFile, mkdtemp } from 'node:fs/promises';
+import { appendFile, mkdir, rm, utimes, writeFile, mkdtemp } from 'node:fs/promises';
 import { createServer as createHttpServer, request as httpRequest } from 'node:http';
 import { createServer } from 'node:net';
 import { homedir, tmpdir } from 'node:os';
@@ -225,6 +225,13 @@ const MATH_REPLY = [
   '',
   'So for a 3-4-5 triangle, \\(3^2 + 4^2 = 9 + 16 = 25 = 5^2\\).',
 ].join('\n');
+// A reply holding a raw U+2028, as text pasted from Mail carries it, and a
+// transcript whose last entry is cut off (#309).
+const SEPARATOR_SESSION_ID = '0193f6a0-5b1e-7c2d-9e3f-4a5b6c7d8ebd';
+const SEPARATOR_SESSION_PATH = `/?session=${SEPARATOR_SESSION_ID}`;
+const SEPARATOR_REPLY = 'The reply ends with their signature:';
+const DAMAGED_SESSION_ID = '0193f6a0-5b1e-7c2d-9e3f-4a5b6c7d8ebe';
+const DAMAGED_SESSION_PATH = `/?session=${DAMAGED_SESSION_ID}`;
 const LINKS_OUTSIDE_LABEL = 'Baked model';
 // Clicks a link in the reply once, then settles when `doneCheck` holds or,
 // for a build whose links do nothing (the before capture), 2.5 s later.
@@ -1580,6 +1587,17 @@ const PAGES = {
     readyText: [AGENTS_REPLY, 'Sub-agent chain'],
     settledScript: `document.querySelectorAll('[data-plugin-artifact="subagents"] button[aria-label*=": Done"]').length === 2`,
   },
+  'session-line-separator': {
+    // A reply with a raw U+2028 inside its text opens like any other.
+    path: SEPARATOR_SESSION_PATH,
+    readyText: [SEPARATOR_REPLY],
+  },
+  'session-unreadable': {
+    // A transcript whose last entry is cut off: the chat says its file could
+    // not be read and the session keeps its row.
+    path: DAMAGED_SESSION_PATH,
+    readyText: ['Session file could not be read'],
+  },
   'chat-file-link': {
     // A reply's file:// link to a file in the project, clicked: the Files
     // panel opens it (the icon previews as an image); on a phone a toast says
@@ -2828,6 +2846,29 @@ const writeMathSession = async (home, repo) => {
   ]);
 };
 
+const writeTranscriptReadSessions = async (home, repo) => {
+  const reply = (text) => ({
+    role: 'assistant',
+    content: [{ type: 'text', text }],
+    api: 'anthropic-messages', provider: 'demo', model: 'demo-model', stopReason: 'stop',
+    usage: { input: 700, output: 40, cacheRead: 0, cacheWrite: 0, totalTokens: 740, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+  });
+  // JSON.stringify leaves U+2028 unescaped, so the file holds it raw.
+  await writeSessionFile(home, repo, SEPARATOR_SESSION_ID, Date.parse('2026-10-19T14:30:00.000Z'), [
+    { role: 'user', content: 'What did the recruiter say?' },
+    reply(`${SEPARATOR_REPLY}\n\n> Best Regards,\u2028Recruitment Team`),
+  ]);
+  const start = Date.parse('2026-10-19T14:00:00.000Z');
+  await writeSessionFile(home, repo, DAMAGED_SESSION_ID, start, [
+    { role: 'user', content: 'Summarize the outage notes.' },
+    reply('The outage came from an expired certificate.'),
+  ]);
+  const file = join(home, '.pi', 'agent', 'sessions', encodePiSessionCwd(repo), `${new Date(start).toISOString().replace(/[:.]/g, '-')}_${DAMAGED_SESSION_ID}.jsonl`);
+  await appendFile(file, '{"type":"message","id":"cut');
+  const end = new Date(start + 2000);
+  await utimes(file, end, end);
+};
+
 const seed = async (dir) => {
   const root = resolve(dir);
   const repo = join(root, 'repo');
@@ -2944,6 +2985,7 @@ const seed = async (dir) => {
   await writePluginSessions(home, data, repo);
   await writeFileLinkSession(home, repo);
   await writeMathSession(home, repo);
+  await writeTranscriptReadSessions(home, repo);
   await writeShelfSessions(home, data, (name) => (name === 'repo' ? repo : join(folders, name)));
   // Folders for the Add folder dialog to list; home holds nothing else visible.
   for (const name of ['api-gateway', 'design-notes', 'sandbox']) {
