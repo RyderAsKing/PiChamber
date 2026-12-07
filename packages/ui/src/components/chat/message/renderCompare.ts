@@ -325,6 +325,12 @@ export const areRelevantTurnGroupingContextsEqual = (
   if (left.isWorking !== right.isWorking) return false;
   if (left.hasTools !== right.hasTools) return false;
   if (left.hasReasoning !== right.hasReasoning) return false;
+  if ((left.revealedParts?.length ?? 0) !== (right.revealedParts?.length ?? 0)) return false;
+  const rightRevealed = right.revealedParts;
+  if (left.revealedParts && rightRevealed
+    && left.revealedParts.some((part, index) => part !== rightRevealed[index])) {
+    return false;
+  }
   if (left.userMessageCreatedAt !== right.userMessageCreatedAt) return false;
   if (left.userMessageVariant !== right.userMessageVariant) return false;
 

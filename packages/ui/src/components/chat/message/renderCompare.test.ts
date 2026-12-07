@@ -113,6 +113,17 @@ describe('assistant render-relevance for the response-only body', () => {
     expect(areRelevantTurnGroupingContextsEqual(before, after, 'a1', false)).toBe(true);
   });
 
+  test('revealed membership changes invalidate the response', () => {
+    const partA = { id: 'p-a', type: 'text' } as unknown as Part;
+    const partB = { id: 'p-b', type: 'text' } as unknown as Part;
+    const before = context([], { revealedParts: [partA] });
+    const after = context([], { revealedParts: [partB] });
+    expect(areRelevantTurnGroupingContextsEqual(before, after, 'a1', false)).toBe(false);
+
+    const same = context([], { revealedParts: [partA] });
+    expect(areRelevantTurnGroupingContextsEqual(before, same, 'a1', false)).toBe(true);
+  });
+
   test('live working state and turn membership changes always invalidate', () => {
     const idle = context([]);
     const working = context([], { isWorking: true });
