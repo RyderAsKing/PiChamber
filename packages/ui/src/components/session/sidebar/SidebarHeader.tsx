@@ -73,7 +73,7 @@ export function SidebarHeader(props: Props): React.ReactNode {
 
   const folderFilterTriggerLabel = activeFolderLabel ? `Filter by folder: ${activeFolderLabel}` : "Filter by folder";
   const folderMenuContent = showFolderFilter && folderFilter ? (
-    <DropdownMenuContent align={mobileVariant ? 'start' : 'end'} className="min-w-[180px]">
+    <DropdownMenuContent align="end" className="min-w-[180px]">
       {folderFilter.options.map((option) => (
         <DropdownMenuItem key={option.id} onSelect={() => folderFilter.onSelect(option.id)}>
           <span className="truncate">{option.label}</span>
@@ -203,7 +203,7 @@ export function SidebarHeader(props: Props): React.ReactNode {
                 {updateButton}
               </>
             ) : null}
-            {showFolderFilter && !mobileVariant ? (
+            {showFolderFilter ? (
               <DropdownMenu open={folderMenuOpen} onOpenChange={setFolderMenuOpen}>
                 <Tooltip>
                   <TooltipTrigger asChild>
@@ -264,34 +264,8 @@ export function SidebarHeader(props: Props): React.ReactNode {
           </div>
         </div>
 
-        {showFolderFilter && mobileVariant ? (
-          // The phone drawer has no room for a fifth header button beside its title,
-          // so the filter gets its own row: a chip that opens the same menu. All folders
-          // in that menu clears it; a second close mark would sit under the drawer's own.
-          <div className="flex min-w-0 px-1 pb-2">
-            <DropdownMenu open={folderMenuOpen} onOpenChange={setFolderMenuOpen}>
-              <DropdownMenuTrigger asChild>
-                <button
-                  type="button"
-                  aria-label={folderFilterTriggerLabel}
-                  className={cn(
-                    'flex h-8 min-w-0 items-center gap-1 rounded-md pl-2.5 pr-1.5 typography-ui-label focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/50',
-                    activeFolderLabel
-                      ? 'bg-interactive-selection text-interactive-selection-foreground'
-                      : 'text-muted-foreground hover:bg-interactive-hover hover:text-foreground',
-                  )}
-                >
-                  <span className="truncate">{activeFolderLabel ?? "All folders"}</span>
-                  <Icon name="arrow-down-s" className="size-4 shrink-0 opacity-70" />
-                </button>
-              </DropdownMenuTrigger>
-              {folderMenuContent}
-            </DropdownMenu>
-          </div>
-        ) : null}
-
-        {activeFolderLabel && folderFilter && !mobileVariant ? (
-          <div className="flex min-w-0 px-1 pb-1">
+        {activeFolderLabel && folderFilter ? (
+          <div className={cn('flex min-w-0 px-1', mobileVariant ? 'pb-2' : 'pb-1')}>
             <button
               type="button"
               onClick={() => folderFilter.onSelect(FOLDER_FILTER_ALL)}

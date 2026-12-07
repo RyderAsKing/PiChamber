@@ -29,7 +29,6 @@ const render = (folderFilter: SidebarHeaderFolderFilter | null, mobileVariant = 
     onToggleSelectionMode: noop,
     folderFilter,
     mobileVariant,
-    onClose: noop,
   })),
 );
 
@@ -58,16 +57,11 @@ describe('sidebar header folder filter', () => {
     expect(markup).not.toContain('Filter by folder');
   });
 
-  test('gives the filter its own row in the phone drawer, after the title', () => {
+  test('puts the filter in the phone header too, with the same clearing pill', () => {
     const markup = render({ options, selected: 'beta', onSelect: noop }, true);
-    expect(markup.indexOf('>Sessions<')).toBeGreaterThan(-1);
-    expect(markup.indexOf('Filter by folder: Beta')).toBeGreaterThan(markup.indexOf('Search sessions'));
-    expect(markup).not.toContain('Clear folder filter');
-  });
-
-  test('labels the phone chip All folders while every folder shows', () => {
-    const markup = render({ options, selected: FOLDER_FILTER_ALL, onSelect: noop }, true);
-    expect(markup).toContain('>All folders<');
-    expect(markup).not.toContain('Clear folder filter');
+    expect(markup).toContain('>Sessions<');
+    expect(markup.indexOf('Filter by folder: Beta')).toBeLessThan(markup.indexOf('Search sessions'));
+    expect(markup).toContain('aria-label="Clear folder filter: Beta"');
+    expect(markup).not.toContain('Close sessions');
   });
 });
