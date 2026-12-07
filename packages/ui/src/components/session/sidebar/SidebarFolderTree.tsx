@@ -16,8 +16,11 @@ import { formatPathForDisplay } from '@/lib/utils';
 import { useProjectsStore } from '@/stores/useProjectsStore';
 import type { MainTab } from '@/stores/useUIStore';
 import type { SessionGroup, SessionNode, ProjectSection } from './types';
-import { ProjectHeaderIdentity, ProjectHeaderChevron, SortableProjectItem, type SortableDragHandleProps } from './sortableItems';
+import { ProjectHeaderIdentity, ProjectHeaderChevron, SortableProjectItem, folderActionButtonClassName, folderActionHiddenClassName, type SortableDragHandleProps } from './sortableItems';
 import { SidebarSectionHeading, SidebarSessionLikeButton } from './sidebarRowChrome';
+import { Tooltip, TooltipTrigger, TooltipContent } from '@/components/ui/tooltip';
+import { Icon } from '@/components/icon/Icon';
+import { cn } from '@/lib/utils';
 import { SessionRowVariantContext } from './sessionRowVariant';
 import { getProjectLabel } from './utils';
 import { treeRowGapClassName } from './sessionRowVariant';
@@ -207,6 +210,14 @@ const SidebarFolderTreeComponent: React.FC<SidebarFolderTreeProps> = ({
 
   const remainingHomeCount = allHomeSessions.length - visibleHomeSessions.length;
   const isHomeCollapsed = hasSessionSearchQuery ? false : collapsedProjects.has('__home__');
+  // Touch layouts and hidden directory controls keep the header to its name
+  // and chevron, the same rule folder headers follow.
+  const showHomeHeaderActions = !hideDirectoryControls && !alwaysShowActions;
+  const handleHomeNewSession = React.useCallback(() => {
+    setActiveMainTab('chat');
+    if (mobileVariant) setSessionSwitcherOpen(false);
+    openNewSessionDraft({ selectedProjectId: '__home__' });
+  }, [mobileVariant, openNewSessionDraft, setActiveMainTab, setSessionSwitcherOpen]);
 
   if (sections.length === 0 && !homeSection && !(shelves && archived.length > 0)) {
     return hasSessionSearchQuery ? searchEmptyState : emptyState;
@@ -319,7 +330,7 @@ const SidebarFolderTreeComponent: React.FC<SidebarFolderTreeProps> = ({
 
       {homeSection ? (
         <div>
-          <div data-sidebar-tree-row="" className="relative flex items-center gap-1 py-1.5 px-3 rounded-xl transition-colors hover:bg-interactive-hover">
+          <div data-sidebar-tree-row="" className="group/project relative flex items-center gap-1 py-1.5 px-3 rounded-xl transition-colors hover:bg-interactive-hover">
             <button
               type="button"
               aria-expanded={!isHomeCollapsed}
@@ -332,8 +343,39 @@ const SidebarFolderTreeComponent: React.FC<SidebarFolderTreeProps> = ({
                 projectLabel="No folder"
                 mobileVariant={mobileVariant}
               />
-              <ProjectHeaderChevron isCollapsed={isHomeCollapsed} mobileVariant={mobileVariant} />
+              {/* The left padding reserves the slot the hover action takes, so
+                  the label truncates before it, as in a folder header. */}
+              <ProjectHeaderChevron
+                isCollapsed={isHomeCollapsed}
+                mobileVariant={mobileVariant}
+                className={cn(
+                  'transition-[padding]',
+                  showHomeHeaderActions && 'group-hover/project:pl-14 group-focus-within/project:pl-14',
+                )}
+              />
             </button>
+            {showHomeHeaderActions ? (
+              <div className="absolute right-7 top-1/2 z-10 flex -translate-y-1/2 items-center gap-0.5">
+                <Tooltip>
+                  <TooltipTrigger asChild>
+                    <button
+                      type="button"
+                      onClick={(event) => {
+                        event.stopPropagation();
+                        handleHomeNewSession();
+                      }}
+                      className={cn(folderActionButtonClassName, folderActionHiddenClassName)}
+                      aria-label={"New session"}
+                    >
+                      <Icon name="add" className="size-4" />
+                    </button>
+                  </TooltipTrigger>
+                  <TooltipContent side="bottom" sideOffset={4}>
+                    <p>{"New session"}</p>
+                  </TooltipContent>
+                </Tooltip>
+              </div>
+            ) : null}
           </div>
 
           {!isHomeCollapsed ? (

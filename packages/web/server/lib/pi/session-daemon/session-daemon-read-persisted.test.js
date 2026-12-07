@@ -156,6 +156,48 @@ describe('sessions.readPersisted', () => {
     expect(trustWrites).toEqual([]);
   });
 
+  it('reads a transcript whose text holds raw line and paragraph separators (#309)', async () => {
+    const { root, sessionFile } = await start();
+    // JSON.stringify leaves U+2028/U+2029/U+0085 unescaped, so Pi writes
+    // them raw; only "\n" ends an entry.
+    const text = 'Best Regards,\u2028Team\u2029Signed\u0085Done';
+    await writeFile(sessionFile, line({ type: 'session', version: 3, id: 'read-only-session', cwd: root, timestamp: at(0) })
+      + line({ type: 'message', id: 'u1', parentId: null, timestamp: at(1), message: { role: 'user', content: text, timestamp: Date.parse(at(1)) } }));
+
+    const response = await client.request('sessions.readPersisted', { sessionId: 'read-only-session', directory: root });
+
+    expect(response.kind).toBe('response');
+    expect(response.result.messages.map((item) => item.message.id)).toEqual(['u1']);
+  });
+
+  it('reports a transcript that cannot be parsed as malformed, not as a missing session', async () => {
+    const { root, sessionFile } = await start();
+    await writeFile(sessionFile, `${line({ type: 'session', version: 3, id: 'read-only-session', cwd: root, timestamp: at(0) })}not-json\n`);
+
+    const response = await client.request('sessions.readPersisted', { sessionId: 'read-only-session', directory: root });
+
+    // INVALID_SESSION tells clients the session was deleted.
+    expect(response.kind).toBe('error');
+    expect(response.error.code).toBe('MALFORMED_SESSION_JSONL');
+  });
+
+  it('opens a damaged transcript as malformed but still deletes it', async () => {
+    const { root, sessionFile } = await start();
+    await writeFile(sessionFile, `${line({ type: 'session', version: 3, id: 'read-only-session', cwd: root, timestamp: at(0) })}not-json\n`);
+
+    const opened = await client.request('sessions.open', { sessionId: 'read-only-session', directory: root });
+    expect(opened.kind).toBe('error');
+    expect(opened.error.code).toBe('MALFORMED_SESSION_JSONL');
+
+    // A failed request closes its connection.
+    client = connect(endpointFor(root));
+    await client.authenticate();
+    // Deletion needs only the header to know the file is this session's.
+    const deleted = await client.request('sessions.delete', { sessionId: 'read-only-session', directory: root });
+    expect(deleted.kind).toBe('response');
+    await expect(readFile(sessionFile, 'utf8')).rejects.toMatchObject({ code: 'ENOENT' });
+  });
+
   it('answers INVALID_SESSION for an unknown session', async () => {
     const { root } = await start();
 

@@ -55,6 +55,8 @@ type RenderOptions = {
   collapsed?: string[];
   searching?: boolean;
   archivedShelfItems?: ThreadsListItem[];
+  alwaysShowActions?: boolean;
+  hideDirectoryControls?: boolean;
 };
 
 // A folder row as SessionNodeItem sees it: the shelf its menu acts on, read
@@ -64,7 +66,7 @@ const FolderRow: React.FC<{ id: string; projectId: string }> = ({ id, projectId 
   return React.createElement('span', { 'data-session-id': id, 'data-project-id': projectId, 'data-row-shelf': shelfSection });
 };
 
-const render = ({ viewMode, sections, selected = null, homeSection = home, collapsed = [], searching = false, archivedShelfItems }: RenderOptions): string => {
+const render = ({ viewMode, sections, selected = null, homeSection = home, collapsed = [], searching = false, archivedShelfItems, alwaysShowActions = false, hideDirectoryControls = false }: RenderOptions): string => {
   const workspace = viewMode === undefined || viewMode === 'workspace';
   return renderToStaticMarkup(
     React.createElement(TooltipProvider, null, React.createElement(SidebarProjectsList, {
@@ -99,10 +101,10 @@ const render = ({ viewMode, sections, selected = null, homeSection = home, colla
       setGroupOrderByProject: noop,
       homeDirectory: '/home/tester',
       collapsedProjects: new Set(collapsed),
-      hideDirectoryControls: false,
+      hideDirectoryControls,
       projectRepoStatus: new Map(),
       mobileVariant: false,
-      alwaysShowActions: false,
+      alwaysShowActions,
       toggleProject: noop,
       setActiveProjectIdOnly: noop,
       setActiveMainTab: noop,
@@ -149,9 +151,19 @@ describe('sidebar view modes over one dataset', () => {
     expect(sessionIds(render({ viewMode: 'timeline', sections, selected: beta }))).toHaveLength(4);
   });
 
+  test('by folder gives the No folder header the New session action of a folder header', () => {
+    const markup = render({ viewMode: 'folder', sections: [alpha] });
+    const homeMarkup = markup.slice(markup.indexOf('No folder'), markup.indexOf('Add folder'));
+    expect(homeMarkup).toContain('aria-label="New session"');
+
+    // Touch layouts have no hover, so the header keeps only its name and chevron.
+    const touch = render({ viewMode: 'folder', sections: [alpha], alwaysShowActions: true });
+    const touchHomeMarkup = touch.slice(touch.indexOf('No folder'), touch.indexOf('Add folder'));
+    expect(touchHomeMarkup).not.toContain('aria-label="New session"');
+  });
+
   test('by folder nests each session under its own folder, in folder order', () => {
     const markup = render({ viewMode: 'folder', sections: [beta, alpha] });
-
     expect(markup.indexOf('Beta')).toBeLessThan(markup.indexOf('Alpha'));
     expect(markup.indexOf('Alpha')).toBeLessThan(markup.indexOf('No folder'));
     expect(markup).toContain('data-group-key="alpha:alpha-root"');

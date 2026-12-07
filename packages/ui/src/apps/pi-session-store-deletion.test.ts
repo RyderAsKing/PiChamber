@@ -678,6 +678,28 @@ describe('session deletion propagation', () => {
     });
   });
 
+  test('a transcript that cannot be read keeps its row and shows a load error (#309)', async () => {
+    await withStore({
+      listSessions: async () => ({ sessions: [listItem('broken', '/repo-a'), listItem('other', '/repo-a')] }),
+      getSession: async (id: string) => {
+        if (id === 'broken') throw new PiRequestError('MALFORMED_SESSION_JSONL', 'unreadable', 503);
+        return detail(id, '/repo-a');
+      },
+    }, async (store) => {
+      seed(store, { sessions: ['broken', 'other'], selectedSessionId: 'other' });
+
+      await store.open('/repo-a', 'broken');
+
+      expect(store.isDeleted('broken')).toBe(false);
+      expect(store.getState().catalog.byId.has('broken')).toBe(true);
+      expect(store.getState().selectedSessionId).toBe('broken');
+      expect(store.getState().sessionLoadErrorById.get('broken')?.code).toBe('MALFORMED_SESSION_JSONL');
+      // One unreadable transcript is not a connection failure.
+      expect(store.getState().connection).toBe('ready');
+      expect(store.getState().error).toBeNull();
+    });
+  });
+
   test('bootstrap INVALID_SESSION replays buffered live events for survivors in order', async () => {
     await withStore({
       getSession: async (id: string) => detail(id, '/repo-a'),

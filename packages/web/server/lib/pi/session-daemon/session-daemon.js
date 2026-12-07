@@ -1,10 +1,9 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { createServer } from 'node:net';
 import { chmod, link, mkdir, lstat, readFile, readdir, rename, rm, stat, writeFile } from 'node:fs/promises';
-import { createReadStream, existsSync, readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { fileURLToPath } from 'node:url';
-import { createInterface } from 'node:readline';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { hasTrustRequiringProjectResources } from '@earendil-works/pi-coding-agent';
 import { StringDecoder } from 'node:string_decoder';
@@ -71,6 +70,7 @@ import {
   getPiSessionDirectory,
   createPiSessionJsonlListCache,
   listPiSessionJsonlDirectory,
+  readPiSessionJsonlHeader,
   validatePiSessionJsonlDirectory,
   validatePiSessionJsonlFile,
 } from './session-jsonl.js';
@@ -1896,12 +1896,37 @@ export function createSessionDaemon({
     if (cwd) candidateDirs.add(cwd);
     for (const d of knownDirectories) candidateDirs.add(d);
 
+    // A transcript that holds this id but cannot be read is not a missing
+    // session. The first such failure is reported in place of
+    // `INVALID_SESSION`, which clients take as a deletion. A file that is
+    // gone by the time it is read is missing, not unreadable. Each failed
+    // path is read once per lookup.
+    // Deletion only needs the header to prove the file is this session's,
+    // so a transcript with a damaged entry can still be deleted.
+    let transcriptError;
+    const failedTranscripts = new Set();
+    const validateTranscript = async (path) => {
+      if (failedTranscripts.has(path)) return false;
+      try {
+        if (allowRemovedDirectory) {
+          if ((await readPiSessionJsonlHeader(path)).id !== sessionId) return false;
+        } else {
+          await validatePiSessionJsonlFile(path);
+        }
+        return true;
+      } catch (error) {
+        failedTranscripts.add(path);
+        if (existsSync(path)) transcriptError ??= error;
+        return false;
+      }
+    };
+
     const findInDirectory = async (directory) => {
       try {
         const sessions = await listSessions({ cwd: directory, agentDir });
         const target = Array.isArray(sessions) ? sessions.find((session) => session?.id === sessionId) : undefined;
         if (target && typeof target.path === 'string' && target.path.length > 0) {
-          await validatePiSessionJsonlFile(target.path);
+          if (!(await validateTranscript(target.path))) return undefined;
           return { target, directory };
         }
       } catch {
@@ -1924,8 +1949,7 @@ export function createSessionDaemon({
     // fall through to the bounded header scans below.
     try {
       const named = await findPiSessionJsonlById({ sessionId, agentDir });
-      if (named?.path && named.cwd) {
-        await validatePiSessionJsonlFile(named.path);
+      if (named?.path && named.cwd && await validateTranscript(named.path)) {
         // `resolveDirectory` records an existing folder as known; a removed
         // one is never added.
         const directory = await resolve(named.cwd);
@@ -1952,24 +1976,11 @@ export function createSessionDaemon({
         for (const file of files) {
           if (!file.name.endsWith('.jsonl')) continue;
           const fullPath = join(dirPath, file.name);
+          if (failedTranscripts.has(fullPath)) continue;
           try {
-            const input = createReadStream(fullPath, { encoding: 'utf8' });
-            const lines = createInterface({ input, crlfDelay: Infinity });
-            let sessionCwd = null;
-            let fileId = null;
-            for await (const line of lines) {
-              if (!line.trim()) continue;
-              const header = JSON.parse(line);
-              if (header?.type === 'session' && typeof header.id === 'string') {
-                fileId = header.id;
-                sessionCwd = header.cwd;
-              }
-              break;
-            }
-            lines.close();
-            if (fileId === sessionId && sessionCwd) {
-              await validatePiSessionJsonlFile(fullPath);
-              const validated = await resolve(sessionCwd);
+            const header = await readPiSessionJsonlHeader(fullPath);
+            if (header.id === sessionId && header.cwd && await validateTranscript(fullPath)) {
+              const validated = await resolve(header.cwd);
               return { target: { id: sessionId, path: fullPath }, directory: validated };
             }
           } catch {}
@@ -1977,6 +1988,12 @@ export function createSessionDaemon({
       }
     } catch {}
 
+    if (transcriptError) {
+      throw new SessionDaemonProtocolError(
+        transcriptError.code === 'SESSION_JSONL_UNREADABLE' ? 'SESSION_JSONL_UNREADABLE' : 'MALFORMED_SESSION_JSONL',
+        'The Pi session transcript could not be read.',
+      );
+    }
     throw new SessionDaemonProtocolError('INVALID_SESSION', 'The Pi session does not exist.');
   };
 

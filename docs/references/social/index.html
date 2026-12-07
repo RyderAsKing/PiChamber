@@ -1,0 +1,142 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>PiChamber social preview</title>
+<!--
+  GitHub social preview source (1280x640). Pick a layout with ?v=devices, ?v=type or ?v=stage.
+  Render instructions are in README.md next to this file.
+  Colors come from packages/ui/src/lib/theme/themes/pichamber-dark.json.
+  Screenshots are real product captures from docs/references/readme/.
+-->
+<style>
+  :root {
+    --bg: #0f0f12;
+    --bg-muted: #0b0b0e;
+    --elevated: #18181d;
+    --border: #29292f;
+    --fg: #dcdce0;
+    --fg-strong: #f4f4f6;
+    --fg-muted: #aaaab4;
+    --accent: #818cf8;
+    --accent-soft: #a5b4fc;
+    --sans: "Segoe UI Variable Display", "Segoe UI", -apple-system, BlinkMacSystemFont, "Helvetica Neue", Arial, sans-serif;
+    --mono: "Cascadia Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body { width: 1280px; height: 640px; overflow: hidden; background: var(--bg); }
+  body { font-family: var(--sans); color: var(--fg); -webkit-font-smoothing: antialiased; }
+
+  .card {
+    position: relative; width: 1280px; height: 640px; overflow: hidden;
+    background:
+      radial-gradient(900px 520px at 78% 18%, rgba(129, 140, 248, 0.16), transparent 62%),
+      radial-gradient(700px 420px at 8% 100%, rgba(129, 140, 248, 0.07), transparent 70%),
+      var(--bg);
+  }
+  /* faint dot field, like the product's empty workspace */
+  .card::before {
+    content: ""; position: absolute; inset: 0;
+    background-image: radial-gradient(rgba(255, 255, 255, 0.07) 1px, transparent 1.4px);
+    background-size: 22px 22px;
+    -webkit-mask-image: radial-gradient(ellipse 75% 80% at 60% 40%, #000 20%, transparent 75%);
+    mask-image: radial-gradient(ellipse 75% 80% at 60% 40%, #000 20%, transparent 75%);
+  }
+  .card > * { position: absolute; }
+
+  /* Crops of multi-device.webp (1600x900). --s is the scale. */
+  .crop {
+    overflow: hidden;
+    width: calc(var(--w) * var(--s) * 1px);
+    height: calc(var(--h) * var(--s) * 1px);
+    border-radius: calc(var(--r) * var(--s) * 1px);
+    box-shadow:
+      0 0 0 1px rgba(255, 255, 255, 0.09),
+      0 30px 70px rgba(0, 0, 0, 0.6),
+      0 10px 24px rgba(0, 0, 0, 0.45);
+    background: var(--bg);
+  }
+  .crop img {
+    position: absolute; display: block;
+    width: calc(1600 * var(--s) * 1px); height: auto;
+    left: calc(var(--x) * var(--s) * -1px);
+    top: calc(var(--y) * var(--s) * -1px);
+  }
+  .crop { position: absolute; }
+  .desktop { --x: 52; --y: 143; --w: 1096; --h: 615; --r: 11; }
+  .phone   { --x: 1205; --y: 77; --w: 343; --h: 745; --r: 44; }
+
+  .brand { display: flex; align-items: center; gap: 22px; }
+  .brand svg { flex: none; }
+  .name { font-weight: 650; letter-spacing: -0.035em; color: var(--fg-strong); line-height: 1; }
+  .lead { font-weight: 600; letter-spacing: -0.02em; color: var(--fg-strong); line-height: 1.14; }
+  .sub  { font-weight: 450; letter-spacing: -0.01em; color: var(--fg-muted); line-height: 1.3; }
+  .repo { font-family: var(--mono); color: var(--fg-muted); font-size: 21px; letter-spacing: 0; display: flex; align-items: center; gap: 10px; }
+  .repo svg { opacity: .85; }
+
+  .variant { display: none; }
+  body[data-v="devices"] .v-devices,
+  body[data-v="type"] .v-type,
+  body[data-v="stage"] .v-stage { display: block; }
+</style>
+</head>
+<body data-v="type">
+
+<svg width="0" height="0" style="position:absolute">
+  <defs>
+    <symbol id="logo" viewBox="0 0 100 100">
+      <path d="M50 3 91 27 50 51 9 27Z" fill="#fff" fill-opacity=".08"/>
+      <path d="M9 27 50 51V97L9 73Z" fill="#fff" fill-opacity=".15"/>
+      <path d="M50 51 91 27V73L50 97Z" fill="#fff" fill-opacity=".24"/>
+      <path d="M50 3 91 27V73L50 97 9 73V27Z" fill="none" stroke="#fff" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>
+      <path d="M28 31H72 M38 31V68 M62 31V55C62 64 67 68 75 68" fill="none" stroke="#fff" stroke-width="6" stroke-linecap="round" stroke-linejoin="round"/>
+    </symbol>
+    <symbol id="gh" viewBox="0 0 16 16">
+      <path fill="currentColor" d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/>
+    </symbol>
+  </defs>
+</svg>
+
+<!-- Variant "devices": text left, desktop and phone on the right, bleeding off the edge. -->
+<div class="card variant v-devices">
+  <div class="crop desktop" style="--s:.74; left:648px; top:176px;"><img src="../readme/multi-device.webp" alt=""></div>
+  <div class="crop phone" style="--s:.62; left:1034px; top:118px;"><img src="../readme/multi-device.webp" alt=""></div>
+
+  <div style="left:88px; top:96px; width:500px;">
+    <div class="brand"><svg width="76" height="76"><use href="#logo"/></svg><div class="name" style="font-size:76px;">PiChamber</div></div>
+    <div class="lead" style="font-size:44px; margin-top:48px;">The same Pi session<br>on desktop, browser,<br>and phone.</div>
+    <div class="sub" style="font-size:28px; margin-top:22px; width:440px;">Extensions, skills, and credentials stay on your machine.</div>
+  </div>
+  <div class="repo" style="left:88px; bottom:64px;"><svg width="22" height="22"><use href="#gh"/></svg>github.com/RyderAsKing/PiChamber</div>
+</div>
+
+<!-- Variant "type": centered type, screenshots faded in underneath. -->
+<div class="card variant v-type">
+  <div style="left:0; right:0; top:0; bottom:0; opacity:.34; -webkit-mask-image: linear-gradient(180deg, transparent 72%, #000 100%); mask-image: linear-gradient(180deg, transparent 72%, #000 100%);">
+    <div class="crop desktop" style="--s:.86; left:150px; top:470px;"><img src="../readme/multi-device.webp" alt=""></div>
+    <div class="crop phone" style="--s:.74; left:880px; top:450px;"><img src="../readme/multi-device.webp" alt=""></div>
+  </div>
+  <div style="left:0; right:0; top:64px; text-align:center;">
+    <svg width="112" height="112"><use href="#logo"/></svg>
+    <div class="name" style="font-size:112px; margin-top:22px;">PiChamber</div>
+    <div class="lead" style="font-size:42px; margin:34px auto 0; width:1040px;">The same Pi session on desktop, browser, and phone.</div>
+    <div class="sub" style="font-size:30px; margin-top:16px;">Extensions, skills, and credentials stay on your machine.</div>
+  </div>
+</div>
+
+<!-- Variant "stage": brand and line on top, product rising from the bottom edge. -->
+<div class="card variant v-stage">
+  <div style="left:0; right:0; top:62px; text-align:center;">
+    <div class="brand" style="justify-content:center;"><svg width="76" height="76"><use href="#logo"/></svg><div class="name" style="font-size:76px;">PiChamber</div></div>
+    <div class="lead" style="font-size:40px; margin-top:26px;">The same Pi session on desktop, browser, and phone.</div>
+  </div>
+  <div class="crop desktop" style="--s:.80; left:200px; top:300px;"><img src="../readme/multi-device.webp" alt=""></div>
+  <div class="crop phone" style="--s:.62; left:850px; top:272px;"><img src="../readme/multi-device.webp" alt=""></div>
+</div>
+
+<script>
+  const v = new URLSearchParams(location.search).get('v');
+  if (v) document.body.dataset.v = v;
+</script>
+</body>
+</html>

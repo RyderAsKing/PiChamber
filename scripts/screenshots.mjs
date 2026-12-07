@@ -4,7 +4,7 @@
 // scripts/profile-browser.mjs. See "Screenshots" in CLAUDE.md for setup.
 import { execFileSync, spawn } from 'node:child_process';
 import { existsSync, readdirSync } from 'node:fs';
-import { mkdir, rm, utimes, writeFile, mkdtemp } from 'node:fs/promises';
+import { appendFile, mkdir, rm, utimes, writeFile, mkdtemp } from 'node:fs/promises';
 import { createServer as createHttpServer, request as httpRequest } from 'node:http';
 import { createServer } from 'node:net';
 import { homedir, tmpdir } from 'node:os';
@@ -214,6 +214,24 @@ const LINKS_SESSION_ID = '0193f6a0-5b1e-7c2d-9e3f-4a5b6c7d8eba';
 const LINKS_SESSION_PATH = `/?session=${LINKS_SESSION_ID}`;
 const LINKS_REPLY = 'Both exports are done.';
 const LINKS_INSIDE_LABEL = 'Project icon';
+// A reply with \(...\) inline and \[...\] display math, drawn by KaTeX.
+const MATH_SESSION_ID = '0193f6a0-5b1e-7c2d-9e3f-4a5b6c7d8ebb';
+const MATH_SESSION_PATH = `/?session=${MATH_SESSION_ID}`;
+const MATH_INTRO = 'The Pythagorean theorem relates the sides';
+const MATH_REPLY = [
+  `${MATH_INTRO} \\(a\\) and \\(b\\) of a right triangle to its hypotenuse \\(c\\):`,
+  '',
+  '\\[a^2 + b^2 = c^2\\]',
+  '',
+  'So for a 3-4-5 triangle, \\(3^2 + 4^2 = 9 + 16 = 25 = 5^2\\).',
+].join('\n');
+// A reply holding a raw U+2028, as text pasted from Mail carries it, and a
+// transcript whose last entry is cut off (#309).
+const SEPARATOR_SESSION_ID = '0193f6a0-5b1e-7c2d-9e3f-4a5b6c7d8ebd';
+const SEPARATOR_SESSION_PATH = `/?session=${SEPARATOR_SESSION_ID}`;
+const SEPARATOR_REPLY = 'The reply ends with their signature:';
+const DAMAGED_SESSION_ID = '0193f6a0-5b1e-7c2d-9e3f-4a5b6c7d8ebe';
+const DAMAGED_SESSION_PATH = `/?session=${DAMAGED_SESSION_ID}`;
 const LINKS_OUTSIDE_LABEL = 'Baked model';
 // Clicks a link in the reply once, then settles when `doneCheck` holds or,
 // for a build whose links do nothing (the before capture), 2.5 s later.
@@ -1569,6 +1587,17 @@ const PAGES = {
     readyText: [AGENTS_REPLY, 'Sub-agent chain'],
     settledScript: `document.querySelectorAll('[data-plugin-artifact="subagents"] button[aria-label*=": Done"]').length === 2`,
   },
+  'session-line-separator': {
+    // A reply with a raw U+2028 inside its text opens like any other.
+    path: SEPARATOR_SESSION_PATH,
+    readyText: [SEPARATOR_REPLY],
+  },
+  'session-unreadable': {
+    // A transcript whose last entry is cut off: the chat says its file could
+    // not be read and the session keeps its row.
+    path: DAMAGED_SESSION_PATH,
+    readyText: ['Session file could not be read'],
+  },
   'chat-file-link': {
     // A reply's file:// link to a file in the project, clicked: the Files
     // panel opens it (the icon previews as an image); on a phone a toast says
@@ -1587,6 +1616,13 @@ const PAGES = {
     viewports: ['desktop'],
     readyText: [LINKS_REPLY],
     settledScript: clickReplyLinkScript(LINKS_OUTSIDE_LABEL, `document.querySelector('[data-sonner-toast]')`),
+  },
+  'chat-math': {
+    // A settled reply's \(...\) and \[...\] math drawn by KaTeX. A build
+    // that cannot draw it (the before capture) settles once the reply shows.
+    path: MATH_SESSION_PATH,
+    readyText: [MATH_INTRO],
+    settledScript: `document.querySelectorAll('.katex').length >= 5 || document.body.innerText.includes('[object Promise]')`,
   },
   'turn-activity': {
     // A settled turn's one line: its duration and what its tools did, with
@@ -2314,18 +2350,22 @@ const PROJECT_SUBAGENT_EXTENSION = `export default function (pi) {
 // Acme Web's own extension: a model that runs in the daemon and answers from
 // this script, so the pending render_choices capture needs no provider. A
 // message gets the call; its result gets one line back.
+const simplifyPrompt = (text) => text.toLowerCase().replace(/[^a-z0-9 ]/g, '').split(' ').filter(Boolean).join(' ');
+
 const PROJECT_SCRIPTED_MODEL_EXTENSION = `import { fauxProvider, fauxAssistantMessage, fauxToolCall } from '@earendil-works/pi-ai';
 
 const CALL = ${JSON.stringify({ title: CHOICES_TITLE, options: CHOICES_OPTIONS })};
 const CHECKS = ${JSON.stringify(NOTICES_CHECKS)};
 const textOf = (message) => (typeof message.content === 'string'
   ? message.content
-  : (message.content ?? []).map((part) => part.text ?? '').join(''));
+  : (message.content ?? []).map((part) => part.text ?? '').join(''))
+  // Any case, any punctuation: "run the release checks" works too.
+  .toLowerCase().replace(/[^a-z0-9 ]/g, '').split(' ').filter(Boolean).join(' ');
 
 export default function (pi) {
   pi.on('agent_end', async (event, ctx) => {
     const prompt = (event.messages ?? []).find((message) => message.role === 'user');
-    if (!prompt || !textOf(prompt).includes(${JSON.stringify(IDLE_PROMPT)})) return;
+    if (!prompt || !textOf(prompt).includes(${JSON.stringify(simplifyPrompt(IDLE_PROMPT))})) return;
     setTimeout(() => ctx.ui.notify(${JSON.stringify(IDLE_NOTICE)}, 'info'), 1500);
   });
   pi.registerTool({
@@ -2351,14 +2391,14 @@ export default function (pi) {
   const respond = (context) => {
     const last = context.messages.at(-1);
     const userIndex = context.messages.findLastIndex((message) => message.role === 'user');
-    if (userIndex >= 0 && textOf(context.messages[userIndex]).includes(${JSON.stringify(NOTICES_PROMPT)})) {
+    if (userIndex >= 0 && textOf(context.messages[userIndex]).includes(${JSON.stringify(simplifyPrompt(NOTICES_PROMPT))})) {
       const done = context.messages.slice(userIndex).filter((message) => message.role === 'toolResult').length;
       if (done < CHECKS.length) {
         return fauxAssistantMessage([fauxToolCall('run_check', { name: CHECKS[done].name })], { stopReason: 'toolUse' });
       }
       return fauxAssistantMessage('All release checks passed.');
     }
-    if (userIndex >= 0 && textOf(context.messages[userIndex]).includes(${JSON.stringify(IDLE_PROMPT)})) {
+    if (userIndex >= 0 && textOf(context.messages[userIndex]).includes(${JSON.stringify(simplifyPrompt(IDLE_PROMPT))})) {
       return fauxAssistantMessage(${JSON.stringify(IDLE_REPLY)});
     }
     if (last?.role !== 'toolResult') {
@@ -2798,6 +2838,41 @@ const writeFileLinkSession = async (home, repo) => {
   ]);
 };
 
+const writeMathSession = async (home, repo) => {
+  await writeSessionFile(home, repo, MATH_SESSION_ID, Date.parse('2026-10-19T15:00:00.000Z'), [
+    { role: 'user', content: 'What does the Pythagorean theorem say?' },
+    {
+      role: 'assistant',
+      content: [{ type: 'text', text: MATH_REPLY }],
+      api: 'anthropic-messages', provider: 'demo', model: 'demo-model', stopReason: 'stop',
+      usage: { input: 700, output: 80, cacheRead: 0, cacheWrite: 0, totalTokens: 780, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+    },
+  ]);
+};
+
+const writeTranscriptReadSessions = async (home, repo) => {
+  const reply = (text) => ({
+    role: 'assistant',
+    content: [{ type: 'text', text }],
+    api: 'anthropic-messages', provider: 'demo', model: 'demo-model', stopReason: 'stop',
+    usage: { input: 700, output: 40, cacheRead: 0, cacheWrite: 0, totalTokens: 740, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+  });
+  // JSON.stringify leaves U+2028 unescaped, so the file holds it raw.
+  await writeSessionFile(home, repo, SEPARATOR_SESSION_ID, Date.parse('2026-10-19T14:30:00.000Z'), [
+    { role: 'user', content: 'What did the recruiter say?' },
+    reply(`${SEPARATOR_REPLY}\n\n> Best Regards,\u2028Recruitment Team`),
+  ]);
+  const start = Date.parse('2026-10-19T14:00:00.000Z');
+  await writeSessionFile(home, repo, DAMAGED_SESSION_ID, start, [
+    { role: 'user', content: 'Summarize the outage notes.' },
+    reply('The outage came from an expired certificate.'),
+  ]);
+  const file = join(home, '.pi', 'agent', 'sessions', encodePiSessionCwd(repo), `${new Date(start).toISOString().replace(/[:.]/g, '-')}_${DAMAGED_SESSION_ID}.jsonl`);
+  await appendFile(file, '{"type":"message","id":"cut');
+  const end = new Date(start + 2000);
+  await utimes(file, end, end);
+};
+
 const seed = async (dir) => {
   const root = resolve(dir);
   const repo = join(root, 'repo');
@@ -2913,6 +2988,8 @@ const seed = async (dir) => {
   await writeDemoExtension(home);
   await writePluginSessions(home, data, repo);
   await writeFileLinkSession(home, repo);
+  await writeMathSession(home, repo);
+  await writeTranscriptReadSessions(home, repo);
   await writeShelfSessions(home, data, (name) => (name === 'repo' ? repo : join(folders, name)));
   // Folders for the Add folder dialog to list; home holds nothing else visible.
   for (const name of ['api-gateway', 'design-notes', 'sandbox']) {

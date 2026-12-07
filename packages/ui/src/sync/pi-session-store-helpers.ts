@@ -73,13 +73,24 @@ export const isSessionInUseError = (error: unknown): error is PiRequestError =>
 
 /**
  * Refusals that concern one session and say nothing about the connection:
- * another PiChamber instance holds it (`SESSION_IN_USE`), or its project is
- * sandboxed and the sandbox cannot start (`SANDBOX_UNAVAILABLE`). A load that
- * fails this way fails that chat only; the runtime stays connected.
+ * another PiChamber instance holds it (`SESSION_IN_USE`), its project is
+ * sandboxed and the sandbox cannot start (`SANDBOX_UNAVAILABLE`), or its
+ * transcript exists but cannot be read (`MALFORMED_SESSION_JSONL`,
+ * `SESSION_JSONL_UNREADABLE`). A load that fails this way fails that chat
+ * only; the runtime stays connected and the session keeps its row.
  */
 export const isSessionScopedRefusal = (error: unknown): error is PiRequestError =>
   error instanceof PiRequestError
-  && (error.code === 'SESSION_IN_USE' || error.code === 'SANDBOX_UNAVAILABLE');
+  && (
+    error.code === 'SESSION_IN_USE'
+    || error.code === 'SANDBOX_UNAVAILABLE'
+    || isSessionTranscriptError(error)
+  );
+
+/** The session's transcript is on disk but could not be read or parsed. */
+const isSessionTranscriptError = (error: unknown): error is PiRequestError =>
+  error instanceof PiRequestError
+  && (error.code === 'MALFORMED_SESSION_JSONL' || error.code === 'SESSION_JSONL_UNREADABLE');
 
 export const isSessionRuntimeConflictError = (
   error: unknown

@@ -4,6 +4,9 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+- **The No folder header gets a New session button (#313).** In By folder, the No folder header shows the same hover New session action as a folder header, and the draft opens on No folder. Opening a new session while a No folder session is active also keeps No folder, instead of moving to the folder the sidebar has active; a project registered at your home folder still owns those sessions.
+- **Filter the session list by folder (#315).** In Threads, By folder, and Timeline, a Filter by folder button beside Search narrows the whole list to one folder or No folder: pinned, working, recent, snoozed, and archived sessions, and search results. A pill under the toolbar names the active folder and clears the filter, and the choice is remembered per device. The phone sessions drawer drops its close button, which made room for the filter; the drawer still closes from the dimmed area, a swipe, or Escape.
+
 ## [1.1.2-rc.2] - 2026-12-07
 
 Two more fixes on top of 1.1.2-rc.1: Files in a session that does not work in a folder, and the Chat error card after deleting the open session.
