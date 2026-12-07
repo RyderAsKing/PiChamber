@@ -86,17 +86,19 @@ export const SidebarSectionHeading = ({
     <div role="heading" aria-level={3} className={spacing}>
       {/* A shelf heading is a row-sized control, set like a folder header:
           label and count on the left, optional controls beside them, and the
-          open/closed chevron on the right edge. With no trailing control the
-          label button fills the row, so its blank space still toggles; the
-          min height lets mobile touch targets grow the row instead of
-          overflowing it. */}
+          open/closed chevron on the right edge. The label and chevron buttons
+          reach under the row's px-3 inset with negative margins, so clicking
+          the inset toggles the shelf and the text keeps its offset. With no
+          trailing control the label button fills the row, so its blank space
+          still toggles; the min height lets mobile touch targets grow the row
+          instead of overflowing it. */}
       <div className="group/heading flex min-h-7 w-full items-center gap-1.5 rounded-md px-3 typography-ui-label font-medium text-muted-foreground">
         <button
           type="button"
           aria-expanded={expanded}
           onClick={onToggle}
           className={cn(
-            'flex items-center gap-1.5 whitespace-nowrap rounded-md text-left transition-colors hover:text-foreground group-hover/heading:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/50',
+            '-ml-3 flex items-center gap-1.5 whitespace-nowrap rounded-md pl-3 text-left transition-colors hover:text-foreground group-hover/heading:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/50',
             trailing ? 'shrink-0' : 'min-w-0 flex-1 overflow-hidden',
           )}
         >
@@ -109,7 +111,7 @@ export const SidebarSectionHeading = ({
           aria-hidden={true}
           tabIndex={-1}
           onClick={onToggle}
-          className="ml-auto shrink-0"
+          className="-mr-3 ml-auto shrink-0 pr-3"
         >
           <Icon
             name={expanded ? 'arrow-down-s' : 'arrow-right-s'}
