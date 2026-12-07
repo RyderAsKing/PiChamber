@@ -4,8 +4,15 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [1.1.2-rc.3] - 2026-12-08
+
+The third 1.1.2 candidate: a folder filter for the session list, a New session button for No folder, and fixes for math in replies, untracked files in the Git panel on Windows, and sessions that would not open.
+
 - **The No folder header gets a New session button (#313).** In By folder, the No folder header shows the same hover New session action as a folder header, and the draft opens on No folder. Opening a new session while a No folder session is active also keeps No folder, instead of moving to the folder the sidebar has active; a project registered at your home folder still owns those sessions.
 - **Filter the session list by folder (#315).** In Threads, By folder, and Timeline, a Filter by folder button beside Search narrows the whole list to one folder or No folder: pinned, working, recent, snoozed, and archived sessions, and search results. A pill under the toolbar names the active folder and clears the filter, and the choice is remembered per device. The phone sessions drawer drops its close button, which made room for the filter; the drawer still closes from the dimmed area, a swipe, or Escape.
+- **Untracked files show their diff on Windows (#310).** Opening an untracked file in the Git panel showed "Failed to load diff" whenever git printed a warning, such as `LF will be replaced by CRLF` with `core.autocrlf=true`, the default on Windows. The diff now loads, without the warning in it.
+- **Sessions with a line separator character open again (#311).** A transcript holding a raw U+2028, for example from mail text in a tool result, was taken as broken: the session left the sidebar and its chat never opened, although the file was fine. Transcripts are now split on newlines only, as Pi does. A transcript that really cannot be read keeps its row and shows "Session file could not be read" in its chat, and it can still be deleted.
+- **`\(...\)` and `\[...\]` math renders again (#312).** Replies with this math showed `[object Promise]` where each formula should be. Settled replies draw them with KaTeX again, and while a reply streams the math shows as its source. A `\[...\]` inside a sentence is drawn in place, and one inside a code span stays code.
 
 ## [1.1.2-rc.2] - 2026-12-07
 
