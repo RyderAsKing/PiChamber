@@ -73,6 +73,8 @@ describe('pi-session-store-helpers', () => {
     // Session-scoped refusals fail one chat; they are never a connection failure.
     expect(isSessionScopedRefusal(sessionInUse)).toBe(true);
     expect(isSessionScopedRefusal(new PiRequestError('SANDBOX_UNAVAILABLE', 'Sandbox unavailable', 503))).toBe(true);
+    expect(isSessionScopedRefusal(new PiRequestError('MALFORMED_SESSION_JSONL', 'Unreadable', 503))).toBe(true);
+    expect(isSessionScopedRefusal(new PiRequestError('SESSION_JSONL_UNREADABLE', 'Unreadable', 503))).toBe(true);
     expect(isSessionScopedRefusal(new PiRequestError('DAEMON_UNAVAILABLE', 'Down', 503))).toBe(false);
     expect(isSessionScopedRefusal(invalidSession)).toBe(false);
     expect(isSessionScopedRefusal(generic)).toBe(false);

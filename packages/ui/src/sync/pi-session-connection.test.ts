@@ -840,6 +840,41 @@ describe('PiSessionStore runtime-scoped sessions', () => {
     }
   });
 
+  test('a deep-link start to an unreadable transcript fails that chat and keeps its row (#309)', async () => {
+    const stubs = stubDaemons({
+      health: async () => ({
+        state: 'ready',
+        protocolVersion: 1,
+        capabilities: ['events.streamEpoch'],
+        streamEpoch: 'epoch-test-1',
+      }),
+      listSessions: async () => ({
+        sessions: [
+          { session: { id: 'broken', directory: '/repo', createdAt: 1, updatedAt: 1 }, updatedAt: 1 },
+          { session: { id: 'alive', directory: '/repo', createdAt: 1, updatedAt: 1 }, updatedAt: 1 },
+        ],
+        streamEpoch: 'epoch-test-1',
+      }),
+      getSession: async () => {
+        throw new PiRequestError('MALFORMED_SESSION_JSONL', 'The Pi session transcript could not be read.', 503);
+      },
+    });
+    const store = new PiSessionStore();
+    try {
+      await store.start({ directory: '/repo', sessionId: 'broken' });
+      const state = store.getState();
+      expect(state.connection).toBe('ready');
+      expect(state.error).toBeNull();
+      expect(asInternal(store).stream).not.toBeNull();
+      expect(store.isDeleted('broken')).toBe(false);
+      expect(state.selectedSessionId).toBe('broken');
+      expect(state.sessionLoadErrorById.get('broken')?.code).toBe('MALFORMED_SESSION_JSONL');
+    } finally {
+      stubs.restore();
+      store.dispose();
+    }
+  });
+
   test('deep-link start with a directory hydrates the session once', async () => {
     const stubs = stubDaemons({
       health: async () => ({

@@ -545,6 +545,17 @@ describe("send retry safety", () => {
     expect(recordedCalls()).toHaveLength(1)
   })
 
+  test("a session transcript that cannot be read is a definite rejection (#309)", async () => {
+    for (const code of ["MALFORMED_SESSION_JSONL", "SESSION_JSONL_UNREADABLE"]) {
+      installFetchMock(() => jsonResponse({ error: { code } }, { status: 503 }))
+      const error = await new PiService().sendPrompt({ sessionId: "s1", text: "hi", operationId: "op-1" }).catch((caught: unknown) => caught)
+      expect(error).toBeInstanceOf(PiRequestError)
+      expect(error instanceof PiSendUnconfirmedError).toBe(false)
+      expect(error).toMatchObject({ code, status: 503 })
+      expect(recordedCalls()).toHaveLength(1)
+    }
+  })
+
   test("operation payload mismatch stays definite", async () => {
     installFetchMock(() => jsonResponse({ error: { code: "OPERATION_PAYLOAD_MISMATCH" } }, { status: 409 }))
     const client = new PiService()

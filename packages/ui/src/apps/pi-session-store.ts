@@ -3891,10 +3891,10 @@ export class PiSessionStore {
             return;
           }
           if (expected === this.runtimeGeneration && isSessionScopedRefusal(error)) {
-            // Another owner holds this session, or its project's sandbox
-            // cannot start: keep the id selected so the chat surfaces its
-            // load error instead of navigating away, and keep the cluster
-            // stream. Buffered live events for unrelated sessions still apply.
+            // Another owner holds this session, its project's sandbox cannot
+            // start, or its transcript cannot be read: keep the id selected
+            // so the chat surfaces its load error instead of navigating
+            // away, and keep the cluster stream. Buffered live events for unrelated sessions still apply.
             if (buffered.length > 0) this.commitEvents(buffered);
             this.failSessionLoad(sessionId, asError(error));
             return;
@@ -3935,9 +3935,10 @@ export class PiSessionStore {
         return;
       }
       if (isSessionScopedRefusal(error)) {
-        // Another owner holds this session, or its project's sandbox cannot
-        // start: keep the id selected so the chat surfaces its load error
-        // instead of navigating away. Neither is a connection failure.
+        // Another owner holds this session, its project's sandbox cannot
+        // start, or its transcript cannot be read: keep the id selected so
+        // the chat surfaces its load error instead of navigating away. None
+        // is a connection failure.
         this.failSessionLoad(sessionId, asError(error));
         return;
       }

@@ -323,6 +323,9 @@ const isDefiniteSendRejection = (error: unknown): boolean => {
   // The server answers this before any daemon sees the send: the project's
   // sandbox could not start, so nothing was accepted.
   if (status === 503 && error.code === 'SANDBOX_UNAVAILABLE') return true;
+  // The session's transcript could not be read while activating it, so no
+  // runtime existed to accept the send.
+  if (status === 503 && (error.code === 'MALFORMED_SESSION_JSONL' || error.code === 'SESSION_JSONL_UNREADABLE')) return true;
   if (status < 400 || status > 499) return false;
   if (status === 408) return false;
   if (error.code === 'OPERATION_EXPIRED' || error.code === 'STALE_STREAM_EPOCH') return false;
