@@ -986,7 +986,11 @@ const SessionSidebarComponent: React.FC<SessionSidebarProps> = ({
       .filter((project) => (
         getSessionsForProject(project.id).length > 0 || getArchivedSessionsForProject(project.id).length > 0
       ))
-      .map((project) => ({ id: project.id, label: getProjectLabel(project, homeDirectory) })),
+      .map((project) => ({
+        id: project.id,
+        label: getProjectLabel(project, homeDirectory),
+        directory: project.normalizedPath,
+      })),
     persistenceSessions.some(isGlobalSession),
   ), [getArchivedSessionsForProject, getSessionsForProject, homeDirectory, isGlobalSession, persistenceSessions, sortedProjects]);
   const folderFilter = folderFilterEnabled

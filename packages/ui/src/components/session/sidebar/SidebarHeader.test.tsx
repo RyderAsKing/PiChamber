@@ -8,7 +8,7 @@ import { FOLDER_FILTER_ALL, buildFolderFilterOptions } from './sidebarFolderFilt
 const noop = () => {};
 const options = buildFolderFilterOptions([
   { id: 'alpha', label: 'Alpha' },
-  { id: 'beta', label: 'Beta' },
+  { id: 'beta', label: 'Beta', directory: '/work/beta' },
 ], true);
 
 const render = (folderFilter: SidebarHeaderFolderFilter | null, mobileVariant = false): string => renderToStaticMarkup(
@@ -44,6 +44,7 @@ describe('sidebar header folder filter', () => {
     const markup = render({ options, selected: 'beta', onSelect: noop });
     expect(markup).toContain('aria-label="Filter by folder: Beta"');
     expect(markup).toContain('aria-label="Clear folder filter: Beta"');
+    expect(markup).toContain('data-project-icon');
   });
 
   test('has no filter where the view does not mix folders', () => {

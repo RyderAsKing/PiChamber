@@ -17,6 +17,8 @@ const FOLDER_FILTER_STORAGE_KEY = 'oc.sidebar.folderFilter';
 export interface FolderFilterOption {
   id: string;
   label: string;
+  /** The folder's path, for its project icon; All folders and No folder have none. */
+  directory?: string;
 }
 
 export const readFolderFilter = (): string => {

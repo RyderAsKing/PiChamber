@@ -3,7 +3,8 @@ import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip
 import { cn } from '@/lib/utils';
 import { Icon } from "@/components/icon/Icon";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
-import { FOLDER_FILTER_ALL, folderFilterLabel, type FolderFilterOption } from './sidebarFolderFilter';
+import { ProjectIcon } from '@/components/ui/ProjectIcon';
+import { FOLDER_FILTER_ALL, FOLDER_FILTER_HOME, folderFilterLabel, type FolderFilterOption } from './sidebarFolderFilter';
 
 /** The folder filter's state; absent in views that do not mix folders. */
 export type SidebarHeaderFolderFilter = {
@@ -71,11 +72,15 @@ export function SidebarHeader(props: Props): React.ReactNode {
     ? folderFilterLabel(folderFilter.selected, folderFilter.options)
     : null;
 
+  const activeFolderOption = activeFolderLabel && folderFilter
+    ? folderFilter.options.find((option) => option.id === folderFilter.selected) ?? null
+    : null;
   const folderFilterTriggerLabel = activeFolderLabel ? `Filter by folder: ${activeFolderLabel}` : "Filter by folder";
   const folderMenuContent = showFolderFilter && folderFilter ? (
     <DropdownMenuContent align="end" className="min-w-[180px]">
       {folderFilter.options.map((option) => (
-        <DropdownMenuItem key={option.id} onSelect={() => folderFilter.onSelect(option.id)}>
+        <DropdownMenuItem key={option.id} onSelect={() => folderFilter.onSelect(option.id)} className="gap-2">
+          <FolderFilterIcon option={option} />
           <span className="truncate">{option.label}</span>
           {option.id === folderFilter.selected ? (
             <Icon name="check" className="ml-auto size-3.5 shrink-0" />
@@ -272,6 +277,7 @@ export function SidebarHeader(props: Props): React.ReactNode {
               aria-label={`Clear folder filter: ${activeFolderLabel}`}
               className="group/pill flex h-6 min-w-0 items-center gap-1 rounded-md bg-interactive-selection pl-2 pr-1 typography-ui-label text-interactive-selection-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/50"
             >
+              {activeFolderOption ? <FolderFilterIcon option={activeFolderOption} className="size-3.5" /> : null}
               <span className="truncate">{activeFolderLabel}</span>
               <Icon name="close" className="size-3.5 shrink-0 opacity-70 group-hover/pill:opacity-100" />
             </button>
@@ -322,4 +328,15 @@ export function SidebarHeader(props: Props): React.ReactNode {
       </div>
     </div>
   );
+}
+
+/** A folder's project icon; No folder gets the folder outline its rows use, All folders an empty slot. */
+function FolderFilterIcon({ option, className = 'size-4' }: { option: FolderFilterOption; className?: string }) {
+  if (option.directory) {
+    return <ProjectIcon directory={option.directory} label={option.label} className={className} />;
+  }
+  if (option.id === FOLDER_FILTER_HOME) {
+    return <Icon name="folder" className={cn('shrink-0 text-muted-foreground', className)} />;
+  }
+  return <span aria-hidden="true" className={cn('shrink-0', className)} />;
 }
