@@ -2,6 +2,15 @@ import React from 'react';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
 import { cn } from '@/lib/utils';
 import { Icon } from "@/components/icon/Icon";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
+import { FOLDER_FILTER_ALL, folderFilterLabel, type FolderFilterOption } from './sidebarFolderFilter';
+
+/** The folder filter's state; absent in views that do not mix folders. */
+export type SidebarHeaderFolderFilter = {
+  options: readonly FolderFilterOption[];
+  selected: string;
+  onSelect: (id: string) => void;
+};
 
 type Props = {
   hideDirectoryControls: boolean;
@@ -26,6 +35,7 @@ type Props = {
   mobileVariant?: boolean;
   /** Mobile: closes the sessions drawer. */
   onClose?: () => void;
+  folderFilter?: SidebarHeaderFolderFilter | null;
 };
 
 export function SidebarHeader(props: Props): React.ReactNode {
@@ -50,11 +60,33 @@ export function SidebarHeader(props: Props): React.ReactNode {
     onToggleSelectionMode,
     mobileVariant = false,
     onClose,
+    folderFilter = null,
   } = props;
+  const [folderMenuOpen, setFolderMenuOpen] = React.useState(false);
 
   if (hideDirectoryControls) {
     return null;
   }
+
+  // All plus a single folder would offer the same list twice.
+  const showFolderFilter = Boolean(folderFilter && folderFilter.options.length > 2);
+  const activeFolderLabel = folderFilter && folderFilter.selected !== FOLDER_FILTER_ALL
+    ? folderFilterLabel(folderFilter.selected, folderFilter.options)
+    : null;
+
+  const folderFilterTriggerLabel = activeFolderLabel ? `Filter by folder: ${activeFolderLabel}` : "Filter by folder";
+  const folderMenuContent = showFolderFilter && folderFilter ? (
+    <DropdownMenuContent align={mobileVariant ? 'start' : 'end'} className="min-w-[180px]">
+      {folderFilter.options.map((option) => (
+        <DropdownMenuItem key={option.id} onSelect={() => folderFilter.onSelect(option.id)}>
+          <span className="truncate">{option.label}</span>
+          {option.id === folderFilter.selected ? (
+            <Icon name="check" className="ml-auto size-3.5 shrink-0" />
+          ) : null}
+        </DropdownMenuItem>
+      ))}
+    </DropdownMenuContent>
+  ) : null;
 
   const actionClassName = cn(
     headerActionButtonClass,
@@ -174,6 +206,29 @@ export function SidebarHeader(props: Props): React.ReactNode {
                 {updateButton}
               </>
             ) : null}
+            {showFolderFilter && !mobileVariant ? (
+              <DropdownMenu open={folderMenuOpen} onOpenChange={setFolderMenuOpen}>
+                <Tooltip>
+                  <TooltipTrigger asChild>
+                    <DropdownMenuTrigger asChild>
+                      <button
+                        type="button"
+                        className={cn(
+                          actionClassName,
+                          (folderMenuOpen || activeFolderLabel) && 'bg-interactive-hover text-foreground',
+                        )}
+                        aria-label={folderFilterTriggerLabel}
+                      >
+                        <Icon name="filter-3" className={headerActionIconClass} />
+                      </button>
+                    </DropdownMenuTrigger>
+                  </TooltipTrigger>
+                  <TooltipContent side="bottom" sideOffset={4}><p>{"Filter by folder"}</p></TooltipContent>
+                </Tooltip>
+                {folderMenuContent}
+              </DropdownMenu>
+            ) : null}
+
             <Tooltip>
               <TooltipTrigger asChild>
                 <button
@@ -222,6 +277,46 @@ export function SidebarHeader(props: Props): React.ReactNode {
             ) : null}
           </div>
         </div>
+
+        {showFolderFilter && mobileVariant ? (
+          // The phone drawer has no room for a fifth header button beside its title,
+          // so the filter gets its own row: a chip that opens the same menu. All folders
+          // in that menu clears it; a second close mark would sit under the drawer's own.
+          <div className="flex min-w-0 px-1 pb-2">
+            <DropdownMenu open={folderMenuOpen} onOpenChange={setFolderMenuOpen}>
+              <DropdownMenuTrigger asChild>
+                <button
+                  type="button"
+                  aria-label={folderFilterTriggerLabel}
+                  className={cn(
+                    'flex h-8 min-w-0 items-center gap-1 rounded-md pl-2.5 pr-1.5 typography-ui-label focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/50',
+                    activeFolderLabel
+                      ? 'bg-interactive-selection text-interactive-selection-foreground'
+                      : 'text-muted-foreground hover:bg-interactive-hover hover:text-foreground',
+                  )}
+                >
+                  <span className="truncate">{activeFolderLabel ?? "All folders"}</span>
+                  <Icon name="arrow-down-s" className="size-4 shrink-0 opacity-70" />
+                </button>
+              </DropdownMenuTrigger>
+              {folderMenuContent}
+            </DropdownMenu>
+          </div>
+        ) : null}
+
+        {activeFolderLabel && folderFilter && !mobileVariant ? (
+          <div className="flex min-w-0 px-1 pb-1">
+            <button
+              type="button"
+              onClick={() => folderFilter.onSelect(FOLDER_FILTER_ALL)}
+              aria-label={`Clear folder filter: ${activeFolderLabel}`}
+              className="group/pill flex h-6 min-w-0 items-center gap-1 rounded-md bg-interactive-selection pl-2 pr-1 typography-ui-label text-interactive-selection-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/50"
+            >
+              <span className="truncate">{activeFolderLabel}</span>
+              <Icon name="close" className="size-3.5 shrink-0 opacity-70 group-hover/pill:opacity-100" />
+            </button>
+          </div>
+        ) : null}
 
         {isSessionSearchOpen ? (
           <div className={cn(mobileVariant ? 'pb-2' : 'pb-1')}>

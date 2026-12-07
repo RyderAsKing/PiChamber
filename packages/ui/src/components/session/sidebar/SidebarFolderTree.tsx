@@ -436,7 +436,6 @@ const SidebarFolderTreeComponent: React.FC<SidebarFolderTreeProps> = ({
             renderItem={renderShelfItem}
             hasSessionSearchQuery={hasSessionSearchQuery}
             mobileVariant={mobileVariant}
-            archivedFolderFilter
             className="mt-auto pt-1"
           />
         </SessionRowVariantContext.Provider>

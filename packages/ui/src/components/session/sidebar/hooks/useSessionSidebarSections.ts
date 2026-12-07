@@ -59,6 +59,24 @@ type Args = {
 
 const NO_SESSIONS: Session[] = [];
 
+/**
+ * Search matches in the given sections: matched sessions plus folder-name and
+ * group-label matches. The sidebar folder filter counts its own subset.
+ */
+export const countSectionSearchMatches = (
+  sections: readonly { groups: readonly SessionGroup[] }[],
+  groupSearchDataByGroup: { get: (group: SessionGroup) => GroupSearchData | undefined },
+): number => sections.reduce((total, section) => (
+  total + section.groups.reduce((groupTotal, group) => {
+    const data = groupSearchDataByGroup.get(group);
+    if (!data) {
+      return groupTotal;
+    }
+    const metadataMatches = data.folderNameMatchCount + (data.groupMatches ? 1 : 0);
+    return groupTotal + data.matchedSessionCount + metadataMatches;
+  }, 0)
+), 0);
+
 export const useSessionSidebarSections = (args: Args) => {
   const {
     normalizedProjects,
@@ -268,16 +286,7 @@ export const useSessionSidebarSections = (args: Args) => {
       return 0;
     }
 
-    return sectionsForRender.reduce((total, section) => {
-      return total + section.groups.reduce((groupTotal, group) => {
-        const data = groupSearchDataByGroup.get(group);
-        if (!data) {
-          return groupTotal;
-        }
-        const metadataMatches = data.folderNameMatchCount + (data.groupMatches ? 1 : 0);
-        return groupTotal + data.matchedSessionCount + metadataMatches;
-      }, 0);
-    }, 0);
+    return countSectionSearchMatches(sectionsForRender, groupSearchDataByGroup);
   }, [hasSessionSearchQuery, sectionsForRender, groupSearchDataByGroup]);
 
   return {

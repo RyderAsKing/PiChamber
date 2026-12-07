@@ -28,7 +28,16 @@ import { isSidebarViewMode, type SidebarViewMode } from '@/lib/sidebarViewMode';
 import { resolveTimelineWeekStart } from './sidebar/timelineBuckets';
 import { useTimelineBoundaries } from './sidebar/hooks/useTimelineBoundaries';
 import { useGroupOrdering } from './sidebar/hooks/useGroupOrdering';
-import { useSessionSidebarSections } from './sidebar/hooks/useSessionSidebarSections';
+import { countSectionSearchMatches, useSessionSidebarSections } from './sidebar/hooks/useSessionSidebarSections';
+import {
+  FOLDER_FILTER_ALL,
+  FOLDER_FILTER_HOME,
+  applyFolderFilter,
+  buildFolderFilterOptions,
+  readFolderFilter,
+  resolveFolderFilter,
+  writeFolderFilter,
+} from './sidebar/sidebarFolderFilter';
 import { useArchivedShelfItems } from './sidebar/hooks/useArchivedShelfItems';
 import { ProjectSessionSelectionEffect } from './sidebar/hooks/useProjectSessionSelection';
 import { useSessionGrouping } from './sidebar/hooks/useSessionGrouping';
@@ -67,6 +76,7 @@ import { useSessionDisplayStore } from '@/stores/useSessionDisplayStore';
 import { type SessionGroup, type SessionNode } from './sidebar/types';
 import { useSessionPinnedStore } from '@/stores/useSessionPinnedStore';
 import {
+  getProjectLabel,
   normalizePath,
   selectExpandedParentKeysForContext,
   toggleExpandedParentKey,
@@ -966,6 +976,55 @@ const SessionSidebarComponent: React.FC<SessionSidebarProps> = ({
     unreadSessionIdSet,
   });
 
+  // The folder filter narrows every view that mixes folders to one folder,
+  // shelves and search included. Workspace picks its folder in the spaces bar
+  // instead, and a hidden header has no way to clear it, so both ignore it.
+  const folderFilterEnabled = sidebarViewMode !== 'workspace' && !hideDirectoryControls;
+  const [storedFolderFilter, setStoredFolderFilter] = React.useState(readFolderFilter);
+  const folderFilterOptions = React.useMemo(() => buildFolderFilterOptions(
+    sortedProjects
+      .filter((project) => (
+        getSessionsForProject(project.id).length > 0 || getArchivedSessionsForProject(project.id).length > 0
+      ))
+      .map((project) => ({ id: project.id, label: getProjectLabel(project, homeDirectory) })),
+    persistenceSessions.some(isGlobalSession),
+  ), [getArchivedSessionsForProject, getSessionsForProject, homeDirectory, isGlobalSession, persistenceSessions, sortedProjects]);
+  const folderFilter = folderFilterEnabled
+    ? resolveFolderFilter(storedFolderFilter, folderFilterOptions)
+    : FOLDER_FILTER_ALL;
+  const handleSelectFolderFilter = React.useCallback((id: string) => {
+    setStoredFolderFilter(id);
+    writeFolderFilter(id);
+  }, []);
+  const folderFiltered = React.useMemo(() => applyFolderFilter({
+    sections: sectionsForSidebarRender,
+    homeSection: allFoldersOnlySection,
+    archived: archivedShelfItems,
+  }, folderFilter), [allFoldersOnlySection, archivedShelfItems, folderFilter, sectionsForSidebarRender]);
+  const filteredSearchMatchCount = React.useMemo(() => {
+    if (folderFilter === FOLDER_FILTER_ALL) {
+      return searchMatchCount + allFoldersOnlySearchMatchCount;
+    }
+    if (folderFilter === FOLDER_FILTER_HOME) return allFoldersOnlySearchMatchCount;
+    if (!hasSessionSearchQuery) return 0;
+    return countSectionSearchMatches(
+      sectionsForRender.filter((section) => section.project.id === folderFilter),
+      groupSearchDataByGroup,
+    );
+  }, [
+    allFoldersOnlySearchMatchCount,
+    folderFilter,
+    groupSearchDataByGroup,
+    hasSessionSearchQuery,
+    searchMatchCount,
+    sectionsForRender,
+  ]);
+  const headerFolderFilter = React.useMemo(() => (
+    folderFilterEnabled
+      ? { options: folderFilterOptions, selected: folderFilter, onSelect: handleSelectFolderFilter }
+      : null
+  ), [folderFilter, folderFilterEnabled, folderFilterOptions, handleSelectFolderFilter]);
+
   const handleSelectProject = React.useCallback((id: string | null) => {
     useSidebarSpaceStore.getState().selectSpace(id);
     if (!id) return;
@@ -1364,11 +1423,14 @@ const SessionSidebarComponent: React.FC<SessionSidebarProps> = ({
         sessionSearchQuery={sessionSearchQuery}
         setSessionSearchQuery={setSessionSearchQuery}
         hasSessionSearchQuery={hasSessionSearchQuery}
-        searchMatchCount={searchMatchCount + (sidebarViewMode !== 'workspace' || selectedSpaceId === null ? allFoldersOnlySearchMatchCount : 0)}
+        searchMatchCount={sidebarViewMode === 'workspace'
+          ? searchMatchCount + (selectedSpaceId === null ? allFoldersOnlySearchMatchCount : 0)
+          : filteredSearchMatchCount}
         selectionModeEnabled={selectionModeEnabled}
         onToggleSelectionMode={handleToggleSelectionMode}
         mobileVariant={mobileVariant}
         onClose={mobileVariant ? () => setSessionSwitcherOpen(false) : undefined}
+        folderFilter={headerFolderFilter}
       />
 
       {piConnection === 'error' || piConnection === 'unavailable' ? (
@@ -1419,8 +1481,8 @@ const SessionSidebarComponent: React.FC<SessionSidebarProps> = ({
         timelineBoundaries={timelineBoundaries}
         onOpenDirectoryDialog={handleOpenDirectoryDialog}
         stickyFolderHeaders={stickyZoneHeaders}
-        sectionsForRender={sidebarViewMode === 'workspace' ? filteredSectionsForSidebarRender : sectionsForSidebarRender}
-        allFoldersOnlySection={sidebarViewMode === 'workspace' ? (selectedSpaceId === null ? allFoldersOnlySection : null) : allFoldersOnlySection}
+        sectionsForRender={sidebarViewMode === 'workspace' ? filteredSectionsForSidebarRender : folderFiltered.sections}
+        allFoldersOnlySection={sidebarViewMode === 'workspace' ? (selectedSpaceId === null ? allFoldersOnlySection : null) : folderFiltered.homeSection}
         isAllFoldersView={sidebarViewMode === 'workspace' ? selectedSpaceId === null : sidebarViewMode === 'timeline'}
         projectSections={projectSections}
         activeProjectId={activeProjectId}
@@ -1429,7 +1491,7 @@ const SessionSidebarComponent: React.FC<SessionSidebarProps> = ({
         emptyState={emptyState}
         searchEmptyState={searchEmptyState}
         pinnedSessionIds={pinnedSessionIds}
-        archivedShelfItems={archivedShelfItems}
+        archivedShelfItems={sidebarViewMode === 'workspace' ? archivedShelfItems : folderFiltered.archived}
         renderSessionNode={renderSessionNode}
         renderGroupSessions={renderGroupSessions}
         homeDirectory={homeDirectory}
