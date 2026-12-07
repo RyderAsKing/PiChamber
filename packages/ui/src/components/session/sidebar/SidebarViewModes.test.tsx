@@ -371,3 +371,72 @@ describe('Archived shelf', () => {
     expect(markup).not.toContain('data-testid="empty"');
   });
 });
+
+describe('archived shelf folder filter', () => {
+  const archivedAt = NOW - 24 * HOUR;
+  const archivedItemFor = (
+    id: string,
+    project: ProjectSection['project'],
+    projectLabel: string,
+    globalSession: boolean,
+  ): ThreadsListItem => {
+    const node = makeNode(id, project.normalizedPath, archivedAt);
+    node.session = { ...node.session, time: { ...node.session.time, archived: archivedAt } } as SessionNode['session'];
+    return { node, project, projectLabel, isPinned: false, timestamp: archivedAt, globalSession };
+  };
+  const mixedArchivedItems = [
+    archivedItemFor('arch-alpha', alpha.project, 'Alpha', false),
+    archivedItemFor('arch-home', home.project, 'No folder', true),
+    archivedItemFor('arch-beta', beta.project, 'Beta', false),
+    archivedItemFor('arch-beta-2', beta.project, 'Beta', false),
+  ];
+  const storage = getDeferredSafeStorage();
+  const FILTER_KEY = 'oc.sidebar.archivedFolderFilter';
+  const EXPANDED_KEY = 'oc.sidebar.shelves.expanded';
+
+  const archivedSection = (markup: string): string => (
+    markup.slice(markup.indexOf('data-session-shelf="archived"'))
+  );
+
+  test('the Archived heading carries a folder filter labeled with the selection and counts every row', () => {
+    const markup = render({ viewMode: 'folder', sections: [alpha, beta], archivedShelfItems: mixedArchivedItems });
+    const section = archivedSection(markup);
+    expect(section).toContain('Archived folder filter: All sessions');
+    expect(section).toContain('>4<');
+    expect(markup.match(/Archived folder filter/g) ?? []).toHaveLength(1);
+  });
+
+  test('a stored filter limits the rows and the count', () => {
+    storage.setItem(FILTER_KEY, 'beta');
+    storage.setItem(EXPANDED_KEY, JSON.stringify(['archived']));
+    try {
+      const markup = render({ viewMode: 'folder', sections: [alpha, beta], archivedShelfItems: mixedArchivedItems });
+      const section = archivedSection(markup);
+      expect(section).toContain('Archived folder filter: Beta');
+      expect(section).toContain('>2<');
+      const ids = sessionIds(section);
+      expect(ids).toContain('arch-beta');
+      expect(ids).toContain('arch-beta-2');
+      expect(ids).not.toContain('arch-alpha');
+      expect(ids).not.toContain('arch-home');
+    } finally {
+      storage.setItem(FILTER_KEY, 'all');
+      storage.setItem(EXPANDED_KEY, JSON.stringify([]));
+    }
+  });
+
+  test('a stored selection whose folder holds no archived session falls back to All', () => {
+    storage.setItem(FILTER_KEY, 'gamma');
+    try {
+      const markup = render({ viewMode: 'folder', sections: [alpha, beta], archivedShelfItems: mixedArchivedItems });
+      expect(archivedSection(markup)).toContain('Archived folder filter: All sessions');
+    } finally {
+      storage.setItem(FILTER_KEY, 'all');
+    }
+  });
+
+  test('Threads carries the same filter on its Archived heading', () => {
+    const markup = render({ viewMode: 'threads', sections: [alpha, beta], archivedShelfItems: mixedArchivedItems });
+    expect(archivedSection(markup)).toContain('Archived folder filter: All sessions');
+  });
+});

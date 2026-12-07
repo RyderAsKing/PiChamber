@@ -59,6 +59,7 @@ export const SidebarSectionHeading = ({
   count,
   expanded,
   onToggle,
+  trailing = null,
 }: {
   label: string;
   /** The first heading in the list sits closer to the top. */
@@ -66,6 +67,8 @@ export const SidebarSectionHeading = ({
   count?: number;
   expanded?: boolean;
   onToggle?: () => void;
+  /** Controls between the label and the chevron, such as a shelf folder filter. */
+  trailing?: React.ReactNode;
 }) => {
   const spacing = first ? 'pt-1' : 'pt-3';
   const countLabel = typeof count === 'number' ? (
@@ -82,20 +85,32 @@ export const SidebarSectionHeading = ({
   return (
     <div role="heading" aria-level={3} className={spacing}>
       {/* A shelf heading is a row-sized control, set like a folder header:
-          label and count on the left, the open/closed chevron on the right edge. */}
-      <button
-        type="button"
-        aria-expanded={expanded}
-        onClick={onToggle}
-        className="group/heading flex h-7 w-full select-none items-center gap-1.5 rounded-md px-3 text-left typography-ui-label font-medium text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/50"
-      >
-        {label}
-        {countLabel}
-        <Icon
-          name={expanded ? 'arrow-down-s' : 'arrow-right-s'}
-          className="ml-auto size-4 shrink-0 text-muted-foreground group-hover/heading:text-foreground"
-        />
-      </button>
+          label and count on the left, optional controls beside them, and the
+          open/closed chevron on the right edge. */}
+      <div className="group/heading flex h-7 w-full items-center gap-1.5 rounded-md px-3 typography-ui-label font-medium text-muted-foreground">
+        <button
+          type="button"
+          aria-expanded={expanded}
+          onClick={onToggle}
+          className="flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md text-left transition-colors hover:text-foreground group-hover/heading:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/50"
+        >
+          {label}
+          {countLabel}
+        </button>
+        {trailing}
+        <button
+          type="button"
+          aria-hidden={true}
+          tabIndex={-1}
+          onClick={onToggle}
+          className="ml-auto shrink-0"
+        >
+          <Icon
+            name={expanded ? 'arrow-down-s' : 'arrow-right-s'}
+            className="size-4 shrink-0 text-muted-foreground group-hover/heading:text-foreground"
+          />
+        </button>
+      </div>
     </div>
   );
 };
