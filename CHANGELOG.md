@@ -4,6 +4,8 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+- **The No folder header gets a New session button (#313).** In By folder, the No folder header shows the same hover New session action as a folder header, and the draft opens on No folder. Opening a new session while a No folder session is active also keeps No folder, instead of moving to the folder the sidebar has active; a project registered at your home folder still owns those sessions.
+
 ## [1.1.1] - 2026-12-06
 
 Fixes for Bun global installs, Windows icons and home-folder sessions, plus clearer install docs and security reporting. Includes everything from 1.1.1-rc.1.
