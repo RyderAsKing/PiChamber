@@ -79,8 +79,9 @@ export interface TurnRecord {
     assistantMessages: ChatMessageEntry[];
     activityParts: TurnActivityRecord[];
     activitySegments: TurnActivityGroup[];
-    /** Messages whose mid-turn responses the reveal switch lifted out of the rail. */
-    revealedMessageIds?: ReadonlySet<string>;
+    /** Justification parts the reveal switch lifted out of the rail, by part
+     *  identity, so the body can mute them and keep final text at full color. */
+    revealedParts?: Part[];
     summary: TurnSummaryRecord;
     summaryText?: string;
     hasTools: boolean;
@@ -132,6 +133,9 @@ export interface TurnGroupingContext {
     headerMessageId?: string;
     hasTools: boolean;
     hasReasoning: boolean;
+    /** Justification parts the reveal switch lifted out of the rail, by part
+     *  identity, so the body can mute them and keep final text at full color. */
+    revealedParts?: Part[];
     diffStats?: TurnDiffStats;
     changedFiles?: TurnChangedFile[];
     userMessageCreatedAt?: number;

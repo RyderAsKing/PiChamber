@@ -189,6 +189,7 @@ export const TurnBlock = React.memo(
               }),
               hasTools: turn.hasTools,
               hasReasoning: turn.hasReasoning,
+              revealedParts: turn.revealedParts,
               ...(shouldAttachFullTurnContext
                 ? {
                     summaryBody: turnGroupingContextBase.summaryBody,

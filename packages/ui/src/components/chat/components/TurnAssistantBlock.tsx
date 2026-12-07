@@ -26,10 +26,6 @@ interface TurnAssistantBlockProps {
      * arrival order. Each renders before the first shown message created at
      * or after it. */
     notices?: ChatMessageEntry[];
-    /** Messages whose mid-turn responses the reveal switch lifted out of the
-     *  rail. They render in a quieter style so the final answer stays
-     *  easy to find. */
-    revealedMessageIds?: ReadonlySet<string>;
 }
 
 const EMPTY_BLOCK_NOTICES: ChatMessageEntry[] = [];
@@ -62,7 +58,6 @@ const TurnAssistantBlock: React.FC<TurnAssistantBlockProps> = ({
     deferEarlierMessages,
     activityPartIds,
     notices = EMPTY_BLOCK_NOTICES,
-    revealedMessageIds,
 }) => {
     const [revealedCount, setRevealedCount] = React.useState(INITIAL_ASSISTANT_MESSAGE_COUNT);
     const firstMessage = assistantMessages[0];
@@ -142,10 +137,7 @@ const TurnAssistantBlock: React.FC<TurnAssistantBlockProps> = ({
             noticeSplit?.beforeById.get(message.info.id)?.forEach((notice) => {
                 rows.push(<AssistantSlot key={notice.info.id} message={notice} renderMessage={renderMessage} membership={membershipOf(notice)} />);
             });
-            const slot = <AssistantSlot message={message} renderMessage={renderMessage} membership={membershipOf(message)} />;
-            rows.push(revealedMessageIds?.has(message.info.id)
-                ? <div key={message.info.id} className="oc-revealed-turn-response">{slot}</div>
-                : <React.Fragment key={message.info.id}>{slot}</React.Fragment>);
+            rows.push(<AssistantSlot key={message.info.id} message={message} renderMessage={renderMessage} membership={membershipOf(message)} />);
         }
         if (withTrailing) {
             noticeSplit?.trailing.forEach((notice) => {

@@ -158,7 +158,7 @@ const hydrateTurnRecord = (
     });
     turn.activityParts = activity.activityParts;
     turn.activitySegments = activity.activitySegments;
-    turn.revealedMessageIds = activity.revealedMessageIds;
+    turn.revealedParts = activity.revealedParts;
     turn.hasTools = activity.hasTools;
     turn.hasReasoning = activity.hasReasoning;
 

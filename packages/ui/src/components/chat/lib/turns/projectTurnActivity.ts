@@ -1,4 +1,5 @@
 import { ACTIVITY_STANDALONE_TOOL_NAMES } from './constants';
+import type { Part } from '@/lib/chat/types';
 import type {
     ChatMessageEntry,
     TurnActivityGroup,
@@ -75,7 +76,7 @@ interface ProjectActivityResult {
     activityParts: TurnActivityRecord[];
     activitySegments: TurnActivityGroup[];
     /** Messages whose mid-turn responses the reveal switch lifted out of the rail. */
-    revealedMessageIds: ReadonlySet<string>;
+    revealedParts: Part[];
     hasTools: boolean;
     hasReasoning: boolean;
 }
@@ -251,13 +252,13 @@ export const projectTurnActivity = (input: ProjectActivityInput): ProjectActivit
     // rail: their justification parts leave activityParts, so the response
     // block renders them, while tools and reasoning stay in the rail.
     const revealedJustificationIds = new Set<string>();
-    const revealedMessageIds = new Set<string>();
+    const revealedParts: Part[] = [];
     if (input.revealAllJustification === true) {
         activitySegments.forEach((segment) => {
             segment.parts.forEach((part) => {
                 if (part.kind === 'justification') {
                     revealedJustificationIds.add(part.id);
-                    revealedMessageIds.add(part.messageId);
+                    revealedParts.push(part.part);
                 }
             });
         });
@@ -278,7 +279,7 @@ export const projectTurnActivity = (input: ProjectActivityInput): ProjectActivit
     return {
         activityParts: nextActivityParts,
         activitySegments: nextActivitySegments,
-        revealedMessageIds,
+        revealedParts,
         hasTools,
         hasReasoning,
     };

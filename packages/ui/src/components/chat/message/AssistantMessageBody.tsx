@@ -58,6 +58,11 @@ export const AssistantMessageBody = React.memo(
     const chatSurfaceMode = useChatSurfaceMode();
     const messageContentRef = React.useRef<HTMLDivElement>(null);
     const messageTextContentRef = React.useRef<HTMLDivElement>(null);
+    const revealedParts = turnGroupingContext?.revealedParts;
+    const revealedPartSet = React.useMemo(
+      () => new Set(revealedParts),
+      [revealedParts],
+    );
 
     const isTouchContext = Boolean(hasTouchInput ?? isMobile);
     const alwaysShowMessageActions = Boolean(alwaysShowActions ?? isMobile);
@@ -160,6 +165,7 @@ export const AssistantMessageBody = React.memo(
             key={`assistant-text-${messageId}-${i}`}
             ref={messageTextContentRef}
             data-message-text-export-source="true"
+            className={revealedPartSet.has(part) ? 'text-subtle-foreground' : undefined}
           >
             <AssistantTextPart
               part={part}
@@ -182,6 +188,7 @@ export const AssistantMessageBody = React.memo(
       onShowPopup,
       effectiveStreamPhase,
       visibleParts,
+      revealedPartSet,
     ]);
 
     const footerTimestampClassName =
