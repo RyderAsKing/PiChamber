@@ -21,12 +21,17 @@ const escapeAttr = (value: string): string =>
 // Math delimiters that use backslashes — `\(...\)` (inline) and `\[...\]`
 // (display) — must be caught during lexing: marked treats `\(`/`\[` as
 // backslash escapes and strips the slash before any HTML post-process can see
-// them. Registering them as tokenizers also makes them code-safe for free
-// (marked tokenizes code spans/fences first, so these never fire inside code).
+// them. Registering them as tokenizers keeps them out of code (see the
+// extensions below for how each level stays code-safe).
 // Single-dollar `$...$` is intentionally NOT supported — it collides with
 // currency text ($50, US$ 680); only `$$...$$` survives as display math (see
 // renderMathExpressions). This mirrors KaTeX auto-render's default delimiters.
-type MathToken = { type: string; raw: string; text: string };
+// `html` is filled by `renderMathTokens` (the settled parser's walkTokens)
+// before the renderer runs. Marked never awaits extension renderers, even with
+// `async: true` — an async renderer leaks `[object Promise]` into the HTML —
+// so KaTeX runs in walkTokens, which Marked does await, and the renderers stay
+// synchronous.
+type MathToken = { type: string; raw: string; text: string; display: boolean; html?: string };
 
 // KaTeX (259 kB) is the largest eager dependency in the chat render path.
 // Load it only when math is actually present, and never during streaming's
@@ -48,40 +53,67 @@ const renderKatex = async (math: string, raw: string, displayMode: boolean): Pro
   }
 };
 
+// Without KaTeX output (streaming, first paint, or a failed KaTeX load) math
+// stays readable as its escaped source, delimiters included.
+const renderMathToken = (token: Tokens.Generic): string => {
+  const math = token as MathToken;
+  if (math.html) return math.html;
+  const source = escapeAttr(math.raw);
+  return math.type === 'blockMath' ? `<p>${source}</p>\n` : source;
+};
+
+// Not async: Marked awaits whatever this returns, so only math tokens pay for
+// a promise.
+const renderMathTokens = (token: Tokens.Generic): Promise<void> | undefined => {
+  if (token.type !== 'inlineMath' && token.type !== 'blockMath') return undefined;
+  const math = token as MathToken;
+  // An empty fallback leaves `html` unset, so the renderer shows the source.
+  return renderKatex(math.text, '', math.display).then((html) => {
+    if (html) math.html = html;
+  });
+};
+
+// Inline level takes `\(...\)` and a `\[...\]` inside a sentence (drawn as a
+// display equation). Inline extensions only fire where an inline token
+// starts, so code spans keep both untouched.
+const INLINE_MATH_RE = /^\\\(([\s\S]+?)\\\)|^\\\[([\s\S]+?)\\\]/;
+
 const inlineMathExtension = {
   name: 'inlineMath',
   level: 'inline' as const,
   start(src: string) {
-    const index = src.indexOf('\\(');
+    const index = src.search(/\\[([]/);
     return index < 0 ? undefined : index;
   },
   tokenizer(src: string): MathToken | undefined {
-    const match = /^\\\(([\s\S]+?)\\\)/.exec(src);
+    const match = INLINE_MATH_RE.exec(src);
     if (!match) return undefined;
-    return { type: 'inlineMath', raw: match[0], text: match[1] ?? '' };
+    const display = match[2] !== undefined;
+    return { type: 'inlineMath', raw: match[0], text: (display ? match[2] : match[1]) ?? '', display };
   },
-  async renderer(token: Tokens.Generic) {
-    const math = token as MathToken;
-    return renderKatex(math.text, math.raw, false);
-  },
+  renderer: renderMathToken,
 };
+
+// Block level only takes a `\[...\]` that has its lines to itself. Cutting a
+// paragraph at any `\[` would split sentences and code spans such as
+// `\[x\]`, since Marked cuts the paragraph before inline lexing sees them.
+const BLOCK_MATH_START_RE = /(?:^|\n) {0,3}\\\[/;
+const BLOCK_MATH_RE = /^ {0,3}\\\[([\s\S]+?)\\\][ \t]*(?=\n|$)/;
 
 const blockMathExtension = {
   name: 'blockMath',
   level: 'block' as const,
   start(src: string) {
-    const index = src.indexOf('\\[');
-    return index < 0 ? undefined : index;
+    const match = BLOCK_MATH_START_RE.exec(src);
+    if (!match) return undefined;
+    return match[0].startsWith('\n') ? match.index + 1 : match.index;
   },
   tokenizer(src: string): MathToken | undefined {
-    const match = /^\\\[([\s\S]+?)\\\]/.exec(src);
+    const match = BLOCK_MATH_RE.exec(src);
     if (!match) return undefined;
-    return { type: 'blockMath', raw: match[0], text: match[1] ?? '' };
+    return { type: 'blockMath', raw: match[0], text: match[1] ?? '', display: true };
   },
-  async renderer(token: Tokens.Generic) {
-    const math = token as MathToken;
-    return renderKatex(math.text, math.raw, true);
-  },
+  renderer: renderMathToken,
 };
 
 const sharedRenderer = {
@@ -127,22 +159,27 @@ const sharedMarkedOptions = {
   renderer: sharedRenderer as any,
 } as const;
 
-// Synchronous parser for the hot first-paint path — no KaTeX, no async.
-// Keeps the initial chunk free of the 259 kB katex import.
-const syncParser = new Marked(sharedMarkedOptions);
+const mathExtensions = [inlineMathExtension, blockMathExtension];
 
-// Async parser for the settled path — KaTeX via dynamic import.
-const asyncParser = new Marked({
+// Synchronous parser for the hot first-paint path — no KaTeX, no async.
+// Keeps the initial chunk free of the 259 kB katex import; math shows as its
+// source until the async render replaces the block.
+const syncParser = new Marked({ ...sharedMarkedOptions, extensions: mathExtensions });
+
+// Async parser for stream blocks — KaTeX waits for settle, so math stays as
+// source text.
+const streamParser = new Marked({ ...sharedMarkedOptions, async: true, extensions: mathExtensions });
+
+// Async parser for settled blocks — KaTeX via dynamic import in walkTokens.
+const settledParser = new Marked({
   ...sharedMarkedOptions,
   async: true,
-  extensions: [inlineMathExtension, blockMathExtension],
+  extensions: mathExtensions,
+  walkTokens: renderMathTokens,
 });
 // Preserve legacy `marked.use` global for any external callers that rely on
 // the default instance (none in-repo, but keeps `marked.parse` working).
-marked.use({
-  ...sharedMarkedOptions,
-  extensions: [inlineMathExtension, blockMathExtension],
-});
+marked.use({ ...sharedMarkedOptions, extensions: mathExtensions });
 
 // ---------------------------------------------------------------------------
 // Math (KaTeX) — post-process the parsed HTML, skipping code/pre/kbd content
@@ -300,7 +337,8 @@ const touch = (key: string, entry: { hash: string; html: string }): void => {
 };
 
 const parseBlock = async (block: MarkdownBlock): Promise<string> => {
-  const parsed = await (asyncParser.parse(block.src) as Promise<string>);
+  const parser = block.highlight ? settledParser : streamParser;
+  const parsed = await (parser.parse(block.src) as Promise<string>);
   // DeepSeek leaves KaTeX and Shiki off until the message settles. Cheap
   // stream blocks (`highlight: false`) skip both; the finalize pass re-parses
   // as `full` with highlighting.
