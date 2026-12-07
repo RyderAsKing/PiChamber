@@ -2,6 +2,16 @@ import React from 'react';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
 import { cn } from '@/lib/utils';
 import { Icon } from "@/components/icon/Icon";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
+import { ProjectIcon } from '@/components/ui/ProjectIcon';
+import { FOLDER_FILTER_ALL, FOLDER_FILTER_HOME, folderFilterLabel, type FolderFilterOption } from './sidebarFolderFilter';
+
+/** The folder filter's state; absent in views that do not mix folders. */
+export type SidebarHeaderFolderFilter = {
+  options: readonly FolderFilterOption[];
+  selected: string;
+  onSelect: (id: string) => void;
+};
 
 type Props = {
   hideDirectoryControls: boolean;
@@ -24,8 +34,7 @@ type Props = {
   onToggleSelectionMode: () => void;
   /** Dedicated mobile: occupy the same header band as the chat and workspace drawers. */
   mobileVariant?: boolean;
-  /** Mobile: closes the sessions drawer. */
-  onClose?: () => void;
+  folderFilter?: SidebarHeaderFolderFilter | null;
 };
 
 export function SidebarHeader(props: Props): React.ReactNode {
@@ -49,12 +58,37 @@ export function SidebarHeader(props: Props): React.ReactNode {
     selectionModeEnabled,
     onToggleSelectionMode,
     mobileVariant = false,
-    onClose,
+    folderFilter = null,
   } = props;
+  const [folderMenuOpen, setFolderMenuOpen] = React.useState(false);
 
   if (hideDirectoryControls) {
     return null;
   }
+
+  // All plus a single folder would offer the same list twice.
+  const showFolderFilter = Boolean(folderFilter && folderFilter.options.length > 2);
+  const activeFolderLabel = folderFilter && folderFilter.selected !== FOLDER_FILTER_ALL
+    ? folderFilterLabel(folderFilter.selected, folderFilter.options)
+    : null;
+
+  const activeFolderOption = activeFolderLabel && folderFilter
+    ? folderFilter.options.find((option) => option.id === folderFilter.selected) ?? null
+    : null;
+  const folderFilterTriggerLabel = activeFolderLabel ? `Filter by folder: ${activeFolderLabel}` : "Filter by folder";
+  const folderMenuContent = showFolderFilter && folderFilter ? (
+    <DropdownMenuContent align="end" className="min-w-[180px]">
+      {folderFilter.options.map((option) => (
+        <DropdownMenuItem key={option.id} onSelect={() => folderFilter.onSelect(option.id)} className="gap-2">
+          <FolderFilterIcon option={option} />
+          <span className="truncate">{option.label}</span>
+          {option.id === folderFilter.selected ? (
+            <Icon name="check" className="ml-auto size-3.5 shrink-0" />
+          ) : null}
+        </DropdownMenuItem>
+      ))}
+    </DropdownMenuContent>
+  ) : null;
 
   const actionClassName = cn(
     headerActionButtonClass,
@@ -174,6 +208,29 @@ export function SidebarHeader(props: Props): React.ReactNode {
                 {updateButton}
               </>
             ) : null}
+            {showFolderFilter ? (
+              <DropdownMenu open={folderMenuOpen} onOpenChange={setFolderMenuOpen}>
+                <Tooltip>
+                  <TooltipTrigger asChild>
+                    <DropdownMenuTrigger asChild>
+                      <button
+                        type="button"
+                        className={cn(
+                          actionClassName,
+                          (folderMenuOpen || activeFolderLabel) && 'bg-interactive-hover text-foreground',
+                        )}
+                        aria-label={folderFilterTriggerLabel}
+                      >
+                        <Icon name="filter-3" className={headerActionIconClass} />
+                      </button>
+                    </DropdownMenuTrigger>
+                  </TooltipTrigger>
+                  <TooltipContent side="bottom" sideOffset={4}><p>{"Filter by folder"}</p></TooltipContent>
+                </Tooltip>
+                {folderMenuContent}
+              </DropdownMenu>
+            ) : null}
+
             <Tooltip>
               <TooltipTrigger asChild>
                 <button
@@ -209,19 +266,23 @@ export function SidebarHeader(props: Props): React.ReactNode {
                   : "Select sessions"}</p>
               </TooltipContent>
             </Tooltip>
-
-            {mobileVariant && onClose ? (
-              <button
-                type="button"
-                onClick={onClose}
-                className={actionClassName}
-                aria-label={"Close sessions"}
-              >
-                <Icon name="close" className={headerActionIconClass} />
-              </button>
-            ) : null}
           </div>
         </div>
+
+        {activeFolderLabel && folderFilter ? (
+          <div className={cn('flex min-w-0 px-1', mobileVariant ? 'pb-2' : 'pb-1')}>
+            <button
+              type="button"
+              onClick={() => folderFilter.onSelect(FOLDER_FILTER_ALL)}
+              aria-label={`Clear folder filter: ${activeFolderLabel}`}
+              className="group/pill flex h-6 min-w-0 items-center gap-1 rounded-md bg-interactive-selection pl-2 pr-1 typography-ui-label text-interactive-selection-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/50"
+            >
+              {activeFolderOption ? <FolderFilterIcon option={activeFolderOption} className="size-3.5" /> : null}
+              <span className="truncate">{activeFolderLabel}</span>
+              <Icon name="close" className="size-3.5 shrink-0 opacity-70 group-hover/pill:opacity-100" />
+            </button>
+          </div>
+        ) : null}
 
         {isSessionSearchOpen ? (
           <div className={cn(mobileVariant ? 'pb-2' : 'pb-1')}>
@@ -267,4 +328,15 @@ export function SidebarHeader(props: Props): React.ReactNode {
       </div>
     </div>
   );
+}
+
+/** A folder's project icon; No folder gets the folder outline its rows use, All folders an empty slot. */
+function FolderFilterIcon({ option, className = 'size-4' }: { option: FolderFilterOption; className?: string }) {
+  if (option.directory) {
+    return <ProjectIcon directory={option.directory} label={option.label} className={className} />;
+  }
+  if (option.id === FOLDER_FILTER_HOME) {
+    return <Icon name="folder" className={cn('shrink-0 text-muted-foreground', className)} />;
+  }
+  return <span aria-hidden="true" className={cn('shrink-0', className)} />;
 }
