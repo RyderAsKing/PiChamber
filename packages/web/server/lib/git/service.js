@@ -915,7 +915,8 @@ const runGitCommand = async (cwd, args) => {
   } catch (error) {
     return {
       success: false,
-      exitCode: typeof error?.code === 'number' ? error.code : 1,
+      // null when git never exited with a code (spawn failure, output over maxBuffer).
+      exitCode: typeof error?.code === 'number' ? error.code : null,
       stdout: String(error?.stdout || ''),
       stderr: String(error?.stderr || ''),
       message: parseGitErrorText(error),
@@ -2425,16 +2426,15 @@ export async function getDiff(directory, { path: filePath, staged = false, sourc
         noIndexArgs.push(`-U${Math.max(0, contextLines)}`);
       }
       noIndexArgs.push('--no-index', '--', '/dev/null', fileContext.repoPath);
-      try {
-        const noIndexDiff = await git.raw(noIndexArgs);
-        return noIndexDiff;
-      } catch (noIndexError) {
-        // git diff --no-index returns exit code 1 when differences exist (not a real error)
-        if (noIndexError.exitCode === 1 && noIndexError.message) {
-          return noIndexError.message;
-        }
-        throw noIndexError;
+      // Not simple-git: it rejects any non-zero exit that wrote to stderr (such
+      // as a CRLF warning) and drops the exit code. `--no-index` exits 1 when
+      // the files differ, which is always the case here, so read the exit code
+      // and stdout directly. Anything above 1 is a real failure.
+      const noIndex = await runGitCommand(repoRoot, noIndexArgs);
+      if (noIndex.exitCode === 0 || noIndex.exitCode === 1) {
+        return noIndex.stdout;
       }
+      throw new Error(noIndex.message || 'git diff --no-index failed');
     }
   } catch (error) {
     console.error('Failed to get Git diff:', error);
