@@ -2350,18 +2350,22 @@ const PROJECT_SUBAGENT_EXTENSION = `export default function (pi) {
 // Acme Web's own extension: a model that runs in the daemon and answers from
 // this script, so the pending render_choices capture needs no provider. A
 // message gets the call; its result gets one line back.
+const simplifyPrompt = (text) => text.toLowerCase().replace(/[^a-z0-9 ]/g, '').split(' ').filter(Boolean).join(' ');
+
 const PROJECT_SCRIPTED_MODEL_EXTENSION = `import { fauxProvider, fauxAssistantMessage, fauxToolCall } from '@earendil-works/pi-ai';
 
 const CALL = ${JSON.stringify({ title: CHOICES_TITLE, options: CHOICES_OPTIONS })};
 const CHECKS = ${JSON.stringify(NOTICES_CHECKS)};
 const textOf = (message) => (typeof message.content === 'string'
   ? message.content
-  : (message.content ?? []).map((part) => part.text ?? '').join(''));
+  : (message.content ?? []).map((part) => part.text ?? '').join(''))
+  // Any case, any punctuation: "run the release checks" works too.
+  .toLowerCase().replace(/[^a-z0-9 ]/g, '').split(' ').filter(Boolean).join(' ');
 
 export default function (pi) {
   pi.on('agent_end', async (event, ctx) => {
     const prompt = (event.messages ?? []).find((message) => message.role === 'user');
-    if (!prompt || !textOf(prompt).includes(${JSON.stringify(IDLE_PROMPT)})) return;
+    if (!prompt || !textOf(prompt).includes(${JSON.stringify(simplifyPrompt(IDLE_PROMPT))})) return;
     setTimeout(() => ctx.ui.notify(${JSON.stringify(IDLE_NOTICE)}, 'info'), 1500);
   });
   pi.registerTool({
@@ -2387,14 +2391,14 @@ export default function (pi) {
   const respond = (context) => {
     const last = context.messages.at(-1);
     const userIndex = context.messages.findLastIndex((message) => message.role === 'user');
-    if (userIndex >= 0 && textOf(context.messages[userIndex]).includes(${JSON.stringify(NOTICES_PROMPT)})) {
+    if (userIndex >= 0 && textOf(context.messages[userIndex]).includes(${JSON.stringify(simplifyPrompt(NOTICES_PROMPT))})) {
       const done = context.messages.slice(userIndex).filter((message) => message.role === 'toolResult').length;
       if (done < CHECKS.length) {
         return fauxAssistantMessage([fauxToolCall('run_check', { name: CHECKS[done].name })], { stopReason: 'toolUse' });
       }
       return fauxAssistantMessage('All release checks passed.');
     }
-    if (userIndex >= 0 && textOf(context.messages[userIndex]).includes(${JSON.stringify(IDLE_PROMPT)})) {
+    if (userIndex >= 0 && textOf(context.messages[userIndex]).includes(${JSON.stringify(simplifyPrompt(IDLE_PROMPT))})) {
       return fauxAssistantMessage(${JSON.stringify(IDLE_REPLY)});
     }
     if (last?.role !== 'toolResult') {
