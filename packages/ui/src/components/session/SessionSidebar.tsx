@@ -1429,7 +1429,6 @@ const SessionSidebarComponent: React.FC<SessionSidebarProps> = ({
         selectionModeEnabled={selectionModeEnabled}
         onToggleSelectionMode={handleToggleSelectionMode}
         mobileVariant={mobileVariant}
-        onClose={mobileVariant ? () => setSessionSwitcherOpen(false) : undefined}
         folderFilter={headerFolderFilter}
       />
 

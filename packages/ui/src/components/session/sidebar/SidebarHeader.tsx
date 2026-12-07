@@ -33,8 +33,6 @@ type Props = {
   onToggleSelectionMode: () => void;
   /** Dedicated mobile: occupy the same header band as the chat and workspace drawers. */
   mobileVariant?: boolean;
-  /** Mobile: closes the sessions drawer. */
-  onClose?: () => void;
   folderFilter?: SidebarHeaderFolderFilter | null;
 };
 
@@ -59,7 +57,6 @@ export function SidebarHeader(props: Props): React.ReactNode {
     selectionModeEnabled,
     onToggleSelectionMode,
     mobileVariant = false,
-    onClose,
     folderFilter = null,
   } = props;
   const [folderMenuOpen, setFolderMenuOpen] = React.useState(false);
@@ -264,17 +261,6 @@ export function SidebarHeader(props: Props): React.ReactNode {
                   : "Select sessions"}</p>
               </TooltipContent>
             </Tooltip>
-
-            {mobileVariant && onClose ? (
-              <button
-                type="button"
-                onClick={onClose}
-                className={actionClassName}
-                aria-label={"Close sessions"}
-              >
-                <Icon name="close" className={headerActionIconClass} />
-              </button>
-            ) : null}
           </div>
         </div>
 
