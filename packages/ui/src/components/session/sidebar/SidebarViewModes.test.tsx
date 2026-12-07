@@ -404,6 +404,8 @@ describe('archived shelf folder filter', () => {
     expect(section).toContain('Archived folder filter: All sessions');
     expect(section).toContain('>4<');
     expect(markup.match(/Archived folder filter/g) ?? []).toHaveLength(1);
+    // The heading grows to the mobile touch-target height instead of a fixed row.
+    expect(section).toContain('min-h-7');
   });
 
   test('a stored filter limits the rows and the count', () => {
