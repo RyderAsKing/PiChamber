@@ -210,6 +210,7 @@ const TurnItem: React.FC<TurnItemProps> = ({
                 deferEarlierMessages={deferEarlierAssistantMessages}
                 activityPartIds={activityPartIds}
                 notices={noticePartition.response}
+                revealedMessageIds={turn.revealedMessageIds}
             />
         </section>
     );

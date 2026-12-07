@@ -74,6 +74,8 @@ interface ProjectActivityInput {
 interface ProjectActivityResult {
     activityParts: TurnActivityRecord[];
     activitySegments: TurnActivityGroup[];
+    /** Messages whose mid-turn responses the reveal switch lifted out of the rail. */
+    revealedMessageIds: ReadonlySet<string>;
     hasTools: boolean;
     hasReasoning: boolean;
 }
@@ -245,14 +247,18 @@ export const projectTurnActivity = (input: ProjectActivityInput): ProjectActivit
         });
     });
 
-    // The sidebar footer toggle lifts every mid-turn response out of the rail:
-    // their justification parts leave activityParts, so the response block
-    // renders them, while tools and reasoning stay in the rail.
+    // The Settings → Chat switch lifts every mid-turn response out of the
+    // rail: their justification parts leave activityParts, so the response
+    // block renders them, while tools and reasoning stay in the rail.
     const revealedJustificationIds = new Set<string>();
+    const revealedMessageIds = new Set<string>();
     if (input.revealAllJustification === true) {
         activitySegments.forEach((segment) => {
             segment.parts.forEach((part) => {
-                if (part.kind === 'justification') revealedJustificationIds.add(part.id);
+                if (part.kind === 'justification') {
+                    revealedJustificationIds.add(part.id);
+                    revealedMessageIds.add(part.messageId);
+                }
             });
         });
     }
@@ -272,6 +278,7 @@ export const projectTurnActivity = (input: ProjectActivityInput): ProjectActivit
     return {
         activityParts: nextActivityParts,
         activitySegments: nextActivitySegments,
+        revealedMessageIds,
         hasTools,
         hasReasoning,
     };

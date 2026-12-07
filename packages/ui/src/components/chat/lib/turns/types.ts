@@ -79,6 +79,8 @@ export interface TurnRecord {
     assistantMessages: ChatMessageEntry[];
     activityParts: TurnActivityRecord[];
     activitySegments: TurnActivityGroup[];
+    /** Messages whose mid-turn responses the reveal switch lifted out of the rail. */
+    revealedMessageIds?: ReadonlySet<string>;
     summary: TurnSummaryRecord;
     summaryText?: string;
     hasTools: boolean;

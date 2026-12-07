@@ -78,6 +78,12 @@ button,
   line-height: round(1.625em, 1px);
 }
 
+/* Revealed mid-turn responses (Settings → Chat, Show all agent responses)
+   read quieter than the final reply so the final answer stays easy to find. */
+.oc-revealed-turn-response .message-content-text {
+  color: var(--subtle-foreground);
+}
+
 :root.light .message-content-text::selection,
 :root.light .message-content-text ::selection {
   background: color-mix(in srgb, var(--interactive-border-focus) 18%, transparent);
