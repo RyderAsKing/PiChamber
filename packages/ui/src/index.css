@@ -1324,6 +1324,13 @@ html:not(.dark) .chat-scroll {
   color: var(--markdown-strikethrough, var(--muted-foreground));
 }
 
+/* Revealed mid-turn parts (Settings → Chat, Show all agent responses) read
+   quieter than the final reply, and their Markdown emphasis and headings
+   inherit that quiet color instead of their explicit token colors. */
+.oc-revealed-part :is(strong, em, h1, h2, h3, h4, h5, h6) {
+  color: inherit;
+}
+
 /* Streamdown code blocks: ensure light/dark Shiki vars work even when Tailwind doesn't scan Streamdown's internal class names. */
 .markdown-content [data-markdown="code-block-body"] {
   font-size: var(--text-code);

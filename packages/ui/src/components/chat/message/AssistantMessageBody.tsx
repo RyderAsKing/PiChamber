@@ -18,6 +18,7 @@ import { getAgentColor } from '@/lib/agentColors';
 import { AssistantMessageActionButtons } from './AssistantMessageActionButtons';
 import type { StreamPhase } from './types';
 import type { AssistantMessageBodyProps } from './assistantMessageTypes';
+import type { Part } from '@/lib/chat/types';
 import { shareMessageAsImage } from './shareMessageAsImage';
 import { useAssistantMessageLifecycle } from './useAssistantMessageLifecycle';
 
@@ -26,6 +27,11 @@ const MESSAGE_FOOTER_CONTAINER_STYLE = {
   containerType: 'inline-size' as const,
   containerName: 'message-footer',
 };
+
+/** Stable key for a message part, matching the projection's part-id fallback,
+ *  so replaced Part objects during a live patch keep their membership. */
+const partKey = (messageId: string, part: Part, partIndex: number): string =>
+  part.id ?? `${messageId}-part-${partIndex}-${part.type}`;
 
 export const AssistantMessageBody = React.memo(
   ({
@@ -59,10 +65,19 @@ export const AssistantMessageBody = React.memo(
     const messageContentRef = React.useRef<HTMLDivElement>(null);
     const messageTextContentRef = React.useRef<HTMLDivElement>(null);
     const revealedParts = turnGroupingContext?.revealedParts;
-    const revealedPartSet = React.useMemo(
-      () => new Set(revealedParts),
-      [revealedParts],
-    );
+    const originalIndexByPart = React.useMemo(() => {
+      const map = new Map<Part, number>();
+      parts.forEach((part, partIndex) => {
+        if (!map.has(part)) map.set(part, partIndex);
+      });
+      return map;
+    }, [parts]);
+    const revealedKeySet = React.useMemo(() => {
+      if (!revealedParts || revealedParts.length === 0) return undefined;
+      return new Set(revealedParts.map(
+        (part) => partKey(messageId, part, originalIndexByPart.get(part) ?? -1),
+      ));
+    }, [revealedParts, originalIndexByPart, messageId]);
 
     const isTouchContext = Boolean(hasTouchInput ?? isMobile);
     const alwaysShowMessageActions = Boolean(alwaysShowActions ?? isMobile);
@@ -165,7 +180,10 @@ export const AssistantMessageBody = React.memo(
             key={`assistant-text-${messageId}-${i}`}
             ref={messageTextContentRef}
             data-message-text-export-source="true"
-            className={revealedPartSet.has(part) ? 'text-subtle-foreground' : undefined}
+            className={revealedKeySet?.has(partKey(messageId, part, originalIndexByPart.get(part) ?? i))
+              ? 'oc-revealed-part text-subtle-foreground'
+              : undefined
+            }
           >
             <AssistantTextPart
               part={part}
@@ -188,7 +206,8 @@ export const AssistantMessageBody = React.memo(
       onShowPopup,
       effectiveStreamPhase,
       visibleParts,
-      revealedPartSet,
+      revealedKeySet,
+      originalIndexByPart,
     ]);
 
     const footerTimestampClassName =
