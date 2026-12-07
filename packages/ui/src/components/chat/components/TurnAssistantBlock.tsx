@@ -128,13 +128,13 @@ const TurnAssistantBlock: React.FC<TurnAssistantBlockProps> = ({
         const rows: React.ReactNode[] = [];
         for (const message of messages) {
             noticeSplit?.beforeById.get(message.info.id)?.forEach((notice) => {
-                rows.push(<AssistantSlot key={notice.info.id} message={notice} renderMessage={renderMessage} />);
+                rows.push(<AssistantSlot key={notice.info.id} message={notice} renderMessage={renderMessage} activityPartIds={activityPartIds} />);
             });
-            rows.push(<AssistantSlot key={message.info.id} message={message} renderMessage={renderMessage} />);
+            rows.push(<AssistantSlot key={message.info.id} message={message} renderMessage={renderMessage} activityPartIds={activityPartIds} />);
         }
         if (withTrailing) {
             noticeSplit?.trailing.forEach((notice) => {
-                rows.push(<AssistantSlot key={notice.info.id} message={notice} renderMessage={renderMessage} />);
+                rows.push(<AssistantSlot key={notice.info.id} message={notice} renderMessage={renderMessage} activityPartIds={activityPartIds} />);
             });
         }
         return rows;
@@ -186,16 +186,28 @@ const TurnAssistantBlock: React.FC<TurnAssistantBlockProps> = ({
 /**
  * Skip settled sibling assistants while the live tail patches. The streaming
  * assistant is a new record object each token, so it still re-renders.
- * `renderMessage` identity is ignored for the same reason as TurnUserSlot.
+ * `renderMessage` identity is ignored for the same reason as TurnUserSlot, but
+ * a change in activity membership must re-render the slot: the reveal toggle
+ * moves text between the rail and the response body, and a mounted slot would
+ * keep the old exclusion set.
  */
+export const assistantSlotPropsEqual = (
+    previous: { message: ChatMessageEntry; activityPartIds: ReadonlySet<string> },
+    next: { message: ChatMessageEntry; activityPartIds: ReadonlySet<string> },
+): boolean => (
+    previous.message === next.message && previous.activityPartIds === next.activityPartIds
+);
+
 const AssistantSlot = React.memo(function AssistantSlot({
     message,
     renderMessage,
+    activityPartIds,
 }: {
     message: ChatMessageEntry;
     renderMessage: (message: ChatMessageEntry) => React.ReactNode;
+    activityPartIds: ReadonlySet<string>;
 }) {
     return renderMessage(message);
-}, (previous, next) => previous.message === next.message);
+}, assistantSlotPropsEqual);
 
 export default React.memo(TurnAssistantBlock);
