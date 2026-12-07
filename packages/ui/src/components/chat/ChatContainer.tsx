@@ -527,6 +527,8 @@ export const ChatContainer: React.FC<ChatContainerProps> = ({ active = true, aut
 
 	if (isSessionLoading) {
 		if (sessionMessageLoadState.status === 'error') {
+			const isTranscriptLoadError = sessionMessageLoadState.errorCode === 'MALFORMED_SESSION_JSONL'
+				|| sessionMessageLoadState.errorCode === 'SESSION_JSONL_UNREADABLE';
 			return (
 			<div data-composer-bound className="relative flex h-full flex-col bg-background animate-in fade-in-0 duration-200 motion-reduce:animate-none">
 				<div className="flex min-h-0 flex-1 items-center justify-center px-6">
@@ -539,14 +541,18 @@ export const ChatContainer: React.FC<ChatContainerProps> = ({ active = true, aut
 									? "Session is open elsewhere"
 									: sessionMessageLoadState.errorCode === 'SANDBOX_UNAVAILABLE'
 										? "Sandbox unavailable"
-										: "Session could not be loaded"}
+										: isTranscriptLoadError
+											? "Session file could not be read"
+											: "Session could not be loaded"}
 							</p>
 							<p className="typography-meta mt-1 text-muted-foreground">
 								{sessionMessageLoadState.errorCode === 'SESSION_IN_USE'
 									? "Another PiChamber instance is using this session. Close it there, then try again."
 									: sessionMessageLoadState.errorCode === 'SANDBOX_UNAVAILABLE'
 										? `This project is sandboxed, so its sessions do not run without the sandbox. ${sandboxReasonText(sessionMessageLoadState.errorReason ?? undefined)}`
-										: "Check the connection and try loading this session again."}
+										: isTranscriptLoadError
+											? "PiChamber could not read this session's file on the server. The file was not changed or deleted."
+											: "Check the connection and try loading this session again."}
 							</p>
 							<Button variant="outline" size="sm" className="mt-4" onClick={retrySessionLoad}>
 								{"Try again"}

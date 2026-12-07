@@ -285,6 +285,11 @@ favicon, clicked: the Files panel previews it; on a phone a toast says chat
 cannot open files there); `chat-file-link-outside` (the same reply's link to
 a file the seed puts in the throwaway `HOME`, outside every project, clicked:
 a toast names it, desktop only);
+`session-line-separator` (a backdated reply whose text holds a raw U+2028,
+as mail text pasted into a tool result carries it, opens like any other);
+`session-unreadable` (a backdated transcript whose last entry is cut off:
+the chat says its file could not be read, with Try again, and the session
+keeps its row);
 `turn-activity` (a seeded turn that read, searched, edited and ran two
 commands, one failing: its `Worked for` line with the counts and `1 error`);
 `turn-activity-open` (the same line pressed, showing the activity rail);

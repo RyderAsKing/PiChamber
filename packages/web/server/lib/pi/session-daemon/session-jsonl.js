@@ -1,7 +1,6 @@
 import { constants } from 'node:fs';
 import { mkdir, open, readdir, stat } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
-import { createInterface } from 'node:readline';
 
 /**
  * Encode a resolved cwd the same way Pi's SessionManager names
@@ -48,6 +47,29 @@ const openTranscript = async (filePath) => {
   }
   return handle;
 };
+
+/**
+ * Lines of a transcript read as text, split on "\n" only, as Pi's own
+ * `loadEntriesFromFile` does. Node's readline also breaks at U+2028, U+2029
+ * and U+0085, which JSON allows unescaped inside strings, so it would cut a
+ * valid entry in two. A trailing "\r" stays on the line; `JSON.parse`
+ * ignores it.
+ */
+async function* readTranscriptLines(input) {
+  let parts = [];
+  for await (const chunk of input) {
+    let start = 0;
+    let index;
+    while ((index = chunk.indexOf('\n', start)) !== -1) {
+      parts.push(chunk.slice(start, index));
+      yield parts.join('');
+      parts = [];
+      start = index + 1;
+    }
+    if (start < chunk.length) parts.push(chunk.slice(start));
+  }
+  if (parts.length > 0) yield parts.join('');
+}
 
 const LIST_PREVIEW_CHARS = 500;
 /** Bound in-directory JSONL listing so a large folder is not one file at a time. */
@@ -131,9 +153,8 @@ export async function readPiSessionJsonlHeader(filePath) {
     throw unreadable();
   }
   const input = handle.createReadStream({ encoding: 'utf8' });
-  const lines = createInterface({ input, crlfDelay: Infinity });
   try {
-    for await (const line of lines) {
+    for await (const line of readTranscriptLines(input)) {
       if (!line.trim()) continue;
       let entry;
       try {
@@ -149,7 +170,6 @@ export async function readPiSessionJsonlHeader(filePath) {
     if (error instanceof SessionJsonlError) throw error;
     throw unreadable();
   } finally {
-    lines.close();
     input.destroy();
   }
 }
@@ -215,8 +235,7 @@ export async function validatePiSessionJsonlFile(filePath) {
   try {
     handle = await openTranscript(filePath);
     const input = handle.createReadStream({ encoding: 'utf8' });
-    const lines = createInterface({ input, crlfDelay: Infinity });
-    for await (const line of lines) {
+    for await (const line of readTranscriptLines(input)) {
       if (!line.trim()) continue;
       let entry;
       try {

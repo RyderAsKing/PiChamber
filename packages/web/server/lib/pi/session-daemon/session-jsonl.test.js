@@ -56,6 +56,19 @@ describe('Pi session JSONL validation', () => {
     await expect(validatePiSessionJsonlDirectory({ cwd, agentDir })).resolves.toBeUndefined();
   });
 
+  it('splits transcripts on newlines only, like Pi (#309)', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'pichamber-pi-jsonl-'));
+    const cwd = join(root, 'project\u2028folder');
+    const file = join(root, 'separators.jsonl');
+    // Raw U+2028, U+2029 and U+0085 are legal inside JSON strings; Node's
+    // readline would end a line at each one. CRLF endings still parse.
+    const entry = JSON.stringify({ type: 'message', text: 'Best Regards,\u2028Team\u2029Signed\u0085Done' });
+    await writeFile(file, `${validHeader(cwd)}\r\n${entry}\n\n${entry}`);
+
+    await expect(validatePiSessionJsonlFile(file)).resolves.toBeUndefined();
+    await expect(readPiSessionJsonlHeader(file)).resolves.toMatchObject({ id: 'session-one', cwd });
+  });
+
   it('reports malformed JSONL rather than silently omitting the session', async () => {
     const root = await mkdtemp(join(tmpdir(), 'pichamber-pi-jsonl-'));
     const cwd = join(root, 'project');
