@@ -398,47 +398,93 @@ describe('archived shelf folder filter', () => {
     markup.slice(markup.indexOf('data-session-shelf="archived"'))
   );
 
-  test('the Archived heading carries a folder filter labeled with the selection and counts every row', () => {
-    const markup = render({ viewMode: 'folder', sections: [alpha, beta], archivedShelfItems: mixedArchivedItems });
-    const section = archivedSection(markup);
-    expect(section).toContain('Archived folder filter: All sessions');
+  const withStorage = (entries: Record<string, string>, run: () => void) => {
+    Object.entries(entries).forEach(([key, value]) => storage.setItem(key, value));
+    try {
+      run();
+    } finally {
+      storage.setItem(FILTER_KEY, 'all');
+      storage.setItem(EXPANDED_KEY, JSON.stringify([]));
+    }
+  };
+  const OPEN = JSON.stringify(['archived']);
+
+  test('a closed, unfiltered Archived heading shows only its label and full count', () => {
+    const section = archivedSection(render({ viewMode: 'folder', sections: [alpha, beta], archivedShelfItems: mixedArchivedItems }));
     expect(section).toContain('>4<');
-    expect(markup.match(/Archived folder filter/g) ?? []).toHaveLength(1);
+    expect(section).not.toContain('Filter by folder');
+    expect(section).not.toContain('Clear folder filter');
     // The heading grows to the mobile touch-target height instead of a fixed row.
     expect(section).toContain('min-h-7');
   });
 
-  test('a stored filter limits the rows and the count', () => {
-    storage.setItem(FILTER_KEY, 'beta');
-    storage.setItem(EXPANDED_KEY, JSON.stringify(['archived']));
-    try {
-      const markup = render({ viewMode: 'folder', sections: [alpha, beta], archivedShelfItems: mixedArchivedItems });
-      const section = archivedSection(markup);
-      expect(section).toContain('Archived folder filter: Beta');
+  test('an open Archived shelf offers the filter menu, hidden until hover', () => {
+    withStorage({ [EXPANDED_KEY]: OPEN }, () => {
+      const section = archivedSection(render({ viewMode: 'folder', sections: [alpha, beta], archivedShelfItems: mixedArchivedItems }));
+      expect(section).toContain('aria-label="Filter by folder"');
+      expect(section).toContain('group-hover/heading:opacity-100');
+      expect(section).not.toContain('Clear folder filter');
+    });
+  });
+
+  test('a stored filter limits the rows and the count and names the folder in a pill that clears it', () => {
+    withStorage({ [FILTER_KEY]: 'beta', [EXPANDED_KEY]: OPEN }, () => {
+      const section = archivedSection(render({ viewMode: 'folder', sections: [alpha, beta], archivedShelfItems: mixedArchivedItems }));
+      expect(section).toContain('aria-label="Clear folder filter: Beta"');
       expect(section).toContain('>2<');
       const ids = sessionIds(section);
       expect(ids).toContain('arch-beta');
       expect(ids).toContain('arch-beta-2');
       expect(ids).not.toContain('arch-alpha');
       expect(ids).not.toContain('arch-home');
-    } finally {
-      storage.setItem(FILTER_KEY, 'all');
-      storage.setItem(EXPANDED_KEY, JSON.stringify([]));
-    }
+    });
+  });
+
+  test('a closed shelf keeps the active filter visible in its heading', () => {
+    withStorage({ [FILTER_KEY]: 'beta' }, () => {
+      const section = archivedSection(render({ viewMode: 'threads', sections: [alpha, beta], archivedShelfItems: mixedArchivedItems }));
+      expect(section).toContain('Clear folder filter: Beta');
+      expect(section).toContain('>2<');
+      expect(section).not.toContain('Filter by folder');
+    });
   });
 
   test('a stored selection whose folder holds no archived session falls back to All', () => {
-    storage.setItem(FILTER_KEY, 'gamma');
-    try {
-      const markup = render({ viewMode: 'folder', sections: [alpha, beta], archivedShelfItems: mixedArchivedItems });
-      expect(archivedSection(markup)).toContain('Archived folder filter: All sessions');
-    } finally {
-      storage.setItem(FILTER_KEY, 'all');
-    }
+    withStorage({ [FILTER_KEY]: 'gamma', [EXPANDED_KEY]: OPEN }, () => {
+      const section = archivedSection(render({ viewMode: 'folder', sections: [alpha, beta], archivedShelfItems: mixedArchivedItems }));
+      expect(section).toContain('>4<');
+      expect(section).not.toContain('Clear folder filter');
+    });
   });
 
-  test('Threads carries the same filter on its Archived heading', () => {
-    const markup = render({ viewMode: 'threads', sections: [alpha, beta], archivedShelfItems: mixedArchivedItems });
-    expect(archivedSection(markup)).toContain('Archived folder filter: All sessions');
+  test('Threads offers the same filter on its open Archived heading', () => {
+    withStorage({ [EXPANDED_KEY]: OPEN }, () => {
+      const section = archivedSection(render({ viewMode: 'threads', sections: [alpha, beta], archivedShelfItems: mixedArchivedItems }));
+      expect(section).toContain('aria-label="Filter by folder"');
+    });
+  });
+
+  test('no filter when every archived session is in one folder', () => {
+    withStorage({ [EXPANDED_KEY]: OPEN }, () => {
+      const oneFolder = mixedArchivedItems.filter((item) => item.project.id === 'beta');
+      const section = archivedSection(render({ viewMode: 'threads', sections: [alpha, beta], archivedShelfItems: oneFolder }));
+      expect(section).not.toContain('Filter by folder');
+    });
+  });
+
+  test('Workspace scoped to one folder ignores the stored filter and offers none', () => {
+    withStorage({ [FILTER_KEY]: 'beta', [EXPANDED_KEY]: OPEN }, () => {
+      const section = archivedSection(render({ viewMode: 'workspace', sections: [alpha, beta], selected: alpha, archivedShelfItems: mixedArchivedItems }));
+      expect(section).toContain('>4<');
+      expect(section).not.toContain('Filter by folder');
+      expect(section).not.toContain('Clear folder filter');
+    });
+  });
+
+  test('Workspace on All sessions offers the filter', () => {
+    withStorage({ [EXPANDED_KEY]: OPEN }, () => {
+      const section = archivedSection(render({ viewMode: 'workspace', sections: [alpha, beta], archivedShelfItems: mixedArchivedItems }));
+      expect(section).toContain('aria-label="Filter by folder"');
+    });
   });
 });

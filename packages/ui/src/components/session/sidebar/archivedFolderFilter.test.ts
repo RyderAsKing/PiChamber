@@ -32,7 +32,7 @@ describe('archivedFolderFilter', () => {
     const options = buildArchivedFolderFilterOptions(rows, ['gamma', 'beta', 'alpha']);
 
     expect(options).toEqual([
-      { id: ARCHIVED_FOLDER_FILTER_ALL, label: 'All sessions' },
+      { id: ARCHIVED_FOLDER_FILTER_ALL, label: 'All folders' },
       { id: ARCHIVED_FOLDER_FILTER_HOME, label: 'No folder' },
       { id: 'beta', label: 'Beta' },
       { id: 'alpha', label: 'Alpha' },

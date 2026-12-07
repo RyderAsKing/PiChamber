@@ -23,6 +23,7 @@ import { updateSessionShelf } from './hooks/useSessionShelves';
 import type { SessionShelves, ShelfListItem } from './sessionShelves';
 import { SessionShelfRowContext, type SessionShelfRowState } from './sessionShelfRowContext';
 import {
+  ARCHIVED_FOLDER_FILTER_ALL,
   archivedFolderFilterLabel,
   buildArchivedFolderFilterOptions,
   filterArchivedRows,
@@ -126,9 +127,11 @@ const THREADS_SHELVES: readonly ShelfId[] = ['snoozed', 'archived'];
 /**
  * The collapsible Snoozed and Archived sections at the bottom of the Threads
  * list, the By folder tree, and Workspace. A collapsed section shows only its
- * heading, even when it holds the open session; Archived pages its rows and
- * carries a folder filter on its heading, whose selection is remembered per
- * device.
+ * heading, even when it holds the open session; Archived pages its rows. With
+ * `archivedFolderFilter`, the Archived heading also filters by folder: a
+ * filter menu on hover (always shown on touch) while the shelf is open, and a
+ * removable pill naming the folder while a filter is active. The selection is
+ * remembered per device.
  */
 export const SessionShelfStack = <T extends ShelfListItem & ArchivedFolderFilterRow>({
   shelfIds,
@@ -136,6 +139,7 @@ export const SessionShelfStack = <T extends ShelfListItem & ArchivedFolderFilter
   renderItem,
   hasSessionSearchQuery,
   mobileVariant = false,
+  archivedFolderFilter = false,
   className,
 }: {
   shelfIds: readonly ShelfId[];
@@ -143,6 +147,8 @@ export const SessionShelfStack = <T extends ShelfListItem & ArchivedFolderFilter
   renderItem: (item: T) => React.ReactNode;
   hasSessionSearchQuery: boolean;
   mobileVariant?: boolean;
+  /** Offer the Archived folder filter. Off where the shelf already lists one folder. */
+  archivedFolderFilter?: boolean;
   className?: string;
 }): React.ReactNode => {
   const { expanded, toggle } = useExpandedShelves();
@@ -161,7 +167,12 @@ export const SessionShelfStack = <T extends ShelfListItem & ArchivedFolderFilter
     [archivedRowsAll, projectOrder],
   );
   const [storedArchivedFilter, setStoredArchivedFilter] = React.useState(readArchivedFolderFilter);
-  const archivedFilter = resolveArchivedFolderFilter(storedArchivedFilter, archivedOptions);
+  const [archivedFilterMenuOpen, setArchivedFilterMenuOpen] = React.useState(false);
+  const archivedFilter = archivedFolderFilter
+    ? resolveArchivedFolderFilter(storedArchivedFilter, archivedOptions)
+    : ARCHIVED_FOLDER_FILTER_ALL;
+  // All plus a single folder would offer the same rows twice.
+  const canFilterArchived = archivedFolderFilter && archivedOptions.length > 2;
   const archivedRows = React.useMemo(
     () => filterArchivedRows(archivedRowsAll, archivedFilter),
     [archivedRowsAll, archivedFilter],
@@ -206,16 +217,31 @@ export const SessionShelfStack = <T extends ShelfListItem & ArchivedFolderFilter
                 if (id === 'archived') setArchivedLimit(ARCHIVED_FIRST_PAGE);
                 toggle(id);
               }}
-              trailing={id === 'archived' && archivedOptions.length > 1 ? (
-                <DropdownMenu>
+              inline={id === 'archived' && archivedFilter !== ARCHIVED_FOLDER_FILTER_ALL ? (
+                <button
+                  type="button"
+                  aria-label={`Clear folder filter: ${archivedFolderFilterLabel(archivedFilter, archivedOptions)}`}
+                  onClick={() => selectArchivedFilter(ARCHIVED_FOLDER_FILTER_ALL)}
+                  className="group/pill flex h-5 min-w-0 items-center gap-0.5 rounded-md bg-interactive-selection pl-1.5 pr-0.5 typography-micro font-normal text-interactive-selection-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/50"
+                >
+                  <span className="truncate">{archivedFolderFilterLabel(archivedFilter, archivedOptions)}</span>
+                  <Icon name="close" className="size-3 shrink-0 opacity-70 group-hover/pill:opacity-100" />
+                </button>
+              ) : null}
+              actions={id === 'archived' && canFilterArchived && shelfExpanded ? (
+                <DropdownMenu open={archivedFilterMenuOpen} onOpenChange={setArchivedFilterMenuOpen}>
                   <DropdownMenuTrigger asChild>
                     <button
                       type="button"
-                      aria-label={`Archived folder filter: ${archivedFolderFilterLabel(archivedFilter, archivedOptions)}`}
-                      className="flex h-6 min-w-0 max-w-[9rem] items-center gap-1 rounded-md px-1.5 typography-ui-compact text-muted-foreground transition-colors hover:bg-interactive-hover hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/50"
+                      aria-label="Filter by folder"
+                      className={cn(
+                        'inline-flex size-6 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-[opacity,background-color,color] hover:bg-interactive-hover hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/50',
+                        archivedFilterMenuOpen
+                          ? 'bg-interactive-active text-foreground'
+                          : !mobileVariant && 'opacity-0 pointer-events-none group-hover/heading:opacity-100 group-hover/heading:pointer-events-auto focus-visible:opacity-100 focus-visible:pointer-events-auto',
+                      )}
                     >
-                      <span className="truncate">{archivedFolderFilterLabel(archivedFilter, archivedOptions)}</span>
-                      <Icon name="arrow-down-s" className="size-3 shrink-0" />
+                      <Icon name="filter-3" className="size-4" />
                     </button>
                   </DropdownMenuTrigger>
                   <DropdownMenuContent align="end" className="min-w-[160px]">
@@ -368,6 +394,7 @@ const SidebarThreadsListComponent: React.FC<SidebarThreadsListProps> = ({
         renderItem={renderItem}
         hasSessionSearchQuery={hasSessionSearchQuery}
         mobileVariant={mobileVariant}
+        archivedFolderFilter
         className="mt-auto pt-1"
       />
     </div>

@@ -59,7 +59,8 @@ export const SidebarSectionHeading = ({
   count,
   expanded,
   onToggle,
-  trailing = null,
+  inline = null,
+  actions = null,
 }: {
   label: string;
   /** The first heading in the list sits closer to the top. */
@@ -67,8 +68,10 @@ export const SidebarSectionHeading = ({
   count?: number;
   expanded?: boolean;
   onToggle?: () => void;
-  /** Controls between the label and the chevron, such as a shelf folder filter. */
-  trailing?: React.ReactNode;
+  /** A control right after the count, such as the Archived shelf's active filter. */
+  inline?: React.ReactNode;
+  /** Controls just left of the chevron, such as the Archived shelf's filter menu. */
+  actions?: React.ReactNode;
 }) => {
   const spacing = first ? 'pt-1' : 'pt-3';
   const countLabel = typeof count === 'number' ? (
@@ -82,36 +85,49 @@ export const SidebarSectionHeading = ({
       </div>
     );
   }
+  const hasControls = Boolean(inline || actions);
   return (
     <div role="heading" aria-level={3} className={spacing}>
       {/* A shelf heading is a row-sized control, set like a folder header:
-          label and count on the left, optional controls beside them, and the
-          open/closed chevron on the right edge. The label and chevron buttons
-          reach under the row's px-3 inset with negative margins, so clicking
-          the inset toggles the shelf and the text keeps its offset. With no
-          trailing control the label button fills the row, so its blank space
-          still toggles; the min height lets mobile touch targets grow the row
-          instead of overflowing it. */}
+          label and count on the left, the open/closed chevron on the right
+          edge. The label and chevron buttons reach under the row's px-3 inset
+          with negative margins, so clicking the inset toggles the shelf and
+          the text keeps its offset. Without controls the label button fills
+          the row. With them, the label keeps its width, the inline control
+          follows the count, and a pointer-only filler takes the blank space
+          up to the actions, so every blank part of the row still toggles. The
+          min height lets mobile touch targets grow the row instead of
+          overflowing it. */}
       <div className="group/heading flex min-h-7 w-full items-center gap-1.5 rounded-md px-3 typography-ui-label font-medium text-muted-foreground">
         <button
           type="button"
           aria-expanded={expanded}
           onClick={onToggle}
           className={cn(
-            '-ml-3 flex items-center gap-1.5 whitespace-nowrap rounded-md pl-3 text-left transition-colors hover:text-foreground group-hover/heading:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/50',
-            trailing ? 'shrink-0' : 'min-w-0 flex-1 overflow-hidden',
+            '-ml-3 flex items-center gap-1.5 self-stretch whitespace-nowrap rounded-md pl-3 text-left transition-colors hover:text-foreground group-hover/heading:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/50',
+            hasControls ? 'shrink-0' : 'min-w-0 flex-1 overflow-hidden',
           )}
         >
           {label}
           {countLabel}
         </button>
-        {trailing}
+        {inline}
+        {hasControls ? (
+          <button
+            type="button"
+            aria-hidden={true}
+            tabIndex={-1}
+            onClick={onToggle}
+            className="min-w-2 flex-1 self-stretch"
+          />
+        ) : null}
+        {actions}
         <button
           type="button"
           aria-hidden={true}
           tabIndex={-1}
           onClick={onToggle}
-          className="-mr-3 ml-auto shrink-0 pr-3"
+          className={cn('-mr-3 shrink-0 self-stretch pr-3', !hasControls && 'ml-auto')}
         >
           <Icon
             name={expanded ? 'arrow-down-s' : 'arrow-right-s'}

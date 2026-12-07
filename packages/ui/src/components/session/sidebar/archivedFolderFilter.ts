@@ -8,7 +8,7 @@ import { getDeferredSafeStorage } from '@/stores/utils/safeStorage';
 
 export const ARCHIVED_FOLDER_FILTER_ALL = 'all';
 export const ARCHIVED_FOLDER_FILTER_HOME = '__home__';
-export const ARCHIVED_FOLDER_FILTER_LABEL_ALL = 'All sessions';
+export const ARCHIVED_FOLDER_FILTER_LABEL_ALL = 'All folders';
 export const ARCHIVED_FOLDER_FILTER_LABEL_HOME = 'No folder';
 
 const ARCHIVED_FOLDER_FILTER_STORAGE_KEY = 'oc.sidebar.archivedFolderFilter';

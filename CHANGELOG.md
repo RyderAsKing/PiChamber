@@ -5,7 +5,7 @@ All notable changes to this project will be documented in this file.
 ## [Unreleased]
 
 - **The No folder header gets a New session button (#313).** In By folder, the No folder header shows the same hover New session action as a folder header, and the draft opens on No folder. Opening a new session while a No folder session is active also keeps No folder, instead of moving to the folder the sidebar has active; a project registered at your home folder still owns those sessions.
-- **The Archived shelf filters by folder (#315).** The Archived heading in Threads and By folder gains a folder filter: All sessions, No folder, then the folders that hold archived sessions. The trigger shows the current selection, the heading count follows the filter, and the choice is remembered per device.
+- **The Archived shelf filters by folder (#315).** With the Archived shelf open in Threads, By folder, or Workspace on All sessions, a filter button beside its chevron picks No folder or one folder that holds archived sessions. An active filter shows as a pill after the count that clears it, the count follows the filter, and the choice is remembered per device.
 
 ## [1.1.1] - 2026-12-06
 

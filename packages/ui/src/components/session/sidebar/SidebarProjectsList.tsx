@@ -460,6 +460,8 @@ function SidebarProjectsListComponent(props: Props): React.ReactNode {
           )}
           hasSessionSearchQuery={false}
           mobileVariant={props.mobileVariant}
+          // A selected folder's shelf lists that folder only; All sessions mixes them.
+          archivedFolderFilter={Boolean(props.isAllFoldersView)}
           className="mt-auto pt-1"
         />
       ) : null}
