@@ -399,6 +399,20 @@ describe.skipIf(!canRunGit())('getDiff sources', () => {
     expect(deleted).toContain('-line1');
   });
 
+  it('shows an untracked file when git warns on stderr', async () => {
+    // autocrlf makes git warn "LF will be replaced by CRLF" for an LF file (#308).
+    const { tmpDir, git } = await createCommittedRepo();
+    await git.addConfig('core.autocrlf', 'true');
+    await writeFile(tmpDir, 'untracked.txt', 'hello\n');
+
+    for (const source of ['unstaged', 'head']) {
+      const diff = await getDiff(tmpDir, { path: 'untracked.txt', source });
+      expect(diff).toContain('new file mode');
+      expect(diff).toContain('+hello');
+      expect(diff).not.toContain('warning:');
+    }
+  });
+
   it('diffs against the empty tree before the first commit', async () => {
     const { tmpDir, git } = await createTempRepo();
     await writeFile(tmpDir, 'file.txt', 'staged\n');
