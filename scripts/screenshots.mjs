@@ -214,6 +214,17 @@ const LINKS_SESSION_ID = '0193f6a0-5b1e-7c2d-9e3f-4a5b6c7d8eba';
 const LINKS_SESSION_PATH = `/?session=${LINKS_SESSION_ID}`;
 const LINKS_REPLY = 'Both exports are done.';
 const LINKS_INSIDE_LABEL = 'Project icon';
+// A reply with \(...\) inline and \[...\] display math, drawn by KaTeX.
+const MATH_SESSION_ID = '0193f6a0-5b1e-7c2d-9e3f-4a5b6c7d8ebb';
+const MATH_SESSION_PATH = `/?session=${MATH_SESSION_ID}`;
+const MATH_INTRO = 'The Pythagorean theorem relates the sides';
+const MATH_REPLY = [
+  `${MATH_INTRO} \\(a\\) and \\(b\\) of a right triangle to its hypotenuse \\(c\\):`,
+  '',
+  '\\[a^2 + b^2 = c^2\\]',
+  '',
+  'So for a 3-4-5 triangle, \\(3^2 + 4^2 = 9 + 16 = 25 = 5^2\\).',
+].join('\n');
 const LINKS_OUTSIDE_LABEL = 'Baked model';
 // Clicks a link in the reply once, then settles when `doneCheck` holds or,
 // for a build whose links do nothing (the before capture), 2.5 s later.
@@ -1588,6 +1599,13 @@ const PAGES = {
     readyText: [LINKS_REPLY],
     settledScript: clickReplyLinkScript(LINKS_OUTSIDE_LABEL, `document.querySelector('[data-sonner-toast]')`),
   },
+  'chat-math': {
+    // A settled reply's \(...\) and \[...\] math drawn by KaTeX. A build
+    // that cannot draw it (the before capture) settles once the reply shows.
+    path: MATH_SESSION_PATH,
+    readyText: [MATH_INTRO],
+    settledScript: `document.querySelectorAll('.katex').length >= 5 || document.body.innerText.includes('[object Promise]')`,
+  },
   'turn-activity': {
     // A settled turn's one line: its duration and what its tools did, with
     // the failed command counted.
@@ -2798,6 +2816,18 @@ const writeFileLinkSession = async (home, repo) => {
   ]);
 };
 
+const writeMathSession = async (home, repo) => {
+  await writeSessionFile(home, repo, MATH_SESSION_ID, Date.parse('2026-10-19T15:00:00.000Z'), [
+    { role: 'user', content: 'What does the Pythagorean theorem say?' },
+    {
+      role: 'assistant',
+      content: [{ type: 'text', text: MATH_REPLY }],
+      api: 'anthropic-messages', provider: 'demo', model: 'demo-model', stopReason: 'stop',
+      usage: { input: 700, output: 80, cacheRead: 0, cacheWrite: 0, totalTokens: 780, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+    },
+  ]);
+};
+
 const seed = async (dir) => {
   const root = resolve(dir);
   const repo = join(root, 'repo');
@@ -2913,6 +2943,7 @@ const seed = async (dir) => {
   await writeDemoExtension(home);
   await writePluginSessions(home, data, repo);
   await writeFileLinkSession(home, repo);
+  await writeMathSession(home, repo);
   await writeShelfSessions(home, data, (name) => (name === 'repo' ? repo : join(folders, name)));
   // Folders for the Add folder dialog to list; home holds nothing else visible.
   for (const name of ['api-gateway', 'design-notes', 'sandbox']) {
