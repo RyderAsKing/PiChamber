@@ -26,7 +26,12 @@ const escapeAttr = (value: string): string =>
 // Single-dollar `$...$` is intentionally NOT supported — it collides with
 // currency text ($50, US$ 680); only `$$...$$` survives as display math (see
 // renderMathExpressions). This mirrors KaTeX auto-render's default delimiters.
-type MathToken = { type: string; raw: string; text: string };
+// `html` is filled by `renderMathTokens` (the settled parser's walkTokens)
+// before the renderer runs. Marked never awaits extension renderers, even with
+// `async: true` — an async renderer leaks `[object Promise]` into the HTML —
+// so KaTeX runs in walkTokens, which Marked does await, and the renderers stay
+// synchronous.
+type MathToken = { type: string; raw: string; text: string; html?: string };
 
 // KaTeX (259 kB) is the largest eager dependency in the chat render path.
 // Load it only when math is actually present, and never during streaming's
@@ -48,6 +53,23 @@ const renderKatex = async (math: string, raw: string, displayMode: boolean): Pro
   }
 };
 
+// Without KaTeX output (streaming, first paint, or a failed KaTeX load) math
+// stays readable as its escaped source, delimiters included.
+const renderMathToken = (token: Tokens.Generic): string => {
+  const math = token as MathToken;
+  if (math.html) return math.html;
+  const source = escapeAttr(math.raw);
+  return math.type === 'blockMath' ? `<p>${source}</p>\n` : source;
+};
+
+const renderMathTokens = async (token: Tokens.Generic): Promise<void> => {
+  if (token.type !== 'inlineMath' && token.type !== 'blockMath') return;
+  const math = token as MathToken;
+  // An empty fallback leaves `html` unset, so the renderer shows the source.
+  const html = await renderKatex(math.text, '', math.type === 'blockMath');
+  if (html) math.html = html;
+};
+
 const inlineMathExtension = {
   name: 'inlineMath',
   level: 'inline' as const,
@@ -60,10 +82,7 @@ const inlineMathExtension = {
     if (!match) return undefined;
     return { type: 'inlineMath', raw: match[0], text: match[1] ?? '' };
   },
-  async renderer(token: Tokens.Generic) {
-    const math = token as MathToken;
-    return renderKatex(math.text, math.raw, false);
-  },
+  renderer: renderMathToken,
 };
 
 const blockMathExtension = {
@@ -78,10 +97,7 @@ const blockMathExtension = {
     if (!match) return undefined;
     return { type: 'blockMath', raw: match[0], text: match[1] ?? '' };
   },
-  async renderer(token: Tokens.Generic) {
-    const math = token as MathToken;
-    return renderKatex(math.text, math.raw, true);
-  },
+  renderer: renderMathToken,
 };
 
 const sharedRenderer = {
@@ -127,22 +143,27 @@ const sharedMarkedOptions = {
   renderer: sharedRenderer as any,
 } as const;
 
-// Synchronous parser for the hot first-paint path — no KaTeX, no async.
-// Keeps the initial chunk free of the 259 kB katex import.
-const syncParser = new Marked(sharedMarkedOptions);
+const mathExtensions = [inlineMathExtension, blockMathExtension];
 
-// Async parser for the settled path — KaTeX via dynamic import.
-const asyncParser = new Marked({
+// Synchronous parser for the hot first-paint path — no KaTeX, no async.
+// Keeps the initial chunk free of the 259 kB katex import; math shows as its
+// source until the async render replaces the block.
+const syncParser = new Marked({ ...sharedMarkedOptions, extensions: mathExtensions });
+
+// Async parser for stream blocks — KaTeX waits for settle, so math stays as
+// source text.
+const streamParser = new Marked({ ...sharedMarkedOptions, async: true, extensions: mathExtensions });
+
+// Async parser for settled blocks — KaTeX via dynamic import in walkTokens.
+const settledParser = new Marked({
   ...sharedMarkedOptions,
   async: true,
-  extensions: [inlineMathExtension, blockMathExtension],
+  extensions: mathExtensions,
+  walkTokens: renderMathTokens,
 });
 // Preserve legacy `marked.use` global for any external callers that rely on
 // the default instance (none in-repo, but keeps `marked.parse` working).
-marked.use({
-  ...sharedMarkedOptions,
-  extensions: [inlineMathExtension, blockMathExtension],
-});
+marked.use({ ...sharedMarkedOptions, extensions: mathExtensions });
 
 // ---------------------------------------------------------------------------
 // Math (KaTeX) — post-process the parsed HTML, skipping code/pre/kbd content
@@ -300,7 +321,8 @@ const touch = (key: string, entry: { hash: string; html: string }): void => {
 };
 
 const parseBlock = async (block: MarkdownBlock): Promise<string> => {
-  const parsed = await (asyncParser.parse(block.src) as Promise<string>);
+  const parser = block.highlight ? settledParser : streamParser;
+  const parsed = await (parser.parse(block.src) as Promise<string>);
   // DeepSeek leaves KaTeX and Shiki off until the message settles. Cheap
   // stream blocks (`highlight: false`) skip both; the finalize pass re-parses
   // as `full` with highlighting.
