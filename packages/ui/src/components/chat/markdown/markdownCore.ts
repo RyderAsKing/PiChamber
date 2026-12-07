@@ -21,8 +21,8 @@ const escapeAttr = (value: string): string =>
 // Math delimiters that use backslashes — `\(...\)` (inline) and `\[...\]`
 // (display) — must be caught during lexing: marked treats `\(`/`\[` as
 // backslash escapes and strips the slash before any HTML post-process can see
-// them. Registering them as tokenizers also makes them code-safe for free
-// (marked tokenizes code spans/fences first, so these never fire inside code).
+// them. Registering them as tokenizers keeps them out of code (see the
+// extensions below for how each level stays code-safe).
 // Single-dollar `$...$` is intentionally NOT supported — it collides with
 // currency text ($50, US$ 680); only `$$...$$` survives as display math (see
 // renderMathExpressions). This mirrors KaTeX auto-render's default delimiters.
@@ -31,7 +31,7 @@ const escapeAttr = (value: string): string =>
 // `async: true` — an async renderer leaks `[object Promise]` into the HTML —
 // so KaTeX runs in walkTokens, which Marked does await, and the renderers stay
 // synchronous.
-type MathToken = { type: string; raw: string; text: string; html?: string };
+type MathToken = { type: string; raw: string; text: string; display: boolean; html?: string };
 
 // KaTeX (259 kB) is the largest eager dependency in the chat render path.
 // Load it only when math is actually present, and never during streaming's
@@ -62,40 +62,56 @@ const renderMathToken = (token: Tokens.Generic): string => {
   return math.type === 'blockMath' ? `<p>${source}</p>\n` : source;
 };
 
-const renderMathTokens = async (token: Tokens.Generic): Promise<void> => {
-  if (token.type !== 'inlineMath' && token.type !== 'blockMath') return;
+// Not async: Marked awaits whatever this returns, so only math tokens pay for
+// a promise.
+const renderMathTokens = (token: Tokens.Generic): Promise<void> | undefined => {
+  if (token.type !== 'inlineMath' && token.type !== 'blockMath') return undefined;
   const math = token as MathToken;
   // An empty fallback leaves `html` unset, so the renderer shows the source.
-  const html = await renderKatex(math.text, '', math.type === 'blockMath');
-  if (html) math.html = html;
+  return renderKatex(math.text, '', math.display).then((html) => {
+    if (html) math.html = html;
+  });
 };
+
+// Inline level takes `\(...\)` and a `\[...\]` inside a sentence (drawn as a
+// display equation). Inline extensions only fire where an inline token
+// starts, so code spans keep both untouched.
+const INLINE_MATH_RE = /^\\\(([\s\S]+?)\\\)|^\\\[([\s\S]+?)\\\]/;
 
 const inlineMathExtension = {
   name: 'inlineMath',
   level: 'inline' as const,
   start(src: string) {
-    const index = src.indexOf('\\(');
+    const index = src.search(/\\[([]/);
     return index < 0 ? undefined : index;
   },
   tokenizer(src: string): MathToken | undefined {
-    const match = /^\\\(([\s\S]+?)\\\)/.exec(src);
+    const match = INLINE_MATH_RE.exec(src);
     if (!match) return undefined;
-    return { type: 'inlineMath', raw: match[0], text: match[1] ?? '' };
+    const display = match[2] !== undefined;
+    return { type: 'inlineMath', raw: match[0], text: (display ? match[2] : match[1]) ?? '', display };
   },
   renderer: renderMathToken,
 };
+
+// Block level only takes a `\[...\]` that has its lines to itself. Cutting a
+// paragraph at any `\[` would split sentences and code spans such as
+// `\[x\]`, since Marked cuts the paragraph before inline lexing sees them.
+const BLOCK_MATH_START_RE = /(?:^|\n) {0,3}\\\[/;
+const BLOCK_MATH_RE = /^ {0,3}\\\[([\s\S]+?)\\\][ \t]*(?=\n|$)/;
 
 const blockMathExtension = {
   name: 'blockMath',
   level: 'block' as const,
   start(src: string) {
-    const index = src.indexOf('\\[');
-    return index < 0 ? undefined : index;
+    const match = BLOCK_MATH_START_RE.exec(src);
+    if (!match) return undefined;
+    return match[0].startsWith('\n') ? match.index + 1 : match.index;
   },
   tokenizer(src: string): MathToken | undefined {
-    const match = /^\\\[([\s\S]+?)\\\]/.exec(src);
+    const match = BLOCK_MATH_RE.exec(src);
     if (!match) return undefined;
-    return { type: 'blockMath', raw: match[0], text: match[1] ?? '' };
+    return { type: 'blockMath', raw: match[0], text: match[1] ?? '', display: true };
   },
   renderer: renderMathToken,
 };

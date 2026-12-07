@@ -35,6 +35,22 @@ describe('markdown math', () => {
     expect(html).toContain('<code>\\(not math\\)</code>');
   });
 
+  test('\\[...\\] inside a sentence or a code span keeps the paragraph whole', async () => {
+    const html = await joined('Use `\\[x\\]` in LaTeX, so a \\[y^2\\] here stays put.', false, 'math-midline');
+
+    expect(html.match(/<p>/g)?.length).toBe(1);
+    expect(html).toContain('<code>\\[x\\]</code>');
+    expect(html).toContain('class="katex-display"');
+    expect(renderMarkdownSync('Use `\\[x\\]` in LaTeX.')).toBe('<p>Use <code>\\[x\\]</code> in LaTeX.</p>\n');
+  });
+
+  test('a \\[...\\] line inside a paragraph becomes its own display block', async () => {
+    const html = await joined('The identity is\n\\[e^{i\\pi} + 1 = 0\\]\nfor all of us.', false, 'math-own-line');
+
+    expect(html.replace(/\s+</g, '<')).toContain('<p>The identity is</p><span class="katex-display">');
+    expect(html).toContain('<p>for all of us.</p>');
+  });
+
   test('streaming keeps math as readable source until the reply settles', async () => {
     const streamed = `${reply}\n\nMore text is still arriving`;
     const html = await joined(streamed, true, 'math-streaming');
