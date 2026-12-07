@@ -256,8 +256,6 @@ const SessionSidebarComponent: React.FC<SessionSidebarProps> = ({
   const reorderProjects = useProjectsStore((state) => state.reorderProjects);
 
   const setActiveMainTab = useUIStore((state) => state.setActiveMainTab);
-  const showAllAgentResponses = useUIStore((state) => state.showAllAgentResponses);
-  const setShowAllAgentResponses = useUIStore((state) => state.setShowAllAgentResponses);
   const setSettingsDialogOpen = useUIStore((state) => state.setSettingsDialogOpen);
   const setSettingsPage = useUIStore((state) => state.setSettingsPage);
   const toggleHelpDialog = useUIStore((state) => state.toggleHelpDialog);
@@ -1567,8 +1565,6 @@ const SessionSidebarComponent: React.FC<SessionSidebarProps> = ({
           setSettingsDialogOpen(true);
         }}
         onOpenUpdate={handleOpenUpdateDialog}
-        showAllAgentResponses={showAllAgentResponses}
-        onToggleShowAllAgentResponses={() => setShowAllAgentResponses(!showAllAgentResponses)}
         showRuntimeButtons
         showUpdateButton={showSidebarUpdateButton}
       />

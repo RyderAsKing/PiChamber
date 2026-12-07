@@ -32,6 +32,7 @@ type AppearanceSlice = {
   inputBarOffset: number;
   mobileKeyboardMode: MobileKeyboardMode;
   diffLayoutPreference: 'dynamic' | 'inline' | 'side-by-side';
+  showAllAgentResponses: boolean;
   gitChangesViewMode: 'flat' | 'tree';
 };
 
@@ -69,6 +70,7 @@ export const startAppearanceAutoSave = (): (() => void) => {
     inputBarOffset: useUIStore.getState().inputBarOffset,
     mobileKeyboardMode: useUIStore.getState().mobileKeyboardMode,
     diffLayoutPreference: useUIStore.getState().diffLayoutPreference,
+    showAllAgentResponses: useUIStore.getState().showAllAgentResponses,
     gitChangesViewMode: useUIStore.getState().gitChangesViewMode,
   };
 
@@ -100,6 +102,7 @@ export const startAppearanceAutoSave = (): (() => void) => {
       inputBarOffset: state.inputBarOffset,
       mobileKeyboardMode: state.mobileKeyboardMode,
       diffLayoutPreference: state.diffLayoutPreference,
+      showAllAgentResponses: state.showAllAgentResponses,
       gitChangesViewMode: state.gitChangesViewMode,
     };
 
@@ -181,6 +184,9 @@ export const startAppearanceAutoSave = (): (() => void) => {
     }
     if (current.diffLayoutPreference !== previous.diffLayoutPreference) {
       diff.diffLayoutPreference = current.diffLayoutPreference;
+    }
+    if (current.showAllAgentResponses !== previous.showAllAgentResponses) {
+      diff.showAllAgentResponses = current.showAllAgentResponses;
     }
     if (current.gitChangesViewMode !== previous.gitChangesViewMode) {
       diff.gitChangesViewMode = current.gitChangesViewMode;

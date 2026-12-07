@@ -23,6 +23,8 @@ export interface ChatBehaviorSectionProps {
   shouldShow: (setting: VisibleSetting) => boolean;
   diffLayoutPreference: 'dynamic' | 'inline' | 'side-by-side';
   setDiffLayoutPreference: (layout: 'dynamic' | 'inline' | 'side-by-side') => void;
+  showAllAgentResponses: boolean;
+  setShowAllAgentResponses: (value: boolean) => void;
   followUpBehavior: FollowUpBehavior;
   setFollowUpBehavior: (behavior: FollowUpBehavior) => void;
   draftStartersVisible: boolean;
@@ -36,6 +38,8 @@ export const ChatBehaviorSection: React.FC<ChatBehaviorSectionProps> = ({
   shouldShow,
   diffLayoutPreference,
   setDiffLayoutPreference,
+  showAllAgentResponses,
+  setShowAllAgentResponses,
   followUpBehavior,
   setFollowUpBehavior,
   draftStartersVisible,
@@ -83,6 +87,16 @@ export const ChatBehaviorSection: React.FC<ChatBehaviorSectionProps> = ({
                   ))}
                 </SettingsRadioGroup>
               </SettingsControlGroup>
+            )}
+
+            {shouldShow('showAllAgentResponses') && (
+              <SettingsCheckboxRow
+                label={'Show all agent responses'}
+                checked={showAllAgentResponses}
+                onChange={setShowAllAgentResponses}
+                info={'Render every mid-turn response of a turn outside the activity rail, instead of only the latest response. Tools and reasoning stay in the rail.'}
+                settingsItem="chat.show-all-agent-responses"
+              />
             )}
           </SettingsTwoColumn>
         </SettingsSection>

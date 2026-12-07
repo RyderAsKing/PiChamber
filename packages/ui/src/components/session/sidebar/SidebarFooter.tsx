@@ -2,15 +2,12 @@ import React from 'react';
 import { Button } from '@/components/ui/button';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
 import { Icon } from "@/components/icon/Icon";
-import { cn } from '@/lib/utils';
 
 type Props = {
   onOpenSettings: () => void;
   onOpenShortcuts: () => void;
   onOpenAbout: () => void;
   onOpenUpdate: () => void;
-  showAllAgentResponses: boolean;
-  onToggleShowAllAgentResponses: () => void;
   showRuntimeButtons?: boolean;
   showUpdateButton?: boolean;
 };
@@ -22,8 +19,6 @@ export function SidebarFooter({
   onOpenShortcuts,
   onOpenAbout,
   onOpenUpdate,
-  showAllAgentResponses,
-  onToggleShowAllAgentResponses,
   showRuntimeButtons = true,
   showUpdateButton = true,
 }: Props): React.ReactNode {
@@ -60,23 +55,6 @@ export function SidebarFooter({
               </button>
             </TooltipTrigger>
             <TooltipContent side="top" sideOffset={4}><p>{"About PiChamber"}</p></TooltipContent>
-          </Tooltip>
-          <Tooltip>
-            <TooltipTrigger asChild>
-              <button
-                type="button"
-                onClick={onToggleShowAllAgentResponses}
-                className={cn(
-                  footerButtonClassName,
-                  showAllAgentResponses && 'bg-interactive-active text-foreground',
-                )}
-                aria-label={"Show all agent responses"}
-                aria-pressed={showAllAgentResponses}
-              >
-                <Icon name="text" className="size-4" />
-              </button>
-            </TooltipTrigger>
-            <TooltipContent side="top" sideOffset={4}><p>{"Show all agent responses"}</p></TooltipContent>
           </Tooltip>
         </>
       ) : null}
