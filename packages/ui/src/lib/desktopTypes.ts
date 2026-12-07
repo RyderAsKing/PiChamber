@@ -140,6 +140,8 @@ export type DesktopSettings = {
   recentAgents?: string[];
   recentEfforts?: Record<string, string[]>;
   diffLayoutPreference?: 'dynamic' | 'inline' | 'side-by-side';
+  /** True renders every mid-turn agent response of a turn outside the activity rail. */
+  showAllAgentResponses?: boolean;
   gitChangesViewMode?: 'flat' | 'tree';
   filesViewShowGitignored?: boolean;
 

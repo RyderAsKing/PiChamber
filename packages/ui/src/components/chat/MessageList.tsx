@@ -23,6 +23,7 @@ import { streamPerfCount, streamPerfMark, streamPerfMeasure } from '@/stores/uti
 import type { StreamPhase } from './message/types';
 import type { PiCompactionInfo } from '@/lib/pi/types';
 import { useSessionBashExecutions, useSessionHistoryPagination, useSessionParts, useSessionExtensionNotices } from '@/sync/sync-context';
+import { useUIStore } from '@/stores/useUIStore';
 import { isMobileSurfaceRuntime } from '@/lib/runtimeSurface';
 import {
     isUserShellMarkerMessage,
@@ -611,12 +612,14 @@ const StreamingTailContent: React.FC<{
     activeStreamingPhase,
 }) => {
     const liveParts = useSessionParts(sessionId, activeStreamingMessageId ?? '', directory);
+    const showAllAgentResponses = useUIStore((state) => state.showAllAgentResponses);
     const liveEntry = React.useMemo(() => buildLiveStreamingEntry(entry, {
         activeStreamingMessageId,
         liveParts,
         showTextJustificationActivity: true,
+        revealAllJustification: showAllAgentResponses,
         mergeHiddenUserTurns: true,
-    }), [activeStreamingMessageId, entry, liveParts]);
+    }), [activeStreamingMessageId, entry, liveParts, showAllAgentResponses]);
 
     return (
         <MessageListEntry
@@ -822,9 +825,11 @@ const MessageList = React.forwardRef<MessageListHandle, MessageListProps>(({
         return applyBashExecutionOverlay(withNotices, sessionBashExecutions, sessionKey);
     }), [baseDisplayMessages, compactionOverlay, retryOverlay, sessionBashExecutions, sessionNotices, sessionKey]);
 
+    const showAllAgentResponses = useUIStore((state) => state.showAllAgentResponses);
     const { projection, staticTurns, streamingTurn } = useTurnRecords(displayMessages, {
         sessionKey,
         showTextJustificationActivity: true,
+        revealAllJustification: showAllAgentResponses,
     });
     const hasUngroupedStaticEntries = projection.ungroupedMessageIds.size > 0;
     const staticEntryMessages = hasUngroupedStaticEntries ? displayMessages : EMPTY_STATIC_ENTRY_MESSAGES;

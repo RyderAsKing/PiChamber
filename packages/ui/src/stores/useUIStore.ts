@@ -198,6 +198,9 @@ interface UIStore {
   recentEfforts: Record<string, string[]>;
 
   diffLayoutPreference: 'dynamic' | 'inline' | 'side-by-side';
+  /** True renders every mid-turn agent response of a turn outside the
+   *  activity rail. False keeps only the latest response outside, as before. */
+  showAllAgentResponses: boolean;
   diffFileLayout: Record<string, 'inline' | 'side-by-side'>;
   /** Session-only override for diff line wrapping; null follows wrapLinesByDefault. */
   diffWrapLinesOverride: boolean | null;
@@ -368,6 +371,7 @@ interface UIStore {
   addRecentAgent: (agentName: string) => void;
   addRecentEffort: (providerID: string, modelID: string, variant: string | undefined) => void;
   setDiffLayoutPreference: (mode: 'dynamic' | 'inline' | 'side-by-side') => void;
+  setShowAllAgentResponses: (value: boolean) => void;
   setDiffFileLayout: (filePath: string, mode: 'inline' | 'side-by-side') => void;
   setDiffWrapLines: (wrap: boolean) => void;
   setWrapLinesByDefault: (value: boolean) => void;
@@ -494,6 +498,7 @@ export const useUIStore = create<UIStore>()(
         recentAgents: [],
         recentEfforts: {},
         diffLayoutPreference: 'inline',
+        showAllAgentResponses: false,
         diffFileLayout: {},
         diffWrapLinesOverride: null,
         wrapLinesByDefault: true,
@@ -1398,6 +1403,10 @@ export const useUIStore = create<UIStore>()(
           set({ diffLayoutPreference: mode });
         },
 
+        setShowAllAgentResponses: (value) => {
+          set({ showAllAgentResponses: value });
+        },
+
         setDiffFileLayout: (filePath, mode) => {
           set((state) => ({
             diffFileLayout: {
@@ -2046,6 +2055,7 @@ export const useUIStore = create<UIStore>()(
           recentAgents: state.recentAgents,
           recentEfforts: state.recentEfforts,
           diffLayoutPreference: state.diffLayoutPreference,
+          showAllAgentResponses: state.showAllAgentResponses,
           wrapLinesByDefault: state.wrapLinesByDefault,
           walkthroughTocWidth: state.walkthroughTocWidth,
           gitChangesViewMode: state.gitChangesViewMode,

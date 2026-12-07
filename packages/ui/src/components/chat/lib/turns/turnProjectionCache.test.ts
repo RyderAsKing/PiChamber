@@ -32,4 +32,14 @@ describe('turnProjectionCache', () => {
 
     expect(afterKey).not.toBe(beforeKey);
   });
+
+  test('changes the cache key with the show-all toggle', () => {
+    const messages = [createEntry('hello')];
+
+    const off = buildProjectionCacheKey('session_1', messages, false, 'merge', false);
+    const on = buildProjectionCacheKey('session_1', messages, false, 'merge', true);
+
+    expect(on).not.toBe(off);
+    expect(buildProjectionCacheKey('session_1', messages, false, 'merge', true)).toBe(on);
+  });
 });

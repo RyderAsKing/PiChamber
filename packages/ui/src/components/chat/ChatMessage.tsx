@@ -148,8 +148,9 @@ const ChatMessage: React.FC<ChatMessageProps> = ({
     }
 
     // Assistant responses render final text only; turn activity is owned by
-    // the shared process rail, so progress/tool/reasoning/justification parts
-    // are always removed from the response body.
+    // the shared process rail, so progress/tool/reasoning parts are removed
+    // from the response body, and mid-turn justification parts stay removed
+    // unless the Show all agent responses toggle revealed them.
     return filterAssistantFinalParts(visibleParts, activityPartIds, message.info.id);
   }, [activityPartIds, isUser, message.info.id, visibleParts]);
 

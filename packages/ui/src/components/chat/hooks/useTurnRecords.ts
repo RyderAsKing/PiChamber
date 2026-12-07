@@ -7,6 +7,8 @@ import { streamPerfMeasure } from '@/stores/utils/streamDebug';
 interface UseTurnRecordsOptions {
     sessionKey?: string;
     showTextJustificationActivity: boolean;
+    /** True lifts every mid-turn response out of the rail; see projectTurnActivity. */
+    revealAllJustification?: boolean;
 }
 
 export interface TurnRecordsResult {
@@ -23,14 +25,18 @@ export const useTurnRecords = (
     const staticTurnsRef = React.useRef<TurnRecord[]>([]);
     const streamingTurnRef = React.useRef<TurnRecord | undefined>(undefined);
     const previousSessionKeyRef = React.useRef<string | undefined>(options.sessionKey);
+    const revealAll = options.revealAllJustification === true;
     const previousShowTextJustificationActivityRef = React.useRef(options.showTextJustificationActivity);
+    const previousRevealAllRef = React.useRef(revealAll);
 
     if (
         previousSessionKeyRef.current !== options.sessionKey
         || previousShowTextJustificationActivityRef.current !== options.showTextJustificationActivity
+        || previousRevealAllRef.current !== revealAll
     ) {
         previousSessionKeyRef.current = options.sessionKey;
         previousShowTextJustificationActivityRef.current = options.showTextJustificationActivity;
+        previousRevealAllRef.current = revealAll;
         previousProjectionRef.current = null;
         staticTurnsRef.current = [];
         streamingTurnRef.current = undefined;
@@ -40,7 +46,7 @@ export const useTurnRecords = (
         previousProjectionRef.current = null;
         staticTurnsRef.current = [];
         streamingTurnRef.current = undefined;
-    }, [options.sessionKey, options.showTextJustificationActivity]);
+    }, [options.sessionKey, options.showTextJustificationActivity, revealAll]);
 
     const projection = React.useMemo(() => {
         const sessionKey = options.sessionKey ?? '';
@@ -49,6 +55,7 @@ export const useTurnRecords = (
             messages,
             options.showTextJustificationActivity,
             'merge',
+            revealAll,
         );
         const cached = getCachedProjection(cacheKey);
         if (cached) {
@@ -60,6 +67,7 @@ export const useTurnRecords = (
             const nextProjection = projectTurnRecords(messages, {
                 previousProjection: previousProjectionRef.current,
                 showTextJustificationActivity: options.showTextJustificationActivity,
+                revealAllJustification: revealAll,
                 mergeHiddenUserTurns: true,
             });
             previousProjectionRef.current = nextProjection;
@@ -68,7 +76,7 @@ export const useTurnRecords = (
 
             return nextProjection;
         });
-    }, [messages, options.showTextJustificationActivity, options.sessionKey]);
+    }, [messages, options.showTextJustificationActivity, options.sessionKey, revealAll]);
 
     const staticTurns = React.useMemo(() => {
         const nextStatic = projection.turns.length <= 1

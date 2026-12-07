@@ -362,6 +362,7 @@ export const materializeAuthoritativeUiSettings = (
     recentAgents: defaults.recentAgents,
     recentEfforts: defaults.recentEfforts,
     diffLayoutPreference: defaults.diffLayoutPreference,
+    showAllAgentResponses: defaults.showAllAgentResponses,
     gitChangesViewMode: defaults.gitChangesViewMode,
     filesViewShowGitignored: false,
     ...settings,

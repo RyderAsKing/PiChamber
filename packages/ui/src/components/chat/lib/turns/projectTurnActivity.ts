@@ -62,6 +62,13 @@ interface ProjectActivityInput {
     summarySourceMessageId?: string;
     summarySourcePartId?: string;
     showTextJustificationActivity: boolean;
+    /**
+     * True lifts every mid-turn response out of the activity rail into the
+     * response block, newest last. The final response is never an activity
+     * record, so this covers mid-turn responses only; false keeps them all in
+     * the rail.
+     */
+    revealAllJustification?: boolean;
 }
 
 interface ProjectActivityResult {
@@ -238,9 +245,33 @@ export const projectTurnActivity = (input: ProjectActivityInput): ProjectActivit
         });
     });
 
+    // The sidebar footer toggle lifts every mid-turn response out of the rail:
+    // their justification parts leave activityParts, so the response block
+    // renders them, while tools and reasoning stay in the rail.
+    const revealedJustificationIds = new Set<string>();
+    if (input.revealAllJustification === true) {
+        activitySegments.forEach((segment) => {
+            segment.parts.forEach((part) => {
+                if (part.kind === 'justification') revealedJustificationIds.add(part.id);
+            });
+        });
+    }
+
+    const nextActivityParts = revealedJustificationIds.size > 0
+        ? activityParts.filter((part) => !revealedJustificationIds.has(part.id))
+        : activityParts;
+    const nextActivitySegments = revealedJustificationIds.size > 0
+        ? activitySegments
+            .map((segment) => ({
+                ...segment,
+                parts: segment.parts.filter((part) => !revealedJustificationIds.has(part.id)),
+            }))
+            .filter((segment) => segment.parts.length > 0)
+        : activitySegments;
+
     return {
-        activityParts,
-        activitySegments,
+        activityParts: nextActivityParts,
+        activitySegments: nextActivitySegments,
         hasTools,
         hasReasoning,
     };
