@@ -24,7 +24,7 @@ import { markPendingUserSendAnimation } from "@/lib/userSendAnimation"
 import { normalizePath } from "@/lib/pathNormalization"
 import { describeSandboxSendError } from "@/lib/pi/sandboxText"
 import { resolveProjectForSessionDirectory } from "@/lib/projectResolution"
-import { findHomeProject } from "@/sync/global-session-directory"
+import { findHomeProject, isGlobalSessionDirectory } from "@/sync/global-session-directory"
 import {
   getAllSyncSessions,
 } from "./sync-refs"
@@ -277,6 +277,17 @@ export const useSessionUIStore = create<SessionUIState>()((set, get) => ({
     const homeDirectory = useDirectoryStore.getState().homeDirectory
     const homeProject = findHomeProject(projects, homeDirectory)
     const GLOBAL_PROJECT_ID = '__home__'
+    // A draft opened with no target while a No folder session is active keeps
+    // that target: home sessions belong to the global target (or to the project
+    // registered at home), not to whichever folder the sidebar has active.
+    // Callers that name a target keep theirs.
+    const inheritsGlobalTarget =
+      options?.selectedProjectId === undefined
+      && options?.directoryOverride === undefined
+      && isGlobalSessionDirectory(currentDirectory, homeDirectory)
+    if (inheritsGlobalTarget) {
+      options = { ...options, selectedProjectId: GLOBAL_PROJECT_ID }
+    }
     // A project registered at home replaces "Don't work in a folder": a draft
     // asking for the global target (explicitly or from persistence) opens on it.
     const readTarget = readPersistedDraftTarget()

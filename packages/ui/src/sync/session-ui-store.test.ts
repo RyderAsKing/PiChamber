@@ -469,6 +469,56 @@ describe('routeMessage', () => {
     }
   });
 
+  test('a draft opened from a No folder session keeps the No folder target', () => {
+    const originalDirectory = useDirectoryStore.getState();
+    useDirectoryStore.setState({ homeDirectory: '/home/ryder', currentDirectory: '/home/ryder', isHomeReady: true });
+    useProjectsStore.setState({
+      projects: [{ id: 'app', path: '/srv/app', label: 'App', addedAt: 1, lastOpenedAt: 1 }],
+      activeProjectId: 'app',
+    });
+    persistDraftTarget({ projectId: null, directory: null });
+    try {
+      useSessionUIStore.getState().openNewSessionDraft();
+      const draft = useSessionUIStore.getState().newSessionDraft;
+      expect(draft.selectedProjectId).toBe('__home__');
+      expect(draft.directoryOverride).toBe('/home/ryder');
+    } finally {
+      useDirectoryStore.setState({
+        homeDirectory: originalDirectory.homeDirectory,
+        currentDirectory: originalDirectory.currentDirectory,
+        isHomeReady: originalDirectory.isHomeReady,
+      });
+      persistDraftTarget({ projectId: null, directory: null });
+    }
+  });
+
+  test('a draft opened from a No folder session follows the project registered at home', () => {
+    const originalDirectory = useDirectoryStore.getState();
+    useDirectoryStore.setState({ homeDirectory: '/home/ryder', currentDirectory: '/home/ryder', isHomeReady: true });
+    useProjectsStore.setState({
+      projects: [
+        { id: 'app', path: '/srv/app', label: 'App', addedAt: 1, lastOpenedAt: 1 },
+        { id: 'home', path: '/home/ryder', label: 'Home', addedAt: 2, lastOpenedAt: 2 },
+      ],
+      activeProjectId: 'app',
+    });
+    persistDraftTarget({ projectId: null, directory: null });
+    try {
+      useSessionUIStore.getState().openNewSessionDraft();
+      const draft = useSessionUIStore.getState().newSessionDraft;
+      expect(draft.selectedProjectId).toBe('home');
+      expect(draft.directoryOverride).toBe('/home/ryder');
+      expect(useProjectsStore.getState().activeProjectId).toBe('home');
+    } finally {
+      useDirectoryStore.setState({
+        homeDirectory: originalDirectory.homeDirectory,
+        currentDirectory: originalDirectory.currentDirectory,
+        isHomeReady: originalDirectory.isHomeReady,
+      });
+      persistDraftTarget({ projectId: null, directory: null });
+    }
+  });
+
   test('opens a saved global target on the project registered at home and keeps it active', () => {
     const originalDirectory = useDirectoryStore.getState();
     useDirectoryStore.setState({ homeDirectory: '/home/ryder', currentDirectory: '' });

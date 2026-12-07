@@ -15,9 +15,9 @@ import { cn } from '@/lib/utils';
 import { sidebarRowIconClass, sidebarRowLabelClass } from './utils';
 import { treeRowGapClassName } from './sessionRowVariant';
 
-const folderActionButtonClassName =
+export const folderActionButtonClassName =
   'inline-flex size-6 items-center justify-center rounded-md text-muted-foreground transition-[opacity,background-color,color] hover:bg-interactive-active hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/50';
-const folderActionHiddenClassName =
+export const folderActionHiddenClassName =
   'opacity-0 pointer-events-none group-hover/project:opacity-100 group-hover/project:pointer-events-auto group-focus-within/project:opacity-100 group-focus-within/project:pointer-events-auto';
 
 export type SortableDragHandleProps = {
