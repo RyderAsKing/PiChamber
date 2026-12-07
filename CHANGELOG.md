@@ -6,6 +6,8 @@ Release notes from before 0.1.0 are in [docs/legacy-changelog.md](docs/legacy-ch
 
 ## [Unreleased]
 
+- **A Settings toggle shows every agent response of a turn (#314).** Chat settings gain a Show all agent responses switch under Message options. Off, the default, a turn shows only its latest response outside the activity rail, as before. On, every mid-turn response renders outside the rail, in order, above the final response, while tools and reasoning stay in the rail.
+
 ## [1.1.2] - 2026-12-08
 
 A folder filter for the session list, a New session button for No folder, and a Nix flake for the desktop app, plus fixes for the desktop terminal on a remote server, Files at `/` and in sessions without a folder, deleting the open session, math in replies, untracked files in the Git panel on Windows, and sessions that would not open. Includes everything from 1.1.2-rc.1, 1.1.2-rc.2 and 1.1.2-rc.3.
