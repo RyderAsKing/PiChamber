@@ -299,7 +299,7 @@ const SETTINGS_SEARCH_ITEMS: readonly SettingsSearchItem[] = [
     id: 'chat.show-all-agent-responses',
     page: 'chat',
     title: "Show all agent responses",
-    description: "Render every mid-turn response of a turn outside the activity rail, instead of only the latest response.",
+    description: "Render mid-turn responses of a turn outside the activity rail, instead of only the latest response. On long turns, earlier responses load on request.",
     keywords: ['responses', 'mid-turn', 'activity', 'rail', 'toggle'],
   },
   {

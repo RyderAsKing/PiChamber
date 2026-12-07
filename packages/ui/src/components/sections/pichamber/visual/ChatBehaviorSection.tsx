@@ -92,9 +92,10 @@ export const ChatBehaviorSection: React.FC<ChatBehaviorSectionProps> = ({
             {shouldShow('showAllAgentResponses') && (
               <SettingsCheckboxRow
                 label={'Show all agent responses'}
+                ariaLabel={'Show all agent responses'}
                 checked={showAllAgentResponses}
                 onChange={setShowAllAgentResponses}
-                info={'Render every mid-turn response of a turn outside the activity rail, instead of only the latest response. Tools and reasoning stay in the rail.'}
+                info={'Render mid-turn responses of a turn outside the activity rail, instead of only the latest response. On long turns, earlier responses load on request. Tools and reasoning stay in the rail.'}
                 settingsItem="chat.show-all-agent-responses"
               />
             )}
