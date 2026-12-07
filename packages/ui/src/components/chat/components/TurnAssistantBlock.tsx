@@ -3,6 +3,7 @@ import React from 'react';
 import { Icon } from '@/components/icon/Icon';
 import { Button } from '@/components/ui/button';
 import { subscribeToTurnAssistantRevealRequests } from '../lib/turns/turnAssistantReveal';
+import { assistantSlotPropsEqual } from './assistantSlotMemo';
 import type { ChatMessageEntry } from '../lib/turns/types';
 import { getEntryCreatedAt, splitNoticesByAnchors } from '../lib/turns/placeTurnNotices';
 import { getAssistantError } from '../message/chatMessageTextContent';
@@ -25,6 +26,10 @@ interface TurnAssistantBlockProps {
      * arrival order. Each renders before the first shown message created at
      * or after it. */
     notices?: ChatMessageEntry[];
+    /** Messages whose mid-turn responses the reveal switch lifted out of the
+     *  rail. They render in a quieter style so the final answer stays
+     *  easy to find. */
+    revealedMessageIds?: ReadonlySet<string>;
 }
 
 const EMPTY_BLOCK_NOTICES: ChatMessageEntry[] = [];
@@ -57,6 +62,7 @@ const TurnAssistantBlock: React.FC<TurnAssistantBlockProps> = ({
     deferEarlierMessages,
     activityPartIds,
     notices = EMPTY_BLOCK_NOTICES,
+    revealedMessageIds,
 }) => {
     const [revealedCount, setRevealedCount] = React.useState(INITIAL_ASSISTANT_MESSAGE_COUNT);
     const firstMessage = assistantMessages[0];
@@ -124,17 +130,26 @@ const TurnAssistantBlock: React.FC<TurnAssistantBlockProps> = ({
 
     // Notices and messages share one keyed list (see TurnActivityRail), so a
     // notice keeps its row as later messages arrive below it.
+    const membershipOf = (message: ChatMessageEntry): string => message.parts
+        .map((part, partIndex) => (
+            activityPartIds.has(part.id ?? `${message.info.id}-part-${partIndex}-${part.type}`) ? '1' : '0'
+        ))
+        .join('');
+
     const renderSlots = (messages: readonly ChatMessageEntry[], withTrailing: boolean): React.ReactNode[] => {
         const rows: React.ReactNode[] = [];
         for (const message of messages) {
             noticeSplit?.beforeById.get(message.info.id)?.forEach((notice) => {
-                rows.push(<AssistantSlot key={notice.info.id} message={notice} renderMessage={renderMessage} activityPartIds={activityPartIds} />);
+                rows.push(<AssistantSlot key={notice.info.id} message={notice} renderMessage={renderMessage} membership={membershipOf(notice)} />);
             });
-            rows.push(<AssistantSlot key={message.info.id} message={message} renderMessage={renderMessage} activityPartIds={activityPartIds} />);
+            const slot = <AssistantSlot message={message} renderMessage={renderMessage} membership={membershipOf(message)} />;
+            rows.push(revealedMessageIds?.has(message.info.id)
+                ? <div key={message.info.id} className="oc-revealed-turn-response">{slot}</div>
+                : <React.Fragment key={message.info.id}>{slot}</React.Fragment>);
         }
         if (withTrailing) {
             noticeSplit?.trailing.forEach((notice) => {
-                rows.push(<AssistantSlot key={notice.info.id} message={notice} renderMessage={renderMessage} activityPartIds={activityPartIds} />);
+                rows.push(<AssistantSlot key={notice.info.id} message={notice} renderMessage={renderMessage} membership={membershipOf(notice)} />);
             });
         }
         return rows;
@@ -183,29 +198,15 @@ const TurnAssistantBlock: React.FC<TurnAssistantBlockProps> = ({
     );
 };
 
-/**
- * Skip settled sibling assistants while the live tail patches. The streaming
- * assistant is a new record object each token, so it still re-renders.
- * `renderMessage` identity is ignored for the same reason as TurnUserSlot, but
- * a change in activity membership must re-render the slot: the reveal toggle
- * moves text between the rail and the response body, and a mounted slot would
- * keep the old exclusion set.
- */
-export const assistantSlotPropsEqual = (
-    previous: { message: ChatMessageEntry; activityPartIds: ReadonlySet<string> },
-    next: { message: ChatMessageEntry; activityPartIds: ReadonlySet<string> },
-): boolean => (
-    previous.message === next.message && previous.activityPartIds === next.activityPartIds
-);
-
 const AssistantSlot = React.memo(function AssistantSlot({
     message,
     renderMessage,
-    activityPartIds,
 }: {
     message: ChatMessageEntry;
     renderMessage: (message: ChatMessageEntry) => React.ReactNode;
-    activityPartIds: ReadonlySet<string>;
+    /** This message's own activity membership, so the memo skips only when
+     *  nothing about this message moved. */
+    membership: string;
 }) {
     return renderMessage(message);
 }, assistantSlotPropsEqual);

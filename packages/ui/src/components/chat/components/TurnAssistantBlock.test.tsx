@@ -3,7 +3,8 @@ import { describe, expect, test } from 'bun:test';
 import { renderToStaticMarkup } from 'react-dom/server';
 import type { Message } from '@/lib/chat/types';
 
-import TurnAssistantBlock, { assistantSlotPropsEqual } from './TurnAssistantBlock';
+import TurnAssistantBlock from './TurnAssistantBlock';
+import { assistantSlotPropsEqual } from './assistantSlotMemo';
 import type { ChatMessageEntry } from '../lib/turns/types';
 
 const createAssistantMessages = (count: number): ChatMessageEntry[] => (
@@ -181,20 +182,18 @@ describe('TurnAssistantBlock activity-aware gating', () => {
 });
 
 describe('assistant slot memoization', () => {
-  test('keeps mounted slots across unrelated updates but re-renders them when the activity set changes', () => {
+  test('keeps mounted slots across unrelated updates but re-renders them when the membership moves', () => {
     const message = makeTextMessage(0);
-    const membershipA = new Set(['assistant-0-part-0-text']);
-    const membershipB = new Set<string>();
 
     // The same message and the same membership skip the re-render.
     expect(assistantSlotPropsEqual(
-      { message, activityPartIds: membershipA },
-      { message, activityPartIds: membershipA },
+      { message, membership: '1' },
+      { message, membership: '1' },
     )).toBe(true);
     // A moved membership, such as toggling the reveal, must re-render.
     expect(assistantSlotPropsEqual(
-      { message, activityPartIds: membershipA },
-      { message, activityPartIds: membershipB },
+      { message, membership: '1' },
+      { message, membership: '0' },
     )).toBe(false);
   });
 });
