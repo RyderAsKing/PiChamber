@@ -249,6 +249,7 @@ function connectDaemonClient(endpoint) {
 
   return {
     socket,
+    messages,
     waitForMessage,
     async authenticate(credentialOverride = credential) {
       await new Promise((resolve, reject) => {
@@ -841,6 +842,183 @@ describe('Pi session daemon idle residency', () => {
     await expect(stat(lease)).rejects.toMatchObject({ code: 'ENOENT' });
     const third = await client.request('sessions.release', { directories: [root] });
     expect(third.result).toMatchObject({ released: [], pending: [] });
+  });
+
+  // Extension background work (session-liveness.js). A provider is
+  // registered the way an extension does it, through the global registry.
+  // Folder prefixes stay as short as the ones above: the daemon socket sits
+  // under them, and macOS allows a socket path of about 100 bytes.
+  describe('with a session liveness provider', () => {
+    const releases = new Set();
+    const registerProvider = (provider) => {
+      const release = globalThis[Symbol.for('@agegr/pi-web/session-liveness/v1')].register(provider);
+      releases.add(release);
+      return release;
+    };
+
+    afterEach(() => {
+      for (const release of releases) release();
+      releases.clear();
+    });
+
+    it('keeps an idle session resident while its extension reports work, then disposes it', async () => {
+      const { root, endpoint, runtimes } = await startSingleSessionDaemon(
+        'pichamber-pi-daemon-liveness-held-',
+        'working-session',
+        150,
+      );
+      let working = true;
+      let asked = 0;
+      registerProvider({
+        name: 'background-work',
+        sessionId: 'working-session',
+        isActive: () => {
+          asked += 1;
+          return working;
+        },
+      });
+      const client = await connectAuthenticatedClient(endpoint);
+      await openSession(client, 'working-session', root);
+
+      // Four idle lifetimes: each expiry asks once and waits another one.
+      await sleep(600);
+      expect(runtimes).toHaveLength(1);
+      expect(runtimes[0].disposed).toBe(false);
+      expect(asked).toBeGreaterThanOrEqual(2);
+      expect(asked).toBeLessThanOrEqual(5);
+      await expect(client.request('runtime.health')).resolves.toMatchObject({ result: { residentSessions: 1 } });
+
+      // The work ends with no session event: the next expiry disposes.
+      working = false;
+      await waitFor(() => runtimes[0].disposed === true, {
+        message: 'session was not disposed after its background work ended',
+      });
+      await expect(client.request('runtime.health')).resolves.toMatchObject({ result: { residentSessions: 0 } });
+    });
+
+    it('does not hold a session for the work of another session', async () => {
+      const { root, endpoint, runtimes } = await startSingleSessionDaemon(
+        'pichamber-pi-daemon-liveness-other-',
+        'quiet-session',
+        150,
+      );
+      registerProvider({ name: 'background-work', sessionId: 'another-session', isActive: () => true });
+      const client = await connectAuthenticatedClient(endpoint);
+      await openSession(client, 'quiet-session', root);
+      await waitFor(() => runtimes[0].disposed === true, {
+        message: 'session was held by the work of another session',
+      });
+    });
+
+    it('keeps the session and reports once when a provider fails', async () => {
+      const { root, endpoint, runtimes } = await startSingleSessionDaemon(
+        'pichamber-pi-daemon-liveness-fail-',
+        'failing-session',
+        150,
+      );
+      let asked = 0;
+      const release = registerProvider({
+        name: 'broken-work',
+        sessionId: 'failing-session',
+        isActive: () => {
+          asked += 1;
+          throw new Error('provider broke');
+        },
+      });
+      const client = await connectAuthenticatedClient(endpoint);
+      await openSession(client, 'failing-session', root);
+
+      await waitFor(() => asked >= 3, { message: 'the failing provider was not asked again' });
+      expect(runtimes[0].disposed).toBe(false);
+      const errors = client.messages.filter((message) => message.kind === 'event' && message.event === 'extension.error');
+      expect(errors).toHaveLength(1);
+      expect(errors[0].payload).toMatchObject({
+        sessionId: 'failing-session',
+        source: 'extension.liveness',
+        event: 'isActive',
+        message: 'broken-work: provider broke',
+      });
+
+      // Its release ends the hold like any other provider's.
+      release();
+      await waitFor(() => runtimes[0].disposed === true, {
+        message: 'session was not disposed after the failing provider was released',
+      });
+    });
+
+    it('asks a provider only about a runtime the timer would otherwise dispose', async () => {
+      const { root, endpoint, runtimes } = await startSingleSessionDaemon(
+        'pichamber-pi-daemon-liveness-busy-',
+        'busy-session',
+        150,
+      );
+      let asked = 0;
+      registerProvider({
+        name: 'background-work',
+        sessionId: 'busy-session',
+        isActive: () => {
+          asked += 1;
+          return true;
+        },
+      });
+      const client = await connectAuthenticatedClient(endpoint);
+      await openSession(client, 'busy-session', root);
+      // Busy with no lifecycle event, so the armed timer still expires.
+      runtimes[0].session.isStreaming = true;
+      await sleep(400);
+      expect(asked).toBe(0);
+      expect(runtimes[0].disposed).toBe(false);
+    });
+
+    it('releases a folder at once even while a provider reports work', async () => {
+      const { root, endpoint, runtimes } = await startSingleSessionDaemon(
+        'pichamber-pi-daemon-liveness-free-',
+        'held-session',
+        150,
+      );
+      registerProvider({ name: 'background-work', sessionId: 'held-session', isActive: () => true });
+      const client = await connectAuthenticatedClient(endpoint);
+      await openSession(client, 'held-session', root);
+      await sleep(400);
+      expect(runtimes[0].disposed).toBe(false);
+
+      const released = await client.request('sessions.release', { directories: [root] });
+      expect(released.result).toMatchObject({ released: [{ sessionId: 'held-session', directory: root }], pending: [] });
+      expect(runtimes[0].disposed).toBe(true);
+    });
+
+    it('releases a busy session at its next idle edge even while a provider reports work', async () => {
+      const { root, endpoint, runtimes } = await startSingleSessionDaemon(
+        'pichamber-pi-daemon-liveness-edge-',
+        'busy-held-session',
+        60_000,
+      );
+      let asked = 0;
+      registerProvider({
+        name: 'background-work',
+        sessionId: 'busy-held-session',
+        isActive: () => {
+          asked += 1;
+          return true;
+        },
+      });
+      const client = await connectAuthenticatedClient(endpoint);
+      await openSession(client, 'busy-held-session', root);
+      const session = runtimes[0].session;
+      session.isStreaming = true;
+      session.emit({ type: 'agent_start' });
+      const first = await client.request('sessions.release', { directories: [root] });
+      expect(first.result).toMatchObject({ released: [], pending: [{ sessionId: 'busy-held-session', directory: root }] });
+
+      // The turn ends: the release goes ahead without asking the provider.
+      session.isStreaming = false;
+      session.emit({ type: 'agent_settled' });
+      await waitFor(() => runtimes[0].disposed === true, {
+        timeoutMs: 2_000,
+        message: 'a held session was not released at its idle edge',
+      });
+      expect(asked).toBe(0);
+    });
   });
 });
 

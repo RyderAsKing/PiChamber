@@ -144,7 +144,9 @@ Everything below is optional.
 
 Everything PiChamber adds for extensions is a function on one object,
 `globalThis.pichamber`. It is there only inside PiChamber, so checking for it
-is also how you detect PiChamber:
+is also how you detect PiChamber. (The session liveness registry under
+[Work that outlives a turn](#work-that-outlives-a-turn) is not on it, because
+other hosts provide that registry too.)
 
 ```ts
 const { pichamber } = globalThis;
@@ -645,6 +647,49 @@ Live state (`ctx.ui.setStatus`, `ctx.ui.setWidget`, open dialogs, composer
 controls, panels) is kept per session on the server and sent with the session
 snapshot, so a device that connects later sees it. All of it travels through
 the normal authenticated event stream (`/api/pi/events`).
+
+## Work that outlives a turn
+
+PiChamber unloads a session that has been idle for five minutes, and loads it
+again from its file when you open it or send a message. An extension that
+starts work in the background and wakes the session when the work is done,
+such as a subagent run that reports back with
+`pi.sendMessage(..., { triggerTurn: true })`, needs the session to stay loaded
+until then. It says so through the session liveness registry:
+
+```ts
+const runningJobs = new Set<string>();   // your background work
+let release = () => {};
+
+pi.on('session_start', (_event, ctx) => {
+  release();
+  const registry = (globalThis as Record<symbol, any>)[Symbol.for('@agegr/pi-web/session-liveness/v1')];
+  if (registry?.version !== 1 || typeof registry.register !== 'function') return;   // plain pi CLI
+  release = registry.register({
+    name: 'my-extension',
+    sessionId: ctx.sessionManager.getSessionId(),
+    sessionFile: ctx.sessionManager.getSessionFile(),   // optional
+    isActive: () => runningJobs.size > 0,
+  });
+});
+pi.on('session_shutdown', () => release());
+```
+
+- This is the registry [pi-web](https://github.com/agegr/pi-web) defines,
+  under the same key and with the same shape. An extension that already
+  registers there, such as pi-subagents, needs no PiChamber code.
+- `isActive()` answers `true` or `false` at once: no promise and no slow
+  work. PiChamber asks when the five idle minutes are over, and again every
+  five minutes while the answer is `true`.
+- A provider that throws, or answers with anything else, keeps the session
+  loaded and is reported once as an extension error.
+- `register()` throws a `TypeError` when `name`, `sessionId` or `isActive` is
+  missing. The function it returns removes the provider and is safe to call
+  twice.
+- It only postpones the idle unload. Deleting the session, `ctx.shutdown()`,
+  a settings or extension change that reloads sessions, moving a folder into
+  or out of a sandbox, and stopping PiChamber still end the session, and your
+  `session_shutdown` handler runs as usual. A new-session draft is never kept.
 
 ## Notes for project-local extensions
 
