@@ -198,8 +198,9 @@ interface UIStore {
   recentEfforts: Record<string, string[]>;
 
   diffLayoutPreference: 'dynamic' | 'inline' | 'side-by-side';
-  /** True renders every mid-turn agent response of a turn outside the
-   *  activity rail. False keeps only the latest response outside, as before. */
+  /** True also renders a turn's mid-turn agent responses above its final
+   *  reply; they stay in the activity rail too. False shows only the final
+   *  reply outside the rail. */
   showAllAgentResponses: boolean;
   diffFileLayout: Record<string, 'inline' | 'side-by-side'>;
   /** Session-only override for diff line wrapping; null follows wrapLinesByDefault. */
