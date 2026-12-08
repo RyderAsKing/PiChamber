@@ -382,6 +382,7 @@ const ChatMessage: React.FC<ChatMessageProps> = ({
                         }}
                         className={cn(
                           'shadow-none border border-primary/5',
+                          'max-w-full',
                           isMobile ? 'px-3 py-2' : 'px-5 py-3',
                           !isMobile && 'pb-4',
                         )}
