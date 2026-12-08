@@ -40,7 +40,7 @@ import {
 } from './extension-tool-render.js';
 import { createExtensionMessageRenderer } from './extension-message-render.js';
 import { normalizeOpenRequestUrl, resolveOpenRequestSession } from './open-request.js';
-import { getBuiltinExtensionFactories } from './builtin-extensions.js';
+import { getPiRuntimeExtensionFactories } from './builtin-extensions.js';
 import { createExtensionConfig } from './extension-config.js';
 import { describeRuntimeReplacements } from './extension-replacements.js';
 import { createPluginHost } from './plugin-host.js';
@@ -181,7 +181,7 @@ export async function createPiSessionRuntime({ cwd, agentDir = getAgentDir(), se
       resourceLoaderOptions: {
         // PiChamber plugins load after Pi's built-ins (plugin-host.js).
         extensionFactories: [
-          ...getBuiltinExtensionFactories(),
+          ...(await getPiRuntimeExtensionFactories()),
           ...(hooks?.pluginExtensionFactories?.() ?? []),
         ],
       },
@@ -735,7 +735,7 @@ export function createSessionDaemon({
     cwd: outsideSandbox(targetCwd),
     agentDir,
     resourceLoaderOptions: {
-      extensionFactories: [...getBuiltinExtensionFactories(), ...pluginHost.extensionFactories()],
+      extensionFactories: [...(await getPiRuntimeExtensionFactories()), ...pluginHost.extensionFactories()],
     },
   });
 

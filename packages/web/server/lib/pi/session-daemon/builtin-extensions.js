@@ -1,3 +1,6 @@
+import { dirname, join } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+
 import * as defaultSdk from '@earendil-works/pi-coding-agent';
 
 /**
@@ -21,12 +24,23 @@ export const LOADED_BUILTIN_EXTENSIONS = Object.freeze([
 
 // Built-ins the Pi CLI loads that PiChamber leaves out on purpose. The SDK
 // upgrade test fails when Pi ships a built-in that is in neither list.
-export const SKIPPED_BUILTIN_EXTENSIONS = Object.freeze({
-  'llama.cpp': 'The SDK does not export a factory for it, and its setup screen needs the Pi TUI.',
-});
+export const SKIPPED_BUILTIN_EXTENSIONS = Object.freeze({});
+
+// Built-ins whose factory the SDK does not export at its root but ships as a
+// dist module: the CLI's own list (`dist/extensions/index.js`) gives them
+// `builtin: true` without a replaceable flag, which these entries mirror.
+// They are resolved through the pinned install like read-only-auth.js,
+// and sdk-upgrade.test.js fails if one moves or stops exporting its factory.
+export const DEEP_LOADED_BUILTIN_EXTENSIONS = Object.freeze([
+  Object.freeze({ name: 'llama.cpp', file: join('extensions', 'llama', 'index.js'), builtin: true, replaceable: false }),
+]);
 
 /**
- * Built-in extension entries for `resourceLoaderOptions.extensionFactories`.
+ * Built-in extension entries for `resourceLoaderOptions.extensionFactories`
+ * from the SDK's root exports. Deep-loaded dist-module built-ins are listed in
+ * {@link DEEP_LOADED_BUILTIN_EXTENSIONS} and appended by {@link
+ * getPiRuntimeExtensionFactories}; use that aggregate at call sites so both
+ * groups reach every runtime together.
  *
  * `builtin: true` makes `-builtin:<name>` in the Pi `extensions` setting
  * disable an entry. `replaceable: true` makes Pi leave an entry out when an
@@ -44,4 +58,44 @@ export function getBuiltinExtensionFactories(sdk = defaultSdk) {
     factories.push({ name, factory, replaceable: true, builtin: true });
   }
   return factories;
+}
+
+// Resolves a module inside the pinned SDK install the way read-only-auth.js
+// does, so a deep import works regardless of where bun hoists the package.
+const sdkDistModuleUrl = (relativePath) => {
+  const entry = fileURLToPath(import.meta.resolve('@earendil-works/pi-coding-agent'));
+  return pathToFileURL(join(dirname(entry), relativePath)).href;
+};
+
+// One settled promise per dist module, cached for the process lifetime: the
+// set is static and pinned, so re-importing after a failure would only repeat
+// it. A missing or broken module resolves to null and its entry is skipped,
+// which keeps runtime creation working like a missing root export does; drift
+// is caught loudly by sdk-upgrade.test.js instead.
+const deepLoadedModulePromises = new Map();
+
+async function loadDeepLoadedBuiltinExtensions() {
+  const loaded = [];
+  for (const { name, file, builtin, replaceable } of DEEP_LOADED_BUILTIN_EXTENSIONS) {
+    let promise = deepLoadedModulePromises.get(name);
+    if (!promise) {
+      promise = import(sdkDistModuleUrl(file))
+        .then((module) => (typeof module.default === 'function' ? module.default : null))
+        .catch(() => null);
+      deepLoadedModulePromises.set(name, promise);
+    }
+    const factory = await promise;
+    if (factory) loaded.push({ name, factory, builtin, replaceable });
+  }
+  return loaded;
+}
+
+/**
+ * Every built-in entry a Pi runtime receives: the SDK root-export ones from
+ * {@link getBuiltinExtensionFactories} plus the deep-loaded dist-module ones,
+ * each with the flags the Pi CLI gives it. Call sites spread this ahead of any
+ * plugin factories so plugins load after all built-ins.
+ */
+export async function getPiRuntimeExtensionFactories() {
+  return [...getBuiltinExtensionFactories(), ...(await loadDeepLoadedBuiltinExtensions())];
 }

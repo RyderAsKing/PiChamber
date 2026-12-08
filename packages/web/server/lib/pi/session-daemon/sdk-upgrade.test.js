@@ -7,7 +7,9 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { ModelRuntime, SessionManager } from '@earendil-works/pi-coding-agent';
 
 import {
+  DEEP_LOADED_BUILTIN_EXTENSIONS,
   getBuiltinExtensionFactories,
+  getPiRuntimeExtensionFactories,
   LOADED_BUILTIN_EXTENSIONS,
   SKIPPED_BUILTIN_EXTENSIONS,
 } from './builtin-extensions.js';
@@ -286,12 +288,15 @@ describe('pinned SDK upgrade compatibility', () => {
     const upstream = builtInExtensions.map((extension) => extension.name).sort();
     expect(upstream.length).toBeGreaterThan(0);
 
-    const loaded = LOADED_BUILTIN_EXTENSIONS.map((extension) => extension.name);
+    const loaded = [
+      ...LOADED_BUILTIN_EXTENSIONS.map((extension) => extension.name),
+      ...DEEP_LOADED_BUILTIN_EXTENSIONS.map((extension) => extension.name),
+    ];
     const accounted = [...loaded, ...Object.keys(SKIPPED_BUILTIN_EXTENSIONS)].sort();
     expect(accounted).toEqual(upstream);
 
-    // Each loaded entry keeps the flags the CLI gives it.
-    const factories = getBuiltinExtensionFactories();
+    // Each entry keeps the flags the CLI gives it, from either source.
+    const factories = await getPiRuntimeExtensionFactories();
     expect(factories.map((factory) => factory.name)).toEqual(loaded);
     for (const factory of factories) {
       const cli = builtInExtensions.find((extension) => extension.name === factory.name);
@@ -299,6 +304,8 @@ describe('pinned SDK upgrade compatibility', () => {
       expect({ builtin: factory.builtin, replaceable: factory.replaceable })
         .toEqual({ builtin: cli.builtin === true, replaceable: cli.replaceable === true });
     }
+
+    // Root-export entries still skip every name an empty SDK does not provide.
     expect(getBuiltinExtensionFactories({})).toEqual([]);
   });
 
@@ -314,5 +321,73 @@ describe('pinned SDK upgrade compatibility', () => {
     const { openUrl } = calls[2].args[0];
     expect(typeof openUrl).toBe('function');
     expect(openUrl('https://auth.example/authorize')).toBeUndefined();
+  });
+
+  it('surfaces llama.cpp models from an out-of-band server registration and stays empty when none is configured', async () => {
+    // The deep-load mechanism must surface the llama.cpp factory from the installed
+    // SDK, not just list its name. This is the registration that makes server-side
+    // models visible without a models.json entry.
+    const factories = await getPiRuntimeExtensionFactories();
+    const llama = factories.find((factory) => factory.name === 'llama.cpp');
+    expect(llama).toBeTruthy();
+    expect(typeof llama.factory).toBe('function');
+
+    // Registering the extension captures the provider it registers. The server URL
+    // arrives out-of-band through a credential, never through models.json.
+    const capture = () => {
+      const registered = [];
+      llama.factory({
+        registerProvider(provider) {
+          registered.push(provider);
+        },
+        registerCommand() {},
+      });
+      return registered;
+    };
+    const provider = capture().find((candidate) => candidate.id === 'llama.cpp');
+    expect(provider).toBeTruthy();
+
+    // A loopback llama.cpp router reporting one sleeping model.
+    server = createServer((request, response) => {
+      if (request.url.split('?')[0] === '/models') {
+        response.writeHead(200, { 'content-type': 'application/json' });
+        response.end(JSON.stringify({ data: [{ id: 'router-model', status: { value: 'sleeping' } }] }));
+        return;
+      }
+      response.writeHead(404);
+      response.end();
+    });
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const serverUrl = `http://127.0.0.1:${server.address().port}`;
+
+    const publish = async ({ update }) => {
+      update?.();
+      return true;
+    };
+    const signal = AbortSignal.timeout(10_000);
+
+    // Present: the out-of-band server registration surfaces its models.
+    await provider.refreshModels({
+      credential: { type: 'api_key', env: { LLAMA_BASE_URL: serverUrl } },
+      allowNetwork: true,
+      signal,
+      publish,
+    });
+    const surfaced = provider.getModels();
+    expect(surfaced.map((model) => model.id)).toContain('router-model');
+    expect(surfaced.every((model) => model.provider === 'llama.cpp')).toBe(true);
+
+    // Absent: a fresh provider with no server configured surfaces no models and
+    // does not throw. Guard against a leaked LLAMA_BASE_URL for determinism.
+    const previousLlamaBase = process.env.LLAMA_BASE_URL;
+    delete process.env.LLAMA_BASE_URL;
+    try {
+      const offline = capture().find((candidate) => candidate.id === 'llama.cpp');
+      await offline.refreshModels({ credential: undefined, allowNetwork: true, signal, publish });
+      expect(offline.getModels()).toEqual([]);
+    } finally {
+      if (previousLlamaBase === undefined) delete process.env.LLAMA_BASE_URL;
+      else process.env.LLAMA_BASE_URL = previousLlamaBase;
+    }
   });
 });
