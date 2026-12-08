@@ -6,7 +6,7 @@ import type { ChatMessageEntry, TurnRecord } from '../lib/turns/types';
 import TurnActivityRail from './TurnActivityRail';
 import TurnAssistantBlock from './TurnAssistantBlock';
 import TurnPluginArtifacts from './TurnPluginArtifacts';
-import { useTurnArtifacts } from './useTurnArtifacts';
+import type { TurnArtifact } from './useTurnArtifacts';
 import TurnWorkingHeader from './TurnWorkingHeader';
 import { partitionTurnNotices } from '../lib/turns/placeTurnNotices';
 import { resolveTurnActivityDisclosure } from './turnActivityDisclosure';
@@ -23,6 +23,11 @@ interface TurnItemProps {
     activeStreamingMessageId?: string | null;
     activeStreamingPhase?: StreamPhase | null;
     onActivityContentChange?: (reason?: ContentChangeReason) => void;
+    /** The turn's drawn tool calls, from `useTurnArtifacts` in TurnBlock. */
+    artifacts: TurnArtifact[];
+    /** Mid-turn response part ids the body also shows (Show all agent
+     *  responses); TurnBlock leaves it empty when artifacts carry the text. */
+    revealedPartIds?: ReadonlySet<string>;
 }
 
 /**
@@ -65,6 +70,8 @@ const TurnItem: React.FC<TurnItemProps> = ({
     activeStreamingMessageId = null,
     activeStreamingPhase = null,
     onActivityContentChange,
+    artifacts,
+    revealedPartIds,
 }) => {
     const hasActivity = React.useMemo(
         () => turn.activityParts.length > 0,
@@ -73,7 +80,6 @@ const TurnItem: React.FC<TurnItemProps> = ({
     const hasFinalText = React.useMemo(() => hasFinalAnswerText(turn), [turn]);
     // With artifacts, the text between tool calls moves out of the rail and
     // sits in order with them (TurnPluginArtifacts); the rail keeps the calls.
-    const artifacts = useTurnArtifacts(turn);
     const textBesideArtifacts = artifacts.length > 0;
     // Only a settled turn shows the counts; the live one shows its phase.
     const activitySummary = React.useMemo(
@@ -143,10 +149,16 @@ const TurnItem: React.FC<TurnItemProps> = ({
         turn.assistantMessages,
         turn.notices,
     ]);
-    const activityPartIds = React.useMemo(
-        () => new Set(turn.activityParts.map((activity) => activity.id)),
-        [turn.activityParts],
-    );
+    // The body leaves rail parts out, except the mid-turn responses Show all
+    // agent responses shows in both places.
+    const activityPartIds = React.useMemo(() => {
+        const ids = new Set<string>();
+        for (const activity of turn.activityParts) {
+            if (revealedPartIds?.has(activity.id)) continue;
+            ids.add(activity.id);
+        }
+        return ids;
+    }, [revealedPartIds, turn.activityParts]);
 
     return (
         <section
@@ -209,6 +221,7 @@ const TurnItem: React.FC<TurnItemProps> = ({
                 renderMessage={renderMessage}
                 deferEarlierMessages={deferEarlierAssistantMessages}
                 activityPartIds={activityPartIds}
+                revealedPartIds={revealedPartIds}
                 notices={noticePartition.response}
             />
         </section>

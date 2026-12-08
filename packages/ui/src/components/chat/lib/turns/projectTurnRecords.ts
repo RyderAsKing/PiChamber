@@ -99,7 +99,7 @@ const buildTurnStreamState = (userMessage: ChatMessageEntry, assistantMessages: 
 interface ProjectTurnRecordsOptions {
     previousProjection?: TurnProjectionResult | null;
     showTextJustificationActivity: boolean;
-    /** True lifts every mid-turn response out of the rail; see projectTurnActivity. */
+    /** True also shows every mid-turn response above the reply; see projectTurnActivity. */
     revealAllJustification?: boolean;
     /**
      * When set, a turn whose user message is hidden (no visible display parts,
@@ -158,7 +158,7 @@ const hydrateTurnRecord = (
     });
     turn.activityParts = activity.activityParts;
     turn.activitySegments = activity.activitySegments;
-    turn.revealedParts = activity.revealedParts;
+    turn.revealedPartIds = activity.revealedPartIds;
     turn.hasTools = activity.hasTools;
     turn.hasReasoning = activity.hasReasoning;
 

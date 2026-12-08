@@ -47,7 +47,7 @@ describe('projectTurnActivity text progress', () => {
         expect(result.activityParts[1]?.kind).toBe('tool');
     });
 
-    test('reveals every mid-turn response when the toggle is on', () => {
+    test('shows every mid-turn response in the body too when the toggle is on', () => {
         const input: Parameters<typeof projectTurnActivity>[0] = {
             turnId: 'turn-1',
             assistantMessages: [
@@ -72,17 +72,44 @@ describe('projectTurnActivity text progress', () => {
             showTextJustificationActivity: true,
         };
 
+        // On: the responses stay in the rail, beside the calls they explain,
+        // and are marked for the body as well. The final reply is not marked.
         const revealed = projectTurnActivity({ ...input, revealAllJustification: true });
-        expect(revealed.activityParts.map((activity) => activity.id)).toEqual(['task-1']);
-        expect(revealed.activitySegments.every((segment) => (
-            !segment.parts.some((part) => part.id === 'progress-2')
+        expect(revealed.activityParts.map((activity) => activity.id)).toEqual(['progress-1', 'task-1', 'progress-2']);
+        expect(revealed.activitySegments.some((segment) => (
+            segment.parts.some((part) => part.id === 'progress-2')
         ))).toBe(true);
+        expect([...revealed.revealedPartIds]).toEqual(['progress-1', 'progress-2']);
 
         const none = projectTurnActivity(input);
         expect(none.activityParts.map((activity) => activity.id)).toEqual(['progress-1', 'task-1', 'progress-2']);
-        expect(none.activitySegments.some((segment) => (
-            segment.parts.some((part) => part.id === 'progress-2')
-        ))).toBe(true);
+        expect(none.revealedPartIds.size).toBe(0);
+    });
+
+    test('keeps compaction summaries in the rail only when the toggle is on', () => {
+        const result = projectTurnActivity({
+            turnId: 'turn-1',
+            assistantMessages: [
+                {
+                    info: { id: 'compaction', role: 'assistant', summary: true },
+                    parts: [{ id: 'compaction-text', type: 'text', text: 'Earlier work, summarized.' } as Part],
+                } as ChatMessageEntry,
+                assistant('assistant-2', [
+                    { id: 'tool-1', type: 'tool', tool: 'read', state: { status: 'completed' } } as Part,
+                    { id: 'progress', type: 'text', text: 'Reading the file.' } as Part,
+                ]),
+                assistant('assistant-3', [
+                    { id: 'answer', type: 'text', text: 'Done.' } as Part,
+                ], 'stop'),
+            ],
+            summarySourceMessageId: 'assistant-3',
+            summarySourcePartId: 'answer',
+            showTextJustificationActivity: true,
+            revealAllJustification: true,
+        });
+
+        expect(result.activityParts.map((activity) => activity.id)).toContain('compaction-text');
+        expect([...result.revealedPartIds]).toEqual(['progress']);
     });
 
     test('keeps the confirmed summary out of progress activity', () => {

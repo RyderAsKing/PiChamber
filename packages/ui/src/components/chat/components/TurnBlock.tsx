@@ -14,6 +14,7 @@ import {
   turnContainsMessageId,
 } from '../lib/messageListHelpers';
 import TurnItem from './TurnItem';
+import { useTurnArtifacts } from './useTurnArtifacts';
 import { MessageRow } from './MessageRow';
 
 export interface TurnBlockProps {
@@ -98,6 +99,12 @@ export const TurnBlock = React.memo(
       }
       return visibleAssistantMessages[0]?.info.id;
     }, [streamingAssistantMessageId, turnIsInActiveStream, visibleAssistantMessages]);
+
+    // With artifacts, the text between tool calls already sits outside the
+    // rail beside them (TurnPluginArtifacts), so Show all agent responses
+    // adds no second copy to the body.
+    const artifacts = useTurnArtifacts(turn);
+    const revealedPartIds = artifacts.length > 0 ? undefined : turn.revealedPartIds;
 
     const visibleActivityParts = turn.activityParts;
     const visibleActivitySegments = turn.activitySegments;
@@ -189,7 +196,7 @@ export const TurnBlock = React.memo(
               }),
               hasTools: turn.hasTools,
               hasReasoning: turn.hasReasoning,
-              revealedParts: turn.revealedParts,
+              revealedPartIds,
               ...(shouldAttachFullTurnContext
                 ? {
                     summaryBody: turnGroupingContextBase.summaryBody,
@@ -239,6 +246,7 @@ export const TurnBlock = React.memo(
         turn.hasTools,
         turn.turnId,
         turn.userMessage,
+        revealedPartIds,
         turnGroupingContextBase,
         streamingAssistantMessageId,
         activeStreamingMessageId,
@@ -276,6 +284,8 @@ export const TurnBlock = React.memo(
         activeStreamingMessageId={activeStreamingMessageId}
         activeStreamingPhase={activeStreamingPhase}
         onActivityContentChange={onMessageContentChange}
+        artifacts={artifacts}
+        revealedPartIds={revealedPartIds}
       />
     );
   },

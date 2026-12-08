@@ -7,7 +7,7 @@ import { streamPerfMeasure } from '@/stores/utils/streamDebug';
 interface UseTurnRecordsOptions {
     sessionKey?: string;
     showTextJustificationActivity: boolean;
-    /** True lifts every mid-turn response out of the rail; see projectTurnActivity. */
+    /** True also shows every mid-turn response above the reply; see projectTurnActivity. */
     revealAllJustification?: boolean;
 }
 

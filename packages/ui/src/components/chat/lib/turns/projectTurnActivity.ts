@@ -1,5 +1,4 @@
 import { ACTIVITY_STANDALONE_TOOL_NAMES } from './constants';
-import type { Part } from '@/lib/chat/types';
 import type {
     ChatMessageEntry,
     TurnActivityGroup,
@@ -64,10 +63,10 @@ interface ProjectActivityInput {
     summarySourcePartId?: string;
     showTextJustificationActivity: boolean;
     /**
-     * True lifts every mid-turn response out of the activity rail into the
-     * response block, newest last. The final response is never an activity
-     * record, so this covers mid-turn responses only; false keeps them all in
-     * the rail.
+     * True also shows every mid-turn response in the response block, in turn
+     * order above the final response. The responses stay in the activity rail
+     * too, so the rail keeps the text between the tool calls it explains.
+     * Compaction summaries stay in the rail only.
      */
     revealAllJustification?: boolean;
 }
@@ -75,14 +74,17 @@ interface ProjectActivityInput {
 interface ProjectActivityResult {
     activityParts: TurnActivityRecord[];
     activitySegments: TurnActivityGroup[];
-    /** Messages whose mid-turn responses the reveal switch lifted out of the rail. */
-    revealedParts: Part[];
+    /** Justification part ids the response block also shows; empty when off. */
+    revealedPartIds: ReadonlySet<string>;
     hasTools: boolean;
     hasReasoning: boolean;
 }
 
+const NO_REVEALED_PART_IDS: ReadonlySet<string> = new Set();
+
 export const projectTurnActivity = (input: ProjectActivityInput): ProjectActivityResult => {
     const activityParts: TurnActivityRecord[] = [];
+    const revealedPartIds = new Set<string>();
     let hasTools = false;
     let hasReasoning = false;
 
@@ -191,6 +193,13 @@ export const projectTurnActivity = (input: ProjectActivityInput): ProjectActivit
                 kind,
             };
             activityParts.push(activity);
+            if (
+                kind === 'justification'
+                && input.revealAllJustification === true
+                && !messageIsCompactionSummary
+            ) {
+                revealedPartIds.add(activity.id);
+            }
 
             if (kind === 'tool' && standaloneTool) {
                 return;
@@ -248,38 +257,10 @@ export const projectTurnActivity = (input: ProjectActivityInput): ProjectActivit
         });
     });
 
-    // The Settings → Chat switch lifts every mid-turn response out of the
-    // rail: their justification parts leave activityParts, so the response
-    // block renders them, while tools and reasoning stay in the rail.
-    const revealedJustificationIds = new Set<string>();
-    const revealedParts: Part[] = [];
-    if (input.revealAllJustification === true) {
-        activitySegments.forEach((segment) => {
-            segment.parts.forEach((part) => {
-                if (part.kind === 'justification') {
-                    revealedJustificationIds.add(part.id);
-                    revealedParts.push(part.part);
-                }
-            });
-        });
-    }
-
-    const nextActivityParts = revealedJustificationIds.size > 0
-        ? activityParts.filter((part) => !revealedJustificationIds.has(part.id))
-        : activityParts;
-    const nextActivitySegments = revealedJustificationIds.size > 0
-        ? activitySegments
-            .map((segment) => ({
-                ...segment,
-                parts: segment.parts.filter((part) => !revealedJustificationIds.has(part.id)),
-            }))
-            .filter((segment) => segment.parts.length > 0)
-        : activitySegments;
-
     return {
-        activityParts: nextActivityParts,
-        activitySegments: nextActivitySegments,
-        revealedParts,
+        activityParts,
+        activitySegments,
+        revealedPartIds: revealedPartIds.size > 0 ? revealedPartIds : NO_REVEALED_PART_IDS,
         hasTools,
         hasReasoning,
     };

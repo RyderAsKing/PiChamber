@@ -134,13 +134,17 @@ const ChatMessage: React.FC<ChatMessageProps> = ({
     [normalizedParts],
   );
 
+  // Parts the body leaves to the rail. Mid-turn responses that Show all agent
+  // responses reveals stay in the rail and render in the body too.
   const activityPartIds = React.useMemo(() => {
     const ids = new Set<string>();
+    const revealedPartIds = turnGroupingContext?.revealedPartIds;
     for (const activity of turnGroupingContext?.activityParts ?? []) {
+      if (revealedPartIds?.has(activity.id)) continue;
       ids.add(activity.id);
     }
     return ids;
-  }, [turnGroupingContext?.activityParts]);
+  }, [turnGroupingContext?.activityParts, turnGroupingContext?.revealedPartIds]);
 
   const displayParts = React.useMemo(() => {
     if (isUser) {
@@ -149,8 +153,8 @@ const ChatMessage: React.FC<ChatMessageProps> = ({
 
     // Assistant responses render final text only; turn activity is owned by
     // the shared process rail, so progress/tool/reasoning parts are removed
-    // from the response body, and mid-turn justification parts stay removed
-    // unless the Show all agent responses toggle revealed them.
+    // from the response body, except the mid-turn responses that Show all
+    // agent responses also shows here.
     return filterAssistantFinalParts(visibleParts, activityPartIds, message.info.id);
   }, [activityPartIds, isUser, message.info.id, visibleParts]);
 

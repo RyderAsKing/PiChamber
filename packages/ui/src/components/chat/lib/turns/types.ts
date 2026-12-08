@@ -79,9 +79,9 @@ export interface TurnRecord {
     assistantMessages: ChatMessageEntry[];
     activityParts: TurnActivityRecord[];
     activitySegments: TurnActivityGroup[];
-    /** Justification parts the reveal switch lifted out of the rail, by part
-     *  identity, so the body can mute them and keep final text at full color. */
-    revealedParts?: Part[];
+    /** Mid-turn response part ids that Show all agent responses also renders
+     *  in the response body, muted; they stay in the activity rail too. */
+    revealedPartIds?: ReadonlySet<string>;
     summary: TurnSummaryRecord;
     summaryText?: string;
     hasTools: boolean;
@@ -133,9 +133,9 @@ export interface TurnGroupingContext {
     headerMessageId?: string;
     hasTools: boolean;
     hasReasoning: boolean;
-    /** Justification parts the reveal switch lifted out of the rail, by part
-     *  identity, so the body can mute them and keep final text at full color. */
-    revealedParts?: Part[];
+    /** Mid-turn response part ids that Show all agent responses also renders
+     *  in the response body, muted; they stay in the activity rail too. */
+    revealedPartIds?: ReadonlySet<string>;
     diffStats?: TurnDiffStats;
     changedFiles?: TurnChangedFile[];
     userMessageCreatedAt?: number;

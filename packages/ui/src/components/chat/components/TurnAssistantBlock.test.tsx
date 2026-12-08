@@ -4,7 +4,8 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import type { Message } from '@/lib/chat/types';
 
 import TurnAssistantBlock from './TurnAssistantBlock';
-import { assistantSlotPropsEqual } from './assistantSlotMemo';
+import { assistantSlotMembership, assistantSlotPropsEqual } from './assistantSlotMemo';
+import { projectTurnActivity } from '../lib/turns/projectTurnActivity';
 import type { ChatMessageEntry } from '../lib/turns/types';
 
 const createAssistantMessages = (count: number): ChatMessageEntry[] => (
@@ -195,5 +196,44 @@ describe('assistant slot memoization', () => {
       { message, membership: '1' },
       { message, membership: '0' },
     )).toBe(false);
+  });
+});
+
+describe('assistant slot membership', () => {
+  // An earlier reply that stops being the final one when the agent keeps
+  // going in the same turn (a sub-agent finishing, for example).
+  const earlier = makeTextMessage(0, 'Started the scout.');
+  const later = makeTextMessage(1, 'The scout found it.');
+  const project = (messages: ChatMessageEntry[], summary: ChatMessageEntry, reveal: boolean) => {
+    const activity = projectTurnActivity({
+      turnId: 'turn-1',
+      assistantMessages: messages,
+      summarySourceMessageId: summary.info.id,
+      summarySourcePartId: summary.parts[0]?.id,
+      showTextJustificationActivity: true,
+      revealAllJustification: reveal,
+    });
+    // TurnItem: the body leaves rail parts out, except revealed responses.
+    const bodyExcluded = new Set(activity.activityParts
+      .map((record) => record.id)
+      .filter((id) => !activity.revealedPartIds.has(id)));
+    return assistantSlotMembership(earlier, bodyExcluded, activity.revealedPartIds);
+  };
+
+  test('re-renders a settled reply that becomes a mid-turn response with the toggle on', () => {
+    const asFinal = project([earlier], earlier, true);
+    const asMidTurn = project([earlier, later], later, true);
+    expect(asFinal).toBe('0');
+    expect(asMidTurn).toBe('2');
+  });
+
+  test('re-renders a settled reply that moves to the rail with the toggle off', () => {
+    expect(project([earlier], earlier, false)).toBe('0');
+    expect(project([earlier, later], later, false)).toBe('1');
+  });
+
+  test('re-renders mid-turn responses when the toggle flips', () => {
+    expect(project([earlier, later], later, true))
+      .not.toBe(project([earlier, later], later, false));
   });
 });

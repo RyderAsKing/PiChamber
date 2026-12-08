@@ -114,13 +114,13 @@ describe('assistant render-relevance for the response-only body', () => {
   });
 
   test('revealed membership changes invalidate the response', () => {
-    const partA = { id: 'p-a', type: 'text' } as unknown as Part;
-    const partB = { id: 'p-b', type: 'text' } as unknown as Part;
-    const before = context([], { revealedParts: [partA] });
-    const after = context([], { revealedParts: [partB] });
+    const before = context([], { revealedPartIds: new Set(['p-a']) });
+    const after = context([], { revealedPartIds: new Set(['p-b']) });
     expect(areRelevantTurnGroupingContextsEqual(before, after, 'a1', false)).toBe(false);
+    expect(areRelevantTurnGroupingContextsEqual(context([]), before, 'a1', false)).toBe(false);
 
-    const same = context([], { revealedParts: [partA] });
+    // A new projection builds a new set; the same members do not re-render.
+    const same = context([], { revealedPartIds: new Set(['p-a']) });
     expect(areRelevantTurnGroupingContextsEqual(before, same, 'a1', false)).toBe(true);
   });
 
