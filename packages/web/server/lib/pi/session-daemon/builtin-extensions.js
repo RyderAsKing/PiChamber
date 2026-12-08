@@ -69,9 +69,9 @@ const sdkDistModuleUrl = (relativePath) => {
 
 // One settled promise per dist module, cached for the process lifetime: the
 // set is static and pinned, so re-importing after a failure would only repeat
-// it. A missing or broken module resolves to null and its entry is skipped,
-// which keeps runtime creation working like a missing root export does; drift
-// is caught loudly by sdk-upgrade.test.js instead.
+// it. A missing or broken module warns once, resolves to null, and its entry
+// is skipped, which keeps runtime creation working like a missing root export
+// does; drift is caught loudly by sdk-upgrade.test.js instead.
 const deepLoadedModulePromises = new Map();
 
 async function loadDeepLoadedBuiltinExtensions() {
@@ -80,8 +80,16 @@ async function loadDeepLoadedBuiltinExtensions() {
     let promise = deepLoadedModulePromises.get(name);
     if (!promise) {
       promise = import(sdkDistModuleUrl(file))
-        .then((module) => (typeof module.default === 'function' ? module.default : null))
-        .catch(() => null);
+        .then((module) => {
+          if (typeof module.default === 'function') return module.default;
+          console.warn(`[pi] built-in extension ${name} has no factory; skipped`);
+          return null;
+        })
+        .catch((error) => {
+          // The error code only: a module error message can carry install paths.
+          console.warn(`[pi] built-in extension ${name} could not load; skipped`, error?.code ?? 'ERROR');
+          return null;
+        });
       deepLoadedModulePromises.set(name, promise);
     }
     const factory = await promise;
