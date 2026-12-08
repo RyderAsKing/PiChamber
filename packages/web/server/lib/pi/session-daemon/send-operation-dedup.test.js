@@ -308,7 +308,8 @@ describe('send dedup (finding #3)', () => {
   });
 
   it('sessions.sendReceipt tracks pending then accepted then expired with no false guarantee', async () => {
-    const { session } = await startDaemonWithSession({ ttlMs: 30, openSession: false });
+    const ttlMs = 30;
+    const { session } = await startDaemonWithSession({ ttlMs, openSession: false });
     const entered = Promise.withResolvers();
     const released = Promise.withResolvers();
     session.activationGate = { enter: entered.resolve, released: released.promise };
@@ -329,7 +330,7 @@ describe('send dedup (finding #3)', () => {
       await expect(send('sessions.sendReceipt', lookup))
         .resolves.toMatchObject({ result: { status: 'accepted', receipt: { accepted: true } } });
 
-      clock.mockReturnValue(now + 31);
+      clock.mockReturnValue(now + ttlMs + 1);
       const expired = await send('sessions.sendReceipt', lookup);
       expect(expired.result.status).toBe('expired');
       expect(expired.result.receipt).toBeUndefined();
