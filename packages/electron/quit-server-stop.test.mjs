@@ -39,7 +39,14 @@ describe('quit-server-stop', () => {
     const stopping = stopper.requestStop({
       stop: () => new Promise(() => {}),
     });
-    mock.timers.tick(20);
+    // setImmediate stays real, so this lets pending promise callbacks run first.
+    const settledYet = () => Promise.race([
+      stopping.then(() => true),
+      new Promise((resolve) => setImmediate(() => resolve(false))),
+    ]);
+    mock.timers.tick(19);
+    assert.equal(await settledYet(), false, 'waits for the full timeout');
+    mock.timers.tick(1);
     assert.equal((await stopping).stopped, true);
   });
 
