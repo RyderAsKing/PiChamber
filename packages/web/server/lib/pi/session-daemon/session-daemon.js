@@ -85,6 +85,7 @@ import { createPendingInputIndex } from './pending-input.js';
 import { createExtensionCustomHost } from './extension-custom-host.js';
 import { resolveExtensionMode } from './extension-ui-mode.js';
 import { createPichamberApi } from './pichamber-api.js';
+import { getSessionLivenessRegistry } from './session-liveness.js';
 import { createExtensionPaletteResolver, isTerminalColors } from './extension-palette.js';
 import { withReadOnlyAuth } from './read-only-auth.js';
 
@@ -123,6 +124,10 @@ if (!globalThis.pichamber) {
 if (!process.env.PICHAMBER) {
   try { process.env.PICHAMBER = '1'; } catch {}
 }
+// The registry an extension uses to keep its session loaded for background
+// work (session-liveness.js), in place before any extension loads.
+let sessionLiveness;
+try { sessionLiveness = getSessionLivenessRegistry(); } catch {}
 
 // Extensions that spawn the pi CLI as a child process (subagent runners,
 // task delegators) locate it through `process.argv[1]`. Inside this detached
@@ -1637,11 +1642,43 @@ export function createSessionDaemon({
     return true;
   };
 
+  // Whether an extension's background work holds this session's runtime past
+  // its idle lifetime (session-liveness.js): a subagent run that will wake
+  // the session with its result. Only the idle timer asks, and only for a
+  // runtime it would otherwise dispose. A folder release, an extension's
+  // `ctx.shutdown()`, deletion, runtime recreation and daemon stop go ahead
+  // as before, and a draft stays always disposable.
+  const isHeldByExtensionWork = (sessionId) => {
+    if (releaseRequestedBySession.has(sessionId) || shutdownRequestedBySession.has(sessionId)) return false;
+    if (draftSessionIds.has(sessionId)) return false;
+    const targetRuntime = runtimeRegistry?.findBySessionId(sessionId);
+    if (!isIdleDisposalSafe(sessionId, targetRuntime)) return false;
+    let sessionFile;
+    try {
+      sessionFile = targetRuntime.session?.sessionManager?.getSessionFile?.();
+    } catch {
+      sessionFile = undefined;
+    }
+    return sessionLiveness?.hasActiveProvider({ sessionId, sessionFile }, (name, error) => {
+      publish('extension.error', {
+        source: 'extension.liveness',
+        event: 'isActive',
+        message: redactAttachmentPaths(`${name}: ${String(error?.message ?? error ?? 'The session liveness check failed.')}`),
+      }, sessionId, targetRuntime.cwd);
+    }) === true;
+  };
+
   const scheduleIdleDisposal = (sessionId) => {
     if (!started || stopping || !isValidIdleSessionId(sessionId)) return;
     clearIdleDisposal(sessionId);
     const timer = setTimeout(() => {
       idleDisposeTimers.delete(sessionId);
+      // A provider gives no signal when its work ends, so a held session is
+      // asked again after another idle lifetime.
+      if (isHeldByExtensionWork(sessionId)) {
+        scheduleIdleDisposal(sessionId);
+        return;
+      }
       void disposeIdleSessionRuntime(sessionId);
     }, releaseRequestedBySession.has(sessionId) ? 0 : idleTimeoutMs);
     idleDisposeTimers.set(sessionId, timer);

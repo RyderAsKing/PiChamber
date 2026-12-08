@@ -354,6 +354,26 @@ describe('session daemon draft sessions end-to-end with real SDK', () => {
     await client.close();
   }, 60_000);
 
+  it('idle-disposes a draft while an extension reports background work', async () => {
+    const { client, projectDir } = await startDaemon({ idleTimeoutMs: 300 });
+    const draft = await client.request('sessions.create', { cwd: projectDir, draft: true });
+    const draftId = draft.session.id;
+    // Registered the way an extension does it (session-liveness.js). It
+    // holds an ordinary session; a draft nobody can see stays disposable.
+    const release = globalThis[Symbol.for('@agegr/pi-web/session-liveness/v1')].register({
+      name: 'background-work',
+      sessionId: draftId,
+      isActive: () => true,
+    });
+    try {
+      const deleted = await client.next((message) => message.event === 'session.deleted' && message.payload?.sessionId === draftId);
+      expect(deleted.draft).toBe(true);
+    } finally {
+      release();
+    }
+    await client.close();
+  }, 60_000);
+
   it('makes a draft an ordinary session when a control starts a model turn in it', async () => {
     const { client, projectDir } = await startDaemon({ extras: true });
     const draft = await client.request('sessions.create', { cwd: projectDir, draft: true });

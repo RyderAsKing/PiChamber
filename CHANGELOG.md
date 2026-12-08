@@ -7,6 +7,7 @@ Release notes from before 0.1.0 are in [docs/legacy-changelog.md](docs/legacy-ch
 ## [Unreleased]
 
 - **A Settings option shows every agent response of a turn (#314).** Chat settings gain Show all agent responses under Message options. Off, the default, a turn shows only its final reply outside the activity list, as before. On, the agent's mid-turn responses also show above the final reply, in order and in a quieter color, and stay in the activity list between the tool calls they explain. On long turns, earlier responses load on request.
+- **Background subagent runs outlive five idle minutes (#319, #320).** A session whose agent started a background run and ended its turn, such as an async run or a workflow from pi-subagents, was unloaded after five idle minutes like any idle session. That stopped the run, or, for a run that kept going on its own, left its result with no session to come back to, so it never reached the chat. An extension can now tell PiChamber that it still has work for a session, through the session liveness registry that pi-web defines, and the session stays loaded until that work is done. pi-subagents already uses that registry, so it needs no update. Deleting a session, a settings change that reloads sessions, and stopping PiChamber still end the work as before. Extension authors: see Work that outlives a turn in the extensions guide.
 
 ## [1.1.2] - 2026-12-08
 
