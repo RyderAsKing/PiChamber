@@ -131,10 +131,14 @@ function connectClient(endpoint) {
       socket.write(`${JSON.stringify({ kind: 'authenticate', credential: value })}\n`);
       await next((message) => message.kind === 'authenticated');
     },
-    request(command, payload = {}) {
+    async request(command, payload = {}) {
       const requestId = `request-${Math.random()}`;
       socket.write(`${JSON.stringify({ protocolVersion: 1, kind: 'request', requestId, command, payload })}\n`);
-      return next((message) => (message.kind === 'response' || message.kind === 'error') && message.requestId === requestId);
+      // A failed request is answered with an error frame that carries no
+      // requestId, and the daemon then closes the socket.
+      const response = await next((message) => (message.kind === 'response' && message.requestId === requestId) || message.kind === 'error');
+      if (response.kind === 'error') throw new Error(`Daemon error: ${response.error?.code}`);
+      return response;
     },
     next,
     lastSequence: () => Math.max(0, ...messages.map((message) => message.sequence ?? 0)),

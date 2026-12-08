@@ -1663,7 +1663,7 @@ export function createSessionDaemon({
       publish('extension.error', {
         source: 'extension.liveness',
         event: 'isActive',
-        message: `${name}: ${String(error?.message ?? error ?? 'The session liveness check failed.')}`,
+        message: redactAttachmentPaths(`${name}: ${String(error?.message ?? error ?? 'The session liveness check failed.')}`),
       }, sessionId, targetRuntime.cwd);
     }) === true;
   };

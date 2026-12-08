@@ -922,7 +922,7 @@ describe('Pi session daemon idle residency', () => {
         sessionId: 'failing-session',
         isActive: () => {
           asked += 1;
-          throw new Error('provider broke');
+          throw new Error('provider broke on /tmp/pi-clipboard-00000000-0000-4000-8000-000000000000/shot.png');
         },
       });
       const client = await connectAuthenticatedClient(endpoint);
@@ -936,8 +936,10 @@ describe('Pi session daemon idle residency', () => {
         sessionId: 'failing-session',
         source: 'extension.liveness',
         event: 'isActive',
-        message: 'broken-work: provider broke',
       });
+      // The error text goes to clients, so an attachment path in it is redacted.
+      expect(errors[0].payload.message).toMatch(/^broken-work: provider broke on /);
+      expect(errors[0].payload.message).not.toContain('pi-clipboard-');
 
       // Its release ends the hold like any other provider's.
       release();
