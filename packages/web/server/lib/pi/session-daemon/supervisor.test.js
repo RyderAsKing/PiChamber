@@ -8,6 +8,18 @@ import { getPiSessionDirectory } from './session-jsonl.js';
 import { requestSessionDaemon } from './ipc-client.js';
 import { createPiSessionDaemonSupervisor } from './supervisor.js';
 
+// Each daemon socket lives at
+// <root>/runtime/pichamber/pi-daemons/<profile>/daemon.sock, and Unix socket
+// paths stop at 103 bytes on macOS (107 on Linux). The suffix below the
+// temporary directory takes up to 68 bytes ('/pi-sv-XXXXXX' plus
+// '/runtime/pichamber/pi-daemons/web-dev-p3000/daemon.sock'), so a longer
+// TMPDIR, such as macOS's /var/folders path, falls back to /tmp.
+const FIXTURE_TMPDIR_BUDGET = 103 - 68;
+const fixtureTmpdir = () => (process.platform === 'win32' || tmpdir().length <= FIXTURE_TMPDIR_BUDGET
+  ? tmpdir()
+  : '/tmp');
+const makeFixtureRoot = () => mkdtemp(join(fixtureTmpdir(), 'pi-sv-'));
+
 const waitForExit = async (pid) => {
   for (let attempt = 0; attempt < 50; attempt += 1) {
     try {
@@ -30,7 +42,7 @@ describe('Pi session daemon supervisor', () => {
   });
 
   it('recovers a forced daemon crash during the next health probe', async () => {
-    const root = await mkdtemp(join(tmpdir(), 'pichamber-pi-supervisor-'));
+    const root = await makeFixtureRoot();
     const cwd = join(root, 'project');
     const agentDir = join(root, 'agent');
     await Promise.all([mkdir(cwd), mkdir(agentDir)]);
@@ -52,7 +64,7 @@ describe('Pi session daemon supervisor', () => {
   }, 20_000);
 
   it('reports malformed Pi session JSONL as a stable startup failure', async () => {
-    const root = await mkdtemp(join(tmpdir(), 'pichamber-pi-supervisor-'));
+    const root = await makeFixtureRoot();
     const cwd = join(root, 'project');
     const agentDir = join(root, 'agent');
     await Promise.all([mkdir(cwd), mkdir(agentDir)]);
@@ -76,7 +88,7 @@ describe('Pi session daemon supervisor', () => {
   }, 20_000);
 
   it('starts, reuses, health-checks, and stops a private daemon without exposing its credential', async () => {
-    const root = await mkdtemp(join(tmpdir(), 'pichamber-pi-supervisor-'));
+    const root = await makeFixtureRoot();
     const cwd = join(root, 'project');
     const agentDir = join(root, 'agent');
     await Promise.all([mkdir(cwd), mkdir(agentDir)]);
@@ -115,7 +127,7 @@ describe('Pi session daemon supervisor', () => {
   }, 20_000);
 
   it('passes a per-request timeout to the IPC client and keeps the default otherwise', async () => {
-    const root = await mkdtemp(join(tmpdir(), 'pichamber-pi-supervisor-timeout-'));
+    const root = await makeFixtureRoot();
     const cwd = join(root, 'project');
     const agentDir = join(root, 'agent');
     await Promise.all([mkdir(cwd), mkdir(agentDir)]);
@@ -142,7 +154,7 @@ describe('Pi session daemon supervisor', () => {
   }, 20_000);
 
   it('replaces a healthy daemon that predates entrypoint identity', async () => {
-    const root = await mkdtemp(join(tmpdir(), 'pichamber-pi-supervisor-entrypoint-'));
+    const root = await makeFixtureRoot();
     const cwd = join(root, 'project');
     const agentDir = join(root, 'agent');
     await Promise.all([mkdir(cwd), mkdir(agentDir)]);
@@ -170,7 +182,7 @@ describe('Pi session daemon supervisor', () => {
   }, 20_000);
 
   it('spawns the daemon as Node when the parent process is Electron', async () => {
-    const root = await mkdtemp(join(tmpdir(), 'pichamber-pi-supervisor-electron-'));
+    const root = await makeFixtureRoot();
     const cwd = join(root, 'project');
     const agentDir = join(root, 'agent');
     await Promise.all([mkdir(cwd), mkdir(agentDir)]);
@@ -214,7 +226,7 @@ describe('Pi session daemon supervisor', () => {
   });
 
   it('surfaces asynchronous child spawn errors as DAEMON_SPAWN_FAILED and exits readiness wait early', async () => {
-    const root = await mkdtemp(join(tmpdir(), 'pichamber-pi-supervisor-spawn-err-'));
+    const root = await makeFixtureRoot();
     const cwd = join(root, 'project');
     const agentDir = join(root, 'agent');
     await Promise.all([mkdir(cwd), mkdir(agentDir)]);
@@ -267,7 +279,7 @@ describe('Pi session daemon supervisor', () => {
   });
 
   it('surfaces synchronous spawn errors as DAEMON_SPAWN_FAILED', async () => {
-    const root = await mkdtemp(join(tmpdir(), 'pichamber-pi-supervisor-spawn-sync-err-'));
+    const root = await makeFixtureRoot();
     const cwd = join(root, 'project');
     const agentDir = join(root, 'agent');
     await Promise.all([mkdir(cwd), mkdir(agentDir)]);
@@ -348,7 +360,7 @@ describe('Pi session daemon supervisor', () => {
   });
 
   it('bounds an unresponsive Windows daemon probe by the supervisor operation timeout', async () => {
-    const root = await mkdtemp(join(tmpdir(), 'pichamber-pi-supervisor-hung-win-'));
+    const root = await makeFixtureRoot();
     const dataDir = join(root, 'data');
     const piDataDir = join(dataDir, 'pi', 'daemons', 'web');
     await mkdir(piDataDir, { recursive: true });
@@ -394,7 +406,7 @@ describe('Pi session daemon supervisor', () => {
   });
 
   it('recovers from a leftover empty daemon lock instead of failing as unavailable', async () => {
-    const root = await mkdtemp(join(tmpdir(), 'pichamber-pi-supervisor-empty-lock-'));
+    const root = await makeFixtureRoot();
     const cwd = join(root, 'project');
     const agentDir = join(root, 'agent');
     const dataDir = join(root, 'data');
@@ -416,7 +428,7 @@ describe('Pi session daemon supervisor', () => {
   }, 20_000);
 
   it('recovers from a malformed daemon lock instead of failing as unavailable', async () => {
-    const root = await mkdtemp(join(tmpdir(), 'pichamber-pi-supervisor-bad-lock-'));
+    const root = await makeFixtureRoot();
     const cwd = join(root, 'project');
     const agentDir = join(root, 'agent');
     const dataDir = join(root, 'data');
@@ -438,7 +450,7 @@ describe('Pi session daemon supervisor', () => {
   }, 20_000);
 
   it('keeps per-profile daemons independent across one data directory', async () => {
-    const root = await mkdtemp(join(tmpdir(), 'pichamber-pi-supervisor-profiles-run-'));
+    const root = await makeFixtureRoot();
     const cwd = join(root, 'project');
     const agentDir = join(root, 'agent');
     await Promise.all([mkdir(cwd), mkdir(agentDir)]);
@@ -495,7 +507,7 @@ describe('Pi session daemon supervisor', () => {
   }, 60_000);
 
   it('refuses to claim a same-profile daemon while its server owner is alive', async () => {
-    const root = await mkdtemp(join(tmpdir(), 'pichamber-pi-supervisor-live-owner-'));
+    const root = await makeFixtureRoot();
     const cwd = join(root, 'project');
     const agentDir = join(root, 'agent');
     await Promise.all([mkdir(cwd), mkdir(agentDir)]);
@@ -520,7 +532,7 @@ describe('Pi session daemon supervisor', () => {
   }, 30_000);
 
   it('replaces a same-profile daemon when the PiChamber build changes', async () => {
-    const root = await mkdtemp(join(tmpdir(), 'pichamber-pi-supervisor-build-'));
+    const root = await makeFixtureRoot();
     const cwd = join(root, 'project');
     const agentDir = join(root, 'agent');
     await Promise.all([mkdir(cwd), mkdir(agentDir)]);
@@ -556,7 +568,7 @@ describe('Pi session daemon supervisor', () => {
   }, 60_000);
 
   it('refuses a stale same-profile server stop after a newer instance claims the daemon', async () => {
-    const root = await mkdtemp(join(tmpdir(), 'pichamber-pi-supervisor-claim-'));
+    const root = await makeFixtureRoot();
     const cwd = join(root, 'project');
     const agentDir = join(root, 'agent');
     await Promise.all([mkdir(cwd), mkdir(agentDir)]);

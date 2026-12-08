@@ -33,14 +33,21 @@ describe('quit-server-stop', () => {
     assert.equal(second.stopped, true);
   });
 
-  it('resolves after the bounded timeout when the server hangs', async () => {
+  it('resolves after the bounded timeout when the server hangs', async ({ mock }) => {
+    mock.timers.enable({ apis: ['setTimeout'] });
     const stopper = createQuitServerStop({ timeoutMs: 20 });
-    const started = Date.now();
-    const result = await stopper.requestStop({
+    const stopping = stopper.requestStop({
       stop: () => new Promise(() => {}),
     });
-    assert.equal(result.stopped, true);
-    assert.ok(Date.now() - started < 2000, 'quit stays responsive');
+    // setImmediate stays real, so this lets pending promise callbacks run first.
+    const settledYet = () => Promise.race([
+      stopping.then(() => true),
+      new Promise((resolve) => setImmediate(() => resolve(false))),
+    ]);
+    mock.timers.tick(19);
+    assert.equal(await settledYet(), false, 'waits for the full timeout');
+    mock.timers.tick(1);
+    assert.equal((await stopping).stopped, true);
   });
 
   it('reports stop failures instead of throwing', async () => {

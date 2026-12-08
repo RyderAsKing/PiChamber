@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { createConnection } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -213,7 +213,10 @@ describe('send dedup (finding #3)', () => {
       cwd: root,
       ...(ttlMs !== undefined ? { sendOperationTtlMs: ttlMs } : {}),
       createRuntime: async () => {
-        if (session.activationGate) await session.activationGate.released;
+        if (session.activationGate) {
+          session.activationGate.enter();
+          await session.activationGate.released;
+        }
         return new FakeRuntime({ cwd: root, session });
       },
       listSessions: async () => [
@@ -305,37 +308,45 @@ describe('send dedup (finding #3)', () => {
   });
 
   it('sessions.sendReceipt tracks pending then accepted then expired with no false guarantee', async () => {
-    const { session } = await startDaemonWithSession({ ttlMs: 30, openSession: false });
-    const gate = {};
-    gate.released = new Promise((resolve) => { gate.release = resolve; });
-    session.activationGate = gate;
+    const ttlMs = 30;
+    const { session } = await startDaemonWithSession({ ttlMs, openSession: false });
+    const entered = Promise.withResolvers();
+    const released = Promise.withResolvers();
+    session.activationGate = { enter: entered.resolve, released: released.promise };
     const lookup = { kind: 'prompt', sessionId: 'session-1', operationId: 'op-receipt-lifecycle' };
     const payload = { sessionId: 'session-1', text: 'lifecycle', operationId: 'op-receipt-lifecycle' };
 
-    const pendingSend = send('sessions.prompt', payload);
-    await new Promise((resolve) => setTimeout(resolve, 25));
-    await expect(send('sessions.sendReceipt', lookup)).resolves.toMatchObject({ result: { status: 'pending' } });
-    expect(session.sent).toHaveLength(0);
+    const now = Date.now();
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(now);
+    try {
+      const pendingSend = send('sessions.prompt', payload);
+      await Promise.race([entered.promise, pendingSend]);
+      await expect(send('sessions.sendReceipt', lookup)).resolves.toMatchObject({ result: { status: 'pending' } });
+      expect(session.sent).toHaveLength(0);
 
-    gate.release();
-    await expect(pendingSend).resolves.toMatchObject({ result: { accepted: true } });
-    expect(session.sent).toHaveLength(1);
-    await expect(send('sessions.sendReceipt', lookup))
-      .resolves.toMatchObject({ result: { status: 'accepted', receipt: { accepted: true } } });
+      released.resolve();
+      await expect(pendingSend).resolves.toMatchObject({ result: { accepted: true } });
+      expect(session.sent).toHaveLength(1);
+      await expect(send('sessions.sendReceipt', lookup))
+        .resolves.toMatchObject({ result: { status: 'accepted', receipt: { accepted: true } } });
 
-    await new Promise((resolve) => setTimeout(resolve, 60));
-    const expired = await send('sessions.sendReceipt', lookup);
-    expect(expired.result.status).toBe('expired');
-    expect(expired.result.receipt).toBeUndefined();
+      clock.mockReturnValue(now + ttlMs + 1);
+      const expired = await send('sessions.sendReceipt', lookup);
+      expect(expired.result.status).toBe('expired');
+      expect(expired.result.receipt).toBeUndefined();
 
-    await expect(send('sessions.prompt', payload)).rejects.toMatchObject({ code: 'OPERATION_EXPIRED' });
-    expect(session.sent).toHaveLength(1);
-    const retryPayload = { ...payload, operationId: 'op-receipt-lifecycle-2' };
-    const retry = await send('sessions.prompt', retryPayload);
-    expect(retry.result).toMatchObject({ accepted: true });
-    expect(retry.result.deduplicated).toBeUndefined();
-    expect(session.sent).toHaveLength(2);
-    await expect(send('sessions.sendReceipt', { ...lookup, operationId: 'op-receipt-lifecycle-2' }))
-      .resolves.toMatchObject({ result: { status: 'accepted' } });
+      await expect(send('sessions.prompt', payload)).rejects.toMatchObject({ code: 'OPERATION_EXPIRED' });
+      expect(session.sent).toHaveLength(1);
+      const retryPayload = { ...payload, operationId: 'op-receipt-lifecycle-2' };
+      const retry = await send('sessions.prompt', retryPayload);
+      expect(retry.result).toMatchObject({ accepted: true });
+      expect(retry.result.deduplicated).toBeUndefined();
+      expect(session.sent).toHaveLength(2);
+      await expect(send('sessions.sendReceipt', { ...lookup, operationId: 'op-receipt-lifecycle-2' }))
+        .resolves.toMatchObject({ result: { status: 'accepted' } });
+    } finally {
+      released.resolve();
+      clock.mockRestore();
+    }
   });
 });
