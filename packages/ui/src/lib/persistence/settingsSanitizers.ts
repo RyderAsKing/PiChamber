@@ -662,6 +662,9 @@ export const sanitizeWebSettings = (payload: unknown): DesktopSettings | null =>
   ) {
     result.diffLayoutPreference = candidate.diffLayoutPreference;
   }
+  if (typeof candidate.showAllAgentResponses === 'boolean') {
+    result.showAllAgentResponses = candidate.showAllAgentResponses;
+  }
   if (
     typeof candidate.gitChangesViewMode === 'string' &&
     (candidate.gitChangesViewMode === 'flat' ||

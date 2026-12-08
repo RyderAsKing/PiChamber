@@ -47,7 +47,7 @@ const PORTABLE_FIELDS = new Set([
   'fontSize', 'terminalFontSize', 'editorFontSize', 'uiFont', 'monoFont', 'padding',
   'cornerRadius', 'inputBarOffset', 'shortcutOverrides', 'commandTriggers',
   'favoriteModels', 'hiddenModels', 'collapsedModelProviders', 'recentModels',
-  'recentAgents', 'recentEfforts', 'diffLayoutPreference', 'gitChangesViewMode',
+  'recentAgents', 'recentEfforts', 'diffLayoutPreference', 'showAllAgentResponses', 'gitChangesViewMode',
   'filesViewShowGitignored', 'messageLimit',
   'responseStyleEnabled', 'responseStylePreset', 'responseStyleCustomInstructions',
   'draftStarters', 'draftStartersVisible', 'draftStartersScheduleTaskAdded', 'draftWallpaper', 'draftWallpaperMotion',

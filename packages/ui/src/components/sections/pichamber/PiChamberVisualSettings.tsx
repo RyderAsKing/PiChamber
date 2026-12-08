@@ -77,6 +77,8 @@ export const PiChamberVisualSettings: React.FC<PiChamberVisualSettingsProps> = (
     const setMobileKeyboardMode = useUIStore(state => state.setMobileKeyboardMode);
     const diffLayoutPreference = useUIStore(state => state.diffLayoutPreference);
     const setDiffLayoutPreference = useUIStore(state => state.setDiffLayoutPreference);
+    const showAllAgentResponses = useUIStore(state => state.showAllAgentResponses);
+    const setShowAllAgentResponses = useUIStore(state => state.setShowAllAgentResponses);
     const showTerminalQuickKeysOnDesktop = useUIStore(state => state.showTerminalQuickKeysOnDesktop);
     const setShowTerminalQuickKeysOnDesktop = useUIStore(state => state.setShowTerminalQuickKeysOnDesktop);
     const fileEditorKeymap = useUIStore(state => state.fileEditorKeymap);
@@ -234,9 +236,11 @@ export const PiChamberVisualSettings: React.FC<PiChamberVisualSettingsProps> = (
     const hasLayoutSettings = shouldShow('fontSize') || shouldShow('terminalFontSize') || shouldShow('editorFontSize') || shouldShow('spacing') || (shouldShow('inputBarOffset') && isMobile);
     const hasNavigationSettings = shouldShow('sidebarViewMode') || shouldShow('terminalQuickKeys') || ((shouldShow('terminalShell') || shouldShow('terminalLoginShell'))) || shouldShow('fileEditorKeymap') || shouldShow('autoSaveEnabled') || shouldShow('expandedEditorToolbar') || shouldShow('wrapLinesByDefault');
     const hasBehaviorSettings = shouldShow('diffLayout')
-        || shouldShow('followUpBehavior');
+        || shouldShow('followUpBehavior')
+        || shouldShow('showAllAgentResponses');
     const showBehaviorMessageOptions = shouldShow('diffLayout')
-        || shouldShow('followUpBehavior');
+        || shouldShow('followUpBehavior')
+        || shouldShow('showAllAgentResponses');
     // First behavior section under the page header should not draw a top border on Chat-only;
     // when Appearance (or earlier sections) already rendered, keep the default divider.
     const behaviorSectionDivider = hasAppearanceSettings || hasLayoutSettings || hasNavigationSettings;
@@ -503,6 +507,8 @@ export const PiChamberVisualSettings: React.FC<PiChamberVisualSettingsProps> = (
                 shouldShow={shouldShow}
                 diffLayoutPreference={diffLayoutPreference}
                 setDiffLayoutPreference={setDiffLayoutPreference}
+                showAllAgentResponses={showAllAgentResponses}
+                setShowAllAgentResponses={setShowAllAgentResponses}
                 followUpBehavior={followUpBehavior}
                 setFollowUpBehavior={setFollowUpBehavior}
                 draftStartersVisible={draftStartersVisible}

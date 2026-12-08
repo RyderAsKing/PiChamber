@@ -151,13 +151,14 @@ const VisualSectionContent: React.FC = () => {
     ]} />;
 };
 
-// Chat section: Diff layout, Follow-up behavior, draft starters (Features)
+// Chat section: Diff layout, Follow-up behavior, Show all agent responses, draft starters (Features)
 const ChatSectionContent: React.FC = () => {
     return (
         <PiChamberVisualSettings
             visibleSettings={[
                 'diffLayout',
                 'followUpBehavior',
+                'showAllAgentResponses',
             ]}
         />
     );

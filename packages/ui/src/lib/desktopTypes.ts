@@ -140,6 +140,8 @@ export type DesktopSettings = {
   recentAgents?: string[];
   recentEfforts?: Record<string, string[]>;
   diffLayoutPreference?: 'dynamic' | 'inline' | 'side-by-side';
+  /** True also renders a turn's mid-turn agent responses above its final reply. */
+  showAllAgentResponses?: boolean;
   gitChangesViewMode?: 'flat' | 'tree';
   filesViewShowGitignored?: boolean;
 

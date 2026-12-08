@@ -18,6 +18,8 @@ type BuildLiveStreamingEntryOptions = {
     activeStreamingMessageId: string | null | undefined;
     liveParts: Part[];
     showTextJustificationActivity: boolean;
+    /** True also shows every mid-turn response above the reply; see projectTurnActivity. */
+    revealAllJustification?: boolean;
     mergeHiddenUserTurns?: boolean;
 };
 
@@ -135,6 +137,7 @@ export const buildLiveStreamingEntry = <TEntry extends StreamingTailEntry>(
     const sourceWithNotices = [...sourceMessages, ...entry.turn.notices];
     const projection = projectTurnRecords(sourceWithNotices, {
         showTextJustificationActivity: options.showTextJustificationActivity,
+        revealAllJustification: options.revealAllJustification,
         mergeHiddenUserTurns: options.mergeHiddenUserTurns,
     });
     const projected = projection.turns[0];

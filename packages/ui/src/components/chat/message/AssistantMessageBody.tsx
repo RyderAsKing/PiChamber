@@ -58,6 +58,9 @@ export const AssistantMessageBody = React.memo(
     const chatSurfaceMode = useChatSurfaceMode();
     const messageContentRef = React.useRef<HTMLDivElement>(null);
     const messageTextContentRef = React.useRef<HTMLDivElement>(null);
+    // Mid-turn responses shown by Show all agent responses read quieter than
+    // the final reply. Ids survive the live patch replacing Part objects.
+    const revealedPartIds = turnGroupingContext?.revealedPartIds;
 
     const isTouchContext = Boolean(hasTouchInput ?? isMobile);
     const alwaysShowMessageActions = Boolean(alwaysShowActions ?? isMobile);
@@ -160,6 +163,10 @@ export const AssistantMessageBody = React.memo(
             key={`assistant-text-${messageId}-${i}`}
             ref={messageTextContentRef}
             data-message-text-export-source="true"
+            className={part.id && revealedPartIds?.has(part.id)
+              ? 'oc-revealed-part text-subtle-foreground'
+              : undefined
+            }
           >
             <AssistantTextPart
               part={part}
@@ -182,6 +189,7 @@ export const AssistantMessageBody = React.memo(
       onShowPopup,
       effectiveStreamPhase,
       visibleParts,
+      revealedPartIds,
     ]);
 
     const footerTimestampClassName =

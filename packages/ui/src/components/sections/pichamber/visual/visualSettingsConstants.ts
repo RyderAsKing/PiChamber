@@ -181,6 +181,7 @@ export type VisibleSetting =
   | 'spacing'
   | 'inputBarOffset'
   | 'diffLayout'
+  | 'showAllAgentResponses'
   | 'mobileStatusBar'
   | 'followUpBehavior'
   | 'terminalQuickKeys'

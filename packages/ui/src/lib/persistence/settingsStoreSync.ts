@@ -393,6 +393,11 @@ export const applyDesktopUiPreferences = (settings: DesktopSettings): void => {
       store.setDiffLayoutPreference(settings.diffLayoutPreference);
     }
   }
+  if (typeof settings.showAllAgentResponses === 'boolean') {
+    if (settings.showAllAgentResponses !== store.showAllAgentResponses) {
+      store.setShowAllAgentResponses(settings.showAllAgentResponses);
+    }
+  }
   if (
     typeof settings.gitChangesViewMode === 'string' &&
     (settings.gitChangesViewMode === 'flat' ||

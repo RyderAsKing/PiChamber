@@ -99,6 +99,8 @@ const buildTurnStreamState = (userMessage: ChatMessageEntry, assistantMessages: 
 interface ProjectTurnRecordsOptions {
     previousProjection?: TurnProjectionResult | null;
     showTextJustificationActivity: boolean;
+    /** True also shows every mid-turn response above the reply; see projectTurnActivity. */
+    revealAllJustification?: boolean;
     /**
      * When set, a turn whose user message is hidden (no visible display parts,
      * e.g. synthetic subagent-completion nudges) is merged into the previous
@@ -110,6 +112,7 @@ interface ProjectTurnRecordsOptions {
 const DEFAULT_OPTIONS: ProjectTurnRecordsOptions = {
     previousProjection: null,
     showTextJustificationActivity: false,
+    revealAllJustification: false,
     mergeHiddenUserTurns: undefined,
 };
 
@@ -151,9 +154,11 @@ const hydrateTurnRecord = (
         summarySourceMessageId: turn.summary.sourceMessageId,
         summarySourcePartId: turn.summary.sourcePartId,
         showTextJustificationActivity: effectiveOptions.showTextJustificationActivity,
+        revealAllJustification: effectiveOptions.revealAllJustification,
     });
     turn.activityParts = activity.activityParts;
     turn.activitySegments = activity.activitySegments;
+    turn.revealedPartIds = activity.revealedPartIds;
     turn.hasTools = activity.hasTools;
     turn.hasReasoning = activity.hasReasoning;
 

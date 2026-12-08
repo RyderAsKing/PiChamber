@@ -296,6 +296,13 @@ const SETTINGS_SEARCH_ITEMS: readonly SettingsSearchItem[] = [
     keywords: ['follow up', 'follow-up', 'queue', 'steer', 'steering', 'send immediately', 'send now'],
   },
   {
+    id: 'chat.show-all-agent-responses',
+    page: 'chat',
+    title: "Show all agent responses",
+    description: "Show the agent's mid-turn responses above its final reply, in a quieter color. They stay in the activity list too. On long turns, earlier responses load on request.",
+    keywords: ['responses', 'mid-turn', 'activity', 'rail', 'toggle'],
+  },
+  {
     id: 'sessions.default-model',
     page: 'sessions',
     title: "Default model",

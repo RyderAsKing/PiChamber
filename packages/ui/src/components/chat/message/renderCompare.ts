@@ -300,6 +300,21 @@ const areRelevantActivitySegmentsEqual = (
   }
 };
 
+// Each projection builds a new set, so compare members: a reply that moves
+// into or out of the revealed set must re-render to change its color.
+const areRevealedPartIdsEqual = (
+  left: ReadonlySet<string> | undefined,
+  right: ReadonlySet<string> | undefined,
+): boolean => {
+  if (left === right) return true;
+  if ((left?.size ?? 0) !== (right?.size ?? 0)) return false;
+  if (!left || !right) return true;
+  for (const id of left) {
+    if (!right.has(id)) return false;
+  }
+  return true;
+};
+
 export const areRelevantTurnGroupingContextsEqual = (
   left: TurnGroupingContext | undefined,
   right: TurnGroupingContext | undefined,
@@ -325,6 +340,7 @@ export const areRelevantTurnGroupingContextsEqual = (
   if (left.isWorking !== right.isWorking) return false;
   if (left.hasTools !== right.hasTools) return false;
   if (left.hasReasoning !== right.hasReasoning) return false;
+  if (!areRevealedPartIdsEqual(left.revealedPartIds, right.revealedPartIds)) return false;
   if (left.userMessageCreatedAt !== right.userMessageCreatedAt) return false;
   if (left.userMessageVariant !== right.userMessageVariant) return false;
 

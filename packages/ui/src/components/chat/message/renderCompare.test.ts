@@ -113,6 +113,17 @@ describe('assistant render-relevance for the response-only body', () => {
     expect(areRelevantTurnGroupingContextsEqual(before, after, 'a1', false)).toBe(true);
   });
 
+  test('revealed membership changes invalidate the response', () => {
+    const before = context([], { revealedPartIds: new Set(['p-a']) });
+    const after = context([], { revealedPartIds: new Set(['p-b']) });
+    expect(areRelevantTurnGroupingContextsEqual(before, after, 'a1', false)).toBe(false);
+    expect(areRelevantTurnGroupingContextsEqual(context([]), before, 'a1', false)).toBe(false);
+
+    // A new projection builds a new set; the same members do not re-render.
+    const same = context([], { revealedPartIds: new Set(['p-a']) });
+    expect(areRelevantTurnGroupingContextsEqual(before, same, 'a1', false)).toBe(true);
+  });
+
   test('live working state and turn membership changes always invalidate', () => {
     const idle = context([]);
     const working = context([], { isWorking: true });

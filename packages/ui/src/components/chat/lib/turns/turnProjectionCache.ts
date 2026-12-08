@@ -36,6 +36,7 @@ export const buildProjectionCacheKey = (
   messages: ChatMessageEntry[],
   showTextJustificationActivity: boolean,
   mergeHiddenUserTurnsKey: string,
+  revealAllJustification = false,
 ): string => {
   const lastMessage = messages.length > 0 ? messages[messages.length - 1] : undefined;
   const lastMessageId = lastMessage?.info?.id ?? '';
@@ -48,6 +49,7 @@ export const buildProjectionCacheKey = (
     buildMessagesVersionSignature(messages),
     showTextJustificationActivity ? '1' : '0',
     mergeHiddenUserTurnsKey,
+    revealAllJustification ? '1' : '0',
   ].join('|');
 };
 
