@@ -67,4 +67,40 @@ describe('cross-process lock', () => {
     await expect(withCrossProcessLock(lockFile, async () => 'acquired', { processLike })).resolves.toBe('acquired');
     await expect(readFile(lockFile, 'utf8')).rejects.toMatchObject({ code: 'ENOENT' });
   });
+
+  describe('an owner pid that may belong to another process', () => {
+    const otherPid = 36;
+    // This process, as the lock sees it; every pid answers.
+    const processLike = { pid: 40_000, kill: () => true };
+    const setup = async (claim) => {
+      const root = await mkdtemp(join(tmpdir(), 'pichamber-lock-'));
+      const lockFile = join(root, 'owner.lock');
+      await writeFile(lockFile, JSON.stringify({ nonce: 'old-owner', ...claim }));
+      return (readStart, options = {}) => withCrossProcessLock(lockFile, async () => 'acquired', {
+        processLike, readStart, timeoutMs: 100, retryDelayMs: 10, ...options,
+      });
+    };
+
+    it('steals a lock whose pid started after the claim was made', async () => {
+      const attempt = await setup({ pid: otherPid, startTime: 'boot-a:100' });
+      await expect(attempt(() => ({ id: 'boot-a:200', startedAtMs: null }))).resolves.toBe('acquired');
+    });
+
+    it('waits on a lock whose pid still belongs to its owner', async () => {
+      const attempt = await setup({ pid: otherPid, startTime: 'boot-a:100' });
+      await expect(attempt(() => ({ id: 'boot-a:100', startedAtMs: null }))).rejects.toMatchObject({ code: 'LOCK_TIMEOUT' });
+    });
+
+    it('judges a claim from an older build by when its pid\'s process started', async () => {
+      const claimedAt = Date.parse('2026-12-08T00:29:29.148Z');
+      const attempt = await setup({ pid: otherPid, claimedAt: new Date(claimedAt).toISOString() });
+      await expect(attempt(() => ({ id: 'boot-a:100', startedAtMs: claimedAt - 1_000 }))).rejects.toMatchObject({ code: 'LOCK_TIMEOUT' });
+      await expect(attempt(() => ({ id: 'boot-a:100', startedAtMs: claimedAt + 600_000 }))).resolves.toBe('acquired');
+    });
+
+    it('steals a claim with this process\'s pid that this process does not hold', async () => {
+      const attempt = await setup({ pid: processLike.pid, startTime: 'boot-a:100', claimedAt: new Date().toISOString() });
+      await expect(attempt(() => ({ id: 'boot-a:100', startedAtMs: null }))).resolves.toBe('acquired');
+    });
+  });
 });
