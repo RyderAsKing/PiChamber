@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { writeFileAtomic } from './fs/atomic-write.js';
 import { resolvePiChamberDataDir } from './pichamber-data-dir.js';
 import { withCrossProcessLock } from './server/cross-process-lock.js';
+import { isRecordedProcess, readProcessStart } from './server/process-identity.js';
 
 const UPDATE_JOB_STATES = new Set(['queued', 'installing', 'verifying', 'restarting', 'complete', 'failed']);
 const ACTIVE_UPDATE_STATES = new Set(['queued', 'installing', 'verifying', 'restarting']);
@@ -43,6 +44,7 @@ export const createUpdateJobStore = ({
   maxAgeMs = UPDATE_JOB_MAX_AGE_MS,
   startupGraceMs = UPDATE_JOB_STARTUP_GRACE_MS,
   processLike = process,
+  readStart = readProcessStart,
 } = {}) => {
   const lockFile = `${file}.lock`;
 
@@ -80,18 +82,22 @@ export const createUpdateJobStore = ({
       });
     }
 
+    let answers = true;
     try {
       processLike.kill(job.workerPid, 0);
-      return job;
     } catch (error) {
-      if (error?.code === 'EPERM') return job;
-      return writeFileValue({
-        ...job,
-        state: 'failed',
-        updatedAt: timestamp,
-        error: 'The update worker exited before the update completed. Run: pichamber update',
-      });
+      answers = error?.code === 'EPERM';
     }
+    // The job file outlives the worker (it sits in the data folder, a volume
+    // in a container), and a later process can get the worker's pid, so the
+    // pid must still belong to the worker that recorded it.
+    if (answers && await isRecordedProcess({ pid: job.workerPid, startId: job.workerStart }, { readStart })) return job;
+    return writeFileValue({
+      ...job,
+      state: 'failed',
+      updatedAt: timestamp,
+      error: 'The update worker exited before the update completed. Run: pichamber update',
+    });
   };
 
   const claim = async ({ previousVersion, targetVersion, packageManager, channel } = {}) => withCrossProcessLock(lockFile, async () => {
@@ -141,7 +147,12 @@ export const createUpdateJobStore = ({
       for (const key of ['state', 'previousVersion', 'targetVersion', 'currentVersion', 'packageManager', 'channel']) {
         if (typeof changes[key] === 'string' && changes[key].length > 0) next[key] = changes[key];
       }
-      if (Number.isInteger(changes.workerPid) && changes.workerPid > 0) next.workerPid = changes.workerPid;
+      if (Number.isInteger(changes.workerPid) && changes.workerPid > 0) {
+        next.workerPid = changes.workerPid;
+        const workerStart = (await readStart(changes.workerPid))?.id;
+        if (workerStart) next.workerStart = workerStart;
+        else delete next.workerStart;
+      }
       if (Object.hasOwn(changes, 'error')) {
         const error = normalizeError(changes.error);
         if (error) next.error = error;

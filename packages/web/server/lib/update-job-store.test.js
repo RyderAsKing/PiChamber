@@ -90,6 +90,25 @@ describe('update job store', () => {
     });
   });
 
+  it('records the worker\'s start and fails the job once its pid belongs to another process', async () => {
+    const id = '10000000-0000-4000-8000-000000000001';
+    let start = { id: '100@boot-a', startedAtMs: null };
+    const { file, store } = await createStore({
+      createId: () => id,
+      now: () => 100,
+      processLike: { kill: () => true },
+      readStart: async () => start,
+    });
+    await store.claim();
+    await store.update(id, { state: 'installing', workerPid: 36 });
+    expect(JSON.parse(await readFile(file, 'utf8'))).toMatchObject({ workerPid: 36, workerStart: '100@boot-a' });
+    await expect(store.read(id)).resolves.toMatchObject({ state: 'installing' });
+
+    // After a container restart, pid 36 is another process.
+    start = { id: '200@boot-a', startedAtMs: null };
+    await expect(store.read(id)).resolves.toMatchObject({ state: 'failed', error: expect.stringContaining('worker exited') });
+  });
+
   it('fails a queued job when its worker does not start within the grace period', async () => {
     let timestamp = 100;
     const id = '10000000-0000-4000-8000-000000000001';
