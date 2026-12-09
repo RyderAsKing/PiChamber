@@ -32,10 +32,10 @@ const isPidAlive = (processLike, pid) => {
 const heldNonces = processWideSet('crossProcessLock.heldNonces');
 
 // Whether the process a claim names still holds it.
-const isClaimLive = (claim, { processLike, readStart }) => {
+const isClaimLive = async (claim, { processLike, readStart }) => {
   if (claim.pid === processLike.pid) return heldNonces.has(claim.nonce);
   return isPidAlive(processLike, claim.pid)
-    && isRecordedProcess({ pid: claim.pid, startId: claim.startTime, recordedAt: claim.claimedAt }, { readStart });
+    && await isRecordedProcess({ pid: claim.pid, startId: claim.startTime, recordedAt: claim.claimedAt }, { readStart });
 };
 
 // Callers in this process take turns per lock path, so at most one of them
@@ -155,7 +155,7 @@ export const withCrossProcessLock = async (
 const contend = async (lockFile, operation, { deadline, retryDelayMs, processLike, wait, readStart }) => {
   await mkdir(dirname(lockFile), { recursive: true, mode: 0o700 });
   const nonce = randomUUID();
-  const startTime = readStart(processLike.pid)?.id;
+  const startTime = (await readStart(processLike.pid))?.id;
 
   while (true) {
     // Registered before the claim exists, so no other caller in this process
@@ -177,7 +177,7 @@ const contend = async (lockFile, operation, { deadline, retryDelayMs, processLik
       if (!RETRYABLE_CODES.has(error?.code)) throw new CrossProcessLockError('LOCK_UNAVAILABLE');
       const observed = await readClaim(lockFile);
       if (observed.claim) {
-        if (isClaimLive(observed.claim, { processLike, readStart })) {
+        if (await isClaimLive(observed.claim, { processLike, readStart })) {
           if (Date.now() >= deadline) throw new CrossProcessLockError('LOCK_TIMEOUT');
           await wait(retryDelayMs);
           continue;

@@ -39,10 +39,10 @@ const leasingDaemonIds = processWideSet('sessionLease.daemonIds');
 // and still belongs to that daemon, not to a later process given the same
 // pid. A container restart does that routinely, often to the new daemon
 // itself, and a lease left by the old daemon must not lock it out.
-const isLeaseHolderRunning = (lease, { processLike, readStart, pidAnswers }) => {
+const isLeaseHolderRunning = async (lease, { processLike, readStart, pidAnswers }) => {
   if (lease.daemonPid === processLike.pid) return leasingDaemonIds.has(lease.daemonId);
   return pidAnswers(processLike, lease.daemonPid)
-    && isRecordedProcess({ pid: lease.daemonPid, startId: lease.daemonStartTime, recordedAt: lease.acquiredAt }, { readStart });
+    && await isRecordedProcess({ pid: lease.daemonPid, startId: lease.daemonStartTime, recordedAt: lease.acquiredAt }, { readStart });
 };
 
 export const canonicalizeLeaseDir = (value, platform = process.platform) => {
@@ -139,7 +139,7 @@ const scopedLeaseHolder = async ({ canonicalAgentDir, name, sessionId, owner, pl
     // A sandbox daemon runs as this user, so its pid can be signalled. A
     // pid that answers EPERM (pid 1, another user's process) was written by
     // sandboxed code to hold the session forever; it is not a holder.
-    if (isLeaseHolderRunning(lease, { processLike, readStart, pidAnswers: isSignallablePid })) return lease;
+    if (await isLeaseHolderRunning(lease, { processLike, readStart, pidAnswers: isSignallablePid })) return lease;
   }
   return null;
 };
@@ -174,7 +174,7 @@ export const acquireSessionLease = async ({
       if (error?.code !== 'ENOENT') throw new SessionLeaseError('LEASE_UNREADABLE');
     }
     if (isValidLease(current) && !isOwnLease(current, owner)) {
-      if (isLeaseHolderRunning(current, { processLike, readStart, pidAnswers: isPidAlive })) {
+      if (await isLeaseHolderRunning(current, { processLike, readStart, pidAnswers: isPidAlive })) {
         return { acquired: false, owner: current };
       }
     }
@@ -184,7 +184,7 @@ export const acquireSessionLease = async ({
       const holder = await scopedLeaseHolder({ canonicalAgentDir, name, sessionId, owner, platform, processLike, readStart });
       if (holder) return { acquired: false, owner: holder };
     }
-    const daemonStartTime = readStart(owner.daemonPid)?.id;
+    const daemonStartTime = (await readStart(owner.daemonPid))?.id;
     if (owner.daemonPid === processLike.pid) leasingDaemonIds.add(owner.daemonId);
     const lease = {
       profileKey: owner.profileKey,

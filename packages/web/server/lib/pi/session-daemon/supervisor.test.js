@@ -449,6 +449,68 @@ describe('Pi session daemon supervisor', () => {
     await expect(supervisor.start()).resolves.toMatchObject({ state: 'ready', reused: false });
   }, 20_000);
 
+  // A container numbers pids from 1 on every start, so files left in the
+  // data folder by the previous container can name a pid a live, unrelated
+  // process now has: here, this test process (#327).
+  describe('a recorded pid that now belongs to another process', () => {
+    const setup = async () => {
+      const root = await makeFixtureRoot();
+      const cwd = join(root, 'project');
+      const agentDir = join(root, 'agent');
+      const dataDir = join(root, 'data');
+      const profileDir = join(dataDir, 'pi', 'daemons', 'web');
+      await Promise.all([mkdir(cwd), mkdir(agentDir), mkdir(profileDir, { recursive: true })]);
+      const env = {
+        ...process.env,
+        PI_OFFLINE: '1',
+        PICHAMBER_DATA_DIR: dataDir,
+        PICHAMBER_PI_AGENT_DIR: agentDir,
+        XDG_RUNTIME_DIR: join(root, 'runtime'),
+      };
+      return { env, cwd, profileDir };
+    };
+    const leftState = (paths, pidStart) => JSON.stringify({
+      protocolVersion: 1,
+      pid: process.pid,
+      ...(pidStart ? { pidStart } : {}),
+      endpoint: paths.endpoint,
+      profileKey: paths.profileKey,
+      daemonId: 'daemon-before-restart',
+      serverInstanceId: 'server-before-restart',
+      startedAt: new Date().toISOString(),
+    });
+
+    it('starts a daemon over a state file whose pid started later than the daemon that wrote it', async () => {
+      const { env, cwd } = await setup();
+      supervisor = createPiSessionDaemonSupervisor({ env, cwd });
+      await writeFile(supervisor.paths.stateFile, leftState(supervisor.paths, '1@boot-before-restart'));
+      await expect(supervisor.start()).resolves.toMatchObject({ state: 'ready', reused: false });
+      // The new daemon records its own start beside its pid.
+      const state = JSON.parse(await readFile(supervisor.paths.stateFile, 'utf8'));
+      if (process.platform === 'linux' || process.platform === 'darwin') expect(state.pidStart).toMatch(/^(\d+(@[0-9a-f-]+)?|darwin-\d+)$/);
+    }, 20_000);
+
+    it('still refuses while the process that wrote the state file runs', async () => {
+      const { env, cwd } = await setup();
+      const quiet = createPiSessionDaemonSupervisor({ env, cwd });
+      await writeFile(quiet.paths.stateFile, leftState(quiet.paths, '1@boot-a'));
+      const sameProcess = createPiSessionDaemonSupervisor({ env, cwd, readStart: async () => ({ id: '1@boot-a', startedAtMs: null }) });
+      await expect(sameProcess.start()).rejects.toMatchObject({ code: 'DAEMON_UNAVAILABLE' });
+    });
+
+    it('steals an operation lock whose pid started later than the server that claimed it', async () => {
+      const { env, cwd, profileDir } = await setup();
+      await writeFile(join(profileDir, 'operation.lock'), JSON.stringify({
+        pid: process.pid,
+        startTime: '1@boot-before-restart',
+        nonce: 'server-before-restart',
+        claimedAt: new Date().toISOString(),
+      }));
+      supervisor = createPiSessionDaemonSupervisor({ env, cwd, startupTimeoutMs: 5_000 });
+      await expect(supervisor.start()).resolves.toMatchObject({ state: 'ready', reused: false });
+    }, 20_000);
+  });
+
   it('keeps per-profile daemons independent across one data directory', async () => {
     const root = await makeFixtureRoot();
     const cwd = join(root, 'project');

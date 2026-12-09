@@ -7,6 +7,7 @@ import { createSessionDaemon } from './session-daemon.js';
 import { createSandboxedFoldersReader } from '../sandbox/sandboxed-folders.js';
 import { ensureOpenUrlBrowser, watchOpenUrlBrowser } from '../../open-url/browser-env.js';
 import { sessionEngineFactories } from './engines/index.js';
+import { readProcessStart } from '../../server/process-identity.js';
 
 const DAEMON_ENTRYPOINT = fileURLToPath(import.meta.url);
 
@@ -32,6 +33,10 @@ const openUrlSocket = argument('--open-url-socket');
 const sandboxedFoldersFile = argument('--sandboxed-folders-file');
 const readOnlyAuth = process.argv.includes('--read-only-auth');
 const startedAt = new Date().toISOString();
+// Which process this is, beside its pid: the state file outlives the daemon
+// (it sits in the data folder, a volume in a container), and a later
+// process, even the next daemon, can get the same pid.
+const pidStart = (await readProcessStart(process.pid))?.id;
 
 // Pi's built-in MCP extension resolves mcp.json, mcp-auth.json, and mcp.log
 // through the SDK's process-wide agent directory rather than the session's.
@@ -68,6 +73,7 @@ const writeReadyState = ({
 } = {}) => writeState({
   protocolVersion: 1,
   pid: process.pid,
+  ...(pidStart ? { pidStart } : {}),
   endpoint,
   entrypoint: DAEMON_ENTRYPOINT,
   startedAt,
@@ -82,6 +88,7 @@ const writeReadyState = ({
 const writeFailureState = (code) => writeState({
   protocolVersion: 1,
   pid: process.pid,
+  ...(pidStart ? { pidStart } : {}),
   endpoint,
   state: 'failed',
   error: { code },
