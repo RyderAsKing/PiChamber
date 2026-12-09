@@ -1,4 +1,4 @@
-import { execFile } from 'node:child_process';
+import * as childProcess from 'node:child_process';
 import { readFile } from 'node:fs/promises';
 
 // Linux reports process start times in USER_HZ ticks, 100 a second on every
@@ -88,7 +88,7 @@ const readLinuxStart = async (pid) => {
  * (nono's Seatbelt profile does, and spawn then throws at once): the start is
  * unknown, and `ps` is not tried again in this process.
  */
-export const createDarwinStartReader = (execFileImpl = execFile) => {
+export const createDarwinStartReader = (execFileImpl = (...args) => childProcess.execFile(...args)) => {
   let refused = false;
   return (pid) => new Promise((resolveStart) => {
     if (refused) {
