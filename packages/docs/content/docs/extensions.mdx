@@ -52,8 +52,10 @@ made in the CLI shows up here.
   on disk. A global package is removed from Global, a project's package from
   This project.
 - **Built into Pi** lists the extensions that ship with Pi (`mcp`,
-  `codemode`, `tool-search`). Pi's llama.cpp provider is not offered because
-  PiChamber does not load it.
+  `codemode`, `tool-search`, `llama.cpp`). `llama.cpp` lists the models of
+  a llama.cpp server saved with `/login llama.cpp` in Pi or set through
+  `LLAMA_BASE_URL` on the server, after Refresh model catalog in Providers,
+  and `/llama` in the chat loads, unloads, and downloads them.
 
 Running sessions pick a change up when they are idle. The page changes Pi on
 the machine that runs the PiChamber server, also when you open it from a
