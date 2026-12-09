@@ -45,6 +45,9 @@ let ownTicks = null;
 const startedAtMs = (ticks) => {
   if (ownTicks === null) ownTicks = parseProcessStat(readText(`/proc/${process.pid}/stat`))?.ticks ?? null;
   if (ownTicks === null) return null;
+  // A clock step since this process started moves every estimate by the same
+  // amount; past the slack, no estimate is better than a wrong one.
+  if (Math.abs(Date.now() - process.uptime() * 1_000 - OWN_START_WALL_MS) > RECORD_SLACK_MS) return null;
   return OWN_START_WALL_MS + (Number(ticks) - Number(ownTicks)) * (1_000 / USER_HZ);
 };
 

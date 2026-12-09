@@ -64,7 +64,10 @@ describe('cross-process lock', () => {
     const root = await mkdtemp(join(tmpdir(), 'pichamber-lock-'));
     const lockFile = join(root, 'slow.lock');
     let releaseFirst;
-    const first = withCrossProcessLock(lockFile, () => new Promise((resolve) => { releaseFirst = resolve; }));
+    let entered;
+    const firstIn = new Promise((resolve) => { entered = resolve; });
+    const first = withCrossProcessLock(lockFile, () => new Promise((resolve) => { releaseFirst = resolve; entered(); }));
+    await firstIn;
     await expect(withCrossProcessLock(lockFile, async () => 'never', { timeoutMs: 30 })).rejects.toMatchObject({ code: 'LOCK_TIMEOUT' });
     releaseFirst();
     await first;
