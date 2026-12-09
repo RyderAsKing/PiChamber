@@ -53,7 +53,7 @@ Do not run desktop Pi and Docker PiChamber against the same live agent directory
 
 ### Use isolated configuration
 
-This is the default and safest option. Sign in to providers and install Pi resources from PiChamber. Docker stores the resulting state under:
+This is the default and safest option. Sign in to providers and install Pi resources from PiChamber; the image includes Node.js and npm, which Pi runs to install packages. Docker stores the resulting state under:
 
 ```text
 ./data/pi/agent
@@ -83,6 +83,8 @@ docker compose up -d
 
 The Docker copy is independent after import. Changes made later by desktop Pi do not appear in Docker, and Docker changes do not alter the host copy.
 
+Packages listed in the copied settings but not installed in the copy are installed with npm the first time a session opens, which can make that first session slow.
+
 The copy can include provider tokens from `auth.json`. Protect `./data/pi/agent`, do not commit it, and do not include it in support archives.
 
 Some installed package caches and binaries under `bin/`, `npm/`, or `git/` may have been built for the host operating system. If an imported resource fails on a different operating system or CPU architecture, remove that cache inside `./data/pi/agent` and reinstall the package from PiChamber.
@@ -107,6 +109,8 @@ docker compose \
   -f docker-compose.host-pi.yml \
   up -d
 ```
+
+Packages listed in the shared settings but not installed there are installed with npm the first time a session opens, writing into the shared directory.
 
 Use this only when the host files are writable by UID 1000. The container prepares the mount root for UID 1000, which can change the ownership of the host `~/.pi/agent` directory on Linux. One-time copy is safer when the host user does not have UID 1000.
 

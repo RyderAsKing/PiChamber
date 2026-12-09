@@ -2866,6 +2866,7 @@ describe('Pi extension config routes', () => {
     for (const [code, status] of [
       ['PACKAGE_ALREADY_INSTALLED', 409],
       ['PACKAGE_INSTALL_FAILED', 502],
+      ['PACKAGE_COMMAND_MISSING', 502],
       ['PROJECT_UNTRUSTED', 400],
       ['PI_SETTINGS_INVALID', 400],
     ]) {

@@ -78,10 +78,11 @@ const BAD_GATEWAY_CODES = new Set([
   'DAEMON_RESPONSE_TOO_LARGE',
 ]);
 
-// npm or git failed for a package install or update.
+// npm or git failed for a package install or update, or is not on the server.
 const PACKAGE_UPSTREAM_FAILURE_CODES = new Set([
   'PACKAGE_INSTALL_FAILED',
   'PACKAGE_UPDATE_FAILED',
+  'PACKAGE_COMMAND_MISSING',
 ]);
 
 const writeDaemonError = (res, error) => {
