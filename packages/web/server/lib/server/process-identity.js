@@ -6,6 +6,9 @@ const USER_HZ = 100;
 // A record made before its pid's process started is stale, with this much
 // room for wall-clock adjustments between the two readings.
 const RECORD_SLACK_MS = 5_000;
+// This process's wall-clock start, taken once when the module loads: later
+// readings of the wall clock could have been stepped since.
+const OWN_START_WALL_MS = Date.now() - process.uptime() * 1_000;
 
 const readText = (file) => {
   try {
@@ -33,6 +36,18 @@ export const parseProcessStat = (text) => {
   return { state, ticks };
 };
 
+let ownTicks = null;
+
+// A pid's wall-clock start, from how many ticks after this process it
+// started. Both tick counts come from the same kernel clock; the boot time
+// in /proc/stat is not used, since a container's /proc may show its own
+// (lxcfs) while the ticks count from the host's boot.
+const startedAtMs = (ticks) => {
+  if (ownTicks === null) ownTicks = parseProcessStat(readText(`/proc/${process.pid}/stat`))?.ticks ?? null;
+  if (ownTicks === null) return null;
+  return OWN_START_WALL_MS + (Number(ticks) - Number(ownTicks)) * (1_000 / USER_HZ);
+};
+
 /**
  * Which process holds a pid now, as far as this platform can tell:
  *
@@ -51,10 +66,9 @@ export const readProcessStart = (pid) => {
   if (!stat) return null;
   if (stat.state === 'Z' || stat.state === 'X') return { gone: true };
   const bootId = readText('/proc/sys/kernel/random/boot_id')?.trim();
-  const btime = /^btime (\d+)$/m.exec(readText('/proc/stat') ?? '')?.[1];
   return {
     id: bootId ? `${bootId}:${stat.ticks}` : stat.ticks,
-    startedAtMs: btime ? Number(btime) * 1_000 + Number(stat.ticks) * (1_000 / USER_HZ) : null,
+    startedAtMs: startedAtMs(stat.ticks),
   };
 };
 
