@@ -1,7 +1,9 @@
 import { randomUUID } from 'node:crypto';
 import { constants } from 'node:fs';
 import { mkdir, open, rm, stat, writeFile } from 'node:fs/promises';
-import { dirname } from 'node:path';
+import { dirname, resolve } from 'node:path';
+
+import { isRecordedProcess, processWideSet, readProcessStart } from './process-identity.js';
 
 const RETRYABLE_CODES = new Set(['EEXIST', 'EPERM', 'EACCES', 'EBUSY', 'EAGAIN']);
 const FRESH_LOCK_MS = 250;
@@ -22,6 +24,52 @@ const isPidAlive = (processLike, pid) => {
   } catch (error) {
     return error?.code === 'EPERM';
   }
+};
+
+// Nonces of the locks this process holds right now. A claim naming this
+// process's pid is live exactly when its nonce is here; any other claim with
+// this pid was left by an earlier process that had the same pid.
+const heldNonces = processWideSet('crossProcessLock.heldNonces');
+
+// Whether the process a claim names still holds it.
+const isClaimLive = (claim, { processLike, readStart }) => {
+  if (claim.pid === processLike.pid) return heldNonces.has(claim.nonce);
+  return isPidAlive(processLike, claim.pid)
+    && isRecordedProcess({ pid: claim.pid, startId: claim.startTime, recordedAt: claim.claimedAt }, { readStart });
+};
+
+// Callers in this process take turns per lock path, so at most one of them
+// contends for the file at a time. Otherwise a caller could read another's
+// claim, pause, and wake after that one released and a third took the lock:
+// the old nonce is no longer held, and the third's live lock would be
+// removed as stale. Shared like `heldNonces`.
+const turnsKey = Symbol.for('pichamber.crossProcessLock.turns');
+if (!(globalThis[turnsKey] instanceof Map)) globalThis[turnsKey] = new Map();
+const turns = globalThis[turnsKey];
+
+// Waits until every earlier caller in this process is done with the path, or
+// throws LOCK_TIMEOUT at the deadline. Returns the function that ends this
+// caller's turn.
+const takeTurn = async (path, deadline) => {
+  const previous = turns.get(path) ?? Promise.resolve();
+  let endTurn;
+  const ended = new Promise((resolveEnded) => { endTurn = resolveEnded; });
+  const tail = previous.then(() => ended);
+  turns.set(path, tail);
+  void tail.then(() => {
+    if (turns.get(path) === tail) turns.delete(path);
+  });
+  let timer;
+  const late = await Promise.race([
+    previous.then(() => false),
+    new Promise((resolveLate) => { timer = setTimeout(() => resolveLate(true), Math.max(0, deadline - Date.now())); }),
+  ]);
+  clearTimeout(timer);
+  if (late) {
+    endTurn();
+    throw new CrossProcessLockError('LOCK_TIMEOUT');
+  }
+  return endTurn;
 };
 
 const SMALL_FILE_MAX_BYTES = 8192;
@@ -73,13 +121,21 @@ const isFreshLock = async (lockFile) => {
 /**
  * Serialize one critical section across processes sharing a filesystem.
  *
- * The lock file holds an owner pid plus a random nonce. Only the owner nonce
- * may release the lock. A dead owner pid may be stolen; a live owner never is.
+ * The lock file holds an owner pid, its start id where the platform keeps
+ * one (`process-identity.js`), and a random nonce. Only the owner nonce may
+ * release the lock. A dead owner may be stolen, including one whose pid now
+ * belongs to a later process (a restarted container); a live owner never is.
  */
 export const withCrossProcessLock = async (
   lockFile,
   operation,
-  { timeoutMs = 5_000, retryDelayMs = 50, processLike = process, wait = delay } = {},
+  {
+    timeoutMs = 5_000,
+    retryDelayMs = 50,
+    processLike = process,
+    wait = delay,
+    readStart = readProcessStart,
+  } = {},
 ) => {
   if (typeof lockFile !== 'string' || lockFile.length === 0) {
     throw new CrossProcessLockError('INVALID_LOCK_FILE');
@@ -88,21 +144,40 @@ export const withCrossProcessLock = async (
     throw new CrossProcessLockError('INVALID_OPERATION');
   }
   const deadline = Date.now() + timeoutMs;
+  const endTurn = await takeTurn(resolve(lockFile), deadline);
+  try {
+    return await contend(lockFile, operation, { deadline, retryDelayMs, processLike, wait, readStart });
+  } finally {
+    endTurn();
+  }
+};
+
+const contend = async (lockFile, operation, { deadline, retryDelayMs, processLike, wait, readStart }) => {
   await mkdir(dirname(lockFile), { recursive: true, mode: 0o700 });
   const nonce = randomUUID();
+  const startTime = readStart(processLike.pid)?.id;
 
   while (true) {
+    // Registered before the claim exists, so no other caller in this process
+    // can read the claim while its nonce is unknown and steal it.
+    heldNonces.add(nonce);
     try {
       await writeFile(
         lockFile,
-        JSON.stringify({ pid: processLike.pid, nonce, claimedAt: new Date().toISOString() }),
+        JSON.stringify({
+          pid: processLike.pid,
+          ...(startTime ? { startTime } : {}),
+          nonce,
+          claimedAt: new Date().toISOString(),
+        }),
         { flag: 'wx', mode: 0o600 },
       );
     } catch (error) {
+      heldNonces.delete(nonce);
       if (!RETRYABLE_CODES.has(error?.code)) throw new CrossProcessLockError('LOCK_UNAVAILABLE');
       const observed = await readClaim(lockFile);
       if (observed.claim) {
-        if (isPidAlive(processLike, observed.claim.pid)) {
+        if (isClaimLive(observed.claim, { processLike, readStart })) {
           if (Date.now() >= deadline) throw new CrossProcessLockError('LOCK_TIMEOUT');
           await wait(retryDelayMs);
           continue;
@@ -132,6 +207,7 @@ export const withCrossProcessLock = async (
       } catch {
         // A missing, replaced, or unreadable lock must never remove another owner.
       }
+      heldNonces.delete(nonce);
     }
   }
 };

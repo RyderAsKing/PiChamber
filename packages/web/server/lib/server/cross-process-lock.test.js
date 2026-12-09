@@ -33,6 +33,48 @@ describe('cross-process lock', () => {
     expect(maximumActive).toBe(1);
   });
 
+  // Callers in one process take turns, so none of them can act on a stale
+  // read of another's claim (and remove a lock a third took since).
+  it('lets one caller in this process at a time reach the lock file', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'pichamber-lock-'));
+    const lockFile = join(root, 'turns.lock');
+    let releaseFirst;
+    const firstMayFinish = new Promise((resolve) => { releaseFirst = resolve; });
+    let firstEntered;
+    const firstDidEnter = new Promise((resolve) => { firstEntered = resolve; });
+    const order = [];
+    const first = withCrossProcessLock(lockFile, async () => {
+      order.push('first in');
+      firstEntered();
+      await firstMayFinish;
+      order.push('first out');
+    });
+    await firstDidEnter;
+    const second = withCrossProcessLock(lockFile, async () => { order.push('second in'); }, { retryDelayMs: 1 });
+    // Even with the file gone, the second caller waits its turn.
+    await rm(lockFile, { force: true });
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    expect(order).toEqual(['first in']);
+    releaseFirst();
+    await Promise.all([first, second]);
+    expect(order).toEqual(['first in', 'first out', 'second in']);
+  });
+
+  it('times out while waiting for its turn', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'pichamber-lock-'));
+    const lockFile = join(root, 'slow.lock');
+    let releaseFirst;
+    let entered;
+    const firstIn = new Promise((resolve) => { entered = resolve; });
+    const first = withCrossProcessLock(lockFile, () => new Promise((resolve) => { releaseFirst = resolve; entered(); }));
+    await firstIn;
+    await expect(withCrossProcessLock(lockFile, async () => 'never', { timeoutMs: 30 })).rejects.toMatchObject({ code: 'LOCK_TIMEOUT' });
+    releaseFirst();
+    await first;
+    // The turn it gave up does not block the next caller.
+    await expect(withCrossProcessLock(lockFile, async () => 'acquired', { timeoutMs: 500 })).resolves.toBe('acquired');
+  });
+
   it('does not remove a replacement lock owned by another nonce', async () => {
     const root = await mkdtemp(join(tmpdir(), 'pichamber-lock-'));
     const lockFile = join(root, 'owner.lock');
@@ -66,5 +108,41 @@ describe('cross-process lock', () => {
 
     await expect(withCrossProcessLock(lockFile, async () => 'acquired', { processLike })).resolves.toBe('acquired');
     await expect(readFile(lockFile, 'utf8')).rejects.toMatchObject({ code: 'ENOENT' });
+  });
+
+  describe('an owner pid that may belong to another process', () => {
+    const otherPid = 36;
+    // This process, as the lock sees it; every pid answers.
+    const processLike = { pid: 40_000, kill: () => true };
+    const setup = async (claim) => {
+      const root = await mkdtemp(join(tmpdir(), 'pichamber-lock-'));
+      const lockFile = join(root, 'owner.lock');
+      await writeFile(lockFile, JSON.stringify({ nonce: 'old-owner', ...claim }));
+      return (readStart, options = {}) => withCrossProcessLock(lockFile, async () => 'acquired', {
+        processLike, readStart, timeoutMs: 100, retryDelayMs: 10, ...options,
+      });
+    };
+
+    it('steals a lock whose pid started after the claim was made', async () => {
+      const attempt = await setup({ pid: otherPid, startTime: 'boot-a:100' });
+      await expect(attempt(() => ({ id: 'boot-a:200', startedAtMs: null }))).resolves.toBe('acquired');
+    });
+
+    it('waits on a lock whose pid still belongs to its owner', async () => {
+      const attempt = await setup({ pid: otherPid, startTime: 'boot-a:100' });
+      await expect(attempt(() => ({ id: 'boot-a:100', startedAtMs: null }))).rejects.toMatchObject({ code: 'LOCK_TIMEOUT' });
+    });
+
+    it('judges a claim from an older build by when its pid\'s process started', async () => {
+      const claimedAt = Date.parse('2026-12-08T00:29:29.148Z');
+      const attempt = await setup({ pid: otherPid, claimedAt: new Date(claimedAt).toISOString() });
+      await expect(attempt(() => ({ id: 'boot-a:100', startedAtMs: claimedAt - 1_000 }))).rejects.toMatchObject({ code: 'LOCK_TIMEOUT' });
+      await expect(attempt(() => ({ id: 'boot-a:100', startedAtMs: claimedAt + 600_000 }))).resolves.toBe('acquired');
+    });
+
+    it('steals a claim with this process\'s pid that this process does not hold', async () => {
+      const attempt = await setup({ pid: processLike.pid, startTime: 'boot-a:100', claimedAt: new Date().toISOString() });
+      await expect(attempt(() => ({ id: 'boot-a:100', startedAtMs: null }))).resolves.toBe('acquired');
+    });
   });
 });

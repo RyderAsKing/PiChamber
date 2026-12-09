@@ -97,6 +97,108 @@ describe('session lease', () => {
     });
   });
 
+  // A container numbers pids from 1 on every start, so the daemon after a
+  // restart often has the old daemon's pid, or its pid belongs to another
+  // process (#318).
+  describe('a pid that now belongs to another process', () => {
+    let count = 0;
+    const setup = async () => {
+      const root = await mkdtemp(join(tmpdir(), 'pichamber-lease-'));
+      count += 1;
+      return {
+        agentDir: join(root, 'agent'),
+        cwd: join(root, 'project'),
+        sessionId: 'session-restarted',
+        // Daemon ids are unique per daemon, and this process remembers the
+        // ones it ran, so each test uses its own.
+        oldDaemon: { ...ownerA, serverInstanceId: 'server-old', daemonId: `daemon-old-${count}`, daemonPid: 36 },
+        newDaemon: { ...ownerA, serverInstanceId: 'server-new', daemonId: `daemon-new-${count}` },
+      };
+    };
+    // This process, as the lease code sees it; every pid answers.
+    const processLike = { pid: 40_000, kill: () => true };
+    const startedAs = (id, startedAtMs = null) => () => ({ id, startedAtMs });
+
+    it('reclaims a lease whose pid answers but started later than the daemon that took it', async () => {
+      const { agentDir, cwd, sessionId, oldDaemon, newDaemon } = await setup();
+      const first = await acquireSessionLease({ agentDir, cwd, sessionId, owner: oldDaemon, processLike, readStart: startedAs('boot-a:100') });
+      expect(first.lease.daemonStartTime).toBe('boot-a:100');
+
+      await expect(acquireSessionLease({ agentDir, cwd, sessionId, owner: newDaemon, processLike, readStart: startedAs('boot-a:200') }))
+        .resolves.toMatchObject({ acquired: true, lease: { daemonId: newDaemon.daemonId, daemonStartTime: 'boot-a:200' } });
+    });
+
+    it('reclaims a lease from before a reboot, even at the same start tick', async () => {
+      const { agentDir, cwd, sessionId, oldDaemon, newDaemon } = await setup();
+      await acquireSessionLease({ agentDir, cwd, sessionId, owner: oldDaemon, processLike, readStart: startedAs('boot-a:100') });
+      await expect(acquireSessionLease({ agentDir, cwd, sessionId, owner: newDaemon, processLike, readStart: startedAs('boot-b:100') }))
+        .resolves.toMatchObject({ acquired: true });
+    });
+
+    it('reclaims a lease whose daemon is a zombie', async () => {
+      const { agentDir, cwd, sessionId, oldDaemon, newDaemon } = await setup();
+      await acquireSessionLease({ agentDir, cwd, sessionId, owner: oldDaemon, processLike, readStart: startedAs('boot-a:100') });
+      await expect(acquireSessionLease({ agentDir, cwd, sessionId, owner: newDaemon, processLike, readStart: () => ({ gone: true }) }))
+        .resolves.toMatchObject({ acquired: true });
+    });
+
+    it('still reports contention while the same process holds the lease', async () => {
+      const { agentDir, cwd, sessionId, oldDaemon, newDaemon } = await setup();
+      await acquireSessionLease({ agentDir, cwd, sessionId, owner: oldDaemon, processLike, readStart: startedAs('boot-a:100') });
+      const held = { acquired: false, owner: { daemonId: oldDaemon.daemonId } };
+      await expect(acquireSessionLease({ agentDir, cwd, sessionId, owner: newDaemon, processLike, readStart: startedAs('boot-a:100') }))
+        .resolves.toMatchObject(held);
+      // One side could not read the boot id: the ticks still name the process.
+      await expect(acquireSessionLease({ agentDir, cwd, sessionId, owner: newDaemon, processLike, readStart: startedAs('100') }))
+        .resolves.toMatchObject(held);
+      // Nothing can be read now: the pid is trusted.
+      await expect(acquireSessionLease({ agentDir, cwd, sessionId, owner: newDaemon, processLike, readStart: () => null }))
+        .resolves.toMatchObject(held);
+    });
+
+    it('judges a lease from an older build by when its pid\'s process started', async () => {
+      const { agentDir, cwd, sessionId, oldDaemon, newDaemon } = await setup();
+      const { file } = resolveSessionLeaseFile({ agentDir, cwd, sessionId });
+      await mkdir(join(file, '..'), { recursive: true });
+      const acquiredAt = Date.parse('2026-12-08T00:29:29.148Z');
+      await writeFile(file, JSON.stringify({ ...oldDaemon, sessionId, cwd, agentDir, acquiredAt: new Date(acquiredAt).toISOString() }));
+      const attempt = (readStart) => acquireSessionLease({ agentDir, cwd, sessionId, owner: newDaemon, processLike, readStart });
+
+      // Started before the lease was taken: it may be the daemon.
+      await expect(attempt(startedAs('boot-a:100', acquiredAt - 60_000))).resolves.toMatchObject({ acquired: false });
+      // Start unknown: the pid is trusted.
+      await expect(attempt(startedAs('boot-a:100', null))).resolves.toMatchObject({ acquired: false });
+      // Started after it: a later process with the same pid.
+      await expect(attempt(startedAs('boot-a:200', acquiredAt + 600_000))).resolves.toMatchObject({ acquired: true });
+    });
+
+    it('reclaims a lease naming this process\'s pid that no daemon here took', async () => {
+      const { agentDir, cwd, sessionId, oldDaemon, newDaemon } = await setup();
+      const self = { ...processLike, pid: oldDaemon.daemonPid };
+      const { file } = resolveSessionLeaseFile({ agentDir, cwd, sessionId });
+      await mkdir(join(file, '..'), { recursive: true });
+      // Left by the previous container's daemon, which had this pid too.
+      await writeFile(file, JSON.stringify({ ...oldDaemon, daemonStartTime: 'boot-a:100', sessionId, cwd, agentDir, acquiredAt: new Date().toISOString() }));
+      const ownNow = { ...newDaemon, daemonPid: self.pid };
+      await expect(acquireSessionLease({ agentDir, cwd, sessionId, owner: ownNow, processLike: self, readStart: startedAs('boot-a:100') }))
+        .resolves.toMatchObject({ acquired: true, lease: { daemonId: newDaemon.daemonId } });
+
+      // A daemon of this process that did take it keeps it.
+      const otherHere = { ...ownNow, daemonId: `${newDaemon.daemonId}-other` };
+      await expect(acquireSessionLease({ agentDir, cwd, sessionId, owner: otherHere, processLike: self, readStart: startedAs('boot-a:100') }))
+        .resolves.toMatchObject({ acquired: false, owner: { daemonId: newDaemon.daemonId } });
+    });
+
+    it('reclaims a sandbox lease whose pid now belongs to another process', async () => {
+      const { agentDir, cwd, sessionId, oldDaemon, newDaemon } = await setup();
+      await acquireSessionLease({ agentDir, cwd, sessionId, owner: oldDaemon, scope: 'proj-a', processLike, readStart: startedAs('boot-a:100') });
+      await expect(acquireSessionLease({ agentDir, cwd, sessionId, owner: newDaemon, processLike, readStart: startedAs('boot-a:100') }))
+        .resolves.toMatchObject({ acquired: false });
+      await expect(acquireSessionLease({ agentDir, cwd, sessionId, owner: newDaemon, processLike, readStart: startedAs('boot-a:200') }))
+        .resolves.toMatchObject({ acquired: true });
+    });
+  });
+
   it('allows different sessions to run in parallel', async () => {
     const root = await mkdtemp(join(tmpdir(), 'pichamber-lease-'));
     const agentDir = join(root, 'agent');
