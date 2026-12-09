@@ -83,12 +83,20 @@ const readLinuxStart = async (pid) => {
   };
 };
 
-const readDarwinStart = (pid) => new Promise((resolveStart) => {
-  execFile(
-    '/bin/ps',
-    ['-o', 'stat=,lstart=', '-p', String(pid)],
-    { timeout: PS_TIMEOUT_MS, env: { PATH: '/usr/bin:/bin', LC_ALL: 'C', TZ: 'UTC' } },
-    (error, stdout) => {
+/**
+ * Reads process starts on macOS through `ps`. A sandbox may refuse to run it
+ * (nono's Seatbelt profile does, and spawn then throws at once): the start is
+ * unknown, and `ps` is not tried again in this process.
+ */
+export const createDarwinStartReader = (execFileImpl = execFile) => {
+  let refused = false;
+  return (pid) => new Promise((resolveStart) => {
+    if (refused) {
+      resolveStart(null);
+      return;
+    }
+    const done = (error, stdout) => {
+      if (error?.code === 'EPERM' || error?.code === 'EACCES') refused = true;
       const parsed = error ? null : parsePsLine(stdout);
       if (!parsed) {
         resolveStart(null);
@@ -99,9 +107,21 @@ const readDarwinStart = (pid) => new Promise((resolveStart) => {
         return;
       }
       resolveStart({ id: `darwin-${parsed.startedAtMs / 1_000}`, startedAtMs: parsed.startedAtMs });
-    },
-  );
-});
+    };
+    try {
+      execFileImpl(
+        '/bin/ps',
+        ['-o', 'stat=,lstart=', '-p', String(pid)],
+        { timeout: PS_TIMEOUT_MS, env: { PATH: '/usr/bin:/bin', LC_ALL: 'C', TZ: 'UTC' } },
+        done,
+      );
+    } catch (error) {
+      done(error);
+    }
+  });
+};
+
+const readDarwinStart = createDarwinStartReader();
 
 // This process's own start never changes, and every lock and lease records
 // it, so it is read once.

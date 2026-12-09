@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { spawn } from 'node:child_process';
 
-import { isRecordedProcess, parseProcessStat, parsePsLine, readProcessStart } from './process-identity.js';
+import { createDarwinStartReader, isRecordedProcess, parseProcessStat, parsePsLine, readProcessStart } from './process-identity.js';
 
 describe('process identity', () => {
   it('reads state and start ticks past a command name holding spaces and parentheses', () => {
@@ -17,6 +17,32 @@ describe('process identity', () => {
     expect(parsePsLine('S    Mon Jan  5 09:01:02 2026')).toEqual({ state: 'S', startedAtMs: Date.UTC(2026, 0, 5, 9, 1, 2) });
     expect(parsePsLine('')).toBeNull();
     expect(parsePsLine('S    Thu Foo 10 00:25:44 2026')).toBeNull();
+  });
+
+  describe('on macOS, through ps', () => {
+    it('reads a start, and a zombie as gone', async () => {
+      let line = 'Ss   Thu Dec 10 00:25:44 2026\n';
+      const read = createDarwinStartReader((file, args, options, callback) => callback(null, line));
+      await expect(read(36)).resolves.toEqual({ id: `darwin-${Date.UTC(2026, 11, 10, 0, 25, 44) / 1_000}`, startedAtMs: Date.UTC(2026, 11, 10, 0, 25, 44) });
+      line = 'Z    Thu Dec 10 00:25:44 2026\n';
+      await expect(read(36)).resolves.toEqual({ gone: true });
+    });
+
+    it('reads nothing, and stops trying, where a sandbox refuses to run ps', async () => {
+      let calls = 0;
+      const read = createDarwinStartReader(() => {
+        calls += 1;
+        throw Object.assign(new Error('spawn EPERM'), { code: 'EPERM', syscall: 'spawn' });
+      });
+      await expect(read(36)).resolves.toBeNull();
+      await expect(read(37)).resolves.toBeNull();
+      expect(calls).toBe(1);
+    });
+
+    it('reads nothing for a pid ps does not list', async () => {
+      const read = createDarwinStartReader((file, args, options, callback) => callback(Object.assign(new Error('exit 1'), { code: 1 }), ''));
+      await expect(read(36)).resolves.toBeNull();
+    });
   });
 
   describe('isRecordedProcess', () => {
