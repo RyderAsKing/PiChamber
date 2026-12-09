@@ -763,6 +763,16 @@ export function createExtensionConfig({
     [agentDir, globalCwd, homedir()],
   );
 
+  // A package command that failed. npm or git missing from the server (a
+  // spawn ENOENT, as in a container without npm) gets its own code so the
+  // client does not blame the network; any other failure keeps `code`.
+  const packageFailure = (code, error, globalCwd) => new ExtensionConfigError(
+    error?.code === 'ENOENT' && typeof error?.syscall === 'string' && error.syscall.startsWith('spawn')
+      ? 'PACKAGE_COMMAND_MISSING'
+      : code,
+    errorText(error, globalCwd),
+  );
+
   const runDirectly = (operation) => operation();
 
   const parseInstallRequest = (payload) => {
@@ -818,7 +828,7 @@ export function createExtensionConfig({
       try {
         await packageManager.install(source, { local });
       } catch (error) {
-        throw new ExtensionConfigError('PACKAGE_INSTALL_FAILED', errorText(error, globalCwd));
+        throw packageFailure('PACKAGE_INSTALL_FAILED', error, globalCwd);
       }
     });
     await withWriteLock(async (fresh) => {
@@ -868,7 +878,7 @@ export function createExtensionConfig({
       try {
         await packageManager.update(match.source);
       } catch (error) {
-        throw new ExtensionConfigError('PACKAGE_UPDATE_FAILED', errorText(error, globalCwd));
+        throw packageFailure('PACKAGE_UPDATE_FAILED', error, globalCwd);
       }
     });
   };
@@ -895,7 +905,7 @@ export function createExtensionConfig({
     try {
       removed = await packageManager.removeAndPersist(source, { local: match.scope === 'project' });
     } catch (error) {
-      throw new ExtensionConfigError('PACKAGE_REMOVE_FAILED', errorText(error, globalCwd));
+      throw packageFailure('PACKAGE_REMOVE_FAILED', error, globalCwd);
     }
     // The package files may already be gone here. A settings write that
     // fails now leaves an entry for a missing package: report it, never

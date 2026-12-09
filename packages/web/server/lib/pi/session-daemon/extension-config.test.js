@@ -30,6 +30,11 @@ import {
 // a project package override is an `autoload: false` delta.
 
 const AGENT = '/agent';
+
+// What spawn rejects with when the command is not on PATH.
+const spawnMissing = (command) => Object.assign(new Error(`Executable not found in $PATH: "${command}"`), {
+  code: 'ENOENT', syscall: `spawn ${command}`, path: command,
+});
 const CWD = '/work';
 
 const fakeSettings = ({ global = {}, project = {} } = {}) => {
@@ -560,7 +565,7 @@ describe('package removal with a stubbed package manager', () => {
       createPackageManager: () => packageManager,
       builtinExtensions: [],
     });
-    return { service, calls };
+    return { service, calls, wasFlushed: () => flushed };
   };
 
   const configured = [
@@ -610,6 +615,19 @@ describe('package removal with a stubbed package manager', () => {
     expect(failure.code).toBe('PACKAGE_REMOVE_FAILED');
     expect(failure.message).not.toContain('/agent');
     expect(failure.message.length).toBeLessThanOrEqual(300);
+
+    const noNpm = stubbed({ configured, remove: async () => { throw spawnMissing('npm'); } });
+    await expect(noNpm.service.removePackage(target, { id: await ID_OF(noNpm.service, target, 'npm:pi-btw@0.8.1') }))
+      .rejects.toMatchObject({ code: 'PACKAGE_COMMAND_MISSING' });
+    expect(noNpm.wasFlushed()).toBe(false);
+
+    // ENOENT from anything but a spawn is an ordinary failure.
+    const noFile = stubbed({
+      configured,
+      remove: async () => { throw Object.assign(new Error('ENOENT: no such file'), { code: 'ENOENT', syscall: 'open' }); },
+    });
+    await expect(noFile.service.removePackage(target, { id: await ID_OF(noFile.service, target, 'npm:pi-btw@0.8.1') }))
+      .rejects.toMatchObject({ code: 'PACKAGE_REMOVE_FAILED' });
 
     const partial = stubbed({ configured, drainAfterFlush: [{ scope: 'global', error: new Error('EACCES') }] });
     const partialId = await ID_OF(partial.service, target, 'npm:pi-btw@0.8.1');
@@ -708,6 +726,16 @@ describe('package install and update with a stubbed package manager', () => {
     expect(failure.message).not.toContain('/agent');
     expect(failing.calls.map((call) => call.op)).toEqual(['install']);
 
+    // A server without npm (the Docker image before it shipped npm) is its
+    // own code, not a network failure; nothing reaches settings.
+    const noNpm = stubbed({ install: async () => { throw spawnMissing('npm'); } });
+    await expect(noNpm.service.installPackage(user, { name: 'pi-btw', scope: 'user' }))
+      .rejects.toMatchObject({ code: 'PACKAGE_COMMAND_MISSING' });
+    expect(noNpm.calls.map((call) => call.op)).toEqual(['install']);
+    const denied = stubbed({ install: async () => { throw Object.assign(new Error('spawn npm EACCES'), { code: 'EACCES', syscall: 'spawn npm' }); } });
+    await expect(denied.service.installPackage(user, { name: 'pi-btw', scope: 'user' }))
+      .rejects.toMatchObject({ code: 'PACKAGE_INSTALL_FAILED' });
+
     const partial = stubbed({ drainAfterFlush: [{ scope: 'global', error: new Error('EACCES') }] });
     await expect(partial.service.installPackage(user, { name: 'pi-btw', scope: 'user' })).rejects.toMatchObject({ code: 'PI_SETTINGS_INVALID' });
     expect(partial.calls.map((call) => call.op)).toEqual(['install', 'add', 'flush']);
@@ -752,6 +780,10 @@ describe('package install and update with a stubbed package manager', () => {
     const failure = await failing.service.updatePackage(user, { id: await idOf(failing.service, user, 'npm:pi-btw') }).catch((error) => error);
     expect(failure.code).toBe('PACKAGE_UPDATE_FAILED');
     expect(failure.message).not.toContain('/agent');
+
+    const noGit = stubbed({ configured, update: async () => { throw spawnMissing('git'); } });
+    await expect(noGit.service.updatePackage(user, { id: await idOf(noGit.service, user, 'https://github.com/acme/tool') }))
+      .rejects.toMatchObject({ code: 'PACKAGE_COMMAND_MISSING' });
   });
 
   it('reads trust again when a queued install or update starts, and stops when it was revoked', async () => {
