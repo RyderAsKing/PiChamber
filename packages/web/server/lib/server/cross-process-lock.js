@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { constants } from 'node:fs';
 import { mkdir, open, rm, stat, writeFile } from 'node:fs/promises';
-import { dirname } from 'node:path';
+import { dirname, resolve } from 'node:path';
 
 import { isRecordedProcess, processWideSet, readProcessStart } from './process-identity.js';
 
@@ -36,6 +36,40 @@ const isClaimLive = (claim, { processLike, readStart }) => {
   if (claim.pid === processLike.pid) return heldNonces.has(claim.nonce);
   return isPidAlive(processLike, claim.pid)
     && isRecordedProcess({ pid: claim.pid, startId: claim.startTime, recordedAt: claim.claimedAt }, { readStart });
+};
+
+// Callers in this process take turns per lock path, so at most one of them
+// contends for the file at a time. Otherwise a caller could read another's
+// claim, pause, and wake after that one released and a third took the lock:
+// the old nonce is no longer held, and the third's live lock would be
+// removed as stale. Shared like `heldNonces`.
+const turnsKey = Symbol.for('pichamber.crossProcessLock.turns');
+if (!(globalThis[turnsKey] instanceof Map)) globalThis[turnsKey] = new Map();
+const turns = globalThis[turnsKey];
+
+// Waits until every earlier caller in this process is done with the path, or
+// throws LOCK_TIMEOUT at the deadline. Returns the function that ends this
+// caller's turn.
+const takeTurn = async (path, deadline) => {
+  const previous = turns.get(path) ?? Promise.resolve();
+  let endTurn;
+  const ended = new Promise((resolveEnded) => { endTurn = resolveEnded; });
+  const tail = previous.then(() => ended);
+  turns.set(path, tail);
+  void tail.then(() => {
+    if (turns.get(path) === tail) turns.delete(path);
+  });
+  let timer;
+  const late = await Promise.race([
+    previous.then(() => false),
+    new Promise((resolveLate) => { timer = setTimeout(() => resolveLate(true), Math.max(0, deadline - Date.now())); }),
+  ]);
+  clearTimeout(timer);
+  if (late) {
+    endTurn();
+    throw new CrossProcessLockError('LOCK_TIMEOUT');
+  }
+  return endTurn;
 };
 
 const SMALL_FILE_MAX_BYTES = 8192;
@@ -110,6 +144,15 @@ export const withCrossProcessLock = async (
     throw new CrossProcessLockError('INVALID_OPERATION');
   }
   const deadline = Date.now() + timeoutMs;
+  const endTurn = await takeTurn(resolve(lockFile), deadline);
+  try {
+    return await contend(lockFile, operation, { deadline, retryDelayMs, processLike, wait, readStart });
+  } finally {
+    endTurn();
+  }
+};
+
+const contend = async (lockFile, operation, { deadline, retryDelayMs, processLike, wait, readStart }) => {
   await mkdir(dirname(lockFile), { recursive: true, mode: 0o700 });
   const nonce = randomUUID();
   const startTime = readStart(processLike.pid)?.id;

@@ -33,6 +33,45 @@ describe('cross-process lock', () => {
     expect(maximumActive).toBe(1);
   });
 
+  // Callers in one process take turns, so none of them can act on a stale
+  // read of another's claim (and remove a lock a third took since).
+  it('lets one caller in this process at a time reach the lock file', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'pichamber-lock-'));
+    const lockFile = join(root, 'turns.lock');
+    let releaseFirst;
+    const firstMayFinish = new Promise((resolve) => { releaseFirst = resolve; });
+    let firstEntered;
+    const firstDidEnter = new Promise((resolve) => { firstEntered = resolve; });
+    const order = [];
+    const first = withCrossProcessLock(lockFile, async () => {
+      order.push('first in');
+      firstEntered();
+      await firstMayFinish;
+      order.push('first out');
+    });
+    await firstDidEnter;
+    const second = withCrossProcessLock(lockFile, async () => { order.push('second in'); }, { retryDelayMs: 1 });
+    // Even with the file gone, the second caller waits its turn.
+    await rm(lockFile, { force: true });
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    expect(order).toEqual(['first in']);
+    releaseFirst();
+    await Promise.all([first, second]);
+    expect(order).toEqual(['first in', 'first out', 'second in']);
+  });
+
+  it('times out while waiting for its turn', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'pichamber-lock-'));
+    const lockFile = join(root, 'slow.lock');
+    let releaseFirst;
+    const first = withCrossProcessLock(lockFile, () => new Promise((resolve) => { releaseFirst = resolve; }));
+    await expect(withCrossProcessLock(lockFile, async () => 'never', { timeoutMs: 30 })).rejects.toMatchObject({ code: 'LOCK_TIMEOUT' });
+    releaseFirst();
+    await first;
+    // The turn it gave up does not block the next caller.
+    await expect(withCrossProcessLock(lockFile, async () => 'acquired', { timeoutMs: 500 })).resolves.toBe('acquired');
+  });
+
   it('does not remove a replacement lock owned by another nonce', async () => {
     const root = await mkdtemp(join(tmpdir(), 'pichamber-lock-'));
     const lockFile = join(root, 'owner.lock');
