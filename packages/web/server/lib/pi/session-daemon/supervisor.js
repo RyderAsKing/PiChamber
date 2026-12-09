@@ -8,6 +8,7 @@ import { dirname, isAbsolute, join, resolve } from 'node:path';
 
 import { resolvePiChamberDataDir } from '../../pichamber-data-dir.js';
 import { readSmallRegularFile } from '../../server/cross-process-lock.js';
+import { isRecordedProcess, readProcessStart } from '../../server/process-identity.js';
 import { resolveServerProfile } from '../../server/server-profile.js';
 import { isLocalSessionDaemonEndpoint } from './session-daemon.js';
 import { requestSessionDaemon, SessionDaemonClientError, subscribeSessionDaemon } from './ipc-client.js';
@@ -173,10 +174,23 @@ const readLockClaim = async (lockFile) => {
   }
 };
 
-const shouldStealOperationLock = async (lockFile, processLike) => {
+// Whether the process a pid record names is still running: the pid answers
+// and, where the platform can tell, still belongs to the process that wrote
+// the record (`process-identity.js`). A container numbers pids from 1 on
+// every start, so a record left by the previous container often names a pid
+// that a live, unrelated process now has.
+const isRecordedPidRunning = async (processLike, readStart, { pid, startId, recordedAt }) => (
+  isPidAlive(processLike, pid) && await isRecordedProcess({ pid, startId, recordedAt }, { readStart })
+);
+
+const shouldStealOperationLock = async (lockFile, processLike, readStart) => {
   const result = await readLockClaim(lockFile);
   if (result.missing) return false;
-  if (result.claim && isPidAlive(processLike, result.claim.pid)) return false;
+  if (result.claim && await isRecordedPidRunning(processLike, readStart, {
+    pid: result.claim.pid,
+    startId: result.claim.startTime,
+    recordedAt: result.claim.claimedAt,
+  })) return false;
   if (result.stale) {
     try {
       const info = await stat(lockFile);
@@ -261,17 +275,12 @@ const LEGACY_DAEMON_FILES = (dataDir) => ({
 // Best-effort removal of a dead legacy (pre-profile) daemon record. A live
 // legacy daemon is never signaled or adopted; it keeps running until its own
 // owner stops it.
-const cleanupDeadLegacyDaemonState = async ({ dataDir, processLike }) => {
+const cleanupDeadLegacyDaemonState = async ({ dataDir, processLike, readStart = readProcessStart }) => {
   try {
     const raw = await readFile(LEGACY_DAEMON_FILES(dataDir).stateFile, 'utf8');
     const state = JSON.parse(raw);
     if (!Number.isInteger(state?.pid) || state.pid <= 0) return;
-    try {
-      processLike.kill(state.pid, 0);
-      return;
-    } catch (error) {
-      if (error?.code === 'EPERM') return;
-    }
+    if (await isRecordedPidRunning(processLike, readStart, { pid: state.pid, recordedAt: state.startedAt })) return;
     await rm(LEGACY_DAEMON_FILES(dataDir).stateFile, { force: true });
   } catch {
     // Legacy cleanup must never block profile daemon startup.
@@ -303,6 +312,7 @@ export const createPiSessionDaemonSupervisor = ({
   leaseScope,
   runtimeName,
   readProcessIdentity = readProcessIdentityFor(platform),
+  readStart = readProcessStart,
   // Runs after every successful health probe, before the request it precedes.
   // `request` talks to that verified daemon directly. Errors are swallowed:
   // the hook must never fail the caller's request.
@@ -338,9 +348,17 @@ export const createPiSessionDaemonSupervisor = ({
   let startPromise = null;
   let intentionallyStopped = false;
 
+  // The daemon a state record names is still running.
+  const isStateDaemonRunning = (state) => isRecordedPidRunning(processLike, readStart, {
+    pid: state.pid,
+    startId: state.pidStart,
+    recordedAt: state.startedAt,
+  });
+
   const withOperationLock = async (operation) => {
     const deadline = Date.now() + startupTimeoutMs;
     const nonce = randomUUID();
+    const startTime = (await readStart(processLike.pid))?.id;
     // The profile folder for the main daemon; the launcher folder for a
     // launcher daemon.
     await mkdir(dirname(paths.lockFile), { recursive: true, mode: 0o700 });
@@ -349,13 +367,18 @@ export const createPiSessionDaemonSupervisor = ({
       try {
         await writeFile(
           paths.lockFile,
-          JSON.stringify({ pid: processLike.pid, nonce, claimedAt: new Date().toISOString() }),
+          JSON.stringify({
+            pid: processLike.pid,
+            ...(startTime ? { startTime } : {}),
+            nonce,
+            claimedAt: new Date().toISOString(),
+          }),
           { flag: 'wx', mode: 0o600 },
         );
         await chmodIfPossible(paths.lockFile, 0o600);
       } catch (error) {
         if (!RETRYABLE_LOCK_CREATE_CODES.has(error?.code)) throw new PiSessionDaemonUnavailableError('DAEMON_LOCK_UNAVAILABLE');
-        if (await shouldStealOperationLock(paths.lockFile, processLike)) {
+        if (await shouldStealOperationLock(paths.lockFile, processLike, readStart)) {
           await rm(paths.lockFile, { force: true });
         }
         if (Date.now() >= deadline) throw new PiSessionDaemonUnavailableError('DAEMON_LOCK_TIMEOUT');
@@ -593,7 +616,7 @@ export const createPiSessionDaemonSupervisor = ({
   };
 
   const recoverVerifiedStaleEndpoint = async (state, credential) => {
-    if (platform === 'win32' || !state || isPidAlive(processLike, state.pid)) return false;
+    if (platform === 'win32' || !state || await isStateDaemonRunning(state)) return false;
     try {
       const endpoint = await lstat(paths.endpoint);
       if (!endpoint.isSocket()) return false;
@@ -682,7 +705,7 @@ export const createPiSessionDaemonSupervisor = ({
     if (startPromise) return startPromise;
     startPromise = withOperationLock(async () => {
       const credential = await ensureCredential();
-      await cleanupDeadLegacyDaemonState({ dataDir: dirname(paths.piDataDir), processLike });
+      await cleanupDeadLegacyDaemonState({ dataDir: dirname(paths.piDataDir), processLike, readStart });
       try {
         const existing = await probe(credential);
         const isCompatibleBuild = daemonEntrypointMatches(existing.state)
@@ -720,7 +743,7 @@ export const createPiSessionDaemonSupervisor = ({
       }
 
       const staleState = await readState() ?? await readFailureState();
-      if (staleState && isPidAlive(processLike, staleState.pid)) {
+      if (staleState && await isStateDaemonRunning(staleState)) {
         throw new PiSessionDaemonUnavailableError('DAEMON_UNAVAILABLE');
       }
       // A launcher this server spawned that is still running holds a daemon
@@ -1015,7 +1038,7 @@ export const createPiSessionDaemonSupervisor = ({
       const recordedState = await readState();
       if (!recordedState) {
         const failureState = await readFailureState();
-        if (failureState && !isPidAlive(processLike, failureState.pid)) await removeStaleState(failureState);
+        if (failureState && !(await isStateDaemonRunning(failureState))) await removeStaleState(failureState);
         intentionallyStopped = true;
         return { state: 'stopped' };
       }
