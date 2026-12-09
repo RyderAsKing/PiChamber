@@ -25,7 +25,7 @@ const failureText = (code: string | undefined, subject: string): string => {
     case 'PACKAGE_INSTALL_FAILED':
       return `npm could not install ${subject}. Check the server's network and try again.`;
     case 'PACKAGE_COMMAND_MISSING':
-      return `Pi could not find npm or git on the server, which it needs for ${subject}.`;
+      return `Pi could not find the command it needs for ${subject} on the server: npm (or the npmCommand in Pi's settings) or git.`;
     case 'PACKAGE_UPDATE_FAILED':
       return `Pi could not update ${subject}. The installed version stays.`;
     case 'PACKAGE_PINNED':
