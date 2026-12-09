@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
-import { mkdir, mkdtemp, readdir } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, writeFile } from 'node:fs/promises';
+import { createServer } from 'node:http';
 import { createConnection } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -101,10 +102,13 @@ function connectClient(endpoint) {
 describe('Pi session daemon provider changes with the real SDK', () => {
   let daemon;
   let originalAgentDirEnv;
+  let llamaServer;
 
   afterEach(async () => {
     await daemon?.stop();
     daemon = undefined;
+    if (llamaServer) await new Promise((resolve) => llamaServer.close(resolve));
+    llamaServer = undefined;
     if (originalAgentDirEnv === undefined) delete process.env.PI_CODING_AGENT_DIR;
     else process.env.PI_CODING_AGENT_DIR = originalAgentDirEnv;
   });
@@ -149,5 +153,58 @@ describe('Pi session daemon provider changes with the real SDK', () => {
     }
 
     client.close();
+  }, 120_000);
+
+  // Pi's CLI loads its llama.cpp built-in by default. A server saved through
+  // `/login llama.cpp` in Pi must list its models here too, with no
+  // models.json entry.
+  it('lists the models of a llama.cpp server saved in Pi', async () => {
+    llamaServer = createServer((request, response) => {
+      if (request.url.split('?')[0] === '/models') {
+        response.writeHead(200, { 'content-type': 'application/json' });
+        response.end(JSON.stringify({ data: [{ id: 'router-model', status: { value: 'sleeping' } }] }));
+        return;
+      }
+      response.writeHead(404);
+      response.end();
+    });
+    await new Promise((resolve) => llamaServer.listen(0, '127.0.0.1', resolve));
+    const serverUrl = `http://127.0.0.1:${llamaServer.address().port}`;
+
+    const root = await mkdtemp(join(tmpdir(), 'pichamber-pi-provider-llama-'));
+    const projectDir = join(root, 'project');
+    await mkdir(projectDir);
+    const agentDir = join(root, 'agent');
+    await mkdir(agentDir);
+    // What `/login llama.cpp` in the Pi CLI saves.
+    await writeFile(join(agentDir, 'auth.json'), JSON.stringify({
+      'llama.cpp': { type: 'api_key', env: { LLAMA_BASE_URL: serverUrl } },
+    }));
+    originalAgentDirEnv = process.env.PI_CODING_AGENT_DIR;
+    process.env.PI_CODING_AGENT_DIR = agentDir;
+
+    const endpoint = testDaemonEndpoint(root);
+    const listLlamaModels = async (command) => {
+      daemon = createSessionDaemon({ endpoint, credential, cwd: projectDir, agentDir });
+      await daemon.start();
+      const client = connectClient(endpoint);
+      await client.authenticate();
+      const { providers } = await client.request(command);
+      client.close();
+      await daemon.stop();
+      daemon = undefined;
+      return providers.find((provider) => provider.id === 'llama.cpp');
+    };
+
+    // Refresh catalog asks the server; Pi keeps the answer in its model
+    // cache, so a later daemon lists the models without asking again.
+    const refreshed = await listLlamaModels('providers.refresh');
+    expect(refreshed).toMatchObject({ label: 'llama.cpp', authenticated: true });
+    expect(refreshed.models.map((model) => model.id)).toContain('router-model');
+
+    await new Promise((resolve) => llamaServer.close(resolve));
+    llamaServer = undefined;
+    const cached = await listLlamaModels('providers.list');
+    expect(cached?.models.map((model) => model.id)).toContain('router-model');
   }, 120_000);
 });

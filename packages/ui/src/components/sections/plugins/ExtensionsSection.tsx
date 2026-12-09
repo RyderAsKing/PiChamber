@@ -31,13 +31,14 @@ import { useExtensionConfig } from '@/plugins/useExtensionConfig';
 type ViewScope = 'global' | 'project';
 
 const SECTION_INFO = 'Extensions are code Pi loads into every session. This is the list the pi config command shows, and it writes the same settings, so a change here also applies in the terminal. It changes Pi on the machine that runs the PiChamber server.';
-const BUILTIN_INFO = 'These ship with Pi. Its llama.cpp provider is built in too, but PiChamber does not load it, so it is not listed.';
+const BUILTIN_INFO = 'These ship with Pi. Pi loads them in the terminal too unless you switch them off.';
 
 /** What each of Pi's built-ins is for, by the name Pi lists it under. */
 const BUILTIN_DETAIL: Record<string, string> = {
   mcp: 'Connects MCP servers and offers their tools',
   codemode: 'Lets the model run a script that calls the other tools',
   'tool-search': 'Lets the model find tools that are not declared to it',
+  'llama.cpp': 'Lists the models of your llama.cpp server and adds /llama to manage them',
 };
 
 interface ListContext {

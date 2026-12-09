@@ -21,7 +21,10 @@ import {
   SettingsManager,
 } from '@earendil-works/pi-coding-agent';
 
-import { LOADED_BUILTIN_EXTENSIONS } from './builtin-extensions.js';
+import {
+  DEEP_LOADED_BUILTIN_EXTENSIONS,
+  LOADED_BUILTIN_EXTENSIONS,
+} from './builtin-extensions.js';
 
 // Pi's `BUILTIN_PATH_PREFIX` (core/source-info.js) is not exported.
 // extension-config.test.js pins this against what Pi resolves.
@@ -457,7 +460,10 @@ export function createExtensionConfig({
   agentDir,
   createSettingsManager = defaultCreateSettingsManager,
   createPackageManager = defaultCreatePackageManager,
-  builtinExtensions = LOADED_BUILTIN_EXTENSIONS.map((entry) => entry.name),
+  builtinExtensions = [
+    ...LOADED_BUILTIN_EXTENSIONS,
+    ...DEEP_LOADED_BUILTIN_EXTENSIONS,
+  ].map((entry) => entry.name),
 } = {}) {
   if (typeof agentDir !== 'string' || agentDir.length === 0) throw new TypeError('agentDir is required.');
 

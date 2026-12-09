@@ -337,11 +337,12 @@ describe('createExtensionConfig with the Pi SDK', () => {
       { name: 'foo.ts', group: 'auto', scope: 'user', global: true },
       { name: 'tidy/index.ts', group: 'auto', scope: 'user', global: true },
       { name: 'codemode', group: 'builtin', scope: 'user', global: true },
+      { name: 'llama.cpp', group: 'builtin', scope: 'user', global: true },
       { name: 'mcp', group: 'builtin', scope: 'user', global: true },
       { name: 'tool-search', group: 'builtin', scope: 'user', global: true },
     ]);
     expect(list.extensions.filter((entry) => entry.group === 'package').every((entry) => entry.packageId === demo.id)).toBe(true);
-    expect(list.extensions.some((entry) => entry.name === 'llama.cpp')).toBe(false);
+    expect(byName(list)['llama.cpp']).toMatchObject({ group: 'builtin', scope: 'user', global: true });
 
     const serialized = JSON.stringify(list);
     expect(serialized).not.toContain(root);

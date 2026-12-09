@@ -237,9 +237,16 @@ but not verified by a test here.
 - Every runtime is built by `createAgentSessionServices` with
   `resourceLoaderOptions.extensionFactories` = built-ins, then plugin
   factories, then internal factories (`daemon.js:154-170`).
-- Built-ins: `codemode`, `tool-search`, `mcp` load; `llama.cpp` is skipped on
-  purpose (`builtin-extensions.js`, `LOADED_BUILTIN_EXTENSIONS`,
-  `SKIPPED_BUILTIN_EXTENSIONS`). Each is `{ name, factory, replaceable: true, builtin: true }`.
+- Built-ins: `codemode`, `tool-search`, `mcp` load from the SDK root exports;
+  `llama.cpp` is deep-loaded from the SDK dist because it ships no root factory
+  (`builtin-extensions.js`, `LOADED_BUILTIN_EXTENSIONS`,
+  `DEEP_LOADED_BUILTIN_EXTENSIONS`; `SKIPPED_BUILTIN_EXTENSIONS` is now empty).
+  Each is `{ name, factory, builtin, replaceable }`; llama.cpp is `builtin: true,
+  replaceable: false`, the others `replaceable: true`.
+
+  > Superseded 2026-12-08: the C7 decision to leave llama.cpp out was reversed
+  > once the deep-load mechanism landed; it now loads and is offered like the
+  > other built-ins. See `session-daemon/DOCUMENTATION.md`.
 - Plugins: `plugin-host.js` makes factories named `pichamber:<id>`
   (`plugin-host.js:185`) carrying the manifest's `replaceable`. Sub-agents is
   `replaceable: true` (`packages/web/plugins/subagents/package.json:19`) and
