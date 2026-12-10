@@ -35,7 +35,7 @@
   },
   "dependencies": {
     "@clack/prompts": "^1.9.0",
-    "@earendil-works/pi-coding-agent": "1.7.0",
+    "@earendil-works/pi-coding-agent": "1.9.0",
     "@octokit/rest": "^22.0.1",
     "@simplewebauthn/server": "13.3.3",
     "adm-zip": "^0.6.1",

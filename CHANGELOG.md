@@ -6,6 +6,12 @@ Release notes from before 0.1.0 are in [docs/legacy-changelog.md](docs/legacy-ch
 
 ## [Unreleased]
 
+## [1.1.3-rc.2] - 2026-12-10
+
+Pi 1.9.0.
+
+- **Pi 1.9.0 (#330).** PiChamber runs on Pi 1.9.0 (was 1.7.0). From 1.8.0 and 1.9.0: Google AI Ultra plan sign-in, MCP's stateless 2026-07-28 revision, a shorter codemode tool description with `api()` lookups, llama.cpp models found through `LLAMA_BASE_URL` alone, two messages sent to an idle session at once queue instead of the second failing, more provider errors retried, and security updates to `cross-spawn` and `minimatch`. Custom `models.json` entries with `"api": "openrouter-images"` for chat-completions image models must switch to `openrouter-chat-images`.
+
 ## [1.1.3-rc.1] - 2026-12-10
 
 The first 1.1.3 candidate: an option to show every agent response of a turn, background subagent runs that outlive idle unloading, llama.cpp models, Pi packages in Docker, sessions that open after a container restart, and a focused composer in new sessions.
