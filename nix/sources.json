@@ -1,11 +1,11 @@
 {
-  "version": "1.1.2",
+  "version": "1.1.3",
   "x86_64-linux": {
-    "url": "https://github.com/RyderAsKing/PiChamber/releases/download/v1.1.2/PiChamber-1.1.2-linux-amd64.deb",
-    "hash": "sha256-/8XXNAfSRDCRVuUVzeVDymoyCqp04l4PRQtIBTE6Zhs="
+    "url": "https://github.com/RyderAsKing/PiChamber/releases/download/v1.1.3/PiChamber-1.1.3-linux-amd64.deb",
+    "hash": "sha256-zo6T4bvtyvcgFCeHRumbHf1v0rwl8Vb8J6z6NDJ2g28="
   },
   "aarch64-linux": {
-    "url": "https://github.com/RyderAsKing/PiChamber/releases/download/v1.1.2/PiChamber-1.1.2-linux-arm64.deb",
-    "hash": "sha256-n3Q6eICjkzJGg1thNTzBJY51nGKhGRJvjVxODIZmmCk="
+    "url": "https://github.com/RyderAsKing/PiChamber/releases/download/v1.1.3/PiChamber-1.1.3-linux-arm64.deb",
+    "hash": "sha256-XkUX3jfS5DZ4uzALt2EOEkdMlrNMYYv9pvdCrz4QGy0="
   }
 }
