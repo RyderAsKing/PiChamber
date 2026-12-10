@@ -117,9 +117,21 @@ A sandboxed project runs its sessions in a separate daemon started through a lau
 
 This module defines the authenticated session API boundary consumed by the Pi-native session UI. Session leases coordinate PiChamber daemons only: the standalone `pi` CLI runs its own foreground runtime and does not honor these leases, so concurrently editing the same session through PiChamber and `pi` remains unsupported until Pi provides compatible upstream locking. Resource configuration and richer attachment extraction remain owned by their dedicated workstreams. The session event stream is SSE over the existing authenticated runtime transport; WebSocket callers fall back to it, preserving direct and relay behavior without a second daemon listener. The public route emits named heartbeat events so native `EventSource` clients can detect a silent foreground connection, reconnect, and resume from their last accepted sequence.
 
-The Pi SDK is pinned exactly at `1.7.0`. Any Pi upgrade requires a deliberate SDK/release-note review and repeat of this module's disposable-runtime smoke validation.
+The Pi SDK is pinned exactly at `1.9.0`. Any Pi upgrade requires a deliberate SDK/release-note review and repeat of this module's disposable-runtime smoke validation.
 
 ## SDK upgrade validation
+
+The 1.7.0 to 1.9.0 upgrade needs no daemon change and no PiChamber data migration. The session JSONL format is unchanged, and `sdk-upgrade.test.js` and `pi-runtime-smoke.test.js` pass unchanged. What changed in the SDK (1.8.0, 1.9.0) and how it affects PiChamber:
+
+- `SessionManager.open(path)` without `sessionDir` (1.8.0, breaking). New sessions from `/new`, `/fork` and `/clone` now go to the default directory of the session's cwd, not the opened file's folder, and `usesDefaultSessionDir()` says whether a custom directory was given. `session-daemon.js` always passes `getPiSessionDirectory({ cwd, agentDir })`, and Pi treats a directory equal to the cwd's default as no custom directory, so nothing changes for PiChamber.
+- `getShellConfig()` on Windows (1.8.0, breaking). Git Bash takes the command through the environment variable named by `SHELL_COMMAND_ENV_VAR`. PiChamber does not call `getShellConfig()`; `!cmd` runs through Pi's own bash executor, which already does this.
+- OpenRouter image API rename (1.8.0, breaking). `openrouter-images` now means `POST /images`; chat-completions image models are `openrouter-chat-images`, and Pi migrates models saved by 1.7.0. PiChamber names neither API.
+- `pi.appendUsage()` (1.8.0). An extension can record usage its messages do not carry, such as a subagent's, and Pi's session stats count it. PiChamber's usage display reads message usage only, so such usage does not show there yet.
+- Model `label` and `rank` (1.9.0). Pi's `/model` shows labels such as `preset` and ranks llama.cpp models. PiChamber's model picker reads neither field yet.
+- Same-tick prompts (1.8.0). Two `prompt()` calls that reach an idle session in the same tick now queue instead of failing the second with `Agent is already processing a prompt`.
+- llama.cpp with only `LLAMA_BASE_URL` (1.9.0). Pi's catalog refresh at startup and after `/login` now reads the environment variable, not only a stored `/login` credential.
+- Built-in extensions. `sdk-upgrade.test.js` finds no new built-in that `builtin-extensions.js` neither loads nor skips.
+- Dependencies. The pi-* packages move to 1.9.0. Pi's own `cross-spawn` moves to 7.1.2 (GHSA-ghv9-86vm-4v8m) and `minimatch` to 11.0.9.
 
 The 1.5.0 to 1.7.0 upgrade needs one daemon change, read-only credentials for sandbox daemons, and no PiChamber data migration. The session JSONL format is unchanged. What changed in the SDK (1.6.0, 1.6.1, 1.7.0) and how it affects PiChamber:
 
