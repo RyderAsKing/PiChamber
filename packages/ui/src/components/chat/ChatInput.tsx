@@ -946,7 +946,7 @@ const ChatInputComponent: React.FC<ChatInputProps> = ({
   }, [sentDraftClear, chatDraftIdentity, messageHistory]);
 
   // Focus textarea when new session draft is opened
-  const prevNewSessionDraftOpenRef = React.useRef(newSessionDraftOpen);
+  const prevNewSessionDraftOpenRef = React.useRef(false);
   React.useEffect(() => {
     if (!prevNewSessionDraftOpenRef.current && newSessionDraftOpen) {
       // New session draft just opened - focus the textarea
