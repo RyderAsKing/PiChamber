@@ -947,9 +947,14 @@ const ChatInputComponent: React.FC<ChatInputProps> = ({
 
   // Focus textarea when new session draft is opened
   const prevNewSessionDraftOpenRef = React.useRef(false);
+  const prevNewSessionDraftIdRef = React.useRef(newSessionDraft?.id);
   React.useEffect(() => {
-    if (!prevNewSessionDraftOpenRef.current && newSessionDraftOpen) {
-      // New session draft just opened - focus the textarea
+    const draftId = newSessionDraft?.id;
+    const shouldFocus =
+      (!prevNewSessionDraftOpenRef.current && newSessionDraftOpen) ||
+      (newSessionDraftOpen && draftId !== prevNewSessionDraftIdRef.current);
+    if (shouldFocus) {
+      // New session draft just opened or a new draft replaced the old one - focus the textarea
       requestAnimationFrame(() => {
         if (isMobile) {
           // On mobile, use preventScroll to avoid viewport jumping
@@ -960,7 +965,8 @@ const ChatInputComponent: React.FC<ChatInputProps> = ({
       });
     }
     prevNewSessionDraftOpenRef.current = newSessionDraftOpen;
-  }, [newSessionDraftOpen, isMobile]);
+    prevNewSessionDraftIdRef.current = draftId;
+  }, [newSessionDraftOpen, newSessionDraft?.id, isMobile]);
 
   // Session activity for queue availability and controls
   const { phase: sessionPhase } = useCurrentSessionActivity();
