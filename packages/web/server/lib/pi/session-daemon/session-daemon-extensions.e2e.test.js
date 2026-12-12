@@ -136,9 +136,15 @@ function connectClient(endpoint) {
       await next((message) => message.kind === 'authenticated');
     },
     request(command, payload = {}) {
+      const requestId = this.send(command, payload);
+      return next((message) => message.kind === 'response' && message.requestId === requestId);
+    },
+    // Writes a request without waiting for its response: a failed request
+    // answers with an error frame that carries no request id.
+    send(command, payload = {}) {
       const requestId = `request-${Math.random()}`;
       socket.write(`${JSON.stringify({ protocolVersion: 1, kind: 'request', requestId, command, payload })}\n`);
-      return next((message) => message.kind === 'response' && message.requestId === requestId);
+      return requestId;
     },
     next,
     events: messages,
@@ -338,6 +344,9 @@ describe('pi extensions end-to-end through the real SDK', () => {
     expect(asked.payload.directory).toBe(directory);
     const pending = await client.request('sessions.pendingInput', {});
     expect(pending.result.sessions).toEqual([expect.objectContaining({ sessionId, directory, pending: expect.objectContaining({ count: 1 }) })]);
+    // The start still counts as resident, so a server never stops this
+    // daemon as idle while its question waits.
+    expect(await residentSessions()).toBe(1);
 
     // Opening it again (a reloaded page) answers the same way, and so does
     // a page of older messages.
@@ -412,7 +421,8 @@ describe('pi extensions end-to-end through the real SDK', () => {
 
     // A failed request answers with an error frame, which ends the
     // connection.
-    void client.request('sessions.open', { sessionId, directory: projectDir });
-    await expect(client.next((message) => message.kind === 'error')).resolves.toMatchObject({ error: { code: 'INVALID_SESSION' } });
+    const failed = client.next((message) => message.kind === 'error');
+    client.send('sessions.open', { sessionId, directory: projectDir });
+    await expect(failed).resolves.toMatchObject({ error: { code: 'INVALID_SESSION' } });
   }, 60_000);
 });

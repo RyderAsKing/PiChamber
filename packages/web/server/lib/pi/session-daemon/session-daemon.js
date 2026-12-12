@@ -5341,8 +5341,12 @@ export function createSessionDaemon({
             lastSequence: sequence,
             streamEpoch,
             // Resident Pi runtimes, starting ones included. A server stops an
-            // idle project daemon only when this is zero.
-            residentSessions: (runtimeRegistry?.size ?? 0) + runtimeStartPromises.size,
+            // idle project daemon only when this is zero. A session open
+            // can answer before its start ends (a question in
+            // `session_start`, #332), so starts not registered yet count too.
+            residentSessions: (runtimeRegistry?.size ?? 0)
+              + runtimeStartPromises.size
+              + [...activateInflightBySessionId.keys()].filter((id) => !runtimeRegistry?.findBySessionId(id)).length,
             capabilities: [
               // Public stream-lifetime identification: every event, snapshot,
               // and health result carries `streamEpoch`, and session read
