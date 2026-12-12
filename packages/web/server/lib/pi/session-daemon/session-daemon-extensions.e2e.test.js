@@ -5,12 +5,34 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import { createSessionDaemon } from './session-daemon.js';
+import { getPiSessionDirectory } from './session-jsonl.js';
 
 // End-to-end smoke validation against the pinned Pi SDK: a real extension
 // file is loaded from the agent directory through the default runtime
 // factory, its command triggers a blocking dialog over the public stream,
 // and its GUI payload projects back out.
 const credential = 'a-private-daemon-credential';
+
+// Wait on the user in `session_start`, as an extension that finds an
+// interrupted run in its saved state does when the session is opened (#332).
+// They ask once: the answer is saved, so a later start goes straight through.
+const askOnceAtStart = (ask) => `
+export default function (pi) {
+  pi.on("session_start", async (_event, ctx) => {
+    const entries = ctx.sessionManager.getEntries();
+    if (!entries.some((entry) => entry.type === "message")) return;
+    if (entries.some((entry) => entry.type === "custom" && entry.customType === "startup-choice")) return;
+    const choice = await (${ask})(ctx);
+    pi.appendEntry("startup-choice", { choice });
+  });
+}
+`;
+const STARTUP_SELECT_EXTENSION = askOnceAtStart('(ctx) => ctx.ui.select("1 interrupted workflow found", ["Resume", "Skip"])');
+const STARTUP_CUSTOM_EXTENSION = askOnceAtStart(`(ctx) => ctx.ui.custom((_tui, _theme, _keybindings, done) => ({
+  render: () => ["1 interrupted workflow found. Enter resumes."],
+  handleInput: (data) => { if (data === "\\r") done("Resume"); },
+  invalidate: () => {},
+}))`);
 
 const DEMO_EXTENSION = `
 const answer = Symbol.for('pichamber-demo-answer');
@@ -246,4 +268,151 @@ describe('pi extensions end-to-end through the real SDK', () => {
 
     await client.close();
   }, 120_000);
+
+  // A saved session (a user message and a reply) in `project`, with
+  // `extension` loaded, and a daemon whose own folder is another one, so
+  // anything attributed to the default folder instead of the session's
+  // shows up.
+  const startDaemonWithAskingSession = async (extension, options = {}) => {
+    const root = await mkdtemp(join(tmpdir(), 'pichamber-pi-ext-e2e-start-'));
+    const projectDir = join(root, 'project');
+    const daemonDir = join(root, 'elsewhere');
+    const agentDir = join(root, 'agent');
+    await mkdir(projectDir, { recursive: true });
+    await mkdir(daemonDir, { recursive: true });
+    await mkdir(join(agentDir, 'extensions'), { recursive: true });
+    await writeFile(join(agentDir, 'extensions', 'startup-prompt.ts'), extension);
+    const sessionDir = getPiSessionDirectory({ cwd: projectDir, agentDir });
+    await mkdir(sessionDir, { recursive: true });
+    const timestamp = '2026-12-01T12:00:00.000Z';
+    const sessionId = '01a26716-a7ef-748d-93a7-e29d684df087';
+    const usage = { input: 1, output: 1, cacheRead: 0, cacheWrite: 0, totalTokens: 2, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } };
+    const entries = [
+      { type: 'session', version: 3, id: sessionId, timestamp, cwd: projectDir },
+      { type: 'message', id: '00000001', parentId: null, timestamp, message: { role: 'user', content: 'hi', timestamp: Date.parse(timestamp) } },
+      { type: 'message', id: '00000002', parentId: '00000001', timestamp, message: {
+        role: 'assistant', content: [{ type: 'text', text: 'hello' }], provider: 'opencode', model: 'deepseek-v4-flash', api: 'openai-completions', stopReason: 'stop', timestamp: Date.parse(timestamp), usage,
+      } },
+    ];
+    await writeFile(join(sessionDir, `2026-12-01T12-00-00-000Z_${sessionId}.jsonl`), `${entries.map((entry) => JSON.stringify(entry)).join('\n')}\n`);
+
+    const endpoint = process.platform === 'win32'
+      ? `\\\\.\\pipe\\pichamber-pi-ext-e2e-start-${Date.now()}`
+      : join(root, 'daemon.sock');
+    daemon = createSessionDaemon({ endpoint, credential, cwd: daemonDir, agentDir, ...options });
+    await daemon.start();
+    const client = connectClient(endpoint);
+    await client.authenticate();
+    // `runtime.health` is not a session access: it does not arm the idle timer.
+    const residentSessions = async () => (await client.request('runtime.health')).result.residentSessions;
+    return { client, sessionId, projectDir, daemonDir, residentSessions };
+  };
+
+  it('lets a question asked in session_start be answered while the session opens', async () => {
+    const idleTimeoutMs = 250;
+    const { client, sessionId, projectDir, daemonDir, residentSessions } = await startDaemonWithAskingSession(
+      STARTUP_SELECT_EXTENSION,
+      { idleTimeoutMs },
+    );
+    // Opening the session runs `session_start`, which waits on the question.
+    // The open answers anyway, with the transcript and the question, so a
+    // client can show it; the start goes on.
+    const opened = await client.request('sessions.open', { sessionId, directory: projectDir });
+    expect(opened.error).toBeUndefined();
+    expect(opened.result.session.id).toBe(sessionId);
+    expect(opened.result.messages.map((item) => item.message.role)).toEqual(['user', 'assistant']);
+    expect(opened.result.extensionDialogs).toEqual([
+      expect.objectContaining({ method: 'select', title: '1 interrupted workflow found', options: ['Resume', 'Skip'] }),
+    ]);
+    expect(opened.result.inputState.pending).toMatchObject({ count: 1, kind: 'input' });
+    const { requestId } = opened.result.extensionDialogs[0];
+    const asked = await client.next((message) => message.event === 'extension.dialog');
+    expect(asked.payload.requestId).toBe(requestId);
+    // The detail covers what was published before it.
+    expect(asked.sequence).toBeLessThanOrEqual(opened.result.lastSequence);
+
+    // Everything about the question names the session's folder, not the
+    // daemon's: the folder a client opens it in comes from here.
+    const directory = opened.result.session.directory;
+    expect(directory).not.toBe(daemonDir);
+    expect(asked.payload.directory).toBe(directory);
+    const pending = await client.request('sessions.pendingInput', {});
+    expect(pending.result.sessions).toEqual([expect.objectContaining({ sessionId, directory, pending: expect.objectContaining({ count: 1 }) })]);
+
+    // Opening it again (a reloaded page) answers the same way, and so does
+    // a page of older messages.
+    const reopened = await client.request('sessions.open', { sessionId, directory: projectDir });
+    expect(reopened.result.extensionDialogs.map((dialog) => dialog.requestId)).toEqual([requestId]);
+    const page = await client.request('sessions.messages', { sessionId, directory: projectDir, limit: 1 });
+    expect(page.error).toBeUndefined();
+    expect(page.result.extensionDialogs.map((dialog) => dialog.requestId)).toEqual([requestId]);
+    // Nothing disposes a session while it waits on the user.
+    await new Promise((resolve) => setTimeout(resolve, idleTimeoutMs * 4));
+
+    const dismissed = client.next((message) => message.event === 'extension.dialog.dismiss' && message.payload.requestId === requestId);
+    await client.request('extensions.respond', { requestId, value: 'Skip' });
+    await expect(dismissed).resolves.toMatchObject({ payload: { reason: 'answered', directory } });
+
+    // The start finishes with the answer, and with nothing else asked of it
+    // the session gets its ordinary idle lifetime.
+    await expect.poll(residentSessions, { timeout: 10_000, interval: 50 }).toBe(0);
+
+    // The answer was saved, so the session opens as usual from here.
+    const settled = await client.request('sessions.open', { sessionId, directory: projectDir });
+    expect(settled.result.extensionDialogs).toBeUndefined();
+    expect(settled.result.inputState.pending).toBeNull();
+    expect(settled.result.messages.map((item) => item.message.role)).toEqual(['user', 'assistant']);
+
+    await client.close();
+  }, 60_000);
+
+  it('lets a custom() component shown in session_start be answered while the session opens', async () => {
+    const { client, sessionId, projectDir, daemonDir } = await startDaemonWithAskingSession(STARTUP_CUSTOM_EXTENSION);
+    const opened = await client.request('sessions.open', { sessionId, directory: projectDir });
+    expect(opened.error).toBeUndefined();
+    expect(opened.result.messages.map((item) => item.message.role)).toEqual(['user', 'assistant']);
+    expect(opened.result.extensionSurfaces).toEqual([expect.objectContaining({ mode: 'inline', capturing: true })]);
+    expect(opened.result.inputState.pending).toMatchObject({ count: 1, kind: 'input' });
+    const { surfaceId } = opened.result.extensionSurfaces[0];
+
+    const directory = opened.result.session.directory;
+    expect(directory).not.toBe(daemonDir);
+    const shown = await client.next((message) => message.event === 'extension.custom' && message.payload.surfaceId === surfaceId);
+    expect(shown.payload.directory).toBe(directory);
+    expect(shown.sequence).toBeLessThanOrEqual(opened.result.lastSequence);
+    const pending = await client.request('sessions.pendingInput', {});
+    expect(pending.result.sessions).toEqual([expect.objectContaining({ sessionId, directory })]);
+
+    const dismissed = client.next((message) => message.event === 'extension.custom.dismiss' && message.payload.surfaceId === surfaceId);
+    const typed = await client.request('extensions.custom.input', { sessionId, surfaceId, clientId: 'e2e', items: ['\r'] });
+    expect(typed.result).toEqual({ accepted: true });
+    await expect(dismissed).resolves.toMatchObject({ payload: { directory } });
+
+    const settled = await client.request('sessions.open', { sessionId, directory: projectDir });
+    expect(settled.result.extensionSurfaces).toBeUndefined();
+    expect(settled.result.inputState.pending).toBeNull();
+
+    await client.close();
+  }, 60_000);
+
+  it('deletes a session while its start waits on a question', async () => {
+    const { client, sessionId, projectDir, residentSessions } = await startDaemonWithAskingSession(STARTUP_SELECT_EXTENSION);
+    const opened = await client.request('sessions.open', { sessionId, directory: projectDir });
+    const { requestId } = opened.result.extensionDialogs[0];
+
+    // The question closes with the session, and the runtime its start made
+    // goes with it.
+    const dismissed = client.next((message) => message.event === 'extension.dialog.dismiss' && message.payload.requestId === requestId);
+    const deletedEvent = client.next((message) => message.event === 'session.deleted' && message.payload.sessionId === sessionId);
+    const deleted = await client.request('sessions.delete', { sessionId, directory: projectDir });
+    expect(deleted.error).toBeUndefined();
+    await expect(dismissed).resolves.toMatchObject({ payload: { reason: 'session-closed' } });
+    await deletedEvent;
+    expect(await residentSessions()).toBe(0);
+
+    // A failed request answers with an error frame, which ends the
+    // connection.
+    void client.request('sessions.open', { sessionId, directory: projectDir });
+    await expect(client.next((message) => message.kind === 'error')).resolves.toMatchObject({ error: { code: 'INVALID_SESSION' } });
+  }, 60_000);
 });

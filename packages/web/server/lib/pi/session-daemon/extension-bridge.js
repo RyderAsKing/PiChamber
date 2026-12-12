@@ -57,6 +57,9 @@ export const createExtensionBridge = ({
   redactAttachmentPaths,
   redactAttachmentValues,
   findRuntimeBySessionId,
+  // A session Pi is still starting, as `{ session, cwd }`: what its
+  // extensions publish from `session_start` carries its own folder (#332).
+  findStartingSession = () => undefined,
   getDefaultDirectory,
   getSequence,
   protocolError,
@@ -101,7 +104,9 @@ export const createExtensionBridge = ({
     }
   };
 
-  const directoryForSession = (sessionId) => findRuntimeBySessionId(sessionId)?.cwd || getDefaultDirectory();
+  const directoryForSession = (sessionId) => findRuntimeBySessionId(sessionId)?.cwd
+    || findStartingSession(sessionId)?.cwd
+    || getDefaultDirectory();
   const publishForSession = (event, payload, sessionId) => publish(event, payload, sessionId, directoryForSession(sessionId));
 
   const disposeComponentWidget = (sessionId, key) => {
