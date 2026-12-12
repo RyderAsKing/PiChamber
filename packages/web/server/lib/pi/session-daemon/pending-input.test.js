@@ -63,6 +63,7 @@ describe('createPendingInputIndex', () => {
   const setup = ({ nowStart = 1000 } = {}) => {
     const events = [];
     let now = nowStart;
+    const opened = [];
     const settled = [];
     const index = createPendingInputIndex({
       publish: (event, payload, sessionId, directory) => events.push({ event, payload, sessionId, directory }),
@@ -70,9 +71,11 @@ describe('createPendingInputIndex', () => {
         now += 100;
         return now;
       },
+      // With how many events were out when it was called.
+      onHostedRequestOpened: (sessionId) => opened.push([sessionId, events.length]),
       onHostedSessionSettled: (sessionId) => settled.push(sessionId),
     });
-    return { events, settled, index };
+    return { events, opened, settled, index };
   };
 
   it('derives the summary from the oldest hosted request', () => {
@@ -97,6 +100,20 @@ describe('createPendingInputIndex', () => {
     index.open({ sessionId: 's1', directory: '/d', requestId: 'r1' });
     expect(events).toHaveLength(before);
     expect(index.summaryFor('s1')).toEqual({ count: 1, kind: 'input', since: 1100 });
+  });
+
+  it('calls onHostedRequestOpened for each new hosted request, after publishing it', () => {
+    const { events, opened, index } = setup();
+    index.open({ sessionId: 's1', directory: '/d', requestId: 'r1' });
+    expect(events).toHaveLength(1);
+    expect(opened).toEqual([['s1', 1]]);
+    index.open({ sessionId: 's1', directory: '/d', requestId: 'r1' });
+    index.open({ sessionId: '', directory: '/d', requestId: 'r2' });
+    expect(opened).toEqual([['s1', 1]]);
+    index.open({ sessionId: 's1', directory: '/d', requestId: 'r2' });
+    const afterSecond = events.length;
+    index.applyEngineSummary('s2', '/d', { count: 1, kind: 'input', since: 1 });
+    expect(opened).toEqual([['s1', 1], ['s1', afterSecond]]);
   });
 
   it('closes requests and calls onHostedSessionSettled once when the last one closes', () => {

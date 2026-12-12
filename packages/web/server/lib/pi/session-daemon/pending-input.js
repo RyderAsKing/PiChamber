@@ -43,7 +43,9 @@ const validId = (value) => typeof value === 'string' && value.length > 0;
 // Small synchronous index with no timers. Hosted requests carry insertion
 // order so ties on `since` resolve deterministically. When a session has
 // both hosted requests and an engine summary, hosted wins.
-export const createPendingInputIndex = ({ publish, now = Date.now, onHostedSessionSettled } = {}) => {
+// `onHostedRequestOpened(sessionId)` runs after each new hosted request, and
+// `onHostedSessionSettled(sessionId)` once a session's last one closes.
+export const createPendingInputIndex = ({ publish, now = Date.now, onHostedRequestOpened, onHostedSessionSettled } = {}) => {
   // sessionId -> { directory, hosted: Map(requestId -> { since, kind, order }),
   //   engine: summary|null }
   const bySession = new Map();
@@ -102,6 +104,9 @@ export const createPendingInputIndex = ({ publish, now = Date.now, onHostedSessi
       order,
     });
     maybePublish(sessionId, entry);
+    try {
+      onHostedRequestOpened?.(sessionId);
+    } catch {}
   };
 
   const close = (sessionId, requestId) => {
