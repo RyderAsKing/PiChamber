@@ -111,6 +111,8 @@ export type ProviderLikeForCustomForm = {
   models?: Array<{
     id?: string;
     name?: string;
+    /** Provider-config projection of the persisted display name. */
+    label?: string;
     contextWindow?: number;
     maxTokens?: number;
     reasoning?: boolean;
@@ -121,6 +123,19 @@ export type ProviderLikeForCustomForm = {
 };
 
 let rowCounter = 0;
+
+/**
+ * Reads a model's display name from whichever field its source carries. Pi
+ * persists it as `name` in models.json, while the provider-config projection
+ * (`providers.config.get`) exposes the same value as `label`. Reading only one
+ * spelling leaves the Edit form's Display name blank, and saving that blank
+ * erases the stored name.
+ */
+const modelDisplayName = (model: { name?: unknown; label?: unknown } | null | undefined): string => {
+  if (typeof model?.name === 'string' && model.name.length > 0) return model.name;
+  if (typeof model?.label === 'string' && model.label.length > 0) return model.label;
+  return '';
+};
 
 const nextRow = (): string => `row-${rowCounter++}`;
 
@@ -245,22 +260,23 @@ export function providerToCustomFormState(provider: ProviderLikeForCustomForm): 
   const modelEntries = Array.isArray(provider.models)
     ? provider.models
     : (provider.models && typeof provider.models === 'object'
-      ? Object.entries(provider.models).map(([id, value]) => ({
-          ...(value && typeof value === 'object' && !Array.isArray(value)
+      ? Object.entries(provider.models).map(([id, value]) => {
+          const record = value && typeof value === 'object' && !Array.isArray(value)
             ? value as Record<string, unknown>
-            : {}),
-          id,
-          name: value && typeof value === 'object' && 'name' in value && typeof (value as { name?: unknown }).name === 'string'
-            ? (value as { name: string }).name
-            : id,
-        }))
+            : {};
+          return {
+            ...record,
+            id,
+            name: modelDisplayName(record) || id,
+          };
+        })
       : []);
 
   const models = modelEntries.length > 0
     ? modelEntries.map((model) => ({
         ...createModelRow(),
         modelId: typeof model?.id === 'string' ? model.id : '',
-        displayName: typeof model?.name === 'string' ? model.name : '',
+        displayName: modelDisplayName(model),
         contextWindowText: model && 'contextWindow' in model && typeof model.contextWindow === 'number' ? String(model.contextWindow) : '',
         maxTokensText: model && 'maxTokens' in model && typeof model.maxTokens === 'number' ? String(model.maxTokens) : '',
         inputText: Boolean(model && 'input' in model && Array.isArray(model.input) && model.input.includes('text')),
