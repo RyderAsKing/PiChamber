@@ -380,6 +380,43 @@ describe('provider edit helpers', () => {
     });
   });
 
+  test('prefills display names from the provider-config label projection', () => {
+    // `providers.config.get` projects a model's persisted `name` as `label`,
+    // so the Edit form must read that spelling or Update Provider saves blanks.
+    const config = {
+      providerId: 'campus-llm',
+      label: 'Campus LLM',
+      baseUrl: 'https://llm.example.edu/v1',
+      api: 'openai-completions' as const,
+      models: [
+        { id: 'fast', providerId: 'campus-llm', label: 'Campus Fast' },
+        { id: 'plain', providerId: 'campus-llm' },
+      ],
+    };
+
+    const state = providerToCustomFormState({
+      id: config.providerId,
+      name: config.label,
+      options: { baseURL: config.baseUrl },
+      api: config.api,
+      models: config.models,
+    });
+
+    expect(state.models[0]).toMatchObject({ modelId: 'fast', displayName: 'Campus Fast' });
+    // No stored name stays blank rather than inventing one.
+    expect(state.models[1]).toMatchObject({ modelId: 'plain', displayName: '' });
+
+    // Re-saving the untouched form must preserve the stored display name.
+    const result = validateCustomProvider({
+      form: state,
+      existingProviderIDs: new Set([config.providerId]),
+      editingProviderID: config.providerId,
+      allowExistingAuth: true,
+    });
+    expect(result.result?.config.models['fast']?.name).toBe('Campus Fast');
+    expect(result.result?.config.models['plain']).toEqual({ id: 'plain' });
+  });
+
   test('round-trips explicit thinking-level keys, arbitrary values, and hidden levels', () => {
     const state = providerToCustomFormState({
       id: 'custom-provider',
