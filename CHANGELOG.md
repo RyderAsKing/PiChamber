@@ -6,6 +6,13 @@ Release notes from before 0.1.0 are in [docs/legacy-changelog.md](docs/legacy-ch
 
 ## [Unreleased]
 
+## [1.1.4-rc.1] - 2026-12-13
+
+The first 1.1.4 candidate: sessions whose extensions ask a question as they start now open, and long delegated-task descriptions wrap in the user bubble.
+
+- **Sessions open when an extension asks as they start (#332, #333).** An extension that waits on you while a session starts, such as one asking whether to resume an interrupted workflow, left the session unable to open: the open waited for the answer, and the question never reached the chat. The chat now opens with the transcript and the question, and the session finishes starting once you answer. Deleting a session while it is still starting closes its question and removes it. A sandboxed project's daemon is no longer stopped as idle while such a question waits. Sending a message before answering still waits for the answer.
+- **Long delegated-task descriptions wrap in the user bubble (#321).** A user message holding one long unbroken token, such as a pasted log line or a bare URL, stretched its bubble past the message column and clipped the text. The bubble now stays within the column and the text wraps.
+
 ## [1.1.3] - 2026-12-11
 
 An option to show every agent response of a turn, background subagent runs that outlive idle unloading, llama.cpp models, and Pi 1.9.0, plus Pi packages in Docker, sessions that open after a container restart, and a focused composer in new sessions. Includes everything from 1.1.3-rc.1 and 1.1.3-rc.2.
