@@ -86,16 +86,24 @@ function getDesktopLocalAuthHeader(port, requestHeaders) {
   return token ? `Bearer ${token}` : null;
 }
 
+// Asks the server to shut itself down. A protected one answers 401 first and
+// is asked again with its run file's local CLI token. False means the caller
+// has to stop the process by signal.
 async function requestServerShutdown(port, hostOverride) {
   if (!Number.isFinite(port) || port <= 0) return false;
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), 1500);
   try {
-    const resp = await fetch(buildLocalUrl(port, '/api/system/shutdown', hostOverride), {
+    const requestShutdown = (headers = {}) => fetch(buildLocalUrl(port, '/api/system/shutdown', hostOverride), {
       method: 'POST',
+      headers,
       signal: controller.signal,
     });
-    return resp.ok;
+    const resp = await requestShutdown();
+    if (resp.status !== 401) return resp.ok;
+    const { cliToken } = readStoredCliAuth(readInstanceOptions(await getInstanceFilePath(port)));
+    if (!cliToken) return false;
+    return (await requestShutdown({ Authorization: `Bearer ${cliToken}` })).ok;
   } catch {
     return false;
   } finally {

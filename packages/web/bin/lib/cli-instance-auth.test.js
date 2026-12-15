@@ -5,7 +5,7 @@ import os from 'os';
 import path from 'path';
 import { EXIT_CODE, TunnelCliError } from './cli-errors.js';
 import { createInstanceAuth, resolveRelaunchUiAuth } from './cli-instance-auth.js';
-import { requestJson } from './cli-http.js';
+import { requestJson, requestServerShutdown } from './cli-http.js';
 import { getInstanceFilePath, readInstanceOptions } from './cli-process.js';
 
 // Never a real password: these tests check that it stays out of files and
@@ -322,6 +322,44 @@ describe('CLI login with the run file', () => {
           expect(calls.map((call) => call.path)).toContain('/auth/session');
         },
       );
+    });
+  });
+
+  it('shuts down a protected instance with the stored token, only after a 401', async () => {
+    await withTempPiChamberDataDir(async () => {
+      const port = 45682;
+      fs.writeFileSync(await getInstanceFilePath(port), JSON.stringify({ port, hasUiPassword: true, cliToken: 'oc_cli_stored' }));
+      await withMockFetch(
+        (url, options) => (options.headers?.Authorization === 'Bearer oc_cli_stored' ? ok({ ok: true }) : unauthorized()),
+        async (calls) => {
+          expect(await requestServerShutdown(port, '127.0.0.1')).toBe(true);
+          expect(calls.map((call) => [call.path, call.headers.Authorization])).toEqual([
+            ['/api/system/shutdown', undefined],
+            ['/api/system/shutdown', 'Bearer oc_cli_stored'],
+          ]);
+        },
+      );
+      // An unprotected server never sees the token.
+      await withMockFetch(() => ok({ ok: true }), async (calls) => {
+        expect(await requestServerShutdown(port, '127.0.0.1')).toBe(true);
+        expect(calls.map((call) => call.headers.Authorization)).toEqual([undefined]);
+      });
+    });
+  });
+
+  it('reports a refused shutdown so the caller stops the process by signal', async () => {
+    await withTempPiChamberDataDir(async () => {
+      const port = 45683;
+      fs.writeFileSync(await getInstanceFilePath(port), JSON.stringify({ port, uiPassword: TEST_PASSWORD, hasUiPassword: true }));
+      await withMockFetch(() => unauthorized(), async (calls) => {
+        expect(await requestServerShutdown(port, '127.0.0.1')).toBe(false);
+        expect(calls).toHaveLength(1);
+      });
+      fs.writeFileSync(await getInstanceFilePath(port), JSON.stringify({ port, hasUiPassword: true, cliToken: 'oc_cli_stale' }));
+      await withMockFetch(() => unauthorized(), async (calls) => {
+        expect(await requestServerShutdown(port, '127.0.0.1')).toBe(false);
+        expect(calls).toHaveLength(2);
+      });
     });
   });
 });
