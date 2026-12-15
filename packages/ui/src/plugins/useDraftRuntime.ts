@@ -2,6 +2,7 @@ import React from 'react';
 
 import type { PiComposerControl } from '@/lib/pi/protocol';
 import { getRuntimeKey } from '@/lib/runtime-switch';
+import { resolveDraftDefaultDirectory } from '@/sync/draft-default-directory';
 import { usePiSessionSnapshot } from '@/sync/pi-session-context';
 import { useSessionUIStore } from '@/sync/session-ui-store';
 import {
@@ -49,7 +50,7 @@ export function useDraftRuntime(): void {
   const draft = useSessionUIStore((state) => state.newSessionDraft);
   const currentSessionId = useSessionUIStore((state) => state.currentSessionId);
   const sendingDraftId = useSessionUIStore((state) => state.sendingNewSessionDraftId);
-  const defaultDirectory = usePiSessionSnapshot((state) => state.directory || null, undefined, 'chrome');
+  const defaultDirectory = usePiSessionSnapshot((state) => resolveDraftDefaultDirectory(state.directory), undefined, 'chrome');
   const status = useDraftRuntimeStore((state) => state.entry?.status ?? null);
   const target = currentSessionId ? null : draftRuntimeTargetOf(draft, defaultDirectory);
   const sending = Boolean(target && sendingDraftId === target.draftId);
@@ -104,7 +105,7 @@ const NO_PICKS: Record<string, DraftPick> = {};
  */
 export function useDraftComposerControls(draftId: string | null): DraftComposerControls {
   const draft = useSessionUIStore((state) => state.newSessionDraft);
-  const defaultDirectory = usePiSessionSnapshot((state) => state.directory || null, undefined, 'chrome');
+  const defaultDirectory = usePiSessionSnapshot((state) => resolveDraftDefaultDirectory(state.directory), undefined, 'chrome');
   const entry = useDraftRuntimeStore((state) => state.entry);
   const picksState = useDraftRuntimeStore((state) => state.picks);
   const directory = draftId && draft?.open && draft.id === draftId ? draftDirectoryOf(draft, defaultDirectory) : null;
