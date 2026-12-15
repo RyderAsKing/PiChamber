@@ -16,7 +16,9 @@ export function SidebarConnectionBanner({
   return (
     <div
       role={daemonStarting ? 'status' : 'alert'}
-      className="mx-2 mb-2 rounded border border-[var(--status-error-border)] bg-[var(--status-error-background)] p-2 text-xs text-foreground"
+      className={daemonStarting
+        ? "mx-2 mb-2 rounded border border-[var(--status-info-border)] bg-[var(--status-info-background)] p-2 text-xs text-foreground"
+        : "mx-2 mb-2 rounded border border-[var(--status-error-border)] bg-[var(--status-error-background)] p-2 text-xs text-foreground"}
     >
       {daemonStarting ? "Starting Pi…" : "Unable to reach server"}
     </div>

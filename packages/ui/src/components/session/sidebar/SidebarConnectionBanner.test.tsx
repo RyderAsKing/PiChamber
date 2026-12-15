@@ -12,6 +12,7 @@ describe('SidebarConnectionBanner', () => {
     const html = render('error', true);
     expect(html).toContain('Starting Pi…');
     expect(html).toContain('role="status"');
+    expect(html).toContain('--status-info-border');
     expect(html).not.toContain('Unable to reach server');
   });
 
@@ -20,6 +21,7 @@ describe('SidebarConnectionBanner', () => {
       const html = render(connection, false);
       expect(html).toContain('Unable to reach server');
       expect(html).toContain('role="alert"');
+      expect(html).toContain('--status-error-border');
     }
   });
 
