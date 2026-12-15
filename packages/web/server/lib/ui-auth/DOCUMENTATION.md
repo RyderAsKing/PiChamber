@@ -47,15 +47,27 @@ a proxy need one of those to carry the public host. A proxy must
 never rewrite `Origin` to the server's own: every page would then pass. DNS rebinding (another name resolving to the
 server, so `Origin` and `Host` agree) is not caught.
 
+## Password verifier and local CLI token
+
+A server can be protected without being given the password. `createUiAuth({ passwordVerifier })` takes a verifier from `ui-password-verifier.js` (`scrypt1$<salt>$<hash>$<binding>`, the same scrypt parameters as a plain-text start). A plain-text `password` wins when both are set. A verifier that does not parse throws, and `startup-credentials.js` refuses to start the server, so a relaunch never comes up without UI auth. With a verifier, passkeys use the binding it carries (the CLI computes it under the signing secret, so it matches a plain-text start); without one, or after a global sign-out rotates the secret, the binding is derived from the hash, and passkeys registered under the other binding are dropped.
+
+`createUiAuth({ cliToken })` enables the local CLI token (`local-cli-auth.js`). `authenticateClientRequest` accepts it as `Authorization: Bearer` only when the TCP peer is loopback (or the server's own address connecting to itself), the `Host` header names loopback or that address, and no forwarding header (`Forwarded`, `X-Forwarded-For`, `X-Forwarded-Host`, `X-Real-IP`, `CF-Connecting-IP`, `True-Client-IP`, `Tailscale-User-Login`, `Tailscale-Funnel-Request`) is present. Tailscale Serve/Funnel and tunnel connectors reach the server over loopback, so the socket address alone is not enough. The comparison is constant time. Its principal is `client:pichamber-local-cli`; URL tokens minted from it never establish a connection.
+
+`server/index.js` reads both from options or from `PICHAMBER_UI_PASSWORD_VERIFIER` and `PICHAMBER_CLI_TOKEN`, then deletes those variables from `process.env` so terminals and other children do not inherit them. The instance run file that holds them is described in `packages/web/bin/lib/DOCUMENTATION.md`.
+
 ## Entrypoints and structure
 - `packages/web/server/lib/ui-auth/ui-auth.js`: UI auth controller runtime, cookie/session issuance, rate limiting, auth route handlers, and the auth-owning boundary where authenticated SSE event streams are registered for live revocation.
+- `packages/web/server/lib/ui-auth/jwt-secret.js`: reads or creates the signing secret (`PICHAMBER_JWT_SECRET` or the `jwt-secret` file); shared with the CLI.
+- `packages/web/server/lib/ui-auth/ui-password-verifier.js`: creates and parses password verifiers and computes the passkey binding.
+- `packages/web/server/lib/ui-auth/local-cli-auth.js`: local CLI token creation and its direct-local-request check.
+- `packages/web/server/lib/ui-auth/startup-credentials.js`: resolves the password, verifier, and CLI token a server starts with.
 - `packages/web/server/lib/ui-auth/ui-passkeys.js`: passkey store and WebAuthn registration/authentication verification helpers.
 - `packages/web/server/lib/ui-auth/webauthn-library.js`: loads the WebAuthn library (`@simplewebauthn/server`) for the passkey ceremonies; see WebAuthn library loading below.
 - `packages/web/server/lib/client-auth/remote-clients.js`: trusted-device client token storage, bearer authentication, last-used tracking, and revocation.
 - `packages/web/server/lib/client-auth/pairing.js`: short-lived Pairing v2 sessions and one-time secret redemption into trusted-device client tokens.
 
 ## Public exports (ui-auth.js)
-- `createUiAuth({ password, cookieName, sessionTtlMs, getPublicUrl, clientAuthController, requireClientAuth, liveRevocation })`: creates UI auth controller with methods:
+- `createUiAuth({ password, passwordVerifier, cliToken, cookieName, sessionTtlMs, getPublicUrl, clientAuthController, requireClientAuth, liveRevocation })`: creates UI auth controller with methods:
   - `enabled`
   - `requireAuth(req, res, next)` — also registers authenticated `/api/pi/events` GET requests under their verified principal with `liveRevocation`
   - `requireSessionAuth(req, res, next)`
