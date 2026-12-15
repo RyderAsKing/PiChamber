@@ -1,6 +1,7 @@
 import { EXIT_CODE } from './cli-errors.js';
 import { requestServerShutdown } from './cli-http.js';
 import { discoverRunningInstances } from './cli-lifecycle.js';
+import { resolveRelaunchUiAuth } from './cli-instance-auth.js';
 import {
   readInstanceOptions,
   removePidFile,
@@ -316,6 +317,15 @@ function createUpdateCommand({
           restartResults.push({ port: instance.port, ok: false, reason: 'foreground-restart-required' });
           continue;
         }
+        // The relaunch keeps the stored password verifier; without one a
+        // protected instance is left running rather than restarted open.
+        let relaunchUiAuth;
+        try {
+          relaunchUiAuth = resolveRelaunchUiAuth(storedOptions, {}, { port: instance.port });
+        } catch {
+          restartResults.push({ port: instance.port, ok: false, reason: 'ui-password-unavailable' });
+          continue;
+        }
         try {
           const requested = await requestShutdown(instance.port, instance.host);
           const stopped = await stopProcess(instance.pid, {
@@ -332,7 +342,8 @@ function createUpdateCommand({
             port: storedOptions.port || instance.port,
             host: storedOptions.host,
             explicitPort: true,
-            uiPassword: storedOptions.uiPassword,
+            uiPassword: relaunchUiAuth.uiPassword,
+            ...(relaunchUiAuth.uiPasswordVerifier ? { uiPasswordVerifier: relaunchUiAuth.uiPasswordVerifier } : {}),
             apiOnly: storedOptions.apiOnly === true,
             suppressStartupSummary: true,
             suppressUiPasswordWarning: true,

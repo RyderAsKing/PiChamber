@@ -212,6 +212,48 @@ describe('update command', () => {
     });
   });
 
+  it('relaunches with the stored password verifier and leaves a protected instance without one running', async () => {
+    await withTempPiChamberDataDir(async (dir) => {
+      const { createInstanceAuth } = await import('./cli-instance-auth.js');
+      const verifier = createInstanceAuth({ uiPassword: 'update-test-pass' }).uiPasswordVerifier;
+      const withVerifier = path.join(dir, 'with-verifier.json');
+      const withoutVerifier = path.join(dir, 'without-verifier.json');
+      fs.writeFileSync(withVerifier, JSON.stringify({ port: 3011, launchMode: 'daemon', hasUiPassword: true, uiPasswordVerifier: verifier }));
+      fs.writeFileSync(withoutVerifier, JSON.stringify({ port: 3012, launchMode: 'daemon', hasUiPassword: true }));
+      const output = [];
+      const originalWrite = process.stdout.write;
+      process.stdout.write = vi.fn((chunk) => {
+        output.push(String(chunk));
+        return true;
+      });
+      const stopped = [];
+      const { updateCommand, serveCommand } = createTestUpdateCommand({
+        discoverInstances: async () => [
+          { port: 3011, pid: 111, instanceFilePath: withVerifier, pidFilePath: path.join(dir, 'a.pid') },
+          { port: 3012, pid: 112, instanceFilePath: withoutVerifier, pidFilePath: path.join(dir, 'b.pid') },
+        ],
+        requestShutdown: async () => true,
+        stopProcess: async (pid) => { stopped.push(pid); return true; },
+        serveCommand: vi.fn(async (options) => options.port),
+      });
+
+      try {
+        await updateCommand({ json: true });
+        const payload = JSON.parse(output.join(''));
+        expect(payload.restartResults).toEqual([
+          expect.objectContaining({ port: 3011, ok: true }),
+          expect.objectContaining({ port: 3012, ok: false, reason: 'ui-password-unavailable' }),
+        ]);
+        expect(stopped).toEqual([111]);
+        expect(serveCommand).toHaveBeenCalledTimes(1);
+        expect(serveCommand).toHaveBeenCalledWith(expect.objectContaining({ port: 3011, uiPasswordVerifier: verifier }));
+        expect(serveCommand.mock.calls[0][0].uiPassword).toBeUndefined();
+      } finally {
+        process.stdout.write = originalWrite;
+      }
+    });
+  });
+
   it('handles failed update execution safely without touching instances', async () => {
     await withTempPiChamberDataDir(async () => {
       const { updateCommand, executeUpdate, serveCommand, restartUserStartupService } = createTestUpdateCommand({

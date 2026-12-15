@@ -1,6 +1,7 @@
 import { buildLocalUrl } from './cli-network.js';
 import { readDesktopLocalClientTokenFromSettings, readDesktopLocalPortFromSettings } from './cli-paths.js';
 import { getInstanceFilePath, readInstanceOptions } from './cli-process.js';
+import { readStoredCliAuth } from './cli-instance-auth.js';
 
 const UI_SESSION_COOKIE_NAME = 'oc_ui_session';
 
@@ -29,17 +30,21 @@ function extractUiSessionCookie(response) {
   return null;
 }
 
-async function resolveUiPasswordForPort(port, options = {}) {
-  if (options.explicitUiPassword && typeof options.uiPassword === 'string' && options.uiPassword.trim().length > 0) {
-    return options.uiPassword;
-  }
-  const instanceOptions = readInstanceOptions(await getInstanceFilePath(port));
-  if (typeof instanceOptions?.uiPassword === 'string' && instanceOptions.uiPassword.trim().length > 0) {
-    return instanceOptions.uiPassword;
-  }
-  return typeof options.uiPassword === 'string' && options.uiPassword.trim().length > 0
+// How the CLI logs in to the instance on `port`: an explicit
+// `--ui-password` wins; otherwise the run file's local CLI token, then a
+// legacy run file's plain-text password, then PICHAMBER_UI_PASSWORD.
+async function resolveCliAuthForPort(port, options = {}) {
+  const configuredPassword = typeof options.uiPassword === 'string' && options.uiPassword.trim().length > 0
     ? options.uiPassword
     : null;
+  if (options.explicitUiPassword && configuredPassword) {
+    return { cliToken: null, password: configuredPassword };
+  }
+  const stored = readStoredCliAuth(readInstanceOptions(await getInstanceFilePath(port)));
+  return {
+    cliToken: stored.cliToken,
+    password: stored.legacyUiPassword || configuredPassword,
+  };
 }
 
 async function createUiSessionCookie(port, password, timeoutMs) {
@@ -126,8 +131,22 @@ async function requestJson(port, endpoint, options = {}) {
     });
     const body = await response.json().catch(() => null);
     if (response.status === 401 && body?.error === 'UI authentication required') {
-      const uiPassword = await resolveUiPasswordForPort(port, options);
-      const cookie = await createUiSessionCookie(port, uiPassword, timeoutMs);
+      const cliAuth = await resolveCliAuthForPort(port, options);
+      if (cliAuth.cliToken) {
+        const tokenResponse = await fetch(requestUrl, {
+          ...fetchOptions,
+          headers: {
+            ...requestHeaders,
+            Authorization: `Bearer ${cliAuth.cliToken}`,
+          },
+          signal: controller.signal,
+        });
+        const tokenBody = await tokenResponse.json().catch(() => null);
+        if (tokenResponse.status !== 401 || !cliAuth.password) {
+          return { response: tokenResponse, body: tokenBody };
+        }
+      }
+      const cookie = await createUiSessionCookie(port, cliAuth.password, timeoutMs);
       if (cookie) {
         const retryResponse = await fetch(requestUrl, {
           ...fetchOptions,
