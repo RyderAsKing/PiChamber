@@ -18,6 +18,7 @@ const {
   getCurrentVersion,
   getInstalledVersion,
   getUpdateCapability,
+  getPackageManagerProbeSpawn,
   launchUpdateCommand,
   isInsidePiChamberSystemdService,
   resolveTrustedUpdatePackageManager,
@@ -844,12 +845,12 @@ describe('non-blocking package-manager detection', () => {
     const { spawn } = await import('node:child_process');
     spawn.mockImplementation(() => { throw new Error('ENOENT'); });
     const thrown = await detectPackageManagerDetailsAsync();
-    expect(thrown).toMatchObject({ packageManager: 'npm', reason: 'default-fallback' });
+    expect(thrown).toMatchObject({ packageManager: 'npm', reason: 'package-manager-unavailable' });
 
     resetPackageManagerDetectionCacheForTests();
     spawn.mockImplementation(() => undefined);
     const missing = await detectPackageManagerDetailsAsync();
-    expect(missing).toMatchObject({ packageManager: 'npm', reason: 'default-fallback' });
+    expect(missing).toMatchObject({ packageManager: 'npm', reason: 'package-manager-unavailable' });
   });
 
   it('short-circuits the desktop runtime without spawning', async () => {
@@ -862,6 +863,100 @@ describe('non-blocking package-manager detection', () => {
     } finally {
       if (typeof previous === 'string') process.env.PICHAMBER_RUNTIME = previous;
       else delete process.env.PICHAMBER_RUNTIME;
+    }
+  });
+});
+
+describe('package-manager probes on Windows', () => {
+  const originalPlatform = process.platform;
+  const originalComSpec = process.env.ComSpec;
+  const setPlatform = (value) => Object.defineProperty(process, 'platform', { value, configurable: true });
+
+  beforeEach(async () => {
+    resetPackageManagerDetectionCacheForTests();
+    const { spawn, spawnSync } = await import('node:child_process');
+    spawn.mockReset();
+    spawnSync.mockClear();
+  });
+
+  afterEach(() => {
+    setPlatform(originalPlatform);
+    if (originalComSpec === undefined) delete process.env.ComSpec;
+    else process.env.ComSpec = originalComSpec;
+    resetPackageManagerDetectionCacheForTests();
+  });
+
+  it('routes .cmd shims through cmd.exe with every token quoted', () => {
+    setPlatform('win32');
+    process.env.ComSpec = 'C:\\Windows\\System32\\cmd.exe';
+    expect(getPackageManagerProbeSpawn('C:\\Program Files\\nodejs\\npm.cmd', ['root', '-g'], { windowsHide: true })).toEqual({
+      command: 'C:\\Windows\\System32\\cmd.exe',
+      args: ['/d', '/s', '/c', '""C:\\Program Files\\nodejs\\npm.cmd" "root" "-g""'],
+      options: { windowsHide: true, windowsVerbatimArguments: true },
+    });
+  });
+
+  it('spawns real .exe binaries directly and refuses unquotable tokens', () => {
+    setPlatform('win32');
+    expect(getPackageManagerProbeSpawn('C:\\Users\\a b\\.bun\\bin\\bun.exe', ['--version'], { windowsHide: true }))
+      .toEqual({ command: 'C:\\Users\\a b\\.bun\\bin\\bun.exe', args: ['--version'], options: { windowsHide: true } });
+    expect(getPackageManagerProbeSpawn('npm', ['%PATH%'])).toBeNull();
+    expect(getPackageManagerProbeSpawn('npm', ['!PATH!'])).toBeNull();
+    expect(getPackageManagerProbeSpawn('np"m', ['--version'])).toBeNull();
+  });
+
+  it('leaves POSIX probes unchanged', () => {
+    setPlatform('linux');
+    const options = { stdio: ['ignore', 'pipe', 'ignore'] };
+    expect(getPackageManagerProbeSpawn('npm', ['root', '-g'], options)).toEqual({ command: 'npm', args: ['root', '-g'], options });
+  });
+
+  it('passes the cmd.exe shape to spawnSync and spawn during detection', async () => {
+    setPlatform('win32');
+    delete process.env.ComSpec;
+    const { spawn, spawnSync } = await import('node:child_process');
+    spawnSync.mockImplementation(() => ({ status: 1, stdout: '' }));
+    spawn.mockImplementation(() => {
+      const child = new EventEmitter();
+      child.stdout = new EventEmitter();
+      child.kill = vi.fn();
+      setTimeout(() => child.emit('close', 1), 0);
+      return child;
+    });
+    try {
+      detectPackageManagerDetails();
+      expect(spawnSync).toHaveBeenCalledWith(
+        'cmd.exe',
+        ['/d', '/s', '/c', '""npm" "--version""'],
+        expect.objectContaining({ windowsHide: true, windowsVerbatimArguments: true }),
+      );
+      resetPackageManagerDetectionCacheForTests();
+      await detectPackageManagerDetailsAsync();
+      expect(spawn).toHaveBeenCalledWith(
+        'cmd.exe',
+        ['/d', '/s', '/c', '""npm" "--version""'],
+        expect.objectContaining({ windowsHide: true, windowsVerbatimArguments: true }),
+      );
+    } finally {
+      spawnSync.mockImplementation(() => ({ status: 0, stdout: '/usr/local/bin', stderr: '' }));
+    }
+  });
+
+  it('says the package manager could not run when no probe succeeds', async () => {
+    const { spawnSync } = await import('node:child_process');
+    spawnSync.mockImplementation(() => ({ status: 1, stdout: '' }));
+    try {
+      const details = detectPackageManagerDetails();
+      expect(details.reason).toBe('package-manager-unavailable');
+      expect(getUpdateCapability({
+        isContainer: false,
+        systemdContext: null,
+        packagePath: '/temporary/pichamber',
+        existsSync: () => false,
+        details,
+      })).toMatchObject({ supported: false, code: 'PACKAGE_MANAGER_UNAVAILABLE', error: expect.stringContaining('could not run') });
+    } finally {
+      spawnSync.mockImplementation(() => ({ status: 0, stdout: '/usr/local/bin', stderr: '' }));
     }
   });
 });
