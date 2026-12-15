@@ -120,6 +120,43 @@ describe('Pi session daemon supervisor', () => {
     });
   }, 20_000);
 
+  it('answers DAEMON_STARTING to the non-waiting probe that begins the first start, and waits for later starts', async () => {
+    const root = await makeFixtureRoot();
+    const cwd = join(root, 'project');
+    const agentDir = join(root, 'agent');
+    await Promise.all([mkdir(cwd), mkdir(agentDir)]);
+    const env = {
+      ...process.env,
+      PI_OFFLINE: '1',
+      PICHAMBER_DATA_DIR: join(root, 'data'),
+      PICHAMBER_PI_AGENT_DIR: agentDir,
+      XDG_RUNTIME_DIR: join(root, 'runtime'),
+    };
+
+    // A server that ran here before left its daemon credential behind, so a
+    // probe ahead of the new server's own start() can begin the start.
+    const earlier = createPiSessionDaemonSupervisor({ env, cwd });
+    await earlier.start();
+    await earlier.stop();
+    supervisor = createPiSessionDaemonSupervisor({ env, cwd });
+    await expect(supervisor.health({ waitForStart: false })).resolves.toEqual({
+      state: 'unavailable',
+      protocolVersion: 1,
+      error: { code: 'DAEMON_STARTING' },
+    });
+    await expect(supervisor.health()).resolves.toMatchObject({ state: 'ready' });
+
+    // A stopped daemon is not starting, and a second start is waited for.
+    await supervisor.stop();
+    await expect(supervisor.health({ waitForStart: false })).resolves.toMatchObject({
+      state: 'unavailable',
+      error: { code: 'DAEMON_UNAVAILABLE' },
+    });
+    const restarting = supervisor.start();
+    await expect(supervisor.health({ waitForStart: false })).resolves.toMatchObject({ state: 'ready' });
+    await expect(restarting).resolves.toMatchObject({ state: 'ready' });
+  }, 30_000);
+
   it('reports a failed first start to a non-waiting health probe instead of DAEMON_STARTING', async () => {
     const root = await makeFixtureRoot();
     const cwd = join(root, 'project');
