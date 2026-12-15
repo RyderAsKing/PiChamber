@@ -59,12 +59,25 @@ const NATIVE_RESUME_SYNC_EVENT_THROTTLE_MS = 1_000;
 // of showing an open-ended reconnect pill.
 const RECOVERY_UNREACHABLE_FROM_ATTEMPT = 2;
 
+/** The full-screen logo while the server's Pi daemon is on its first start:
+ *  the server answers, so this never turns into "Unable to reach server". */
+const StartingPiSplash = () => (
+  <main className="relative flex min-h-dvh items-center justify-center bg-background text-foreground">
+    <PiChamberLogo width={120} height={120} isAnimated />
+    {/* Below the still centered logo, like the cold-launch connecting label. */}
+    <p role="status" className="absolute inset-x-0 top-[calc(50%+84px)] px-6 text-center typography-small text-muted-foreground">
+      {"Starting Pi…"}
+    </p>
+  </main>
+);
+
 export function MobileApp({ apis }: MobileAppProps) {
   
   const initializeApp = useConfigStore((state) => state.initializeApp);
   const isInitialized = useConfigStore((state) => state.isInitialized);
   const isConnected = useConfigStore((state) => state.isConnected);
   const connectionPhase = useConfigStore((state) => state.connectionPhase);
+  const isDaemonStarting = useConfigStore((state) => !state.isConnected && state.lastDisconnectReason === 'daemon_starting');
   const providersCount = useConfigStore((state) => state.providers.length);
   const loadProviders = useConfigStore((state) => state.loadProviders);
   const currentDirectory = useDirectoryStore((state) => state.currentDirectory);
@@ -745,6 +758,13 @@ export function MobileApp({ apis }: MobileAppProps) {
       setShowConnectionRecovery(false);
       return;
     }
+    // The server answers but its Pi daemon is still starting: the splash says
+    // so. The delay starts once that state ends, so a failed start still
+    // reaches the error screen.
+    if (isDaemonStarting) {
+      setShowConnectionRecovery(false);
+      return;
+    }
     // Native: only while an instance is selected and reconnecting. Browser: the
     // runtime is same-origin (no explicit base URL), so any not-connected spell
     // counts — the splash holds until this fires, then the error screen shows.
@@ -760,7 +780,7 @@ export function MobileApp({ apis }: MobileAppProps) {
       setShowConnectionRecovery(true);
     }, isNativeMobileApp ? 4000 : 8000);
     return () => window.clearTimeout(timeout);
-  }, [isConnected, isNativeMobileApp, connectionEpoch, recoveryPhase, runtimeEndpointEpoch, coldLaunchClassificationPending]);
+  }, [isConnected, isDaemonStarting, isNativeMobileApp, connectionEpoch, recoveryPhase, runtimeEndpointEpoch, coldLaunchClassificationPending]);
 
   useAppFontEffects();
   useRouter();
@@ -814,6 +834,7 @@ export function MobileApp({ apis }: MobileAppProps) {
     // A runtime endpoint is already selected (first connect or switching instances):
     // show a loader while it re-bootstraps instead of flashing the onboarding screen.
     if (hasRuntimeEndpoint) {
+      if (isDaemonStarting) return <StartingPiSplash />;
       return (
         <main className="flex min-h-dvh items-center justify-center bg-background px-6 text-center text-foreground">
           <div className="flex max-w-sm flex-col items-center gap-4">
@@ -872,6 +893,7 @@ export function MobileApp({ apis }: MobileAppProps) {
   }
 
   if (!isNativeMobileApp && !isConnected && !isReconnecting) {
+    if (isDaemonStarting) return <StartingPiSplash />;
     // Browser: the initial connect takes a beat — hold the logo splash instead
     // of flashing the unreachable-server error while it resolves. The error
     // only shows once the recovery delay has expired (genuinely unreachable).

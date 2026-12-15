@@ -251,6 +251,14 @@ export const resetPiRuntimeHealthCache = (): void => {
 
 const PI_RUNTIME_HEALTH_TIMEOUT_MS = 10_000;
 
+const isDaemonStartingBody = async (response: Response, signal: AbortSignal): Promise<boolean> => {
+  const body = await raceSignalAbort(() => response.json(), signal).catch((err) => {
+    if ((err instanceof DOMException || err instanceof Error) && err.name === 'AbortError') throw err;
+    return null;
+  }) as { error?: { code?: unknown } } | null;
+  return Boolean(body && typeof body === 'object' && body.error?.code === 'DAEMON_STARTING');
+};
+
 const cloneHealth = (r: PiRuntimeHealthResult): PiRuntimeHealthResult => ({ ...r, capabilities: [...r.capabilities] });
 
 export const fetchPiRuntimeHealth = async (
@@ -312,12 +320,18 @@ export const fetchPiRuntimeHealth = async (
           status: response.status,
           code: response.status === 401 || response.status === 403 ? 'auth' : 'http-error',
         });
+        // The server answers 503 DAEMON_STARTING at once while its daemon's
+        // first start is in flight. Only that code is read from the body;
+        // every other failure keeps reporting as unavailable.
+        const starting = response.status === 503 && await isDaemonStartingBody(response, controller.signal);
         return {
           state: 'unavailable',
           protocolVersion: PI_PUBLIC_PROTOCOL_VERSION,
           capabilities: [],
           error: {
-            code: response.status === 401 || response.status === 403 ? 'DAEMON_AUTH_FAILED' : 'DAEMON_UNAVAILABLE',
+            code: response.status === 401 || response.status === 403
+              ? 'DAEMON_AUTH_FAILED'
+              : starting ? 'DAEMON_STARTING' : 'DAEMON_UNAVAILABLE',
           },
         };
       }
