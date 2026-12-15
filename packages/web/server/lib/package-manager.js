@@ -215,9 +215,10 @@ function getUniquePaths(paths) {
   return result;
 }
 
-// cmd.exe expands %VAR% and treats quotes specially even inside a quoted
+// cmd.exe expands %VAR% (and !VAR! when the registry turns delayed expansion
+// on, which /d does not undo) and treats quotes specially even inside a quoted
 // token, so a probe argument carrying one of these is refused, not escaped.
-const WINDOWS_UNSAFE_PROBE_ARG = /["%\r\n\0]/;
+const WINDOWS_UNSAFE_PROBE_ARG = /["%!\r\n\0]/;
 
 // Shapes a package-manager probe for spawn/spawnSync. On Windows, npm, pnpm,
 // and Yarn are .cmd shims: Node cannot resolve them without a shell and

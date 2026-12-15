@@ -901,6 +901,7 @@ describe('package-manager probes on Windows', () => {
     expect(getPackageManagerProbeSpawn('C:\\Users\\a b\\.bun\\bin\\bun.exe', ['--version'], { windowsHide: true }))
       .toEqual({ command: 'C:\\Users\\a b\\.bun\\bin\\bun.exe', args: ['--version'], options: { windowsHide: true } });
     expect(getPackageManagerProbeSpawn('npm', ['%PATH%'])).toBeNull();
+    expect(getPackageManagerProbeSpawn('npm', ['!PATH!'])).toBeNull();
     expect(getPackageManagerProbeSpawn('np"m', ['--version'])).toBeNull();
   });
 
