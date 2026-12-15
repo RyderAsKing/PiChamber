@@ -874,6 +874,9 @@ describe('ui auth local CLI token', () => {
       expect(await passes(auth, cliRequest(token, { headers: { 'x-forwarded-for': '100.64.0.7' } }))).toBe(false);
       expect(await passes(auth, cliRequest(token, { headers: { 'tailscale-user-login': 'someone@example.com' } }))).toBe(false);
       expect(await passes(auth, cliRequest(token, { headers: { 'cf-connecting-ip': '203.0.113.9' } }))).toBe(false);
+      for (const header of ['x-forwarded-proto', 'x-forwarded-port', 'x-real-ip', 'via', 'x-pichamber-relay-connection']) {
+        expect(await passes(auth, cliRequest(token, { headers: { [header]: 'x' } })), header).toBe(false);
+      }
       expect(await passes(auth, cliRequest(token, { host: 'box.tailnet.ts.net' }))).toBe(false);
       // Wrong token from loopback.
       expect(await passes(auth, cliRequest(`${token}x`))).toBe(false);

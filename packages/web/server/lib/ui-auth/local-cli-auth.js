@@ -12,6 +12,12 @@ import crypto from 'crypto';
 // - no proxy forwarding header is present. Tailscale Serve/Funnel and tunnel
 //   connectors reach the server over loopback, so the socket address alone
 //   does not prove the request started on this machine.
+//
+// The token is what protects the server: 256 random bits, readable only by
+// the account that owns the run file. The locality check is defence in depth
+// against a leaked token, not proof of origin. A local reverse proxy that
+// rewrites Host to loopback and adds no header (nginx `proxy_pass` defaults)
+// passes it.
 export const CLI_TOKEN_ENV = 'PICHAMBER_CLI_TOKEN';
 
 const CLI_TOKEN_PREFIX = 'oc_cli_';
@@ -19,11 +25,15 @@ const FORWARDING_HEADERS = [
   'forwarded',
   'x-forwarded-for',
   'x-forwarded-host',
+  'x-forwarded-proto',
+  'x-forwarded-port',
   'x-real-ip',
+  'via',
   'cf-connecting-ip',
   'true-client-ip',
   'tailscale-user-login',
   'tailscale-funnel-request',
+  'x-pichamber-relay-connection',
 ];
 
 export const createCliToken = () => `${CLI_TOKEN_PREFIX}${crypto.randomBytes(32).toString('base64url')}`;
