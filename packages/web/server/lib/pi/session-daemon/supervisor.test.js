@@ -87,6 +87,70 @@ describe('Pi session daemon supervisor', () => {
     });
   }, 20_000);
 
+  it('answers a non-waiting health probe with DAEMON_STARTING during the first start, then ready', async () => {
+    const root = await makeFixtureRoot();
+    const cwd = join(root, 'project');
+    const agentDir = join(root, 'agent');
+    await Promise.all([mkdir(cwd), mkdir(agentDir)]);
+    const env = {
+      ...process.env,
+      PI_OFFLINE: '1',
+      PICHAMBER_DATA_DIR: join(root, 'data'),
+      PICHAMBER_PI_AGENT_DIR: agentDir,
+      XDG_RUNTIME_DIR: join(root, 'runtime'),
+    };
+
+    supervisor = createPiSessionDaemonSupervisor({ env, cwd });
+    let startSettled = false;
+    const starting = supervisor.start().finally(() => { startSettled = true; });
+    const startedAt = Date.now();
+    await expect(supervisor.health({ waitForStart: false })).resolves.toEqual({
+      state: 'unavailable',
+      protocolVersion: 1,
+      error: { code: 'DAEMON_STARTING' },
+    });
+    // It answered without joining the start.
+    expect(startSettled).toBe(false);
+    expect(Date.now() - startedAt).toBeLessThan(1_000);
+
+    await expect(starting).resolves.toMatchObject({ state: 'ready' });
+    await expect(supervisor.health({ waitForStart: false })).resolves.toMatchObject({
+      state: 'ready',
+      streamEpoch: expect.stringMatching(/^[0-9a-f]{32}$/),
+    });
+  }, 20_000);
+
+  it('reports a failed first start to a non-waiting health probe instead of DAEMON_STARTING', async () => {
+    const root = await makeFixtureRoot();
+    const cwd = join(root, 'project');
+    const agentDir = join(root, 'agent');
+    await Promise.all([mkdir(cwd), mkdir(agentDir)]);
+    const sessionDirectory = getPiSessionDirectory({ cwd, agentDir });
+    await mkdir(sessionDirectory, { recursive: true });
+    await writeFile(join(sessionDirectory, 'corrupt.jsonl'), '{"type":"session"}\nnot-json\n');
+    const env = {
+      ...process.env,
+      PI_OFFLINE: '1',
+      PICHAMBER_DATA_DIR: join(root, 'data'),
+      PICHAMBER_PI_AGENT_DIR: agentDir,
+      XDG_RUNTIME_DIR: join(root, 'runtime'),
+    };
+
+    supervisor = createPiSessionDaemonSupervisor({ env, cwd });
+    const starting = supervisor.start();
+    await expect(supervisor.health({ waitForStart: false })).resolves.toMatchObject({
+      state: 'unavailable',
+      error: { code: 'DAEMON_STARTING' },
+    });
+    await expect(starting).rejects.toMatchObject({ code: 'MALFORMED_SESSION_JSONL' });
+    // A failed start is not "starting" any more: the probe waits for the
+    // next start attempt and surfaces its failure as before.
+    await expect(supervisor.health({ waitForStart: false })).resolves.toMatchObject({
+      state: 'unavailable',
+      error: { code: 'MALFORMED_SESSION_JSONL' },
+    });
+  }, 30_000);
+
   it('starts, reuses, health-checks, and stops a private daemon without exposing its credential', async () => {
     const root = await makeFixtureRoot();
     const cwd = join(root, 'project');
