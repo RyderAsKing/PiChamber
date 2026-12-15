@@ -104,4 +104,36 @@ describe('fetchPiRuntimeHealth deadline enforcement', () => {
     expect(result.streamEpoch).toBe('epoch-123');
     expect(result.capabilities).toContain('events.streamEpoch');
   });
+
+  test('a 503 DAEMON_STARTING answer keeps its code', async () => {
+    fetchHandler = async () => new Response(
+      JSON.stringify({ state: 'unavailable', protocolVersion: 1, error: { code: 'DAEMON_STARTING' } }),
+      { status: 503, headers: { 'Content-Type': 'application/json' } },
+    );
+
+    const result = await fetchPiRuntimeHealth(undefined, undefined, { fresh: true, timeoutMs: 1000 });
+
+    expect(result.state).toBe('unavailable');
+    expect(result.error?.code).toBe('DAEMON_STARTING');
+  });
+
+  test('any other 503 answer still reports DAEMON_UNAVAILABLE', async () => {
+    fetchHandler = async () => new Response(
+      JSON.stringify({ state: 'unavailable', protocolVersion: 1, error: { code: 'DAEMON_START_TIMEOUT' } }),
+      { status: 503, headers: { 'Content-Type': 'application/json' } },
+    );
+    const failed = await fetchPiRuntimeHealth(undefined, undefined, { fresh: true, timeoutMs: 1000 });
+    expect(failed.error?.code).toBe('DAEMON_UNAVAILABLE');
+
+    fetchHandler = async () => new Response('not json', { status: 503 });
+    const malformed = await fetchPiRuntimeHealth(undefined, undefined, { fresh: true, timeoutMs: 1000 });
+    expect(malformed.error?.code).toBe('DAEMON_UNAVAILABLE');
+
+    fetchHandler = async () => new Response(
+      JSON.stringify({ error: { code: 'DAEMON_STARTING' } }),
+      { status: 502 },
+    );
+    const otherStatus = await fetchPiRuntimeHealth(undefined, undefined, { fresh: true, timeoutMs: 1000 });
+    expect(otherStatus.error?.code).toBe('DAEMON_UNAVAILABLE');
+  });
 });

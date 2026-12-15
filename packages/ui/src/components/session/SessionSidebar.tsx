@@ -51,6 +51,7 @@ import { useAuthoritativeSessionCleanup } from './sidebar/hooks/useAuthoritative
 import { createSessionOwnershipIndex } from './sidebar/sessionOwnership';
 import { SessionGroupSection } from './sidebar/SessionGroupSection';
 import { SidebarHeader } from './sidebar/SidebarHeader';
+import { SidebarConnectionBanner } from './sidebar/SidebarConnectionBanner';
 import { SidebarNav } from './sidebar/SidebarNav';
 import { SidebarSpacesBar } from './sidebar/SidebarSpacesBar';
 import { SidebarFooter } from './sidebar/SidebarFooter';
@@ -307,6 +308,7 @@ const SessionSidebarComponent: React.FC<SessionSidebarProps> = ({
 
   const { git } = useRuntimeAPIs();
   const piConnection = usePiSessionSnapshot((state) => state.connection, undefined, 'chrome');
+  const piDaemonStarting = usePiSessionSnapshot((state) => state.error?.code === 'DAEMON_STARTING', undefined, 'chrome');
   const catalogReady = usePiSessionSnapshot((state) => {
     for (const status of state.catalog.listStatusByDirectory.values()) {
       if (status === 'ready') return true;
@@ -1436,14 +1438,7 @@ const SessionSidebarComponent: React.FC<SessionSidebarProps> = ({
         folderFilter={headerFolderFilter}
       />
 
-      {piConnection === 'error' || piConnection === 'unavailable' ? (
-        <div
-          role="alert"
-          className="mx-2 mb-2 rounded border border-[var(--status-error-border)] bg-[var(--status-error-background)] p-2 text-xs text-foreground"
-        >
-          {"Unable to reach server"}
-        </div>
-      ) : null}
+      <SidebarConnectionBanner connection={piConnection} daemonStarting={piDaemonStarting} />
 
       {!hideDirectoryControls && projectSections.length > 0 && sidebarViewMode === 'workspace' ? (
         <SidebarSpacesBar

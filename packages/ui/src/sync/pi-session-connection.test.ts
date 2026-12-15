@@ -1151,6 +1151,88 @@ describe('PiSessionStore runtime-scoped sessions', () => {
     }
   });
 
+  test('a daemon still starting at boot is recoverable and recovers once the held stream opens', async () => {
+    const originalFetch = globalThis.fetch;
+    const encoder = new TextEncoder();
+    const held: { open?: () => void } = {};
+    // The server holds the event stream until its daemon is ready.
+    globalThis.fetch = (async () => new Response(new ReadableStream({
+      start(controller) {
+        held.open = () => {
+          controller.enqueue(encoder.encode('event: heartbeat\ndata: {}\n\n'));
+          controller.close();
+        };
+      },
+    }), { status: 200, headers: { 'content-type': 'text/event-stream' } })) as typeof fetch;
+    let daemonReady = false;
+    const stubs = stubDaemons({
+      listProjects: async () => ({ projects: [] }),
+      health: async () => (daemonReady
+        ? { state: 'ready', protocolVersion: 1, capabilities: [] }
+        : { state: 'unavailable', protocolVersion: 1, error: { code: 'DAEMON_STARTING' } }),
+    });
+    const store = new PiSessionStore();
+    const internal = asInternal(store);
+
+    try {
+      await store.connectWithoutProject();
+      expect(store.getState().connection).toBe('error');
+      expect(store.getState().error?.code).toBe('DAEMON_STARTING');
+      // Recoverable: a background recovery stream is waiting on the server.
+      expect(internal.stream).not.toBeNull();
+
+      await tickMicrotasks(16);
+      expect(store.getState().error?.code).toBe('DAEMON_STARTING');
+
+      daemonReady = true;
+      held.open?.();
+      await tickMicrotasks(32);
+      expect(store.getState().connection).toBe('ready');
+      expect(store.getState().error).toBeNull();
+    } finally {
+      globalThis.fetch = originalFetch;
+      stubs.restore();
+      store.dispose();
+    }
+  });
+
+  test('a failed daemon start replaces DAEMON_STARTING when the held stream closes', async () => {
+    const originalFetch = globalThis.fetch;
+    const held: { close?: () => void } = {};
+    // The daemon start fails: the server ends the held stream without data.
+    globalThis.fetch = (async () => new Response(new ReadableStream({
+      start(controller) {
+        held.close = () => controller.close();
+      },
+    }), { status: 200, headers: { 'content-type': 'text/event-stream' } })) as typeof fetch;
+    let startFailed = false;
+    const stubs = stubDaemons({
+      listProjects: async () => ({ projects: [] }),
+      health: async () => ({
+        state: 'unavailable',
+        protocolVersion: 1,
+        error: { code: startFailed ? 'DAEMON_UNAVAILABLE' : 'DAEMON_STARTING' },
+      }),
+    });
+    const store = new PiSessionStore();
+
+    try {
+      await store.connectWithoutProject();
+      expect(store.getState().error?.code).toBe('DAEMON_STARTING');
+      await tickMicrotasks(16);
+
+      startFailed = true;
+      held.close?.();
+      await tickMicrotasks(32);
+      expect(store.getState().connection).toBe('error');
+      expect(store.getState().error?.code).toBe('DAEMON_UNAVAILABLE');
+    } finally {
+      globalThis.fetch = originalFetch;
+      stubs.restore();
+      store.dispose();
+    }
+  });
+
   test('a failed reconnect keeps the stream retry loop alive and clears the error when it reconnects', async () => {
     const originalFetch = globalThis.fetch;
     let disposed = false;
