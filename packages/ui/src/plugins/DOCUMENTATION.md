@@ -214,7 +214,11 @@ before anything is sent.
   it while a draft is open and no session is; a module-level watcher on the
   session UI store discards it when the draft closes, changes, or moves to
   another folder. Drafts for a worktree or branch still to create, or that
-  fork a session, start none. `useDraftComposerControls(draftId)` gives what
+  fork a session, start none. A draft with no folder of its own starts in
+  the folder the session store is focused on, else at `~` ("Don't work in a
+  folder", the target the composer shows with no folder focused);
+  `sync/draft-default-directory.ts` owns that fallback, and the draft's
+  first send creates its session in the same folder. `useDraftComposerControls(draftId)` gives what
   the composer draws: the draft session's controls once reported (kept while
   it restarts), else the remembered ones.
 - `rememberedControls.ts` keeps each folder's last controls in localStorage
