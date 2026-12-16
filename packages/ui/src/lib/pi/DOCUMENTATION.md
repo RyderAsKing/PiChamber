@@ -89,6 +89,30 @@ HTTP 409 `SESSION_IN_USE` and `reason: 'SESSION_SWITCHING'`
 store does not treat it as a session held by another instance (no load
 failure, no composer lock), and `describeSandboxSendError` gives its text.
 
+Regenerating a session's title (`piClient.generateSessionTitle`, the button
+beside the header title) fails two different ways and the caller must tell
+them apart: HTTP 409 `SMALL_MODEL_UNCONFIGURED` is the user's own missing
+setting and names it, anything else is a generation failure. `titleGenerationFailureCause`
+in `useRegenerateSessionTitle.ts` is that distinction. Either way the request
+never reports a title of its own — the new name arrives through
+`session.updated` like any rename — and a failure leaves the current title
+untouched. The same small-model calls answer HTTP 503 `SMALL_MODEL_UNAVAILABLE`
+or `SMALL_MODEL_TIMEOUT` when the model could not be reached.
+
+A title can also be written without anyone asking here: a new chat's first
+prompt generates one on its own when the setting is on, and that run is only
+visible to the daemon. `session.title` (`{ generating: boolean }`) is how it
+reaches the client — published when a generation starts and again when it
+settles, whether the title landed or not, for both the automatic and the
+explicit path. `useSessionTitleGenerating(sessionId)` reads it from the
+catalog and is what makes the header's title control throb for a run it did
+not start; it reads `false` for a session the catalog does not know. The flag
+is event-driven only: a listing carries none, so a list racing a generation
+does not end it, and a `session.snapshot` clears it, which is how a client
+that missed the end while detached stops the throbber instead of spinning on a
+stale `true`. Connecting during a run shows the title already held until the
+new one arrives, because the start was never seen.
+
 ## Project sandboxes
 
 `piClient.getSandboxProfile()`, `saveSandboxProfile(content)` and `resetSandboxProfile()`

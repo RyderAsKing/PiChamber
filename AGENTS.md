@@ -193,7 +193,9 @@ desktop only); `command-palette` (opened with Ctrl+P, desktop only);
 session with a select() dialog whose title packs a whole permission request;
 the dialog stays open, so later captures reuse it instead of sending again);
 `settings-extension-interface` (Sessions settings at Extension interface,
-with its info text showing, desktop only); `extension-surface` (the demo
+with its info text showing, desktop only); `settings-auto-titles` (Sessions
+settings at the Generate session titles switch, desktop only);
+`extension-surface` (the demo
 extension answers `!git push` with a ctx.ui.custom() permission prompt in the
 composer's place on a terminal screen in Pi's theme colours, focus on it; on
 mobile with its key bar); `extension-surface-unfocused`

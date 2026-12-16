@@ -305,6 +305,15 @@ export const DefaultsSettings: React.FC = () => {
           </Select>
         </SettingsFieldRow>
 
+        <SettingsCheckboxRow
+          settingsItem="sessions.auto-generate-titles"
+          checked={pichamber?.autoGenerateTitles === true}
+          onChange={(checked) => { void persist({ autoGenerateTitles: checked }); }}
+          label="Generate session titles"
+          ariaLabel="Generate session titles"
+          info="Names a new session with the small model from your first message, and saves that name. Otherwise a session is named from the first line of your first message. Either way you can rename it, and the button beside the title writes a new name from the newest message."
+        />
+
         <SettingsInset className={SETTINGS_OPTION_STACK_CLASS}>
           <SettingsCheckboxRow
             settingsItem="sessions.deletion-dialog"

@@ -78,6 +78,7 @@ import {
   MOBILE_HEADER_ICON_BUTTON_CLASS,
 } from './header/HeaderIconActionButton';
 import { DesktopGitHubControl } from './header/DesktopGitHubControl';
+import { RegenerateSessionTitleButton } from './header/RegenerateSessionTitleButton';
 import { DesktopServicesMenu } from './header/DesktopServicesMenu';
 import { BackgroundTasksMenu } from '@/components/worktree/BackgroundTasksMenu';
 import { HeaderRetentionDialog } from './header/HeaderRetentionDialog';
@@ -1218,7 +1219,15 @@ export const Header: React.FC<HeaderProps> = ({
                   <span className="min-w-0 truncate typography-ui-label font-normal leading-tight text-foreground">
                     {isNewSessionDraftOpen ? "New session" : currentSessionTitle}
                   </span>
-                  {currentSessionId && !isNewSessionDraftOpen ? <SessionSandboxMark sessionId={currentSessionId} /> : null}
+                  {currentSessionId && !isNewSessionDraftOpen ? (
+                    <>
+                      <RegenerateSessionTitleButton
+                        sessionId={currentSessionId}
+                        {...(sessionDirectory ? { directory: sessionDirectory } : {})}
+                      />
+                      <SessionSandboxMark sessionId={currentSessionId} />
+                    </>
+                  ) : null}
                 </>
               )}
               {showHeaderMetaRow ? (

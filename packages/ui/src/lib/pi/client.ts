@@ -67,6 +67,8 @@ import {
   type PiForkInput,
   type PiCloneInput,
   type PiRenameInput,
+  type PiGenerateTitleInput,
+  type PiGenerateTitleResponse,
   type PiDeleteInput,
   type PiArchiveInput,
   type PiSessionShelfEntry,
@@ -144,6 +146,12 @@ interface JsonRequestInit<TBody> {
  * minutes, so the page waits a little longer than that.
  */
 const PACKAGE_WRITE_TIMEOUT_MS = 11 * 60 * 1000;
+
+/**
+ * A title is one short small-model round trip, which the server allows 45 s.
+ * The page waits a little longer than that.
+ */
+const TITLE_GENERATION_REQUEST_TIMEOUT_MS = 50_000;
 
 const jsonRequest = async <TBody, TResponse>(
   path: string,
@@ -617,6 +625,27 @@ export class PiService {
       {
         method: 'PATCH',
         body: { sessionId: input.sessionId, title: input.title },
+        ...(scope?.runtimeKey ? { runtimeKey: scope.runtimeKey } : {}),
+      },
+    );
+  }
+
+  /**
+   * Rewrite a session's title from its newest user prompt with the small
+   * model. The server persists it and publishes `session.updated`, so this
+   * call only reports the new title. It replaces the current title.
+   */
+  async generateSessionTitle(
+    input: PiGenerateTitleInput,
+    scope?: PiClientScope,
+  ): Promise<PiGenerateTitleResponse> {
+    assertRuntimeUnchanged(scope);
+    return jsonRequest<undefined, PiGenerateTitleResponse>(
+      `/api/pi/sessions/${encodeURIComponent(input.sessionId)}/generate-title`,
+      {
+        method: 'POST',
+        timeoutMs: TITLE_GENERATION_REQUEST_TIMEOUT_MS,
+        ...(input.directory ? { query: { directory: input.directory } } : {}),
         ...(scope?.runtimeKey ? { runtimeKey: scope.runtimeKey } : {}),
       },
     );

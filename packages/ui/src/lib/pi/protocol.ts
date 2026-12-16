@@ -588,6 +588,17 @@ export interface PiRenameInput {
   title: string;
 }
 
+export interface PiGenerateTitleInput {
+  sessionId: PiSessionId;
+  /** The session's own folder; omitted means the connected server decides. */
+  directory?: string;
+}
+
+/** The title a regeneration wrote and persisted. */
+export interface PiGenerateTitleResponse {
+  title: string;
+}
+
 export interface PiDeleteInput {
   sessionId: PiSessionId;
   /** When true, do not throw on missing sessions. */
@@ -877,6 +888,8 @@ export interface PiSettingsSnapshot {
     defaultRetryLimit?: number;
     /** How extensions draw their UI; unset means `terminal`. */
     extensionUi?: PiExtensionUiMode;
+    /** Whether a session's first prompt is titled by the small model. */
+    autoGenerateTitles?: boolean;
   };
 }
 
@@ -928,6 +941,8 @@ export interface PiChamberDefaultsUpdateInput {
   walkthroughModel?: PiModelRef | null;
   defaultRetryLimit?: number | null;
   extensionUi?: PiExtensionUiMode | null;
+  /** Write a title for a session's first prompt with the small model. */
+  autoGenerateTitles?: boolean | null;
 }
 
 // ---------------------------------------------------------------------------
@@ -1047,6 +1062,7 @@ export type PiEventName =
   | 'session.lifecycle'
   | 'session.deleted'
   | 'session.updated'
+  | 'session.title'
   | 'session.tree.updated'
   | 'session.input'
   | 'session.bash'
@@ -1139,6 +1155,19 @@ export type PiSessionUpdatedEvent = PiEventEnvelope<
     /** New display title. An empty string means Pi cleared the session
      *  name; clients fall back to the title derived from the first prompt. */
     title: string;
+  }
+>;
+
+/** Whether a title is being written from this session's prompt right now.
+ *  The daemon is the only writer, so this is true from the moment a generation
+ *  starts — automatically on a new chat's first prompt, or on an explicit
+ *  regeneration — until it settles, whether the title landed or not. A client
+ *  that connects while one runs has not seen the start and simply shows the
+ *  title it already has until the new one arrives. */
+export type PiSessionTitleEvent = PiEventEnvelope<
+  'session.title',
+  {
+    generating: boolean;
   }
 >;
 
@@ -1926,6 +1955,7 @@ export type PiSessionEvent =
   | PiSessionLifecycleEvent
   | PiSessionDeletedEvent
   | PiSessionUpdatedEvent
+  | PiSessionTitleEvent
   | PiSessionTreeUpdatedEvent
   | PiSessionInputEvent
   | PiSessionBashEvent
@@ -1976,6 +2006,7 @@ export const PI_EVENT_KINDS = [
   'session.lifecycle',
   'session.deleted',
   'session.updated',
+  'session.title',
   'session.tree.updated',
   'session.input',
   'session.bash',

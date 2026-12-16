@@ -85,6 +85,14 @@ const normalizeExtensionUi = (value) => {
   return value;
 };
 
+// Whether a session's first prompt is titled by the small model
+// (title-generation.js). Unset is off; `null` clears the stored value.
+const normalizeAutoGenerateTitles = (value) => {
+  if (value === undefined || value === null) return undefined;
+  if (typeof value !== 'boolean') throw invalidSettings();
+  return value;
+};
+
 const normalize = (value) => {
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw invalidSettings();
   const model = normalizeModel(value.defaultModel);
@@ -101,6 +109,7 @@ const normalize = (value) => {
   }
   const retryLimit = normalizeRetryLimit(value.defaultRetryLimit);
   const extensionUi = normalizeExtensionUi(value.extensionUi);
+  const autoGenerateTitles = normalizeAutoGenerateTitles(value.autoGenerateTitles);
   return {
     version: 1,
     ...(model ? { defaultModel: model } : {}),
@@ -110,6 +119,7 @@ const normalize = (value) => {
     ...(fallbackThinking ? { defaultThinking: fallbackThinking } : {}),
     ...(retryLimit !== undefined ? { defaultRetryLimit: retryLimit } : {}),
     ...(extensionUi !== undefined ? { extensionUi } : {}),
+    ...(autoGenerateTitles !== undefined ? { autoGenerateTitles } : {}),
   };
 };
 
@@ -147,6 +157,7 @@ export const createPiSettingsStore = ({ file = join(resolvePiChamberDataDir(), '
         ...(Object.hasOwn(patch, 'walkthroughModel') ? { walkthroughModel: patch.walkthroughModel } : {}),
         ...(Object.hasOwn(patch, 'defaultRetryLimit') ? { defaultRetryLimit: patch.defaultRetryLimit } : {}),
         ...(Object.hasOwn(patch, 'extensionUi') ? { extensionUi: patch.extensionUi } : {}),
+        ...(Object.hasOwn(patch, 'autoGenerateTitles') ? { autoGenerateTitles: patch.autoGenerateTitles } : {}),
         defaultThinkingByModel: Object.hasOwn(patch, 'defaultThinkingByModel')
           ? mergeThinkingByModel(current.defaultThinkingByModel ?? {}, patch.defaultThinkingByModel)
           : (current.defaultThinkingByModel ?? {}),

@@ -59,6 +59,9 @@ const UNAVAILABLE_CODES = new Set([
   'DAEMON_PROTOCOL_MISMATCH',
   'DAEMON_ENDPOINT_UNVERIFIED',
   'DAEMON_ENDPOINT_UNREADABLE',
+  // The configured small model could not be reached in time or at all.
+  'SMALL_MODEL_TIMEOUT',
+  'SMALL_MODEL_UNAVAILABLE',
   'DAEMON_CREDENTIAL_UNAVAILABLE',
   'DAEMON_LOCK_UNAVAILABLE',
   'DAEMON_LOCK_TIMEOUT',
@@ -95,7 +98,7 @@ const writeDaemonError = (res, error) => {
       ? 404
       : code === 'SESSION_IN_USE' || code === 'OPERATION_PAYLOAD_MISMATCH' || code === 'STALE_STREAM_EPOCH'
         || code === ENGINE_UNSUPPORTED_OPERATION || code === 'CONTROL_UNAVAILABLE' || code === 'COMMAND_UNAVAILABLE'
-        || code === 'PACKAGE_ALREADY_INSTALLED' || code === 'PACKAGE_PINNED'
+        || code === 'PACKAGE_ALREADY_INSTALLED' || code === 'PACKAGE_PINNED' || code === 'SMALL_MODEL_UNCONFIGURED'
         ? 409
         : code === 'OPERATION_EXPIRED'
           ? 410
@@ -752,6 +755,9 @@ const isNpmPackageName = (value) => typeof value === 'string' && value.length > 
 const PACKAGE_VERSION_PATTERN = /^[0-9A-Za-z.+-]{1,64}$/;
 // npm install / update can take minutes.
 const PACKAGE_INSTALL_TIMEOUT_MS = 10 * 60 * 1000;
+// A title is one short small-model round trip. The daemon's own generation
+// timeout fires first, so this only has to stay above it.
+const TITLE_GENERATION_TIMEOUT_MS = 45 * 1000;
 const EXTENSION_CONFIG_OVERRIDE_STATES = new Set(['inherit', 'load', 'unload']);
 const EXTENSION_CONFIG_GROUPS = new Set(['package', 'auto', 'settings', 'builtin']);
 const EXTENSION_CONFIG_SCOPES = new Set(['user', 'project']);
@@ -1017,6 +1023,11 @@ export const projectEventFrame = (frame) => {
       const title = frame.payload.title.trim();
       if (title.length === 0 || title.length > 256) return null;
       return { ...common, payload: { title } };
+    }
+    case 'session.title': {
+      // Whether a title is being written from this session's prompt right now.
+      if (typeof frame.payload?.generating !== 'boolean') return null;
+      return { ...common, payload: { generating: frame.payload.generating } };
     }
     case 'session.tree.updated': return { ...common, payload: {} };
     case 'session.bash': {
@@ -2461,6 +2472,32 @@ export const registerPiRuntimeRoutes = (app, {
         ...(directory ? { directory } : {}),
       });
       res.status(204).end();
+    } catch (error) {
+      writeDaemonError(res, error);
+    }
+  });
+
+  // Rewrite a session's title from its newest user prompt. The daemon reads
+  // that prompt, generates, persists, and publishes `session.updated`; this
+  // only routes it and reports the result.
+  app.post('/api/pi/sessions/:sessionId/generate-title', async (req, res) => {
+    const sessionId = req.params.sessionId;
+    const directory = typeof req.body?.directory === 'string' && req.body.directory.length > 0
+      ? req.body.directory
+      : (typeof req.query?.directory === 'string' && req.query.directory.length > 0 ? req.query.directory : undefined);
+    if (typeof sessionId !== 'string' || sessionId.length === 0) {
+      res.status(400).json({ error: { code: 'INVALID_ARGUMENT' } });
+      return;
+    }
+
+    try {
+      const result = await daemonFor(await sessionDaemonDirectory(res, sandboxManager, sessionId, directory))
+        .request('sessions.generateTitle', { sessionId, ...(directory ? { directory } : {}) }, {
+          timeoutMs: TITLE_GENERATION_TIMEOUT_MS,
+        });
+      const title = typeof result?.title === 'string' ? result.title : '';
+      if (!title) throw protocolMismatch();
+      res.json({ title });
     } catch (error) {
       writeDaemonError(res, error);
     }

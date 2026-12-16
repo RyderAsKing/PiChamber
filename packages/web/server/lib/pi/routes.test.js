@@ -45,6 +45,25 @@ describe('Pi runtime route', () => {
     expect(projectEventFrame(frame({ url: 'http://x.test', attributed: false, createdAt: 1 }))).toBeNull();
   });
 
+  it('projects title-generation announcements and drops malformed ones', () => {
+    const frame = (payload) => ({ protocolVersion: 1, kind: 'event', event: 'session.title', sequence: 4, payload: { sessionId: 's-1', directory: '/workspace', ...payload } });
+    expect(projectEventFrame(frame({ generating: true }))).toEqual({
+      protocolVersion: 1,
+      kind: 'event',
+      name: 'session.title',
+      sequence: 4,
+      sessionId: 's-1',
+      directory: '/workspace',
+      payload: { generating: true },
+    });
+    expect(projectEventFrame(frame({ generating: false })).payload).toEqual({ generating: false });
+    // A non-boolean, a missing flag, and a string that looks like one are all
+    // dropped rather than projected as a guess.
+    expect(projectEventFrame(frame({ generating: 'yes' }))).toBeNull();
+    expect(projectEventFrame(frame({}))).toBeNull();
+    expect(projectEventFrame(frame({ generating: 1 }))).toBeNull();
+  });
+
   it('projects archive changes and drops malformed ones', () => {
     const frame = (payload) => ({ protocolVersion: 1, kind: 'event', event: 'session.archive', sequence: 3, payload: { sessionId: 's-1', directory: '/workspace', ...payload } });
     expect(projectEventFrame(frame({ archived: true }))).toEqual({

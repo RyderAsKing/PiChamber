@@ -84,6 +84,17 @@ export function useSessionPendingInput(sessionID: string): PiPendingInputSummary
   return byId.get(sessionID)?.pendingInput;
 }
 /**
+ * Whether the daemon is writing this session's title from its prompt right
+ * now — automatically on a new chat's first prompt, or on an explicit
+ * regeneration. `false` for a session the catalog does not know, so a caller
+ * renders no throbber rather than guessing.
+ */
+export function useSessionTitleGenerating(sessionID: string): boolean {
+  const byId = usePiSessionSnapshot((state) => state.catalog.byId, undefined, TOPIC_CATALOG);
+  if (!sessionID) return false;
+  return byId.get(sessionID)?.titleGenerating === true;
+}
+/**
  * Sandbox label for one session (#242): whether a sandbox daemon runs it
  * now, and any switch waiting for its turn to end. From the server's
  * session rows; a session the catalog does not know reads as unsandboxed.
