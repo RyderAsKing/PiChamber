@@ -57,8 +57,10 @@ function writeInstanceOptions(instanceFilePath, options, onNotice) {
       port: options.port,
       host: typeof options.host === 'string' && options.host.length > 0 ? options.host : undefined,
       launchMode: options.launchMode === 'foreground' ? 'foreground' : 'daemon',
-      uiPassword: typeof options.uiPassword === 'string' ? options.uiPassword : undefined,
-      hasUiPassword: typeof options.uiPassword === 'string',
+      // Never the plain-text password: see cli-instance-auth.js.
+      hasUiPassword: typeof options.uiPasswordVerifier === 'string' && options.uiPasswordVerifier.length > 0,
+      ...(typeof options.uiPasswordVerifier === 'string' && options.uiPasswordVerifier.length > 0 ? { uiPasswordVerifier: options.uiPasswordVerifier } : {}),
+      ...(typeof options.cliToken === 'string' && options.cliToken.length > 0 ? { cliToken: options.cliToken } : {}),
       apiOnly: options.apiOnly === true,
       ...(typeof options.publicUrl === 'string' && options.publicUrl.length > 0 ? { publicUrl: options.publicUrl } : {}),
       ...(typeof options.profileKey === 'string' && options.profileKey.length > 0 ? { profileKey: options.profileKey } : {}),

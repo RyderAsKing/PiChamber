@@ -146,8 +146,8 @@ function generateUiPassword(length = 16) {
 // Resolves the effective UI password for a serve: a configured password wins;
 // an explicit `--ui-password` flag without a value gets a freshly generated
 // password so daemon/foreground serves never silently drop the requested
-// protection. The caller must surface `generated` passwords to the user once
-// and persist them in the instance state file the server-side reads.
+// protection. The caller must surface `generated` passwords to the user once;
+// the instance run file keeps only a verifier (cli-instance-auth.js).
 function resolveServeUiPassword({ uiPassword, explicitUiPassword }) {
   if (hasUiPasswordConfigured(uiPassword)) {
     return { password: uiPassword, generated: false };
@@ -159,10 +159,11 @@ function resolveServeUiPassword({ uiPassword, explicitUiPassword }) {
 }
 
 // A public URL counts as exposure too: a reverse proxy publishes the server
-// to other devices even while it binds to loopback.
-function assertAuthenticatedNetworkExposure({ host, uiPassword, publicUrl = null }) {
+// to other devices even while it binds to loopback. `uiPasswordConfigured`
+// covers a relaunch that carries a password verifier instead of the password.
+function assertAuthenticatedNetworkExposure({ host, uiPassword, uiPasswordConfigured = false, publicUrl = null }) {
   const bindHost = resolveConfiguredBindHost(host);
-  if (hasUiPasswordConfigured(uiPassword)) {
+  if (uiPasswordConfigured === true || hasUiPasswordConfigured(uiPassword)) {
     return;
   }
   if (isUnsafeUnauthenticatedLanAllowed(process.env)) {

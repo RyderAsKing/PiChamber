@@ -2,6 +2,7 @@ import { EXIT_CODE, TunnelCliError } from './cli-errors.js';
 import { requestServerShutdown } from './cli-http.js';
 import { isPortAvailable } from './cli-ports.js';
 import { assertAuthenticatedNetworkExposure, resolvePublicUrlOption } from './cli-network.js';
+import { hasRelaunchUiAuth, resolveRelaunchUiAuth } from './cli-instance-auth.js';
 import {
   discoverLifecycleInstances,
   discoverUnconfirmedRegistryInstanceOnPort,
@@ -338,11 +339,18 @@ async function restartCommand(options, serveCommand) {
       const restartPublicUrl = isForeground
         ? null
         : (options.publicUrl || storedOptions.publicUrl || resolvePublicUrlOption({}, process.env));
-      const restartUiPassword = options.explicitUiPassword ? options.uiPassword : (storedOptions.uiPassword || options.uiPassword);
+      // The run file keeps a password verifier, not the password. Resolved
+      // before the stop: a protected instance with no verifier fails closed
+      // instead of coming back without a password.
+      const restartUiAuth = isForeground ? {} : resolveRelaunchUiAuth(storedOptions, options, { port: instance.port });
       // The same exposure rule serve applies, checked before the stop so a
       // public URL without a UI password cannot leave the server down.
       if (!isForeground) {
-        assertAuthenticatedNetworkExposure({ host: instanceHost, uiPassword: restartUiPassword, publicUrl: restartPublicUrl });
+        assertAuthenticatedNetworkExposure({
+          host: instanceHost,
+          uiPasswordConfigured: hasRelaunchUiAuth(restartUiAuth),
+          publicUrl: restartPublicUrl,
+        });
       }
 
       const restartSpin = showOutput ? createSpinner(options) : null;
@@ -378,7 +386,8 @@ async function restartCommand(options, serveCommand) {
           port: restartPort,
           host: instanceHost,
           explicitPort: true,
-          uiPassword: restartUiPassword,
+          uiPassword: restartUiAuth.uiPassword,
+          ...(restartUiAuth.uiPasswordVerifier ? { uiPasswordVerifier: restartUiAuth.uiPasswordVerifier } : {}),
           apiOnly: storedOptions.apiOnly === true || options.apiOnly === true,
           ...(restartPublicUrl ? { publicUrl: restartPublicUrl } : {}),
           suppressStartupSummary: true,
