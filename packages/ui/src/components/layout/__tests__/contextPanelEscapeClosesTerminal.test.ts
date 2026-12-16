@@ -25,7 +25,7 @@ describe('issue #2644: Escape in terminal must not close the context panel', () 
   test('the capture handler skips closing when the event target is inside the terminal', () => {
     const start = contextPanelSource.indexOf('const handlePanelKeyDownCapture = React.useCallback(');
     expect(start).toBeGreaterThan(-1);
-    const end = contextPanelSource.indexOf('}, [handleClose]);', start);
+    const end = contextPanelSource.indexOf('}, [fileEditorKeymap, handleClose]);', start);
     expect(end).toBeGreaterThan(start);
     const handler = contextPanelSource.slice(start, end);
 
@@ -49,10 +49,11 @@ describe('issue #2644: Escape in terminal must not close the context panel', () 
   });
 
   test('mobile drawer keeps its terminal Escape exception', () => {
-    const handlerStart = mobileWorkspaceDrawerSource.indexOf("if (event.key === 'Escape'");
+    const handlerStart = mobileWorkspaceDrawerSource.indexOf('const handleKeyDown = (event: KeyboardEvent) => {');
     expect(handlerStart).toBeGreaterThan(-1);
-    const handler = mobileWorkspaceDrawerSource.slice(handlerStart, handlerStart + 200);
-    expect(handler).toContain("tab !== 'terminal'");
+    const handler = mobileWorkspaceDrawerSource.slice(handlerStart, handlerStart + 800);
+    expect(handler).toContain("if (event.key !== 'Escape') return;");
+    expect(handler).toContain("if (tab === 'terminal') return;");
   });
 });
 

@@ -746,3 +746,177 @@ describe('login rate limit socket bucket (F1)', () => {
     }
   });
 });
+
+describe('ui auth password verifier', () => {
+  const loadVerifierModules = async () => ({
+    verifier: await import('./ui-password-verifier.js'),
+    jwtSecret: await import('./jwt-secret.js'),
+  });
+
+  const login = async (auth, password) => {
+    const res = createResponse();
+    await auth.handleSessionCreate({
+      method: 'POST',
+      headers: {},
+      socket: { remoteAddress: '127.0.0.1' },
+      body: { password },
+    }, res);
+    return res;
+  };
+
+  const readPasskeyBinding = () => JSON.parse(fs.readFileSync(path.join(dataDir, 'ui-passkeys.json'), 'utf8')).passwordBinding;
+
+  it('accepts the password and rejects others when started from a verifier', async () => {
+    const createUiAuth = await loadCreateUiAuth();
+    const { verifier } = await loadVerifierModules();
+    const auth = createUiAuth({ passwordVerifier: verifier.createUiPasswordVerifier('verifier-pass') });
+    try {
+      expect(auth.enabled).toBe(true);
+      const good = await login(auth, 'verifier-pass');
+      expect(good.body?.authenticated).toBe(true);
+      const bad = await login(auth, 'not-the-password');
+      expect(bad.statusCode).toBe(401);
+    } finally {
+      auth.dispose();
+    }
+  });
+
+  it('keeps the passkey binding of a plain-text start when the verifier carries it', async () => {
+    const createUiAuth = await loadCreateUiAuth();
+    const { verifier, jwtSecret } = await loadVerifierModules();
+    const plain = createUiAuth({ password: 'binding-pass' });
+    plain.handlePasskeyStatus({ headers: { host: 'localhost' } }, createResponse());
+    const plainBinding = readPasskeyBinding();
+    plain.dispose();
+
+    const relaunched = createUiAuth({
+      passwordVerifier: verifier.createUiPasswordVerifier('binding-pass', { bindingSecret: jwtSecret.getOrCreateJwtSecret() }),
+    });
+    relaunched.handlePasskeyStatus({ headers: { host: 'localhost' } }, createResponse());
+    expect(readPasskeyBinding()).toBe(plainBinding);
+    relaunched.dispose();
+  });
+
+  it('prefers a plain-text password over a verifier', async () => {
+    const createUiAuth = await loadCreateUiAuth();
+    const { verifier } = await loadVerifierModules();
+    const auth = createUiAuth({ password: 'plain-wins', passwordVerifier: verifier.createUiPasswordVerifier('other-pass') });
+    try {
+      expect((await login(auth, 'plain-wins')).body?.authenticated).toBe(true);
+      expect((await login(auth, 'other-pass')).statusCode).toBe(401);
+    } finally {
+      auth.dispose();
+    }
+  });
+
+  it('refuses to start without UI auth when the verifier is malformed', async () => {
+    const createUiAuth = await loadCreateUiAuth();
+    expect(() => createUiAuth({ passwordVerifier: 'scrypt1$broken' })).toThrow(/not valid/);
+  });
+
+  it('fails closed at startup on a malformed verifier and clears the secrets from the environment', async () => {
+    const { resolveUiAuthStartupCredentials } = await import('./startup-credentials.js');
+    const env = { PICHAMBER_UI_PASSWORD_VERIFIER: 'garbage', PICHAMBER_CLI_TOKEN: 'oc_cli_x' };
+    expect(() => resolveUiAuthStartupCredentials({}, env)).toThrow(/refusing to start without UI authentication/);
+    expect(env).toEqual({});
+
+    const { verifier } = await loadVerifierModules();
+    const value = verifier.createUiPasswordVerifier('env-pass');
+    const okEnv = { PICHAMBER_UI_PASSWORD_VERIFIER: value, PICHAMBER_CLI_TOKEN: 'oc_cli_token' };
+    expect(resolveUiAuthStartupCredentials({}, okEnv)).toEqual({
+      password: null,
+      passwordVerifier: value,
+      cliToken: 'oc_cli_token',
+      uiAuthConfigured: true,
+    });
+    expect(okEnv).toEqual({});
+  });
+});
+
+describe('ui auth local CLI token', () => {
+  const loadCliToken = async () => (await import('./local-cli-auth.js')).createCliToken();
+  const cliRequest = (token, { remoteAddress = '127.0.0.1', localAddress = '127.0.0.1', host = '127.0.0.1:3000', headers = {} } = {}) => ({
+    method: 'GET',
+    path: '/api/pichamber/tailscale/status',
+    headers: { host, authorization: `Bearer ${token}`, ...headers },
+    socket: { remoteAddress, localAddress },
+  });
+  const passes = async (auth, req) => {
+    let called = false;
+    const res = createResponse();
+    await auth.requireAuth(req, res, () => { called = true; });
+    return called;
+  };
+
+  it('authenticates the CLI from loopback without the password', async () => {
+    const createUiAuth = await loadCreateUiAuth();
+    const token = await loadCliToken();
+    const auth = createUiAuth({ password: 'cli-pass', cliToken: token });
+    try {
+      expect(await passes(auth, cliRequest(token))).toBe(true);
+      expect(await passes(auth, cliRequest(token, { remoteAddress: '::1', localAddress: '::1', host: '[::1]:3000' }))).toBe(true);
+      expect(await passes(auth, cliRequest(token, { remoteAddress: '::ffff:127.0.0.1', host: 'localhost:3000' }))).toBe(true);
+      // A server bound to one LAN address, reached from the same machine.
+      expect(await passes(auth, cliRequest(token, { remoteAddress: '192.168.1.5', localAddress: '192.168.1.5', host: '192.168.1.5:3000' }))).toBe(true);
+    } finally {
+      auth.dispose();
+    }
+  });
+
+  it('rejects the CLI token from other machines, proxies, and tunnels', async () => {
+    const createUiAuth = await loadCreateUiAuth();
+    const token = await loadCliToken();
+    const auth = createUiAuth({ password: 'cli-pass', cliToken: token });
+    try {
+      expect(await passes(auth, cliRequest(token, { remoteAddress: '192.168.1.20', localAddress: '192.168.1.5', host: '192.168.1.5:3000' }))).toBe(false);
+      expect(await passes(auth, cliRequest(token, { remoteAddress: '203.0.113.9', localAddress: '10.0.0.2', host: '127.0.0.1:3000' }))).toBe(false);
+      // Tailscale Serve/Funnel and tunnel connectors arrive over loopback.
+      expect(await passes(auth, cliRequest(token, { headers: { 'x-forwarded-for': '100.64.0.7' } }))).toBe(false);
+      expect(await passes(auth, cliRequest(token, { headers: { 'tailscale-user-login': 'someone@example.com' } }))).toBe(false);
+      expect(await passes(auth, cliRequest(token, { headers: { 'cf-connecting-ip': '203.0.113.9' } }))).toBe(false);
+      for (const header of ['x-forwarded-proto', 'x-forwarded-port', 'x-real-ip', 'via', 'x-pichamber-relay-connection']) {
+        expect(await passes(auth, cliRequest(token, { headers: { [header]: 'x' } })), header).toBe(false);
+      }
+      expect(await passes(auth, cliRequest(token, { host: 'box.tailnet.ts.net' }))).toBe(false);
+      // Wrong token from loopback.
+      expect(await passes(auth, cliRequest(`${token}x`))).toBe(false);
+      expect(await passes(auth, cliRequest(await loadCliToken()))).toBe(false);
+    } finally {
+      auth.dispose();
+    }
+  });
+
+  it('does not let the CLI token mint URL tokens usable elsewhere', async () => {
+    const createUiAuth = await loadCreateUiAuth();
+    const token = await loadCliToken();
+    const auth = createUiAuth({ password: 'cli-pass', cliToken: token });
+    try {
+      const mintRes = createResponse();
+      await auth.handleUrlAuthToken(cliRequest(token), mintRes);
+      const urlToken = mintRes.body?.token;
+      expect(typeof urlToken).toBe('string');
+      const wsReq = {
+        method: 'GET',
+        url: `/api/terminal/ws?oc_url_token=${encodeURIComponent(urlToken)}`,
+        path: '/api/terminal/ws',
+        query: { oc_url_token: urlToken },
+        headers: { host: 'box.tailnet.ts.net', upgrade: 'websocket' },
+        socket: { remoteAddress: '203.0.113.9' },
+      };
+      expect(await auth.ensureSessionToken(wsReq, createResponse())).toBeNull();
+    } finally {
+      auth.dispose();
+    }
+  });
+
+  it('ignores the CLI token when none is configured', async () => {
+    const createUiAuth = await loadCreateUiAuth();
+    const token = await loadCliToken();
+    const auth = createUiAuth({ password: 'cli-pass' });
+    try {
+      expect(await passes(auth, cliRequest(token))).toBe(false);
+    } finally {
+      auth.dispose();
+    }
+  });
+});

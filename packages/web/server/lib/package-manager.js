@@ -215,14 +215,45 @@ function getUniquePaths(paths) {
   return result;
 }
 
+// cmd.exe expands %VAR% (and !VAR! when the registry turns delayed expansion
+// on, which /d does not undo) and treats quotes specially even inside a quoted
+// token, so a probe argument carrying one of these is refused, not escaped.
+const WINDOWS_UNSAFE_PROBE_ARG = /["%!\r\n\0]/;
+
+// Shapes a package-manager probe for spawn/spawnSync. On Windows, npm, pnpm,
+// and Yarn are .cmd shims: Node cannot resolve them without a shell and
+// refuses to run a .cmd directly (CVE-2024-27980). Those probes go through
+// `cmd.exe /d /s /c` with every token quoted, so a command path with spaces
+// works. Real .exe binaries (bun.exe) and every POSIX probe spawn directly.
+// Returns null when a token cannot be quoted safely.
+export function getPackageManagerProbeSpawn(command, args, baseOptions = {}) {
+  if (process.platform !== 'win32' || /\.exe$/i.test(command)) {
+    return { command, args, options: baseOptions };
+  }
+  const tokens = [command, ...args];
+  if (tokens.some((token) => typeof token !== 'string' || !token || WINDOWS_UNSAFE_PROBE_ARG.test(token))) {
+    return null;
+  }
+  const line = tokens.map((token) => `"${token}"`).join(' ');
+  return {
+    command: process.env.ComSpec || 'cmd.exe',
+    args: ['/d', '/s', '/c', `"${line}"`],
+    options: { ...baseOptions, windowsVerbatimArguments: true },
+  };
+}
+
 function runSpawnSyncRequest({ command, args, timeout }) {
   try {
-    const result = spawnSync(command, args, {
+    const probe = getPackageManagerProbeSpawn(command, args, {
       encoding: 'utf8',
       stdio: ['ignore', 'pipe', 'pipe'],
       timeout,
       ...getSpawnSyncBaseOptions(),
     });
+    if (!probe) {
+      return { status: 1, stdout: '' };
+    }
+    const result = spawnSync(probe.command, probe.args, probe.options);
 
     if (!result || result.status !== 0) {
       return { status: result?.status ?? 1, stdout: '' };
@@ -248,10 +279,15 @@ function spawnAsyncRequest({ command, args, timeout }) {
     let child;
     try {
       // stderr is ignored so a chatty package manager cannot fill an unread pipe.
-      child = spawn(command, args, {
+      const probe = getPackageManagerProbeSpawn(command, args, {
         stdio: ['ignore', 'pipe', 'ignore'],
         ...getSpawnSyncBaseOptions(),
       });
+      if (!probe) {
+        resolve({ status: 1, stdout: '' });
+        return;
+      }
+      child = spawn(probe.command, probe.args, probe.options);
     } catch {
       resolve({ status: 1, stdout: '' });
       return;
@@ -613,15 +649,19 @@ function* detectPackageManagerDetailsGen() {
   }
 
   const pmNames = ['pnpm', 'yarn', 'bun', 'npm'];
+  let anyPackageManagerRan = false;
   for (const name of pmNames) {
     const candidateCommand = yield* resolvePackageManagerCommandGen(name);
     if (!(yield* isCommandAvailableGen(candidateCommand))) continue;
+    anyPackageManagerRan = true;
     if (yield* isPackageInstalledWithGen(name)) {
       return yield* detectionResultGen(name, 'last-resort-visible-install');
     }
   }
 
-  return yield* detectionResultGen('npm', 'default-fallback');
+  // Not one package manager answered `--version`: report that instead of
+  // implying the install itself is unsupported.
+  return yield* detectionResultGen('npm', anyPackageManagerRan ? 'default-fallback' : 'package-manager-unavailable');
 }
 
 let cachedAsyncDetectionDetails = null;
@@ -884,6 +924,13 @@ export function getUpdateCapability(options = {}) {
       supported: false,
       code: 'INSTALL_OWNERSHIP_MISMATCH',
       error: 'This account cannot update the PiChamber installation used by the server. Run pichamber update as the account that installed PiChamber, or reinstall the global package under the service account and run pichamber startup enable again.',
+    };
+  }
+  if (details?.reason === 'package-manager-unavailable') {
+    return {
+      supported: false,
+      code: 'PACKAGE_MANAGER_UNAVAILABLE',
+      error: 'PiChamber could not run npm, pnpm, Yarn, or Bun to check how it was installed. Make sure the package manager you installed PiChamber with is on PATH for the account running the server, then try again.',
     };
   }
   return {

@@ -28,6 +28,8 @@ let autoLabel: string | null = 'Device A';
 let cfgInitialized = true;
 let cfgConnected = true;
 let cfgPhase: string = 'connected';
+let cfgDisconnectReason: string | null = null;
+let nativeApp = true;
 let cfgProviders: Array<Record<string, unknown>> = [{}];
 let cfgAgents: Array<Record<string, unknown>> = [{}];
 let initCalls = 0;
@@ -41,6 +43,7 @@ const getCfgSnapshot = () => ({
   isInitialized: cfgInitialized,
   isConnected: cfgConnected,
   connectionPhase: cfgPhase,
+  lastDisconnectReason: cfgDisconnectReason,
   providers: cfgProviders,
   agents: cfgAgents,
   loadProviders: async () => {
@@ -273,7 +276,7 @@ mock.module('@/lib/runtime-switch', () => ({
   subscribeRuntimeEndpointWillChange: () => () => undefined,
 }));
 mock.module('@/apps/mobileNativeChrome', () => ({
-  isCapacitorMobileApp: () => true,
+  isCapacitorMobileApp: () => nativeApp,
   useNativeMobileChrome: () => undefined,
   useNativeMobileLifecycle: (onResume: () => void) => {
     capturedOnResume = onResume;
@@ -598,6 +601,8 @@ const resetControls = () => {
   cfgInitialized = true;
   cfgConnected = true;
   cfgPhase = 'connected';
+  cfgDisconnectReason = null;
+  nativeApp = true;
   cfgProviders = [{}];
   cfgAgents = [{}];
   initCalls = 0;
@@ -663,6 +668,12 @@ async function wakeOnline(harness: { dispatchOnline: () => void }) {
     await Promise.resolve();
   });
   await flush();
+}
+
+function visibleText(node: FakeNode): string {
+  return node.childNodes.length > 0
+    ? node.childNodes.map(visibleText).join(' ')
+    : String(node.textContent ?? '');
 }
 
 function lastSyncProp(): boolean | null {
@@ -851,6 +862,44 @@ describe('MobileApp recovery wiring (mounted)', () => {
     await harness.advanceTime(4500);
     expect(buttonMounts).toBeGreaterThan(0);
   });
+
+  // The server answers, but its Pi daemon is on its first start. Native shows
+  // its full-screen error after 4s and the phone browser after 8s; neither may
+  // while that start runs, and both must once it ends without a connection.
+  for (const surface of ['native', 'browser'] as const) {
+    test(`says Pi is starting instead of unreachable during the daemon's first start (${surface})`, async () => {
+      nativeApp = surface === 'native';
+      if (!nativeApp) apiBaseUrl = '';
+      cfgConnected = false;
+      cfgPhase = 'connecting';
+      cfgDisconnectReason = 'daemon_starting';
+
+      const { harness, root } = await mountMobileApp();
+      const rerender = () => act(async () => {
+        root.render(React.createElement(MobileApp, { apis: {} as never }));
+      });
+      expect(visibleText(harness.container)).toContain('Starting Pi…');
+
+      await harness.advanceTime(60_000);
+      expect(visibleText(harness.container)).toContain('Starting Pi…');
+      expect(visibleText(harness.container)).not.toContain('Unable to reach server');
+
+      // The start failed: the splash drops the label, then the error shows.
+      cfgDisconnectReason = 'health_check_unhealthy';
+      await rerender();
+      expect(visibleText(harness.container)).not.toContain('Starting Pi…');
+      expect(visibleText(harness.container)).not.toContain('Unable to reach server');
+      await harness.advanceTime(8_500);
+      expect(visibleText(harness.container)).toContain('Unable to reach server');
+
+      // A connect opens the shell.
+      cfgConnected = true;
+      cfgPhase = 'connected';
+      await rerender();
+      expect(shellMounts).toBe(1);
+      expect(visibleText(harness.container)).not.toContain('Unable to reach server');
+    });
+  }
 
   test('established auth-expired cancels recovery, disconnects, and preserves drafts for re-login', async () => {
     reprobeHandler = async () => 'unchanged';

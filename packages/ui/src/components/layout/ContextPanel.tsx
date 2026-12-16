@@ -426,6 +426,8 @@ export const ContextPanel: React.FC = () => {
     toggleContextPanelExpanded(directoryKey);
   }, [directoryKey, toggleContextPanelExpanded]);
 
+  const fileEditorKeymap = useUIStore((state) => state.fileEditorKeymap);
+
   const handlePanelKeyDownCapture = React.useCallback((event: React.KeyboardEvent<HTMLElement>) => {
     if (event.key !== 'Escape') {
       return;
@@ -438,10 +440,21 @@ export const ContextPanel: React.FC = () => {
       return;
     }
 
+    // The file editor's Vim keymap owns Escape so the vim extension can
+    // leave Insert mode (Insert → Normal). CodeMirror handles the keydown
+    // on its own DOM; stopping capture here would swallow it first.
+    if (
+      fileEditorKeymap === 'vim' &&
+      event.target instanceof Element &&
+      event.target.closest('.cm-editor')
+    ) {
+      return;
+    }
+
     event.preventDefault();
     event.stopPropagation();
     handleClose();
-  }, [handleClose]);
+  }, [fileEditorKeymap, handleClose]);
 
   React.useEffect(() => {
     if (!directoryKey || !activeTab) {

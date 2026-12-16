@@ -216,6 +216,28 @@ describe('Pi runtime route', () => {
     });
   });
 
+  it('asks the main daemon for a non-waiting health answer and maps DAEMON_STARTING to 503', async () => {
+    const healthCalls = [];
+    const runtime = {
+      health: async (options) => {
+        healthCalls.push(options);
+        return { state: 'unavailable', protocolVersion: 1, error: { code: 'DAEMON_STARTING' } };
+      },
+    };
+    const app = express();
+    registerPiRuntimeRoutes(app, { getPiSessionDaemonRuntime: () => runtime });
+    server = await listen(app);
+
+    const starting = await fetch(`http://127.0.0.1:${server.address().port}/api/pi/runtime`);
+    expect(starting.status).toBe(503);
+    await expect(starting.json()).resolves.toEqual({
+      state: 'unavailable',
+      protocolVersion: 1,
+      error: { code: 'DAEMON_STARTING' },
+    });
+    expect(healthCalls).toEqual([{ waitForStart: false }]);
+  });
+
   it('serves PiChamber UI settings, session folders, custom themes, and update metadata without removed routes', async () => {
     let settings = { themeMode: 'dark', serverUpdateChannel: 'rc' };
     let sessionFolders = { exists: false };

@@ -6,6 +6,17 @@ Release notes from before 0.1.0 are in [docs/legacy-changelog.md](docs/legacy-ch
 
 ## [Unreleased]
 
+## [1.1.4-rc.2] - 2026-12-16
+
+The UI password leaves the run file, in-app updates get past the npm check on Windows, and the app says Pi is starting instead of unreachable, plus fixes for drafts without a folder, custom provider names, and Escape in the Vim keymap.
+
+- **The UI password is no longer saved in the run file (#340).** `pichamber serve` kept a protected server's password in plain text in `run/pichamber-<port>.json`, so that `status`, `stop`, `restart` and `update` could use it. The file now holds a salted hash of the password and a token meant only for requests from the same machine. Existing files still work, and the first `restart` with this version removes the password from them. `stop` now shuts a protected server down cleanly instead of ending its process. Three things to know: passkeys added after a "sign out everywhere" must be added once more after the next restart; `restart` stops with an error, and `update` leaves the server running, when a protected server's file has no usable password, until you restart it with `--ui-password`; and if you go back to an older version, pass `--ui-password` on the first restart, or the server starts without a password. `pichamber startup enable` still keeps the password in `startup.env`.
+- **In-app updates find npm, pnpm and Yarn on Windows (#339).** On Windows, an npm, pnpm or Yarn install always answered that it does not support updates, because PiChamber could not run those commands to check how it was installed. It now runs them through `cmd.exe`. On every platform, a server that cannot run any package manager now says so and points at `PATH`, instead of calling the install unsupported. The version you are updating from does the check, so a Windows install needs this version installed by hand first.
+- **The app says Pi is starting, not unreachable (#341).** While Pi started for the first time after a server start, the sidebar said the server could not be reached, and on phones a slow start ended in a full-screen error. Both now say "Starting Pi…" and connect once it is ready. A start that fails still shows the error.
+- **A draft without a folder sends (#338).** With no folder open, a new session's first message could fail although the composer showed "Don't work in a folder". It now starts there, in your home folder.
+- **Editing a custom provider keeps its model names (#335).** Update provider opened with every model's Display name empty, and saving then erased the stored names. The form now shows them.
+- **Escape works in the file editor's Vim keymap (#336).** With the Vim keymap on, Escape in an open file closed the panel, or the file sheet on phones, instead of leaving Insert mode. It now goes to the editor; elsewhere in the panel, Escape still closes it.
+
 ## [1.1.4-rc.1] - 2026-12-13
 
 The first 1.1.4 candidate: sessions whose extensions ask a question as they start now open, and long delegated-task descriptions wrap in the user bubble.

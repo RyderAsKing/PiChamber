@@ -1,10 +1,15 @@
 import crypto from 'crypto';
 import { promisify } from 'util';
 import { EncryptJWT, jwtDecrypt, SignJWT, jwtVerify } from 'jose';
-import fs from 'fs';
-import path from 'path';
-import { resolvePiChamberDataDir, resolvePiChamberDataPath } from '../pichamber-data-dir.js';
 import { createUiPasskeys } from './ui-passkeys.js';
+import { getOrCreateJwtSecret, persistJwtSecret } from './jwt-secret.js';
+import { createLocalCliAuth } from './local-cli-auth.js';
+import {
+  computeUiPasswordBinding,
+  deriveUiPasswordHash,
+  normalizeUiPassword,
+  parseUiPasswordVerifier,
+} from './ui-password-verifier.js';
 
 const SESSION_COOKIE_NAME = 'oc_ui_session';
 const SESSION_TTL_MS = 12 * 60 * 60 * 1000;
@@ -413,65 +418,24 @@ const buildCookie = ({
   return attributes.join('; ');
 };
 
-const normalizePassword = (candidate) => {
-  if (typeof candidate !== 'string') {
-    return '';
-  }
-  return candidate.normalize().trim();
-};
+const normalizePassword = normalizeUiPassword;
 
 const isTrustedDeviceRequest = (value) => value === true;
 
-const PICHAMBER_DATA_DIR = resolvePiChamberDataDir();
-const JWT_SECRET_FILE = resolvePiChamberDataPath('jwt-secret');
+// Principal of a request authenticated by the local CLI token. It has the
+// client form so the client-principal paths (live tracking, auth context)
+// treat it like any bearer client; no stored client has this ID.
+const CLI_PRINCIPAL = 'client:pichamber-local-cli';
 
-function getOrCreateJwtSecret() {
-  const envSecret = process.env.PICHAMBER_JWT_SECRET;
-  if (envSecret) {
-    return new TextEncoder().encode(envSecret);
-  }
-
-  try {
-    if (fs.existsSync(JWT_SECRET_FILE)) {
-      return new TextEncoder().encode(fs.readFileSync(JWT_SECRET_FILE, 'utf8').trim());
-    }
-  } catch (e) {
-    console.warn('[JWT] Failed to read secret file:', e.message);
-  }
-
-  const secret = crypto.randomBytes(32).toString('hex');
-  try {
-    fs.mkdirSync(PICHAMBER_DATA_DIR, { recursive: true });
-    // Exclusive create: a concurrent server creating its first secret at the
-    // same instant re-reads the winner instead of overwriting it.
-    try {
-      fs.writeFileSync(JWT_SECRET_FILE, secret, { mode: 0o600, flag: 'wx' });
-      console.log('[JWT] Generated and persisted new secret to', JWT_SECRET_FILE);
-    } catch (error) {
-      if (error?.code !== 'EEXIST') throw error;
-      return new TextEncoder().encode(fs.readFileSync(JWT_SECRET_FILE, 'utf8').trim());
-    }
-  } catch (e) {
-    console.warn('[JWT] Failed to persist secret:', e.message);
-  }
-
-  return new TextEncoder().encode(secret);
-}
-
-function persistJwtSecret(secret) {
-  if (process.env.PICHAMBER_JWT_SECRET) {
-    const error = new Error('Global sign-out is unavailable while PICHAMBER_JWT_SECRET is set');
-    error.statusCode = 400;
-    throw error;
-  }
-
-  fs.mkdirSync(PICHAMBER_DATA_DIR, { recursive: true });
-  fs.writeFileSync(JWT_SECRET_FILE, secret, { mode: 0o600 });
-  return new TextEncoder().encode(secret);
-}
-
+// `password` is the plain-text UI password. `passwordVerifier` (see
+// ui-password-verifier.js) protects the UI with a password the server never
+// sees; a plain-text password wins when both are given. An unusable verifier
+// throws so a relaunch never comes up unprotected. `cliToken` enables the
+// local CLI bearer token (see local-cli-auth.js).
 export const createUiAuth = ({
   password,
+  passwordVerifier = null,
+  cliToken = null,
   cookieName = SESSION_COOKIE_NAME,
   sessionTtlMs = SESSION_TTL_MS,
   // The configured public URL; passkey ceremonies accept it as an origin.
@@ -481,6 +445,13 @@ export const createUiAuth = ({
   liveRevocation = null,
 } = {}) => {
   const normalizedPassword = normalizePassword(password);
+  const verifier = normalizedPassword || passwordVerifier == null || passwordVerifier === ''
+    ? null
+    : parseUiPasswordVerifier(passwordVerifier);
+  if (!normalizedPassword && passwordVerifier != null && passwordVerifier !== '' && !verifier) {
+    throw new Error('The UI password verifier is not valid; refusing to start without UI authentication.');
+  }
+  const localCliAuth = createLocalCliAuth(cliToken);
   let jwtSecret = getOrCreateJwtSecret();
   // Set by the password branch; lets the shared URL-token establishment path
   // re-validate UI-session principals against the current signing secret.
@@ -500,6 +471,9 @@ export const createUiAuth = ({
 
   const isPrincipalValidForEstablishment = async (sessionToken) => {
     if (typeof sessionToken !== 'string' || sessionToken.length === 0) return false;
+    // The local CLI token is bound to direct local requests; a URL token
+    // minted from it would work from anywhere, so it never establishes one.
+    if (sessionToken === CLI_PRINCIPAL) return false;
     if (sessionToken.startsWith('client:')) {
       if (typeof clientAuthController?.isClientValid !== 'function') return true;
       try {
@@ -539,6 +513,9 @@ export const createUiAuth = ({
   };
 
   const authenticateClientRequest = async (req, { allowUrlToken = true } = {}) => {
+    if (localCliAuth.authenticate(req)) {
+      return { ok: true, sessionToken: CLI_PRINCIPAL };
+    }
     if (allowUrlToken) {
       const urlAuth = await authenticateUrlAuthToken(req);
       if (urlAuth) return urlAuth;
@@ -616,7 +593,7 @@ export const createUiAuth = ({
     return undefined;
   };
 
-  if (!normalizedPassword) {
+  if (!normalizedPassword && !verifier) {
     const setSessionCookie = (req, res, token, ttlMs = sessionTtlMs) => {
       const secure = isSecureRequest(req);
       const maxAgeSeconds = Math.floor(ttlMs / 1000);
@@ -747,9 +724,18 @@ export const createUiAuth = ({
     };
   }
 
-  const salt = crypto.randomBytes(16);
-  const expectedHash = crypto.scryptSync(normalizedPassword, salt, 64);
-  let passwordBinding = crypto.createHmac('sha256', jwtSecret).update(normalizedPassword).digest('hex');
+  const salt = verifier ? verifier.salt : crypto.randomBytes(16);
+  const expectedHash = verifier ? verifier.hash : deriveUiPasswordHash(normalizedPassword, salt);
+  // Passkeys are bound to the password. With a verifier the plain text is
+  // unknown: use the binding the CLI computed (the same value a plain-text
+  // start produces), else one derived from the hash. After a signing-secret
+  // rotation only the hash-derived form can be recomputed.
+  const computePasswordBinding = ({ rotated = false } = {}) => {
+    if (normalizedPassword) return computeUiPasswordBinding(jwtSecret, normalizedPassword);
+    if (verifier.passwordBinding && !rotated) return verifier.passwordBinding;
+    return computeUiPasswordBinding(jwtSecret, `verifier:${expectedHash.toString('hex')}`);
+  };
+  let passwordBinding = computePasswordBinding();
   const resolveSessionTtlMs = (trustDevice) => (trustDevice ? TRUSTED_DEVICE_SESSION_TTL_MS : sessionTtlMs);
   let passkeyController = createUiPasskeys({
     passwordBinding,
@@ -758,7 +744,7 @@ export const createUiAuth = ({
 
   const rebuildPasskeyController = () => {
     passkeyController.dispose();
-    passwordBinding = crypto.createHmac('sha256', jwtSecret).update(normalizedPassword).digest('hex');
+    passwordBinding = computePasswordBinding({ rotated: true });
     passkeyController = createUiPasskeys({
       passwordBinding,
       getPublicUrl,

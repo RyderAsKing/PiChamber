@@ -35,7 +35,7 @@ import {
     isConfigFresh,
     PROJECT_CONFIG_PREWARM_DELAY_MS,
 } from "./config/configTypes";
-import { checkPiHealth, probePiHealth } from "./config/configConnection";
+import { probePiHealth, readPiHealth } from "./config/configConnection";
 import { setupConfigStoreSubscribers } from "./config/configSubscribers";
 import { fetchAndProcessProviders } from "./config/configLoaders";
 import { markStartupTrace, measureStartupTrace } from "@/lib/startupTrace";
@@ -43,6 +43,10 @@ import { markStartupTrace, measureStartupTrace } from "@/lib/startupTrace";
 export type { ConfigStore, DirectoryScopedConfig };
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+// checkConnection: how often to ask again while the daemon is starting, and
+// the longest it waits on DAEMON_STARTING before retrying as for any failure.
+const DAEMON_STARTING_POLL_MS = 500;
+const DAEMON_STARTING_WAIT_MS = 120_000;
 
 // In-flight dedup: prevent concurrent duplicate loadProviders calls for the same directory
 const _inFlightProviders = new Map<string, Promise<void>>();
@@ -580,15 +584,32 @@ export const useConfigStore = create<ConfigStore>()(
                     const maxAttempts = 5;
                     let attempt = 0;
                     let lastError: unknown = null;
+                    // The server answers DAEMON_STARTING at once while its Pi
+                    // daemon is on its first start. Those answers wait without
+                    // spending the retries, which would otherwise run out in
+                    // seconds on a slow machine and leave the app disconnected.
+                    // The server ends that state when the start settles; the
+                    // deadline only guards against a server that never does.
+                    const startingDeadline = Date.now() + DAEMON_STARTING_WAIT_MS;
 
                     while (attempt < maxAttempts) {
                         try {
                             markStartupTrace('checkConnection:attempt', { attempt: attempt + 1 });
-                            const isHealthy = await measureStartupTrace(
+                            const health = await measureStartupTrace(
                                 'checkConnection:health',
-                                () => checkPiHealth(),
+                                () => readPiHealth(),
                                 { attempt: attempt + 1 },
                             );
+                            if (health === 'starting' && Date.now() < startingDeadline) {
+                                set({
+                                    isConnected: false,
+                                    connectionPhase: get().hasEverConnected ? "reconnecting" : "connecting",
+                                    lastDisconnectReason: 'daemon_starting',
+                                });
+                                await sleep(DAEMON_STARTING_POLL_MS);
+                                continue;
+                            }
+                            const isHealthy = health === 'ready';
                             if (!isHealthy && attempt < maxAttempts - 1) {
                                 const hasEverConnected = get().hasEverConnected;
                                 set({

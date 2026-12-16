@@ -1543,6 +1543,49 @@ describe('lifecycle commands with unmanaged explicit ports', () => {
     });
   });
 
+  it('restart fails closed before stopping a protected server whose run file has no password verifier', async () => {
+    await withTempPiChamberDataDir(async () => {
+      const server = await startMockPiChamberServer();
+      const calls = [];
+      const previousEnvPassword = process.env.PICHAMBER_UI_PASSWORD;
+      delete process.env.PICHAMBER_UI_PASSWORD;
+      try {
+        fs.writeFileSync(await getInstanceFilePath(server.port), JSON.stringify({ port: server.port, host: '127.0.0.1', launchMode: 'daemon', hasUiPassword: true }));
+        const error = await commands.restart.call({
+          stop: async () => { calls.push('stop'); },
+          serve: async (options) => { calls.push('serve'); return options.port; },
+        }, { explicitPort: true, port: server.port, host: '127.0.0.1', json: true }).catch((caught) => caught);
+        expect(error).toBeInstanceOf(TunnelCliError);
+        expect(error.exitCode).toBe(EXIT_CODE.AUTH_CONFIG_ERROR);
+        expect(error.message).toMatch(/password-protected/);
+        expect(calls).toEqual([]);
+        expect(server.shutdownRequested).toBe(false);
+      } finally {
+        if (previousEnvPassword !== undefined) process.env.PICHAMBER_UI_PASSWORD = previousEnvPassword;
+        await server.close();
+      }
+    });
+  });
+
+  it('restart relaunches a legacy run file once with its stored password', async () => {
+    await withTempPiChamberDataDir(async () => {
+      const server = await startMockPiChamberServer();
+      const served = [];
+      try {
+        fs.writeFileSync(await getInstanceFilePath(server.port), JSON.stringify({ port: server.port, host: '127.0.0.1', launchMode: 'daemon', uiPassword: 'legacy-test-pass', hasUiPassword: true }));
+        await captureStdout(() => commands.restart.call({
+          stop: async () => {},
+          serve: async (options) => { served.push(options); return options.port; },
+        }, { explicitPort: true, port: server.port, host: '127.0.0.1', json: true }));
+        expect(served).toHaveLength(1);
+        expect(served[0].uiPassword).toBe('legacy-test-pass');
+        expect(served[0].uiPasswordVerifier).toBeUndefined();
+      } finally {
+        await server.close();
+      }
+    });
+  });
+
   it('restart refuses a public URL without a UI password before stopping the server', async () => {
     await withTempPiChamberDataDir(async () => {
       const server = await startMockPiChamberServer();

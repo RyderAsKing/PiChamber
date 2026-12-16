@@ -25,6 +25,7 @@ import { normalizePath } from "@/lib/pathNormalization"
 import { describeSandboxSendError } from "@/lib/pi/sandboxText"
 import { resolveProjectForSessionDirectory } from "@/lib/projectResolution"
 import { findHomeProject, isGlobalSessionDirectory } from "@/sync/global-session-directory"
+import { resolveDraftDefaultDirectory } from "@/sync/draft-default-directory"
 import {
   getAllSyncSessions,
 } from "./sync-refs"
@@ -749,7 +750,7 @@ export const useSessionUIStore = create<SessionUIState>()((set, get) => ({
     const targetFolderId = draft.targetFolderId
 
     try {
-      const dir = directoryOverride ?? getPiSessionStore().getState().directory
+      const dir = directoryOverride ?? resolveDraftDefaultDirectory(getPiSessionStore().getState().directory)
       const session = await createSessionAction(title, dir, parentID ?? null, metadata)
       if (!session) return null
 
