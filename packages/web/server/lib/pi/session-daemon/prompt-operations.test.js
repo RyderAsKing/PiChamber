@@ -320,6 +320,61 @@ describe('prompt template daemon operations', () => {
     expect(ctx.runtimeState).toEqual({ createCount: 1, disposeCount: 0 });
   });
 
+  it('defers a resource reload while extension background work is active', async () => {
+    const session = new FakeSession();
+    const ctx = await startDaemon({ session });
+    await ctx.request('resources.list', { directory: ctx.cwd });
+    let working = true;
+    const release = globalThis[Symbol.for('@agegr/pi-web/session-liveness/v1')].register({
+      name: 'background-work-prompt-reload',
+      sessionId: session.sessionId,
+      isActive: () => working,
+    });
+    try {
+      const created = await ctx.request('resources.prompts.create', {
+        name: 'while-background', description: 'While background', content: 'x', location: 'global', directory: ctx.cwd,
+      });
+      expect(created.prompts.some((prompt) => prompt.name === 'while-background')).toBe(true);
+      expect(created.deferred).toBe(true);
+      expect(session.reloadCount).toBe(0);
+      expect(ctx.runtimeState).toEqual({ createCount: 1, disposeCount: 0 });
+    } finally {
+      working = false;
+      release();
+    }
+    session.emit({ type: 'agent_settled' });
+    await expect.poll(() => session.reloadCount).toBe(1);
+    expect(ctx.runtimeState).toEqual({ createCount: 1, disposeCount: 0 });
+  });
+
+  it('defers runtime recreation while extension background work is active', async () => {
+    const session = new FakeSession();
+    const ctx = await startDaemon({ session });
+    const listed = await ctx.request('resources.list', { directory: ctx.cwd });
+    const agents = listed.agents.find((agent) => agent.location === 'global');
+    expect(agents).toBeDefined();
+    let working = true;
+    const release = globalThis[Symbol.for('@agegr/pi-web/session-liveness/v1')].register({
+      name: 'background-work-runtime-recreate',
+      sessionId: session.sessionId,
+      isActive: () => working,
+    });
+    try {
+      const updated = await ctx.request('resources.update', {
+        resourceId: agents.id,
+        content: '# Updated with background work\\n',
+        directory: ctx.cwd,
+      });
+      expect(updated.agents.find((agent) => agent.id === agents.id)).toBeDefined();
+      expect(ctx.runtimeState).toEqual({ createCount: 1, disposeCount: 0 });
+    } finally {
+      working = false;
+      release();
+    }
+    session.emit({ type: 'agent_settled' });
+    await expect.poll(() => ctx.runtimeState).toEqual({ createCount: 2, disposeCount: 1 });
+  });
+
   it('reloads idle prompt resources in place without replacing the runtime', async () => {
     const ctx = await startDaemon();
     await ctx.request('resources.list', { directory: ctx.cwd });
