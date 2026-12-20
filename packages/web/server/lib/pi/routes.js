@@ -1682,7 +1682,9 @@ export const registerPiRuntimeRoutes = (app, {
     }
 
     try {
-      const health = await runtime.health();
+      // Answer at once while the daemon's first start is in flight
+      // (DAEMON_STARTING) instead of holding the request until it is ready.
+      const health = await runtime.health({ waitForStart: false });
       if (health.state !== 'ready') {
         res.status(503).json({
           protocolVersion: health.protocolVersion,

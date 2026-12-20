@@ -1609,16 +1609,21 @@ export class PiSessionStore {
     this.streamGeneration = streamGeneration;
     const fromSequence = this.streamCursor();
     let recoveryStream: PiStreamHandle | null = null;
+    const isCurrentRecovery = () => expected === this.runtimeGeneration
+      && runtimeKey === getRuntimeKey()
+      && streamGeneration === this.streamGeneration
+      && this.stream === recoveryStream;
     recoveryStream = createPiEventStream({
       onEvent: () => {},
       onAuthRequired: () => this.handleStreamAuthRequired(),
+      // The server holds this stream open until its daemon is ready. When it
+      // closes instead, the daemon start may have failed: re-probe so a real
+      // failure replaces DAEMON_STARTING rather than hiding behind it.
+      onDisconnect: () => {
+        if (isCurrentRecovery()) void this.recheckDaemonStarting(isCurrentRecovery);
+      },
       onReconnect: () => {
-        if (
-          expected !== this.runtimeGeneration
-          || runtimeKey !== getRuntimeKey()
-          || streamGeneration !== this.streamGeneration
-          || this.stream !== recoveryStream
-        ) return;
+        if (!isCurrentRecovery()) return;
         recoveryStream?.dispose();
         this.stream = null;
         this.streamGeneration += 1;
@@ -1634,6 +1639,26 @@ export class PiSessionStore {
       runtimeKey,
     });
     this.stream = recoveryStream;
+  }
+  private daemonStartingRecheckInFlight = false;
+  /** While the cluster reports DAEMON_STARTING, ask health again and adopt
+   *  any other failure it reports. A ready answer changes nothing here: the
+   *  recovery stream's next connection restarts bootstrap. */
+  private async recheckDaemonStarting(isCurrent: () => boolean): Promise<void> {
+    const reportsStarting = () => this.state.connection === 'error' && this.state.error?.code === 'DAEMON_STARTING';
+    if (this.daemonStartingRecheckInFlight || !reportsStarting()) return;
+    this.daemonStartingRecheckInFlight = true;
+    try {
+      const health = await piClient.health({ runtimeKey: getRuntimeKey() });
+      if (health.state === 'ready' || !isCurrent() || !reportsStarting()) return;
+      const code = health.error?.code ?? 'DAEMON_UNAVAILABLE';
+      if (code === 'DAEMON_STARTING') return;
+      this.reportError(new PiRequestError(code, health.error?.message));
+    } catch (error) {
+      if (isCurrent() && reportsStarting()) this.reportError(error);
+    } finally {
+      this.daemonStartingRecheckInFlight = false;
+    }
   }
   /** A known authorization failure (401/403) stopped the stream's retry
    *  loop. Surface the existing auth flow (the mounted gate re-checks the

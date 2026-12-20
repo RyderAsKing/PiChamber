@@ -591,6 +591,42 @@ describe('routeMessage', () => {
     }
   });
 
+  test('creates a draft opened before the home was known in "Don\'t work in a folder"', async () => {
+    const directoryStore = useDirectoryStore;
+    const previous = directoryStore.getState();
+    const previousProjects = useProjectsStore.getState();
+    const originalCreate = store.create;
+    const created: Array<string | undefined> = [];
+    try {
+      // No project and no focused folder: the composer shows "Don't work in a
+      // folder", so the send must create the session there instead of failing
+      // before any request for want of a folder.
+      store.clear();
+      useProjectsStore.setState({ projects: [], activeProjectId: null });
+      persistDraftTarget({ projectId: null, directory: null });
+      directoryStore.setState({ currentDirectory: '/', homeDirectory: '/', isHomeReady: false });
+      useSessionUIStore.getState().openNewSessionDraft();
+      expect(useSessionUIStore.getState().newSessionDraft.directoryOverride ?? null).toBeNull();
+      expect(store.getState().directory).toBeNull();
+
+      store.create = async (_title, options) => {
+        created.push(options?.directory);
+        return 'session-global';
+      };
+      await useSessionUIStore.getState().createSession('hello', null, null, { select: false });
+      expect(created).toEqual(['~']);
+    } finally {
+      store.create = originalCreate;
+      directoryStore.setState({
+        currentDirectory: previous.currentDirectory,
+        homeDirectory: previous.homeDirectory,
+        isHomeReady: previous.isHomeReady,
+      });
+      useProjectsStore.setState({ projects: previousProjects.projects, activeProjectId: previousProjects.activeProjectId });
+      persistDraftTarget({ projectId: null, directory: null });
+    }
+  });
+
   test('refuses to materialize a draft with an unconfirmed branch intent', async () => {
     const { openNewSessionDraft } = useSessionUIStore.getState();
     openNewSessionDraft({

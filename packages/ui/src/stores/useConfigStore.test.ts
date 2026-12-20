@@ -231,6 +231,7 @@ const { useConfigStore } = await import('./useConfigStore');
 const { useSelectionStore } = await import('@/sync/selection-store');
 const { useSessionUIStore } = await import('@/sync/session-ui-store');
 const { getRuntimeKey } = await import('@/lib/runtime-switch');
+const { piClient: piClientMock } = await import('@/lib/pi/client') as unknown as { piClient: { health: { mockImplementation: (impl: () => Promise<unknown>) => void } } };
 
 // Write the current v2 worktree-project envelope (the legacy key is consumed
 // once and then removed by the store's migration path).
@@ -693,4 +694,45 @@ describe('useConfigStore provider persistence', () => {
     expect((noKeyInput as unknown as Record<string, unknown>).agents).toEqual([{ name: 'build', mode: 'primary' }]);
   });
 
+});
+
+describe('useConfigStore checkConnection', () => {
+  const healthAnswers = (answers: Array<'ready' | 'starting' | 'down'>) => {
+    let index = 0;
+    const calls = { count: 0 };
+    piClientMock.health.mockImplementation(async () => {
+      calls.count += 1;
+      const answer = answers[Math.min(index, answers.length - 1)];
+      index += 1;
+      if (answer === 'ready') return { state: 'ready', protocolVersion: 1, capabilities: [] };
+      return {
+        state: 'unavailable',
+        protocolVersion: 1,
+        capabilities: [],
+        error: { code: answer === 'starting' ? 'DAEMON_STARTING' : 'DAEMON_UNAVAILABLE' },
+      };
+    });
+    return calls;
+  };
+
+  beforeEach(() => {
+    useConfigStore.setState({ isConnected: false, hasEverConnected: false, lastDisconnectReason: null });
+  });
+
+  test('keeps waiting while the daemon is on its first start instead of spending its retries', async () => {
+    // Seven fast DAEMON_STARTING answers would exhaust the five retries.
+    const calls = healthAnswers(['starting', 'starting', 'starting', 'starting', 'starting', 'starting', 'starting', 'ready']);
+    const connected = await useConfigStore.getState().checkConnection();
+    expect(connected).toBe(true);
+    expect(calls.count).toBe(8);
+    expect(useConfigStore.getState().isConnected).toBe(true);
+  }, 15_000);
+
+  test('still gives up after its retries when the daemon is down', async () => {
+    const calls = healthAnswers(['down']);
+    const connected = await useConfigStore.getState().checkConnection();
+    expect(connected).toBe(false);
+    expect(calls.count).toBe(5);
+    expect(useConfigStore.getState().lastDisconnectReason).toBe('health_check_unhealthy');
+  }, 15_000);
 });

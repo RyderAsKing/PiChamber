@@ -53,6 +53,9 @@ export type PiErrorCode =
   | 'DAEMON_AUTH_FAILED'
   | 'DAEMON_REQUEST_FAILED'
   | 'DAEMON_TIMEOUT'
+  /** The server's session daemon is still on its first start. Transient:
+   *  the health route answers it at once instead of waiting for the start. */
+  | 'DAEMON_STARTING'
   | 'DAEMON_PROTOCOL_MISMATCH'
   | 'INVALID_ARGUMENT'
   | 'INVALID_SESSION'

@@ -822,8 +822,14 @@ export function createSessionDaemon({
   // for the user. Daemon-hosted blocking requests (extension dialogs) and
   // engine-reported summaries both feed it; every device learns it without
   // opening the session. Declared before the bridge so dialogs register.
+  // Opens waiting on a session's start, told when it asks the user something
+  // (`openSessionDetail`).
+  const hostedRequestWaitersBySession = new Map();
   const pendingInput = createPendingInputIndex({
     publish,
+    onHostedRequestOpened: (sessionId) => {
+      for (const wake of [...(hostedRequestWaitersBySession.get(sessionId) ?? [])]) wake();
+    },
     onHostedSessionSettled: (sessionId) => safeTouchIdleDisposal(sessionId),
   });
   // User shell commands (`!cmd` / `!!cmd`). A settled command re-arms the
@@ -873,13 +879,25 @@ export function createSessionDaemon({
   };
   const findRuntimeForSession = (sessionId) => runtimeRegistry?.findBySessionId(sessionId)
     || (runtime?.session?.sessionId === sessionId ? runtime : undefined);
+  // Sessions `activateSession` is starting, as `{ session, cwd }`, from when
+  // Pi binds their extensions until the activation settles. Pi runs
+  // `session_start` in between, before the runtime is registered, and an
+  // extension may wait on the user there (#332): what it publishes needs
+  // the session's own folder, and an open answers from this session.
+  const startingSessionsById = new Map();
+  const findStartingSession = (sessionId) => (findRuntimeForSession(sessionId)
+    ? undefined
+    : startingSessionsById.get(sessionId));
+  const sessionDirectory = (sessionId) => findRuntimeForSession(sessionId)?.cwd
+    || startingSessionsById.get(sessionId)?.cwd
+    || defaultDirectory();
   const customHost = createExtensionCustomHost({
     publish,
     publishTransient,
     pendingInput,
     agentDir,
     theme: extensionTheme,
-    directoryForSession: (sessionId) => findRuntimeForSession(sessionId)?.cwd || defaultDirectory(),
+    directoryForSession: sessionDirectory,
     redactLine: (line) => redactAttachmentPaths(line),
     describeOrigin: describeCustomOrigin,
     openerClientFor: (sessionId) => promptClientBySession.get(sessionId),
@@ -889,7 +907,7 @@ export function createSessionDaemon({
         source: 'extension.custom',
         event: stage,
         message: String(error?.message ?? error ?? 'Extension component error.'),
-      }, sessionId, findRuntimeForSession(sessionId)?.cwd);
+      }, sessionId, sessionDirectory(sessionId));
     },
   });
   const extensionBridge = createExtensionBridge({
@@ -899,6 +917,7 @@ export function createSessionDaemon({
     redactAttachmentValues: (value) => redactAttachmentValues(value),
     findRuntimeBySessionId: (sessionId) => runtimeRegistry?.findBySessionId(sessionId)
       || (runtime?.session?.sessionId === sessionId ? runtime : undefined),
+    findStartingSession,
     getDefaultDirectory: () => defaultDirectory(),
     getSequence: () => sequence,
     // What `pi.appendEntry` does, for `pichamber.card(ctx, ...)`, which has
@@ -969,7 +988,7 @@ export function createSessionDaemon({
         event: 'extension.custom.frame',
         streamEpoch,
         sequence: ++sequence,
-        payload: { sessionId, directory: findRuntimeForSession(sessionId)?.cwd || defaultDirectory(), ...payload },
+        payload: { sessionId, directory: sessionDirectory(sessionId), ...payload },
       });
     }
   };
@@ -1360,12 +1379,43 @@ export function createSessionDaemon({
     else activeSessionInputs.delete(targetRuntime);
   };
 
+  // Whether an extension's background work holds this runtime
+  // (session-liveness.js). The session file is read defensively: a runtime
+  // without one still gets its provider asked by session id.
+  const hasExtensionWork = (targetRuntime) => {
+    const sessionId = targetRuntime?.session?.sessionId;
+    if (!sessionId) return false;
+    let sessionFile;
+    try {
+      sessionFile = targetRuntime.session?.sessionManager?.getSessionFile?.();
+    } catch {
+      sessionFile = undefined;
+    }
+    return sessionLiveness?.hasActiveProvider({ sessionId, sessionFile }, (name, error) => {
+      publish('extension.error', {
+        source: 'extension.liveness',
+        event: 'isActive',
+        message: redactAttachmentPaths(`${name}: ${String(error?.message ?? error ?? 'The session liveness check failed.')}`),
+      }, sessionId, targetRuntime.cwd);
+    }) === true;
+  };
+
+  // A folder release, an extension's `ctx.shutdown()` and a draft do not let
+  // background work hold the runtime: those paths go ahead as before.
+  const extensionWorkHoldsRuntime = (targetRuntime) => {
+    const sessionId = targetRuntime?.session?.sessionId;
+    if (releaseRequestedBySession.has(sessionId) || shutdownRequestedBySession.has(sessionId)) return false;
+    if (draftSessionIds.has(sessionId)) return false;
+    return hasExtensionWork(targetRuntime);
+  };
+
   // Recreating runtimes disposes every one of them, so it waits for work
   // that ends by itself: a turn, a compaction, an input being accepted, a
   // user shell command (`!cmd`, live from acceptance, before Pi reports
-  // `isBashRunning`). A dialog or custom() surface left open does not hold
-  // it back, since nothing says when that ends; recreation cancels it, as a
-  // daemon restart does.
+  // `isBashRunning`), and an extension's background work that will wake the
+  // session with its result. A dialog or custom() surface left open does not
+  // hold it back, since nothing says when that ends; recreation cancels it,
+  // as a daemon restart does.
   const isRuntimeReloadSafe = (targetRuntime) => {
     const session = targetRuntime?.session;
     return Boolean(
@@ -1375,6 +1425,7 @@ export function createSessionDaemon({
       && session.isBashRunning !== true
       && !userBash.isActive(session.sessionId)
       && !activeSessionInputs.has(targetRuntime)
+      && !extensionWorkHoldsRuntime(targetRuntime)
     );
   };
 
@@ -1524,7 +1575,11 @@ export function createSessionDaemon({
     // reports `isBashRunning`) until it settles.
     if (targetRuntime.session?.isBashRunning || userBash.isActive(sessionId)) return false;
     if (activeSessionInputs.has(targetRuntime)) return false;
-    if (pendingResourceReloads.has(targetRuntime) || resourceReloadsByRuntime.has(targetRuntime)) return false;
+    // A reload in flight blocks disposal. A queued one does not: disposal
+    // drops it, and the session reopens with the new resources. Otherwise a
+    // reload that waits on extension background work would keep a released
+    // or idle session resident.
+    if (resourceReloadsByRuntime.has(targetRuntime)) return false;
     // A scheduled provider retry is still live work: agent_settled remains
     // the authoritative idle boundary after retry success, exhaustion, or
     // cancellation.
@@ -1667,28 +1722,15 @@ export function createSessionDaemon({
 
   // Whether an extension's background work holds this session's runtime past
   // its idle lifetime (session-liveness.js): a subagent run that will wake
-  // the session with its result. Only the idle timer asks, and only for a
-  // runtime it would otherwise dispose. A folder release, an extension's
-  // `ctx.shutdown()`, deletion, runtime recreation and daemon stop go ahead
-  // as before, and a draft stays always disposable.
+  // the session with its result. The idle timer asks only for a runtime it
+  // would otherwise dispose; isRuntimeReloadSafe asks before a resource
+  // reload or a runtime recreation too. A folder release, an extension's
+  // `ctx.shutdown()`, deletion and daemon stop go ahead as before, and a
+  // draft stays always disposable.
   const isHeldByExtensionWork = (sessionId) => {
-    if (releaseRequestedBySession.has(sessionId) || shutdownRequestedBySession.has(sessionId)) return false;
-    if (draftSessionIds.has(sessionId)) return false;
     const targetRuntime = runtimeRegistry?.findBySessionId(sessionId);
     if (!isIdleDisposalSafe(sessionId, targetRuntime)) return false;
-    let sessionFile;
-    try {
-      sessionFile = targetRuntime.session?.sessionManager?.getSessionFile?.();
-    } catch {
-      sessionFile = undefined;
-    }
-    return sessionLiveness?.hasActiveProvider({ sessionId, sessionFile }, (name, error) => {
-      publish('extension.error', {
-        source: 'extension.liveness',
-        event: 'isActive',
-        message: redactAttachmentPaths(`${name}: ${String(error?.message ?? error ?? 'The session liveness check failed.')}`),
-      }, sessionId, targetRuntime.cwd);
-    }) === true;
+    return extensionWorkHoldsRuntime(targetRuntime);
   };
 
   const scheduleIdleDisposal = (sessionId) => {
@@ -2150,7 +2192,7 @@ export function createSessionDaemon({
   };
 
   const activateInflightBySessionId = new Map();
-  const activateSessionUnshared = async (sessionId, requestedDirectory) => {
+  const activateSessionUnshared = async (sessionId, requestedDirectory, startHooks) => {
     // A concurrent idle disposal owns the registry entry until it settles.
     // Wait for it so this caller reopens from JSONL instead of adopting a
     // runtime that disposal is about to tear down.
@@ -2187,7 +2229,7 @@ export function createSessionDaemon({
     let newRuntime;
     try {
       refuseSandboxedRuntime(directory);
-      newRuntime = await createRuntime({ cwd: directory, agentDir, sessionFile: target.path });
+      newRuntime = await createRuntime({ cwd: directory, agentDir, sessionFile: target.path }, startHooks);
       if (!newRuntime.cwd) newRuntime.cwd = directory;
       if (newRuntime.session?.sessionId !== sessionId && typeof newRuntime.switchSession === 'function') {
         await newRuntime.switchSession(target.path);
@@ -2225,10 +2267,86 @@ export function createSessionDaemon({
     return newRuntime;
   };
 
+  // Resolves once `sessionId` has a hosted request open (a dialog or a
+  // `custom()` surface), at once when it already has one.
+  const waitForHostedRequest = (sessionId) => {
+    let release = () => {};
+    const asked = new Promise((resolve) => {
+      if (typeof sessionId !== 'string' || sessionId.length === 0) return;
+      if (pendingInput.hasHostedRequests(sessionId)) {
+        resolve();
+        return;
+      }
+      let waiters = hostedRequestWaitersBySession.get(sessionId);
+      if (!waiters) {
+        waiters = new Set();
+        hostedRequestWaitersBySession.set(sessionId, waiters);
+      }
+      const wake = () => resolve();
+      waiters.add(wake);
+      release = () => {
+        waiters.delete(wake);
+        if (waiters.size === 0 && hostedRequestWaitersBySession.get(sessionId) === waiters) {
+          hostedRequestWaitersBySession.delete(sessionId);
+        }
+      };
+    });
+    return { asked, release: () => release() };
+  };
+
+  // `sessions.open` and `sessions.messages`. Opening a session starts it,
+  // and Pi starts it by running its extensions' `session_start`, which may
+  // wait on the user (an extension asking whether to resume an interrupted
+  // run). Waiting for the start would then wait for an answer no client can
+  // give: the question reaches a client with this detail. So when the
+  // session asks before it has started, this answers from the session Pi is
+  // starting, pending question included, and the start goes on; the
+  // client's stream picks up from the detail's `lastSequence` (#332).
+  const openSessionDetail = async (sessionId, requestedDirectory, pageOptions) => {
+    const activation = activateSession(sessionId, requestedDirectory);
+    const { asked, release } = waitForHostedRequest(sessionId);
+    try {
+      const first = await Promise.race([
+        activation.then((activeRuntime) => ({ activeRuntime })),
+        asked.then(() => undefined),
+      ]);
+      if (first) return projectActiveSession(first.activeRuntime, first.activeRuntime.cwd, pageOptions);
+      const starting = findStartingSession(sessionId);
+      // A running session with a question open answers as usual.
+      if (!starting) {
+        const activeRuntime = await activation;
+        return projectActiveSession(activeRuntime, activeRuntime.cwd, pageOptions);
+      }
+      // This request no longer holds the session once it answers, so arm
+      // its idle lifetime when the start finishes. The start may still
+      // fail; whoever opens the session next sees it.
+      activation.then(() => safeTouchIdleDisposal(sessionId), () => {});
+      return projectActiveSession(starting, starting.cwd, pageOptions);
+    } finally {
+      release();
+    }
+  };
+
   const activateSession = async (sessionId, requestedDirectory) => {
     const inflight = activateInflightBySessionId.get(sessionId);
     if (inflight) return inflight;
-    const pending = activateSessionUnshared(sessionId, requestedDirectory).finally(() => {
+    // Records the session in `startingSessionsById` when Pi binds its
+    // extensions, for this activation only: sessions the runtime replaces
+    // it with later (new, fork, switch) are not starting opens.
+    let starting = true;
+    const startHooks = {
+      createExtensionBindings: (session) => {
+        if (starting && session?.sessionId === sessionId) {
+          let cwd;
+          try { cwd = session.sessionManager?.getCwd?.(); } catch { cwd = undefined; }
+          if (typeof cwd === 'string' && cwd.length > 0) startingSessionsById.set(sessionId, { session, cwd });
+        }
+        return buildExtensionBindings(session);
+      },
+    };
+    const pending = activateSessionUnshared(sessionId, requestedDirectory, startHooks).finally(() => {
+      starting = false;
+      startingSessionsById.delete(sessionId);
       if (activateInflightBySessionId.get(sessionId) === pending) activateInflightBySessionId.delete(sessionId);
     });
     activateInflightBySessionId.set(sessionId, pending);
@@ -4812,6 +4930,26 @@ export function createSessionDaemon({
       if (!failedCreateDrained) {
         throw new SessionDaemonProtocolError('RUNTIME_DISPOSAL_FAILED', 'The Pi session runtime could not be disposed.');
       }
+      // A start in flight may be waiting on its extensions' questions
+      // (#332), which nobody answers once the session is gone: close them
+      // so the start finishes, then delete the runtime it made below.
+      let start = activateInflightBySessionId.get(sessionId);
+      while (start) {
+        clearExtensionState(sessionId);
+        // Something this cannot close is still open: wait out the start
+        // instead of waking again at once.
+        if (pendingInput.hasHostedRequests(sessionId)) {
+          await start.catch(() => {});
+          break;
+        }
+        const { asked, release } = waitForHostedRequest(sessionId);
+        try {
+          await Promise.race([start.catch(() => {}), asked]);
+        } finally {
+          release();
+        }
+        start = activateInflightBySessionId.get(sessionId);
+      }
       const active = runtimeRegistry?.findBySessionId(sessionId);
       let targetDir = requestedDirectory ? await resolveSessionStoreDirectory(requestedDirectory) : active?.cwd || defaultDirectory();
       const activeSessionFile = active?.session?.sessionManager?.getSessionFile?.();
@@ -5365,8 +5503,12 @@ export function createSessionDaemon({
             lastSequence: sequence,
             streamEpoch,
             // Resident Pi runtimes, starting ones included. A server stops an
-            // idle project daemon only when this is zero.
-            residentSessions: (runtimeRegistry?.size ?? 0) + runtimeStartPromises.size,
+            // idle project daemon only when this is zero. A session open
+            // can answer before its start ends (a question in
+            // `session_start`, #332), so starts not registered yet count too.
+            residentSessions: (runtimeRegistry?.size ?? 0)
+              + runtimeStartPromises.size
+              + [...activateInflightBySessionId.keys()].filter((id) => !runtimeRegistry?.findBySessionId(id)).length,
             capabilities: [
               // Public stream-lifetime identification: every event, snapshot,
               // and health result carries `streamEpoch`, and session read
@@ -5825,14 +5967,12 @@ export function createSessionDaemon({
         return;
       }
       case 'sessions.open': {
-        const activeRuntime = await activateSession(message.payload?.sessionId, message.payload?.directory || message.payload?.cwd);
-        const detail = projectActiveSession(activeRuntime, activeRuntime.cwd, { limit: message.payload?.limit });
+        const detail = await openSessionDetail(message.payload?.sessionId, message.payload?.directory || message.payload?.cwd, { limit: message.payload?.limit });
         writeDetailResponse(socket, message.requestId, detail);
         return;
       }
       case 'sessions.messages': {
-        const activeRuntime = await activateSession(message.payload?.sessionId, message.payload?.directory || message.payload?.cwd);
-        const detail = projectActiveSession(activeRuntime, activeRuntime.cwd, {
+        const detail = await openSessionDetail(message.payload?.sessionId, message.payload?.directory || message.payload?.cwd, {
           before: message.payload?.before,
           limit: message.payload?.limit,
         });

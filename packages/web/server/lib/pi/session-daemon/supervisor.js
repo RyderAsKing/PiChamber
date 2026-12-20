@@ -347,6 +347,14 @@ export const createPiSessionDaemonSupervisor = ({
   const serverPid = processLike.pid;
   let startPromise = null;
   let intentionallyStopped = false;
+  // True only while this supervisor's first start is in flight and no daemon
+  // has answered ready yet. A non-waiting health answers DAEMON_STARTING then;
+  // after the first start settles (ready or failed), health waits as before.
+  let startAttempted = false;
+  let hasBeenReady = false;
+  let firstStartInFlight = false;
+  let announceFirstStart;
+  const firstStartBegan = new Promise((resolve) => { announceFirstStart = resolve; });
 
   // The daemon a state record names is still running.
   const isStateDaemonRunning = (state) => isRecordedPidRunning(processLike, readStart, {
@@ -703,6 +711,9 @@ export const createPiSessionDaemonSupervisor = ({
   const start = async () => {
     intentionallyStopped = false;
     if (startPromise) return startPromise;
+    firstStartInFlight = !startAttempted && !hasBeenReady;
+    startAttempted = true;
+    if (firstStartInFlight) announceFirstStart();
     startPromise = withOperationLock(async () => {
       const credential = await ensureCredential();
       await cleanupDeadLegacyDaemonState({ dataDir: dirname(paths.piDataDir), processLike, readStart });
@@ -896,9 +907,12 @@ export const createPiSessionDaemonSupervisor = ({
     });
 
     try {
-      return await startPromise;
+      const started = await startPromise;
+      hasBeenReady = true;
+      return started;
     } finally {
       startPromise = null;
+      firstStartInFlight = false;
     }
   };
 
@@ -910,6 +924,7 @@ export const createPiSessionDaemonSupervisor = ({
         && ready.state.buildId === paths.buildId
         && ready.health.buildId === paths.buildId
         && (!paths.profileDevelopment || ready.state.serverInstanceId === paths.serverInstanceId)) {
+        hasBeenReady = true;
         return { credential, ready };
       }
     } catch (probeError) {
@@ -975,7 +990,26 @@ export const createPiSessionDaemonSupervisor = ({
     }
   };
 
-  const health = async () => {
+  // `waitForStart: false` (the public health route) answers at once with
+  // DAEMON_STARTING while the first start is in flight, instead of joining
+  // that start: on a slow machine it outlasts the browser's health deadline.
+  // The same holds for the probe that begins that start itself; the start
+  // then goes on in the background. Every other caller, and every later
+  // start, waits as before.
+  const health = async ({ waitForStart = true } = {}) => {
+    const starting = {
+      state: 'unavailable',
+      protocolVersion: PROTOCOL_VERSION,
+      error: { code: 'DAEMON_STARTING' },
+    };
+    if (waitForStart) return readHealth();
+    if (firstStartInFlight) return starting;
+    if (startAttempted) return readHealth();
+    return Promise.race([readHealth(), firstStartBegan.then(() => starting)]);
+  };
+
+  // Never rejects: a failure is an `unavailable` answer with its code.
+  const readHealth = async () => {
     try {
       const { ready } = await ensureReadyAndNotify();
       return {

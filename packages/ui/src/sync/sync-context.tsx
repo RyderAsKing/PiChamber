@@ -358,8 +358,10 @@ export function useSessionMessageLoadState(sessionID: string, _directory?: strin
     if (!sessionID) return READY_LOAD_STATE;
     const isHydrated = hydratedSessionIds.has(sessionID);
     if (isHydrated) return READY_LOAD_STATE;
+    // A daemon still on its first start is not a load failure: the chat
+    // keeps loading while connection recovery waits for it.
     const sessionError = sessionLoadErrorById.get(sessionID)
-      ?? (connection === 'error' && error ? error : null);
+      ?? (connection === 'error' && error && error.code !== 'DAEMON_STARTING' ? error : null);
     if (sessionError) {
       return {
         loading: false,

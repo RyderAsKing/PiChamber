@@ -63,7 +63,7 @@ export const UserSubtaskPart: React.FC<{ part: SubtaskPartLike }> = ({ part }) =
             </div>
 
             {description ? (
-                <div className="typography-ui-label text-foreground mt-1.5">
+                <div className="typography-ui-label text-foreground mt-1.5 break-words">
                     {description}
                 </div>
             ) : null}

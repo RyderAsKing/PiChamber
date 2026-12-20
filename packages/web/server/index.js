@@ -56,6 +56,7 @@ import {
 } from './lib/server/core-routes.js';
 import { createTunnelAuth } from './lib/server/tunnel-auth.js';
 import { createUiAuth } from './lib/ui-auth/ui-auth.js';
+import { resolveUiAuthStartupCredentials } from './lib/ui-auth/startup-credentials.js';
 import { assertCurrentRuntimeSupported as defaultAssertCurrentRuntimeSupported } from './lib/server/runtime-requirements.js';
 import { resolveStaticCacheControl } from './lib/static-cache-control.js';
 
@@ -142,8 +143,8 @@ export async function startWebUiServer(options = {}) {
   warnIgnoredTunnelOptions(options);
   const port = Number.isInteger(options.port) && options.port >= 0 ? options.port : DEFAULT_PORT;
   const host = typeof options.host === 'string' && options.host.trim() ? options.host.trim() : (process.env.PICHAMBER_HOST || '127.0.0.1');
-  const uiPassword = typeof options.uiPassword === 'string' ? options.uiPassword : (process.env.PICHAMBER_UI_PASSWORD || null);
-  if (isNetworkExposedBindHost(host) && !uiPassword?.trim() && !isUnsafeUnauthenticatedLanAllowed(process.env)) {
+  const uiAuthCredentials = resolveUiAuthStartupCredentials(options, process.env);
+  if (isNetworkExposedBindHost(host) && !uiAuthCredentials.uiAuthConfigured && !isUnsafeUnauthenticatedLanAllowed(process.env)) {
     throw new Error(getUnauthenticatedLanErrorMessage(host));
   }
   const apiOnly = options.apiOnly === true || isEnvFlagEnabled(process.env.PICHAMBER_API_ONLY);
@@ -162,7 +163,7 @@ export async function startWebUiServer(options = {}) {
       }
       // A proxy publishes a loopback-bound server too, so the public URL
       // needs a UI password like a network bind does.
-      if (isNetworkExposedPublicUrl(value) && !uiPassword?.trim() && !isUnsafeUnauthenticatedLanAllowed(process.env)) {
+      if (isNetworkExposedPublicUrl(value) && !uiAuthCredentials.uiAuthConfigured && !isUnsafeUnauthenticatedLanAllowed(process.env)) {
         throw new PublicUrlError(getUnauthenticatedPublicUrlErrorMessage());
       }
       return value;
@@ -194,7 +195,14 @@ export async function startWebUiServer(options = {}) {
   liveRevocation.start();
   const clientPairingRuntime = createClientPairingRuntime({ fsPromises: fs.promises, path, crypto: await import('node:crypto'), storePath: dataPath('client-pairing-sessions.json'), remoteClientAuthRuntime });
   const tunnelAuthController = createTunnelAuth({ getPublicUrl: () => publicUrl });
-  const uiAuthController = createUiAuth({ password: uiPassword, getPublicUrl: () => publicUrl, clientAuthController: remoteClientAuthRuntime, liveRevocation });
+  const uiAuthController = createUiAuth({
+    password: uiAuthCredentials.password,
+    passwordVerifier: uiAuthCredentials.passwordVerifier,
+    cliToken: uiAuthCredentials.cliToken,
+    getPublicUrl: () => publicUrl,
+    clientAuthController: remoteClientAuthRuntime,
+    liveRevocation,
+  });
   // One daemon per server profile. The supervisor is created after HTTP
   // listen so the profile key uses the bound port; routes observe it through
   // the getter and report unavailable until it exists.
@@ -211,7 +219,7 @@ export async function startWebUiServer(options = {}) {
     tunnelAuthController,
     getServerLabel: () => os.hostname() || 'PiChamber',
   });
-  const hasUiPasswordConfigured = () => typeof uiPassword === 'string' && uiPassword.trim().length > 0;
+  const hasUiPasswordConfigured = () => uiAuthCredentials.uiAuthConfigured;
   // One stable server identity: the relay signing-key serverId, shared by
   // /health, /api/version, connection candidates, and the Tailscale probe.
   const serverIdResolver = createServerIdResolver({ dataDir: PICHAMBER_DATA_DIR, crypto });

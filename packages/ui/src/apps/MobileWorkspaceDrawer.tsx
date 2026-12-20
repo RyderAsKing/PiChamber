@@ -11,6 +11,7 @@ import { getVisibleMobileWorkspaceTabs } from './mobileWorkspaceTabs';
 import type { MobileWorkspaceTab } from './mobileWorkspaceTabs';
 import { MobileSurfaceHeader } from './MobileSurfaceHeader';
 import { CONTEXT_SURFACES } from '@/lib/surfaces/registry';
+import { useUIStore } from '@/stores/useUIStore';
 
 const LazyFilesView = React.lazy(() =>
   import('@/components/views/FilesView').then((module) => ({ default: module.FilesView })),
@@ -39,8 +40,8 @@ const ENTER_DELAY_MS = 16;
        open/close animation there; this component only fills it.
 
     The phone drawer closes via the remaining 20% scrim, Escape (unless the
-    terminal tab owns the keys), or the Android back button (handled by
-    MobileShell). */
+    terminal tab or, with the Vim file-editor keymap, the open file editor
+    owns the keys), or the Android back button (handled by MobileShell). */
 export const MobileWorkspaceDrawer = React.memo(function MobileWorkspaceDrawer({
   open,
   onClose,
@@ -89,6 +90,7 @@ export const MobileWorkspaceDrawer = React.memo(function MobileWorkspaceDrawer({
     onClose();
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [onClose]);
+  const fileEditorKeymap = useUIStore((state) => state.fileEditorKeymap);
   const [entered, setEntered] = React.useState(false);
   const [visible, setVisible] = React.useState(open);
   const selectionLayoutId = `mobile-workspace-tab-${React.useId()}`;
@@ -143,14 +145,25 @@ export const MobileWorkspaceDrawer = React.memo(function MobileWorkspaceDrawer({
     const previousOverflow = document.body.style.overflow;
     if (variant === 'drawer') document.body.style.overflow = 'hidden';
     const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape' && tab !== 'terminal') handleClose();
+      if (event.key !== 'Escape') return;
+      // Terminal owns Escape so the PTY receives it (e.g. Vim Normal mode).
+      if (tab === 'terminal') return;
+      // The file editor's Vim keymap owns Escape so the vim extension can
+      // leave Insert mode (Insert → Normal). CodeMirror handles the keydown
+      // on its own DOM; closing the sheet here would swallow it first.
+      if (
+        fileEditorKeymap === 'vim' &&
+        event.target instanceof Element &&
+        event.target.closest('.cm-editor')
+      ) return;
+      handleClose();
     };
     document.addEventListener('keydown', handleKeyDown);
     return () => {
       if (variant === 'drawer') document.body.style.overflow = previousOverflow;
       document.removeEventListener('keydown', handleKeyDown);
     };
-  }, [handleClose, open, tab, variant]);
+  }, [fileEditorKeymap, handleClose, open, tab, variant]);
 
   // Fallback for browsers that do not move focus when the closed drawer
   // becomes inert.

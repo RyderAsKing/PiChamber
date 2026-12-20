@@ -9,6 +9,7 @@ import { fetchPiRuntimeHealth } from '@/lib/pi/transport';
 import type { PiModelRef, PiThinkingLevel } from '@/lib/pi/types';
 import { getRuntimeKey } from '@/lib/runtime-switch';
 import { useConfigStore } from '@/stores/useConfigStore';
+import { resolveDraftDefaultDirectory } from '@/sync/draft-default-directory';
 import type { NewSessionDraftState } from '@/sync/session-ui-types';
 import { controlHasValue, type ControlValue } from './extensionControls';
 import { rememberControls } from './rememberedControls';
@@ -813,8 +814,8 @@ export const consumeDraftRuntime = (draftId: string, directory: string | null | 
   };
 };
 
-/** The folder the shared session store creates a draft's session in. */
-export const defaultDraftDirectory = (): string | null => getPiSessionStore().getState().directory || null;
+/** The folder a draft with no folder of its own starts in (see `resolveDraftDefaultDirectory`). */
+export const defaultDraftDirectory = (): string => resolveDraftDefaultDirectory(getPiSessionStore().getState().directory);
 
 /** Test hook: forget everything without touching the server. */
 export const resetDraftRuntimeForTests = (): void => {
