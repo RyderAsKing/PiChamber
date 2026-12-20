@@ -197,12 +197,23 @@ const probeGitConfig = async (key, { env, platform, findExecutable, execFn, time
   if (!gitPath) {
     return { status: 'error', code: 'GIT_MISSING' };
   }
-  const result = await execFn(gitPath, ['config', '--get', key], {
+  const probeOptions = {
     encoding: 'utf8',
     windowsHide: true,
     timeout: timeoutMs,
     maxBuffer: 16 * 1024,
-  });
+  };
+  const probe = platform === 'win32'
+    ? getPackageManagerProbeSpawn(gitPath, ['config', '--get', key], probeOptions)
+    : {
+      command: gitPath,
+      args: ['config', '--get', key],
+      options: probeOptions,
+    };
+  if (!probe) {
+    return { status: 'error', code: 'PROBE_FAILED' };
+  }
+  const result = await execFn(probe.command, probe.args, probe.options);
   if (result.timedOut) {
     return { status: 'error', code: 'TIMEOUT' };
   }
@@ -301,11 +312,12 @@ export async function collectServerDiagnostics({
   now = () => new Date(),
 } = {}) {
   const probeDeps = { env, platform, findExecutable, execFn, timeoutMs };
+  const supportsNonoHost = platform === 'linux' || platform === 'darwin';
   const [git, npm, gh, nono, sandbox, liveCount, windowsChecks] = await Promise.all([
     probeToolVersion('git', probeDeps),
     probeToolVersion('npm', probeDeps),
     probeToolVersion('gh', probeDeps),
-    probeToolVersion('nono', probeDeps),
+    supportsNonoHost ? probeToolVersion('nono', probeDeps) : Promise.resolve({ status: 'missing' }),
     readSandboxSummary(getSandboxLaunchers, timeoutMs),
     readLiveDaemonCount(getLiveDaemonCount, timeoutMs),
     platform === 'win32'

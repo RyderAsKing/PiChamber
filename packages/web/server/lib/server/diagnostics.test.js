@@ -170,4 +170,45 @@ describe('collectServerDiagnostics', () => {
     expect(report.daemons.sandbox).toEqual({ status: 'unknown', reason: 'TIMEOUT' });
     expect(report.daemons.liveCount).toBeNull();
   });
+
+  it('does not execute nono on unsupported win32 hosts', async () => {
+    const execCalls = [];
+    const execFn = vi.fn(async (command, args) => {
+      execCalls.push({ command, args });
+      return { ok: true, timedOut: false, exitCode: 0, stdout: 'git version 2.49.0\n' };
+    });
+
+    const report = await collectServerDiagnostics({
+      platform: 'win32',
+      findExecutable: (name) => `C:\\Tools\\${name}.exe`,
+      execFn,
+    });
+
+    expect(report.tools.nono).toEqual({ status: 'missing' });
+    expect(execCalls.some((call) => call.command.toLowerCase().includes('nono'))).toBe(false);
+  });
+
+  it.skipIf(process.platform !== 'win32')('wraps Windows .cmd git shims through getPackageManagerProbeSpawn for git config probes', async () => {
+    const execCalls = [];
+    const execFn = vi.fn(async (command, args, options) => {
+      execCalls.push({ command, args, options });
+      const line = args.join(' ');
+      if (line.includes('core.longpaths')) return { ok: true, timedOut: false, exitCode: 0, stdout: 'true\n' };
+      if (line.includes('core.autocrlf')) return { ok: true, timedOut: false, exitCode: 0, stdout: 'false\n' };
+      return { ok: true, timedOut: false, exitCode: 0, stdout: 'git version 2.49.0\n' };
+    });
+
+    const report = await collectServerDiagnostics({
+      platform: 'win32',
+      findExecutable: (name) => (name === 'git' ? 'C:\\Tools\\git.cmd' : null),
+      execFn,
+    });
+
+    expect(report.tools.git).toEqual({ status: 'ok', version: '2.49.0' });
+    expect(report.windows?.longPaths).toEqual({ status: 'ok', value: 'true' });
+    expect(report.windows?.autocrlf).toEqual({ status: 'ok', value: 'false' });
+    const configCall = execCalls.find((call) => call.args.join(' ').includes('core.longpaths'));
+    expect(configCall?.options?.windowsVerbatimArguments).toBe(true);
+    expect(configCall?.command.toLowerCase()).toContain('cmd.exe');
+  });
 });
