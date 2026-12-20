@@ -20,7 +20,8 @@ import { SortableTabsStrip, type SortableTabsStripItem } from '@/components/ui/s
 import { DiffIcon } from '@/components/icons/DiffIcon';
 import { useUIStore, type MainTab } from '@/stores/useUIStore';
 import { useSessionUIStore } from '@/sync/session-ui-store';
-import { useGlobalSessionStatus, useSession, useSessionMessages } from '@/sync/sync-context';
+import { useGlobalSessionStatus, useSession, useSessionMessages, useSessionTitleGenerating } from '@/sync/sync-context';
+import { titleSwapClassName, useGeneratedTitleSwap } from '@/components/session/useGeneratedTitleSwap';
 import { SessionSandboxMark } from '@/components/session/SessionSandboxMark';
 import { useSync } from '@/sync/use-sync';
 import { useProjectsStore } from '@/stores/useProjectsStore';
@@ -522,6 +523,8 @@ export const Header: React.FC<HeaderProps> = ({
     }
     return getSessionDisplayTitle(currentSession, 'Untitled session');
   }, [currentSession, currentSessionId, headerLocationLabel]);
+  const currentTitleGenerating = useSessionTitleGenerating(currentSessionId ?? '');
+  const shownSessionTitle = useGeneratedTitleSwap(currentSessionId ?? '', currentSessionTitle, currentTitleGenerating);
   const sync = useSync();
   const updateSessionTitle = useSessionUIStore((state) => state.updateSessionTitle);
   const archiveSessions = useSessionUIStore((state) => state.archiveSessions);
@@ -1216,8 +1219,13 @@ export const Header: React.FC<HeaderProps> = ({
                 </form>
               ) : (
                 <>
-                  <span className="min-w-0 truncate typography-ui-label font-normal leading-tight text-foreground">
-                    {isNewSessionDraftOpen ? "New session" : currentSessionTitle}
+                  <span
+                    className={cn(
+                      'min-w-0 truncate typography-ui-label font-normal leading-tight text-foreground',
+                      !isNewSessionDraftOpen && titleSwapClassName(shownSessionTitle.hidden),
+                    )}
+                  >
+                    {isNewSessionDraftOpen ? "New session" : shownSessionTitle.text}
                   </span>
                   {currentSessionId && !isNewSessionDraftOpen ? (
                     <>

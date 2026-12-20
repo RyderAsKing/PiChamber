@@ -323,16 +323,16 @@ describe('the header title affordance', () => {
   const button = readFileSync(join(testDir, 'RegenerateSessionTitleButton.tsx'), 'utf8');
   const header = readFileSync(join(testDir, '..', 'Header.tsx'), 'utf8');
 
-  test('is a named action that disables and spins while it runs', () => {
+  test('is a named action that disables and shows the working mark while it runs', () => {
     expect(button).toContain('disabled={isRegenerating}');
     expect(button).toContain('aria-label={label}');
     expect(button).toContain("isRegenerating ? 'Regenerating title' : 'Regenerate title'");
-    expect(button).toContain("isRegenerating ? 'loader-4' : 'refresh'");
-    expect(button).toContain('animate-spin');
+    expect(button).toContain('isRegenerating ? <WorkingMark');
+    expect(button).not.toContain('animate-spin');
   });
 
   test('names the two failures differently in its toast', () => {
-    expect(button).toContain('Choose a small model to generate titles');
+    expect(button).toContain('Choose a model to generate titles');
     expect(button).toContain('Could not generate a title');
   });
 

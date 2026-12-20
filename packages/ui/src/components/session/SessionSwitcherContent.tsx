@@ -12,6 +12,7 @@ import { useUIStore } from '@/stores/useUIStore';
 import { resolveGlobalSessionDirectory } from '@/lib/chat/sessionDirectory';
 import { formatSessionCompactDateLabel } from './sidebar/utils';
 import { getSessionDisplayTitle } from '@/lib/chat/sessionTitle';
+import { GeneratedSessionTitle } from '@/components/session/GeneratedSessionTitle';
 import type { SessionNode } from './sidebar/types';
 import { SessionActivityDuration } from '@/components/session/SessionActivityDuration';
 import { SessionUnreadDot } from './sidebar/SessionUnreadDot';
@@ -211,7 +212,11 @@ function SwitcherRow({ session, depth, variant, secondaryMeta, hasChildren, isEx
               {isExpanded ? <Icon name="arrow-down-s" className="h-3.5 w-3.5" /> : <Icon name="arrow-right-s" className="h-3.5 w-3.5" />}
             </span>
           ) : null}
-          <span className="truncate typography-ui-label font-normal leading-tight text-foreground">{sessionTitle}</span>
+          <GeneratedSessionTitle
+            sessionId={session.id}
+            title={sessionTitle}
+            className="truncate typography-ui-label font-normal leading-tight text-foreground"
+          />
         </div>
         {variant === 'default' ? (
           <div className="flex min-w-0 items-center gap-1.5 truncate text-subtle-foreground leading-tight typography-micro">

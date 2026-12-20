@@ -20,7 +20,7 @@ const titleGenerationFailureCause = (error: unknown): TitleGenerationFailure => 
 );
 
 /**
- * Regenerate the current session's title from its newest user prompt, and
+ * Regenerate the current session's title from its conversation, and
  * report whether a title is being written for this session right now.
  *
  * A generation is busy from two directions, and the button must throb for

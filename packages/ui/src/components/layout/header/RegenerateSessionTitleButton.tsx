@@ -2,12 +2,12 @@ import React from 'react';
 
 import { Icon } from '@/components/icon/Icon';
 import { toast } from '@/components/ui';
-import { cn } from '@/lib/utils';
+import { WorkingMark } from '@/components/ui/WorkingMark';
 
 import { useRegenerateSessionTitle, type TitleGenerationFailure } from './useRegenerateSessionTitle';
 
 const TITLE_REGENERATE_FAILURE_MESSAGES: Record<TitleGenerationFailure, string> = {
-  unconfigured: 'Choose a small model to generate titles',
+  unconfigured: 'Choose a model to generate titles',
   failed: 'Could not generate a title',
 };
 
@@ -18,7 +18,8 @@ export interface RegenerateSessionTitleButtonProps {
 }
 
 /**
- * Rewrites the open session's title from its newest user prompt. It sits
+ * Rewrites the open session's title from its first request and recent
+ * conversation (the daemon decides how much). It sits
  * beside the title next to rename: the title is the user's to name, and this
  * is one more way to do it. It overwrites the current title, because asking
  * for it is the decision.
@@ -48,10 +49,8 @@ export const RegenerateSessionTitleButton: React.FC<RegenerateSessionTitleButton
       title={label}
       className="shrink-0 text-muted-foreground hover:text-foreground disabled:pointer-events-none disabled:opacity-50"
     >
-      <Icon
-        name={isRegenerating ? 'loader-4' : 'refresh'}
-        className={cn('size-4', isRegenerating && 'animate-spin')}
-      />
+      {/* Busy is the agent's working mark, never a spinner. */}
+      {isRegenerating ? <WorkingMark className="size-4" /> : <Icon name="refresh" className="size-4" />}
     </button>
   );
 };

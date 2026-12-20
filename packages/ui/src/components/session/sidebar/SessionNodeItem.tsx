@@ -17,6 +17,8 @@ import { SessionUnreadDot } from './SessionUnreadDot';
 import { SessionNeedsInputIndicator } from './SessionNeedsInputIndicator';
 import { formatNeedsInputLabel } from './sessionAttention';
 import { SessionSandboxMark } from '@/components/session/SessionSandboxMark';
+import { titleSwapClassName, useGeneratedTitleSwap } from '@/components/session/useGeneratedTitleSwap';
+import { useSessionTitleGenerating } from '@/sync/sync-context';
 import { getRuntimeBearerTokenSync } from '@/lib/runtime-auth';
 import { getRuntimeApiBaseUrl } from '@/lib/runtime-switch';
 import { streamPerfCount } from '@/stores/utils/streamDebug';
@@ -211,6 +213,9 @@ function SessionNodeItemComponent(props: SessionNodeItemProps): React.ReactNode 
     expansionKey,
     hasSessionSearchQuery,
   });
+  // A generated title fades in over the prompt title it replaces.
+  const titleGenerating = useSessionTitleGenerating(session.id);
+  const shownTitle = useGeneratedTitleSwap(session.id, sessionTitle, titleGenerating);
 
   const {
     exportDialogOpen,
@@ -592,9 +597,10 @@ function SessionNodeItemComponent(props: SessionNodeItemProps): React.ReactNode 
                         'block min-w-0 flex-1 truncate typography-ui-label',
                         isActive ? 'font-medium text-foreground' : 'font-normal',
                         !isActive && (isPutAway ? 'text-muted-foreground group-hover:text-foreground' : 'text-foreground'),
+                        titleSwapClassName(shownTitle.hidden),
                       )}
                     >
-                      {renderHighlightedText(sessionTitle, normalizedSessionSearchQuery)}
+                      {renderHighlightedText(shownTitle.text, normalizedSessionSearchQuery)}
                     </div>
                     <SessionSandboxMark sessionId={session.id} className={cn(!isTree && 'mt-0.5')} />
                     {isPinnedSession ? <Icon name="star-fill" className={cn("h-3 w-3 text-primary shrink-0", !isTree && "mt-1")} /> : null}
