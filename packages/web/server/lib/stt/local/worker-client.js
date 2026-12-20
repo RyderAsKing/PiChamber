@@ -31,13 +31,23 @@ export class SttWorkerClient {
   }
 
   /**
-   * Frees any loaded engine for `modelId`, after queued transcriptions, so the
-   * next one loads the model's files again (after an update replaced them).
+   * Runs `change` (an install, update, or delete of `modelId`'s files) in the
+   * inference queue, so no transcription loads the model while its files
+   * move, then frees any engine loaded from the old files. If the worker
+   * cannot confirm that, it is shut down, so no stale engine survives.
    * Without a running worker nothing is loaded, so nothing is sent.
    */
-  evict(modelId) {
-    if (this.terminated) return Promise.resolve();
-    const operation = this.queue.catch(() => {}).then(() => (this.worker?.connected && !this.worker.killed ? this.request({ type: 'evict', modelId }) : undefined));
+  changeModelFiles(modelId, change) {
+    if (this.terminated) return Promise.reject(new Error('STT worker shut down'));
+    const operation = this.queue.catch(() => {}).then(async () => {
+      try {
+        return await change();
+      } finally {
+        if (this.worker?.connected && !this.worker.killed) {
+          await this.request({ type: 'evict', modelId }).catch(() => this.shutdownWorker());
+        }
+      }
+    });
     this.queue = operation;
     return operation;
   }

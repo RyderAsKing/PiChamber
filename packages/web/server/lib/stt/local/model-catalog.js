@@ -99,6 +99,26 @@ export function getLocalSttModelSpec(modelId) {
   return { id: modelId, ...spec, requiredFiles, sizeBytes };
 }
 
+/**
+ * Checks a speech-model mirror address (PICHAMBER_SPEECH_MODELS_URL): an
+ * http(s) URL, optionally under a path, with no credentials, query, or
+ * fragment. Returns it without a trailing slash, or null when unset. Errors
+ * never echo the value, since it could carry credentials.
+ */
+export function parseSpeechModelsUrl(value, { source = 'PICHAMBER_SPEECH_MODELS_URL' } = {}) {
+  if (value === undefined || value === null) return null;
+  const trimmed = String(value).trim();
+  if (!trimmed) return null;
+  const invalid = (message) => Object.assign(new Error(message), { code: 'STT_MODELS_URL_INVALID' });
+  let parsed;
+  try { parsed = new URL(trimmed); }
+  catch { throw invalid(`${source} is not a valid URL. Use an http:// or https:// address such as https://huggingface.co.`); }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') throw invalid(`${source} must start with http:// or https://.`);
+  if (parsed.username || parsed.password) throw invalid(`${source} must not contain a user name or password.`);
+  if (parsed.search || parsed.hash) throw invalid(`${source} must not contain a query or fragment.`);
+  return `${parsed.origin}${parsed.pathname.replace(/\/+$/, '')}`;
+}
+
 export function getLocalSttModelFileUrl(spec, relativePath, baseUrl = DEFAULT_SPEECH_MODELS_URL) {
   const base = baseUrl.replace(/\/+$/, '');
   return `${base}/${spec.repo}/resolve/${spec.revision}/${relativePath.split('/').map(encodeURIComponent).join('/')}`;

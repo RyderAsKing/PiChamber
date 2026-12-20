@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { createServer } from 'node:http';
-import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { randomUUID } from 'node:crypto';
+import { mkdir, mkdtemp, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -40,21 +41,43 @@ const { createSttService } = await import('./service.js');
 let root;
 let server;
 let service;
+let gate;
+let fileChanges;
+let duringChange;
+
+// Stands in for the STT worker: records each model-file change it is asked
+// to run between transcriptions.
+const fakeWorkerClient = () => ({
+  changeModelFiles: async (modelId, change) => {
+    await duringChange?.();
+    const result = await change();
+    fileChanges.push(modelId);
+    return result;
+  },
+  transcribe: async () => ({ text: 'hello' }),
+  shutdown() {},
+});
+const createService = () => createSttService({
+  modelsDir: path.join(root, 'speech-models'),
+  configFile: path.join(root, 'stt', 'config.json'),
+  modelsUrl: `http://127.0.0.1:${server.address().port}`,
+  workerClient: fakeWorkerClient(),
+});
 
 beforeEach(async () => {
   root = await mkdtemp(path.join(os.tmpdir(), 'pichamber-stt-service-'));
-  server = createServer((req, res) => {
+  gate = null;
+  fileChanges = [];
+  duringChange = null;
+  server = createServer(async (req, res) => {
+    await gate?.promise;
     const name = req.url.split('/').pop();
     if (!FILES[name]) return void res.writeHead(404).end();
     res.writeHead(200, { 'content-length': FILES[name].length });
     res.end(FILES[name]);
   });
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
-  service = createSttService({
-    modelsDir: path.join(root, 'speech-models'),
-    configFile: path.join(root, 'stt', 'config.json'),
-    modelsUrl: `http://127.0.0.1:${server.address().port}`,
-  });
+  service = createService();
 });
 
 afterEach(async () => {
@@ -111,6 +134,57 @@ describe('STT service model status', () => {
     expect(await modelStatus()).toMatchObject({ installed: true, outdated: false, downloadError: null });
     expect(await readFile(path.join(modelDir(), 'encoder.onnx'), 'utf8')).toBe('current encoder');
     expect(await service.updateModel('test-model')).toEqual({ ok: true, updating: false });
+    // The swap ran between transcriptions, which also freed the old engine.
+    expect(fileChanges).toEqual(['test-model']);
+  });
+
+  it('reports an update in progress as updating, with the older release still installed', async () => {
+    await writeOlderInstall({ 'encoder.onnx': Buffer.from('older encoder'), 'tokens.txt': Buffer.from('older tokens') });
+    let release;
+    gate = { promise: new Promise((resolve) => { release = resolve; }) };
+    await service.updateModel('test-model');
+    expect(await modelStatus()).toMatchObject({ installed: true, outdated: true, downloading: true, updating: true });
+    release();
+    await waitForDownload();
+    expect(await modelStatus()).toMatchObject({ installed: true, outdated: false, downloading: false, updating: false });
+  });
+
+  it('checks the files for dictation only before or after an update swaps them, never during', async () => {
+    await writeOlderInstall({ 'encoder.onnx': Buffer.from('older encoder'), 'tokens.txt': Buffer.from('older tokens') });
+    await service.updateConfig({ enabled: true, providerConfigId: 'local', localModelId: 'test-model' });
+    const order = [];
+    let transcriber;
+    // Dictation starts just as the swap begins, and the swap takes a while.
+    // Without the per-model lock its checksum pass would run meanwhile and
+    // could read the new files against the old manifest, call the install
+    // corrupt, and delete it. With it, the check waits for the swap.
+    duringChange = async () => {
+      transcriber = service.createTranscriber('local').then((result) => { order.push('checked'); return result; });
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      order.push('swapped');
+    };
+    await service.updateModel('test-model');
+    await waitForDownload();
+    await expect(transcriber).resolves.toBeTruthy();
+    expect(order).toEqual(['swapped', 'checked']);
+    expect(await modelStatus()).toMatchObject({ installed: true, outdated: false });
+    expect(await readFile(path.join(modelDir(), 'encoder.onnx'), 'utf8')).toBe('current encoder');
+  });
+
+  it('frees the worker\'s engine when a model is deleted', async () => {
+    await writeOlderInstall(FILES);
+    await service.deleteModel('test-model');
+    expect(fileChanges).toEqual(['test-model']);
+  });
+
+  it('puts back an earlier release an interrupted update left aside when it starts', async () => {
+    service.shutdown();
+    await writeOlderInstall({ 'encoder.onnx': Buffer.from('older encoder'), 'tokens.txt': Buffer.from('older tokens') });
+    await rename(modelDir(), path.join(root, 'speech-models', `.replaced-test-model-${randomUUID()}`));
+    await mkdir(path.join(root, 'speech-models', `.staging-test-model-${randomUUID()}`));
+    service = createService();
+    expect(await modelStatus()).toMatchObject({ installed: true, outdated: true });
+    expect(await readdir(path.join(root, 'speech-models'))).toEqual([SPEC.directory]);
   });
 
   it('reports a failed update and keeps the older release', async () => {
@@ -120,6 +194,7 @@ describe('STT service model status', () => {
     await waitForDownload();
     expect(await modelStatus()).toMatchObject({ installed: true, outdated: true, downloadError: expect.stringMatching(/^Could not reach/) });
     expect(await readFile(path.join(modelDir(), 'encoder.onnx'), 'utf8')).toBe('older encoder');
+    expect(fileChanges).toEqual([]);
     server = createServer();
     await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
   });

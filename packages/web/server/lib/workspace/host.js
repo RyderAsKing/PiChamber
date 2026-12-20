@@ -13,6 +13,7 @@ import { createRequestSecurityRuntime } from '../security/request-security.js';
 import { mergePathValues } from '../server/path-utils.js';
 import { createTerminalRuntime } from '../terminal/runtime.js';
 import { createSttRuntime } from '../stt/runtime.js';
+import { parseSpeechModelsUrl } from '../stt/local/model-catalog.js';
 import { getExecutableSearchDirectories } from '../tunnels/executable-search.js';
 
 export const normalizeDirectoryPath = (value) => {
@@ -88,6 +89,10 @@ export const registerWorkspaceIntegrations = ({
     isCrossSiteRequest: security.isCrossSiteRequest,
     rejectWebSocketUpgrade: security.rejectWebSocketUpgrade,
   });
+  // An unusable mirror address is not replaced by the default host: local
+  // model downloads fail with the same message, shown in Settings.
+  try { parseSpeechModelsUrl(process.env.PICHAMBER_SPEECH_MODELS_URL); }
+  catch (error) { console.warn(`[stt] ${error.message} Local speech model downloads fail until it is fixed.`); }
   const sttRuntime = createSttRuntime({
     app,
     server,

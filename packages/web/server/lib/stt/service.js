@@ -2,43 +2,74 @@ import { rm } from 'node:fs/promises';
 
 import { createSttConfigStore } from './config-store.js';
 import { LOCAL_STT_MODEL_IDS, getLocalSttModelDir, getLocalSttModelSpec, isLocalSttModelId } from './local/model-catalog.js';
-import { ensureLocalSttModel, inspectLocalSttModel } from './local/model-downloader.js';
+import { describeLocalSttModelError, ensureLocalSttModel, inspectLocalSttModel, recoverLocalSttModels } from './local/model-downloader.js';
 import { SttWorkerClient } from './local/worker-client.js';
 import { createLocalWorkerProvider } from './providers/local-worker-provider.js';
 import { createOpenAICompatibleProvider } from './providers/openai-compatible-provider.js';
 
-export function createSttService({ modelsDir, configFile, modelsUrl }) {
+export function createSttService({ modelsDir, configFile, modelsUrl, workerClient = new SttWorkerClient(), stallTimeoutMs }) {
   const configStore = createSttConfigStore({ file: configFile });
-  const workerClient = new SttWorkerClient();
   const downloads = new Map();
   const verifiedModels = new Set();
+  const isDownloading = (modelId) => downloads.get(modelId)?.state === 'downloading';
+
+  // Puts back an earlier release an interrupted update moved aside and clears
+  // leftover staging folders. Everything that reads or changes model folders
+  // waits for it.
+  const ready = recoverLocalSttModels(modelsDir).catch((error) => {
+    console.warn(`[stt] Could not tidy the speech models folder${error?.code ? ` (${error.code})` : ''}`);
+  });
+
+  // One operation at a time per model: checking a model's files (and
+  // removing them when corrupt), deleting it, and moving a download into
+  // place. Otherwise a check running during an update's swap can see the
+  // new files against the old manifest and delete the fresh install.
+  const locks = new Map();
+  const withModelLock = (modelId, task) => {
+    const run = (locks.get(modelId) ?? ready).catch(() => {}).then(task);
+    const tail = run.catch(() => {});
+    locks.set(modelId, tail);
+    void tail.then(() => { if (locks.get(modelId) === tail) locks.delete(modelId); });
+    return run;
+  };
+  // Changes a model's files under its lock and between transcriptions; call
+  // only while holding the lock.
+  const changeFilesLocked = (modelId, change) => workerClient.changeModelFiles(modelId, change);
+  const removeFilesLocked = (modelId) => {
+    verifiedModels.delete(modelId);
+    return changeFilesLocked(modelId, () => rm(getLocalSttModelDir(modelsDir, modelId), { recursive: true, force: true }));
+  };
 
   const startDownload = (modelId, { update = false } = {}) => {
     const active = downloads.get(modelId);
     if (active?.state === 'downloading') return active.promise;
     const abortController = new AbortController();
-    const state = { state: 'downloading', progress: 0, error: null, promise: null, abortController };
-    state.promise = ensureLocalSttModel({
+    const state = { state: 'downloading', update, progress: 0, error: null, promise: null, abortController };
+    state.promise = ready.then(() => ensureLocalSttModel({
       modelsDir,
       modelId,
       modelsUrl,
       update,
+      stallTimeoutMs,
       signal: abortController.signal,
       onProgress: (downloaded, total) => { state.progress = total ? Math.min(100, Math.round(downloaded / total * 100)) : null; },
-    }).then(async () => {
+      commitInstall: (commit) => withModelLock(modelId, () => changeFilesLocked(modelId, commit)),
+    })).then(() => {
       verifiedModels.add(modelId);
       downloads.delete(modelId);
-      // An update replaced the files under a loaded engine.
-      if (update) await workerClient.evict(modelId).catch(() => {});
     }).catch((error) => {
       state.state = 'error';
-      state.error = error?.message || 'Model download failed';
+      state.error = abortController.signal.aborted ? 'The download was cancelled' : describeLocalSttModelError(error);
+      if (!abortController.signal.aborted && !String(error?.code || '').startsWith('STT_')) {
+        console.warn(`[stt] Installing ${modelId} failed${error?.code ? ` (${error.code})` : ''}`);
+      }
     });
     downloads.set(modelId, state);
     return state.promise;
   };
 
   const modelStatus = async (modelId) => {
+    await ready;
     const inspection = await inspectLocalSttModel(modelsDir, modelId);
     const download = downloads.get(modelId);
     const spec = getLocalSttModelSpec(modelId);
@@ -56,6 +87,9 @@ export function createSttService({ modelsDir, configFile, modelsUrl }) {
       outdated: inspection.installed && !inspection.current,
       corrupt: inspection.corrupt,
       downloading: download?.state === 'downloading',
+      // The download replaces an installed earlier release, which keeps
+      // working until it finishes.
+      updating: download?.state === 'downloading' && download.update === true,
       downloadProgress: download?.state === 'downloading' ? download.progress : null,
       downloadError: download?.state === 'error' ? download.error : null,
     };
@@ -72,10 +106,13 @@ export function createSttService({ modelsDir, configFile, modelsUrl }) {
     const selectedId = typeof providerConfigId === 'string' && providerConfigId ? providerConfigId : config.providerConfigId;
     if (selectedId === 'local') {
       const modelId = config.localModelId;
-      let inspection = await inspectLocalSttModel(modelsDir, modelId, { verifyChecksums: !verifiedModels.has(modelId) });
-      if (inspection.installed) verifiedModels.add(modelId);
+      const inspection = await withModelLock(modelId, async () => {
+        const result = await inspectLocalSttModel(modelsDir, modelId, { verifyChecksums: !verifiedModels.has(modelId) });
+        if (result.installed) verifiedModels.add(modelId);
+        else if (result.corrupt && !isDownloading(modelId)) await removeFilesLocked(modelId);
+        return result;
+      });
       if (!inspection.installed) {
-        if (inspection.corrupt) await rm(getLocalSttModelDir(modelsDir, modelId), { recursive: true, force: true });
         void startDownload(modelId);
         throw Object.assign(new Error(inspection.corrupt ? 'The local speech model was corrupt and is being downloaded again' : 'The local speech model is downloading'), { code: inspection.corrupt ? 'MODEL_CORRUPT' : 'MODEL_DOWNLOADING' });
       }
@@ -88,9 +125,12 @@ export function createSttService({ modelsDir, configFile, modelsUrl }) {
 
   const requestModelDownload = async (modelId) => {
     if (!isLocalSttModelId(modelId)) throw new Error('Unknown STT model');
-    const inspection = await inspectLocalSttModel(modelsDir, modelId);
-    if (inspection.installed) return { ok: true, installed: true };
-    if (inspection.corrupt) await rm(getLocalSttModelDir(modelsDir, modelId), { recursive: true, force: true });
+    const installed = await withModelLock(modelId, async () => {
+      const inspection = await inspectLocalSttModel(modelsDir, modelId);
+      if (!inspection.installed && inspection.corrupt && !isDownloading(modelId)) await removeFilesLocked(modelId);
+      return inspection.installed;
+    });
+    if (installed) return { ok: true, installed: true };
     void startDownload(modelId);
     return { ok: true, installed: false };
   };
@@ -99,6 +139,7 @@ export function createSttService({ modelsDir, configFile, modelsUrl }) {
   // older install keeps working until the new files verified.
   const updateModel = async (modelId) => {
     if (!isLocalSttModelId(modelId)) throw new Error('Unknown STT model');
+    await ready;
     const inspection = await inspectLocalSttModel(modelsDir, modelId);
     if (!inspection.installed) throw new Error('The model is not installed');
     if (inspection.current) return { ok: true, updating: false };
@@ -108,10 +149,12 @@ export function createSttService({ modelsDir, configFile, modelsUrl }) {
 
   const deleteModel = async (modelId) => {
     if (!isLocalSttModelId(modelId)) throw new Error('Unknown STT model');
-    if (downloads.get(modelId)?.state === 'downloading') throw new Error('The model is downloading');
-    verifiedModels.delete(modelId);
-    downloads.delete(modelId);
-    await rm(getLocalSttModelDir(modelsDir, modelId), { recursive: true, force: true });
+    await withModelLock(modelId, async () => {
+      if (isDownloading(modelId)) throw new Error('The model is downloading');
+      downloads.delete(modelId);
+      // Also frees the worker's engine, so the next download is the one used.
+      await removeFilesLocked(modelId);
+    });
     return { ok: true };
   };
 
