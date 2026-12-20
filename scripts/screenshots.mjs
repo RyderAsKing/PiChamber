@@ -1135,6 +1135,19 @@ const PAGES = {
       return { x: box.x + box.width / 2, y: box.y + box.height / 2 };
     })()`,
   },
+  'settings-auto-titles': {
+    // Sessions settings at the automatic title switch, with the pointer on its
+    // info icon so the explanation of what the small model does shows.
+    path: '/?settings=sessions',
+    readyText: ['Generate session titles'],
+    viewports: ['desktop'],
+    settledScript: `(() => {
+      const row = document.querySelector('[data-settings-item="sessions.auto-generate-titles"]');
+      if (!row) return false;
+      row.closest('section')?.scrollIntoView({ block: 'start' });
+      return true;
+    })()`,
+  },
   'settings-sidebar-view': {
     // Appearance scrolled to Sidebar view with Legacy views open, so Timeline shows.
     path: '/?settings=appearance',

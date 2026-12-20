@@ -14,11 +14,16 @@
 // A sandboxed project's daemon gets its own hook from `onDaemonReadyFor`,
 // whose scope (`{ roots }`) reaches `buildConfig`, so the config it receives
 // can leave out other projects.
+//
+// `command` and `label` let other server-owned daemon config reuse the same
+// push: the session title settings use `titles.configure`.
 
 const MAX_TRACKED_DAEMONS = 32;
 
 export const createPluginDaemonSync = ({
   buildConfig,
+  command = 'plugins.configure',
+  label = 'plugins',
   refresh = async () => {},
   logger = console,
   retryDelayMs = 2_000,
@@ -46,12 +51,12 @@ export const createPluginDaemonSync = ({
       if (configured.get(epoch) === revision) return;
       const pushing = revision;
       try {
-        await request('plugins.configure', await buildConfig(scope));
+        await request(command, await buildConfig(scope));
         remember(epoch, pushing);
         lastFailure = null;
       } catch (error) {
         lastFailure = { epoch, revision: pushing, at: now() };
-        logger.warn?.(`[plugins] could not configure the session daemon: ${error?.code ?? error?.message ?? 'unknown error'}`);
+        logger.warn?.(`[${label}] could not configure the session daemon: ${error?.code ?? error?.message ?? 'unknown error'}`);
       }
     }).finally(() => inflight.delete(key));
     chain = task;
@@ -80,9 +85,20 @@ export const createPluginDaemonSync = ({
     revision += 1;
     lastFailure = null;
     void Promise.resolve().then(refresh).catch((error) => {
-      logger.warn?.(`[plugins] could not reach the session daemon: ${error?.code ?? error?.message ?? 'unknown error'}`);
+      logger.warn?.(`[${label}] could not reach the session daemon: ${error?.code ?? error?.message ?? 'unknown error'}`);
     });
   };
 
   return { onDaemonReady, onDaemonReadyFor, changed };
+};
+
+/**
+ * One supervisor `onDaemonReady` hook that runs several in order. Each hook
+ * already never throws; a throw from one still does not skip the rest.
+ */
+export const combineDaemonReadyHooks = (...hooks) => async (context) => {
+  for (const hook of hooks) {
+    if (typeof hook !== 'function') continue;
+    try { await hook(context); } catch { /* each hook logs its own failure */ }
+  }
 };

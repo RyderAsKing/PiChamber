@@ -45,6 +45,25 @@ describe('Pi runtime route', () => {
     expect(projectEventFrame(frame({ url: 'http://x.test', attributed: false, createdAt: 1 }))).toBeNull();
   });
 
+  it('projects title-generation announcements and drops malformed ones', () => {
+    const frame = (payload) => ({ protocolVersion: 1, kind: 'event', event: 'session.title', sequence: 4, payload: { sessionId: 's-1', directory: '/workspace', ...payload } });
+    expect(projectEventFrame(frame({ generating: true }))).toEqual({
+      protocolVersion: 1,
+      kind: 'event',
+      name: 'session.title',
+      sequence: 4,
+      sessionId: 's-1',
+      directory: '/workspace',
+      payload: { generating: true },
+    });
+    expect(projectEventFrame(frame({ generating: false })).payload).toEqual({ generating: false });
+    // A non-boolean, a missing flag, and a string that looks like one are all
+    // dropped rather than projected as a guess.
+    expect(projectEventFrame(frame({ generating: 'yes' }))).toBeNull();
+    expect(projectEventFrame(frame({}))).toBeNull();
+    expect(projectEventFrame(frame({ generating: 1 }))).toBeNull();
+  });
+
   it('projects archive changes and drops malformed ones', () => {
     const frame = (payload) => ({ protocolVersion: 1, kind: 'event', event: 'session.archive', sequence: 3, payload: { sessionId: 's-1', directory: '/workspace', ...payload } });
     expect(projectEventFrame(frame({ archived: true }))).toEqual({
@@ -410,6 +429,30 @@ describe('Pi runtime route', () => {
       model: { providerId: 'provider', modelId: 'small' },
     });
     expect(calls[0].prompt).toContain('Fix the authentication timeout');
+  });
+
+  it('pushes the title settings after the session defaults change', async () => {
+    const changes = [];
+    const app = express();
+    app.use(express.json());
+    registerPiRuntimeRoutes(app, {
+      getPiSessionDaemonRuntime: () => undefined,
+      settingsStore: {
+        read: async () => ({ version: 1 }),
+        update: async (patch) => ({ version: 1, ...patch }),
+      },
+      onPiChamberSettingsChanged: () => changes.push('changed'),
+    });
+    server = await listen(app);
+    const response = await fetch(`http://127.0.0.1:${server.address().port}/api/pi/settings/defaults`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ autoGenerateTitles: true }),
+    });
+
+    expect(response.status).toBe(200);
+    await expect(response.json()).resolves.toEqual({ pichamber: { version: 1, autoGenerateTitles: true } });
+    expect(changes).toEqual(['changed']);
   });
 
   it('lists and selects only daemon-owned projects', async () => {

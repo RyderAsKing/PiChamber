@@ -68,6 +68,15 @@ describe('small-model generation', () => {
     expect(harness.dispose).toHaveBeenCalledOnce();
   });
 
+  it('passes a requested thinking level and leaves it unset otherwise', async () => {
+    const harness = createHarness();
+    const model = { providerId: 'provider', modelId: 'small' };
+    await harness.generate({ directory: '/repo', prompt: 'Title this', model, thinkingLevel: 'off' });
+    await harness.generate({ directory: '/repo', prompt: 'Name this task', model });
+    expect(harness.createSession.mock.calls[0][0].thinkingLevel).toBe('off');
+    expect('thinkingLevel' in harness.createSession.mock.calls[1][0]).toBe(false);
+  });
+
   it('aborts and disposes a timed-out generation', async () => {
     const harness = createHarness({ waitForIdle: () => new Promise(() => {}), timeoutMs: 5 });
     await expect(harness.generate({

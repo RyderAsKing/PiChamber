@@ -24,6 +24,13 @@ import {
   validateExtensionFormValues,
 } from '../extension-protocol.js';
 import { createPiModelConfigStore } from '../model-config-store.js';
+import {
+  createSessionTitleGenerator,
+  parseTitleSettingsPayload,
+  titleConversation,
+  resolveTitleModel,
+} from '../title-generation.js';
+import { createSmallModelGenerator } from '../small-model-generation.js';
 import { clampThinkingLevel, getSupportedThinkingLevels, isPiThinkingLevel } from '../thinking-levels.js';
 import {
   createExtensionBridge,
@@ -281,6 +288,12 @@ export function createSessionDaemon({
   extensionMessageRenderer: injectExtensionMessageRenderer,
   // Configured only by the server through `plugins.configure`.
   pluginHost = createPluginHost(),
+  // What title generation needs from the PiChamber sidecar: the automatic
+  // titles toggle and the model (../title-generation.js). Only the server's
+  // `titles.configure` push sets them (a sandbox daemon cannot read the data
+  // folder); until it lands, automatic titles are off. Tests inject this.
+  readTitleSettings: readUnpushedTitleSettings = async () => null,
+  titleGenerator: injectTitleGenerator,
 } = {}) {
   if (!isLocalSessionDaemonEndpoint(endpoint, platform)) {
     throw new SessionDaemonProtocolError('INVALID_ENDPOINT', 'The session daemon endpoint must be local.');
@@ -749,6 +762,35 @@ export function createSessionDaemon({
   // them, for the draft's composer controls and model. Sending adopts the
   // session (`draftSessionId`), which clears the mark.
   const draftSessionIds = new Set();
+  // Titles a client sent with `sessions.create` and the daemon stored as the
+  // session's name. A new-session draft derives its title from the first
+  // prompt before the session exists, so that placeholder is already the name
+  // by the time the prompt arrives, and a bare "is it named?" check would read
+  // it as a title the user chose. Remembering which name the daemon stored at
+  // creation is what tells the two apart: it stays a placeholder until the
+  // session is named something else, at which point the entry goes with it.
+  const clientTitleBySession = new Map();
+  // Title generations running per session. `session.title` announces the
+  // first start and the last end, so overlapping runs (two devices pressing
+  // regenerate) never end the throbber while one is still writing.
+  const titleRunsBySession = new Map();
+  // Sessions whose automatic title already ran in this daemon. A failure is
+  // not retried on the next prompt: the derived first-prompt title stays, and
+  // the regenerate button is the way to try again.
+  const automaticTitleTried = new Set();
+  // Title settings the server pushed with `titles.configure`; null until then.
+  let configuredTitleSettings = null;
+  const readTitleSettings = async () => (
+    configuredTitleSettings
+    ?? (await readUnpushedTitleSettings())
+    ?? { autoGenerateTitles: false, model: null }
+  );
+
+  const rememberClientTitle = (sessionId, title) => {
+    const trimmed = typeof title === 'string' ? title.trim() : '';
+    if (typeof sessionId !== 'string' || sessionId.length === 0 || !trimmed) return;
+    clientTitleBySession.set(sessionId, trimmed);
+  };
   const publish = (event, payload, sessionId = runtime?.session?.sessionId, directory) => {
     if (typeof sessionId !== 'string' || sessionId.length === 0) return;
     const targetDirectory = directory || defaultDirectory();
@@ -1790,6 +1832,7 @@ export function createSessionDaemon({
       case 'sessions.abortBash':
       case 'sessions.delete':
       case 'sessions.rename':
+      case 'sessions.generateTitle':
       case 'extensions.control':
       case 'extensions.command': {
         const candidate = message?.payload?.sessionId;
@@ -1922,36 +1965,202 @@ export function createSessionDaemon({
     return pending;
   };
 
-  const renameSession = async (payload) => {
-    if (!payload || typeof payload !== 'object' || typeof payload.sessionId !== 'string' || payload.sessionId.length === 0
-      || typeof payload.title !== 'string' || payload.title.trim().length === 0 || payload.title.length > 256) {
-      throw new SessionDaemonProtocolError('INVALID_ARGUMENT', 'The requested session title is invalid.');
-    }
-    const sessionId = payload.sessionId;
-    const title = payload.title.trim();
-    const targetDir = payload.directory ? await resolveDirectory(payload.directory) : (defaultDirectory());
-    const activeRuntime = runtimeRegistry?.get({ cwd: targetDir, sessionId })
-      || runtimeRegistry?.findBySessionId(sessionId)
-      || (runtime?.session?.sessionId === sessionId ? runtime : undefined);
+  /**
+   * The resident runtime that owns a session in a folder, when this daemon
+   * runs one. A title written after its runtime was disposed persists through
+   * the JSONL log instead, so generation never loses a name to a disposal.
+   */
+  const residentRuntimeFor = (sessionId, directory) => runtimeRegistry?.get({ cwd: directory, sessionId })
+    || runtimeRegistry?.findBySessionId(sessionId)
+    || (runtime?.session?.sessionId === sessionId ? runtime : undefined);
+
+  /**
+   * Write a session title exactly the way a rename does, so a generated title
+   * is ordinary persisted state that survives a restart and reaches lists,
+   * the sidebar, and other devices: a resident runtime through
+   * `setSessionName` (Pi appends `session_info` and emits
+   * `session_info_changed`, which the subscriber publishes as
+   * `session.updated`), a session with no runtime through its log plus an
+   * explicit `session.updated`.
+   */
+  const persistSessionTitle = async ({ sessionId, directory, title }) => {
+    const activeRuntime = residentRuntimeFor(sessionId, directory);
     if (activeRuntime?.session) {
       if (typeof activeRuntime.session.setSessionName !== 'function') {
         throw new SessionDaemonProtocolError('INVALID_SESSION', 'Pi returned an invalid active session.');
       }
-      // Pi appends `session_info` and emits `session_info_changed` to
-      // listeners and extensions; the subscriber publishes `session.updated`.
       activeRuntime.session.setSessionName(title);
       return;
     }
 
-    await validatePiSessionJsonlDirectory({ cwd: targetDir, agentDir });
-    const sessions = await listSessions({ cwd: targetDir, agentDir });
+    await validatePiSessionJsonlDirectory({ cwd: directory, agentDir });
+    const sessions = await listSessions({ cwd: directory, agentDir });
     const target = Array.isArray(sessions) ? sessions.find((session) => session?.id === sessionId) : undefined;
     if (typeof target?.path !== 'string' || target.path.length === 0) {
       throw new SessionDaemonProtocolError('INVALID_SESSION', 'The Pi session does not exist.');
     }
     await validatePiSessionJsonlFile(target.path);
-    renamePersistedSession({ sessionFile: target.path, title, cwd: targetDir });
-    publish('session.updated', { title: redactAttachmentPaths(title) }, sessionId, targetDir);
+    renamePersistedSession({ sessionFile: target.path, title, cwd: directory });
+    publish('session.updated', { title: redactAttachmentPaths(title) }, sessionId, directory);
+  };
+
+  // The small model runs with this daemon's agent folder, and a sandbox
+  // daemon's read-only credentials (read-only-auth.js): Pi's default auth
+  // store locks auth.json, which the sandbox cannot write.
+  const titleGenerator = injectTitleGenerator
+    ?? createSessionTitleGenerator({
+      generate: createSmallModelGenerator({ agentDir, ...(readOnlyAuth ? { createServices: injectCreateServices } : {}) }),
+      redact: (value) => redactAttachmentPaths(value),
+    });
+
+  /** A Pi model (`{ provider, id }`) as a `{ providerId, modelId }` ref. */
+  const modelRefOf = (model) => (
+    typeof model?.provider === 'string' && typeof model?.id === 'string'
+      ? { providerId: model.provider, modelId: model.id }
+      : null
+  );
+
+  /**
+   * Title a session from its conversation (see `buildTitlePrompt`). The model
+   * answers first and only then is anything written, so a failed generation
+   * leaves whatever title the session already shows. Rejects with the
+   * generator's `code`.
+   */
+  const generateSessionTitle = async ({ sessionId, directory, conversation, currentTitle, sessionModel, settings, beforeWrite }) => {
+    // The picked small model, else the session's own. Resolved before the
+    // announcement, so a run that cannot start never makes a throbber blink.
+    const model = resolveTitleModel({ settings: settings ?? await readTitleSettings(), sessionModel });
+    if (!model) throw new SessionDaemonProtocolError('SMALL_MODEL_UNCONFIGURED', 'There is no model to write the title with.');
+    // Announce the run, not just its result: a client shows its title control
+    // busy from the moment generation starts. The end is published whether the
+    // title landed or not, so a failure cannot leave a spinner running. Only
+    // the first start and the last end are announced.
+    const running = titleRunsBySession.get(sessionId) ?? 0;
+    titleRunsBySession.set(sessionId, running + 1);
+    if (running === 0) publish('session.title', { generating: true }, sessionId, directory);
+    try {
+      const title = await titleGenerator({ directory, conversation, currentTitle, model });
+      // `beforeWrite` returning false drops the title: the automatic run uses
+      // it so a name the user set while the model answered is kept.
+      if (beforeWrite && beforeWrite() === false) return null;
+      await persistSessionTitle({ sessionId, directory, title });
+      return title;
+    } finally {
+      const left = (titleRunsBySession.get(sessionId) ?? 1) - 1;
+      if (left > 0) {
+        titleRunsBySession.set(sessionId, left);
+      } else {
+        titleRunsBySession.delete(sessionId);
+        publish('session.title', { generating: false }, sessionId, directory);
+      }
+    }
+  };
+
+  /**
+   * Fire-and-forget automatic title for a session's first prompt, when the
+   * user turned it on. This never joins the send path: a failure is logged and
+   * the derived first-prompt title stays, and a name the user set while this
+   * ran is left alone.
+   */
+  const scheduleAutomaticTitle = ({ sessionId, directory, firstPrompt, sessionModel }) => {
+    void (async () => {
+      try {
+        const settings = await readTitleSettings();
+        if (!settings?.autoGenerateTitles) return;
+        // Re-checked once the settings have been read: a name the user set
+        // while this waited outranks the generated title. The creation
+        // placeholder does not, so it never holds one back.
+        const namedByUser = () => {
+          const name = residentRuntimeFor(sessionId, directory)?.session?.sessionManager?.getSessionName?.();
+          return Boolean(name) && name !== clientTitleBySession.get(sessionId);
+        };
+        if (namedByUser()) return;
+        if (automaticTitleTried.has(sessionId)) return;
+        automaticTitleTried.add(sessionId);
+        // Checked again once the model answered: a rename made while it ran
+        // wins over the generated title.
+        await generateSessionTitle({
+          sessionId,
+          directory,
+          conversation: [{ role: 'user', text: firstPrompt }],
+          sessionModel,
+          settings,
+          beforeWrite: () => !namedByUser(),
+        });
+      } catch (error) {
+        console.warn('[pi] session title generation failed', error?.code ?? 'UNKNOWN');
+      }
+    })();
+  };
+
+  /**
+   * Read what a regeneration is written from: the conversation (a resident
+   * session's messages, else its transcript's current branch, never an
+   * abandoned one), the session's current name (the creation placeholder does
+   * not count), and the model it uses. `buildTitlePrompt` bounds what of the
+   * conversation reaches the model.
+   */
+  const readTitleSource = async (sessionId, directory) => {
+    const nameOf = (name) => (name && name !== clientTitleBySession.get(sessionId) ? name : '');
+    const activeRuntime = residentRuntimeFor(sessionId, directory);
+    if (activeRuntime?.session) {
+      return {
+        conversation: titleConversation({ messages: activeRuntime.session.messages }),
+        currentTitle: nameOf(activeRuntime.session.sessionManager?.getSessionName?.()),
+        sessionModel: modelRefOf(activeRuntime.session.model),
+      };
+    }
+    const { target, directory: sessionDirectory } = await findPersistedSession(sessionId, directory, { readOnly: true });
+    const entries = parseSessionEntries(await readFile(target.path, 'utf8'));
+    const manager = SessionManager.inMemory(sessionDirectory, undefined, entries);
+    const branch = manager.getBranch();
+    // A session at rest uses the model of its last answer on this branch.
+    let sessionModel = null;
+    for (let index = branch.length - 1; index >= 0 && !sessionModel; index -= 1) {
+      const message = branch[index]?.type === 'message' ? branch[index].message : undefined;
+      if (message?.role === 'assistant') sessionModel = modelRefOf({ provider: message.provider, id: message.model });
+    }
+    return {
+      conversation: titleConversation({ entries: branch }),
+      currentTitle: nameOf(manager.getSessionName()),
+      sessionModel,
+    };
+  };
+
+  const renameSession = async (payload) => {
+    if (!payload || typeof payload !== 'object' || typeof payload.sessionId !== 'string' || payload.sessionId.length === 0
+      || typeof payload.title !== 'string' || payload.title.trim().length === 0 || payload.title.length > 256) {
+      throw new SessionDaemonProtocolError('INVALID_ARGUMENT', 'The requested session title is invalid.');
+    }
+    const targetDir = payload.directory ? await resolveDirectory(payload.directory) : (defaultDirectory());
+    await persistSessionTitle({ sessionId: payload.sessionId, directory: targetDir, title: payload.title.trim() });
+  };
+
+  /**
+   * Regenerate a session's title from its original request and recent
+   * conversation, asking for a different title than its current one (a
+   * session never named is titled from its first message). An explicit user
+   * action, so it replaces the current title; the automatic path never does.
+   */
+  const generateTitleForSession = async (payload) => {
+    if (!payload || typeof payload !== 'object' || typeof payload.sessionId !== 'string' || payload.sessionId.length === 0) {
+      throw new SessionDaemonProtocolError('INVALID_ARGUMENT', 'The requested session is invalid.');
+    }
+    const sessionId = payload.sessionId;
+    const directory = payload.directory ? await resolveDirectory(payload.directory) : (defaultDirectory());
+    const { conversation, currentTitle, sessionModel } = await readTitleSource(sessionId, directory);
+    if (!conversation.some((row) => row.role === 'user')) {
+      throw new SessionDaemonProtocolError('INVALID_SESSION', 'The session has no user prompt to title.');
+    }
+    return { title: await generateSessionTitle({ sessionId, directory, conversation, currentTitle, sessionModel }) };
+  };
+
+  /** The server's `titles.configure` push. Throws INVALID_ARGUMENT. */
+  const configureTitleSettings = (payload) => {
+    const parsed = parseTitleSettingsPayload(payload);
+    if (!parsed) throw new SessionDaemonProtocolError('INVALID_ARGUMENT', 'The title settings are invalid.');
+    configuredTitleSettings = parsed;
+    return {};
   };
 
   // Deletion passes `allowRemovedDirectory`: a session whose folder has since
@@ -2747,7 +2956,10 @@ export function createSessionDaemon({
       safeTouchIdleDisposal(sessionId);
       throw error;
     }
-    if (payload.title) draftRuntime.session.sessionManager?.appendSessionInfo?.(payload.title.trim());
+    if (payload.title) {
+      draftRuntime.session.sessionManager?.appendSessionInfo?.(payload.title.trim());
+      rememberClientTitle(draftRuntime.session?.sessionId ?? sessionId, payload.title);
+    }
     // From here it is an ordinary new session, whose first send arms the
     // idle lifetime again.
     runtime = draftRuntime;
@@ -2874,6 +3086,10 @@ export function createSessionDaemon({
     } else if (payload.title && newRuntime.session?.sessionManager?.appendSessionInfo) {
       newRuntime.session.sessionManager.appendSessionInfo(payload.title.trim());
     }
+    // Recorded from the installed session, after the create settled: the
+    // placeholder is only a placeholder for as long as nothing else names the
+    // session, and a cancelled create owns nothing.
+    if (payload.title && !result?.cancelled) rememberClientTitle(newRuntime.session?.sessionId, payload.title);
     if (result?.cancelled) {
       // Dispose before unmarking, so what disposal publishes stays `draft`.
       try { await newRuntime.dispose?.(); } catch { /* the cancelled create owns nothing */ }
@@ -4431,14 +4647,34 @@ export function createSessionDaemon({
         ? 'The command for this control is not available.'
         : 'The extension command is not available.');
     }
-    // Like the Pi CLI, never persist an auto-title. Lists derive the display
-    // title from the first user prompt; publish that derived title live (not
-    // persisted) so connected surfaces converge without waiting for a list.
-    if (!isExtensionCommand && typeof payload.text === 'string' && payload.text.trim().length > 0 && !manager?.getSessionName?.()) {
+    // Like the Pi CLI, an auto-title is not persisted here: lists derive the
+    // display title from the first user prompt, and that derived title is
+    // published live (not persisted) so connected surfaces converge without
+    // waiting for a list. It stays the fallback. With automatic titles on, the
+    // small model writes a real title beside it and persists that instead.
+    const currentSessionName = manager?.getSessionName?.();
+    // A name this daemon stored at creation is the client's derived placeholder
+    // for this same prompt, not a title the user chose, so it does not hold the
+    // automatic title back. Anything else that named the session does.
+    const isUntitled = !currentSessionName
+      || currentSessionName === clientTitleBySession.get(payload.sessionId);
+    if (!isExtensionCommand && typeof payload.text === 'string' && payload.text.trim().length > 0 && !currentSessionName) {
       const derived = deriveSessionTitle(payload.text);
       if (derived) {
         publish('session.updated', { title: redactAttachmentPaths(derived) }, payload.sessionId, activeRuntime.cwd);
       }
+    }
+    // A slash invocation is a command, not a conversation, so it is titled
+    // only when it reaches the model as ordinary text.
+    if (!isExtensionCommand && typeof payload.text === 'string' && payload.text.trim().length > 0
+      && isUntitled && !isSlashPrompt) {
+      // The model is read now: the send has already switched to the one it asked for.
+      scheduleAutomaticTitle({
+        sessionId: payload.sessionId,
+        directory: activeRuntime.cwd,
+        firstPrompt: payload.text,
+        sessionModel: modelRefOf(activeRuntime.session?.model),
+      });
     }
 
     const images = attachments.images.length > 0 ? attachments.images : undefined;
@@ -4817,6 +5053,8 @@ export function createSessionDaemon({
       const active = runtimeRegistry?.findBySessionId(sessionId);
       let targetDir = requestedDirectory ? await resolveSessionStoreDirectory(requestedDirectory) : active?.cwd || defaultDirectory();
       const activeSessionFile = active?.session?.sessionManager?.getSessionFile?.();
+      automaticTitleTried.delete(sessionId);
+      clientTitleBySession.delete(sessionId);
       if (active) {
         if (active.session?.isStreaming) await active.session.abort();
         clearExtensionState(sessionId);
@@ -5230,6 +5468,8 @@ export function createSessionDaemon({
         // An empty title means Pi cleared the name; clients fall back to
         // the derived first-prompt title.
         const title = typeof event.name === 'string' ? event.name.trim() : '';
+        // Whatever named the session is no longer the creation placeholder.
+        if (title && title !== clientTitleBySession.get(sessionId)) clientTitleBySession.delete(sessionId);
         publish('session.updated', { title: title ? redactAttachmentPaths(title).slice(0, 256) : '' }, sessionId, directory);
         break;
       }
@@ -5376,7 +5616,7 @@ export function createSessionDaemon({
               // responses stamp it so clients can reject stale-epoch data.
               'events.streamEpoch',
               'runtime.claim', 'runtime.shutdown',
-              'projects.list', 'projects.select', 'sessions.list', 'sessions.create', 'sessions.open', 'sessions.messages', 'sessions.readPersisted', 'sessions.rename', 'sessions.delete',
+              'projects.list', 'projects.select', 'sessions.list', 'sessions.create', 'sessions.open', 'sessions.messages', 'sessions.readPersisted', 'sessions.rename', 'sessions.generateTitle', 'sessions.delete',
               'sessions.tree', 'sessions.navigate', 'sessions.fork', 'sessions.clone', 'sessions.prompt',
               'sessions.steer', 'sessions.followUp', 'sessions.sendReceipt', 'sessions.pendingInput', 'sessions.abort', 'sessions.setModel',
               'sessions.setThinking', 'sessions.discardDraft', 'sessions.compact', 'sessions.bash', 'sessions.abortBash', 'sessions.release', 'engines.list', 'providers.list', 'providers.refresh', 'providers.config.get', 'providers.models.set', 'providers.models.add', 'providers.status', 'providers.hosts', 'providers.oauth.refresh', 'providers.login',
@@ -5385,7 +5625,7 @@ export function createSessionDaemon({
               'extensions.list', 'extensions.respond', 'extensions.control', 'extensions.command', 'extensions.draft', 'extensions.palette',
               'extensions.config.list', 'extensions.config.set', 'extensions.packages.remove',
               'extensions.packages.install', 'extensions.packages.update',
-              'openUrl.publish', 'archive.publish', 'plugins.configure',
+              'openUrl.publish', 'archive.publish', 'plugins.configure', 'titles.configure',
               'extensions.custom.input', 'extensions.custom.viewport', 'extensions.custom.close', 'extensions.custom.focus', 'extensions.custom.reveal', 'extensions.custom.refresh',
             ],
             ...(Number.isInteger(healthMetadata.daemonPid) ? { daemonPid: healthMetadata.daemonPid } : {}),
@@ -5571,6 +5811,12 @@ export function createSessionDaemon({
         const { enabledChanged, plugins } = await pluginHost.configure(message.payload);
         const deferred = enabledChanged ? await scheduleRuntimeRecreation() : false;
         writeFrame(socket, { protocolVersion: PROTOCOL_VERSION, kind: 'response', requestId: message.requestId, result: { plugins, enabledChanged, deferred } });
+        return;
+      }
+      case 'titles.configure': {
+        // Private, server-only: the title settings from the PiChamber sidecar.
+        const result = configureTitleSettings(message.payload);
+        writeFrame(socket, { protocolVersion: PROTOCOL_VERSION, kind: 'response', requestId: message.requestId, result });
         return;
       }
       case 'resources.list': {
@@ -5855,6 +6101,11 @@ export function createSessionDaemon({
       case 'sessions.rename': {
         await renameSession(message.payload);
         writeFrame(socket, { protocolVersion: PROTOCOL_VERSION, kind: 'response', requestId: message.requestId, result: {} });
+        return;
+      }
+      case 'sessions.generateTitle': {
+        const result = await generateTitleForSession(message.payload);
+        writeFrame(socket, { protocolVersion: PROTOCOL_VERSION, kind: 'response', requestId: message.requestId, result });
         return;
       }
       case 'sessions.discardDraft': {
