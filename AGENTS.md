@@ -180,6 +180,13 @@ desktop only); `settings-appearance` (a dense settings page, desktop only);
 address, desktop only);
 `settings-snippets` (the seeded snippet cards and the header's search,
 copy file path, and refresh actions, desktop only);
+`settings-dictation` (Dictation at Local models, a card per model with its
+vendor's logo: the seed's Parakeet v2 install from an earlier release, marked
+Older release with Update, and a Parakeet v3 download the demo model host
+refuses, with Retry and its error under the cards; start the dev server with
+`PICHAMBER_SPEECH_MODELS_URL=http://127.0.0.1:4778` so the download reaches
+that host, desktop only); `settings-dictation-mobile` (the same on a phone,
+from the main menu's Settings, mobile only);
 `remote-access` (Remote access at Ways to connect; with
 `PICHAMBER_PUBLIC_URL` set on the dev server a Public address row leads it,
 desktop only, since a phone-size web page has no Remote access page);
