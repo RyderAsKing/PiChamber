@@ -11,33 +11,49 @@ import { Input } from '@/components/ui/input';
 import { useFileSystemAccess } from '@/hooks/useFileSystemAccess';
 import { canRequestNativeDirectoryAccess, requestDirectoryAccess } from '@/lib/desktop';
 import { pickLocalDirectory } from '@/lib/fsApi';
+import { getRuntimeKey, subscribeRuntimeEndpointChanged } from '@/lib/runtime-switch';
+import { formatShortcutForDisplay, getEffectiveShortcutCombo } from '@/lib/shortcuts';
 import { useUIStore } from '@/stores/useUIStore';
 
-const SECTION_INFO = 'Starts the Add folder dialog in this directory and lets Command Palette (Ctrl+P) fuzzy-search its subfolders. Folders are not added or trusted until you open one.';
+const normalizeRuntimeKey = (value: string): string => value.trim() || 'default';
 
 export const DefaultProjectsFolderSection: React.FC = () => {
-  const savedDir = useUIStore((state) => state.defaultProjectsDir);
+  const [runtimeKey, setRuntimeKey] = React.useState(() => normalizeRuntimeKey(getRuntimeKey()));
+  const savedDir = useUIStore((state) => state.defaultProjectsDirByRuntime[runtimeKey] ?? null);
   const setDefaultProjectsDir = useUIStore((state) => state.setDefaultProjectsDir);
+  const shortcutOverrides = useUIStore((state) => state.shortcutOverrides);
   const { startAccessing } = useFileSystemAccess();
   const [draft, setDraft] = React.useState<string | null>(null);
   const [isPicking, setIsPicking] = React.useState(false);
+
+  React.useEffect(() => subscribeRuntimeEndpointChanged((detail) => {
+    setRuntimeKey(normalizeRuntimeKey(detail.runtimeKey));
+    setDraft(null);
+  }), []);
+
+  const commandPaletteShortcut = React.useMemo(
+    () => formatShortcutForDisplay(getEffectiveShortcutCombo('open_command_palette', shortcutOverrides)),
+    [shortcutOverrides],
+  );
+  const sectionInfo = `Starts the Add folder dialog in this directory and lets Command Palette (${commandPaletteShortcut}) fuzzy-search its subfolders for the active server. Folders are not added or trusted until you open one.`;
 
   const displayedValue = draft ?? savedDir ?? '';
   const trimmedDraft = displayedValue.trim();
   const isDirty = draft !== null && (trimmedDraft || null) !== (savedDir ?? null);
 
   const handleSave = React.useCallback(() => {
-    setDefaultProjectsDir(trimmedDraft || null);
+    setDefaultProjectsDir(trimmedDraft || null, runtimeKey);
     setDraft(null);
-  }, [setDefaultProjectsDir, trimmedDraft]);
+  }, [runtimeKey, setDefaultProjectsDir, trimmedDraft]);
 
   const handleClear = React.useCallback(() => {
-    setDefaultProjectsDir(null);
+    setDefaultProjectsDir(null, runtimeKey);
     setDraft(null);
-  }, [setDefaultProjectsDir]);
+  }, [runtimeKey, setDefaultProjectsDir]);
 
   const handleBrowse = React.useCallback(async () => {
     if (isPicking) return;
+    const targetRuntimeKey = runtimeKey;
     setIsPicking(true);
     try {
       let pickedPath: string | null = null;
@@ -67,7 +83,7 @@ export const DefaultProjectsFolderSection: React.FC = () => {
         });
         return;
       }
-      setDefaultProjectsDir(pickedPath);
+      setDefaultProjectsDir(pickedPath, targetRuntimeKey);
       setDraft(null);
     } catch (error) {
       toast.error('Failed to select directory', {
@@ -76,12 +92,12 @@ export const DefaultProjectsFolderSection: React.FC = () => {
     } finally {
       setIsPicking(false);
     }
-  }, [isPicking, setDefaultProjectsDir, startAccessing, trimmedDraft]);
+  }, [isPicking, runtimeKey, setDefaultProjectsDir, startAccessing, trimmedDraft]);
 
   return (
     <SettingsSection
       title="Default projects folder"
-      info={SECTION_INFO}
+      info={sectionInfo}
       settingsItem="projects.default-folder"
     >
       <SettingsFieldRow label="Directory">

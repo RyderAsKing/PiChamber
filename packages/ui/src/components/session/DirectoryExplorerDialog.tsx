@@ -7,6 +7,7 @@ import { Icon } from '@/components/icon/Icon';
 import type { IconName } from '@/components/icon/icons';
 import { useProjectsStore } from '@/stores/useProjectsStore';
 import { useUIStore } from '@/stores/useUIStore';
+import { getRuntimeKey, subscribeRuntimeEndpointChanged } from '@/lib/runtime-switch';
 import { useDeviceInfo } from '@/lib/device';
 import { cn } from '@/lib/utils';
 import { childDisplayPath, folderNameProblem, repositoryFolderName } from './addFolderNames';
@@ -117,7 +118,11 @@ const folderNameOf = (path: string) => trimTrailingSeparators(normalizeSeparator
 
 export const DirectoryExplorerDialog: React.FC<DirectoryExplorerDialogProps> = ({ open, onOpenChange }) => {
   const projects = useProjectsStore((s) => s.projects);
-  const defaultProjectsDir = useUIStore((s) => s.defaultProjectsDir);
+  const [runtimeKey, setRuntimeKey] = React.useState(() => getRuntimeKey().trim() || 'default');
+  React.useEffect(() => subscribeRuntimeEndpointChanged((detail) => {
+    setRuntimeKey(detail.runtimeKey.trim() || 'default');
+  }), []);
+  const defaultProjectsDir = useUIStore((s) => s.defaultProjectsDirByRuntime[runtimeKey] ?? null);
   const { isMobile, isTablet } = useDeviceInfo();
   const isTouchLayout = isMobile || isTablet;
 

@@ -49,9 +49,11 @@ describe('directoryExplorerPaths', () => {
     expect(normalizeDirectoryPath('C:\\Users\\Ryder\\Projects')).toBe('c:/users/ryder/projects');
   });
 
-  test('stops navigating up at Windows drive roots', () => {
+  test('stops navigating up at Windows drive roots and UNC share roots', () => {
     expect(getBrowseParentPath('C:/')).toBeNull();
     expect(getBrowseParentPath('C:/source/')).toBe('C:/');
+    expect(getBrowseParentPath('//server/share/')).toBeNull();
+    expect(getBrowseParentPath('//server/share/repo/')).toBe('//server/share/');
   });
 
   test('resolves initial browse query and absolute path from defaultProjectsDir', () => {
@@ -59,13 +61,18 @@ describe('directoryExplorerPaths', () => {
     expect(resolveInitialBrowseQuery(null, winHome)).toBe('~/');
     expect(resolveInitialBrowseQuery('   ', winHome)).toBe('~/');
     expect(resolveInitialBrowseQuery('C:\\source', winHome)).toBe('C:/source/');
+    expect(resolveInitialBrowseQuery('C:\\', winHome)).toBe('C:/');
     expect(resolveInitialBrowseQuery('C:\\Users\\dev\\code', winHome)).toBe('~/code/');
     expect(resolveInitialBrowseQuery('~/code', winHome)).toBe('~/code/');
 
     expect(resolveDefaultProjectsAbsolutePath(null, winHome)).toBe('');
+    expect(resolveDefaultProjectsAbsolutePath('C:\\', winHome)).toBe('C:/');
+    expect(resolveDefaultProjectsAbsolutePath('C:/', winHome)).toBe('C:/');
+    expect(resolveDefaultProjectsAbsolutePath('C:\\', '')).toBe('C:/');
     expect(resolveDefaultProjectsAbsolutePath('C:\\source\\', winHome)).toBe('C:/source');
     expect(resolveDefaultProjectsAbsolutePath('~/code', winHome)).toBe('C:/Users/dev/code');
     expect(resolveDefaultProjectsAbsolutePath('~/code', '')).toBe('');
     expect(resolveDefaultProjectsAbsolutePath('C:\\source', '')).toBe('C:/source');
+    expect(resolveDefaultProjectsAbsolutePath('/', '/Users/dev')).toBe('/');
   });
 });

@@ -206,8 +206,8 @@ interface UIStore {
   diffWrapLinesOverride: boolean | null;
   /** Persisted default for line wrapping in the file viewer and diffs. */
   wrapLinesByDefault: boolean;
-  /** Optional parent folder (e.g. `C:\source` or `~/code`) for Add folder and Command Palette. */
-  defaultProjectsDir: string | null;
+  /** Optional per-runtime parent folder (e.g. `C:\source` or `~/code`) for Add folder and Command Palette. */
+  defaultProjectsDirByRuntime: Record<string, string>;
   gitChangesViewMode: 'flat' | 'tree';
   isTimelineDialogOpen: boolean;
   isPromptNavigatorPanelOpen: boolean;
@@ -374,7 +374,8 @@ interface UIStore {
   setDiffFileLayout: (filePath: string, mode: 'inline' | 'side-by-side') => void;
   setDiffWrapLines: (wrap: boolean) => void;
   setWrapLinesByDefault: (value: boolean) => void;
-  setDefaultProjectsDir: (value: string | null) => void;
+  setDefaultProjectsDir: (value: string | null, runtimeKey?: string) => void;
+  getDefaultProjectsDir: (runtimeKey?: string) => string | null;
   setGitChangesViewMode: (mode: 'flat' | 'tree') => void;
   setTimelineDialogOpen: (open: boolean) => void;
   setPromptNavigatorPanelOpen: (open: boolean) => void;
@@ -500,7 +501,7 @@ export const useUIStore = create<UIStore>()(
         diffFileLayout: {},
         diffWrapLinesOverride: null,
         wrapLinesByDefault: true,
-        defaultProjectsDir: null,
+        defaultProjectsDirByRuntime: {},
         gitChangesViewMode: 'flat',
         isTimelineDialogOpen: false,
         isPromptNavigatorPanelOpen: false,
@@ -1417,9 +1418,23 @@ export const useUIStore = create<UIStore>()(
           set({ wrapLinesByDefault: value, diffWrapLinesOverride: null });
         },
 
-        setDefaultProjectsDir: (value) => {
+        setDefaultProjectsDir: (value, runtimeKey) => {
+          const key = runtimeMemoryKey(runtimeKey);
           const trimmed = typeof value === 'string' ? value.trim() : '';
-          set({ defaultProjectsDir: trimmed || null });
+          set((state) => {
+            const next = { ...state.defaultProjectsDirByRuntime };
+            if (trimmed) {
+              next[key] = trimmed;
+            } else {
+              delete next[key];
+            }
+            return { defaultProjectsDirByRuntime: next };
+          });
+        },
+
+        getDefaultProjectsDir: (runtimeKey) => {
+          const key = runtimeMemoryKey(runtimeKey);
+          return get().defaultProjectsDirByRuntime[key] ?? null;
         },
 
         setGitChangesViewMode: (mode) => {
@@ -1981,11 +1996,26 @@ export const useUIStore = create<UIStore>()(
             state.wrapLinesByDefault = true;
           }
 
-          if (typeof state.defaultProjectsDir === 'string') {
-            state.defaultProjectsDir = state.defaultProjectsDir.trim() || null;
-          } else {
-            state.defaultProjectsDir = null;
+          const rawDefaultProjectsByRuntime = (state as { defaultProjectsDirByRuntime?: unknown }).defaultProjectsDirByRuntime;
+          const sanitizedDefaultProjectsByRuntime: Record<string, string> = {};
+          if (rawDefaultProjectsByRuntime && typeof rawDefaultProjectsByRuntime === 'object' && !Array.isArray(rawDefaultProjectsByRuntime)) {
+            for (const [rawKey, rawVal] of Object.entries(rawDefaultProjectsByRuntime as Record<string, unknown>)) {
+              const key = rawKey.trim();
+              const val = typeof rawVal === 'string' ? rawVal.trim() : '';
+              if (key && val) sanitizedDefaultProjectsByRuntime[key] = val;
+            }
           }
+          // Migrate legacy scalar value from earlier dev builds into the active runtime key.
+          const legacyDefaultProjectsDir = (state as { defaultProjectsDir?: unknown }).defaultProjectsDir;
+          if (typeof legacyDefaultProjectsDir === 'string') {
+            const legacyTrimmed = legacyDefaultProjectsDir.trim();
+            const currentKey = runtimeMemoryKey();
+            if (legacyTrimmed && !sanitizedDefaultProjectsByRuntime[currentKey]) {
+              sanitizedDefaultProjectsByRuntime[currentKey] = legacyTrimmed;
+            }
+          }
+          state.defaultProjectsDirByRuntime = sanitizedDefaultProjectsByRuntime;
+          delete (state as { defaultProjectsDir?: unknown }).defaultProjectsDir;
 
           state.contextRailOrder = Array.isArray(state.contextRailOrder)
             ? (state.contextRailOrder as unknown[]).filter((id): id is string => typeof id === 'string' && id.trim() !== '' && id !== 'pr' && id !== 'diff' && id !== 'chat' && id !== 'notes')
@@ -2043,7 +2073,7 @@ export const useUIStore = create<UIStore>()(
           diffLayoutPreference: state.diffLayoutPreference,
           showAllAgentResponses: state.showAllAgentResponses,
           wrapLinesByDefault: state.wrapLinesByDefault,
-          defaultProjectsDir: state.defaultProjectsDir,
+          defaultProjectsDirByRuntime: state.defaultProjectsDirByRuntime,
           gitChangesViewMode: state.gitChangesViewMode,
           nativeNotificationsEnabled: state.nativeNotificationsEnabled,
           notificationMode: state.notificationMode,

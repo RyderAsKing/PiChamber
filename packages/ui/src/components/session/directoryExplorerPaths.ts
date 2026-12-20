@@ -35,7 +35,14 @@ export const getBrowseLeafPathSegment = (value: string): string => {
 
 export const getBrowseParentPath = (value: string): string | null => {
   const trimmed = trimTrailingSeparators(value.trim());
-  if (!trimmed || trimmed === '~' || trimmed === '~/' || trimmed === '/' || /^[a-zA-Z]:\/?$/.test(trimmed)) return null;
+  if (
+    !trimmed
+    || trimmed === '~'
+    || trimmed === '~/'
+    || trimmed === '/'
+    || /^[a-zA-Z]:\/?$/.test(trimmed)
+    || /^\/\/[^/]+\/[^/]+$/.test(trimmed)
+  ) return null;
   const lastSeparator = getLastPathSeparatorIndex(trimmed);
   if (lastSeparator < 0) return null;
   if (trimmed.startsWith('~/') && lastSeparator <= 1) return '~/';
@@ -103,6 +110,11 @@ export const resolveInitialBrowseQuery = (
   return absolutePathToDisplayPath(trimmed, homeDirectory);
 };
 
+const preserveRootSeparator = (value: string): string => {
+  const trimmed = trimTrailingSeparators(value);
+  return /^[a-zA-Z]:$/.test(trimmed) ? `${trimmed}/` : trimmed;
+};
+
 export const resolveDefaultProjectsAbsolutePath = (
   defaultProjectsDir: string | null | undefined,
   homeDirectory: string,
@@ -111,8 +123,8 @@ export const resolveDefaultProjectsAbsolutePath = (
   if (!trimmed) return '';
   const normalized = normalizeSeparators(trimmed);
   if (homeDirectory) {
-    return trimTrailingSeparators(displayPathToAbsolutePath(normalized, trimTrailingSeparators(normalizeSeparators(homeDirectory))));
+    return preserveRootSeparator(displayPathToAbsolutePath(normalized, trimTrailingSeparators(normalizeSeparators(homeDirectory))));
   }
   if (normalized === '~' || normalized.startsWith('~/')) return '';
-  return trimTrailingSeparators(normalized);
+  return preserveRootSeparator(normalized);
 };

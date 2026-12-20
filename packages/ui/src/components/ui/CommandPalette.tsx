@@ -58,6 +58,7 @@ import { MiddleTruncate } from '@/components/ui/MiddleTruncate';
 import { sessionEvents } from '@/lib/sessionEvents';
 import { useProjectsStore } from '@/stores/useProjectsStore';
 import { getProjectDisplayLabel } from '@/lib/projectDisplayLabel';
+import { getRuntimeKey, subscribeRuntimeEndpointChanged } from '@/lib/runtime-switch';
 import { listLocalDirectory } from '@/lib/fsApi';
 import { normalizeDirectoryPath, normalizeSeparators, resolveDefaultProjectsAbsolutePath } from '@/components/session/directoryExplorerPaths';
 import { buildCommandPaletteFileSearchKey, scoreCommandPaletteFiles } from './commandPaletteFilesState';
@@ -115,7 +116,11 @@ export const CommandPalette: React.FC = () => {
   const homeDirectory = useDirectoryStore((s) => s.homeDirectory);
   const activeProject = useProjectsStore((s) => s.getActiveProject());
   const projects = useProjectsStore((s) => s.projects);
-  const defaultProjectsDir = useUIStore((s) => s.defaultProjectsDir);
+  const [runtimeKey, setRuntimeKey] = React.useState(() => getRuntimeKey().trim() || 'default');
+  React.useEffect(() => subscribeRuntimeEndpointChanged((detail) => {
+    setRuntimeKey(detail.runtimeKey.trim() || 'default');
+  }), []);
+  const defaultProjectsDir = useUIStore((s) => s.defaultProjectsDirByRuntime[runtimeKey] ?? null);
   const effectiveDirectory = useEffectiveDirectory();
   const searchFiles = useFileSearchStore((s) => s.searchFiles);
   const { files: filesApi, git: gitApi } = useRuntimeAPIs();
