@@ -254,6 +254,13 @@ const SETTINGS_SEARCH_ITEMS: readonly SettingsSearchItem[] = [
     isAvailable: (ctx) => ctx.isCapacitor === true,
   },
   {
+    id: 'about.diagnostics',
+    page: 'about',
+    title: "Diagnostics",
+    description: "Run read-only checks for runtime versions, tools, daemons, and platform settings, and copy a sanitized report.",
+    keywords: ['diagnostics', 'health', 'bug report', 'node', 'bun', 'git', 'npm', 'gh', 'nono', 'windows', 'longpaths', 'autocrlf', 'pathext', 'sandbox'],
+  },
+  {
     id: 'general.chat-link-target',
     page: 'general',
     title: "Open chat links in",
