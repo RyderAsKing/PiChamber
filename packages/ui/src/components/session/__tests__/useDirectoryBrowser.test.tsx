@@ -39,8 +39,8 @@ type HookResult = ReturnType<typeof useDirectoryBrowser>;
 
 let latest: HookResult | null = null;
 const noAddedProjects = new Set<string>();
-const Probe = () => {
-  latest = useDirectoryBrowser({ open: true, addedProjectPaths: noAddedProjects });
+const Probe = ({ defaultProjectsDir }: { defaultProjectsDir?: string | null }) => {
+  latest = useDirectoryBrowser({ open: true, addedProjectPaths: noAddedProjects, defaultProjectsDir });
   return null;
 };
 
@@ -173,5 +173,21 @@ describe('useDirectoryBrowser folder moves', () => {
 
     expect(result().isSettled).toBe(true);
     expect(rowNames()).toEqual(['..', 'api']);
+  });
+
+  test('opens at defaultProjectsDir when configured', async () => {
+    const dom = installMinimalDom();
+    restoreFns.push(dom.restore);
+    const root = createRoot(dom.container);
+    roots.push(root);
+    await act(async () => {
+      root.render(<Probe defaultProjectsDir="/opt/source" />);
+    });
+
+    expect(result().query).toBe('/opt/source/');
+    await answer('/opt/source/', ['alpha', 'beta']);
+
+    expect(result().isSettled).toBe(true);
+    expect(result().rows.filter((row) => row.type === 'directory').map((row) => row.name)).toEqual(['alpha', 'beta']);
   });
 });

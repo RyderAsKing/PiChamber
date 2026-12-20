@@ -35,7 +35,7 @@ export const getBrowseLeafPathSegment = (value: string): string => {
 
 export const getBrowseParentPath = (value: string): string | null => {
   const trimmed = trimTrailingSeparators(value.trim());
-  if (!trimmed || trimmed === '~' || trimmed === '~/' || trimmed === '/') return null;
+  if (!trimmed || trimmed === '~' || trimmed === '~/' || trimmed === '/' || /^[a-zA-Z]:\/?$/.test(trimmed)) return null;
   const lastSeparator = getLastPathSeparatorIndex(trimmed);
   if (lastSeparator < 0) return null;
   if (trimmed.startsWith('~/') && lastSeparator <= 1) return '~/';
@@ -88,4 +88,31 @@ export const absolutePathToDisplayPath = (absolute: string, homeDirectory: strin
   }
 
   return ensureBrowseDirectoryPath(normalizedAbsolute);
+};
+
+export const resolveInitialBrowseQuery = (
+  defaultProjectsDir: string | null | undefined,
+  homeDirectory: string,
+): string => {
+  const trimmed = typeof defaultProjectsDir === 'string' ? defaultProjectsDir.trim() : '';
+  if (!trimmed) return '~/';
+  const normalized = normalizeSeparators(trimmed);
+  if (normalized === '~' || normalized.startsWith('~/')) {
+    return ensureBrowseDirectoryPath(normalized);
+  }
+  return absolutePathToDisplayPath(trimmed, homeDirectory);
+};
+
+export const resolveDefaultProjectsAbsolutePath = (
+  defaultProjectsDir: string | null | undefined,
+  homeDirectory: string,
+): string => {
+  const trimmed = typeof defaultProjectsDir === 'string' ? defaultProjectsDir.trim() : '';
+  if (!trimmed) return '';
+  const normalized = normalizeSeparators(trimmed);
+  if (homeDirectory) {
+    return trimTrailingSeparators(displayPathToAbsolutePath(normalized, trimTrailingSeparators(normalizeSeparators(homeDirectory))));
+  }
+  if (normalized === '~' || normalized.startsWith('~/')) return '';
+  return trimTrailingSeparators(normalized);
 };

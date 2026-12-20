@@ -502,6 +502,13 @@ const SETTINGS_SEARCH_ITEMS: readonly SettingsSearchItem[] = [
     keywords: ['sandbox', 'nono', 'isolation', 'landlock', 'allowed hosts', 'ports', 'extra folders'],
   },
   {
+    id: 'projects.default-folder',
+    page: 'projects',
+    title: "Default projects folder",
+    description: "Starting directory for Add folder and Command Palette subfolder search.",
+    keywords: ['default', 'folder', 'directory', 'root', 'source', 'repos', 'browse', 'add folder', 'command palette'],
+  },
+  {
     id: 'projects.sandboxing',
     page: 'projects',
     title: "Sandboxing",

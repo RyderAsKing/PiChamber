@@ -16,6 +16,7 @@ import {
   hasTrailingPathSeparator,
   normalizeDirectoryPath,
   normalizeSeparators,
+  resolveInitialBrowseQuery,
   trimTrailingSeparators,
 } from './directoryExplorerPaths';
 import {
@@ -60,26 +61,35 @@ const LOADING_NOTICE_DELAY_MS = 250;
 export function useDirectoryBrowser({
   open,
   addedProjectPaths,
+  defaultProjectsDir = null,
 }: {
   open: boolean;
   addedProjectPaths: Set<string>;
+  defaultProjectsDir?: string | null;
 }) {
   const homeDirectory = useDirectoryStore((s) => s.homeDirectory);
   const { canRequestAccess, startAccessing } = useFileSystemAccess();
   const [dialogHomeDirectory, setDialogHomeDirectory] = React.useState('');
-  const [query, setQuery] = React.useState('~/');
+  const [query, setQueryState] = React.useState(() => resolveInitialBrowseQuery(defaultProjectsDir, homeDirectory));
   const [listing, setListing] = React.useState<Listing | null>(null);
   const [showLoading, setShowLoading] = React.useState(false);
   const [isPickingLocation, setIsPickingLocation] = React.useState(false);
   const [showHidden, setShowHidden] = React.useState(false);
   const generationRef = React.useRef(0);
+  const hasEditedQueryRef = React.useRef(false);
+
+  const setQuery = React.useCallback((next: React.SetStateAction<string>) => {
+    hasEditedQueryRef.current = true;
+    setQueryState(next);
+  }, []);
 
   const explorerRootDirectory = dialogHomeDirectory || homeDirectory;
 
   React.useEffect(() => {
     if (!open) return;
     generationRef.current += 1;
-    setQuery('~/');
+    hasEditedQueryRef.current = false;
+    setQueryState(resolveInitialBrowseQuery(defaultProjectsDir, homeDirectory));
     setListing(null);
     setIsPickingLocation(false);
     setShowHidden(false);
@@ -88,13 +98,17 @@ export function useDirectoryBrowser({
     const resolveHome = async () => {
       const resolved = await resolveFreshFilesystemHome();
       if (cancelled) return;
-      setDialogHomeDirectory(resolved || homeDirectory || '');
+      const nextHome = resolved || homeDirectory || '';
+      setDialogHomeDirectory(nextHome);
+      if (defaultProjectsDir && !hasEditedQueryRef.current) {
+        setQueryState(resolveInitialBrowseQuery(defaultProjectsDir, nextHome));
+      }
     };
     void resolveHome();
     return () => {
       cancelled = true;
     };
-  }, [homeDirectory, open]);
+  }, [defaultProjectsDir, homeDirectory, open]);
 
   const browseDirectoryDisplayPath = React.useMemo(() => getBrowseDirectoryPath(query), [query]);
   const browseFilterQuery = React.useMemo(
@@ -149,7 +163,7 @@ export function useDirectoryBrowser({
       setQuery(nextQuery);
       return true;
     },
-    [explorerRootDirectory],
+    [explorerRootDirectory, setQuery],
   );
 
   const reload = React.useCallback(() => {

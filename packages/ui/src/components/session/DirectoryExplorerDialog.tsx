@@ -6,6 +6,7 @@ import { MiddleTruncate } from '@/components/ui/MiddleTruncate';
 import { Icon } from '@/components/icon/Icon';
 import type { IconName } from '@/components/icon/icons';
 import { useProjectsStore } from '@/stores/useProjectsStore';
+import { useUIStore } from '@/stores/useUIStore';
 import { useDeviceInfo } from '@/lib/device';
 import { cn } from '@/lib/utils';
 import { childDisplayPath, folderNameProblem, repositoryFolderName } from './addFolderNames';
@@ -116,6 +117,7 @@ const folderNameOf = (path: string) => trimTrailingSeparators(normalizeSeparator
 
 export const DirectoryExplorerDialog: React.FC<DirectoryExplorerDialogProps> = ({ open, onOpenChange }) => {
   const projects = useProjectsStore((s) => s.projects);
+  const defaultProjectsDir = useUIStore((s) => s.defaultProjectsDir);
   const { isMobile, isTablet } = useDeviceInfo();
   const isTouchLayout = isMobile || isTablet;
 
@@ -141,7 +143,7 @@ export const DirectoryExplorerDialog: React.FC<DirectoryExplorerDialogProps> = (
 
   const handleClose = React.useCallback(() => onOpenChange(false), [onOpenChange]);
 
-  const browser = useDirectoryBrowser({ open, addedProjectPaths });
+  const browser = useDirectoryBrowser({ open, addedProjectPaths, defaultProjectsDir });
   const { pending, error, clearError, addFolder, cloneRepository, createProject } = useAddFolderSubmit({
     open,
     onClose: handleClose,

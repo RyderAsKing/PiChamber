@@ -7,6 +7,8 @@ import {
   getBrowseCurrentFolderName,
   getBrowseParentPath,
   normalizeDirectoryPath,
+  resolveDefaultProjectsAbsolutePath,
+  resolveInitialBrowseQuery,
 } from './directoryExplorerPaths';
 
 describe('directoryExplorerPaths', () => {
@@ -45,5 +47,25 @@ describe('directoryExplorerPaths', () => {
   test('normalizes directory identity without trailing separators', () => {
     expect(normalizeDirectoryPath('/Users/Ryder/Projects/')).toBe('/users/ryder/projects');
     expect(normalizeDirectoryPath('C:\\Users\\Ryder\\Projects')).toBe('c:/users/ryder/projects');
+  });
+
+  test('stops navigating up at Windows drive roots', () => {
+    expect(getBrowseParentPath('C:/')).toBeNull();
+    expect(getBrowseParentPath('C:/source/')).toBe('C:/');
+  });
+
+  test('resolves initial browse query and absolute path from defaultProjectsDir', () => {
+    const winHome = 'C:\\Users\\dev';
+    expect(resolveInitialBrowseQuery(null, winHome)).toBe('~/');
+    expect(resolveInitialBrowseQuery('   ', winHome)).toBe('~/');
+    expect(resolveInitialBrowseQuery('C:\\source', winHome)).toBe('C:/source/');
+    expect(resolveInitialBrowseQuery('C:\\Users\\dev\\code', winHome)).toBe('~/code/');
+    expect(resolveInitialBrowseQuery('~/code', winHome)).toBe('~/code/');
+
+    expect(resolveDefaultProjectsAbsolutePath(null, winHome)).toBe('');
+    expect(resolveDefaultProjectsAbsolutePath('C:\\source\\', winHome)).toBe('C:/source');
+    expect(resolveDefaultProjectsAbsolutePath('~/code', winHome)).toBe('C:/Users/dev/code');
+    expect(resolveDefaultProjectsAbsolutePath('~/code', '')).toBe('');
+    expect(resolveDefaultProjectsAbsolutePath('C:\\source', '')).toBe('C:/source');
   });
 });

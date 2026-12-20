@@ -206,6 +206,8 @@ interface UIStore {
   diffWrapLinesOverride: boolean | null;
   /** Persisted default for line wrapping in the file viewer and diffs. */
   wrapLinesByDefault: boolean;
+  /** Optional parent folder (e.g. `C:\source` or `~/code`) for Add folder and Command Palette. */
+  defaultProjectsDir: string | null;
   gitChangesViewMode: 'flat' | 'tree';
   isTimelineDialogOpen: boolean;
   isPromptNavigatorPanelOpen: boolean;
@@ -372,6 +374,7 @@ interface UIStore {
   setDiffFileLayout: (filePath: string, mode: 'inline' | 'side-by-side') => void;
   setDiffWrapLines: (wrap: boolean) => void;
   setWrapLinesByDefault: (value: boolean) => void;
+  setDefaultProjectsDir: (value: string | null) => void;
   setGitChangesViewMode: (mode: 'flat' | 'tree') => void;
   setTimelineDialogOpen: (open: boolean) => void;
   setPromptNavigatorPanelOpen: (open: boolean) => void;
@@ -497,6 +500,7 @@ export const useUIStore = create<UIStore>()(
         diffFileLayout: {},
         diffWrapLinesOverride: null,
         wrapLinesByDefault: true,
+        defaultProjectsDir: null,
         gitChangesViewMode: 'flat',
         isTimelineDialogOpen: false,
         isPromptNavigatorPanelOpen: false,
@@ -1413,6 +1417,11 @@ export const useUIStore = create<UIStore>()(
           set({ wrapLinesByDefault: value, diffWrapLinesOverride: null });
         },
 
+        setDefaultProjectsDir: (value) => {
+          const trimmed = typeof value === 'string' ? value.trim() : '';
+          set({ defaultProjectsDir: trimmed || null });
+        },
+
         setGitChangesViewMode: (mode) => {
           set({ gitChangesViewMode: mode });
         },
@@ -1972,6 +1981,12 @@ export const useUIStore = create<UIStore>()(
             state.wrapLinesByDefault = true;
           }
 
+          if (typeof state.defaultProjectsDir === 'string') {
+            state.defaultProjectsDir = state.defaultProjectsDir.trim() || null;
+          } else {
+            state.defaultProjectsDir = null;
+          }
+
           state.contextRailOrder = Array.isArray(state.contextRailOrder)
             ? (state.contextRailOrder as unknown[]).filter((id): id is string => typeof id === 'string' && id.trim() !== '' && id !== 'pr' && id !== 'diff' && id !== 'chat' && id !== 'notes')
             : [];
@@ -2028,6 +2043,7 @@ export const useUIStore = create<UIStore>()(
           diffLayoutPreference: state.diffLayoutPreference,
           showAllAgentResponses: state.showAllAgentResponses,
           wrapLinesByDefault: state.wrapLinesByDefault,
+          defaultProjectsDir: state.defaultProjectsDir,
           gitChangesViewMode: state.gitChangesViewMode,
           nativeNotificationsEnabled: state.nativeNotificationsEnabled,
           notificationMode: state.notificationMode,
