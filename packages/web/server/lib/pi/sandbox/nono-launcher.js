@@ -285,7 +285,7 @@ export const createNonoLauncher = ({
    * `{ valid, messages }`.
    */
   const validateProfileFile = async (file) => {
-    const run = await runFile(execFile, command, ['profile', 'validate', '--json', file], { ...env, ...PROBE_ENV });
+    const run = await runFile(execFile, command, ['profile', 'validate', '--json', file], { ...env, ...NONO_PROBE_ENV });
     if (run.spawnCode) return null;
     let report;
     try {
