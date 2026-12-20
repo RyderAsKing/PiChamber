@@ -1,10 +1,13 @@
 import { execFile } from 'node:child_process';
 
 import { getPackageManagerProbeSpawn } from '../package-manager.js';
+import { NONO_PROBE_ENV } from '../pi/sandbox/nono-launcher.js';
 import { findExecutableOnPath } from '../tunnels/executable-search.js';
 import { isSupportedBunVersion, isSupportedNodeVersion } from './runtime-requirements.js';
 
 export const PROBE_TIMEOUT_MS = 2_000;
+const KILL_ESCALATION_MS = 250;
+const TIMEOUT_SENTINEL = Symbol('diagnostics-timeout');
 
 const MIN_NODE_VERSION = '22.19.0';
 const MIN_BUN_VERSION = '1.4.0';
@@ -66,19 +69,89 @@ export function inspectPathExt(env = process.env) {
   };
 }
 
-const defaultExecFile = (command, args, options) => new Promise((resolve) => {
+const withTimeout = async (promise, timeoutMs) => {
+  if (typeof timeoutMs !== 'number' || timeoutMs <= 0) {
+    return promise;
+  }
+  let timer = null;
   try {
-    execFile(command, args, options, (error, stdout) => {
+    return await Promise.race([
+      promise,
+      new Promise((resolve) => {
+        timer = setTimeout(() => resolve(TIMEOUT_SENTINEL), timeoutMs);
+        timer.unref?.();
+      }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+};
+
+const defaultExecFile = (command, args, options) => new Promise((resolve) => {
+  let settled = false;
+  let exited = false;
+  let timeoutTimer = null;
+  let killTimer = null;
+  let child = null;
+
+  const clearTimers = () => {
+    if (timeoutTimer) {
+      clearTimeout(timeoutTimer);
+      timeoutTimer = null;
+    }
+    if (killTimer) {
+      clearTimeout(killTimer);
+      killTimer = null;
+    }
+  };
+
+  const finish = (result) => {
+    if (settled) return;
+    settled = true;
+    clearTimers();
+    resolve(result);
+  };
+
+  const timeoutMs = typeof options?.timeout === 'number' && options.timeout > 0 ? options.timeout : 0;
+
+  try {
+    child = execFile(command, args, options, (error, stdout) => {
+      exited = true;
       if (error) {
         const timedOut = Boolean(error.killed) || error.code === 'ETIMEDOUT';
         const exitCode = typeof error.code === 'number' ? error.code : null;
-        resolve({ ok: false, timedOut, exitCode, stdout: typeof stdout === 'string' ? stdout : '', errorCode: typeof error.code === 'string' ? error.code : null });
+        finish({ ok: false, timedOut, exitCode, stdout: typeof stdout === 'string' ? stdout : '', errorCode: typeof error.code === 'string' ? error.code : null });
         return;
       }
-      resolve({ ok: true, timedOut: false, exitCode: 0, stdout: typeof stdout === 'string' ? stdout : '', errorCode: null });
+      finish({ ok: true, timedOut: false, exitCode: 0, stdout: typeof stdout === 'string' ? stdout : '', errorCode: null });
     });
+    child?.once?.('exit', () => {
+      exited = true;
+      if (killTimer) {
+        clearTimeout(killTimer);
+        killTimer = null;
+      }
+    });
+    if (timeoutMs > 0) {
+      // execFile's built-in timeout waits for a SIGTERM-ignoring child to exit;
+      // settle independently and escalate to SIGKILL if it stays alive.
+      timeoutTimer = setTimeout(() => {
+        finish({ ok: false, timedOut: true, exitCode: null, stdout: '', errorCode: 'ETIMEDOUT' });
+        if (!exited && child?.kill) {
+          try { child.kill('SIGTERM'); } catch { /* already exited */ }
+          killTimer = setTimeout(() => {
+            if (!exited && child?.kill) {
+              try { child.kill('SIGKILL'); } catch { /* already exited */ }
+            }
+          }, KILL_ESCALATION_MS);
+          killTimer.unref?.();
+        }
+      }, timeoutMs);
+      timeoutTimer.unref?.();
+    }
   } catch (error) {
-    resolve({ ok: false, timedOut: false, exitCode: null, stdout: '', errorCode: typeof error?.code === 'string' ? error.code : 'SPAWN_ERROR' });
+    exited = true;
+    finish({ ok: false, timedOut: false, exitCode: null, stdout: '', errorCode: typeof error?.code === 'string' ? error.code : 'SPAWN_ERROR' });
   }
 });
 
@@ -87,22 +160,20 @@ const probeToolVersion = async (name, { env, platform, findExecutable, execFn, t
   if (!resolved) {
     return { status: 'missing' };
   }
+  const probeEnv = name === 'nono' ? { ...env, ...NONO_PROBE_ENV } : env;
+  const probeOptions = {
+    encoding: 'utf8',
+    windowsHide: true,
+    timeout: timeoutMs,
+    maxBuffer: 64 * 1024,
+    ...(name === 'nono' ? { env: probeEnv } : {}),
+  };
   const probe = platform === 'win32'
-    ? getPackageManagerProbeSpawn(resolved, ['--version'], {
-      encoding: 'utf8',
-      windowsHide: true,
-      timeout: timeoutMs,
-      maxBuffer: 64 * 1024,
-    })
+    ? getPackageManagerProbeSpawn(resolved, ['--version'], probeOptions)
     : {
       command: resolved,
       args: ['--version'],
-      options: {
-        encoding: 'utf8',
-        windowsHide: true,
-        timeout: timeoutMs,
-        maxBuffer: 64 * 1024,
-      },
+      options: probeOptions,
     };
   if (!probe) {
     return { status: 'error', code: 'PROBE_FAILED' };
@@ -162,18 +233,24 @@ const readRuntimeInfo = (host = globalThis, proc = process) => {
   };
 };
 
-const readSandboxSummary = async (getSandboxLaunchers) => {
+const readSandboxSummary = async (getSandboxLaunchers, timeoutMs) => {
   if (typeof getSandboxLaunchers !== 'function') {
     return { status: 'unknown' };
   }
   try {
-    const launchers = await getSandboxLaunchers();
+    const launchers = await withTimeout(Promise.resolve().then(() => getSandboxLaunchers()), timeoutMs);
+    if (launchers === TIMEOUT_SENTINEL) {
+      return { status: 'unknown', reason: 'TIMEOUT' };
+    }
     if (!Array.isArray(launchers) || launchers.length === 0) {
       return { status: 'unknown' };
     }
     const primary = launchers[0];
     if (primary?.available === true) {
-      return { status: 'available' };
+      return {
+        status: 'available',
+        ...(primary.limitsAccepted === false ? { limitsAccepted: false } : {}),
+      };
     }
     const reason = typeof primary?.reason === 'string' && SANDBOX_CODE_RE.test(primary.reason)
       ? primary.reason
@@ -181,6 +258,22 @@ const readSandboxSummary = async (getSandboxLaunchers) => {
     return { status: 'unavailable', ...(reason ? { reason } : {}) };
   } catch {
     return { status: 'unknown' };
+  }
+};
+
+const readLiveDaemonCount = async (getLiveDaemonCount, timeoutMs) => {
+  if (typeof getLiveDaemonCount !== 'function') {
+    return null;
+  }
+  try {
+    const rawCount = await withTimeout(Promise.resolve().then(() => getLiveDaemonCount()), timeoutMs);
+    if (rawCount === TIMEOUT_SENTINEL) return null;
+    if (typeof rawCount === 'number' && Number.isInteger(rawCount) && rawCount >= 0) {
+      return rawCount;
+    }
+    return null;
+  } catch {
+    return null;
   }
 };
 
@@ -208,12 +301,13 @@ export async function collectServerDiagnostics({
   now = () => new Date(),
 } = {}) {
   const probeDeps = { env, platform, findExecutable, execFn, timeoutMs };
-  const [git, npm, gh, nono, sandbox, windowsChecks] = await Promise.all([
+  const [git, npm, gh, nono, sandbox, liveCount, windowsChecks] = await Promise.all([
     probeToolVersion('git', probeDeps),
     probeToolVersion('npm', probeDeps),
     probeToolVersion('gh', probeDeps),
     probeToolVersion('nono', probeDeps),
-    readSandboxSummary(getSandboxLaunchers),
+    readSandboxSummary(getSandboxLaunchers, timeoutMs),
+    readLiveDaemonCount(getLiveDaemonCount, timeoutMs),
     platform === 'win32'
       ? Promise.all([
         probeGitConfig('core.longpaths', probeDeps),
@@ -221,16 +315,6 @@ export async function collectServerDiagnostics({
       ])
       : Promise.resolve(null),
   ]);
-
-  let liveCount = null;
-  try {
-    const rawCount = getLiveDaemonCount();
-    if (typeof rawCount === 'number' && Number.isInteger(rawCount) && rawCount >= 0) {
-      liveCount = rawCount;
-    }
-  } catch {
-    liveCount = null;
-  }
 
   return {
     generatedAt: now().toISOString(),

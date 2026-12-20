@@ -65,4 +65,18 @@ describe('formatDiagnosticsReport', () => {
     expect(report).toContain('- git core.autocrlf: unset');
     expect(report).toContain('- PATHEXT: .exe, .cmd present');
   });
+
+  test('distinguishes launcher availability from accepted sandbox limits', () => {
+    const report = formatDiagnosticsReport(
+      baseDiagnostics({
+        daemons: {
+          liveCount: 0,
+          sandbox: { status: 'available', limitsAccepted: false },
+        },
+      }),
+    );
+
+    expect(report).toContain('- Sandbox: launcher available (limits not accepted)');
+    expect(report).not.toContain('- Sandbox: available\n');
+  });
 });

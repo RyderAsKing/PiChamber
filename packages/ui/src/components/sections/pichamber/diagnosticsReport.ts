@@ -36,6 +36,7 @@ export interface ServerDiagnostics {
     sandbox: {
       status: 'available' | 'unavailable' | 'unknown';
       reason?: string;
+      limitsAccepted?: boolean;
     };
   };
   windows?: {
@@ -82,6 +83,13 @@ export function formatPathExtSummary(pathExt: NonNullable<ServerDiagnostics['win
   return present.length > 0 ? `${present.join(', ')} present` : 'missing standard entries';
 }
 
+export function formatSandboxStatus(sandbox: ServerDiagnostics['daemons']['sandbox']): string {
+  if (sandbox.status === 'available' && sandbox.limitsAccepted === false) {
+    return 'launcher available (limits not accepted)';
+  }
+  return `${sandbox.status}${sandbox.reason ? ` (${sandbox.reason})` : ''}`;
+}
+
 export function formatDiagnosticsReport(
   diagnostics: ServerDiagnostics,
   client?: { version: string; separateServer: boolean },
@@ -103,7 +111,7 @@ export function formatDiagnosticsReport(
     `- Runtime: ${server.runtime.kind} ${server.runtime.version} (${server.runtime.supported ? 'supported' : `below ${server.runtime.minimum}`})`,
     `- Platform: ${server.platform} (${server.arch})${server.distribution ? `, ${server.distribution}` : ''}, ${server.deploymentKind}`,
     `- Live daemons: ${daemons.liveCount ?? 'unknown'}`,
-    `- Sandbox: ${daemons.sandbox.status}${daemons.sandbox.reason ? ` (${daemons.sandbox.reason})` : ''}`,
+    `- Sandbox: ${formatSandboxStatus(daemons.sandbox)}`,
     '',
     '#### Tools',
     `- git: ${formatToolResult(tools.git)}`,

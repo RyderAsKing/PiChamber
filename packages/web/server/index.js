@@ -332,7 +332,20 @@ export async function startWebUiServer(options = {}) {
       platform: process.platform,
       arch: process.arch,
       distribution: serverDistribution,
-      getLiveDaemonCount: () => piDaemonPool?.live().length ?? null,
+      getLiveDaemonCount: async () => {
+        if (!piDaemonPool) return null;
+        let count = 0;
+        for (const entry of piDaemonPool.live()) {
+          if (typeof entry.runtime?.isRunning === 'function') {
+            if (await entry.runtime.isRunning()) count += 1;
+          } else if (typeof entry.runtime?.isLive === 'function') {
+            if (entry.runtime.isLive() === true) count += 1;
+          } else {
+            return null;
+          }
+        }
+        return count;
+      },
       getSandboxLaunchers: () => piSandboxManager?.launcherStatus() ?? null,
     }),
   });

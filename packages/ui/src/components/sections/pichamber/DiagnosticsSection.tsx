@@ -13,12 +13,14 @@ import {
 import { toast } from '@/components/ui';
 import { Button } from '@/components/ui/button';
 import { WorkingMark } from '@/components/ui/WorkingMark';
+import { copyTextToClipboard } from '@/lib/clipboard';
 import { cn } from '@/lib/utils';
 import {
   fetchServerDiagnostics,
   formatDiagnosticsReport,
   formatGitConfigResult,
   formatPathExtSummary,
+  formatSandboxStatus,
   formatToolResult,
   type DiagnosticToolResult,
   type ServerDiagnostics,
@@ -92,10 +94,10 @@ export const DiagnosticsSection: React.FC<DiagnosticsSectionProps> = ({
   const copyReport = async () => {
     if (!data) return;
     const text = formatDiagnosticsReport(data, { version: clientVersion, separateServer: hasSeparateServer });
-    try {
-      await navigator.clipboard.writeText(text);
+    const result = await copyTextToClipboard(text);
+    if (result.ok) {
       toast.success('Diagnostics report copied');
-    } catch {
+    } else {
       toast.error('Could not copy diagnostics report');
     }
   };
@@ -184,8 +186,8 @@ export const DiagnosticsSection: React.FC<DiagnosticsSectionProps> = ({
                 title="Sandbox"
                 stackTrailing
                 trailing={(
-                  <ValueCell tone={data.daemons.sandbox.status === 'available' ? 'muted' : 'warning'}>
-                    {`${data.daemons.sandbox.status}${data.daemons.sandbox.reason ? ` (${data.daemons.sandbox.reason})` : ''}`}
+                  <ValueCell tone={data.daemons.sandbox.status === 'available' && data.daemons.sandbox.limitsAccepted !== false ? 'muted' : 'warning'}>
+                    {formatSandboxStatus(data.daemons.sandbox)}
                   </ValueCell>
                 )}
               />

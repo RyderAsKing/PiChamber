@@ -134,4 +134,40 @@ describe('collectServerDiagnostics', () => {
     expect(JSON.stringify(report)).not.toContain('alice');
     expect(JSON.stringify(report)).not.toContain('secret');
   });
+
+  it('passes NONO_PROBE_ENV to nono and preserves unaccepted limits status', async () => {
+    const execCalls = [];
+    const execFn = vi.fn(async (command, args, options) => {
+      execCalls.push({ command, args, options });
+      if (command === '/usr/bin/nono') return { ok: true, timedOut: false, exitCode: 0, stdout: 'nono 0.85.0\n' };
+      return { ok: true, timedOut: false, exitCode: 0, stdout: '1.0.0\n' };
+    });
+
+    const report = await collectServerDiagnostics({
+      platform: 'linux',
+      findExecutable: (name) => `/usr/bin/${name}`,
+      execFn,
+      getSandboxLaunchers: async () => [{ id: 'nono', available: true, limits: ['UNIX_SOCKETS'], limitsAccepted: false }],
+    });
+
+    const nonoCall = execCalls.find((call) => call.command === '/usr/bin/nono');
+    expect(nonoCall?.options?.env?.NONO_NO_UPDATE_CHECK).toBe('1');
+    expect(nonoCall?.options?.env?.NONO_NO_SAVE_PROMPT).toBe('1');
+    expect(report.daemons.sandbox).toEqual({ status: 'available', limitsAccepted: false });
+  });
+
+  it('bounds slow sandbox and daemon probes to timeoutMs without discarding other checks', async () => {
+    const report = await collectServerDiagnostics({
+      platform: 'linux',
+      timeoutMs: 25,
+      findExecutable: (name) => (name === 'git' ? '/usr/bin/git' : null),
+      execFn: async () => ({ ok: true, timedOut: false, exitCode: 0, stdout: 'git version 2.47.1\n' }),
+      getSandboxLaunchers: () => new Promise(() => {}),
+      getLiveDaemonCount: () => new Promise(() => {}),
+    });
+
+    expect(report.tools.git).toEqual({ status: 'ok', version: '2.47.1' });
+    expect(report.daemons.sandbox).toEqual({ status: 'unknown', reason: 'TIMEOUT' });
+    expect(report.daemons.liveCount).toBeNull();
+  });
 });

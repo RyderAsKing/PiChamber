@@ -32,7 +32,7 @@ const HOST_LIMITS = Object.freeze({ linux: [], wsl2: ['UNIX_SOCKETS', 'PROXY_POR
 const WSL_PATTERN = /microsoft|wsl/i;
 
 const PROBE_TIMEOUT_MS = 10_000;
-const PROBE_ENV = { NONO_NO_UPDATE_CHECK: '1', NONO_NO_SAVE_PROMPT: '1' };
+export const NONO_PROBE_ENV = Object.freeze({ NONO_NO_UPDATE_CHECK: '1', NONO_NO_SAVE_PROMPT: '1' });
 
 /**
  * Point the tools an agent runs at the sandbox's own cache folder. The
@@ -302,7 +302,7 @@ export const createNonoLauncher = ({
     const hostKind = await detectHostKind();
     if (!hostKind) return { available: false, code: 'UNSUPPORTED_PLATFORM' };
 
-    const probeEnv = { ...env, ...PROBE_ENV };
+    const probeEnv = { ...env, ...NONO_PROBE_ENV };
     const versionRun = await runFile(execFile, command, ['--version'], probeEnv);
     if (versionRun.spawnCode === 'ENOENT') return { available: false, code: 'NOT_INSTALLED' };
     if (versionRun.error) return { available: false, code: 'VERSION_UNKNOWN' };

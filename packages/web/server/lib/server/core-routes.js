@@ -1194,7 +1194,9 @@ export const registerAuthAndAccessRoutes = (app, dependencies) => {
   });
 
   // Read-only, redacted runtime/tool/platform diagnostics for Settings → About.
-  // Registered after the /api auth gate and computed lazily per click.
+  // Registered after the /api auth gate and coalesced so overlapping requests
+  // share one bounded batch of host probes.
+  let inflightDiagnostics = null;
   app.get('/api/system/diagnostics', async (_req, res) => {
     res.setHeader('Cache-Control', 'no-store');
     if (typeof getDiagnostics !== 'function') {
@@ -1202,7 +1204,15 @@ export const registerAuthAndAccessRoutes = (app, dependencies) => {
       return;
     }
     try {
-      res.json(await getDiagnostics());
+      if (!inflightDiagnostics) {
+        const pending = Promise.resolve()
+          .then(() => getDiagnostics())
+          .finally(() => {
+            if (inflightDiagnostics === pending) inflightDiagnostics = null;
+          });
+        inflightDiagnostics = pending;
+      }
+      res.json(await inflightDiagnostics);
     } catch {
       res.status(500).json({ error: 'Failed to collect diagnostics' });
     }

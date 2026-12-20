@@ -75,4 +75,40 @@ describe('GET /api/system/diagnostics', () => {
     expect(response.status).toBe(503);
     expect(response.headers['cache-control']).toBe('no-store');
   });
+
+  test('coalesces overlapping diagnostics requests onto one collector run', async () => {
+    let release;
+    let markStarted;
+    const gate = new Promise((resolve) => {
+      release = resolve;
+    });
+    const started = new Promise((resolve) => {
+      markStarted = resolve;
+    });
+    const getDiagnostics = vi.fn(async () => {
+      markStarted();
+      await gate;
+      return { ok: true };
+    });
+    const app = createApp({ getDiagnostics });
+
+    const first = new Promise((resolve, reject) => {
+      request(app).get('/api/system/diagnostics').end((err, res) => (err ? reject(err) : resolve(res)));
+    });
+    const second = new Promise((resolve, reject) => {
+      request(app).get('/api/system/diagnostics').end((err, res) => (err ? reject(err) : resolve(res)));
+    });
+    await started;
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    release();
+
+    const [resA, resB] = await Promise.all([first, second]);
+    expect(resA.status).toBe(200);
+    expect(resB.status).toBe(200);
+    expect(getDiagnostics).toHaveBeenCalledTimes(1);
+
+    const third = await request(app).get('/api/system/diagnostics');
+    expect(third.status).toBe(200);
+    expect(getDiagnostics).toHaveBeenCalledTimes(2);
+  });
 });
