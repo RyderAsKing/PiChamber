@@ -91,8 +91,9 @@ failure, no composer lock), and `describeSandboxSendError` gives its text.
 
 Regenerating a session's title (`piClient.generateSessionTitle`, the button
 beside the header title) fails two different ways and the caller must tell
-them apart: HTTP 409 `SMALL_MODEL_UNCONFIGURED` is the user's own missing
-setting and names it, anything else is a generation failure. `titleGenerationFailureCause`
+them apart: HTTP 409 `SMALL_MODEL_UNCONFIGURED` means there was no model to
+write with (no small model picked and the session has no model yet) and asks
+the user to choose one, anything else is a generation failure. `titleGenerationFailureCause`
 in `useRegenerateSessionTitle.ts` is that distinction. Either way the request
 never reports a title of its own — the new name arrives through
 `session.updated` like any rename — and a failure leaves the current title

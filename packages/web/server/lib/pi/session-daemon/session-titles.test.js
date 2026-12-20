@@ -71,8 +71,8 @@ class FakeRuntime {
 
   setRebindSession(rebindSession) { this.rebindSession = rebindSession; }
 
-  async newSession(options) {
-    const session = new FakeSession('pi-session-new');
+  async newSession(options, sessionId = 'pi-session-new') {
+    const session = new FakeSession(sessionId);
     this.session = session;
     // The real runtime installs the session before running `setup`, which is
     // where a create-time title is appended.
@@ -212,13 +212,10 @@ describe('session title generation', () => {
       cwd: projectDir,
       createRuntime: async () => runtime,
       readTitleSettings: async () => ({ autoGenerateTitles: titles, model }),
+      // The daemon resolves the model (picked small model, else the
+      // session's) before it calls this, and never calls it without one.
       titleGenerator: async (request) => {
         calls.push(request);
-        if (!model) {
-          const error = new Error('No small model is configured');
-          error.code = 'SMALL_MODEL_UNCONFIGURED';
-          throw error;
-        }
         return generate(request);
       },
     });
@@ -248,7 +245,9 @@ describe('session title generation', () => {
         payload: { sessionId: 'pi-session-new', title: 'Fix the login redirect' },
       });
       expect(calls).toHaveLength(1);
-      expect(calls[0].sourceText).toBe('Fix the login redirect bug in the auth flow');
+      // A first title reads the prompt alone, with no current title to differ from.
+      expect(calls[0].conversation).toEqual([{ role: 'user', text: 'Fix the login redirect bug in the auth flow' }]);
+      expect(calls[0].currentTitle).toBeUndefined();
       // A generated title is ordinary persisted state, written like a rename.
       expect(runtime.session.names).toEqual(['Fix the login redirect']);
       expect(runtime.session.extensionEvents).toEqual([{ type: 'session_info_changed', name: 'Fix the login redirect' }]);
@@ -399,10 +398,29 @@ describe('session title generation', () => {
       expect(runtime.session.names).toEqual([]);
     });
 
+    // One try per session: the next prompt neither pays for another run nor
+    // titles the session from a later message.
+    it('does not retry a failed automatic title on the next prompt', async () => {
+      const { client, runtime, calls } = await start({
+        generate: async () => {
+          const error = new Error('The small model returned no usable title');
+          error.code = 'SMALL_MODEL_FAILED';
+          throw error;
+        },
+      });
+      await client.request('sessions.prompt', { sessionId: 'pi-session-new', text: 'Fix the login redirect bug' });
+      await tick();
+      runtime.session.isStreaming = false;
+      await client.request('sessions.prompt', { sessionId: 'pi-session-new', text: 'And the logout one' });
+      await tick();
+      expect(calls).toHaveLength(1);
+      expect(runtime.session.names).toEqual([]);
+    });
+
     it('does not let one failing session block another', async () => {
       const { client, runtime } = await start({
         generate: async (request) => {
-          if (request.sourceText.includes('Failing')) {
+          if (request.conversation[0].text.includes('Failing')) {
             const error = new Error('The small model returned no usable title');
             error.code = 'SMALL_MODEL_FAILED';
             throw error;
@@ -412,8 +430,8 @@ describe('session title generation', () => {
       });
       await client.request('sessions.prompt', { sessionId: 'pi-session-new', text: 'Failing session prompt' });
       await tick();
-      await runtime.newSession();
-      const second = await client.request('sessions.prompt', { sessionId: 'pi-session-new', text: 'Working session prompt' });
+      await runtime.newSession(undefined, 'pi-session-other');
+      const second = await client.request('sessions.prompt', { sessionId: 'pi-session-other', text: 'Working session prompt' });
       expect(second.error).toBeUndefined();
       const generated = await client.next((frame) => (
         frame.event === 'session.updated' && frame.payload?.title === 'A working title'
@@ -421,7 +439,41 @@ describe('session title generation', () => {
       expect(generated.payload.title).toBe('A working title');
     });
 
-    it('reports nothing and writes nothing when no small model is configured', async () => {
+    it('keeps a name the user set while the model was answering', async () => {
+      let answer;
+      const answered = new Promise((resolve) => { answer = resolve; });
+      const { client, runtime, calls } = await start({ generate: () => answered });
+      const started = client.next((frame) => frame.event === 'session.title' && frame.payload?.generating === true);
+      await client.request('sessions.prompt', { sessionId: 'pi-session-new', text: 'Fix the login redirect bug' });
+      await started;
+      runtime.session.setSessionName('My title');
+      answer('Fix the login redirect');
+      await client.next((frame) => frame.event === 'session.title' && frame.payload?.generating === false);
+      expect(calls).toHaveLength(1);
+      expect(runtime.session.names).toEqual(['My title']);
+    });
+
+    // A sandbox daemon cannot read the data folder, so the server pushes the
+    // settings; a pushed value wins over the file.
+    it('uses the title settings the server pushed', async () => {
+      const { client, runtime } = await start({ titles: false });
+      const configured = await client.request('titles.configure', { autoGenerateTitles: true, model: SMALL_MODEL });
+      expect(configured.result).toEqual({});
+      const generated = client.next((frame) => (
+        frame.event === 'session.updated' && frame.payload?.title === 'Fix the login redirect'
+      ));
+      await client.request('sessions.prompt', { sessionId: 'pi-session-new', text: 'Fix the login redirect bug' });
+      await generated;
+      expect(runtime.session.names).toEqual(['Fix the login redirect']);
+    });
+
+    it('rejects malformed pushed title settings', async () => {
+      const { client } = await start();
+      const result = await client.request('titles.configure', { autoGenerateTitles: 'yes', model: null });
+      expect(result.error).toMatchObject({ code: 'INVALID_ARGUMENT' });
+    });
+
+    it('writes nothing and announces nothing when there is no model at all', async () => {
       const { client, runtime, calls } = await start({ model: null });
       const derived = client.next((frame) => (
         frame.event === 'session.updated' && frame.payload?.title === 'Fix the login redirect bug'
@@ -429,8 +481,31 @@ describe('session title generation', () => {
       await client.request('sessions.prompt', { sessionId: 'pi-session-new', text: 'Fix the login redirect bug' });
       await expect(derived).resolves.toMatchObject({ payload: { title: 'Fix the login redirect bug' } });
       await tick();
-      expect(calls).toHaveLength(1);
+      expect(calls).toEqual([]);
       expect(runtime.session.names).toEqual([]);
+      expect(client.seen().filter((frame) => frame.event === 'session.title')).toEqual([]);
+    });
+
+    it('uses the session model when no small model is picked', async () => {
+      const { client, runtime, calls } = await start({ model: null });
+      runtime.session.model = { provider: 'openai', id: 'gpt-session' };
+      const generated = client.next((frame) => (
+        frame.event === 'session.updated' && frame.payload?.title === 'Fix the login redirect'
+      ));
+      await client.request('sessions.prompt', { sessionId: 'pi-session-new', text: 'Fix the login redirect bug' });
+      await generated;
+      expect(calls.map((call) => call.model)).toEqual([{ providerId: 'openai', modelId: 'gpt-session' }]);
+    });
+
+    it('uses the picked small model over the session model', async () => {
+      const { client, runtime, calls } = await start();
+      runtime.session.model = { provider: 'openai', id: 'gpt-session' };
+      const generated = client.next((frame) => (
+        frame.event === 'session.updated' && frame.payload?.title === 'Fix the login redirect'
+      ));
+      await client.request('sessions.prompt', { sessionId: 'pi-session-new', text: 'Fix the login redirect bug' });
+      await generated;
+      expect(calls.map((call) => call.model)).toEqual([SMALL_MODEL]);
     });
   });
 
@@ -464,17 +539,57 @@ describe('session title generation', () => {
       ))).resolves.toMatchObject({ payload: { generating: false } });
     });
 
-    it('titles from the newest user prompt, not an assistant answer', async () => {
+    // Two devices pressing regenerate together: the throbber starts once and
+    // ends only after the last run.
+    it('announces overlapping runs as one', async () => {
+      const answers = [];
+      const { client, runtime } = await start({
+        generate: () => new Promise((resolve) => { answers.push(resolve); }),
+      });
+      runtime.session.messages.push({ role: 'user', content: 'Fix the login redirect bug' });
+      const other = connectClient(testDaemonEndpoint(join(runtime.cwd, '..')));
+      await other.authenticate();
+      clients.push(other);
+      const first = client.request('sessions.generateTitle', { sessionId: 'pi-session-new' });
+      const second = other.request('sessions.generateTitle', { sessionId: 'pi-session-new' });
+      while (answers.length < 2) await new Promise((resolve) => setTimeout(resolve, 5));
+      answers[0]('First title');
+      await first;
+      const titleFrames = () => client.seen().filter((frame) => frame.event === 'session.title').map((frame) => frame.payload.generating);
+      expect(titleFrames()).toEqual([true]);
+      answers[1]('Second title');
+      await second;
+      await client.next((frame) => frame.event === 'session.title' && frame.payload?.generating === false);
+      expect(titleFrames()).toEqual([true, false]);
+    });
+
+    it('regenerates from the conversation, against the current name', async () => {
       const { client, runtime, calls } = await start();
+      runtime.session.setSessionName('Old name');
       runtime.session.messages.push(
         { role: 'user', content: 'The oldest ask' },
-        { role: 'assistant', content: 'An answer' },
+        { role: 'assistant', content: [{ type: 'thinking', thinking: 'Hidden' }, { type: 'text', text: 'An answer' }] },
         { role: 'user', content: 'The newest ask' },
       );
       const result = await client.request('sessions.generateTitle', { sessionId: 'pi-session-new' });
       expect(result.error).toBeUndefined();
       expect(calls).toHaveLength(1);
-      expect(calls[0].sourceText).toBe('The newest ask');
+      expect(calls[0].conversation).toEqual([
+        { role: 'user', text: 'The oldest ask' },
+        { role: 'assistant', text: 'An answer' },
+        { role: 'user', text: 'The newest ask' },
+      ]);
+      expect(calls[0].currentTitle).toBe('Old name');
+    });
+
+    // The name the create stored is a placeholder for the first prompt, so
+    // there is no title yet to ask the model to differ from.
+    it('does not treat the creation placeholder as a current title', async () => {
+      const { client, runtime, calls } = await start({ title: 'Fix the login redirect bug' });
+      runtime.session.messages.push({ role: 'user', content: 'Fix the login redirect bug' });
+      const result = await client.request('sessions.generateTitle', { sessionId: 'pi-session-new' });
+      expect(result.error).toBeUndefined();
+      expect(calls[0].currentTitle).toBe('');
     });
 
     it('reports a session with no prompt instead of writing an empty title', async () => {
@@ -491,6 +606,65 @@ describe('session title generation', () => {
       const result = await client.request('sessions.generateTitle', { sessionId: 'pi-session-new' });
       expect(result.error).toMatchObject({ code: 'SMALL_MODEL_UNCONFIGURED' });
       expect(runtime.session.names).toEqual([]);
+    });
+
+    // After the user went back to an earlier answer, the newest turns in the
+    // file sit on an abandoned branch; the title follows the current one.
+    it('titles a persisted session from its current branch', async () => {
+      const root = await mkdtemp(join(tmpdir(), 'pichamber-titles-branch-'));
+      dirs.push(root);
+      const endpoint = testDaemonEndpoint(root);
+      const projectDir = join(root, 'project');
+      await mkdir(projectDir, { recursive: true });
+      const sessionFile = join(projectDir, 'branched.jsonl');
+      const at = (second) => `2026-01-01T00:00:0${second}.000Z`;
+      const message = (id, parentId, second, role, text, model) => JSON.stringify({
+        type: 'message', id, parentId, timestamp: at(second),
+        message: { role, content: [{ type: 'text', text }], timestamp: Date.parse(at(second)), ...model },
+      });
+      await writeFile(sessionFile, [
+        JSON.stringify({ type: 'session', version: 3, id: 'pi-session-branched', timestamp: at(0), cwd: projectDir }),
+        message('u1', null, 1, 'user', 'Kept ask'),
+        message('a1', 'u1', 2, 'assistant', 'An answer', { provider: 'openai', model: 'gpt-kept' }),
+        message('u2', 'a1', 3, 'user', 'Abandoned ask'),
+        message('a2', 'u2', 4, 'assistant', 'Another answer', { provider: 'openai', model: 'gpt-abandoned' }),
+        JSON.stringify({ type: 'session_info', id: 'n1', parentId: 'a1', timestamp: at(5), name: 'Renamed' }),
+        '',
+      ].join('\n'), 'utf8');
+      const calls = [];
+
+      daemon = createSessionDaemon({
+        endpoint,
+        credential,
+        cwd: projectDir,
+        createRuntime: async () => new FakeRuntime({ cwd: projectDir, session: new FakeSession('pi-session-new') }),
+        // No small model picked: the session's model on its current branch writes the title.
+        readTitleSettings: async () => ({ autoGenerateTitles: false, model: null }),
+        titleGenerator: async (request) => { calls.push(request); return 'Kept title'; },
+        listSessions: async () => [{
+          path: sessionFile,
+          id: 'pi-session-branched',
+          cwd: projectDir,
+          created: new Date(at(0)),
+          modified: new Date(at(5)),
+          messageCount: 4,
+          firstMessage: 'Kept ask',
+        }],
+        renamePersistedSession: () => {},
+      });
+      await daemon.start();
+
+      const client = connectClient(endpoint);
+      await client.authenticate();
+      clients.push(client);
+      const result = await client.request('sessions.generateTitle', { sessionId: 'pi-session-branched' });
+      expect(result.result).toEqual({ title: 'Kept title' });
+      expect(calls.map((call) => call.conversation)).toEqual([[
+        { role: 'user', text: 'Kept ask' },
+        { role: 'assistant', text: 'An answer' },
+      ]]);
+      expect(calls.map((call) => call.currentTitle)).toEqual(['Renamed']);
+      expect(calls.map((call) => call.model)).toEqual([{ providerId: 'openai', modelId: 'gpt-kept' }]);
     });
 
     it('persists through the session log when no runtime is resident', async () => {

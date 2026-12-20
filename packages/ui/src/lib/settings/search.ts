@@ -345,14 +345,14 @@ const SETTINGS_SEARCH_ITEMS: readonly SettingsSearchItem[] = [
     id: 'sessions.small-model',
     page: 'sessions',
     title: "Small model",
-    description: "A cheap model for quick utility tasks like short recaps and summaries.",
+    description: "A cheap model for quick tasks like session titles and worktree names.",
     keywords: ['small model', 'utility', 'summary', 'recap', 'cheap', 'override', 'picker'],
   },
   {
     id: 'sessions.auto-generate-titles',
     page: 'sessions',
     title: "Generate session titles",
-    description: "Name a new session with the small model from your first message, and save that name.",
+    description: "Name a new session from your first message with the small model, or the session's own model, and save that name.",
     keywords: ['title', 'titles', 'session name', 'naming', 'rename', 'auto title', 'small model', 'generate'],
   },
   {

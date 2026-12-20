@@ -1,14 +1,10 @@
-import { readFile } from 'node:fs/promises';
-import { join } from 'node:path';
-
-import { resolvePiChamberDataDir } from '../pichamber-data-dir.js';
 import { generateWithSmallModel } from './small-model-generation.js';
 
 /**
- * Chat session titles, written by the configured small model.
+ * Chat session titles, written by the small model or the session's own model.
  *
- * This module owns the whole title decision: what one prompt is turned into a
- * title from, the prompt the model receives, and how its answer is cleaned
+ * This module owns the whole title decision: what part of the conversation a
+ * title is written from, the prompt the model receives, and how its answer is cleaned
  * before it becomes a session name. Callers (`session-daemon.js`, and the
  * manual route behind it) only resolve a directory and persist the result, so
  * neither grows its own idea of what a title looks like.
@@ -21,8 +17,16 @@ import { generateWithSmallModel } from './small-model-generation.js';
 /** Titles are capped exactly like a derived first-prompt title. */
 export const SESSION_TITLE_MAX_CHARS = 50;
 
-/** Bound what one user prompt can ask the model to read. */
-export const TITLE_PROMPT_SOURCE_MAX_CHARS = 8_000;
+/** Bound the whole conversation a regeneration sends the model. */
+export const TITLE_CONTEXT_MAX_CHARS = 8_000;
+
+/** Bound the first request inside it, so recent turns always get room. */
+export const TITLE_FIRST_MESSAGE_MAX_CHARS = 2_000;
+
+/** Bound the current title quoted back to the model. */
+const CURRENT_TITLE_MAX_CHARS = 100;
+
+const TITLE_RULES = 'Write a short title (max ~6 words, no quotes or trailing punctuation)';
 
 const CONTROL_CHARACTERS = /[\u0000-\u001F\u007F-\u009F]/g;
 // A title is a label, not a quoted sentence: models answer with quotes and
@@ -37,51 +41,109 @@ const noCode = (code, message) => {
   return error;
 };
 
-/** The text of one user message, whether Pi stored it as a string or parts. */
-const promptText = (content) => {
-  const raw = typeof content === 'string'
+/** Flatten text for a prompt: no attachment notes, controls, or whitespace runs. */
+const cleanText = (value) => String(value ?? '')
+  .replace(ATTACHMENT_NOTE, ' ')
+  .replace(CONTROL_CHARACTERS, ' ')
+  .replace(/\s+/g, ' ')
+  .trim();
+
+/** The text parts of one message, whether Pi stored a string or parts. */
+const messageText = (content) => cleanText(typeof content === 'string'
+  ? content
+  : (Array.isArray(content)
     ? content
-    : (Array.isArray(content)
-      ? content
-        .filter((part) => part?.type === 'text' && typeof part.text === 'string')
-        .map((part) => part.text)
-        .join(' ')
-      : '');
-  return raw.replace(ATTACHMENT_NOTE, ' ').replace(/\s+/g, ' ').trim();
+      .filter((part) => part?.type === 'text' && typeof part.text === 'string')
+      .map((part) => part.text)
+      .join(' ')
+    : ''));
+
+const isHighSurrogate = (code) => code >= 0xd800 && code <= 0xdbff;
+const isLowSurrogate = (code) => code >= 0xdc00 && code <= 0xdfff;
+
+/** The first `max` characters, never splitting a surrogate pair. */
+const head = (text, max) => {
+  if (text.length <= max) return text;
+  const end = max > 0 && isHighSurrogate(text.charCodeAt(max - 1)) ? max - 1 : max;
+  return `${text.slice(0, Math.max(0, end - 1))}…`;
 };
 
-const userPromptRows = ({ messages, entries }) => {
-  if (Array.isArray(messages)) {
-    return messages
-      .filter((message) => message?.role === 'user')
-      .map((message) => promptText(message.content));
-  }
-  if (Array.isArray(entries)) {
-    return entries
-      .filter((entry) => entry?.type === 'message' && entry.message?.role === 'user')
-      .map((entry) => promptText(entry.message.content));
-  }
-  return [];
+/** The last `max` characters, never splitting a surrogate pair. */
+const tail = (text, max) => {
+  if (text.length <= max) return text;
+  if (max <= 1) return '';
+  let start = text.length - (max - 1);
+  if (isLowSurrogate(text.charCodeAt(start))) start += 1;
+  return `…${text.slice(start)}`;
 };
 
 /**
- * The one prompt a title is written from: the newest user message that has
- * text, else the first one. The whole transcript is never sent to the model,
- * so a long session costs the same as a short one. `messages` is a resident
- * Pi session's `messages`; `entries` is a parsed JSONL transcript. Pass one.
- *
- * Returns `''` when the session holds no user text at all, which is a
- * failure for a title, not an empty title.
+ * The conversation a title is written from, oldest first: user text and
+ * assistant reply text only. Thinking, tool calls, tool results, images, and
+ * attachment notes are left out, and rows with no text are dropped. `messages`
+ * is a resident Pi session's `messages`; `entries` is a parsed JSONL
+ * transcript (pass its current branch). Pass one.
  */
-export const promptSourceText = ({ messages, entries } = {}) => {
-  const prompts = userPromptRows({ messages, entries }).filter((text) => text.length > 0);
-  return prompts.length > 0 ? prompts[prompts.length - 1] : '';
+export const titleConversation = ({ messages, entries } = {}) => {
+  const rows = Array.isArray(messages)
+    ? messages
+    : (Array.isArray(entries)
+      ? entries.filter((entry) => entry?.type === 'message').map((entry) => entry.message)
+      : []);
+  return rows
+    .filter((message) => message?.role === 'user' || message?.role === 'assistant')
+    .map((message) => ({ role: message.role, text: messageText(message.content) }))
+    .filter((row) => row.text.length > 0);
 };
 
-/** The title-only prompt. It asks for a title, never for the task. */
-export const buildTitlePrompt = (sourceText, maxSourceChars = TITLE_PROMPT_SOURCE_MAX_CHARS) => {
-  const source = String(sourceText ?? '').replace(CONTROL_CHARACTERS, ' ').trim().slice(0, maxSourceChars);
-  return `Write a short title (max ~6 words, no quotes or trailing punctuation) for this conversation:\n\n${source}`;
+const firstMessagePrompt = (text) => (
+  `${TITLE_RULES} for a conversation that starts with the message below. Do not answer or carry out the message.\n\n`
+  + `<message>\n${text}\n</message>\n\nReply with only the title.`
+);
+
+const conversationPrompt = (text, currentTitle) => (
+  `${TITLE_RULES} for the conversation below. Do not answer or continue it.\n\n`
+  + `<conversation>\n${text}\n</conversation>\n\n`
+  + `Current title: ${currentTitle}\nReply with only a different title.`
+);
+
+/**
+ * The title-only prompt. It asks for a title, never for the task.
+ *
+ * Without a current title (a first title, or a session never named) the model
+ * reads the first user message alone, up to `TITLE_CONTEXT_MAX_CHARS`. With
+ * one (a regeneration), it reads the original request (its first
+ * `TITLE_FIRST_MESSAGE_MAX_CHARS`) and then the newest user and assistant text
+ * that fits the `TITLE_CONTEXT_MAX_CHARS` budget, older turns cut first, and
+ * is asked for a different title than the current one. A long session costs
+ * no more than that budget.
+ *
+ * Returns `''` when the conversation has no user text, which is a failure for
+ * a title, not an empty title.
+ */
+export const buildTitlePrompt = ({ conversation, currentTitle } = {}) => {
+  const rows = Array.isArray(conversation)
+    ? conversation
+      .filter((row) => row?.role === 'user' || row?.role === 'assistant')
+      .map((row) => ({ role: row.role, text: cleanText(row.text) }))
+      .filter((row) => row.text.length > 0)
+    : [];
+  const firstIndex = rows.findIndex((row) => row.role === 'user');
+  if (firstIndex < 0) return '';
+  const first = rows[firstIndex].text;
+  const title = cleanText(currentTitle);
+  if (!title) return firstMessagePrompt(head(first, TITLE_CONTEXT_MAX_CHARS));
+
+  const quotedTitle = head(title, CURRENT_TITLE_MAX_CHARS);
+  const original = `Original request:\n${head(first, TITLE_FIRST_MESSAGE_MAX_CHARS)}`;
+  const recent = rows
+    .slice(firstIndex + 1)
+    .map((row) => `${row.role === 'user' ? 'User' : 'Assistant'}: ${row.text}`)
+    .join('\n\n');
+  if (!recent) return conversationPrompt(original, quotedTitle);
+  const prefix = `${original}\n\nRecent conversation:\n`;
+  const budget = TITLE_CONTEXT_MAX_CHARS - conversationPrompt('', quotedTitle).length - prefix.length;
+  return conversationPrompt(`${prefix}${tail(recent, budget)}`, quotedTitle);
 };
 
 /**
@@ -112,52 +174,70 @@ const normalizeModelRef = (value) => (
 );
 
 /**
- * What title generation needs from the PiChamber sidecar
- * (`<dataDir>/pi/settings.json`, written by settings-store.js): whether the
- * user turned automatic titles on, and the model to use — the small model,
- * falling back to the default model, exactly like every other utility
- * generation.
- *
- * A missing or unreadable file means the feature is off and no model is
- * chosen. It never fails the caller: the settings page reports an invalid
- * file itself when it loads.
+ * What title generation needs from the PiChamber sidecar settings (written by
+ * settings-store.js): whether automatic titles are on (on unless the user
+ * turned them off), and the small model when one was picked. Anything
+ * malformed reads as the defaults: on, with no model picked.
  */
-export const readPiChamberTitleSettings = async ({ dataDir, readSettingsFile = readFile } = {}) => {
-  const file = join(dataDir ?? resolvePiChamberDataDir(), 'pi', 'settings.json');
-  let parsed;
-  try {
-    parsed = JSON.parse(await readSettingsFile(file, 'utf8'));
-  } catch {
-    return { autoGenerateTitles: false, model: null };
-  }
-  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-    return { autoGenerateTitles: false, model: null };
+export const titleSettingsFrom = (settings) => {
+  if (!settings || typeof settings !== 'object' || Array.isArray(settings)) {
+    return { autoGenerateTitles: true, model: null };
   }
   return {
-    autoGenerateTitles: parsed.autoGenerateTitles === true,
-    model: normalizeModelRef(parsed.smallModel) ?? normalizeModelRef(parsed.defaultModel),
+    autoGenerateTitles: settings.autoGenerateTitles !== false,
+    model: normalizeModelRef(settings.smallModel),
   };
 };
 
 /**
- * Build the title generator. `directory` is the session's cwd: the small
- * model runs as a stateless no-tools session there (see
- * small-model-generation.js), so it needs a real folder.
+ * The model a title is written with: the small model when one was picked,
+ * otherwise the model the session itself uses. `sessionModel` is a
+ * `{ providerId, modelId }` ref. Returns null only when neither is known.
+ */
+export const resolveTitleModel = ({ settings, sessionModel } = {}) => (
+  normalizeModelRef(settings?.model) ?? normalizeModelRef(sessionModel)
+);
+
+/**
+ * Validate the server's `titles.configure` payload, the shape
+ * `titleSettingsFrom` returns. Returns `null` for anything else.
+ */
+export const parseTitleSettingsPayload = (payload) => {
+  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return null;
+  if (typeof payload.autoGenerateTitles !== 'boolean') return null;
+  if (payload.model !== null && !normalizeModelRef(payload.model)) return null;
+  return { autoGenerateTitles: payload.autoGenerateTitles, model: payload.model === null ? null : normalizeModelRef(payload.model) };
+};
+
+/**
+ * Build the title generator. `directory` is the session's cwd: the model runs
+ * as a stateless no-tools session there (see small-model-generation.js), so it
+ * needs a real folder. `conversation` is `titleConversation` rows (a first
+ * title passes just the first message); `currentTitle` is the session's name
+ * when it has one, which turns the run into a regeneration (see
+ * `buildTitlePrompt`). `model` is what `resolveTitleModel` chose.
+ *
+ * Thinking is off (Pi clamps it to the lowest level a model allows), so a
+ * reasoning model does not spend hidden tokens on a six-word label.
  *
  * Rejects with a `code` for every failure — `SMALL_MODEL_UNCONFIGURED` when
- * no model is configured, otherwise whatever the generator or the model
- * reported — so the route can map it and the daemon can log it.
+ * there is no model, `INVALID_SESSION` when there is no user text, otherwise
+ * whatever the generator or the model reported — so the route can map it and
+ * the daemon can log it.
  */
 export const createSessionTitleGenerator = ({
   generate = generateWithSmallModel,
-  readSettings = readPiChamberTitleSettings,
   redact,
-  maxSourceChars = TITLE_PROMPT_SOURCE_MAX_CHARS,
-} = {}) => async ({ directory, sourceText }) => {
-  const settings = await readSettings();
-  const model = settings?.model ?? null;
-  if (!model) throw noCode('SMALL_MODEL_UNCONFIGURED', 'No small model is configured');
-  const result = await generate({ directory, prompt: buildTitlePrompt(sourceText, maxSourceChars), model });
+} = {}) => async ({ directory, conversation, currentTitle, model }) => {
+  if (!normalizeModelRef(model)) throw noCode('SMALL_MODEL_UNCONFIGURED', 'No model to write the title with');
+  const prompt = buildTitlePrompt({ conversation, currentTitle });
+  if (!prompt) throw noCode('INVALID_SESSION', 'The session has no user prompt to title');
+  const result = await generate({
+    directory,
+    prompt,
+    model: normalizeModelRef(model),
+    thinkingLevel: 'off',
+  });
   const title = sanitizeSessionTitle(result?.text, { redact });
   if (!title) throw noCode('SMALL_MODEL_FAILED', 'The small model returned no usable title');
   return title;

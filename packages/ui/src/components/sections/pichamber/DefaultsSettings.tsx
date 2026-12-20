@@ -226,11 +226,11 @@ export const DefaultsSettings: React.FC = () => {
         <SettingsFieldRow
           settingsItem="sessions.small-model"
           label="Small model"
-          info="A cheap model for quick utility tasks like short recaps and summaries."
+          info="A cheap model for quick tasks like session titles and worktree names. When it is not set, titles use the session's own model and worktree names use the default model."
         >
           <SettingsModelPicker
             value={pichamber?.smallModel ?? null}
-            noneLabel="Use default small model"
+            noneLabel="Not set"
             ariaLabel="Small model"
             onChange={(model) => { void persist({ smallModel: model }); }}
           />
@@ -283,11 +283,11 @@ export const DefaultsSettings: React.FC = () => {
 
         <SettingsCheckboxRow
           settingsItem="sessions.auto-generate-titles"
-          checked={pichamber?.autoGenerateTitles === true}
+          checked={pichamber?.autoGenerateTitles !== false}
           onChange={(checked) => { void persist({ autoGenerateTitles: checked }); }}
           label="Generate session titles"
           ariaLabel="Generate session titles"
-          info="Names a new session with the small model from your first message, and saves that name. Otherwise a session is named from the first line of your first message. Either way you can rename it, and the button beside the title writes a new name from the newest message."
+          info="A new session first shows the start of your first message, then a model replaces it with a short name: the small model if you picked one, otherwise the model the session uses. If that fails, the start of your message stays. Turn this off to keep it every time. Either way you can rename a session, and the button beside the title writes a new name from your first request and the recent conversation."
         />
 
         <SettingsInset className={SETTINGS_OPTION_STACK_CLASS}>

@@ -631,8 +631,8 @@ export class PiService {
   }
 
   /**
-   * Rewrite a session's title from its newest user prompt with the small
-   * model. The server persists it and publishes `session.updated`, so this
+   * Rewrite a session's title from its first request and recent conversation,
+   * with the small model or else the session's own. The server persists it and publishes `session.updated`, so this
    * call only reports the new title. It replaces the current title.
    */
   async generateSessionTitle(

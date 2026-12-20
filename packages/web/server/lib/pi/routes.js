@@ -1427,6 +1427,9 @@ export const registerPiRuntimeRoutes = (app, {
   // Called with the id after a session is deleted, for PiChamber state kept
   // per session elsewhere (plugin switches). Must not throw.
   onSessionDeleted = () => {},
+  // Called after the PiChamber session defaults change, so the server pushes
+  // the title settings to every daemon. Must not throw.
+  onPiChamberSettingsChanged = () => {},
 }) => {
   const eventStreamRegistry = createPiEventStreamRegistry();
   // Directory-less commands (providers, settings, projects, engines,
@@ -1968,6 +1971,7 @@ export const registerPiRuntimeRoutes = (app, {
   app.put('/api/pi/settings/defaults', async (req, res) => {
     try {
       const pichamber = await settingsStore.update(req.body ?? {});
+      onPiChamberSettingsChanged();
       res.json({ pichamber });
     } catch (error) {
       writeDaemonError(res, error);
@@ -2477,8 +2481,8 @@ export const registerPiRuntimeRoutes = (app, {
     }
   });
 
-  // Rewrite a session's title from its newest user prompt. The daemon reads
-  // that prompt, generates, persists, and publishes `session.updated`; this
+  // Rewrite a session's title from its conversation. The daemon reads the
+  // conversation, generates, persists, and publishes `session.updated`; this
   // only routes it and reports the result.
   app.post('/api/pi/sessions/:sessionId/generate-title', async (req, res) => {
     const sessionId = req.params.sessionId;

@@ -140,6 +140,10 @@ When it pushes (`daemon-sync.js`):
   `daemonConfig({ roots })`: `projects` keeps only folders at or below those
   roots, so sandboxed code never learns where other projects live.
   `sessions` holds opaque ids and values and is sent whole.
+- `createPluginDaemonSync({ command, label })` reuses the same push for other
+  server-owned daemon config: `index.js` runs a second instance for the
+  session title settings (`titles.configure`), and `combineDaemonReadyHooks`
+  runs both from each supervisor's one `onDaemonReady` hook.
 
 ## Bundled plugins
 

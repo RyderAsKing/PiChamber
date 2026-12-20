@@ -887,7 +887,7 @@ export interface PiSettingsSnapshot {
     defaultRetryLimit?: number;
     /** How extensions draw their UI; unset means `terminal`. */
     extensionUi?: PiExtensionUiMode;
-    /** Whether a session's first prompt is titled by the small model. */
+    /** Whether a new session's first prompt is titled by a model; unset means on. */
     autoGenerateTitles?: boolean;
   };
 }
@@ -939,7 +939,7 @@ export interface PiChamberDefaultsUpdateInput {
   smallModel?: PiModelRef | null;
   defaultRetryLimit?: number | null;
   extensionUi?: PiExtensionUiMode | null;
-  /** Write a title for a session's first prompt with the small model. */
+  /** Title a new session's first prompt with a model; unset means on. */
   autoGenerateTitles?: boolean | null;
 }
 

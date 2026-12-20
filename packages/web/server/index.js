@@ -19,7 +19,9 @@ import { registerTailscaleRoutes } from './lib/tailscale/routes.js';
 import { registerPiRuntimeRoutes } from './lib/pi/routes.js';
 import { createPiDaemonPool } from './lib/pi/session-daemon/daemon-pool.js';
 import { createPluginService } from './lib/plugins/service.js';
-import { createPluginDaemonSync } from './lib/plugins/daemon-sync.js';
+import { combineDaemonReadyHooks, createPluginDaemonSync } from './lib/plugins/daemon-sync.js';
+import { createPiSettingsStore } from './lib/pi/settings-store.js';
+import { titleSettingsFrom } from './lib/pi/title-generation.js';
 import { registerPluginRoutes } from './lib/plugins/routes.js';
 import { createFeaturedSource, DEFAULT_FEATURED_URL } from './lib/marketplace/featured.js';
 import { createNpmRegistry } from './lib/marketplace/npm-registry.js';
@@ -318,6 +320,15 @@ export async function startWebUiServer(options = {}) {
     buildConfig: (scope) => pluginService.daemonConfig(scope),
     refresh: () => piSessionDaemonRuntime?.health(),
   });
+  // Session title settings: pushed the same way, because a sandboxed
+  // project's daemon cannot read the PiChamber data folder they live in.
+  const piSettingsStore = createPiSettingsStore();
+  const titleDaemonSync = createPluginDaemonSync({
+    command: 'titles.configure',
+    label: 'titles',
+    buildConfig: async () => titleSettingsFrom(await piSettingsStore.read()),
+    refresh: () => piSessionDaemonRuntime?.health(),
+  });
   // The main daemon is today's supervisor; project daemons register here.
   const piDaemonPool = createPiDaemonPool({ getMainRuntime: () => piSessionDaemonRuntime });
   // Sandboxed projects get their own daemon, started through nono on first
@@ -347,7 +358,10 @@ export async function startWebUiServer(options = {}) {
     supervisorOptions: ({ roots } = {}) => ({
       port: boundPort() ?? port,
       version: PICHAMBER_VERSION,
-      onDaemonReady: pluginDaemonSync.onDaemonReadyFor({ roots }),
+      onDaemonReady: combineDaemonReadyHooks(
+        pluginDaemonSync.onDaemonReadyFor({ roots }),
+        titleDaemonSync.onDaemonReady,
+      ),
     }),
   });
   piRuntimeRoutes = registerPiRuntimeRoutes(app, {
@@ -355,6 +369,8 @@ export async function startWebUiServer(options = {}) {
     sandboxManager: piSandboxManager,
     trustAsk: piTrustAsk,
     uiSettingsStore,
+    settingsStore: piSettingsStore,
+    onPiChamberSettingsChanged: titleDaemonSync.changed,
     onSessionDeleted: async (sessionId) => {
       if (await pluginService.forgetSession(sessionId)) pluginDaemonSync.changed();
     },
@@ -423,7 +439,7 @@ export async function startWebUiServer(options = {}) {
     dataDir: PICHAMBER_DATA_DIR,
     port: typeof resolvedPort === 'number' ? resolvedPort : port,
     version: PICHAMBER_VERSION,
-    onDaemonReady: pluginDaemonSync.onDaemonReady,
+    onDaemonReady: combineDaemonReadyHooks(pluginDaemonSync.onDaemonReady, titleDaemonSync.onDaemonReady),
   });
   if (typeof resolvedPort === 'number') {
     process.send?.({
