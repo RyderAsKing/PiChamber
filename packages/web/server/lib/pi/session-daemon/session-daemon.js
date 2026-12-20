@@ -1356,12 +1356,43 @@ export function createSessionDaemon({
     else activeSessionInputs.delete(targetRuntime);
   };
 
+  // Whether an extension's background work holds this runtime
+  // (session-liveness.js). The session file is read defensively: a runtime
+  // without one still gets its provider asked by session id.
+  const hasExtensionWork = (targetRuntime) => {
+    const sessionId = targetRuntime?.session?.sessionId;
+    if (!sessionId) return false;
+    let sessionFile;
+    try {
+      sessionFile = targetRuntime.session?.sessionManager?.getSessionFile?.();
+    } catch {
+      sessionFile = undefined;
+    }
+    return sessionLiveness?.hasActiveProvider({ sessionId, sessionFile }, (name, error) => {
+      publish('extension.error', {
+        source: 'extension.liveness',
+        event: 'isActive',
+        message: redactAttachmentPaths(`${name}: ${String(error?.message ?? error ?? 'The session liveness check failed.')}`),
+      }, sessionId, targetRuntime.cwd);
+    }) === true;
+  };
+
+  // A folder release, an extension's `ctx.shutdown()` and a draft do not let
+  // background work hold the runtime: those paths go ahead as before.
+  const extensionWorkHoldsRuntime = (targetRuntime) => {
+    const sessionId = targetRuntime?.session?.sessionId;
+    if (releaseRequestedBySession.has(sessionId) || shutdownRequestedBySession.has(sessionId)) return false;
+    if (draftSessionIds.has(sessionId)) return false;
+    return hasExtensionWork(targetRuntime);
+  };
+
   // Recreating runtimes disposes every one of them, so it waits for work
   // that ends by itself: a turn, a compaction, an input being accepted, a
   // user shell command (`!cmd`, live from acceptance, before Pi reports
-  // `isBashRunning`). A dialog or custom() surface left open does not hold
-  // it back, since nothing says when that ends; recreation cancels it, as a
-  // daemon restart does.
+  // `isBashRunning`), and an extension's background work that will wake the
+  // session with its result. A dialog or custom() surface left open does not
+  // hold it back, since nothing says when that ends; recreation cancels it,
+  // as a daemon restart does.
   const isRuntimeReloadSafe = (targetRuntime) => {
     const session = targetRuntime?.session;
     return Boolean(
@@ -1371,6 +1402,7 @@ export function createSessionDaemon({
       && session.isBashRunning !== true
       && !userBash.isActive(session.sessionId)
       && !activeSessionInputs.has(targetRuntime)
+      && !extensionWorkHoldsRuntime(targetRuntime)
     );
   };
 
@@ -1520,7 +1552,11 @@ export function createSessionDaemon({
     // reports `isBashRunning`) until it settles.
     if (targetRuntime.session?.isBashRunning || userBash.isActive(sessionId)) return false;
     if (activeSessionInputs.has(targetRuntime)) return false;
-    if (pendingResourceReloads.has(targetRuntime) || resourceReloadsByRuntime.has(targetRuntime)) return false;
+    // A reload in flight blocks disposal. A queued one does not: disposal
+    // drops it, and the session reopens with the new resources. Otherwise a
+    // reload that waits on extension background work would keep a released
+    // or idle session resident.
+    if (resourceReloadsByRuntime.has(targetRuntime)) return false;
     // A scheduled provider retry is still live work: agent_settled remains
     // the authoritative idle boundary after retry success, exhaustion, or
     // cancellation.
@@ -1663,28 +1699,15 @@ export function createSessionDaemon({
 
   // Whether an extension's background work holds this session's runtime past
   // its idle lifetime (session-liveness.js): a subagent run that will wake
-  // the session with its result. Only the idle timer asks, and only for a
-  // runtime it would otherwise dispose. A folder release, an extension's
-  // `ctx.shutdown()`, deletion, runtime recreation and daemon stop go ahead
-  // as before, and a draft stays always disposable.
+  // the session with its result. The idle timer asks only for a runtime it
+  // would otherwise dispose; isRuntimeReloadSafe asks before a resource
+  // reload or a runtime recreation too. A folder release, an extension's
+  // `ctx.shutdown()`, deletion and daemon stop go ahead as before, and a
+  // draft stays always disposable.
   const isHeldByExtensionWork = (sessionId) => {
-    if (releaseRequestedBySession.has(sessionId) || shutdownRequestedBySession.has(sessionId)) return false;
-    if (draftSessionIds.has(sessionId)) return false;
     const targetRuntime = runtimeRegistry?.findBySessionId(sessionId);
     if (!isIdleDisposalSafe(sessionId, targetRuntime)) return false;
-    let sessionFile;
-    try {
-      sessionFile = targetRuntime.session?.sessionManager?.getSessionFile?.();
-    } catch {
-      sessionFile = undefined;
-    }
-    return sessionLiveness?.hasActiveProvider({ sessionId, sessionFile }, (name, error) => {
-      publish('extension.error', {
-        source: 'extension.liveness',
-        event: 'isActive',
-        message: redactAttachmentPaths(`${name}: ${String(error?.message ?? error ?? 'The session liveness check failed.')}`),
-      }, sessionId, targetRuntime.cwd);
-    }) === true;
+    return extensionWorkHoldsRuntime(targetRuntime);
   };
 
   const scheduleIdleDisposal = (sessionId) => {

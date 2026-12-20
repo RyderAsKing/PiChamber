@@ -681,17 +681,20 @@ pi.on('session_shutdown', () => release());
   under the same key and with the same shape. An extension that already
   registers there, such as pi-subagents, needs no PiChamber code.
 - `isActive()` answers `true` or `false` at once: no promise and no slow
-  work. PiChamber asks when the five idle minutes are over, and again every
-  five minutes while the answer is `true`.
+  work. PiChamber asks when the five idle minutes are over, again every
+  five minutes while the answer is `true`, and before an in-place resource
+  reload or a runtime recreation after a settings change.
 - A provider that throws, or answers with anything else, keeps the session
   loaded and is reported once as an extension error.
 - `register()` throws a `TypeError` when `name`, `sessionId` or `isActive` is
   missing. The function it returns removes the provider and is safe to call
   twice.
-- It only postpones the idle unload. Deleting the session, `ctx.shutdown()`,
-  a settings or extension change that reloads sessions, moving a folder into
-  or out of a sandbox, and stopping PiChamber still end the session, and your
-  `session_shutdown` handler runs as usual. A new-session draft is never kept.
+- It postpones unloading and reloading, not an explicit end. Deleting the
+  session, `ctx.shutdown()`, moving a folder into or out of a sandbox, and
+  stopping PiChamber still end the session, and your `session_shutdown`
+  handler runs as usual. A settings or extension change that reloads
+  sessions waits while `isActive()` is `true` and applies at the next
+  lifecycle edge after the work ends. A new-session draft is never kept.
 
 ## Notes for project-local extensions
 

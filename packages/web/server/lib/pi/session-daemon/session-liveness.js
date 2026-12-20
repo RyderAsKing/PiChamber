@@ -24,10 +24,12 @@
 //     pi.on('session_shutdown', () => release());
 //   }
 //
-// Only the idle timer asks. Whatever ends a runtime on purpose still does:
-// deleting the session, an extension's `ctx.shutdown()`, releasing a folder
-// to another daemon, recreating runtimes after a settings change, and
-// stopping the daemon.
+// The idle timer asks, and so do the safety checks before an in-place
+// resource reload or a runtime recreation after a settings change: while a
+// provider reports work, that reload or recreation waits for the next
+// lifecycle edge. Whatever ends a runtime on purpose still does: deleting
+// the session, an extension's `ctx.shutdown()`, releasing a folder to
+// another daemon, and stopping the daemon.
 
 // The one protocol version. Extensions check it before they register.
 const SESSION_LIVENESS_VERSION = 1;
