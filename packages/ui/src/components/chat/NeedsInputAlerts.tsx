@@ -5,10 +5,11 @@ import { getPiSessionStore, subscribePendingInputTransitions, type PendingInputT
 import { toast } from '@/components/ui';
 import { getRegisteredRuntimeAPIs } from '@/contexts/runtimeAPIRegistry';
 import { isDesktopShell } from '@/lib/desktop';
+import { reportDesktopWindowSession } from '@/lib/desktopNative';
 import { isCapacitorApp } from '@/lib/platform';
 import { getSessionDisplayTitle } from '@/lib/chat/sessionTitle';
 import { toClientTimestamp } from '@/lib/pi/server-clock';
-import { subscribeRuntimeEndpointChanged } from '@/lib/runtime-switch';
+import { getRuntimeApiBaseUrl, getRuntimeKey, subscribeRuntimeEndpointChanged } from '@/lib/runtime-switch';
 import { useUIStore } from '@/stores/useUIStore';
 import { dispatchInputNeededNotification, inputNeededNotificationTag } from '@/sync/notification-store';
 import { liveSessionRecordToUiSession, selectSessionsNeedingInput } from '@/sync/pi-session-catalog';
@@ -357,12 +358,16 @@ export const useNeedsInputTitlePrefix = (): string => {
 };
 
 /**
- * Full-app bridge for `pichamber:open-session` (emitted to all windows by
- * Electron on notification click, and dispatched by web page-notification
- * clicks). Navigates with `setCurrentSession`, mirroring the mini-chat
- * listener. Mount once in the main app shell.
+ * Full-app bridge for `pichamber:open-session` (emitted to the matching window
+ * by Electron on notification click, and dispatched by web page-notification
+ * clicks). Also reports the active session, directory, and runtime host to
+ * Electron so multi-window notification clicks target this window accurately.
+ * Mount once in the main app shell.
  */
 export const NotificationOpenSessionBridge: React.FC = () => {
+  const currentSessionId = useSessionUIStore((state) => state.currentSessionId);
+  const currentSessionDirectory = useSessionUIStore((state) => state.currentSessionDirectory);
+
   React.useEffect(() => {
     const onOpenSession = (event: Event) => {
       const detail = (event as CustomEvent<{ sessionId?: string; directory?: string }>).detail;
@@ -376,5 +381,20 @@ export const NotificationOpenSessionBridge: React.FC = () => {
     window.addEventListener('pichamber:open-session', onOpenSession);
     return () => window.removeEventListener('pichamber:open-session', onOpenSession);
   }, []);
+
+  React.useEffect(() => {
+    if (!isDesktopShell()) return;
+    const sendReport = () => {
+      const hostKey = getRuntimeApiBaseUrl() || getRuntimeKey();
+      void reportDesktopWindowSession({
+        sessionId: currentSessionId,
+        directory: currentSessionDirectory,
+        hostKey,
+      });
+    };
+    sendReport();
+    return subscribeRuntimeEndpointChanged(sendReport);
+  }, [currentSessionId, currentSessionDirectory]);
+
   return null;
 };
