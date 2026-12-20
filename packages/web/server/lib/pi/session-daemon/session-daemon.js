@@ -1552,7 +1552,11 @@ export function createSessionDaemon({
     // reports `isBashRunning`) until it settles.
     if (targetRuntime.session?.isBashRunning || userBash.isActive(sessionId)) return false;
     if (activeSessionInputs.has(targetRuntime)) return false;
-    if (pendingResourceReloads.has(targetRuntime) || resourceReloadsByRuntime.has(targetRuntime)) return false;
+    // A reload in flight blocks disposal. A queued one does not: disposal
+    // drops it, and the session reopens with the new resources. Otherwise a
+    // reload that waits on extension background work would keep a released
+    // or idle session resident.
+    if (resourceReloadsByRuntime.has(targetRuntime)) return false;
     // A scheduled provider retry is still live work: agent_settled remains
     // the authoritative idle boundary after retry success, exhaustion, or
     // cancellation.

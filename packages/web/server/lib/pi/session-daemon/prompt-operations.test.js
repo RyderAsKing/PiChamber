@@ -106,7 +106,7 @@ describe('prompt template daemon operations', () => {
     await Promise.all(dirs.splice(0).map((d) => rm(d, { recursive: true, force: true })));
   });
 
-  const startDaemon = async ({ session, loader } = {}) => {
+  const startDaemon = async ({ session, loader, idleTimeoutMs } = {}) => {
     const root = await mkdtemp(join(tmpdir(), 'pichamber-prompt-'));
     dirs.push(root);
     const endpoint = testDaemonEndpoint(root);
@@ -119,6 +119,7 @@ describe('prompt template daemon operations', () => {
     const runtimeState = { createCount: 0, disposeCount: 0 };
     daemon = createSessionDaemon({
       endpoint, credential, cwd, agentDir,
+      ...(idleTimeoutMs !== undefined ? { idleTimeoutMs } : {}),
       createRuntime: async (opts) => {
         runtimeState.createCount += 1;
         const dir = typeof opts?.cwd === "string" && opts.cwd.length > 0 ? opts.cwd : cwd;
@@ -373,6 +374,48 @@ describe('prompt template daemon operations', () => {
     }
     session.emit({ type: 'agent_settled' });
     await expect.poll(() => ctx.runtimeState).toEqual({ createCount: 2, disposeCount: 1 });
+  });
+
+  it('releases a folder whose resource reload waits on extension background work', async () => {
+    const session = new FakeSession();
+    const ctx = await startDaemon({ session });
+    await ctx.request('resources.list', { directory: ctx.cwd });
+    const release = globalThis[Symbol.for('@agegr/pi-web/session-liveness/v1')].register({
+      name: 'background-work-release', sessionId: session.sessionId, isActive: () => true,
+    });
+    try {
+      const created = await ctx.request('resources.prompts.create', {
+        name: 'during-release', description: 'x', content: 'x', location: 'global', directory: ctx.cwd,
+      });
+      expect(created.deferred).toBe(true);
+      const result = await ctx.request('sessions.release', { directories: [ctx.cwd] });
+      expect(result.pending).toEqual([]);
+      expect(ctx.runtimeState.disposeCount).toBe(1);
+    } finally {
+      release();
+    }
+  });
+
+  it('disposes an idle session whose queued reload outlived its background work', async () => {
+    const session = new FakeSession();
+    const ctx = await startDaemon({ session, idleTimeoutMs: 40 });
+    await ctx.request('resources.list', { directory: ctx.cwd });
+    let working = true;
+    const release = globalThis[Symbol.for('@agegr/pi-web/session-liveness/v1')].register({
+      name: 'background-work-idle', sessionId: session.sessionId, isActive: () => working,
+    });
+    try {
+      await ctx.request('resources.prompts.create', {
+        name: 'during-idle', description: 'x', content: 'x', location: 'global', directory: ctx.cwd,
+      });
+      session.emit({ type: 'agent_settled' });
+      await new Promise((r) => setTimeout(r, 150));
+      expect(ctx.runtimeState.disposeCount).toBe(0);
+      working = false;
+      await expect.poll(() => ctx.runtimeState.disposeCount).toBe(1);
+    } finally {
+      release();
+    }
   });
 
   it('reloads idle prompt resources in place without replacing the runtime', async () => {
