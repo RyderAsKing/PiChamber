@@ -4,8 +4,15 @@ import { getRuntimeKey } from '@/lib/runtime-switch';
 export interface SttModelStatus {
   id: string;
   description: string;
+  /** Logo id in `assets/provider-logos`, e.g. `nvidia`. */
+  vendor: string;
+  vendorName: string;
+  name: string;
+  language: string;
   sizeBytes: number;
   installed: boolean;
+  /** Installed from an earlier release; it keeps working, and Update replaces it with the current one. */
+  outdated: boolean;
   corrupt: boolean;
   downloading: boolean;
   downloadProgress: number | null;
