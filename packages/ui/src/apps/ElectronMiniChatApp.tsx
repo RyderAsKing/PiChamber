@@ -160,15 +160,20 @@ const MiniChatBootstrap: React.FC<{ config: MiniChatConfig }> = ({ config }) => 
 
   React.useEffect(() => {
     const sendReport = () => {
+      const reportedSessionId = currentSessionId
+        ?? (!draftOpen && !sessionBootstrappedRef.current && config.mode === 'session' ? config.sessionId : null);
+      const reportedDirectory = currentSessionId
+        ? currentSessionDirectory
+        : (draftDirectory ?? config.directory ?? currentDirectory);
       void reportDesktopWindowSession({
-        sessionId: currentSessionId ?? (config.mode === 'session' ? config.sessionId : null),
-        directory: currentSessionDirectory ?? config.directory ?? currentDirectory,
+        sessionId: reportedSessionId,
+        directory: reportedDirectory,
         hostKey: getRuntimeApiBaseUrl() || getRuntimeKey(),
       });
     };
     sendReport();
     return subscribeRuntimeEndpointChanged(sendReport);
-  }, [config.directory, config.mode, config.sessionId, currentDirectory, currentSessionDirectory, currentSessionId]);
+  }, [config.directory, config.mode, config.sessionId, currentDirectory, currentSessionDirectory, currentSessionId, draftDirectory, draftOpen]);
 
   React.useEffect(() => {
     if (config.mode !== 'draft' || draftOpen || currentSessionId) return;

@@ -4090,16 +4090,17 @@ const handleInvoke = async (browserWindow, command, args = {}, senderContext) =>
 
     case 'desktop_set_window_session': {
       const senderId = senderContext?.senderId;
-      if (Number.isInteger(senderId)) {
-        const isLocal = isLocalSender(event.sender);
+      const sender = senderContext?.sender;
+      if (Number.isInteger(senderId) && sender) {
+        const isLocal = senderContext.isLocal === true;
         const requestedHostKey = typeof args?.hostKey === 'string'
           ? args.hostKey
           : (typeof args?.apiBaseUrl === 'string' ? args.apiBaseUrl : '');
-        const hostKey = resolveWindowHostKey(browserWindow, senderUrl, {
+        const hostKey = resolveWindowHostKey(browserWindow, senderContext.senderUrl || '', {
           isLocal,
           requestedHostKey,
         });
-        ensureWindowTargetCleanup(event.sender);
+        ensureWindowTargetCleanup(sender);
         windowTargetRegistry.set(senderId, {
           sessionId: typeof args?.sessionId === 'string' ? args.sessionId : '',
           directory: typeof args?.directory === 'string' ? args.directory : '',
@@ -4113,7 +4114,11 @@ const handleInvoke = async (browserWindow, command, args = {}, senderContext) =>
     case 'desktop_notify': {
       const senderId = senderContext?.senderId;
       const tracked = Number.isInteger(senderId) ? windowTargetRegistry.get(senderId) : undefined;
-      const hostKey = tracked?.hostKey || resolveWindowHostKey(browserWindow, senderUrl, { isLocal: true });
+      const hostKey = tracked?.hostKey || resolveWindowHostKey(
+        browserWindow,
+        senderContext?.senderUrl || '',
+        { isLocal: senderContext ? senderContext.isLocal === true : true },
+      );
       maybeShowNativeNotification(args, { hostKey });
       return null;
     }
@@ -5096,7 +5101,13 @@ ipcMain.handle('pichamber:invoke', async (event, command, args) => {
   const senderUrl = event.sender?.getURL?.() || '';
   const senderContext = senderId === undefined || senderId === null
     ? undefined
-    : { senderId, origin: originOfUrl(senderUrl) };
+    : {
+      senderId,
+      sender: event.sender,
+      senderUrl,
+      isLocal: isLocalSender(event.sender),
+      origin: originOfUrl(senderUrl),
+    };
   if (senderContext && !dockBadgeCleanupBySender.has(senderId)) {
     dockBadgeCleanupBySender.add(senderId);
     try {

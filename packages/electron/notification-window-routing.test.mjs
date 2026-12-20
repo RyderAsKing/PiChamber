@@ -260,3 +260,80 @@ test('prefers lastFocusedWindowId over mainWindowId when multiple windows match 
   assert.equal(result?.window, secondary);
   assert.equal(result?.reason, 'host');
 });
+
+test('falls back from empty relayHostId to apiBaseUrl when determining window host', () => {
+  const main = {
+    ...makeWindow({ id: 1 }),
+    __ocRuntimeConfig: { relayHostId: '', apiBaseUrl: 'http://127.0.0.1:3902' },
+  };
+
+  const result = selectNotificationTargetWindow({
+    windows: [main],
+    mainWindowId: 1,
+    sessionId: 's1',
+    hostKey: 'http://127.0.0.1:3902',
+  });
+
+  assert.equal(result?.window, main);
+  assert.equal(result?.reason, 'host');
+  assert.equal(result?.emitSession, true);
+});
+
+test('focuses without emitting session when target host is known and fallback window host is unknown', () => {
+  const unknownWin = makeWindow({ id: 1 });
+
+  const result = selectNotificationTargetWindow({
+    windows: [unknownWin],
+    mainWindowId: 1,
+    sessionId: 's1',
+    hostKey: 'http://host-a:3902',
+  });
+
+  assert.equal(result?.window, unknownWin);
+  assert.equal(result?.reason, 'fallback');
+  assert.equal(result?.emitSession, false);
+});
+
+test('skips mini-chat creation entry after explicit clear to draft', () => {
+  const registry = createWindowTargetRegistry();
+  const miniCleared = makeWindow({ id: 2, webContentsId: 20, __ocMiniChat: true, hostKey: 'http://host-a:3902' });
+  const main = makeWindow({ id: 1, webContentsId: 10, hostKey: 'http://host-a:3902' });
+  registry.set(20, { sessionId: '', directory: '/proj', hostKey: 'http://host-a:3902', isMiniChat: true });
+
+  const miniMap = new Map([['http://host-a:3902\ns1', miniCleared]]);
+
+  const result = selectNotificationTargetWindow({
+    windows: [main, miniCleared],
+    targetRegistry: registry,
+    miniChatWindowsBySession: miniMap,
+    mainWindowId: 1,
+    sessionId: 's1',
+    hostKey: 'http://host-a:3902',
+  });
+
+  assert.equal(result?.window, main);
+  assert.equal(result?.reason, 'host');
+  assert.equal(result?.emitSession, true);
+});
+
+test('skips mini-chat creation entry when live registry host changed', () => {
+  const registry = createWindowTargetRegistry();
+  const miniMoved = makeWindow({ id: 3, webContentsId: 30, __ocMiniChat: true, hostKey: 'http://host-b:3902' });
+  const main = makeWindow({ id: 1, webContentsId: 10, hostKey: 'http://host-a:3902' });
+  registry.set(30, { sessionId: 's1', directory: '/proj', hostKey: 'http://host-b:3902', isMiniChat: true });
+
+  const miniMap = new Map([['http://host-a:3902\ns1', miniMoved]]);
+
+  const result = selectNotificationTargetWindow({
+    windows: [main, miniMoved],
+    targetRegistry: registry,
+    miniChatWindowsBySession: miniMap,
+    mainWindowId: 1,
+    sessionId: 's1',
+    hostKey: 'http://host-a:3902',
+  });
+
+  assert.equal(result?.window, main);
+  assert.equal(result?.reason, 'host');
+  assert.equal(result?.emitSession, true);
+});

@@ -367,6 +367,7 @@ export const useNeedsInputTitlePrefix = (): string => {
 export const NotificationOpenSessionBridge: React.FC = () => {
   const currentSessionId = useSessionUIStore((state) => state.currentSessionId);
   const currentSessionDirectory = useSessionUIStore((state) => state.currentSessionDirectory);
+  const draftDirectory = useSessionUIStore((state) => state.newSessionDraft.directoryOverride ?? null);
 
   React.useEffect(() => {
     const onOpenSession = (event: Event) => {
@@ -388,13 +389,13 @@ export const NotificationOpenSessionBridge: React.FC = () => {
       const hostKey = getRuntimeApiBaseUrl() || getRuntimeKey();
       void reportDesktopWindowSession({
         sessionId: currentSessionId,
-        directory: currentSessionDirectory,
+        directory: currentSessionId ? currentSessionDirectory : draftDirectory,
         hostKey,
       });
     };
     sendReport();
     return subscribeRuntimeEndpointChanged(sendReport);
-  }, [currentSessionId, currentSessionDirectory]);
+  }, [currentSessionId, currentSessionDirectory, draftDirectory]);
 
   return null;
 };

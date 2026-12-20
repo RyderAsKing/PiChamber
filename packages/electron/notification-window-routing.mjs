@@ -101,7 +101,10 @@ const getWindowWebContentsId = (win) => {
 
 const getWindowHostKey = (win, tracked) => {
   if (tracked?.hostKey) return tracked.hostKey;
-  return normalizeHostKey(win?.hostKey ?? win?.__ocRuntimeConfig?.relayHostId ?? win?.__ocRuntimeConfig?.apiBaseUrl ?? '');
+  return normalizeHostKey(win?.hostKey)
+    || normalizeHostKey(win?.__ocRuntimeConfig?.relayHostId)
+    || normalizeHostKey(win?.__ocRuntimeConfig?.apiBaseUrl)
+    || '';
 };
 
 const hostsMatch = (targetHostKey, candidateHostKey) => {
@@ -148,10 +151,13 @@ const findMatchingMiniChat = ({ miniChatWindowsBySession, hostKey, sessionId, li
     if (!hostsMatch(hostKey, keyHost)) continue;
     const webContentsId = getWindowWebContentsId(win);
     const tracked = webContentsId != null ? targetRegistry?.get?.(webContentsId) : undefined;
-    // Skip a mini-chat that has since switched in place to another session.
-    if (tracked?.sessionId && tracked.sessionId !== sessionId) continue;
+    // Skip a mini-chat that has since switched to another session or cleared to a draft.
+    if (tracked && tracked.sessionId !== sessionId) continue;
     const existing = liveById.get(win.id);
-    if (existing) return existing;
+    if (existing) {
+      if (!hostsMatch(hostKey, existing.hostKey)) continue;
+      return existing;
+    }
     return {
       window: win,
       webContentsId,
@@ -275,10 +281,10 @@ export const selectNotificationTargetWindow = ({
   });
   if (!fallback) return null;
 
-  const sameOrUnknownHost = !targetHostKey || !fallback.hostKey || fallback.hostKey === targetHostKey;
+  const sameHost = !targetHostKey || fallback.hostKey === targetHostKey;
   return {
     window: fallback.window,
     reason: 'fallback',
-    emitSession: sameOrUnknownHost,
+    emitSession: sameHost,
   };
 };
