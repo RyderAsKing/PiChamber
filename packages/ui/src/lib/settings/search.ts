@@ -356,13 +356,6 @@ const SETTINGS_SEARCH_ITEMS: readonly SettingsSearchItem[] = [
     keywords: ['title', 'titles', 'session name', 'naming', 'rename', 'auto title', 'small model', 'generate'],
   },
   {
-    id: 'sessions.walkthrough-model',
-    page: 'sessions',
-    title: "Changes walkthrough model",
-    description: "The AI review of your changes needs structured output and room for a whole diff, which a cheap small model often cannot give. Models the catalog reports as unable to produce structured output are hidden from this picker. Leave it unset and the small model is used.",
-    keywords: ['walkthrough', 'diff', 'review', 'changes', 'structured output', 'model', 'override', 'picker'],
-  },
-  {
     id: 'sessions.auto-archive',
     page: 'sessions',
     title: "Archive idle sessions after",

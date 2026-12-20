@@ -164,7 +164,6 @@ interface UIStore {
   autoDeleteAfterDays: number;
   sessionRetentionAction: SessionRetentionAction;
   autoDeleteLastRunAt: number | null;
-  messageLimit: number;
   fontSize: number;
   // Global draft welcome starters; null = unset (use the default built-in set).
   globalDraftStarters: DraftStarterRef[] | null;
@@ -207,8 +206,6 @@ interface UIStore {
   diffWrapLinesOverride: boolean | null;
   /** Persisted default for line wrapping in the file viewer and diffs. */
   wrapLinesByDefault: boolean;
-  /** Width of the walkthrough table of contents, in pixels. */
-  walkthroughTocWidth: number;
   gitChangesViewMode: 'flat' | 'tree';
   isTimelineDialogOpen: boolean;
   isPromptNavigatorPanelOpen: boolean;
@@ -333,7 +330,6 @@ interface UIStore {
   setAutoDeleteAfterDays: (days: number) => void;
   setSessionRetentionAction: (value: SessionRetentionAction) => void;
   setAutoDeleteLastRunAt: (timestamp: number | null) => void;
-  setMessageLimit: (value: number) => void;
   setFontSize: (size: number) => void;
   setGlobalDraftStarters: (refs: DraftStarterRef[]) => void;
   setDraftStartersVisible: (value: boolean) => void;
@@ -376,7 +372,6 @@ interface UIStore {
   setDiffFileLayout: (filePath: string, mode: 'inline' | 'side-by-side') => void;
   setDiffWrapLines: (wrap: boolean) => void;
   setWrapLinesByDefault: (value: boolean) => void;
-  setWalkthroughTocWidth: (width: number) => void;
   setGitChangesViewMode: (mode: 'flat' | 'tree') => void;
   setTimelineDialogOpen: (open: boolean) => void;
   setPromptNavigatorPanelOpen: (open: boolean) => void;
@@ -479,7 +474,6 @@ export const useUIStore = create<UIStore>()(
         autoDeleteAfterDays: 30,
         sessionRetentionAction: 'archive',
         autoDeleteLastRunAt: null,
-        messageLimit: 200,
         fontSize: 100,
         globalDraftStarters: null,
         terminalFontSize: 14,
@@ -503,7 +497,6 @@ export const useUIStore = create<UIStore>()(
         diffFileLayout: {},
         diffWrapLinesOverride: null,
         wrapLinesByDefault: true,
-        walkthroughTocWidth: 224,
         gitChangesViewMode: 'flat',
         isTimelineDialogOpen: false,
         isPromptNavigatorPanelOpen: false,
@@ -1263,11 +1256,6 @@ export const useUIStore = create<UIStore>()(
           set({ autoDeleteLastRunAt: timestamp });
         },
 
-        setMessageLimit: (value) => {
-          const clamped = Math.max(10, Math.min(500, Math.round(value)));
-          set({ messageLimit: clamped });
-        },
-
         setFontSize: (size) => {
           // Clamp between 50% and 200%
           const clampedSize = Math.max(50, Math.min(200, size));
@@ -1423,10 +1411,6 @@ export const useUIStore = create<UIStore>()(
 
         setWrapLinesByDefault: (value) => {
           set({ wrapLinesByDefault: value, diffWrapLinesOverride: null });
-        },
-
-        setWalkthroughTocWidth: (width) => {
-          set({ walkthroughTocWidth: Math.round(width) });
         },
 
         setGitChangesViewMode: (mode) => {
@@ -1902,22 +1886,9 @@ export const useUIStore = create<UIStore>()(
             }
           }
 
-          // v2 -> v3: collapse 3 memory-limit fields into single messageLimit.
-          // Pick the best user-customised value (prefer historical, fall back to active).
-          // Discard old defaults (90/120/180) — they become the new single default (200).
+          // v2 -> v3: drop the retired memory-limit fields (the single messageLimit
+          // that replaced them has since been removed too).
           if (version < 3) {
-            const OLD_DEFAULTS = new Set([90, 120, 180, 220]);
-            const hist = state.memoryLimitHistorical as number | undefined;
-            const active = state.memoryLimitActiveSession as number | undefined;
-
-            // If user had a non-default custom value, keep it as the new messageLimit.
-            if (typeof hist === 'number' && !OLD_DEFAULTS.has(hist)) {
-              state.messageLimit = hist;
-            } else if (typeof active === 'number' && !OLD_DEFAULTS.has(active)) {
-              state.messageLimit = active;
-            }
-            // Otherwise leave undefined → Zustand uses the initial default (200).
-
             delete state.memoryLimitHistorical;
             delete state.memoryLimitViewport;
             delete state.memoryLimitActiveSession;
@@ -2038,7 +2009,6 @@ export const useUIStore = create<UIStore>()(
           autoDeleteAfterDays: state.autoDeleteAfterDays,
           sessionRetentionAction: state.sessionRetentionAction,
           autoDeleteLastRunAt: state.autoDeleteLastRunAt,
-          messageLimit: state.messageLimit,
           fontSize: state.fontSize,
           globalDraftStarters: state.globalDraftStarters,
           terminalFontSize: state.terminalFontSize,
@@ -2058,7 +2028,6 @@ export const useUIStore = create<UIStore>()(
           diffLayoutPreference: state.diffLayoutPreference,
           showAllAgentResponses: state.showAllAgentResponses,
           wrapLinesByDefault: state.wrapLinesByDefault,
-          walkthroughTocWidth: state.walkthroughTocWidth,
           gitChangesViewMode: state.gitChangesViewMode,
           nativeNotificationsEnabled: state.nativeNotificationsEnabled,
           notificationMode: state.notificationMode,

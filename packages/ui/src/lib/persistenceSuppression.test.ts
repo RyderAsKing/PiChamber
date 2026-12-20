@@ -741,7 +741,6 @@ describe('shared settings document', () => {
         themeId: 'shared-theme',
         defaultModel: 'anthropic/claude',
         zenModel: 'zen-1',
-        messageStreamTransport: 'sse',
         draftStartersScheduleTaskAdded: true,
       });
     };
@@ -752,7 +751,6 @@ describe('shared settings document', () => {
     expect(countSettingsGets()).toBe(1);
     expect(defaults.defaultModel).toBe('anthropic/claude');
     expect(defaults.zenModel).toBe('zen-1');
-    expect(defaults.messageStreamTransport).toBe('sse');
   });
 
   test('a failed shared load returns null and defaults fall back to their own request', async () => {

@@ -884,7 +884,6 @@ export interface PiSettingsSnapshot {
     defaultThinking?: PiThinkingLevel;
     defaultThinkingByModel?: Record<string, PiThinkingLevel>;
     smallModel?: PiModelRef;
-    walkthroughModel?: PiModelRef;
     defaultRetryLimit?: number;
     /** How extensions draw their UI; unset means `terminal`. */
     extensionUi?: PiExtensionUiMode;
@@ -938,7 +937,6 @@ export interface PiChamberDefaultsUpdateInput {
   /** Per-model thinking. `null` clears the map; a per-key `null` deletes that model. */
   defaultThinkingByModel?: Record<string, PiThinkingLevel | null> | null;
   smallModel?: PiModelRef | null;
-  walkthroughModel?: PiModelRef | null;
   defaultRetryLimit?: number | null;
   extensionUi?: PiExtensionUiMode | null;
   /** Write a title for a session's first prompt with the small model. */

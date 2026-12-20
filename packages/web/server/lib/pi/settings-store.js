@@ -97,7 +97,6 @@ const normalize = (value) => {
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw invalidSettings();
   const model = normalizeModel(value.defaultModel);
   const smallModel = normalizeModel(value.smallModel);
-  const walkthroughModel = normalizeModel(value.walkthroughModel);
   const thinking = value.defaultThinking === null ? undefined : value.defaultThinking;
   if (thinking !== undefined && !isPiThinkingLevel(thinking)) throw invalidSettings();
   const thinkingByModel = normalizeThinkingByModel(value.defaultThinkingByModel);
@@ -114,7 +113,6 @@ const normalize = (value) => {
     version: 1,
     ...(model ? { defaultModel: model } : {}),
     ...(smallModel ? { smallModel } : {}),
-    ...(walkthroughModel ? { walkthroughModel } : {}),
     ...(Object.keys(thinkingByModel).length > 0 ? { defaultThinkingByModel: thinkingByModel } : {}),
     ...(fallbackThinking ? { defaultThinking: fallbackThinking } : {}),
     ...(retryLimit !== undefined ? { defaultRetryLimit: retryLimit } : {}),
@@ -154,7 +152,6 @@ export const createPiSettingsStore = ({ file = join(resolvePiChamberDataDir(), '
         ...(Object.hasOwn(patch, 'defaultModel') ? { defaultModel: patch.defaultModel } : {}),
         ...(Object.hasOwn(patch, 'defaultThinking') ? { defaultThinking: patch.defaultThinking } : {}),
         ...(Object.hasOwn(patch, 'smallModel') ? { smallModel: patch.smallModel } : {}),
-        ...(Object.hasOwn(patch, 'walkthroughModel') ? { walkthroughModel: patch.walkthroughModel } : {}),
         ...(Object.hasOwn(patch, 'defaultRetryLimit') ? { defaultRetryLimit: patch.defaultRetryLimit } : {}),
         ...(Object.hasOwn(patch, 'extensionUi') ? { extensionUi: patch.extensionUi } : {}),
         ...(Object.hasOwn(patch, 'autoGenerateTitles') ? { autoGenerateTitles: patch.autoGenerateTitles } : {}),

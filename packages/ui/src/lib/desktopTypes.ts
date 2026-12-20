@@ -67,19 +67,6 @@ export type DesktopSettings = {
   summaryLength?: number;
   maxLastMessageLength?: number;
 
-  usageAutoRefresh?: boolean;
-  usageRefreshIntervalMs?: number;
-  usageDisplayMode?: 'usage' | 'remaining';
-  usageShowPredValues?: boolean;
-  usageDropdownProviders?: string[];
-  usageSelectedModels?: Record<string, string[]>;
-  usageCollapsedFamilies?: Record<string, string[]>;
-  usageExpandedFamilies?: Record<string, string[]>;
-  usageModelGroups?: Record<string, {
-    customGroups?: Array<{ id: string; label: string; models: string[]; order: number }>;
-    modelAssignments?: Record<string, string>;
-    renamedGroups?: Record<string, string>;
-  }>;
   autoDeleteEnabled?: boolean;
   autoSaveEnabled?: boolean;
   autoDeleteAfterDays?: number;
@@ -99,7 +86,6 @@ export type DesktopSettings = {
   defaultVariant?: string;
   smallModelUseDefault?: boolean;
   smallModelOverride?: string;
-  walkthroughModelOverride?: string;
   openInAppId?: string;
   followUpBehavior?: 'steer' | 'queue';
   queueModeEnabled?: boolean;
@@ -112,8 +98,6 @@ export type DesktopSettings = {
   timeFormatPreference?: 'auto' | '12h' | '24h';
   weekStartPreference?: 'auto' | 'sunday' | 'monday';
   sidebarViewMode?: SidebarViewMode;
-  /** Retired Settle setting (days, 0 off); read once by the server to migrate, no longer written. */
-  sidebarAutoSettleAfterDays?: number;
   /** Days without activity before a session is archived; 0 turns it off. */
   sessionAutoArchiveAfterDays?: number;
   /** Days after archiving before a session is deleted; 0 turns it off. */
@@ -144,8 +128,6 @@ export type DesktopSettings = {
   showAllAgentResponses?: boolean;
   gitChangesViewMode?: 'flat' | 'tree';
   filesViewShowGitignored?: boolean;
-
-  messageLimit?: number;
 
   responseStyleEnabled?: boolean;
   responseStylePreset?: 'concise' | 'detailed' | 'mentor' | 'pushback' | 'noFiller' | 'matchEnergy' | 'warmPeer' | 'custom';

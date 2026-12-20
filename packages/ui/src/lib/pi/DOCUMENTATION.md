@@ -488,10 +488,10 @@ re-renders every subscriber on each accepted event.
 The restored web shell bootstraps provider/model config through
 `initializeApp()` in `SyncAppEffects`; `useConfigStore.loadProviders()` reads the
 Pi provider catalog through `piClient` so the picker can leave the loading state. Selection catalogs (composer, session defaults, small
-model, walkthrough model) include only authenticated providers that have
+model) include only authenticated providers that have
 models. Users can hide individual models from those catalogs in Providers
-settings; hidden models stay out of pickers. Session default, small-model, and
-walkthrough-model pickers live on the Sessions page and use the same picker as
+settings; hidden models stay out of pickers. Session default and small-model
+pickers live on the Sessions page and use the same picker as
 the composer. Providers settings still lists the
 full catalog so unconfigured providers can be logged in. Composer chrome does not expose an agent selector.
 Chat, sidebar, and composer mutations go through `PiSessionStore` and `/api/pi/*`. Pi assistant projections preserve their owning user-message id end to end because the restored chat renderer groups assistant output into user turns by that identity. Tool parts preserve input, cumulative partial output, final output, error text, metadata, and start/end timestamps through the reducer. `pi-to-renderable` keeps that contract for live and expanded tools; settled historical tools whose output or patch exceeds a character budget become preview stubs (`state.deferredBody`) so transcript records do not retain full bodies. Expanding a tool hydrates the canonical part through `useSessionReducerPart`. A completed tool needs an end time and keeps its status verbatim, including `cancelled`. `pi-to-renderable` also copies the producing `providerId`/`modelId` onto both nested `info.model` and top-level `info.providerID`/`info.modelID` so the assistant message footer can show the model name without guessing from the current composer selection.
