@@ -40,7 +40,19 @@ function engineFor(message) {
   return { engine, modelLoadMs: Math.round(performance.now() - loadStartedAt) };
 }
 
+function evict(modelId) {
+  let freed = 0;
+  for (const [key, engine] of engines) {
+    if (key.split('\u0000')[1] !== modelId) continue;
+    engines.delete(key);
+    engine.free();
+    freed += 1;
+  }
+  return { freed };
+}
+
 async function handle(message) {
+  if (message?.type === 'evict') return evict(message.modelId);
   if (message?.type !== 'transcribe') throw new Error('Unknown STT worker request');
   const loaded = engineFor(message);
   const startedAt = performance.now();

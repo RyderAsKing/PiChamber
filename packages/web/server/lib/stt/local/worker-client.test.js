@@ -253,3 +253,25 @@ describe('SttWorkerClient lifecycle', () => {
     await expect(next).resolves.toMatchObject({ text: 'after idle' });
   });
 });
+
+describe('SttWorkerClient evict', () => {
+  test('starts no worker just to evict a model', async () => {
+    const { client, workers } = createHarness();
+    await expect(client.evict('parakeet')).resolves.toBeUndefined();
+    expect(workers).toHaveLength(0);
+  });
+
+  test('evicts after the transcription ahead of it', async () => {
+    const { client, workers } = createHarness();
+    const transcription = client.transcribe({ modelId: 'parakeet' });
+    const eviction = client.evict('parakeet');
+    await waitFor(() => workers[0]?.sent.length === 1);
+    expect(workers[0].sent[0]).toMatchObject({ type: 'transcribe' });
+    workers[0].respond(workers[0].sent[0].requestId);
+    await transcription;
+    await waitFor(() => workers[0].sent.length === 2);
+    expect(workers[0].sent[1]).toMatchObject({ type: 'evict', modelId: 'parakeet' });
+    workers[0].respond(workers[0].sent[1].requestId, { freed: 1 });
+    await expect(eviction).resolves.toEqual({ freed: 1 });
+  });
+});

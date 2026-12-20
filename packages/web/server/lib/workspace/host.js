@@ -98,6 +98,9 @@ export const registerWorkspaceIntegrations = ({
     isCrossSiteRequest: security.isCrossSiteRequest,
     rejectWebSocketUpgrade: security.rejectWebSocketUpgrade,
     modelsDir: path.join(dataDir, 'speech-models'),
+    // A mirror serving Hugging Face's /<repo>/resolve/<revision>/<file> paths;
+    // downloads are still checked against the pinned sizes and checksums.
+    modelsUrl: process.env.PICHAMBER_SPEECH_MODELS_URL || undefined,
     configFile: path.join(dataDir, 'stt', 'config.json'),
   });
   createPreviewProxyRuntime({

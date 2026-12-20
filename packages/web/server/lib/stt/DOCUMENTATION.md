@@ -9,13 +9,14 @@ This module owns final-only composer dictation for web, Electron, hosted mobile,
 - `stream-manager.js` owns ordering, reconnect attachment, five-minute limits, silence detection, segmentation, final ordering, cancellation, and cleanup. A disconnected recording remains for 30 seconds so the client can reconnect. The client also retains the bounded recording and replays from the server's contiguous acknowledgement.
 - `service.js` resolves server-stored provider IDs, model state, downloads, and worker lifecycle.
 - `providers/` adapts one complete committed PCM buffer to either the local worker or an OpenAI-compatible `/v1/audio/transcriptions` endpoint.
-- `local/` owns the pinned model catalog, atomic downloader, native-addon loader, forked worker, bounded two-engine LRU, and one-at-a-time inference queue. `SttWorkerClient.shutdown()` is terminal (server shutdown via `service.shutdown()`): it rejects in-flight requests, queued `transcribe()` operations reject without forking or sending again, and later `transcribe()`/`request()` calls reject. `shutdownWorker()` is the restartable five-minute idle path: the next request forks a new worker.
+- `local/` owns the pinned model catalog, atomic per-file downloader, native-addon loader, forked worker, bounded two-engine LRU, and one-at-a-time inference queue. `SttWorkerClient.shutdown()` is terminal (server shutdown via `service.shutdown()`): it rejects in-flight requests, queued `transcribe()` operations reject without forking or sending again, and later `transcribe()`/`request()` calls reject. `shutdownWorker()` is the restartable five-minute idle path: the next request forks a new worker.
 
 ## Routes
 
 - `GET /api/stt/status`
 - `PUT /api/stt/config`
 - `POST /api/stt/models/:modelId/download`
+- `POST /api/stt/models/:modelId/update`
 - `DELETE /api/stt/models/:modelId`
 - `WS /api/stt/ws`
 
@@ -25,7 +26,9 @@ This runtime owns the WebSocket's auth and connection lifetime: the upgrade re-v
 
 Remote URL and API-key values live in `<PiChamber data>/stt/config.json` with owner-only permissions where the platform supports them. Status responses redact API keys. WebSocket start frames carry only a stored provider configuration ID. They never accept a URL or credential.
 
-Local models live under `<PiChamber data>/speech-models`. Downloads verify a pinned archive size and SHA-256 checksum, extract into a staging directory, hash required installed files into a manifest, and rename only after verification. Missing, changed-size, or checksum-invalid models are removed before retry. The main server process never imports `sherpa-onnx-node`; only `worker-process.js` does.
+Local models live under `<PiChamber data>/speech-models`. The catalog pins each model to one Hugging Face repository commit, and each required file to its size and SHA-256, so an upstream re-upload cannot change what a pin downloads. Downloads fetch only the files the recognizer loads from `<base>/<repo>/resolve/<revision>/<file>`, check the advertised size, hash each file while it streams, and stop as soon as a file exceeds its pin. Files go into a staging directory with a version 2 manifest, and the directory is renamed into place only after every file verified; any failure removes the staging directory. Nothing is unpacked, so no `tar` or `bzip2` is needed on the server. `PICHAMBER_SPEECH_MODELS_URL` replaces the `https://huggingface.co` base with a mirror that serves the same paths; the pins still apply.
+
+An install counts as installed when its manifest names the model and every required file matches the size it recorded (and its recorded hash, when checksums are verified before first use). Installs are not compared against the catalog for this, so a model installed under an earlier pin keeps working, including version 1 manifests from the `.tar.bz2` archives PiChamber downloaded before. Status reports such an install as `outdated` when its recorded file hashes differ from the current pins. `updateModel` (the update route) downloads the current release into staging while the older install stays in place and usable; only after every file verified does it move the older directory aside, move the new one in, and remove the older one (moving it back if the second rename fails), then asks the worker to free any engine loaded for that model, queued behind transcriptions already waiting. A failed update leaves the older install installed and reports its `downloadError`. Deleting the install and downloading again also installs the current release. Missing, changed-size, or checksum-invalid models are removed before retry. A failed download's message stays in status as `downloadError` until the next attempt or a delete, and Settings lists it under the model cards, named by model. Status also carries each model's `vendor` (the logo Settings draws from the UI's provider logos), `vendorName`, `name`, and `language`. The main server process never imports `sherpa-onnx-node`; only `worker-process.js` does.
 
 ## Performance contract
 

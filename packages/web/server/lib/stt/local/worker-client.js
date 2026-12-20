@@ -30,6 +30,18 @@ export class SttWorkerClient {
     return operation;
   }
 
+  /**
+   * Frees any loaded engine for `modelId`, after queued transcriptions, so the
+   * next one loads the model's files again (after an update replaced them).
+   * Without a running worker nothing is loaded, so nothing is sent.
+   */
+  evict(modelId) {
+    if (this.terminated) return Promise.resolve();
+    const operation = this.queue.catch(() => {}).then(() => (this.worker?.connected && !this.worker.killed ? this.request({ type: 'evict', modelId }) : undefined));
+    this.queue = operation;
+    return operation;
+  }
+
   request(message) {
     if (this.terminated) return Promise.reject(new Error('STT worker shut down'));
     const worker = this.ensureWorker();
