@@ -6,8 +6,8 @@ import { SttStreamManager } from './stream-manager.js';
 
 const HEARTBEAT_MS = 30_000;
 
-export function createSttRuntime({ app, server, express, uiAuthController, isRequestOriginAllowed, isCrossSiteRequest, rejectWebSocketUpgrade, modelsDir, configFile, liveRevocation = null }) {
-  const service = createSttService({ modelsDir, configFile });
+export function createSttRuntime({ app, server, express, uiAuthController, isRequestOriginAllowed, isCrossSiteRequest, rejectWebSocketUpgrade, modelsDir, modelsUrl, configFile, liveRevocation = null }) {
+  const service = createSttService({ modelsDir, modelsUrl, configFile });
   const manager = new SttStreamManager({ createTranscriber: (providerConfigId) => service.createTranscriber(providerConfigId) });
 
   app.get('/api/stt/status', async (_req, res) => {
@@ -21,6 +21,10 @@ export function createSttRuntime({ app, server, express, uiAuthController, isReq
   app.post('/api/stt/models/:modelId/download', async (req, res) => {
     try { res.status(202).json(await service.requestModelDownload(req.params.modelId)); }
     catch (error) { res.status(400).json({ error: error?.message || 'Failed to download STT model' }); }
+  });
+  app.post('/api/stt/models/:modelId/update', async (req, res) => {
+    try { res.status(202).json(await service.updateModel(req.params.modelId)); }
+    catch (error) { res.status(400).json({ error: error?.message || 'Failed to update STT model' }); }
   });
   app.delete('/api/stt/models/:modelId', async (req, res) => {
     try { res.json(await service.deleteModel(req.params.modelId)); }
