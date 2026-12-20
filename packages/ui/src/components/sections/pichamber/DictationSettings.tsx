@@ -24,10 +24,15 @@ import { cn } from '@/lib/utils';
 
 const REMOTE_ID = 'openai-compatible';
 const megabytes = (bytes: number): string => `${Math.round(bytes / 1024 / 1024)} MB`;
+// Servers before the model cards send only the description.
+const modelTitle = (model: SttModelStatus): string => model.name || model.description;
+const hasDownloadError = (model: SttModelStatus): boolean => Boolean(model.downloadError) && !model.downloading;
 
 interface LocalModelCardProps {
   model: SttModelStatus;
   selected: boolean;
+  /** The one card Tab reaches; arrow keys move between the others. */
+  tabbable: boolean;
   busy: boolean;
   onSelect: () => void;
   onDownload: () => void;
@@ -42,8 +47,9 @@ interface LocalModelCardProps {
  * The whole card selects the model (a radio stretched under the content);
  * Download, Retry, Update and Delete sit above it.
  */
-function LocalModelCard({ model, selected, busy, onSelect, onDownload, onUpdate, onDelete }: LocalModelCardProps) {
-  const failed = Boolean(model.downloadError) && !model.downloading;
+function LocalModelCard({ model, selected, tabbable, busy, onSelect, onDownload, onUpdate, onDelete }: LocalModelCardProps) {
+  const failed = hasDownloadError(model);
+  const meta = [model.vendorName, model.language].filter(Boolean).join(' · ');
   return (
     <div
       data-stt-model={model.id}
@@ -60,17 +66,18 @@ function LocalModelCard({ model, selected, busy, onSelect, onDownload, onUpdate,
         role="radio"
         aria-checked={selected}
         aria-label={`Use ${model.description}`}
+        tabIndex={tabbable ? 0 : -1}
         onClick={onSelect}
         className="absolute inset-0 rounded-xl focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--interactive-focus-ring)]"
       />
       <div className="pointer-events-none relative flex items-start justify-between gap-2">
-        <ProviderLogo providerId={model.vendor} alt={model.vendorName} className="size-7 shrink-0" />
+        {model.vendor ? <ProviderLogo providerId={model.vendor} alt={model.vendorName} className="size-7 shrink-0" /> : <span aria-hidden className="size-7" />}
         <Radio checked={selected} onChange={onSelect} decorative />
       </div>
       {/* The minimum height makes a card about square at the usual card width. */}
       <div className="pointer-events-none relative min-h-20 min-w-0 pt-4">
-        <div className="truncate typography-ui-label font-medium text-foreground">{model.name}</div>
-        <div className="truncate typography-meta text-muted-foreground">{model.vendorName} · {model.language}</div>
+        <div className="truncate typography-ui-label font-medium text-foreground">{modelTitle(model)}</div>
+        {meta ? <div className="truncate typography-meta text-muted-foreground">{meta}</div> : null}
         <div className="truncate typography-micro tabular-nums text-subtle-foreground">
           {megabytes(model.sizeBytes)}{model.installed && model.outdated ? ' · Older release' : ''}
         </div>
@@ -80,7 +87,7 @@ function LocalModelCard({ model, selected, busy, onSelect, onDownload, onUpdate,
           <div className="pointer-events-none flex w-full flex-col gap-1.5" role="status">
             <span className="typography-micro tabular-nums text-muted-foreground">
               {/* An update downloads beside the installed release, which keeps working meanwhile. */}
-              {model.installed ? 'Updating' : 'Downloading'}{model.downloadProgress === null ? '...' : ` ${model.downloadProgress}%`}
+              {model.updating ? 'Updating' : 'Downloading'}{model.downloadProgress === null ? '...' : ` ${model.downloadProgress}%`}
             </span>
             <span aria-hidden className="block h-1 w-full overflow-hidden rounded-full bg-[var(--interactive-hover)]">
               <span
@@ -232,12 +239,29 @@ export function DictationSettings() {
       </SettingsSection>
 
       <SettingsSection title="Local models" info="Models run only on the active PiChamber server. Downloads use pinned checksums and install atomically." settingsItem="dictation.models">
-        <div role="radiogroup" aria-label="Local model" className="grid grid-cols-2 gap-3 @xl:grid-cols-4">
-          {status.models.map((model) => (
+        {/* Arrow keys move the selection like any radio group; Tab enters at the selected card. */}
+        <div
+          role="radiogroup"
+          aria-label="Local model"
+          className="grid grid-cols-2 gap-3 @xl:grid-cols-4"
+          onKeyDown={(event) => {
+            const step = ({ ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1 } as Record<string, number>)[event.key];
+            if (!step) return;
+            const radios = Array.from(event.currentTarget.querySelectorAll<HTMLButtonElement>('[role="radio"]'));
+            const index = radios.findIndex((radio) => radio === document.activeElement);
+            if (index < 0) return;
+            event.preventDefault();
+            const next = radios[(index + step + radios.length) % radios.length];
+            next.focus();
+            next.click();
+          }}
+        >
+          {status.models.map((model, index) => (
             <LocalModelCard
               key={model.id}
               model={model}
               selected={status.config.localModelId === model.id}
+              tabbable={status.models.some((entry) => entry.id === status.config.localModelId) ? status.config.localModelId === model.id : index === 0}
               busy={busyModel === model.id}
               onSelect={() => void update({ localModelId: model.id, providerConfigId: 'local' }).catch((error) => setLoadError(error.message))}
               onDownload={() => void manageModel(model.id, 'download')}
@@ -246,16 +270,15 @@ export function DictationSettings() {
             />
           ))}
         </div>
-        {/* Under the cards, where a long reason has the section's width. */}
-        {status.models.some((model) => model.downloadError && !model.downloading) ? (
-          <div className="mt-3 space-y-1">
-            {status.models.filter((model) => model.downloadError && !model.downloading).map((model) => (
-              <p key={model.id} role="alert" className="break-words text-pretty typography-meta text-[var(--status-error)]">
-                <span className="font-medium">{model.name}:</span> {model.downloadError}
-              </p>
-            ))}
-          </div>
-        ) : null}
+        {/* Under the cards, where a long reason has the section's width. One polite
+            region, so reopening Settings does not announce every stored failure. */}
+        <div role="status" className="empty:hidden mt-3 space-y-1">
+          {status.models.filter(hasDownloadError).map((model) => (
+            <p key={model.id} className="break-words text-pretty typography-meta text-[var(--status-error)]">
+              <span className="font-medium">{modelTitle(model)}:</span> {model.downloadError}
+            </p>
+          ))}
+        </div>
       </SettingsSection>
 
       <SettingsSection title="OpenAI-compatible provider" info="The server stores this configuration. Dictation sockets receive only its ID, never the URL or API key." settingsItem="dictation.remote" contentClassName="space-y-4">
