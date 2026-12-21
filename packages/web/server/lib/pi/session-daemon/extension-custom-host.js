@@ -3,7 +3,7 @@
 // Components render on the daemon exactly as Pi would render them; browsers
 // receive the rendered lines and send keys back. One module owns the whole
 // surface lifetime: factory, focus, overlay layout, input, terminal size,
-// frames, and every way a surface can end (docs/plans/pi-extension-custom.md).
+// frames, and every way a surface can end.
 //
 // Pi has one terminal; PiChamber has two sizes. Inline surfaces replace the
 // composer and render at the composer column width. Overlays lay out on the

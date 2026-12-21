@@ -2,8 +2,7 @@ import { stripAnsi } from '@/lib/pi/ansi';
 import type { PiExtensionSurfaceState } from '@/lib/pi/reducers/customSurfaceReducers';
 
 /**
- * Tab stacks for overlay panels (plan: docs/plans/pi-extension-custom.md,
- * 4.2): which panels share a stack, what each tab is called, and where a
+ * Tab stacks for overlay panels: which panels share a stack, what each tab is called, and where a
  * stack sits. Pure, so the rules are testable without a DOM.
  */
 
