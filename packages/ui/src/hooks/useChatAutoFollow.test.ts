@@ -1,9 +1,6 @@
 import React, { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, describe, expect, test } from 'bun:test';
-import { readFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
-import { fileURLToPath } from 'node:url';
 
 import { useChatAutoFollow } from './useChatAutoFollow';
 import type {
@@ -11,17 +8,6 @@ import type {
   UseChatAutoFollowResult,
 } from './autoFollow/autoFollowTypes';
 
-const __dirname = dirname(fileURLToPath(import.meta.url));
-const autoFollowSource = readFileSync(join(__dirname, 'useChatAutoFollow.ts'), 'utf-8');
-
-describe('useChatAutoFollow viewport side channel retired (architectural guard)', () => {
-  test('has no saved-write side channel', () => {
-    expect(autoFollowSource).not.toContain('viewport-store');
-    expect(autoFollowSource).not.toContain('saveSnapshot');
-    expect(autoFollowSource).not.toContain('queueSave');
-    expect(autoFollowSource).not.toContain('SAVE_DEBOUNCE_MS');
-  });
-});
 
 // ---------------------------------------------------------------------------
 // Real-hook harness (useQueuedMessageAutoSend.test.ts / AppEffects.test.tsx

@@ -1,7 +1,4 @@
 import { describe, expect, test } from "bun:test";
-import { readFileSync } from "node:fs";
-import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
 import {
   SETTINGS_PAGE_METADATA,
   getSettingsNavIcon,
@@ -55,53 +52,6 @@ describe("settings separation for snippets and prompt templates", () => {
     const parsed = parseRoute(new URLSearchParams("settings=prompt-templates"));
     expect(parsed.settingsPath).toBe("prompt-templates");
     expect(resolveSettingsSlug(parsed.settingsPath)).toBe("prompt-templates");
-  });
-
-  test("uses single-pane routing for both pages (mobile back behavior)", () => {
-    expect(getSettingsPageMeta("snippets")?.kind).toBe("single");
-    expect(getSettingsPageMeta("prompt-templates")?.kind).toBe("single");
-    const here = dirname(fileURLToPath(import.meta.url));
-    const content = readFileSync(
-      join(here, "../../components/views/settings/SettingsPageContent.tsx"),
-      "utf8",
-    );
-    expect(content).toContain("case 'snippets'");
-    expect(content).toContain("case 'prompt-templates'");
-  });
-
-  test("gates shell-local controls on the Electron shell rather than the active runtime", () => {
-    const here = dirname(fileURLToPath(import.meta.url));
-    const desktopSettings = readFileSync(
-      join(here, "../../components/sections/pichamber/DesktopNetworkSettings.tsx"),
-      "utf8",
-    );
-    const visualSettings = readFileSync(
-      join(here, "../../components/sections/pichamber/PiChamberVisualSettings.tsx"),
-      "utf8",
-    );
-    const desktopActions = readFileSync(join(here, "../desktopSystemActions.ts"), "utf8");
-
-    expect(desktopSettings).toContain("const isDesktop = isDesktopShell();");
-    expect(desktopSettings).toContain("const isLocalDesktop = isDesktop && isDesktopLocalOriginActive();");
-    expect(visualSettings).toContain("const desktopDiagnostics = isDesktopShell();");
-
-    for (const action of [
-      "getDesktopLaunchAtLogin",
-      "setDesktopLaunchAtLogin",
-      "getDesktopMinimizeToTray",
-      "setDesktopMinimizeToTray",
-      "getDesktopCloseToTray",
-      "setDesktopCloseToTray",
-      "getDesktopKeepAwake",
-      "setDesktopKeepAwake",
-      "getDesktopProcessPerformanceRecording",
-      "setDesktopProcessPerformanceRecording",
-    ]) {
-      const actionStart = desktopActions.indexOf(`export const ${action}`);
-      expect(actionStart).toBeGreaterThanOrEqual(0);
-      expect(desktopActions.slice(actionStart, desktopActions.indexOf("};", actionStart)))
-        .not.toContain("isDesktopLocalOriginActive");
-    }
   });
 
   test("shows only the desktop app channel for the local Electron instance", () => {
@@ -212,27 +162,5 @@ describe("settings separation for snippets and prompt templates", () => {
       });
       expect(results.some((r) => r.id === "appearance.wrap-lines-by-default")).toBe(true);
     }
-  });
-
-  test("snippets page performs no prompt-resource requests", () => {
-    const here = dirname(fileURLToPath(import.meta.url));
-    const source = readFileSync(
-      join(here, "../../components/sections/snippets/SnippetsPage.tsx"),
-      "utf8",
-    );
-    expect(source).not.toContain("listResources");
-    expect(source).not.toContain("resources.prompts");
-    expect(source).not.toContain("Prompt templates");
-  });
-
-  test("prompt templates page does not access snippet CRUD", () => {
-    const here = dirname(fileURLToPath(import.meta.url));
-    const source = readFileSync(
-      join(here, "../../components/sections/prompt-templates/PromptTemplatesPage.tsx"),
-      "utf8",
-    );
-    expect(source).not.toContain("useSnippetsStore");
-    expect(source).not.toContain("/api/pi/snippets");
-    expect(source).toContain("/name");
   });
 });

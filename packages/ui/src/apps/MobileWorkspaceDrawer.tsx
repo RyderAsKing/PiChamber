@@ -10,21 +10,10 @@ import { MOBILE_DRAWER_DURATION_MS, MOBILE_DRAWER_EASING, useDrawerSwipe } from 
 import { getVisibleMobileWorkspaceTabs } from './mobileWorkspaceTabs';
 import type { MobileWorkspaceTab } from './mobileWorkspaceTabs';
 import { MobileSurfaceHeader } from './MobileSurfaceHeader';
+import { FilesView, GitView, IssuesSurface, PullRequestsSurface } from '@/lib/lazyViews';
 import { CONTEXT_SURFACES } from '@/lib/surfaces/registry';
+import { keepsEscape } from '@/lib/terminalFocus';
 import { useUIStore } from '@/stores/useUIStore';
-
-const LazyFilesView = React.lazy(() =>
-  import('@/components/views/FilesView').then((module) => ({ default: module.FilesView })),
-);
-const LazyGitView = React.lazy(() =>
-  import('@/components/views/GitView').then((module) => ({ default: module.GitView })),
-);
-const LazyPullRequestsSurface = React.lazy(() =>
-  import('@/components/views/github/PullRequestsSurface').then((module) => ({ default: module.PullRequestsSurface })),
-);
-const LazyIssuesSurface = React.lazy(() =>
-  import('@/components/views/github/IssuesSurface').then((module) => ({ default: module.IssuesSurface })),
-);
 
 const DRAWER_ROOT_ID = 'mobile-surface-root';
 const ENTER_DELAY_MS = 16;
@@ -148,14 +137,7 @@ export const MobileWorkspaceDrawer = React.memo(function MobileWorkspaceDrawer({
       if (event.key !== 'Escape') return;
       // Terminal owns Escape so the PTY receives it (e.g. Vim Normal mode).
       if (tab === 'terminal') return;
-      // The file editor's Vim keymap owns Escape so the vim extension can
-      // leave Insert mode (Insert → Normal). CodeMirror handles the keydown
-      // on its own DOM; closing the sheet here would swallow it first.
-      if (
-        fileEditorKeymap === 'vim' &&
-        event.target instanceof Element &&
-        event.target.closest('.cm-editor')
-      ) return;
+      if (keepsEscape(event.target, fileEditorKeymap)) return;
       handleClose();
     };
     document.addEventListener('keydown', handleKeyDown);
@@ -276,7 +258,7 @@ export const MobileWorkspaceDrawer = React.memo(function MobileWorkspaceDrawer({
           >
             <ErrorBoundary>
               <React.Suspense fallback={null}>
-                <LazyGitView
+                <GitView
                   isActive={open && tab === 'changes'}
                   chrome="mobile"
                   initialDiffPath={pendingChangesDiff?.path ?? null}
@@ -290,7 +272,7 @@ export const MobileWorkspaceDrawer = React.memo(function MobileWorkspaceDrawer({
           <div className={cn('h-full', tab !== 'files' && 'hidden')}>
             <ErrorBoundary>
               <React.Suspense fallback={null}>
-                <LazyFilesView chrome="mobile" mode="editor-only" isVisible={open && tab === 'files'} />
+                <FilesView chrome="mobile" mode="editor-only" isVisible={open && tab === 'files'} />
               </React.Suspense>
             </ErrorBoundary>
           </div>
@@ -326,7 +308,7 @@ export const MobileWorkspaceDrawer = React.memo(function MobileWorkspaceDrawer({
               <div className="min-h-0 flex-1">
                 <ErrorBoundary>
                   <React.Suspense fallback={null}>
-                    <LazyPullRequestsSurface hideFilesTab headerActionsSlot={open && tab === 'pull-requests' ? prHeaderSlot : null} headerActionsPresentation="drawer" />
+                    <PullRequestsSurface hideFilesTab headerActionsSlot={open && tab === 'pull-requests' ? prHeaderSlot : null} headerActionsPresentation="drawer" />
                   </React.Suspense>
                 </ErrorBoundary>
               </div>
@@ -351,7 +333,7 @@ export const MobileWorkspaceDrawer = React.memo(function MobileWorkspaceDrawer({
               <div className="min-h-0 flex-1">
                 <ErrorBoundary>
                   <React.Suspense fallback={null}>
-                    <LazyIssuesSurface headerActionsSlot={open && tab === 'issues' ? issuesHeaderSlot : null} headerActionsPresentation="drawer" />
+                    <IssuesSurface headerActionsSlot={open && tab === 'issues' ? issuesHeaderSlot : null} headerActionsPresentation="drawer" />
                   </React.Suspense>
                 </ErrorBoundary>
               </div>
