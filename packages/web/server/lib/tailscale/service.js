@@ -92,6 +92,7 @@ export const createDefaultTailscaleRunner = ({ spawnFn = spawn, platform = proce
     let timedOut = false;
     let aborted = false;
     let settled = false;
+    let timer = null;
     const finish = (result) => {
       if (settled) return;
       settled = true;
@@ -122,7 +123,7 @@ export const createDefaultTailscaleRunner = ({ spawnFn = spawn, platform = proce
       return;
     }
     signal?.addEventListener?.('abort', onAbort, { once: true });
-    const timer = Number.isFinite(timeoutMs) && timeoutMs > 0
+    timer = Number.isFinite(timeoutMs) && timeoutMs > 0
       ? setTimeout(() => {
         timedOut = true;
         try {
@@ -884,6 +885,8 @@ export const createTailscaleService = ({
     const applied = await applyMapping(myGeneration, { mode: config.mode, httpsPort: config.httpsPort, localPort: boundPort });
     if (myGeneration !== generation) return getStatus();
     if (!applied.applied) return getStatus();
+    // Approval is over once the mapping applied.
+    setRuntime({ approvalUrl: null, errorCode: null, errorMessage: null });
     await writeMappingRecord({ httpsPort: config.httpsPort, mode: config.mode, localPort: boundPort });
     const url = buildTailscaleUrl({ magicDnsName: hostInfo.magicDnsName, httpsPort: config.httpsPort });
     const ok = await probeUrl(url);
