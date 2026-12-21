@@ -10,7 +10,7 @@ import { resolvePiChamberDataDir } from '../../pichamber-data-dir.js';
 import { readSmallRegularFile } from '../../server/cross-process-lock.js';
 import { isRecordedProcess, readProcessStart } from '../../server/process-identity.js';
 import { resolveServerProfile } from '../../server/server-profile.js';
-import { isLocalSessionDaemonEndpoint } from './session-daemon.js';
+import { isLocalSessionDaemonEndpoint } from './ipc-protocol.js';
 import { requestSessionDaemon, SessionDaemonClientError, subscribeSessionDaemon } from './ipc-client.js';
 
 const PROTOCOL_VERSION = 1;

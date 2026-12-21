@@ -3,7 +3,7 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import { fileURLToPath } from 'url';
-import yaml from 'yaml';
+import { createRequire } from 'node:module';
 import {
   createExecutableSearchEnv,
   resolveExecutableLaunchTarget,
@@ -95,10 +95,6 @@ const normalizeHostname = (value) => {
   }
 };
 
-export function normalizeCloudflareTunnelHostname(value) {
-  return normalizeHostname(value);
-}
-
 const READY_LOG_PATTERNS = [
   /registered tunnel connection/i,
   /connection[^\n]*registered/i,
@@ -180,7 +176,8 @@ function extractHostnameFromCloudflaredConfigDetailed(configPath) {
 
   let parsed;
   try {
-    parsed = yaml.parse(raw);
+    // Loaded when a tunnel config is read, not at server startup.
+    parsed = createRequire(import.meta.url)('yaml').parse(raw);
   } catch {
     return {
       hostname: null,

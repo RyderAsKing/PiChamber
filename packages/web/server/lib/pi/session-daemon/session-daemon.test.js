@@ -8,7 +8,8 @@ import { StringDecoder } from 'node:string_decoder';
 
 import { requestSessionDaemon } from './ipc-client.js';
 import { createMessageEntryAliases } from './message-entry-aliases.js';
-import { createSessionDaemon as createSessionDaemonImpl, isLocalSessionDaemonEndpoint } from './session-daemon.js';
+import { isLocalSessionDaemonEndpoint } from './ipc-protocol.js';
+import { createSessionDaemon as createSessionDaemonImpl } from './session-daemon.js';
 
 const credential = 'a-private-daemon-credential';
 

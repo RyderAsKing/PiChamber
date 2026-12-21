@@ -126,7 +126,6 @@ const normalize = (value) => {
  * Pi's settings.json: Pi remains authoritative when no PiChamber override is
  * configured, and credentials never enter this sidecar.
  */
-export const PI_DEFAULT_RETRY_LIMIT = DEFAULT_RETRY_LIMIT;
 export const PI_MIN_RETRY_LIMIT = MIN_RETRY_LIMIT;
 export const PI_MAX_RETRY_LIMIT = MAX_RETRY_LIMIT;
 
