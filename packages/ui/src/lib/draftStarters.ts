@@ -17,7 +17,6 @@ import type { IconName } from "@/components/icon/icons";
  * prompt's own location when pinned. The optional `scope` field records that
  * origin for debugging/rename handling but never overrides list ownership.
  */
-export type DraftStarterType = 'prompt' | 'text';
 
 export type DraftStarterPromptRef = {
     type: 'prompt';
@@ -72,10 +71,6 @@ export const BUILTIN_TEXT_STARTERS: Record<
         text: 'Write tests for the current selection. Cover the happy path, edge cases, and failure modes.',
     },
 };
-
-export const BUILTIN_TEXT_STARTER_KEYS = Object.keys(
-    BUILTIN_TEXT_STARTERS,
-) as BuiltinTextStarterKey[];
 
 const isBuiltinTextStarterKey = (value: unknown): value is BuiltinTextStarterKey =>
     typeof value === 'string' &&

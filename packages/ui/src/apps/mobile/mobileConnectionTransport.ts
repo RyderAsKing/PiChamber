@@ -75,13 +75,6 @@ export const logConnect = (
   });
 };
 
-export const logStorage = (
-  step: string,
-  detail: Record<string, unknown> = {}
-): void => {
-  console.info('[mobile-storage]', step, logDetail(detail));
-};
-
 export const parseMaybeJson = (value: unknown): unknown => {
   if (typeof value !== 'string') return value;
   try {

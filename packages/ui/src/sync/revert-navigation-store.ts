@@ -129,13 +129,6 @@ export const getRevertNavigation = (sessionId: string): RevertNavigationEntry | 
   return useRevertNavigationStore.getState().byKey.get(makeKey(runtimeKey, sessionId));
 };
 
-export const getRevertNavigationForRuntime = (
-  sessionId: string,
-  runtimeKey: string,
-): RevertNavigationEntry | undefined => {
-  return useRevertNavigationStore.getState().byKey.get(makeKey(runtimeKey, sessionId));
-};
-
 /** Hook that subscribes to the entry for `sessionId` on the current runtime. */
 export const useRevertNavigation = (sessionId: string | null): RevertNavigationEntry | undefined => {
   return useRevertNavigationStore((state) => {

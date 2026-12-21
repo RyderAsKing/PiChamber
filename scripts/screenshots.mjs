@@ -570,7 +570,7 @@ const PAGES = {
   },
   'sidebar-threads': {
     // The Threads view: recent sessions across folders, then the Snoozed and
-    // Archived shelves opened, with the selected title in medium weight.
+    // Archived shelves opened.
     path: SHELF_SESSION_PATH,
     sidebarViewMode: 'threads',
     readyText: SHELF_SESSION_TEXT,

@@ -1,5 +1,4 @@
 import React from 'react';
-import type { Session } from '@/lib/chat/types';
 import type { SessionNode } from './types';
 import { toast } from '@/components/ui';
 import {
@@ -17,18 +16,6 @@ export const collectNodeDescendantIds = (root: SessionNode): string[] => {
   const walk = (n: SessionNode) => {
     n.children.forEach((child) => {
       out.push(child.session.id);
-      walk(child);
-    });
-  };
-  walk(root);
-  return out;
-};
-
-export const collectNodeDescendantSessions = (root: SessionNode): Session[] => {
-  const out: Session[] = [];
-  const walk = (current: SessionNode) => {
-    current.children.forEach((child) => {
-      out.push(child.session);
       walk(child);
     });
   };

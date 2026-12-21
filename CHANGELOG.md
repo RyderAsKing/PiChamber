@@ -6,6 +6,12 @@ Release notes from before 0.1.0 are in [docs/legacy-changelog.md](docs/legacy-ch
 
 ## [Unreleased]
 
+- **Views open with their content instead of a blank step.** Settings, the Git, Files, and Diff panels, and formatted chat replies load in the background shortly after launch. Settings and the Git panel now show their content about 3 times sooner, and the first session you open appears formatted in one step instead of raw text that reflows.
+- **Switching sessions is smoother.** A status change in one session no longer re-renders the whole sidebar, a startup with many folders renders the interface about half as often, and the tool output viewer loads only when you open one.
+- **The desktop app starts faster.** The server loads the Pi SDK and other large libraries when they are first needed, so it is up in about a quarter of the time. The app keeps compiled interface code between launches, and its window opens in your theme's background color instead of dark brown.
+- **Text keeps its weight when selected.** Selecting a session, a draft folder or branch, or a pull request tab changed its font weight, which shifted the text. Selection now shows through the background and color only.
+- **Dialogs animate every time.** The command palette, the archive, Settings, and the issue and pull request picker skipped their opening or closing animation in some cases.
+- **A smaller install.** Three unused libraries no longer ship with the `@pi-chamber/web` package.
 - **A settings change waits for background subagent runs.** A session whose extension reported background work through the session liveness registry was still reloaded or recreated after a settings, extension, or resource change, which ran `session_shutdown` and stopped the run. Resource reloads and runtime recreation now wait while that work is active and apply at the next lifecycle edge, as idle unloading already did.
 
 ## [1.1.3] - 2026-12-11

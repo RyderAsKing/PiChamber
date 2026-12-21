@@ -573,5 +573,3 @@ export function useDesktopServers(options?: { autoLoad?: boolean }) {
     openInNewWindow,
   };
 };
-
-export type UseDesktopServers = ReturnType<typeof useDesktopServers>;
