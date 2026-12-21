@@ -1,510 +1,95 @@
-import { afterEach, beforeEach, describe, expect, mock, test } from "bun:test"
+import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const mockFetchPiRuntimeHealth: any = mock(async () => ({
-  state: "ready",
-  protocolVersion: 1,
-  capabilities: ["events.streamEpoch"],
-  streamEpoch: "epoch-test-1",
-}))
+import { reconnectPiSession, type PiReconnectOptions } from './reconnect';
 
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const mockCreatePiEventStream: any = mock(() => ({
-  dispose: () => undefined,
-  reconnect: () => undefined,
-  eventsUrl: "ws://test/events",
-}))
+type Dependencies = NonNullable<Parameters<typeof reconnectPiSession>[1]>;
+type Health = Awaited<ReturnType<Dependencies['fetchHealth']>>;
 
-const dependencies = {
-  fetchHealth: mockFetchPiRuntimeHealth,
-  createStream: mockCreatePiEventStream,
-}
+const realFetch = globalThis.fetch;
+const health: Health = { state: 'ready', protocolVersion: 1, capabilities: ['events.streamEpoch'], streamEpoch: 'epoch-a' };
+const detail = { session: { id: 's1', directory: '/work' }, messages: [], lastSequence: 12, streamEpoch: 'epoch-a' };
 
-const originalFetch = globalThis.fetch
+let answer: () => Response;
+beforeEach(() => {
+  answer = () => Response.json(detail);
+  globalThis.fetch = (async () => answer()) as unknown as typeof fetch;
+});
+afterEach(() => { globalThis.fetch = realFetch; });
 
-type FetchCall = { url: string; init?: RequestInit }
-const calls: FetchCall[] = []
+/** Reconnect `s1`; `attached` is what the new stream was asked for. */
+const reconnect = async (options: Partial<PiReconnectOptions> = {}, live: Health = health) => {
+  const attached: Array<Parameters<Dependencies['createStream']>[1]> = [];
+  const result = await reconnectPiSession({ directory: '/work', sessionId: 's1', onEvent: () => undefined, ...options }, {
+    fetchHealth: async () => live,
+    createStream: (_handlers, streamOptions) => {
+      attached.push(streamOptions);
+      return { dispose: () => undefined, reconnect: () => undefined, eventsUrl: '' };
+    },
+  });
+  return { result, attached };
+};
 
-const installFetchMock = (responder: (call: FetchCall) => Response | Promise<Response>) => {
-  calls.length = 0
-  const fn = mock(async (url: string, init?: RequestInit) => {
-    const call: FetchCall = { url, init }
-    calls.push(call)
-    return responder(call)
-  })
-  globalThis.fetch = fn as unknown as typeof fetch
-}
+describe('reconnecting a session', () => {
+  const box = { ...detail, lastSequence: 900, streamEpoch: 'epoch-box', stream: 'box-stream' };
+  const onDisk = { ...detail, lastSequence: -1, streamEpoch: undefined, stream: 'box-stream', readOnly: true };
+  // The session's own number is the daemon's newest event, for any session.
+  // Resuming there would skip what the other sessions did during the gap.
+  for (const [situation, known, stored, from, epochChanged] of [
+    ['the last event this client got', { streamEpoch: 'epoch-a', lastKnownSequence: 5 }, detail, 5, undefined],
+    ['the last event this client got, though the session was read earlier', { streamEpoch: 'epoch-a', lastKnownSequence: 40 }, detail, 40, undefined],
+    ['the session when this client has no events yet', { streamEpoch: 'epoch-a' }, detail, 12, undefined],
+    ['the newer of the two when the client\'s epoch is unknown', { lastKnownSequence: 5 }, detail, 12, undefined],
+    ['the newer of the two when the client\'s epoch is unknown and it is ahead', { lastKnownSequence: 40 }, detail, 40, undefined],
+    ['the session after a daemon restart, however high the old number', { streamEpoch: 'epoch-old', lastKnownSequence: 40 }, detail, 12, true],
+    ['the last main event for a sandboxed project\'s session', { streamEpoch: 'epoch-a', lastKnownSequence: 5 }, box, 5, undefined],
+    ['nothing for a sandboxed project\'s session after a restart', { streamEpoch: 'epoch-old', lastKnownSequence: 5 }, box, -1, true],
+    ['the last main event for a session that can only be read', { streamEpoch: 'epoch-a', lastKnownSequence: 5 }, onDisk, 5, undefined],
+    ['nothing for a session that can only be read after a restart', { streamEpoch: 'epoch-old', lastKnownSequence: 5 }, onDisk, -1, true],
+  ] as const) {
+    test(`resumes from ${situation}`, async () => {
+      answer = () => Response.json(stored);
+      const { result, attached } = await reconnect({ ...known, cursor: 'cursor-7', runtimeKey: undefined });
+      expect(result).toMatchObject({ phase: 'ready', epoch: 'epoch-a', lastSequence: from });
+      expect(result.epochChanged).toBe(epochChanged);
+      expect(attached).toEqual([{ fromSequence: from, streamEpoch: 'epoch-a', cursor: 'cursor-7', signal: undefined }]);
+      expect(result.reducerState.bySession.get('s1')?.lastSequence).toBe(stored.lastSequence);
+      expect(result.sessionStream).toEqual(stored === box ? { stream: 'box-stream', epoch: 'epoch-box' } : undefined);
+      expect(result.readOnlyDetail).toBe(stored === onDisk ? true : undefined);
+    });
+  }
 
-const jsonResponse = (body: unknown, init: ResponseInit = {}): Response => {
-  const status = init.status ?? 200
-  return new Response(JSON.stringify(body), {
-    status,
-    headers: { "content-type": "application/json" },
-    ...init,
-  })
-}
+  test('brings back a turn that is still running, with its clock', async () => {
+    answer = () => Response.json({
+      ...detail,
+      messages: [{
+        message: { id: 'm1', sessionId: 's1', directory: '/work', role: 'assistant', text: '', thinking: '', createdAt: 1 },
+        parts: [{ id: 'p1', index: 0, type: 'tool', toolCallId: 't1', name: 'bash', state: 'running' }],
+      }],
+      isStreaming: true, lifecycle: 'busy', runStartedAt: 1_000, serverNow: 2_000,
+    });
+    const { result } = await reconnect();
+    expect(result).toMatchObject({ runStartedAt: 1_000, serverNow: 2_000 });
+    expect(result.snapshotState.bySession.get('s1')).toMatchObject({ isStreaming: true, lifecycle: 'busy' });
+    const session = result.reducerState.bySession.get('s1')!;
+    expect(session.lifecycle).toBe('busy');
+    expect([...session.streamingMessages]).toEqual(['m1']);
+    expect(session.parts.get('p1')?.tool?.state).toBe('running');
+  });
 
-describe("reconnectPiSession", () => {
-  beforeEach(() => {
-    mockFetchPiRuntimeHealth.mockReset()
-    mockCreatePiEventStream.mockReset()
-  })
-
-  afterEach(() => {
-    globalThis.fetch = originalFetch
-  })
-
-  test("returns unavailable when the daemon is down", async () => {
-    mockFetchPiRuntimeHealth.mockResolvedValueOnce({
-      state: "unavailable",
-      protocolVersion: 1,
-      capabilities: ["events.streamEpoch"],
-      streamEpoch: "epoch-test-1",
-      error: { code: "DAEMON_UNAVAILABLE" },
-    })
-    const { reconnectPiSession } = await import("./reconnect")
-    const result = await reconnectPiSession({
-      directory: "/work",
-      sessionId: "s1",
-      onEvent: () => {},
-    }, dependencies)
-    expect(result.phase).toBe("unavailable")
-    expect(result.error?.code).toBe("DAEMON_UNAVAILABLE")
-    expect(result.stream).toBeNull()
-  })
-
-  test("captures a snapshot and resumes from its sequence", async () => {
-    mockFetchPiRuntimeHealth.mockResolvedValueOnce({
-      state: "ready",
-      protocolVersion: 1,
-      capabilities: ["events.streamEpoch"],
-      streamEpoch: "epoch-test-1",
-    })
-    mockCreatePiEventStream.mockReturnValueOnce({
-      dispose: () => undefined,
-      reconnect: () => undefined,
-      eventsUrl: "ws://test/events",
-    } as never)
-    installFetchMock((call) => {
-      const url = new URL(call.url, "http://localhost")
-      if (url.pathname === "/api/pi/sessions/s1") {
-        return jsonResponse({
-          session: { id: "s1", directory: "/work" },
-          messages: [],
-          lastSequence: 12,
-          streamEpoch: "epoch-test-1",
-        })
-      }
-      return jsonResponse({}, { status: 500 })
-    })
-    const { reconnectPiSession } = await import("./reconnect")
-    const result = await reconnectPiSession({
-      directory: "/work",
-      sessionId: "s1",
-      lastKnownSequence: 5,
-      onEvent: () => {},
-    }, dependencies)
-    expect(result.phase).toBe("ready")
-    expect(result.lastSequence).toBe(12)
-    expect(result.stream).not.toBeNull()
-    expect(mockCreatePiEventStream.mock.calls[0]?.[1]?.fromSequence).toBe(12)
-    expect(mockCreatePiEventStream.mock.calls[0]?.[1]?.sessionId).toBe(undefined)
-  })
-
-  test("hydrates a still-streaming session instead of fabricating idle", async () => {
-    mockFetchPiRuntimeHealth.mockResolvedValueOnce({
-      state: "ready",
-      protocolVersion: 1,
-      capabilities: ["events.streamEpoch"],
-      streamEpoch: "epoch-test-1",
-    })
-    mockCreatePiEventStream.mockReturnValueOnce({
-      dispose: () => undefined,
-      reconnect: () => undefined,
-      eventsUrl: "ws://test/events",
-    } as never)
-    installFetchMock((call) => {
-      const url = new URL(call.url, "http://localhost")
-      if (url.pathname === "/api/pi/sessions/s1") {
-        return jsonResponse({
-          session: { id: "s1", directory: "/work" },
-          messages: [{
-            message: {
-              id: "m1", sessionId: "s1", directory: "/work", role: "assistant",
-              text: "", thinking: "", createdAt: 1,
-            },
-            parts: [{
-              id: "p1", index: 0, type: "tool", toolCallId: "tc-1", name: "bash",
-              state: "running",
-            }],
-          }],
-          lastSequence: 12,
-          isStreaming: true,
-          lifecycle: "busy",
-          runStartedAt: 1_000,
-          serverNow: 2_000,
-          streamEpoch: "epoch-test-1",
-        })
-      }
-      return jsonResponse({}, { status: 500 })
-    })
-    const { reconnectPiSession } = await import("./reconnect")
-    const result = await reconnectPiSession({
-      directory: "/work",
-      sessionId: "s1",
-      lastKnownSequence: 5,
-      onEvent: () => {},
-    }, dependencies)
-    expect(result.phase).toBe("ready")
-    expect(result.snapshotState.bySession.get("s1")?.isStreaming).toBe(true)
-    expect(result.snapshotState.bySession.get("s1")?.lifecycle).toBe("busy")
-    const session = result.reducerState.bySession.get("s1")
-    expect(session?.lifecycle).toBe("busy")
-    expect(result.runStartedAt).toBe(1_000)
-    expect(result.serverNow).toBe(2_000)
-    expect(session?.streamingMessages.has("m1")).toBe(true)
-    expect(session?.parts.get("p1")?.tool?.state).toBe("running")
-  })
-
-  test("resumes from the client cursor when it is ahead of the snapshot sequence", async () => {
-    mockFetchPiRuntimeHealth.mockResolvedValueOnce({
-      state: "ready",
-      protocolVersion: 1,
-      capabilities: ["events.streamEpoch"],
-      streamEpoch: "epoch-test-1",
-    })
-    mockCreatePiEventStream.mockReturnValueOnce({
-      dispose: () => undefined,
-      reconnect: () => undefined,
-      eventsUrl: "ws://test/events",
-    } as never)
-    installFetchMock((call) => {
-      const url = new URL(call.url, "http://localhost")
-      if (url.pathname === "/api/pi/sessions/s1") {
-        return jsonResponse({
-          session: { id: "s1", directory: "/work" },
-          messages: [],
-          lastSequence: 12,
-          streamEpoch: "epoch-test-1",
-        })
-      }
-      return jsonResponse({}, { status: 500 })
-    })
-    const { reconnectPiSession } = await import("./reconnect")
-    const result = await reconnectPiSession({
-      directory: "/work",
-      sessionId: "s1",
-      lastKnownSequence: 40,
-      onEvent: () => {},
-    }, dependencies)
-    expect(result.phase).toBe("ready")
-    expect(result.lastSequence).toBe(40)
-    expect(mockCreatePiEventStream.mock.calls[0]?.[1]?.fromSequence).toBe(40)
-    expect(mockCreatePiEventStream.mock.calls[0]?.[1]?.sessionId).toBe(undefined)
-  })
-
-  test("same-epoch reconnect resumes from the client cursor, not the detail head", async () => {
-    // The detail cursor is the daemon's global head. Resuming there would
-    // skip other sessions' events from the disconnect gap.
-    mockFetchPiRuntimeHealth.mockResolvedValueOnce({
-      state: "ready",
-      protocolVersion: 1,
-      capabilities: ["events.streamEpoch"],
-      streamEpoch: "epoch-test-1",
-    })
-    mockCreatePiEventStream.mockReturnValueOnce({
-      dispose: () => undefined,
-      reconnect: () => undefined,
-      eventsUrl: "ws://test/events",
-    } as never)
-    installFetchMock((call) => {
-      const url = new URL(call.url, "http://localhost")
-      if (url.pathname === "/api/pi/sessions/s1") {
-        return jsonResponse({
-          session: { id: "s1", directory: "/work" },
-          messages: [],
-          lastSequence: 12,
-          streamEpoch: "epoch-test-1",
-        })
-      }
-      return jsonResponse({}, { status: 500 })
-    })
-    const { reconnectPiSession } = await import("./reconnect")
-    const result = await reconnectPiSession({
-      directory: "/work",
-      sessionId: "s1",
-      lastKnownSequence: 5,
-      streamEpoch: "epoch-test-1",
-      onEvent: () => {},
-    }, dependencies)
-    expect(result.phase).toBe("ready")
-    expect(result.lastSequence).toBe(5)
-    expect(mockCreatePiEventStream.mock.calls[0]?.[1]?.fromSequence).toBe(5)
-    expect(result.reducerState.bySession.get("s1")?.lastSequence).toBe(12)
-  })
-
-  test("a session on a project daemon resumes main from the client cursor and passes the project cursor through", async () => {
-    // The detail's epoch and lastSequence belong to the project daemon's
-    // stream, not the main daemon's: neither is compared with or mixed into
-    // the main cursor.
-    mockFetchPiRuntimeHealth.mockResolvedValueOnce({
-      state: "ready",
-      protocolVersion: 1,
-      capabilities: ["events.streamEpoch"],
-      streamEpoch: "epoch-main",
-    })
-    mockCreatePiEventStream.mockReturnValueOnce({
-      dispose: () => undefined,
-      reconnect: () => undefined,
-      eventsUrl: "ws://test/events",
-    } as never)
-    installFetchMock((call) => {
-      const url = new URL(call.url, "http://localhost")
-      if (url.pathname === "/api/pi/sessions/s1") {
-        return jsonResponse({
-          session: { id: "s1", directory: "/work" },
-          messages: [],
-          lastSequence: 900,
-          streamEpoch: "epoch-box",
-          stream: "box-stream-id-01",
-        })
-      }
-      return jsonResponse({}, { status: 500 })
-    })
-    const { reconnectPiSession } = await import("./reconnect")
-    const result = await reconnectPiSession({
-      directory: "/work",
-      sessionId: "s1",
-      lastKnownSequence: 5,
-      streamEpoch: "epoch-main",
-      cursor: "cursor-7",
-      onEvent: () => {},
-    }, dependencies)
-    expect(result.phase).toBe("ready")
-    expect(result.epochChanged).toBeUndefined()
-    expect(result.lastSequence).toBe(5)
-    expect(result.sessionStream).toEqual({ stream: "box-stream-id-01", epoch: "epoch-box" })
-    const streamOptions = mockCreatePiEventStream.mock.calls[0]?.[1]
-    expect(streamOptions?.fromSequence).toBe(5)
-    expect(streamOptions?.streamEpoch).toBe("epoch-main")
-    expect(streamOptions?.cursor).toBe("cursor-7")
-    expect(result.reducerState.bySession.get("s1")?.lastSequence).toBe(900)
-  })
-
-  test("a read-only detail (sandbox unavailable) still attaches the stream and keeps the main cursor", async () => {
-    mockFetchPiRuntimeHealth.mockResolvedValueOnce({
-      state: "ready",
-      protocolVersion: 1,
-      capabilities: ["events.streamEpoch"],
-      streamEpoch: "epoch-main",
-    })
-    mockCreatePiEventStream.mockReturnValueOnce({
-      dispose: () => undefined,
-      reconnect: () => undefined,
-      eventsUrl: "ws://test/events",
-    } as never)
-    installFetchMock((call) => {
-      const url = new URL(call.url, "http://localhost")
-      if (url.pathname === "/api/pi/sessions/s1") {
-        return jsonResponse({
-          session: { id: "s1", directory: "/work", sandboxed: true },
-          messages: [],
-          lastSequence: -1,
-          readOnly: true,
-          stream: "box-stream-id-01",
-        })
-      }
-      return jsonResponse({}, { status: 500 })
-    })
-    const { reconnectPiSession } = await import("./reconnect")
-    const result = await reconnectPiSession({
-      directory: "/work",
-      sessionId: "s1",
-      lastKnownSequence: 5,
-      streamEpoch: "epoch-main",
-      onEvent: () => {},
-    }, dependencies)
-    expect(result.phase).toBe("ready")
-    expect(result.readOnlyDetail).toBe(true)
-    expect(result.sessionStream).toBeUndefined()
-    expect(result.lastSequence).toBe(5)
-    expect(mockCreatePiEventStream.mock.calls[0]?.[1]?.fromSequence).toBe(5)
-    expect(result.reducerState.bySession.has("s1")).toBe(true)
-  })
-
-  test("returns failed when the session is not indexed", async () => {
-    mockFetchPiRuntimeHealth.mockResolvedValueOnce({
-      state: "ready",
-      protocolVersion: 1,
-      capabilities: ["events.streamEpoch"],
-      streamEpoch: "epoch-test-1",
-    })
-    installFetchMock(() =>
-      jsonResponse({ error: { code: "INVALID_SESSION" } }, { status: 404 }),
-    )
-    const { reconnectPiSession } = await import("./reconnect")
-    const result = await reconnectPiSession({
-      directory: "/work",
-      sessionId: "missing",
-      onEvent: () => {},
-    }, dependencies)
-    expect(result.phase).toBe("failed")
-    expect(result.error?.code).toBe("INVALID_SESSION")
-  })
-
-  test("fails visibly when the runtime does not advertise the stream-epoch capability", async () => {
-    mockFetchPiRuntimeHealth.mockResolvedValueOnce({
-      state: "ready",
-      protocolVersion: 1,
-      capabilities: [],
-    })
-    const { reconnectPiSession } = await import("./reconnect")
-    const result = await reconnectPiSession({
-      directory: "/work",
-      sessionId: "s1",
-      onEvent: () => {},
-    }, dependencies)
-    expect(result.phase).toBe("failed")
-    expect(result.error?.code).toBe("DAEMON_PROTOCOL_MISMATCH")
-    expect(result.stream).toBeNull()
-  })
-
-  test("a new daemon epoch uses the snapshot baseline even when the old cursor is numerically higher", async () => {
-    // The restarted daemon's sequence space is unrelated: once its sequence
-    // overtakes the old cursor, a blind max() would skip the head of the new
-    // sequence space. The new baseline must be used verbatim.
-    mockFetchPiRuntimeHealth.mockResolvedValueOnce({
-      state: "ready",
-      protocolVersion: 1,
-      capabilities: ["events.streamEpoch"],
-      streamEpoch: "epoch-new",
-    })
-    mockCreatePiEventStream.mockReturnValueOnce({
-      dispose: () => undefined,
-      reconnect: () => undefined,
-      eventsUrl: "ws://test/events",
-    } as never)
-    installFetchMock((call) => {
-      const url = new URL(call.url, "http://localhost")
-      if (url.pathname === "/api/pi/sessions/s1") {
-        return jsonResponse({
-          session: { id: "s1", directory: "/work" },
-          messages: [],
-          lastSequence: 12,
-          streamEpoch: "epoch-new",
-        })
-      }
-      return jsonResponse({}, { status: 500 })
-    })
-    const { reconnectPiSession } = await import("./reconnect")
-    const result = await reconnectPiSession({
-      directory: "/work",
-      sessionId: "s1",
-      lastKnownSequence: 40,
-      streamEpoch: "epoch-old",
-      onEvent: () => {},
-    }, dependencies)
-    expect(result.phase).toBe("ready")
-    expect(result.epoch).toBe("epoch-new")
-    expect(result.epochChanged).toBe(true)
-    expect(result.lastSequence).toBe(12)
-    expect(mockCreatePiEventStream.mock.calls[0]?.[1]?.fromSequence).toBe(12)
-    expect(mockCreatePiEventStream.mock.calls[0]?.[1]?.streamEpoch).toBe("epoch-new")
-  })
-
-  test("the same epoch keeps the client cursor when it is ahead of the snapshot", async () => {
-    mockFetchPiRuntimeHealth.mockResolvedValueOnce({
-      state: "ready",
-      protocolVersion: 1,
-      capabilities: ["events.streamEpoch"],
-      streamEpoch: "epoch-test-1",
-    })
-    mockCreatePiEventStream.mockReturnValueOnce({
-      dispose: () => undefined,
-      reconnect: () => undefined,
-      eventsUrl: "ws://test/events",
-    } as never)
-    installFetchMock((call) => {
-      const url = new URL(call.url, "http://localhost")
-      if (url.pathname === "/api/pi/sessions/s1") {
-        return jsonResponse({
-          session: { id: "s1", directory: "/work" },
-          messages: [],
-          lastSequence: 12,
-          streamEpoch: "epoch-test-1",
-        })
-      }
-      return jsonResponse({}, { status: 500 })
-    })
-    const { reconnectPiSession } = await import("./reconnect")
-    const result = await reconnectPiSession({
-      directory: "/work",
-      sessionId: "s1",
-      lastKnownSequence: 40,
-      streamEpoch: "epoch-test-1",
-      onEvent: () => {},
-    }, dependencies)
-    expect(result.phase).toBe("ready")
-    expect(result.epochChanged).toBeUndefined()
-    expect(result.lastSequence).toBe(40)
-    expect(mockCreatePiEventStream.mock.calls[0]?.[1]?.streamEpoch).toBe("epoch-test-1")
-  })
-
-  test("a session detail without the advertised stream epoch fails visibly", async () => {
-    mockFetchPiRuntimeHealth.mockResolvedValueOnce({
-      state: "ready",
-      protocolVersion: 1,
-      capabilities: ["events.streamEpoch"],
-      streamEpoch: "epoch-test-1",
-    })
-    installFetchMock((call) => {
-      const url = new URL(call.url, "http://localhost")
-      if (url.pathname === "/api/pi/sessions/s1") {
-        return jsonResponse({
-          session: { id: "s1", directory: "/work" },
-          messages: [],
-          lastSequence: 12,
-        })
-      }
-      return jsonResponse({}, { status: 500 })
-    })
-    const { reconnectPiSession } = await import("./reconnect")
-    const result = await reconnectPiSession({
-      directory: "/work",
-      sessionId: "s1",
-      onEvent: () => {},
-    }, dependencies)
-    expect(result.phase).toBe("failed")
-    expect(result.error?.code).toBe("DAEMON_PROTOCOL_MISMATCH")
-    expect(result.stream).toBeNull()
-  })
-
-  test("a session detail stamped with a retired epoch is rejected", async () => {
-    mockFetchPiRuntimeHealth.mockResolvedValueOnce({
-      state: "ready",
-      protocolVersion: 1,
-      capabilities: ["events.streamEpoch"],
-      streamEpoch: "epoch-new",
-    })
-    installFetchMock((call) => {
-      const url = new URL(call.url, "http://localhost")
-      if (url.pathname === "/api/pi/sessions/s1") {
-        return jsonResponse({
-          session: { id: "s1", directory: "/work" },
-          messages: [],
-          lastSequence: 12,
-          streamEpoch: "epoch-old",
-        })
-      }
-      return jsonResponse({}, { status: 500 })
-    })
-    const { reconnectPiSession } = await import("./reconnect")
-    const result = await reconnectPiSession({
-      directory: "/work",
-      sessionId: "s1",
-      onEvent: () => {},
-    }, dependencies)
-    expect(result.phase).toBe("failed")
-    expect(result.stream).toBeNull()
-  })
-})
+  for (const [situation, live, respond, phase, code] of [
+    ['the daemon is down', { state: 'unavailable', protocolVersion: 1, capabilities: [], error: { code: 'DAEMON_STARTING' } }, undefined, 'unavailable', 'DAEMON_STARTING'],
+    ['the server is too old to number its restarts', { state: 'ready', protocolVersion: 1, capabilities: [] }, undefined, 'failed', 'DAEMON_PROTOCOL_MISMATCH'],
+    ['the server says it does but gives no epoch', { ...health, streamEpoch: undefined }, undefined, 'failed', 'DAEMON_PROTOCOL_MISMATCH'],
+    ['the session is gone', health, () => Response.json({ error: { code: 'INVALID_SESSION' } }, { status: 404 }), 'failed', 'INVALID_SESSION'],
+    ['the session was read by the daemon before', health, () => Response.json({ ...detail, streamEpoch: 'epoch-old' }), 'failed', 'DAEMON_REQUEST_FAILED'],
+    ['the session came without an epoch', health, () => Response.json({ ...detail, streamEpoch: undefined }), 'failed', 'DAEMON_PROTOCOL_MISMATCH'],
+  ] as const) {
+    test(`opens no stream when ${situation}`, async () => {
+      if (respond) answer = respond;
+      const { result, attached } = await reconnect({}, live as unknown as Health);
+      expect(result).toMatchObject({ phase, stream: null, error: { code } });
+      expect(attached).toEqual([]);
+      expect(result.reducerState.bySession.size).toBe(0);
+    });
+  }
+});

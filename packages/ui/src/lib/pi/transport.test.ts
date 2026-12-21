@@ -1,1127 +1,494 @@
-import { beforeEach, describe, expect, mock, test } from "bun:test"
+import { afterEach, beforeEach, describe, expect, mock, test } from 'bun:test';
 
-// Bun's test mock declarations are intentionally untyped at this module boundary.
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const runtimeFetch: any = mock()
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const refreshRuntimeUrlAuthToken: any = mock()
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const openRuntimeWebSocket: any = mock()
-let runtimeKey = "runtime-a"
-let capacitor = false
-const streamUrls: Array<{ transport: "ws" | "sse"; query: Record<string, string> }> = []
+import { FakeClock, settle } from './__tests__/fake-clock';
 
-mock.module("@/lib/runtime-fetch", () => ({ runtimeFetch }))
-mock.module("@/lib/runtime-auth", () => ({ refreshRuntimeUrlAuthToken }))
-mock.module("@/lib/runtime-switch", () => ({ getRuntimeKey: () => runtimeKey }))
-mock.module("@/lib/runtime-url", () => ({
-  getRuntimeUrlResolver: () => ({
-    websocket: (path: string, query: Record<string, string>) => {
-      streamUrls.push({ transport: "ws", query })
-      return `ws://runtime${path}`
-    },
-    sse: (path: string, query: Record<string, string>) => {
-      streamUrls.push({ transport: "sse", query })
-      return `http://runtime${path}`
-    },
-  }),
-}))
-mock.module("@/lib/relay/runtime-socket", () => ({ openRuntimeWebSocket }))
-mock.module("@/lib/relay/runtime-tunnel", () => ({ isRelayModeActive: () => false }))
-mock.module("@/lib/platform", () => ({ isCapacitorApp: () => capacitor }))
+/** One open stream, however the client opened it. */
+interface Connection {
+  query: Record<string, string>;
+  closed: boolean;
+  open: () => void;
+  write: (data: string) => void;
+  heartbeat: () => void;
+  /** The network ends it. */
+  drop: () => void;
+}
 
-const flush = () => new Promise((resolve) => setTimeout(resolve, 0))
-const event = (sequence: number) => ({
-  protocolVersion: 1,
-  kind: "event" as const,
-  name: "session.snapshot" as const,
-  sequence,
-  sessionId: "session-1",
-  directory: "/workspace",
-  payload: { snapshot: { sessionId: "session-1", directory: "/workspace", isStreaming: false, lifecycle: "idle" as const, queue: { steering: 0, followUp: 0 }, lastSequence: sequence } },
-})
+type Answer = 'stream' | 'hang' | 'unreachable' | number;
 
-describe("createPiEventStream", () => {
-  beforeEach(() => {
-    runtimeKey = "runtime-a"
-    capacitor = false
-    streamUrls.length = 0
-    runtimeFetch.mockReset()
-    refreshRuntimeUrlAuthToken.mockReset()
-    openRuntimeWebSocket.mockReset()
-  })
+/** The PiChamber server: its event stream and its health route. */
+const server = {
+  connections: [] as Connection[],
+  /** When each stream was asked for. */
+  requests: [] as number[],
+  /** What the next stream requests get; the last one repeats. */
+  answers: ['stream'] as Answer[],
+  /** Requests that got no answer yet. */
+  hanging: [] as Array<(response: Response) => void>,
+  epoch: 'epoch-a',
+  healthStatus: 200,
+  probes: 0,
+  /** Set to hold health answers until `releaseProbe`. */
+  heldProbes: null as Array<() => void> | null,
+  /** False when a URL token never comes back. */
+  mintsTokens: true,
+};
 
+const nextAnswer = (): Answer => {
+  server.requests.push(Date.now());
+  return server.answers.length > 1 ? server.answers.shift()! : server.answers[0];
+};
+const last = () => server.connections.at(-1)!;
+const releaseProbe = async (index: number) => { server.heldProbes![index](); await settle(); };
 
-  test("omits the replay cursor until a stream epoch has been established", async () => {
-    runtimeFetch.mockResolvedValueOnce(new Response(new ReadableStream({
-      start() {},
-    }), { status: 200, headers: { "content-type": "text/event-stream" } }))
+const healthResponse = () => (server.healthStatus === 200
+  ? Response.json({ state: 'ready', protocolVersion: 1, capabilities: ['events.streamEpoch'], streamEpoch: server.epoch })
+  : Response.json({ error: { code: 'DAEMON_UNAVAILABLE' } }, { status: server.healthStatus }));
 
-    const { createPiEventStream } = await import("./transport")
-    const handle = createPiEventStream({ onEvent: () => {} })
-    await flush()
+const streamResponse = (query: Record<string, string>, signal?: AbortSignal | null): Response => new Response(new ReadableStream({
+  start(controller) {
+    const connection: Connection = {
+      query,
+      closed: false,
+      open: () => undefined,
+      write: (data) => { if (!connection.closed) controller.enqueue(new TextEncoder().encode(`data: ${data}\n\n`)); },
+      heartbeat: () => controller.enqueue(new TextEncoder().encode('event: heartbeat\n\n')),
+      drop: () => controller.close(),
+    };
+    signal?.addEventListener('abort', () => {
+      connection.closed = true;
+      try { controller.close(); } catch { /* The case already dropped it. */ }
+    }, { once: true });
+    server.connections.push(connection);
+  },
+}));
 
-    const initial = streamUrls.find((entry) => entry.transport === "sse")
-    expect(initial?.query.fromSequence).toBeUndefined()
-    expect(initial?.query.streamEpoch).toBeUndefined()
-    handle.dispose()
-  })
+const runtimeFetch = async (path: string, init: RequestInit & { query?: Record<string, string> } = {}): Promise<Response> => {
+  if (path === '/api/pi/runtime') {
+    server.probes += 1;
+    if (!server.heldProbes) return healthResponse();
+    return new Promise((resolve) => { server.heldProbes!.push(() => resolve(healthResponse())); });
+  }
+  const answer = nextAnswer();
+  if (answer === 'unreachable') throw new TypeError('Failed to fetch');
+  if (answer === 'hang') return new Promise((resolve) => { server.hanging.push(resolve); });
+  if (answer === 'stream') return streamResponse(init.query!, init.signal);
+  return new Response(null, { status: answer });
+};
 
-  test("uses SSE directly in auto mode and preserves the snapshot cursor", async () => {
-    const encoder = new TextEncoder()
-    runtimeFetch.mockResolvedValueOnce(new Response(new ReadableStream({
-      start(controller) {
-        controller.enqueue(encoder.encode(`data: ${JSON.stringify(event(8))}\n\n`))
-      },
-    })))
-    const received: number[] = []
-    const switches: string[] = []
-    const handle = (await import("./transport")).createPiEventStream({
-      onEvent: (frame) => received.push(frame.sequence),
-      onTransportSwitch: () => switches.push("sse"),
-    }, { sessionId: "session-1", fromSequence: 7, transport: "auto" })
+/** EventSource and WebSocket: the client sets the `on…` handlers. */
+class FakeSocket {
+  onopen?: () => void;
+  onmessage?: (event: { data: string }) => void;
+  onerror?: () => void;
+  onclose?: (event: { code: number }) => void;
+  private listeners = new Map<string, () => void>();
+  private connection: Connection;
 
-    await flush()
-    expect(switches).toEqual([])
-    expect(refreshRuntimeUrlAuthToken.mock.calls).toEqual([])
-    expect(streamUrls.some((entry) => entry.transport === "sse" && entry.query.sessionId === "session-1" && entry.query.fromSequence === "7")).toBe(true)
-    expect(received).toEqual([8])
-    expect(handle.eventsUrl).toBe("http://runtime/api/pi/events")
-    handle.dispose()
-  })
-
-  test("fresh browser SSE joins at its hydrated cursor and reconnects from the last accepted event", async () => {
-    const encoder = new TextEncoder()
-    const controllers: ReadableStreamDefaultController<Uint8Array>[] = []
-    runtimeFetch.mockImplementation(async (_path: string, init?: RequestInit) => new Response(new ReadableStream({
-      start(controller) {
-        controllers.push(controller)
-        init?.signal?.addEventListener("abort", () => controller.close(), { once: true })
-      },
-    })))
-
-    const received: number[] = []
-    const { createPiEventStream } = await import("./transport")
-    const handle = createPiEventStream({
-      onEvent: (frame) => received.push(frame.sequence),
-    }, { sessionId: "session-1", fromSequence: 7, reconnectDelayMs: 0 })
-
-    await flush()
-    controllers[0]?.enqueue(encoder.encode(`data: ${JSON.stringify(event(8))}\n\n`))
-    await flush()
-    expect(received).toEqual([8])
-
-    handle.reconnect()
-    await flush()
-    await flush()
-    expect(runtimeFetch.mock.calls.length).toBe(2)
-    expect(streamUrls.some((entry) => entry.transport === "sse" && entry.query.fromSequence === "8")).toBe(true)
-
-    controllers[1]?.enqueue(encoder.encode(`data: ${JSON.stringify(event(9))}\n\n`))
-    await flush()
-    expect(received).toEqual([8, 9])
-    handle.dispose()
-  })
-
-  test("resumes a manually reconnected WebSocket from the last accepted sequence", async () => {
-    const sockets: Array<Record<string, ((event?: { data?: string; code?: number }) => void) | undefined>> = []
-    refreshRuntimeUrlAuthToken.mockResolvedValue(undefined)
-    openRuntimeWebSocket.mockImplementation(() => {
-      const socket: Record<string, ((event?: { data?: string; code?: number }) => void) | undefined> = { close: () => undefined }
-      sockets.push(socket)
-      return socket
-    })
-    const { createPiEventStream } = await import("./transport")
-    const handle = createPiEventStream({ onEvent: () => {} }, { sessionId: "session-1", fromSequence: 2, transport: "ws", reconnectDelayMs: 0 })
-    await flush()
-    sockets[0].onopen?.()
-    sockets[0].onmessage?.({ data: JSON.stringify(event(6)) })
-    handle.reconnect()
-    await flush()
-    await flush()
-    expect(streamUrls.some((entry) => entry.transport === "ws" && entry.query.sessionId === "session-1" && entry.query.fromSequence === "6")).toBe(true)
-    handle.dispose()
-  })
-
-  test("reconnects a silent native EventSource after the app resumes", async () => {
-    const originalEventSource = (globalThis as { EventSource?: unknown }).EventSource
-    const originalWindow = (globalThis as { window?: unknown }).window
-    const received: number[] = []
-    const disconnects: string[] = []
-    const sources: Array<{
-      url: string
-      closed: boolean
-      onopen?: () => void
-      onmessage?: (event: { data?: string }) => void
-      onerror?: () => void
-      heartbeat?: () => void
-      close: () => void
-    }> = []
-    class FakeEventSource {
-      url: string
-      closed = false
-      onopen?: () => void
-      onmessage?: (event: { data?: string }) => void
-      onerror?: () => void
-      heartbeat?: () => void
-      constructor(url: string) {
-        this.url = url
-        sources.push(this)
-      }
-      addEventListener(type: string, listener: EventListenerOrEventListenerObject) {
-        if (type === "heartbeat" && typeof listener === "function") this.heartbeat = () => listener(new Event(type))
-      }
-      removeEventListener(type: string) {
-        if (type === "heartbeat") this.heartbeat = undefined
-      }
-      close() { this.closed = true }
-    }
-    Object.defineProperty(globalThis, "EventSource", { configurable: true, value: FakeEventSource })
-    Object.defineProperty(globalThis, "window", { configurable: true, value: new EventTarget() })
-    capacitor = true
-    refreshRuntimeUrlAuthToken.mockResolvedValue(undefined)
-
-    try {
-      const { createPiEventStream } = await import("./transport")
-      const handle = createPiEventStream({
-        onEvent: (frame) => received.push(frame.sequence),
-        onDisconnect: (reason) => disconnects.push(reason),
-      }, { sessionId: "session-1", fromSequence: 7, reconnectDelayMs: 0 })
-
-      await flush()
-      sources[0]?.onopen?.()
-      sources[0]?.onmessage?.({ data: JSON.stringify(event(8)) })
-      expect(received).toEqual([8])
-
-      window.dispatchEvent(new Event("pichamber:system-resume"))
-      await flush()
-      await flush()
-
-      expect(sources[0]?.closed).toBe(true)
-      expect(disconnects).toEqual([])
-      expect(sources).toHaveLength(2)
-      expect(streamUrls.some((entry) => entry.transport === "sse" && entry.query.fromSequence === "8")).toBe(true)
-      sources[1]?.onopen?.()
-      sources[1]?.onmessage?.({ data: JSON.stringify(event(9)) })
-      expect(received).toEqual([8, 9])
-      handle.dispose()
-      window.dispatchEvent(new Event("pichamber:system-resume"))
-      await flush()
-      expect(sources).toHaveLength(2)
-    } finally {
-      capacitor = false
-      Object.defineProperty(globalThis, "EventSource", {
-        configurable: true,
-        value: originalEventSource,
-      })
-      Object.defineProperty(globalThis, "window", {
-        configurable: true,
-        value: originalWindow,
-      })
-    }
-  })
-
-  test("reconnects a silent foreground native EventSource after its heartbeat expires", async () => {
-    const originalEventSource = (globalThis as { EventSource?: unknown }).EventSource
-    const sources: Array<{
-      closed: boolean
-      onopen?: () => void
-      heartbeat?: () => void
-      close: () => void
-    }> = []
-    class FakeEventSource {
-      closed = false
-      onopen?: () => void
-      heartbeat?: () => void
-      constructor(url: string) {
-        void url
-        sources.push(this)
-      }
-      addEventListener(type: string, listener: EventListenerOrEventListenerObject) {
-        if (type === "heartbeat" && typeof listener === "function") this.heartbeat = () => listener(new Event(type))
-      }
-      removeEventListener(type: string) {
-        if (type === "heartbeat") this.heartbeat = undefined
-      }
-      close() { this.closed = true }
-    }
-    Object.defineProperty(globalThis, "EventSource", { configurable: true, value: FakeEventSource })
-    capacitor = true
-    refreshRuntimeUrlAuthToken.mockResolvedValue(undefined)
-
-    try {
-      const { createPiEventStream } = await import("./transport")
-      const handle = createPiEventStream({ onEvent: () => {} }, {
-        heartbeatTimeoutMs: 15,
-        reconnectDelayMs: 0,
-      })
-
-      await flush()
-      sources[0]?.onopen?.()
-      await new Promise((resolve) => setTimeout(resolve, 30))
-      await flush()
-
-      expect(sources[0]?.closed).toBe(true)
-      expect(sources).toHaveLength(2)
-      handle.dispose()
-    } finally {
-      capacitor = false
-      Object.defineProperty(globalThis, "EventSource", {
-        configurable: true,
-        value: originalEventSource,
-      })
-    }
-  })
-
-  test("uses EventSource on direct Capacitor runtimes instead of buffered fetch", async () => {
-    const originalEventSource = (globalThis as { EventSource?: unknown }).EventSource
-    const received: number[] = []
-    const reconnects: string[] = []
-    const sources: Array<{
-      url: string
-      onopen?: () => void
-      onmessage?: (event: { data?: string }) => void
-      onerror?: () => void
-      heartbeat?: () => void
-      close: () => void
-    }> = []
-    class FakeEventSource {
-      url: string
-      onopen?: () => void
-      onmessage?: (event: { data?: string }) => void
-      onerror?: () => void
-      heartbeat?: () => void
-      constructor(url: string) {
-        this.url = url
-        sources.push(this)
-      }
-      addEventListener(type: string, listener: EventListenerOrEventListenerObject) {
-        if (type === "heartbeat" && typeof listener === "function") this.heartbeat = () => listener(new Event(type))
-      }
-      removeEventListener(type: string) {
-        if (type === "heartbeat") this.heartbeat = undefined
-      }
-      close() {}
-    }
-    Object.defineProperty(globalThis, "EventSource", { configurable: true, value: FakeEventSource })
-    capacitor = true
-    refreshRuntimeUrlAuthToken.mockResolvedValue(undefined)
-
-    try {
-      const { createPiEventStream } = await import("./transport")
-      const handle = createPiEventStream({
-        onEvent: (frame) => received.push(frame.sequence),
-        onReconnect: () => reconnects.push("healthy"),
-      }, { sessionId: "session-1", fromSequence: 7 })
-
-      await flush()
-      expect(refreshRuntimeUrlAuthToken.mock.calls.length).toBe(1)
-      expect(runtimeFetch.mock.calls.length).toBe(0)
-      expect(sources).toHaveLength(1)
-      expect(sources[0]?.url).toBe("http://runtime/api/pi/events")
-      sources[0]?.onopen?.()
-      expect(reconnects).toEqual([])
-      sources[0]?.heartbeat?.()
-      expect(reconnects).toEqual(["healthy"])
-      sources[0]?.onmessage?.({ data: JSON.stringify(event(8)) })
-      expect(received).toEqual([8])
-      handle.dispose()
-    } finally {
-      capacitor = false
-      Object.defineProperty(globalThis, "EventSource", {
-        configurable: true,
-        value: originalEventSource,
-      })
-    }
-  })
-})
-
-// ---------------------------------------------------------------------------
-// Stream-epoch cursor (finding #1) + transport lifecycle (finding #6)
-// ---------------------------------------------------------------------------
-
-const epochEvent = (sequence: number, streamEpoch: string) => ({
-  ...event(sequence),
-  streamEpoch,
-})
-
-const jsonResponse = (body: unknown, status = 200): Response =>
-  new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } })
-
-describe("createPiEventStream epoch negotiation", () => {
-  beforeEach(() => {
-    runtimeKey = "runtime-a"
-    capacitor = false
-    streamUrls.length = 0
-    runtimeFetch.mockReset()
-    refreshRuntimeUrlAuthToken.mockReset()
-    openRuntimeWebSocket.mockReset()
-  })
-
-  test("stamps the subscribe query with the capability marker and the cursor epoch", async () => {
-    const encoder = new TextEncoder()
-    runtimeFetch.mockResolvedValueOnce(new Response(new ReadableStream({
-      start(controller) {
-        controller.enqueue(encoder.encode(`data: ${JSON.stringify(event(8))}\n\n`))
-      },
-    })))
-    const handle = (await import("./transport")).createPiEventStream({
-      onEvent: () => {},
-    }, { sessionId: "session-1", fromSequence: 7, streamEpoch: "epoch-a" })
-
-    await flush()
-    const query = streamUrls[0]?.query
-    expect(query?.capabilities).toBe("events.streamEpoch")
-    expect(query?.streamEpoch).toBe("epoch-a")
-    expect(query?.fromSequence).toBe("7")
-    handle.dispose()
-  })
-
-  test("verifies a foreign epoch with an authoritative health probe before adopting it", async () => {
-    const encoder = new TextEncoder()
-    const controllers: ReadableStreamDefaultController<Uint8Array>[] = []
-    let healthCalls = 0
-    runtimeFetch.mockImplementation(async (path: string) => {
-      if (path === "/api/pi/runtime") {
-        healthCalls += 1
-        return jsonResponse({ state: "ready", protocolVersion: 1, capabilities: ["events.streamEpoch"], streamEpoch: "epoch-b" })
-      }
-      return new Response(new ReadableStream({
-        start(controller) {
-          controllers.push(controller)
-        },
-      }))
-    })
-
-    const received: Array<{ sequence: number; streamEpoch?: string }> = []
-    const epochs: string[] = []
-    const { createPiEventStream } = await import("./transport")
-    const handle = createPiEventStream({
-      onEvent: (frame) => received.push({ sequence: frame.sequence, streamEpoch: frame.streamEpoch }),
-      onEpochChange: (epoch) => epochs.push(epoch),
-    }, { sessionId: "session-1", fromSequence: 7, streamEpoch: "epoch-a", reconnectDelayMs: 0 })
-
-    await flush()
-    // A frame from a foreign epoch is not adopted from the wire alone.
-    controllers[0]?.enqueue(encoder.encode(`data: ${JSON.stringify(epochEvent(8, "epoch-b"))}\n\n`))
-    await flush()
-    expect(healthCalls).toBe(1)
-    expect(epochs).toEqual(["epoch-b"])
-    expect(received).toEqual([{ sequence: 8, streamEpoch: "epoch-b" }])
-
-    // The retired epoch re-appearing on the wire is dropped without probing.
-    controllers[0]?.enqueue(encoder.encode(`data: ${JSON.stringify(epochEvent(9, "epoch-a"))}\n\n`))
-    await flush()
-    expect(healthCalls).toBe(1)
-    expect(received).toEqual([{ sequence: 8, streamEpoch: "epoch-b" }])
-
-    // Current-epoch frames flow normally; the next subscribe identity is
-    // the adopted epoch, not the retired one.
-    controllers[0]?.enqueue(encoder.encode(`data: ${JSON.stringify(epochEvent(10, "epoch-b"))}\n\n`))
-    await flush()
-    expect(received).toEqual([
-      { sequence: 8, streamEpoch: "epoch-b" },
-      { sequence: 10, streamEpoch: "epoch-b" },
-    ])
-    handle.reconnect()
-    // The reconnect runs after the base backoff (~250ms + jitter).
-    const queriesBefore = streamUrls.length
-    let reconnected = false
-    const deadline = Date.now() + 2_000
-    while (Date.now() < deadline) {
-      await new Promise((resolve) => setTimeout(resolve, 25))
-      if (streamUrls.length > queriesBefore) {
-        reconnected = true
-        break
-      }
-    }
-    expect(reconnected).toBe(true)
-    const latestQuery = streamUrls[streamUrls.length - 1]?.query
-    expect(latestQuery?.streamEpoch).toBe("epoch-b")
-    expect(latestQuery?.fromSequence).toBe("10")
-    handle.dispose()
-  })
-
-  const waitForSubscribeCount = async (count: number) => {
-    const deadline = Date.now() + 2_000
-    while (Date.now() < deadline && streamUrls.length < count) {
-      await new Promise((resolve) => setTimeout(resolve, 25))
-    }
-    return streamUrls.length >= count
+  constructor(url: string) {
+    this.connection = {
+      query: Object.fromEntries(new URL(url).searchParams),
+      closed: false,
+      open: () => this.onopen?.(),
+      write: (data) => this.onmessage?.({ data }),
+      heartbeat: () => this.listeners.get('heartbeat')?.(),
+      drop: () => (url.startsWith('ws') ? this.onclose?.({ code: 1006 }) : this.onerror?.()),
+    };
+    server.connections.push(this.connection);
+    if (nextAnswer() === 'stream') queueMicrotask(this.connection.open);
   }
 
-  test("verifies the epoch by health after a resubscribe that receives no frame", async () => {
-    // A restarted daemon that no longer holds the subscribed session sends no
-    // frame for it, so a frame-driven check alone would never see the change.
-    let healthEpoch = "epoch-b"
-    let healthCalls = 0
-    runtimeFetch.mockImplementation(async (path: string) => {
-      if (path === "/api/pi/runtime") {
-        healthCalls += 1
-        return jsonResponse({ state: "ready", protocolVersion: 1, capabilities: ["events.streamEpoch"], streamEpoch: healthEpoch })
-      }
-      return new Response(new ReadableStream({ start() {} }))
-    })
+  addEventListener(type: string, listener: () => void) { this.listeners.set(type, listener); }
+  removeEventListener(type: string) { this.listeners.delete(type); }
+  close() { this.connection.closed = true; }
+}
 
-    const epochs: string[] = []
-    const { createPiEventStream } = await import("./transport")
-    const handle = createPiEventStream({
-      onEvent: () => {},
-      onEpochChange: (epoch) => epochs.push(epoch),
-    }, { sessionId: "session-1", fromSequence: 7, streamEpoch: "epoch-a", reconnectDelayMs: 0 })
+let runtimeKey = 'runtime-a';
+let native = false;
+const urlOf = (scheme: string) => (path: string, query: Record<string, string>) => `${scheme}://runtime${path}?${new URLSearchParams(query)}`;
 
-    await flush()
-    // The first connection is attached under the owner's health-verified epoch.
-    expect(healthCalls).toBe(0)
+mock.module('@/lib/runtime-fetch', () => ({ runtimeFetch }));
+mock.module('@/lib/runtime-auth', () => ({
+  refreshRuntimeUrlAuthToken: () => (server.mintsTokens ? Promise.resolve('token') : new Promise(() => undefined)),
+}));
+mock.module('@/lib/runtime-switch', () => ({ getRuntimeKey: () => runtimeKey }));
+mock.module('@/lib/runtime-url', () => ({ getRuntimeUrlResolver: () => ({ websocket: urlOf('ws'), sse: urlOf('http') }) }));
+mock.module('@/lib/relay/runtime-socket', () => ({ openRuntimeWebSocket: (url: string) => new FakeSocket(url) }));
+mock.module('@/lib/relay/runtime-tunnel', () => ({ isRelayModeActive: () => false }));
+mock.module('@/lib/platform', () => ({ isCapacitorApp: () => native }));
 
-    handle.reconnect()
-    expect(await waitForSubscribeCount(2)).toBe(true)
-    await flush()
-    expect(healthCalls).toBe(1)
-    expect(epochs).toEqual(["epoch-b"])
+const { createPiEventStream } = await import('./transport');
+type Options = NonNullable<Parameters<typeof createPiEventStream>[1]>;
 
-    // The next resubscribe carries the new identity, not the retired cursor.
-    healthEpoch = "epoch-b"
-    handle.reconnect()
-    expect(await waitForSubscribeCount(3)).toBe(true)
-    await flush()
-    const latestQuery = streamUrls[streamUrls.length - 1]?.query
-    expect(latestQuery?.streamEpoch).toBe("epoch-b")
-    expect(latestQuery?.fromSequence).toBeUndefined()
-    // Same epoch on the live daemon: verified, nothing to report.
-    expect(epochs).toEqual(["epoch-b"])
-    handle.dispose()
-  })
+const event = (sequence: number, fields: Record<string, unknown> = {}) => JSON.stringify({
+  protocolVersion: 1, kind: 'event', name: 'session.updated', sequence, sessionId: 's1', directory: '/work', payload: {}, ...fields,
+});
 
-  test("an unchanged or unverifiable epoch after a resubscribe changes nothing", async () => {
-    let healthResponse: () => Response = () => jsonResponse({ state: "ready", protocolVersion: 1, capabilities: ["events.streamEpoch"], streamEpoch: "epoch-a" })
-    runtimeFetch.mockImplementation(async (path: string) => {
-      if (path === "/api/pi/runtime") return healthResponse()
-      return new Response(new ReadableStream({ start() {} }))
-    })
-    const epochs: string[] = []
-    const disconnects: string[] = []
-    const { createPiEventStream } = await import("./transport")
-    const handle = createPiEventStream({
-      onEvent: () => {},
-      onEpochChange: (epoch) => epochs.push(epoch),
-      onDisconnect: (reason) => disconnects.push(reason),
-    }, { sessionId: "session-1", fromSequence: 7, streamEpoch: "epoch-a", reconnectDelayMs: 0 })
-    await flush()
+/** Open a stream and write down everything it tells its owner. */
+const watch = async (options: Options = {}) => {
+  const seen = { events: [] as number[], epochs: [] as string[], disconnects: [] as string[], healthy: 0, authRequired: 0 };
+  const stream = createPiEventStream({
+    onEvent: (received) => seen.events.push(received.sequence),
+    onEpochChange: (epoch) => seen.epochs.push(epoch),
+    onDisconnect: (reason) => seen.disconnects.push(reason),
+    onReconnect: () => { seen.healthy += 1; },
+    onAuthRequired: () => { seen.authRequired += 1; },
+  }, { sessionId: 's1', fromSequence: 7, streamEpoch: 'epoch-a', reconnectDelayMs: 0, ...options });
+  await settle();
+  const send = async (...frames: string[]) => { frames.forEach((frame) => last().write(frame)); await settle(); };
+  /** Drop the stream on purpose and wait for the next one. */
+  const resubscribe = async () => { stream.reconnect(); await clock.advance(1_000); };
+  return { stream, seen, send, resubscribe };
+};
 
-    handle.reconnect()
-    expect(await waitForSubscribeCount(2)).toBe(true)
-    await flush()
-    expect(epochs).toEqual([])
-    expect(streamUrls[streamUrls.length - 1]?.query?.fromSequence).toBe("7")
+const kinds = {
+  'a fetched stream': {},
+  'a native EventSource': { native: true },
+  'a WebSocket': { transport: 'ws' },
+} as const;
 
-    healthResponse = () => jsonResponse({ state: "unavailable", protocolVersion: 1, capabilities: [] }, 503)
-    handle.reconnect()
-    expect(await waitForSubscribeCount(3)).toBe(true)
-    await flush()
-    expect(epochs).toEqual([])
-    handle.dispose()
-  })
+/** Options for one kind of connection; switches the app to native if needed. */
+const kindOptions = (kind: keyof typeof kinds): Options => {
+  const chosen: { native?: boolean; transport?: 'ws' } = kinds[kind];
+  native = chosen.native === true;
+  return chosen.transport ? { transport: chosen.transport } : {};
+};
 
-  // A restarted daemon writes its resync snapshot right after attach, so the
-  // first new-lifetime frame usually lands while the resubscribe probe runs.
-  const heldFrameHarness = async () => {
-    const encoder = new TextEncoder()
-    const controllers: ReadableStreamDefaultController<Uint8Array>[] = []
-    const healthReplies: Array<(response: Response) => void> = []
-    runtimeFetch.mockImplementation(async (path: string) => {
-      if (path === "/api/pi/runtime") return new Promise<Response>((resolve) => healthReplies.push(resolve))
-      return new Response(new ReadableStream({
-        start(controller) {
-          controllers.push(controller)
-        },
-      }))
-    })
-    const received: Array<{ sequence: number; streamEpoch?: string }> = []
-    const epochs: string[] = []
-    const { createPiEventStream } = await import("./transport")
-    const handle = createPiEventStream({
-      onEvent: (frame) => received.push({ sequence: frame.sequence, streamEpoch: frame.streamEpoch }),
-      onEpochChange: (epoch) => epochs.push(epoch),
-    }, { sessionId: "session-1", fromSequence: 7, streamEpoch: "epoch-a", reconnectDelayMs: 0 })
-    await flush()
-    handle.reconnect()
-    expect(await waitForSubscribeCount(2)).toBe(true)
-    await flush()
-    expect(healthReplies.length).toBe(1)
-    controllers[controllers.length - 1]?.enqueue(encoder.encode(`data: ${JSON.stringify(epochEvent(1, "epoch-b"))}\n\n`))
-    await flush()
-    return { handle, healthReplies, received, epochs }
+let clock: FakeClock;
+const globals = globalThis as Record<string, unknown>;
+const original = { window: globals.window, document: globals.document, EventSource: globals.EventSource, random: Math.random };
+
+beforeEach(() => {
+  Object.assign(server, {
+    connections: [], requests: [], answers: ['stream'], hanging: [], epoch: 'epoch-a', healthStatus: 200, probes: 0, heldProbes: null, mintsTokens: true,
+  });
+  runtimeKey = 'runtime-a';
+  native = false;
+  globals.window = new EventTarget();
+  globals.document = Object.assign(new EventTarget(), { visibilityState: 'visible' });
+  globals.EventSource = FakeSocket;
+  Math.random = () => 0;
+  clock = new FakeClock();
+  clock.install();
+});
+
+afterEach(() => {
+  clock.uninstall();
+  const { random, ...saved } = original;
+  Object.assign(globals, saved);
+  Math.random = random;
+});
+
+describe('a stream', () => {
+  for (const kind of Object.keys(kinds) as Array<keyof typeof kinds>) {
+    test(`over ${kind} joins at the owner's cursor and resumes after the last event it got`, async () => {
+      const { stream, seen, send } = await watch(kindOptions(kind));
+      expect(last().query).toEqual({ capabilities: 'events.streamEpoch', sessionId: 's1', fromSequence: '7', streamEpoch: 'epoch-a' });
+      await send(event(8), 'not json', event(9, { name: 'unknown' }));
+      expect(seen.events).toEqual([8]);
+
+      stream.reconnect();
+      await clock.advance(0);
+      expect(server.connections.map((connection) => connection.closed)).toEqual([true, false]);
+      expect(last().query.fromSequence).toBe('8');
+      // What the closed stream still had in the pipe comes again on the new one.
+      server.connections[0].write(event(9));
+      await send(event(9));
+      expect(seen.events).toEqual([8, 9]);
+
+      stream.dispose();
+      expect(last().closed).toBe(true);
+      await clock.advance(120_000);
+      expect(server.connections).toHaveLength(2);
+      expect(clock.pending).toBe(0);
+    });
   }
 
-  test("a new-epoch frame held during an unverifiable resubscribe probe is still verified", async () => {
-    const { handle, healthReplies, received, epochs } = await heldFrameHarness()
-    healthReplies[0]?.(jsonResponse({ state: "unavailable", protocolVersion: 1, capabilities: [] }, 503))
-    await flush()
-    // The held frame starts its own verification instead of being lost.
-    expect(healthReplies.length).toBe(2)
-    healthReplies[1]?.(jsonResponse({ state: "ready", protocolVersion: 1, capabilities: ["events.streamEpoch"], streamEpoch: "epoch-b" }))
-    await flush()
-    expect(epochs).toEqual(["epoch-b"])
-    expect(received).toEqual([{ sequence: 1, streamEpoch: "epoch-b" }])
-    handle.dispose()
-  })
+  test('asks for no replay before any epoch is known, and takes the first one it sees', async () => {
+    const { seen, send, resubscribe } = await watch({ sessionId: undefined, fromSequence: undefined, streamEpoch: undefined });
+    expect(last().query).toEqual({ capabilities: 'events.streamEpoch' });
+    await send(event(3, { streamEpoch: 'epoch-a' }));
+    expect(seen).toMatchObject({ events: [3], epochs: ['epoch-a'] });
+    expect(server.probes).toBe(0);
+    await resubscribe();
+    expect(last().query).toMatchObject({ fromSequence: '3', streamEpoch: 'epoch-a' });
+  });
 
-  test("a new-epoch frame held during a resubscribe probe is delivered once the probe adopts its epoch", async () => {
-    const { handle, healthReplies, received, epochs } = await heldFrameHarness()
-    healthReplies[0]?.(jsonResponse({ state: "ready", protocolVersion: 1, capabilities: ["events.streamEpoch"], streamEpoch: "epoch-b" }))
-    await flush()
-    expect(healthReplies.length).toBe(1)
-    expect(epochs).toEqual(["epoch-b"])
-    expect(received).toEqual([{ sequence: 1, streamEpoch: "epoch-b" }])
-    handle.dispose()
-  })
+  test('ends with the owner\'s signal', async () => {
+    const owner = new AbortController();
+    await watch({ signal: owner.signal });
+    owner.abort();
+    expect(last().closed).toBe(true);
+    await clock.advance(60_000);
+    expect(server.connections).toHaveLength(1);
+  });
 
-  test("a resubscribe blocked by a stale probe is still verified once that probe ends", async () => {
-    const healthReplies: Array<(response: Response) => void> = []
-    runtimeFetch.mockImplementation(async (path: string) => {
-      if (path === "/api/pi/runtime") return new Promise<Response>((resolve) => healthReplies.push(resolve))
-      return new Response(new ReadableStream({ start() {} }))
-    })
-    const epochs: string[] = []
-    const { createPiEventStream } = await import("./transport")
-    const handle = createPiEventStream({
-      onEvent: () => {},
-      onEpochChange: (epoch) => epochs.push(epoch),
-    }, { sessionId: "session-1", fromSequence: 7, streamEpoch: "epoch-a", reconnectDelayMs: 0 })
-    await flush()
-    handle.reconnect()
-    expect(await waitForSubscribeCount(2)).toBe(true)
-    await flush()
-    expect(healthReplies.length).toBe(1)
-    // A second resubscribe becomes ready while the first probe is pending.
-    handle.reconnect()
-    expect(await waitForSubscribeCount(3)).toBe(true)
-    await flush()
-    expect(healthReplies.length).toBe(1)
+  test('delivers nothing and stays down once the app has moved to another server', async () => {
+    const { seen, send } = await watch({ runtimeKey: 'runtime-a' });
+    runtimeKey = 'runtime-b';
+    await send(event(8));
+    await clock.advance(60_000);
+    expect(seen).toMatchObject({ events: [], disconnects: ['runtime-change'] });
+    expect(server.connections).toHaveLength(1);
+  });
+});
 
-    // The stale probe's answer belongs to a retired connection and is ignored,
-    // but the latest connection is then probed instead of never.
-    healthReplies[0]?.(jsonResponse({ state: "ready", protocolVersion: 1, capabilities: ["events.streamEpoch"], streamEpoch: "epoch-b" }))
-    await flush()
-    expect(healthReplies.length).toBe(2)
-    healthReplies[1]?.(jsonResponse({ state: "ready", protocolVersion: 1, capabilities: ["events.streamEpoch"], streamEpoch: "epoch-b" }))
-    await flush()
-    expect(epochs).toEqual(["epoch-b"])
-    handle.dispose()
-  })
-
-  test("rejects a foreign epoch that authoritative health contradicts, without disconnecting", async () => {
-    const encoder = new TextEncoder()
-    const controllers: ReadableStreamDefaultController<Uint8Array>[] = []
-    let healthCalls = 0
-    runtimeFetch.mockImplementation(async (path: string) => {
-      if (path === "/api/pi/runtime") {
-        healthCalls += 1
-        return jsonResponse({ state: "ready", protocolVersion: 1, capabilities: ["events.streamEpoch"], streamEpoch: "epoch-a" })
-      }
-      return new Response(new ReadableStream({
-        start(controller) {
-          controllers.push(controller)
-        },
-      }))
-    })
-
-    const received: number[] = []
-    const epochs: string[] = []
-    const disconnects: string[] = []
-    const { createPiEventStream } = await import("./transport")
-    const handle = createPiEventStream({
-      onEvent: (frame) => received.push(frame.sequence),
-      onEpochChange: (epoch) => epochs.push(epoch),
-      onDisconnect: (reason) => disconnects.push(reason),
-    }, { sessionId: "session-1", fromSequence: 7, streamEpoch: "epoch-a", reconnectDelayMs: 0 })
-
-    await flush()
-    // Stale frame stamped with a retired epoch: dropped, no adoption, and
-    // the healthy stream is not torn down.
-    controllers[0]?.enqueue(encoder.encode(`data: ${JSON.stringify(epochEvent(99, "epoch-old"))}\n\n`))
-    controllers[0]?.enqueue(encoder.encode(`data: ${JSON.stringify(epochEvent(99, "epoch-old"))}\n\n`))
-    await flush()
-    expect(healthCalls).toBe(1)
-    expect(epochs).toEqual([])
-    expect(received).toEqual([])
-    expect(disconnects).toEqual([])
-    // Current-epoch frames still flow.
-    controllers[0]?.enqueue(encoder.encode(`data: ${JSON.stringify(epochEvent(8, "epoch-a"))}\n\n`))
-    await flush()
-    expect(received).toEqual([8])
-    handle.dispose()
-  })
-
-  test("drops an unverifiable foreign epoch and re-establishes the stream", async () => {
-    const encoder = new TextEncoder()
-    const controllers: ReadableStreamDefaultController<Uint8Array>[] = []
-    runtimeFetch.mockImplementation(async (path: string) => {
-      if (path === "/api/pi/runtime") {
-        return jsonResponse({ state: "unavailable", protocolVersion: 1, error: { code: "DAEMON_UNAVAILABLE" } })
-      }
-      return new Response(new ReadableStream({
-        start(controller) {
-          controllers.push(controller)
-        },
-      }))
-    })
-
-    const received: number[] = []
-    const epochs: string[] = []
-    const { createPiEventStream } = await import("./transport")
-    const handle = createPiEventStream({
-      onEvent: (frame) => received.push(frame.sequence),
-      onEpochChange: (epoch) => epochs.push(epoch),
-    }, { sessionId: "session-1", fromSequence: 7, streamEpoch: "epoch-a", reconnectDelayMs: 0 })
-
-    await flush()
-    controllers[0]?.enqueue(encoder.encode(`data: ${JSON.stringify(epochEvent(8, "epoch-b"))}\n\n`))
-    await flush()
-    await flush()
-    // No adoption without authoritative confirmation; the transport
-    // reconnects under a fresh health gate instead.
-    expect(epochs).toEqual([])
-    expect(received).toEqual([])
-    expect(runtimeFetch.mock.calls.filter((call: unknown[]) => call[0] === "/api/pi/events").length).toBeGreaterThanOrEqual(2)
-    handle.dispose()
-  })
-})
-
-describe("createPiEventStream transport lifecycle", () => {
-  beforeEach(() => {
-    runtimeKey = "runtime-a"
-    capacitor = false
-    streamUrls.length = 0
-    runtimeFetch.mockReset()
-    refreshRuntimeUrlAuthToken.mockReset()
-    openRuntimeWebSocket.mockReset()
-  })
-
-  const streamOnlyMock = (controllers: ReadableStreamDefaultController<Uint8Array>[]) => {
-    runtimeFetch.mockImplementation(async (path: string, init?: RequestInit) => {
-      if (path !== "/api/pi/events") throw new Error(`unexpected probe: ${path}`)
-      return new Response(new ReadableStream({
-        start(controller) {
-          controllers.push(controller)
-          init?.signal?.addEventListener("abort", () => controller.close(), { once: true })
-        },
-      }))
-    })
+describe('a stream that breaks', () => {
+  for (const [kind, situation, answer, wait, reason] of [
+    ['a fetched stream', 'the server is failing', 503, 0, 'sse-status-503'],
+    ['a fetched stream', 'the network is down', 'unreachable', 0, 'sse-error:Failed to fetch'],
+    ['a fetched stream', 'the server never answers', 'hang', 10_000, 'sse-setup-timeout'],
+    ['a native EventSource', 'it never opens', 'hang', 10_000, 'sse-setup-timeout'],
+    ['a WebSocket', 'it never opens', 'hang', 2_000, 'ws-ready-timeout'],
+  ] as const) {
+    test(`is tried again, not taken for a lost login, when ${situation} (${kind})`, async () => {
+      server.answers = [answer, 'stream'];
+      const { seen, send } = await watch({ ...kindOptions(kind), reconnectDelayMs: undefined });
+      await clock.advance(wait);
+      expect(seen.disconnects).toEqual([reason]);
+      // An answer after the deadline belongs to a given-up attempt.
+      server.hanging[0]?.(streamResponse({}));
+      server.connections.at(0)?.write(event(99));
+      await clock.advance(250);
+      await send(event(8));
+      expect(seen).toMatchObject({ events: [8], authRequired: 0, disconnects: [reason] });
+    });
   }
 
-  test("a known 401 stops the retry loop and reports the existing auth flow", async () => {
-    const controllers: ReadableStreamDefaultController<Uint8Array>[] = []
-    let calls = 0
-    runtimeFetch.mockImplementation(async (path: string) => {
-      if (path !== "/api/pi/events") throw new Error("unexpected probe")
-      calls += 1
-      return new Response(null, { status: 401 })
-    })
-    void controllers
+  for (const [kind, reason] of [
+    ['a fetched stream', 'sse-eof'], ['a native EventSource', 'sse-error'], ['a WebSocket', 'ws-close-1006'],
+  ] as const) {
+    test(`is opened again when ${kind} drops or goes silent`, async () => {
+      const { seen, send } = await watch(kindOptions(kind));
+      last().drop();
+      await clock.advance(0);
+      expect(server.connections).toHaveLength(2);
+      await send(event(8));
+      await clock.advance(20_000);
+      // A heartbeat counts as life; a WebSocket has only its events.
+      last().heartbeat();
+      if (kind === 'a WebSocket') await send(event(9));
+      await clock.advance(20_000);
+      expect(seen.disconnects).toEqual([reason]);
+      await clock.advance(10_000);
+      expect(seen.disconnects).toEqual([reason, 'heartbeat-timeout']);
+      expect(server.connections[1].closed).toBe(true);
+    });
+  }
 
-    const authRequired: string[] = []
-    const disconnects: string[] = []
-    const { createPiEventStream } = await import("./transport")
-    const handle = createPiEventStream({
-      onEvent: () => {},
-      onDisconnect: (reason) => disconnects.push(reason),
-      onAuthRequired: () => authRequired.push("auth"),
-    }, { sessionId: "session-1", reconnectDelayMs: 0 })
+  for (const [kind, reason] of [
+    ['a native EventSource', 'sse-auth-token-unavailable'], ['a WebSocket', 'ws-auth-token-unavailable'],
+  ] as const) {
+    test(`is tried again when no token for ${kind} comes back`, async () => {
+      server.mintsTokens = false;
+      const { seen } = await watch(kindOptions(kind));
+      await clock.advance(5_000);
+      expect(seen.disconnects).toEqual([reason]);
+      expect(server.connections).toHaveLength(0);
+      server.mintsTokens = true;
+      await clock.advance(5_500);
+      expect(server.connections).toHaveLength(1);
+    });
+  }
 
-    await flush()
-    expect(disconnects).toEqual(["sse-auth-401"])
-    expect(authRequired).toEqual(["auth"])
-    await new Promise((resolve) => setTimeout(resolve, 30))
-    // No second attempt: the transport leaves recovery to the auth flow.
-    expect(calls).toBe(1)
-    handle.dispose()
-  })
+  for (const [situation, isNative, status, reason] of [
+    ['the stream answers 401', false, 401, 'sse-auth-401'],
+    ['the stream answers 403', false, 403, 'sse-auth-403'],
+    // An EventSource error has no status, so the client asks the health route.
+    ['a native stream fails and health answers 401', true, 401, 'sse-auth-probe'],
+  ] as const) {
+    test(`stops for the login flow when ${situation}`, async () => {
+      native = isNative;
+      server.healthStatus = status;
+      server.answers = [isNative ? 'hang' : status];
+      const { stream, seen } = await watch();
+      if (isNative) last().drop();
+      await clock.advance(120_000);
+      expect(seen).toMatchObject({ disconnects: [reason], authRequired: 1 });
+      const attempts = server.connections.length;
+      server.answers = ['stream'];
+      stream.reconnect();
+      await clock.advance(0);
+      expect(server.connections).toHaveLength(attempts + 1);
+    });
+  }
 
-  test("a transient 503 retries without reporting an auth failure", async () => {
-    const controllers: ReadableStreamDefaultController<Uint8Array>[] = []
-    let calls = 0
-    runtimeFetch.mockImplementation(async (path: string) => {
-      if (path !== "/api/pi/events") throw new Error("unexpected probe")
-      calls += 1
-      if (calls === 1) return new Response(null, { status: 503 })
-      return new Response(new ReadableStream({
-        start(controller) {
-          controllers.push(controller)
-        },
-      }))
-    })
+  test('waits longer after each failure, and starts over only after 30 healthy seconds', async () => {
+    server.answers = [503];
+    await watch({ reconnectDelayMs: undefined });
+    await clock.advance(17_750);
+    const waits = () => server.requests.slice(1).map((at, index) => at - server.requests[index]);
+    expect(waits()).toEqual([250, 500, 1_000, 2_000, 4_000, 5_000, 5_000]);
 
-    const authRequired: string[] = []
-    const { createPiEventStream } = await import("./transport")
-    const handle = createPiEventStream({
-      onEvent: () => {},
-      onAuthRequired: () => authRequired.push("auth"),
-    }, { sessionId: "session-1", reconnectDelayMs: 0 })
-
-    await flush()
-    await new Promise((resolve) => setTimeout(resolve, 20))
-    await flush()
-    expect(authRequired).toEqual([])
-    expect(calls).toBeGreaterThanOrEqual(2)
-    handle.dispose()
-  })
-
-  test("the setup deadline disposes a late attempt", async () => {
-    const controllers: ReadableStreamDefaultController<Uint8Array>[] = []
-    const late: { resolve: ((response: Response) => void) | null } = { resolve: null }
-    let calls = 0
-    runtimeFetch.mockImplementation(async (path: string) => {
-      if (path !== "/api/pi/events") throw new Error("unexpected probe")
-      calls += 1
-      if (calls === 1) {
-        return new Promise<Response>((resolve) => {
-          late.resolve = resolve
-        })
-      }
-      return new Response(new ReadableStream({
-        start(controller) {
-          controllers.push(controller)
-        },
-      }))
-    })
-
-    const disconnects: string[] = []
-    const received: number[] = []
-    const { createPiEventStream } = await import("./transport")
-    const handle = createPiEventStream({
-      onEvent: (frame) => received.push(frame.sequence),
-      onDisconnect: (reason) => disconnects.push(reason),
-    }, { sessionId: "session-1", setupTimeoutMs: 20, reconnectDelayMs: 0 })
-
-    await new Promise((resolve) => setTimeout(resolve, 40))
-    expect(disconnects).toEqual(["sse-setup-timeout"])
-    // The hung attempt finally resolves after the deadline: it must not be
-    // adopted (generation guard) and must not deliver events.
-    late.resolve?.(new Response(new ReadableStream({
-      start(controller) {
-        controller.enqueue(new TextEncoder().encode(`data: ${JSON.stringify(event(8))}\n\n`))
-      },
-    })))
-    await flush()
-    expect(received).toEqual([])
-    handle.dispose()
-  })
-
-  test("bounds native EventSource setup and URL-token minting", async () => {
-    const originalEventSource = (globalThis as { EventSource?: unknown }).EventSource
-    const sources: Array<{ closeCalls: number }> = []
-    class FakeEventSource {
-      closeCalls = 0
-      onerror?: () => void
-      onopen?: () => void
-      onmessage?: (event: { data?: string }) => void
-      constructor(_url: string) {
-        void _url
-        sources.push(this)
-      }
-      addEventListener() {}
-      removeEventListener() {}
-      close() { this.closeCalls += 1 }
+    server.answers = ['stream'];
+    for (const [healthyFor, wait] of [[29_000, 5_000], [31_000, 250]]) {
+      await clock.advance(5_000);
+      last().heartbeat();
+      await clock.advance(20_000);
+      last().heartbeat();
+      await clock.advance(healthyFor - 20_000);
+      last().drop();
+      const droppedAt = clock.now;
+      await clock.advance(5_000);
+      expect(server.requests.at(-1)! - droppedAt).toBe(wait);
     }
-    Object.defineProperty(globalThis, "EventSource", { configurable: true, value: FakeEventSource })
-    capacitor = true
+  });
 
-    try {
-      const { createPiEventStream } = await import("./transport")
-      refreshRuntimeUrlAuthToken.mockResolvedValueOnce(undefined)
-      const setupDisconnects: string[] = []
-      const setup = createPiEventStream({
-        onEvent: () => {},
-        onDisconnect: (reason) => setupDisconnects.push(reason),
-      }, { sessionId: "session-1", setupTimeoutMs: 10 })
-      await new Promise((resolve) => setTimeout(resolve, 25))
-      expect(setupDisconnects).toEqual(["sse-setup-timeout"])
-      expect(sources[0]?.closeCalls).toBe(1)
-      setup.dispose()
+  for (const [situation, target, type] of [
+    ['the network is back', 'window', 'online'],
+    ['the page is shown again', 'document', 'visibilitychange'],
+  ] as const) {
+    test(`waits up to a minute while hidden, and is opened at once, one time, when ${situation}`, async () => {
+      const page = globals.document as { visibilityState: string };
+      const wake = async () => { (globals[target] as EventTarget).dispatchEvent(new Event(type)); await settle(); };
+      server.answers = [503];
+      page.visibilityState = 'hidden';
+      const { stream } = await watch({ reconnectDelayMs: undefined });
+      await clock.advance(300_000);
+      expect(server.requests.at(-1)! - server.requests.at(-2)!).toBe(60_000);
 
-      refreshRuntimeUrlAuthToken.mockImplementation(() => new Promise(() => {}))
-      const tokenDisconnects: string[] = []
-      const token = createPiEventStream({
-        onEvent: () => {},
-        onDisconnect: (reason) => tokenDisconnects.push(reason),
-      }, { sessionId: "session-1", authTokenTimeoutMs: 10 })
-      await new Promise((resolve) => setTimeout(resolve, 25))
-      expect(tokenDisconnects).toEqual(["sse-auth-token-unavailable"])
-      expect(sources).toHaveLength(1)
-      token.dispose()
-    } finally {
-      capacitor = false
-      Object.defineProperty(globalThis, "EventSource", {
-        configurable: true,
-        value: originalEventSource,
-      })
-    }
-  })
+      const attempts = server.requests.length;
+      await wake();
+      expect(server.requests).toHaveLength(attempts);
+      page.visibilityState = 'visible';
+      server.answers = ['stream'];
+      await wake();
+      await wake();
+      expect(server.requests).toHaveLength(attempts + 1);
+      stream.dispose();
+      await wake();
+      expect(server.requests).toHaveLength(attempts + 1);
+    });
+  }
 
-  test("wakes a pending backoff on online/visible and deduplicates the wake", async () => {
-    const controllers: ReadableStreamDefaultController<Uint8Array>[] = []
-    let calls = 0
-    runtimeFetch.mockImplementation(async (path: string) => {
-      if (path !== "/api/pi/events") throw new Error("unexpected probe")
-      calls += 1
-      if (calls === 1) return new Response(null, { status: 503 })
-      return new Response(new ReadableStream({
-        start(controller) {
-          controllers.push(controller)
-        },
-      }))
-    })
-    void streamOnlyMock
+  test('on a phone that slept, is replaced without telling anyone it was gone', async () => {
+    native = true;
+    const { stream, seen, send } = await watch();
+    // Open is not proof of life: only a heartbeat or an event is.
+    expect(seen.healthy).toBe(0);
+    last().heartbeat();
+    expect(seen.healthy).toBe(1);
+    await send(event(8));
+    const resume = () => (globals.window as EventTarget).dispatchEvent(new Event('pichamber:system-resume'));
+    resume();
+    resume();
+    await clock.advance(0);
+    expect(server.connections.map((connection) => connection.closed)).toEqual([true, false]);
+    expect(last().query.fromSequence).toBe('8');
+    expect(seen.disconnects).toEqual([]);
+    stream.dispose();
+    resume();
+    await clock.advance(60_000);
+    expect(server.connections).toHaveLength(2);
+  });
+});
 
-    const originalWindow = (globalThis as { window?: unknown }).window
-    Object.defineProperty(globalThis, "window", { configurable: true, value: new EventTarget() })
-    try {
-      const { createPiEventStream } = await import("./transport")
-      const handle = createPiEventStream({ onEvent: () => {} }, { sessionId: "session-1" })
+// A restarted daemon numbers its events from the start again under a new
+// epoch. A frame alone does not prove that: it may be a late one from before.
+describe('a daemon that restarts', () => {
+  const restarted = (sequence: number) => event(sequence, { streamEpoch: 'epoch-b' });
 
-      await flush()
-      expect(calls).toBe(1)
-      // A failure schedules a long backoff (attempt 1 → ~500ms). The online
-      // signal wakes it immediately.
-      window.dispatchEvent(new Event("online"))
-      await flush()
-      await flush()
-      expect(calls).toBe(2)
-      // Further wake signals while no backoff is pending are no-ops.
-      window.dispatchEvent(new Event("online"))
-      window.dispatchEvent(new Event("online"))
-      await flush()
-      expect(calls).toBe(2)
+  test('is believed once the health route confirms it, and its old events are dropped', async () => {
+    const { seen, send, resubscribe } = await watch();
+    server.epoch = 'epoch-b';
+    await send(restarted(2));
+    expect(seen).toMatchObject({ events: [2], epochs: ['epoch-b'] });
+    await send(event(9, { streamEpoch: 'epoch-a' }), restarted(3));
+    expect(seen.events).toEqual([2, 3]);
+    expect(server.probes).toBe(1);
+    await resubscribe();
+    expect(last().query).toMatchObject({ streamEpoch: 'epoch-b', fromSequence: '3' });
+  });
 
-      // Dispose removes the wake listeners entirely.
-      handle.dispose()
-      window.dispatchEvent(new Event("online"))
-      await flush()
-      expect(calls).toBe(2)
-    } finally {
-      Object.defineProperty(globalThis, "window", {
-        configurable: true,
-        value: originalWindow,
-      })
-    }
-  })
+  test('is not believed when the health route says otherwise, and the stream goes on', async () => {
+    const { seen, send } = await watch();
+    await send(restarted(99), restarted(100));
+    await send(restarted(101), event(8, { streamEpoch: 'epoch-a' }));
+    expect(seen).toMatchObject({ events: [8], epochs: [], disconnects: [] });
+    expect(server.probes).toBe(1);
+  });
 
-  test("resets the failure count only after sustained health", async () => {
-    const originalSetTimeout = globalThis.setTimeout
-    const delays: number[] = []
-    const recordingSetTimeout = ((handler: () => void, timeout?: number, ...rest: unknown[]) => {
-      delays.push(timeout ?? 0)
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      return (originalSetTimeout as any)(handler, timeout, ...rest)
-    }) as typeof setTimeout
-    globalThis.setTimeout = recordingSetTimeout
+  for (const [situation, status, reason, authRequired, attempts] of [
+    ['cannot say', 503, 'epoch-unverified', 0, 2],
+    ['refuses this client', 401, 'sse-auth-probe', 1, 1],
+  ] as const) {
+    test(`is not believed when the health route ${situation}`, async () => {
+      const { seen, send } = await watch();
+      server.healthStatus = status;
+      await send(restarted(2));
+      await clock.advance(0);
+      expect(seen).toMatchObject({ events: [], epochs: [], disconnects: [reason], authRequired });
+      expect(server.connections).toHaveLength(attempts);
+    });
+  }
 
-    const waitFor = async (predicate: () => boolean, timeoutMs = 3_000): Promise<boolean> => {
-      const startedAt = Date.now()
-      while (!predicate()) {
-        if (Date.now() - startedAt > timeoutMs) return false
-        await new Promise((resolve) => originalSetTimeout(resolve, 2))
-      }
-      return true
-    }
+  test('is noticed on the next connection even when it has nothing to send', async () => {
+    const { seen, resubscribe } = await watch();
+    expect(server.probes).toBe(0);
+    server.epoch = 'epoch-b';
+    await resubscribe();
+    expect(seen.epochs).toEqual(['epoch-b']);
+    await resubscribe();
+    expect(seen.epochs).toEqual(['epoch-b']);
+    // The old cursor means nothing to the new daemon.
+    expect(last().query).toEqual({ capabilities: 'events.streamEpoch', sessionId: 's1', streamEpoch: 'epoch-b' });
+  });
 
-    try {
-      const { createPiEventStream } = await import("./transport")
-      const run = async (healthResetMs: number): Promise<number> => {
-        const controllers: ReadableStreamDefaultController<Uint8Array>[] = []
-        let calls = 0
-        runtimeFetch.mockReset()
-        runtimeFetch.mockImplementation(async (path: string) => {
-          if (path !== "/api/pi/events") throw new Error("unexpected probe")
-          calls += 1
-          return new Response(new ReadableStream({
-            start(controller) {
-              controllers.push(controller)
-            },
-          }))
-        })
-        delays.length = 0
-        const encoder = new TextEncoder()
-        const handle = createPiEventStream({ onEvent: () => {} }, {
-          sessionId: "session-1",
-          heartbeatTimeoutMs: 25,
-          healthResetMs,
-        })
-        // Attempt 1: activity makes the connection healthy, then silence
-        // kills it at the heartbeat timeout.
-        await flush()
-        controllers[0]?.enqueue(encoder.encode(`data: ${JSON.stringify(event(8))}\n\n`))
-        await new Promise((resolve) => originalSetTimeout(resolve, 45))
-        await flush()
-        // Wait for the scheduled reconnect to establish attempt 2.
-        expect(await waitFor(() => calls >= 2)).toBe(true)
-        await flush()
-        // Attempt 2: same cadence. The backoff scheduled for this failure
-        // reveals whether the failure count was still elevated.
-        controllers[1]?.enqueue(encoder.encode(`data: ${JSON.stringify(event(9))}\n\n`))
-        await new Promise((resolve) => originalSetTimeout(resolve, 45))
-        await flush()
-        handle.dispose()
-        // Reconnect backoffs only: excludes heartbeat (25), the sustained-
-        // health window, and the 10s setup deadline.
-        const backoffs = delays.filter((delay) => delay >= 200 && delay < 2_000)
-        expect(backoffs.length).toBeGreaterThanOrEqual(2)
-        return backoffs[1]
-      }
+  for (const [situation, status] of [['the same daemon', 200], ['a daemon that cannot be checked', 503]] as const) {
+    test(`is not made up when the next connection reaches ${situation}`, async () => {
+      const { seen, resubscribe } = await watch();
+      server.healthStatus = status;
+      await resubscribe();
+      await resubscribe();
+      expect(seen.epochs).toEqual([]);
+      expect(last().query).toMatchObject({ streamEpoch: 'epoch-a', fromSequence: '7' });
+    });
+  }
 
-      const withoutReset = await run(60_000)
-      const withReset = await run(10)
-      // Without sustained health the second failure backs off at 2x base
-      // (250 * 2^1, +jitter < 100). With the sustained-health window having
-      // elapsed, the count was reset and the backoff stays at base.
-      expect(withoutReset).toBeGreaterThanOrEqual(500)
-      expect(withoutReset).toBeLessThan(600)
-      expect(withReset).toBeGreaterThanOrEqual(250)
-      expect(withReset).toBeLessThan(350)
-    } finally {
-      globalThis.setTimeout = originalSetTimeout
-    }
-  })
+  // Its first frame is often its only one, and lands while the check still runs.
+  for (const [situation, status, probes] of [
+    ['confirms the restart', 200, 1],
+    ['fails, by a check of its own', 503, 2],
+  ] as const) {
+    test(`has a frame that arrived during the check delivered when the check ${situation}`, async () => {
+      const { seen, send, resubscribe } = await watch();
+      server.heldProbes = [];
+      server.epoch = 'epoch-b';
+      await resubscribe();
+      await send(restarted(1));
+      expect(seen.events).toEqual([]);
+      server.healthStatus = status;
+      await releaseProbe(0);
+      server.healthStatus = 200;
+      if (probes === 2) await releaseProbe(1);
+      expect(server.probes).toBe(probes);
+      expect(seen).toMatchObject({ events: [1], epochs: ['epoch-b'] });
+    });
+  }
 
-  test("a status-less native EventSource error probes health instead of inventing a 401", async () => {
-    const originalEventSource = (globalThis as { EventSource?: unknown }).EventSource
-    const sources: Array<{ onerror?: () => void; close: () => void }> = []
-    class FakeEventSource {
-      onerror?: () => void
-      onopen?: () => void
-      onmessage?: (event: { data?: string }) => void
-      constructor(_url: string) {
-        void _url
-        sources.push(this)
-      }
-      addEventListener() {}
-      removeEventListener() {}
-      close() {}
-    }
-    Object.defineProperty(globalThis, "EventSource", { configurable: true, value: FakeEventSource })
-    capacitor = true
-    refreshRuntimeUrlAuthToken.mockResolvedValue(undefined)
+  test('is still noticed when a check for an earlier connection was in the way', async () => {
+    const { seen, resubscribe } = await watch();
+    server.heldProbes = [];
+    server.epoch = 'epoch-b';
+    await resubscribe();
+    await resubscribe();
+    expect(server.probes).toBe(1);
+    await releaseProbe(0);
+    expect(seen.epochs).toEqual([]);
+    expect(server.probes).toBe(2);
+    await releaseProbe(1);
+    expect(seen.epochs).toEqual(['epoch-b']);
+  });
+});
 
-    let healthStatus = 503
-    runtimeFetch.mockImplementation(async (path: string) => {
-      if (path !== "/api/pi/runtime") throw new Error("unexpected stream call")
-      return new Response(JSON.stringify({ error: { code: healthStatus === 401 ? "DAEMON_AUTH_FAILED" : "DAEMON_UNAVAILABLE" } }), {
-        status: healthStatus,
-        headers: { "content-type": "application/json" },
-      })
-    })
-
-    try {
-      const { createPiEventStream } = await import("./transport")
-
-      // Transient probe result: the status-less error must NOT become a 401.
-      const transientDisconnects: string[] = []
-      const transientAuth: string[] = []
-      const transient = createPiEventStream({
-        onEvent: () => {},
-        onDisconnect: (reason) => transientDisconnects.push(reason),
-        onAuthRequired: () => transientAuth.push("auth"),
-      }, { sessionId: "session-1", reconnectDelayMs: 0 })
-      await flush()
-      expect(sources.length).toBeGreaterThanOrEqual(1)
-      sources[sources.length - 1]?.onerror?.()
-      await flush()
-      expect(transientDisconnects).toEqual(["sse-error"])
-      expect(transientAuth).toEqual([])
-      transient.dispose()
-
-      // Authoritative 401 probe result: the existing auth flow is notified
-      // and the retry loop stops.
-      healthStatus = 401
-      const authDisconnects: string[] = []
-      const authRequired: string[] = []
-      const authorized = createPiEventStream({
-        onEvent: () => {},
-        onDisconnect: (reason) => authDisconnects.push(reason),
-        onAuthRequired: () => authRequired.push("auth"),
-      }, { sessionId: "session-1", reconnectDelayMs: 0 })
-      await flush()
-      sources[sources.length - 1]?.onerror?.()
-      await flush()
-      expect(authDisconnects).toEqual(["sse-auth-probe"])
-      expect(authRequired).toEqual(["auth"])
-      authorized.dispose()
-    } finally {
-      capacitor = false
-      Object.defineProperty(globalThis, "EventSource", {
-        configurable: true,
-        value: originalEventSource,
-      })
-    }
-  })
-})
-
-describe("createPiEventStream merged daemon streams", () => {
-  beforeEach(() => {
-    runtimeKey = "runtime-a"
-    capacitor = false
-    streamUrls.length = 0
-    runtimeFetch.mockReset()
-    refreshRuntimeUrlAuthToken.mockReset()
-    openRuntimeWebSocket.mockReset()
-  })
-
-  const projectFrame = (sequence: number, epoch: string, cursor: string) => ({
-    ...event(sequence),
-    sessionId: "session-box",
-    streamEpoch: epoch,
-    stream: "box-stream-id-01",
-    cursor,
-  })
-  const moved = { protocolVersion: 1, kind: "event", name: "session.moved", sequence: 0, sessionId: "session-1", directory: "/workspace", payload: {} }
-
-  test("delivers project daemon frames without touching the main cursor and resumes with the newest cursor", async () => {
-    const encoder = new TextEncoder()
-    const controllers: ReadableStreamDefaultController<Uint8Array>[] = []
-    runtimeFetch.mockImplementation(async (_path: string, init?: RequestInit) => new Response(new ReadableStream({
-      start(controller) {
-        controllers.push(controller)
-        init?.signal?.addEventListener("abort", () => controller.close(), { once: true })
-      },
-    })))
-    const received: string[] = []
-    const epochChanges: string[] = []
-    const { createPiEventStream } = await import("./transport")
-    const handle = createPiEventStream({
-      onEvent: (frame) => received.push(`${frame.name}:${frame.sequence}`),
-      onEpochChange: (epoch) => epochChanges.push(epoch),
-    }, { fromSequence: 7, streamEpoch: "epoch-main", cursor: "cursor-0", reconnectDelayMs: 0 })
-
-    await flush()
-    expect(streamUrls[0]?.query.cursor).toBe("cursor-0")
-    const main = { ...event(8), streamEpoch: "epoch-main" }
-    for (const frame of [main, projectFrame(500, "epoch-box", "cursor-1"), moved, projectFrame(501, "epoch-box", "cursor-2")]) {
-      controllers[0]?.enqueue(encoder.encode(`data: ${JSON.stringify(frame)}\n\n`))
-    }
-    await flush()
-    expect(received).toEqual(["session.snapshot:8", "session.snapshot:500", "session.moved:0", "session.snapshot:501"])
-    // A project daemon's epoch is not a main daemon restart.
-    expect(epochChanges).toEqual([])
-    expect(runtimeFetch.mock.calls.length).toBe(1)
-
-    handle.reconnect()
-    await flush()
-    await flush()
-    const resumed = streamUrls.at(-1)?.query
-    expect(resumed?.fromSequence).toBe("8")
-    expect(resumed?.streamEpoch).toBe("epoch-main")
-    expect(resumed?.cursor).toBe("cursor-2")
-    handle.dispose()
-  })
-
-  test("sends no cursor before one is known", async () => {
-    runtimeFetch.mockResolvedValueOnce(new Response(new ReadableStream({ start() {} })))
-    const { createPiEventStream } = await import("./transport")
-    const handle = createPiEventStream({ onEvent: () => {} }, { fromSequence: 7, streamEpoch: "epoch-main" })
-    await flush()
-    expect("cursor" in (streamUrls[0]?.query ?? {})).toBe(false)
-    handle.dispose()
-  })
-})
+test('events of a sandboxed project\'s own daemon move only their own cursor', async () => {
+  const { seen, send, resubscribe } = await watch({ cursor: 'cursor-0' });
+  expect(last().query.cursor).toBe('cursor-0');
+  const project = (sequence: number, cursor: string) => event(sequence, { sessionId: 'box', streamEpoch: 'epoch-box', stream: 'box-stream', cursor });
+  await send(
+    event(8, { streamEpoch: 'epoch-a' }), project(500, 'cursor-1'), event(0, { name: 'session.moved' }), project(501, 'cursor-2'),
+  );
+  expect(seen).toMatchObject({ events: [8, 500, 0, 501], epochs: [], disconnects: [] });
+  expect(server.probes).toBe(0);
+  await resubscribe();
+  expect(last().query).toMatchObject({ fromSequence: '8', streamEpoch: 'epoch-a', cursor: 'cursor-2' });
+});
