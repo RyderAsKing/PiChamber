@@ -104,8 +104,16 @@ For type-only shared contracts, validate compile-time consumers. Add runtime ser
 
 ## Test Design
 
-- Prefer observable contracts, state transitions, failure handling, rollback, and operation counts.
-- Test private helpers through public/module behavior when that captures the risk clearly.
+Each behavior is proven once, by the smallest test that would fail if it broke.
+
+- Extend before adding. A bug fix or review finding becomes a row or assertion in the nearest existing case; write a new case when none can express it. A new test file belongs to a new module.
+- Test at the module's public entry, where users or other modules meet it. Lower layers get their own cases only for logic the entry cannot reach cheaply, such as parsers and edge-heavy pure functions.
+- Variants are table rows (`it.each`): settings, error codes, platforms, malformed inputs.
+- Give each external system one stateful fake per test file, or a plain shared module when several files need it. The fake behaves like the real system; a case states only its situation and checks the result. `packages/web/server/lib/tailscale/tailscale.test.js` is the example.
+- Assert what is left behind: state, response, files, commands that changed something. Prefer observable contracts, failure handling, rollback, and operation counts.
+- Leave to other tools: types to type-check, class names and copy to screenshots, source text to review. When a feature is removed, its tests go with it; stored data that still needs converting keeps one migration case.
+- A test file longer than its source is a prompt to rework it before adding to it.
+- Before deleting or rewriting tests, run `bun run test:gaps <source files> <test files>` on the old and new versions. The new version must catch every break that matters from the old one. A case listed as catching nothing extra is a candidate to read, since races and security rules are hard to break with one-line changes.
 - Assert internal map shape, helper calls, or call order only when that structure/order is itself a contract.
 - Keep refactor tests resilient to equivalent internal implementations.
 - For behavior-preserving refactors, establish the current behavior before changing structure.
@@ -126,5 +134,5 @@ For type-only shared contracts, validate compile-time consumers. Add runtime ser
 | Adding a helper used once | Keep direct code until reuse or composability is real |
 | Swallowing an error for smoother UX | Preserve the failure signal and handle presentation separately |
 | Updating a bridge without all runtimes | Load the runtime/API skill and make parity explicit |
-| Running only broad checks | Add focused tests that exercise the changed behavior |
+| Running only broad checks | Run the focused tests that exercise the changed behavior |
 | Running only focused checks after a shared-contract change | Add workspace-wide validation |

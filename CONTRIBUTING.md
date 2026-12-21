@@ -150,11 +150,13 @@ Useful focused commands include:
 bun run --cwd packages/web test -- bin/cli.test.js
 bun run --cwd packages/electron test:architecture
 bun run --cwd packages/electron test:updater
+bun run test:gaps <source files> <test files>
 bun run docs:validate
 bun run dead-code
 ```
 
-`dead-code` is non-blocking. Read its report when you add, delete, rename, or
+`test:gaps` breaks the source on purpose and lists what the tests miss and which
+cases overlap. `dead-code` is non-blocking. Read its report when you add, delete, rename, or
 change exports. `bun run doctor` checks the React source tree for common issues.
 
 Before a release, `bun run release:prepare` runs runtime smoke first, then the build, type-check, and lint

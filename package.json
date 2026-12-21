@@ -42,6 +42,7 @@
     "test:web": "bun run --cwd packages/web test",
     "test:runtime": "bun run --cwd packages/web test:runtime",
     "test:ui": "bun run --cwd packages/ui test",
+    "test:gaps": "node scripts/test-gaps.mjs",
     "test:nix": "node --test ./scripts/update-nix-sources.test.mjs",
     "test:electron": "bun run --cwd packages/electron test:architecture && bun run --cwd packages/electron test:updater",
     "clean": "rm -rf dist packages/*/dist packages/electron/dist-bundle packages/electron/resources/web-dist",
