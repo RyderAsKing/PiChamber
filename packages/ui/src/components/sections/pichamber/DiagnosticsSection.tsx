@@ -16,13 +16,13 @@ import { WorkingMark } from '@/components/ui/WorkingMark';
 import { copyTextToClipboard } from '@/lib/clipboard';
 import { cn } from '@/lib/utils';
 import {
+  describeSandbox,
+  describeTool,
   fetchServerDiagnostics,
   formatDiagnosticsReport,
   formatGitConfigResult,
   formatPathExtSummary,
-  formatSandboxStatus,
-  formatToolResult,
-  type DiagnosticToolResult,
+  type DiagnosticTone,
   type ServerDiagnostics,
 } from './diagnosticsReport';
 
@@ -33,7 +33,7 @@ function ValueCell({
   tone = 'muted',
 }: {
   children: React.ReactNode;
-  tone?: 'muted' | 'warning' | 'error';
+  tone?: DiagnosticTone;
 }) {
   return (
     <span
@@ -48,12 +48,6 @@ function ValueCell({
     </span>
   );
 }
-
-const toolTone = (result: DiagnosticToolResult): 'muted' | 'warning' | 'error' => {
-  if (result.status === 'ok') return 'muted';
-  if (result.status === 'missing') return 'warning';
-  return 'error';
-};
 
 export interface DiagnosticsSectionProps {
   hasSeparateServer: boolean;
@@ -102,6 +96,8 @@ export const DiagnosticsSection: React.FC<DiagnosticsSectionProps> = ({
     }
   };
 
+  const sandbox = data ? describeSandbox(data.daemons.sandbox) : null;
+
   return (
     <SettingsSection
       title="Diagnostics"
@@ -142,7 +138,7 @@ export const DiagnosticsSection: React.FC<DiagnosticsSectionProps> = ({
         <p className={SETTINGS_HELPER_CLASS}>{'Running diagnostics…'}</p>
       ) : null}
 
-      {data ? (
+      {data && sandbox ? (
         <div className="space-y-5">
           {hasSeparateServer ? (
             <SettingsControlGroup title="Client">
@@ -185,29 +181,24 @@ export const DiagnosticsSection: React.FC<DiagnosticsSectionProps> = ({
               <SettingsListRow
                 title="Sandbox"
                 stackTrailing
-                trailing={(
-                  <ValueCell tone={data.daemons.sandbox.status === 'available' && data.daemons.sandbox.limitsAccepted !== false ? 'muted' : 'warning'}>
-                    {formatSandboxStatus(data.daemons.sandbox)}
-                  </ValueCell>
-                )}
+                trailing={<ValueCell tone={sandbox.tone}>{sandbox.text}</ValueCell>}
               />
             </SettingsList>
           </SettingsControlGroup>
 
           <SettingsControlGroup title="Tools">
             <SettingsList>
-              {(['git', 'npm', 'gh', 'nono'] as const).map((tool) => (
-                <SettingsListRow
-                  key={tool}
-                  mono
-                  title={tool}
-                  trailing={(
-                    <ValueCell tone={toolTone(data.tools[tool])}>
-                      {formatToolResult(data.tools[tool])}
-                    </ValueCell>
-                  )}
-                />
-              ))}
+              {(['git', 'npm', 'gh', 'nono'] as const).map((tool) => {
+                const { text, tone } = describeTool(tool, data.tools[tool]);
+                return (
+                  <SettingsListRow
+                    key={tool}
+                    mono
+                    title={tool}
+                    trailing={<ValueCell tone={tone}>{text}</ValueCell>}
+                  />
+                );
+              })}
             </SettingsList>
           </SettingsControlGroup>
 

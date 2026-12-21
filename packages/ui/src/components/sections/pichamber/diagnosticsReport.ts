@@ -63,7 +63,7 @@ export async function fetchServerDiagnostics(signal?: AbortSignal): Promise<Serv
   return (await response.json()) as ServerDiagnostics;
 }
 
-export function formatToolResult(result: DiagnosticToolResult): string {
+function formatToolResult(result: DiagnosticToolResult): string {
   if (result.status === 'ok') return result.version;
   if (result.status === 'missing') return 'not found';
   return `error (${result.code})`;
@@ -83,11 +83,43 @@ export function formatPathExtSummary(pathExt: NonNullable<ServerDiagnostics['win
   return present.length > 0 ? `${present.join(', ')} present` : 'missing standard entries';
 }
 
-export function formatSandboxStatus(sandbox: ServerDiagnostics['daemons']['sandbox']): string {
+function formatSandboxStatus(sandbox: ServerDiagnostics['daemons']['sandbox']): string {
   if (sandbox.status === 'available' && sandbox.limitsAccepted === false) {
     return 'launcher available (limits not accepted)';
   }
   return `${sandbox.status}${sandbox.reason ? ` (${sandbox.reason})` : ''}`;
+}
+
+export type DiagnosticTone = 'muted' | 'warning' | 'error';
+
+/** PiChamber works without these, so a missing one is not a problem. */
+const OPTIONAL_TOOLS: ReadonlySet<keyof ServerDiagnostics['tools']> = new Set(['gh', 'nono']);
+
+/** How a tool reads in Settings; the copied report keeps the plain result. */
+export function describeTool(
+  tool: keyof ServerDiagnostics['tools'],
+  result: DiagnosticToolResult,
+): { text: string; tone: DiagnosticTone } {
+  if (result.status === 'missing' && OPTIONAL_TOOLS.has(tool)) {
+    return { text: 'not found (optional)', tone: 'muted' };
+  }
+  const tone = result.status === 'ok' ? 'muted' : result.status === 'missing' ? 'warning' : 'error';
+  return { text: formatToolResult(result), tone };
+}
+
+/** How the sandbox reads in Settings; the copied report keeps the reason code. */
+export function describeSandbox(
+  sandbox: ServerDiagnostics['daemons']['sandbox'],
+): { text: string; tone: DiagnosticTone } {
+  // Sandboxing is opt-in: a host that cannot or does not use it is fine.
+  if (sandbox.status === 'unavailable' && sandbox.reason === 'UNSUPPORTED_PLATFORM') {
+    return { text: 'not supported on this platform', tone: 'muted' };
+  }
+  if (sandbox.status === 'unavailable' && sandbox.reason === 'NOT_INSTALLED') {
+    return { text: 'not set up (optional)', tone: 'muted' };
+  }
+  const ready = sandbox.status === 'available' && sandbox.limitsAccepted !== false;
+  return { text: formatSandboxStatus(sandbox), tone: ready ? 'muted' : 'warning' };
 }
 
 export function formatDiagnosticsReport(

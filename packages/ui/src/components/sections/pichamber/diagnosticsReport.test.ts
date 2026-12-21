@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 
-import { formatDiagnosticsReport, type ServerDiagnostics } from './diagnosticsReport';
+import { describeSandbox, describeTool, formatDiagnosticsReport, type ServerDiagnostics } from './diagnosticsReport';
 
 const baseDiagnostics = (overrides: Partial<ServerDiagnostics> = {}): ServerDiagnostics => ({
   generatedAt: '2026-12-20T17:00:00.000Z',
@@ -78,5 +78,24 @@ describe('formatDiagnosticsReport', () => {
 
     expect(report).toContain('- Sandbox: launcher available (limits not accepted)');
     expect(report).not.toContain('- Sandbox: available\n');
+  });
+});
+
+describe('diagnostics tone', () => {
+  test('a missing optional tool is calm, a missing required or broken one is not', () => {
+    expect(describeTool('nono', { status: 'missing' })).toEqual({ text: 'not found (optional)', tone: 'muted' });
+    expect(describeTool('gh', { status: 'missing' }).tone).toBe('muted');
+    expect(describeTool('git', { status: 'missing' })).toEqual({ text: 'not found', tone: 'warning' });
+    expect(describeTool('gh', { status: 'error', code: 'TIMEOUT' }).tone).toBe('error');
+  });
+
+  test('an unused sandbox is calm, one that cannot run or needs a decision warns', () => {
+    expect(describeSandbox({ status: 'unavailable', reason: 'UNSUPPORTED_PLATFORM' }))
+      .toEqual({ text: 'not supported on this platform', tone: 'muted' });
+    expect(describeSandbox({ status: 'unavailable', reason: 'NOT_INSTALLED' }).tone).toBe('muted');
+    expect(describeSandbox({ status: 'unavailable', reason: 'NO_LANDLOCK' }))
+      .toEqual({ text: 'unavailable (NO_LANDLOCK)', tone: 'warning' });
+    expect(describeSandbox({ status: 'available', limitsAccepted: false }).tone).toBe('warning');
+    expect(describeSandbox({ status: 'available' }).tone).toBe('muted');
   });
 });

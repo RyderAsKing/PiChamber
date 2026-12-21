@@ -3,14 +3,17 @@ import { execFile } from 'node:child_process';
 import { getPackageManagerProbeSpawn } from '../package-manager.js';
 import { NONO_PROBE_ENV } from '../pi/sandbox/nono-launcher.js';
 import { findExecutableOnPath } from '../tunnels/executable-search.js';
-import { isSupportedBunVersion, isSupportedNodeVersion } from './runtime-requirements.js';
+import {
+  isSupportedBunVersion,
+  isSupportedNodeVersion,
+  MIN_BUN_VERSION_STRING,
+  MIN_NODE_VERSION_STRING,
+} from './runtime-requirements.js';
 
 export const PROBE_TIMEOUT_MS = 2_000;
 const KILL_ESCALATION_MS = 250;
 const TIMEOUT_SENTINEL = Symbol('diagnostics-timeout');
 
-const MIN_NODE_VERSION = '22.19.0';
-const MIN_BUN_VERSION = '1.4.0';
 const MAX_VERSION_LEN = 32;
 const SANDBOX_CODE_RE = /^[A-Z][A-Z0-9_]{1,63}$/;
 const VERSION_TOKEN_RE = /\b\d+\.\d+(?:\.\d+)?(?:-[0-9A-Za-z.-]+)?\b/;
@@ -232,7 +235,7 @@ const readRuntimeInfo = (host = globalThis, proc = process) => {
       kind: 'bun',
       version: rawVersion || 'unknown',
       supported: isSupportedBunVersion(rawVersion),
-      minimum: MIN_BUN_VERSION,
+      minimum: MIN_BUN_VERSION_STRING,
     };
   }
   const rawVersion = typeof proc?.version === 'string' ? proc.version.trim().replace(/^v/, '') : 'unknown';
@@ -240,7 +243,7 @@ const readRuntimeInfo = (host = globalThis, proc = process) => {
     kind: 'node',
     version: rawVersion || 'unknown',
     supported: isSupportedNodeVersion(rawVersion),
-    minimum: MIN_NODE_VERSION,
+    minimum: MIN_NODE_VERSION_STRING,
   };
 };
 
