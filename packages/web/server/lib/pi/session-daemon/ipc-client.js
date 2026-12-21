@@ -38,6 +38,9 @@ export const requestSessionDaemon = ({ endpoint, credential, command, payload, t
 
   timer = setTimeout(() => fail('DAEMON_UNAVAILABLE'), timeoutMs);
   socket.once('error', (error) => fail(error?.code === 'ECONNREFUSED' ? 'DAEMON_CONNECTION_REFUSED' : 'DAEMON_UNAVAILABLE'));
+  // The daemon hangs up without an answer when it refuses the credential or
+  // dies mid-request. Say so now rather than at the timeout.
+  socket.once('close', () => fail('DAEMON_UNAVAILABLE'));
   socket.on('connect', () => {
     socket.write(`${JSON.stringify({ kind: 'authenticate', credential })}\n`);
   });

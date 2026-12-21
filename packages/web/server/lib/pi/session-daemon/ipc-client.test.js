@@ -71,6 +71,12 @@ describe('session daemon IPC client framing', () => {
     })).rejects.toMatchObject({ code: 'DAEMON_RESPONSE_TOO_LARGE' });
   }, 20_000);
 
+  it('fails at once when the daemon hangs up without answering', async () => {
+    const endpoint = await startServer((socket) => socket.end());
+    await expect(requestSessionDaemon({ endpoint, credential, command: 'runtime.health' }))
+      .rejects.toMatchObject({ code: 'DAEMON_UNAVAILABLE' });
+  });
+
   it('parses complete frames before bounding the incomplete remainder', async () => {
     const endpoint = await startServer((socket, request) => {
       const response = JSON.stringify({
