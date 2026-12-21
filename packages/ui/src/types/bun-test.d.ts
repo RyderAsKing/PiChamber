@@ -3,7 +3,16 @@
 
 declare module "bun:test" {
   export function describe(name: string, fn: () => void): void;
-  export function test(name: string, fn: () => void | Promise<void>, timeout?: number): void;
+  type TestFn = (name: string, fn: () => void | Promise<void>, timeout?: number) => void;
+  export const test: TestFn & {
+    /** One test per row. A row that is a list is spread over the arguments. */
+    each<Row extends readonly unknown[] | [unknown]>(
+      rows: readonly Row[],
+    ): (name: string, fn: (...row: [...Row]) => void | Promise<void>, timeout?: number) => void;
+    each<Row>(
+      rows: readonly Row[],
+    ): (name: string, fn: (row: Row) => void | Promise<void>, timeout?: number) => void;
+  };
   export function expect(value: unknown): {
     toEqual(expected: unknown): void;
     toBe(expected: unknown): void;
@@ -34,6 +43,10 @@ declare module "bun:test" {
   export function beforeEach(fn: () => void | Promise<void>): void;
   export function afterEach(fn: () => void | Promise<void>): void;
   export function afterAll(fn: () => void | Promise<void>): void;
+  export function setSystemTime(now?: Date | number): void;
+  export function spyOn<T extends object, K extends keyof T>(target: T, method: K): {
+    mockImplementation(fn: T[K]): { mockRestore(): void };
+  };
   export function mock<T extends (...args: never[]) => unknown>(fn?: T): T;
   export namespace mock {
     function module(moduleName: string, factory: () => Record<string, unknown>): void;

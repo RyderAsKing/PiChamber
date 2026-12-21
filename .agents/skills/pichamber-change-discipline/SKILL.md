@@ -110,6 +110,7 @@ Each behavior is proven once, by the smallest test that would fail if it broke.
 - Test at the module's public entry, where users or other modules meet it. Lower layers get their own cases only for logic the entry cannot reach cheaply, such as parsers and edge-heavy pure functions.
 - Variants are table rows (`it.each`): settings, error codes, platforms, malformed inputs.
 - Give each external system one stateful fake per test file, or a plain shared module when several files need it. The fake behaves like the real system; a case states only its situation and checks the result. `packages/web/server/lib/tailscale/tailscale.test.js` is the example.
+- Mount UI components and hooks on the shared test page, `packages/ui/src/test-kit/page.tsx`: render the real component, press what a user presses, read what the page says. No hand-made DOM. When the page lacks something a test needs, add it there.
 - Assert what is left behind: state, response, files, commands that changed something. Prefer observable contracts, failure handling, rollback, and operation counts.
 - Never touch the real machine's PiChamber or Pi data. Web tests get a throwaway `PICHAMBER_DATA_DIR` from `packages/web/test/data-dir-setup.ts`; elsewhere, set the data folder and `HOME` to temporary ones before importing the module, since some modules read them on load.
 - Leave to other tools: types to type-check, class names and copy to screenshots, source text to review. When a feature is removed, its tests go with it; stored data that still needs converting keeps one migration case.

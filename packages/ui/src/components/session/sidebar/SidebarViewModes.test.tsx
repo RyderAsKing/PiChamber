@@ -1,373 +1,153 @@
-import { afterEach, describe, expect, test } from 'bun:test';
-import React from 'react';
-import { renderToStaticMarkup } from 'react-dom/server';
+import { afterEach, beforeEach, expect, setSystemTime, test } from 'bun:test';
+import { useContext, type ComponentProps } from 'react';
+import { mount } from '@/test-kit/page';
 import { TooltipProvider } from '@/components/ui/tooltip';
-import type { SidebarViewMode } from '@/lib/sidebarViewMode';
+import { getRuntimeKey } from '@/lib/runtime-switch';
+import { getPinnedSessionKey } from '@/stores/useSessionPinnedStore';
 import { SidebarProjectsList, type ProjectSection } from './SidebarProjectsList';
-import { getTimelineBoundaries } from './timelineBuckets';
-import type { SessionGroup, SessionNode } from './types';
 import { SessionShelfRowContext } from './sessionShelfRowContext';
 import type { ThreadsListItem } from './SidebarThreadsList';
-import { getDeferredSafeStorage } from '@/stores/utils/safeStorage';
+import { getTimelineBoundaries } from './timelineBuckets';
+import type { SessionGroup, SessionNode } from './types';
 
-// One dataset rendered through every sidebar view: switching the view changes
-// the arrangement only, and a folder or session that disappears from the data
-// disappears from every view without disturbing the rest.
+// One set of sessions shown through every sidebar view.
 
-const noop = () => undefined;
-const NOW = new Date(2026, 4, 14, 15, 0).getTime();
-const HOUR = 60 * 60 * 1000;
+type Props = ComponentProps<typeof SidebarProjectsList>;
 
-const makeNode = (id: string, directory: string, updated: number): SessionNode => ({
-  session: { id, title: `Title ${id}`, directory, time: { created: updated, updated } },
-  children: [],
+const HOUR = 3_600_000;
+const NOW = new Date(2026, 9, 16, 14, 0).getTime(); // a Friday
+beforeEach(() => { setSystemTime(NOW); });
+afterEach(() => { setSystemTime(); localStorage.clear(); });
+
+const session = (id: string, hoursAgo: number, archived?: number) => ({
+  session: { id, title: id, directory: '/work', time: { created: 1, updated: NOW - hoursAgo * HOUR, archived } }, children: [],
 } as unknown as SessionNode);
 
-const makeSection = (id: string, label: string, nodes: SessionNode[]): ProjectSection => ({
-  project: { id, label, normalizedPath: `/work/${id}` },
-  groups: [{
-    id: `${id}-root`,
-    label: 'main',
-    branch: 'main',
-    description: null,
-    isMain: true,
-    directory: `/work/${id}`,
-    sessions: nodes,
-  } as SessionGroup],
+const folder = (label: string, sessions: SessionNode[]): ProjectSection => ({
+  project: { id: label, label, normalizedPath: `/work/${label}` },
+  groups: [{ id: 'main', label: 'main', isMain: true, directory: '/work', sessions } as unknown as SessionGroup],
 });
 
-const alpha = makeSection('alpha', 'Alpha', [
-  makeNode('alpha-today', '/work/alpha', NOW - HOUR),
-  makeNode('alpha-old', '/work/alpha', NOW - 90 * 24 * HOUR),
-]);
-const beta = makeSection('beta', 'Beta', [
-  makeNode('beta-yesterday', '/work/beta', NOW - 24 * HOUR),
-]);
-const home = makeSection('__home__', 'No folder', [
-  makeNode('home-today', '~', NOW - 2 * HOUR),
-]);
+const alpha = folder('Alpha', [session('alpha-now', 1), session('alpha-old', 24 * 90)]);
+const beta = folder('Beta', [session('beta-yesterday', 24)]);
+const home = folder('No folder', [session('home-now', 2)]);
+const everything = ['alpha-now', 'home-now', 'beta-yesterday', 'alpha-old'];
+const archived: ThreadsListItem[] = Array.from({ length: 12 }, (_, index) => ({
+  node: session(`archived-${index}`, index, NOW), project: alpha.project, projectLabel: 'Alpha', isPinned: false, timestamp: NOW, globalSession: false,
+}));
 
-type RenderOptions = {
-  viewMode?: SidebarViewMode;
-  sections: ProjectSection[];
-  selected?: ProjectSection | null;
-  homeSection?: ProjectSection | null;
-  collapsed?: string[];
-  searching?: boolean;
-  archivedShelfItems?: ThreadsListItem[];
-  alwaysShowActions?: boolean;
-  hideDirectoryControls?: boolean;
-};
+/** A row as the real one sees it: which shelf its menu acts on. */
+const TreeRow = ({ id }: { id: string }) => <i data-shelf={useContext(SessionShelfRowContext)?.sectionById.get(id)}>{id}</i>;
 
-// A folder row as SessionNodeItem sees it: the shelf its menu acts on, read
-// from the same context the real row reads.
-const FolderRow: React.FC<{ id: string; projectId: string }> = ({ id, projectId }) => {
-  const shelfSection = React.useContext(SessionShelfRowContext)?.sectionById.get(id) ?? '';
-  return React.createElement('span', { 'data-session-id': id, 'data-project-id': projectId, 'data-row-shelf': shelfSection });
-};
+const nothing = () => {};
+const list = (props: Partial<Props>) => (
+  <TooltipProvider>
+    <SidebarProjectsList
+      sectionsForRender={[alpha, beta]} projectSections={props.sectionsForRender ?? [alpha, beta]} allFoldersOnlySection={home}
+      isAllFoldersView={props.viewMode !== 'folder'} timelineBoundaries={getTimelineBoundaries(NOW, 1)}
+      emptyState={<p>Empty</p>} searchEmptyState={<p>No match</p>}
+      renderSessionNode={(node, _depth, _directory, _project, _archived, meta) => (
+        <i title={`${meta?.projectLabel}${meta?.globalSession ? ', global' : ''}`}>{node.session.id}</i>
+      )}
+      renderGroupSessions={(group) => group.sessions.map((node) => <TreeRow key={node.session.id} id={node.session.id} />)}
+      getOrderedGroups={(_, groups) => groups} projectRepoStatus={new Map()} collapsedProjects={new Set()}
+      activeProjectId={null} homeDirectory="/home/tester" openSidebarMenuKey={null}
+      showOnlyMainWorkspace={false} hasSessionSearchQuery={false} hideDirectoryControls={false}
+      mobileVariant={false} alwaysShowActions={false} isInlineEditing={false}
+      setGroupOrderByProject={nothing} toggleProject={nothing} setActiveProjectIdOnly={nothing} setActiveMainTab={nothing}
+      setSessionSwitcherOpen={nothing} openNewSessionDraft={nothing} openProjectEditDialog={nothing} removeProject={nothing}
+      reorderProjects={nothing} setOpenSidebarMenuKey={nothing} onOpenDirectoryDialog={nothing}
+      {...props}
+    />
+  </TooltipProvider>
+);
+/** What the sidebar says, top to bottom. */
+const show = async (props: Partial<Props>) => (await mount(list(props))).lines();
 
-const render = ({ viewMode, sections, selected = null, homeSection = home, collapsed = [], searching = false, archivedShelfItems, alwaysShowActions = false, hideDirectoryControls = false }: RenderOptions): string => {
-  const workspace = viewMode === undefined || viewMode === 'workspace';
-  return renderToStaticMarkup(
-    React.createElement(TooltipProvider, null, React.createElement(SidebarProjectsList, {
-      viewMode,
-      timelineBoundaries: getTimelineBoundaries(NOW, 1),
-      // Mirrors SessionSidebar: workspace scopes to the selected folder (or the
-      // mixed list when none is selected); the other views see every folder.
-      sectionsForRender: workspace && selected ? [selected] : sections,
-      allFoldersOnlySection: workspace && selected ? null : homeSection,
-      isAllFoldersView: workspace ? selected === null : viewMode === 'timeline',
-      projectSections: sections,
-      activeProjectId: selected?.project.id ?? null,
-      showOnlyMainWorkspace: false,
-      hasSessionSearchQuery: searching,
-      archivedShelfItems,
-      emptyState: React.createElement('div', { 'data-testid': 'empty' }),
-      searchEmptyState: React.createElement('div', { 'data-testid': 'search-empty' }),
-      renderSessionNode: (node, _depth, _directory, projectId, _archived, secondaryMeta) =>
-        React.createElement('span', {
-          'data-session-id': node.session.id,
-          'data-project-id': projectId ?? '',
-          'data-folder-label': secondaryMeta?.showFolderLabel ? secondaryMeta.projectLabel ?? '' : '',
-        }),
-      renderGroupSessions: (group, groupKey, projectId) =>
-        React.createElement('div', { 'data-group-key': groupKey },
-          group.sessions.map((node) => React.createElement(FolderRow, {
-            key: node.session.id,
-            id: node.session.id,
-            projectId: projectId ?? '',
-          }))),
-      getOrderedGroups: (_projectId, groups) => groups,
-      setGroupOrderByProject: noop,
-      homeDirectory: '/home/tester',
-      collapsedProjects: new Set(collapsed),
-      hideDirectoryControls,
-      projectRepoStatus: new Map(),
-      mobileVariant: false,
-      alwaysShowActions,
-      toggleProject: noop,
-      setActiveProjectIdOnly: noop,
-      setActiveMainTab: noop,
-      setSessionSwitcherOpen: noop,
-      openNewSessionDraft: noop,
-      openProjectEditDialog: noop,
-      removeProject: noop,
-      reorderProjects: noop,
-      openSidebarMenuKey: null,
-      setOpenSidebarMenuKey: noop,
-      isInlineEditing: false,
-    })),
-  );
-};
+const views = [undefined, 'threads', 'folder', 'timeline'] as const;
+const tree = ['A', 'Alpha', 'alpha-now', 'alpha-old', 'B', 'Beta', 'beta-yesterday', 'No folder', 'home-now', 'Add folder'];
+const shelf = ['Archived', '12'];
+const byDay = ['Today', 'alpha-now', 'home-now', 'Yesterday', 'beta-yesterday', 'Older', 'alpha-old'];
+const nothingAt = { sectionsForRender: [], allFoldersOnlySection: null };
 
-const sessionIds = (markup: string): string[] =>
-  [...markup.matchAll(/data-session-id="([^"]+)"/g)].map((match) => match[1]!);
-
-const projectOf = (markup: string, sessionId: string): string | undefined =>
-  new RegExp(`data-session-id="${sessionId}" data-project-id="([^"]*)"`).exec(markup)?.[1];
-
-describe('sidebar view modes over one dataset', () => {
-  test('every view shows the same sessions and switching back restores the first view', () => {
-    const sections = [alpha, beta];
-    const workspace = render({ viewMode: 'workspace', sections });
-    const folder = render({ viewMode: 'folder', sections });
-    const timeline = render({ viewMode: 'timeline', sections });
-    const threads = render({ viewMode: 'threads', sections });
-
-    const expected = ['alpha-old', 'alpha-today', 'beta-yesterday', 'home-today'];
-    expect([...sessionIds(threads)].sort()).toEqual(expected);
-    expect([...sessionIds(workspace)].sort()).toEqual(expected);
-    expect([...sessionIds(folder)].sort()).toEqual(expected);
-    expect([...sessionIds(timeline)].sort()).toEqual(expected);
-
-    expect(render({ viewMode: 'workspace', sections })).toBe(workspace);
-    expect(render({ sections })).toBe(workspace);
-  });
-
-  test('workspace keeps scoping to the selected folder while the other views show all folders', () => {
-    const sections = [alpha, beta];
-    expect(sessionIds(render({ viewMode: 'workspace', sections, selected: beta }))).toEqual(['beta-yesterday']);
-    expect(sessionIds(render({ viewMode: 'folder', sections, selected: beta }))).toHaveLength(4);
-    expect(sessionIds(render({ viewMode: 'timeline', sections, selected: beta }))).toHaveLength(4);
-  });
-
-  test('by folder gives the No folder header the New session action of a folder header', () => {
-    const markup = render({ viewMode: 'folder', sections: [alpha] });
-    const homeMarkup = markup.slice(markup.indexOf('No folder'), markup.indexOf('Add folder'));
-    expect(homeMarkup).toContain('aria-label="New session"');
-
-    // Touch layouts have no hover, so the header keeps only its name and chevron.
-    const touch = render({ viewMode: 'folder', sections: [alpha], alwaysShowActions: true });
-    const touchHomeMarkup = touch.slice(touch.indexOf('No folder'), touch.indexOf('Add folder'));
-    expect(touchHomeMarkup).not.toContain('aria-label="New session"');
-  });
-
-  test('by folder nests each session under its own folder, in folder order', () => {
-    const markup = render({ viewMode: 'folder', sections: [beta, alpha] });
-    expect(markup.indexOf('Beta')).toBeLessThan(markup.indexOf('Alpha'));
-    expect(markup.indexOf('Alpha')).toBeLessThan(markup.indexOf('No folder'));
-    expect(markup).toContain('data-group-key="alpha:alpha-root"');
-    expect(markup).toContain('data-group-key="beta:beta-root"');
-    expect(projectOf(markup, 'alpha-today')).toBe('alpha');
-    expect(projectOf(markup, 'alpha-old')).toBe('alpha');
-    expect(projectOf(markup, 'beta-yesterday')).toBe('beta');
-    expect(projectOf(markup, 'home-today')).toBe('__home__');
-    // Sessions sit between their folder header and the next one.
-    expect(markup.indexOf('data-session-id="beta-yesterday"')).toBeLessThan(markup.indexOf('Alpha'));
-    expect(markup.indexOf('data-session-id="alpha-today"')).toBeGreaterThan(markup.indexOf('Alpha'));
-  });
-
-  test('timeline orders by recency across folders and keeps each folder label', () => {
-    const markup = render({ viewMode: 'timeline', sections: [alpha, beta] });
-
-    expect(sessionIds(markup)).toEqual(['alpha-today', 'home-today', 'beta-yesterday', 'alpha-old']);
-    expect([...markup.matchAll(/data-timeline-bucket="([^"]+)"/g)].map((match) => match[1]))
-      .toEqual(['today', 'yesterday', 'older']);
-    expect(markup).toContain('data-session-id="alpha-today" data-project-id="alpha" data-folder-label="Alpha"');
-    expect(markup).toContain('data-session-id="beta-yesterday" data-project-id="beta" data-folder-label="Beta"');
-  });
-
-  test('a closed folder leaves every view and takes only its own sessions', () => {
-    for (const viewMode of ['workspace', 'folder', 'timeline'] as const) {
-      const markup = render({ viewMode, sections: [alpha] });
-      expect([...sessionIds(markup)].sort()).toEqual(['alpha-old', 'alpha-today', 'home-today']);
-      expect(markup).not.toContain('Beta');
-    }
-  });
-
-  test('a deleted session leaves every view and an emptied folder stays listed by folder', () => {
-    const alphaAfterDelete = makeSection('alpha', 'Alpha', [alpha.groups[0]!.sessions[1]!]);
-    const betaEmptied = makeSection('beta', 'Beta', []);
-    const sections = [alphaAfterDelete, betaEmptied];
-
-    for (const viewMode of ['workspace', 'folder', 'timeline'] as const) {
-      expect([...sessionIds(render({ viewMode, sections }))].sort()).toEqual(['alpha-old', 'home-today']);
-    }
-    expect(render({ viewMode: 'folder', sections })).toContain('Beta');
-    expect([...render({ viewMode: 'timeline', sections }).matchAll(/data-timeline-bucket="([^"]+)"/g)].map((match) => match[1]))
-      .toEqual(['today', 'older']);
-  });
-
-  test('empty data renders the empty state in every view', () => {
-    for (const viewMode of ['workspace', 'folder', 'timeline'] as const) {
-      const markup = render({ viewMode, sections: [], homeSection: null });
-      expect(markup).toContain('data-testid="empty"');
-      expect(sessionIds(markup)).toEqual([]);
-    }
-  });
-
-  test('folders without sessions still list in the by-folder view and timeline shows the empty state', () => {
-    const sections = [makeSection('alpha', 'Alpha', []), makeSection('beta', 'Beta', [])];
-
-    const folder = render({ viewMode: 'folder', sections, homeSection: null });
-    expect(folder).toContain('Alpha');
-    expect(folder).toContain('Beta');
-
-    const timeline = render({ viewMode: 'timeline', sections, homeSection: null });
-    expect(timeline).toContain('data-testid="empty"');
-    expect(timeline).not.toContain('data-timeline-bucket');
-  });
-
-  test('collapsing a folder hides only that folder\'s sessions', () => {
-    const markup = render({ viewMode: 'folder', sections: [alpha, beta], collapsed: ['alpha'] });
-
-    expect(markup).toContain('Alpha');
-    expect([...sessionIds(markup)].sort()).toEqual(['beta-yesterday', 'home-today']);
-  });
+test.each<[string, Partial<Props>, unknown[]]>([
+  ['the same sessions', {}, [everything, everything, tree, byDay]],
+  ['archived sessions on a closed shelf at the end', { archivedShelfItems: archived },
+    [[...everything, ...shelf], ['Recent', ...everything, ...shelf], [...tree, ...shelf], byDay]],
+  ['only archived sessions', { ...nothingAt, archivedShelfItems: archived },
+    [['Empty', ...shelf], ['Recent', 'Nothing recent. Archived sessions are below.', ...shelf], ['Add folder', ...shelf], ['Empty']]],
+  ['a folder with no sessions', { sectionsForRender: [folder('Alpha', [])], allFoldersOnlySection: null },
+    [['Empty'], ['Empty'], ['A', 'Alpha', 'Add folder'], ['Empty']]],
+  ['no folders', nothingAt, views.map(() => ['Empty'])],
+  ['a search that matches', { hasSessionSearchQuery: true }, [everything, everything, tree, byDay]],
+  ['a search that matches only No folder', { sectionsForRender: [], hasSessionSearchQuery: true },
+    [['home-now'], ['home-now'], ['No folder', 'home-now', 'Add folder'], ['Today', 'home-now']]],
+  ['a search that matches nothing', { ...nothingAt, projectSections: [alpha], hasSessionSearchQuery: true }, views.map(() => ['No match'])],
+])('every view shows %s', async (_, props, expected) => {
+  const shown = [];
+  for (const viewMode of views) shown.push(await show({ viewMode, ...props }));
+  expect(shown).toEqual(expected);
 });
 
-describe('Threads and By folder shelves', () => {
-  const realNow = Date.now;
-  const setNow = (time: number) => {
-    Date.now = () => time;
-  };
-  afterEach(() => {
-    Date.now = realNow;
-  });
-
-  const shelfOf = (markup: string, sessionId: string): string | null => {
-    const at = markup.indexOf(`data-session-id="${sessionId}"`);
-    if (at < 0) return null;
-    const before = markup.slice(0, at);
-    const shelf = before.lastIndexOf('data-session-shelf="');
-    return shelf < 0 ? null : /data-session-shelf="([^"]+)"/.exec(before.slice(shelf))![1]!;
-  };
-
-  test('Threads has no Settled shelf: a long-idle session stays under Recent', () => {
-    setNow(NOW);
-    const markup = render({ viewMode: 'threads', sections: [alpha, beta] });
-    // alpha-old is 90 days idle and still listed, newest first.
-    expect(sessionIds(markup)).toEqual(['alpha-today', 'home-today', 'beta-yesterday', 'alpha-old']);
-    expect(markup).not.toContain('data-session-shelf="settled"');
-    expect(markup).not.toContain('Settled');
-    expect(markup).not.toContain('data-session-shelf="working"');
-    // With no other section beside it, the list needs no name.
-    expect(markup).not.toContain('>Recent</div>');
-  });
-
-  test('By folder keeps long-idle sessions in their folder and shows no Settled shelf', () => {
-    setNow(NOW);
-    const markup = render({ viewMode: 'folder', sections: [alpha, beta] });
-    expect([...sessionIds(markup)].sort()).toEqual(['alpha-old', 'alpha-today', 'beta-yesterday', 'home-today']);
-    expect(markup).toContain('data-group-key="alpha:alpha-root"');
-    expect(markup).not.toContain('data-session-shelf="settled"');
-    expect(shelfOf(markup, 'alpha-old')).toBeNull();
-  });
-
-  test('a By folder search keeps every match in its folder, and rows keep their shelf state for their menus', () => {
-    setNow(NOW);
-    const markup = render({ viewMode: 'folder', sections: [alpha, beta], searching: true });
-    expect([...sessionIds(markup)].sort()).toEqual(['alpha-old', 'alpha-today', 'beta-yesterday', 'home-today']);
-    expect(markup).not.toContain('data-session-shelf=');
-    expect(projectOf(markup, 'alpha-old')).toBe('alpha');
-    // The shelf layout steps aside, but rows still read their shelf section,
-    // so a match's menu offers Snooze (or Wake) as it would outside a search.
-    expect(markup).toContain('data-session-id="alpha-today" data-project-id="alpha" data-row-shelf="active"');
-  });
-
-  // Archived sessions only reach the sections during a search, or in Timeline
-  // (useSessionSidebarSections.test.tsx); every view then lists them in place.
-  const archived = { ...makeNode('alpha-archived', '/work/alpha', NOW - HOUR / 2) };
-  archived.session = { ...archived.session, time: { ...archived.session.time, archived: NOW - HOUR / 4 } } as SessionNode['session'];
-  const alphaWithArchived = makeSection('alpha', 'Alpha', [archived, ...alpha.groups[0]!.sessions]);
-
-  test('Threads lists an archived match in place, newest first', () => {
-    setNow(NOW);
-    const markup = render({ viewMode: 'threads', sections: [alphaWithArchived, beta] });
-    expect(sessionIds(markup)).toEqual(['alpha-archived', 'alpha-today', 'home-today', 'beta-yesterday', 'alpha-old']);
-  });
-
-  test('By folder lists an archived match in its folder', () => {
-    setNow(NOW);
-    const markup = render({ viewMode: 'folder', sections: [alphaWithArchived, beta] });
-    expect(projectOf(markup, 'alpha-archived')).toBe('alpha');
-  });
-
-  test('a Threads search that matches only No folder sessions lists them', () => {
-    setNow(NOW);
-    const markup = render({ viewMode: 'threads', sections: [], searching: true });
-    expect(sessionIds(markup)).toEqual(['home-today']);
-    expect(markup).not.toContain('data-testid="search-empty"');
-  });
-
-  test('Timeline lists archived sessions by recency', () => {
-    setNow(NOW);
-    const markup = render({ viewMode: 'timeline', sections: [alphaWithArchived, beta] });
-    expect(sessionIds(markup).slice(0, 2)).toEqual(['alpha-archived', 'alpha-today']);
-  });
+test('Workspace stays with the folder picked, and is what a missing view means', async () => {
+  const picked = { sectionsForRender: [beta], projectSections: [alpha, beta], allFoldersOnlySection: null, isAllFoldersView: false };
+  expect(await show(picked)).toEqual(['beta-yesterday']);
+  expect(await show({ ...picked, viewMode: 'workspace' })).toEqual(['beta-yesterday']);
+  expect(await show({ ...picked, allFoldersOnlySection: home })).not.toContain('home-now');
 });
 
-describe('Archived shelf', () => {
-  const EXPANDED_KEY = 'oc.sidebar.shelves.expanded';
-  afterEach(() => {
-    getDeferredSafeStorage().removeItem(EXPANDED_KEY);
-  });
+test('pinned sessions lead, and rows carry their folder', async () => {
+  const pinnedSessionIds = new Set([getPinnedSessionKey(getRuntimeKey(), '/work', 'alpha-old')!]);
+  expect((await show({ viewMode: 'timeline', pinnedSessionIds })).slice(0, 4)).toEqual(['Pinned', 'alpha-old', 'Today', 'alpha-now']);
+  const page = await mount(list({ viewMode: 'timeline', pinnedSessionIds }));
+  expect(page.select('i').map((row) => row.getAttribute('title'))).toEqual(['Alpha', 'Alpha', 'No folder, global', 'Beta']);
+});
 
-  const archivedItem = (id: string, archivedAt: number): ThreadsListItem => {
-    const node = makeNode(id, '/work/alpha', archivedAt - HOUR);
-    node.session = { ...node.session, time: { ...node.session.time, archived: archivedAt } } as SessionNode['session'];
-    return { node, project: alpha.project, projectLabel: 'Alpha', isPinned: false, timestamp: archivedAt, globalSession: false };
-  };
-  const archivedItems = Array.from({ length: 12 }, (_, index) => archivedItem(`archived-${index}`, NOW - index * HOUR));
+test('a long list draws thirty rows at a time', async () => {
+  const sectionsForRender = [folder('Alpha', Array.from({ length: 5000 }, (_, index) => session(`s${index}`, index / 1000)))];
+  const page = await mount(list({ viewMode: 'timeline', sectionsForRender, allFoldersOnlySection: null }));
+  expect(page.select('i')).toHaveLength(30);
+  await page.click('Show 4970 more sessions');
+  expect(page.select('i')).toHaveLength(60);
+  await page.click('Show fewer sessions');
+  expect(page.select('i')).toHaveLength(30);
+});
 
-  for (const viewMode of ['threads', 'folder', 'workspace'] as const) {
-    test(`${viewMode} ends with a collapsed Archived shelf that counts its sessions`, () => {
-      const markup = render({ viewMode, sections: [alpha, beta], archivedShelfItems: archivedItems });
-      expect(markup).toContain('data-session-shelf="archived"');
-      expect(markup).toContain('Archived');
-      expect(markup).toContain('>12<');
-      expect(sessionIds(markup).some((id) => id.startsWith('archived-'))).toBe(false);
-      // Nothing follows the shelf: it is the last section of the list.
-      expect(markup.indexOf('data-session-shelf="archived"')).toBeGreaterThan(markup.lastIndexOf('data-session-id="'));
-    });
+test('the Archived shelf opens a page at a time, and is remembered', async () => {
+  const page = await mount(list({ viewMode: 'threads', archivedShelfItems: archived }));
+  const count = () => page.lines().filter((line) => line.startsWith('archived-')).length;
+  await page.click('Archived');
+  expect([count(), page.has('Show 2 more')]).toEqual([10, true]);
+  await page.click('Show 2 more');
+  expect(count()).toBe(12);
+  expect(await show({ viewMode: 'folder', archivedShelfItems: archived })).toContain('archived-9');
+  await page.click('Archived');
+  expect(count()).toBe(0);
+});
+
+test('a folded folder draws none of its sessions until a search, and only open ones stick', async () => {
+  const collapsedProjects = new Set(['Alpha']);
+  const closed = await mount(list({ viewMode: 'folder', collapsedProjects, stickyFolderHeaders: true }));
+  expect(closed.lines()).toEqual(['A', 'Alpha', '2', ...tree.slice(4)]);
+  expect(closed.select('[data-sidebar-sticky-header]')).toHaveLength(1);
+  expect(await show({ viewMode: 'folder', collapsedProjects, hasSessionSearchQuery: true })).toEqual(tree);
+});
+
+test('rows in a folder know their shelf, also while searching', async () => {
+  for (const hasSessionSearchQuery of [false, true]) {
+    const page = await mount(list({ viewMode: 'folder', hasSessionSearchQuery }));
+    // The No folder row is drawn by the caller.
+    expect(page.select('i').map((row) => row.dataset.shelf)).toEqual(['active', 'active', 'active', undefined]);
   }
+});
 
-  test('an open Archived shelf shows its first page, newest first, then offers the rest', () => {
-    getDeferredSafeStorage().setItem(EXPANDED_KEY, JSON.stringify(['archived']));
-    const markup = render({ viewMode: 'threads', sections: [alpha, beta], archivedShelfItems: archivedItems });
-    const shown = sessionIds(markup).filter((id) => id.startsWith('archived-'));
-    expect(shown).toEqual(archivedItems.slice(0, 10).map((item) => item.node.session.id));
-    expect(markup).toContain('Show 2 more');
-  });
+test('folder headers offer their actions to a mouse; touch uses a long press', async () => {
+  const started: unknown[] = [];
+  const page = await mount(list({ viewMode: 'folder', openNewSessionDraft: (options) => started.push(options?.selectedProjectId) }));
+  for (const button of page.all('New session')) await page.click(button);
+  expect(started).toHaveLength(3);
+  expect(page.all('Folder menu')).toHaveLength(2);
 
-  test('Timeline and a search have no Archived shelf', () => {
-    expect(render({ viewMode: 'timeline', sections: [alpha, beta], archivedShelfItems: archivedItems }))
-      .not.toContain('data-session-shelf="archived"');
-    expect(render({ viewMode: 'workspace', sections: [alpha, beta], archivedShelfItems: archivedItems, searching: true }))
-      .not.toContain('data-session-shelf="archived"');
-  });
-
-  for (const viewMode of ['threads', 'folder', 'workspace'] as const) {
-    test(`${viewMode} with no folders and only archived sessions still offers the shelf`, () => {
-      const markup = render({ viewMode, sections: [], homeSection: null, archivedShelfItems: archivedItems });
-      expect(markup).toContain('data-session-shelf="archived"');
-    });
-  }
-
-  test('Threads whose every session is archived shows the shelf instead of the empty state', () => {
-    const emptied = makeSection('alpha', 'Alpha', []);
-    const markup = render({ viewMode: 'threads', sections: [emptied], homeSection: null, archivedShelfItems: archivedItems });
-    expect(markup).toContain('data-session-shelf="archived"');
-    expect(markup).not.toContain('data-testid="empty"');
-  });
+  await page.render(list({ viewMode: 'folder', alwaysShowActions: true, mobileVariant: true, hideDirectoryControls: true }));
+  expect(['New session', 'Folder menu', 'Add folder'].filter(page.has)).toEqual([]);
 });
