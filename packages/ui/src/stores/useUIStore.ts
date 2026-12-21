@@ -1758,12 +1758,15 @@ export const useUIStore = create<UIStore>()(
       {
         name: 'ui-store',
         storage: createDeferredSafeJSONStorage(),
-        version: 22,
+        version: 23,
         migrate: (persistedState, version) => {
           if (!persistedState || typeof persistedState !== 'object') {
             return persistedState;
           }
           const state = persistedState as Record<string, unknown>;
+
+          // v22 -> v23: migrate legacy scalar defaultProjectsDir into
+          // defaultProjectsDirByRuntime (handled below for all versions).
 
           // v21 -> v22: the Agents surface is the Sub-agents plugin's panel,
           // opened through the generic `extension-panel` mode.

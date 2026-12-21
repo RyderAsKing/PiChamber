@@ -16,8 +16,8 @@ import {
   hasTrailingPathSeparator,
   normalizeDirectoryPath,
   normalizeSeparators,
+  preserveRootSeparator,
   resolveInitialBrowseQuery,
-  trimTrailingSeparators,
 } from './directoryExplorerPaths';
 import {
   type BrowseEntry,
@@ -35,7 +35,7 @@ type Listing = {
 
 const readListing = async (displayDir: string, absoluteDir: string): Promise<Listing> => {
   try {
-    const result = await listLocalDirectory(absoluteDir);
+    const result = await listLocalDirectory(absoluteDir, { throwOnError: true });
     const entries = result
       .filter((entry) => entry.isDirectory)
       .map((entry) => ({ name: entry.name, path: normalizeSeparators(entry.path) }))
@@ -226,7 +226,7 @@ export function useDirectoryBrowser({
 
   const targetPath = React.useMemo(() => {
     if (!explorerRootDirectory) return '';
-    return trimTrailingSeparators(displayPathToAbsolutePath(query, explorerRootDirectory));
+    return preserveRootSeparator(displayPathToAbsolutePath(query, explorerRootDirectory));
   }, [explorerRootDirectory, query]);
 
   const normalizedTargetPath = normalizeDirectoryPath(targetPath);

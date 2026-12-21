@@ -60,7 +60,11 @@ import { useProjectsStore } from '@/stores/useProjectsStore';
 import { getProjectDisplayLabel } from '@/lib/projectDisplayLabel';
 import { getRuntimeKey, subscribeRuntimeEndpointChanged } from '@/lib/runtime-switch';
 import { listLocalDirectory } from '@/lib/fsApi';
-import { normalizeDirectoryPath, normalizeSeparators, resolveDefaultProjectsAbsolutePath } from '@/components/session/directoryExplorerPaths';
+import {
+  normalizeProjectComparisonPath,
+  normalizeSeparators,
+  resolveDefaultProjectsAbsolutePath,
+} from '@/components/session/directoryExplorerPaths';
 import { buildCommandPaletteFileSearchKey, scoreCommandPaletteFiles } from './commandPaletteFilesState';
 
 type CommandEntry = {
@@ -134,6 +138,7 @@ export const CommandPalette: React.FC = () => {
 
   const [query, setQuery] = React.useState('');
   const [projectFoldersState, setProjectFoldersState] = React.useState<{
+    runtimeKey: string;
     root: string;
     entries: Array<{ name: string; path: string }>;
   } | null>(null);
@@ -160,17 +165,17 @@ export const CommandPalette: React.FC = () => {
           .filter((entry) => entry.isDirectory)
           .map((entry) => ({ name: entry.name, path: normalizeSeparators(entry.path) }))
           .sort((left, right) => left.name.localeCompare(right.name));
-        setProjectFoldersState({ root: defaultProjectsRoot, entries: dirs });
+        setProjectFoldersState({ runtimeKey, root: defaultProjectsRoot, entries: dirs });
       })
       .catch(() => {
         if (!cancelled) {
-          setProjectFoldersState({ root: defaultProjectsRoot, entries: [] });
+          setProjectFoldersState({ runtimeKey, root: defaultProjectsRoot, entries: [] });
         }
       });
     return () => {
       cancelled = true;
     };
-  }, [isCommandPaletteOpen, defaultProjectsRoot]);
+  }, [isCommandPaletteOpen, defaultProjectsRoot, runtimeKey]);
 
   // Clear query on open (not close) so content stays visible through the
   // close animation instead of emptying mid-flight.
@@ -482,25 +487,30 @@ export const CommandPalette: React.FC = () => {
   const addedProjectPaths = React.useMemo(
     () => new Set(
       projects
-        .map((project) => normalizeDirectoryPath(project.path))
+        .map((project) => normalizeProjectComparisonPath(project.path))
         .filter((path): path is string => Boolean(path)),
     ),
     [projects],
   );
 
   const scoredProjectFolders = React.useMemo(() => {
-    if (!hasQuery || !defaultProjectsRoot || projectFoldersState?.root !== defaultProjectsRoot) return [];
+    if (
+      !hasQuery
+      || !defaultProjectsRoot
+      || projectFoldersState?.root !== defaultProjectsRoot
+      || projectFoldersState.runtimeKey !== runtimeKey
+    ) return [];
     const includeHidden = liveTrimmed.startsWith('.');
     const candidates = projectFoldersState.entries.filter((entry) => {
       if (!includeHidden && entry.name.startsWith('.')) return false;
-      const normalized = normalizeDirectoryPath(entry.path);
+      const normalized = normalizeProjectComparisonPath(entry.path);
       return Boolean(normalized && !addedProjectPaths.has(normalized));
     });
     return scoreByFuzzyQuery(candidates, liveTrimmed, (entry) => entry.name, {
       limit: 7,
       threshold: 0.4,
     });
-  }, [addedProjectPaths, defaultProjectsRoot, hasQuery, liveTrimmed, projectFoldersState]);
+  }, [addedProjectPaths, defaultProjectsRoot, hasQuery, liveTrimmed, projectFoldersState, runtimeKey]);
 
   const visibleCommands = scoredCommands.map((x) => x.item);
   const visibleSettings = scoredSettings.map((x) => x.item);

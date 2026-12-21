@@ -1,6 +1,16 @@
 const isRootPath = (value: string): boolean => value === '/';
 
+const isWindowsPath = (value: string): boolean => /^[a-zA-Z]:(?:\/|$)/.test(value) || value.startsWith('//');
+
 export const normalizeSeparators = (value: string): string => value.replace(/\\/g, '/');
+
+export const collapsePathSeparators = (value: string): string => {
+  const normalized = normalizeSeparators(value);
+  if (normalized.startsWith('//')) {
+    return `//${normalized.slice(2).replace(/\/{2,}/g, '/')}`;
+  }
+  return normalized.replace(/\/{2,}/g, '/');
+};
 
 export const trimTrailingSeparators = (value: string): string => {
   if (!value || isRootPath(value)) return value;
@@ -72,6 +82,13 @@ export const normalizeDirectoryPath = (path: string | null | undefined): string 
   return normalized.toLowerCase();
 };
 
+export const normalizeProjectComparisonPath = (path: string | null | undefined): string | null => {
+  if (!path) return null;
+  const normalized = preserveRootSeparator(normalizeSeparators(path.trim()));
+  if (!normalized) return null;
+  return isWindowsPath(normalized) ? normalized.toLowerCase() : normalized;
+};
+
 export const displayPathToAbsolutePath = (value: string, homeDirectory: string): string => {
   const trimmed = value.trim();
   if (trimmed === '~') return homeDirectory;
@@ -85,12 +102,19 @@ export const absolutePathToDisplayPath = (absolute: string, homeDirectory: strin
   if (!normalizedAbsolute) return '';
   if (!normalizedHome) return ensureBrowseDirectoryPath(normalizedAbsolute);
 
-  if (normalizedAbsolute.toLowerCase() === normalizedHome.toLowerCase()) {
+  const caseInsensitive = isWindowsPath(normalizedHome) || isWindowsPath(normalizedAbsolute);
+  const matchesHome = caseInsensitive
+    ? normalizedAbsolute.toLowerCase() === normalizedHome.toLowerCase()
+    : normalizedAbsolute === normalizedHome;
+  if (matchesHome) {
     return '~/';
   }
 
   const homePrefix = `${normalizedHome}/`;
-  if (normalizedAbsolute.toLowerCase().startsWith(homePrefix.toLowerCase())) {
+  const matchesPrefix = caseInsensitive
+    ? normalizedAbsolute.toLowerCase().startsWith(homePrefix.toLowerCase())
+    : normalizedAbsolute.startsWith(homePrefix);
+  if (matchesPrefix) {
     return `~/${normalizedAbsolute.slice(normalizedHome.length + 1)}/`;
   }
 
@@ -110,7 +134,7 @@ export const resolveInitialBrowseQuery = (
   return absolutePathToDisplayPath(trimmed, homeDirectory);
 };
 
-const preserveRootSeparator = (value: string): string => {
+export const preserveRootSeparator = (value: string): string => {
   const trimmed = trimTrailingSeparators(value);
   return /^[a-zA-Z]:$/.test(trimmed) ? `${trimmed}/` : trimmed;
 };

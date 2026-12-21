@@ -1,9 +1,15 @@
 import React, { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, describe, expect, mock, test } from 'bun:test';
+import { FilesystemError } from '@/lib/api/files-errors';
 
 type Entry = { name: string; path: string; isDirectory: boolean };
-type PendingRead = { path: string; resolve: (entries: Entry[]) => void };
+type PendingRead = {
+  path: string;
+  options?: { respectGitignore?: boolean; throwOnError?: boolean };
+  resolve: (entries: Entry[]) => void;
+  reject: (error: unknown) => void;
+};
 
 // Each folder read waits until the test answers it, so the test controls the order.
 const reads: PendingRead[] = [];
@@ -16,10 +22,19 @@ const answer = async (path: string, names: string[]) => {
     read?.resolve(names.map((name) => ({ name, path: `${base}${name}`, isDirectory: true })));
   });
 };
+const failRead = async (path: string, error: unknown) => {
+  const index = reads.findIndex((read) => read.path === path);
+  if (index < 0) throw new Error(`No pending read for ${path}`);
+  const [read] = reads.splice(index, 1);
+  await act(async () => {
+    read?.reject(error);
+  });
+};
 
 mock.module('@/lib/fsApi', () => ({
   getFilesystemHome: async () => '/home/u',
-  listLocalDirectory: (path: string) => new Promise<Entry[]>((resolve) => reads.push({ path, resolve })),
+  listLocalDirectory: (path: string, options?: { respectGitignore?: boolean; throwOnError?: boolean }) =>
+    new Promise<Entry[]>((resolve, reject) => reads.push({ path, options, resolve, reject })),
   pickLocalDirectory: async () => ({ status: 'cancelled' }),
 }));
 mock.module('@/components/ui', () => ({ toast: { error: () => undefined } }));
@@ -189,5 +204,48 @@ describe('useDirectoryBrowser folder moves', () => {
 
     expect(result().isSettled).toBe(true);
     expect(result().rows.filter((row) => row.type === 'directory').map((row) => row.name)).toEqual(['alpha', 'beta']);
+  });
+
+  test('preserves not-found and os-permission errors for a configured defaultProjectsDir', async () => {
+    const dom = installMinimalDom();
+    restoreFns.push(dom.restore);
+    const root = createRoot(dom.container);
+    roots.push(root);
+    await act(async () => {
+      root.render(<Probe defaultProjectsDir="/opt/missing" />);
+    });
+
+    expect(reads[0]?.options?.throwOnError).toBe(true);
+    await failRead('/opt/missing/', new FilesystemError('Directory not found', { reason: 'not-found', status: 404 }));
+
+    expect(result().isSettled).toBe(true);
+    expect(result().browseErrorReason).toBe('not-found');
+    expect(result().shouldCreateTarget).toBe(true);
+
+    await act(async () => {
+      root.render(<Probe defaultProjectsDir="/opt/denied" />);
+    });
+    await act(async () => {
+      result().setQuery('/opt/denied/');
+    });
+    await failRead('/opt/denied/', new FilesystemError('Access denied', { reason: 'os-permission', status: 403 }));
+
+    expect(result().browseErrorReason).toBe('os-permission');
+    expect(result().shouldCreateTarget).toBe(false);
+  });
+
+  test('keeps the drive-root separator in targetPath for Windows drive roots', async () => {
+    const dom = installMinimalDom();
+    restoreFns.push(dom.restore);
+    const root = createRoot(dom.container);
+    roots.push(root);
+    await act(async () => {
+      root.render(<Probe defaultProjectsDir="C:\\" />);
+    });
+
+    expect(result().query).toBe('C:/');
+    expect(result().targetPath).toBe('C:/');
+    await answer('C:/', ['source']);
+    expect(result().targetPath).toBe('C:/');
   });
 });

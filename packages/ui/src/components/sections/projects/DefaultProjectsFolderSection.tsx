@@ -25,8 +25,14 @@ export const DefaultProjectsFolderSection: React.FC = () => {
   const { startAccessing } = useFileSystemAccess();
   const [draft, setDraft] = React.useState<string | null>(null);
   const [isPicking, setIsPicking] = React.useState(false);
+  const mutationSeqRef = React.useRef(0);
+
+  React.useEffect(() => () => {
+    mutationSeqRef.current += 1;
+  }, []);
 
   React.useEffect(() => subscribeRuntimeEndpointChanged((detail) => {
+    mutationSeqRef.current += 1;
     setRuntimeKey(normalizeRuntimeKey(detail.runtimeKey));
     setDraft(null);
   }), []);
@@ -42,11 +48,13 @@ export const DefaultProjectsFolderSection: React.FC = () => {
   const isDirty = draft !== null && (trimmedDraft || null) !== (savedDir ?? null);
 
   const handleSave = React.useCallback(() => {
+    mutationSeqRef.current += 1;
     setDefaultProjectsDir(trimmedDraft || null, runtimeKey);
     setDraft(null);
   }, [runtimeKey, setDefaultProjectsDir, trimmedDraft]);
 
   const handleClear = React.useCallback(() => {
+    mutationSeqRef.current += 1;
     setDefaultProjectsDir(null, runtimeKey);
     setDraft(null);
   }, [runtimeKey, setDefaultProjectsDir]);
@@ -54,6 +62,7 @@ export const DefaultProjectsFolderSection: React.FC = () => {
   const handleBrowse = React.useCallback(async () => {
     if (isPicking) return;
     const targetRuntimeKey = runtimeKey;
+    const pickSeq = ++mutationSeqRef.current;
     setIsPicking(true);
     try {
       let pickedPath: string | null = null;
@@ -76,7 +85,9 @@ export const DefaultProjectsFolderSection: React.FC = () => {
         pickedPath = picked.path;
       }
 
+      if (mutationSeqRef.current !== pickSeq) return;
       const access = await startAccessing(pickedPath);
+      if (mutationSeqRef.current !== pickSeq) return;
       if (!access.success) {
         toast.error('Failed to open directory', {
           description: access.error || 'Desktop could not grant file access.',

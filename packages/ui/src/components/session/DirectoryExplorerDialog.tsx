@@ -13,7 +13,7 @@ import { cn } from '@/lib/utils';
 import { childDisplayPath, folderNameProblem, repositoryFolderName } from './addFolderNames';
 import { type KeyHint, Kbd, KeyHints } from '@/components/ui/KeyHints';
 import { PaletteRow } from './AddFolderPaletteParts';
-import { normalizeDirectoryPath, normalizeSeparators, trimTrailingSeparators } from './directoryExplorerPaths';
+import { collapsePathSeparators, normalizeDirectoryPath, normalizeSeparators, trimTrailingSeparators } from './directoryExplorerPaths';
 import {
   type BrowseRow,
   type DirectoryExplorerDialogProps,
@@ -416,7 +416,7 @@ export const DirectoryExplorerDialog: React.FC<DirectoryExplorerDialogProps> = (
       setProjectName(value);
       return;
     }
-    browser.setQuery(normalizeSeparators(value).replace(/\/{2,}/g, '/'));
+    browser.setQuery(collapsePathSeparators(value));
   };
 
   const handleKeyDown = (event: React.KeyboardEvent<HTMLInputElement>) => {

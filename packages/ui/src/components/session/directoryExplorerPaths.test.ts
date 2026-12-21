@@ -3,10 +3,13 @@ import {
   absolutePathToDisplayPath,
   appendBrowsePathSegment,
   canNavigateUp,
+  collapsePathSeparators,
   displayPathToAbsolutePath,
   getBrowseCurrentFolderName,
   getBrowseParentPath,
   normalizeDirectoryPath,
+  normalizeProjectComparisonPath,
+  preserveRootSeparator,
   resolveDefaultProjectsAbsolutePath,
   resolveInitialBrowseQuery,
 } from './directoryExplorerPaths';
@@ -74,5 +77,28 @@ describe('directoryExplorerPaths', () => {
     expect(resolveDefaultProjectsAbsolutePath('~/code', '')).toBe('');
     expect(resolveDefaultProjectsAbsolutePath('C:\\source', '')).toBe('C:/source');
     expect(resolveDefaultProjectsAbsolutePath('/', '/Users/dev')).toBe('/');
+  });
+
+  test('preserves case-sensitive POSIX paths while matching Windows paths case-insensitively', () => {
+    expect(absolutePathToDisplayPath('/home/Dev/repos', '/home/dev')).toBe('/home/Dev/repos/');
+    expect(absolutePathToDisplayPath('/home/dev/repos', '/home/dev')).toBe('~/repos/');
+    expect(absolutePathToDisplayPath('c:\\Users\\DEV\\code', 'C:\\Users\\dev')).toBe('~/code/');
+
+    expect(normalizeProjectComparisonPath('/opt/source/Foo/')).toBe('/opt/source/Foo');
+    expect(normalizeProjectComparisonPath('/opt/source/foo/')).toBe('/opt/source/foo');
+    expect(normalizeProjectComparisonPath('C:\\Source\\Foo\\')).toBe('c:/source/foo');
+    expect(normalizeProjectComparisonPath('C:\\')).toBe('c:/');
+    expect(normalizeProjectComparisonPath('c:/')).toBe('c:/');
+  });
+
+  test('preserves drive root separators and UNC prefixes when collapsing slashes', () => {
+    expect(preserveRootSeparator('C:/')).toBe('C:/');
+    expect(preserveRootSeparator('C:///')).toBe('C:/');
+    expect(preserveRootSeparator('C:/source/')).toBe('C:/source');
+    expect(preserveRootSeparator('/')).toBe('/');
+
+    expect(collapsePathSeparators('//server//share///repo//')).toBe('//server/share/repo/');
+    expect(collapsePathSeparators('\\\\server\\share\\\\repo')).toBe('//server/share/repo');
+    expect(collapsePathSeparators('/opt//source///repo')).toBe('/opt/source/repo');
   });
 });
