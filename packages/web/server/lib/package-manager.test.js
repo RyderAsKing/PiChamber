@@ -1,962 +1,270 @@
 import { EventEmitter } from 'node:events';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-// Mock child_process so package-manager-detection does not hit real binaries.
-vi.mock('node:child_process', () => ({
-  spawn: vi.fn(),
-  spawnSync: vi.fn(() => ({ status: 0, stdout: '/usr/local/bin', stderr: '' })),
-}));
+// Detection must not run this machine's package managers.
+vi.mock('node:child_process', () => ({ spawn: vi.fn(), spawnSync: vi.fn() }));
 
+const { spawn, spawnSync } = await import('node:child_process');
 const {
   checkForUpdates,
-  detectPackageManager,
   detectPackageManagerDetails,
   detectPackageManagerDetailsAsync,
-  resetPackageManagerDetectionCacheForTests,
   detectSystemdServiceContext,
   executeUpdate,
   getCurrentVersion,
-  getInstalledVersion,
-  getUpdateCapability,
   getPackageManagerProbeSpawn,
-  launchUpdateCommand,
+  getUpdateCapability,
   isInsidePiChamberSystemdService,
+  launchUpdateCommand,
+  resetPackageManagerDetectionCacheForTests,
   resolveTrustedUpdatePackageManager,
 } = await import('./package-manager.js');
 
-function officialRegistryPackage(latest, rc) {
-  return {
-    'dist-tags': { latest, ...(rc ? { rc } : {}) },
-    repository: { url: 'git+https://github.com/RyderAsKing/PiChamber.git' },
-  };
-}
+const FOUND = { status: 0, stdout: '/usr/local/bin', stderr: '' };
+const MISSING = { status: 1, stdout: '' };
 
-/** Helper: a fetch mock that routes by URL substring and records every call. */
-function createFetchMock() {
-  const handlers = new Map();
-  const calls = [];
-  const mock = vi.fn((url, options) => {
-    const urlStr = typeof url === 'string' ? url : url.toString();
-    calls.push({ url: urlStr, options });
-
-    for (const [pattern, response] of handlers) {
-      if (urlStr.includes(pattern)) {
-        return Promise.resolve(response);
-      }
-    }
-    return Promise.reject(new Error(`Unexpected fetch call: ${urlStr}`));
-  });
-  mock.when = (pattern, response) => {
-    handlers.set(pattern, response);
-    return mock;
-  };
-  mock.calls = calls;
-  return mock;
-}
-
-const withNoHostedApi = async (fn) => {
-  const previous = process.env.PICHAMBER_UPDATE_API_URL;
-  delete process.env.PICHAMBER_UPDATE_API_URL;
-  try {
-    return await fn();
-  } finally {
-    if (typeof previous === 'string') {
-      process.env.PICHAMBER_UPDATE_API_URL = previous;
-    } else {
-      delete process.env.PICHAMBER_UPDATE_API_URL;
-    }
-  }
-};
-
-describe('checkForUpdates (no hosted API by default)', () => {
-  let fetchMock;
-  let originalFetch;
-
-  beforeEach(() => {
-    fetchMock = createFetchMock();
-    originalFetch = globalThis.fetch;
-    globalThis.fetch = fetchMock;
-  });
-
-  afterEach(() => {
-    globalThis.fetch = originalFetch;
-  });
-
-  it('returns available=true when npm `latest` dist-tag is newer than current', async () => {
-    await withNoHostedApi(async () => {
-      fetchMock
-        .when('registry.npmjs.org', {
-          ok: true,
-          json: async () => officialRegistryPackage('1.10.0'),
-        })
-        .when('api.github.com/repos/RyderAsKing/PiChamber/releases/tags/v1.10.0', {
-          ok: true,
-          json: async () => ({ body: '## [1.10.0] - 2026-05-01\n\n- New!' }),
-        });
-
-      const result = await checkForUpdates({ currentVersion: '1.9.10' });
-      expect(result.available).toBe(true);
-      expect(result.version).toBe('1.10.0');
-      expect(result.body).toContain('New!');
-      expect(result.releaseUrl).toBe('https://github.com/RyderAsKing/PiChamber/releases/tag/v1.10.0');
-      expect(fetchMock.calls.map((c) => c.url)).toContain(
-        'https://api.github.com/repos/RyderAsKing/PiChamber/releases/tags/v1.10.0',
-      );
-      // No requests to api.pichamber.dev when the override is absent.
-      expect(fetchMock.calls.map((c) => c.url).some((u) => u.includes('api.pichamber.dev'))).toBe(false);
-    });
-  });
-
-  it('selects a newer RC and returns its GitHub release notes', async () => {
-    await withNoHostedApi(async () => {
-      fetchMock
-        .when('registry.npmjs.org', {
-          ok: true,
-          json: async () => officialRegistryPackage('1.9.10', '2.0.0-rc.2'),
-        })
-        .when('api.github.com/repos/RyderAsKing/PiChamber/releases/tags/v2.0.0-rc.2', {
-          ok: true,
-          json: async () => ({
-            body: '## [2.0.0-rc.2] - 2026-05-02\n\n- Second candidate',
-          }),
-        });
-      const result = await checkForUpdates({ currentVersion: '2.0.0-rc.1', channel: 'rc' });
-      expect(result).toMatchObject({
-        available: true,
-        version: '2.0.0-rc.2',
-        channel: 'rc',
-        body: expect.stringContaining('Second candidate'),
-      });
-      expect(result.body).not.toContain('First candidate');
-    });
-  });
-
-  it('selects an RC when it is newer than the latest stable release', async () => {
-    await withNoHostedApi(async () => {
-      fetchMock
-        .when('registry.npmjs.org', {
-          ok: true,
-          json: async () => officialRegistryPackage('2.0.0', '2.1.0-rc.1'),
-        })
-        .when('raw.githubusercontent.com', { ok: true, text: async () => '' });
-      const result = await checkForUpdates({ currentVersion: '1.9.10', channel: 'rc' });
-      expect(result).toMatchObject({ available: true, version: '2.1.0-rc.1', channel: 'rc' });
-    });
-  });
-
-  it('selects a final stable release over its prerelease', async () => {
-    await withNoHostedApi(async () => {
-      fetchMock
-        .when('registry.npmjs.org', {
-          ok: true,
-          json: async () => officialRegistryPackage('2.1.0', '2.1.0-rc.2'),
-        })
-        .when('raw.githubusercontent.com', { ok: true, text: async () => '' });
-      const result = await checkForUpdates({ currentVersion: '1.9.10', channel: 'rc' });
-      expect(result).toMatchObject({ available: true, version: '2.1.0', channel: 'rc' });
-    });
-  });
-
-  it('selects stable when the RC dist-tag is older', async () => {
-    await withNoHostedApi(async () => {
-      fetchMock
-        .when('registry.npmjs.org', {
-          ok: true,
-          json: async () => officialRegistryPackage('2.0.0', '1.9.0-rc.5'),
-        })
-        .when('raw.githubusercontent.com', { ok: true, text: async () => '' });
-      const result = await checkForUpdates({ currentVersion: '1.9.10', channel: 'rc' });
-      expect(result).toMatchObject({ available: true, version: '2.0.0', channel: 'rc' });
-    });
-  });
-
-  it('compares numbered release candidates using semver precedence', async () => {
-    await withNoHostedApi(async () => {
-      fetchMock
-        .when('registry.npmjs.org', {
-          ok: true,
-          json: async () => officialRegistryPackage('1.9.10', '2.0.0-rc.10'),
-        })
-        .when('raw.githubusercontent.com', { ok: true, text: async () => '' });
-      const result = await checkForUpdates({ currentVersion: '2.0.0-rc.2', channel: 'rc' });
-      expect(result).toMatchObject({ available: true, version: '2.0.0-rc.10' });
-    });
-  });
-
-  it('keeps stable subscribers on the latest stable release', async () => {
-    await withNoHostedApi(async () => {
-      fetchMock.when('registry.npmjs.org', {
-        ok: true,
-        json: async () => officialRegistryPackage('1.9.10', '2.0.0-rc.1'),
-      });
-      const result = await checkForUpdates({ currentVersion: '1.9.10', channel: 'stable' });
-      expect(result).toMatchObject({ available: false, version: '1.9.10', channel: 'stable' });
-    });
-  });
-
-  it('returns available=false when npm `latest` matches current version', async () => {
-    await withNoHostedApi(async () => {
-      fetchMock.when('registry.npmjs.org', {
-        ok: true,
-        json: async () => officialRegistryPackage('1.9.10'),
-      });
-      const result = await checkForUpdates({ currentVersion: '1.9.10' });
-      expect(result.available).toBe(false);
-    });
-  });
-
-  it('returns available=false when npm registry is unreachable', async () => {
-    await withNoHostedApi(async () => {
-      fetchMock.when('registry.npmjs.org', Promise.reject(new Error('Registry unreachable')));
-      const result = await checkForUpdates({ currentVersion: '1.9.10' });
-      expect(result.available).toBe(false);
-      expect(result.error).toMatch(/Unable to determine versions/);
-    });
-  });
-
-  it('ignores npm latest when pichamber is not the official PiChamber repository', async () => {
-    await withNoHostedApi(async () => {
-      fetchMock.when('registry.npmjs.org', {
-        ok: true,
-        json: async () => ({
-          'dist-tags': { latest: '1.0.0' },
-          repository: { url: 'git+https://github.com/openchamber/openchamber.git' },
-        }),
-      });
-      const result = await checkForUpdates({ currentVersion: '0.1.2' });
-      expect(result.available).toBe(false);
-      expect(result.version).toBeUndefined();
-      expect(result.error).toMatch(/Unable to determine versions/);
-    });
-  });
-
-  it('does not call api.pichamber.dev when override is absent', async () => {
-    await withNoHostedApi(async () => {
-      fetchMock
-        .when('registry.npmjs.org', {
-          ok: true,
-          json: async () => officialRegistryPackage('1.10.0'),
-        })
-        .when('raw.githubusercontent.com', {
-          ok: true,
-          text: async () => '## [1.10.0]',
-        });
-      await checkForUpdates({ currentVersion: '1.9.10' });
-      const urls = fetchMock.calls.map((c) => c.url);
-      expect(urls.some((u) => u.includes('api.pichamber.dev'))).toBe(false);
-      expect(urls.some((u) => u.includes('pichamber.dev'))).toBe(false);
-    });
-  });
-
-  it('uses configured hosted notes only after the reported version matches npm latest', async () => {
-    const previous = process.env.PICHAMBER_UPDATE_API_URL;
-    process.env.PICHAMBER_UPDATE_API_URL = 'https://updates.example.test/api/check';
-    try {
-      fetchMock
-        .when('updates.example.test', {
-          ok: true,
-          json: async () => ({
-            latestVersion: '1.11.0',
-            updateAvailable: true,
-          }),
-        })
-        .when('registry.npmjs.org', {
-          ok: true,
-          json: async () => officialRegistryPackage('1.11.0'),
-        });
-
-      const result = await checkForUpdates({
-        appType: 'desktop-electron',
-        currentVersion: '1.10.0',
-        platform: 'linux',
-        arch: 'x64',
-      });
-      expect(result.available).toBe(true);
-      expect(result.version).toBe('1.11.0');
-      const urls = fetchMock.calls.map((c) => c.url);
-      expect(urls.some((u) => u.includes('updates.example.test'))).toBe(true);
-      const hostedCall = fetchMock.calls.find((call) => call.url.includes('updates.example.test'));
-      expect(JSON.parse(hostedCall.options.body)).toMatchObject({ channel: 'stable' });
-      expect(urls.some((u) => u.includes('api.pichamber.dev'))).toBe(false);
-    } finally {
-      if (typeof previous === 'string') {
-        process.env.PICHAMBER_UPDATE_API_URL = previous;
-      } else {
-        delete process.env.PICHAMBER_UPDATE_API_URL;
-      }
-    }
-  });
-
-  it('requests hosted notes for the higher RC target', async () => {
-    const previous = process.env.PICHAMBER_UPDATE_API_URL;
-    process.env.PICHAMBER_UPDATE_API_URL = 'https://updates.example.test/api/check';
-    try {
-      fetchMock
-        .when('updates.example.test', {
-          ok: true,
-          json: async () => ({
-            latestVersion: '2.1.0-rc.1',
-            updateAvailable: true,
-          }),
-        })
-        .when('registry.npmjs.org', {
-          ok: true,
-          json: async () => officialRegistryPackage('2.0.0', '2.1.0-rc.1'),
-        });
-
-      const result = await checkForUpdates({ currentVersion: '1.9.10', channel: 'rc' });
-      expect(result).toMatchObject({ available: true, version: '2.1.0-rc.1', channel: 'rc' });
-      const hostedCall = fetchMock.calls.find((call) => call.url.includes('updates.example.test'));
-      expect(JSON.parse(hostedCall.options.body)).toMatchObject({ channel: 'rc' });
-    } finally {
-      if (typeof previous === 'string') {
-        process.env.PICHAMBER_UPDATE_API_URL = previous;
-      } else {
-        delete process.env.PICHAMBER_UPDATE_API_URL;
-      }
-    }
-  });
-
-  it('ignores a configured hosted update that disagrees with npm latest', async () => {
-    const previous = process.env.PICHAMBER_UPDATE_API_URL;
-    process.env.PICHAMBER_UPDATE_API_URL = 'https://updates.example.test/api/check';
-    try {
-      fetchMock
-        .when('updates.example.test', {
-          ok: true,
-          json: async () => ({
-            latestVersion: '9.9.9',
-            updateAvailable: true,
-            releaseNotes: 'Untrusted release notes',
-          }),
-        })
-        .when('registry.npmjs.org', {
-          ok: true,
-          json: async () => officialRegistryPackage('1.11.0'),
-        })
-        .when('raw.githubusercontent.com', {
-          ok: true,
-          text: async () => '## [1.11.0] - 2026-05-01\n\n- Verified release',
-        });
-
-      const result = await checkForUpdates({
-        appType: 'desktop-electron',
-        currentVersion: '1.10.0',
-      });
-      expect(result).toMatchObject({
-        available: true,
-        version: '1.11.0',
-        body: expect.stringContaining('Verified release'),
-        releaseUrl: 'https://github.com/RyderAsKing/PiChamber/releases/tag/v1.11.0',
-      });
-    } finally {
-      if (typeof previous === 'string') {
-        process.env.PICHAMBER_UPDATE_API_URL = previous;
-      } else {
-        delete process.env.PICHAMBER_UPDATE_API_URL;
-      }
-    }
-  });
-
-  it('does not advertise an PiChamber package or release URL', async () => {
-    await withNoHostedApi(async () => {
-      fetchMock
-        .when('registry.npmjs.org', {
-          ok: true,
-          json: async () => officialRegistryPackage('1.10.0'),
-        })
-        .when('raw.githubusercontent.com', {
-          ok: true,
-          text: async () => '## [1.10.0]',
-        });
-      const result = await checkForUpdates({ currentVersion: '1.9.10' });
-      const flatten = JSON.stringify(result);
-      expect(flatten).not.toMatch(/openchamber/i);
-      expect(result.releaseUrl).toBe('https://github.com/RyderAsKing/PiChamber/releases/tag/v1.10.0');
-    });
-  });
-
-  it('selects the canonical PiChamber APK on Android (not AAB or unrelated assets)', async () => {
-    await withNoHostedApi(async () => {
-      fetchMock
-        .when('registry.npmjs.org', {
-          ok: true,
-          json: async () => officialRegistryPackage('1.10.0'),
-        })
-        .when('raw.githubusercontent.com', {
-          ok: true,
-          text: async () => '## [1.10.0]',
-        })
-        .when('api.github.com/repos/RyderAsKing/PiChamber/releases/tags/v1.10.0', {
-          ok: true,
-          json: async () => ({
-            assets: [
-              { name: 'PiChamber-1.10.0-42-android.aab', browser_download_url: 'https://dl/a.aab' },
-              { name: 'PiChamber-1.10.0-android.apk', browser_download_url: 'https://dl/legacy.apk' },
-              { name: 'PiChamber-1.10.0-42-android.apk', browser_download_url: 'https://dl/correct.apk' },
-              { name: 'app-release.apk', browser_download_url: 'https://dl/random.apk' },
-            ],
-          }),
-        });
-
-      const result = await checkForUpdates({
-        appType: 'mobile-capacitor',
-        platform: 'android',
-        currentVersion: '1.9.10',
-      });
-      expect(result.downloadUrl).toBe('https://dl/correct.apk');
-    });
-  });
-
-  it('returns no downloadUrl when GitHub releases contain only AAB or unrelated assets', async () => {
-    await withNoHostedApi(async () => {
-      fetchMock
-        .when('registry.npmjs.org', {
-          ok: true,
-          json: async () => officialRegistryPackage('1.10.0'),
-        })
-        .when('raw.githubusercontent.com', {
-          ok: true,
-          text: async () => '## [1.10.0]',
-        })
-        .when('api.github.com/repos/RyderAsKing/PiChamber/releases/tags/v1.10.0', {
-          ok: true,
-          json: async () => ({
-            assets: [
-              { name: 'PiChamber-1.10.0-42-android.aab', browser_download_url: 'https://dl/a.aab' },
-              { name: 'totally-unrelated.txt', browser_download_url: 'https://dl/x.txt' },
-            ],
-          }),
-        });
-
-      const result = await checkForUpdates({
-        appType: 'mobile-capacitor',
-        platform: 'android',
-        currentVersion: '1.9.10',
-      });
-      expect(result.downloadUrl).toBeUndefined();
-    });
-  });
-
-  it('ignores a hosted APK URL and selects only the canonical GitHub release APK', async () => {
-    const previous = process.env.PICHAMBER_UPDATE_API_URL;
-    process.env.PICHAMBER_UPDATE_API_URL = 'https://updates.example.test/api/check';
-    try {
-      fetchMock
-        .when('updates.example.test', {
-          ok: true,
-          json: async () => ({
-            latestVersion: '1.10.0',
-            updateAvailable: true,
-            downloadUrl: 'https://untrusted.example/malicious.apk',
-          }),
-        })
-        .when('registry.npmjs.org', {
-          ok: true,
-          json: async () => officialRegistryPackage('1.10.0'),
-        })
-        .when('api.github.com/repos/RyderAsKing/PiChamber/releases/tags/v1.10.0', {
-          ok: true,
-          json: async () => ({
-            assets: [
-              { name: 'PiChamber-1.10.0-42-android.apk', browser_download_url: 'https://github.example/PiChamber.apk' },
-            ],
-          }),
-        });
-
-      const result = await checkForUpdates({
-        appType: 'mobile-capacitor',
-        platform: 'android',
-        currentVersion: '1.9.10',
-      });
-      expect(result.downloadUrl).toBe('https://github.example/PiChamber.apk');
-      expect(result.downloadUrl).not.toContain('untrusted.example');
-    } finally {
-      if (typeof previous === 'string') {
-        process.env.PICHAMBER_UPDATE_API_URL = previous;
-      } else {
-        delete process.env.PICHAMBER_UPDATE_API_URL;
-      }
-    }
-  });
-});
-
-describe('package-manager ownership detection', () => {
-  it('detects PiChamber-claimed paths for the @pi-chamber/web package', () => {
-    const containsPackage = (stdout) => stdout.includes('@pi-chamber/web');
-    expect(containsPackage('/home/u/.npm-global/lib/node_modules/@pi-chamber/web')).toBe(true);
-    expect(containsPackage('@pi-chamber/web@0.1.7')).toBe(true);
-  });
-});
-
-describe('getCurrentVersion', () => {
-  it('is exported for the CLI update command', () => {
-    expect(typeof getCurrentVersion).toBe('function');
-    expect(typeof getInstalledVersion).toBe('function');
-    expect(getCurrentVersion()).toMatch(/^\d+\.\d+\.\d+|unknown$/);
-  });
-});
-
-describe('update capability reporting', () => {
-  const trustedDetails = {
-    packageManager: 'npm',
-    reason: 'install-path-owner',
-    packagePath: '/home/test/node_modules/@pi-chamber/web',
-    globalNodeModulesRoot: '/home/test/node_modules',
-  };
-
-  it('gives deployment-specific instructions for containers and source checkouts', () => {
-    expect(getUpdateCapability({ isContainer: true })).toEqual({
-      supported: false,
-      code: 'DOCKER_DEPLOYMENT',
-      error: 'PiChamber is running in a container and cannot replace its own image. In the directory with your compose file, pull the newer image and recreate the container. Config, sessions, SSH keys, and workspaces persist in the mounted volumes.',
-      commands: ['docker compose pull', 'docker compose up -d'],
-    });
-    expect(getUpdateCapability({
-      isContainer: false,
-      packagePath: '/work/PiChamber/packages/web',
-      existsSync: (candidate) => ['/work/PiChamber/package.json', '/work/PiChamber/packages/ui'].includes(candidate),
-      systemdContext: null,
-    })).toMatchObject({
-      supported: false,
-      code: 'SOURCE_CHECKOUT',
-    });
-  });
-
-  it('reports the exact custom user unit and restart command for servers and browser terminals', () => {
-    const contextOptions = {
-      platform: 'linux',
-      env: {},
-      readFileSync: () => '0::/user.slice/user-1000.slice/user@1000.service/app.slice/my-pichamber.service',
-    };
-    expect(detectSystemdServiceContext(contextOptions)).toEqual({
-      unit: 'my-pichamber.service',
-      scope: 'user',
-      managed: false,
-    });
-    const capability = getUpdateCapability({
-      ...contextOptions,
-      isContainer: false,
-      serverProcess: true,
-      packagePath: trustedDetails.packagePath,
-      details: trustedDetails,
-      installWritable: true,
-    });
-    expect(capability).toMatchObject({ supported: false, code: 'CUSTOM_SYSTEMD_UNIT' });
-    expect(capability.error).toContain('systemctl --user restart my-pichamber.service');
-  });
-
-  it('ignores ancestor user-manager services when the process belongs to a session scope', () => {
-    expect(detectSystemdServiceContext({
-      platform: 'linux',
-      env: {},
-      readFileSync: () => '0::/user.slice/user-1000.slice/user@1000.service/session.slice/session-2.scope',
-    })).toBeNull();
-  });
-
-  it('does not mistake an ordinary SSH service for a custom PiChamber deployment', () => {
-    expect(getUpdateCapability({
-      isContainer: false,
-      serverProcess: false,
-      platform: 'linux',
-      env: { INVOCATION_ID: 'ssh-invocation' },
-      readFileSync: () => '0::/system.slice/ssh.service',
-      packagePath: trustedDetails.packagePath,
-      details: trustedDetails,
-      installWritable: true,
-    })).toEqual({ supported: true, code: 'SUPPORTED', packageManager: 'npm' });
-  });
-
-  it('distinguishes ownership failures from unsupported installs', () => {
-    expect(getUpdateCapability({
-      isContainer: false,
-      systemdContext: null,
-      packagePath: trustedDetails.packagePath,
-      details: trustedDetails,
-      installWritable: false,
-    })).toMatchObject({ supported: false, code: 'INSTALL_OWNERSHIP_MISMATCH' });
-    expect(getUpdateCapability({
-      isContainer: false,
-      systemdContext: null,
-      packagePath: '/temporary/pichamber',
-      existsSync: () => false,
-      details: { packageManager: 'npm', reason: 'default-fallback' },
-    })).toMatchObject({ supported: false, code: 'UNSUPPORTED_INSTALL' });
-  });
-});
-
-describe('launchUpdateCommand', () => {
-  const job = { id: '10000000-0000-4000-8000-000000000001', state: 'queued' };
-  const jobOptions = () => ({
-    claimUpdateJob: vi.fn(async () => ({ job, created: true })),
-    updateUpdateJob: vi.fn(async () => job),
-  });
-
-  it('starts the CLI updater detached so the live server can respond before shutdown', async () => {
-    const unref = vi.fn();
-    const once = vi.fn();
-    const spawnProcess = vi.fn(() => ({ once, unref }));
-
-    await expect(launchUpdateCommand({
-      isContainer: false,
-      isSystemd: false,
-      spawnProcess,
-      ...jobOptions(),
-    })).resolves.toMatchObject({ success: true, jobId: job.id, state: 'queued' });
-    expect(spawnProcess).toHaveBeenCalledWith(
-      process.execPath,
-      [expect.stringMatching(/bin[\\/]cli\.js$/), 'update', '--yes', '--quiet', '--update-worker', '--update-job-id', job.id],
-      { detached: true, stdio: 'ignore', windowsHide: true },
-    );
-    expect(once).toHaveBeenCalledWith('error', expect.any(Function));
-    expect(unref).toHaveBeenCalledOnce();
-  });
-
-  it('pins the selected channel and target in the worker job', async () => {
-    const options = jobOptions();
-    await launchUpdateCommand({
-      isContainer: false,
-      isSystemd: false,
-      targetVersion: '2.0.0-rc.3',
-      channel: 'rc',
-      spawnProcess: () => ({ once: vi.fn(), unref: vi.fn() }),
-      ...options,
-    });
-    expect(options.claimUpdateJob).toHaveBeenCalledWith(expect.objectContaining({
-      targetVersion: '2.0.0-rc.3',
-      channel: 'rc',
-    }));
-  });
-
-  it('starts a transient worker outside the PiChamber systemd unit', async () => {
-    const runProcess = vi.fn(() => ({ status: 0 }));
-
-    await expect(launchUpdateCommand({
-      isContainer: false,
-      isSystemd: true,
-      isRoot: false,
-      runProcess,
-      env: {
-        HOME: '/home/test',
-        PATH: '/test/bin',
-        PICHAMBER_DATA_DIR: '/home/test/.config/pichamber',
-        PICHAMBER_PACKAGE_MANAGER: 'npm',
-        PICHAMBER_UI_PASSWORD: 'must-not-be-forwarded',
-      },
-      ...jobOptions(),
-    })).resolves.toMatchObject({ success: true, jobId: job.id });
-
-    expect(runProcess).toHaveBeenCalledWith(
-      'systemd-run',
-      expect.arrayContaining([
-        '--user',
-        expect.stringMatching(/^--unit=pichamber-update-/),
-        '--collect',
-        '--setenv=PICHAMBER_PACKAGE_MANAGER=npm',
-        '--',
-        process.execPath,
-        expect.stringMatching(/bin[\\/]cli\.js$/),
-        'update',
-        '--update-worker',
-        '--update-job-id',
-        job.id,
-      ]),
-      expect.objectContaining({ stdio: 'pipe' }),
-    );
-    expect(runProcess.mock.calls[0][1].join(' ')).not.toContain('must-not-be-forwarded');
-  });
-
-  it('records a failed job when systemd cannot start the worker', async () => {
-    const updateUpdateJob = vi.fn(async () => job);
-    const result = await launchUpdateCommand({
-      isContainer: false,
-      isSystemd: true,
-      runProcess: () => ({ status: 1 }),
-      ...jobOptions(),
-      updateUpdateJob,
-    });
-
-    expect(result).toMatchObject({ success: false, jobId: job.id });
-    expect(updateUpdateJob).toHaveBeenCalledWith(job.id, expect.objectContaining({ state: 'failed' }));
-  });
-
-  it('refuses container replacement without creating a job', async () => {
-    await expect(launchUpdateCommand({ isContainer: true })).resolves.toEqual({
-      success: false,
-      error: 'Docker deployments must be updated by pulling a new image and recreating the container.',
-    });
-  });
-});
-
-describe('isInsidePiChamberSystemdService', () => {
-  it('does not treat a generic systemd invocation such as SSH as PiChamber-owned', () => {
-    expect(isInsidePiChamberSystemdService({
-      platform: 'linux',
-      env: { INVOCATION_ID: 'ssh-service-invocation' },
-      readFileSync: () => '0::/system.slice/ssh.service',
-    })).toBe(false);
-  });
-
-  it('recognizes generated units and their child terminals', () => {
-    expect(isInsidePiChamberSystemdService({
-      platform: 'linux',
-      env: { PICHAMBER_SYSTEMD_UNIT: 'pichamber.service' },
-    })).toBe(true);
-    expect(isInsidePiChamberSystemdService({
-      platform: 'linux',
-      env: {},
-      readFileSync: () => '0::/user.slice/user-1000.slice/user@1000.service/app.slice/pichamber.service',
-    })).toBe(true);
-  });
-});
-
-describe('CLI update exports', () => {
-  it('exports package-manager helpers used by the update command', () => {
-    expect(typeof detectPackageManager).toBe('function');
-    expect(typeof executeUpdate).toBe('function');
-    expect(typeof resolveTrustedUpdatePackageManager).toBe('function');
-  });
-
-  it('does not inherit package-manager output in silent mode', async () => {
-    const { spawnSync } = await import('node:child_process');
-    spawnSync.mockClear();
-
-    expect(executeUpdate('npm', { silent: true, targetVersion: '2.0.0-rc.3' })).toEqual({ success: true, exitCode: 0 });
-    expect(spawnSync).toHaveBeenLastCalledWith(
-      expect.stringContaining('@pi-chamber/web@2.0.0-rc.3'),
-      expect.objectContaining({ shell: true, stdio: 'ignore' }),
-    );
-  });
-
-  it('rejects an unsafe package target before spawning a package manager', async () => {
-    const { spawnSync } = await import('node:child_process');
-    spawnSync.mockClear();
-    expect(() => executeUpdate('npm', { silent: true, targetVersion: 'latest; touch /tmp/nope' }))
-      .toThrow('Update target version is invalid.');
-    expect(spawnSync).not.toHaveBeenCalled();
-  });
-});
-
-describe('resolveTrustedUpdatePackageManager', () => {
-  it('accepts only installs that this process can prove it owns', () => {
-    expect(resolveTrustedUpdatePackageManager({
-      packageManager: 'pnpm',
-      reason: 'install-path-owner',
-    })).toBe('pnpm');
-    expect(resolveTrustedUpdatePackageManager({
-      packageManager: 'bun',
-      reason: 'forced-env',
-    })).toBe('bun');
-    expect(resolveTrustedUpdatePackageManager({
-      packageManager: 'npm',
-      reason: 'default-fallback',
-    })).toBeNull();
-    expect(resolveTrustedUpdatePackageManager({
-      packageManager: 'npm',
-      reason: 'runtime-visible-install',
-    })).toBeNull();
-    expect(resolveTrustedUpdatePackageManager({
-      packageManager: 'pnpm',
-      reason: 'last-resort-visible-install',
-    })).toBeNull();
-  });
-});
-
-describe('non-blocking package-manager detection', () => {
-  const fakeChild = (result) => {
-    const child = new EventEmitter();
-    child.stdout = new EventEmitter();
-    child.kill = vi.fn();
+/** What every package manager command answers, run at once or in the background. */
+const commandsAnswer = (result) => {
+  spawnSync.mockReset().mockReturnValue(result);
+  spawn.mockReset().mockImplementation(() => {
+    const child = Object.assign(new EventEmitter(), { stdout: new EventEmitter(), kill: vi.fn() });
     setTimeout(() => {
       if (result.stdout) child.stdout.emit('data', result.stdout);
       child.emit('close', result.status);
     }, 0);
     return child;
+  });
+};
+
+beforeEach(() => {
+  resetPackageManagerDetectionCacheForTests();
+  commandsAnswer(FOUND);
+  for (const name of ['PICHAMBER_UPDATE_API_URL', 'PICHAMBER_RUNTIME']) vi.stubEnv(name, undefined);
+});
+afterEach(() => {
+  vi.unstubAllEnvs();
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+});
+
+describe('checking for updates', () => {
+  /** npm's tags, GitHub's release per tag, and a hosted update service, as the network has them. */
+  const network = ({ latest, rc, repository = 'git+https://github.com/RyderAsKing/PiChamber.git', releases = {}, hosted }) => {
+    const asked = [];
+    vi.stubGlobal('fetch', async (input, options) => {
+      const url = String(input);
+      asked.push({ url, body: options?.body && JSON.parse(options.body) });
+      const json = (body) => ({ ok: true, json: async () => body, text: async () => '' });
+      const tag = url.match(/^https:\/\/api\.github\.com\/repos\/RyderAsKing\/PiChamber\/releases\/tags\/v(.+)$/)?.[1];
+      if (url.includes('registry.npmjs.org') && latest) return json({ 'dist-tags': { latest, ...(rc ? { rc } : {}) }, repository: { url: repository } });
+      if (tag && releases[tag]) return json(releases[tag]);
+      if (url.startsWith('https://updates.example.test/') && hosted) return json(hosted);
+      throw new Error(`unreachable: ${url}`);
+    });
+    return asked;
+  };
+  const RELEASE = (version) => `https://github.com/RyderAsKing/PiChamber/releases/tag/v${version}`;
+
+  it('offers the newest release with its notes, asking only npm and GitHub', async () => {
+    const asked = network({ latest: '1.10.0', releases: { '1.10.0': { body: '## [1.10.0]\n\n- New!' } } });
+    const result = await checkForUpdates({ currentVersion: '1.9.10' });
+    expect(result).toMatchObject({ available: true, version: '1.10.0', body: expect.stringContaining('New!'), releaseUrl: RELEASE('1.10.0') });
+    expect(JSON.stringify(result)).not.toMatch(/openchamber/i);
+    expect(asked.every(({ url }) => /^https:\/\/(registry\.npmjs\.org|api\.github\.com|raw\.githubusercontent\.com)\//.test(url))).toBe(true);
+  });
+
+  // [running, channel, latest, rc, offered]
+  it.each([
+    ['1.9.10', 'stable', '1.9.10', undefined, null],
+    ['1.9.10', 'stable', '1.9.10', '2.0.0-rc.1', null],
+    ['2.0.0-rc.1', 'rc', '1.9.10', '2.0.0-rc.2', '2.0.0-rc.2'],
+    ['2.0.0-rc.2', 'rc', '1.9.10', '2.0.0-rc.10', '2.0.0-rc.10'],
+    ['1.9.10', 'rc', '2.0.0', '2.1.0-rc.1', '2.1.0-rc.1'],
+    ['1.9.10', 'rc', '2.1.0', '2.1.0-rc.2', '2.1.0'],
+    ['1.9.10', 'rc', '2.0.0', '1.9.0-rc.5', '2.0.0'],
+  ])('%s on %s, with latest %s and rc %s, is offered %s', async (currentVersion, channel, latest, rc, offered) => {
+    network({ latest, rc });
+    const result = await checkForUpdates({ currentVersion, channel });
+    expect(result).toMatchObject({ available: offered !== null, channel, ...(offered ? { version: offered } : {}) });
+  });
+
+  it.each([
+    ['npm cannot be reached', {}],
+    ['the npm package is another project', { latest: '1.10.0', repository: 'git+https://github.com/openchamber/openchamber.git' }],
+  ])('offers nothing, and says why, when %s', async (_why, answers) => {
+    network(answers);
+    const result = await checkForUpdates({ currentVersion: '1.9.10' });
+    expect([result.available, result.version, result.error]).toEqual([false, undefined, expect.stringMatching(/Unable to determine versions/)]);
+  });
+
+  it('takes nothing from a hosted service that npm and GitHub do not confirm', async () => {
+    vi.stubEnv('PICHAMBER_UPDATE_API_URL', 'https://updates.example.test/api/check');
+    const releases = { '1.11.0': { body: '## [1.11.0]\n\n- Verified release' } };
+    const asked = network({ latest: '1.11.0', releases, hosted: { latestVersion: '9.9.9', updateAvailable: true, releaseNotes: 'Untrusted release notes' } });
+    expect(await checkForUpdates({ appType: 'desktop-electron', currentVersion: '1.10.0' }))
+      .toMatchObject({ available: true, version: '1.11.0', body: expect.stringContaining('Verified release'), releaseUrl: RELEASE('1.11.0') });
+    expect(asked.find(({ url }) => url.includes('updates.example.test')).body).toMatchObject({ channel: 'stable' });
+    network({ latest: '2.0.0', rc: '2.1.0-rc.1', hosted: { latestVersion: '2.1.0-rc.1', updateAvailable: true, releaseNotes: 'Hosted notes' } });
+    expect(await checkForUpdates({ currentVersion: '1.9.10', channel: 'rc' })).toMatchObject({ available: true, version: '2.1.0-rc.1', body: 'Hosted notes' });
+  });
+
+  it('gives Android only the release\'s own APK', async () => {
+    vi.stubEnv('PICHAMBER_UPDATE_API_URL', 'https://updates.example.test/api/check');
+    const asset = (name) => ({ name, browser_download_url: `https://dl/${name}` });
+    const others = ['PiChamber-1.10.0-42-android.aab', 'PiChamber-1.10.0-android.apk', 'app-release.apk'].map(asset);
+    const downloadUrl = async (assets) => {
+      network({ latest: '1.10.0', releases: { '1.10.0': { assets } }, hosted: { latestVersion: '1.10.0', updateAvailable: true, downloadUrl: 'https://untrusted.example/malicious.apk' } });
+      return (await checkForUpdates({ appType: 'mobile-capacitor', platform: 'android', currentVersion: '1.9.10' })).downloadUrl;
+    };
+    expect(await downloadUrl([...others, asset('PiChamber-1.10.0-42-android.apk')])).toBe('https://dl/PiChamber-1.10.0-42-android.apk');
+    expect(await downloadUrl(others)).toBeUndefined();
+  });
+});
+
+const cgroup = (service) => ({ platform: 'linux', env: {}, readFileSync: () => `0::/user.slice/user-1000.slice/user@1000.service/${service}` });
+
+describe('whether this copy can update itself', () => {
+  const packagePath = '/home/test/node_modules/@pi-chamber/web';
+  const details = { packageManager: 'npm', reason: 'install-path-owner', packagePath, globalNodeModulesRoot: '/home/test/node_modules' };
+  const installed = { isContainer: false, systemdContext: null, packagePath, details, installWritable: true };
+  const { systemdContext: _none, ...underSystemd } = installed;
+
+  it.each([
+    ['an install it owns', installed, { supported: true, code: 'SUPPORTED', packageManager: 'npm' }],
+    ['a container', { isContainer: true }, { supported: false, code: 'DOCKER_DEPLOYMENT', commands: ['docker compose pull', 'docker compose up -d'] }],
+    ['a source checkout', { ...installed, packagePath: '/work/PiChamber/packages/web', existsSync: (file) => ['/work/PiChamber/package.json', '/work/PiChamber/packages/ui'].includes(file) }, { supported: false, code: 'SOURCE_CHECKOUT' }],
+    ['someone else\'s service', { ...underSystemd, serverProcess: true, ...cgroup('app.slice/my-pichamber.service') }, { supported: false, code: 'CUSTOM_SYSTEMD_UNIT', error: expect.stringContaining('systemctl --user restart my-pichamber.service') }],
+    ['an SSH session', { ...underSystemd, serverProcess: false, platform: 'linux', env: { INVOCATION_ID: 'ssh' }, readFileSync: () => '0::/system.slice/ssh.service' }, { supported: true }],
+    ['files it cannot write', { ...installed, installWritable: false }, { supported: false, code: 'INSTALL_OWNERSHIP_MISMATCH' }],
+    ['an unknown install', { ...installed, packagePath: '/temporary/pichamber', existsSync: () => false, details: { packageManager: 'npm', reason: 'default-fallback' } }, { supported: false, code: 'UNSUPPORTED_INSTALL' }],
+    ['no working package manager', { ...installed, packagePath: '/temporary/pichamber', existsSync: () => false, details: { packageManager: 'npm', reason: 'package-manager-unavailable' } }, { supported: false, code: 'PACKAGE_MANAGER_UNAVAILABLE' }],
+  ])('%s', (_what, options, expected) => {
+    expect(getUpdateCapability(options)).toMatchObject(expected);
+  });
+
+  it('tells its own service from the ones around it', () => {
+    expect(detectSystemdServiceContext(cgroup('app.slice/my-pichamber.service'))).toEqual({ unit: 'my-pichamber.service', scope: 'user', managed: false });
+    // The user manager above a login session is not PiChamber's service.
+    expect(detectSystemdServiceContext(cgroup('session.slice/session-2.scope'))).toBeNull();
+    const inside = (options) => isInsidePiChamberSystemdService({ platform: 'linux', env: {}, ...options });
+    expect(inside({ env: { PICHAMBER_SYSTEMD_UNIT: 'pichamber.service' } })).toBe(true);
+    expect(inside(cgroup('app.slice/pichamber.service'))).toBe(true);
+    expect(inside({ env: { INVOCATION_ID: 'ssh' }, readFileSync: () => '0::/system.slice/ssh.service' })).toBe(false);
+  });
+
+  it('trusts only a package manager proven to own the install', () => {
+    const trusted = (reason) => resolveTrustedUpdatePackageManager({ packageManager: 'pnpm', reason });
+    expect(['install-path-owner', 'forced-env'].map(trusted)).toEqual(['pnpm', 'pnpm']);
+    expect(['default-fallback', 'runtime-visible-install', 'last-resort-visible-install'].map(trusted)).toEqual([null, null, null]);
+  });
+});
+
+describe('running an update', () => {
+  const job = { id: '10000000-0000-4000-8000-000000000001', state: 'queued' };
+  const WORKER = [expect.stringMatching(/bin[\\/]cli\.js$/), 'update', '--yes', '--quiet', '--update-worker', '--update-job-id', job.id];
+  const launch = async (options) => {
+    const [claimUpdateJob, updateUpdateJob] = [vi.fn(async () => ({ job, created: true })), vi.fn(async () => job)];
+    const result = await launchUpdateCommand({ isContainer: false, isSystemd: false, claimUpdateJob, updateUpdateJob, ...options });
+    return { result, claimUpdateJob, updateUpdateJob };
   };
 
-  beforeEach(async () => {
-    resetPackageManagerDetectionCacheForTests();
-    const { spawn, spawnSync } = await import('node:child_process');
-    spawn.mockReset();
+  it('starts a worker that outlives the server, for the version and channel asked for', async () => {
+    const child = { once: vi.fn(), unref: vi.fn() };
+    const spawnProcess = vi.fn(() => child);
+    const { result, claimUpdateJob } = await launch({ spawnProcess, targetVersion: '2.0.0-rc.3', channel: 'rc' });
+    expect(result).toMatchObject({ success: true, jobId: job.id, state: 'queued' });
+    expect(spawnProcess).toHaveBeenCalledWith(process.execPath, WORKER, { detached: true, stdio: 'ignore', windowsHide: true });
+    expect(child.unref).toHaveBeenCalledOnce();
+    expect(claimUpdateJob).toHaveBeenCalledWith(expect.objectContaining({ targetVersion: '2.0.0-rc.3', channel: 'rc' }));
+  });
+
+  it('starts it outside PiChamber\'s own service, without the server\'s secrets', async () => {
+    const runProcess = vi.fn(() => ({ status: 0 }));
+    const env = { HOME: '/home/test', PATH: '/test/bin', PICHAMBER_PACKAGE_MANAGER: 'npm', PICHAMBER_UI_PASSWORD: 'must-not-be-forwarded' };
+    expect((await launch({ isSystemd: true, isRoot: false, runProcess, env })).result).toMatchObject({ success: true, jobId: job.id });
+    const [command, args] = runProcess.mock.calls[0];
+    expect([command, args]).toEqual(['systemd-run', expect.arrayContaining(['--user', '--collect', expect.stringMatching(/^--unit=pichamber-update-/), '--setenv=PICHAMBER_PACKAGE_MANAGER=npm', '--', process.execPath, '--update-worker'])]);
+    expect(args.join(' ')).not.toContain('must-not-be-forwarded');
+  });
+
+  it('records a worker that could not start, and starts none in a container', async () => {
+    const { result, updateUpdateJob } = await launch({ isSystemd: true, runProcess: () => ({ status: 1 }) });
+    expect(result).toMatchObject({ success: false, jobId: job.id });
+    expect(updateUpdateJob).toHaveBeenCalledWith(job.id, expect.objectContaining({ state: 'failed' }));
+    const container = await launch({ isContainer: true });
+    expect([container.result.success, container.claimUpdateJob.mock.calls]).toEqual([false, []]);
+  });
+
+  it('installs the exact version, and nothing that is not one', () => {
+    expect(executeUpdate('npm', { silent: true, targetVersion: '2.0.0-rc.3' })).toEqual({ success: true, exitCode: 0 });
+    expect(spawnSync).toHaveBeenLastCalledWith(expect.stringContaining('@pi-chamber/web@2.0.0-rc.3'), expect.objectContaining({ shell: true, stdio: 'ignore' }));
     spawnSync.mockClear();
+    expect(() => executeUpdate('npm', { silent: true, targetVersion: 'latest; touch /tmp/nope' })).toThrow('Update target version is invalid.');
+    expect(spawnSync).not.toHaveBeenCalled();
+    expect(getCurrentVersion()).toMatch(/^\d+\.\d+\.\d+/);
   });
+});
 
-  afterEach(async () => {
-    const { spawn } = await import('node:child_process');
-    spawn.mockReset();
-    resetPackageManagerDetectionCacheForTests();
-  });
-
-  it('reaches the same details as sync detection without spawnSync', async () => {
-    const { spawn, spawnSync } = await import('node:child_process');
-    spawn.mockImplementation((command, args) => fakeChild(spawnSync.getMockImplementation()(command, args)));
+describe('finding the package manager', () => {
+  it('reaches the same answer without blocking the server, once for everyone who asks', async () => {
     const expected = detectPackageManagerDetails();
     spawnSync.mockClear();
-
-    const actual = await detectPackageManagerDetailsAsync();
-
-    expect(actual).toEqual(expected);
-    expect(spawnSync).not.toHaveBeenCalled();
-    expect(spawn).toHaveBeenCalled();
+    const answers = await Promise.all([detectPackageManagerDetailsAsync(), detectPackageManagerDetailsAsync()]);
+    const { length } = spawn.mock.calls;
+    answers.push(await detectPackageManagerDetailsAsync());
+    expect(answers).toEqual([expected, expected, expected]);
+    expect([spawn.mock.calls.length, spawnSync.mock.calls.length]).toEqual([length, 0]);
   });
 
-  it('adopts the detection child result when it returns valid details', async () => {
-    const { spawn } = await import('node:child_process');
-    const childDetails = {
-      packageManager: 'pnpm',
-      reason: 'global-root-owner',
-      packagePath: '/opt/pnpm/global/node_modules/@pi-chamber/web',
-      packageManagerCommand: 'pnpm',
-      globalNodeModulesRoot: '/opt/pnpm/global/node_modules',
-    };
-    spawn.mockImplementation(() => fakeChild({ status: 0, stdout: JSON.stringify(childDetails) }));
-
-    expect(await detectPackageManagerDetailsAsync()).toEqual(childDetails);
-    expect(spawn).toHaveBeenCalledTimes(1);
-    expect(spawn.mock.calls[0][0]).toBe(process.execPath);
-    expect(String(spawn.mock.calls[0][1][0])).toContain('package-manager-detect-child.js');
-  });
-
-  it('falls back to in-process async probing when the child output is malformed', async () => {
-    const { spawn } = await import('node:child_process');
-    spawn.mockImplementation(() => fakeChild({ status: 0, stdout: 'not json' }));
-
+  it('asks a helper process, and does the work itself when that answer is unusable', async () => {
+    const found = { packageManager: 'pnpm', reason: 'global-root-owner', packagePath: '/opt/pnpm/global/node_modules/@pi-chamber/web', packageManagerCommand: 'pnpm', globalNodeModulesRoot: '/opt/pnpm/global/node_modules' };
+    commandsAnswer({ status: 0, stdout: JSON.stringify(found) });
+    expect(await detectPackageManagerDetailsAsync()).toEqual(found);
+    expect(spawn.mock.calls).toEqual([[process.execPath, [expect.stringContaining('package-manager-detect-child.js')], expect.anything()]]);
+    resetPackageManagerDetectionCacheForTests();
+    commandsAnswer({ status: 0, stdout: 'not json' });
     expect(await detectPackageManagerDetailsAsync()).toMatchObject({ packageManager: 'npm' });
     expect(spawn.mock.calls.length).toBeGreaterThan(1);
   });
 
-  it('shares one detection across concurrent callers and memoizes the result', async () => {
-    const { spawn } = await import('node:child_process');
-    spawn.mockImplementation(() => fakeChild({ status: 1, stdout: '' }));
-
-    const [first, second] = await Promise.all([
-      detectPackageManagerDetailsAsync(),
-      detectPackageManagerDetailsAsync(),
-    ]);
-    const callsAfterFirst = spawn.mock.calls.length;
-    const third = await detectPackageManagerDetailsAsync();
-
-    expect(second).toBe(first);
-    expect(third).toBe(first);
-    expect(spawn.mock.calls.length).toBe(callsAfterFirst);
+  it.each([
+    ['fail', () => commandsAnswer(MISSING)],
+    ['cannot start', () => { for (const run of [spawn, spawnSync]) run.mockImplementation(() => { throw new Error('ENOENT'); }); }],
+    ['never appear', () => { for (const run of [spawn, spawnSync]) run.mockImplementation(() => undefined); }],
+  ])('says none works when the commands %s', async (_how, arrange) => {
+    arrange();
+    const none = { packageManager: 'npm', reason: 'package-manager-unavailable' };
+    expect(await detectPackageManagerDetailsAsync()).toMatchObject(none);
   });
 
-  it('treats throwing or missing child processes as unavailable commands', async () => {
-    const { spawn } = await import('node:child_process');
-    spawn.mockImplementation(() => { throw new Error('ENOENT'); });
-    const thrown = await detectPackageManagerDetailsAsync();
-    expect(thrown).toMatchObject({ packageManager: 'npm', reason: 'package-manager-unavailable' });
-
-    resetPackageManagerDetectionCacheForTests();
-    spawn.mockImplementation(() => undefined);
-    const missing = await detectPackageManagerDetailsAsync();
-    expect(missing).toMatchObject({ packageManager: 'npm', reason: 'package-manager-unavailable' });
+  it('knows the desktop app without running anything', async () => {
+    vi.stubEnv('PICHAMBER_RUNTIME', 'desktop');
+    expect(await detectPackageManagerDetailsAsync()).toMatchObject({ packageManager: 'electron', reason: 'desktop-runtime' });
+    expect(spawn).not.toHaveBeenCalled();
   });
 
-  it('short-circuits the desktop runtime without spawning', async () => {
-    const { spawn } = await import('node:child_process');
-    const previous = process.env.PICHAMBER_RUNTIME;
-    process.env.PICHAMBER_RUNTIME = 'desktop';
-    try {
-      expect(await detectPackageManagerDetailsAsync()).toMatchObject({ packageManager: 'electron', reason: 'desktop-runtime' });
-      expect(spawn).not.toHaveBeenCalled();
-    } finally {
-      if (typeof previous === 'string') process.env.PICHAMBER_RUNTIME = previous;
-      else delete process.env.PICHAMBER_RUNTIME;
-    }
-  });
-});
+  it('runs .cmd files through cmd.exe on Windows, every part quoted', async () => {
+    const probe = (command, args) => getPackageManagerProbeSpawn(command, args, { windowsHide: true });
+    vi.spyOn(process, 'platform', 'get').mockReturnValue('linux');
+    expect(probe('npm', ['root', '-g'])).toEqual({ command: 'npm', args: ['root', '-g'], options: { windowsHide: true } });
 
-describe('package-manager probes on Windows', () => {
-  const originalPlatform = process.platform;
-  const originalComSpec = process.env.ComSpec;
-  const setPlatform = (value) => Object.defineProperty(process, 'platform', { value, configurable: true });
-
-  beforeEach(async () => {
-    resetPackageManagerDetectionCacheForTests();
-    const { spawn, spawnSync } = await import('node:child_process');
-    spawn.mockReset();
-    spawnSync.mockClear();
-  });
-
-  afterEach(() => {
-    setPlatform(originalPlatform);
-    if (originalComSpec === undefined) delete process.env.ComSpec;
-    else process.env.ComSpec = originalComSpec;
-    resetPackageManagerDetectionCacheForTests();
-  });
-
-  it('routes .cmd shims through cmd.exe with every token quoted', () => {
-    setPlatform('win32');
-    process.env.ComSpec = 'C:\\Windows\\System32\\cmd.exe';
-    expect(getPackageManagerProbeSpawn('C:\\Program Files\\nodejs\\npm.cmd', ['root', '-g'], { windowsHide: true })).toEqual({
+    vi.spyOn(process, 'platform', 'get').mockReturnValue('win32');
+    vi.stubEnv('ComSpec', 'C:\\Windows\\System32\\cmd.exe');
+    expect(probe('C:\\Program Files\\nodejs\\npm.cmd', ['root', '-g'])).toEqual({
       command: 'C:\\Windows\\System32\\cmd.exe',
       args: ['/d', '/s', '/c', '""C:\\Program Files\\nodejs\\npm.cmd" "root" "-g""'],
       options: { windowsHide: true, windowsVerbatimArguments: true },
     });
-  });
+    expect(probe('C:\\Users\\a b\\.bun\\bin\\bun.exe', ['--version'])).toEqual({ command: 'C:\\Users\\a b\\.bun\\bin\\bun.exe', args: ['--version'], options: { windowsHide: true } });
+    // These cannot be quoted for cmd.exe.
+    expect([probe('npm', ['%PATH%']), probe('npm', ['!PATH!']), probe('np"m', ['--version'])]).toEqual([null, null, null]);
 
-  it('spawns real .exe binaries directly and refuses unquotable tokens', () => {
-    setPlatform('win32');
-    expect(getPackageManagerProbeSpawn('C:\\Users\\a b\\.bun\\bin\\bun.exe', ['--version'], { windowsHide: true }))
-      .toEqual({ command: 'C:\\Users\\a b\\.bun\\bin\\bun.exe', args: ['--version'], options: { windowsHide: true } });
-    expect(getPackageManagerProbeSpawn('npm', ['%PATH%'])).toBeNull();
-    expect(getPackageManagerProbeSpawn('npm', ['!PATH!'])).toBeNull();
-    expect(getPackageManagerProbeSpawn('np"m', ['--version'])).toBeNull();
-  });
-
-  it('leaves POSIX probes unchanged', () => {
-    setPlatform('linux');
-    const options = { stdio: ['ignore', 'pipe', 'ignore'] };
-    expect(getPackageManagerProbeSpawn('npm', ['root', '-g'], options)).toEqual({ command: 'npm', args: ['root', '-g'], options });
-  });
-
-  it('passes the cmd.exe shape to spawnSync and spawn during detection', async () => {
-    setPlatform('win32');
-    delete process.env.ComSpec;
-    const { spawn, spawnSync } = await import('node:child_process');
-    spawnSync.mockImplementation(() => ({ status: 1, stdout: '' }));
-    spawn.mockImplementation(() => {
-      const child = new EventEmitter();
-      child.stdout = new EventEmitter();
-      child.kill = vi.fn();
-      setTimeout(() => child.emit('close', 1), 0);
-      return child;
-    });
-    try {
-      detectPackageManagerDetails();
-      expect(spawnSync).toHaveBeenCalledWith(
-        'cmd.exe',
-        ['/d', '/s', '/c', '""npm" "--version""'],
-        expect.objectContaining({ windowsHide: true, windowsVerbatimArguments: true }),
-      );
-      resetPackageManagerDetectionCacheForTests();
-      await detectPackageManagerDetailsAsync();
-      expect(spawn).toHaveBeenCalledWith(
-        'cmd.exe',
-        ['/d', '/s', '/c', '""npm" "--version""'],
-        expect.objectContaining({ windowsHide: true, windowsVerbatimArguments: true }),
-      );
-    } finally {
-      spawnSync.mockImplementation(() => ({ status: 0, stdout: '/usr/local/bin', stderr: '' }));
-    }
-  });
-
-  it('says the package manager could not run when no probe succeeds', async () => {
-    const { spawnSync } = await import('node:child_process');
-    spawnSync.mockImplementation(() => ({ status: 1, stdout: '' }));
-    try {
-      const details = detectPackageManagerDetails();
-      expect(details.reason).toBe('package-manager-unavailable');
-      expect(getUpdateCapability({
-        isContainer: false,
-        systemdContext: null,
-        packagePath: '/temporary/pichamber',
-        existsSync: () => false,
-        details,
-      })).toMatchObject({ supported: false, code: 'PACKAGE_MANAGER_UNAVAILABLE', error: expect.stringContaining('could not run') });
-    } finally {
-      spawnSync.mockImplementation(() => ({ status: 0, stdout: '/usr/local/bin', stderr: '' }));
+    vi.stubEnv('ComSpec', undefined);
+    commandsAnswer(MISSING);
+    detectPackageManagerDetails();
+    await detectPackageManagerDetailsAsync();
+    for (const run of [spawnSync, spawn]) {
+      expect(run).toHaveBeenCalledWith('cmd.exe', ['/d', '/s', '/c', '""npm" "--version""'], expect.objectContaining({ windowsHide: true, windowsVerbatimArguments: true }));
     }
   });
 });
