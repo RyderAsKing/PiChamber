@@ -1,872 +1,392 @@
-import { afterEach, describe, expect, test } from 'bun:test';
+import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 
 import { getPiSessionStore } from '@/apps/pi-session-store';
 import { PiSendUnconfirmedError } from '@/lib/pi/client';
-import { hydrateSessionFromDetail } from '@/lib/pi/event-reducer';
-import {
-  draftBranchCheckoutReceiptMatches,
-  materializeOpenDraftSession,
-  routeMessage,
-  useSessionUIStore,
-} from './session-ui-store';
-import { clearAllRevertNavigations, setRevertNavigation } from './revert-navigation-store';
-import { isNewSessionDraftSendPending, persistDraftTarget, readPersistedDraftTarget } from './session-ui-draft-helpers';
-import { getDeferredSafeStorage } from '@/stores/utils/safeStorage';
-import { useProjectsStore } from '@/stores/useProjectsStore';
-import { useDirectoryStore } from '@/stores/useDirectoryStore';
 import { getRuntimeKey } from '@/lib/runtime-switch';
+import { getDeferredSafeStorage } from '@/stores/utils/safeStorage';
+import { useDirectoryStore } from '@/stores/useDirectoryStore';
+import { useProjectsStore } from '@/stores/useProjectsStore';
 
-const store = getPiSessionStore();
-const originalCreateSession = useSessionUIStore.getState().createSession;
-const originals = {
-  upload: store.upload,
-  uploadFile: store.uploadFile,
-  deleteUpload: store.deleteUpload,
-  prompt: store.prompt,
-  setModel: store.setModel,
-  setThinking: store.setThinking,
-  fork: store.fork,
-  navigate: store.navigate,
+import { FakePi, settle } from './__tests__/fake-pi';
+import { isNewSessionDraftSendPending, persistDraftTarget, readPersistedDraftTarget } from './session-ui-draft-helpers';
+import type { AttachedFile, SendMessageOptions } from './session-ui-types';
+import { useSessionUIStore } from './session-ui-store';
+
+// Sending, drafts and navigation as the composer and sidebar use them, against
+// a fake Pi server.
+
+let pi: FakePi;
+const ui = () => useSessionUIStore.getState();
+const draft = () => ui().newSessionDraft;
+const initialUi = ui();
+const initialDirectories = useDirectoryStore.getState();
+const initialProjects = useProjectsStore.getState();
+
+const project = (id: string, path: string) => ({ id, path, label: id, addedAt: 1, lastOpenedAt: 1 });
+const APP = project('app', '/srv/app');
+const HOME = project('home', '/home/me');
+
+const reset = () => {
+  getPiSessionStore().clear();
+  useSessionUIStore.setState(initialUi, true);
+  useDirectoryStore.setState(initialDirectories, true);
+  useProjectsStore.setState(initialProjects, true);
+  persistDraftTarget({ projectId: null, directory: null });
 };
 
-afterEach(() => {
-  store.upload = originals.upload;
-  store.uploadFile = originals.uploadFile;
-  store.deleteUpload = originals.deleteUpload;
-  store.prompt = originals.prompt;
-  store.setModel = originals.setModel;
-  store.setThinking = originals.setThinking;
-  store.fork = originals.fork;
-  store.navigate = originals.navigate;
-  useSessionUIStore.setState({
-    createSession: originalCreateSession,
-    currentSessionId: null,
-    currentSessionDirectory: null,
-    sendingNewSessionDraftId: null,
-    newSessionDraft: {
-      id: null,
-      open: false,
-      directoryOverride: null,
-      parentID: null,
-    },
+beforeEach(async () => {
+  pi = new FakePi();
+  reset();
+  pi.add('s1', {
+    model: { providerId: 'p', modelId: 'm' },
+    thinking: 'high',
+    messages: [{ id: 'u1', role: 'user', text: 'one' }, { id: 'a1', role: 'assistant', text: 'two' }],
   });
-  clearAllRevertNavigations();
+  pi.add('other');
+  await getPiSessionStore().start({ directory: '/repo', sessionId: 's1' });
+  await settle();
+  pi.requests = [];
+});
+afterEach(async () => {
+  await settle();
+  reset();
+  pi.dispose();
 });
 
-describe('routeMessage', () => {
-  test('uploads attached files and forwards their opaque ids with the prompt', async () => {
-    const uploads: Array<{ filename: string; mime: string; base64: string }> = [];
-    const prompts: unknown[][] = [];
-    store.setModel = async () => undefined;
-    store.setThinking = async () => undefined;
-    store.uploadFile = async (file, input) => {
-      uploads.push({ filename: input.filename, mime: input.mime, base64: Buffer.from(await file.arrayBuffer()).toString('base64') });
-      return { id: `attachment-${uploads.length}`, name: input.filename, mime: input.mime, size: file.size, expiresAt: Date.now() + 60_000 };
-    };
-    store.prompt = async (...args) => {
-      prompts.push(args);
-      return { accepted: true, messageId: 'message-1' };
-    };
+const send = (text: string, fields: {
+  files?: Array<Partial<AttachedFile>>;
+  model?: string;
+  thinking?: string;
+  options?: SendMessageOptions;
+} = {}) => ui().sendMessage(
+  text, 'p', fields.model ?? 'm', undefined, fields.files as AttachedFile[] | undefined, undefined, undefined,
+  fields.thinking, undefined, fields.options,
+);
+/** The one prompt the server received. */
+const prompted = () => {
+  const prompts = pi.inputs.get('sendPrompt') ?? [];
+  expect(prompts).toHaveLength(1);
+  const [input, scope] = prompts[0] as [
+    { sessionId: string; text: string; attachments?: Array<{ id: string }> },
+    { directory?: string },
+  ];
+  return { ...input, directory: scope.directory };
+};
+const created = () => pi.inputs.get('createSession')?.map(([input]) => input) as Array<Record<string, unknown>> | undefined;
+const changes = () => pi.requests.filter((name) => /^(set|send|upload|delete)/.test(name)).map((name) => name.split(':')[0]);
 
-    await routeMessage({
-      sessionId: 'session-1',
-      directory: '/workspace',
-      content: 'hello',
-      providerID: 'provider',
-      modelID: 'model',
-      files: [{ type: 'file', mime: 'image/png', filename: '../screen.png', url: 'data:image/png;base64,AQID' }],
+describe('sending to a session', () => {
+  beforeEach(() => ui().setCurrentSession('s1', '/repo'));
+
+  const bytes = (text: string) => `data:text/plain;base64,${btoa(text)}`;
+  const file = (filename: string, dataUrl: string, uploadState?: AttachedFile['uploadState']): Partial<AttachedFile> => (
+    { filename, mimeType: 'text/plain', dataUrl, uploadState }
+  );
+  const ready = (attachmentId: string, expiresIn: number) => (
+    { status: 'ready', attachmentId, expiresAt: Date.now() + expiresIn } as const
+  );
+
+  for (const [situation, files, uploaded, attachments] of [
+    ['a new file is uploaded under a safe name', [file('../a.txt', bytes('one'))], ['__a.txt=one'], ['upload-1']],
+    ['an uploaded file is not uploaded again', [file('a.txt', bytes('one'), ready('kept', 60_000))], [], ['kept']],
+    ['expired uploads are uploaded again from their bytes',
+      [file('a.txt', bytes('one'), ready('old-a', -1)), file('b.txt', bytes('two'), ready('old-b', -1))],
+      ['a.txt=one', 'b.txt=two'], ['upload-1', 'upload-2']],
+    ['a file on the server stays a mention in the text', [file('app', 'file:///repo/app')], [], undefined],
+  ] as const) {
+    test(situation, async () => {
+      await send('look', { files: [...files] });
+      const uploads = await Promise.all((pi.inputs.get('uploadAttachment') ?? []).map(async ([blob, input]) => (
+        `${(input as { filename: string }).filename}=${await (blob as Blob).text()}`
+      )));
+      expect(uploads).toEqual([...uploaded]);
+      const prompt = prompted();
+      expect(prompt).toMatchObject({ sessionId: 's1', text: 'look', directory: '/repo' });
+      expect(prompt.attachments).toEqual(attachments?.map((id) => ({ id })));
     });
+  }
 
-    expect(uploads).toEqual([{ filename: '__screen.png', mime: 'image/png', base64: 'AQID' }]);
-    expect(prompts).toEqual([['session-1', 'hello', 'prompt', [{ id: 'attachment-1' }], { directory: '/workspace', runtimeKey: getRuntimeKey() }]]);
-  });
-
-  test('deletes compatibility refreshes when prompt dispatch fails', async () => {
-    const deleted: string[] = [];
-    store.setModel = async () => undefined;
-    store.setThinking = async () => undefined;
-    store.uploadFile = async (file, input) => ({
-      id: 'refreshed-1', name: input.filename, mime: input.mime, size: file.size, expiresAt: Date.now() + 60_000,
+  for (const [state, attached, message] of [
+    ['uploading', file('a', '', { status: 'uploading', progress: 10 }), 'still uploading'],
+    ['that failed to upload', file('a', '', { status: 'failed', error: 'nope' }), 'Retry or remove'],
+    ['that expired and lost its bytes', file('a', '', ready('old', -1)), 'add it again'],
+  ] as const) {
+    test(`a file ${state} stops the send`, async () => {
+      await expect(send('look', { files: [attached] })).rejects.toThrow(message);
+      expect(changes()).toEqual([]);
     });
-    store.deleteUpload = async (id) => { deleted.push(id); };
-    store.prompt = async () => { throw new Error('prompt failed'); };
+  }
 
-    await expect(routeMessage({
-      sessionId: 'session-legacy', directory: '/workspace', content: 'hello', providerID: 'provider', modelID: 'model',
-      files: [{ type: 'file', mime: 'text/plain', filename: 'legacy.txt', url: 'data:text/plain;base64,aGVsbG8=' }],
-    })).rejects.toThrow('prompt failed');
-    expect(deleted).toEqual(['refreshed-1']);
-  });
-
-  test('preserves refreshed uploads when the send outcome is unknown', async () => {
-    const deleted: string[] = [];
-    store.setModel = async () => undefined;
-    store.setThinking = async () => undefined;
-    store.uploadFile = async (file, input) => ({
-      id: 'refreshed-unknown', name: input.filename, mime: input.mime, size: file.size, expiresAt: Date.now() + 60_000,
+  for (const [outcome, error, left] of [
+    ['was refused, its uploads are deleted', new Error('refused'), ['uploadAttachment', 'sendPrompt', 'deleteAttachment']],
+    // Pi may have accepted it and be reading the files.
+    ['may have arrived, its uploads stay', new PiSendUnconfirmedError('DAEMON_TIMEOUT', 'lost'), ['uploadAttachment', 'sendPrompt']],
+  ] as const) {
+    test(`when a message ${outcome}`, async () => {
+      pi.fail('sendPrompt', error);
+      const failure = await send('look', { files: [file('a.txt', bytes('one'))] }).catch((caught: unknown) => caught);
+      expect((failure as Error).name).toBe(error.name);
+      expect(changes()).toEqual([...left]);
     });
-    store.deleteUpload = async (id) => { deleted.push(id); };
-    store.prompt = async () => { throw new PiSendUnconfirmedError('DAEMON_TIMEOUT', 'transport lost before receipt'); };
+  }
 
-    let caught: unknown;
-    try {
-      await routeMessage({
-        sessionId: 'session-legacy', directory: '/workspace', content: 'hello', providerID: 'provider', modelID: 'model',
-        files: [{ type: 'file', mime: 'text/plain', filename: 'legacy.txt', url: 'data:text/plain;base64,aGVsbG8=' }],
-      });
-    } catch (error) {
-      caught = error;
-    }
-    expect((caught as { name?: unknown } | null)?.name).toBe('PiSendUnconfirmedError');
-    expect(deleted).toEqual([]);
-  });
-
-  test('forwards ready attachment ids without uploading again', async () => {
-    const prompts: unknown[][] = [];
-    store.setModel = async () => undefined;
-    store.setThinking = async () => undefined;
-    store.upload = async () => { throw new Error('ready attachments must not upload again'); };
-    store.uploadFile = async () => { throw new Error('ready attachments must not upload again'); };
-    store.prompt = async (...args) => {
-      prompts.push(args);
-      return { accepted: true, messageId: 'message-ready' };
-    };
-
-    await routeMessage({
-      sessionId: 'session-ready',
-      directory: '/workspace',
-      content: 'hello',
-      providerID: 'provider',
-      modelID: 'model',
-      files: [{
-        type: 'file', mime: 'text/plain', filename: 'note.txt', url: 'data:text/plain;base64,aGVsbG8=',
-        uploadState: { status: 'ready', attachmentId: 'opaque-1', expiresAt: Date.now() + 60_000 },
-      }],
+  for (const [choice, model, thinking, requests] of [
+    ['the session already has', 'm', 'high', ['sendPrompt']],
+    ['with another level', 'm', 'low', ['setSessionThinking', 'sendPrompt']],
+    // Pi resets the level with the model, so the same level is set again.
+    ['with another model', 'm2', 'high', ['setSessionModel', 'setSessionThinking', 'sendPrompt']],
+  ] as const) {
+    test(`a choice ${choice} is in place before the prompt`, async () => {
+      await send('go', { model, thinking });
+      expect(changes()).toEqual([...requests]);
+      expect(pi.sessions.get('s1')).toMatchObject({ model: { providerId: 'p', modelId: model }, thinking });
     });
+  }
 
-    expect(prompts).toEqual([['session-ready', 'hello', 'prompt', [{ id: 'opaque-1' }], { directory: '/workspace', runtimeKey: getRuntimeKey() }]]);
-  });
-
-  test('refreshes expired ready attachments from the retained byte fallback', async () => {
-    const uploads: string[] = [];
-    const prompts: unknown[][] = [];
-    store.setModel = async () => undefined;
-    store.setThinking = async () => undefined;
-    store.uploadFile = async (file, input) => {
-      uploads.push(`${input.filename}:${Buffer.from(await file.arrayBuffer()).toString()}`);
-      return { id: `refreshed-${uploads.length}`, name: input.filename, mime: input.mime, size: file.size, expiresAt: Date.now() + 60_000 };
-    };
-    store.prompt = async (...args) => {
-      prompts.push(args);
-      return { accepted: true, messageId: 'message-expiry' };
-    };
-
-    // Upload IDs captured before a long worktree setup expire before
-    // dispatch; the byte fallback retained up front lets both files refresh.
-    await routeMessage({
-      sessionId: 'session-expiry', directory: '/workspace', content: 'hello with files', providerID: 'provider', modelID: 'model',
-      files: [
-        { type: 'file', mime: 'text/plain', filename: 'a.txt', url: 'data:text/plain;base64,aGVsbG8tYQ==', uploadState: { status: 'ready', attachmentId: 'expired-a', expiresAt: Date.now() - 1000 } },
-        { type: 'file', mime: 'text/plain', filename: 'b.txt', url: 'data:text/plain;base64,aGVsbG8tYg==', uploadState: { status: 'ready', attachmentId: 'expired-b', expiresAt: Date.now() - 1000 } },
-      ],
+  for (const [request, before] of [['setSessionModel', []], ['setSessionThinking', ['setSessionModel']]] as const) {
+    test(`nothing is sent when ${request} fails`, async () => {
+      pi.fail(request, new Error('refused'));
+      await expect(send('go', { model: 'm2', thinking: 'low' })).rejects.toThrow('refused');
+      expect(changes()).toEqual([...before, request]);
     });
+  }
+});
 
-    expect(uploads).toEqual(['a.txt:hello-a', 'b.txt:hello-b']);
-    expect(prompts).toEqual([['session-expiry', 'hello with files', 'prompt', [{ id: 'refreshed-1' }, { id: 'refreshed-2' }], { directory: '/workspace', runtimeKey: getRuntimeKey() }]]);
-  });
-
-  test('re-uploads an expired ready attachment from queued base64 and prompts with the opaque id only', async () => {
-    const prompts: unknown[][] = [];
-    const uploads: string[] = [];
-    store.setModel = async () => undefined;
-    store.setThinking = async () => undefined;
-    store.uploadFile = async (file, input) => {
-      uploads.push(await file.text());
-      return { id: 'refreshed-1', name: input.filename, mime: input.mime, size: file.size, expiresAt: Date.now() + 60_000 };
-    };
-    store.prompt = async (...args) => {
-      prompts.push(args);
-      return { accepted: true, messageId: 'message-expired' };
-    };
-
-    await routeMessage({
-      sessionId: 'session-expired',
-      directory: '/workspace',
-      content: 'hello',
-      providerID: 'provider',
-      modelID: 'model',
-      files: [{
-        type: 'file', mime: 'text/plain', filename: 'note.txt', url: 'data:text/plain;base64,aGVsbG8=',
-        uploadState: { status: 'ready', attachmentId: 'stale-1', expiresAt: Date.now() - 1_000 },
-      }],
+describe('the folder a new draft opens on', () => {
+  interface Situation {
+    projects?: Array<typeof APP>;
+    /** The folder in view. */
+    current?: string;
+    /** Null until the server has reported it. */
+    home?: string | null;
+    saved?: Parameters<typeof persistDraftTarget>[0];
+    open?: Parameters<ReturnType<typeof ui>['openNewSessionDraft']>[0];
+  }
+  for (const [name, situation, expected] of [
+    ['global becomes the project registered at home',
+      { projects: [APP, HOME], open: { selectedProjectId: '__home__', directoryOverride: '~' } },
+      { project: 'home', directory: '/home/me', active: 'home' }],
+    ['from a session without a folder stays without one',
+      { projects: [APP], current: '/home/me' },
+      { project: '__home__', directory: '/home/me', active: 'app' }],
+    ['from a session without a folder follows the project registered at home',
+      { projects: [APP, HOME], current: '/home/me' },
+      { project: 'home', directory: '/home/me', active: 'home' }],
+    ['saved as global becomes the project registered at home',
+      { projects: [APP, HOME], current: '', saved: { projectId: '__home__', directory: '~' } },
+      { project: 'home', directory: '/home/me', active: 'home' }],
+    ['is empty while / only stands in for an unknown home',
+      { current: '/', home: null },
+      { project: null, directory: null, active: null }],
+    ['is / once the home is known, because the user went there',
+      { current: '/' },
+      { project: null, directory: '/', active: null }],
+  ] as Array<[string, Situation, { project: string | null; directory: string | null; active: string | null }]>) {
+    test(name, () => {
+      const { projects = [], current = '/srv/app', home = '/home/me', saved, open } = situation;
+      useProjectsStore.setState({ projects, activeProjectId: projects[0]?.id ?? null });
+      useDirectoryStore.setState({ currentDirectory: current, homeDirectory: home ?? '/', isHomeReady: home !== null });
+      if (saved) persistDraftTarget(saved);
+      ui().openNewSessionDraft(open);
+      expect({
+        project: draft().selectedProjectId,
+        directory: draft().directoryOverride,
+        active: useProjectsStore.getState().activeProjectId,
+      }).toEqual(expected);
+      expect(readPersistedDraftTarget()).toEqual({ projectId: expected.project, directory: expected.directory });
     });
+  }
 
-    // The stale id is never reused: queued base64 is re-uploaded before prompt.
-    expect(uploads).toEqual(['hello']);
-    // Prompt text is untouched and attachments carry the opaque id only (no base64).
-    expect(prompts).toEqual([['session-expired', 'hello', 'prompt', [{ id: 'refreshed-1' }], { directory: '/workspace', runtimeKey: getRuntimeKey() }]]);
-  });
-
-  test('rejects pending and failed attachments before prompt dispatch', async () => {
-    let prompted = false;
-    store.setModel = async () => undefined;
-    store.setThinking = async () => undefined;
-    store.prompt = async () => {
-      prompted = true;
-      return { accepted: true, messageId: 'message-never' };
-    };
-    const base = {
-      sessionId: 'session-1', directory: '/workspace', content: 'hello', providerID: 'provider', modelID: 'model',
-    };
-
-    await expect(routeMessage({ ...base, files: [{ type: 'file', mime: 'text/plain', filename: 'a', url: '', uploadState: { status: 'uploading', progress: 10 } }] })).rejects.toThrow('still uploading');
-    await expect(routeMessage({ ...base, files: [{ type: 'file', mime: 'text/plain', filename: 'a', url: '', uploadState: { status: 'failed', error: 'nope' } }] })).rejects.toThrow('Retry or remove');
-    expect(prompted).toBe(false);
-  });
-
-  test('filters out non-data/server file references without throwing base64 errors', async () => {
-    const uploads: Array<{ filename: string; mime: string; base64: string }> = [];
-    const prompts: unknown[][] = [];
-    store.setModel = async () => undefined;
-    store.setThinking = async () => undefined;
-    store.upload = async (input) => {
-      uploads.push(input);
-      return { id: `attachment-${uploads.length}`, name: input.filename, mime: input.mime, size: 3 };
-    };
-    store.prompt = async (...args) => {
-      prompts.push(args);
-      return { accepted: true, messageId: 'message-2' };
-    };
-
-    await routeMessage({
-      sessionId: 'session-2',
-      directory: '/workspace',
-      content: 'How hard will it be for us to update @PiChamber/ entirely with this kind of UI: https://github.com/zeronsh/comet',
-      providerID: 'provider',
-      modelID: 'model',
-      files: [{ type: 'file', mime: 'text/plain', filename: 'PiChamber', url: 'file:///workspace/PiChamber' }],
-    });
-
-    expect(uploads).toEqual([]);
-    expect(prompts).toEqual([['session-2', 'How hard will it be for us to update @PiChamber/ entirely with this kind of UI: https://github.com/zeronsh/comet', 'prompt', undefined, { directory: '/workspace', runtimeKey: getRuntimeKey() }]]);
-  });
-
-  test('commits model then thinking before prompting', async () => {
-    const calls: string[] = [];
-    store.setModel = async () => { calls.push('setModel'); };
-    store.setThinking = async () => { calls.push('setThinking'); };
-    store.upload = async () => ({ id: 'attachment-1', name: 'x', mime: 'text/plain', size: 1 });
-    store.prompt = async () => {
-      calls.push('prompt');
-      return { accepted: true, messageId: 'message-3' };
-    };
-
-    await routeMessage({
-      sessionId: 'session-3',
-      directory: '/workspace',
-      content: 'hello',
-      providerID: 'opencode-go',
-      modelID: 'muse-spark-1.2-contributor',
-      variant: 'xhigh',
-    });
-
-    expect(calls).toEqual(['setModel', 'setThinking', 'prompt']);
-  });
-
-  test('reapplies the selected thinking level after changing models', async () => {
-    const sessionId = 'session-direct-mode';
-    const originalState = store.getState();
-    const existing = hydrateSessionFromDetail({
-      session: {
-        id: sessionId,
-        directory: '/workspace',
-        model: { providerId: 'opencode-go', modelId: 'previous-model' },
-        thinking: 'max',
-      },
-      lastSequence: 1,
-      messages: [],
-    }).session;
-    (store as unknown as { state: typeof originalState }).state = {
-      ...originalState,
-      reducer: {
-        ...originalState.reducer,
-        bySession: new Map([[sessionId, existing]]),
-      },
-    };
-
-    const calls: string[] = [];
-    store.setModel = async () => { calls.push('setModel'); };
-    store.setThinking = async () => { calls.push('setThinking'); };
-    store.prompt = async () => {
-      calls.push('prompt');
-      return { accepted: true, messageId: 'message-direct-mode' };
-    };
-
-    try {
-      await routeMessage({
-        sessionId,
-        directory: '/workspace',
-        content: 'hello',
-        providerID: 'openai-codex',
-        modelID: 'gpt-5.6-luna',
-        variant: 'max',
-      });
-      expect(calls).toEqual(['setModel', 'setThinking', 'prompt']);
-    } finally {
-      (store as unknown as { state: typeof originalState }).state = originalState;
-    }
-  });
-
-  test('does not prompt when setThinking fails', async () => {
-    const prompts: unknown[][] = [];
-    store.setModel = async () => undefined;
-    store.setThinking = async () => {
-      throw new Error('thinking rejected');
-    };
-    store.prompt = async (...args) => {
-      prompts.push(args);
-      return { accepted: true, messageId: 'message-4' };
-    };
-
-    await expect(routeMessage({
-      sessionId: 'session-4',
-      directory: '/workspace',
-      content: 'hello',
-      providerID: 'provider',
-      modelID: 'model',
-      variant: 'high',
-    })).rejects.toThrow('thinking rejected');
-    expect(prompts).toEqual([]);
-  });
-
-  test('does not prompt when setModel fails', async () => {
-    const prompts: unknown[][] = [];
-    const thinkingCalls: unknown[][] = [];
-    store.setModel = async () => {
-      throw new Error('model rejected');
-    };
-    store.setThinking = async (...args) => {
-      thinkingCalls.push(args);
-    };
-    store.prompt = async (...args) => {
-      prompts.push(args);
-      return { accepted: true, messageId: 'message-5' };
-    };
-
-    await expect(routeMessage({
-      sessionId: 'session-5',
-      directory: '/workspace',
-      content: 'hello',
-      providerID: 'provider',
-      modelID: 'model',
-      variant: 'high',
-    })).rejects.toThrow('model rejected');
-    expect(thinkingCalls).toEqual([]);
-    expect(prompts).toEqual([]);
-  });
-
-  test('forkFromMessage calls the backend even when the session catalog has no row and waits for it to resolve', async () => {
-    const calls: Array<[string, string | undefined]> = [];
-    let resolveFork!: () => void;
-    store.fork = (async (sessionId: string, messageId?: string) => {
-      calls.push([sessionId, messageId]);
-      await new Promise<void>((resolve) => { resolveFork = resolve; });
-    }) as typeof store.fork;
-
-    let settled = false;
-    const pending = useSessionUIStore.getState().forkFromMessage('temporarily-absent-session', 'live-message-id');
-    void pending.then(() => { settled = true; });
-    await Promise.resolve();
-
-    expect(calls).toEqual([['temporarily-absent-session', 'live-message-id']]);
-    expect(settled).toBe(false);
-
-    resolveFork();
-    await pending;
-    expect(settled).toBe(true);
-  });
-
-  test('forkFromMessage rejects when the backend rejects', async () => {
-    const failure = new Error('Invalid entry ID for forking');
-    store.fork = (async () => { throw failure; }) as typeof store.fork;
-
-    await expect(useSessionUIStore.getState().forkFromMessage('session-1', 'live-message-id')).rejects.toThrow(failure.message);
-  });
-
-  test('restore rejects when Pi cannot navigate to the original leaf', async () => {
-    setRevertNavigation('session-1', {
-      targetEntryId: 'reverted-entry',
-      previousLeafId: 'original-leaf',
-      newLeafId: 'short-leaf',
-    }, []);
-    const failure = new Error('Restore target not found');
-    store.navigate = (async () => { throw failure; }) as typeof store.navigate;
-
-    await expect(useSessionUIStore.getState().handleSlashRedo('session-1')).rejects.toThrow(failure.message);
-  });
-
-  test('matches branch checkout receipts only to the exact runtime, directory, and branch', () => {
-    const intent = { runtimeKey: 'runtime-a', directory: '/workspace/project', branch: 'feature/a' };
-
-    expect(draftBranchCheckoutReceiptMatches(intent, { ...intent })).toBe(true);
-    expect(draftBranchCheckoutReceiptMatches(intent, { ...intent, runtimeKey: 'runtime-b' })).toBe(false);
-    expect(draftBranchCheckoutReceiptMatches(intent, { ...intent, directory: '/workspace/other' })).toBe(false);
-    expect(draftBranchCheckoutReceiptMatches(intent, { ...intent, branch: 'main' })).toBe(false);
-    expect(draftBranchCheckoutReceiptMatches(intent, null)).toBe(false);
-  });
-
-  test('setNewSessionDraftTarget preserves draft open state and updates target project/directory', () => {
-    useProjectsStore.setState({
-      projects: [
-        { id: 'proj-1', path: '/workspace/proj-1', label: 'Proj 1', addedAt: 1, lastOpenedAt: 1 },
-        { id: 'proj-2', path: '/workspace/proj-2', label: 'Proj 2', addedAt: 2, lastOpenedAt: 2 },
-      ],
-      activeProjectId: 'proj-1',
-    });
-
-    const { openNewSessionDraft, setNewSessionDraftTarget } = useSessionUIStore.getState();
-    openNewSessionDraft({
-      selectedProjectId: 'proj-1',
-      directoryOverride: '/workspace/proj-1',
-    });
-
-    const stateAfterOpen = useSessionUIStore.getState();
-    expect(stateAfterOpen.newSessionDraft.open).toBe(true);
-    expect(stateAfterOpen.newSessionDraft.selectedProjectId).toBe('proj-1');
-    expect(stateAfterOpen.currentSessionId).toBe(null);
-
-    setNewSessionDraftTarget({
-      projectId: 'proj-2',
-      directoryOverride: '/workspace/proj-2',
-    });
-
-    const stateAfterTargetChange = useSessionUIStore.getState();
-    expect(stateAfterTargetChange.newSessionDraft.open).toBe(true);
-    expect(stateAfterTargetChange.newSessionDraft.selectedProjectId).toBe('proj-2');
-    expect(stateAfterTargetChange.newSessionDraft.directoryOverride).toBe('/workspace/proj-2');
-    expect(stateAfterTargetChange.currentSessionId).toBe(null);
-  });
-
-  test('opens a global draft on the project registered at home', () => {
-    const originalHome = useDirectoryStore.getState().homeDirectory;
-    useDirectoryStore.setState({ homeDirectory: '/home/ryder' });
-    useProjectsStore.setState({
-      projects: [
-        { id: 'app', path: '/home/ryder/app', label: 'App', addedAt: 1, lastOpenedAt: 1 },
-        { id: 'home', path: '/home/ryder', label: 'Home', addedAt: 2, lastOpenedAt: 2 },
-      ],
-      activeProjectId: 'app',
-    });
-    try {
-      useSessionUIStore.getState().openNewSessionDraft({ selectedProjectId: '__home__', directoryOverride: '~' });
-      const draft = useSessionUIStore.getState().newSessionDraft;
-      expect(draft.selectedProjectId).toBe('home');
-      expect(draft.directoryOverride).toBe('/home/ryder');
-      // Selected like the folder picker would, so the composer keeps it on Home.
-      expect(useProjectsStore.getState().activeProjectId).toBe('home');
-    } finally {
-      useDirectoryStore.setState({ homeDirectory: originalHome });
-    }
-  });
-
-  test('a draft opened from a No folder session keeps the No folder target', () => {
-    const originalDirectory = useDirectoryStore.getState();
-    useDirectoryStore.setState({ homeDirectory: '/home/ryder', currentDirectory: '/home/ryder', isHomeReady: true });
-    useProjectsStore.setState({
-      projects: [{ id: 'app', path: '/srv/app', label: 'App', addedAt: 1, lastOpenedAt: 1 }],
-      activeProjectId: 'app',
-    });
-    persistDraftTarget({ projectId: null, directory: null });
-    try {
-      useSessionUIStore.getState().openNewSessionDraft();
-      const draft = useSessionUIStore.getState().newSessionDraft;
-      expect(draft.selectedProjectId).toBe('__home__');
-      expect(draft.directoryOverride).toBe('/home/ryder');
-    } finally {
-      useDirectoryStore.setState({
-        homeDirectory: originalDirectory.homeDirectory,
-        currentDirectory: originalDirectory.currentDirectory,
-        isHomeReady: originalDirectory.isHomeReady,
-      });
-      persistDraftTarget({ projectId: null, directory: null });
-    }
-  });
-
-  test('a draft opened from a No folder session follows the project registered at home', () => {
-    const originalDirectory = useDirectoryStore.getState();
-    useDirectoryStore.setState({ homeDirectory: '/home/ryder', currentDirectory: '/home/ryder', isHomeReady: true });
-    useProjectsStore.setState({
-      projects: [
-        { id: 'app', path: '/srv/app', label: 'App', addedAt: 1, lastOpenedAt: 1 },
-        { id: 'home', path: '/home/ryder', label: 'Home', addedAt: 2, lastOpenedAt: 2 },
-      ],
-      activeProjectId: 'app',
-    });
-    persistDraftTarget({ projectId: null, directory: null });
-    try {
-      useSessionUIStore.getState().openNewSessionDraft();
-      const draft = useSessionUIStore.getState().newSessionDraft;
-      expect(draft.selectedProjectId).toBe('home');
-      expect(draft.directoryOverride).toBe('/home/ryder');
-      expect(useProjectsStore.getState().activeProjectId).toBe('home');
-    } finally {
-      useDirectoryStore.setState({
-        homeDirectory: originalDirectory.homeDirectory,
-        currentDirectory: originalDirectory.currentDirectory,
-        isHomeReady: originalDirectory.isHomeReady,
-      });
-      persistDraftTarget({ projectId: null, directory: null });
-    }
-  });
-
-  test('opens a saved global target on the project registered at home and keeps it active', () => {
-    const originalDirectory = useDirectoryStore.getState();
-    useDirectoryStore.setState({ homeDirectory: '/home/ryder', currentDirectory: '' });
-    useProjectsStore.setState({
-      projects: [
-        { id: 'app', path: '/srv/app', label: 'App', addedAt: 1, lastOpenedAt: 1 },
-        { id: 'home', path: '/home/ryder', label: 'Home', addedAt: 2, lastOpenedAt: 2 },
-      ],
-      activeProjectId: 'app',
-    });
-    persistDraftTarget({ projectId: '__home__', directory: '~' });
-    try {
-      useSessionUIStore.getState().openNewSessionDraft();
-      const draft = useSessionUIStore.getState().newSessionDraft;
-      expect(draft.selectedProjectId).toBe('home');
-      expect(draft.directoryOverride).toBe('/home/ryder');
-      expect(useProjectsStore.getState().activeProjectId).toBe('home');
-    } finally {
-      useDirectoryStore.setState({
-        homeDirectory: originalDirectory.homeDirectory,
-        currentDirectory: originalDirectory.currentDirectory,
-      });
-      persistDraftTarget({ projectId: null, directory: null });
-    }
-  });
-
-  test('reads a saved draft target only on the runtime it was chosen on', () => {
-    const storage = getDeferredSafeStorage();
-    const key = 'oc.chatInput.lastDraftTarget';
-    try {
-      persistDraftTarget({ projectId: 'app', directory: '/srv/app' });
-      expect(readPersistedDraftTarget()).toEqual({ projectId: 'app', directory: '/srv/app' });
-
-      // Chosen on another server: its path must not become this one's folder.
-      storage.setItem(key, JSON.stringify({ projectId: null, directory: 'C:/Users/me', runtimeKey: 'host:another' }));
+  test('is remembered only for the server it was chosen on', () => {
+    persistDraftTarget({ projectId: 'app', directory: '/srv/app' });
+    expect(readPersistedDraftTarget()).toEqual({ projectId: 'app', directory: '/srv/app' });
+    // The second was written before entries named their server.
+    for (const server of [{ runtimeKey: 'host:another' }, {}]) {
+      getDeferredSafeStorage().setItem(
+        'oc.chatInput.lastDraftTarget',
+        JSON.stringify({ projectId: null, directory: 'C:/Users/me', ...server }),
+      );
       expect(readPersistedDraftTarget()).toBeNull();
-
-      // Written before entries carried a runtime.
-      storage.setItem(key, JSON.stringify({ projectId: null, directory: 'C:/Users/me' }));
-      expect(readPersistedDraftTarget()).toBeNull();
-    } finally {
-      persistDraftTarget({ projectId: null, directory: null });
     }
   });
 
-  test('does not open a draft on the / placeholder while the home is unresolved', () => {
-    const directoryStore = useDirectoryStore;
-    const previous = directoryStore.getState();
-    const previousProjects = useProjectsStore.getState();
-    try {
-      useProjectsStore.setState({ projects: [], activeProjectId: null });
-      persistDraftTarget({ projectId: null, directory: null });
-      directoryStore.setState({ currentDirectory: '/', homeDirectory: '/', isHomeReady: false });
-      useSessionUIStore.getState().openNewSessionDraft();
-      expect(useSessionUIStore.getState().newSessionDraft.directoryOverride ?? null).toBeNull();
-      expect(readPersistedDraftTarget()?.directory ?? null).toBeNull();
-
-      // With the home known, '/' is a real folder the user can be in.
-      directoryStore.setState({ currentDirectory: '/', homeDirectory: '/home/me', isHomeReady: true });
-      useSessionUIStore.getState().openNewSessionDraft();
-      expect(useSessionUIStore.getState().newSessionDraft.directoryOverride).toBe('/');
-    } finally {
-      directoryStore.setState({
-        currentDirectory: previous.currentDirectory,
-        homeDirectory: previous.homeDirectory,
-        isHomeReady: previous.isHomeReady,
-      });
-      useProjectsStore.setState({ projects: previousProjects.projects, activeProjectId: previousProjects.activeProjectId });
-      persistDraftTarget({ projectId: null, directory: null });
-    }
-  });
-
-  test('creates a draft opened before the home was known in "Don\'t work in a folder"', async () => {
-    const directoryStore = useDirectoryStore;
-    const previous = directoryStore.getState();
-    const previousProjects = useProjectsStore.getState();
-    const originalCreate = store.create;
-    const created: Array<string | undefined> = [];
-    try {
-      // No project and no focused folder: the composer shows "Don't work in a
-      // folder", so the send must create the session there instead of failing
-      // before any request for want of a folder.
-      store.clear();
-      useProjectsStore.setState({ projects: [], activeProjectId: null });
-      persistDraftTarget({ projectId: null, directory: null });
-      directoryStore.setState({ currentDirectory: '/', homeDirectory: '/', isHomeReady: false });
-      useSessionUIStore.getState().openNewSessionDraft();
-      expect(useSessionUIStore.getState().newSessionDraft.directoryOverride ?? null).toBeNull();
-      expect(store.getState().directory).toBeNull();
-
-      store.create = async (_title, options) => {
-        created.push(options?.directory);
-        return 'session-global';
-      };
-      await useSessionUIStore.getState().createSession('hello', null, null, { select: false });
-      expect(created).toEqual(['~']);
-    } finally {
-      store.create = originalCreate;
-      directoryStore.setState({
-        currentDirectory: previous.currentDirectory,
-        homeDirectory: previous.homeDirectory,
-        isHomeReady: previous.isHomeReady,
-      });
-      useProjectsStore.setState({ projects: previousProjects.projects, activeProjectId: previousProjects.activeProjectId });
-      persistDraftTarget({ projectId: null, directory: null });
-    }
-  });
-
-  test('refuses to materialize a draft with an unconfirmed branch intent', async () => {
-    const { openNewSessionDraft } = useSessionUIStore.getState();
-    openNewSessionDraft({
-      selectedProjectId: 'proj-1',
-      directoryOverride: '/workspace/proj-1',
-      branchIntent: {
-        runtimeKey: getRuntimeKey(),
-        directory: '/workspace/proj-1',
-        branch: 'feature/a',
-      },
-    });
-
-    await expect(materializeOpenDraftSession({
-      providerID: 'provider',
-      modelID: 'model',
-    })).rejects.toThrow('Confirm the selected branch');
-  });
-
-  test('refuses to materialize a draft with an uncreated worktree intent', async () => {
-    const { openNewSessionDraft } = useSessionUIStore.getState();
-    openNewSessionDraft({
-      selectedProjectId: 'proj-1',
-      directoryOverride: '/workspace/proj-1',
-      worktreeIntent: {
-        runtimeKey: getRuntimeKey(),
-        projectRoot: '/workspace/proj-1',
-        sourceDirectory: '/workspace/proj-1',
-        startRef: 'main',
-      },
-    });
-
-    await expect(materializeOpenDraftSession({
-      providerID: 'provider',
-      modelID: 'model',
-    })).rejects.toThrow('Create the selected worktree');
-  });
-
-  test('does not derive a new session title from an extension command', async () => {
-    const titles: Array<string | undefined> = [];
-    useSessionUIStore.getState().setCurrentSession('session-other', '/workspace/other');
-    useSessionUIStore.getState().openNewSessionDraft({
-      selectedProjectId: 'proj-1',
-      directoryOverride: '/workspace/proj-1',
-    });
-    useSessionUIStore.setState({
-      createSession: async (title, directoryOverride) => {
-        titles.push(title);
-        return { id: 'session-extension', directory: directoryOverride ?? '/workspace/proj-1' };
-      },
-    });
-
-    await materializeOpenDraftSession({
-      providerID: 'provider',
-      modelID: 'model',
-      initialPrompt: '/balance',
-      initialInputKind: 'extension-command',
-    });
-
-    expect(titles).toEqual([undefined]);
-  });
-
-  test('routes a completed worktree draft to its created session after navigation', async () => {
-    const prompts: unknown[][] = [];
-    const creationMetadata: Array<Record<string, unknown> | undefined> = [];
-    store.setModel = async () => undefined;
-    store.setThinking = async () => undefined;
-    store.prompt = async (...args) => {
-      prompts.push(args);
-      return { accepted: true, messageId: 'message-1' };
-    };
-
+  test('changes with the project picked, and drops the branch or worktree chosen for the old one', () => {
+    useProjectsStore.setState({ projects: [APP, project('lib', '/srv/lib')], activeProjectId: 'app' });
+    const branchIntent = { runtimeKey: getRuntimeKey(), directory: '/srv/app', branch: 'feature' };
     const worktreeIntent = {
-      runtimeKey: getRuntimeKey(),
-      projectRoot: '/workspace/proj-1',
-      sourceDirectory: '/workspace/proj-1',
-      startRef: 'main',
+      runtimeKey: getRuntimeKey(), projectRoot: '/srv/app', sourceDirectory: '/srv/app', startRef: 'main',
     };
-    useSessionUIStore.getState().openNewSessionDraft({
-      selectedProjectId: 'proj-1',
-      directoryOverride: '/workspace/proj-1',
-      worktreeIntent,
-    });
-    const draftSnapshot = useSessionUIStore.getState().newSessionDraft;
-
-    useSessionUIStore.getState().setCurrentSession('session-other', '/workspace/other');
-    useSessionUIStore.setState({
-      createSession: async (_title, directoryOverride, _parentId, metadata) => {
-        creationMetadata.push(metadata);
-        return {
-          id: 'session-worktree',
-          directory: directoryOverride ?? '/worktrees/new',
-        };
-      },
-    });
-
-    await useSessionUIStore.getState().sendMessage(
-      'initial worktree prompt',
-      'provider',
-      'model',
-      undefined,
-      undefined,
-      undefined,
-      undefined,
-      undefined,
-      undefined,
-      {
-        worktreeCreationReceipt: {
-          ...worktreeIntent,
-          path: '/worktrees/new',
-          branch: 'pichamber/new',
-        },
-        draftSnapshot,
-      },
-    );
-
-    expect(creationMetadata).toEqual([{
-      model: { providerId: 'provider', modelId: 'model' },
-      thinking: undefined,
-      select: false,
-    }]);
-    expect(prompts).toEqual([[
-      'session-worktree',
-      'initial worktree prompt',
-      'prompt',
-      undefined,
-      { directory: '/worktrees/new', knownEmptyTranscript: true, runtimeKey: getRuntimeKey() },
-    ]]);
-    expect(useSessionUIStore.getState().currentSessionId).toBe('session-other');
-  });
-
-  test('stores a worktree intent and clears it when the draft directory changes', () => {
-    const { openNewSessionDraft, setNewSessionDraftTarget } = useSessionUIStore.getState();
-    openNewSessionDraft({ selectedProjectId: 'proj-1', directoryOverride: '/workspace/proj-1' });
-    setNewSessionDraftTarget({
-      branchIntent: null,
-      worktreeIntent: {
-        runtimeKey: getRuntimeKey(),
-        projectRoot: '/workspace/proj-1',
-        sourceDirectory: '/workspace/proj-1',
-        startRef: 'main',
-      },
-    });
-    expect(useSessionUIStore.getState().newSessionDraft.worktreeIntent?.startRef).toBe('main');
-
-    setNewSessionDraftTarget({ directoryOverride: '/workspace/proj-2' });
-    expect(useSessionUIStore.getState().newSessionDraft.worktreeIntent).toBeNull();
-  });
-
-  test('stores a branch intent and clears it when the draft directory changes', () => {
-    const { openNewSessionDraft, setNewSessionDraftTarget } = useSessionUIStore.getState();
-    openNewSessionDraft({
-      selectedProjectId: 'proj-1',
-      directoryOverride: '/workspace/proj-1',
-    });
-
-    setNewSessionDraftTarget({
-      branchIntent: {
-        runtimeKey: getRuntimeKey(),
-        directory: '/workspace/proj-1',
-        branch: 'feature/a',
-      },
-    });
-    const draftWithBranch = useSessionUIStore.getState().newSessionDraft;
-    expect(draftWithBranch.open).toBe(true);
-    expect(draftWithBranch.branchIntent).toEqual({
-      runtimeKey: getRuntimeKey(),
-      directory: '/workspace/proj-1',
-      branch: 'feature/a',
-    });
-
-    setNewSessionDraftTarget({ directoryOverride: '/workspace/proj-2' });
-    expect(useSessionUIStore.getState().newSessionDraft.open).toBe(true);
-    expect(useSessionUIStore.getState().newSessionDraft.branchIntent).toBeNull();
-  });
-});
-
-describe('sendingNewSessionDraftId', () => {
-  test('tracks only the draft that owns the in-flight send', () => {
-    const { openNewSessionDraft, setSendingNewSessionDraftId } = useSessionUIStore.getState();
-    openNewSessionDraft({
-      selectedProjectId: 'proj-1',
-      directoryOverride: '/workspace/proj-1',
-    });
-    const draftId = useSessionUIStore.getState().newSessionDraft.id;
-
-    expect(draftId).not.toBeNull();
-    expect(useSessionUIStore.getState().sendingNewSessionDraftId).toBeNull();
-    setSendingNewSessionDraftId(draftId);
-    expect(useSessionUIStore.getState().sendingNewSessionDraftId).toBe(draftId);
-    expect(useSessionUIStore.getState().newSessionDraft.open).toBe(true);
-    expect(useSessionUIStore.getState().currentSessionId).toBe(null);
-    expect(isNewSessionDraftSendPending(
-      useSessionUIStore.getState().newSessionDraft,
-      useSessionUIStore.getState().currentSessionId,
-      useSessionUIStore.getState().sendingNewSessionDraftId,
-    )).toBe(true);
-
-    useSessionUIStore.getState().setCurrentSession('session-other', '/workspace/other');
-    openNewSessionDraft({ directoryOverride: '/workspace/proj-1' });
-    expect(useSessionUIStore.getState().newSessionDraft.id).not.toBe(draftId);
-    expect(useSessionUIStore.getState().sendingNewSessionDraftId).toBe(draftId);
-    expect(isNewSessionDraftSendPending(
-      useSessionUIStore.getState().newSessionDraft,
-      useSessionUIStore.getState().currentSessionId,
-      useSessionUIStore.getState().sendingNewSessionDraftId,
-    )).toBe(false);
-  });
-
-  test('restoreForRuntimeSwitch clears a stale in-flight owner', () => {
-    useSessionUIStore.getState().setSendingNewSessionDraftId('draft-old');
-    expect(useSessionUIStore.getState().sendingNewSessionDraftId).toBe('draft-old');
-    useSessionUIStore.getState().restoreForRuntimeSwitch();
-    expect(useSessionUIStore.getState().sendingNewSessionDraftId).toBeNull();
-  });
-});
-
-describe('getDirectoryForSession catalog fallback', () => {
-  test('returns the live byId directory without scanning active+archived lists', async () => {
-    const { piClient } = await import('@/lib/pi/client');
-    const original = piClient.listSessions;
-    piClient.listSessions = (async (scope: { directory?: string }) => {
-      if (scope.directory === '/fallback-dir') {
-        return {
-          sessions: [
-            { session: { id: 'fallback-1', directory: '/fallback-dir', title: 'Fallback', createdAt: 1, updatedAt: 2 }, updatedAt: 2 },
-          ],
-        };
-      }
-      return { sessions: [] };
-    }) as typeof piClient.listSessions;
-    try {
-      getPiSessionStore().clear();
-      await getPiSessionStore().refreshDirectoryCatalog('/fallback-dir');
-      // No selection guess: the catalog row is the only authority.
-      useSessionUIStore.setState({ currentSessionId: null, currentSessionDirectory: null });
-      expect(useSessionUIStore.getState().getDirectoryForSession('fallback-1')).toBe('/fallback-dir');
-      expect(useSessionUIStore.getState().getDirectoryForSession('missing-id')).toBeNull();
-    } finally {
-      piClient.listSessions = original;
-      getPiSessionStore().clear();
+    for (const intent of [{ branchIntent }, { worktreeIntent }]) {
+      ui().openNewSessionDraft({ selectedProjectId: 'app', directoryOverride: '/srv/app' });
+      ui().setNewSessionDraftTarget(intent);
+      expect(draft()).toMatchObject(intent);
+      ui().setNewSessionDraftTarget({ projectId: 'lib', directoryOverride: '/srv/lib' });
+      expect(draft()).toMatchObject({
+        open: true, selectedProjectId: 'lib', directoryOverride: '/srv/lib', branchIntent: null, worktreeIntent: null,
+      });
     }
   });
+});
+
+describe('sending a draft', () => {
+  const branchIntent = { runtimeKey: getRuntimeKey(), directory: '/srv/app', branch: 'feature' };
+  const worktreeIntent = {
+    runtimeKey: getRuntimeKey(), projectRoot: '/srv/app', sourceDirectory: '/srv/app', startRef: 'main',
+  };
+  const open = (fields = {}) => {
+    ui().openNewSessionDraft({ selectedProjectId: 'app', directoryOverride: '/srv/app', ...fields });
+    return draft();
+  };
+
+  test('creates the session with the chosen model, sends to it and opens it', async () => {
+    open();
+    await send('fix the tests', { thinking: 'low' });
+    expect(created()).toMatchObject([
+      { cwd: '/srv/app', title: 'fix the tests', model: { providerId: 'p', modelId: 'm' }, thinking: 'low' },
+    ]);
+    const { sessionId, directory } = prompted();
+    expect(directory).toBe('/srv/app');
+    expect(ui().currentSessionId).toBe(sessionId);
+    expect(draft().open).toBe(false);
+  });
+
+  test('names no session after an extension command', async () => {
+    open();
+    await send('/balance', { options: { initialInputKind: 'extension-command' } });
+    expect(created()).toHaveLength(1);
+    expect(created()![0].title).toBe(undefined);
+  });
+
+  test('opened before the home was known starts without a folder', async () => {
+    getPiSessionStore().clear();
+    useProjectsStore.setState({ projects: [], activeProjectId: null });
+    useDirectoryStore.setState({ currentDirectory: '/', homeDirectory: '/', isHomeReady: false });
+    ui().openNewSessionDraft();
+    await send('hello');
+    expect(created()).toMatchObject([{ cwd: '~' }]);
+  });
+
+  for (const [chosen, fields, receipt, message] of [
+    ['a branch not checked out', { branchIntent }, {}, 'Confirm the selected branch'],
+    ['a branch checked out on another server', { branchIntent },
+      { branchCheckoutReceipt: { ...branchIntent, runtimeKey: 'another' } }, 'Confirm the selected branch'],
+    ['a branch checked out in another folder', { branchIntent },
+      { branchCheckoutReceipt: { ...branchIntent, directory: '/srv/lib' } }, 'Confirm the selected branch'],
+    ['another branch checked out', { branchIntent },
+      { branchCheckoutReceipt: { ...branchIntent, branch: 'main' } }, 'Confirm the selected branch'],
+    ['a worktree not created', { worktreeIntent }, {}, 'Create the selected worktree'],
+    ['a worktree created from another commit', { worktreeIntent },
+      { worktreeCreationReceipt: { ...worktreeIntent, startRef: 'dev', path: '/worktrees/new', branch: 'new' } },
+      'Create the selected worktree'],
+  ] as const) {
+    test(`with ${chosen} creates nothing`, async () => {
+      open(fields);
+      await expect(send('go', { options: receipt })).rejects.toThrow(message);
+      expect(created()).toBe(undefined);
+    });
+  }
+
+  test('with its branch checked out creates the session there', async () => {
+    open({ branchIntent });
+    await send('go', { options: { branchCheckoutReceipt: branchIntent } });
+    expect(created()).toMatchObject([{ cwd: '/srv/app' }]);
+    expect(prompted().text).toBe('go');
+  });
+
+  test('whose worktree took a while goes to its own session and leaves the one opened meanwhile', async () => {
+    const draftSnapshot = open({ worktreeIntent });
+    ui().setCurrentSession('other', '/repo');
+    await send('go', {
+      options: {
+        draftSnapshot,
+        worktreeCreationReceipt: { ...worktreeIntent, path: '/worktrees/new', branch: 'new' },
+      },
+    });
+    expect(created()).toMatchObject([{ cwd: '/worktrees/new' }]);
+    const { sessionId, text, directory } = prompted();
+    expect({ text, directory }).toEqual({ text: 'go', directory: '/worktrees/new' });
+    expect(pi.sessions.get(sessionId)?.directory).toBe('/worktrees/new');
+    expect(ui().currentSessionId).toBe('other');
+  });
+
+  test('shows only that draft as sending, until the server changes', () => {
+    const isSending = () => isNewSessionDraftSendPending(draft(), ui().currentSessionId, ui().sendingNewSessionDraftId);
+    ui().setSendingNewSessionDraftId(open().id);
+    expect(isSending()).toBe(true);
+    ui().setCurrentSession('other', '/repo');
+    expect(isSending()).toBe(false);
+    open();
+    expect(isSending()).toBe(false);
+    expect(ui().sendingNewSessionDraftId).not.toBeNull();
+    ui().restoreForRuntimeSwitch();
+    expect(ui().sendingNewSessionDraftId).toBeNull();
+  });
+});
+
+describe('deleting sessions', () => {
+  beforeEach(() => ui().setCurrentSession('s1', '/repo'));
+  /** `null` stands for the new-session draft. */
+  const shown = () => (draft().open ? null : ui().currentSessionId);
+
+  for (const [name, remove, after] of [
+    ['the open one leaves a draft', () => ui().deleteSession('s1'), null],
+    ['another one leaves the open one', () => ui().deleteSession('other'), 's1'],
+    ['several with the open one leaves a draft', () => ui().deleteSessions(['s1', 'other']), null],
+  ] as const) {
+    test(name, async () => {
+      await remove();
+      expect(shown()).toBe(after);
+    });
+  }
+
+  test('that fails leaves the open one, and the others are still deleted', async () => {
+    pi.fail('deleteSession:s1', new Error('refused'));
+    await expect(ui().deleteSession('s1')).rejects.toThrow('refused');
+    expect(shown()).toBe('s1');
+    expect(await ui().deleteSessions(['s1', 'other'])).toEqual({ deletedIds: ['other'], failedIds: ['s1'] });
+    expect(shown()).toBe('s1');
+    expect([...pi.sessions.keys()]).toEqual(['s1']);
+  });
+
+  test('leaves the session opened while it ran', async () => {
+    const answer = pi.hold('deleteSession:s1');
+    const deleting = ui().deleteSession('s1');
+    await settle();
+    ui().setCurrentSession('other', '/repo');
+    await answer.release();
+    await deleting;
+    expect(shown()).toBe('other');
+  });
+});
+
+describe('forking and undoing', () => {
+  test('a fork works for a session the list lacks, and reports what the server says', async () => {
+    pi.add('unlisted');
+    const answer = pi.hold('forkSession');
+    let done = false;
+    const forking = ui().forkFromMessage('unlisted', 'm1').then(() => { done = true; });
+    await settle();
+    expect(pi.inputs.get('forkSession')?.map(([input]) => input)).toEqual([{ sessionId: 'unlisted', messageId: 'm1' }]);
+    expect(done).toBe(false);
+    await answer.release();
+    await forking;
+    pi.fail('forkSession', new Error('Invalid entry ID'));
+    await expect(ui().forkFromMessage('unlisted', 'm1')).rejects.toThrow('Invalid entry ID');
+  });
+
+  test('a restore that the server refuses is reported', async () => {
+    await ui().revertToMessage('s1', 'u1');
+    pi.fail('navigateSession', new Error('Restore target not found'));
+    await expect(ui().handleSlashRedo('s1')).rejects.toThrow('Restore target not found');
+    pi.recover('navigateSession');
+    await ui().handleSlashRedo('s1');
+    expect(pi.sessions.get('s1')!.messages.map(({ id }) => id)).toEqual(['u1', 'a1']);
+  });
+});
+
+test('the folder of a session comes from the list when it is not the open one', async () => {
+  pi.add('elsewhere', { directory: '/srv/lib' });
+  await getPiSessionStore().refreshDirectoryCatalog('/srv/lib');
+  expect(ui().getDirectoryForSession('elsewhere')).toBe('/srv/lib');
+  expect(ui().getDirectoryForSession('missing')).toBeNull();
 });

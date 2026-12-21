@@ -48,6 +48,7 @@ const answered = [
   'selectProject', 'listProjects', 'listSessions', 'listPendingInput', 'getSession', 'getSessionMessages',
   'health', 'getSettings', 'createSession', 'renameSession', 'archiveSession', 'deleteSession',
   'navigateSession', 'sendPrompt', 'sendSteer', 'sendFollowUp',
+  'forkSession', 'setSessionModel', 'setSessionThinking', 'uploadAttachment', 'deleteAttachment',
 ] as const;
 type RequestName = typeof answered[number];
 
@@ -92,6 +93,7 @@ export class FakePi {
   /** When true, a new event stream sends no first heartbeat. */
   holdStreams = false;
 
+  private uploads = 0;
   private readonly stores = new Set<PiSessionStore>();
   private readonly originals = Object.fromEntries(answered.map((name) => [name, piClient[name]]));
   private readonly originalFetch = globalThis.fetch;
@@ -106,9 +108,10 @@ export class FakePi {
     for (const name of answered) {
       Object.assign(piClient, { [name]: (...args: unknown[]) => this.request(name, args) });
     }
-    globalThis.fetch = ((input: string | URL | Request, init?: RequestInit) => (
-      this.fetch(new URL(input instanceof Request ? input.url : String(input), 'http://pi.test'), init?.signal)
-    )) as typeof fetch;
+    globalThis.fetch = ((input: string | URL | Request, init?: RequestInit) => {
+      const url = new URL(input instanceof Request ? input.url : String(input), 'http://pi.test');
+      return url.protocol === 'data:' ? this.originalFetch(url, init) : this.fetch(url, init?.signal);
+    }) as typeof fetch;
   }
 
   dispose(): void {
@@ -347,6 +350,20 @@ export class FakePi {
       case 'deleteSession':
         this.sessions.delete(fields.sessionId as string);
         return { session: { id: fields.sessionId } };
+      case 'forkSession':
+        return this.detailOf(this.add(`fork-${this.sessions.size}`, {
+          ...this.find(fields.sessionId as string),
+          id: `fork-${this.sessions.size}`,
+        }));
+      case 'setSessionModel':
+        return this.detailOf(Object.assign(this.find(fields.sessionId as string), { model: fields.model }));
+      case 'setSessionThinking':
+        return this.detailOf(Object.assign(this.find(fields.sessionId as string), { thinking: fields.thinking }));
+      case 'uploadAttachment':
+        this.uploads += 1;
+        return { id: `upload-${this.uploads}`, expiresAt: Date.now() + 60_000 };
+      case 'deleteAttachment':
+        return undefined;
       case 'sendPrompt':
       case 'sendSteer':
       case 'sendFollowUp':
