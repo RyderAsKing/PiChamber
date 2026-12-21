@@ -25,9 +25,7 @@ export function useTurnArtifacts(turn: TurnRecord): TurnArtifact[] {
     const directory = useEffectiveDirectory() ?? null;
     // Asked only for a running call with no details yet.
     const onKey = usePluginsStore(selectOnPluginUis(directory));
-    const hasTools = turn.hasTools;
     return React.useMemo(() => {
-        if (!hasTools) return NO_ARTIFACTS;
         const on = new Set(onKey ? onKey.split('\n') : []);
         const isPluginOn = (uiId: string) => on.has(uiId);
         const found = turn.activityParts.flatMap((activity): TurnArtifact[] => {
@@ -43,5 +41,5 @@ export function useTurnArtifacts(turn: TurnRecord): TurnArtifact[] {
             return Component ? [{ id: activity.id, part, Component }] : [];
         });
         return found.length > 0 ? found : NO_ARTIFACTS;
-    }, [hasTools, onKey, turn.activityParts]);
+    }, [onKey, turn.activityParts]);
 }

@@ -1,11 +1,9 @@
-import type { Part } from '@/lib/chat/types';
-
-type TextLikePart = Part & { text?: string; content?: string };
+import type { Part, TextPart } from '@/lib/chat/types';
 
 export const flattenAssistantTextParts = (parts: Part[]): string => {
     const textParts = parts
-        .filter((part): part is TextLikePart => part?.type === 'text')
-        .map((part) => (part.text || part.content || '').trim())
+        .filter((part): part is TextPart => part.type === 'text')
+        .map((part) => (part.text || '').trim())
         .filter((text) => text.length > 0);
 
     const combined = textParts.join('\n');

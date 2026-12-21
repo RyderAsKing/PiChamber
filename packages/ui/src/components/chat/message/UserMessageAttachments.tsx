@@ -6,7 +6,6 @@ import { FileTypeIcon } from '@/components/icons/FileTypeIcon';
 import { Tooltip, TooltipTrigger, TooltipContent } from '@/components/ui/tooltip';
 import { changedFilesPopoverClassName, changedFilesPopoverStyle } from '../changedFilesPopover';
 import { cn } from '@/lib/utils';
-import { openExternalUrl } from '@/lib/url';
 import { isDrawioFile } from '@/lib/toolHelpers';
 import { useUIStore } from '@/stores/useUIStore';
 import type { ToolPopupContent } from './types';
@@ -21,15 +20,6 @@ export interface MessageFilePart {
   size?: number;
   source?: Record<string, unknown>;
 }
-
-const GITHUB_ISSUE_LINK_MIME = 'application/vnd.github.issue-link';
-const GITHUB_PR_LINK_MIME = 'application/vnd.github.pull-request-link';
-
-const getGitHubLinkKind = (file: MessageFilePart): 'issue' | 'pr' | null => {
-  if (file.mime === GITHUB_ISSUE_LINK_MIME) return 'issue';
-  if (file.mime === GITHUB_PR_LINK_MIME) return 'pr';
-  return null;
-};
 
 const formatFileSize = (bytes?: number): string => {
   if (!bytes || !Number.isFinite(bytes) || bytes <= 0) return '';
@@ -50,13 +40,8 @@ const extractFilename = (path?: string): string => {
   return parts[parts.length - 1] || path;
 };
 
-const resolveDisplayName = (file: MessageFilePart): string => {
-  const isGitHubLink = getGitHubLinkKind(file) !== null;
-  if (isGitHubLink && typeof file.filename === 'string' && file.filename.trim().length > 0) {
-    return file.filename.trim();
-  }
-  return extractFilename(file.filename || file.url);
-};
+const resolveDisplayName = (file: MessageFilePart): string =>
+  extractFilename(file.filename || file.url);
 
 interface UserMessageAttachmentsProps {
   files: MessageFilePart[];
@@ -188,7 +173,6 @@ const AttachmentRow = memo(function AttachmentRow({
   const sizeText = formatFileSize(file.size);
   const isImage = file.mime?.startsWith('image/');
   const canPreview = Boolean(isImage && file.url);
-  const githubLinkKind = getGitHubLinkKind(file);
 
   const source = file.source;
   const sourceType = typeof source?.type === 'string' ? source.type : undefined;
@@ -236,20 +220,7 @@ const AttachmentRow = memo(function AttachmentRow({
         </p>
       </div>
 
-      {githubLinkKind && file.url ? (
-        <button
-          type="button"
-          onClick={(event) => {
-            event.stopPropagation();
-            void openExternalUrl(file.url || '');
-          }}
-          className="shrink-0 p-1 text-muted-foreground hover:text-foreground rounded hover:bg-muted/40 transition-colors"
-          title="Open on GitHub"
-          aria-label="Open on GitHub"
-        >
-          <Icon name="github" className="h-4 w-4" />
-        </button>
-      ) : isDrawio ? (
+      {isDrawio ? (
         <button
           type="button"
           onClick={(event) => {

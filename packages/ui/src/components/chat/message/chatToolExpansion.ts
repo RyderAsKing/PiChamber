@@ -1,4 +1,4 @@
-export const EXPANDED_TOOLS_CACHE_MAX = 4000;
+const EXPANDED_TOOLS_CACHE_MAX = 4000;
 export const expandedToolsStateCache = new Map<string, Set<string>>();
 
 export const readExpandedToolsCache = (messageId: string): Set<string> => {

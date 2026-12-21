@@ -1,66 +1,36 @@
-import { describe, expect, test } from 'bun:test';
+import { expect, test } from 'bun:test';
 
 import type { Part } from '@/lib/chat/types';
 import {
   filterAssistantFinalParts,
   filterRenderableAssistantParts,
   hasRenderableAssistantContent,
+  isUserBubbleContentPart,
 } from './partUtils';
 
-describe('filterRenderableAssistantParts', () => {
-  test('retains every terminal tool regardless of count or terminal timestamp', () => {
-    const tools: Part[] = Array.from({ length: 9 }, (_, index) => ({
-      id: `tool-${index}`,
-      type: 'tool',
-      tool: 'read',
-      callID: `call-${index}`,
-      state: {
-        status: index % 2 === 0 ? 'completed' : 'error',
-        input: { path: `/tmp/file-${index}.txt` },
-        time: { start: index },
-      },
-    }));
-
-    expect(filterRenderableAssistantParts(tools)).toEqual(tools);
-  });
+test.each<[string, Part, { bubble: boolean; reply: boolean }]>([
+  ['text', { id: 'p', type: 'text', text: 'hi' }, { bubble: true, reply: true }],
+  ['blank text', { id: 'p', type: 'text', text: '  ' }, { bubble: false, reply: false }],
+  // An attachment sits under the bubble, so a message of only files has none.
+  ['a file', { id: 'p', type: 'file' }, { bubble: false, reply: true }],
+  ['thinking', { id: 'p', type: 'reasoning', text: '...' }, { bubble: false, reply: true }],
+  ['a tool', { id: 'p', type: 'tool', tool: 'read' }, { bubble: false, reply: true }],
+])('%s: inside the user bubble, and enough to show a reply', (_name, part, { bubble, reply }) => {
+  expect(isUserBubbleContentPart(part)).toBe(bubble);
+  expect(filterRenderableAssistantParts([part])).toEqual(reply ? [part] : []);
+  expect(hasRenderableAssistantContent([part])).toBe(reply);
 });
 
-describe('filterAssistantFinalParts', () => {
-  test('keeps final text and files while moving progress parts to the rail', () => {
-    const parts = [
-      { id: 'progress', type: 'text', text: 'checking first' },
-      { id: 'tool-1', type: 'tool', tool: 'read' },
-      { id: 'reasoning-1', type: 'reasoning', text: 'thinking' },
-      { id: 'answer', type: 'text', text: 'done' },
-      { id: 'file-1', type: 'file', filename: 'result.txt' },
-    ] as Part[];
-
-    expect(filterAssistantFinalParts(parts, new Set(['progress', 'tool-1', 'reasoning-1']), 'm1').map((part) => part.id)).toEqual(['answer', 'file-1']);
-  });
+test('a reply with nothing in it shows only when it failed', () => {
+  expect(hasRenderableAssistantContent([])).toBe(false);
+  expect(hasRenderableAssistantContent([], ' ')).toBe(false);
+  expect(hasRenderableAssistantContent([], 'Something failed')).toBe(true);
 });
 
-describe('hasRenderableAssistantContent', () => {
-  test('hides the empty assistant.message.start echo', () => {
-    expect(hasRenderableAssistantContent([])).toBe(false);
-    expect(hasRenderableAssistantContent([{ id: 't1', type: 'text', text: '' } as Part])).toBe(false);
-    expect(hasRenderableAssistantContent([{ id: 't2', type: 'text', text: '   ' } as Part])).toBe(false);
-    expect(hasRenderableAssistantContent([{ id: 'c1', type: 'compaction' } as Part])).toBe(false);
-  });
-
-  test('keeps messages with text, tools, reasoning, files, or errors', () => {
-    expect(hasRenderableAssistantContent([{ id: 't3', type: 'text', text: 'hi' } as Part])).toBe(true);
-    expect(
-      hasRenderableAssistantContent([{ id: 'tool-1', type: 'tool', tool: 'read' } as Part]),
-    ).toBe(true);
-    expect(hasRenderableAssistantContent([{ id: 'r1', type: 'reasoning', text: '...' } as Part])).toBe(
-      true,
-    );
-    expect(
-      hasRenderableAssistantContent([{ id: 'f1', type: 'file', mime: 'image/png', url: 'blob:x' } as Part]),
-    ).toBe(true);
-    expect(hasRenderableAssistantContent([], 'Something failed')).toBe(true);
-    expect(hasRenderableAssistantContent([{ id: 't4', type: 'text', text: '' } as Part], 'Failed')).toBe(
-      true,
-    );
-  });
+test('the answer keeps its text and files, and leaves progress to the rail', () => {
+  const parts: Part[] = [
+    { id: 'progress', type: 'text' }, { id: 'tool', type: 'tool' }, { id: 'thinking', type: 'reasoning' },
+    { id: 'answer', type: 'text' }, { id: 'file', type: 'file' },
+  ];
+  expect(filterAssistantFinalParts(parts, new Set(['progress'])).map(({ id }) => id)).toEqual(['answer', 'file']);
 });

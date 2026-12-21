@@ -3,13 +3,6 @@ import type { PiCompactionInfo } from '@/lib/pi/types';
 
 import type { ChatMessageEntry } from './types';
 
-const resolveMessageRole = (message: ChatMessageEntry): string | null => {
-    const info = message.info as { clientRole?: string | null; role?: string | null };
-    return (typeof info.clientRole === 'string' ? info.clientRole : null)
-        ?? (typeof info.role === 'string' ? info.role : null)
-        ?? null;
-};
-
 const messageCreatedAt = (message: ChatMessageEntry): number | undefined => {
     const created = (message.info as { time?: { created?: unknown } }).time?.created;
     return typeof created === 'number' ? created : undefined;
@@ -33,7 +26,7 @@ export const applyCompactionOverlay = (
     for (let index = messages.length - 1; index >= 0; index -= 1) {
         const createdAt = messageCreatedAt(messages[index]);
         if (eventTime !== undefined && createdAt !== undefined && createdAt > eventTime) continue;
-        if (resolveMessageRole(messages[index]) === 'user') {
+        if (messages[index].info.role === 'user') {
             lastUserIndex = index;
             break;
         }
@@ -44,7 +37,7 @@ export const applyCompactionOverlay = (
     for (let index = lastUserIndex + 1; index < messages.length; index += 1) {
         const createdAt = messageCreatedAt(messages[index]);
         if (eventTime !== undefined && createdAt !== undefined && createdAt > eventTime) break;
-        if (resolveMessageRole(messages[index]) === 'assistant') targetAssistantIndex = index;
+        if (messages[index].info.role === 'assistant') targetAssistantIndex = index;
     }
     if (targetAssistantIndex >= 0) {
         return messages.map((message, index) => index === targetAssistantIndex

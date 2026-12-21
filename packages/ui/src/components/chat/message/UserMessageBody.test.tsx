@@ -11,18 +11,9 @@ mock.module('@/components/chat/message/parts/UserTextPart', () => ({
   ),
 }));
 
-// The worker module itself imports the `?worker&url` artifact at load time.
-// Stub it so the UserAuxiliaryParts import chain stays loadable in bun test.
-mock.module('@/components/chat/markdown/markdown-worker', () => ({
-  highlightCodeInWorker: async () => null,
-  highlightLinesInWorker: async () => [],
-  highlightTokensInWorker: async () => null,
-}));
-
 // Dynamic import: static imports evaluate before mock registration, which
 // would load the real worker chain. Dynamic import runs after the mocks.
 const { UserMessageBody } = await import('./UserMessageBody');
-const { isUserBubbleContentPart } = await import('./partUtils');
 
 const textPart = { id: 't1', type: 'text', text: 'Hello world' } as const;
 const filePart = {
@@ -36,28 +27,6 @@ const baseProps = {
   isMobile: false,
   onShowPopup: () => {},
 } as const;
-
-describe('isUserBubbleContentPart', () => {
-  test('keeps text, subtask, and shell parts inside the bubble', () => {
-    expect(isUserBubbleContentPart({ id: 't', type: 'text', text: 'hi' })).toBe(true);
-    expect(isUserBubbleContentPart({ id: 's', type: 'subtask' })).toBe(true);
-    expect(
-      isUserBubbleContentPart({ id: 'sh', type: 'text', text: '/shell', shellAction: { command: 'ls' } }),
-    ).toBe(true);
-  });
-
-  test('excludes empty text and file parts from bubble content', () => {
-    expect(isUserBubbleContentPart({ id: 't', type: 'text', text: '   ' })).toBe(false);
-    expect(
-      isUserBubbleContentPart({
-        id: 'f',
-        type: 'file',
-        filename: 'a.png',
-        mime: 'image/png',
-      }),
-    ).toBe(false);
-  });
-});
 
 describe('UserMessageBody footer', () => {
   test('renders attachments in the footer below the text content', () => {

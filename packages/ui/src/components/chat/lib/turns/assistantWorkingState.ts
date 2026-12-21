@@ -1,20 +1,7 @@
 import type { ChatMessageEntry } from './types';
 
-export const isAssistantMessageCompleted = (message: ChatMessageEntry): boolean => {
-    const info = message.info as { time?: { completed?: unknown }; status?: unknown; finish?: unknown };
-    if (info.finish === 'stop' || info.finish === 'error') {
-        return true;
-    }
-    const completed = info.time?.completed;
-    const status = info.status;
-    if (typeof completed !== 'number' || completed <= 0) {
-        return false;
-    }
-    if (typeof status === 'string') {
-        return status === 'completed';
-    }
-    return true;
-};
+const isAssistantMessageCompleted = ({ info }: ChatMessageEntry): boolean =>
+    info.finish === 'stop' || info.finish === 'error' || (info.time?.completed ?? 0) > 0;
 
 export const resolveTurnStreamingAssistantId = (options: {
     activeStreamingMessageId: string | null | undefined;

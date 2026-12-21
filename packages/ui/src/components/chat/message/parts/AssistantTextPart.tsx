@@ -1,14 +1,11 @@
 import React from 'react';
-import type { Part } from '@/lib/chat/types';
+import type { Part, TextPart } from '@/lib/chat/types';
 import { MarkdownRenderer } from '../../MarkdownRenderer';
 import type { StreamPhase, ToolPopupContent } from '../types';
 import type { ContentChangeReason } from '@/hooks/useChatAutoFollow';
 import { useStreamingTextThrottle } from '../../hooks/useStreamingTextThrottle';
-import { resolveAssistantDisplayText, shouldRenderAssistantText } from './assistantTextVisibility';
 import { streamPerfCount, streamPerfObserve } from '@/stores/utils/streamDebug';
 import { cn } from '@/lib/utils';
-
-type PartWithText = Part & { text?: string; content?: string; value?: string; time?: { start?: number; end?: number } };
 
 interface AssistantTextPartProps {
     part: Part;
@@ -29,16 +26,8 @@ const AssistantTextPart: React.FC<AssistantTextPartProps> = ({
 }) => {
     // Use part directly from props — parent provides the latest version from the store.
     // No store subscription here to avoid re-render cascade from unrelated delta events.
-    const partWithText = part as PartWithText;
-    const rawText = typeof partWithText.text === 'string' ? partWithText.text : '';
-    const contentText = typeof partWithText.content === 'string' ? partWithText.content : '';
-    const valueText = typeof partWithText.value === 'string' ? partWithText.value : '';
-    const textContent = [rawText, contentText, valueText].reduce((best, candidate) => {
-        return candidate.length > best.length ? candidate : best;
-    }, '');
-    const isStreamingPhase = streamPhase === 'streaming';
-    const isCooldownPhase = streamPhase === 'cooldown';
-    const isStreaming = isStreamingPhase || isCooldownPhase;
+    const textContent = (part as TextPart).text ?? '';
+    const isStreaming = streamPhase === 'streaming' || streamPhase === 'cooldown';
 
     streamPerfCount('ui.assistant_text_part.render');
     if (isStreaming) {
@@ -48,31 +37,14 @@ const AssistantTextPart: React.FC<AssistantTextPartProps> = ({
     const throttledTextContent = useStreamingTextThrottle({
         text: textContent,
         isStreaming,
-        identityKey: `${messageId}:${part.id ?? 'text'}`,
+        identityKey: `${messageId}:${part.id}`,
     });
 
-    const displayTextContent = resolveAssistantDisplayText({
-        textContent,
-        throttledTextContent,
-        isStreaming,
-    });
+    const displayTextContent = isStreaming ? throttledTextContent : textContent;
 
     streamPerfObserve('ui.assistant_text_part.display_len', displayTextContent.length);
 
-    const time = partWithText.time;
-    const isFinalized = Boolean(time && typeof time.end !== 'undefined');
-
-    const isRenderableTextPart = part.type === 'text' || part.type === 'reasoning';
-    if (!isRenderableTextPart) {
-        return null;
-    }
-
-    if (!shouldRenderAssistantText({
-        displayTextContent,
-        isFinalized,
-    })) {
-        return null;
-    }
+    if (displayTextContent.trim().length === 0) return null;
 
     return (
         <div
@@ -84,7 +56,6 @@ const AssistantTextPart: React.FC<AssistantTextPartProps> = ({
             )}
             data-chat-activity-text={withinActivityRail ? 'true' : undefined}
             data-chat-assistant-text="true"
-            key={part.id || `${messageId}-text`}
         >
             <MarkdownRenderer
                 content={displayTextContent}
@@ -93,7 +64,7 @@ const AssistantTextPart: React.FC<AssistantTextPartProps> = ({
                 isAnimated={false}
                 isStreaming={isStreaming}
                 variant={part.type === 'reasoning' ? 'reasoning' : 'assistant'}
-                enableFileReferences={isFinalized}
+                enableFileReferences={false}
                 onShowPopup={onShowPopup}
             />
         </div>

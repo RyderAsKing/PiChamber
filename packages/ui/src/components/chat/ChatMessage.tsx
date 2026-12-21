@@ -8,16 +8,11 @@ import { cn } from '@/lib/utils';
 import type { AnimationHandlers, ContentChangeReason } from '@/hooks/useChatAutoFollow';
 import MessageBody from './message/MessageBody';
 import { isUserBubbleContentPart } from './message/partUtils';
-import type { AgentMentionInfo } from './message/types';
 import type { StreamPhase } from './message/types';
-import { deriveMessageRole } from './message/messageRole';
 import {
   filterAssistantFinalParts,
-  filterVisibleParts,
   hasRenderableAssistantContent,
-  normalizeParts,
 } from './message/partUtils';
-import { normalizeUserDisplayParts } from './message/normalizeUserDisplayParts';
 import { isHiddenUserMessage } from './message/hiddenUserMessage';
 import type { TurnGroupingContext } from './lib/turns/types';
 import { copyMarkdownToClipboard, copyTextToClipboard } from '@/lib/clipboard';
@@ -26,7 +21,7 @@ import { streamPerfCount } from '@/stores/utils/streamDebug';
 import {
   areOptionalNeighborMessagesEqual,
   areRenderRelevantMessagesEqual,
-  areRelevantTurnGroupingContextsEqual,
+  areTurnGroupingContextsEqual,
 } from './message/renderCompare';
 import { getAssistantError, extractMessageTextContent } from './message/chatMessageTextContent';
 import { useChatMessageModelMetadata } from './message/useChatMessageModelMetadata';
@@ -81,8 +76,7 @@ const ChatMessage: React.FC<ChatMessageProps> = ({
 
   const [copiedMessage, setCopiedMessage] = React.useState(false);
 
-  const messageRole = React.useMemo(() => deriveMessageRole(message.info), [message.info]);
-  const isUser = messageRole.isUser;
+  const isUser = message.info.role === 'user';
 
   const sessionId = message.info.sessionID;
 
@@ -94,15 +88,6 @@ const ChatMessage: React.FC<ChatMessageProps> = ({
     isInActiveTurn,
     turnGroupingContext,
   });
-
-  const normalizedParts = React.useMemo(() => {
-    const safeParts = normalizeParts(message.parts);
-    if (!isUser) {
-      return safeParts;
-    }
-
-    return normalizeUserDisplayParts(safeParts);
-  }, [isUser, message.parts]);
 
   const messageCompletedAt = React.useMemo(() => {
     const timeInfo = message.info.time as { completed?: number } | undefined;
@@ -124,14 +109,6 @@ const ChatMessage: React.FC<ChatMessageProps> = ({
     return typeof finish === 'string' ? finish : undefined;
   }, [message.info]);
 
-  const visibleParts = React.useMemo(
-    () =>
-      filterVisibleParts(normalizedParts, {
-        includeReasoning: true,
-      }),
-    [normalizedParts],
-  );
-
   // Parts the body leaves to the rail. Mid-turn responses that Show all agent
   // responses reveals stay in the rail and render in the body too.
   const activityPartIds = React.useMemo(() => {
@@ -146,15 +123,15 @@ const ChatMessage: React.FC<ChatMessageProps> = ({
 
   const displayParts = React.useMemo(() => {
     if (isUser) {
-      return visibleParts;
+      return message.parts;
     }
 
     // Assistant responses render final text only; turn activity is owned by
     // the shared process rail, so progress/tool/reasoning parts are removed
     // from the response body, except the mid-turn responses that Show all
     // agent responses also shows here.
-    return filterAssistantFinalParts(visibleParts, activityPartIds, message.info.id);
-  }, [activityPartIds, isUser, message.info.id, visibleParts]);
+    return filterAssistantFinalParts(message.parts, activityPartIds);
+  }, [activityPartIds, isUser, message.parts]);
 
   // Attachments render in the footer below the bubble, so a message with
   // files but no text skips the bubble box instead of leaving an empty pill.
@@ -171,36 +148,14 @@ const ChatMessage: React.FC<ChatMessageProps> = ({
     if (isUser) {
       return [];
     }
-    return visibleParts.filter((part) => part.type === 'tool');
-  }, [isUser, visibleParts]);
+    return message.parts.filter((part) => part.type === 'tool');
+  }, [isUser, message.parts]);
 
   const {
     popupContent,
     handleShowPopup,
     handlePopupChange,
   } = useChatMessagePopupState();
-
-  const agentMention = React.useMemo(() => {
-    if (!isUser) {
-      return undefined;
-    }
-    const mentionPart = normalizedParts.find((part) => part.type === 'agent');
-    if (!mentionPart) {
-      return undefined;
-    }
-    const partWithName = mentionPart as { name?: string; source?: { value?: string } };
-    const name = typeof partWithName.name === 'string' ? partWithName.name : undefined;
-    if (!name) {
-      return undefined;
-    }
-    const rawValue =
-      partWithName.source &&
-      typeof partWithName.source.value === 'string' &&
-      partWithName.source.value.trim().length > 0
-        ? partWithName.source.value
-        : `@${name}`;
-    return { name, token: rawValue } satisfies AgentMentionInfo;
-  }, [isUser, normalizedParts]);
 
   const shouldHideUserMessage = isUser && displayParts.length === 0;
 
@@ -227,11 +182,6 @@ const ChatMessage: React.FC<ChatMessageProps> = ({
     return false;
   }, [themeVariant]);
 
-  const nextRole = React.useMemo(() => {
-    if (!nextMessage) return null;
-    return deriveMessageRole(nextMessage.info);
-  }, [nextMessage]);
-
   const hasTurnGrouping = Boolean(turnGroupingContext);
   const isLastAssistantInTurn = turnGroupingContext?.isLastAssistantInTurn ?? false;
 
@@ -245,9 +195,8 @@ const ChatMessage: React.FC<ChatMessageProps> = ({
     if (hasTurnGrouping) {
       return !isLastAssistantInTurn;
     }
-    if (!nextRole) return false;
-    return !nextRole.isUser && nextRole.role === 'assistant';
-  }, [hasTurnGrouping, isLastAssistantInTurn, isUser, nextRole]);
+    return nextMessage?.info.role === 'assistant';
+  }, [hasTurnGrouping, isLastAssistantInTurn, isUser, nextMessage]);
 
   const streamPhase: StreamPhase = React.useMemo(() => {
     if (isMessageCompleted) {
@@ -345,7 +294,6 @@ const ChatMessage: React.FC<ChatMessageProps> = ({
     hasTextContent,
     onCopyMessage: handleCopyMessage,
     copiedMessage,
-    agentMention,
     errorMessage: assistantErrorText,
     errorVariant: assistantErrorVariant,
     isLatestMessage: !nextMessage,
@@ -422,7 +370,6 @@ const ChatMessage: React.FC<ChatMessageProps> = ({
                 hasTextContent={hasTextContent}
                 onCopyMessage={handleCopyMessage}
                 copiedMessage={copiedMessage}
-                agentMention={agentMention}
                 turnGroupingContext={turnGroupingContext}
                 errorMessage={assistantErrorText}
                 errorVariant={assistantErrorVariant}
@@ -443,27 +390,13 @@ const ChatMessage: React.FC<ChatMessageProps> = ({
 
 export default React.memo(ChatMessage, (prev, next) => {
   return (
-    areRenderRelevantMessagesEqual(
-      { info: prev.message.info, parts: prev.message.parts },
-      { info: next.message.info, parts: next.message.parts },
-    ) &&
-    areOptionalNeighborMessagesEqual(
-      prev.previousMessage ? { info: prev.previousMessage.info, parts: prev.previousMessage.parts } : undefined,
-      next.previousMessage ? { info: next.previousMessage.info, parts: next.previousMessage.parts } : undefined,
-    ) &&
-    areOptionalNeighborMessagesEqual(
-      prev.nextMessage ? { info: prev.nextMessage.info, parts: prev.nextMessage.parts } : undefined,
-      next.nextMessage ? { info: next.nextMessage.info, parts: next.nextMessage.parts } : undefined,
-    ) &&
+    areRenderRelevantMessagesEqual(prev.message, next.message) &&
+    areOptionalNeighborMessagesEqual(prev.previousMessage, next.previousMessage) &&
+    areOptionalNeighborMessagesEqual(prev.nextMessage, next.nextMessage) &&
     prev.isInActiveTurn === next.isInActiveTurn &&
     prev.activeStreamingPhase === next.activeStreamingPhase &&
     prev.animateUserOnMount === next.animateUserOnMount &&
     prev.onUserAnimationConsumed === next.onUserAnimationConsumed &&
-    areRelevantTurnGroupingContextsEqual(
-      prev.turnGroupingContext,
-      next.turnGroupingContext,
-      prev.message.info.id,
-      deriveMessageRole(prev.message.info).isUser,
-    )
+    areTurnGroupingContextsEqual(prev.turnGroupingContext, next.turnGroupingContext)
   );
 });

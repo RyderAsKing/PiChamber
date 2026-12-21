@@ -243,24 +243,6 @@ const getMetadataFileForPath = (
     ));
 };
 
-export const getPrimaryDiffFromMetadata = (
-    toolName: string,
-    metadata?: Record<string, unknown>,
-    preferredPath?: string,
-): string | undefined => {
-    if (!metadata || !supportsDiffMetadata(toolName)) {
-        return undefined;
-    }
-
-    const matchedFile = getMetadataFileForPath(metadata, preferredPath);
-    const filePatch = getPatchText(matchedFile?.patch) ?? getPatchText(matchedFile?.diff);
-    if (filePatch) {
-        return filePatch;
-    }
-
-    return getPatchText(metadata.patch) ?? getPatchText(metadata.diff);
-};
-
 export const extractFirstChangedLineFromDiff = (diffText: string): number | undefined => {
     if (!diffText) {
         return undefined;

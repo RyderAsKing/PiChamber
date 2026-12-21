@@ -8,9 +8,6 @@ import type { AnimationHandlers, ContentChangeReason } from '@/hooks/useChatAuto
 import { Button } from '@/components/ui/button';
 import { OverlayScrollbar } from '@/components/ui/OverlayScrollbar';
 import { cn } from '@/lib/utils';
-import { isFullySyntheticMessage } from '@/lib/messages/synthetic';
-import { normalizeUserDisplayParts } from './message/normalizeUserDisplayParts';
-import { findShellCommandForMessage, isUserShellMarkerMessage } from './lib/shellBridge';
 import type { StreamPhase } from './message/types';
 import type { PiCompactionInfo } from '@/lib/pi/types';
 import {
@@ -120,53 +117,10 @@ export const ChatViewport = React.memo(
   }: ChatViewportProps) => {
     const revealed = useRevealAfterPaint();
     const promptPreviewsByTurnIdRef = React.useRef<Map<string, Part[]>>(new Map());
-    // Cache normalized parts per source array so unchanged messages keep the
-    // same reference and the memo below can bail out to the previous map.
-    const normalizedPromptPartsCache = React.useRef(new WeakMap<Part[], Part[]>());
-    // Shell-mode prompts show their extracted command; cache by message id so
-    // the parts array reference is stable while the command is unchanged.
-    const shellPreviewCache = React.useRef<Map<string, { command: string; parts: Part[] }>>(
-      new Map()
-    );
-    const shellPreviewSessionRef = React.useRef(currentSessionId);
-    if (shellPreviewSessionRef.current !== currentSessionId) {
-      shellPreviewSessionRef.current = currentSessionId;
-      shellPreviewCache.current.clear();
-    }
     const promptPreviewsByTurnId = React.useMemo(() => {
       const next = new Map<string, Part[]>();
-      for (let index = 0; index < renderedMessages.length; index += 1) {
-        const message = renderedMessages[index];
-        if (message.info.role !== 'user') {
-          continue;
-        }
-        if (isUserShellMarkerMessage(message)) {
-          const command = findShellCommandForMessage(renderedMessages, index) ?? '';
-          const cached = shellPreviewCache.current.get(message.info.id);
-          if (cached && cached.command === command) {
-            next.set(message.info.id, cached.parts);
-          } else {
-            const parts = [{ type: 'text', text: command ? `$ ${command}` : '/shell' } as Part];
-            shellPreviewCache.current.set(message.info.id, { command, parts });
-            next.set(message.info.id, parts);
-          }
-          continue;
-        }
-        // Other fully synthetic user messages (loop continuations,
-        // plan-mode injections) are not prompts the user typed — keep
-        // them out of the navigator entirely.
-        if (isFullySyntheticMessage(message.parts)) {
-          continue;
-        }
-        let displayParts = normalizedPromptPartsCache.current.get(message.parts);
-        if (!displayParts) {
-          displayParts = normalizeUserDisplayParts(message.parts);
-          normalizedPromptPartsCache.current.set(message.parts, displayParts);
-        }
-        if (displayParts.length === 0) {
-          continue;
-        }
-        next.set(message.info.id, displayParts);
+      for (const { info, parts } of renderedMessages) {
+        if (info.role === 'user' && parts.length > 0) next.set(info.id, parts);
       }
       const prev = promptPreviewsByTurnIdRef.current;
       if (prev.size === next.size) {
@@ -184,13 +138,13 @@ export const ChatViewport = React.memo(
       promptPreviewsByTurnIdRef.current = next;
       return next;
     }, [renderedMessages]);
-    // Only real (non-synthetic) prompts become rail entries; selection still
+    // Only prompts with something to show become rail entries; selection still
     // targets the same turn anchors as the timeline.
     const promptTurnIds = React.useMemo(
       () => turnIds.filter((id) => promptPreviewsByTurnId.has(id)),
       [promptPreviewsByTurnId, turnIds]
     );
-    // If the viewport sits in a filtered-out (synthetic) turn, treat the
+    // If the viewport sits in a filtered-out turn, treat the
     // nearest preceding real prompt as active so the rail doesn't jump.
     const railActiveTurnId = React.useMemo(() => {
       if (!activeTurnId || promptPreviewsByTurnId.has(activeTurnId)) {

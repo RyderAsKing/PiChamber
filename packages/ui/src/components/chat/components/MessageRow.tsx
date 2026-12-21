@@ -12,11 +12,10 @@ import { PI_BASH_CUSTOM_TYPE, type PiBashExecution, type PiBashRecordedDetails }
 import type { PiExtensionMessageRender } from '@/lib/pi/types';
 import {
   areOptionalNeighborMessagesEqual,
-  areRelevantTurnGroupingContextsEqual,
+  areTurnGroupingContextsEqual,
   areRenderRelevantMessagesEqual,
 } from '../message/renderCompare';
 import type { StreamPhase } from '../message/types';
-import { resolveMessageRole } from '../lib/messageListHelpers';
 import type { ChatMessageEntry, TurnGroupingContext } from '../lib/turns/types';
 
 export interface MessageRowProps {
@@ -145,9 +144,6 @@ export const MessageRow = React.memo<MessageRowProps>(
     );
   },
   (prev, next) => {
-    const prevTurn = prev.turnGroupingContext;
-    const nextTurn = next.turnGroupingContext;
-
     return (
       areRenderRelevantMessagesEqual(prev.message, next.message) &&
       areOptionalNeighborMessagesEqual(prev.previousMessage, next.previousMessage) &&
@@ -156,12 +152,7 @@ export const MessageRow = React.memo<MessageRowProps>(
       prev.onUserAnimationConsumed === next.onUserAnimationConsumed &&
       prev.onContentChange === next.onContentChange &&
       prev.scrollToBottom === next.scrollToBottom &&
-      areRelevantTurnGroupingContextsEqual(
-        prevTurn,
-        nextTurn,
-        prev.message.info.id,
-        resolveMessageRole(prev.message) === 'user',
-      ) &&
+      areTurnGroupingContextsEqual(prev.turnGroupingContext, next.turnGroupingContext) &&
       prev.isInActiveTurn === next.isInActiveTurn &&
       prev.activeStreamingPhase === next.activeStreamingPhase &&
       prev.animationHandlers?.onChunk === next.animationHandlers?.onChunk &&

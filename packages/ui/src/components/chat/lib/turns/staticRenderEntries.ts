@@ -11,7 +11,7 @@ export type RenderEntry =
     | { kind: 'history-gate'; key: string; turns: TurnRecord[] }
     | { kind: 'turn'; key: string; turn: TurnRecord; isLastTurn: boolean; nextEntryFirstMessage?: ChatMessageEntry };
 
-export const EMPTY_RENDER_ENTRIES: RenderEntry[] = [];
+const EMPTY_RENDER_ENTRIES: RenderEntry[] = [];
 
 type BuildStaticRenderEntriesOptions = {
     /** Every turn except the last, which renders as the streaming tail. */

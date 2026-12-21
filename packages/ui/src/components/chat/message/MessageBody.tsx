@@ -20,7 +20,6 @@ const MessageBody = React.memo(({ isUser, ...props }: MessageBodyProps) => {
         onCopyMessage={props.onCopyMessage}
         copiedMessage={props.copiedMessage}
         onShowPopup={props.onShowPopup}
-        agentMention={props.agentMention}
         userActionsMode={props.userActionsMode}
       />
     );

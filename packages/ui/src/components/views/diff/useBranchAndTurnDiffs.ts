@@ -7,7 +7,17 @@ import { projectTurnRecords } from '@/components/chat/lib/turns/projectTurnRecor
 import type { DiffData, DiffScope, TurnSnapshotDiff } from './diffTypes';
 import { createTextDiffDataFromPatch } from './diffFormatters';
 import { DEFAULT_CONTEXT_DIFF_LINES } from './diffConstants';
-import { listTurnDiffs, parseRangeDiff } from './diffTurnUtils';
+import { parseRangeDiff } from './diffTurnUtils';
+
+const patchesToDiffData = (diffs: TurnSnapshotDiff[]): Map<string, DiffData> => {
+  const map = new Map<string, DiffData>();
+  for (const { file, patch } of diffs) {
+    if (file && typeof patch === 'string') {
+      map.set(file, createTextDiffDataFromPatch(file, patch, 'patch'));
+    }
+  }
+  return map;
+};
 
 export function useBranchAndTurnDiffs({
   activeDiffScope,
@@ -29,15 +39,7 @@ export function useBranchAndTurnDiffs({
   const [branchDiffLoading, setBranchDiffLoading] = React.useState(false);
 
   const lastTurnDiffs = React.useMemo<TurnSnapshotDiff[]>(() => {
-    const projection = projectTurnRecords(sessionMessageRecords, {
-      showTextJustificationActivity: false,
-      mergeHiddenUserTurns: true,
-    });
-
-    for (let index = projection.turns.length - 1; index >= 0; index -= 1) {
-      const turn = projection.turns[index];
-      if (!turn) continue;
-
+    for (const turn of projectTurnRecords(sessionMessageRecords).turns.reverse()) {
       const toolParts = turn.activityParts
         .map((activity) => activity.part)
         .filter((part): part is ToolPart => part.type === 'tool');
@@ -50,13 +52,6 @@ export function useBranchAndTurnDiffs({
           deletions: file.deletions,
           patch: file.patch,
         }));
-      }
-
-      const summaryDiffs = listTurnDiffs(
-        (turn.userMessage.info as { summary?: { diffs?: unknown } })?.summary?.diffs,
-      );
-      if (summaryDiffs.length > 0) {
-        return summaryDiffs;
       }
     }
 
@@ -103,34 +98,8 @@ export function useBranchAndTurnDiffs({
     };
   }, [activeDiffScope, branchBase, branchHead, effectiveDirectory, git]);
 
-  const lastTurnDiffData = React.useMemo(() => {
-    const map = new Map<string, DiffData>();
-    for (const diff of lastTurnDiffs) {
-      if (!diff.file) continue;
-      if (typeof diff.patch === 'string') {
-        map.set(diff.file, createTextDiffDataFromPatch(diff.file, diff.patch, 'patch'));
-        continue;
-      }
-      if (typeof diff.before !== 'string' && typeof diff.after !== 'string') {
-        continue;
-      }
-      map.set(diff.file, {
-        original: diff.before ?? '',
-        modified: diff.after ?? '',
-        contextMode: 'full',
-      });
-    }
-    return map;
-  }, [lastTurnDiffs]);
-
-  const branchDiffData = React.useMemo(() => {
-    const map = new Map<string, DiffData>();
-    for (const diff of branchDiffs) {
-      if (!diff.file || typeof diff.patch !== 'string') continue;
-      map.set(diff.file, createTextDiffDataFromPatch(diff.file, diff.patch, 'patch'));
-    }
-    return map;
-  }, [branchDiffs]);
+  const lastTurnDiffData = React.useMemo(() => patchesToDiffData(lastTurnDiffs), [lastTurnDiffs]);
+  const branchDiffData = React.useMemo(() => patchesToDiffData(branchDiffs), [branchDiffs]);
 
   return {
     branchDiffs,

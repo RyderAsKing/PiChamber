@@ -37,14 +37,6 @@ export const getFirstChangedModifiedLine = (original: string, modified: string):
   return 1;
 };
 
-export const listTurnDiffs = (value: unknown): TurnSnapshotDiff[] => {
-  if (!Array.isArray(value)) return [];
-  return value.filter((diff): diff is TurnSnapshotDiff => {
-    if (!diff || typeof diff !== 'object') return false;
-    return typeof (diff as TurnSnapshotDiff).file === 'string';
-  });
-};
-
 export const parseRangeDiff = (value: string): TurnSnapshotDiff[] => {
   const chunks = value.split(/^diff --git /m).slice(1);
   return chunks.flatMap((chunk) => {

@@ -1,206 +1,74 @@
 import { describe, expect, test } from 'bun:test';
 
 import {
-    getApplyPatchFilePath,
     getDiffPatchEntries,
     getFirstChangedLineFromMetadata,
     getMutatedToolPaths,
-    getPrimaryDiffFromMetadata,
     getPrimaryToolPath,
-    getRenderablePatchInfo,
 } from './toolDiffUtils';
 
-const identity = (path: string) => path;
+const root = '/work/project/src';
+const deleted = { filePath: `${root}/deleted.ts`, relativePath: 'src/deleted.ts', type: 'delete', patch: '@@ -3 +3 @@\n-old\n+gone' };
+const moved = {
+    filePath: `${root}/old.ts`, movePath: `${root}/new.ts`, relativePath: 'src/new.ts', type: 'move',
+    patch: '@@ -42,2 +42,2 @@\n same\n-before\n+after',
+};
 
-describe('toolDiffUtils', () => {
-    test('prefers the absolute apply_patch path over its worktree-relative label', () => {
-        expect(getPrimaryToolPath('apply_patch', undefined, {
-            files: [{
-                filePath: '/workspace/project/src/file.ts',
-                relativePath: 'workspace/project/src/file.ts',
-                type: 'update',
-            }],
-        })).toBe('/workspace/project/src/file.ts');
+describe('the file a tool call opens, and every file it changed', () => {
+    type Args = [tool: string, input?: Record<string, unknown>, metadata?: Record<string, unknown>];
+    test.each<[string, Args, string | null, string[]]>([
+        ['a patch opens the first file that still exists, at its new place',
+            ['apply_patch', undefined, { files: [deleted, moved] }], moved.movePath, [deleted.filePath, moved.movePath, moved.filePath]],
+        ['the absolute path wins over the label',
+            ['apply_patch', undefined, { files: [{ filePath: `${root}/a.ts`, relativePath: 'src/a.ts' }] }], `${root}/a.ts`, [`${root}/a.ts`]],
+        ['a patch with labels only', ['apply_patch', undefined, { files: [null, { relativePath: 'src/a.ts' }] }], 'src/a.ts', ['src/a.ts']],
+        ['a patch without files', ['apply_patch', { path: 'a.ts' }], null, []],
+        ['an edit reports its file', ['edit', { path: 'a.ts' }, { filediff: { file: 'b.ts' } }], 'b.ts', ['b.ts']],
+        ['else the one it was asked for', ['edit', { file_path: 'a.ts' }], 'a.ts', ['a.ts']],
+        ['a write', ['write', { path: 'a.ts' }], 'a.ts', ['a.ts']],
+        ['no path is guessed for other tools', ['bash', { command: 'date', path: 'a.ts' }], null, []],
+    ])('%s', (_name, [tool, input, metadata], primary, changed) => {
+        expect(getPrimaryToolPath(tool, input, metadata)).toBe(primary);
+        expect(getMutatedToolPaths(tool, input, metadata)).toEqual(changed);
     });
 
-    test('opens the move destination and skips deleted apply_patch files', () => {
-        expect(getPrimaryToolPath('apply_patch', undefined, {
-            files: [
-                { filePath: '/workspace/deleted.ts', relativePath: 'deleted.ts', type: 'delete' },
-                {
-                    filePath: '/workspace/old.ts',
-                    relativePath: 'new.ts',
-                    movePath: '/workspace/new.ts',
-                    type: 'move',
-                },
-            ],
-        })).toBe('/workspace/new.ts');
+    test.each<[string, string, Record<string, unknown> | undefined, string | undefined, number | undefined]>([
+        ['of the file asked for, past the unchanged lines', 'apply_patch', { patch: deleted.patch, files: [deleted, moved] }, moved.movePath, 43],
+        ['of the whole diff when that file is not listed', 'edit', { diff: moved.patch }, 'other.ts', 43],
+        ['of the first file without a whole diff', 'edit', { files: [deleted, moved] }, undefined, 3],
+        ['is the start of the change when lines were only removed', 'edit', { patch: '@@ -7,2 +7 @@\n same\n-old' }, undefined, 7],
+        ['is unknown without a diff', 'edit', undefined, undefined, undefined],
+        ['is not read for other tools', 'bash', { patch: moved.patch }, undefined, undefined],
+    ])('the first changed line %s', (_name, tool, metadata, path, line) => {
+        expect(getFirstChangedLineFromMetadata(tool, metadata, path)).toBe(line);
+    });
+});
+
+describe('what a diff is drawn from', () => {
+    const hunk = '@@ -1 +1 @@\n-old\n+new';
+    const patch = (name: string, body = hunk) => `--- a/${name}\n+++ b/${name}\n${body}`;
+    const envelope = `*** Begin Patch\n*** Update File: src/app.ts\n${hunk}\n*** End Patch`;
+    const entries = (metadata: Record<string, unknown> | undefined, fallback?: string) =>
+        getDiffPatchEntries(metadata, fallback, (path) => `<${path}>`);
+
+    test.each<[string, string, Array<[title: string, mode: 'diff' | 'text', patch: unknown]>]>([
+        ['one entry per file', `${patch('src/a.ts')}\n${patch('src/b.ts')}`,
+            [['<src/a.ts>', 'diff', patch('src/a.ts')], ['<src/b.ts>', 'diff', patch('src/b.ts')]]],
+        ['a change without file names gets some', hunk, [['<Diff>', 'diff', `--- Diff\n+++ Diff\n${hunk}`]]],
+        ['wrong line counts and missing leading spaces are repaired', patch('a.ts', '@@ -1,9 +1,9 @@\nsame\n-old\n+new\r\n+more'),
+            [['<a.ts>', 'diff', patch('a.ts', '@@ -1,2 +1,3 @@\n same\n-old\n+new\n+more')]]],
+        ['a patch envelope is text, not a diff', envelope, [['<Diff>', 'text', expect.stringMatching(/^\*\*\* Begin Patch/)]]],
+        ['so is a broken hunk', patch('a.ts', '@@\n-old\n+new'), [['<Diff>', 'text', patch('a.ts', '@@\n-old\n+new')]]],
+        ['nothing', ' \n', []],
+    ])('%s', (_name, text, expected) => {
+        expect(entries(undefined, text).map(({ title, renderMode, patch: body }) => [title, renderMode, body])).toEqual(expected);
     });
 
-    test('falls back to the relative apply_patch path for legacy metadata', () => {
-        expect(getPrimaryToolPath('apply_patch', undefined, {
-            files: [{ relativePath: 'src/file.ts', type: 'update' }],
-        })).toBe('src/file.ts');
-    });
-
-    test('resolves each apply_patch file independently', () => {
-        expect(getApplyPatchFilePath({
-            filePath: '/workspace/project/src/first.ts',
-            relativePath: 'workspace/project/src/first.ts',
-        })).toBe('/workspace/project/src/first.ts');
-        expect(getApplyPatchFilePath({
-            filePath: '/workspace/project/src/old.ts',
-            movePath: '/workspace/project/src/second.ts',
-            relativePath: 'src/second.ts',
-        })).toBe('/workspace/project/src/second.ts');
-    });
-
-    test('lists every apply_patch mutation path, including both sides of a move', () => {
-        expect(getMutatedToolPaths('apply_patch', undefined, {
-            files: [
-                { filePath: '/workspace/project/src/deleted.ts', type: 'delete' },
-                {
-                    filePath: '/workspace/project/src/old.ts',
-                    movePath: '/workspace/project/src/new.ts',
-                    type: 'move',
-                },
-            ],
-        })).toEqual([
-            '/workspace/project/src/deleted.ts',
-            '/workspace/project/src/new.ts',
-            '/workspace/project/src/old.ts',
-        ]);
-    });
-
-    test('does not invent paths for bash or task tools', () => {
-        expect(getMutatedToolPaths('bash', { command: 'date' }, undefined)).toEqual([]);
-        expect(getMutatedToolPaths('task', { description: 'inspect' }, undefined)).toEqual([]);
-    });
-
-    test('selects the move patch and line from the same non-deleted file', () => {
-        const deletedPatch = '@@ -3 +3 @@\n-old\n+deleted';
-        const movedPatch = '@@ -42 +42 @@\n-before\n+after';
-        const metadata = {
-            patch: deletedPatch,
-            files: [
-                {
-                    filePath: '/workspace/project/src/deleted.ts',
-                    relativePath: 'src/deleted.ts',
-                    patch: deletedPatch,
-                    type: 'delete',
-                },
-                {
-                    filePath: '/workspace/project/src/old.ts',
-                    movePath: '/workspace/project/src/moved.ts',
-                    relativePath: 'src/moved.ts',
-                    patch: movedPatch,
-                    type: 'move',
-                },
-            ],
-        };
-
-        expect(getPrimaryDiffFromMetadata('apply_patch', metadata, '/workspace/project/src/moved.ts'))
-            .toBe(movedPatch);
-        expect(getFirstChangedLineFromMetadata('apply_patch', metadata, '/workspace/project/src/moved.ts'))
-            .toBe(42);
-    });
-
-    test('treats raw apply_patch envelopes as text, not visual diffs', () => {
-        const entries = getDiffPatchEntries(undefined, [
-            '*** Begin Patch',
-            '*** Update File: src/app.ts',
-            '@@ -1 +1 @@',
-            '-old',
-            '+new',
-            '*** End Patch',
-        ].join('\n'), identity);
-
-        expect(entries).toHaveLength(1);
-        expect(entries[0]?.renderMode).toBe('text');
-        expect(entries[0]?.patch).toContain('*** Begin Patch');
-    });
-
-    test('splits multi-file unified patches into one renderable entry per file', () => {
-        const entries = getDiffPatchEntries(undefined, [
-            '--- a/src/a.ts',
-            '+++ b/src/a.ts',
-            '@@ -1 +1 @@',
-            '-old',
-            '+new',
-            '--- a/src/b.ts',
-            '+++ b/src/b.ts',
-            '@@ -1 +1 @@',
-            '-left',
-            '+right',
-        ].join('\n'), identity);
-
-        expect(entries.map((entry) => entry.renderMode)).toEqual(['diff', 'diff']);
-        expect(entries.map((entry) => entry.title)).toEqual(['src/a.ts', 'src/b.ts']);
-    });
-
-    test('uses metadata.files patches before top-level fallback diffs', () => {
-        const entries = getDiffPatchEntries({
-            files: [{
-                relativePath: 'src/file.ts',
-                patch: [
-                    '--- a/src/file.ts',
-                    '+++ b/src/file.ts',
-                    '@@ -1 +1 @@',
-                    '-old',
-                    '+new',
-                ].join('\n'),
-            }],
-        }, 'not a diff', identity);
-
-        expect(entries).toHaveLength(1);
-        expect(entries[0]?.renderMode).toBe('diff');
-        expect(entries[0]?.title).toBe('src/file.ts');
-    });
-
-    test('keeps the authoritative path for every metadata file entry', () => {
-        const patch = [
-            '--- a/src/file.ts',
-            '+++ b/src/file.ts',
-            '@@ -1 +1 @@',
-            '-old',
-            '+new',
-        ].join('\n');
-        const entries = getDiffPatchEntries({
-            files: [
-                { filePath: '/workspace/project/src/first.ts', relativePath: 'src/first.ts', patch },
-                { filePath: '/workspace/project/src/second.ts', relativePath: 'src/second.ts', patch },
-            ],
-        }, undefined, identity);
-
-        expect(entries.map((entry) => entry.filePath)).toEqual([
-            '/workspace/project/src/first.ts',
-            '/workspace/project/src/second.ts',
-        ]);
-    });
-
-    test('synthesizes headers for valid headerless hunks', () => {
-        const entries = getDiffPatchEntries(undefined, [
-            '@@ -1 +1 @@',
-            '-old',
-            '+new',
-        ].join('\n'), identity);
-
-        expect(entries).toHaveLength(1);
-        expect(entries[0]?.renderMode).toBe('diff');
-        expect(getRenderablePatchInfo(entries[0]?.patch ?? '')).not.toBeNull();
-    });
-
-    test('keeps malformed unified patches as text fallbacks', () => {
-        const entries = getDiffPatchEntries(undefined, [
-            '--- a/src/file.ts',
-            '+++ b/src/file.ts',
-            '@@',
-            '-old',
-            '+new',
-        ].join('\n'), identity);
-
-        expect(entries).toHaveLength(1);
-        expect(entries[0]?.renderMode).toBe('text');
-        expect(entries[0]?.patch).toContain('@@');
+    test('listed files win over the plain diff, each with its own path', () => {
+        const files = ['first', 'second'].map((name) => ({ filePath: `${root}/${name}.ts`, relativePath: `src/${name}.ts`, patch: patch('x.ts') }));
+        expect(entries({ files: [...files, { relativePath: 'src/no-patch.ts' }] }, hunk)).toMatchObject(
+            files.map(({ filePath }, index) => ({ id: `file-${index}-0`, filePath, renderMode: 'diff' })),
+        );
+        expect(entries({ files: [{ diff: hunk }] })[0]!.title).toBe('<File 1>');
     });
 });

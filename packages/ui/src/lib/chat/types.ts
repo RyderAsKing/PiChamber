@@ -47,7 +47,6 @@ export interface TextPart {
   id: string;
   type: 'text';
   text?: string;
-  synthetic?: boolean;
   [key: string]: unknown;
 }
 

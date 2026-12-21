@@ -1,5 +1,5 @@
 import type { Part } from '@/lib/chat/types';
-import type { StreamPhase, ToolPopupContent, AgentMentionInfo } from './types';
+import type { StreamPhase, ToolPopupContent } from './types';
 import type { TurnGroupingContext } from '../lib/turns/types';
 import type { ContentChangeReason } from '@/hooks/useChatAutoFollow';
 
@@ -25,7 +25,6 @@ export interface MessageBodyProps {
   hasTextContent?: boolean;
   onCopyMessage?: () => void | boolean | Promise<void | boolean>;
   copiedMessage?: boolean;
-  agentMention?: AgentMentionInfo;
   turnGroupingContext?: TurnGroupingContext;
   errorMessage?: string;
   errorVariant?: 'error' | 'info';

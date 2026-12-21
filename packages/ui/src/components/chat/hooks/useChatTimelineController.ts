@@ -4,10 +4,9 @@ import type { ChatMessageEntry } from '../lib/turns/types';
 import type { MessageListHandle } from '../MessageList';
 import {
   buildTurnWindowModel,
-  updateTurnWindowModelIncremental,
+  canReuseTurnWindowModel,
   type TurnWindowModel,
 } from '../lib/turns/windowTurns';
-import type { TurnHistorySignals } from '../lib/turns/historySignals';
 import { getMemoryLimits, type SessionHistoryMeta } from '@/stores/types/sessionTypes';
 import { isMobileSurfaceRuntime } from '@/lib/runtimeSurface';
 import {
@@ -51,23 +50,17 @@ export interface UseChatTimelineControllerOptions {
 
 export interface UseChatTimelineControllerResult {
   turnIds: string[];
-  turnStart: number;
   renderedMessages: ChatMessageEntry[];
-  historySignals: TurnHistorySignals;
+  canLoadEarlier: boolean;
   isLoadingOlder: boolean;
   pendingRevealWork: boolean;
   activeTurnId: string | null;
   showScrollToBottom: boolean;
-  turnWindowModel: TurnWindowModel;
   loadEarlier: (options?: { userInitiated?: boolean }) => Promise<void>;
-  revealBufferedTurns: () => Promise<boolean>;
-  resumeToBottom: () => void;
   resumeToBottomInstant: () => Promise<void>;
   scrollToTurn: (turnId: string, options?: { behavior?: ScrollBehavior }) => Promise<boolean>;
   scrollToMessage: (messageId: string, options?: { behavior?: ScrollBehavior }) => Promise<boolean>;
   handleHistoryScroll: () => void;
-  captureViewportAnchor: () => ViewportAnchor | null;
-  restoreViewportAnchor: (anchor: ViewportAnchor) => boolean;
   handleActiveTurnChange: (turnId: string | null) => void;
 }
 
@@ -102,12 +95,10 @@ export const useChatTimelineController = ({
       return cached.model;
     }
 
-    const incrementalModel = updateTurnWindowModelIncremental(
-      previousTurnWindowModelRef.current,
-      previousMessagesRef.current,
-      messages,
-    );
-    const nextModel = incrementalModel ?? buildTurnWindowModel(messages);
+    const previousModel = previousTurnWindowModelRef.current;
+    const nextModel = previousModel && canReuseTurnWindowModel(previousMessagesRef.current ?? [], messages)
+      ? previousModel
+      : buildTurnWindowModel(messages);
     previousTurnWindowModelRef.current = nextModel;
     previousMessagesRef.current = messages;
 
@@ -140,28 +131,17 @@ export const useChatTimelineController = ({
   const historyInteractionRef = React.useRef(false);
   const historyInteractionTimerRef = React.useRef<number | null>(null);
 
-  const historySignals = React.useMemo(() => {
-    const defaultLimit = getMemoryLimits().HISTORICAL_MESSAGES;
-    const hasBufferedTurns = false;
-    const hasMoreAboveTurns = historyMeta
-      ? !historyMeta.complete
-      : messages.length >= defaultLimit;
-    const historyLoading = Boolean(historyMeta?.loading);
-    return {
-      hasBufferedTurns,
-      hasMoreAboveTurns,
-      historyLoading,
-      canLoadEarlier: hasMoreAboveTurns,
-    };
-  }, [historyMeta, messages.length]);
+  const canLoadEarlier = historyMeta
+    ? !historyMeta.complete
+    : messages.length >= getMemoryLimits().HISTORICAL_MESSAGES;
 
-  const historySignalsRef = React.useRef(historySignals);
+  const canLoadEarlierRef = React.useRef(canLoadEarlier);
 
   turnModelRef.current = turnWindowModel;
   isPinnedRef.current = isPinned;
   isLoadingOlderRef.current = isLoadingOlder;
   pendingRevealWorkRef.current = pendingRevealWork;
-  historySignalsRef.current = historySignals;
+  canLoadEarlierRef.current = canLoadEarlier;
   sessionIdRef.current = sessionId;
   messagesRef.current = messages;
   historyMetaRef.current = historyMeta;
@@ -332,15 +312,13 @@ export const useChatTimelineController = ({
     restoreViewportAnchor,
   });
 
-  const revealBufferedTurns = React.useCallback(async (): Promise<boolean> => false, []);
-
   const fetchOlderHistory = React.useCallback(async (input: {
     preserveViewport: boolean;
   }): Promise<boolean> => {
     if (!sessionIdRef.current || !timelineIdentityRef.current.key || isLoadingOlderRef.current) {
       return false;
     }
-    if (!historySignalsRef.current.hasMoreAboveTurns) {
+    if (!canLoadEarlierRef.current) {
       return false;
     }
 
@@ -380,7 +358,7 @@ export const useChatTimelineController = ({
       let loadedMessageCount = beforeMessageCount;
       let loadedOldestMessageId = beforeOldestMessageId;
       let loadedLimit = beforeLimit;
-      const beforeTurnCount = turnModelRef.current.turnCount;
+      const beforeTurnCount = turnModelRef.current.turnIds.length;
 
       while (true) {
         await loadMoreMessages(targetSessionId, 'up');
@@ -405,7 +383,7 @@ export const useChatTimelineController = ({
             && typeof afterOldestMessageId === 'string'
             && loadedOldestMessageId !== afterOldestMessageId)
           || afterLimit > loadedLimit;
-        const turnGrowth = turnModelRef.current.turnCount - beforeTurnCount;
+        const turnGrowth = turnModelRef.current.turnIds.length - beforeTurnCount;
 
         if (turnGrowth > 0) {
           return true;
@@ -414,7 +392,7 @@ export const useChatTimelineController = ({
           clearOwnedPrependSnapshot();
           return false;
         }
-        if (!historySignalsRef.current.hasMoreAboveTurns) {
+        if (!canLoadEarlierRef.current) {
           return true;
         }
 
@@ -455,7 +433,7 @@ export const useChatTimelineController = ({
     if (!container) return;
     if (isPinnedRef.current) return;
     if (container.scrollTop >= resolveHistoryScrollThreshold(container.clientHeight)) return;
-    if (!historySignalsRef.current.canLoadEarlier) return;
+    if (!canLoadEarlierRef.current) return;
     if (isLoadingOlderRef.current || pendingRevealWorkRef.current) return;
 
     void loadEarlier({ userInitiated: true });
@@ -469,7 +447,7 @@ export const useChatTimelineController = ({
     if (!shouldAutoLoadEarlierForUnderfilledPinnedViewport({
       sessionId: sessionIdRef.current,
       isPinned: isPinnedRef.current,
-      canLoadEarlier: historySignalsRef.current.canLoadEarlier,
+      canLoadEarlier: canLoadEarlierRef.current,
       isLoadingOlder: isLoadingOlderRef.current,
       pendingRevealWork: pendingRevealWorkRef.current,
       scrollHeight: container.scrollHeight,
@@ -492,7 +470,7 @@ export const useChatTimelineController = ({
 
     return () => window.cancelAnimationFrame(frame);
   }, [
-    historySignals.canLoadEarlier,
+    canLoadEarlier,
     isLoadingOlder,
     isPinned,
     loadEarlierIfPinnedViewportUnderfilled,
@@ -572,11 +550,7 @@ export const useChatTimelineController = ({
         attemptPendingScrollRequest();
       });
 
-      if (result) {
-        return true;
-      }
-
-      return false;
+      return result;
     } finally {
       if (timelineIdentityRef.current === targetIdentity) {
         setPendingRevealWork(false);
@@ -601,7 +575,6 @@ export const useChatTimelineController = ({
         return false;
       }
 
-      const turnId = turnModelRef.current.messageToTurnId.get(messageId);
       const turnIndex = turnModelRef.current.messageToTurnIndex.get(messageId);
 
       if (typeof turnIndex !== 'number') {
@@ -614,29 +587,19 @@ export const useChatTimelineController = ({
           kind: 'message',
           id: messageId,
           behavior: options?.behavior ?? 'auto',
-          turnId: turnId ?? null,
+          turnId: turnModelRef.current.turnIds[turnIndex] ?? null,
           resolve,
         };
         attemptPendingScrollRequest();
       });
 
-      if (result) {
-        return true;
-      }
-
-      return false;
+      return result;
     } finally {
       if (timelineIdentityRef.current === targetIdentity) {
         setPendingRevealWork(false);
       }
     }
   }, [attemptPendingScrollRequest, releaseAutoFollow]);
-
-  const resumeToBottom = React.useCallback(async () => {
-    setPendingRevealWork(false);
-    setIsLoadingOlder(false);
-    goToBottom('smooth');
-  }, [goToBottom]);
 
   const resumeToBottomInstant = React.useCallback(async () => {
     setPendingRevealWork(false);
@@ -657,23 +620,17 @@ export const useChatTimelineController = ({
 
   return {
     turnIds: turnWindowModel.turnIds,
-    turnStart: 0,
     renderedMessages,
-    historySignals,
+    canLoadEarlier,
     isLoadingOlder,
     pendingRevealWork,
     activeTurnId,
     showScrollToBottom: showScrollButton && !pendingRevealWork,
-    turnWindowModel,
     loadEarlier,
-    revealBufferedTurns,
-    resumeToBottom,
     resumeToBottomInstant,
     scrollToTurn,
     scrollToMessage,
     handleHistoryScroll,
-    captureViewportAnchor,
-    restoreViewportAnchor,
     handleActiveTurnChange,
   };
 };

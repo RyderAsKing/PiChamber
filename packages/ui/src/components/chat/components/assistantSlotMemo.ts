@@ -12,8 +12,7 @@ export const assistantSlotMembership = (
     bodyExcludedPartIds: ReadonlySet<string>,
     revealedPartIds: ReadonlySet<string> | undefined,
 ): string => message.parts
-    .map((part, partIndex) => {
-        const id = part.id ?? `${message.info.id}-part-${partIndex}-${part.type}`;
+    .map(({ id }) => {
         if (bodyExcludedPartIds.has(id)) return '1';
         if (revealedPartIds?.has(id)) return '2';
         return '0';

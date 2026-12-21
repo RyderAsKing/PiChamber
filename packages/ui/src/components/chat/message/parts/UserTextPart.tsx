@@ -1,7 +1,6 @@
 import React from 'react';
 import { cn } from '@/lib/utils';
-import type { Part } from '@/lib/chat/types';
-import type { AgentMentionInfo } from '../types';
+import type { Part, TextPart } from '@/lib/chat/types';
 import { SimpleMarkdownRenderer } from '../../MarkdownRenderer';
 import { useSkillsStore } from '@/stores/useSkillsStore';
 import { Icon } from "@/components/icon/Icon";
@@ -10,20 +9,14 @@ import { openSkillSettings } from '@/lib/skills/openSkillSettings';
 import { parseSkillHref } from '@/lib/messages/inlineMessageLinks';
 import { prepareUserMarkdownContent } from './userTextPartContent';
 
-type PartWithText = Part & { text?: string; content?: string; value?: string };
-
 type UserTextPartProps = {
     part: Part;
     messageId: string;
     isMobile: boolean;
-    agentMention?: AgentMentionInfo;
 };
 
-const UserTextPart: React.FC<UserTextPartProps> = ({ part, messageId, agentMention }) => {
-    const partWithText = part as PartWithText;
-    const rawText = partWithText.text;
-    const serializedText = typeof rawText === 'string' ? rawText : partWithText.content || partWithText.value || '';
-    const textContent = serializedText;
+const UserTextPart: React.FC<UserTextPartProps> = ({ part, messageId }) => {
+    const textContent = (part as TextPart).text ?? '';
 
     const [isExpanded, setIsExpanded] = React.useState(false);
     const [isTruncated, setIsTruncated] = React.useState(false);
@@ -105,10 +98,9 @@ const UserTextPart: React.FC<UserTextPartProps> = ({ part, messageId, agentMenti
     const processedMarkdownContent = React.useMemo(() => {
         return prepareUserMarkdownContent({
             textContent,
-            agentMention,
             skillNames: new Set(skillByName.keys()),
         });
-    }, [agentMention, skillByName, textContent]);
+    }, [skillByName, textContent]);
 
     if (!textContent || textContent.trim().length === 0) {
         return null;

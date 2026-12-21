@@ -4,7 +4,6 @@ import type { AttachedFile } from '@/sync/session-ui-store';
 import { useUIStore } from '@/stores/useUIStore';
 import { toast } from '@/components/ui';
 import { cn } from '@/lib/utils';
-import { openExternalUrl } from '@/lib/url';
 import { isDrawioFile } from '@/lib/toolHelpers';
 import { Tooltip, TooltipTrigger, TooltipContent } from '@/components/ui/tooltip';
 import { AttachmentPreviewTooltipContent, attachmentPreviewTooltipContentClassName } from './AttachmentPreviewTooltip';
@@ -332,19 +331,6 @@ interface FilePart {
   source?: Record<string, unknown>;
 }
 
-const GITHUB_ISSUE_LINK_MIME = 'application/vnd.github.issue-link';
-const GITHUB_PR_LINK_MIME = 'application/vnd.github.pull-request-link';
-
-const getGitHubLinkKind = (file: FilePart): 'issue' | 'pr' | null => {
-  if (file.mime === GITHUB_ISSUE_LINK_MIME) {
-    return 'issue';
-  }
-  if (file.mime === GITHUB_PR_LINK_MIME) {
-    return 'pr';
-  }
-  return null;
-};
-
 interface MessageFilesDisplayProps {
   files: FilePart[];
   onShowPopup?: (content: ToolPopupContent) => void;
@@ -366,13 +352,10 @@ export const MessageFilesDisplay = memo(({ files, onShowPopup, compact = false }
     return filename || path;
   };
 
-  const resolveDisplayName = React.useCallback((file: FilePart): string => {
-    const isGitHubLink = getGitHubLinkKind(file) !== null;
-    if (isGitHubLink && typeof file.filename === 'string' && file.filename.trim().length > 0) {
-      return file.filename.trim();
-    }
-    return extractFilename(file.filename || file.url);
-  }, []);
+  const resolveDisplayName = React.useCallback(
+    (file: FilePart): string => extractFilename(file.filename || file.url),
+    [],
+  );
 
   const formatFileSize = (bytes?: number) => {
     if (!bytes || !Number.isFinite(bytes) || bytes <= 0) return '';
@@ -441,39 +424,19 @@ export const MessageFilesDisplay = memo(({ files, onShowPopup, compact = false }
               const fileName = resolveDisplayName(file);
               const ext = fileName.split('.').pop() || '';
               const sizeText = formatFileSize(file.size);
-              const githubLinkKind = getGitHubLinkKind(file);
               return (
                 <Tooltip key={`file-${file.url || file.filename || index}`}>
                   <TooltipTrigger asChild>
-                    {githubLinkKind && file.url ? (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          void openExternalUrl(file.url || '');
-                        }}
-                        className="inline-flex items-center bg-muted/30 border border-border/30 typography-meta gap-1 px-2 py-0.5 rounded-lg text-foreground hover:text-primary transition-colors"
-                      >
-                        {githubLinkKind === 'pr' ? (
-                          <Icon name="git-pull-request" className="text-muted-foreground h-3.5 w-3.5" />
-                        ) : (
-                          <Icon name="github" className="text-muted-foreground h-3.5 w-3.5" />
-                        )}
-                        <div className="overflow-hidden max-w-[220px]">
-                          <span className="truncate block" title={fileName}>{fileName}</span>
-                        </div>
-                      </button>
-                    ) : (
-                      <div className="inline-flex items-center bg-muted/30 border border-border/30 typography-meta gap-1 px-2 py-0.5 rounded-lg">
-                        {file.mime?.includes('pdf') ? (
-                          <Icon name="file-pdf" className="text-muted-foreground h-3.5 w-3.5" />
-                        ) : (
-                          <FileTypeIcon filePath={fileName} extension={ext} className="text-muted-foreground h-3.5 w-3.5" />
-                        )}
-                        <div className="overflow-hidden max-w-[140px]">
-                          <span className="truncate block" title={fileName}>{fileName}</span>
-                        </div>
+                    <div className="inline-flex items-center bg-muted/30 border border-border/30 typography-meta gap-1 px-2 py-0.5 rounded-lg">
+                      {file.mime?.includes('pdf') ? (
+                        <Icon name="file-pdf" className="text-muted-foreground h-3.5 w-3.5" />
+                      ) : (
+                        <FileTypeIcon filePath={fileName} extension={ext} className="text-muted-foreground h-3.5 w-3.5" />
+                      )}
+                      <div className="overflow-hidden max-w-[140px]">
+                        <span className="truncate block" title={fileName}>{fileName}</span>
                       </div>
-                    )}
+                    </div>
                   </TooltipTrigger>
                   <TooltipContent>
                     <p>{fileName}{sizeText ? ` (${sizeText})` : ''}</p>
@@ -540,7 +503,6 @@ export const MessageFilesDisplay = memo(({ files, onShowPopup, compact = false }
         const fileName = resolveDisplayName(file);
         const isImage = file.mime?.startsWith('image/');
         const sizeText = formatFileSize(file.size);
-        const githubLinkKind = getGitHubLinkKind(file);
 
         if (isImage && file.url) {
           return (
@@ -560,40 +522,6 @@ export const MessageFilesDisplay = memo(({ files, onShowPopup, compact = false }
                 {sizeText && <p className="text-xs opacity-80">{sizeText}</p>}
               </div>
             </div>
-          );
-        }
-
-        if (githubLinkKind && file.url) {
-          return (
-            <Tooltip key={file.url || `${fileName}-${index}`}>
-              <TooltipTrigger asChild>
-                <button
-                  type="button"
-                  onClick={() => {
-                    void openExternalUrl(file.url || '');
-                  }}
-                  className={cn(
-                    "flex items-center gap-2 p-2 rounded-lg border border-border/40 bg-muted/10 hover:bg-muted/20 transition-colors text-left",
-                    compact ? "text-xs" : "text-sm"
-                  )}
-                >
-                  <div className="flex-shrink-0">
-                    {githubLinkKind === 'pr' ? (
-                      <Icon name="git-pull-request" className={cn("text-muted-foreground", compact ? "h-3.5 w-3.5" : "h-4 w-4")} />
-                    ) : (
-                      <Icon name="github" className={cn("text-muted-foreground", compact ? "h-3.5 w-3.5" : "h-4 w-4")} />
-                    )}
-                  </div>
-                  <div className="flex-1 min-w-0">
-                    <p className="font-medium truncate">{fileName}</p>
-                    {sizeText && <p className="text-xs text-muted-foreground">{sizeText}</p>}
-                  </div>
-                </button>
-              </TooltipTrigger>
-              <TooltipContent>
-                <p>{fileName}{sizeText ? ` (${sizeText})` : ''}</p>
-              </TooltipContent>
-            </Tooltip>
           );
         }
 

@@ -34,9 +34,7 @@ const buildMessagesVersionSignature = (messages: ChatMessageEntry[]): string => 
 export const buildProjectionCacheKey = (
   sessionKey: string,
   messages: ChatMessageEntry[],
-  showTextJustificationActivity: boolean,
-  mergeHiddenUserTurnsKey: string,
-  revealAllJustification = false,
+  revealAll: boolean,
 ): string => {
   const lastMessage = messages.length > 0 ? messages[messages.length - 1] : undefined;
   const lastMessageId = lastMessage?.info?.id ?? '';
@@ -47,9 +45,7 @@ export const buildProjectionCacheKey = (
     lastMessageId,
     lastMessagePartCount,
     buildMessagesVersionSignature(messages),
-    showTextJustificationActivity ? '1' : '0',
-    mergeHiddenUserTurnsKey,
-    revealAllJustification ? '1' : '0',
+    revealAll ? '1' : '0',
   ].join('|');
 };
 

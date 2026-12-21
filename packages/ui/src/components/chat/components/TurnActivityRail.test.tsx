@@ -1,5 +1,5 @@
 import React from 'react';
-import { describe, expect, mock, test } from 'bun:test';
+import { expect, mock, test } from 'bun:test';
 import { renderToStaticMarkup } from 'react-dom/server';
 
 import type { Message, Part } from '@/lib/chat/types';
@@ -14,120 +14,57 @@ mock.module('@/components/chat/markdown/markdown-worker', () => ({
 const { default: TurnActivityRail } = await import('./TurnActivityRail');
 const { EXTENSION_NOTICE_CUSTOM_TYPE } = await import('../lib/turns/applyExtensionNoticeOverlay');
 
-const makeTurn = (activities: TurnRecord['activityParts']): TurnRecord => ({
+const makeTurn = (activityParts: TurnRecord['activityParts']): TurnRecord => ({
     turnId: 'turn-1',
     isSteering: false,
-    userMessageId: 'user-1',
-    userMessage: {
-        info: { id: 'user-1', role: 'user' } as Message,
-        parts: [],
-    },
+    wasSteered: false,
+    userMessage: { info: { id: 'user-1', role: 'user' }, parts: [] },
     notices: [],
-    messages: [],
-    assistantMessageIds: [],
     assistantMessages: [],
-    activityParts: activities,
-    activitySegments: [],
+    activityParts,
     summary: {},
-    hasTools: activities.some((activity) => activity.kind === 'tool'),
-    hasReasoning: activities.some((activity) => activity.kind === 'reasoning'),
-    stream: { isStreaming: false, isRetrying: false },
+    isStreaming: false,
 });
 
-const makeReadActivity = (index: number, tool = 'read') => ({
+const toolCall = (index: number, tool = 'read'): TurnRecord['activityParts'][number] => ({
     id: `tool-${index}`,
-    turnId: 'turn-1',
-    messageId: `assistant-${index}`,
-    partIndex: 0,
-    part: {
-        id: `tool-${index}`,
-        type: 'tool',
-        tool,
-        state: { status: 'completed', time: { start: 1000 + index, end: 1100 + index } },
-    } as Part,
-    kind: 'tool' as const,
+    messageId: `a${index}`,
+    kind: 'tool',
+    part: { id: `tool-${index}`, type: 'tool', tool, state: { status: 'completed', time: { start: 1000, end: 1100 } } } as Part,
+});
+const render = (turn: TurnRecord, isExpanded: boolean, notices?: TurnRecord['notices']) =>
+    renderToStaticMarkup(<TurnActivityRail turn={turn} notices={notices} isExpanded={isExpanded} isLiveTurn={false} />);
+
+const calls = Array.from({ length: 45 }, (_, index) => toolCall(index, index < 5 ? 'skill' : 'read'));
+const thought = { ...toolCall(5), id: 'r', kind: 'reasoning' as const, part: { id: 'r', type: 'reasoning', text: 'Earlier thought' } };
+
+test('a closed rail mounts no rows; an open one shows the newest forty tool calls and offers the rest', () => {
+    const turn = makeTurn([...calls.slice(0, 5), thought, ...calls.slice(5)]);
+    const closed = render(turn, false);
+    expect(closed).toContain('data-turn-activity-expanded="false"');
+    expect(closed).not.toMatch(/data-turn-activity-panel="true"|title="Read file"|Load earlier activity/);
+
+    const open = render(turn, true);
+    expect(open).toContain('data-turn-activity-panel="true"');
+    expect(open).toContain('Load earlier activity');
+    expect(open.match(/title="Read file"/g)).toHaveLength(40);
+    expect(open).not.toContain('title="Skill"');
+    expect(render(makeTurn(calls.slice(4, 44)), true)).not.toContain('Load earlier activity');
 });
 
-describe('TurnActivityRail', () => {
-    test('does not mount activity rows while initially collapsed', () => {
-        const markup = renderToStaticMarkup(
-            <TurnActivityRail
-                turn={makeTurn([makeReadActivity(0)])}
-                isExpanded={false}
-                isLiveTurn={false}
-            />,
-        );
-
-        expect(markup).toContain('data-turn-activity-expanded="false"');
-        expect(markup).not.toContain('data-turn-activity-panel="true"');
-        expect(markup).not.toContain('title="Read file"');
-    });
-
-    test('renders the latest forty tools without a count group', () => {
-        const activities = Array.from({ length: 41 }, (_, index) => makeReadActivity(index, index === 0 ? 'skill' : 'read'));
-        const markup = renderToStaticMarkup(
-            <TurnActivityRail
-                turn={makeTurn(activities)}
-                isExpanded
-                isLiveTurn={false}
-            />,
-        );
-
-        expect(markup).toContain('Load earlier activity');
-        expect(markup).toContain('class="chat-message-column"><div id="turn-turn-1-activity" class="relative min-w-0 pl-[18px]"');
-        expect(markup).toContain('class="pointer-events-none absolute bottom-0 -left-[18px] top-0 w-px"');
-        expect(markup).toContain('data-turn-activity-panel="true"');
-        expect(markup).toContain('grid-rows-[1fr]');
-        expect(markup).toContain('class="min-w-0 space-y-1"');
-        expect(markup.match(/title="Read file"/g)).toHaveLength(40);
-        expect(markup).not.toContain('title="Skill"');
-        expect(markup).not.toContain('tool calls');
-        expect(markup).not.toContain('data-tool-call-group');
-    });
-
-    test('hides the earlier-activity control while the rail is collapsed', () => {
-        const activities = Array.from({ length: 41 }, (_, index) => makeReadActivity(index));
-        const markup = renderToStaticMarkup(
-            <TurnActivityRail
-                turn={makeTurn(activities)}
-                isExpanded={false}
-                isLiveTurn={false}
-            />,
-        );
-
-        expect(markup).toContain('data-turn-activity-expanded="false"');
-        expect(markup).not.toContain('Load earlier activity');
-    });
-
-    test('places a notice between the tool rounds it arrived between', () => {
-        const turn = {
-            ...makeTurn([makeReadActivity(0, 'skill'), makeReadActivity(1, 'read')]),
-            assistantMessages: [0, 1].map((index) => ({
-                info: { id: `assistant-${index}`, role: 'assistant', time: { created: 100 + index * 100 } } as Message,
-                parts: [] as Part[],
-            })),
-        };
-        const noticeEntry = {
-            info: {
-                id: 'notice:n1',
-                role: 'extension',
-                customType: EXTENSION_NOTICE_CUSTOM_TYPE,
-                text: 'Mode balance active',
-                noticeLevel: 'info',
-                time: { created: 150, completed: 150 },
-            } as unknown as Message,
-            parts: [] as Part[],
-        };
-        const markup = renderToStaticMarkup(
-            <TurnActivityRail turn={turn} notices={[noticeEntry]} isExpanded isLiveTurn={false} />,
-        );
-
-        const skillIndex = markup.indexOf('title="Skill"');
-        const noticeIndex = markup.indexOf('Mode balance active');
-        const readIndex = markup.indexOf('title="Read file"');
-        expect(skillIndex).toBeGreaterThanOrEqual(0);
-        expect(readIndex).toBeGreaterThanOrEqual(0);
-        expect(skillIndex).toBeLessThan(noticeIndex);
-        expect(noticeIndex).toBeLessThan(readIndex);
-    });
+test('a notice sits between the tool rounds it arrived between', () => {
+    const turn = {
+        ...makeTurn([toolCall(0, 'skill'), toolCall(1)]),
+        assistantMessages: [100, 200].map((created, index) => ({
+            info: { id: `a${index}`, role: 'assistant', time: { created } } as Message, parts: [],
+        })),
+    };
+    const markup = render(turn, true, [{
+        info: {
+            id: 'notice:n1', role: 'extension', customType: EXTENSION_NOTICE_CUSTOM_TYPE,
+            text: 'Mode balance active', noticeLevel: 'info', time: { created: 150, completed: 150 },
+        },
+        parts: [],
+    }]);
+    expect(markup).toMatch(/title="Skill".*Mode balance active.*title="Read file"/s);
 });

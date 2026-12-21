@@ -43,62 +43,28 @@ export function useChatMessageModelMetadata({
       return null;
     }
 
-    const clientRole = getMessageInfoProp(previousMessage.info, 'clientRole');
-    const role = getMessageInfoProp(previousMessage.info, 'role');
-    const previousRole = typeof clientRole === 'string' ? clientRole : typeof role === 'string' ? role : undefined;
-    if (previousRole !== 'user') {
+    if (previousMessage.info.role !== 'user') {
       return null;
     }
 
-    const mode = getMessageInfoProp(previousMessage.info, 'mode');
-    const agent = getMessageInfoProp(previousMessage.info, 'agent');
     const previousModel = getMessageModelRef(previousMessage.info);
     const variant = getMessageInfoProp(previousMessage.info, 'variant');
-    const resolvedAgent =
-      typeof mode === 'string' && mode.trim().length > 0
-        ? mode
-        : typeof agent === 'string' && agent.trim().length > 0
-          ? agent
-          : undefined;
     const resolvedProvider = previousModel.providerId;
     const resolvedModel = previousModel.modelId;
     const resolvedVariant = typeof variant === 'string' && variant.trim().length > 0 ? variant : undefined;
 
-    if (!resolvedAgent && !resolvedProvider && !resolvedModel && !resolvedVariant) {
+    if (!resolvedProvider && !resolvedModel && !resolvedVariant) {
       return null;
     }
 
     return {
-      agentName: resolvedAgent,
       providerId: resolvedProvider,
       modelId: resolvedModel,
       variant: resolvedVariant,
     };
   }, [isUser, previousMessage]);
 
-  const agentName = React.useMemo(() => {
-    if (isUser) return undefined;
-
-    const messageMode = getMessageInfoProp(message.info, 'mode');
-    if (typeof messageMode === 'string' && messageMode.trim().length > 0) {
-      return messageMode;
-    }
-
-    const messageAgent = getMessageInfoProp(message.info, 'agent');
-    if (typeof messageAgent === 'string' && messageAgent.trim().length > 0) {
-      return messageAgent;
-    }
-
-    if (previousUserMetadata?.agentName) {
-      return previousUserMetadata.agentName;
-    }
-
-    if (!sessionId) {
-      return undefined;
-    }
-
-    return savedSessionAgentSelection ?? undefined;
-  }, [isUser, message.info, previousUserMetadata, sessionId, savedSessionAgentSelection]);
+  const agentName = isUser ? undefined : (savedSessionAgentSelection ?? undefined);
 
   const messageModel = !isUser ? getMessageModelRef(message.info) : { providerId: undefined, modelId: undefined };
   const messageProviderID = messageModel.providerId ?? null;

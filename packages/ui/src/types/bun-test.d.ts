@@ -28,6 +28,7 @@ declare module "bun:test" {
     toMatchObject(expected: unknown): void;
     toThrow(expected?: string | RegExp | (new (...args: never[]) => unknown)): void;
     toContain(expected: unknown): void;
+    toMatch(expected: RegExp | string): void;
     toContainEqual(expected: unknown): void;
     toBeDefined(): void;
     rejects: {
@@ -43,6 +44,7 @@ declare module "bun:test" {
       toEqual(expected: unknown): void;
       toBe(expected: unknown): void;
       toContain(expected: unknown): void;
+      toMatch(expected: RegExp | string): void;
       toBeNull(): void;
     };
   };

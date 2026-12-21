@@ -1,7 +1,6 @@
 import type { Part } from '@/lib/chat/types';
 
-import { getNormalizedMessageForDisplay } from '../messageDisplayNormalization';
-import { projectTurnRecords } from './projectTurnRecords';
+import { withAssistantMessages } from './projectTurnRecords';
 import type { ChatMessageEntry, TurnRecord } from './types';
 
 export type StreamingTailEntry =
@@ -14,146 +13,49 @@ export type StreamingTailEntry =
     }
     | { kind: 'turn'; key: string; turn: TurnRecord; isLastTurn: boolean };
 
-type BuildLiveStreamingEntryOptions = {
-    activeStreamingMessageId: string | null | undefined;
-    liveParts: Part[];
-    showTextJustificationActivity: boolean;
-    /** True also shows every mid-turn response above the reply; see projectTurnActivity. */
-    revealAllJustification?: boolean;
-    mergeHiddenUserTurns?: boolean;
-};
-
-const withLiveParts = (
-    message: ChatMessageEntry,
-    activeStreamingMessageId: string,
-    liveParts: Part[],
-): ChatMessageEntry => {
-    if (message.info.id !== activeStreamingMessageId || message.parts === liveParts) {
-        return message;
-    }
-
-    return getNormalizedMessageForDisplay({
-        ...message,
-        parts: liveParts,
-    });
-};
-
-const isTextOnlyLivePartsChange = (left: readonly Part[], right: readonly Part[]): boolean => {
-    if (left === right) return true;
-    if (left.length !== right.length) return false;
-    for (let index = 0; index < left.length; index += 1) {
-        const previous = left[index];
+const isTextOnlyChange = (left: readonly Part[], right: readonly Part[]): boolean =>
+    left.length === right.length && left.every((previous, index) => {
         const next = right[index];
-        if (!previous || !next) return false;
-        if (previous.id !== next.id || previous.type !== next.type) return false;
-        // Tools/activity membership can change without a new part id. Only text
-        // may be a new object; everything else must keep reducer identity.
-        if (previous.type !== 'text' && previous !== next) return false;
-    }
-    return true;
-};
-
-const patchTurnMessages = (
-    turn: TurnRecord,
-    assistantMessages: ChatMessageEntry[],
-): TurnRecord['messages'] => {
-    if (turn.messages.length === 0) return turn.messages;
-    const liveMessageById = new Map(assistantMessages.map((message) => [message.info.id, message]));
-    let changed = false;
-    const next = turn.messages.map((record) => {
-        const live = liveMessageById.get(record.messageId);
-        if (!live || live === record.message) return record;
-        changed = true;
-        return { ...record, message: live };
+        // A tool can change what the turn did without a new part id, so only
+        // text may be a new object.
+        return previous === next
+            || (previous.type === 'text' && next.type === 'text' && previous.id === next.id);
     });
-    return changed ? next : turn.messages;
-};
 
+/**
+ * The tail entry with the live message's current parts. The same entry comes
+ * back when the live message is not in it. A text-only change keeps the turn's
+ * activity as it is; any other change reads the turn again.
+ */
 export const buildLiveStreamingEntry = <TEntry extends StreamingTailEntry>(
     entry: TEntry,
-    options: BuildLiveStreamingEntryOptions,
+    { activeStreamingMessageId, liveParts, revealAll }: {
+        activeStreamingMessageId: string | null | undefined;
+        liveParts: Part[];
+        /** Show all agent responses; see projectTurnActivity. */
+        revealAll?: boolean;
+    },
 ): TEntry => {
-    const activeStreamingMessageId = options.activeStreamingMessageId;
-    if (!activeStreamingMessageId) {
-        return entry;
-    }
+    const isStale = ({ info, parts }: ChatMessageEntry): boolean =>
+        info.id === activeStreamingMessageId && parts !== liveParts;
 
     if (entry.kind === 'ungrouped') {
-        const message = withLiveParts(entry.message, activeStreamingMessageId, options.liveParts);
-        if (message === entry.message) {
-            return entry;
-        }
-        return {
-            ...entry,
-            message,
-        };
+        return isStale(entry.message)
+            ? { ...entry, message: { ...entry.message, parts: liveParts } }
+            : entry;
     }
 
-    let changed = false;
-    const assistantMessages = entry.turn.assistantMessages.map((message) => {
-        const next = withLiveParts(message, activeStreamingMessageId, options.liveParts);
-        if (next !== message) {
-            changed = true;
-        }
-        return next;
-    });
+    const { turn } = entry;
+    const live = turn.assistantMessages.find(isStale);
+    if (!live) return entry;
 
-    if (!changed) {
-        return entry;
-    }
-
-    const previousAssistant = entry.turn.assistantMessages.find(
-        (message) => message.info.id === activeStreamingMessageId,
-    );
-    const nextAssistant = assistantMessages.find(
-        (message) => message.info.id === activeStreamingMessageId,
-    );
-    const textOnly = Boolean(
-        previousAssistant
-        && nextAssistant
-        && isTextOnlyLivePartsChange(previousAssistant.parts, nextAssistant.parts),
-    );
-
-    if (textOnly) {
-        return {
-            ...entry,
-            turn: {
-                ...entry.turn,
-                assistantMessages,
-                messages: patchTurnMessages(entry.turn, assistantMessages),
-            },
-        };
-    }
-
-    // Tool/reasoning membership changed: re-project so activity rows stay in sync.
-    const liveMessageById = new Map(assistantMessages.map((message) => [message.info.id, message]));
-    const sourceMessages = entry.turn.messages.length > 0
-        ? entry.turn.messages
-            .slice()
-            .sort((left, right) => left.order - right.order)
-            .map((record) => liveMessageById.get(record.messageId) ?? record.message)
-        : [entry.turn.userMessage, ...assistantMessages];
-
-    const sourceWithNotices = [...sourceMessages, ...entry.turn.notices];
-    const projection = projectTurnRecords(sourceWithNotices, {
-        showTextJustificationActivity: options.showTextJustificationActivity,
-        revealAllJustification: options.revealAllJustification,
-        mergeHiddenUserTurns: options.mergeHiddenUserTurns,
-    });
-    const projected = projection.turns[0];
-    const turn = projected
-        ? (projected.notices.length > 0 || entry.turn.notices.length > 0
-            ? { ...projected, notices: entry.turn.notices }
-            : projected)
-        : {
-            ...entry.turn,
-            assistantMessages,
-            assistantMessageIds: assistantMessages.map((message) => message.info.id),
-            messages: patchTurnMessages(entry.turn, assistantMessages),
-        };
-
+    const assistantMessages = turn.assistantMessages.map((message) => (
+        message === live ? { ...message, parts: liveParts } : message
+    ));
     return {
         ...entry,
-        turn,
+        turn: isTextOnlyChange(live.parts, liveParts)
+            ? { ...turn, assistantMessages }
+            : withAssistantMessages(turn, assistantMessages, revealAll),
     };
 };

@@ -2,13 +2,6 @@ import type { Message } from '@/lib/chat/types';
 
 import type { ChatMessageEntry } from './types';
 
-const resolveMessageRole = (message: ChatMessageEntry): string | null => {
-    const info = message.info as { clientRole?: string | null; role?: string | null };
-    return (typeof info.clientRole === 'string' ? info.clientRole : null)
-        ?? (typeof info.role === 'string' ? info.role : null)
-        ?? null;
-};
-
 interface RetryOverlayInput {
     sessionId: string | null;
     message: string;
@@ -32,7 +25,7 @@ export const applyRetryOverlay = (
 
     let lastUserIndex = -1;
     for (let index = messages.length - 1; index >= 0; index -= 1) {
-        if (resolveMessageRole(messages[index]) === 'user') {
+        if (messages[index].info.role === 'user') {
             lastUserIndex = index;
             break;
         }
@@ -44,7 +37,7 @@ export const applyRetryOverlay = (
 
     let targetAssistantIndex = -1;
     for (let index = messages.length - 1; index > lastUserIndex; index -= 1) {
-        if (resolveMessageRole(messages[index]) === 'assistant') {
+        if (messages[index].info.role === 'assistant') {
             targetAssistantIndex = index;
             break;
         }

@@ -15,9 +15,8 @@ import { buildAgentContextPayloadText, buildAgentContextVisibleText, type AgentC
  * - full quoted payload via `setPendingSyntheticParts` (ConflictDialog
  *   precedent), which the submit path sends alongside the visible text.
  *
- * Composer gap: there is no additive chip/attachment API for GitHub context
- * (`application/vnd.github.pull-request-link` renders only message links, it
- * does not accept ad-hoc context payloads). Inserting a synthetic part keeps
+ * Composer gap: there is no additive chip/attachment API for GitHub context.
+ * Inserting a synthetic part keeps
  * the payload attached to the next send without composer changes. A future
  * first-class context chip would need a composer attachment kind plus
  * `submit/buildOutgoingMessage` support; this hook's `{ visibleText,

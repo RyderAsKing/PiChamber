@@ -16,7 +16,6 @@ import { applyBashExecutionOverlay } from './lib/turns/applyBashExecutionOverlay
 import { buildStaticRenderEntries, type RenderEntry } from './lib/turns/staticRenderEntries';
 import { buildLiveStreamingEntry, type StreamingTailEntry } from './lib/turns/streamingTailEntry';
 import { revealTurnAssistantMessage } from './lib/turns/turnAssistantReveal';
-import { getNormalizedMessageForDisplay, hasCompactionPart } from './lib/messageDisplayNormalization';
 import { FadeInDisabledProvider } from './message/FadeInOnReveal';
 import { hasPendingUserSendAnimation, consumePendingUserSendAnimation } from '@/lib/userSendAnimation';
 import { streamPerfCount, streamPerfMark, streamPerfMeasure } from '@/stores/utils/streamDebug';
@@ -25,21 +24,8 @@ import type { PiCompactionInfo } from '@/lib/pi/types';
 import { useSessionBashExecutions, useSessionHistoryPagination, useSessionParts, useSessionExtensionNotices } from '@/sync/sync-context';
 import { useUIStore } from '@/stores/useUIStore';
 import { isMobileSurfaceRuntime } from '@/lib/runtimeSurface';
-import {
-    isUserShellMarkerMessage,
-    getShellBridgeAssistantDetails,
-} from './lib/shellBridge';
 import { isMeasurableScrollElement } from './lib/scroll/readyScrollElement';
-import {
-    getMessageId,
-    getPartText,
-    isSyntheticSubtaskBridgeAssistant,
-    isUserSubtaskMessage,
-    normalizeCompactionSummaryMessage,
-    resolveMessageRole,
-    withShellBridgeDetails,
-    withSubtaskSessionId,
-} from './lib/messageListHelpers';
+import { dedupeMessagesById } from './lib/messageListHelpers';
 
 const MESSAGE_LIST_VIRTUALIZE_THRESHOLD = 5;
 const EMPTY_STATIC_ENTRY_MESSAGES: ChatMessageEntry[] = [];
@@ -616,9 +602,7 @@ const StreamingTailContent: React.FC<{
     const liveEntry = React.useMemo(() => buildLiveStreamingEntry(entry, {
         activeStreamingMessageId,
         liveParts,
-        showTextJustificationActivity: true,
-        revealAllJustification: showAllAgentResponses,
-        mergeHiddenUserTurns: true,
+        revealAll: showAllAgentResponses,
     }), [activeStreamingMessageId, entry, liveParts, showAllAgentResponses]);
 
     return (
@@ -726,62 +710,10 @@ const MessageList = React.forwardRef<MessageListHandle, MessageListProps>(({
         scrollToBottom?.();
     });
 
-    const baseDisplayMessages = React.useMemo(() => streamPerfMeasure('ui.message_list.base_display_ms', () => {
-        const seenIds = new Set<string>();
-        const latestById = new Map<string, ChatMessageEntry>();
-        const dedupedMessages: ChatMessageEntry[] = [];
-        for (const message of messages) {
-            const messageId = message.info?.id;
-            if (typeof messageId === 'string') latestById.set(messageId, message);
-        }
-
-        // Preserve the first occurrence's chronological position, but use the last
-        // value because prepended history can overlap with newer live store data.
-        for (let index = 0; index < messages.length; index += 1) {
-            const message = messages[index];
-            const messageId = message.info?.id;
-            if (typeof messageId === 'string') {
-                if (seenIds.has(messageId)) {
-                    continue;
-                }
-                seenIds.add(messageId);
-            }
-            dedupedMessages.push(getNormalizedMessageForDisplay(
-                typeof messageId === 'string' ? latestById.get(messageId) ?? message : message,
-            ));
-        }
-
-        const output: ChatMessageEntry[] = [];
-        const compactionCommandIds = new Set<string>();
-        for (let index = 0; index < dedupedMessages.length; index += 1) {
-            const current = dedupedMessages[index];
-            const currentWithRole = normalizeCompactionSummaryMessage(current, compactionCommandIds);
-            if (hasCompactionPart(current) || current.parts.some((part) => part.type === 'text' && getPartText(part).trim() === '/compact')) {
-                compactionCommandIds.add(current.info.id);
-            }
-            const previous = output.length > 0 ? output[output.length - 1] : undefined;
-
-            if (isUserSubtaskMessage(previous)) {
-                const bridge = isSyntheticSubtaskBridgeAssistant(currentWithRole);
-                if (bridge.hide) {
-                    output[output.length - 1] = withSubtaskSessionId(previous as ChatMessageEntry, bridge.taskSessionId);
-                    continue;
-                }
-            }
-
-            if (isUserShellMarkerMessage(previous)) {
-                const bridge = getShellBridgeAssistantDetails(currentWithRole, getMessageId(previous));
-                if (bridge.hide) {
-                    output[output.length - 1] = withShellBridgeDetails(previous as ChatMessageEntry, bridge.details);
-                    continue;
-                }
-            }
-
-            output.push(currentWithRole);
-        }
-
-        return output;
-    }), [messages]);
+    const baseDisplayMessages = React.useMemo(
+        () => streamPerfMeasure('ui.message_list.base_display_ms', () => dedupeMessagesById(messages)),
+        [messages],
+    );
 
     const historyContentRef = React.useRef<HTMLDivElement | null>(null);
     const resolveScrollContainer = React.useCallback((): HTMLDivElement | null => {
@@ -828,8 +760,7 @@ const MessageList = React.forwardRef<MessageListHandle, MessageListProps>(({
     const showAllAgentResponses = useUIStore((state) => state.showAllAgentResponses);
     const { projection, staticTurns, streamingTurn } = useTurnRecords(displayMessages, {
         sessionKey,
-        showTextJustificationActivity: true,
-        revealAllJustification: showAllAgentResponses,
+        revealAll: showAllAgentResponses,
     });
     const hasUngroupedStaticEntries = projection.ungroupedMessageIds.size > 0;
     const staticEntryMessages = hasUngroupedStaticEntries ? displayMessages : EMPTY_STATIC_ENTRY_MESSAGES;
@@ -993,7 +924,7 @@ const MessageList = React.forwardRef<MessageListHandle, MessageListProps>(({
 
     const currentUserOrder = React.useMemo(() => {
         return messages
-            .filter((message) => resolveMessageRole(message) === 'user')
+            .filter((message) => message.info.role === 'user')
             .map((message) => message.info.id);
     }, [messages]);
 
@@ -1030,7 +961,7 @@ const MessageList = React.forwardRef<MessageListHandle, MessageListProps>(({
     }
 
     const shouldAnimateUserMessage = React.useCallback((message: ChatMessageEntry): boolean => {
-        if (resolveMessageRole(message) !== 'user') return false;
+        if (message.info.role !== 'user') return false;
         return userAnimationRef.current.animatedIds.has(message.info.id);
     }, []);
 
@@ -1217,7 +1148,7 @@ const MessageList = React.forwardRef<MessageListHandle, MessageListProps>(({
                     scrollHistoryIndexIntoView(index);
                 }
 
-                const turnId = projection.indexes.messageToTurnId.get(messageId);
+                const turnId = projection.messageToTurnId.get(messageId);
                 return turnId
                     ? scheduleDeferredMessageScroll(turnId, messageId, behavior)
                     : false;
@@ -1349,7 +1280,7 @@ const MessageList = React.forwardRef<MessageListHandle, MessageListProps>(({
         return () => {
             objectRef.current = null;
         };
-    }, [allEntries, findMessageElement, historyEntries, messageIndexMap, projection.indexes.messageToTurnId, resolveScrollContainer, revealFoldedTurn, scheduleDeferredMessageScroll, scrollHistoryIndexIntoView, scrollMessageElementIntoView, shouldVirtualizeHistory, trailingStreamingEntry, turnIndexMap, ref]);
+    }, [allEntries, findMessageElement, historyEntries, messageIndexMap, projection.messageToTurnId, resolveScrollContainer, revealFoldedTurn, scheduleDeferredMessageScroll, scrollHistoryIndexIntoView, scrollMessageElementIntoView, shouldVirtualizeHistory, trailingStreamingEntry, turnIndexMap, ref]);
 
     const disableFadeIn = false;
 

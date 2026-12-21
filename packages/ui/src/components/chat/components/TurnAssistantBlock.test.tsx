@@ -1,239 +1,62 @@
 import React from 'react';
-import { describe, expect, test } from 'bun:test';
+import { expect, test } from 'bun:test';
 import { renderToStaticMarkup } from 'react-dom/server';
-import type { Message } from '@/lib/chat/types';
 
-import TurnAssistantBlock from './TurnAssistantBlock';
-import { assistantSlotMembership, assistantSlotPropsEqual } from './assistantSlotMemo';
+import type { Part } from '@/lib/chat/types';
 import { projectTurnActivity } from '../lib/turns/projectTurnActivity';
 import type { ChatMessageEntry } from '../lib/turns/types';
+import { assistantSlotMembership, assistantSlotPropsEqual } from './assistantSlotMemo';
+import TurnAssistantBlock from './TurnAssistantBlock';
 
-const createAssistantMessages = (count: number): ChatMessageEntry[] => (
-    Array.from({ length: count }, (_, index) => ({
-        info: {
-            id: `assistant-${index}`,
-            role: 'assistant',
-            time: { created: index },
-        } as Message,
-        parts: [
-            {
-                id: `assistant-${index}-part-0-text`,
-                type: 'text',
-                text: 'final answer',
-            },
-        ] as unknown as ChatMessageEntry['parts'],
-    }))
-);
+const reply = (index: number, part: Part = { id: `p${index}`, type: 'text', text: 'answer' }): ChatMessageEntry =>
+    ({ info: { id: `a${index}`, role: 'assistant' }, parts: [part] });
+const toolRound = (index: number) => reply(index, { id: `p${index}`, type: 'tool', tool: 'read' });
+const many = (count: number, make = reply) => Array.from({ length: count }, (_, index) => make(index));
 
-const renderAssistantBlock = (count: number, deferEarlierMessages: boolean) => {
-    let renderedMessages = 0;
+const shown = (assistantMessages: ChatMessageEntry[], props: { progress?: string[]; live?: boolean } = {}) => {
+    const drawn: string[] = [];
     const markup = renderToStaticMarkup(
         <TurnAssistantBlock
             turnId="turn-1"
-            assistantMessages={createAssistantMessages(count)}
-            deferEarlierMessages={deferEarlierMessages}
-            activityPartIds={new Set()}
+            assistantMessages={assistantMessages}
+            deferEarlierMessages={!props.live}
+            activityPartIds={new Set(props.progress)}
             renderMessage={(message) => {
-                renderedMessages += 1;
-                return <div data-message={message.info.id} />;
+                drawn.push(message.info.id);
+                return null;
             }}
         />,
     );
-
-    return { markup, renderedMessages };
+    return { count: drawn.length, first: drawn[0], last: drawn.at(-1), more: markup.includes('Load earlier response') };
 };
 
-const makeToolMessage = (index: number): ChatMessageEntry => ({
-    info: {
-        id: `assistant-${index}`,
-        role: 'assistant',
-        time: { created: index },
-    } as Message,
-    parts: [
-        {
-            id: `assistant-${index}-part-0-tool`,
-            type: 'tool',
-            tool: 'read',
-        },
-    ] as unknown as ChatMessageEntry['parts'],
+// The count is of replies: tool rounds and progress text are the rail's.
+test.each<[string, ReturnType<typeof shown>, ReturnType<typeof shown>]>([
+    ['up to 32 replies', shown(many(32)), { count: 32, first: 'a0', last: 'a31', more: false }],
+    ['the first and the newest of more', shown(many(33)), { count: 32, first: 'a0', last: 'a32', more: true }],
+    ['every reply while the turn runs', shown(many(300), { live: true }), { count: 300, first: 'a0', last: 'a299', more: false }],
+    ['one row for a turn of only tools', shown(many(50, toolRound)), { count: 1, first: 'a0', last: 'a0', more: false }],
+    ['one row for progress text, and the answer',
+        shown(many(41), { progress: many(40).map(({ parts }) => parts[0]!.id) }), { count: 2, first: 'a0', last: 'a40', more: false }],
+    ['replies between tool rounds, by replies',
+        shown(many(440, (index) => (index % 11 ? toolRound(index) : reply(index)))), { count: 32, first: 'a0', last: 'a429', more: true }],
+])('a turn shows %s', (_name, result, expected) => {
+    expect(result).toEqual(expected);
 });
 
-const makeTextMessage = (index: number, text = 'final answer'): ChatMessageEntry => ({
-    info: {
-        id: `assistant-${index}`,
-        role: 'assistant',
-        time: { created: index },
-    } as Message,
-    parts: [
-        {
-            id: `assistant-${index}-part-0-text`,
-            type: 'text',
-            text,
-        },
-    ] as unknown as ChatMessageEntry['parts'],
-});
+test('a mounted reply repaints when it stops being the answer, in the body or in the rail', () => {
+    const [earlier, later] = many(2);
+    const membership = (messages: ChatMessageEntry[], reveal: boolean) => {
+        const { activityParts, revealedPartIds } = projectTurnActivity(messages, reveal);
+        // TurnItem: the body leaves rail parts out, except revealed responses.
+        const excluded = new Set(activityParts.map(({ id }) => id).filter((id) => !revealedPartIds.has(id)));
+        return assistantSlotMembership(earlier!, excluded, revealedPartIds);
+    };
+    expect([true, false].map((reveal) => membership([earlier!], reveal))).toEqual(['0', '0']);
+    expect([true, false].map((reveal) => membership([earlier!, later!], reveal))).toEqual(['2', '1']);
 
-const renderCustomBlock = (messages: ChatMessageEntry[], activityPartIds: ReadonlySet<string>) => {
-    let renderedMessages = 0;
-    const markup = renderToStaticMarkup(
-        <TurnAssistantBlock
-            turnId="turn-1"
-            assistantMessages={messages}
-            deferEarlierMessages
-            activityPartIds={activityPartIds}
-            renderMessage={(message) => {
-                renderedMessages += 1;
-                return <div data-message={message.info.id} />;
-            }}
-        />,
-    );
-
-    return { markup, renderedMessages };
-};
-
-describe('TurnAssistantBlock large settled turns', () => {
-    test('bounds the initial render while keeping the response header and tail', () => {
-        const result = renderAssistantBlock(300, true);
-
-        expect(result.renderedMessages <= 32).toBe(true);
-        expect(result.markup).toContain('data-message="assistant-0"');
-        expect(result.markup).toContain('data-message="assistant-299"');
-        expect(result.markup).toContain('Load earlier response');
-    });
-
-    test('renders every message in the active streaming turn', () => {
-        const result = renderAssistantBlock(300, false);
-
-        expect(result.renderedMessages).toBe(300);
-        expect(result.markup).not.toContain('Load earlier response');
-    });
-
-    test('activates only above the 32-message boundary', () => {
-        const below = renderAssistantBlock(31, true);
-        const atBoundary = renderAssistantBlock(32, true);
-        const above = renderAssistantBlock(33, true);
-
-        expect(below.renderedMessages).toBe(31);
-        expect(below.markup).not.toContain('Load earlier response');
-        expect(atBoundary.renderedMessages).toBe(32);
-        expect(atBoundary.markup).not.toContain('Load earlier response');
-        expect(above.renderedMessages).toBe(32);
-        expect(above.markup).toContain('Load earlier response');
-    });
-});
-
-describe('TurnAssistantBlock activity-aware gating', () => {
-    test('does not gate tool-only turns that render null behind hideAssistantActivity', () => {
-        const messages = Array.from({ length: 50 }, (_, index) => makeToolMessage(index));
-        const result = renderCustomBlock(messages, new Set());
-
-        expect(result.renderedMessages).toBe(1);
-        expect(result.markup).not.toContain('Load earlier response');
-        expect(result.markup).not.toContain('Load full response');
-    });
-
-    test('does not gate progress text projected to the activity rail', () => {
-        const messages = Array.from({ length: 40 }, (_, index) => ({
-            info: {
-                id: `assistant-${index}`,
-                role: 'assistant',
-                time: { created: index },
-            } as Message,
-            parts: [
-                {
-                    id: `assistant-${index}-part-0-text`,
-                    type: 'text',
-                    text: 'progress update',
-                },
-            ] as unknown as ChatMessageEntry['parts'],
-        }));
-        messages.push(makeTextMessage(40));
-        const activityPartIds = new Set(
-            Array.from({ length: 40 }, (_, index) => `assistant-${index}-part-0-text`),
-        );
-        const result = renderCustomBlock(messages, activityPartIds);
-
-        expect(result.renderedMessages).toBe(2);
-        expect(result.markup).not.toContain('Load earlier response');
-    });
-
-    test('still gates turns with more than 32 final response messages', () => {
-        const messages = Array.from({ length: 40 }, (_, index) => makeTextMessage(index));
-        const result = renderCustomBlock(messages, new Set());
-
-        expect(result.renderedMessages).toBe(32);
-        expect(result.markup).toContain('Load earlier response');
-        expect(result.markup).toContain('data-message="assistant-0"');
-        expect(result.markup).toContain('data-message="assistant-39"');
-    });
-
-    test('bounds mixed turns by final responses rather than raw activity records', () => {
-        const messages = Array.from({ length: 40 }, (_, finalIndex) => [
-            makeTextMessage(finalIndex * 11),
-            ...Array.from({ length: 10 }, (_, toolIndex) => makeToolMessage(finalIndex * 11 + toolIndex + 1)),
-        ]).flat();
-        const result = renderCustomBlock(messages, new Set());
-
-        expect(result.renderedMessages).toBe(32);
-        expect(result.markup).toContain('Load earlier response');
-        expect(result.markup).toContain('data-message="assistant-0"');
-        expect(result.markup).not.toContain('data-message="assistant-1"');
-        expect(result.markup).toContain('data-message="assistant-429"');
-    });
-});
-
-describe('assistant slot memoization', () => {
-  test('keeps mounted slots across unrelated updates but re-renders them when the membership moves', () => {
-    const message = makeTextMessage(0);
-
-    // The same message and the same membership skip the re-render.
-    expect(assistantSlotPropsEqual(
-      { message, membership: '1' },
-      { message, membership: '1' },
-    )).toBe(true);
-    // A moved membership, such as toggling the reveal, must re-render.
-    expect(assistantSlotPropsEqual(
-      { message, membership: '1' },
-      { message, membership: '0' },
-    )).toBe(false);
-  });
-});
-
-describe('assistant slot membership', () => {
-  // An earlier reply that stops being the final one when the agent keeps
-  // going in the same turn (a sub-agent finishing, for example).
-  const earlier = makeTextMessage(0, 'Started the scout.');
-  const later = makeTextMessage(1, 'The scout found it.');
-  const project = (messages: ChatMessageEntry[], summary: ChatMessageEntry, reveal: boolean) => {
-    const activity = projectTurnActivity({
-      turnId: 'turn-1',
-      assistantMessages: messages,
-      summarySourceMessageId: summary.info.id,
-      summarySourcePartId: summary.parts[0]?.id,
-      showTextJustificationActivity: true,
-      revealAllJustification: reveal,
-    });
-    // TurnItem: the body leaves rail parts out, except revealed responses.
-    const bodyExcluded = new Set(activity.activityParts
-      .map((record) => record.id)
-      .filter((id) => !activity.revealedPartIds.has(id)));
-    return assistantSlotMembership(earlier, bodyExcluded, activity.revealedPartIds);
-  };
-
-  test('re-renders a settled reply that becomes a mid-turn response with the toggle on', () => {
-    const asFinal = project([earlier], earlier, true);
-    const asMidTurn = project([earlier, later], later, true);
-    expect(asFinal).toBe('0');
-    expect(asMidTurn).toBe('2');
-  });
-
-  test('re-renders a settled reply that moves to the rail with the toggle off', () => {
-    expect(project([earlier], earlier, false)).toBe('0');
-    expect(project([earlier, later], later, false)).toBe('1');
-  });
-
-  test('re-renders mid-turn responses when the toggle flips', () => {
-    expect(project([earlier, later], later, true))
-      .not.toBe(project([earlier, later], later, false));
-  });
+    const slot = { message: earlier!, membership: '0' };
+    expect(assistantSlotPropsEqual(slot, { ...slot })).toBe(true);
+    expect(assistantSlotPropsEqual(slot, { ...slot, membership: '2' })).toBe(false);
+    expect(assistantSlotPropsEqual(slot, { ...slot, message: { ...earlier! } })).toBe(false);
 });

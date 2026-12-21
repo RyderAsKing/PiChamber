@@ -10,7 +10,6 @@ import { getAssistantError } from '../message/chatMessageTextContent';
 import {
     filterAssistantFinalParts,
     filterRenderableAssistantParts,
-    filterVisibleParts,
 } from '../message/partUtils';
 
 interface TurnAssistantBlockProps {
@@ -41,8 +40,7 @@ const hasFinalResponseContent = (
     if (typeof errorText === 'string' && errorText.trim().length > 0) {
         return true;
     }
-    const visibleParts = filterVisibleParts(message.parts);
-    const finalParts = filterAssistantFinalParts(visibleParts, activityPartIds, message.info.id);
+    const finalParts = filterAssistantFinalParts(message.parts, activityPartIds);
     return filterRenderableAssistantParts(finalParts).length > 0;
 };
 

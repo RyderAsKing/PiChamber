@@ -1,6 +1,6 @@
 import { Marked, marked, type Tokens } from 'marked';
 import DOMPurify from 'dompurify';
-import { parseAgentHref, parseSkillHref } from '@/lib/messages/inlineMessageLinks';
+import { parseSkillHref } from '@/lib/messages/inlineMessageLinks';
 import { isExplicitLocalHref, toLocalLinkReference } from '../fileReferenceParser';
 import { highlightCodeInWorker } from './markdown-worker';
 import { escapeRawMarkdownHtml, MARKDOWN_FORBIDDEN_TAGS } from './markdownSecurity';
@@ -127,10 +127,6 @@ const sharedRenderer = {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   link({ href, title, text }: any) {
     const target = href ?? '';
-    const agentName = parseAgentHref(target);
-    if (agentName) {
-      return `<span data-pichamber-agent-mention="true" class="text-primary">${text}</span>`;
-    }
     const skillName = parseSkillHref(target);
     if (skillName) {
       return `<a href="${escapeAttr(target)}" data-skill-name="${escapeAttr(skillName)}" class="text-primary hover:underline">${text}</a>`;

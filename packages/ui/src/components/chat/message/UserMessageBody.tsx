@@ -2,9 +2,9 @@ import React from 'react';
 import type { Part } from '@/lib/chat/types';
 import UserTextPart from './parts/UserTextPart';
 import { UserMessageAttachments, type MessageFilePart } from './UserMessageAttachments';
-import type { ToolPopupContent, AgentMentionInfo } from './types';
+import type { ToolPopupContent } from './types';
 import { cn } from '@/lib/utils';
-import { extractTextContent, isUserBubbleContentPart } from './partUtils';
+import { isUserBubbleContentPart } from './partUtils';
 import { Button } from '@/components/ui/button';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
 import { useUIStore } from '@/stores/useUIStore';
@@ -13,8 +13,6 @@ import { formatTimestampForDisplay } from './timeFormat';
 import { MessageRevertAction } from './MessageRevertAction';
 import { MessageForkAction } from './MessageForkAction';
 import { MessageMoreActions } from './MessageMoreActions';
-import { UserShellActionPart, UserSubtaskPart } from './UserAuxiliaryParts';
-import { isShellActionPart, isSubtaskPart } from './userAuxiliaryPartsModel';
 
 const CONTAIN_LAYOUT_STYLE = { contain: 'layout' as const, transform: 'translateZ(0)' };
 
@@ -31,7 +29,6 @@ export interface UserMessageBodyProps {
   onCopyMessage?: () => void;
   copiedMessage?: boolean;
   onShowPopup: (content: ToolPopupContent) => void;
-  agentMention?: AgentMentionInfo;
   userActionsMode?: 'inline' | 'external-content' | 'external-actions';
 }
 
@@ -48,7 +45,6 @@ export const UserMessageBody = React.memo(function UserMessageBody({
   onCopyMessage,
   copiedMessage,
   onShowPopup,
-  agentMention,
   userActionsMode = 'inline',
 }: UserMessageBodyProps) {
   const timeFormatPreference = useUIStore((state) => state.timeFormatPreference);
@@ -69,9 +65,6 @@ export const UserMessageBody = React.memo(function UserMessageBody({
         ),
     );
   }, [parts]);
-
-  const mentionToken = agentMention?.token;
-  let mentionInjected = false;
 
   const canCopyMessage = Boolean(onCopyMessage);
   const isMessageCopied = Boolean(copiedMessage);
@@ -276,42 +269,14 @@ export const UserMessageBody = React.memo(function UserMessageBody({
             : undefined
         }
       >
-        {userContentParts.map((part, index) => {
-          if (isSubtaskPart(part)) {
-            return (
-              <React.Fragment key={part.id ?? `user-subtask-${index}`}>
-                <UserSubtaskPart part={part} />
-              </React.Fragment>
-            );
-          }
-
-          if (isShellActionPart(part)) {
-            return (
-              <React.Fragment key={part.id ?? `user-shell-${index}`}>
-                <UserShellActionPart part={part} />
-              </React.Fragment>
-            );
-          }
-
-          let mentionForPart: AgentMentionInfo | undefined;
-          if (agentMention && mentionToken && !mentionInjected) {
-            const candidateText = extractTextContent(part);
-            if (candidateText.includes(mentionToken)) {
-              mentionForPart = agentMention;
-              mentionInjected = true;
-            }
-          }
-          return (
-            <React.Fragment key={part.id ?? `user-text-${index}`}>
-              <UserTextPart
-                part={part}
-                messageId={messageId}
-                isMobile={isMobile}
-                agentMention={mentionForPart}
-              />
-            </React.Fragment>
-          );
-        })}
+        {userContentParts.map((part, index) => (
+          <UserTextPart
+            key={part.id ?? `user-text-${index}`}
+            part={part}
+            messageId={messageId}
+            isMobile={isMobile}
+          />
+        ))}
       </div>
       {actionsBlock}
     </div>

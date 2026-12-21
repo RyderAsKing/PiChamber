@@ -2,7 +2,6 @@ import React from 'react';
 import type { Message, Part } from '@/lib/chat/types';
 import { WorkerHighlightedCode } from '@/components/code/WorkerHighlightedCode';
 
-import { deriveMessageRole } from '@/components/chat/message/messageRole';
 import { Icon } from "@/components/icon/Icon";
 import { useConfigStore } from '@/stores/useConfigStore';
 import { useUIStore } from '@/stores/useUIStore';
@@ -101,7 +100,7 @@ const estimateTextLength = (value: unknown): number => {
   return 0;
 };
 
-const estimatePartChars = (part: Part, role: 'user' | 'assistant' | 'tool' | 'other'): ContextBuckets => {
+const estimatePartChars = (part: Part, role: 'user' | 'assistant' | 'other'): ContextBuckets => {
   const partRecord = part as Record<string, unknown>;
   const type = typeof partRecord.type === 'string' ? partRecord.type : '';
 
@@ -120,7 +119,7 @@ const estimatePartChars = (part: Part, role: 'user' | 'assistant' | 'tool' | 'ot
     (partRecord.source as { value?: unknown; text?: { value?: unknown } } | undefined)?.text?.value,
   );
 
-  if (type === 'tool' || role === 'tool') {
+  if (type === 'tool') {
     const toolInputOutputLength =
       estimateTextLength(partRecord.input)
       + estimateTextLength(partRecord.output)
@@ -156,17 +155,14 @@ const addBuckets = (target: ContextBuckets, value: ContextBuckets): ContextBucke
   other: target.other + value.other,
 });
 
-const deriveRoleBucket = (message: SessionMessage): 'user' | 'assistant' | 'tool' | 'other' => {
-  const roleInfo = deriveMessageRole(message.info);
-  if (roleInfo.isUser) return 'user';
-  if (roleInfo.role === 'assistant') return 'assistant';
-  if (roleInfo.role === 'tool') return 'tool';
+const deriveRoleBucket = (message: SessionMessage): 'user' | 'assistant' | 'other' => {
+  const { role } = message.info;
+  if (role === 'user' || role === 'assistant') return role;
   return 'other';
 };
 
 const computeContextBreakdown = (
   sessionMessages: SessionMessage[],
-  systemPrompt: string,
 ): ContextBuckets => {
   if (sessionMessages.length === 0) {
     return { ...EMPTY_BUCKETS };
@@ -180,8 +176,6 @@ const computeContextBreakdown = (
     }
     return addBuckets(acc, bucket);
   }, { ...EMPTY_BUCKETS });
-
-  totalChars.user += systemPrompt.length;
 
   return {
     user: Math.ceil(totalChars.user / 4),
@@ -256,8 +250,8 @@ export const ContextPanelContent: React.FC = () => {
   const viewModel = React.useMemo(() => {
     const currentSession = currentSessionId ? sessions.find((session) => session.id === currentSessionId) ?? null : null;
 
-    const assistantMessages = sessionMessages.filter((entry) => deriveMessageRole(entry.info).role === 'assistant');
-    const userMessages = sessionMessages.filter((entry) => deriveMessageRole(entry.info).isUser);
+    const assistantMessages = sessionMessages.filter((entry) => entry.info.role === 'assistant');
+    const userMessages = sessionMessages.filter((entry) => entry.info.role === 'user');
 
     // Prefer the most recent assistant message that carries Pi usage. Pi
     // owns the token contract, so we only fall back to legacy token
@@ -306,11 +300,7 @@ export const ContextPanelContent: React.FC = () => {
       ? Math.min(999, (contextWindowTokens / contextLimit) * 100)
       : 0;
 
-    const systemPrompt = ([...sessionMessages].reverse().find(
-      (entry) => deriveMessageRole(entry.info).isUser && typeof (entry.info as { system?: unknown }).system === 'string',
-    )?.info as { system?: string } | undefined)?.system || '';
-
-    const computedBreakdown = computeContextBreakdown(sessionMessages, systemPrompt);
+    const computedBreakdown = computeContextBreakdown(sessionMessages);
 
     const userTokens = computedBreakdown.user;
     const assistantTokens = computedBreakdown.assistant;
@@ -497,8 +487,7 @@ export const ContextPanelContent: React.FC = () => {
           <div className="typography-micro text-muted-foreground">{"Raw messages"}</div>
           <div className="mt-2.5 space-y-1">
             {[...sessionMessages].reverse().map((message) => {
-              const roleInfo = deriveMessageRole(message.info);
-              const role = roleInfo.role;
+              const { role } = message.info;
               const isAssistant = role === 'assistant';
               const isUser = role === 'user';
               const isExpanded = expandedRawMessages[message.info.id] === true;

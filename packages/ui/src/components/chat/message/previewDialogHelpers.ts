@@ -1,7 +1,7 @@
 import React from 'react';
 import { MermaidLoadFailure } from './toolOutputDialogMermaid';
 
-export const PREVIEW_ANIMATION_MS = 150;
+const PREVIEW_ANIMATION_MS = 150;
 export const MERMAID_DIALOG_HEADER_HEIGHT = 40;
 export const MERMAID_ASPECT_RETRY_DELAY_MS = 120;
 export const MERMAID_ASPECT_MAX_RETRIES = 3;
@@ -14,14 +14,14 @@ export const MERMAID_CONTROLS = {
 export const mermaidLoadFailure = (message: string): MermaidLoadFailure =>
   new MermaidLoadFailure(message);
 
-export type ViewportSize = { width: number; height: number };
+type ViewportSize = { width: number; height: number };
 
-export const getWindowViewport = (): ViewportSize => ({
+const getWindowViewport = (): ViewportSize => ({
   width: typeof window !== 'undefined' ? window.innerWidth : 0,
   height: typeof window !== 'undefined' ? window.innerHeight : 0,
 });
 
-export const PREVIEW_VIEWPORT_LIMITS = {
+const PREVIEW_VIEWPORT_LIMITS = {
   mobile: { widthRatio: 0.94, heightRatio: 0.86, padding: 10 },
   desktop: { widthRatio: 0.8, heightRatio: 0.8, padding: 16 },
 } as const;

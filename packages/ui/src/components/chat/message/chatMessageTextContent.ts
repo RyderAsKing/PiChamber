@@ -1,11 +1,11 @@
-import type { Message, Part } from '@/lib/chat/types';
+import type { Message, Part, TextPart } from '@/lib/chat/types';
 import { flattenAssistantTextParts } from '@/lib/messages/messageText';
 import {
   isLikelyProviderAuthFailure,
   PROVIDER_AUTH_FAILURE_MESSAGE,
 } from '@/lib/messages/providerAuthError';
 
-export interface AssistantErrorInfo {
+interface AssistantErrorInfo {
   text: string;
   variant: 'error' | 'info';
 }
@@ -150,62 +150,12 @@ export const extractMessageTextContent = ({
   assistantErrorText?: string;
 }): string => {
   if (isUser) {
-    const shellOutputs = displayParts
-      .filter(
-        (
-          part
-        ): part is Part & {
-          type: 'text';
-          shellAction?: { output?: unknown };
-        } => part.type === 'text'
-      )
-      .map((part) => {
-        const output = part.shellAction?.output;
-        return typeof output === 'string' ? output.trim() : '';
-      })
-      .filter((output) => output.length > 0);
-
-    if (shellOutputs.length > 0) {
-      return shellOutputs.join('\n\n');
-    }
-
-    const shellCommands = displayParts
-      .filter(
-        (
-          part
-        ): part is Part & {
-          type: 'text';
-          shellAction?: { command?: unknown };
-        } => part.type === 'text'
-      )
-      .map((part) => {
-        const command = part.shellAction?.command;
-        return typeof command === 'string' ? command.trim() : '';
-      })
-      .filter((command) => command.length > 0);
-
-    if (shellCommands.length > 0) {
-      return shellCommands.join('\n');
-    }
-
-    const textParts = displayParts
-      .filter(
-        (
-          part
-        ): part is Part & {
-          type: 'text';
-          text?: string;
-          content?: string;
-        } => part.type === 'text'
-      )
-      .map((part) => {
-        const text = part.text || part.content || '';
-        return text.trim();
-      })
-      .filter((text) => text.length > 0);
-
-    const combined = textParts.join('\n');
-    return combined.replace(/\n\s*\n+/g, '\n');
+    const text = displayParts
+      .filter((part) => part.type === 'text')
+      .map((part) => (part as TextPart).text?.trim() ?? '')
+      .filter((part) => part.length > 0)
+      .join('\n');
+    return text.replace(/\n\s*\n+/g, '\n');
   }
 
   if (assistantErrorText && assistantErrorText.trim().length > 0) {

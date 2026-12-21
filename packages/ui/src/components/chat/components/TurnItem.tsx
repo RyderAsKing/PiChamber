@@ -49,9 +49,7 @@ const TurnUserSlot = React.memo(function TurnUserSlot({
 
 const hasFinalAnswerText = (turn: TurnRecord): boolean => {
     const sourcePartId = turn.summary.sourcePartId;
-    if (!sourcePartId || !turn.summary.text || turn.summary.text.trim().length === 0) {
-        return false;
-    }
+    if (!sourcePartId) return false;
 
     // A text part that is currently classified as a justification is progress,
     // not the final answer. This distinction matters when a response begins
@@ -185,7 +183,7 @@ const TurnItem: React.FC<TurnItemProps> = ({
                     completedAt={turn.completedAt}
                     durationMs={turn.durationMs}
                     liveStatusText={turn.isSteering ? 'Steering agent' : undefined}
-                    wasSteered={turn.stream.settledReason === 'steered'}
+                    wasSteered={turn.wasSteered}
                     activitySummary={activitySummary}
                 />
             ) : null}

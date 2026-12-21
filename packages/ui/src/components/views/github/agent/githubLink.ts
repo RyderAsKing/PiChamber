@@ -3,17 +3,9 @@ import { useInputStore } from '@/sync/input-store';
 /**
  * Shared composer-link helpers for GitHub issues and pull requests.
  *
- * The "linked chip" the task names is the transcript chip rendered from the
- * existing `application/vnd.github.issue-link` /
- * `application/vnd.github.pull-request-link` parts (see
- * `message/normalizeUserDisplayParts.ts`, `message/UserMessageAttachments.tsx`,
- * `FileAttachment.tsx`): a synthetic text part of the form
- * `GitHub issue context (JSON)\n{...}` is converted into that attachment on
- * display, while the full quoted server payload travels as a second synthetic
- * part so the agent receives it on send. The draft attachment strip has no
- * ad-hoc context-chip kind (its cards own file-upload lifecycles), so the
- * pulls precedent (`pulls/useSendGitHubContextToComposer.ts`) is followed:
- * visible reference text the user reviews plus synthetic payload parts.
+ * The composer gets visible reference text the user reviews, plus synthetic
+ * parts with the link and the full quoted server payload. The draft attachment
+ * strip has no ad-hoc context-chip kind (its cards own file-upload lifecycles).
  *
  * `insertGitHubContextIntoComposer` takes its store actions as injected
  * callbacks so unit tests stay self-contained; UI callers pass
@@ -36,7 +28,6 @@ export const buildGitHubLinkVisibleText = (input: {
   return `${label} #${input.number}: ${title}`;
 };
 
-/** Synthetic link part; shape must stay parseable by `normalizeUserDisplayParts`. */
 export const buildGitHubLinkSyntheticText = (input: {
   kind: GitHubLinkKind;
   number: number;

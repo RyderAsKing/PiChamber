@@ -23,8 +23,6 @@ export type DiffScope = 'all' | 'staged' | 'working' | 'turn' | 'branch';
 export type TurnSnapshotDiff = {
   file?: string;
   status?: string;
-  before?: string;
-  after?: string;
   patch?: string;
   additions?: number;
   deletions?: number;

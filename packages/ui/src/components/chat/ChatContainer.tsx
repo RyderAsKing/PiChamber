@@ -302,7 +302,7 @@ export const ChatContainer: React.FC<ChatContainerProps> = ({ active = true, aut
     // Mobile loads older history via an explicit top button instead of a
     // scroll-position trigger (see handleHistoryScroll in the controller).
     const showLoadOlderButton = isMobileSurfaceRuntime()
-        && timelineController.historySignals.canLoadEarlier;
+        && timelineController.canLoadEarlier;
     const timelineLoadEarlier = timelineController.loadEarlier;
     const handleLoadOlderClick = React.useCallback(() => {
         void timelineLoadEarlier({ userInitiated: true });
@@ -323,7 +323,7 @@ export const ChatContainer: React.FC<ChatContainerProps> = ({ active = true, aut
     const handlePromptNavigatorSelect = React.useCallback((turnId: string) => {
         void navigation.scrollToTurnId(turnId, { behavior: 'smooth' });
     }, [navigation]);
-    const canLoadEarlierPrompts = timelineController.historySignals.canLoadEarlier;
+    const canLoadEarlierPrompts = timelineController.canLoadEarlier;
     const showPromptNavigator = !isMobile
         && !isDesktopExpandedInput
         && timelineController.turnIds.length >= 2;
@@ -694,7 +694,7 @@ export const ChatContainer: React.FC<ChatContainerProps> = ({ active = true, aut
                 onScrollToMessage={timelineController.scrollToMessage}
                 onScrollByTurnOffset={navigation.scrollByTurnOffset}
                 onResumeToLatest={resumeToLatestInstant}
-                canLoadEarlier={timelineController.historySignals.canLoadEarlier}
+                canLoadEarlier={timelineController.canLoadEarlier}
                 isLoadingEarlier={timelineController.isLoadingOlder}
                 onLoadEarlier={handleLoadOlderClick}
                 onRevert={async (messageId) => {

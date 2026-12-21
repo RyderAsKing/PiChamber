@@ -1,31 +1,15 @@
-import { describe, expect, test } from 'bun:test';
+import { expect, test } from 'bun:test';
 
-import { prepareUserMarkdownContent, SKILL_TOKEN_PATTERN } from './userTextPartContent';
+import { prepareUserMarkdownContent } from './userTextPartContent';
 
-describe('userTextPartContent — skill links use /skill:name', () => {
-  test('pattern matches /skill:name, not bare /name', () => {
-    SKILL_TOKEN_PATTERN.lastIndex = 0;
-    const match = SKILL_TOKEN_PATTERN.exec('please run /skill:code-review now');
-    expect(match?.[2]).toBe('code-review');
-    SKILL_TOKEN_PATTERN.lastIndex = 0;
-    expect(SKILL_TOKEN_PATTERN.exec('please run /code-review now')).toBeNull();
-  });
+const skill = '[/skill:code-review](#pichamber-skill:code-review)';
 
-  test('markdown links known skills with skill: form', () => {
-    const content = prepareUserMarkdownContent({
-      textContent: 'run /skill:code-review and /review',
-      skillNames: new Set(['code-review']),
-    });
-    expect(content).toContain('[/skill:code-review]');
-    expect(content).not.toContain('[/review]');
-  });
-
-  test('unknown skills stay prose', () => {
-    const content = prepareUserMarkdownContent({
-      textContent: 'run /skill:unknown',
-      skillNames: new Set(['code-review']),
-    });
-    expect(content).toContain('/skill:unknown');
-    expect(content).not.toContain('](');
-  });
+test.each([
+  ['HTML shows as typed', `<b>a</b> & "b" 'c'`, '&lt;b&gt;a&lt;/b&gt; &amp; &quot;b&quot; &#x27;c&#x27;'],
+  ['line breaks stay, except that fenced code is left alone',
+    'one\ntwo\n```rust\nVec<i32> -> x\ny\n```\nthree', 'one  \ntwo  \n```rust\nVec<i32> -> x\ny\n```  \nthree'],
+  ['known skills become links', '/skill:code-review\nrun /skill:code-review now', `${skill}  \nrun ${skill} now`],
+  ['unknown skills, plain commands and paths do not', '/skill:other /code-review a/skill:code-review', '/skill:other /code-review a/skill:code-review'],
+])('%s', (_name, textContent, expected) => {
+  expect(prepareUserMarkdownContent({ textContent, skillNames: new Set(['code-review']) })).toBe(expected);
 });

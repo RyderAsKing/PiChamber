@@ -6,9 +6,8 @@ import { streamPerfMeasure } from '@/stores/utils/streamDebug';
 
 interface UseTurnRecordsOptions {
     sessionKey?: string;
-    showTextJustificationActivity: boolean;
-    /** True also shows every mid-turn response above the reply; see projectTurnActivity. */
-    revealAllJustification?: boolean;
+    /** Show all agent responses; see projectTurnActivity. */
+    revealAll: boolean;
 }
 
 export interface TurnRecordsResult {
@@ -23,40 +22,19 @@ export const useTurnRecords = (
 ): TurnRecordsResult => {
     const previousProjectionRef = React.useRef<TurnProjectionResult | null>(null);
     const staticTurnsRef = React.useRef<TurnRecord[]>([]);
-    const streamingTurnRef = React.useRef<TurnRecord | undefined>(undefined);
     const previousSessionKeyRef = React.useRef<string | undefined>(options.sessionKey);
-    const revealAll = options.revealAllJustification === true;
-    const previousShowTextJustificationActivityRef = React.useRef(options.showTextJustificationActivity);
+    const { sessionKey, revealAll } = options;
     const previousRevealAllRef = React.useRef(revealAll);
 
-    if (
-        previousSessionKeyRef.current !== options.sessionKey
-        || previousShowTextJustificationActivityRef.current !== options.showTextJustificationActivity
-        || previousRevealAllRef.current !== revealAll
-    ) {
-        previousSessionKeyRef.current = options.sessionKey;
-        previousShowTextJustificationActivityRef.current = options.showTextJustificationActivity;
+    if (previousSessionKeyRef.current !== sessionKey || previousRevealAllRef.current !== revealAll) {
+        previousSessionKeyRef.current = sessionKey;
         previousRevealAllRef.current = revealAll;
         previousProjectionRef.current = null;
         staticTurnsRef.current = [];
-        streamingTurnRef.current = undefined;
     }
 
-    React.useEffect(() => {
-        previousProjectionRef.current = null;
-        staticTurnsRef.current = [];
-        streamingTurnRef.current = undefined;
-    }, [options.sessionKey, options.showTextJustificationActivity, revealAll]);
-
     const projection = React.useMemo(() => {
-        const sessionKey = options.sessionKey ?? '';
-        const cacheKey = buildProjectionCacheKey(
-            sessionKey,
-            messages,
-            options.showTextJustificationActivity,
-            'merge',
-            revealAll,
-        );
+        const cacheKey = buildProjectionCacheKey(sessionKey ?? '', messages, revealAll);
         const cached = getCachedProjection(cacheKey);
         if (cached) {
             previousProjectionRef.current = cached;
@@ -66,9 +44,7 @@ export const useTurnRecords = (
         return streamPerfMeasure('ui.turns.projection_ms', () => {
             const nextProjection = projectTurnRecords(messages, {
                 previousProjection: previousProjectionRef.current,
-                showTextJustificationActivity: options.showTextJustificationActivity,
-                revealAllJustification: revealAll,
-                mergeHiddenUserTurns: true,
+                revealAll,
             });
             previousProjectionRef.current = nextProjection;
 
@@ -76,7 +52,7 @@ export const useTurnRecords = (
 
             return nextProjection;
         });
-    }, [messages, options.showTextJustificationActivity, options.sessionKey, revealAll]);
+    }, [messages, sessionKey, revealAll]);
 
     const staticTurns = React.useMemo(() => {
         const nextStatic = projection.turns.length <= 1
@@ -101,16 +77,7 @@ export const useTurnRecords = (
         return nextStatic;
     }, [projection.turns]);
 
-    const streamingTurn = React.useMemo(() => {
-        const nextStreamingTurn = projection.turns.length === 0
-            ? undefined
-            : projection.turns[projection.turns.length - 1];
-        if (streamingTurnRef.current === nextStreamingTurn) {
-            return streamingTurnRef.current;
-        }
-        streamingTurnRef.current = nextStreamingTurn;
-        return nextStreamingTurn;
-    }, [projection.turns]);
+    const streamingTurn = projection.turns.at(-1);
 
     return {
         projection,

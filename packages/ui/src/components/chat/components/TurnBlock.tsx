@@ -10,7 +10,6 @@ import type { ChatMessageEntry, TurnGroupingContext, TurnRecord } from '../lib/t
 import type { StreamPhase } from '../message/types';
 import {
   isSessionRetryMessage,
-  resolveMessageRole,
   turnContainsMessageId,
 } from '../lib/messageListHelpers';
 import TurnItem from './TurnItem';
@@ -56,15 +55,6 @@ export const TurnBlock = React.memo(
     activeStreamingMessageId,
     activeStreamingPhase,
   }: TurnBlockProps) => {
-    const messageOrder = React.useMemo(() => {
-      const ordered = [turn.userMessage, ...turn.assistantMessages];
-      const lookup = new Map<string, number>();
-      ordered.forEach((message, index) => {
-        lookup.set(message.info.id, index);
-      });
-      return { ordered, lookup };
-    }, [turn.assistantMessages, turn.userMessage]);
-
     const streamingAssistantMessageId = React.useMemo(
       () =>
         resolveTurnStreamingAssistantId({
@@ -74,31 +64,11 @@ export const TurnBlock = React.memo(
       [activeStreamingMessageId, turn.assistantMessages],
     );
 
-    const visibleAssistantMessages = turn.assistantMessages;
-
-    const visibleAssistantIds = React.useMemo(() => {
-      const ids = new Map<string, number>();
-      visibleAssistantMessages.forEach((assistant, index) => {
-        ids.set(assistant.info.id, index);
-      });
-      return ids;
-    }, [visibleAssistantMessages]);
-
-    const turnIsInActiveStream = React.useMemo(() => {
-      return turnContainsMessageId(turn, streamingAssistantMessageId);
-    }, [turn, streamingAssistantMessageId]);
     const turnOwnsAuthoritativeStream = turnContainsMessageId(turn, activeStreamingMessageId);
     // Only the latest turn can be the one an outage interrupted. Its last
     // assistant keeps completion chrome hidden until authoritative state
     // returns; settled history keeps its footers.
     const turnAwaitingRecovery = isLastTurn && sessionAwaitingRecovery;
-
-    const activityOwnerMessageId = React.useMemo(() => {
-      if (turnIsInActiveStream && streamingAssistantMessageId) {
-        return streamingAssistantMessageId;
-      }
-      return visibleAssistantMessages[0]?.info.id;
-    }, [streamingAssistantMessageId, turnIsInActiveStream, visibleAssistantMessages]);
 
     // With artifacts, the text between tool calls already sits outside the
     // rail beside them (TurnPluginArtifacts), so Show all agent responses
@@ -106,109 +76,38 @@ export const TurnBlock = React.memo(
     const artifacts = useTurnArtifacts(turn);
     const revealedPartIds = artifacts.length > 0 ? undefined : turn.revealedPartIds;
 
-    const visibleActivityParts = turn.activityParts;
-    const visibleActivitySegments = turn.activitySegments;
     const activityPartsByMessageId = React.useMemo(() => {
-      const byMessageId = new Map<string, typeof visibleActivityParts>();
-      for (const activity of visibleActivityParts) {
-        const messageParts = byMessageId.get(activity.messageId) ?? [];
-        messageParts.push(activity);
-        byMessageId.set(activity.messageId, messageParts);
+      const byMessageId = new Map<string, TurnRecord['activityParts']>();
+      for (const activity of turn.activityParts) {
+        const messageParts = byMessageId.get(activity.messageId);
+        if (messageParts) messageParts.push(activity);
+        else byMessageId.set(activity.messageId, [activity]);
       }
       return byMessageId;
-    }, [visibleActivityParts]);
+    }, [turn.activityParts]);
 
-    const turnGroupingContextBase = React.useMemo(() => {
-      const userCreatedAt = (turn.userMessage.info.time as { created?: number } | undefined)
-        ?.created;
-      // Hydrated historical user messages may store variant either at top level or under model.
-      // Prefer the new location, fall back to the legacy one for older servers.
-      const info = turn.userMessage.info as
-        | { variant?: unknown; model?: { variant?: unknown } }
-        | undefined;
-      const rawVariant = info?.model?.variant ?? info?.variant;
-      const userMessageVariant =
-        typeof rawVariant === 'string' && rawVariant.trim().length > 0 ? rawVariant : undefined;
-      return {
-        turnId: turn.turnId,
-        summaryBody: turn.summaryText,
-        activityParts: visibleActivityParts,
-        activityGroupSegments: visibleActivitySegments,
-        headerMessageId: turn.headerMessageId,
-        hasTools: turn.hasTools,
-        hasReasoning: turn.hasReasoning,
-        diffStats: turn.diffStats,
-        changedFiles: turn.changedFiles,
-        userMessageCreatedAt: typeof userCreatedAt === 'number' ? userCreatedAt : undefined,
-        userMessageVariant,
-      };
-    }, [
-      turn.changedFiles,
-      turn.diffStats,
-      turn.hasReasoning,
-      turn.hasTools,
-      turn.headerMessageId,
-      turn.summaryText,
-      turn.turnId,
-      turn.userMessage.info,
-      visibleActivityParts,
-      visibleActivitySegments,
-    ]);
+    const { variant } = turn.userMessage.info;
+    const userMessageVariant = typeof variant === 'string' && variant.trim() ? variant : undefined;
 
     const renderMessage = React.useCallback(
       (message: ChatMessageEntry) => {
-        const messageRole = resolveMessageRole(message);
-        const isUserMessage = messageRole === 'user';
-        const messageIndex = messageOrder.lookup.get(message.info.id);
-        const assistantIndex = visibleAssistantIds.get(message.info.id) ?? -1;
-        const isAssistantMessage = assistantIndex >= 0;
-        const isFirstAssistant = assistantIndex === 0;
-        const isLastAssistant = assistantIndex === visibleAssistantMessages.length - 1;
-        const isActivityOwner =
-          Boolean(activityOwnerMessageId) && message.info.id === activityOwnerMessageId;
-        const shouldAttachFullTurnContext = isActivityOwner || isFirstAssistant || isLastAssistant;
-        const messageActivityParts = activityPartsByMessageId.get(message.info.id) ?? [];
-
-        const previousMessage = isUserMessage
-          ? undefined
-          : isAssistantMessage
-            ? isFirstAssistant
-              ? turn.userMessage
-              : undefined
-            : typeof messageIndex === 'number' && messageIndex > 0
-              ? messageOrder.ordered[messageIndex - 1]
-              : undefined;
-        const nextMessage =
-          isAssistantMessage && isLastAssistant ? nextEntryFirstMessage : undefined;
+        const isAssistantMessage = message.info.role === 'assistant';
+        const isLastAssistant = message === turn.assistantMessages.at(-1);
+        const previousMessage = message === turn.assistantMessages[0] ? turn.userMessage : undefined;
+        const nextMessage = isLastAssistant ? nextEntryFirstMessage : undefined;
 
         const turnGroupingContext = isAssistantMessage
           ? ({
-              turnId: turn.turnId,
-              activityOwnerMessageId,
-              isFirstAssistantInTurn: isFirstAssistant,
               isLastAssistantInTurn: isLastAssistant,
-              isLatestTurn: isLastTurn,
               isWorking: isTurnAssistantWorking({
                 messageId: message.info.id,
                 activeStreamingMessageId,
                 isRetrying: isSessionRetryMessage(message),
                 isAwaitingRecovery: turnAwaitingRecovery && isLastAssistant,
               }),
-              hasTools: turn.hasTools,
-              hasReasoning: turn.hasReasoning,
+              activityParts: activityPartsByMessageId.get(message.info.id) ?? [],
               revealedPartIds,
-              ...(shouldAttachFullTurnContext
-                ? {
-                    summaryBody: turnGroupingContextBase.summaryBody,
-                    activityParts: turnGroupingContextBase.activityParts,
-                    activityGroupSegments: turnGroupingContextBase.activityGroupSegments,
-                    headerMessageId: turnGroupingContextBase.headerMessageId,
-                    diffStats: turnGroupingContextBase.diffStats,
-                    changedFiles: turnGroupingContextBase.changedFiles,
-                    userMessageCreatedAt: turnGroupingContextBase.userMessageCreatedAt,
-                    userMessageVariant: turnGroupingContextBase.userMessageVariant,
-                  }
-                : { activityParts: messageActivityParts }),
+              userMessageVariant,
             } satisfies TurnGroupingContext)
           : undefined;
 
@@ -236,24 +135,16 @@ export const TurnBlock = React.memo(
       },
       [
         getAnimationHandlers,
-        isLastTurn,
         nextEntryFirstMessage,
-        messageOrder.lookup,
-        messageOrder.ordered,
+        turn.assistantMessages,
         onMessageContentChange,
         scrollToBottom,
-        turn.hasReasoning,
-        turn.hasTools,
-        turn.turnId,
         turn.userMessage,
         revealedPartIds,
-        turnGroupingContextBase,
+        userMessageVariant,
         streamingAssistantMessageId,
         activeStreamingMessageId,
         activeStreamingPhase,
-        visibleAssistantMessages,
-        visibleAssistantIds,
-        activityOwnerMessageId,
         activityPartsByMessageId,
         turnAwaitingRecovery,
         shouldAnimateUserMessage,
@@ -268,7 +159,7 @@ export const TurnBlock = React.memo(
     const showWorkingStatus = shouldShowTurnWorkingStatus({
       isLastTurn,
       sessionIsWorking,
-      turnIsInActiveStream: turn.stream.isStreaming && turnOwnsAuthoritativeStream,
+      turnIsInActiveStream: turn.isStreaming && turnOwnsAuthoritativeStream,
       activeStreamingMessageId,
       isSteering: turn.isSteering,
       awaitingPromptEcho,

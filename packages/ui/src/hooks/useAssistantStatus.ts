@@ -1,5 +1,5 @@
 import React from 'react';
-import type { Message, Part, TextPart, ToolPart } from '@/lib/chat/types';
+import type { Message } from '@/lib/chat/types';
 import type { PiReducerMessagePart } from '@/lib/pi/event-reducer';
 
 import type { MessageStreamPhase } from '@/stores/types/sessionTypes';
@@ -7,7 +7,6 @@ import { useSessionUIStore } from '@/sync/session-ui-store';
 import { useSessionMessages, useSessionStatus } from '@/sync/sync-context';
 import { usePiSessionSnapshot } from '@/sync/pi-session-context';
 import { selectStreamingAssistantMessageId } from '@/sync/suspend-live-tail-records';
-import { isFullySyntheticMessage } from '@/lib/messages/synthetic';
 import { useCurrentSessionActivity } from './useSessionActivity';
 
 type AssistantActivity = 'idle' | 'streaming' | 'tooling' | 'cooldown' | 'permission';
@@ -182,70 +181,6 @@ const getStableWorkingPhrase = (key: string): string => {
     return WORKING_PHRASES[hashString(key) % WORKING_PHRASES.length] ?? 'working';
 };
 
-const isToolPart = (part: Part): part is ToolPart => part.type === 'tool';
-
-export const getAssistantActivityStatus = (parts: Part[], genericKey: string): ParsedStatusResult => {
-    let activePartType: ParsedStatusResult['activePartType'] = undefined;
-    let activeToolName: string | undefined = undefined;
-
-    if (!isFullySyntheticMessage(parts)) {
-        for (let index = parts.length - 1; index >= 0; index -= 1) {
-            const part = parts[index];
-            if (!part) continue;
-
-            switch (part.type) {
-                case 'reasoning': {
-                    const time = getPartTimeInfo(part);
-                    const stillRunning = !time || typeof time.end === 'undefined';
-                    if (stillRunning && !activePartType) {
-                        activePartType = 'reasoning';
-                    }
-                    break;
-                }
-                case 'tool': {
-                    if (!isToolPart(part)) break;
-                    const toolStatus = part.state?.status;
-                    if ((toolStatus === 'running' || toolStatus === 'pending') && !activePartType) {
-                        const toolName = normalizeStatusToolName(getToolDisplayName(part));
-                        if (EDITING_TOOLS.has(toolName)) {
-                            activePartType = 'editing';
-                            activeToolName = toolName;
-                        } else {
-                            activePartType = 'tool';
-                            activeToolName = toolName;
-                        }
-                    }
-                    break;
-                }
-                case 'text': {
-                    const rawContent = getLegacyTextContent(part) ?? '';
-                    if (typeof rawContent === 'string' && rawContent.trim().length > 0) {
-                        const time = getPartTimeInfo(part);
-                        const streamingPart = !time || typeof time.end === 'undefined';
-                        if (streamingPart && !activePartType) {
-                            activePartType = 'text';
-                        }
-                    }
-                    break;
-                }
-                default:
-                    break;
-            }
-        }
-    }
-
-    const isGenericStatus = activePartType === undefined;
-    const statusText = (() => {
-        if (activePartType === 'editing' && activeToolName) return getToolStatusPhrase(activeToolName);
-        if (activePartType === 'tool' && activeToolName) return getToolStatusPhrase(activeToolName);
-        if (activePartType === 'reasoning') return 'thinking';
-        if (activePartType === 'text') return 'writing response';
-        return getStableWorkingPhrase(genericKey);
-    })();
-
-    return { activePartType, activeToolName, statusText, isGenericStatus };
-};
-
 export const getPiAssistantActivityStatus = (
     parts: Pick<ReadonlyMap<string, PiReducerMessagePart>, 'get'>,
     partOrder: readonly string[],
@@ -312,40 +247,6 @@ const decodeParsedStatus = (signature: string): ParsedStatusResult => {
         statusText,
         isGenericStatus: isGenericStatus === '1',
     };
-};
-
-const isTextPart = (part: Part): part is TextPart => part.type === 'text';
-
-const getLegacyTextContent = (part: Part): string | undefined => {
-    if (isTextPart(part)) {
-        return part.text;
-    }
-    const candidate = part as Partial<{ text?: unknown; content?: unknown; value?: unknown }>;
-    if (typeof candidate.text === 'string') {
-        return candidate.text;
-    }
-    if (typeof candidate.content === 'string') {
-        return candidate.content;
-    }
-    if (typeof candidate.value === 'string') {
-        return candidate.value;
-    }
-    return undefined;
-};
-
-const getPartTimeInfo = (part: Part): { end?: number } | undefined => {
-    const rawTime = (part as { time?: unknown }).time;
-    if (!rawTime || typeof rawTime !== 'object') return undefined;
-    const end = (rawTime as Record<string, unknown>).end;
-    return { end: typeof end === 'number' ? end : undefined };
-};
-
-const getToolDisplayName = (part: ToolPart): string => {
-    if (part.tool) {
-        return part.tool;
-    }
-    const candidate = part as ToolPart & Partial<{ name?: unknown }>;
-    return typeof candidate.name === 'string' ? candidate.name : 'tool';
 };
 
 export const getActiveAssistantContext = (messages: Message[]): ActiveAssistantContext => {
