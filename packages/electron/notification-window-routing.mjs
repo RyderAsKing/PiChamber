@@ -175,7 +175,7 @@ const findMatchingMiniChat = ({ miniChatWindowsBySession, hostKey, sessionId, li
  *
  * Priority:
  *   1. Window or Mini Chat matching hostKey + sessionId
- *   2. Window matching hostKey + directory
+ *   2. Full (non-mini-chat) window matching hostKey + directory
  *   3. Main / last-active window matching hostKey
  *   4. Fallback to main / last-active / visible / first live window
  *
@@ -245,16 +245,15 @@ export const selectNotificationTargetWindow = ({
     }
   }
 
-  // (2) Host + directory match.
+  // (2) Host + directory match. Mini chats only match by session: one showing
+  // another session in this directory must not be switched away from it.
   if (targetDirectory) {
     const directoryMatches = live.filter(
-      (item) => hostsMatch(targetHostKey, item.hostKey) && item.directory === targetDirectory,
+      (item) => !item.isMiniChat
+        && hostsMatch(targetHostKey, item.hostKey)
+        && item.directory === targetDirectory,
     );
-    const chosen = pickPreferred(directoryMatches, {
-      lastFocusedWindowId,
-      mainWindowId,
-      preferNonMiniChat: true,
-    });
+    const chosen = pickPreferred(directoryMatches, { lastFocusedWindowId, mainWindowId });
     if (chosen) {
       return { window: chosen.window, reason: 'directory', emitSession: true };
     }

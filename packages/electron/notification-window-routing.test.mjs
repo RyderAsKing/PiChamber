@@ -178,6 +178,28 @@ test('tier 2: prefers non-mini-chat window on directory fallback', () => {
   assert.equal(result?.reason, 'directory');
 });
 
+test('leaves a mini chat on its own session when only it matches the directory', () => {
+  const registry = createWindowTargetRegistry({ platform: 'linux' });
+  const main = makeWindow({ id: 1, hostKey: 'http://127.0.0.1:3902' });
+  const miniChat = makeWindow({ id: 2, hostKey: 'http://127.0.0.1:3902', isMiniChat: true });
+  registry.set(10, { sessionId: 's-main', directory: '/repo/a', hostKey: 'http://127.0.0.1:3902' });
+  registry.set(20, { sessionId: 's-mini', directory: '/repo/b', hostKey: 'http://127.0.0.1:3902', isMiniChat: true });
+
+  const result = selectNotificationTargetWindow({
+    windows: [main, miniChat],
+    targetRegistry: registry,
+    mainWindowId: 1,
+    lastFocusedWindowId: 2,
+    sessionId: 's-new',
+    directory: '/repo/b',
+    hostKey: 'http://127.0.0.1:3902',
+    platform: 'linux',
+  });
+
+  assert.equal(result?.window, main);
+  assert.equal(result?.emitSession, true);
+});
+
 test('tier 3: isolates hosts and picks last-active window on matching host', () => {
   const registry = createWindowTargetRegistry({ platform: 'linux' });
   const remoteMain = makeWindow({ id: 1, hostKey: 'https://remote.example' });
