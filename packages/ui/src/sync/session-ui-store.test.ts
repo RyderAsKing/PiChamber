@@ -309,6 +309,18 @@ describe('sending a draft', () => {
     expect(ui().currentSessionId).toBe('other');
   });
 
+  test('is not sent to the session that is open after the server changed', async () => {
+    open();
+    const answer = pi.hold('createSession');
+    const sending = send('for the first server').catch((error: unknown) => error);
+    await settle();
+    getPiSessionStore().clear();
+    await getPiSessionStore().start({ directory: '/repo', sessionId: 's1' });
+    await answer.release();
+    expect(await sending).toBeInstanceOf(Error);
+    expect(pi.inputs.get('sendPrompt')).toBe(undefined);
+  });
+
   test('shows only that draft as sending, until the server changes', () => {
     const isSending = () => isNewSessionDraftSendPending(draft(), ui().currentSessionId, ui().sendingNewSessionDraftId);
     ui().setSendingNewSessionDraftId(open().id);

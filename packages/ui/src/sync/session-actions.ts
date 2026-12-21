@@ -32,8 +32,10 @@ export async function createSession(
     ...(creationOptions?.thinking ? { thinking: creationOptions.thinking } : {}),
     ...(creationOptions?.select === false ? { select: false } : {}),
   });
-  const selected = store().getState().sessions.find((item) => item.session.id === newId || item.session.id === store().getState().selectedSessionId);
-  return selected ? piSessionToUiSession(selected.session) : null;
+  // After a server switch the new session is not listed here. Falling back to
+  // the selected session would send the draft's message to that one instead.
+  const created = store().getState().sessions.find((item) => item.session.id === newId);
+  return created ? piSessionToUiSession(created.session) : null;
 }
 
 export async function deleteSession(id: string, _options?: unknown): Promise<boolean> {
