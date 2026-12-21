@@ -200,12 +200,16 @@ describe('one surface', () => {
     const first = await show(list(['a']));
     const second = host.open('session-2', list(['b']));
     await flushPromises();
+    first.press('x');
+    first.press('x');
     host.clear(SESSION, 'reload');
     await expect(first.result).resolves.toBeUndefined();
     expect(dismissals()).toEqual([[first.id, 'reload']]);
     host.clear(undefined, 'daemon-stopped');
     await expect(second).resolves.toBeUndefined();
     expect(dismissals()).toEqual([[first.id, 'reload'], [ids()[1], 'daemon-stopped']]);
+    // No redraw is left waiting for a surface that is gone.
+    expect(vi.getTimerCount()).toBe(0);
   });
 });
 
