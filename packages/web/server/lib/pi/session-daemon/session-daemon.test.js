@@ -686,6 +686,11 @@ describe('session commands', () => {
     expect(await phase('retrying')).toMatchObject({ attempt: 1, maxAttempts: 3, message: 'temporary provider failure' });
     summary.resolve();
     expect(await phase('completed')).toMatchObject({ reason: 'manual', tokensBefore: 120_000, estimatedTokensAfter: 24_000 });
+
+    // Pi can also reject without an end event.
+    pi.session.compact = async () => { throw new Error('summary provider unavailable'); };
+    await daemon.request('sessions.compact', { sessionId });
+    expect(await phase('failed')).toMatchObject({ reason: 'manual', message: 'summary provider unavailable', willRetry: false });
   });
 
   it('runs a user shell command, one at a time, and leaves it in the transcript', async () => {

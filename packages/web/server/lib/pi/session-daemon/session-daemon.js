@@ -6306,11 +6306,13 @@ export function createSessionDaemon({
         }
         Promise.resolve(activeRuntime.session.compact(message.payload?.customInstructions)).catch((error) => {
           const current = compactionStateBySession.get(message.payload.sessionId);
-          if (current?.phase === 'completed' || current?.phase === 'failed' || current?.phase === 'aborted') return;
+          // Pi already published how this one ended. The outcome of an earlier
+          // compaction says nothing about this failure.
+          if (current !== currentCompaction && (current?.phase === 'completed' || current?.phase === 'failed' || current?.phase === 'aborted')) return;
           const compaction = {
             phase: 'failed',
             reason: 'manual',
-            ...(current?.startedAt ? { startedAt: current.startedAt } : {}),
+            ...(current !== currentCompaction && current?.startedAt ? { startedAt: current.startedAt } : {}),
             completedAt: Date.now(),
             message: redactAttachmentPaths(error instanceof Error ? error.message : 'Compaction failed.'),
             willRetry: false,
