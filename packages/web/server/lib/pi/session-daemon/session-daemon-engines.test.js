@@ -1,855 +1,293 @@
-import { afterEach, describe, expect, it } from 'vitest';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
-import { createConnection } from 'node:net';
-import { tmpdir } from 'node:os';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { StringDecoder } from 'node:string_decoder';
 
+import { subscribeSessionDaemon } from './ipc-client.js';
+import { cleanUpPi, createPi, credential } from './pi-test-kit.js';
 import { ENGINE_UNSUPPORTED_OPERATION } from './session-engines.js';
-import { createSessionDaemon as createSessionDaemonImpl } from './session-daemon.js';
+import { createSessionDaemon } from './session-daemon.js';
 
-const credential = 'a-private-daemon-credential';
+const ATTACHMENT = '/tmp/pi-clipboard-7f7ec702-256a-4783-855c-df34e3ecedab.pdf';
 
-function createSessionDaemon(options) {
-  return createSessionDaemonImpl({ ...options, agentDir: options.agentDir ?? options.cwd });
-}
+afterEach(cleanUpPi);
 
-function testDaemonEndpoint(root, tag) {
-  if (process.platform === 'win32') return `\\\\.\\pipe\\pichamber-engines-${tag}-${Date.now()}-${Math.random().toString(16).slice(2)}`;
-  return join(root, `${tag}.sock`);
-}
-
-class FakeSession {
-  constructor(sessionId = 'pi-session-1', sessionFile) {
-    this.sessionId = sessionId;
-    this.isStreaming = false;
-    this.listeners = new Set();
-    this.names = [];
-    this.entries = [];
-    this.sent = [];
-    this.aborted = 0;
-    this.compacted = 0;
-    this.model = { provider: 'test', id: 'model' };
-    this.thinkingLevel = 'low';
-    this.modelRuntime = {
-      getModel: (providerId, modelId) => ({ provider: providerId, id: modelId }),
-      getModels: () => [{ provider: 'test', id: 'model', name: 'Test model', contextWindow: 128_000, reasoning: true, thinkingLevelMap: { low: 1, high: null } }],
-      getProvider: (providerId) => providerId === 'test' ? ({ name: 'Test provider' }) : undefined,
-      getProviderAuthStatus: () => ({ configured: true }),
-    };
-    this.sessionManager = {
-      getSessionFile: () => sessionFile,
-      getHeader: () => ({ timestamp: '2026-01-01T00:00:00.000Z' }),
-      getEntries: () => this.entries,
-      getEntry: (id) => this.entries.find((entry) => entry.id === id),
-      getLeafId: () => 'fake-entry',
-      getTree: () => [{ entry: { id: 'fake-entry', parentId: undefined, timestamp: '2026-01-01T00:00:00.000Z' }, children: [] }],
-      appendSessionInfo: (name) => this.names.push(name),
-      getSessionName: () => this.names[this.names.length - 1],
-    };
-  }
-
-  subscribe(listener) {
-    this.listeners.add(listener);
-    return () => this.listeners.delete(listener);
-  }
-
-  async prompt(text, options) {
-    options?.preflightResult?.('started');
-    this.sent.push({ text, options });
-  }
-
-  async setModel(model) { this.model = model; }
-
-  setThinkingLevel(thinking) { this.thinkingLevel = thinking; }
-
-  async abort() { this.aborted += 1; this.isStreaming = false; }
-
-  async compact() { this.compacted += 1; }
-
-  async navigateTree(messageId) { return { cancelled: false, messageId }; }
-
-  getSteeringMessages() { return []; }
-
-  getFollowUpMessages() { return []; }
-}
-
-class FakeRuntime {
-  constructor({ cwd, session }) {
-    this.cwd = cwd;
-    this.session = session;
-    this.disposed = false;
-  }
-
-  setRebindSession() {}
-
-  async dispose() { this.disposed = true; }
-}
-
-/**
- * Minimal in-memory engine double. Owns sessions in a Map, answers sync
- * ownership checks from that index, and records every handle call so tests
- * prove prompt dedup executes the engine at most once.
- */
-class FakeEngine {
-  constructor(id = 'fake') {
-    this.id = id;
-    this.sessions = new Map();
-    this.handleCalls = [];
-    this.counter = 0;
-    this.disposed = false;
-    this.host = undefined;
-    this.failList = false;
-    this.handlers = {
-      'sessions.create': async (payload) => this.record('sessions.create', payload, () => {
-        this.counter += 1;
-        const newId = `engine-session-${this.counter}`;
-        const now = Date.now();
-        const session = {
-          id: newId,
-          directory: payload.cwd,
-          title: 'engine session',
-          createdAt: now,
-          updatedAt: now,
-        };
-        this.sessions.set(newId, session);
-        return {
-          session: { ...session },
-          messages: [],
-          lastSequence: 0,
-          isStreaming: false,
-          lifecycle: 'idle',
-        };
-      }),
-      'sessions.prompt': async (payload) => this.record('sessions.prompt', payload, () => ({ messageId: `engine-msg-${this.handleCalls.length}` })),
-      'sessions.steer': async (payload) => this.record('sessions.steer', payload, () => ({ messageId: `engine-msg-${this.handleCalls.length}` })),
-      'sessions.followUp': async (payload) => this.record('sessions.followUp', payload, () => ({ messageId: `engine-msg-${this.handleCalls.length}` })),
-      'sessions.open': async (payload) => this.record('sessions.open', payload, () => {
-        const session = this.sessions.get(payload.sessionId);
-        if (!session) {
-          throw Object.assign(new Error('missing'), { code: 'INVALID_SESSION' });
-        }
-        return {
-          session: { ...session },
-          messages: [],
-          lastSequence: 0,
-          isStreaming: false,
-          lifecycle: 'idle',
-        };
-      }),
-      'sessions.messages': async (payload) => this.record('sessions.messages', payload, () => {
-        const session = this.sessions.get(payload.sessionId);
-        if (!session) {
-          throw Object.assign(new Error('missing'), { code: 'INVALID_SESSION' });
-        }
-        return {
-          session: { ...session },
-          messages: [],
-          lastSequence: 0,
-          isStreaming: false,
-          lifecycle: 'idle',
-        };
-      }),
-    };
-  }
-
-  record(command, payload, run) {
-    this.handleCalls.push({ command, payload });
-    return run();
-  }
-
-  ownsSession(sessionId) { return this.sessions.has(sessionId); }
-
-  ownsProvider(providerId) { return providerId === 'fake-provider'; }
-
-  async listSessions() {
-    if (this.failList) throw Object.assign(new Error('engine list exploded'), { code: 'ENGINE_LIST_BROKEN' });
-    return [...this.sessions.values()].map((session) => ({
-      session: { ...session },
-      updatedAt: session.updatedAt,
-    }));
-  }
-
-  async listProviders() {
-    return {
-      providers: [{
-        id: 'fake-provider',
-        label: 'Fake provider',
-        authenticated: true,
-        models: [{ id: 'fake-model', providerId: 'fake-provider' }],
-      }],
-    };
-  }
-
-  snapshot(sessionId) {
-    const session = this.sessions.get(sessionId);
-    if (!session) return undefined;
-    return { directory: session.directory, engineNote: 'from-snapshot' };
-  }
-
-  async dispose() { this.disposed = true; }
-}
-
-function connectClient(endpoint) {
-  const socket = createConnection({ path: endpoint });
-  const decoder = new StringDecoder('utf8');
-  let buffer = '';
-  const messages = [];
-  const waiters = [];
-
-  const publish = (message) => {
-    messages.push(message);
-    for (let index = waiters.length - 1; index >= 0; index -= 1) {
-      const waiter = waiters[index];
-      if (waiter.predicate(message)) {
-        waiters.splice(index, 1);
-        waiter.resolve(message);
-      }
-    }
+/** An engine that keeps its own sessions. Pass its `factory` to the daemon. */
+const createEngine = (id = 'fake', extra = {}) => {
+  const engine = {
+    id,
+    sessions: new Map(),
+    prompts: [],
+    disposed: false,
+    ownsSession: (sessionId) => engine.sessions.has(sessionId),
+    ownsProvider: (providerId) => providerId === `${id}-provider`,
+    listSessions: async () => [...engine.sessions.values()].map((session) => ({ session, updatedAt: session.updatedAt })),
+    listProviders: async () => ({ providers: [] }),
+    snapshot: (sessionId) => ({ directory: engine.sessions.get(sessionId).directory, engineNote: 'from-snapshot' }),
+    dispose: async () => { engine.disposed = true; },
+    ...extra,
   };
-
-  socket.on('data', (chunk) => {
-    buffer += decoder.write(chunk);
-    while (true) {
-      const newline = buffer.indexOf('\n');
-      if (newline === -1) break;
-      const line = buffer.slice(0, newline).replace(/\r$/, '');
-      buffer = buffer.slice(newline + 1);
-      if (line) publish(JSON.parse(line));
-    }
-  });
-  socket.on('close', () => {
-    for (const waiter of waiters.splice(0)) waiter.reject(new Error('Daemon connection closed'));
-  });
-
-  const next = (predicate) => {
-    const existing = messages.find(predicate);
-    if (existing) return Promise.resolve(existing);
-    return new Promise((resolve, reject) => {
-    const timer = setTimeout(() => {
-      const index = waiters.findIndex((waiter) => waiter.resolve === resolve);
-      if (index !== -1) waiters.splice(index, 1);
-      reject(new Error('Timed out waiting for daemon message'));
-    }, 2_000);
-    waiters.push({
-      predicate,
-      reject,
-      resolve: (message) => {
-        clearTimeout(timer);
-        resolve(message);
-      },
-    });
-    });
+  const detail = (session) => ({ session, messages: [], lastSequence: 0, isStreaming: false, lifecycle: 'idle' });
+  engine.handlers = {
+    'sessions.create': async ({ cwd }) => {
+      const session = { id: `${id}-session-${engine.sessions.size + 1}`, directory: cwd, title: 'engine session', createdAt: 1, updatedAt: 2 };
+      engine.sessions.set(session.id, session);
+      return detail(session);
+    },
+    'sessions.open': async ({ sessionId }) => detail(engine.sessions.get(sessionId)),
+    'sessions.prompt': async (payload) => {
+      engine.prompts.push(payload);
+      return { messageId: `engine-msg-${engine.prompts.length}` };
+    },
   };
+  engine.factory = (host) => {
+    engine.host = host;
+    return engine;
+  };
+  return engine;
+};
 
+/** A daemon with one Pi session on disk and, for each engine, one session. */
+const start = async (...engines) => {
+  const pi = await createPi();
+  await pi.addSession('pi-session');
+  const daemon = await pi.start({ engines: engines.map((engine) => engine.factory) });
+  const create = (payload) => daemon.request('sessions.create', { cwd: pi.project, ...payload });
+  for (const engine of engines) if (engine.handlers['sessions.create']) await create({ engine: engine.id });
+  const { streamEpoch } = await daemon.request('runtime.health');
   return {
-    socket,
-    async authenticate({ sessionId, fromSequence, streamEpoch } = {}) {
-      await new Promise((resolve, reject) => {
-        socket.once('connect', resolve);
-        socket.once('error', reject);
-      });
-      socket.write(`${JSON.stringify({
-        kind: 'authenticate',
-        credential,
-        ...(sessionId ? { sessionId } : {}),
-        ...(fromSequence !== undefined ? { fromSequence } : {}),
-        ...(streamEpoch ? { streamEpoch } : {}),
-      })}\n`);
-      await next((message) => message.kind === 'authenticated');
-      if (fromSequence !== undefined) return undefined;
-      return next((message) => message.kind === 'event' && message.event === 'session.snapshot');
-    },
-    request(command, payload = {}) {
-      const requestId = `request-${Math.random()}`;
-      socket.write(`${JSON.stringify({ protocolVersion: 1, kind: 'request', requestId, command, payload })}\n`);
-      return new Promise((resolve, reject) => {
-        next((message) => {
-          if (message.kind === 'error') {
-            const code = message.error?.code ?? 'DAEMON_REQUEST_FAILED';
-            reject(Object.assign(new Error(code), { code }));
-            return true;
-          }
-          return message.kind === 'response' && message.requestId === requestId;
-        }).then(resolve, reject);
-      });
-    },
-    next,
-    async close() {
-      if (!socket.destroyed) socket.destroy();
-      if (socket.destroyed) return;
-      await new Promise((resolve) => socket.once('close', resolve));
-    },
+    pi,
+    daemon,
+    create,
+    streamEpoch,
+    send: (command, payload) => daemon.request(command, { sessionId: 'fake-session-1', streamEpoch, ...payload }),
+    publish: (event, payload, sessionId = 'fake-session-1', directory = pi.project) => engines[0].host.publish(event, payload, sessionId, directory),
   };
-}
+};
 
-describe('session daemon engines', () => {
-  const roots = [];
-  const daemons = [];
-  let currentEndpoint;
-  let currentStreamEpoch;
-
-  afterEach(async () => {
-    await Promise.all(daemons.splice(0).map((daemon) => daemon.stop().catch(() => {})));
-    await Promise.all(roots.splice(0).map((root) => rm(root, { recursive: true, force: true })));
-  });
-
-  const startDaemon = async ({ engines = [], openPiSession = false } = {}) => {
-    const root = await mkdtemp(join(tmpdir(), 'pichamber-daemon-engines-'));
-    roots.push(root);
-    const endpoint = testDaemonEndpoint(root, `daemon-${roots.length}`);
-    const sessionFile = join(root, 'session-1.jsonl');
-    await writeFile(sessionFile, `{"type":"session","id":"session-1","cwd":"${root}"}\n`);
-    const session = new FakeSession('pi-session-1', sessionFile);
-    const daemon = createSessionDaemon({
-      endpoint,
-      credential,
-      cwd: root,
-      engines,
-      createRuntime: async () => new FakeRuntime({ cwd: root, session }),
-      listSessions: async () => [
-        { path: sessionFile, id: 'pi-session-1', cwd: root, created: new Date('2026-01-01T00:00:00.000Z'), modified: new Date('2026-01-02T00:00:00.000Z'), messageCount: 0 },
-      ],
-    });
-    daemons.push(daemon);
-    await daemon.start();
-    currentEndpoint = endpoint;
-    const health = await send('runtime.health');
-    currentStreamEpoch = health.result.streamEpoch;
-    if (openPiSession) await send('sessions.open', { sessionId: 'pi-session-1' });
-    return { daemon, session, root, sessionFile };
-  };
-
-  // The daemon destroys a request connection on a rejected command, so each
-  // send uses its own short-lived authenticated connection.
-  const send = async (command, payload) => {
-    const connection = connectClient(currentEndpoint);
-    await connection.authenticate();
-    try {
-      const epochBound = ['sessions.prompt', 'sessions.steer', 'sessions.followUp', 'sessions.sendReceipt'].includes(command)
-        ? { ...payload, streamEpoch: payload.streamEpoch ?? currentStreamEpoch }
-        : payload;
-      return await connection.request(command, epochBound);
-    } finally {
-      await connection.close().catch(() => {});
-    }
-  };
-
-  it('rejects an invalid engine list synchronously', () => {
+describe('engine sessions', () => {
+  it('rejects an engine list that is not one', () => {
     expect(() => createSessionDaemon({ endpoint: '/tmp/x.sock', credential, cwd: '/tmp', engines: 'nope' }))
       .toThrow(expect.objectContaining({ code: 'INVALID_ENGINES' }));
-    expect(() => createSessionDaemon({ endpoint: '/tmp/x.sock', credential, cwd: '/tmp', engines: [() => ({})] }))
-      .not.toThrow();
   });
 
-  it('routes sessions.create by engine id, owned provider, pi, and rejects unknown engines', async () => {
-    const engine = new FakeEngine('fake');
-    await startDaemon({ engines: [(host) => { engine.host = host; return engine; }] });
-
-    const byEngine = await send('sessions.create', { engine: 'fake' });
-    expect(byEngine.result.session.engine).toBe('fake');
-    expect(byEngine.result.session.id).toBe('engine-session-1');
-
-    const byProvider = await send('sessions.create', { model: { providerId: 'fake-provider', modelId: 'fake-model' } });
-    expect(byProvider.result.session.engine).toBe('fake');
-    expect(engine.handleCalls.filter((call) => call.command === 'sessions.create')).toHaveLength(2);
-
-    const piCreated = await send('sessions.create', { engine: 'pi' });
-    expect(piCreated.result.session.engine).toBeUndefined();
-    expect(piCreated.result.session.id).toBe('pi-session-1');
-
-    await expect(send('sessions.create', { engine: 'nope' })).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' });
-    await expect(send('sessions.create', { engine: 42 })).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' });
+  it('creates on the named engine, on the one that owns the model\'s provider, or on Pi', async () => {
+    const readOnly = createEngine('read-only');
+    delete readOnly.handlers['sessions.create'];
+    const { create } = await start(createEngine(), readOnly);
+    expect((await create({ engine: 'fake' })).session).toMatchObject({ engine: 'fake', id: 'fake-session-2' });
+    expect((await create({ model: { providerId: 'fake-provider', modelId: 'm' } })).session).toMatchObject({ engine: 'fake', id: 'fake-session-3' });
+    expect((await create({ engine: 'pi' })).session).not.toHaveProperty('engine');
+    // An engine that cannot create leaves its provider's models to Pi, but
+    // asking for it by name is an error.
+    expect((await create({ model: { providerId: 'read-only-provider', modelId: 'm' } })).session).not.toHaveProperty('engine');
+    await expect(create({ engine: 'read-only' })).rejects.toMatchObject({ code: ENGINE_UNSUPPORTED_OPERATION });
+    for (const engine of ['nope', 42]) await expect(create({ engine })).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' });
   });
 
-  it('merges engine rows after Pi rows and reports a failed engine without losing rows', async () => {
-    const healthy = new FakeEngine('fake');
-    const failing = new FakeEngine('failing');
-    failing.failList = true;
-    const { root } = await startDaemon({ engines: [() => healthy, () => failing] });
-
-    await send('sessions.create', { engine: 'fake' });
-    const listed = await send('sessions.list', { directory: root });
-    const ids = listed.result.sessions.map((item) => item.session.id);
-    expect(ids).toContain('pi-session-1');
-    expect(ids).toContain('engine-session-1');
-    expect(ids.indexOf('pi-session-1')).toBeLessThan(ids.indexOf('engine-session-1'));
-    const engineRow = listed.result.sessions.find((item) => item.session.id === 'engine-session-1');
-    expect(engineRow.session.engine).toBe('fake');
-    expect(engineRow.session.directory).toBe(root);
-    const piRow = listed.result.sessions.find((item) => item.session.id === 'pi-session-1');
-    expect(piRow.session.engine).toBeUndefined();
-    expect(listed.result.incompleteEngines).toEqual(['failing']);
+  it('lists after Pi\'s sessions, and a failing engine is named without losing the rest', async () => {
+    const failing = createEngine('failing', { listSessions: async () => { throw new Error('engine list exploded'); } });
+    const { pi, daemon } = await start(createEngine(), failing);
+    const listed = await daemon.request('sessions.list', { directory: pi.project });
+    expect(listed.sessions.map(({ session }) => [session.id, session.engine, session.directory]))
+      .toEqual([['pi-session', undefined, pi.project], ['fake-session-1', 'fake', pi.project]]);
+    expect(listed.incompleteEngines).toEqual(['failing']);
   });
 
-  it('keeps the zero-engine list result to exactly sessions and streamEpoch', async () => {
-    const { root } = await startDaemon({});
-    const listed = await send('sessions.list', { directory: root });
-    expect(Object.keys(listed.result).sort()).toEqual(['sessions', 'streamEpoch']);
-    expect(listed.result.sessions.map((item) => item.session.id)).toEqual(['pi-session-1']);
+  it('adds nothing to a daemon without engines', async () => {
+    const { pi, daemon } = await start();
+    expect(Object.keys(await daemon.request('sessions.list', { directory: pi.project })).sort()).toEqual(['sessions', 'streamEpoch']);
+    expect(await daemon.request('engines.list')).toEqual({ engines: [] });
   });
 
-  it('shares global sequence and replay between engine events and daemon events', async () => {
-    const engine = new FakeEngine('fake');
-    const { root } = await startDaemon({ engines: [(host) => { engine.host = host; return engine; }] });
-    await send('sessions.create', { engine: 'fake' });
-
-    const subscriber = connectClient(currentEndpoint);
-    const snapshot = await subscriber.authenticate();
-    const baseSequence = snapshot.sequence;
-
-    // A Pi-owned event followed by an engine event: sequences interleave on
-    // the same global counter under the current stream epoch. (Each `send`
-    // authenticates and consumes snapshot sequences, so assert adjacency
-    // rather than absolute positions.)
-    await send('sessions.create', { title: 'pi title' });
-    engine.host.publish('session.updated', { title: 'engine title' }, 'engine-session-1', root);
-    const piEvent = await subscriber.next((message) => message.kind === 'event'
-      && message.event === 'session.updated' && message.payload?.sessionId === 'pi-session-1');
-    const engineEvent = await subscriber.next((message) => message.kind === 'event'
-      && message.event === 'session.updated' && message.payload?.sessionId === 'engine-session-1');
-    expect(engineEvent.sequence).toBe(piEvent.sequence + 1);
-    expect(piEvent.sequence).toBeGreaterThan(baseSequence);
-    expect(piEvent.streamEpoch).toBe(currentStreamEpoch);
-    expect(engineEvent.streamEpoch).toBe(currentStreamEpoch);
-    expect(engineEvent.event).toBe('session.updated');
-    expect(engineEvent.payload).toMatchObject({ sessionId: 'engine-session-1', directory: root, title: 'engine title' });
-
-    // A reconnect with the snapshot cursor replays the engine event.
-    const replay = connectClient(currentEndpoint);
-    await replay.authenticate();
-    engine.host.publish('session.updated', { title: 'again' }, 'engine-session-1', root);
-    const replayed = connectClient(currentEndpoint);
-    await replayed.authenticate({ fromSequence: engineEvent.sequence, streamEpoch: currentStreamEpoch });
-    const replayedEvent = await replayed.next((message) => message.kind === 'event' && message.event === 'session.updated');
-    expect(replayedEvent.payload).toMatchObject({ title: 'again', sessionId: 'engine-session-1' });
-    await subscriber.close().catch(() => {});
-    await replay.close().catch(() => {});
-    await replayed.close().catch(() => {});
-  });
-
-  it('strips spoofed sessionId and directory keys from engine payloads', async () => {
-    const engine = new FakeEngine('fake');
-    const { root } = await startDaemon({ engines: [(host) => { engine.host = host; return engine; }] });
-    await send('sessions.create', { engine: 'fake' });
-
-    const subscriber = connectClient(currentEndpoint);
-    await subscriber.authenticate();
-    engine.host.publish('session.updated', { sessionId: 'spoofed', directory: '/spoofed', title: 't' }, 'engine-session-1', root);
-    const event = await subscriber.next((message) => message.kind === 'event' && message.event === 'session.updated');
-    expect(event.payload.sessionId).toBe('engine-session-1');
-    expect(event.payload.directory).toBe(root);
-    await subscriber.close().catch(() => {});
-
-    expect(() => engine.host.publish('session.snapshot', {}, 'engine-session-1', root)).toThrow(
-      expect.objectContaining({ code: 'INVALID_ARGUMENT' }),
-    );
-    expect(() => engine.host.publish('session.updated', {}, '', root)).toThrow(
-      expect.objectContaining({ code: 'INVALID_ARGUMENT' }),
-    );
-    expect(() => engine.host.publish('', {}, 'engine-session-1', root)).toThrow(
-      expect.objectContaining({ code: 'INVALID_ARGUMENT' }),
-    );
-  });
-
-  it('publishes live engine notifications without storing history', async () => {
-    const engine = new FakeEngine('fake');
-    const { root } = await startDaemon({ engines: [(host) => { engine.host = host; return engine; }] });
-    await send('sessions.create', { engine: 'fake' });
-
-    const subscriber = connectClient(currentEndpoint);
-    await subscriber.authenticate();
-    engine.host.publish('extension.notify', { message: 'engine did a thing', level: 'weird' }, 'engine-session-1', root);
-    const event = await subscriber.next((message) => message.kind === 'event' && message.event === 'extension.notify');
-    expect(event.payload).toMatchObject({ sessionId: 'engine-session-1', message: 'engine did a thing', level: 'info' });
-    expect(event.payload.id).toMatch(/^notice-engine-session-1-[0-9a-f-]{36}$/);
-    expect(event.payload.createdAt).toEqual(expect.any(Number));
-    expect(event.payload).not.toHaveProperty('serverNow');
-
-    // A late subscriber sees no notice history in its snapshot.
-    const late = connectClient(currentEndpoint);
-    const snapshot = await late.authenticate({ sessionId: 'engine-session-1' });
-    expect(snapshot.payload).not.toHaveProperty('extensionNotices');
-    await late.close().catch(() => {});
-
-    const opened = await send('sessions.open', { sessionId: 'engine-session-1' });
-    expect(opened.result).not.toHaveProperty('extensionNotices');
-    await subscriber.close().catch(() => {});
-  });
-  it('dedups engine prompts, rejects mismatches, serves receipts, and guards stale epochs', async () => {
-    const engine = new FakeEngine('fake');
-    await startDaemon({ engines: [() => engine] });
-    await send('sessions.create', { engine: 'fake' });
-
-    const payload = { sessionId: 'engine-session-1', text: 'hello engine', operationId: 'op-engine-1' };
-    const first = await send('sessions.prompt', payload);
-    expect(first.result).toMatchObject({ accepted: true });
-    expect(typeof first.result.messageId).toBe('string');
-    expect(first.result.deduplicated).toBeUndefined();
-
-    const retry = await send('sessions.prompt', payload);
-    expect(retry.result).toMatchObject({ accepted: true, messageId: first.result.messageId, deduplicated: true });
-    expect(engine.handleCalls.filter((call) => call.command === 'sessions.prompt')).toHaveLength(1);
-
-    await expect(send('sessions.prompt', { ...payload, text: 'different' }))
-      .rejects.toMatchObject({ code: 'OPERATION_PAYLOAD_MISMATCH' });
-    expect(engine.handleCalls.filter((call) => call.command === 'sessions.prompt')).toHaveLength(1);
-
-    const receipt = await send('sessions.sendReceipt', {
-      kind: 'prompt',
-      sessionId: 'engine-session-1',
-      operationId: 'op-engine-1',
+  it('tells clients which commands each engine takes, and refuses the others', async () => {
+    const { daemon, send } = await start(createEngine('fake', { label: 'Fake Label' }));
+    expect(await daemon.request('engines.list')).toEqual({
+      engines: [{ id: 'fake', label: 'Fake Label', commands: ['sessions.create', 'sessions.open', 'sessions.prompt'] }],
     });
-    expect(receipt.result).toMatchObject({ status: 'accepted', receipt: { accepted: true } });
-
-    const beforeStale = engine.handleCalls.length;
-    await expect(send('sessions.prompt', { ...payload, operationId: 'op-stale', streamEpoch: 'retired-epoch' }))
-      .rejects.toMatchObject({ code: 'STALE_STREAM_EPOCH' });
-    expect(engine.handleCalls).toHaveLength(beforeStale);
+    expect((await daemon.request('runtime.health')).capabilities).toEqual(expect.arrayContaining(['engines.list', 'sessions.pendingInput']));
+    await expect(send('sessions.tree')).rejects.toMatchObject({ code: ENGINE_UNSUPPORTED_OPERATION });
+    await expect(send('extensions.draft', { text: 'hi', revision: 1 })).rejects.toMatchObject({ code: ENGINE_UNSUPPORTED_OPERATION });
   });
 
-  it('returns ENGINE_UNSUPPORTED_OPERATION for unsupported and draft commands on engine sessions', async () => {
-    const engine = new FakeEngine('fake');
-    await startDaemon({ engines: [() => engine] });
-    await send('sessions.create', { engine: 'fake' });
-
-    await expect(send('sessions.tree', { sessionId: 'engine-session-1' }))
-      .rejects.toMatchObject({ code: ENGINE_UNSUPPORTED_OPERATION });
-    await expect(send('extensions.draft', { sessionId: 'engine-session-1', text: 'hi', revision: 1 }))
-      .rejects.toMatchObject({ code: ENGINE_UNSUPPORTED_OPERATION });
+  it('runs a retried prompt once, and refuses a changed or outdated one', async () => {
+    const engine = createEngine();
+    const { send } = await start(engine);
+    const prompt = { text: 'hello engine', operationId: 'op-1' };
+    const first = await send('sessions.prompt', prompt);
+    expect(first).toMatchObject({ accepted: true, messageId: 'engine-msg-1' });
+    expect(first).not.toHaveProperty('deduplicated');
+    expect(await send('sessions.prompt', prompt)).toMatchObject({ accepted: true, messageId: 'engine-msg-1', deduplicated: true });
+    await expect(send('sessions.prompt', { ...prompt, text: 'different' })).rejects.toMatchObject({ code: 'OPERATION_PAYLOAD_MISMATCH' });
+    await expect(send('sessions.prompt', { ...prompt, operationId: 'op-2', streamEpoch: 'retired' })).rejects.toMatchObject({ code: 'STALE_STREAM_EPOCH' });
+    expect(engine.prompts).toHaveLength(1);
+    expect(await send('sessions.sendReceipt', { kind: 'prompt', operationId: 'op-1' })).toMatchObject({ status: 'accepted', receipt: { accepted: true } });
   });
 
-  it('builds engine snapshots with daemon-owned sequence fields', async () => {
-    const engine = new FakeEngine('fake');
-    await startDaemon({ engines: [() => engine] });
-    await send('sessions.create', { engine: 'fake' });
-
-    const subscriber = connectClient(currentEndpoint);
-    const snapshot = await subscriber.authenticate({ sessionId: 'engine-session-1' });
-    expect(snapshot.event).toBe('session.snapshot');
-    expect(snapshot.streamEpoch).toBe(currentStreamEpoch);
-    expect(snapshot.payload.sessionId).toBe('engine-session-1');
-    expect(snapshot.payload.lastSequence).toBe(snapshot.sequence);
-    expect(snapshot.payload.engineNote).toBe('from-snapshot');
-    await subscriber.close().catch(() => {});
-  });
-
-  it('normalizes engine session.input and republishes it canonically', async () => {
-    const engine = new FakeEngine('fake');
-    const { root } = await startDaemon({ engines: [(host) => { engine.host = host; return engine; }] });
-    await send('sessions.create', { engine: 'fake' });
-
-    const subscriber = connectClient(currentEndpoint);
-    await subscriber.authenticate();
-    engine.host.publish('session.input', { pending: { count: 2, kind: 'exotic', since: 123, extra: true } }, 'engine-session-1', root);
-    const event = await subscriber.next((message) => message.kind === 'event' && message.event === 'session.input');
-    expect(event.payload).toMatchObject({
-      sessionId: 'engine-session-1',
-      directory: root,
-      pending: { count: 2, kind: 'input', since: 123 },
-    });
-    await subscriber.close().catch(() => {});
-
-    expect(() => engine.host.publish('session.input', { pending: { count: 'many' } }, 'engine-session-1', root)).toThrow(
-      expect.objectContaining({ code: 'INVALID_ARGUMENT' }),
-    );
-    expect(() => engine.host.publish('session.input', {}, 'engine-session-1', root)).toThrow(
-      expect.objectContaining({ code: 'INVALID_ARGUMENT' }),
-    );
-  });
-
-  it('carries engine inputState on rows, snapshots, and details with index fallback', async () => {
-    const engine = new FakeEngine('fake');
-    const { root } = await startDaemon({ engines: [(host) => { engine.host = host; return engine; }] });
-    await send('sessions.create', { engine: 'fake' });
-    await send('sessions.create', { engine: 'fake' });
-    // engine-session-2 reports its own value; engine-session-1 carries none
-    // and falls back to the index summary from its session.input event.
-    engine.listSessions = async () => [
-      { session: { ...engine.sessions.get('engine-session-1') }, updatedAt: Date.now() },
-      {
-        session: { ...engine.sessions.get('engine-session-2') },
-        updatedAt: Date.now(),
-        inputState: { pending: { count: 2, kind: 'approval', since: 40 } },
-      },
-    ];
-    engine.host.publish('session.input', { pending: { count: 1, kind: 'input', since: 50 } }, 'engine-session-1', root);
-
-    const listed = await send('sessions.list', { directory: root });
-    const first = listed.result.sessions.find((item) => item.session.id === 'engine-session-1');
-    expect(first.inputState.pending).toEqual({ count: 1, kind: 'input', since: 50 });
-    expect(Number.isSafeInteger(first.inputState.sequence)).toBe(true);
-    const second = listed.result.sessions.find((item) => item.session.id === 'engine-session-2');
-    expect(second.inputState).toEqual({
-      pending: { count: 2, kind: 'approval', since: 40 },
-      sequence: first.inputState.sequence,
-    });
-
-    const snapshotClient = connectClient(currentEndpoint);
-    const snapshot = await snapshotClient.authenticate({ sessionId: 'engine-session-1' });
-    expect(snapshot.payload.inputState).toEqual({ pending: { count: 1, kind: 'input', since: 50 } });
-    await snapshotClient.close().catch(() => {});
-
-    const opened = await send('sessions.open', { sessionId: 'engine-session-1' });
-    expect(opened.result.inputState).toEqual({ pending: { count: 1, kind: 'input', since: 50 } });
-
-    const pending = await send('sessions.pendingInput', {});
-    expect(pending.result.sessions).toEqual([
-      { sessionId: 'engine-session-1', directory: root, pending: { count: 1, kind: 'input', since: 50 } },
-    ]);
-    expect(Number.isSafeInteger(pending.result.sequence)).toBe(true);
-    expect(pending.result.streamEpoch).toBe(currentStreamEpoch);
-
-    // Engine deletion forgets pending-input state without a session.input.
-    const subscriber = connectClient(currentEndpoint);
-    await subscriber.authenticate();
-    const seen = subscriber.next((message) => message.kind === 'event' && message.event === 'session.input'
-      && message.payload?.sessionId === 'engine-session-1');
-    engine.host.publish('session.deleted', {}, 'engine-session-1', root);
-    await subscriber.next((message) => message.kind === 'event' && message.event === 'session.deleted'
-      && message.payload?.sessionId === 'engine-session-1');
-    const afterDelete = await send('sessions.pendingInput', {});
-    expect(afterDelete.result.sessions).toEqual([]);
-    await Promise.race([
-      seen.then(() => 'published'),
-      new Promise((resolve) => setTimeout(() => resolve('silent'), 100)),
-    ]).then((outcome) => expect(outcome).toBe('silent'));
-    await subscriber.close().catch(() => {});
-  });
-
-  it('validates Open requests and publishes nothing without a resident session', async () => {
-    await startDaemon({});
-    const health = await send('runtime.health');
-    expect(health.result.capabilities).toContain('openUrl.publish');
-    await expect(send('openUrl.publish', { url: 'file:///etc/passwd' })).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' });
-    const result = await send('openUrl.publish', { url: 'http://localhost:4000/review', sessionId: 'nobody' });
-    expect(result.result).toEqual({ published: false });
-  });
-
-  it('publishes archive changes to every subscriber', async () => {
-    const { root } = await startDaemon({});
-    const health = await send('runtime.health');
-    expect(health.result.capabilities).toContain('archive.publish');
-    await expect(send('archive.publish', { sessionId: '', archived: true })).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' });
-    await expect(send('archive.publish', { sessionId: 'a', archived: 'yes' })).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' });
-
-    const subscriber = connectClient(currentEndpoint);
-    await subscriber.authenticate();
-    const seen = subscriber.next((message) => message.kind === 'event' && message.event === 'session.archive');
-    const result = await send('archive.publish', { sessionId: 'archived-1', archived: true, directory: root });
-    expect(result.result).toEqual({ published: true });
-    const event = await seen;
-    expect(event.payload).toEqual({ sessionId: 'archived-1', directory: root, archived: true });
-    expect(Number.isSafeInteger(event.sequence)).toBe(true);
-    await subscriber.close().catch(() => {});
-  });
-
-  it('advertises sessions.pendingInput in runtime.health', async () => {
-    await startDaemon({});
-    const health = await send('runtime.health');
-    expect(health.result.capabilities).toContain('sessions.pendingInput');
-  });
-
-  it('redacts attachment paths on every engine output', async () => {
-    const leakedPath = '/tmp/pi-clipboard-7f7ec702-256a-4783-855c-df34e3ecedab.pdf';
-    const engine = new FakeEngine('fake');
-    engine.handlers['sessions.open'] = async (payload) => {
-      engine.handleCalls.push({ command: 'sessions.open', payload });
-      const session = engine.sessions.get(payload.sessionId);
-      return {
-        session: { ...session, title: `Opened ${leakedPath}` },
-        messages: [],
-        lastSequence: 0,
-        isStreaming: false,
-        lifecycle: 'idle',
-      };
+  it('reads attachments the way Pi does, and a prompt refused over one can be sent again', async () => {
+    const engine = createEngine();
+    const { pi, send } = await start(engine);
+    const prepared = [];
+    engine.handlers['sessions.prompt'] = async ({ attachments }) => {
+      prepared.push(await engine.host.prepareAttachments(attachments));
+      return { messageId: 'with-files' };
     };
-    const { root } = await startDaemon({ engines: [(host) => { engine.host = host; return engine; }] });
-    await send('sessions.create', { engine: 'fake' });
-    engine.sessions.get('engine-session-1').title = `Report ${leakedPath}`;
-
-    const listed = await send('sessions.list', { directory: root });
-    const engineRow = listed.result.sessions.find((item) => item.session.id === 'engine-session-1');
-    expect(JSON.stringify(engineRow)).not.toContain('pi-clipboard-');
-    expect(engineRow.session.title).toContain('[attachment]');
-
-    const opened = await send('sessions.open', { sessionId: 'engine-session-1' });
-    expect(JSON.stringify(opened.result)).not.toContain('pi-clipboard-');
-    expect(opened.result.session.title).toContain('[attachment]');
-
-    const subscriber = connectClient(currentEndpoint);
-    await subscriber.authenticate();
-    engine.host.publish('session.updated', { title: `echo ${leakedPath}` }, 'engine-session-1', root);
-    const event = await subscriber.next((message) => message.kind === 'event' && message.event === 'session.updated'
-      && message.payload?.sessionId === 'engine-session-1');
-    expect(JSON.stringify(event.payload)).not.toContain('pi-clipboard-');
-    await subscriber.close().catch(() => {});
-
-    const snapshotClient = connectClient(currentEndpoint);
-    engine.snapshot = () => ({ directory: root, engineNote: `note ${leakedPath}` });
-    const snapshot = await snapshotClient.authenticate({ sessionId: 'engine-session-1' });
-    expect(JSON.stringify(snapshot.payload)).not.toContain('pi-clipboard-');
-    await snapshotClient.close().catch(() => {});
-  });
-
-  it('lists engines with labels and sorted commands and advertises the capability', async () => {
-    const engine = new FakeEngine('fake');
-    engine.label = 'Fake Label';
-    await startDaemon({ engines: [() => engine] });
-    const listed = await send('engines.list');
-    expect(listed.result).toEqual({
-      engines: [{
-        id: 'fake',
-        label: 'Fake Label',
-        commands: ['sessions.create', 'sessions.followUp', 'sessions.messages', 'sessions.open', 'sessions.prompt', 'sessions.steer'],
-      }],
-    });
-    const health = await send('runtime.health');
-    expect(health.result.capabilities).toContain('engines.list');
-  });
-
-  it('returns an empty engine list with zero engines', async () => {
-    await startDaemon({});
-    const listed = await send('engines.list');
-    expect(listed.result).toEqual({ engines: [] });
-  });
-
-  it('rejects explicit creation for engines without a create handler and falls back for providers', async () => {
-    const engine = new FakeEngine('no-create');
-    delete engine.handlers['sessions.create'];
-    engine.ownsProvider = (providerId) => providerId === 'owned-provider';
-    await startDaemon({ engines: [() => engine] });
-    await expect(send('sessions.create', { engine: 'no-create' }))
-      .rejects.toMatchObject({ code: ENGINE_UNSUPPORTED_OPERATION });
-    const fallback = await send('sessions.create', { model: { providerId: 'owned-provider', modelId: 'm' } });
-    expect(fallback.result.session.engine).toBeUndefined();
-    expect(fallback.result.session.id).toBe('pi-session-1');
-  });
-
-  it('exposes Pi attachment preparation to engine prompt handlers', async () => {
-    const pngBytes = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x01, 0x02, 0x03]);
-    const textBytes = 'engine notes body';
-    const dir = await mkdtemp(join(tmpdir(), 'pichamber-engine-attachments-'));
-    roots.push(dir);
-    const pngPath = join(dir, 'photo.png');
-    const txtPath = join(dir, 'notes.txt');
-    await writeFile(pngPath, pngBytes);
-    await writeFile(txtPath, textBytes);
-    let host;
-    const engine = new FakeEngine('fake');
-    await startDaemon({ engines: [(candidate) => { host = candidate; engine.host = candidate; return engine; }] });
-    await send('sessions.create', { engine: 'fake' });
-    engine.handlers['sessions.prompt'] = async (payload) => {
-      engine.prepared = await host.prepareAttachments(payload.attachments);
-      return { messageId: 'engine-msg-attach' };
-    };
-    const response = await send('sessions.prompt', {
-      sessionId: 'engine-session-1',
+    const image = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x01, 0x02, 0x03]);
+    const [photo, notes] = [join(pi.root, 'photo.png'), join(pi.root, 'notes.txt')];
+    await writeFile(photo, image);
+    const prompt = {
       text: 'with files',
+      operationId: 'op-files',
       attachments: [
-        { id: 'a1', path: pngPath, name: 'photo.png', mime: 'image/png', size: pngBytes.length },
-        { id: 'a2', path: txtPath, name: 'notes.txt', mime: 'text/plain', size: Buffer.byteLength(textBytes) },
+        { id: 'a1', path: photo, name: 'photo.png', mime: 'image/png', size: image.length },
+        { id: 'a2', path: notes, name: 'notes.txt', mime: 'text/plain', size: 5 },
       ],
-    });
-    expect(response.result).toMatchObject({ accepted: true, messageId: 'engine-msg-attach' });
-    expect(engine.prepared.images).toHaveLength(1);
-    expect(engine.prepared.images[0]).toMatchObject({ type: 'image', mimeType: 'image/png' });
-    expect(Buffer.from(engine.prepared.images[0].data, 'base64').equals(pngBytes)).toBe(true);
-    expect(engine.prepared.text).toContain(`[Attachment notes.txt is available at ${txtPath}]`);
-    expect(engine.prepared.files).toEqual([
-      { mime: 'image/png', filename: 'photo.png' },
-      { mime: 'text/plain', filename: 'notes.txt' },
-    ]);
-  });
-
-  it('keeps an attachment-rejected operation id reusable for the engine retry', async () => {
-    const dir = await mkdtemp(join(tmpdir(), 'pichamber-engine-attachment-retry-'));
-    roots.push(dir);
-    const latePath = join(dir, 'late.txt');
-    let host;
-    const engine = new FakeEngine('fake');
-    await startDaemon({ engines: [(candidate) => { host = candidate; engine.host = candidate; return engine; }] });
-    await send('sessions.create', { engine: 'fake' });
-    engine.handlers['sessions.prompt'] = async (payload) => {
-      engine.promptExecutions = (engine.promptExecutions ?? 0) + 1;
-      engine.prepared = await host.prepareAttachments(payload.attachments);
-      return { messageId: 'engine-msg-retry' };
     };
-    const operationId = 'op-attach-retry';
-    const attachment = { id: 'a1', path: latePath, name: 'late.txt', mime: 'text/plain', size: 5 };
-    await expect(send('sessions.prompt', {
-      sessionId: 'engine-session-1',
-      text: 'needs file',
-      operationId,
-      attachments: [attachment],
-    })).rejects.toMatchObject({ code: 'ATTACHMENT_MISSING' });
-    const receipt = await send('sessions.sendReceipt', {
-      kind: 'prompt',
-      sessionId: 'engine-session-1',
-      operationId,
-    });
-    expect(receipt.result).toMatchObject({ status: 'unknown' });
-    await writeFile(latePath, 'hello');
-    const retry = await send('sessions.prompt', {
-      sessionId: 'engine-session-1',
-      text: 'needs file',
-      operationId,
-      attachments: [attachment],
-    });
-    expect(retry.result).toMatchObject({ accepted: true, messageId: 'engine-msg-retry' });
-    expect(retry.result.deduplicated).toBeUndefined();
-    expect(engine.promptExecutions).toBe(2);
+    await expect(send('sessions.prompt', prompt)).rejects.toMatchObject({ code: 'ATTACHMENT_MISSING' });
+    expect(await send('sessions.sendReceipt', { kind: 'prompt', operationId: 'op-files' })).toMatchObject({ status: 'unknown' });
+    await writeFile(notes, 'hello');
+    const sent = await send('sessions.prompt', prompt);
+    expect(sent).toMatchObject({ accepted: true, messageId: 'with-files' });
+    expect(sent).not.toHaveProperty('deduplicated');
+    expect(prepared).toMatchObject([{
+      images: [{ type: 'image', mimeType: 'image/png', data: image.toString('base64') }],
+      text: expect.stringContaining(`[Attachment notes.txt is available at ${notes}]`),
+      files: [{ mime: 'image/png', filename: 'photo.png' }, { mime: 'text/plain', filename: 'notes.txt' }],
+    }]);
   });
 
-  it('requires an absolute directory for engine events and snapshots', async () => {
-    const engine = new FakeEngine('fake');
-    const { root } = await startDaemon({ engines: [(host) => { engine.host = host; return engine; }] });
-    await send('sessions.create', { engine: 'fake' });
-
-    const subscriber = connectClient(currentEndpoint);
-    const snapshot = await subscriber.authenticate();
-    const baseSequence = snapshot.sequence;
-    expect(() => engine.host.publish('session.updated', { title: 'no dir' }, 'engine-session-1'))
-      .toThrow(expect.objectContaining({ code: 'INVALID_ARGUMENT' }));
-    expect(() => engine.host.publish('session.updated', { title: 'empty dir' }, 'engine-session-1', ''))
-      .toThrow(expect.objectContaining({ code: 'INVALID_ARGUMENT' }));
-    expect(() => engine.host.publish('session.updated', { title: 'relative dir' }, 'engine-session-1', 'relative/path'))
-      .toThrow(expect.objectContaining({ code: 'INVALID_ARGUMENT' }));
-    engine.host.publish('session.updated', { title: 'engine title' }, 'engine-session-1', root);
-    const event = await subscriber.next((message) => message.kind === 'event'
-      && message.event === 'session.updated' && message.payload?.sessionId === 'engine-session-1');
-    expect(event.sequence).toBe(baseSequence + 1);
-    expect(event.payload).toMatchObject({ sessionId: 'engine-session-1', directory: root, title: 'engine title' });
-    await subscriber.close().catch(() => {});
-
-    engine.snapshot = () => ({ engineNote: 'no directory' });
-    const probe = connectClient(currentEndpoint);
-    await new Promise((resolve, reject) => {
-      probe.socket.once('connect', resolve);
-      probe.socket.once('error', reject);
-    });
-    probe.socket.write(`${JSON.stringify({ kind: 'authenticate', credential, sessionId: 'engine-session-1' })}\n`);
-    await probe.next((message) => message.kind === 'authenticated');
-    const raced = await Promise.race([
-      probe.next((message) => message.kind === 'event' && message.event === 'session.snapshot'
-        && message.payload?.sessionId === 'engine-session-1').then((message) => message),
-      new Promise((resolve) => setTimeout(() => resolve('no-snapshot'), 300)),
-    ]);
-    expect(raced).toBe('no-snapshot');
-    await probe.close().catch(() => {});
-  });
-
-  it('disposes every engine on stop even when one dispose throws', async () => {
-    const first = new FakeEngine('first');
-    const failing = new FakeEngine('failing');
-    failing.dispose = async () => {
-      failing.disposed = true;
-      throw Object.assign(new Error('cannot stop'), { code: 'DISPOSE_BROKEN' });
-    };
-    const { daemon } = await startDaemon({ engines: [() => first, () => failing] });
+  it('are all disposed on stop, even after one fails to', async () => {
+    const failing = createEngine('failing', { dispose: async () => { throw new Error('cannot stop'); } });
+    const last = createEngine('last');
+    const { daemon } = await start(failing, last);
     await daemon.stop();
-    expect(first.disposed).toBe(true);
-    expect(failing.disposed).toBe(true);
-    daemons.splice(daemons.indexOf(daemon), 1);
+    expect(last.disposed).toBe(true);
+  });
+});
+
+describe('engine events', () => {
+  it('share one sequence and replay with Pi\'s', async () => {
+    const { pi, daemon, publish, streamEpoch } = await start(createEngine());
+    const events = await daemon.watch();
+    await daemon.request('sessions.rename', { sessionId: await daemon.create({ cwd: pi.project }), title: 'pi title' });
+    publish('session.updated', { title: 'engine title' });
+    const byTitle = (title) => events.next('session.updated', (payload) => payload.title === title);
+    const [ofPi, ofEngine] = [await byTitle('pi title'), await byTitle('engine title')];
+    expect(ofEngine.sequence).toBe(ofPi.sequence + 1);
+    expect([ofPi.streamEpoch, ofEngine.streamEpoch]).toEqual([streamEpoch, streamEpoch]);
+    const resumed = await daemon.watch({ fromSequence: ofPi.sequence, streamEpoch });
+    await resumed.next('session.updated');
+    expect(resumed.frames[0]).toEqual(ofEngine);
+  });
+
+  it('are stamped with the session and folder the engine named, not with its payload', async () => {
+    const { pi, daemon, publish } = await start(createEngine());
+    const events = await daemon.watch();
+    publish('session.updated', { sessionId: 'spoofed', directory: '/spoofed', title: 't' });
+    expect((await events.next('session.updated')).payload).toEqual({ sessionId: 'fake-session-1', directory: pi.project, title: 't' });
+  });
+
+  it.each([
+    ['the daemon\'s own snapshot event', ['session.snapshot', {}]],
+    ['no event name', ['', {}]],
+    ['no session', ['session.updated', {}, '']],
+    ['no folder', ['session.updated', {}, 'fake-session-1', '']],
+    ['a relative folder', ['session.updated', {}, 'fake-session-1', 'relative/path']],
+    ['a malformed input count', ['session.input', { pending: { count: 'many' } }]],
+    ['no input state', ['session.input', {}]],
+  ])('are refused with %s, and use no sequence number', async (_name, args) => {
+    const { daemon, publish } = await start(createEngine());
+    const { frames } = await daemon.watch();
+    expect(() => publish(...args)).toThrow(expect.objectContaining({ code: 'INVALID_ARGUMENT' }));
+    publish('session.updated', { title: 'fine' });
+    await vi.waitFor(() => expect(frames).toHaveLength(2));
+    expect(frames[1].sequence).toBe(frames[0].sequence + 1);
+  });
+
+  it('carry notices live only', async () => {
+    const { daemon, publish, send } = await start(createEngine());
+    const events = await daemon.watch();
+    publish('extension.notify', { message: 'engine did a thing', level: 'weird' });
+    const { payload } = await events.next('extension.notify');
+    expect(payload).toMatchObject({ message: 'engine did a thing', level: 'info', id: expect.stringMatching(/^notice-fake-session-1-[0-9a-f-]{36}$/), createdAt: expect.any(Number) });
+    expect((await daemon.watch({ sessionId: 'fake-session-1' })).snapshot).not.toHaveProperty('extensionNotices');
+    expect(await send('sessions.open')).not.toHaveProperty('extensionNotices');
+  });
+
+  it('leave a session waiting on the user in every view, until it is deleted', async () => {
+    const engine = createEngine();
+    const { pi, daemon, create, publish, send } = await start(engine);
+    await create({ engine: 'fake' });
+    const own = { count: 2, kind: 'approval', since: 40 };
+    const { listSessions } = engine;
+    // The second session's row reports its own state; the first has only its event.
+    engine.listSessions = async () => (await listSessions()).map((row, index) => (index ? { ...row, inputState: { pending: own } } : row));
+    const events = await daemon.watch();
+    publish('session.input', { pending: { count: 1, kind: 'exotic', since: 50, extra: true } });
+    const pending = { count: 1, kind: 'input', since: 50 };
+    expect((await events.next('session.input')).payload).toMatchObject({ sessionId: 'fake-session-1', directory: pi.project, pending });
+
+    const [, first, second] = (await daemon.request('sessions.list', { directory: pi.project })).sessions;
+    expect(first.inputState).toEqual({ pending, sequence: expect.any(Number) });
+    expect(second.inputState).toEqual({ pending: own, sequence: first.inputState.sequence });
+    expect((await send('sessions.open')).inputState).toEqual({ pending });
+    expect((await daemon.watch({ sessionId: 'fake-session-1' })).snapshot.inputState).toEqual({ pending });
+    expect((await daemon.request('sessions.pendingInput')).sessions).toEqual([{ sessionId: 'fake-session-1', directory: pi.project, pending }]);
+
+    publish('session.deleted', {});
+    await events.caughtUp();
+    expect((await daemon.request('sessions.pendingInput')).sessions).toEqual([]);
+    // The deletion says it all; a cleared input would bring the session back.
+    expect(events.all('session.input')).toHaveLength(1);
+  });
+
+  it('start with a snapshot of the engine\'s, in the daemon\'s numbering', async () => {
+    const engine = createEngine();
+    const { daemon, publish, streamEpoch } = await start(engine);
+    const [snapshot] = (await daemon.watch({ sessionId: 'fake-session-1' })).frames;
+    expect(snapshot).toMatchObject({ streamEpoch, payload: { sessionId: 'fake-session-1', engineNote: 'from-snapshot', lastSequence: snapshot.sequence } });
+
+    // Without a folder it cannot be placed, so none is sent.
+    engine.snapshot = () => ({ engineNote: 'no directory' });
+    const received = [];
+    const close = subscribeSessionDaemon({ endpoint: daemon.endpoint, credential, sessionId: 'fake-session-1', onEvent: (frame) => received.push(frame.event) });
+    await vi.waitFor(() => {
+      publish('session.updated', { title: 'later' });
+      expect(received.length).toBeGreaterThan(0);
+    });
+    close();
+    expect(received).not.toContain('session.snapshot');
+  });
+
+  it('and every other engine output hide attachment paths', async () => {
+    const engine = createEngine();
+    const { pi, daemon, publish, send } = await start(engine);
+    engine.sessions.get('fake-session-1').title = `Report ${ATTACHMENT}`;
+    engine.snapshot = () => ({ directory: pi.project, engineNote: `note ${ATTACHMENT}` });
+    const events = await daemon.watch();
+    publish('session.updated', { title: `echo ${ATTACHMENT}` });
+    expect((await events.next('session.updated')).payload.title).toBe('echo [attachment]');
+    expect((await daemon.request('sessions.list', { directory: pi.project })).sessions[1].session.title).toBe('Report [attachment]');
+    expect((await send('sessions.open')).session.title).toBe('Report [attachment]');
+    expect((await daemon.watch({ sessionId: 'fake-session-1' })).snapshot.engineNote).toBe('note [attachment]');
+  });
+});
+
+describe('events the server publishes', () => {
+  it('tells every client about an archived session', async () => {
+    const { pi, daemon } = await start();
+    const events = await daemon.watch();
+    const archived = { sessionId: 'archived-1', archived: true, directory: pi.project };
+    expect(await daemon.request('archive.publish', archived)).toEqual({ published: true });
+    expect(await events.next('session.archive')).toMatchObject({ payload: archived, sequence: expect.any(Number) });
+    for (const bad of [{ sessionId: '' }, { archived: 'yes' }]) {
+      await expect(daemon.request('archive.publish', { ...archived, ...bad })).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' });
+    }
+    expect((await daemon.request('runtime.health')).capabilities).toEqual(expect.arrayContaining(['archive.publish', 'openUrl.publish']));
+  });
+
+  it('checks an Open request, and publishes none without a resident session', async () => {
+    const { daemon } = await start();
+    await expect(daemon.request('openUrl.publish', { url: 'file:///etc/passwd' })).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' });
+    expect(await daemon.request('openUrl.publish', { url: 'http://localhost:4000/review', sessionId: 'nobody' })).toEqual({ published: false });
   });
 });
