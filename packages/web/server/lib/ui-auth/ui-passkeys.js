@@ -3,15 +3,13 @@ import fs from 'fs';
 import path from 'path';
 
 import { writeFileAtomicSync } from '../fs/atomic-write.js';
-import { resolvePiChamberDataDir, resolvePiChamberDataPath } from '../pichamber-data-dir.js';
+import { resolvePiChamberDataPath } from '../pichamber-data-dir.js';
 import { loadWebAuthnLibrary } from './webauthn-library.js';
 
 const DEFAULT_STORE_VERSION = 1;
 const DEFAULT_CHALLENGE_TTL_MS = 5 * 60 * 1000;
 const DEFAULT_RP_NAME = 'PiChamber';
 
-const PICHAMBER_DATA_DIR = resolvePiChamberDataDir();
-const PASSKEY_STORE_FILE = resolvePiChamberDataPath('ui-passkeys.json');
 
 const createUserId = () => crypto.randomBytes(32).toString('base64url');
 
@@ -109,7 +107,7 @@ const parseStoredPasskey = (record) => {
 export const createUiPasskeys = ({
   passwordBinding,
   getPublicUrl = () => null,
-  storeFile = PASSKEY_STORE_FILE,
+  storeFile = resolvePiChamberDataPath('ui-passkeys.json'),
   rpName = DEFAULT_RP_NAME,
   challengeTtlMs = DEFAULT_CHALLENGE_TTL_MS,
   loadLibrary = loadWebAuthnLibrary,

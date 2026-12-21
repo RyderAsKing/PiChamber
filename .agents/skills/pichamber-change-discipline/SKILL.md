@@ -111,6 +111,7 @@ Each behavior is proven once, by the smallest test that would fail if it broke.
 - Variants are table rows (`it.each`): settings, error codes, platforms, malformed inputs.
 - Give each external system one stateful fake per test file, or a plain shared module when several files need it. The fake behaves like the real system; a case states only its situation and checks the result. `packages/web/server/lib/tailscale/tailscale.test.js` is the example.
 - Assert what is left behind: state, response, files, commands that changed something. Prefer observable contracts, failure handling, rollback, and operation counts.
+- Never touch the real machine's PiChamber or Pi data. Web tests get a throwaway `PICHAMBER_DATA_DIR` from `packages/web/test/data-dir-setup.ts`; elsewhere, set the data folder and `HOME` to temporary ones before importing the module, since some modules read them on load.
 - Leave to other tools: types to type-check, class names and copy to screenshots, source text to review. When a feature is removed, its tests go with it; stored data that still needs converting keeps one migration case.
 - A test file longer than its source is a prompt to rework it before adding to it.
 - Before deleting or rewriting tests, run `bun run test:gaps <source files> <test files>` on the old and new versions. The new version must catch every break that matters from the old one. A case listed as catching nothing extra is a candidate to read, since races and security rules are hard to break with one-line changes.

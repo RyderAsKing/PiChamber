@@ -1,5 +1,6 @@
+import os from 'os';
 import path from 'path';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import {
   DEFAULT_CONFIG_DIR_NAME,
@@ -50,13 +51,10 @@ describe('resolvePiChamberDataDir', () => {
     expect(resolved.endsWith('.config/pichamber')).toBe(true);
   });
 
-  it('uses the production defaults when called without dependencies', () => {
-    const expectedDefault = path.join(process.cwd() === '/' ? '/' : '', '.config', 'pichamber');
-    // Sanity check: importing and using no-arg form shouldn't crash and must
-    // resolve under <homedir>/.config/pichamber.
-    const resolved = resolvePiChamberDataDir();
-    expect(resolved.endsWith(`${path.sep}.config${path.sep}pichamber`)).toBe(true);
-    expect(expectedDefault === '' || typeof expectedDefault === 'string').toBe(true);
+  it('reads the real environment and home folder when called without dependencies', () => {
+    vi.stubEnv('PICHAMBER_DATA_DIR', undefined);
+    expect(resolvePiChamberDataDir()).toBe(path.join(os.homedir(), '.config', 'pichamber'));
+    vi.unstubAllEnvs();
   });
 });
 
