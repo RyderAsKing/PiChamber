@@ -3,6 +3,7 @@
 // Dependency-free: drives Chrome/Chromium over the DevTools protocol, like
 // scripts/profile-browser.mjs. See "Screenshots" in CLAUDE.md for setup.
 import { execFileSync, spawn } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { existsSync, readdirSync } from 'node:fs';
 import { appendFile, mkdir, rm, utimes, writeFile, mkdtemp } from 'node:fs/promises';
 import { createServer as createHttpServer, request as httpRequest } from 'node:http';
@@ -38,7 +39,8 @@ Environment:
              if it cannot start, that page fails and the others still capture
   DEMO_NPM_PORT   Port of the demo npm registry the marketplace pages read (default: 4778); start the
              dev server with PICHAMBER_NPM_REGISTRY_URL and PICHAMBER_NPM_DOWNLOADS_URL set to
-             http://127.0.0.1:<port> and PICHAMBER_FEATURED_URL=off
+             http://127.0.0.1:<port> and PICHAMBER_FEATURED_URL=off; the settings-dictation pages
+             also need PICHAMBER_SPEECH_MODELS_URL=http://127.0.0.1:<port>, which refuses model files
 
 Pages: ${'%PAGES%'}`;
 
@@ -128,6 +130,14 @@ const serveDemoNpm = (req, res) => {
   if (downloads) {
     const pkg = DEMO_NPM_PACKAGES.find((entry) => entry.name === decodeURIComponent(downloads[1]));
     return pkg ? send(200, { downloads: pkg.downloads, package: pkg.name }) : send(404, { error: 'not found' });
+  }
+  // The same server stands in for the speech-model host
+  // (PICHAMBER_SPEECH_MODELS_URL) and refuses every model file, so a dictation
+  // download fails with the host's answer.
+  if (/^\/[^/]+\/[^/]+\/resolve\//.test(url.pathname)) {
+    res.writeHead(503, { 'content-type': 'text/plain' });
+    res.end('demo model host is unavailable');
+    return undefined;
   }
   const latest = url.pathname.match(/^\/(.+)\/latest$/);
   if (latest) {
@@ -472,6 +482,28 @@ const addFolderSettled = (plan, done) => `(() => {
     return false;
   }
   return ${done};
+})()`;
+
+// Presses Download once on the Parakeet v3 row, then waits for Retry: the
+// download failed (the demo model host refuses it, and before #344 GitHub's
+// re-uploaded archive did not match its pin).
+const DICTATION_DOWNLOAD_FAILED = `(() => {
+  const section = document.querySelector('[data-settings-item="dictation.models"]');
+  if (!section) return false;
+  // A card per model; builds before the cards drew a row per model.
+  const row = section.querySelector('[data-stt-model="parakeet-tdt-0.6b-v3-int8"]')
+    ?? [...section.querySelectorAll('span')].find((el) => el.textContent.trim() === 'NVIDIA Parakeet TDT v3, multilingual')?.closest('.min-h-10');
+  if (!row) return false;
+  const action = [...row.querySelectorAll('button')].find((el) => ['Download', 'Retry'].includes(el.textContent.trim()));
+  if (action?.textContent.trim() === 'Retry' && !action.disabled) {
+    section.scrollIntoView({ block: 'start' });
+    return true;
+  }
+  if (action?.textContent.trim() === 'Download' && !window.__dictationDownloadAsked) {
+    window.__dictationDownloadAsked = true;
+    action.click();
+  }
+  return false;
 })()`;
 
 const PAGES = {
@@ -981,6 +1013,36 @@ const PAGES = {
     readyText: ['Appearance'],
     viewports: ['desktop'],
   },
+  'settings-dictation': {
+    // Dictation at Local models: the seed's Parakeet v2 install from an
+    // earlier release, and a Parakeet v3 download the demo model host
+    // refuses, with its error under the model and Retry.
+    path: '/?settings=dictation',
+    readyText: ['Local models'],
+    viewports: ['desktop'],
+    demoNpm: true,
+    settledScript: DICTATION_DOWNLOAD_FAILED,
+  },
+  'settings-dictation-mobile': {
+    // The same on a phone, from the main menu's Settings, since a phone has
+    // no settings link to open.
+    path: '/',
+    readyText: [],
+    viewports: ['mobile'],
+    demoNpm: true,
+    settledScript: `(() => {
+      if (!document.querySelector('[data-settings-item="dictation.models"]')) {
+        const press = (label, flag) => {
+          const el = [...document.querySelectorAll('button, a, [role="menuitem"]')].find((node) => node.textContent.trim() === label || node.getAttribute('aria-label') === label);
+          if (el && !window[flag]) { window[flag] = true; el.click(); }
+          return Boolean(el);
+        };
+        if (!press('Dictation', '__dictationOpened') && !press('Settings', '__settingsOpened')) press('Open menu', '__menuOpened');
+        return false;
+      }
+      return ${DICTATION_DOWNLOAD_FAILED};
+    })()`,
+  },
   'settings-snippets': {
     // The snippet cards, and the header's search, copy-path, and refresh actions.
     path: '/?settings=snippets',
@@ -1133,6 +1195,19 @@ const PAGES = {
       if (!icon) return null;
       const box = icon.getBoundingClientRect();
       return { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+    })()`,
+  },
+  'settings-auto-titles': {
+    // Sessions settings at the automatic title switch, with the pointer on its
+    // info icon so the explanation of what the small model does shows.
+    path: '/?settings=sessions',
+    readyText: ['Generate session titles'],
+    viewports: ['desktop'],
+    settledScript: `(() => {
+      const row = document.querySelector('[data-settings-item="sessions.auto-generate-titles"]');
+      if (!row) return false;
+      row.closest('section')?.scrollIntoView({ block: 'start' });
+      return true;
     })()`,
   },
   'settings-sidebar-view': {
@@ -2850,6 +2925,27 @@ const writeMathSession = async (home, repo) => {
   ]);
 };
 
+// A Parakeet v2 install from the .tar.bz2 archives PiChamber downloaded
+// before #344: a version 1 manifest whose file hashes are not the current
+// pins, so Settings lists it as installed from an older release. The files are
+// stand-ins of the recorded sizes; nothing loads them.
+const writeDictationModels = async (data) => {
+  const dir = join(data, 'speech-models', 'sherpa-onnx-nemo-parakeet-tdt-0.6b-v2-int8');
+  await mkdir(dir, { recursive: true });
+  const files = [];
+  for (const name of ['encoder.int8.onnx', 'decoder.int8.onnx', 'joiner.int8.onnx', 'tokens.txt']) {
+    const content = Buffer.from(`older ${name}\n`);
+    await writeFile(join(dir, name), content);
+    files.push({ path: name, size: content.length, sha256: createHash('sha256').update(content).digest('hex') });
+  }
+  await writeFile(join(dir, '.pichamber-stt-model.json'), `${JSON.stringify({
+    version: 1,
+    modelId: 'parakeet-tdt-0.6b-v2-int8',
+    archiveSha256: '157c157bc51155e03e37d2466522a3a737dd9c72bb25f36eb18912964161e1ad',
+    files,
+  }, null, 2)}\n`);
+};
+
 const writeTranscriptReadSessions = async (home, repo) => {
   const reply = (text) => ({
     role: 'assistant',
@@ -2990,6 +3086,7 @@ const seed = async (dir) => {
   await writeFileLinkSession(home, repo);
   await writeMathSession(home, repo);
   await writeTranscriptReadSessions(home, repo);
+  await writeDictationModels(data);
   await writeShelfSessions(home, data, (name) => (name === 'repo' ? repo : join(folders, name)));
   // Folders for the Add folder dialog to list; home holds nothing else visible.
   for (const name of ['api-gateway', 'design-notes', 'sandbox']) {
@@ -2997,7 +3094,8 @@ const seed = async (dir) => {
   }
   console.log(`Seeded ${repo}\nStart the dev server with HOME=${home} PICHAMBER_DATA_DIR=${data}`
     + `\nFor the marketplace pages add PICHAMBER_NPM_REGISTRY_URL=http://127.0.0.1:${DEMO_NPM_PORT}`
-    + ` PICHAMBER_NPM_DOWNLOADS_URL=http://127.0.0.1:${DEMO_NPM_PORT} PICHAMBER_FEATURED_URL=off`);
+    + ` PICHAMBER_NPM_DOWNLOADS_URL=http://127.0.0.1:${DEMO_NPM_PORT} PICHAMBER_FEATURED_URL=off`
+    + ` PICHAMBER_SPEECH_MODELS_URL=http://127.0.0.1:${DEMO_NPM_PORT}`);
 };
 
 const main = async () => {

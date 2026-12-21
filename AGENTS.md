@@ -180,6 +180,13 @@ desktop only); `settings-appearance` (a dense settings page, desktop only);
 address, desktop only);
 `settings-snippets` (the seeded snippet cards and the header's search,
 copy file path, and refresh actions, desktop only);
+`settings-dictation` (Dictation at Local models, a card per model with its
+vendor's logo: the seed's Parakeet v2 install from an earlier release, marked
+Older release with Update, and a Parakeet v3 download the demo model host
+refuses, with Retry and its error under the cards; start the dev server with
+`PICHAMBER_SPEECH_MODELS_URL=http://127.0.0.1:4778` so the download reaches
+that host, desktop only); `settings-dictation-mobile` (the same on a phone,
+from the main menu's Settings, mobile only);
 `remote-access` (Remote access at Ways to connect; with
 `PICHAMBER_PUBLIC_URL` set on the dev server a Public address row leads it,
 desktop only, since a phone-size web page has no Remote access page);
@@ -193,7 +200,9 @@ desktop only); `command-palette` (opened with Ctrl+P, desktop only);
 session with a select() dialog whose title packs a whole permission request;
 the dialog stays open, so later captures reuse it instead of sending again);
 `settings-extension-interface` (Sessions settings at Extension interface,
-with its info text showing, desktop only); `extension-surface` (the demo
+with its info text showing, desktop only); `settings-auto-titles` (Sessions
+settings at the Generate session titles switch, desktop only);
+`extension-surface` (the demo
 extension answers `!git push` with a ctx.ui.custom() permission prompt in the
 composer's place on a terminal screen in Pi's theme colours, focus on it; on
 mobile with its key bar); `extension-surface-unfocused`

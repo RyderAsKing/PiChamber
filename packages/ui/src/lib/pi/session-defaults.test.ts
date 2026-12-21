@@ -27,12 +27,10 @@ describe('session-defaults', () => {
       defaultModel: 'openai/gpt-5',
       smallModelUseDefault: false,
       smallModelOverride: 'openai/gpt-4.1-mini',
-      walkthroughModelOverride: 'anthropic/claude-sonnet',
     });
     expect(patch).toEqual({
       defaultModel: { providerId: 'openai', modelId: 'gpt-5' },
       smallModel: { providerId: 'openai', modelId: 'gpt-4.1-mini' },
-      walkthroughModel: { providerId: 'anthropic', modelId: 'claude-sonnet' },
     });
     expect(hasLegacyUiModelDefaultsPatch(patch)).toBe(true);
   });
@@ -49,12 +47,10 @@ describe('session-defaults', () => {
       defaultModel: 'openai/gpt-5',
       smallModelUseDefault: false,
       smallModelOverride: 'openai/mini',
-      walkthroughModelOverride: 'anthropic/sonnet',
     }, {
       defaultModel: { providerId: 'google', modelId: 'gemini' },
     })).toEqual({
       smallModel: { providerId: 'openai', modelId: 'mini' },
-      walkthroughModel: { providerId: 'anthropic', modelId: 'sonnet' },
     });
   });
 });

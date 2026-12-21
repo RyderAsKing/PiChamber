@@ -48,6 +48,7 @@ import {
   applyPendingInputListToCatalog,
   applyPendingInputObservation,
   applyTitleChange,
+  applyTitleGenerating,
   initialCatalog,
   liveSessionRecordToUiSession,
   markDirectoryFailed,
@@ -4920,6 +4921,11 @@ export class PiSessionStore {
         }
       }
       if (event.name === 'session.snapshot') {
+        // A snapshot is the reconnect baseline. Title generation is reported
+        // only as events, so a client that missed the end while detached
+        // clears the flag here rather than spinning on a stale true; the
+        // generated title still arrives on its own `session.updated`.
+        catalog = applyTitleGenerating(catalog, event.sessionId, false);
         // Snapshots carry the session's current `inputState`, ordered by the
         // snapshot frame's sequence like every other event observation.
         // Absent means unknown (older daemon) and keeps the current value.
@@ -4955,6 +4961,15 @@ export class PiSessionStore {
             const derived = deriveSessionTitle(existing.preview ?? '');
             catalog = applyTitleChange(catalog, event.sessionId, derived, existing.updatedAt);
           }
+        }
+      }
+      if (event.name === 'session.title') {
+        // The daemon is writing this session's title right now, or it has
+        // finished. A client that missed the end (its replay window expired
+        // mid-generation) is cleared by the next snapshot baseline instead of
+        // spinning forever.
+        if (event.payload.generating === true || event.payload.generating === false) {
+          catalog = applyTitleGenerating(catalog, event.sessionId, event.payload.generating);
         }
       }
       if (event.name === 'assistant.message.start' && event.payload.role === 'user') {

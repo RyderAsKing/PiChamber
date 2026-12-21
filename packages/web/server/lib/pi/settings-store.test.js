@@ -6,6 +6,16 @@ import { describe, expect, it } from 'vitest';
 import { createPiSettingsStore } from './settings-store.js';
 
 describe('Pi settings sidecar', () => {
+  it('ignores the removed walkthroughModel key sent by older clients, and drops it from stored files', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'pichamber-pi-settings-'));
+    const file = join(root, 'pi', 'settings.json');
+    await mkdir(join(root, 'pi'), { recursive: true });
+    await writeFile(file, JSON.stringify({ version: 1, walkthroughModel: { providerId: 'p', modelId: 'm' } }));
+    const store = createPiSettingsStore({ file });
+    await expect(store.read()).resolves.toEqual({ version: 1 });
+    await expect(store.update({ walkthroughModel: { providerId: 'p', modelId: 'm' } })).resolves.toEqual({ version: 1 });
+  });
+
   it('round-trips PiChamber defaults without mixing them into Pi settings', async () => {
     const root = await mkdtemp(join(tmpdir(), 'pichamber-pi-settings-'));
     const piSettings = join(root, 'agent-settings.json');
@@ -23,8 +33,8 @@ describe('Pi settings sidecar', () => {
       defaultModel: { providerId: 'provider', modelId: 'model' },
       defaultThinkingByModel: { 'provider/model': 'high' },
       smallModel: { providerId: 'provider', modelId: 'small' },
-      walkthroughModel: { providerId: 'provider', modelId: 'review' },
     });
+    await expect(store.read()).resolves.not.toHaveProperty('walkthroughModel');
     await expect(store.read()).resolves.toMatchObject({ defaultThinkingByModel: { 'provider/model': 'high' } });
     await expect(store.read()).resolves.not.toHaveProperty('defaultThinking');
     await expect(readFile(piSettings, 'utf8')).resolves.toBe(JSON.stringify({ defaultProvider: 'pi-owned' }));
@@ -141,6 +151,19 @@ describe('Pi settings sidecar', () => {
     await expect(store.update({ extensionUi: 'tui' })).rejects.toMatchObject({ code: 'PI_SETTINGS_INVALID' });
     await expect(store.read()).resolves.toEqual({ version: 1, defaultRetryLimit: 4, extensionUi: 'dialogs' });
     await expect(store.update({ extensionUi: null })).resolves.toEqual({ version: 1, defaultRetryLimit: 4 });
+  });
+
+  it('round-trips the automatic title switch, rejects non-booleans, and clears with null', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'pichamber-pi-settings-'));
+    const file = join(root, 'pi', 'settings.json');
+    const store = createPiSettingsStore({ file });
+    await expect(store.read()).resolves.toEqual({ version: 1 });
+    await expect(store.update({ autoGenerateTitles: true })).resolves.toEqual({ version: 1, autoGenerateTitles: true });
+    await expect(store.update({ defaultRetryLimit: 4 })).resolves.toEqual({ version: 1, defaultRetryLimit: 4, autoGenerateTitles: true });
+    await expect(store.update({ autoGenerateTitles: 'yes' })).rejects.toMatchObject({ code: 'PI_SETTINGS_INVALID' });
+    await expect(store.read()).resolves.toEqual({ version: 1, defaultRetryLimit: 4, autoGenerateTitles: true });
+    await expect(store.update({ autoGenerateTitles: false })).resolves.toEqual({ version: 1, defaultRetryLimit: 4, autoGenerateTitles: false });
+    await expect(store.update({ autoGenerateTitles: null })).resolves.toEqual({ version: 1, defaultRetryLimit: 4 });
   });
 
   it('preserves explicit per-run retry over stored default', async () => {
