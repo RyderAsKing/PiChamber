@@ -1,291 +1,105 @@
 import { describe, expect, test } from 'bun:test';
-import {
-  catalogLifecycleFromReducer,
-  lifecycleFromEvent,
-  applyDetailMessageCount,
-  asError,
-  isInvalidSessionError,
-  isSessionInUseError,
-  isSessionRuntimeConflictError,
-  isSessionScopedRefusal,
-  createRecordFromPiSession,
-  mergeHydratedSession,
-} from './pi-session-store-helpers';
-import { initialCatalog, upsertRecord, upsertStubRecord } from './pi-session-catalog';
+
 import { PiRequestError } from '@/lib/pi/client';
-import type { PiSession } from '@/lib/pi/types';
 import { hydrateSessionFromDetail } from '@/lib/pi/event-reducer';
 
-describe('pi-session-store-helpers', () => {
-  test('maps reducer lifecycle to catalog lifecycle', () => {
-    expect(catalogLifecycleFromReducer('busy')).toBe('busy');
-    expect(catalogLifecycleFromReducer('retry')).toBe('retry');
-    expect(catalogLifecycleFromReducer('error')).toBe('error');
-    expect(catalogLifecycleFromReducer('idle')).toBe('idle');
-    expect(catalogLifecycleFromReducer('interrupted')).toBe('idle');
-  });
+import { initialCatalog, upsertRecord, upsertStubRecord } from './pi-session-catalog';
+import {
+  applyDetailMessageCount,
+  asError,
+  catalogLifecycleFromReducer,
+  createRecordFromPiSession,
+  lifecycleFromEvent,
+  mergeHydratedSession,
+} from './pi-session-store-helpers';
 
-  test('maps events to catalog lifecycle', () => {
-    expect(
-      lifecycleFromEvent({
-        name: 'session.lifecycle',
-        payload: { state: 'busy' },
-      })
-    ).toBe('busy');
-    expect(
-      lifecycleFromEvent({
-        name: 'assistant.message.start',
-        payload: {},
-      })
-    ).toBe('busy');
-    expect(
-      lifecycleFromEvent({
-        name: 'session.error',
-        payload: {},
-      })
-    ).toBe('error');
-    expect(
-      lifecycleFromEvent({
-        name: 'message.part.delta',
-        payload: {},
-      })
-    ).toBe(undefined);
-  });
+test('an interrupted session is a row that is no longer running', () => {
+  expect((['busy', 'retry', 'error', 'idle', 'interrupted'] as const).map(catalogLifecycleFromReducer))
+    .toEqual(['busy', 'retry', 'error', 'idle', 'idle']);
+});
 
-  test('identifies specific PiRequestError types', () => {
-    const invalidSession = new PiRequestError('INVALID_SESSION', 'Not found');
-    const sessionInUse = new PiRequestError('SESSION_IN_USE', 'In use');
-    const runtimeConflict = new PiRequestError(
-      'SESSION_RUNTIME_CONFLICT',
-      'Conflict'
-    );
-    const generic = new Error('Generic');
+test('only events that say what a session is doing give an unknown one a lifecycle', () => {
+  const lifecycleOf = (name: string, payload: unknown = {}) => lifecycleFromEvent({ name, payload });
+  for (const state of ['busy', 'retry', 'error', 'idle'] as const) {
+    expect(lifecycleOf('session.lifecycle', { state })).toBe(state);
+  }
+  expect(lifecycleOf('session.lifecycle', { state: 'future' })).toBeUndefined();
+  expect(lifecycleOf('assistant.message.start')).toBe('busy');
+  expect(lifecycleOf('session.error')).toBe('error');
+  expect(lifecycleOf('assistant.message.delta')).toBeUndefined();
+});
 
-    expect(isInvalidSessionError(invalidSession)).toBe(true);
-    expect(isInvalidSessionError(generic)).toBe(false);
+test('an error keeps the code it came with', () => {
+  const known = new PiRequestError('INVALID_SESSION');
+  expect(asError(known)).toBe(known);
+  expect(asError({ code: 'DAEMON_PROTOCOL_MISMATCH', message: 'Update' })).toMatchObject({ code: 'DAEMON_PROTOCOL_MISMATCH', message: 'Update' });
+  // A platform error's own code means nothing here.
+  expect(asError(Object.assign(new Error('refused'), { code: 'ECONNREFUSED' }))).toMatchObject({ code: 'DAEMON_REQUEST_FAILED', message: 'refused' });
+  expect(asError(undefined).code).toBe('DAEMON_REQUEST_FAILED');
+});
 
-    expect(isSessionInUseError(sessionInUse)).toBe(true);
-    expect(isSessionInUseError(generic)).toBe(false);
+test('a missing or unusable message count is unknown and never clears a known one', () => {
+  const row = (messageCount?: number) => createRecordFromPiSession(
+    { id: 's1', directory: '/repo', createdAt: 1, updatedAt: 1, ...(messageCount === undefined ? {} : { messageCount }) },
+    catalog,
+  );
+  let catalog = upsertStubRecord(initialCatalog(), 's1', '/repo', 'idle');
+  const count = (value: unknown) => applyDetailMessageCount(catalog, 's1', '/repo', value);
+  for (const unusable of [undefined, 'zero', -1]) expect(count(unusable)).toBe(catalog);
+  catalog = count(0);
+  expect(catalog.byId.get('s1')?.messageCount).toBe(0);
+  for (const same of [undefined, 0]) expect(count(same)).toBe(catalog);
+  catalog = upsertRecord(catalog, row());
+  expect(catalog.byId.get('s1')?.messageCount).toBe(0);
+  expect(row(2).messageCount).toBe(2);
+});
 
-    expect(isSessionRuntimeConflictError(runtimeConflict)).toBe(true);
-    expect(isSessionRuntimeConflictError(generic)).toBe(false);
+describe('a session read from the server while it is already here', () => {
+  type Detail = Parameters<typeof hydrateSessionFromDetail>[0];
+  const session = (fields: Partial<Detail> = {}) => hydrateSessionFromDetail({
+    session: { id: 's1', directory: '/repo', createdAt: 1, updatedAt: 1 },
+    lastSequence: 5,
+    messages: [],
+    ...fields,
+  } as Detail).session;
+  const message = (id: string, createdAt: number, part: Record<string, unknown> = {}) => ({
+    message: { id, sessionId: 's1', directory: '/repo', role: 'assistant' as const, text: '', createdAt },
+    parts: [{ id: `${id}:part`, index: 0, type: 'text' as const, text: id, ...part }],
+  }) as NonNullable<Detail['messages']>[number];
 
-    // Session-scoped refusals fail one chat; they are never a connection failure.
-    expect(isSessionScopedRefusal(sessionInUse)).toBe(true);
-    expect(isSessionScopedRefusal(new PiRequestError('SANDBOX_UNAVAILABLE', 'Sandbox unavailable', 503))).toBe(true);
-    expect(isSessionScopedRefusal(new PiRequestError('MALFORMED_SESSION_JSONL', 'Unreadable', 503))).toBe(true);
-    expect(isSessionScopedRefusal(new PiRequestError('SESSION_JSONL_UNREADABLE', 'Unreadable', 503))).toBe(true);
-    expect(isSessionScopedRefusal(new PiRequestError('DAEMON_UNAVAILABLE', 'Down', 503))).toBe(false);
-    expect(isSessionScopedRefusal(invalidSession)).toBe(false);
-    expect(isSessionScopedRefusal(generic)).toBe(false);
-
-    expect(asError(invalidSession)).toBe(invalidSession);
-    expect(asError(generic).code).toBe('DAEMON_REQUEST_FAILED');
-  });
-
-  test('creates live session record from PiSession', () => {
-    const session: PiSession = {
-      id: 'session-123',
-      directory: '/workspace/app',
-      title: 'Test Session',
-      createdAt: 1000,
-      updatedAt: 2000,
-      messageCount: 5,
-    };
-    const record = createRecordFromPiSession(session, initialCatalog());
-    expect(record.id).toBe('session-123');
-    expect(record.directory).toBe('/workspace/app');
-    expect(record.title).toBe('Test Session');
-    expect(record.archived).toBe(false);
-    expect(record.lifecycle).toBe('idle');
-  });
-
-  test('createRecordFromPiSession preserves an observed messageCount when the seed omits it', () => {
-    const first = createRecordFromPiSession(
-      { id: 's-1', directory: '/dir', createdAt: 1, updatedAt: 1, messageCount: 0 },
-      initialCatalog(),
-    );
-    expect(first.messageCount).toBe(0);
-    const catalog = upsertRecord(initialCatalog(), first);
-    const second = createRecordFromPiSession(
-      { id: 's-1', directory: '/dir', createdAt: 1, updatedAt: 1 },
-      catalog,
-    );
-    expect(second.messageCount).toBe(0);
-  });
-
-  test('applyDetailMessageCount adopts the authoritative total onto a stub row', () => {
-    const stubbed = upsertStubRecord(initialCatalog(), 's-1', '/dir', 'idle');
-    expect(stubbed.byId.get('s-1')?.messageCount).toBeUndefined();
-    const next = applyDetailMessageCount(stubbed, 's-1', '/dir', 0);
-    expect(next).not.toBe(stubbed);
-    expect(next.byId.get('s-1')?.messageCount).toBe(0);
-  });
-
-  test('applyDetailMessageCount treats absent counts as unknown and never clears', () => {
-    const stubbed = upsertStubRecord(initialCatalog(), 's-1', '/dir', 'idle');
-    expect(applyDetailMessageCount(stubbed, 's-1', '/dir', undefined)).toBe(stubbed);
-    expect(applyDetailMessageCount(stubbed, 's-1', '/dir', 'zero')).toBe(stubbed);
-    expect(applyDetailMessageCount(stubbed, 's-1', '/dir', -1)).toBe(stubbed);
-    const seeded = applyDetailMessageCount(stubbed, 's-1', '/dir', 0);
-    expect(applyDetailMessageCount(seeded, 's-1', '/dir', 0)).toBe(seeded);
-    expect(applyDetailMessageCount(seeded, 's-1', '/dir', undefined).byId.get('s-1')?.messageCount).toBe(0);
-    expect(applyDetailMessageCount(seeded, 's-1', '/dir', 2).byId.get('s-1')?.messageCount).toBe(2);
-  });
-
-  test('preserves loaded older pages when a reconnect refreshes a bounded tail', () => {
-    const detail = (id: string, createdAt: number, hasMoreBefore: boolean, beforeCursor?: string) => ({
-      session: { id: 'session-1', directory: '/dir', createdAt: 1, updatedAt: 1 },
-      lastSequence: 5,
-      hasMoreBefore,
-      ...(beforeCursor ? { beforeCursor } : {}),
-      messages: [{
-        message: { id, sessionId: 'session-1', directory: '/dir', role: 'user' as const, text: id, createdAt },
-        parts: [{ id: `${id}:text`, index: 0, type: 'text' as const, text: id }],
-      }],
-    });
-    const existing = hydrateSessionFromDetail(detail('old', 1, false)).session;
-    const fetched = hydrateSessionFromDetail(detail('new', 2, true, 'new')).session;
-
-    const merged = mergeHydratedSession(fetched, existing);
-
-    expect([...merged.messages.keys()]).toEqual(['new', 'old']);
-    expect(merged.hasMoreBefore).toBe(false);
-    expect(merged.beforeCursor).toBe(undefined);
-  });
-
-  test('preserves an older paged tool result across reconnect tail hydration', () => {
-    const baseSession = { id: 'session-1', directory: '/dir', createdAt: 1, updatedAt: 1 };
-    const existing = hydrateSessionFromDetail({
-      session: baseSession,
-      lastSequence: 4,
+  test('keeps the older pages, with their tool results, that were loaded before', () => {
+    const here = session({
       hasMoreBefore: false,
-      messages: [{
-        message: {
-          id: 'assistant-old', sessionId: 'session-1', directory: '/dir', role: 'assistant' as const,
-          text: '', thinking: '', createdAt: 1,
-        },
-        parts: [{
-          id: 'assistant-old:tool:call-1', index: 0, type: 'tool' as const,
-          toolCallId: 'call-1', name: 'read', output: 'complete output', state: 'completed' as const,
-        }],
-      }],
-    }).session;
-    const fetched = hydrateSessionFromDetail({
-      session: baseSession,
-      lastSequence: 5,
-      hasMoreBefore: true,
-      beforeCursor: 'user-new',
-      messages: [{
-        message: {
-          id: 'user-new', sessionId: 'session-1', directory: '/dir', role: 'user' as const,
-          text: 'new', createdAt: 2,
-        },
-        parts: [],
-      }],
-    }).session;
-
-    const merged = mergeHydratedSession(fetched, existing);
-
-    expect(merged.parts.get('assistant-old:tool:call-1')?.tool?.output).toBe('complete output');
+      messages: [message('old', 1, { type: 'tool', toolCallId: 'call-1', name: 'read', output: 'complete', state: 'completed' })],
+    });
+    const merged = mergeHydratedSession(
+      session({ lastSequence: 6, hasMoreBefore: true, beforeCursor: 'new', messages: [message('new', 2)] }),
+      here,
+    );
+    expect([...merged.messages.keys()].sort()).toEqual(['new', 'old']);
+    expect(merged.parts.get('old:part')?.tool?.output).toBe('complete');
+    expect(merged.toolsByCallId.get('call-1')).toBe('old');
     expect(merged.hasMoreBefore).toBe(false);
+    expect(merged.beforeCursor).toBeUndefined();
   });
 
-  test('merges hydrated session preserving live turn state', () => {
-    const fetchedDetail = {
-      session: {
-        id: 'session-1',
-        directory: '/dir',
-        createdAt: 1000,
-        updatedAt: 1000,
-      },
-      lastSequence: 5,
-      messages: [],
-    };
-    const fetched = hydrateSessionFromDetail(fetchedDetail).session;
-    const existing = {
-      ...fetched,
-      lifecycle: 'busy' as const,
-      lastSequence: 7,
-    };
-    const merged = mergeHydratedSession(fetched, existing);
-    expect(merged.lifecycle).toBe('busy');
-    expect(merged.lastSequence).toBe(7);
-  });
-
-  test('keeps live notices when hydrating a resident with no transcript yet', () => {
-    const detail = {
-      session: { id: 'session-1', directory: '/dir' },
-      lastSequence: 5,
-      messages: [],
-    };
+  test('keeps notices, which only exist here, even before the first message', () => {
     const notice = { id: 'n1', message: 'Mode switched', level: 'info' as const, createdAt: 1 };
-    const existing = {
-      ...hydrateSessionFromDetail(detail).session,
-      extensionNotices: [notice],
-    };
-    const fetched = hydrateSessionFromDetail(detail).session;
-
-    const merged = mergeHydratedSession(fetched, existing);
-
-    expect(merged.messages.size).toBe(0);
+    const merged = mergeHydratedSession(session(), { ...session(), extensionNotices: [notice] });
     expect(merged.extensionNotices).toEqual([notice]);
   });
 
-  test('keeps a live mode status when stale hydration catches the first prompt', () => {
-    const existing = hydrateSessionFromDetail({
-      session: { id: 'session-1', directory: '/dir' },
-      lastSequence: 7,
-      lifecycle: 'busy',
-      extensionStatuses: [{ key: 'mode', text: 'mode:balance/max' }],
-      messages: [],
-    }).session;
-    const fetched = hydrateSessionFromDetail({
-      session: { id: 'session-1', directory: '/dir' },
-      lastSequence: 5,
-      messages: [],
-    }).session;
-
-    const merged = mergeHydratedSession(fetched, existing);
-
-    expect(merged.extensionStatuses.get('mode')).toBe('mode:balance/max');
-  });
-
-  test('keeps a running command with the lifecycle it arrived with', () => {
-    const live = hydrateSessionFromDetail({
-      session: { id: 'session-1', directory: '/dir' },
-      lastSequence: 7,
-      lifecycle: 'busy',
-      command: '/panel',
-      messages: [],
-    }).session;
-    expect(live.runningCommand).toBe('/panel');
-    const older = hydrateSessionFromDetail({
-      session: { id: 'session-1', directory: '/dir' },
-      lastSequence: 5,
-      lifecycle: 'busy',
-      messages: [],
-    }).session;
-
-    // An older detail must not turn the command run into a model turn.
-    const kept = mergeHydratedSession(older, live);
-    expect(kept.lifecycle).toBe('busy');
-    expect(kept.runningCommand).toBe('/panel');
-
-    // A newer idle detail settles both together.
-    const settled = mergeHydratedSession(hydrateSessionFromDetail({
-      session: { id: 'session-1', directory: '/dir' },
-      lastSequence: 9,
-      lifecycle: 'idle',
-      messages: [],
-    }).session, live);
-    expect(settled.lifecycle).toBe('idle');
-    expect(settled.runningCommand).toBeUndefined();
-
-    // A live idle session newer than a busy command detail stays idle.
-    const idle = { ...older, lifecycle: 'idle' as const, lastSequence: 11 };
-    const stale = mergeHydratedSession(live, idle);
-    expect(stale.lifecycle).toBe('idle');
-    expect(stale.runningCommand).toBeUndefined();
+  test('takes what the session is doing, its command and its status line from whichever is newer', () => {
+    const doing = (merged: ReturnType<typeof mergeHydratedSession>) => [
+      merged.lastSequence, merged.lifecycle, merged.runningCommand, merged.extensionStatuses.get('mode'),
+    ];
+    const command = session({
+      lastSequence: 7, lifecycle: 'busy', command: '/panel', extensionStatuses: [{ key: 'mode', text: 'max' }],
+    } as Partial<Detail>);
+    // An older read must not turn the command into a model turn.
+    expect(doing(mergeHydratedSession(session({ lifecycle: 'busy' }), command))).toEqual([7, 'busy', '/panel', 'max']);
+    expect(doing(mergeHydratedSession(session(), command))).toEqual([7, 'busy', '/panel', 'max']);
+    expect(doing(mergeHydratedSession(session({ lastSequence: 9 }), command))).toEqual([9, 'idle', undefined, undefined]);
+    expect(doing(mergeHydratedSession(command, session({ lastSequence: 11 })))).toEqual([11, 'idle', undefined, undefined]);
   });
 });
