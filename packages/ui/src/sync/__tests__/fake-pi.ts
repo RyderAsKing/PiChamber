@@ -72,7 +72,8 @@ export const waitFor = async (condition: () => boolean, timeoutMs = 2_000): Prom
  * situation, uses the store's public API, and checks what is left.
  */
 export class FakePi {
-  epoch = 'epoch-1';
+  /** Undefined for a daemon too old to name one. */
+  epoch: string | undefined = 'epoch-1';
   sequence = 0;
   /** Reported by health probes instead of `ready`. */
   unavailable: string | null = null;
@@ -101,7 +102,7 @@ export class FakePi {
 
   constructor() {
     this.resetClientState();
-    observePiStreamEpoch(getRuntimeKey(), this.epoch);
+    observePiStreamEpoch(getRuntimeKey(), 'epoch-1');
     for (const name of answered) {
       Object.assign(piClient, { [name]: (...args: unknown[]) => this.request(name, args) });
     }
@@ -227,6 +228,22 @@ export class FakePi {
     await settle();
   }
 
+  /** Drop the event stream and wait until the client has it back. */
+  async reconnect(): Promise<void> {
+    const opened = this.streams.length;
+    await this.closeStreams();
+    await waitFor(() => this.streams.length > opened);
+    await settle();
+  }
+
+  /** A new daemon process: another epoch, sequences from zero. It greets the client with `sessionId`'s snapshot. */
+  async restart(sessionId: string): Promise<void> {
+    this.epoch = 'epoch-2';
+    this.sequence = 0;
+    for (const session of this.sessions.values()) session.lastSequence = 0;
+    await this.emitSnapshot(sessionId);
+  }
+
   listRow(session: FakeSession): PiSessionListItem {
     return { session: this.sessionOf(session), updatedAt: session.updatedAt, ...session.row } as PiSessionListItem;
   }
@@ -343,7 +360,7 @@ export class FakePi {
   private health(): Record<string, unknown> {
     return this.unavailable
       ? { state: 'unavailable', protocolVersion: 1, error: { code: this.unavailable } }
-      : { state: 'ready', protocolVersion: 1, capabilities: ['events.streamEpoch'], streamEpoch: this.epoch };
+      : { state: 'ready', protocolVersion: 1, capabilities: this.epoch ? ['events.streamEpoch'] : [], streamEpoch: this.epoch };
   }
 
   /** Pi keeps a chosen assistant message and drops a chosen user message. */
