@@ -57,13 +57,17 @@ export const lifecycleFromEvent = (
   return undefined;
 };
 
-export const asError = (error: unknown): PiRequestError =>
-  error instanceof PiRequestError
-    ? error
-    : new PiRequestError(
-        'DAEMON_REQUEST_FAILED',
-        error instanceof Error ? error.message : undefined
-      );
+export const asError = (error: unknown): PiRequestError => {
+  if (error instanceof PiRequestError) return error;
+  if (error instanceof Error) return new PiRequestError('DAEMON_REQUEST_FAILED', error.message);
+  // Bootstrap reports failures as plain `{ code, message }`. Losing the code
+  // would turn an incompatible server into a failure worth retrying.
+  const { code, message } = (error ?? {}) as { code?: unknown; message?: unknown };
+  return new PiRequestError(
+    typeof code === 'string' ? code : 'DAEMON_REQUEST_FAILED',
+    typeof message === 'string' ? message : undefined,
+  );
+};
 
 export const isInvalidSessionError = (error: unknown): error is PiRequestError =>
   error instanceof PiRequestError && error.code === 'INVALID_SESSION';

@@ -267,6 +267,9 @@ export class FakePi {
     const subject = this.subjectOf(name, args);
     const keys = subject === undefined ? [name] : [`${name}:${subject}`, name];
     this.requests.push(keys[0]);
+    // A client that retries without a pause would hang the test run: stop
+    // answering, so the case fails on what it left behind.
+    if (this.requests.length > 500) return new Promise(() => undefined);
     this.inputs.set(name, [...(this.inputs.get(name) ?? []), args]);
     let answer: () => unknown;
     const failureKey = keys.find((key) => this.failures.has(key));

@@ -354,6 +354,15 @@ describe('starting', () => {
 });
 
 describe('losing the daemon', () => {
+  test('a server too old to connect to says so once instead of retrying forever', async () => {
+    pi.epoch = undefined;
+    pi.add('s1');
+    const store = await pi.attach('/repo', 's1');
+    expect(store.getState().error?.code).toBe('DAEMON_PROTOCOL_MISMATCH');
+    expect(/Update the server/.test(store.getState().error!.message)).toBe(true);
+    expect(pi.streams).toHaveLength(0);
+  });
+
   test('the stream keeps retrying from the newest event and clears the error when it is back', async () => {
     pi.add('s1');
     pi.add('s2');
