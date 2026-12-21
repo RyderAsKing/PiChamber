@@ -323,6 +323,18 @@ const isPathWithinRoot = (resolvedPath, rootPath, path, os) => {
   return true;
 };
 
+// A linked folder inside the workspace can lead out of it, so changes check the
+// real location too. A path that does not exist yet counts as its nearest real
+// parent. `entry` is for delete and rename, which act on a link itself.
+const changesInsideWorkspace = async ({ resolved, base }, { fsPromises, path, os, entry = false }) => {
+  if (entry && resolved === base) return true;
+  const real = entry
+    ? path.join(await canonicalFileWriteLockKey(fsPromises, path, path.dirname(resolved)), path.basename(resolved))
+    : await canonicalFileWriteLockKey(fsPromises, path, resolved);
+  const realBase = await canonicalFileWriteLockKey(fsPromises, path, base);
+  return isPathWithinRoot(real, realBase, path, os);
+};
+
 const resolveWorkspacePath = ({ targetPath, baseDirectory, path, os, normalizeDirectoryPath, pichamberUserConfigRoot }) => {
   const normalized = normalizeDirectoryPath(targetPath);
   if (!normalized || typeof normalized !== 'string') {
@@ -740,6 +752,9 @@ export const registerFsRoutes = (app, dependencies) => {
         });
         if (!resolved.ok) {
           return res.status(400).json({ error: resolved.error });
+        }
+        if (!await changesInsideWorkspace(resolved, { fsPromises, path, os })) {
+          return res.status(403).json({ error: 'Access denied' });
         }
         resolvedPath = resolved.resolved;
       }
@@ -1243,7 +1258,7 @@ export const registerFsRoutes = (app, dependencies) => {
         outcome = await withFileWriteLock(lockKey, async () => {
           const writePath = await fsPromises.realpath(resolved.resolved).catch((error) => {
             if (error && typeof error === 'object' && error.code === 'ENOENT') {
-              return resolved.resolved;
+              return canonicalFileWriteLockKey(fsPromises, path, resolved.resolved);
             }
             throw error;
           });
@@ -1254,7 +1269,7 @@ export const registerFsRoutes = (app, dependencies) => {
           if (writePath !== lockKey && attempt < 2) {
             return { __rekey: writePath };
           }
-          const canonicalBase = await fsPromises.realpath(resolved.base).catch(() => path.resolve(resolved.base));
+          const canonicalBase = await canonicalFileWriteLockKey(fsPromises, path, resolved.base);
         if (!isPathWithinRoot(writePath, canonicalBase, path, os)) {
           return res.status(403).json({ error: 'Access denied' });
         }
@@ -1388,6 +1403,10 @@ export const registerFsRoutes = (app, dependencies) => {
         return res.status(400).json({ error: resolved.error });
       }
 
+      if (!await changesInsideWorkspace(resolved, { fsPromises, path, os, entry: true })) {
+        return res.status(403).json({ error: 'Access denied' });
+      }
+
       await fsPromises.rm(resolved.resolved, { recursive: true, force: true });
       return res.json({ success: true, path: resolved.resolved });
     } catch (error) {
@@ -1441,6 +1460,12 @@ export const registerFsRoutes = (app, dependencies) => {
 
       if (resolvedOld.base !== resolvedNew.base) {
         return res.status(400).json({ error: 'Source and destination must share the same workspace root' });
+      }
+
+      for (const resolved of [resolvedOld, resolvedNew]) {
+        if (!await changesInsideWorkspace(resolved, { fsPromises, path, os, entry: true })) {
+          return res.status(403).json({ error: 'Access denied' });
+        }
       }
 
       await fsPromises.rename(resolvedOld.resolved, resolvedNew.resolved);
