@@ -364,7 +364,8 @@ for (const [name, value] of Object.entries({
   innerHeight: 800,
   devicePixelRatio: 1,
   matchMedia: (media: string) => ({ media, matches: false, addEventListener() {}, removeEventListener() {} }),
-  getComputedStyle: (element: PageElement) => element.style,
+  getComputedStyle: (element: PageElement) =>
+    new Proxy(element.style, { get: (style, name) => Reflect.get(style, name) ?? '' }),
   getSelection: () => null,
   scrollTo: () => {},
   requestAnimationFrame: (callback: FrameRequestCallback) => setTimeout(() => callback(performance.now()), 0),

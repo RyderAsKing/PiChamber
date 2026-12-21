@@ -29,6 +29,8 @@ const render = (folderFilter: SidebarHeaderFolderFilter | null, mobileVariant = 
     onToggleSelectionMode: noop,
     folderFilter,
     mobileVariant,
+    onOpenInstances: noop,
+    instanceLabel: 'Studio LAN',
   })),
 );
 
@@ -45,6 +47,7 @@ describe('sidebar header folder filter', () => {
     expect(markup).toContain('aria-label="Filter by folder: Beta"');
     expect(markup).toContain('aria-label="Clear folder filter: Beta"');
     expect(markup).toContain('data-project-icon');
+    expect(markup).toContain('aria-label="Servers: Studio LAN"');
   });
 
   test('has no filter where the view does not mix folders', () => {

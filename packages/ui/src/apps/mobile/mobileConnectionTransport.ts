@@ -50,7 +50,7 @@ import {
   __resetMobileTokenCacheForTests,
 } from './mobileConnectionStorage';
 
-export const logDetail = (detail: Record<string, unknown>): string => {
+const logDetail = (detail: Record<string, unknown>): string => {
   try {
     return JSON.stringify(detail);
   } catch {
@@ -75,7 +75,7 @@ export const logConnect = (
   });
 };
 
-export const parseMaybeJson = (value: unknown): unknown => {
+const parseMaybeJson = (value: unknown): unknown => {
   if (typeof value !== 'string') return value;
   try {
     return JSON.parse(value) as unknown;
@@ -84,7 +84,7 @@ export const parseMaybeJson = (value: unknown): unknown => {
   }
 };
 
-export const getJsonRequestData = (
+const getJsonRequestData = (
   body: BodyInit | null | undefined
 ): unknown => {
   if (typeof body !== 'string') return body ?? undefined;
@@ -95,7 +95,7 @@ export const getJsonRequestData = (
   }
 };
 
-export const nativeHttpRequest = async (
+const nativeHttpRequest = async (
   url: string,
   init?: RequestInit,
   options?: { timeoutMs?: number }
@@ -132,7 +132,7 @@ export const nativeHttpRequest = async (
   }
 };
 
-export const browserFetchRequest = async (
+const browserFetchRequest = async (
   url: string,
   init?: RequestInit
 ): Promise<MobileFetchResponse | null> => {
@@ -200,7 +200,7 @@ export const requestWithTimeout = async (
   );
 };
 
-export const readSessionStatus = async (
+const readSessionStatus = async (
   response: { json: () => Promise<unknown> } | null
 ): Promise<MobileSessionStatus | null> => {
   if (!response) return null;
@@ -216,7 +216,7 @@ export const readSessionStatus = async (
   };
 };
 
-export const probeRelaySession = async (
+const probeRelaySession = async (
   relay: MobileRelayConfig,
   token?: string,
   grant?: string,
@@ -263,7 +263,7 @@ export const probeRelaySession = async (
   }
 };
 
-export const switchToRelayRuntime = (
+const switchToRelayRuntime = (
   relay: MobileRelayConfig,
   clientToken: string | null,
   grant?: string,
@@ -632,15 +632,6 @@ const checkMobileConnectionSession = async (
   return sessionCheckOf(session);
 };
 
-export const validateMobileConnectionSession = async (
-  input: {
-    url: string;
-    clientToken?: string | null;
-  },
-  options?: { fast?: boolean }
-): Promise<boolean> =>
-  (await checkMobileConnectionSession(input, options)) === 'valid';
-
 export const establishLiveTransport = async (
   candidates: MobileTransportCandidate[],
   pinnedServerId?: string | null,
@@ -743,16 +734,7 @@ const checkActiveRuntimeSession = async (
   return check === 'auth-rejected' ? 'unreachable' : check;
 };
 
-export const validateActiveRuntimeSession = async (
-  input: {
-    url: string;
-    clientToken?: string | null;
-  },
-  options?: { fast?: boolean }
-): Promise<boolean> =>
-  (await checkActiveRuntimeSession(input, options)) === 'valid';
-
-export const transportMatchesCurrentRuntime = (
+const transportMatchesCurrentRuntime = (
   transport: ChosenTransport
 ): boolean =>
   transport.kind === 'relay'
@@ -760,7 +742,7 @@ export const transportMatchesCurrentRuntime = (
     : !isRelayModeActive() &&
       isSameConnectionUrl(transport.url, getRuntimeApiBaseUrl());
 
-export const findActiveConnection = (): MobileSavedConnection | null => {
+const findActiveConnection = (): MobileSavedConnection | null => {
   const runtimeKey = getRuntimeKey();
   if (!runtimeKey) return null;
   return (
@@ -1055,7 +1037,7 @@ const runReprobeActiveConnection = async (): Promise<ReprobeOutcome> => {
 
 let candidateRefreshInFlight = false;
 
-export const refreshActiveConnectionCandidates =
+const refreshActiveConnectionCandidates =
   async (): Promise<CandidateRefreshResult> => {
     if (candidateRefreshInFlight) return 'skipped';
     const active = findActiveConnection();
@@ -1156,7 +1138,7 @@ export const refreshActiveConnectionCandidates =
     }
   };
 
-export const scheduleCandidateRefresh = (): void => {
+const scheduleCandidateRefresh = (): void => {
   if (typeof window === 'undefined') return;
   window.setTimeout(() => {
     void (async () => {

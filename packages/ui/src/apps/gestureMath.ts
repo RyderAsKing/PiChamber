@@ -6,9 +6,9 @@
 export type DrawerSide = 'left' | 'right';
 
 export const DRAG_THRESHOLD = 6;
-export const VELOCITY_THRESHOLD = 0.18;
+const VELOCITY_THRESHOLD = 0.18;
 export const MAX_OFF_AXIS = 1.2;
-export const SETTLE_PROGRESS = 0.38;
+const SETTLE_PROGRESS = 0.38;
 export const MIN_DISTANCE = 48;
 
 export const isClosingDirection = (side: DrawerSide, dx: number): boolean =>

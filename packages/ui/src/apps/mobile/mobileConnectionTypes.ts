@@ -5,7 +5,7 @@ import type { createRelayTunnelClient } from '@/lib/relay/tunnel-client';
 
 export const MOBILE_CONNECTIONS_STORAGE_KEY = 'pichamber.mobile.connections.v1';
 export const MOBILE_SECURE_STORAGE_PREFIX = 'pichamber.mobile.';
-export const MOBILE_DEVICE_ID_STORAGE_KEY = 'pichamber.mobile.deviceId';
+const MOBILE_DEVICE_ID_STORAGE_KEY = 'pichamber.mobile.deviceId';
 
 export const MOBILE_CONNECTIONS_LIMIT = 12;
 export const MOBILE_CONNECT_TIMEOUT_MS = 8000;

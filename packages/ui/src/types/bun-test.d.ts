@@ -13,6 +13,11 @@ declare module "bun:test" {
       rows: readonly Row[],
     ): (name: string, fn: (row: Row) => void | Promise<void>, timeout?: number) => void;
   };
+  export namespace expect {
+    function arrayContaining(items: readonly unknown[]): unknown;
+    function objectContaining(part: object): unknown;
+    function stringMatching(pattern: string | RegExp): unknown;
+  }
   export function expect(value: unknown): {
     toEqual(expected: unknown): void;
     toBe(expected: unknown): void;
@@ -23,6 +28,7 @@ declare module "bun:test" {
     toMatchObject(expected: unknown): void;
     toThrow(expected?: string | RegExp | (new (...args: never[]) => unknown)): void;
     toContain(expected: unknown): void;
+    toContainEqual(expected: unknown): void;
     toBeDefined(): void;
     rejects: {
       toBeInstanceOf(expected: unknown): Promise<void>;

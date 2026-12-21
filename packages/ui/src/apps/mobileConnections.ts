@@ -12,11 +12,9 @@ import {
   type LiveTransport,
   type MobileConnectInput,
   type MobilePendingConnection,
-  type MobileRelayConfig,
   type MobileSavedConnection,
   type MobileTransportCandidate,
   type PairingRedeemResponse,
-  type ReprobeOutcome,
   type UseMobileConnection,
 } from './mobile/mobileConnectionTypes';
 import {
@@ -29,15 +27,11 @@ import {
   getConnectionStorageKey,
   isSameConnectionUrl,
   loadMobileConnections,
-  migrateLegacyInlineTokenRecords,
-  normalizeConnectionUrl,
   readConnections,
   readSecureToken,
   relayCandidateOf,
-  relayConnectionRuntimeKey,
   secureTokenKeyOf,
   upsertConnectionInList,
-  upsertMobileConnection,
   writeConnections,
   writeSecureToken,
 } from './mobile/mobileConnectionStorage';
@@ -50,47 +44,24 @@ import {
   pairingCandidatesToMobile,
   probeConnectionCandidates,
   raceWithTimeout,
-  refreshActiveConnectionCandidates,
   reprobeActiveConnection,
   requestWithTimeout,
   restoreColdLaunchCredential,
   switchToTransport,
-  validateActiveRuntimeSession,
-  validateMobileConnectionSession,
 } from './mobile/mobileConnectionTransport';
 
 // Re-export public API
 export {
-  createMobilePasswordOperationTracker,
-  normalizeConnectionUrl,
-  getConnectionLabel,
-  isSameConnectionUrl,
-  relayConnectionRuntimeKey,
   connectionDisplayUrl,
-  migrateLegacyInlineTokenRecords,
+  isActiveRuntimeConnection,
   loadMobileConnections,
-  upsertMobileConnection,
-  deleteMobileConnection,
   getAutoConnectTargetLabel,
   autoConnectLastInstance,
-  validateMobileConnectionSession,
-  validateActiveRuntimeSession,
-  isActiveRuntimeConnection,
   reprobeActiveConnection,
-  refreshActiveConnectionCandidates,
   restoreColdLaunchCredential,
 };
 
-export type {
-  MobileRelayConfig,
-  MobileTransportCandidate,
-  MobileSavedConnection,
-  MobilePendingConnection,
-  MobileConnectInput,
-  AutoConnectOutcome,
-  ReprobeOutcome,
-  UseMobileConnection,
-};
+export type { AutoConnectOutcome };
 
 export const useMobileConnection = (onConnected: () => void): UseMobileConnection => {
   const [connections, setConnections] = React.useState<MobileSavedConnection[]>(() =>

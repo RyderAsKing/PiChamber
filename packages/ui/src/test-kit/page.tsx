@@ -20,10 +20,14 @@ afterEach(async () => {
 });
 
 /** Does the work given, or waits that long, then lets promises, timers, and the renders they cause finish. */
-export const settle = (work: number | (() => unknown) = 0) => act(async () => {
-  if (typeof work === 'function') await work();
-  await new Promise((resolve) => setTimeout(resolve, typeof work === 'number' ? work : 0));
-});
+export const settle = async <T,>(work: number | (() => T | Promise<T>) = 0): Promise<T> => {
+  let result: T | undefined;
+  await act(async () => {
+    if (typeof work === 'function') result = await work();
+    await new Promise((resolve) => setTimeout(resolve, typeof work === 'number' ? work : 0));
+  });
+  return result as T;
+};
 
 const named = (element: PageElement, name: string) =>
   [element.getAttribute('aria-label'), element.getAttribute('title'), element.getAttribute('placeholder'), element.getAttribute('data-testid')]

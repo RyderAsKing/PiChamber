@@ -2,16 +2,15 @@ import React from 'react';
 import { subscribeRuntimeEndpointChanged } from '@/lib/runtime-switch';
 import { recordMobileDiagnostic } from '@/lib/mobile-error-log';
 
-export const CONFIG_RECONCILIATION_INITIAL_DELAY_MS = 2000;
-export const CONFIG_RECONCILIATION_MAX_DELAY_MS = 30000;
+const CONFIG_RECONCILIATION_INITIAL_DELAY_MS = 2000;
+const CONFIG_RECONCILIATION_MAX_DELAY_MS = 30000;
 const CONFIG_RECONCILIATION_BACKOFF_FACTOR = 2;
 
-export type ConfigStoreReconcilerOptions = {
+type ConfigStoreReconcilerOptions = {
   getConnection: () => string;
   getIsInitialized: () => boolean;
   getIsConnected: () => boolean;
   initializeApp: () => Promise<void>;
-  isDocumentHidden?: () => boolean;
 };
 
 /**
@@ -22,7 +21,7 @@ export type ConfigStoreReconcilerOptions = {
  * backoff retry until connected or transport drops. Pauses while hidden; the owning hook
  * calls `wake()` on visibility and network return.
  */
-export class ConfigStoreReconciler {
+class ConfigStoreReconciler {
   private timer: ReturnType<typeof setTimeout> | null = null;
   private currentDelayMs = CONFIG_RECONCILIATION_INITIAL_DELAY_MS;
   private inFlight = false;
@@ -30,21 +29,12 @@ export class ConfigStoreReconciler {
 
   constructor(private readonly options: ConfigStoreReconcilerOptions) {}
 
-  get isRunning(): boolean {
-    return this.inFlight || this.timer !== null;
-  }
-
-  get currentBackoffDelayMs(): number {
-    return this.currentDelayMs;
-  }
-
   private isMismatched(): boolean {
     return this.options.getConnection() === 'ready'
       && (!this.options.getIsInitialized() || !this.options.getIsConnected());
   }
 
   private isHidden(): boolean {
-    if (this.options.isDocumentHidden) return this.options.isDocumentHidden();
     return typeof document !== 'undefined' && document.visibilityState === 'hidden';
   }
 

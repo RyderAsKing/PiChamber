@@ -54,7 +54,7 @@ export const isSameConnectionUrl = (left: string, right: string): boolean =>
 export const relayConnectionRuntimeKey = (relay: MobileRelayConfig): string =>
   `relay:${relay.serverId}@${relay.relayUrl.trim()}`;
 
-export const canonicalRelayUrl = (relay: MobileRelayConfig): string =>
+const canonicalRelayUrl = (relay: MobileRelayConfig): string =>
   `relay://${relay.serverId}`;
 
 export const directCandidates = (connection: {
@@ -157,7 +157,7 @@ export const parseRelayConfig = (value: unknown): MobileRelayConfig | null => {
   };
 };
 
-export const parseCandidate = (value: unknown): MobileTransportCandidate | null => {
+const parseCandidate = (value: unknown): MobileTransportCandidate | null => {
   if (!value || typeof value !== 'object') return null;
   const c = value as Record<string, unknown>;
   if (c.kind === 'direct') {
@@ -172,7 +172,7 @@ export const parseCandidate = (value: unknown): MobileTransportCandidate | null 
   return null;
 };
 
-export const migrateLegacyCandidates = (
+const migrateLegacyCandidates = (
   c: Record<string, unknown>
 ): MobileTransportCandidate[] => {
   if (c.mode === 'relay') {
@@ -358,7 +358,7 @@ export const __resetMobileTokenCacheForTests = (): void => {
   secureTokenCache.clear();
 };
 
-export const prefixedTokenKey = (key: string): string =>
+const prefixedTokenKey = (key: string): string =>
   `${MOBILE_SECURE_STORAGE_PREFIX}token.${encodeURIComponent(key)}`;
 
 const withTimeout = async <T,>(operation: Promise<T>, fallback: T): Promise<T> => {
@@ -475,7 +475,7 @@ export const writeSecureToken = async (
   return success;
 };
 
-export const deleteSecureToken = async (key: string): Promise<void> => {
+const deleteSecureToken = async (key: string): Promise<void> => {
   secureTokenCache.delete(key);
   await boundedSecure(
     'secure:delete',
@@ -490,7 +490,7 @@ export const deleteSecureToken = async (key: string): Promise<void> => {
   );
 };
 
-export const migrateLegacyInlineTokenRecords = async (
+const migrateLegacyInlineTokenRecords = async (
   records: unknown[],
   migrateToken: (url: string, token: string) => Promise<boolean>
 ): Promise<{ records: unknown[]; migrated: number; failed: number }> => {
