@@ -286,16 +286,17 @@ describe('forgetting sessions', () => {
     || disk.get(SELECTION_STORE_KEY)!.includes(`"${sessionId}"`);
 
   test('past the limit drops the session used longest ago, entirely', () => {
-    chooseAll('oldest');
     chooseAll('used-again');
+    chooseAll('oldest');
+    // Any choice counts as use, not only a model.
+    store().saveSessionAgentSelection('used-again', 'agent2');
     for (let index = 0; index < CAP - 2; index += 1) store().saveSessionAgentSelection(`s${index}`, 'agent');
-    store().saveSessionModelSelection('used-again', 'p', 'm2');
     expect(isRemembered('oldest')).toBe(true);
     store().saveSessionAgentSelection('newest', 'agent');
     expect(isRemembered('oldest')).toBe(false);
-    expect(store().getSessionModelSelection('used-again')).toEqual(model('m2'));
+    expect(store().getSessionModelSelection('used-again')).toEqual(model('m'));
     expect(store().sessionAgentSelections.size).toBe(CAP);
-    expect(store().lastUsedProvider).toEqual({ providerID: 'p', modelID: 'm2' });
+    expect(store().lastUsedProvider).toEqual({ providerID: 'p', modelID: 'm' });
   });
 
   for (const version of [2, undefined]) {

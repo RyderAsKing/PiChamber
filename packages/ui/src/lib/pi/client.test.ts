@@ -235,6 +235,8 @@ describe('an answer', () => {
   test('from the server the app has left is refused, whatever it says', async () => {
     for (const reply of [json({ sessions: [] }), noContent]) {
       switchRuntimeEndpoint({ apiBaseUrl: '', runtimeKey: 'runtime-a' });
+      replies = [reply];
+      expect((await outcomeOf(client.listSessions({ runtimeKey: 'runtime-a' }))).error).toBe(undefined);
       replies = [(request) => {
         switchRuntimeEndpoint({ apiBaseUrl: '', runtimeKey: 'runtime-b' });
         return reply(request);

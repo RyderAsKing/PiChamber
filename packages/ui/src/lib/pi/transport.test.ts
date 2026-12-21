@@ -275,6 +275,14 @@ describe('a stream that breaks', () => {
     });
   }
 
+  test('is opened again when it opens and then never says anything', async () => {
+    const { seen } = await watch(kindOptions('a fetched stream'));
+    await clock.advance(29_000);
+    expect(seen.disconnects).toEqual([]);
+    await clock.advance(1_000);
+    expect(seen.disconnects).toEqual(['heartbeat-timeout']);
+  });
+
   for (const [kind, reason] of [
     ['a native EventSource', 'sse-auth-token-unavailable'], ['a WebSocket', 'ws-auth-token-unavailable'],
   ] as const) {
