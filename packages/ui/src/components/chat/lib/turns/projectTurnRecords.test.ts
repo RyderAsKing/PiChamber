@@ -339,6 +339,57 @@ describe('projectTurnRecords', () => {
         expect(turn?.activityParts.find((activity) => activity.kind === 'justification')).toBe(undefined);
         expect(turn?.activityParts.find((activity) => activity.messageId === 'a2')).toBe(undefined);
     });
+
+    test('folds in-flight prose before a running tool into justification activity', () => {
+        const user = createMessageEntry({ id: 'u1', role: 'user', createdAt: 1 });
+        user.parts = [{ id: 'p1', type: 'text', text: 'verify the page' } as Part];
+        const streamingAssistant = createMessageEntry({ id: 'a1', role: 'assistant', parentID: 'u1', createdAt: 2 });
+        streamingAssistant.parts = [
+            { id: 'jp1', type: 'text', text: 'Converting snapshots to real functions.' } as Part,
+            { id: 'tp1', type: 'tool', tool: 'bash', state: { status: 'running' } } as Part,
+        ];
+
+        const projection = projectTurnRecords([user, streamingAssistant], {
+            showTextJustificationActivity: true,
+        });
+
+        const turn = projection.turns[0];
+        expect(turn?.summary.sourcePartId).toBe('jp1');
+        expect(turn?.activityParts.map((activity) => [activity.id, activity.kind])).toEqual([
+            ['jp1', 'justification'],
+            ['tp1', 'tool'],
+        ]);
+    });
+
+    test('prefers a streaming final reply over an earlier stopped tool-calling message', () => {
+        const user = createMessageEntry({ id: 'u1', role: 'user', createdAt: 1 });
+        user.parts = [{ id: 'p1', type: 'text', text: 'run checks and summarize' } as Part];
+        const toolRound = createMessageEntry({ id: 'a1', role: 'assistant', parentID: 'u1', createdAt: 2 });
+        (toolRound.info as { finish?: string }).finish = 'stop';
+        toolRound.parts = [
+            { id: 'jp1', type: 'text', text: 'Running the checks now.' } as Part,
+            { id: 'tp1', type: 'tool', tool: 'bash', state: { status: 'completed' } } as Part,
+        ];
+        const streamingFinal = createMessageEntry({ id: 'a2', role: 'assistant', parentID: 'u1', createdAt: 3 });
+        streamingFinal.parts = [
+            { id: 'ap1', type: 'text', text: 'All checks passed.' } as Part,
+        ];
+
+        const projection = projectTurnRecords([user, toolRound, streamingFinal], {
+            showTextJustificationActivity: true,
+        });
+
+        const turn = projection.turns[0];
+        expect(turn?.summary).toEqual({
+            text: 'All checks passed.',
+            sourceMessageId: 'a2',
+            sourcePartId: 'ap1',
+        });
+        expect(turn?.activityParts.map((activity) => [activity.id, activity.kind])).toEqual([
+            ['jp1', 'justification'],
+            ['tp1', 'tool'],
+        ]);
+    });
 });
 
 describe('projectTurnRecords extension notices', () => {

@@ -87,16 +87,22 @@ export const projectTurnActivity = (input: ProjectActivityInput): ProjectActivit
     const revealedPartIds = new Set<string>();
     let hasTools = false;
     let hasReasoning = false;
+    let lastNonTextActivityMessageIndex = -1;
+    let lastNonTextActivityPartIndex = -1;
 
-    input.assistantMessages.forEach((message) => {
-        message.parts.forEach((part) => {
+    input.assistantMessages.forEach((message, messageIndex) => {
+        message.parts.forEach((part, partIndex) => {
             if (part.type === 'tool') {
                 hasTools = true;
+                lastNonTextActivityMessageIndex = messageIndex;
+                lastNonTextActivityPartIndex = partIndex;
                 return;
             }
 
             if (part.type === 'reasoning' && getPartText(part)) {
                 hasReasoning = true;
+                lastNonTextActivityMessageIndex = messageIndex;
+                lastNonTextActivityPartIndex = partIndex;
             }
         });
     });
@@ -144,11 +150,18 @@ export const projectTurnActivity = (input: ProjectActivityInput): ProjectActivit
                 currentAfterToolPartId = toolPartId;
             }
 
+            const isBeforeLastNonTextActivity = lastNonTextActivityMessageIndex >= 0
+                && (
+                    messageIndex < lastNonTextActivityMessageIndex
+                    || (messageIndex === lastNonTextActivityMessageIndex
+                        && partIndex < lastNonTextActivityPartIndex)
+                );
             const isConfirmedSummaryText = part.type === 'text'
                 && typeof text === 'string'
                 && (finish === 'stop' || typeof finish !== 'string')
                 && input.summarySourceMessageId === message.info.id
-                && input.summarySourcePartId === partId;
+                && input.summarySourcePartId === partId
+                && !isBeforeLastNonTextActivity;
             const isBeforeSummaryText = summarySourceMessageIndex >= 0
                 && (
                     messageIndex < summarySourceMessageIndex
