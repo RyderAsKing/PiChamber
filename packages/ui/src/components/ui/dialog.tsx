@@ -1,6 +1,7 @@
 import * as React from "react"
 import { Dialog as BaseDialog } from "@base-ui/react/dialog"
 
+import { useAnimatedOpen } from "@/hooks/useAnimatedOpen"
 import { cn } from "@/lib/utils"
 import { Icon } from "@/components/icon/Icon";
 
@@ -20,9 +21,10 @@ function renderFromAsChild(asChild: boolean | undefined, children: React.ReactNo
 }
 
 function Dialog({
+  open,
   ...props
 }: React.ComponentProps<typeof BaseDialog.Root>) {
-  return <BaseDialog.Root {...props} />
+  return <BaseDialog.Root {...props} open={useAnimatedOpen(open)} />
 }
 
 function DialogTrigger({
@@ -93,14 +95,14 @@ function DialogContent({
           data-state-slot="dialog"
           className={cn(
             "relative pointer-events-auto bg-background text-foreground flex flex-col w-full max-w-lg max-h-full gap-4 rounded-xl border p-6 shadow-none overflow-y-auto pwa-dialog-content origin-center",
-            "transition-all duration-150 ease-out",
+            "transition-[opacity,scale,filter] duration-150 ease-out",
             "data-[starting-style]:opacity-0 data-[starting-style]:scale-[0.98]",
             "data-[ending-style]:opacity-0 data-[ending-style]:scale-[0.98]",
             // When a nested dialog opens on top of this one, dim this popup the
             // same way the page behind a dialog is dimmed (Base UI marks the
             // parent popup with data-nested-dialog-open). Brightness dims the
             // whole popup uniformly — including scrolled content — and animates
-            // via the existing transition-all.
+            // via the same transition.
             "data-[nested-dialog-open]:brightness-[0.55] dark:data-[nested-dialog-open]:brightness-[0.4]",
             className
           )}

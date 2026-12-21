@@ -19,7 +19,7 @@ import { useProjectsStore } from '@/stores/useProjectsStore';
 import { useUIStore } from '@/stores/useUIStore';
 import { getDeferredSafeStorage } from '@/stores/utils/safeStorage';
 import { useGitStore, useGitAllBranches, useGitRepoStatusMap } from '@/stores/useGitStore';
-import { buildAvailableWorktreesByProject, useWorktreeStore } from '@/stores/useWorktreeStore';
+import { buildAvailableWorktreesByProject, useWorktreeProjects, useWorktreeStore } from '@/stores/useWorktreeStore';
 import { TooltipProvider } from '@/components/ui/tooltip';
 import { useSessionFoldersStore } from '@/stores/useSessionFoldersStore';
 import { useSidebarSpaceStore } from '@/stores/useSidebarSpaceStore';
@@ -156,7 +156,6 @@ const SessionSidebarComponent: React.FC<SessionSidebarProps> = ({
   const selectedSpaceId = useSidebarSpaceStore((state) => state.selectedSpaceId);
   const selectedWorktreePath = useSidebarSpaceStore((state) => state.selectedWorktreePath);
 
-  const [projectRepoStatus, setProjectRepoStatus] = React.useState<Map<string, boolean | null>>(new Map());
   const [visibleSessionCountByGroup, setVisibleSessionCountByGroup] = React.useState<Map<string, number>>(new Map());
   const [updateDialogOpen, setUpdateDialogOpen] = React.useState(false);
   const [openSidebarMenuKey, setOpenSidebarMenuKey] = React.useState<string | null>(null);
@@ -322,7 +321,7 @@ const SessionSidebarComponent: React.FC<SessionSidebarProps> = ({
   const shareSession = useSessionUIStore((state) => state.shareSession);
   const unshareSession = useSessionUIStore((state) => state.unshareSession);
   // sessionAttentionStates removed — now using notification-store directly in SessionNodeItem
-  const worktreeProjects = useWorktreeStore((state) => state.projects);
+  const worktreeProjects = useWorktreeProjects();
   const refreshWorktreeProject = useWorktreeStore((state) => state.refreshProject);
   const availableWorktreesByProject = React.useMemo(
     () => buildAvailableWorktreesByProject(projects, { projects: worktreeProjects }),
@@ -748,11 +747,10 @@ const SessionSidebarComponent: React.FC<SessionSidebarProps> = ({
 
   const gitRepoStatus = useGitRepoStatusMap(isVisible ? normalizedProjectPaths : EMPTY_STRING_ARRAY);
 
-  useProjectRepoStatus({
+  const projectRepoStatus = useProjectRepoStatus({
     enabled: isVisible,
     normalizedProjects,
     gitRepoStatus,
-    setProjectRepoStatus,
     setProjectRootBranches,
   });
 

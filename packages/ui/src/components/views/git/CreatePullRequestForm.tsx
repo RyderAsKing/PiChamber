@@ -294,8 +294,8 @@ export const CreatePullRequestForm: React.FC<{
               aria-selected={selected}
               onClick={() => setTab(id)}
               className={cn(
-                'relative flex h-7 shrink-0 items-center text-xs leading-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/50',
-                selected ? 'font-medium text-foreground' : 'text-muted-foreground hover:text-foreground',
+                'relative flex h-7 shrink-0 items-center text-xs font-medium leading-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/50',
+                selected ? 'text-foreground' : 'text-muted-foreground hover:text-foreground',
               )}
             >
               {id === 'write' ? 'Write' : 'Preview'}

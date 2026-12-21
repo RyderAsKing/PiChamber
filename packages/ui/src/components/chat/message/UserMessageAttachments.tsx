@@ -140,7 +140,7 @@ export const UserMessageAttachments = memo(({
             style={changedFilesPopoverStyle}
             className={cn(
               changedFilesPopoverClassName,
-              'w-84 max-h-96 overflow-y-auto p-3 space-y-3 transition-all duration-150 ease-out scrollbar-thin',
+              'w-84 max-h-96 overflow-y-auto p-3 space-y-3 transition-[opacity,scale] duration-150 ease-out scrollbar-thin',
               'data-[starting-style]:opacity-0 data-[starting-style]:scale-95 data-[ending-style]:opacity-0 data-[ending-style]:scale-95',
             )}
           >

@@ -11,16 +11,14 @@ type Args = {
   enabled?: boolean;
   normalizedProjects: Project[];
   gitRepoStatus: Map<string, { isGitRepo: boolean | null; branch: string | null }>;
-  setProjectRepoStatus: React.Dispatch<React.SetStateAction<Map<string, boolean | null>>>;
   setProjectRootBranches: React.Dispatch<React.SetStateAction<Map<string, string>>>;
 };
 
-export const useProjectRepoStatus = (args: Args): void => {
+export const useProjectRepoStatus = (args: Args): Map<string, boolean | null> => {
   const {
     normalizedProjects,
     enabled = true,
     gitRepoStatus,
-    setProjectRepoStatus,
     setProjectRootBranches,
   } = args;
 
@@ -37,11 +35,9 @@ export const useProjectRepoStatus = (args: Args): void => {
   );
   const lastEnsureKeyRef = React.useRef<string | null>(null);
 
-  // Derive repo status from centralized Git store
   React.useEffect(() => {
     if (!enabled || !git || normalizedProjects.length === 0) {
       lastEnsureKeyRef.current = null;
-      setProjectRepoStatus(new Map());
       return;
     }
     // Runtime switches change `getRuntimeKey()` and rebuild `git`; either
@@ -54,26 +50,15 @@ export const useProjectRepoStatus = (args: Args): void => {
     normalizedProjects.forEach((project) => {
       void runBackgroundNetworkTask(() => ensureStatus(project.normalizedPath, git));
     });
-  }, [enabled, normalizedProjects, projectPathsKey, git, ensureStatus, setProjectRepoStatus]);
+  }, [enabled, normalizedProjects, projectPathsKey, git, ensureStatus]);
 
-  // Read isGitRepo from the store-populated state. Guarded so parent array
-  // identity churn alone does not publish a new Map (and re-render) with
-  // identical content.
-  const lastRepoStatusKeyRef = React.useRef<string | null>(null);
-  React.useEffect(() => {
-    if (!enabled) {
-      lastRepoStatusKeyRef.current = null;
-      return;
-    }
-    const next = new Map<string, boolean | null>();
-    normalizedProjects.forEach((project) => {
-      next.set(project.id, gitRepoStatus.get(project.normalizedPath)?.isGitRepo ?? null);
-    });
-    const key = normalizedProjects.map((project) => `${project.id}:${String(next.get(project.id))}`).join('|');
-    if (lastRepoStatusKeyRef.current === key) return;
-    lastRepoStatusKeyRef.current = key;
-    setProjectRepoStatus(next);
-  }, [enabled, normalizedProjects, projectPathsKey, gitRepoStatus, setProjectRepoStatus]);
+  // Derived during render: publishing it from an effect cost the whole sidebar
+  // a second render for every status report.
+  const projectRepoStatus = React.useMemo(() => new Map(
+    enabled
+      ? normalizedProjects.map((project) => [project.id, gitRepoStatus.get(project.normalizedPath)?.isGitRepo ?? null])
+      : [],
+  ), [enabled, gitRepoStatus, normalizedProjects]);
 
   const projectGitBranchesKey = React.useMemo(() => {
     return normalizedProjects
@@ -166,6 +151,7 @@ export const useProjectRepoStatus = (args: Args): void => {
 
         const nowAfter = Date.now();
         setProjectRootBranches((prev) => {
+          if (resolved.every(({ id, branch }) => prev.get(id) === branch)) return prev;
           const next = new Map(prev);
           resolved.forEach(({ id, branch }) => {
             if (branch) {
@@ -189,4 +175,6 @@ export const useProjectRepoStatus = (args: Args): void => {
       clearTimeout(timer);
     };
   }, [enabled, normalizedProjects, projectGitBranchesKey, gitRepoStatus, setProjectRootBranches]);
+
+  return projectRepoStatus;
 };

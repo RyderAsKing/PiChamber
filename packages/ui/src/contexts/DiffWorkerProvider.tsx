@@ -10,7 +10,8 @@ import type { Theme } from '@/types/theme';
 // `@pierre/diffs/worker` pulls the Shiki highlighter (core + oniguruma engine
 // + grammar registry) into the eager startup graph and `initialize()` spawns
 // workers plus a main-thread shared highlighter before any diff is visible.
-// Everything heavy loads on demand and is only warmed after startup idle.
+// Everything heavy loads when a diff surface opens (`warmDiffWorkers`,
+// `useWorkerPool`), never at startup.
 
 // Preload common languages for faster initial diff rendering
 const PRELOAD_LANGS: SupportedLanguages[] = [
@@ -70,18 +71,21 @@ const pools: Partial<Record<WorkerPoolStyle, WorkerPoolManager>> = {};
 const poolsRequested = new Set<WorkerPoolStyle>();
 const poolListeners = new Set<() => void>();
 
-let currentRenderTheme: { light: string; dark: string } = {
-  light: 'pierre-light',
-  dark: 'pierre-dark',
-};
+let renderThemes: { light: Theme; dark: Theme } | null = null;
 
 const notifyPoolListeners = () => {
   for (const listener of poolListeners) listener();
 };
 
-const applyRenderOptions = (style: WorkerPoolStyle, pool: WorkerPoolManager) => {
+const applyRenderOptions = (style: WorkerPoolStyle, pool: WorkerPoolManager, modules: PoolModules) => {
+  if (renderThemes) {
+    modules.ensurePierreThemeRegistered(renderThemes.light);
+    modules.ensurePierreThemeRegistered(renderThemes.dark);
+  }
   void pool.setRenderOptions({
-    theme: currentRenderTheme,
+    theme: renderThemes
+      ? { light: renderThemes.light.metadata.id, dark: renderThemes.dark.metadata.id }
+      : { light: 'pierre-light', dark: 'pierre-dark' },
     lineDiffType: WORKER_POOL_CONFIG[style].lineDiffType,
   });
 };
@@ -110,7 +114,7 @@ const ensurePool = (style: WorkerPoolStyle): void => {
     );
     void pool.initialize();
     pools[style] = pool;
-    applyRenderOptions(style, pool);
+    applyRenderOptions(style, pool, modules);
     notifyPoolListeners();
   });
 };
@@ -120,15 +124,32 @@ const subscribeToPools = (listener: () => void): (() => void) => {
   return () => poolListeners.delete(listener);
 };
 
-const setRenderTheme = (renderTheme: { light: string; dark: string }) => {
-  if (currentRenderTheme.light === renderTheme.light && currentRenderTheme.dark === renderTheme.dark) {
-    return;
-  }
-  currentRenderTheme = renderTheme;
-  for (const style of Object.keys(pools) as WorkerPoolStyle[]) {
-    const pool = pools[style];
-    if (pool) applyRenderOptions(style, pool);
-  }
+/**
+ * Register the active app themes with @pierre/diffs and forward them to live
+ * pools. Without a pool there is nothing to update: `ensurePool` applies the
+ * latest themes when it creates one, and each diff surface also registers the
+ * themes it renders with.
+ */
+const setRenderThemes = (light: Theme, dark: Theme) => {
+  renderThemes = { light, dark };
+  if (poolsRequested.size === 0) return;
+  void loadPoolModules().then((modules) => {
+    for (const style of Object.keys(pools) as WorkerPoolStyle[]) {
+      const pool = pools[style];
+      if (pool) applyRenderOptions(style, pool, modules);
+    }
+  });
+};
+
+/**
+ * Start both pools before a diff needs them. Call it when a surface that leads
+ * to diffs opens, never at startup: the pools are three workers, each with its
+ * own Shiki engine and grammars, which a session without diffs never uses.
+ */
+// eslint-disable-next-line react-refresh/only-export-components
+export const warmDiffWorkers = (): void => {
+  ensurePool('unified');
+  ensurePool('split');
 };
 
 export const DiffWorkerProvider: React.FC<DiffWorkerProviderProps> = ({ children }) => {
@@ -147,41 +168,9 @@ export const DiffWorkerProvider: React.FC<DiffWorkerProviderProps> = ({ children
     themeSystem?.availableThemes.find((theme) => theme.metadata.id === darkThemeId) ??
     fallbackDark;
 
-  // Register the active app themes with @pierre/diffs and forward them to any
-  // live pools. Registration goes through the deferred module load so the
-  // theme registry (and its @pierre/diffs import) stays out of the eager
-  // startup graph; each diff surface also registers the themes it renders
-  // with, so ordering is preserved even before this resolves.
   useEffect(() => {
-    let cancelled = false;
-    void loadPoolModules().then((modules) => {
-      if (cancelled) return;
-      modules.ensurePierreThemeRegistered(lightTheme);
-      modules.ensurePierreThemeRegistered(darkTheme);
-      setRenderTheme({ light: lightTheme.metadata.id, dark: darkTheme.metadata.id });
-    });
-    return () => {
-      cancelled = true;
-    };
+    setRenderThemes(lightTheme, darkTheme);
   }, [darkTheme, lightTheme]);
-
-  // Warm the worker pools once startup work has settled so the first diff a
-  // user opens does not pay worker spawn + highlighter init. Idle-deferred:
-  // warming competed with initial load (3 workers, shiki grammars, oniguruma
-  // wasm) when it ran during mount.
-  useEffect(() => {
-    if (typeof window === 'undefined') return;
-    const warm = () => {
-      ensurePool('unified');
-      ensurePool('split');
-    };
-    if (typeof window.requestIdleCallback === 'function') {
-      const handle = window.requestIdleCallback(warm, { timeout: 5000 });
-      return () => window.cancelIdleCallback(handle);
-    }
-    const timeout = window.setTimeout(warm, 2000);
-    return () => window.clearTimeout(timeout);
-  }, []);
 
   return <>{children}</>;
 };

@@ -21,21 +21,15 @@ import { DeferredUpdatePolling } from '@/hooks/useUpdatePolling';
 import { useDeviceInfo } from '@/lib/device';
 import { useEdgeSwipe } from '@/apps/useEdgeSwipe';
 import { cn } from '@/lib/utils';
-import { lazyWithChunkRecovery } from '@/lib/chunkLoadRecovery';
+import { DiagramView, DiffView, FilesView, GitView, SettingsView, SettingsWindow } from '@/lib/lazyViews';
 
 import { ChatView } from '@/components/views/ChatView';
 
 // Keep TerminalView eager: the bottom dock reserves its height immediately, so
 // suspending here leaves a large blank panel on slower machines.
-// Other heavy views stay on-demand to reduce initial bundle parse time:
+// Other heavy views come from lazyViews to reduce initial bundle parse time:
 // DiffView/FilesView pull the CodeMirror and @pierre/diffs stacks into the
 // startup graph when imported statically.
-const GitView = lazyWithChunkRecovery(() => import('@/components/views/GitView').then(m => ({ default: m.GitView })));
-const DiffView = lazyWithChunkRecovery(() => import('@/components/views/DiffView').then(m => ({ default: m.DiffView })));
-const FilesView = lazyWithChunkRecovery(() => import('@/components/views/FilesView').then(m => ({ default: m.FilesView })));
-const DiagramView = lazyWithChunkRecovery(() => import('@/components/views/DiagramView').then(m => ({ default: m.DiagramView })));
-const SettingsView = lazyWithChunkRecovery(() => import('@/components/views/SettingsView').then(m => ({ default: m.SettingsView })));
-const SettingsWindow = lazyWithChunkRecovery(() => import('@/components/views/SettingsWindow').then(m => ({ default: m.SettingsWindow })));
 
 export const MainLayout: React.FC = () => {
     const isSidebarOpen = useUIStore((state) => state.isSidebarOpen);

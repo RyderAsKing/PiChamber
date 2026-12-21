@@ -29,6 +29,7 @@ import {
 import { useDirectoryStore } from '@/stores/useDirectoryStore';
 import { useGitAllBranches, useGitStore } from '@/stores/useGitStore';
 import { useFileSearchStore } from '@/stores/useFileSearchStore';
+import { useDialogPresence } from '@/hooks/useDialogPresence';
 import { useDeviceInfo } from '@/lib/device';
 import { useDebouncedValue } from '@/hooks/useDebouncedValue';
 import { useEffectiveDirectory } from '@/hooks/useEffectiveDirectory';
@@ -83,8 +84,17 @@ const normalizePath = (value: string): string => {
   return normalized;
 };
 
+/**
+ * The palette reads every session, branch and project to build its lists, so a
+ * closed one is not mounted: it would redo that work on each store change with
+ * nothing on screen.
+ */
 export const CommandPalette: React.FC = () => {
+  const { isPresent, onOpenChangeComplete } = useDialogPresence(useUIStore((s) => s.isCommandPaletteOpen));
+  return isPresent ? <CommandPaletteDialog onOpenChangeComplete={onOpenChangeComplete} /> : null;
+};
 
+const CommandPaletteDialog: React.FC<{ onOpenChangeComplete: (open: boolean) => void }> = ({ onOpenChangeComplete }) => {
   const isCommandPaletteOpen = useUIStore((s) => s.isCommandPaletteOpen);
   const setCommandPaletteOpen = useUIStore((s) => s.setCommandPaletteOpen);
   const setActiveMainTab = useUIStore((s) => s.setActiveMainTab);
@@ -493,7 +503,7 @@ export const CommandPalette: React.FC = () => {
   );
 
   return (
-    <Dialog open={isCommandPaletteOpen} onOpenChange={setCommandPaletteOpen}>
+    <Dialog open={isCommandPaletteOpen} onOpenChange={setCommandPaletteOpen} onOpenChangeComplete={onOpenChangeComplete}>
       <DialogHeader className="sr-only">
         <DialogTitle>{"Command palette"}</DialogTitle>
         <DialogDescription>{"Search files, sessions, and commands."}</DialogDescription>

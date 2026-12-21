@@ -41,15 +41,14 @@ import type { GitRemote } from '@/lib/api/types';
 import { cn } from '@/lib/utils';
 import { createPortal } from 'react-dom';
 import { sessionEvents } from '@/lib/sessionEvents';
-import { lazyWithChunkRecovery } from '@/lib/chunkLoadRecovery';
+import { DiffView } from '@/lib/lazyViews';
+import { warmDiffWorkers } from '@/contexts/DiffWorkerProvider';
 import { normalizePath } from '@/lib/pathNormalization';
 import {
   isStagedStatusFile,
   isWorkingStatusFile as isUnstagedStatusFile,
 } from './git/gitStatusPredicates';
 import { WorkingMark } from '@/components/ui/WorkingMark';
-
-const DiffView = lazyWithChunkRecovery(() => import('./DiffView').then((m) => ({ default: m.DiffView })));
 
 type SyncAction = 'fetch' | 'pull' | 'push' | 'sync' | null;
 type CommitAction = 'commit' | 'commitAndPush' | null;
@@ -132,6 +131,7 @@ export const GitView: React.FC<GitViewProps> = ({
   const flushQueuedGitMutationsRef = React.useRef<(() => void) | null>(null);
   const mountedRef = React.useRef(true);
   React.useEffect(() => () => { mountedRef.current = false; }, []);
+  React.useEffect(warmDiffWorkers, []);
 
   const clearScheduledGitReconcile = React.useCallback(() => {
     if (gitReconcileTimeoutRef.current === null) {

@@ -324,7 +324,12 @@ const toPrVisualSummary = (entry: GitHubPrStatusEntry | null): PrVisualSummary |
 };
 
 export const usePrVisualSummary = (key?: string | null): PrVisualSummary | null => {
-  const entry = useGitHubPrStatusStore((state) => (key ? state.results[key] ?? null : null));
+  // Most branches have no pull request; loading and rechecking those must not
+  // re-render their rows.
+  const entry = useGitHubPrStatusStore((state) => {
+    const result = key ? state.results[key] : undefined;
+    return result?.pr ? result : null;
+  });
   return React.useMemo(() => toPrVisualSummary(entry), [entry]);
 };
 

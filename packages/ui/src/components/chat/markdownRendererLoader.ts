@@ -1,13 +1,10 @@
-let markdownRendererModulePromise: Promise<typeof import('./MarkdownRendererImpl')> | null = null;
+import { lazyWithChunkRecovery } from '@/lib/chunkLoadRecovery';
 
-export const loadMarkdownRendererModule = () => {
-  markdownRendererModulePromise ??= import('./MarkdownRendererImpl').catch((error) => {
-    markdownRendererModulePromise = null;
-    throw error;
-  });
-  return markdownRendererModulePromise;
-};
+const load = () => import('./MarkdownRendererImpl');
 
-export const preloadMarkdownRenderer = () => {
-  void loadMarkdownRendererModule().catch(() => undefined);
+export const LazyMarkdownRenderer = lazyWithChunkRecovery(() => load().then((m) => ({ default: m.MarkdownRenderer })));
+export const LazySimpleMarkdownRenderer = lazyWithChunkRecovery(() => load().then((m) => ({ default: m.SimpleMarkdownRenderer })));
+
+export const preloadMarkdownRenderer = async (): Promise<void> => {
+  await Promise.all([LazyMarkdownRenderer.preload(), LazySimpleMarkdownRenderer.preload()]);
 };

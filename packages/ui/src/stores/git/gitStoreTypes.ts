@@ -8,7 +8,6 @@ import type {
 export const LOG_STALE_THRESHOLD = 10000;
 export const REPO_CHECK_STALE_THRESHOLD = 60_000;
 export const STATUS_STALE_THRESHOLD = 5_000;
-export const BRANCHES_STALE_THRESHOLD = 30_000;
 // Mount-time (revisit) freshness windows for GitView's ensureAll stale-while-
 // revalidate. Longer than the background thresholds above so a quick
 // Git -> Terminal -> Files -> Git round-trip serves cache with zero requests.

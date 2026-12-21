@@ -88,6 +88,7 @@ import {
   invalidateSkillsLoadCache,
   useSkillsStore,
 } from "@/stores/useSkillsStore";
+import { useDialogPresence } from "@/hooks/useDialogPresence";
 import { useRuntimeAPIs } from "@/hooks/useRuntimeAPIs";
 import { useEffectiveDirectory } from "@/hooks/useEffectiveDirectory";
 import { useCommandCatalog } from "@/hooks/useCommandCatalog";
@@ -149,6 +150,7 @@ import { useComposerDraft } from "./composer/state/useComposerDraft";
 import { useComposerAutocompleteHandlers } from "./composer/state/useComposerAutocompleteHandlers";
 import { useComposerKeyNavigation } from "./composer/state/useComposerKeyNavigation";
 import { useDraftTarget } from "./composer/state/useDraftTarget";
+import { LazyToolOutputDialog } from "./message/LazyToolOutputDialog";
 import { useDraftBranchCheckout } from "./composer/state/useDraftBranchCheckout";
 import { useDraftWorktreeCreation } from "./composer/state/useDraftWorktreeCreation";
 import { useMobileComposerShell } from "./composer/state/useMobileComposerShell";
@@ -183,9 +185,6 @@ import { useComposerDictation } from "@/lib/dictation/use-composer-dictation";
 // (dompurify) that the composer must not load at startup.
 const GitHubLinkPicker = lazyWithChunkRecovery(
   () => import("../views/github/agent/GitHubLinkPicker").then((module) => ({ default: module.GitHubLinkPicker })),
-);
-const ToolOutputDialog = lazyWithChunkRecovery(
-  () => import("./message/ToolOutputDialog"),
 );
 
 const MAX_VISIBLE_COMPOSER_LINES = 5;
@@ -636,16 +635,6 @@ const ChatInputComponent: React.FC<ChatInputProps> = ({
       title: "",
       content: "",
     });
-  // Mount the lazy preview dialog only after its first open; rendering it
-  // closed would fetch the ToolOutputDialog chunk (with the @pierre/diffs
-  // stack) on the draft screen before any preview is requested.
-  const [attachmentPreviewMounted, setAttachmentPreviewMounted] =
-    React.useState(false);
-  React.useEffect(() => {
-    if (attachmentPreview.open) {
-      setAttachmentPreviewMounted(true);
-    }
-  }, [attachmentPreview.open]);
   const attachmentCompatibilityRef = React.useRef({
     modelKey: `${currentProviderId ?? ""}/${currentModelId ?? ""}`,
     modalitySignature:
@@ -2460,6 +2449,7 @@ const ChatInputComponent: React.FC<ChatInputProps> = ({
   // Composer "Link issue / pull request" (desktop attach menu). Same gate:
   // linking inserts composer text, so it needs an accepting composer.
   const [githubLinkOpen, setGithubLinkOpen] = React.useState(false);
+  const githubLinkPresence = useDialogPresence(githubLinkOpen);
   const handleLinkGitHub = React.useCallback(() => {
     if (isAttachmentDisabled) {
       return;
@@ -3049,15 +3039,11 @@ const ChatInputComponent: React.FC<ChatInputProps> = ({
         ) : null}
       </form>
 
-      {attachmentPreviewMounted ? (
-        <React.Suspense fallback={null}>
-          <ToolOutputDialog
-            popup={attachmentPreview}
-            onOpenChange={handleAttachmentPreviewOpenChange}
-            isMobile={isMobile}
-          />
-        </React.Suspense>
-      ) : null}
+      <LazyToolOutputDialog
+        popup={attachmentPreview}
+        onOpenChange={handleAttachmentPreviewOpenChange}
+        isMobile={isMobile}
+      />
 
       {/* Single always-mounted picker input. Keeping it outside composer
             controls prevents an overlay/control remount from detaching the native
@@ -3075,12 +3061,13 @@ const ChatInputComponent: React.FC<ChatInputProps> = ({
         }}
       />
 
-      {githubLinkOpen && (currentSessionDirectoryForSync ?? currentDirectory) ? (
+      {githubLinkPresence.isPresent && (currentSessionDirectoryForSync ?? currentDirectory) ? (
         <React.Suspense fallback={null}>
           <GitHubLinkPicker
             directory={(currentSessionDirectoryForSync ?? currentDirectory) as string}
             open={githubLinkOpen}
             onClose={() => setGithubLinkOpen(false)}
+            onOpenChangeComplete={githubLinkPresence.onOpenChangeComplete}
           />
         </React.Suspense>
       ) : null}

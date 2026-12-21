@@ -10,7 +10,7 @@ import { getGitRailPresentation } from '@/lib/surfaces/registry';
 import type { GitStatus } from '@/lib/api/types';
 import type { GitRemote } from '@/lib/api/types';
 import { getLanguageFromExtension, isImageFile } from '@/lib/toolHelpers';
-import { lazyWithChunkRecovery } from '@/lib/chunkLoadRecovery';
+import { DiffView } from '@/lib/lazyViews';
 
 import { ChangesPanel, type ChangesGroupConfig } from './ChangesPanel';
 import { CommitSection } from './CommitSection';
@@ -19,10 +19,6 @@ import { BranchSelector } from './BranchSelector';
 import { WorktreeBranchDisplay } from './WorktreeBranchDisplay';
 import { PierreDiffViewer } from '../PierreDiffViewer';
 import { WorkingMark } from '@/components/ui/WorkingMark';
-
-const DiffView = lazyWithChunkRecovery(() =>
-  import('../DiffView').then((module) => ({ default: module.DiffView })),
-);
 
 type SyncAction = 'fetch' | 'pull' | 'push' | 'sync' | null;
 type CommitAction = 'commit' | 'commitAndPush' | null;

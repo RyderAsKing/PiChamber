@@ -1,7 +1,7 @@
 import type { Session, Message, Part, SessionMessageRecord } from '@/lib/chat/types';
 import type { PiProjectedMessage, PiProjectedMessagePart, PiProjectedSession } from '@/lib/pi/event-reducer';
 import type { PiSession } from '@/lib/pi/types';
-import type { PiSessionListItem, PiToolRender } from '@/lib/pi/protocol';
+import type { PiToolRender } from '@/lib/pi/protocol';
 
 export const SETTLED_TOOL_RECORD_BUDGET_CHARS = 2048;
 
@@ -120,8 +120,6 @@ export const piSessionToUiSession = (session: PiSession): Session => ({
     ...(session.archived ? { archived: session.timeArchived ?? session.updatedAt } : {}),
   },
 });
-
-export const piListItemToUiSession = (item: PiSessionListItem): Session => piSessionToUiSession(item.session);
 
 export const piMessageToRecord = (message: PiProjectedMessage, sessionId: string): SessionMessageRecord => {
   const parts: Part[] = [];

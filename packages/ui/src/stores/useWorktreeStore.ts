@@ -2,6 +2,7 @@ import { create } from 'zustand';
 
 import type { GitAPI, GitWorktree } from '@/lib/api/types';
 import { normalizePath } from '@/lib/pathNormalization';
+import { useThrottledStore } from '@/hooks/useThrottledStore';
 import { getRuntimeKey } from '@/lib/runtime-switch';
 
 type WorktreeLoadStatus = 'idle' | 'loading' | 'ready' | 'failed';
@@ -157,6 +158,14 @@ const linkedWorktreesForProject = (
   linkedWorktreeCache.set(worktrees, linked);
   return linked;
 };
+
+const selectProjects = (state: WorktreeStore) => state.projects;
+
+/**
+ * Worktree topology for whole lists. Discovery reports one project at a time;
+ * a burst of reports renders once.
+ */
+export const useWorktreeProjects = () => useThrottledStore(useWorktreeStore, selectProjects);
 
 export const buildAvailableWorktreesByProject = (
   projects: ReadonlyArray<{ path?: string | null }>,

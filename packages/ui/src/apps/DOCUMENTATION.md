@@ -122,7 +122,7 @@ leave the dirty editor intact.
 
 ## Validation Checklist
 
-- `bun test` — `gestureMath.test.ts` (velocity/progress, two-finger, touchcancel, second-drag, tablet open), `tabletLayout.test.ts`, `mobileDrawerLifecycle.test.ts`, `mobileWorkspaceTabs.test.ts` (github availability, visible tabs, sanitizer, fallback).
+- `bun test` — `gestureMath.test.ts` (velocity/progress, two-finger, touchcancel, second-drag, tablet open), `tabletLayout.test.ts`, `mobileWorkspaceTabs.test.ts` (github availability, visible tabs, sanitizer, fallback).
 - `bun run type-check` — workspace-wide.
 - `bun run lint` — workspace-wide (only pre-existing `ComposerEditor` warning).
 - `bun run dead-code` — no new unused exports.

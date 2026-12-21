@@ -76,12 +76,12 @@ export function useGlobalSessionStatus(sessionID: string, directory?: string): S
  * `undefined` is unknown (older server or never observed).
  */
 export function useSessionPendingInput(sessionID: string): PiPendingInputSummary | null | undefined {
-  // Same collection-subscription rule as `useSession`: the id lookup stays
-  // outside the snapshot selector so an id switch without a catalog emit
-  // still resolves the new id.
-  const byId = usePiSessionSnapshot((state) => state.catalog.byId, undefined, TOPIC_CATALOG);
-  if (!sessionID) return undefined;
-  return byId.get(sessionID)?.pendingInput;
+  return usePiSessionSnapshot(
+    (state) => (sessionID ? state.catalog.byId.get(sessionID)?.pendingInput : undefined),
+    undefined,
+    TOPIC_CATALOG,
+    sessionID,
+  );
 }
 /**
  * Whether the daemon is writing this session's title right now —
@@ -104,10 +104,18 @@ export function useSessionTitleGenerating(sessionID: string): boolean {
  * session rows; a session the catalog does not know reads as unsandboxed.
  */
 export function useSessionSandboxLabel(sessionID: string): SessionSandboxLabel | null {
-  const byId = usePiSessionSnapshot((state) => state.catalog.byId, undefined, TOPIC_CATALOG);
-  const record = sessionID ? byId.get(sessionID) : undefined;
-  const sandboxed = record?.sandboxed === true;
-  const pendingTo = record?.pendingSwitch?.to;
+  const sandboxed = usePiSessionSnapshot(
+    (state) => state.catalog.byId.get(sessionID)?.sandboxed === true,
+    undefined,
+    TOPIC_CATALOG,
+    sessionID,
+  );
+  const pendingTo = usePiSessionSnapshot(
+    (state) => state.catalog.byId.get(sessionID)?.pendingSwitch?.to,
+    undefined,
+    TOPIC_CATALOG,
+    sessionID,
+  );
   return useMemo(
     () => sessionSandboxLabel({ sandboxed, pendingSwitch: pendingTo ? { to: pendingTo } : undefined }),
     [sandboxed, pendingTo],
@@ -247,10 +255,19 @@ export function useSessionParts(
 }
 
 export function useSessionStatus(sessionID: string, _directory?: string): SessionStatus {
-  const catalogById = usePiSessionSnapshot((state) => state.catalog.byId, undefined, TOPIC_CATALOG);
-  if (!sessionID) return IDLE;
-  const record = catalogById.get(sessionID);
-  return sessionStatusFromLifecycle(record?.lifecycle, record?.retry);
+  const lifecycle = usePiSessionSnapshot(
+    (state) => state.catalog.byId.get(sessionID)?.lifecycle,
+    undefined,
+    TOPIC_CATALOG,
+    sessionID,
+  );
+  const retry = usePiSessionSnapshot(
+    (state) => state.catalog.byId.get(sessionID)?.retry,
+    undefined,
+    TOPIC_CATALOG,
+    sessionID,
+  );
+  return useMemo(() => (sessionID ? sessionStatusFromLifecycle(lifecycle, retry) : IDLE), [sessionID, lifecycle, retry]);
 }
 
 export function usePiConnectionState() {
@@ -329,21 +346,26 @@ export function useSessions(): Session[] {
   return useCatalogUiSessions({ archived: false, directory: directory || null });
 }
 export function useSession(sessionID?: string | null, _directory?: string): Session | undefined {
-  // Subscribe to the collection, then look the id up in the hook body.
-  // Closing over sessionID inside the selector keeps returning the previous
-  // entity when the store has not emitted (see `usePiSessionSnapshot` cache).
-  const byId = usePiSessionSnapshot((state) => state.catalog.byId, undefined, TOPIC_CATALOG);
-  const record = sessionID ? byId.get(sessionID) ?? null : null;
+  // Select this session's record only: a row or header must not re-render
+  // because another session changed. The id is the cache key, so switching ids
+  // without a store commit still resolves the new entity.
+  const record = usePiSessionSnapshot(
+    (state) => (sessionID ? state.catalog.byId.get(sessionID) ?? null : null),
+    undefined,
+    TOPIC_CATALOG,
+    sessionID ?? '',
+  );
   return record ? liveSessionRecordToUiSession(record) : undefined;
 }
 
 export function useSessionDirectory(sessionID?: string | null): string | undefined {
-  // Same collection-subscription rule as `useSession`: the id lookup must
-  // happen outside the snapshot selector so a session switch without a
-  // catalog emit still resolves the new id.
-  const byId = usePiSessionSnapshot((state) => state.catalog.byId, undefined, TOPIC_CATALOG);
+  const recordDirectory = usePiSessionSnapshot(
+    (state) => (sessionID ? state.catalog.byId.get(sessionID)?.directory : undefined),
+    undefined,
+    TOPIC_CATALOG,
+    sessionID ?? '',
+  );
   const directory = usePiSessionSnapshot((state) => state.directory, undefined, TOPIC_CHROME);
-  const recordDirectory = sessionID ? byId.get(sessionID)?.directory : undefined;
   return recordDirectory ?? directory ?? undefined;
 }
 export function useSyncDirectory(): string {
