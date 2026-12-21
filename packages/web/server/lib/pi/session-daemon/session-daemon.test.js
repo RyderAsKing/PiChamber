@@ -298,6 +298,8 @@ describe('listing and opening sessions', () => {
       }),
     ]));
     expect(JSON.stringify(listed)).not.toMatch(/\.jsonl|pi-clipboard-/);
+    // No folder means the daemon's own.
+    expect((await daemon.request('sessions.list')).sessions).toHaveLength(listed.sessions.length);
     await daemon.request('projects.select', { directory: other });
     expect((await daemon.request('sessions.list', { directory: other })).sessions).toEqual([]);
   });

@@ -82,10 +82,14 @@ class FakeSession {
 
   async bindExtensions(bindings) { this.bindings = bindings; }
 
-  /** Replace `turn` to decide what happens after Pi accepted a prompt. */
+  /**
+   * Replace `preflight` to decide whether and when Pi accepts a prompt, and as
+   * what; replace `turn` to decide what happens after that.
+   */
   async prompt(text, options = {}) {
-    options.preflightResult?.('started');
     this.sent.push({ text, options });
+    const outcome = this.preflight ? await this.preflight(text, options) : 'started';
+    options.preflightResult?.(outcome);
     return this.turn?.(text, options);
   }
 
