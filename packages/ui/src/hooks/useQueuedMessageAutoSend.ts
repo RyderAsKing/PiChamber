@@ -23,43 +23,38 @@ const HYDRATE_DEMAND_FAILURE_ID = 'hydrate-demand';
 const AUTO_SEND_RETRY_BASE_DELAY_MS = 2000;
 const AUTO_SEND_RETRY_MAX_DELAY_MS = 60000;
 
-export type QueuedAutoSendFailure = {
+type QueuedAutoSendFailure = {
   messageId: string;
   failures: number;
   nextAttemptAt: number;
 };
 
-export const getQueuedAutoSendRetryDelayMs = (failures: number): number =>
+const getQueuedAutoSendRetryDelayMs = (failures: number): number =>
   Math.min(AUTO_SEND_RETRY_BASE_DELAY_MS * 2 ** Math.max(failures - 1, 0), AUTO_SEND_RETRY_MAX_DELAY_MS);
 
-export const isQueuedAutoSendBackedOff = (
+const isQueuedAutoSendBackedOff = (
   failure: QueuedAutoSendFailure | undefined,
   messageId: string,
   now: number,
 ): boolean => failure !== undefined && failure.messageId === messageId && now < failure.nextAttemptAt;
 
-export const createQueuedAutoSendRetryScheduler = (
-  onWake: () => void,
-  now: () => number = Date.now,
-  scheduleTimeout: (callback: () => void, delay: number) => ReturnType<typeof setTimeout> = setTimeout,
-  cancelTimeout: (timer: ReturnType<typeof setTimeout>) => void = clearTimeout,
-) => {
+const createQueuedAutoSendRetryScheduler = (onWake: () => void) => {
   let timer: ReturnType<typeof setTimeout> | null = null;
   let scheduledAt: number | null = null;
 
   return {
     schedule(retryAt: number) {
       if (scheduledAt !== null && scheduledAt <= retryAt) return;
-      if (timer !== null) cancelTimeout(timer);
+      if (timer !== null) clearTimeout(timer);
       scheduledAt = retryAt;
-      timer = scheduleTimeout(() => {
+      timer = setTimeout(() => {
         timer = null;
         scheduledAt = null;
         onWake();
-      }, Math.max(0, retryAt - now()));
+      }, Math.max(0, retryAt - Date.now()));
     },
     dispose() {
-      if (timer !== null) cancelTimeout(timer);
+      if (timer !== null) clearTimeout(timer);
       timer = null;
       scheduledAt = null;
     },
@@ -81,7 +76,7 @@ const getAbortHoldUntil = (sessionId: string): number | null => {
   return Date.now() < holdUntil ? holdUntil : null;
 };
 
-export const buildQueuedAutoSendPayload = (queue: QueuedMessage[]) => {
+const buildQueuedAutoSendPayload = (queue: QueuedMessage[]) => {
   const queued = queue[0];
   if (!queued) {
     return null;
@@ -106,7 +101,7 @@ type ResolvedQueuedSendConfig = {
   variant?: string;
 };
 
-export const sendQueuedAutoSendPayload = (
+const sendQueuedAutoSendPayload = (
   target: MessageQueueTarget,
   payload: QueuedAutoSendPayload,
   resolved: ResolvedQueuedSendConfig,
