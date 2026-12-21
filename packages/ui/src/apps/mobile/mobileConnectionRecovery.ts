@@ -34,13 +34,13 @@ import { recordMobileDiagnostic } from '@/lib/mobile-error-log';
 
 export type RecoveryProbeOutcome = 'switched' | 'unchanged' | 'unreachable' | 'needs-login' | 'no-connection';
 
-export const MOBILE_RECOVERY_MAX_ATTEMPTS = 8;
-export const MOBILE_RECOVERY_OFFLINE_HIDDEN_DELAY_MS = 60_000;
-export const MOBILE_RECOVERY_EXHAUSTED_POLL_MS = 60_000;
+const MOBILE_RECOVERY_MAX_ATTEMPTS = 8;
+const MOBILE_RECOVERY_OFFLINE_HIDDEN_DELAY_MS = 60_000;
+const MOBILE_RECOVERY_EXHAUSTED_POLL_MS = 60_000;
 
 const BASE_DELAYS_MS = [1_000, 2_000, 4_000, 8_000, 15_000, 30_000, 30_000, 30_000];
 
-export const getMobileRecoveryDelay = (
+const getMobileRecoveryDelay = (
   attempt: number,
   options?: { offline?: boolean; hidden?: boolean },
 ): number => {
@@ -58,7 +58,7 @@ export const isHiddenNow = (): boolean =>
     ? document.visibilityState === 'hidden'
     : false;
 
-export type RecoveryCallbacks = {
+type RecoveryCallbacks = {
   onHealthy: (outcome: 'switched' | 'unchanged') => void;
   onAuthExpired: () => void;
   onNoConnection: () => void;
@@ -66,7 +66,7 @@ export type RecoveryCallbacks = {
   onAttempt?: (attempt: number, delayMs: number) => void;
 };
 
-export type ProbeFn = () => Promise<RecoveryProbeOutcome>;
+type ProbeFn = () => Promise<RecoveryProbeOutcome>;
 
 /**
  * Generation-scoped recovery controller. One instance per MobileApp mount;
@@ -100,14 +100,6 @@ export class MobileConnectionRecovery {
     private readonly callbacks: RecoveryCallbacks,
     private readonly getRuntimeIdentity: () => string = () => '',
   ) {}
-
-  get currentGeneration(): number {
-    return this.generation;
-  }
-
-  get currentAttempt(): number {
-    return this.attempt;
-  }
 
   get isRunning(): boolean {
     return this.running && !this.exhausted;

@@ -416,7 +416,7 @@ type NativeBackHandler = () => boolean;
 const nativeBackHandlerStack: NativeBackHandler[] = [];
 let backButtonListener: Promise<{ remove: () => Promise<void> | void } | null> | null = null;
 
-export const dispatchNativeAndroidBackButton = (): boolean => {
+const dispatchNativeAndroidBackButton = (): boolean => {
   for (let i = nativeBackHandlerStack.length - 1; i >= 0; i--) {
     try {
       if (nativeBackHandlerStack[i]()) {
@@ -429,7 +429,7 @@ export const dispatchNativeAndroidBackButton = (): boolean => {
   return false;
 };
 
-export const installNativeAndroidBackButtonListener = (): Promise<void> => {
+const installNativeAndroidBackButtonListener = (): Promise<void> => {
   if (!isCapacitorMobileApp()) return Promise.resolve();
   if (!backButtonListener) {
     backButtonListener = import('@capacitor/app')
@@ -450,10 +450,6 @@ export const uninstallNativeAndroidBackButtonListenerForTests = async (): Promis
   await handle?.remove();
   backButtonListener = null;
   nativeBackHandlerStack.length = 0;
-};
-
-export const getNativeAndroidBackButtonHandlerCountForTests = (): number => {
-  return nativeBackHandlerStack.length;
 };
 
 export const useNativeAndroidBackButton = (onBack: () => boolean): void => {

@@ -63,7 +63,7 @@ const screen = (scope: PageNode) => {
     text: () => scope.textContent,
     /** Each piece of text on the page, top to bottom. */
     lines: () => scope.descendants()
-      .filter((element) => element.style.display !== 'none')
+      .filter((element) => element.style.display !== 'none' && !element.matches('style'))
       .map(ownText)
       .filter(Boolean),
     fire,

@@ -158,8 +158,10 @@ export class PageElement extends PageNode {
   constructor(tag: string) {
     super(1, tag.toUpperCase());
     const properties: Record<string, string> = {};
+    const priorities: Record<string, string> = {};
     this.style = Object.assign(Object.create({
-      setProperty(name: string, value: string) { properties[name] = value; },
+      setProperty(name: string, value: string, priority = '') { properties[name] = value; priorities[name] = priority; },
+      getPropertyPriority: (name: string) => priorities[name] ?? '',
       getPropertyValue: (name: string) => properties[name] ?? String(this.style[name] ?? ''),
       removeProperty(name: string) { delete properties[name]; },
     }), {});
