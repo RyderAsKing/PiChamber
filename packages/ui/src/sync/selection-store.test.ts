@@ -1,799 +1,350 @@
-import { beforeEach, describe, expect, mock, test } from 'bun:test';
-import type { LegacyParseResult } from './selection-store';
+import { afterAll, beforeEach, describe, expect, test } from 'bun:test';
 
-// Controllable disk backing the canonical key. The retired legacy key is read
-// via raw window.localStorage (tri-state), so the same Map backs both.
-const disk = new Map<string, string>();
-let configState: Record<string, unknown> = {};
-let asyncCanonicalReads = false;
-let canonicalReadResolvers: Array<() => void> = [];
-let canonicalReadRejects = false;
-let legacyReadThrows = false;
+import { resolveSessionSendConfig } from '@/hooks/useQueuedMessageAutoSend';
+import { useConfigStore } from '@/stores/useConfigStore';
 
-const rawStorage = {
-  getItem: (key: string) => {
-    if (key === 'context-store' && legacyReadThrows) {
-      throw new Error('underlying storage failure');
-    }
-    return disk.get(key) ?? null;
-  },
-  setItem: (key: string, value: string) => {
-    disk.set(key, value);
-  },
-  removeItem: (key: string) => {
-    disk.delete(key);
-  },
-  clear: () => {
-    disk.clear();
-  },
-  key: (index: number) => Array.from(disk.keys())[index] ?? null,
-  get length() {
-    return disk.size;
-  },
-} as Storage;
-
-// Legacy migration prefers the raw window key in browsers; without a window
-// (bun tests, SSR) it falls back to the mocked safeStorage below, which
-// shares this same controllable disk and can still throw to model failure.
-
-mock.module('@/stores/utils/safeStorage', () => ({
-  getSafeStorage: () => rawStorage,
-  getDeferredSafeStorage: () => rawStorage,
-  createDeferredSafeJSONStorage: () => ({
-    getItem: (name: string) => {
-      const raw = rawStorage.getItem(name);
-      if (raw === null) return null;
-      if (canonicalReadRejects) {
-        return Promise.reject(new Error('canonical read failed'));
-      }
-      if (asyncCanonicalReads) {
-        return new Promise((resolve) => {
-          canonicalReadResolvers.push(() => {
-            try {
-              resolve(JSON.parse(raw));
-            } catch {
-              resolve(null);
-            }
-          });
-        });
-      }
-      try {
-        return JSON.parse(raw);
-      } catch {
-        return null;
-      }
-    },
-    setItem: (name: string, value: unknown) => {
-      rawStorage.setItem(name, JSON.stringify(value));
-    },
-    removeItem: (name: string) => {
-      rawStorage.removeItem(name);
-    },
-  }),
-}));
-
-mock.module('@/stores/useConfigStore', () => ({
-  useConfigStore: {
-    getState: () => configState,
-  },
-}));
-
-mock.module('@/sync/sync-refs', () => ({
-  getSyncSessions: () => [],
-  getAllSyncSessions: () => [],
-  getSyncSessionDirectory: () => null,
-  getActiveSyncSessions: () => [],
-}));
-
-mock.module('@/sync/session-ui-store', () => ({
-  useSessionUIStore: {
-    getState: () => ({
-      sendMessage: async () => undefined,
-      sessionAbortFlags: new Map(),
-    }),
-  },
-}));
-
-const selectionModule = await import('./selection-store');
-const {
-  useSelectionStore,
-  parseLegacyContextStorePayload,
-  SELECTION_STORE_KEY,
-  SELECTION_STORE_VERSION,
-  SELECTION_STORE_SESSION_CAP,
-  LEGACY_CONTEXT_STORE_KEY,
-  CONTEXT_STORE_MIGRATION_VERSION,
+import {
   __clearSelectionDirtyForTests,
-} = selectionModule;
-const { resolveSessionSendConfig } = await import('@/hooks/useQueuedMessageAutoSend');
+  LEGACY_CONTEXT_STORE_KEY,
+  SELECTION_STORE_KEY,
+  SELECTION_STORE_SESSION_CAP as CAP,
+  SELECTION_STORE_VERSION,
+  useSelectionStore,
+} from './selection-store';
 
-const flushAsyncReads = () => {
-  const resolvers = canonicalReadResolvers;
-  canonicalReadResolvers = [];
-  for (const resolve of resolvers) resolve();
+// The store remembers each session's model, agent and thinking variant on
+// disk. It also imports them once from the older `context-store` key. The
+// import counts as done only when both keys could be read in full; until then
+// it runs again on every start.
+
+const globals = globalThis as unknown as { window?: unknown };
+const disk = new Map<string, string>();
+/** Runs before the store's own key is read: hold it, or throw. */
+let beforeRead: (() => Promise<void>) | null = null;
+let legacyReadFails = false;
+
+const storage = {
+  getItem: (key: string) => {
+    const read = () => JSON.parse(disk.get(key) ?? 'null');
+    return beforeRead ? beforeRead().then(read) : read();
+  },
+  setItem: (key: string, value: unknown) => { disk.set(key, JSON.stringify(value)); },
+  removeItem: (key: string) => { disk.delete(key); },
 };
+const noDisk = { getItem: () => null, setItem: () => undefined, removeItem: () => undefined };
 
-const resetStore = () => {
+const store = () => useSelectionStore.getState();
+const load = () => useSelectionStore.persist.rehydrate();
+/** What a new page starts with: nothing in memory, the disk as it was left. */
+const newPage = () => {
+  useSelectionStore.persist.setOptions({ storage: noDisk });
   __clearSelectionDirtyForTests();
-  useSelectionStore.setState({
-    sessionModelSelections: new Map(),
-    sessionAgentSelections: new Map(),
-    sessionAgentModelSelections: new Map(),
-    sessionAgentModelVariantSelections: new Map(),
-    lastUsedProvider: null,
-    hasHydrated: false,
-    contextStoreMigrationVersion: undefined,
-    clearedVariantKeys: [],
-    sessionRecency: [],
-  });
+  useSelectionStore.setState({ ...useSelectionStore.getInitialState(), hasHydrated: false }, true);
+  useSelectionStore.persist.setOptions({ storage });
+};
+const reload = async () => {
+  newPage();
+  await load();
 };
 
-/**
- * Wipe in-memory state without touching disk, simulating a process restart.
- * Plain `setState` would persist the emptied maps and clobber the snapshot
- * under test, so the disk image is restored after the reset write lands.
- */
-const resetMemoryOnly = () => {
-  const snapshot = new Map(disk);
-  const restore = () => {
-    disk.clear();
-    for (const [key, value] of snapshot) disk.set(key, value);
+const model = (name: string) => ({ providerId: 'p', modelId: name });
+const save = (state: Record<string, unknown>, version: number | undefined = SELECTION_STORE_VERSION) => {
+  disk.set(SELECTION_STORE_KEY, JSON.stringify({ state, version }));
+};
+const saveLegacy = (state: unknown) => disk.set(LEGACY_CONTEXT_STORE_KEY, JSON.stringify({ state, version: 0 }));
+const variantOf = (sessionId: string) => store().getAgentModelVariantForSession(sessionId, 'agent', 'p', 'm');
+const setVariant = (sessionId: string, variant: string | undefined) => (
+  store().saveAgentModelVariantForSession(sessionId, 'agent', 'p', 'm', variant)
+);
+const legacyVariant = [['s1', [['agent', [['p/m', 'legacy']]]]]];
+const isImported = () => store().contextStoreMigrationVersion === 1;
+
+beforeEach(() => {
+  disk.clear();
+  beforeRead = null;
+  legacyReadFails = false;
+  globals.window = {
+    localStorage: {
+      getItem: (key: string) => {
+        if (legacyReadFails) throw new Error('storage failure');
+        return disk.get(key) ?? null;
+      },
+    },
   };
-  resetStore();
-  restore();
-  // Re-arm the pre-hydration gate; its persist write carries no new maps.
-  useSelectionStore.setState({ hasHydrated: false });
-  restore();
-};
+  newPage();
+});
+afterAll(() => { delete globals.window; });
 
-const seedDisk = (entries: Record<string, unknown>) => {
-  for (const [key, value] of Object.entries(entries)) {
-    disk.set(key, typeof value === 'string' ? value : JSON.stringify(value));
+describe('importing the older key', () => {
+  const good = { sessionModelSelections: [['old', model('old')]] };
+
+  for (const [older, raw, imported, done] of [
+    ['is missing', undefined, false, true],
+    ['is empty', { state: {} }, false, true],
+    ['is good', { state: good }, true, true],
+    ['is not JSON', '{not-json', false, false],
+    ['is a list', [], false, false],
+    ['holds a list', { state: [] }, false, false],
+    ['has one unreadable list', { state: { ...good, sessionAgentSelections: 'oops' } }, true, false],
+    ['has one unreadable entry', { state: { ...good, sessionAgentSelections: [['s', 5]] } }, true, false],
+    ['has one unreadable agent model', { state: { ...good, sessionAgentModelSelections: [['s', [['agent', {}]]]] } }, true, false],
+    ['has one unreadable variant', { state: { ...good, sessionAgentModelVariantSelections: [['s', [['agent', 1]]]] } }, true, false],
+  ] as const) {
+    test(`that ${older} ${done ? 'finishes' : 'is tried again later'}`, async () => {
+      save({ sessionModelSelections: [['kept', model('kept')]] });
+      const text = typeof raw === 'string' ? raw : JSON.stringify(raw);
+      if (raw !== undefined) disk.set(LEGACY_CONTEXT_STORE_KEY, text);
+      await load();
+      expect(store().getSessionModelSelection('kept')).toEqual(model('kept'));
+      expect(store().getSessionModelSelection('old')).toEqual(imported ? model('old') : null);
+      expect(isImported()).toBe(done);
+      expect(store().hasHydrated).toBe(true);
+      // It stays as a backup, whatever happened.
+      expect(disk.get(LEGACY_CONTEXT_STORE_KEY)).toBe(raw === undefined ? undefined : text);
+    });
   }
-};
 
-const legacyEnvelope = (state: Record<string, unknown>) => ({ state, version: 0 });
-const canonicalEnvelope = (state: Record<string, unknown>) => ({ state, version: SELECTION_STORE_VERSION });
-
-const readCanonicalDisk = (): Record<string, unknown> | null => {
-  const raw = disk.get(SELECTION_STORE_KEY);
-  if (!raw) return null;
-  return JSON.parse(raw) as Record<string, unknown>;
-};
-
-describe('legacy context-store payload parsing', () => {
-  test('missing key is distinct from malformed', () => {
-    expect(parseLegacyContextStorePayload(null).status).toBe('missing');
-    expect(parseLegacyContextStorePayload('{not-json').status).toBe('failed');
-    expect(parseLegacyContextStorePayload('{not-json').failed).toBe(true);
+  test('that cannot be read is not taken for a missing one', async () => {
+    save({ sessionModelSelections: [['kept', model('kept')]] });
+    saveLegacy(good);
+    legacyReadFails = true;
+    await load();
+    expect(store().getSessionModelSelection('kept')).toEqual(model('kept'));
+    expect(isImported()).toBe(false);
+    legacyReadFails = false;
+    await reload();
+    expect(store().getSessionModelSelection('old')).toEqual(model('old'));
+    expect(isImported()).toBe(true);
   });
 
-  test('array container is malformed, not empty success', () => {
-    const parsed = parseLegacyContextStorePayload('[]');
-    expect(parsed.status).toBe('failed');
-    expect(parsed.failed).toBe(true);
-    expect(parsed.data.models.size).toBe(0);
+  for (const [broken, state] of [
+    ['model list', { sessionModelSelections: 'oops' }],
+    ['agent', { sessionAgentSelections: [['s', 5]] }],
+    ['last used model', { lastUsedProvider: { providerID: 5 } }],
+    ['cleared variant', { clearedVariantKeys: [5] }],
+  ] as const) {
+    for (const version of [2, SELECTION_STORE_VERSION]) {
+      test(`is not finished while the store's own version ${version} ${broken} is unreadable`, async () => {
+        save(state, version);
+        saveLegacy(good);
+        await load();
+        expect(store().getSessionModelSelection('old')).toEqual(model('old'));
+        expect(isImported()).toBe(false);
+        expect(store().hasHydrated).toBe(true);
+      });
+    }
+  }
+
+  test('fills gaps and never replaces the store\'s own choices', async () => {
+    const choices = (name: string, sessions: string[]) => ({
+      sessionModelSelections: sessions.map((id) => [id, model(name)]),
+      sessionAgentSelections: sessions.map((id) => [id, name]),
+      sessionAgentModelSelections: sessions.map((id) => [id, [['agent', model(name)]]]),
+      sessionAgentModelVariantSelections: sessions.map((id) => [id, [['agent', [['p/m', name]]]]]),
+    });
+    save(choices('own', ['both']));
+    saveLegacy({
+      ...choices('older', ['both', 'gap']),
+      // The agent last shown backs a session that never chose one.
+      currentAgentContext: [['gap', 'shown'], ['shown-only', 'shown']],
+    });
+    await load();
+    for (const [sessionId, name] of [['both', 'own'], ['gap', 'older']]) {
+      expect(store().getSessionModelSelection(sessionId)).toEqual(model(name));
+      expect(store().getSessionAgentSelection(sessionId)).toBe(name);
+      expect(store().getAgentModelForSession(sessionId, 'agent')).toEqual(model(name));
+      expect(variantOf(sessionId)).toBe(name);
+    }
+    expect(store().getSessionAgentSelection('shown-only')).toBe('shown');
   });
 
-  test('empty envelope parses as ok with empty maps', () => {
-    const parsed = parseLegacyContextStorePayload(JSON.stringify({ state: {} }));
-    expect(parsed.status).toBe('ok');
-    expect(parsed.failed).toBe(false);
-    expect(parsed.data.models.size).toBe(0);
+  test('keeps every session of a long list, on disk too', async () => {
+    saveLegacy({ sessionModelSelections: Array.from({ length: 200 }, (_, index) => [`s${index}`, model(`m${index}`)]) });
+    await load();
+    store().saveSessionModelSelection('new', 'p', 'm');
+    await reload();
+    expect(store().sessionModelSelections.size).toBe(201);
+    expect(store().getSessionModelSelection('s199')).toEqual(model('m199'));
   });
 
-  test('malformed slices preserve good slices but block the marker', () => {
-    const parsed: LegacyParseResult = parseLegacyContextStorePayload(JSON.stringify({
-      state: {
-        sessionModelSelections: [['s1', { providerId: 'p', modelId: 'm' }]],
-        sessionAgentSelections: 'oops-not-an-array',
-      },
-    }));
-    expect(parsed.status).toBe('failed');
-    expect(parsed.failed).toBe(true);
-    expect(parsed.data.models.get('s1')).toEqual({ providerId: 'p', modelId: 'm' });
-    expect(parsed.data.agents.size).toBe(0);
+  for (const [situation, extra, done] of [
+    ['finished', {}, true],
+    ['unfinished', { sessionAgentSelections: 'oops' }, false],
+  ] as const) {
+    test(`does not bring back a variant cleared after an ${situation} import`, async () => {
+      saveLegacy({ sessionAgentModelVariantSelections: legacyVariant, ...extra });
+      await load();
+      expect(variantOf('s1')).toBe('legacy');
+      setVariant('s1', undefined);
+      expect(variantOf('s1')).toBe(undefined);
+      await reload();
+      expect(variantOf('s1')).toBe(undefined);
+      expect(isImported()).toBe(done);
+    });
+  }
+});
+
+describe('saving and loading', () => {
+  test('every choice survives a reload', async () => {
+    await load();
+    store().saveSessionModelSelection('s1', 'p', 'm');
+    store().saveSessionAgentSelection('s1', 'agent');
+    store().saveAgentModelForSession('s1', 'agent', 'p', 'm2');
+    setVariant('s1', 'high');
+    await reload();
+    expect(store().getSessionModelSelection('s1')).toEqual(model('m'));
+    expect(store().getSessionAgentSelection('s1')).toBe('agent');
+    expect(store().getAgentModelForSession('s1', 'agent')).toEqual(model('m2'));
+    expect(variantOf('s1')).toBe('high');
+    expect(store().lastUsedProvider).toEqual({ providerID: 'p', modelID: 'm' });
+  });
+
+  test('choices made while the disk is still being read win, clears included', async () => {
+    save({
+      sessionModelSelections: [['s1', model('saved')], ['s2', model('saved')]],
+      sessionAgentSelections: [['s1', 'saved']],
+      sessionAgentModelSelections: [['s1', [['agent', model('saved')]]]],
+      sessionAgentModelVariantSelections: [['s1', [['agent', [['p/m', 'saved']]]]], ['s2', [['agent', [['p/m', 'saved']]]]]],
+      lastUsedProvider: { providerID: 'p', modelID: 'saved' },
+    });
+    saveLegacy({ sessionModelSelections: [['old', model('old')]] });
+    let deliver!: () => void;
+    beforeRead = () => new Promise((resolve) => { deliver = resolve; });
+    // The writes below reach the disk too; the read has the content from before.
+    const saved = disk.get(SELECTION_STORE_KEY)!;
+    const loading = load();
+    store().saveSessionModelSelection('s1', 'p', 'live');
+    store().saveSessionAgentSelection('s1', 'live');
+    store().saveAgentModelForSession('s1', 'agent', 'p', 'live');
+    setVariant('s1', undefined);
+    setVariant('s2', 'live');
+    disk.set(SELECTION_STORE_KEY, saved);
+    deliver();
+    await loading;
+    expect(store().getSessionModelSelection('s1')).toEqual(model('live'));
+    expect(store().getSessionAgentSelection('s1')).toBe('live');
+    expect(store().getAgentModelForSession('s1', 'agent')).toEqual(model('live'));
+    expect(variantOf('s1')).toBe(undefined);
+    expect(variantOf('s2')).toBe('live');
+    expect(store().lastUsedProvider).toEqual({ providerID: 'p', modelID: 'live' });
+    expect(store().getSessionModelSelection('s2')).toEqual(model('saved'));
+    expect(store().getSessionModelSelection('old')).toEqual(model('old'));
+  });
+
+  test('loading again takes what another page saved, not this page\'s older copy', async () => {
+    save({ sessionModelSelections: [['s1', model('first')]] });
+    await load();
+    save({ sessionModelSelections: [['s1', model('second')]] });
+    await load();
+    expect(store().getSessionModelSelection('s1')).toEqual(model('second'));
+  });
+
+  test('a failed read stays unloaded and keeps the choices made meanwhile for the next one', async () => {
+    store().saveSessionModelSelection('live', 'p', 'live');
+    save({ sessionModelSelections: [['saved', model('saved')]] });
+    beforeRead = () => Promise.reject(new Error('read failed'));
+    await load();
+    expect(store().hasHydrated).toBe(false);
+    expect(isImported()).toBe(false);
+    expect(store().getSessionModelSelection('live')).toEqual(model('live'));
+    beforeRead = null;
+    await load();
+    expect(store().hasHydrated).toBe(true);
+    expect(store().getSessionModelSelection('live')).toEqual(model('live'));
+    expect(store().getSessionModelSelection('saved')).toEqual(model('saved'));
   });
 });
 
-describe('selection-store canonical migration', () => {
-  beforeEach(() => {
-    disk.clear();
-    configState = {};
-    asyncCanonicalReads = false;
-    canonicalReadResolvers = [];
-    canonicalReadRejects = false;
-    legacyReadThrows = false;
-    resetStore();
-    // Reset writes an empty snapshot; drop it so each test seeds explicitly.
-    disk.clear();
-  });
-
-  test('canonical values win over legacy conflicts and legacy fills gaps', async () => {
-    seedDisk({
-      [SELECTION_STORE_KEY]: canonicalEnvelope({
-        sessionModelSelections: [['s-conflict', { providerId: 'canon-p', modelId: 'canon-m' }]],
-        sessionAgentSelections: [['s-conflict', 'canon-agent']],
-        sessionAgentModelSelections: [],
-        sessionAgentModelVariantSelections: [],
-        lastUsedProvider: null,
-      }),
-      [LEGACY_CONTEXT_STORE_KEY]: legacyEnvelope({
-        sessionModelSelections: [
-          ['s-conflict', { providerId: 'legacy-p', modelId: 'legacy-m' }],
-          ['s-gap', { providerId: 'legacy-p', modelId: 'legacy-m' }],
-        ],
-        sessionAgentSelections: [['s-gap', 'legacy-agent']],
-        sessionAgentModelSelections: [],
-        sessionAgentModelVariantSelections: [],
-        currentAgentContext: [['s-ctx', 'ctx-agent']],
-      }),
-    });
-    await useSelectionStore.persist.rehydrate();
-
-    const state = useSelectionStore.getState();
-    expect(state.sessionModelSelections.get('s-conflict')).toEqual({ providerId: 'canon-p', modelId: 'canon-m' });
-    expect(state.sessionModelSelections.get('s-gap')).toEqual({ providerId: 'legacy-p', modelId: 'legacy-m' });
-    expect(state.sessionAgentSelections.get('s-conflict')).toBe('canon-agent');
-    expect(state.sessionAgentSelections.get('s-gap')).toBe('legacy-agent');
-    // currentAgentContext is a fallback for missing agent selections only.
-    expect(state.sessionAgentSelections.get('s-ctx')).toBe('ctx-agent');
-    expect(state.contextStoreMigrationVersion).toBe(CONTEXT_STORE_MIGRATION_VERSION);
-    expect(state.hasHydrated).toBe(true);
-  });
-
-  test('malformed legacy preserves canonical and does not mark migration complete', async () => {
-    const legacyRaw = JSON.stringify({
-      state: {
-        sessionModelSelections: [['s-good', { providerId: 'p', modelId: 'm' }]],
-        sessionAgentSelections: 'oops',
-      },
-    });
-    seedDisk({
-      [SELECTION_STORE_KEY]: canonicalEnvelope({
-        sessionModelSelections: [['s-canon', { providerId: 'c', modelId: 'c' }]],
-        sessionAgentSelections: [],
-        sessionAgentModelSelections: [],
-        sessionAgentModelVariantSelections: [],
-        lastUsedProvider: null,
-      }),
-      [LEGACY_CONTEXT_STORE_KEY]: legacyRaw,
-    });
-    await useSelectionStore.persist.rehydrate();
-
-    const state = useSelectionStore.getState();
-    expect(state.sessionModelSelections.get('s-canon')).toEqual({ providerId: 'c', modelId: 'c' });
-    expect(state.sessionModelSelections.get('s-good')).toEqual({ providerId: 'p', modelId: 'm' });
-    expect(state.contextStoreMigrationVersion).toBe(undefined);
-    // The legacy raw key stays untouched for a later retry.
-    expect(disk.get(LEGACY_CONTEXT_STORE_KEY)).toBe(legacyRaw);
-  });
-
-  test('underlying legacy storage failure is not missing and blocks completion', async () => {
-    seedDisk({
-      [SELECTION_STORE_KEY]: canonicalEnvelope({
-        sessionModelSelections: [['s-canon', { providerId: 'c', modelId: 'c' }]],
-        sessionAgentSelections: [],
-        sessionAgentModelSelections: [],
-        sessionAgentModelVariantSelections: [],
-        lastUsedProvider: null,
-      }),
-      [LEGACY_CONTEXT_STORE_KEY]: legacyEnvelope({
-        sessionModelSelections: [['s-legacy', { providerId: 'p', modelId: 'm' }]],
-        sessionAgentSelections: [],
-        sessionAgentModelSelections: [],
-        sessionAgentModelVariantSelections: [],
-        currentAgentContext: [],
-      }),
-    });
-    legacyReadThrows = true;
-    await useSelectionStore.persist.rehydrate();
-    legacyReadThrows = false;
-
-    const state = useSelectionStore.getState();
-    // Failure cannot look like a missing key: no legacy import, no marker.
-    expect(state.sessionModelSelections.get('s-canon')).toEqual({ providerId: 'c', modelId: 'c' });
-    expect(state.sessionModelSelections.get('s-legacy')).toBe(undefined);
-    expect(state.contextStoreMigrationVersion).toBe(undefined);
-    expect(state.hasHydrated).toBe(true);
-  });
-
-  test('malformed canonical root blocks completion without erasing good legacy', async () => {
-    seedDisk({
-      [SELECTION_STORE_KEY]: canonicalEnvelope({
-        sessionModelSelections: 'oops-not-an-array',
-        sessionAgentSelections: [],
-        sessionAgentModelSelections: [],
-        sessionAgentModelVariantSelections: [],
-        lastUsedProvider: null,
-      }),
-      [LEGACY_CONTEXT_STORE_KEY]: legacyEnvelope({
-        sessionModelSelections: [['s-good', { providerId: 'p', modelId: 'm' }]],
-        sessionAgentSelections: [],
-        sessionAgentModelSelections: [],
-        sessionAgentModelVariantSelections: [],
-        currentAgentContext: [],
-      }),
-    });
-    await useSelectionStore.persist.rehydrate();
-
-    const state = useSelectionStore.getState();
-    expect(state.sessionModelSelections.get('s-good')).toEqual({ providerId: 'p', modelId: 'm' });
-    expect(state.contextStoreMigrationVersion).toBe(undefined);
-  });
-
-  test('unreadable legacy payload preserves current state and retries later', async () => {
-    seedDisk({
-      [SELECTION_STORE_KEY]: canonicalEnvelope({
-        sessionModelSelections: [],
-        sessionAgentSelections: [],
-        sessionAgentModelSelections: [],
-        sessionAgentModelVariantSelections: [],
-        lastUsedProvider: null,
-      }),
-      [LEGACY_CONTEXT_STORE_KEY]: '{not-json',
-    });
-    await useSelectionStore.persist.rehydrate();
-
-    const state = useSelectionStore.getState();
-    expect(state.hasHydrated).toBe(true);
-    expect(state.contextStoreMigrationVersion).toBe(undefined);
-    expect(disk.get(LEGACY_CONTEXT_STORE_KEY)).toBe('{not-json');
-  });
-
-  test('missing legacy marks migration complete without erasing canonical', async () => {
-    seedDisk({
-      [SELECTION_STORE_KEY]: canonicalEnvelope({
-        sessionModelSelections: [['s1', { providerId: 'p', modelId: 'm' }]],
-        sessionAgentSelections: [],
-        sessionAgentModelSelections: [],
-        sessionAgentModelVariantSelections: [],
-        lastUsedProvider: { providerID: 'p', modelID: 'm' },
-      }),
-    });
-    await useSelectionStore.persist.rehydrate();
-
-    const state = useSelectionStore.getState();
-    expect(state.sessionModelSelections.get('s1')).toEqual({ providerId: 'p', modelId: 'm' });
-    expect(state.lastUsedProvider).toEqual({ providerID: 'p', modelID: 'm' });
-    expect(state.contextStoreMigrationVersion).toBe(CONTEXT_STORE_MIGRATION_VERSION);
-  });
-
-  test('imports more than 150 legacy sessions without truncation', async () => {
-    const models: Array<[string, { providerId: string; modelId: string }]> = [];
-    for (let i = 0; i < 200; i += 1) {
-      models.push([`s-${i}`, { providerId: 'p', modelId: `m-${i}` }]);
-    }
-    seedDisk({
-      [LEGACY_CONTEXT_STORE_KEY]: legacyEnvelope({
-        sessionModelSelections: models,
-        sessionAgentSelections: [],
-        sessionAgentModelSelections: [],
-        sessionAgentModelVariantSelections: [],
-        currentAgentContext: [],
-      }),
-    });
-    await useSelectionStore.persist.rehydrate();
-
-    const state = useSelectionStore.getState();
-    expect(state.sessionModelSelections.size).toBe(200);
-    expect(state.sessionModelSelections.get('s-199')).toEqual({ providerId: 'p', modelId: 'm-199' });
-
-    // A later save persists the full union, not a 150-session snapshot.
-    useSelectionStore.getState().saveSessionModelSelection('s-new', 'p', 'm-new');
-    const persisted = readCanonicalDisk()?.state as Record<string, unknown>;
-    expect((persisted.sessionModelSelections as unknown[]).length).toBe(201);
-  });
-
-  test('variants round-trip through persistence', async () => {
-    await useSelectionStore.persist.rehydrate();
-    useSelectionStore.getState().saveAgentModelVariantForSession('s1', 'agent', 'p', 'm', 'high');
-    expect(useSelectionStore.getState().getAgentModelVariantForSession('s1', 'agent', 'p', 'm')).toBe('high');
-
-    const persisted = readCanonicalDisk()?.state as Record<string, unknown>;
-    expect(JSON.stringify(persisted)).toContain('high');
-
-    resetMemoryOnly();
-    await useSelectionStore.persist.rehydrate();
-    expect(useSelectionStore.getState().getAgentModelVariantForSession('s1', 'agent', 'p', 'm')).toBe('high');
-  });
-
-  test('explicit variant clears survive reload and are not resurrected from legacy', async () => {
-    seedDisk({
-      [LEGACY_CONTEXT_STORE_KEY]: legacyEnvelope({
-        sessionModelSelections: [],
-        sessionAgentSelections: [],
-        sessionAgentModelSelections: [],
-        sessionAgentModelVariantSelections: [
-          ['s1', [['agent', [['p/m', 'legacy-variant']]]]],
-        ],
-        currentAgentContext: [],
-      }),
-    });
-    await useSelectionStore.persist.rehydrate();
-    expect(useSelectionStore.getState().getAgentModelVariantForSession('s1', 'agent', 'p', 'm')).toBe('legacy-variant');
-
-    useSelectionStore.getState().saveAgentModelVariantForSession('s1', 'agent', 'p', 'm', undefined);
-    expect(useSelectionStore.getState().getAgentModelVariantForSession('s1', 'agent', 'p', 'm')).toBe(undefined);
-
-    resetMemoryOnly();
-    await useSelectionStore.persist.rehydrate();
-    // Migration is complete, so the legacy backup is not a live fallback and
-    // the cleared entry stays absent.
-    expect(useSelectionStore.getState().getAgentModelVariantForSession('s1', 'agent', 'p', 'm')).toBe(undefined);
-  });
-
-  test('incomplete migration: clear survives reload via durable tombstone', async () => {
-    // Good legacy variant plus a malformed sibling slice: the import keeps the
-    // good variant but must not mark migration complete.
-    seedDisk({
-      [LEGACY_CONTEXT_STORE_KEY]: legacyEnvelope({
-        sessionModelSelections: [],
-        sessionAgentSelections: 'oops-not-an-array',
-        sessionAgentModelSelections: [],
-        sessionAgentModelVariantSelections: [
-          ['s1', [['agent', [['p/m', 'legacy-variant']]]]],
-        ],
-        currentAgentContext: [],
-      }),
-    });
-    await useSelectionStore.persist.rehydrate();
-    expect(useSelectionStore.getState().getAgentModelVariantForSession('s1', 'agent', 'p', 'm')).toBe('legacy-variant');
-    expect(useSelectionStore.getState().contextStoreMigrationVersion).toBe(undefined);
-
-    // User clears the imported variant before migration can complete.
-    useSelectionStore.getState().saveAgentModelVariantForSession('s1', 'agent', 'p', 'm', undefined);
-    expect(useSelectionStore.getState().getAgentModelVariantForSession('s1', 'agent', 'p', 'm')).toBe(undefined);
-
-    resetMemoryOnly();
-    await useSelectionStore.persist.rehydrate();
-    // Without a durable tombstone the legacy backup would reimport the variant.
-    expect(useSelectionStore.getState().getAgentModelVariantForSession('s1', 'agent', 'p', 'm')).toBe(undefined);
-    expect(useSelectionStore.getState().contextStoreMigrationVersion).toBe(undefined);
-  });
-
-  test('live writes during async hydrate win, including explicit clears', async () => {
-    seedDisk({
-      [SELECTION_STORE_KEY]: canonicalEnvelope({
-        sessionModelSelections: [['s1', { providerId: 'old-p', modelId: 'old-m' }]],
-        sessionAgentSelections: [],
-        sessionAgentModelSelections: [],
-        sessionAgentModelVariantSelections: [
-          ['s1', [['agent', [['p/m', 'persisted-variant']]]]],
-        ],
-        lastUsedProvider: null,
-      }),
-      [LEGACY_CONTEXT_STORE_KEY]: legacyEnvelope({
-        sessionModelSelections: [['s-legacy', { providerId: 'lp', modelId: 'lm' }]],
-        sessionAgentSelections: [],
-        sessionAgentModelSelections: [],
-        sessionAgentModelVariantSelections: [],
-        currentAgentContext: [],
-      }),
-    });
-    asyncCanonicalReads = true;
-    const rehydratePromise = useSelectionStore.persist.rehydrate();
-
-    // User acts while the canonical read is still in flight.
-    useSelectionStore.getState().saveSessionModelSelection('s1', 'live-p', 'live-m');
-    useSelectionStore.getState().saveAgentModelVariantForSession('s1', 'agent', 'p', 'm', undefined);
-
-    flushAsyncReads();
-    await rehydratePromise;
-    asyncCanonicalReads = false;
-
-    const state = useSelectionStore.getState();
-    expect(state.sessionModelSelections.get('s1')).toEqual({ providerId: 'live-p', modelId: 'live-m' });
-    expect(state.sessionModelSelections.get('s-legacy')).toEqual({ providerId: 'lp', modelId: 'lm' });
-    expect(state.getAgentModelVariantForSession('s1', 'agent', 'p', 'm')).toBe(undefined);
-    expect(state.hasHydrated).toBe(true);
-  });
-
-  test('repeated rehydrate without new writes does not resurrect stale entries', async () => {
-    seedDisk({
-      [SELECTION_STORE_KEY]: canonicalEnvelope({
-        sessionModelSelections: [['s1', { providerId: 'old-p', modelId: 'old-m' }]],
-        sessionAgentSelections: [],
-        sessionAgentModelSelections: [],
-        sessionAgentModelVariantSelections: [],
-        lastUsedProvider: null,
-        contextStoreMigrationVersion: CONTEXT_STORE_MIGRATION_VERSION,
-      }),
-    });
-    await useSelectionStore.persist.rehydrate();
-    expect(useSelectionStore.getState().sessionModelSelections.get('s1')).toEqual({ providerId: 'old-p', modelId: 'old-m' });
-
-    // Canonical advances externally; in-memory is now stale with no new writes.
-    seedDisk({
-      [SELECTION_STORE_KEY]: canonicalEnvelope({
-        sessionModelSelections: [['s1', { providerId: 'new-p', modelId: 'new-m' }]],
-        sessionAgentSelections: [],
-        sessionAgentModelSelections: [],
-        sessionAgentModelVariantSelections: [],
-        lastUsedProvider: null,
-        contextStoreMigrationVersion: CONTEXT_STORE_MIGRATION_VERSION,
-      }),
-    });
-    await useSelectionStore.persist.rehydrate();
-    expect(useSelectionStore.getState().sessionModelSelections.get('s1')).toEqual({ providerId: 'new-p', modelId: 'new-m' });
-  });
-
-  test('rejected hydrate keeps the gate closed and preserves intent', async () => {
-    // Seed a canonical snapshot so the read path actually hits storage, then
-    // fail the read. Zustand never calls merge or onFinishHydration on
-    // storage failure, so the gate stays closed and intent survives.
-    seedDisk({
-      [SELECTION_STORE_KEY]: canonicalEnvelope({
-        sessionModelSelections: [['s-old', { providerId: 'old-p', modelId: 'old-m' }]],
-        sessionAgentSelections: [],
-        sessionAgentModelSelections: [],
-        sessionAgentModelVariantSelections: [],
-        lastUsedProvider: null,
-      }),
-    });
-    // Live intent while the read is unavailable.
-    useSelectionStore.getState().saveSessionModelSelection('s-live', 'live-p', 'live-m');
-    useSelectionStore.setState({ hasHydrated: false });
-
-    canonicalReadRejects = true;
-    await useSelectionStore.persist.rehydrate();
-    canonicalReadRejects = false;
-
-    expect(useSelectionStore.getState().hasHydrated).toBe(false);
-    expect(useSelectionStore.getState().sessionModelSelections.get('s-live')).toEqual({ providerId: 'live-p', modelId: 'live-m' });
-    expect(useSelectionStore.getState().contextStoreMigrationVersion).toBe(undefined);
-  });
-
-  test('hydration gate starts closed and opens after rehydrate', async () => {
-    expect(useSelectionStore.getState().hasHydrated).toBe(false);
-    await useSelectionStore.persist.rehydrate();
-    expect(useSelectionStore.getState().hasHydrated).toBe(true);
-  });
+test('a queued message uses the agent\'s model, then the session\'s, then the current one', () => {
+  const initial = useConfigStore.getState();
+  try {
+    store().saveSessionModelSelection('other', 'p', 'last');
+    useConfigStore.setState({ currentProviderId: 'p', currentModelId: 'current' });
+    expect(resolveSessionSendConfig('s1')).toEqual({ providerID: 'p', modelID: 'current', agent: undefined, variant: undefined });
+    store().saveSessionModelSelection('s1', 'p', 'session');
+    store().saveSessionAgentSelection('s1', 'agent');
+    expect(resolveSessionSendConfig('s1')).toEqual({ providerID: 'p', modelID: 'session', agent: 'agent', variant: undefined });
+    store().saveAgentModelForSession('s1', 'agent', 'p', 'm');
+    setVariant('s1', 'high');
+    expect(resolveSessionSendConfig('s1')).toEqual({ providerID: 'p', modelID: 'm', agent: 'agent', variant: 'high' });
+  } finally {
+    useConfigStore.setState(initial, true);
+  }
 });
 
-describe('queued send-config resolution against the canonical store', () => {
-  beforeEach(() => {
-    disk.clear();
-    resetStore();
-    disk.clear();
-    configState = {};
+describe('forgetting sessions', () => {
+  /** Every choice a session can hold, a cleared variant included. */
+  const chooseAll = (sessionId: string) => {
+    store().saveSessionModelSelection(sessionId, 'p', 'm');
+    store().saveSessionAgentSelection(sessionId, 'agent');
+    store().saveAgentModelForSession(sessionId, 'agent', 'p', 'm');
+    setVariant(sessionId, 'high');
+    store().saveAgentModelVariantForSession(sessionId, 'agent', 'p', 'cleared', undefined);
+  };
+  /** Whether any part of the saved state still names the session. */
+  const isRemembered = (sessionId: string) => disk.get(SELECTION_STORE_KEY)!.includes(`${sessionId}\\"`)
+    || disk.get(SELECTION_STORE_KEY)!.includes(`"${sessionId}"`);
+
+  test('past the limit drops the session used longest ago, entirely', () => {
+    chooseAll('oldest');
+    chooseAll('used-again');
+    for (let index = 0; index < CAP - 2; index += 1) store().saveSessionAgentSelection(`s${index}`, 'agent');
+    store().saveSessionModelSelection('used-again', 'p', 'm2');
+    expect(isRemembered('oldest')).toBe(true);
+    store().saveSessionAgentSelection('newest', 'agent');
+    expect(isRemembered('oldest')).toBe(false);
+    expect(store().getSessionModelSelection('used-again')).toEqual(model('m2'));
+    expect(store().sessionAgentSelections.size).toBe(CAP);
+    expect(store().lastUsedProvider).toEqual({ providerID: 'p', modelID: 'm2' });
   });
 
-  test('agent model beats session model beats config beats last-used provider', () => {
-    useSelectionStore.setState({
-      sessionModelSelections: new Map([['s1', { providerId: 'session-p', modelId: 'session-m' }]]),
-      sessionAgentSelections: new Map([['s1', 'agent']]),
-      sessionAgentModelSelections: new Map([['s1', new Map([['agent', { providerId: 'agent-p', modelId: 'agent-m' }]])]]),
-      sessionAgentModelVariantSelections: new Map([['s1', new Map([['agent', new Map([['agent-p/agent-m', 'high']])]])]]),
-      lastUsedProvider: { providerID: 'last-p', modelID: 'last-m' },
+  for (const version of [2, undefined]) {
+    test(`keeps the newest when loading too many from version ${version ?? 'none'}`, async () => {
+      const name = (index: number) => `s${String(index).padStart(4, '0')}`;
+      const sessions = Array.from({ length: CAP + 3 }, (_, index) => name(index));
+      disk.set(SELECTION_STORE_KEY, JSON.stringify({
+        state: {
+          sessionModelSelections: sessions.map((id) => [id, model('m')]),
+          sessionAgentSelections: sessions.map((id) => [id, 'agent']),
+        },
+        version,
+      }));
+      await load();
+      expect([...store().sessionModelSelections.keys()]).toEqual(sessions.slice(3));
+      expect([...store().sessionAgentSelections.keys()]).toEqual(sessions.slice(3));
+      expect(store().sessionRecency).toEqual(sessions.slice(3));
     });
-    configState = { currentProviderId: 'config-p', currentModelId: 'config-m' };
+  }
 
-    expect(resolveSessionSendConfig('s1')).toEqual({
-      providerID: 'agent-p',
-      modelID: 'agent-m',
-      agent: 'agent',
-      variant: 'high',
-    });
-
-    // Without an agent-specific model the session model wins over config.
-    useSelectionStore.setState({
-      sessionAgentModelSelections: new Map(),
-      sessionAgentModelVariantSelections: new Map(),
-    });
-    expect(resolveSessionSendConfig('s1')).toEqual({
-      providerID: 'session-p',
-      modelID: 'session-m',
-      agent: 'agent',
-      variant: undefined,
-    });
-
-    // Without any session preference the live config wins over last-used.
-    useSelectionStore.setState({
-      sessionModelSelections: new Map(),
-      sessionAgentSelections: new Map(),
-    });
-    expect(resolveSessionSendConfig('s1')).toEqual({
-      providerID: 'config-p',
-      modelID: 'config-m',
-      agent: undefined,
-      variant: undefined,
-    });
-
-    // Last-used provider is the final fallback.
-    configState = {};
-    expect(resolveSessionSendConfig('s1')).toEqual({
-      providerID: 'last-p',
-      modelID: 'last-m',
-      agent: undefined,
-      variant: undefined,
-    });
-  });
-});
-
-describe('selection-store retention', () => {
-  beforeEach(() => {
-    disk.clear();
-    configState = {};
-    asyncCanonicalReads = false;
-    canonicalReadResolvers = [];
-    canonicalReadRejects = false;
-    legacyReadThrows = false;
-    resetStore();
-    // Reset writes an empty snapshot; drop it so each test seeds explicitly.
-    disk.clear();
+  test('on deletion drops that session entirely, also from a later load', async () => {
+    chooseAll('deleted');
+    chooseAll('kept');
+    store().forgetSession('deleted');
+    expect(isRemembered('deleted')).toBe(false);
+    expect(isRemembered('kept')).toBe(true);
+    expect(store().lastUsedProvider).toEqual({ providerID: 'p', modelID: 'm' });
+    await load();
+    expect(isRemembered('deleted')).toBe(false);
+    expect(variantOf('kept')).toBe('high');
   });
 
-  test('writes beyond the cap evict the least-recently-touched session across all maps', () => {
-    const store = useSelectionStore.getState();
-    store.saveSessionModelSelection('s-old', 'p', 'm-old');
-    store.saveSessionAgentSelection('s-old', 'agent-old');
-    store.saveAgentModelForSession('s-old', 'agent-old', 'p', 'm-old');
-    store.saveAgentModelVariantForSession('s-old', 'agent-old', 'p', 'm-old', 'low');
-    // Agent-only writes leave lastUsedProvider alone, isolating eviction effects.
-    useSelectionStore.setState({ lastUsedProvider: { providerID: 'p', modelID: 'm-old' } });
-
-    for (let i = 0; i < SELECTION_STORE_SESSION_CAP; i += 1) {
-      useSelectionStore.getState().saveSessionAgentSelection(`s-${i}`, 'agent');
-    }
-
-    const state = useSelectionStore.getState();
-    expect(state.sessionAgentSelections.size).toBe(SELECTION_STORE_SESSION_CAP);
-    expect(state.sessionModelSelections.has('s-old')).toBe(false);
-    expect(state.sessionAgentSelections.has('s-old')).toBe(false);
-    expect(state.sessionAgentModelSelections.has('s-old')).toBe(false);
-    expect(state.sessionAgentModelVariantSelections.has('s-old')).toBe(false);
-    expect(state.sessionRecency).toHaveLength(SELECTION_STORE_SESSION_CAP);
-    expect(state.sessionRecency).not.toContain('s-old');
-    expect(state.sessionAgentSelections.get(`s-${SELECTION_STORE_SESSION_CAP - 1}`)).toBe('agent');
-    // Global state survives eviction.
-    expect(state.lastUsedProvider).toEqual({ providerID: 'p', modelID: 'm-old' });
+  test('of an unknown session changes nothing and notifies nobody', () => {
+    store().saveSessionModelSelection('s1', 'p', 'm');
+    const before = store();
+    let notified = 0;
+    const unsubscribe = useSelectionStore.subscribe(() => { notified += 1; });
+    store().forgetSession('missing');
+    unsubscribe();
+    expect(store()).toBe(before);
+    expect(notified).toBe(0);
   });
 
-  test('touching a session refreshes its recency', () => {
-    const store = useSelectionStore.getState();
-    store.saveSessionModelSelection('s-a', 'p', 'm-a');
-    store.saveSessionModelSelection('s-b', 'p', 'm-b');
-    // Re-touch A so B becomes the eviction candidate.
-    useSelectionStore.getState().saveSessionModelSelection('s-a', 'p', 'm-a2');
-    for (let i = 0; i < SELECTION_STORE_SESSION_CAP - 1; i += 1) {
-      useSelectionStore.getState().saveSessionModelSelection(`s-fill-${i}`, 'p', 'm');
-    }
-
-    const state = useSelectionStore.getState();
-    expect(state.sessionModelSelections.size).toBe(SELECTION_STORE_SESSION_CAP);
-    expect(state.sessionModelSelections.get('s-a')).toEqual({ providerId: 'p', modelId: 'm-a2' });
-    expect(state.sessionModelSelections.has('s-b')).toBe(false);
-    expect(state.sessionRecency).not.toContain('s-b');
-    expect(state.sessionRecency[state.sessionRecency.length - 1]).toBe(`s-fill-${SELECTION_STORE_SESSION_CAP - 2}`);
-  });
-
-  test('previous-version payload with more than cap sessions trims to the most recent', async () => {
-    const models: Array<[string, { providerId: string; modelId: string }]> = [];
-    for (let i = 0; i < SELECTION_STORE_SESSION_CAP + 3; i += 1) {
-      const id = `s-${String(i).padStart(4, '0')}`;
-      models.push([id, { providerId: 'p', modelId: `m-${id}` }]);
-    }
-    seedDisk({
-      [SELECTION_STORE_KEY]: { state: {
-        sessionModelSelections: models,
-        sessionAgentSelections: [],
-        sessionAgentModelSelections: [],
-        sessionAgentModelVariantSelections: [],
-        lastUsedProvider: null,
-      }, version: 2 },
-    });
-    await useSelectionStore.persist.rehydrate();
-
-    const state = useSelectionStore.getState();
-    expect(state.sessionModelSelections.size).toBe(SELECTION_STORE_SESSION_CAP);
-    expect(state.sessionModelSelections.has('s-0000')).toBe(false);
-    expect(state.sessionModelSelections.has('s-0002')).toBe(false);
-    expect(state.sessionModelSelections.has('s-0003')).toBe(true);
-    expect(state.sessionRecency).toHaveLength(SELECTION_STORE_SESSION_CAP);
-    expect(state.sessionRecency[0]).toBe('s-0003');
-    expect(state.sessionRecency[state.sessionRecency.length - 1])
-      .toBe(`s-${String(SELECTION_STORE_SESSION_CAP + 2).padStart(4, '0')}`);
-  });
-
-  test('unversioned payload without recency seeds order by insertion and trims to cap', async () => {
-    const models: Array<[string, { providerId: string; modelId: string }]> = [];
-    for (let i = 0; i < SELECTION_STORE_SESSION_CAP + 1; i += 1) {
-      const id = `s-${String(i).padStart(4, '0')}`;
-      models.push([id, { providerId: 'p', modelId: `m-${id}` }]);
-    }
-    // No version field: zustand skips `migrate`, so `merge` seeds + trims.
-    seedDisk({
-      [SELECTION_STORE_KEY]: { state: {
-        sessionModelSelections: models,
-        sessionAgentSelections: [],
-        sessionAgentModelSelections: [],
-        sessionAgentModelVariantSelections: [],
-        lastUsedProvider: null,
-      } },
-    });
-    await useSelectionStore.persist.rehydrate();
-
-    const state = useSelectionStore.getState();
-    expect(state.sessionModelSelections.size).toBe(SELECTION_STORE_SESSION_CAP);
-    expect(state.sessionModelSelections.has('s-0000')).toBe(false);
-    expect(state.sessionRecency).toHaveLength(SELECTION_STORE_SESSION_CAP);
-    expect(state.sessionRecency[0]).toBe('s-0001');
-  });
-
-  test('migration preserves malformed entries so hydration still reports failure', async () => {
-    seedDisk({
-      [SELECTION_STORE_KEY]: { state: {
-        sessionModelSelections: 'oops-not-an-array',
-        sessionAgentSelections: [],
-        sessionAgentModelSelections: [],
-        sessionAgentModelVariantSelections: [],
-        lastUsedProvider: null,
-      }, version: 2 },
-    });
-    await useSelectionStore.persist.rehydrate();
-
-    const state = useSelectionStore.getState();
-    expect(state.hasHydrated).toBe(true);
-    expect(state.sessionModelSelections.size).toBe(0);
-    expect(state.contextStoreMigrationVersion).toBe(undefined);
-  });
-
-  test('forgetSession removes every entry for the session and keeps the rest', () => {
-    const tombstoneS1 = JSON.stringify(['s1', 'agent', 'p/m']);
-    const tombstoneS2 = JSON.stringify(['s2', 'agent', 'p/m']);
-    useSelectionStore.setState({
-      sessionModelSelections: new Map([
-        ['s1', { providerId: 'p', modelId: 'm1' }],
-        ['s2', { providerId: 'p', modelId: 'm2' }],
-      ]),
-      sessionAgentSelections: new Map([['s1', 'agent']]),
-      sessionAgentModelSelections: new Map([['s1', new Map([['agent', { providerId: 'p', modelId: 'm1' }]])]]),
-      sessionAgentModelVariantSelections: new Map([['s1', new Map([['agent', new Map([['p/m1', 'high']])]])]]),
-      lastUsedProvider: { providerID: 'p', modelID: 'm1' },
-      clearedVariantKeys: [tombstoneS1, tombstoneS2],
-      sessionRecency: ['s1', 's2'],
-    });
-
-    useSelectionStore.getState().forgetSession('s1');
-
-    const state = useSelectionStore.getState();
-    expect(state.sessionModelSelections.has('s1')).toBe(false);
-    expect(state.sessionAgentSelections.has('s1')).toBe(false);
-    expect(state.sessionAgentModelSelections.has('s1')).toBe(false);
-    expect(state.sessionAgentModelVariantSelections.has('s1')).toBe(false);
-    expect(state.clearedVariantKeys).toEqual([tombstoneS2]);
-    expect(state.sessionRecency).toEqual(['s2']);
-    // Unrelated sessions and global state are untouched.
-    expect(state.sessionModelSelections.get('s2')).toEqual({ providerId: 'p', modelId: 'm2' });
-    expect(state.lastUsedProvider).toEqual({ providerID: 'p', modelID: 'm1' });
-  });
-
-  test('forgetSession for an unknown session is a no-op without notification', () => {
-    useSelectionStore.getState().saveSessionModelSelection('s1', 'p', 'm1');
-    const before = useSelectionStore.getState();
-    let notifications = 0;
-    const unsubscribe = useSelectionStore.subscribe(() => { notifications += 1; });
-    try {
-      useSelectionStore.getState().forgetSession('missing');
-    } finally {
-      unsubscribe();
-    }
-    expect(useSelectionStore.getState()).toBe(before);
-    expect(notifications).toBe(0);
-  });
-
-  test('under-cap writes preserve references of untouched maps', () => {
-    useSelectionStore.setState({
-      sessionAgentSelections: new Map([['s1', 'agent']]),
-      sessionRecency: ['s1'],
-    });
-    const before = useSelectionStore.getState();
-    useSelectionStore.getState().saveSessionModelSelection('s2', 'p', 'm2');
-    const after = useSelectionStore.getState();
-    expect(after.sessionAgentSelections).toBe(before.sessionAgentSelections);
-    expect(after.sessionAgentModelSelections).toBe(before.sessionAgentModelSelections);
-    expect(after.sessionAgentModelVariantSelections).toBe(before.sessionAgentModelVariantSelections);
-    expect(after.sessionRecency).toEqual(['s1', 's2']);
+  test('is not needed below the limit, so untouched maps keep their identity', () => {
+    store().saveSessionAgentSelection('s1', 'agent');
+    const before = store();
+    store().saveSessionModelSelection('s2', 'p', 'm');
+    expect(store().sessionAgentSelections).toBe(before.sessionAgentSelections);
+    expect(store().sessionAgentModelSelections).toBe(before.sessionAgentModelSelections);
+    expect(store().sessionAgentModelVariantSelections).toBe(before.sessionAgentModelVariantSelections);
   });
 });
