@@ -140,7 +140,10 @@ describe('a turn', () => {
       expect(feed.shown.map((message) => [message.id, message.streaming, message.error?.code])).toEqual([
         ['a0', false, errors[0]], ['a1', false, errors[1]],
       ]);
-      if (name === 'session.error') expect(feed.part('tool')?.tool?.state).toBe('error');
+      if (name === 'session.error') {
+        expect(feed.part('tool')?.tool?.state).toBe('error');
+        expect(feed.message('a1')?.durationMs).toBeGreaterThan(0);
+      }
     });
   }
 

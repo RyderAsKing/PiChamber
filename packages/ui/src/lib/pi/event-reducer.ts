@@ -482,24 +482,3 @@ export const applyPiEvent = (
   next.lastSequence.set(event.sessionId, event.sequence);
   return { state: next, didApply: true, sessionId: event.sessionId };
 };
-
-/**
- * Apply a list of events in order. Returns the final state, the total
- * number of applied events, and the number of skipped (out-of-order)
- * events.
- */
-export const applyPiEvents = (
-  state: PiReducerState,
-  events: readonly PiSessionEvent[],
-): { state: PiReducerState; applied: number; skipped: number } => {
-  let applied = 0;
-  let skipped = 0;
-  let working = state;
-  for (const event of events) {
-    const result = applyPiEvent(working, event);
-    working = result.state;
-    if (result.didApply) applied += 1;
-    else skipped += 1;
-  }
-  return { state: working, applied, skipped };
-};
