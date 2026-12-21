@@ -1,956 +1,453 @@
-import { afterEach, beforeEach, describe, expect, mock, test } from "bun:test"
-import { PiService, piClient, createScopedPiClient, PiRequestError, PiSendUnconfirmedError } from "@/lib/pi/client"
-import { getRuntimeKey } from "@/lib/runtime-switch"
-import { fetchPiRuntimeHealth, observePiStreamEpoch, resetPiRuntimeHealthCache } from "./transport"
+import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 
-// Mock runtime-fetch to a stub that captures calls. We still need to mock
-// the underlying globalThis.fetch so the client actually issues requests.
-const originalFetch = globalThis.fetch
+import { getRuntimeKey, switchRuntimeEndpoint } from '@/lib/runtime-switch';
 
-type FetchCall = { url: string; init?: RequestInit }
-const calls: FetchCall[] = []
+import { FakeClock } from './__tests__/fake-clock';
+import { createScopedPiClient, invalidateResourcesCache, PiRequestError, PiSendUnconfirmedError, PiService, type PiClientScope } from './client';
+import { observePiStreamEpoch, resetPiRuntimeHealthCache } from './transport';
 
-const installFetchMock = (responder: (call: FetchCall) => Response | Promise<Response>) => {
-  calls.length = 0
-  const fn = mock(async (url: string, init?: RequestInit) => {
-    const call: FetchCall = { url, init }
-    calls.push(call)
-    return responder(call)
-  })
-  globalThis.fetch = fn as unknown as typeof fetch
+interface Request { method: string; url: string; body: unknown }
+type Reply = (request: Request) => Response | Promise<Response>;
+
+const realFetch = globalThis.fetch;
+const client = new PiService();
+let clock: FakeClock;
+let requests: Request[];
+/** What the server answers, one per request; the last one repeats. */
+let replies: Reply[];
+
+const json = (body: unknown, status = 200): Reply => () => Response.json(body, { status });
+const failure = (status: number, code: string, fields = {}) => json({ error: { code, ...fields } }, status);
+const noContent: Reply = () => new Response(null, { status: 204 });
+const networkLoss: Reply = () => Promise.reject(new TypeError('network down'));
+const noAnswer: Reply = () => new Promise(() => undefined);
+
+/** Wait for a call, including the pause before its retry. */
+const outcomeOf = async <T>(call: Promise<T>, waitMs = 500): Promise<{ value?: T; error?: unknown }> => {
+  const outcome = call.then((value) => ({ value }), (error: unknown) => ({ error }));
+  await clock.advance(waitMs);
+  return outcome;
+};
+
+beforeEach(() => {
+  clock = new FakeClock();
+  clock.install();
+  switchRuntimeEndpoint({ apiBaseUrl: '', runtimeKey: 'runtime-a' });
+  observePiStreamEpoch(getRuntimeKey(), 'epoch-a');
+  resetPiRuntimeHealthCache();
+  invalidateResourcesCache();
+  requests = [];
+  replies = [json({ ok: true })];
+  globalThis.fetch = (async (input: string, init: RequestInit = {}) => {
+    const url = new URL(input, 'http://localhost');
+    // Pointing the app at a server also makes it ask for other things.
+    if (!url.pathname.startsWith('/api/pi/')) return new Response(null, { status: 404 });
+    const request = {
+      method: init.method ?? 'GET',
+      url: url.pathname.slice('/api/pi'.length) + url.search,
+      body: typeof init.body === 'string' ? JSON.parse(init.body) as unknown : init.body ?? undefined,
+    };
+    requests.push(request);
+    const reply = replies.length > 1 ? replies.shift()! : replies[0];
+    return Promise.race([reply(request), new Promise<never>((_, reject) => {
+      init.signal?.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')), { once: true });
+    })]);
+  }) as unknown as typeof fetch;
+});
+
+afterEach(() => {
+  clock.uninstall();
+  globalThis.fetch = realFetch;
+});
+
+interface Row {
+  call: (scope: PiClientScope) => Promise<unknown>;
+  sends: [method: string, url: string, body?: unknown];
+  /** The server's answer; when `result` is left out the caller gets it as is. */
+  reply?: unknown;
+  result?: unknown;
+  /** A lost answer must not run it twice. */
+  once?: true;
 }
 
-const jsonResponse = (body: unknown, init: ResponseInit = {}): Response => {
-  const status = init.status ?? 200
-  return new Response(JSON.stringify(body), {
-    status,
-    headers: { "content-type": "application/json" },
-    ...init,
-  })
-}
+const here: PiClientScope = { directory: '/a b' };
+const model = { providerId: 'p', modelId: 'm' };
+const modelInput = { id: 'm2', name: 'Two', reasoning: true, thinkingLevelMap: { low: 'low-effort', high: null }, contextWindow: 64_000 };
+const prompt = { name: 'review', description: 'Review', content: 'Do $1', location: 'global' as const };
+const snippet = { name: 'note', content: 'Text', aliases: [], scope: 'global' as const };
+const provider = { providerId: 'custom', label: 'Custom', baseUrl: 'https://api.example.test/v1', api: 'openai-completions', headers: { 'X-Client': 'private' }, models: [] };
+const terminal = { background: '#fff', foreground: '#000', palette: [] };
+const waiting = { sessions: [{ sessionId: 's1', directory: '/repo', pending: { count: 2, kind: 'approval', since: 50 } }], sequence: 9, streamEpoch: 'epoch-a' };
 
-const recordedCalls = (): FetchCall[] => calls
+const rows: Row[] = [
+  { call: (scope) => client.listProjects(scope), sends: ['GET', '/projects'] },
+  { call: (scope) => client.selectProject('/chosen', scope), sends: ['POST', '/projects/select', { directory: '/chosen' }] },
+  { call: (scope) => client.listSessions({ ...here, ...scope }), sends: ['GET', '/sessions?directory=%2Fa+b'] },
+  { call: (scope) => client.listPendingInput(scope), sends: ['GET', '/sessions/pending-input'], reply: waiting },
+  { call: (scope) => client.createSession({ cwd: '/work', title: 'demo' }, scope), sends: ['POST', '/sessions', { cwd: '/work', title: 'demo' }] },
+  { call: (scope) => client.getSession('s/1', { ...here, ...scope }), sends: ['GET', '/sessions/s%2F1?directory=%2Fa+b'] },
+  { call: (scope) => client.getSessionMessages('s1', { before: 'e5', limit: 25 }, { ...here, ...scope }), sends: ['GET', '/sessions/s1/messages?directory=%2Fa+b&before=e5&limit=25'] },
+  { call: (scope) => client.renameSession({ sessionId: 's1', title: 'New' }, scope), sends: ['PATCH', '/sessions/s1', { sessionId: 's1', title: 'New' }], result: undefined },
+  { call: (scope) => client.generateSessionTitle({ sessionId: 's1', directory: '/a b' }, scope), sends: ['POST', '/sessions/s1/generate-title?directory=%2Fa+b'] },
+  { call: (scope) => client.discardDraftSession('s1', { ...here, ...scope }), sends: ['POST', '/sessions/s1/discard-draft?directory=%2Fa+b'], reply: { discarded: true }, result: true },
+  { call: (scope) => client.deleteSession({ sessionId: 's1' }, { ...here, ...scope }), sends: ['DELETE', '/sessions/s1?directory=%2Fa+b'], result: true },
+  { call: (scope) => client.archiveSession({ sessionId: 's1', archived: true }, { ...here, ...scope }), sends: ['POST', '/sessions/s1/archive', { sessionId: 's1', archived: true, directory: '/a b' }], result: undefined },
+  { call: (scope) => client.getSessionTree('s1', scope), sends: ['GET', '/sessions/s1/tree'] },
+  { call: (scope) => client.navigateSession('s1', 'm1', scope), sends: ['POST', '/sessions/s1/navigate', { messageId: 'm1' }] },
+  { call: (scope) => client.forkSession({ sessionId: 's1', messageId: 'm1' }, scope), sends: ['POST', '/sessions/s1/fork', { sessionId: 's1', messageId: 'm1' }] },
+  { call: (scope) => client.cloneSession({ sessionId: 's1' }, scope), sends: ['POST', '/sessions/s1/clone', { sessionId: 's1' }] },
+  { call: (scope) => client.abortSession({ sessionId: 's1' }, scope), sends: ['POST', '/sessions/s1/abort'], result: undefined },
+  { call: (scope) => client.setSessionModel({ sessionId: 's1', model }, scope), sends: ['POST', '/sessions/s1/model', { sessionId: 's1', model }], result: undefined },
+  { call: (scope) => client.setSessionThinking({ sessionId: 's1', thinking: 'high' }, scope), sends: ['POST', '/sessions/s1/thinking', { sessionId: 's1', thinking: 'high' }], result: undefined },
+  { call: (scope) => client.compactSession({ sessionId: 's1', customInstructions: 'Keep' }, scope), sends: ['POST', '/sessions/s1/compact', { sessionId: 's1', customInstructions: 'Keep' }], reply: { accepted: true }, result: undefined },
+  { call: (scope) => client.runBash({ sessionId: 's1', command: 'ls', excludeFromContext: true, clientId: 'tab' }, scope), sends: ['POST', '/sessions/s1/bash', { command: 'ls', excludeFromContext: true, clientId: 'tab' }], reply: { accepted: true, id: 'bash-1' }, result: { id: 'bash-1' } },
+  { call: (scope) => client.abortBash({ sessionId: 's1' }, scope), sends: ['POST', '/sessions/s1/bash/abort'], result: undefined },
 
-describe("PiService", () => {
-  beforeEach(() => {
-    observePiStreamEpoch(getRuntimeKey(), "epoch-client")
-    installFetchMock((call) => {
-      const url = new URL(call.url, "http://localhost")
-      if (url.pathname === "/api/pi/runtime") {
-        return jsonResponse({
-          protocolVersion: 1,
-          state: "ready",
-          capabilities: ["sessions.list"],
-        })
-      }
-      if (url.pathname === "/api/pi/projects" && call.init?.method === "GET") {
-        return jsonResponse({ projects: [{ directory: "/work", selected: true }] })
-      }
-      if (url.pathname === "/api/pi/projects/select" && call.init?.method === "POST") {
-        const body = JSON.parse((call.init?.body as string) ?? "{}") as { directory: string }
-        return jsonResponse({ directory: body.directory })
-      }
-      if (url.pathname === "/api/pi/sessions" && call.init?.method === "GET") {
-        return jsonResponse({ sessions: [] })
-      }
-      if (url.pathname === "/api/pi/sessions" && call.init?.method === "POST") {
-        const body = JSON.parse((call.init?.body as string) ?? "{}") as { cwd: string }
-        return jsonResponse({
-          session: { id: "s1", directory: body.cwd, title: "new" },
-          messages: [],
-          lastSequence: 0,
-        })
-      }
-      if (url.pathname === "/api/pi/sessions/s1" && call.init?.method === "DELETE") {
-        return new Response(null, { status: 204 })
-      }
-      if (url.pathname === "/api/pi/sessions/s1/compact" && call.init?.method === "POST") {
-        return jsonResponse({ accepted: true }, { status: 202 })
-      }
-      if (url.pathname === "/api/pi/sessions/s1/bash" && call.init?.method === "POST") {
-        return jsonResponse({ accepted: true, id: "bash-1" }, { status: 202 })
-      }
-      if (url.pathname === "/api/pi/sessions/s1/bash/abort" && call.init?.method === "POST") {
-        return new Response(null, { status: 204 })
-      }
-      if (url.pathname === "/api/pi/sessions/busy/bash" && call.init?.method === "POST") {
-        return jsonResponse({ error: { code: "SESSION_BUSY" } }, { status: 400 })
-      }
-      return jsonResponse({ error: { code: "DAEMON_REQUEST_FAILED" } }, { status: 500 })
-    })
-  })
+  { call: (scope) => client.listEngines(scope), sends: ['GET', '/engines'] },
+  { call: (scope) => client.listProviders(scope), sends: ['GET', '/providers'] },
+  { call: (scope) => client.refreshProviders({ ...here, ...scope }), sends: ['POST', '/providers/refresh', { directory: '/a b' }] },
+  { call: (scope) => client.getProviderStatus('p/1', scope), sends: ['GET', '/providers/p%2F1/status'] },
+  { call: (scope) => client.loginProvider({ providerId: 'p1', type: 'api_key', apiKey: 'not-a-key' }, scope), sends: ['POST', '/providers/p1/login', { providerId: 'p1', type: 'api_key', apiKey: 'not-a-key' }] },
+  { call: (scope) => client.getProviderLogin('p1', 'l1', scope), sends: ['GET', '/providers/p1/login/l1'] },
+  { call: (scope) => client.respondProviderLogin('p1', 'l1', 'code', scope), sends: ['POST', '/providers/p1/login/l1/respond', { value: 'code' }] },
+  { call: (scope) => client.logoutProvider({ providerId: 'p1' }, scope), sends: ['POST', '/providers/p1/logout', { providerId: 'p1' }], result: undefined },
+  { call: (scope) => client.getProviderConfig('p1', scope), sends: ['GET', '/providers/p1/config'] },
+  { call: (scope) => client.setProviderModels(provider as never, scope), sends: ['PUT', '/providers/custom/models', provider] },
+  { call: (scope) => client.addProviderModel({ providerId: 'custom', model: modelInput } as never, scope), sends: ['POST', '/providers/custom/models', modelInput] },
 
-  afterEach(() => {
-    globalThis.fetch = originalFetch
-  })
+  { call: (scope) => client.getSandboxStatus(scope), sends: ['GET', '/sandbox'] },
+  { call: (scope) => client.recheckSandbox(scope), sends: ['POST', '/sandbox/recheck'] },
+  { call: (scope) => client.listProjectSandboxes(scope), sends: ['GET', '/sandbox/projects'] },
+  { call: (scope) => client.getSandboxDefaults(scope), sends: ['GET', '/sandbox/defaults'], reply: { defaults: { mode: 'nono' } }, result: { mode: 'nono' } },
+  { call: (scope) => client.setSandboxDefaults({ mode: 'nono' } as never, scope), sends: ['PUT', '/sandbox/defaults', { mode: 'nono' }] },
+  { call: (scope) => client.setProjectSandbox('p 1', { mode: 'nono' }, scope), sends: ['PUT', '/sandbox/projects/p%201', { mode: 'nono' }], reply: { project: { projectId: 'p 1' } }, result: { projectId: 'p 1' } },
+  { call: (scope) => client.getSandboxProfile(scope), sends: ['GET', '/sandbox/profile'], reply: { profile: null }, result: null },
+  { call: (scope) => client.saveSandboxProfile('{}', scope), sends: ['PUT', '/sandbox/profile', { content: '{}' }], reply: { profile: null }, result: null },
+  { call: (scope) => client.resetSandboxProfile(scope), sends: ['DELETE', '/sandbox/profile'], reply: { profile: null }, result: null },
 
-  test("listProjects reads the public Pi project collection", async () => {
-    const client = new PiService()
-    expect(await client.listProjects()).toEqual({ projects: [{ directory: "/work", selected: true }] })
-    expect(recordedCalls()[0].url).toBe("/api/pi/projects")
-  })
+  { call: (scope) => client.getSettings(scope), sends: ['GET', '/settings'] },
+  { call: (scope) => client.setPiSettings({ scope: 'global' } as never, scope), sends: ['PUT', '/settings/pi', { scope: 'global' }] },
+  { call: (scope) => client.setPiChamberDefaults({ defaultThinking: 'high' }, scope), sends: ['PUT', '/settings/defaults', { defaultThinking: 'high' }] },
+  { call: (scope) => client.listCommands('/work', scope), sends: ['GET', '/commands?directory=%2Fwork'] },
+  { call: (scope) => client.listSnippets('/work', scope), sends: ['GET', '/snippets?directory=%2Fwork'] },
+  { call: (scope) => client.createSnippet(snippet as never, scope), sends: ['POST', '/snippets', snippet] },
+  { call: (scope) => client.updateSnippet('n1', { content: 'New' } as never, '/work', scope), sends: ['PUT', '/snippets/n1?directory=%2Fwork', { content: 'New' }] },
+  { call: (scope) => client.deleteSnippet('n1', '/work', scope), sends: ['DELETE', '/snippets/n1?directory=%2Fwork'] },
+  { call: (scope) => client.listResources('/work', scope), sends: ['GET', '/resources?directory=%2Fwork'] },
+  { call: (scope) => client.updateResource({ resourceId: 'r1', content: 'New' }, { ...here, ...scope }), sends: ['PUT', '/resources/r1?directory=%2Fa+b', { resourceId: 'r1', content: 'New' }] },
+  { call: (scope) => client.createPromptTemplate(prompt, '/work', scope), sends: ['POST', '/resources/prompts?directory=%2Fwork', prompt] },
+  { call: (scope) => client.updatePromptTemplate('r1', { name: 'two' }, '/work', scope), sends: ['PUT', '/resources/prompts/r1?directory=%2Fwork', { name: 'two' }] },
+  { call: (scope) => client.deletePromptTemplate('r1', '/work', scope), sends: ['DELETE', '/resources/prompts/r1?directory=%2Fwork'] },
+  { call: (scope) => client.deleteAttachment('a1', scope), sends: ['DELETE', '/attachments/a1'], result: undefined },
 
-  test("selectProject explicitly adopts the user-selected directory", async () => {
-    const client = new PiService()
-    expect(await client.selectProject("/chosen")).toEqual({ directory: "/chosen" })
-    const call = recordedCalls()[0]
-    expect(call.url).toBe("/api/pi/projects/select")
-    expect(call.init?.method).toBe("POST")
-    expect(JSON.parse(call.init?.body as string)).toEqual({ directory: "/chosen" })
-  })
+  { call: (scope) => client.listPlugins('/work', scope), sends: ['GET', '/plugins?directory=%2Fwork'] },
+  { call: (scope) => client.setPluginEnabled('visuals', true, scope), sends: ['PUT', '/plugins/visuals', { enabled: true }] },
+  { call: (scope) => client.setPluginState('visuals', { key: 'k', value: 1 } as never, scope), sends: ['PUT', '/plugins/visuals/state', { key: 'k', value: 1 }] },
+  { call: (scope) => client.getPluginSessionState('s1', scope), sends: ['GET', '/plugins/sessions/s1'] },
+  { call: (scope) => client.setPluginSessionState('visuals', 's1', { key: 'k', value: null } as never, scope), sends: ['PUT', '/plugins/visuals/sessions/s1', { key: 'k', value: null }] },
 
-  test("health preserves the restart-safe stream epoch", async () => {
-    installFetchMock(() => jsonResponse({
-      protocolVersion: 1,
-      state: "ready",
-      capabilities: ["events.streamEpoch"],
-      streamEpoch: "epoch-client-health",
-    }))
+  { call: (scope) => client.listExtensions('/work', scope), sends: ['GET', '/extensions?directory=%2Fwork'] },
+  { call: (scope) => client.getExtensionConfig('/work', scope), sends: ['GET', '/extensions/config?directory=%2Fwork'] },
+  { call: (scope) => client.setExtensionConfig('x', { enabled: true } as never, scope), sends: ['PUT', '/extensions/config/x', { enabled: true }], once: true },
+  { call: (scope) => client.removeExtensionPackage('x', '/work', scope), sends: ['DELETE', '/extensions/packages/x?directory=%2Fwork'], once: true },
+  { call: (scope) => client.installExtensionPackage({ name: 'x' } as never, scope), sends: ['POST', '/extensions/packages', { name: 'x' }], once: true },
+  { call: (scope) => client.updateExtensionPackage('x', '/work', scope), sends: ['POST', '/extensions/packages/x/update?directory=%2Fwork'], once: true },
+  { call: (scope) => client.getExtensionPalette(terminal, scope), sends: ['POST', '/extensions/palette', { terminal }] },
+  { call: (scope) => client.respondToExtensionDialog({ requestId: 'r1' } as never, scope), sends: ['POST', '/extensions/respond', { requestId: 'r1' }], result: undefined },
+  { call: (scope) => client.runExtensionControl({ sessionId: 's1', id: 'mode', value: 'x' }, { ...here, ...scope }), sends: ['POST', '/extensions/control', { sessionId: 's1', id: 'mode', value: 'x', directory: '/a b' }], reply: { ran: true }, result: { ran: true }, once: true },
+  { call: (scope) => client.runExtensionCommand({ sessionId: 's1', command: 'go' }, { ...here, ...scope }), sends: ['POST', '/extensions/command', { sessionId: 's1', command: 'go', directory: '/a b' }], reply: {}, result: { ran: false }, once: true },
+  // Keys typed into an extension, and its Esc button, must not be typed twice.
+  { call: (scope) => client.sendExtensionSurface('input', { sessionId: 's1', surfaceId: 'x', items: ['\r'] }, scope), sends: ['POST', '/sessions/s1/extensions/custom/input', { surfaceId: 'x', items: ['\r'] }], result: undefined, once: true },
+  { call: (scope) => client.sendExtensionSurface('close', { sessionId: 's1', surfaceId: 'x' }, scope), sends: ['POST', '/sessions/s1/extensions/custom/close', { surfaceId: 'x' }], result: undefined, once: true },
+  { call: (scope) => client.sendExtensionSurface('refresh', { sessionId: 's1', surfaceId: 'x' }, scope), sends: ['POST', '/sessions/s1/extensions/custom/refresh', { surfaceId: 'x' }], result: undefined },
+  { call: (scope) => client.updateExtensionDraft({ sessionId: 's1', text: 'hi', revision: 3 }, scope), sends: ['POST', '/sessions/s1/editor-draft', { text: 'hi', revision: 3 }], result: undefined },
 
-    expect(await new PiService().health()).toEqual({
-      protocolVersion: 1,
-      state: "ready",
-      capabilities: ["events.streamEpoch"],
-      streamEpoch: "epoch-client-health",
-    })
-  })
+  { call: (scope) => client.searchMarketplace({ query: 'a', from: 20, pichamberOnly: true }, scope), sends: ['GET', '/marketplace/search?q=a&from=20&pichamber=1'] },
+  { call: (scope) => client.getMarketplaceFeatured(scope), sends: ['GET', '/marketplace/featured'] },
+  { call: (scope) => client.getMarketplacePackage('@a/b', scope), sends: ['GET', '/marketplace/package?name=%40a%2Fb'] },
+  { call: (scope) => client.getMarketplaceVersions(['a', 'b'], scope), sends: ['GET', '/marketplace/versions?names=a%2Cb'] },
+];
 
-  test("getSessionMessages forwards the page cursor, limit, and owning directory", async () => {
-    installFetchMock(() => jsonResponse({
-      session: { id: "s1", directory: "/other", createdAt: 1, updatedAt: 2 },
-      messages: [],
-      hasMoreBefore: false,
-      lastSequence: 3,
-      isStreaming: false,
-      lifecycle: "idle",
-    }))
-    const result = await new PiService().getSessionMessages(
-      "s1",
-      { before: "entry-5", limit: 25 },
-      { directory: "/other" },
-    )
-    expect(result.hasMoreBefore).toBe(false)
-    expect(recordedCalls()[0].url).toBe("/api/pi/sessions/s1/messages?directory=%2Fother&before=entry-5&limit=25")
-    expect(recordedCalls()[0].init?.method).toBe("GET")
-  })
+describe('every call', () => {
+  for (const { call, sends: [method, url, body], once, ...row } of rows) {
+    test(`${method} ${url} sends its input, ${once ? 'never twice' : 'again after a blip'}, and never to another server`, async () => {
+      const reply = 'reply' in row ? row.reply : { ok: true };
+      replies = [json(reply)];
+      expect((await outcomeOf(call({}))).value).toEqual('result' in row ? row.result : reply);
+      expect(requests).toEqual([{ method, url, body }]);
 
-  test("compactSession acknowledges asynchronous compaction and forwards instructions", async () => {
-    const client = new PiService()
-    await client.compactSession({ sessionId: "s1", customInstructions: "Keep open test failures" })
-    const call = recordedCalls()[0]
-    expect(call.url).toBe("/api/pi/sessions/s1/compact")
-    expect(call.init?.method).toBe("POST")
-    expect(JSON.parse(call.init?.body as string)).toEqual({
-      sessionId: "s1",
-      customInstructions: "Keep open test failures",
-    })
-  })
+      requests = [];
+      replies = [failure(503, 'DAEMON_UNAVAILABLE')];
+      invalidateResourcesCache();
+      // A failure is an error, never an empty answer.
+      expect((await outcomeOf(call({}))).error).toMatchObject({ name: 'PiRequestError', code: 'DAEMON_UNAVAILABLE', status: 503 });
+      expect(requests).toHaveLength(once ? 1 : 2);
 
-  test("runBash starts a shell command and abortBash stops it", async () => {
-    const client = new PiService()
-    expect(await client.runBash({ sessionId: "s1", command: "ls -la", excludeFromContext: true })).toEqual({ id: "bash-1" })
-    const call = recordedCalls()[0]
-    expect(call.url).toBe("/api/pi/sessions/s1/bash")
-    expect(call.init?.method).toBe("POST")
-    expect(JSON.parse(call.init?.body as string)).toEqual({ command: "ls -la", excludeFromContext: true })
-
-    await client.runBash({ sessionId: "s1", command: "pwd", clientId: "tab-1" })
-    expect(JSON.parse(recordedCalls()[1].init?.body as string)).toEqual({ command: "pwd", clientId: "tab-1" })
-
-    await client.abortBash({ sessionId: "s1" })
-    expect(recordedCalls()[2].url).toBe("/api/pi/sessions/s1/bash/abort")
-  })
-
-  test("runBash surfaces a busy shell as an error instead of acceptance", async () => {
-    const client = new PiService()
-    const error = await client.runBash({ sessionId: "busy", command: "ls" }).then(() => null, (caught: unknown) => caught)
-    expect(error).toBeInstanceOf(PiRequestError)
-    expect((error as PiRequestError).code).toBe("SESSION_BUSY")
-  })
-
-  test("createSession POSTs to /api/pi/sessions", async () => {
-    const client = new PiService()
-    const result = await client.createSession({ cwd: "/work", title: "demo" })
-    expect(result.session.id).toBe("s1")
-    expect(recordedCalls()).toHaveLength(1)
-    const call = recordedCalls()[0]
-    expect(call.init?.method).toBe("POST")
-    expect(JSON.parse(call.init?.body as string)).toEqual({ cwd: "/work", title: "demo" })
-  })
-
-  test("uploads raw attachment bytes with metadata and progress", async () => {
-    const progress: number[] = []
-    installFetchMock(async (call) => {
-      expect(call.url).toBe("/api/pi/attachments")
-      expect(call.init?.method).toBe("POST")
-      const headers = new Headers(call.init?.headers)
-      expect(headers.get("content-type")).toBe("application/octet-stream")
-      expect(decodeURIComponent(headers.get("x-pichamber-filename") || "")).toBe("notes ü.txt")
-      expect(headers.get("x-pichamber-mime")).toBe("text/plain")
-      const body = call.init?.body as ReadableStream<Uint8Array>
-      const bytes = new Uint8Array(await new Response(body).arrayBuffer())
-      expect(new TextDecoder().decode(bytes)).toBe("hello")
-      return jsonResponse({ attachment: { id: "a1", name: "notes_.txt", mime: "text/plain", size: 5, expiresAt: 10 } }, { status: 201 })
-    })
-
-    const attachment = await new PiService().uploadAttachment(
-      new Blob(["hello"], { type: "text/plain" }),
-      { filename: "notes ü.txt", mime: "text/plain", onProgress: ({ loaded }) => progress.push(loaded) },
-    )
-    expect(attachment.id).toBe("a1")
-    expect([0, 5]).toContain(progress.at(-1))
-  })
-
-  test("deleteSession returns true on 204 and 404", async () => {
-    const client = new PiService()
-    expect(await client.deleteSession({ sessionId: "s1" })).toBe(true)
-    installFetchMock(() => jsonResponse({ error: { code: "INVALID_SESSION" } }, { status: 404 }))
-    expect(await client.deleteSession({ sessionId: "s1" })).toBe(true)
-  })
-
-  test("deleteSession forwards owning directory as query", async () => {
-    installFetchMock(() => new Response(null, { status: 204 }))
-    const client = new PiService()
-    expect(await client.deleteSession({ sessionId: "s1" }, { directory: "/other" })).toBe(true)
-    expect(recordedCalls()[0].url).toBe("/api/pi/sessions/s1?directory=%2Fother")
-  })
-
-  test("archiveSession sends owning directory in body", async () => {
-    installFetchMock((call) => {
-      expect(call.url).toBe("/api/pi/sessions/s1/archive")
-      expect(JSON.parse(call.init?.body as string)).toEqual({ sessionId: "s1", archived: true, directory: "/other" })
-      return new Response(null, { status: 204 })
-    })
-    const client = new PiService()
-    await client.archiveSession({ sessionId: "s1", archived: true }, { directory: "/other" })
-  })
-
-  test("listSessions retries transient 503 DAEMON_UNAVAILABLE and succeeds on second attempt", async () => {
-    let attempt = 0;
-    installFetchMock(() => {
-      attempt += 1;
-      if (attempt === 1) {
-        return jsonResponse({ error: { code: "DAEMON_UNAVAILABLE" } }, { status: 503 });
-      }
-      return jsonResponse({ sessions: [{ session: { id: "s1", directory: "/repo" } }] });
+      requests = [];
+      expect((await outcomeOf(call({ runtimeKey: 'runtime-before' }))).error).toBeInstanceOf(PiRequestError);
+      expect(requests).toEqual([]);
     });
-    const client = new PiService();
-    const result = await client.listSessions();
-    expect(result.sessions).toHaveLength(1);
-    expect(attempt).toBe(2);
-  });
+  }
+});
 
-  test("listSessions throws PiRequestError on persistent 5xx response", async () => {
-    installFetchMock(() =>
-      jsonResponse({ error: { code: "DAEMON_UNAVAILABLE" } }, { status: 503 }),
-    )
-    const client = new PiService()
-    try {
-      await client.listSessions()
-      throw new Error("expected listSessions to throw")
-    } catch (error) {
-      expect(error).toBeInstanceOf(PiRequestError)
-    }
-  })
-
-  test("forwards provider login input once and exposes only public login state", async () => {
-    installFetchMock((call) => {
-      expect(call.url).toBe("/api/pi/providers/p1/login")
-      expect(call.init?.method).toBe("POST")
-      expect(JSON.parse(call.init?.body as string)).toEqual({ providerId: "p1", type: "api_key", apiKey: "private-key" })
-      return jsonResponse({ login: { id: "login-1", providerId: "p1", state: "pending" } })
-    })
-    const client = new PiService()
-    expect(await client.loginProvider({ providerId: "p1", type: "api_key", apiKey: "private-key" })).toEqual({
-      login: { id: "login-1", providerId: "p1", state: "pending" },
-    })
-  })
-
-  test("reads and writes custom provider models without treating write-only headers as response data", async () => {
-    installFetchMock((call) => {
-      expect(call.url).toBe("/api/pi/providers/custom/models")
-      expect(call.init?.method).toBe("PUT")
-      expect(JSON.parse(call.init?.body as string)).toEqual({ providerId: "custom", label: "Custom", baseUrl: "https://api.example.test/v1", api: "openai-completions", headers: { "X-Client": "private" }, models: [{ id: "model", providerId: "custom", label: "Model" }] })
-      return jsonResponse({ config: { providerId: "custom", label: "Custom", baseUrl: "https://api.example.test/v1", api: "openai-completions", models: [{ id: "model", providerId: "custom", label: "Model" }] } })
-    })
-    expect(await new PiService().setProviderModels({ providerId: "custom", label: "Custom", baseUrl: "https://api.example.test/v1", api: "openai-completions", headers: { "X-Client": "private" }, models: [{ id: "model", providerId: "custom", label: "Model" }] })).toEqual({
-      config: { providerId: "custom", label: "Custom", baseUrl: "https://api.example.test/v1", api: "openai-completions", models: [{ id: "model", providerId: "custom", label: "Model" }] },
-    })
-  })
-
-  test("adds a single provider model through POST without sending provider metadata", async () => {
-    installFetchMock((call) => {
-      expect(call.url).toBe("/api/pi/providers/custom/models")
-      expect(call.init?.method).toBe("POST")
-      expect(JSON.parse(call.init?.body as string)).toEqual({ id: "model-2", name: "Model 2", contextWindow: 32000, reasoning: true })
-      return jsonResponse({ config: { providerId: "custom", label: "Custom", baseUrl: "https://api.example.test/v1", api: "openai-completions", models: [{ id: "model-1", providerId: "custom", label: "Model 1" }, { id: "model-2", providerId: "custom", label: "Model 2", contextWindow: 32000, supportsThinking: true }] } }, { status: 201 })
-    })
-    expect(await new PiService().addProviderModel({ providerId: "custom", model: { id: "model-2", name: "Model 2", contextWindow: 32000, reasoning: true } })).toEqual({
-      config: { providerId: "custom", label: "Custom", baseUrl: "https://api.example.test/v1", api: "openai-completions", models: [{ id: "model-1", providerId: "custom", label: "Model 1" }, { id: "model-2", providerId: "custom", label: "Model 2", contextWindow: 32000, supportsThinking: true }] },
-    })
-  })
-
-  test("sends advanced per-model fields on the dedicated add-model path", async () => {
-    const advanced = {
-      id: "model-2",
-      name: "Model 2",
-      reasoning: true,
-      thinkingLevelMap: { low: "low-effort", high: null } as Record<"low" | "high", string | null>,
-      input: ["text", "image"] as Array<"text" | "image">,
-      contextWindow: 64000,
-      maxTokens: 8192,
-    }
-    installFetchMock((call) => {
-      expect(call.url).toBe("/api/pi/providers/custom/models")
-      expect(call.init?.method).toBe("POST")
-      expect(JSON.parse(call.init?.body as string)).toEqual(advanced)
-      return jsonResponse({ config: { providerId: "custom", label: "Custom", baseUrl: "https://api.example.test/v1", api: "openai-completions", models: [] } }, { status: 201 })
-    })
-    await new PiService().addProviderModel({ providerId: "custom", model: advanced })
-  })
-
-  test("reads and writes separated Pi and PiChamber settings", async () => {
-    installFetchMock((call) => {
-      if (call.url === "/api/pi/settings" && call.init?.method === "GET") {
-        return jsonResponse({ pi: { global: {}, project: { trusted: false } }, pichamber: { version: 1 } })
-      }
-      if (call.url === "/api/pi/settings/defaults" && call.init?.method === "PUT") {
-        return jsonResponse({ pichamber: { version: 1, defaultThinking: "high" } })
-      }
-      return jsonResponse({ error: { code: "DAEMON_REQUEST_FAILED" } }, { status: 500 })
-    })
-    const client = new PiService()
-    expect(await client.getSettings()).toEqual({ pi: { global: {}, project: { trusted: false } }, pichamber: { version: 1 } })
-    expect(await client.setPiChamberDefaults({ defaultThinking: "high" })).toEqual({ pichamber: { version: 1, defaultThinking: "high" } })
-  })
-
-  test("uses the typed native resource routes", async () => {
-    installFetchMock((call) => {
-      if (call.url === "/api/pi/resources" && call.init?.method === "GET") {
-        return jsonResponse({ skills: [], prompts: [], agents: [] })
-      }
-      if (call.url === "/api/pi/resources/prompt-1" && call.init?.method === "PUT") {
-        expect(JSON.parse(call.init.body as string)).toEqual({ resourceId: "prompt-1", content: "Updated" })
-        return jsonResponse({ skills: [], prompts: [], agents: [] })
-      }
-      return jsonResponse({ error: { code: "DAEMON_REQUEST_FAILED" } }, { status: 500 })
-    })
-    const client = new PiService()
-    expect(await client.listResources()).toEqual({ skills: [], prompts: [], agents: [] })
-    expect(await client.updateResource({ resourceId: "prompt-1", content: "Updated" })).toEqual({ skills: [], prompts: [], agents: [] })
-  })
-
-  test("uses the PiChamber snippet and native command routes", async () => {
-    installFetchMock((call) => {
-      if (call.url.startsWith("/api/pi/snippets") && call.init?.method === "GET") {
-        return jsonResponse({ snippets: [{ id: "s1", name: "note", content: "Content", aliases: [], scope: "global" }] })
-      }
-      if (call.url === "/api/pi/snippets" && call.init?.method === "POST") {
-        const body = JSON.parse(call.init.body as string) as { name: string; scope: string }
-        expect(body.name).toBe("note")
-        expect(body.scope).toBe("global")
-        return jsonResponse({ snippets: [] }, { status: 201 })
-      }
-      if (call.url.startsWith("/api/pi/commands")) {
-        return jsonResponse({ directory: "/work", commands: [{ name: "review", source: "prompt" }] })
-      }
-      return jsonResponse({ error: { code: "DAEMON_REQUEST_FAILED" } }, { status: 500 })
-    })
-    const client = new PiService()
-    expect(await client.listSnippets("/work")).toEqual({ snippets: [{ id: "s1", name: "note", content: "Content", aliases: [], scope: "global" }] })
-    expect(await client.listCommands("/work")).toEqual({ directory: "/work", commands: [{ name: "review", source: "prompt" }] })
-  })
-
-  test("uses explicit directories for prompt template mutations", async () => {
-    installFetchMock((call) => {
-      if (call.url.startsWith("/api/pi/resources/prompts") && call.init?.method === "POST") {
-        if (!call.url.includes("directory=%2Fwork")) throw new Error("missing directory");
-        return jsonResponse({ skills: [], prompts: [], agents: [] }, { status: 201 });
-      }
-      if (call.url.startsWith("/api/pi/resources/prompts/prompt-1") && call.init?.method === "PUT") {
-        if (!call.url.includes("directory=%2Fwork")) throw new Error("missing directory");
-        const body = JSON.parse(call.init.body as string) as { name?: string };
-        expect(body.name).toBe("review2");
-        return jsonResponse({ skills: [], prompts: [], agents: [] });
-      }
-      if (call.url.startsWith("/api/pi/resources/prompts/prompt-1") && call.init?.method === "DELETE") {
-        if (!call.url.includes("directory=%2Fwork")) throw new Error("missing directory");
-        return jsonResponse({ skills: [], prompts: [], agents: [] });
-      }
-      return jsonResponse({ error: { code: "DAEMON_REQUEST_FAILED" } }, { status: 500 });
+describe('an answer', () => {
+  for (const [situation, first] of [['a daemon that was restarting', failure(503, 'DAEMON_TIMEOUT')], ['a lost connection', networkLoss]] as const) {
+    test(`comes on the second try after ${situation}`, async () => {
+      replies = [first, json({ sessions: [] })];
+      expect(await outcomeOf(client.listSessions())).toEqual({ value: { sessions: [] } });
+      expect(requests).toHaveLength(2);
     });
-    const client = new PiService();
-    expect(
-      await client.createPromptTemplate({ name: "review", description: "Review", content: "Do $1", location: "global" }, "/work"),
-    ).toEqual({ skills: [], prompts: [], agents: [] });
-    expect(await client.updatePromptTemplate("prompt-1", { name: "review2" }, "/work")).toEqual({
-      skills: [],
-      prompts: [],
-      agents: [],
-    });
-    expect(await client.deletePromptTemplate("prompt-1", "/work")).toEqual({ skills: [], prompts: [], agents: [] });
-  });
-
-  test("listEngines reads the public engine collection", async () => {
-    installFetchMock((call) => {
-      expect(call.url).toBe("/api/pi/engines")
-      expect(call.init?.method).toBe("GET")
-      return jsonResponse({ engines: [{ id: "other", label: "Other", commands: ["sessions.open"] }] })
-    })
-    const client = new PiService()
-    expect(await client.listEngines()).toEqual({
-      engines: [{ id: "other", label: "Other", commands: ["sessions.open"] }],
-    })
-  })
-
-  test("listProviders returns the parsed payload", async () => {
-    installFetchMock(() =>
-      jsonResponse({
-        providers: [
-          {
-            id: "p1",
-            label: "P1",
-            authenticated: true,
-            models: [{ id: "m1", providerId: "p1" }],
-          },
-        ],
-        default: { providerId: "p1", modelId: "m1" },
-      }),
-    )
-    const client = new PiService()
-    const providers = await client.listProviders()
-    expect(providers.providers).toHaveLength(1)
-    expect(providers.default).toEqual({ providerId: "p1", modelId: "m1" })
-  })
-})
-
-describe("send retry safety", () => {
-  beforeEach(() => {
-    observePiStreamEpoch(getRuntimeKey(), "epoch-client")
-  })
-
-  test("a lost reply is attempted exactly once and throws PiSendUnconfirmedError", async () => {
-    installFetchMock(() => {
-      throw new TypeError("network down")
-    })
-    const client = new PiService()
-    try {
-      await client.sendPrompt({ sessionId: "s1", text: "hello" })
-      throw new Error("expected sendPrompt to throw")
-    } catch (error) {
-      expect(error).toBeInstanceOf(PiSendUnconfirmedError)
-      expect((error as PiSendUnconfirmedError).cause).toBeInstanceOf(TypeError)
-    }
-    expect(recordedCalls()).toHaveLength(1)
-    expect(recordedCalls()[0].url).toBe("/api/pi/sessions/s1/prompt")
-  })
-
-  test("prompt/steer/followUp never retry network loss", async () => {
-    installFetchMock(() => {
-      throw new TypeError("network down")
-    })
-    const client = new PiService()
-    for (const send of [
-      () => client.sendPrompt({ sessionId: "s1", text: "a" }),
-      () => client.sendSteer({ sessionId: "s1", text: "b" }),
-      () => client.sendFollowUp({ sessionId: "s1", text: "c" }),
-    ]) {
-      try {
-        await send()
-        throw new Error("expected send to throw")
-      } catch (error) {
-        expect(error).toBeInstanceOf(PiSendUnconfirmedError)
-      }
-    }
-    expect(recordedCalls()).toHaveLength(3)
-    expect(recordedCalls().map((call) => call.url)).toEqual([
-      "/api/pi/sessions/s1/prompt",
-      "/api/pi/sessions/s1/steer",
-      "/api/pi/sessions/s1/follow-up",
-    ])
-  })
-
-  test("sends do not retry DAEMON_TIMEOUT 503", async () => {
-    installFetchMock(() => jsonResponse({ error: { code: "DAEMON_TIMEOUT" } }, { status: 503 }))
-    const client = new PiService()
-    try {
-      await client.sendPrompt({ sessionId: "s1", text: "hello" })
-      throw new Error("expected sendPrompt to throw")
-    } catch (error) {
-      expect(error).toBeInstanceOf(PiSendUnconfirmedError)
-      expect((error as PiSendUnconfirmedError).code).toBe("DAEMON_TIMEOUT")
-    }
-    expect(recordedCalls()).toHaveLength(1)
-  })
-
-  test("non-send POSTs keep the existing transient retry", async () => {
-    let attempt = 0
-    installFetchMock(() => {
-      attempt += 1
-      if (attempt === 1) {
-        return jsonResponse({ error: { code: "DAEMON_UNAVAILABLE" } }, { status: 503 })
-      }
-      return jsonResponse({ directory: "/work" })
-    })
-    const client = new PiService()
-    expect(await client.selectProject("/work")).toEqual({ directory: "/work" })
-    expect(attempt).toBe(2)
-  })
-
-  test("custom-surface keys and the Esc button are attempted once; other surface actions retry", async () => {
-    let attempt = 0
-    installFetchMock(() => {
-      attempt += 1
-      return jsonResponse({ error: { code: "DAEMON_UNAVAILABLE" } }, { status: 503 })
-    })
-    const client = new PiService()
-    await expect(client.sendExtensionSurface("input", { sessionId: "s1", surfaceId: "x", items: ["\r"] })).rejects.toThrow()
-    expect(attempt).toBe(1)
-
-    // `close` presses Esc: a retry after a lost reply would press it twice.
-    attempt = 0
-    await expect(client.sendExtensionSurface("close", { sessionId: "s1", surfaceId: "x" })).rejects.toThrow()
-    expect(attempt).toBe(1)
-
-    attempt = 0
-    installFetchMock(() => {
-      attempt += 1
-      if (attempt === 1) return jsonResponse({ error: { code: "DAEMON_UNAVAILABLE" } }, { status: 503 })
-      return new Response(null, { status: 204 })
-    })
-    await client.sendExtensionSurface("refresh", { sessionId: "s1", surfaceId: "x" })
-    expect(attempt).toBe(2)
-  })
-
-  test("definite 4xx stays PiRequestError without receipt lookup or retry", async () => {
-    installFetchMock(() => jsonResponse({ error: { code: "INVALID_PROMPT" } }, { status: 400 }))
-    const client = new PiService()
-    try {
-      await client.sendPrompt({ sessionId: "s1", text: "bad", operationId: "op-1" })
-      throw new Error("expected sendPrompt to throw")
-    } catch (error) {
-      expect(error).toBeInstanceOf(PiRequestError)
-      expect(error instanceof PiSendUnconfirmedError).toBe(false)
-    }
-    expect(recordedCalls()).toHaveLength(1)
-  })
-
-  test("a sandbox that cannot start is a definite rejection that keeps its reason", async () => {
-    installFetchMock(() => jsonResponse({ error: { code: "SANDBOX_UNAVAILABLE", reason: "NO_LANDLOCK" } }, { status: 503 }))
-    const client = new PiService()
-    const error = await client.sendPrompt({ sessionId: "s1", text: "hi", operationId: "op-1" }).catch((caught: unknown) => caught)
-    expect(error).toBeInstanceOf(PiRequestError)
-    expect(error).toMatchObject({ code: "SANDBOX_UNAVAILABLE", status: 503, reason: "NO_LANDLOCK" })
-    // No receipt lookup and no retry: nothing was accepted.
-    expect(recordedCalls()).toHaveLength(1)
-  })
-
-  test("a session transcript that cannot be read is a definite rejection (#309)", async () => {
-    for (const code of ["MALFORMED_SESSION_JSONL", "SESSION_JSONL_UNREADABLE"]) {
-      installFetchMock(() => jsonResponse({ error: { code } }, { status: 503 }))
-      const error = await new PiService().sendPrompt({ sessionId: "s1", text: "hi", operationId: "op-1" }).catch((caught: unknown) => caught)
-      expect(error).toBeInstanceOf(PiRequestError)
-      expect(error instanceof PiSendUnconfirmedError).toBe(false)
-      expect(error).toMatchObject({ code, status: 503 })
-      expect(recordedCalls()).toHaveLength(1)
-    }
-  })
-
-  test("operation payload mismatch stays definite", async () => {
-    installFetchMock(() => jsonResponse({ error: { code: "OPERATION_PAYLOAD_MISMATCH" } }, { status: 409 }))
-    const client = new PiService()
-    try {
-      await client.sendPrompt({ sessionId: "s1", text: "other", operationId: "op-1" })
-      throw new Error("expected sendPrompt to throw")
-    } catch (error) {
-      expect(error).toBeInstanceOf(PiRequestError)
-      expect((error as PiRequestError).status).toBe(409)
-    }
-    expect(recordedCalls()).toHaveLength(1)
-  })
-
-  test("stale stream epochs hold without replay or cross-epoch receipt lookup", async () => {
-    installFetchMock((call) => {
-      expect(JSON.parse(call.init?.body as string)).toMatchObject({ streamEpoch: "epoch-client" })
-      return jsonResponse({ error: { code: "STALE_STREAM_EPOCH" } }, { status: 409 })
-    })
-    try {
-      await new PiService().sendPrompt({ sessionId: "s1", text: "hello", operationId: "op-stale" })
-      throw new Error("expected sendPrompt to throw")
-    } catch (error) {
-      expect(error).toBeInstanceOf(PiSendUnconfirmedError)
-      expect((error as PiSendUnconfirmedError).code).toBe("STALE_STREAM_EPOCH")
-    }
-    expect(recordedCalls()).toHaveLength(1)
-  })
-
-  test("408 and operation expiry are unconfirmed, not definite", async () => {
-    installFetchMock(() => jsonResponse({ error: { code: "DAEMON_TIMEOUT" } }, { status: 408 }))
-    try {
-      await new PiService().sendPrompt({ sessionId: "s1", text: "hello" })
-      throw new Error("expected sendPrompt to throw")
-    } catch (error) {
-      expect(error).toBeInstanceOf(PiSendUnconfirmedError)
-    }
-    expect(recordedCalls()).toHaveLength(1)
-    installFetchMock(() => jsonResponse({ error: { code: "OPERATION_EXPIRED" } }, { status: 410 }))
-    try {
-      await new PiService().sendPrompt({ sessionId: "s1", text: "hello", operationId: "op-old" })
-      throw new Error("expected sendPrompt to throw")
-    } catch (error) {
-      // Expired retention means the outcome is unknown. The receipt lookup
-      // for the same expired id returns expired, so the original failure is
-      // preserved as unconfirmed instead of a definite rejection.
-      expect(error).toBeInstanceOf(PiSendUnconfirmedError)
-    }
-  })
-
-  test("accepted receipt recovers a lost reply without replay", async () => {
-    installFetchMock((call) => {
-      const url = new URL(call.url, "http://localhost")
-      if (url.pathname === "/api/pi/sessions/s1/prompt") {
-        throw new TypeError("reply lost")
-      }
-      if (url.pathname === "/api/pi/sessions/s1/send-receipt") {
-        const body = JSON.parse(call.init?.body as string) as { kind?: unknown; operationId?: unknown }
-        expect(body).toEqual({ kind: "prompt", operationId: "op-1", streamEpoch: "epoch-client" })
-        return jsonResponse({ status: "accepted", receipt: { accepted: true, messageId: "m-1" } })
-      }
-      return jsonResponse({ error: { code: "DAEMON_REQUEST_FAILED" } }, { status: 500 })
-    })
-    const result = await new PiService().sendPrompt({ sessionId: "s1", text: "hello", operationId: "op-1" })
-    expect(result).toEqual({ accepted: true, messageId: "m-1" })
-    expect(recordedCalls()).toHaveLength(2)
-    expect(recordedCalls().filter((call) => call.url === "/api/pi/sessions/s1/prompt")).toHaveLength(1)
-    expect(recordedCalls()[1].url).toBe("/api/pi/sessions/s1/send-receipt")
-  })
-
-  test("unknown/expired/pending never replay and preserve the original error", async () => {
-    for (const status of ["unknown", "expired", "pending"] as const) {
-      installFetchMock((call) => {
-        const url = new URL(call.url, "http://localhost")
-        if (url.pathname === "/api/pi/sessions/s1/prompt") {
-          throw new TypeError(`lost-${status}`)
-        }
-        if (url.pathname === "/api/pi/sessions/s1/send-receipt") {
-          return jsonResponse({ status })
-        }
-        return jsonResponse({ error: { code: "DAEMON_REQUEST_FAILED" } }, { status: 500 })
-      })
-      try {
-        await new PiService().sendPrompt({ sessionId: "s1", text: "hello", operationId: `op-${status}` })
-        throw new Error(`expected ${status} to throw`)
-      } catch (error) {
-        expect(error).toBeInstanceOf(PiSendUnconfirmedError)
-        expect((error as PiSendUnconfirmedError).cause).toBeInstanceOf(TypeError)
-      }
-      expect(recordedCalls().filter((call) => call.url === "/api/pi/sessions/s1/prompt")).toHaveLength(1)
-      expect(recordedCalls()).toHaveLength(2)
-    }
-  })
-
-  test("a failed receipt lookup preserves the original send error", async () => {
-    installFetchMock((call) => {
-      const url = new URL(call.url, "http://localhost")
-      if (url.pathname === "/api/pi/sessions/s1/prompt") {
-        throw new TypeError("lost reply")
-      }
-      return jsonResponse({ error: { code: "DAEMON_REQUEST_FAILED" } }, { status: 500 })
-    })
-    try {
-      await new PiService().sendPrompt({ sessionId: "s1", text: "hello", operationId: "op-1" })
-      throw new Error("expected sendPrompt to throw")
-    } catch (error) {
-      expect(error).toBeInstanceOf(PiSendUnconfirmedError)
-      expect((error as PiSendUnconfirmedError).cause).toBeInstanceOf(TypeError)
-    }
-    expect(recordedCalls()).toHaveLength(2)
-  })
-
-  test("malformed accepted responses are never treated as success", async () => {
-    installFetchMock(() => jsonResponse({ accepted: true }))
-    try {
-      await new PiService().sendPrompt({ sessionId: "s1", text: "hello" })
-      throw new Error("expected sendPrompt to throw")
-    } catch (error) {
-      expect(error).toBeInstanceOf(PiSendUnconfirmedError)
-    }
-    expect(recordedCalls()).toHaveLength(1)
-  })
-
-  test("malformed accepted receipt does not recover", async () => {
-    installFetchMock((call) => {
-      const url = new URL(call.url, "http://localhost")
-      if (url.pathname === "/api/pi/sessions/s1/prompt") {
-        throw new TypeError("lost")
-      }
-      return jsonResponse({ status: "accepted", receipt: { accepted: true } })
-    })
-    try {
-      await new PiService().sendPrompt({ sessionId: "s1", text: "hello", operationId: "op-1" })
-      throw new Error("expected sendPrompt to throw")
-    } catch (error) {
-      expect(error).toBeInstanceOf(PiSendUnconfirmedError)
-    }
-    expect(recordedCalls()).toHaveLength(2)
-  })
-
-  test("sends and receipt lookups forward the directory scope", async () => {
-    installFetchMock((call) => {
-      const url = new URL(call.url, "http://localhost")
-      if (url.pathname === "/api/pi/sessions/s1/prompt") {
-        expect(url.searchParams.get("directory")).toBe("/other")
-        return jsonResponse({ accepted: true, messageId: "m-1" }, { status: 202 })
-      }
-      if (url.pathname === "/api/pi/sessions/s1/send-receipt") {
-        expect(url.searchParams.get("directory")).toBe("/other")
-        const body = JSON.parse(call.init?.body as string) as Record<string, unknown>
-        expect(body).toEqual({ kind: "steer", operationId: "op-1", streamEpoch: "epoch-client" })
-        return jsonResponse({ status: "unknown" })
-      }
-      return jsonResponse({ error: { code: "DAEMON_REQUEST_FAILED" } }, { status: 500 })
-    })
-    const client = new PiService()
-    expect(await client.sendPrompt({ sessionId: "s1", text: "hello" }, { directory: "/other" })).toEqual({
-      accepted: true,
-      messageId: "m-1",
-    })
-    expect(await client.getSendReceipt({ sessionId: "s1", kind: "steer", operationId: "op-1" }, { directory: "/other" })).toEqual({
-      status: "unknown",
-    })
-    expect(recordedCalls()[0].url).toBe("/api/pi/sessions/s1/prompt?directory=%2Fother")
-    expect(recordedCalls()[1].url).toBe("/api/pi/sessions/s1/send-receipt?directory=%2Fother")
-  })
-
-  test("stale runtime keys reject without network use", async () => {
-    const current = getRuntimeKey()
-    const stale = `${current}::stale`
-    installFetchMock(() => jsonResponse({ accepted: true, messageId: "m-1" }))
-    try {
-      await new PiService().sendPrompt({ sessionId: "s1", text: "hello" }, { runtimeKey: stale })
-      throw new Error("expected sendPrompt to throw")
-    } catch (error) {
-      expect(error).toBeInstanceOf(PiSendUnconfirmedError)
-    }
-    try {
-      await new PiService().getSendReceipt({ sessionId: "s1", kind: "prompt", operationId: "op-1" }, { runtimeKey: stale })
-      throw new Error("expected getSendReceipt to throw")
-    } catch (error) {
-      expect(error).toBeInstanceOf(PiRequestError)
-    }
-    expect(recordedCalls()).toHaveLength(0)
-  })
-
-  test("a runtime switch during the send leaves the outcome unconfirmed", async () => {
-    const originalWindow = (globalThis as { window?: unknown }).window
-    const current = getRuntimeKey()
-    installFetchMock(() => {
-      ;(globalThis as Record<string, unknown>).window = {
-        __PICHAMBER_API_BASE_URL__: "https://switched.example.test",
-      }
-      return jsonResponse({ accepted: true, messageId: "m-1" })
-    })
-    try {
-      await new PiService().sendPrompt({ sessionId: "s1", text: "hello" }, { runtimeKey: current })
-      throw new Error("expected sendPrompt to throw")
-    } catch (error) {
-      expect(error).toBeInstanceOf(PiSendUnconfirmedError)
-    } finally {
-      if (originalWindow === undefined) {
-        delete (globalThis as Record<string, unknown>).window
-      } else {
-        ;(globalThis as Record<string, unknown>).window = originalWindow
-      }
-    }
-    expect(recordedCalls()).toHaveLength(1)
-  })
-})
-
-describe("fetchPiRuntimeHealth", () => {
-  beforeEach(() => { resetPiRuntimeHealthCache() })
-  afterEach(() => { globalThis.fetch = originalFetch; resetPiRuntimeHealthCache() })
-
-  test("returns ready when the daemon is up", async () => {
-    installFetchMock(() => jsonResponse({ state: "ready", protocolVersion: 1, capabilities: [] }))
-    expect((await fetchPiRuntimeHealth()).state).toBe("ready")
-  })
-
-  test("returns unavailable on 401", async () => {
-    installFetchMock(() => jsonResponse({}, { status: 401 }))
-    const health = await fetchPiRuntimeHealth()
-    expect(health.state).toBe("unavailable")
-    expect(health.error?.code).toBe("DAEMON_AUTH_FAILED")
-  })
-
-  test("returns unavailable on protocol mismatch", async () => {
-    installFetchMock(() => new Response("not-json", { status: 200 }))
-    const health = await fetchPiRuntimeHealth()
-    expect(health.state).toBe("unavailable")
-    expect(health.error?.code).toBe("DAEMON_PROTOCOL_MISMATCH")
-  })
-})
-
-describe("module exports", () => {
-  test("piClient is a PiService instance", async () => {
-    expect(piClient).toBeInstanceOf(PiService)
-  })
-
-  test("createScopedPiClient binds the directory", async () => {
-    const scoped = createScopedPiClient("/scoped")
-    expect(scoped).toBeInstanceOf(PiService)
-    expect(scoped.getDirectory()).toBe("/scoped")
-  })
-})
-
-describe("listPendingInput", () => {
-  beforeEach(() => {
-    observePiStreamEpoch(getRuntimeKey(), "epoch-client")
-  })
-
-  test("reads the global pending-input list", async () => {
-    installFetchMock((call) => {
-      expect(call.url).toBe("/api/pi/sessions/pending-input")
-      expect(call.init?.method).toBe("GET")
-      return jsonResponse({
-        sessions: [
-          { sessionId: "s1", directory: "/repo", pending: { count: 2, kind: "approval", since: 50 } },
-          { sessionId: "s2", directory: "/other", pending: { count: 1, kind: "input", since: 40 } },
-        ],
-        sequence: 9,
-        streamEpoch: "epoch-client",
-      })
-    })
-    const result = await new PiService().listPendingInput()
-    expect(result).toEqual({
-      sessions: [
-        { sessionId: "s1", directory: "/repo", pending: { count: 2, kind: "approval", since: 50 } },
-        { sessionId: "s2", directory: "/other", pending: { count: 1, kind: "input", since: 40 } },
-      ],
-      sequence: 9,
-      streamEpoch: "epoch-client",
-    })
-  })
-
-  test("throws on HTTP failure instead of returning an empty list", async () => {
-    installFetchMock(() =>
-      jsonResponse({ error: { code: "DAEMON_UNAVAILABLE" } }, { status: 503 }),
-    )
-    try {
-      await new PiService().listPendingInput()
-      throw new Error("expected listPendingInput to throw")
-    } catch (error) {
-      expect(error).toBeInstanceOf(PiRequestError)
-    }
-  })
-
-  test("surfaces a 404 for older servers without the endpoint", async () => {
-    installFetchMock(() =>
-      jsonResponse({ error: { code: "DAEMON_REQUEST_FAILED" } }, { status: 404 }),
-    )
-    try {
-      await new PiService().listPendingInput()
-      throw new Error("expected listPendingInput to throw")
-    } catch (error) {
-      expect(error).toBeInstanceOf(PiRequestError)
-      expect((error as PiRequestError).status).toBe(404)
-    }
-  })
-
-  test("throws DAEMON_PROTOCOL_MISMATCH on malformed payloads", async () => {
-    const malformed = [
-      { sessions: [], sequence: -1 },
-      { sessions: [{ sessionId: "", directory: "/repo", pending: { count: 1, kind: "input", since: 1 } }], sequence: 1 },
-      { sessions: [{ sessionId: "s1", directory: "", pending: { count: 1, kind: "input", since: 1 } }], sequence: 1 },
-      { sessions: [{ sessionId: "s1", directory: "/repo", pending: null }], sequence: 1 },
-      { sessions: [{ sessionId: "s1", directory: "/repo", pending: { count: 0, kind: "input", since: 1 } }], sequence: 1 },
-      { sessions: [{ sessionId: "s1", directory: "/repo", pending: { count: 100, kind: "input", since: 1 } }], sequence: 1 },
-      { sessions: [{ sessionId: "s1", directory: "/repo", pending: { count: 1, kind: "exotic", since: 1 } }], sequence: 1 },
-      { sessions: [{ sessionId: "s1", directory: "/repo", pending: { count: 1, kind: "input" } }], sequence: 1 },
-      { sessions: "none", sequence: 1 },
-    ]
-    for (const body of malformed) {
-      installFetchMock(() => jsonResponse(body))
-      try {
-        await new PiService().listPendingInput()
-        throw new Error(`expected listPendingInput to throw for ${JSON.stringify(body)}`)
-      } catch (error) {
-        expect(error).toBeInstanceOf(PiRequestError)
-        expect((error as PiRequestError).code).toBe("DAEMON_PROTOCOL_MISMATCH")
-      }
-    }
-  })
-})
-
-describe("getExtensionPalette", () => {
-  beforeEach(() => {
-    observePiStreamEpoch(getRuntimeKey(), "epoch-client")
-  })
-  afterEach(() => { globalThis.fetch = originalFetch })
-
-  test("posts the terminal colours and returns Pi's palette", async () => {
-    const terminal = { background: "#ffffff", foreground: "#000000", palette: Array(16).fill("#123456") }
-    const palette = { theme: "system", appearance: "light", colors: { accent: "#b84684" } }
-    installFetchMock((call) => {
-      expect(call.url).toBe("/api/pi/extensions/palette")
-      expect(call.init?.method).toBe("POST")
-      expect(JSON.parse(String(call.init?.body))).toEqual({ terminal })
-      return jsonResponse(palette)
-    })
-    expect(await piClient.getExtensionPalette(terminal)).toEqual(palette)
-  })
-
-  test("rejects a failed request instead of returning no colours", async () => {
-    installFetchMock(() => jsonResponse({ error: { code: "DAEMON_UNAVAILABLE" } }, { status: 503 }))
-    await expect(piClient.getExtensionPalette({ background: "#ffffff", foreground: "#000000", palette: Array(16).fill("#000000") })).rejects.toThrow()
-  })
-})
-
-describe("PiService project sandboxes", () => {
-  afterEach(() => {
-    globalThis.fetch = originalFetch
-  })
-
-  const nonoAvailable = { id: "nono", available: true, version: "0.82.0" }
-  const projectState = {
-    projectId: "p1",
-    mode: "nono",
-    launcher: "nono",
-    availability: { state: "unavailable", reason: "NO_LANDLOCK" },
-    allowHosts: ["registry.npmjs.org"],
-    allowLocalPorts: [5432],
-    extraFolders: [],
   }
 
-  test("reads and rechecks launcher status", async () => {
-    installFetchMock(() => jsonResponse({ launchers: [nonoAvailable] }))
-    const service = new PiService()
-    expect(await service.getSandboxStatus()).toEqual({ launchers: [nonoAvailable] })
-    expect(await service.recheckSandbox()).toEqual({ launchers: [nonoAvailable] })
-    expect(recordedCalls().map((call) => [new URL(call.url, "http://localhost").pathname, call.init?.method]))
-      .toEqual([["/api/pi/sandbox", "GET"], ["/api/pi/sandbox/recheck", "POST"]])
-  })
+  test('that refuses is not asked for again, and keeps the server\'s reasons', async () => {
+    replies = [failure(503, 'SANDBOX_UNAVAILABLE', { reason: 'NO_LANDLOCK' })];
+    expect((await outcomeOf(client.listProjectSandboxes())).error).toMatchObject({ code: 'SANDBOX_UNAVAILABLE', reason: 'NO_LANDLOCK', status: 503 });
+    replies = [failure(400, 'INVALID_SANDBOX_PROFILE', { messages: ['bad rule', 7] })];
+    expect((await outcomeOf(client.saveSandboxProfile('{}'))).error).toMatchObject({ messages: ['bad rule'] });
+    replies = [() => new Response('<html>', { status: 502 })];
+    expect((await outcomeOf(client.listSessions())).error).toMatchObject({ code: 'DAEMON_REQUEST_FAILED', status: 502 });
+    expect(requests).toHaveLength(3);
+  });
 
-  test("lists project sandboxes and saves one project's setting", async () => {
-    installFetchMock((call) => call.init?.method === "PUT"
-      ? jsonResponse({ project: projectState })
-      : jsonResponse({ projects: [projectState] }))
-    const service = new PiService()
-    expect(await service.listProjectSandboxes()).toEqual({ projects: [projectState] })
-    const setting = { mode: "nono" as const, allowHosts: ["registry.npmjs.org"], allowLocalPorts: [5432], extraFolders: [] }
-    expect(await service.setProjectSandbox("p 1", setting)).toEqual(projectState)
-    const put = recordedCalls()[1]
-    expect(new URL(put.url, "http://localhost").pathname).toBe("/api/pi/sandbox/projects/p%201")
-    expect(JSON.parse(put.init?.body as string)).toEqual(setting)
-  })
+  test('of 404 to a deletion means it is already gone', async () => {
+    replies = [failure(404, 'INVALID_SESSION')];
+    expect((await outcomeOf(client.deleteSession({ sessionId: 's1' }))).value).toBe(true);
+  });
 
-  test("a sandbox that cannot start fails with its reason and is not retried", async () => {
-    installFetchMock(() => jsonResponse(
-      { error: { code: "SANDBOX_UNAVAILABLE", message: "Sandbox unavailable", reason: "NO_LANDLOCK" } },
-      { status: 503 },
-    ))
-    const error = await new PiService().listProjectSandboxes().catch((caught: unknown) => caught)
-    expect(error).toBeInstanceOf(PiRequestError)
-    expect(error).toMatchObject({ code: "SANDBOX_UNAVAILABLE", reason: "NO_LANDLOCK", status: 503 })
-    expect(recordedCalls()).toHaveLength(1)
-  })
-})
+  for (const [what, call, seconds] of [
+    ['an ordinary call', () => client.listSessions(), 30],
+    ['a call that may start a sandbox', () => client.getSession('s1'), 60],
+    ['a title', () => client.generateSessionTitle({ sessionId: 's1' }), 50],
+    ['a package install', () => client.installExtensionPackage({ name: 'x' } as never), 660],
+  ] as const) {
+    test(`is waited for ${seconds} seconds for ${what}`, async () => {
+      replies = [noAnswer];
+      let ended = false;
+      const outcome = (call() as Promise<unknown>).catch((error: unknown) => { ended = true; return error; });
+      await clock.advance(seconds * 1_000 - 1);
+      expect(ended).toBe(false);
+      await clock.advance(1);
+      expect(await outcome).toMatchObject({ name: 'AbortError' });
+      expect(requests).toHaveLength(1);
+    });
+  }
+
+  test('from the server the app has left is refused, whatever it says', async () => {
+    for (const reply of [json({ sessions: [] }), noContent]) {
+      switchRuntimeEndpoint({ apiBaseUrl: '', runtimeKey: 'runtime-a' });
+      replies = [(request) => {
+        switchRuntimeEndpoint({ apiBaseUrl: '', runtimeKey: 'runtime-b' });
+        return reply(request);
+      }];
+      expect((await outcomeOf(client.listSessions({ runtimeKey: 'runtime-a' }))).error).toMatchObject({ code: 'DAEMON_UNAVAILABLE' });
+    }
+  });
+
+  const entry = { sessionId: 's1', directory: '/repo', pending: { count: 1, kind: 'input', since: 1 } };
+  for (const [what, call, bodies] of [
+    ['a waiting-input list', () => client.listPendingInput(), [
+      { sessions: 'none', sequence: 1 },
+      { sessions: [], sequence: -1 },
+      { sessions: [] },
+      { sessions: [{ ...entry, sessionId: '' }], sequence: 1 },
+      { sessions: [{ ...entry, directory: '' }], sequence: 1 },
+      { sessions: [{ ...entry, pending: null }], sequence: 1 },
+      { sessions: [{ ...entry, pending: { ...entry.pending, count: 0 } }], sequence: 1 },
+      { sessions: [{ ...entry, pending: { ...entry.pending, count: 100 } }], sequence: 1 },
+      { sessions: [{ ...entry, pending: { ...entry.pending, kind: 'exotic' } }], sequence: 1 },
+      { sessions: [{ ...entry, pending: { count: 1, kind: 'input' } }], sequence: 1 },
+    ]],
+    ['a shelf', () => client.getSessionShelf(), [{}, { entries: 'none' }]],
+    ['a shelf entry', () => client.setSessionShelf({ sessionId: 's1', snoozedUntil: 5 } as never), [{}, { entry: 'none' }]],
+    ['a started compaction', () => client.compactSession({ sessionId: 's1' }), [{ accepted: false }]],
+    ['a started shell command', () => client.runBash({ sessionId: 's1', command: 'ls' }), [{ accepted: true }, { id: 'b1' }]],
+  ] as const) {
+    test(`that is not ${what} is an error, not an empty one`, async () => {
+      for (const body of bodies) {
+        replies = [json(body)];
+        expect((await outcomeOf(call() as Promise<unknown>)).error).toMatchObject({ code: 'DAEMON_PROTOCOL_MISMATCH' });
+      }
+    });
+  }
+
+  test('may leave out the main daemon\'s place in a waiting-input list only by saying it is incomplete', async () => {
+    replies = [json({ sessions: [], incomplete: true })];
+    expect((await outcomeOf(client.listPendingInput())).value).toEqual({ sessions: [], incomplete: true });
+  });
+});
+
+test('a client made for a folder asks about that folder', async () => {
+  await outcomeOf(createScopedPiClient('/scoped').listSessions());
+  expect(requests[0].url).toBe('/sessions?directory=%2Fscoped');
+});
+
+test('health tells whether the daemon is up, with its epoch', async () => {
+  replies = [json({ state: 'ready', protocolVersion: 1, capabilities: ['x'], streamEpoch: 'epoch-a' })];
+  expect((await outcomeOf(client.health())).value).toEqual({ state: 'ready', protocolVersion: 1, capabilities: ['x'], streamEpoch: 'epoch-a' });
+  resetPiRuntimeHealthCache();
+  replies = [failure(401, 'UNAUTHORIZED')];
+  expect((await outcomeOf(client.health())).value).toMatchObject({ state: 'unavailable', error: { code: 'DAEMON_AUTH_FAILED' } });
+});
+
+test('an upload sends the bytes, the name and the progress', async () => {
+  const sent: Array<{ headers: Headers; text: string }> = [];
+  const attachment = { id: 'a1', name: 'notes_.txt', mime: 'text/plain', size: 5, expiresAt: 10 };
+  globalThis.fetch = (async (_url: string, init: RequestInit) => {
+    sent.push({ headers: new Headers(init.headers), text: await new Response(init.body).text() });
+    return sent.length === 1 ? Response.json({ attachment }, { status: 201 }) : new Response(null, { status: 413 });
+  }) as unknown as typeof fetch;
+  const progress: number[] = [];
+  const upload = () => client.uploadAttachment(new Blob(['hello']), {
+    filename: 'notes ü.txt', mime: 'text/plain', onProgress: ({ loaded }) => progress.push(loaded),
+  });
+  expect((await outcomeOf(upload())).value).toEqual(attachment);
+  expect(sent[0].text).toBe('hello');
+  expect(sent[0].headers.get('content-type')).toBe('application/octet-stream');
+  expect(decodeURIComponent(sent[0].headers.get('x-pichamber-filename')!)).toBe('notes ü.txt');
+  expect(sent[0].headers.get('x-pichamber-mime')).toBe('text/plain');
+  expect(progress).toEqual([0, 5]);
+  expect((await outcomeOf(upload())).error).toMatchObject({ code: 'ATTACHMENT_FAILED', status: 413 });
+});
+
+// The daemon may have taken a message whose answer was lost. Sending it again
+// would run the turn twice, so the client asks for the receipt instead.
+describe('sending a message', () => {
+  const accepted = { accepted: true, messageId: 'm1' };
+  const input = { sessionId: 's1', text: 'hello', operationId: 'op-1' };
+  const receiptOf = (status: string, receipt?: unknown) => json({ status, receipt });
+
+  for (const [kind, path, send] of [
+    ['prompt', 'prompt', (scope?: PiClientScope) => client.sendPrompt(input, scope)],
+    ['steer', 'steer', (scope?: PiClientScope) => client.sendSteer(input, scope)],
+    ['followUp', 'follow-up', (scope?: PiClientScope) => client.sendFollowUp(input, scope)],
+  ] as const) {
+    test(`as ${kind} goes out once, and its receipt answers for a lost reply`, async () => {
+      replies = [json(accepted, 202)];
+      expect(await outcomeOf(send(here))).toEqual({ value: accepted });
+      expect(requests).toEqual([{ method: 'POST', url: `/sessions/s1/${path}?directory=%2Fa+b`, body: { ...input, streamEpoch: 'epoch-a' } }]);
+
+      requests = [];
+      replies = [networkLoss, receiptOf('accepted', accepted)];
+      expect(await outcomeOf(send(here))).toEqual({ value: accepted });
+      expect(requests.map((request) => request.url)).toEqual([`/sessions/s1/${path}?directory=%2Fa+b`, '/sessions/s1/send-receipt?directory=%2Fa+b']);
+      expect(requests[1].body).toEqual({ kind, operationId: 'op-1', streamEpoch: 'epoch-a' });
+    });
+  }
+
+  for (const [situation, sendReply, receiptReplies, code] of [
+    ['the receipt is unknown', networkLoss, [receiptOf('unknown')], 'DAEMON_REQUEST_FAILED'],
+    ['the receipt has expired', networkLoss, [receiptOf('expired')], 'DAEMON_REQUEST_FAILED'],
+    ['the receipt is still pending', networkLoss, [receiptOf('pending')], 'DAEMON_REQUEST_FAILED'],
+    ['the receipt is not one', networkLoss, [receiptOf('accepted', { accepted: true })], 'DAEMON_REQUEST_FAILED'],
+    ['the receipt cannot be read', networkLoss, [failure(500, 'OTHER')], 'DAEMON_REQUEST_FAILED'],
+    ['the daemon timed out', failure(503, 'DAEMON_TIMEOUT'), [receiptOf('unknown')], 'DAEMON_TIMEOUT'],
+    ['the request timed out', failure(408, 'DAEMON_TIMEOUT'), [receiptOf('unknown')], 'DAEMON_TIMEOUT'],
+    ['the operation is too old to check', failure(410, 'OPERATION_EXPIRED'), [receiptOf('expired')], 'OPERATION_EXPIRED'],
+    ['the reply names no message', json({ accepted: true }), [receiptOf('unknown')], 'DAEMON_PROTOCOL_MISMATCH'],
+    // Another daemon's receipts say nothing about this one's messages.
+    ['the daemon restarted', failure(409, 'STALE_STREAM_EPOCH'), [], 'STALE_STREAM_EPOCH'],
+  ] as const) {
+    test(`is unconfirmed, not failed and not repeated, when ${situation}`, async () => {
+      replies = [sendReply, ...receiptReplies];
+      const { error } = await outcomeOf(client.sendPrompt(input));
+      expect(error).toBeInstanceOf(PiSendUnconfirmedError);
+      expect(error).toMatchObject({ code });
+      expect((error as Error).cause).toBeInstanceOf(sendReply === networkLoss ? TypeError : PiRequestError);
+      expect(requests).toHaveLength(1 + receiptReplies.length);
+    });
+  }
+
+  test('without an operation id has no receipt to ask for', async () => {
+    replies = [networkLoss];
+    expect((await outcomeOf(client.sendPrompt({ sessionId: 's1', text: 'hello' }))).error).toBeInstanceOf(PiSendUnconfirmedError);
+    expect(requests).toHaveLength(1);
+  });
+
+  // Unreadable transcripts: #309.
+  for (const [status, code] of [
+    [400, 'INVALID_PROMPT'], [409, 'OPERATION_PAYLOAD_MISMATCH'], [503, 'SANDBOX_UNAVAILABLE'],
+    [503, 'MALFORMED_SESSION_JSONL'], [503, 'SESSION_JSONL_UNREADABLE'],
+  ] as const) {
+    test(`is plainly refused with ${code}, without a receipt or a repeat`, async () => {
+      replies = [failure(status, code, { reason: 'WHY' })];
+      const { error } = await outcomeOf(client.sendPrompt(input));
+      expect(error).toBeInstanceOf(PiRequestError);
+      expect(error).toMatchObject({ code, status, reason: 'WHY' });
+      expect(requests).toHaveLength(1);
+    });
+  }
+
+  test('never reaches another server or a daemon that is not the one it was written for', async () => {
+    for (const scope of [{ runtimeKey: 'runtime-before' }, { streamEpoch: 'epoch-before' }]) {
+      expect((await outcomeOf(client.sendPrompt(input, scope))).error).toBeInstanceOf(PiSendUnconfirmedError);
+      expect((await outcomeOf(client.getSendReceipt({ sessionId: 's1', kind: 'prompt', operationId: 'op-1' }, scope))).error).toBeInstanceOf(PiRequestError);
+    }
+    expect(requests).toEqual([]);
+  });
+
+  for (const [situation, change] of [
+    ['the app moves to another server', () => { switchRuntimeEndpoint({ apiBaseUrl: '', runtimeKey: 'runtime-b' }); }],
+    ['the daemon restarts', () => { observePiStreamEpoch('runtime-a', 'epoch-b'); }],
+  ] as const) {
+    test(`is unconfirmed when ${situation} before the reply`, async () => {
+      replies = [() => { change(); return Response.json(accepted); }];
+      expect((await outcomeOf(client.sendPrompt(input))).error).toBeInstanceOf(PiSendUnconfirmedError);
+      expect(requests).toHaveLength(1);
+    });
+  }
+});
+
+describe('skills and prompts', () => {
+  const catalog = (name: string) => json({ skills: [{ id: 's', name }], prompts: [], agents: [] });
+  const read = async (scope?: PiClientScope, directory = '/work') => (await outcomeOf(client.listResources(directory, scope))).value?.skills[0].name;
+
+  test('are read once for everyone who asks within five seconds, per folder and server', async () => {
+    replies = [catalog('one'), catalog('two'), catalog('three'), catalog('four')];
+    const [first, second] = await Promise.all([client.listResources('/work'), client.listResources('/work')]);
+    // Each caller has its own copy.
+    first.skills[0].name = 'changed';
+    expect(second.skills[0].name).toBe('one');
+    expect(await read()).toBe('one');
+    expect(await read(undefined, '/other')).toBe('two');
+    switchRuntimeEndpoint({ apiBaseUrl: '', runtimeKey: 'runtime-b' });
+    expect(await read()).toBe('three');
+    await clock.advance(5_000);
+    expect(await read()).toBe('four');
+    expect(requests).toHaveLength(4);
+  });
+
+  test('are read again when asked to, and after a failure', async () => {
+    replies = [failure(500, 'OTHER'), catalog('one'), catalog('two')];
+    expect(await read()).toBeUndefined();
+    expect(await read()).toBe('one');
+    expect(await read({ reload: true })).toBe('two');
+    expect(await read()).toBe('two');
+    expect(requests).toHaveLength(3);
+  });
+
+  for (const [what, change] of [
+    ['an edited resource', () => client.updateResource({ resourceId: 'r', content: 'x' })],
+    ['a new prompt', () => client.createPromptTemplate(prompt)],
+    ['an edited prompt', () => client.updatePromptTemplate('r', { name: 'two' })],
+    ['a deleted prompt', () => client.deletePromptTemplate('r')],
+  ] as const) {
+    test(`are read again after ${what}, but not after a failed change`, async () => {
+      replies = [catalog('old'), failure(500, 'OTHER'), json({}), catalog('new')];
+      await read();
+      await outcomeOf(change());
+      expect(await read()).toBe('old');
+      await outcomeOf(change());
+      expect(await read()).toBe('new');
+    });
+  }
+
+  test('read before a change do not come back after it', async () => {
+    let answerOld: (response: Response) => void = () => undefined;
+    replies = [() => new Promise((resolve) => { answerOld = resolve; }), json({}), catalog('new')];
+    const old = client.listResources('/work');
+    await outcomeOf(client.deletePromptTemplate('r'));
+    answerOld(await catalog('old')({} as Request));
+    expect((await old).skills[0].name).toBe('old');
+    expect(await read()).toBe('new');
+  });
+});
