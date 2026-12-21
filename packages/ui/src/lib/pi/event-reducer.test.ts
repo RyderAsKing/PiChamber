@@ -173,7 +173,7 @@ describe('a turn', () => {
     feed.text('recovered', 'Recovered');
     expect(feed.session.lifecycle).toBe('busy');
     expect(feed.session.retry).toBeUndefined();
-    expect(projectTurnRecords(records(feed)).turns[0]?.assistantMessageIds).toEqual(['failed', 'recovered']);
+    expect(projectTurnRecords(records(feed)).turns[0]?.assistantMessages.map(({ info }) => info.id)).toEqual(['failed', 'recovered']);
   });
 
   test('an extension command keeps the session running without a reply to wait for', () => {
@@ -312,7 +312,7 @@ describe('live events after a read', () => {
       messageId: 'assistant-s1-11', text: '', error: { code: 'ASSISTANT_ERROR', message: 'upstream error' },
     });
     expect(feed.message('assistant-s1-11')?.parentId).toBe('entry');
-    expect(projectTurnRecords(records(feed)).turns[0]?.assistantMessageIds).toEqual(['assistant-s1-11']);
+    expect(projectTurnRecords(records(feed)).turns[0]?.assistantMessages.map(({ info }) => info.id)).toEqual(['assistant-s1-11']);
   });
 });
 
