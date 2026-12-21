@@ -2,632 +2,195 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { createExtensionTheme } from './extension-theme.js';
 import {
-  MAX_TOOL_RENDER_LINES,
   MAX_TOOL_RENDER_LINE_CHARS,
+  MAX_TOOL_RENDER_LINES,
   TOOL_RENDER_THROTTLE_MS,
   TOOL_RENDER_WIDTH,
   createExtensionToolRenderer,
   installExtensionGlobalTheme,
 } from './extension-tool-render.js';
 
-describe('extension-tool-render', () => {
-  const THEME_KEY = Symbol.for('@earendil-works/pi-coding-agent:theme');
-  const THEME_KEY_OLD = Symbol.for('@mariozechner/pi-coding-agent:theme');
-  let originalTheme;
-  let originalThemeOld;
+const theme = createExtensionTheme();
+const lines = (...content) => ({ render: () => content });
 
-  beforeEach(() => {
-    originalTheme = globalThis[THEME_KEY];
-    originalThemeOld = globalThis[THEME_KEY_OLD];
-  });
+beforeEach(() => { vi.useFakeTimers(); });
+afterEach(() => { vi.useRealTimers(); });
 
-  afterEach(() => {
-    if (originalTheme !== undefined) {
-      globalThis[THEME_KEY] = originalTheme;
-    } else {
-      delete globalThis[THEME_KEY];
+/** One tool call of an extension that draws itself, and what it published late. */
+const startTool = (definition) => {
+  const renderer = createExtensionToolRenderer({ theme });
+  const published = [];
+  const call = { sessionId: 's1', toolCallId: 't1', definition, args: { query: 'test' }, cwd: '/work' };
+  return {
+    renderer,
+    published,
+    start: () => renderer.onStart(call),
+    update: (partialResult) => renderer.onUpdate({ ...call, partialResult, publish: (render) => published.push(render) }),
+    end: (result = {}) => renderer.onEnd({ ...call, result, isError: false }),
+    live: () => renderer.getLiveRender('s1', 't1'),
+    settled: (result = {}) => renderer.renderSettled(definition, { ...call, result, isError: false }),
+  };
+};
+
+it('gives extensions the shared theme under both of Pi\'s names, unless Pi set one', () => {
+  const names = ['@earendil-works/pi-coding-agent:theme', '@mariozechner/pi-coding-agent:theme'].map((name) => Symbol.for(name));
+  const before = names.map((name) => globalThis[name]);
+  try {
+    for (const name of names) delete globalThis[name];
+    installExtensionGlobalTheme(theme);
+    installExtensionGlobalTheme({ name: 'later' });
+    for (const name of names) expect(globalThis[name]).toBe(theme);
+  } finally {
+    names.forEach((name, index) => {
+      if (before[index] === undefined) delete globalThis[name];
+      else globalThis[name] = before[index];
+    });
+  }
+});
+
+it('finds only tools that draw themselves', () => {
+  const tools = { call: { renderCall() {} }, result: { renderResult() {} }, plain: {}, missing: null };
+  const session = {
+    extensionRunner: {
+      getToolDefinition: (name) => {
+        if (name === 'broken') throw new Error('boom');
+        return tools[name];
+      },
+    },
+  };
+  const { resolve } = createExtensionToolRenderer({ theme });
+  for (const name of ['call', 'result']) expect(resolve(session, name)).toBe(tools[name]);
+  for (const name of ['plain', 'missing', 'broken']) expect(resolve(session, name)).toBeUndefined();
+  expect(resolve(undefined, 'call')).toBeUndefined();
+});
+
+describe('one render', () => {
+  it('gets Pi\'s context and width, and hints without terminal keys', () => {
+    const seen = [];
+    const draw = (context, text) => {
+      seen.push(context);
+      return { render: (width) => [`${text} at ${width}`] };
+    };
+    const tool = startTool({
+      renderCall: (args, _theme, context) => draw(context, `${args.query} [${context.keyText('app.tools.expand')}]`),
+      renderResult: (_result, { expanded }, _theme, context) => draw(context, context.keyHint('app.tools.expand', expanded ? 'to collapse' : 'to expand')),
+    });
+    const call = [`test [] at ${TOOL_RENDER_WIDTH}`];
+    const rendered = {
+      call,
+      result: [`${theme.fg('muted', 'to expand')} at ${TOOL_RENDER_WIDTH}`],
+      resultExpanded: [`${theme.fg('muted', 'to collapse')} at ${TOOL_RENDER_WIDTH}`],
+    };
+    expect(tool.start()).toEqual({ call });
+    expect(tool.end()).toEqual(rendered);
+    expect(tool.settled()).toEqual(rendered);
+    for (const context of seen) {
+      expect(context).toMatchObject({
+        args: { query: 'test' }, toolCallId: 't1', cwd: '/work', state: {}, invalidate: expect.any(Function),
+        executionStarted: true, argsComplete: true, showImages: false, isPartial: false, isError: false,
+      });
     }
-    if (originalThemeOld !== undefined) {
-      globalThis[THEME_KEY_OLD] = originalThemeOld;
-    } else {
-      delete globalThis[THEME_KEY_OLD];
-    }
   });
 
-  describe('installExtensionGlobalTheme', () => {
-    it('installs theme on both symbols when primary is unset', () => {
-      delete globalThis[THEME_KEY];
-      delete globalThis[THEME_KEY_OLD];
-      const theme = { name: 'test-theme' };
-      installExtensionGlobalTheme(theme);
-      expect(globalThis[THEME_KEY]).toBe(theme);
-      expect(globalThis[THEME_KEY_OLD]).toBe(theme);
+  it('is cut to a bounded number and length of lines, without padding', () => {
+    const tool = startTool({
+      renderCall: () => lines('x'.repeat(MAX_TOOL_RENDER_LINE_CHARS + 500), 'padded   ', undefined),
+      renderResult: () => lines(...Array.from({ length: MAX_TOOL_RENDER_LINES + 50 }, (_, index) => `line ${index}`)),
     });
-
-    it('does not override an existing theme on the primary symbol', () => {
-      const existing = { name: 'existing-theme' };
-      globalThis[THEME_KEY] = existing;
-      globalThis[THEME_KEY_OLD] = existing;
-      const newTheme = { name: 'new-theme' };
-      installExtensionGlobalTheme(newTheme);
-      expect(globalThis[THEME_KEY]).toBe(existing);
-      expect(globalThis[THEME_KEY_OLD]).toBe(existing);
-    });
+    expect(tool.start().call).toEqual(['x'.repeat(MAX_TOOL_RENDER_LINE_CHARS), 'padded', '']);
+    expect(tool.end().result).toHaveLength(MAX_TOOL_RENDER_LINES);
   });
 
-  describe('resolve', () => {
-    it('returns definition when session extensionRunner has renderCall or renderResult', () => {
-      const renderer = createExtensionToolRenderer({ theme: createExtensionTheme() });
-      const toolDefWithCall = {
-        renderCall: vi.fn(),
-      };
-      const toolDefWithResult = {
-        renderResult: vi.fn(),
-      };
-      const session = {
-        extensionRunner: {
-          getToolDefinition: (name) => {
-            if (name === 'withCall') return toolDefWithCall;
-            if (name === 'withResult') return toolDefWithResult;
-            return undefined;
-          },
-        },
-      };
-
-      expect(renderer.resolve(session, 'withCall')).toBe(toolDefWithCall);
-      expect(renderer.resolve(session, 'withResult')).toBe(toolDefWithResult);
-      expect(renderer.resolve(session, 'builtinTool')).toBeUndefined();
-    });
-
-    it('returns undefined when getToolDefinition throws or returns non-renderable object', () => {
-      const renderer = createExtensionToolRenderer({ theme: createExtensionTheme() });
-      const session = {
-        extensionRunner: {
-          getToolDefinition: (name) => {
-            if (name === 'throwing') throw new Error('boom');
-            if (name === 'empty') return {};
-            return null;
-          },
-        },
-      };
-
-      expect(renderer.resolve(session, 'throwing')).toBeUndefined();
-      expect(renderer.resolve(session, 'empty')).toBeUndefined();
-      expect(renderer.resolve(session, 'null')).toBeUndefined();
-      expect(renderer.resolve(undefined, 'any')).toBeUndefined();
-    });
+  it.each([
+    ['the renderer throws', () => { throw new Error('boom'); }],
+    ['the component throws', () => ({ render() { throw new Error('boom'); } })],
+    ['nothing was drawn', () => lines()],
+    ['no lines come back', () => ({ render: () => 'not an array' })],
+    ['there is no component', () => undefined],
+  ])('is left out when %s', (_name, draw) => {
+    const tool = startTool({ renderCall: draw, renderResult: draw });
+    expect(tool.start()).toBeUndefined();
+    expect(tool.end()).toBeUndefined();
+    expect(tool.settled()).toBeUndefined();
   });
 
-  describe('rendering and sanitization', () => {
-    it('passes standard ToolRenderContext and width to component.render', () => {
-      const theme = createExtensionTheme();
-      const renderer = createExtensionToolRenderer({ theme });
-      let capturedCallContext;
-      let capturedCallWidth;
-      let capturedResultContext;
-      let capturedResultWidth;
+  it('of a finished call is made once per result', () => {
+    const renderCall = vi.fn(() => lines('call'));
+    const tool = startTool({ renderCall, renderResult: () => lines('result') });
+    const result = {};
+    expect(tool.settled(result)).toBe(tool.settled(result));
+    expect(renderCall).toHaveBeenCalledTimes(1);
+    tool.settled({});
+    expect(renderCall).toHaveBeenCalledTimes(2);
+  });
+});
 
-      const definition = {
-        renderCall: vi.fn((args, th, ctx) => {
-          capturedCallContext = ctx;
-          return {
-            render: (w) => {
-              capturedCallWidth = w;
-              return ['call line'];
-            },
-          };
-        }),
-        renderResult: vi.fn((result, opts, th, ctx) => {
-          capturedResultContext = ctx;
-          return {
-            render: (w) => {
-              capturedResultWidth = w;
-              return ['result line'];
-            },
-          };
-        }),
-      };
-
-      const render = renderer.onStart({
-        sessionId: 's1',
-        toolCallId: 't1',
-        definition,
-        args: { query: 'test' },
-        cwd: '/work',
-      });
-
-      expect(render).toEqual({ call: ['call line'] });
-      expect(capturedCallWidth).toBe(TOOL_RENDER_WIDTH);
-      expect(capturedCallContext.args).toEqual({ query: 'test' });
-      expect(capturedCallContext.toolCallId).toBe('t1');
-      expect(capturedCallContext.cwd).toBe('/work');
-      expect(capturedCallContext.executionStarted).toBe(true);
-      expect(capturedCallContext.argsComplete).toBe(true);
-      expect(capturedCallContext.showImages).toBe(false);
-      expect(typeof capturedCallContext.invalidate).toBe('function');
-      expect(capturedCallContext.state).toEqual({});
-
-      const endRender = renderer.onEnd({
-        sessionId: 's1',
-        toolCallId: 't1',
-        definition,
-        args: { query: 'test' },
-        cwd: '/work',
-        result: { content: [{ type: 'text', text: 'done' }] },
-        isError: false,
-      });
-
-      expect(endRender).toEqual({
-        call: ['call line'],
-        result: ['result line'],
-        resultExpanded: ['result line'],
-      });
-      expect(capturedResultWidth).toBe(TOOL_RENDER_WIDTH);
-      expect(capturedResultContext.isError).toBe(false);
-      expect(capturedResultContext.isPartial).toBe(false);
+describe('a running tool', () => {
+  const stepping = () => {
+    let calls = 0;
+    return startTool({
+      renderCall: () => lines(`call ${calls += 1}`),
+      renderResult: ({ step }, { expanded }) => lines(`${step} ${expanded ? 'open' : 'closed'}`),
     });
+  };
+  // The call is drawn once; only its result changes.
+  const at = (step) => ({ call: ['call 1'], result: [`${step} closed`], resultExpanded: [`${step} open`] });
 
-    it('gives renderCall and renderResult key hints without terminal keys', () => {
-      const theme = createExtensionTheme();
-      const renderer = createExtensionToolRenderer({ theme });
-      const strip = (lines) => lines?.map((line) => line.replace(/\x1b\[[0-9;]*m/g, ''));
-
-      const definition = {
-        renderCall: (_args, _th, ctx) => ({ render: () => [`call [${ctx.keyText('app.tools.expand')}]`] }),
-        renderResult: (_result, opts, _th, ctx) => ({
-          render: () => [ctx.keyHint('app.tools.expand', opts.expanded ? 'to collapse' : 'to expand')],
-        }),
-      };
-
-      const render = renderer.renderSettled(definition, {
-        toolCallId: 't1',
-        args: {},
-        cwd: '/work',
-        result: { content: [] },
-        isError: false,
-      });
-
-      expect(render.call).toEqual(['call []']);
-      expect(strip(render.result)).toEqual(['to expand']);
-      expect(strip(render.resultExpanded)).toEqual(['to collapse']);
-      expect(render.result[0]).toBe(theme.fg('muted', 'to expand'));
-    });
-
-    it('sanitizes line counts and line lengths', () => {
-      const renderer = createExtensionToolRenderer({ theme: createExtensionTheme() });
-      const longLine = 'x'.repeat(MAX_TOOL_RENDER_LINE_CHARS + 500);
-      const manyLines = Array.from({ length: MAX_TOOL_RENDER_LINES + 50 }, (_, i) => `line ${i}`);
-
-      const definition = {
-        renderCall: () => ({
-          render: () => [longLine],
-        }),
-        renderResult: () => ({
-          render: () => manyLines,
-        }),
-      };
-
-      const start = renderer.onStart({
-        sessionId: 's1',
-        toolCallId: 't1',
-        definition,
-        args: {},
-        cwd: '/',
-      });
-      expect(start.call).toHaveLength(1);
-      expect(start.call[0]).toHaveLength(MAX_TOOL_RENDER_LINE_CHARS);
-
-      const end = renderer.onEnd({
-        sessionId: 's1',
-        toolCallId: 't1',
-        definition,
-        args: {},
-        cwd: '/',
-        result: {},
-        isError: false,
-      });
-      expect(end.result).toHaveLength(MAX_TOOL_RENDER_LINES);
-    });
-
-    it('returns undefined when renderer throws or returns non-renderable object without throwing out of module', () => {
-      const renderer = createExtensionToolRenderer({ theme: createExtensionTheme() });
-      const throwingDef = {
-        renderCall: () => {
-          throw new Error('render error');
-        },
-        renderResult: () => ({
-          render: () => {
-            throw new Error('render method error');
-          },
-        }),
-      };
-
-      expect(() => {
-        const start = renderer.onStart({
-          sessionId: 's1',
-          toolCallId: 't1',
-          definition: throwingDef,
-          args: {},
-          cwd: '/',
-        });
-        expect(start).toBeUndefined();
-
-        const end = renderer.onEnd({
-          sessionId: 's1',
-          toolCallId: 't1',
-          definition: throwingDef,
-          args: {},
-          cwd: '/',
-          result: {},
-          isError: false,
-        });
-        expect(end).toBeUndefined();
-      }).not.toThrow();
-    });
-
-    it('returns undefined when component.render returns empty array or non-array', () => {
-      const renderer = createExtensionToolRenderer({ theme: createExtensionTheme() });
-      const emptyDef = {
-        renderCall: () => ({
-          render: () => [],
-        }),
-        renderResult: () => ({
-          render: () => 'not an array',
-        }),
-      };
-
-      const start = renderer.onStart({
-        sessionId: 's1',
-        toolCallId: 't1',
-        definition: emptyDef,
-        args: {},
-        cwd: '/',
-      });
-      expect(start).toBeUndefined();
-
-      const end = renderer.onEnd({
-        sessionId: 's1',
-        toolCallId: 't1',
-        definition: emptyDef,
-        args: {},
-        cwd: '/',
-        result: {},
-        isError: false,
-      });
-      expect(end).toBeUndefined();
-    });
+  it('draws the first update at once and then the latest one per interval', () => {
+    const { update, published } = stepping();
+    expect(update({ step: 1 })).toEqual(at(1));
+    vi.advanceTimersByTime(50);
+    expect(update({ step: 2 })).toBeUndefined();
+    vi.advanceTimersByTime(50);
+    expect(update({ step: 3 })).toBeUndefined();
+    vi.advanceTimersByTime(TOOL_RENDER_THROTTLE_MS - 101);
+    expect(published).toEqual([]);
+    vi.advanceTimersByTime(1);
+    expect(published).toEqual([at(3)]);
+    vi.advanceTimersByTime(TOOL_RENDER_THROTTLE_MS);
+    expect(update({ step: 4 })).toEqual(at(4));
+    expect(published).toHaveLength(1);
   });
 
-  describe('throttling and trailing publish', () => {
-    it('throttles partial updates and emits trailing update when timer fires', () => {
-      let currentTime = 1000;
-      const scheduledTasks = new Map();
-      let timerIdCounter = 1;
-
-      const fakeSchedule = (fn, delay) => {
-        const id = timerIdCounter++;
-        scheduledTasks.set(id, { fn, triggerAt: currentTime + delay });
-        return id;
-      };
-      const fakeCancel = (id) => {
-        scheduledTasks.delete(id);
-      };
-      const fakeNow = () => currentTime;
-
-      const advanceTimers = (ms) => {
-        currentTime += ms;
-        for (const [id, task] of [...scheduledTasks.entries()]) {
-          if (currentTime >= task.triggerAt) {
-            scheduledTasks.delete(id);
-            task.fn();
-          }
-        }
-      };
-
-      const renderer = createExtensionToolRenderer({
-        theme: createExtensionTheme(),
-        schedule: fakeSchedule,
-        cancel: fakeCancel,
-        now: fakeNow,
-      });
-
-      let callCounter = 0;
-      let resultCounter = 0;
-      const definition = {
-        renderCall: () => {
-          callCounter += 1;
-          return { render: () => [`call v${callCounter}`] };
-        },
-        renderResult: (res) => {
-          resultCounter += 1;
-          return { render: () => [`result v${resultCounter}: ${res?.step}`] };
-        },
-      };
-
-      const publishMock = vi.fn();
-
-      // First update at t=1000 -> immediate render
-      const first = renderer.onUpdate({
-        sessionId: 's1',
-        toolCallId: 't1',
-        definition,
-        args: {},
-        cwd: '/',
-        partialResult: { step: 1 },
-        publish: publishMock,
-      });
-
-      expect(first).toEqual({
-        call: ['call v1'],
-        result: ['result v1: 1'],
-        resultExpanded: ['result v2: 1'],
-      });
-      expect(publishMock).not.toHaveBeenCalled();
-
-      // Second update at t=1050 (< 250ms) -> throttled (returns undefined, arms trailing timer)
-      currentTime = 1050;
-      const second = renderer.onUpdate({
-        sessionId: 's1',
-        toolCallId: 't1',
-        definition,
-        args: {},
-        cwd: '/',
-        partialResult: { step: 2 },
-        publish: publishMock,
-      });
-
-      expect(second).toBeUndefined();
-      expect(scheduledTasks.size).toBe(1);
-      expect(publishMock).not.toHaveBeenCalled();
-
-      // Third update at t=1100 (< 250ms) -> updates latest, reuses armed timer
-      currentTime = 1100;
-      const third = renderer.onUpdate({
-        sessionId: 's1',
-        toolCallId: 't1',
-        definition,
-        args: {},
-        cwd: '/',
-        partialResult: { step: 3 },
-        publish: publishMock,
-      });
-
-      expect(third).toBeUndefined();
-      expect(scheduledTasks.size).toBe(1);
-      expect(publishMock).not.toHaveBeenCalled();
-
-      // Advance time past 250ms window (e.g. t=1300)
-      advanceTimers(200);
-
-      expect(publishMock).toHaveBeenCalledTimes(1);
-      expect(publishMock).toHaveBeenCalledWith({
-        call: ['call v1'], // Call output was cached
-        result: ['result v3: 3'],
-        resultExpanded: ['result v4: 3'],
-      });
+  it('draws again when its component asks to', () => {
+    let draws = 0;
+    let invalidate;
+    const { update, published } = startTool({
+      renderResult: (_result, _options, _theme, context) => {
+        invalidate = context.invalidate;
+        return lines(`draw ${draws += 1}`);
+      },
     });
-
-    it('arms trailing timer when context.invalidate is called', () => {
-      let currentTime = 1000;
-      const scheduledTasks = new Map();
-      let timerIdCounter = 1;
-
-      const fakeSchedule = (fn, delay) => {
-        const id = timerIdCounter++;
-        scheduledTasks.set(id, { fn, triggerAt: currentTime + delay });
-        return id;
-      };
-      const fakeCancel = (id) => {
-        scheduledTasks.delete(id);
-      };
-      const fakeNow = () => currentTime;
-
-      const advanceTimers = (ms) => {
-        currentTime += ms;
-        for (const [id, task] of [...scheduledTasks.entries()]) {
-          if (currentTime >= task.triggerAt) {
-            scheduledTasks.delete(id);
-            task.fn();
-          }
-        }
-      };
-
-      const renderer = createExtensionToolRenderer({
-        theme: createExtensionTheme(),
-        schedule: fakeSchedule,
-        cancel: fakeCancel,
-        now: fakeNow,
-      });
-
-      let savedContext;
-      let renderCount = 0;
-      const definition = {
-        renderCall: vi.fn(),
-        renderResult: (res, opts, th, ctx) => {
-          savedContext = ctx;
-          renderCount += 1;
-          return { render: () => [`render count ${renderCount}`] };
-        },
-      };
-
-      const publishMock = vi.fn();
-
-      renderer.onUpdate({
-        sessionId: 's1',
-        toolCallId: 't1',
-        definition,
-        args: {},
-        cwd: '/',
-        partialResult: { data: 'initial' },
-        publish: publishMock,
-      });
-
-      // Partial updates render both the collapsed and expanded slots.
-      expect(renderCount).toBe(2);
-
-      // Now component calls invalidate()
-      savedContext.invalidate();
-      expect(scheduledTasks.size).toBe(1);
-
-      // Advance time to trigger trailing publish
-      advanceTimers(TOOL_RENDER_THROTTLE_MS + 10);
-
-      expect(publishMock).toHaveBeenCalledTimes(1);
-      expect(publishMock).toHaveBeenCalledWith({
-        result: ['render count 3'],
-        resultExpanded: ['render count 4'],
-      });
-    });
+    update({});
+    invalidate();
+    vi.advanceTimersByTime(TOOL_RENDER_THROTTLE_MS);
+    expect(published).toEqual([{ result: ['draw 3'], resultExpanded: ['draw 4'] }]);
   });
 
-  describe('getLiveRender', () => {
-    it('tracks the latest published render until the tool ends or the session clears', () => {
-      let currentTime = 1000;
-      const renderer = createExtensionToolRenderer({
-        theme: createExtensionTheme(),
-        schedule: () => 1,
-        cancel: () => {},
-        now: () => currentTime,
-      });
-      const definition = {
-        renderCall: () => ({ render: () => ['call'] }),
-        renderResult: (res, { expanded }) => ({ render: () => [`${res.step}:${expanded}`] }),
-      };
-      const base = { sessionId: 's1', toolCallId: 't1', definition, args: {}, cwd: '/' };
-
-      expect(renderer.getLiveRender('s1', 't1')).toBeUndefined();
-      renderer.onStart(base);
-      expect(renderer.getLiveRender('s1', 't1')).toEqual({ call: ['call'] });
-
-      currentTime = 2000;
-      renderer.onUpdate({ ...base, partialResult: { step: 1 }, publish: () => {} });
-      expect(renderer.getLiveRender('s1', 't1')).toEqual({ call: ['call'], result: ['1:false'], resultExpanded: ['1:true'] });
-
-      renderer.onEnd({ ...base, result: { step: 2 }, isError: false });
-      expect(renderer.getLiveRender('s1', 't1')).toBeUndefined();
-
-      renderer.onStart({ ...base, toolCallId: 't2' });
-      renderer.clearSession('s1');
-      expect(renderer.getLiveRender('s1', 't2')).toBeUndefined();
-    });
+  it('shows its latest render to a client that opens the session, until it ends', () => {
+    const { start, update, end, live } = stepping();
+    expect(live()).toBeUndefined();
+    start();
+    expect(live()).toEqual({ call: ['call 1'] });
+    vi.advanceTimersByTime(TOOL_RENDER_THROTTLE_MS);
+    update({ step: 1 });
+    expect(live()).toEqual(at(1));
+    expect(end({ step: 2 })).toEqual(at(2));
+    expect(live()).toBeUndefined();
   });
 
-  describe('renderSettled and memoization', () => {
-    it('memoizes settled render by result object via WeakMap', () => {
-      const renderer = createExtensionToolRenderer({ theme: createExtensionTheme() });
-      let callCount = 0;
-      let resultCount = 0;
-
-      const definition = {
-        renderCall: () => {
-          callCount += 1;
-          return { render: () => ['call output'] };
-        },
-        renderResult: () => {
-          resultCount += 1;
-          return { render: () => ['result output'] };
-        },
-      };
-
-      const resultObj = { role: 'toolResult', content: [{ type: 'text', text: 'hello' }] };
-
-      const first = renderer.renderSettled(definition, {
-        toolCallId: 't1',
-        args: { a: 1 },
-        cwd: '/test',
-        result: resultObj,
-        isError: false,
-      });
-
-      expect(first).toEqual({
-        call: ['call output'],
-        result: ['result output'],
-        resultExpanded: ['result output'],
-      });
-      expect(callCount).toBe(1);
-      expect(resultCount).toBe(2); // collapsed + expanded
-
-      // Calling again with the same result object should return memoized result
-      const second = renderer.renderSettled(definition, {
-        toolCallId: 't1',
-        args: { a: 1 },
-        cwd: '/test',
-        result: resultObj,
-        isError: false,
-      });
-
-      expect(second).toBe(first);
-      expect(callCount).toBe(1);
-      expect(resultCount).toBe(2);
-    });
-  });
-
-  describe('clearSession and dispose', () => {
-    it('cancels timers and clears entries for a specific session', () => {
-      let cancelledTimerId = null;
-      const renderer = createExtensionToolRenderer({
-        theme: createExtensionTheme(),
-        schedule: () => 999,
-        cancel: (id) => {
-          cancelledTimerId = id;
-        },
-        now: () => 1000,
-      });
-
-      const definition = {
-        renderCall: vi.fn(),
-        renderResult: () => ({ render: () => ['line'] }),
-      };
-
-      // Put session into throttled state
-      renderer.onUpdate({
-        sessionId: 's1',
-        toolCallId: 't1',
-        definition,
-        args: {},
-        cwd: '/',
-        partialResult: {},
-        publish: vi.fn(),
-      });
-      // Second update at same time triggers timer
-      renderer.onUpdate({
-        sessionId: 's1',
-        toolCallId: 't1',
-        definition,
-        args: {},
-        cwd: '/',
-        partialResult: {},
-        publish: vi.fn(),
-      });
-
-      renderer.clearSession('s1');
-      expect(cancelledTimerId).toBe(999);
-    });
-
-    it('cancels all timers and clears all entries on dispose', () => {
-      const cancelledTimers = [];
-      let timerId = 1;
-      const renderer = createExtensionToolRenderer({
-        theme: createExtensionTheme(),
-        schedule: () => timerId++,
-        cancel: (id) => cancelledTimers.push(id),
-        now: () => 1000,
-      });
-
-      const definition = {
-        renderCall: vi.fn(),
-        renderResult: () => ({ render: () => ['line'] }),
-      };
-
-      renderer.onUpdate({ sessionId: 's1', toolCallId: 't1', definition, args: {}, cwd: '/', partialResult: {}, publish: vi.fn() });
-      renderer.onUpdate({ sessionId: 's1', toolCallId: 't1', definition, args: {}, cwd: '/', partialResult: {}, publish: vi.fn() });
-
-      renderer.onUpdate({ sessionId: 's2', toolCallId: 't2', definition, args: {}, cwd: '/', partialResult: {}, publish: vi.fn() });
-      renderer.onUpdate({ sessionId: 's2', toolCallId: 't2', definition, args: {}, cwd: '/', partialResult: {}, publish: vi.fn() });
-
-      expect(cancelledTimers).toHaveLength(0);
-      renderer.dispose();
-      expect(cancelledTimers.length).toBeGreaterThanOrEqual(2);
-    });
+  it.each([
+    ['it ends', ({ end }) => end()],
+    ['its session closes', ({ renderer }) => renderer.clearSession('s1')],
+    ['the daemon stops', ({ renderer }) => renderer.dispose()],
+  ])('publishes nothing more once %s', (_name, stop) => {
+    const tool = stepping();
+    tool.update({ step: 1 });
+    tool.update({ step: 2 });
+    tool.renderer.clearSession('another session');
+    expect(vi.getTimerCount()).toBe(1);
+    stop(tool);
+    expect(vi.getTimerCount()).toBe(0);
+    expect(tool.live()).toBeUndefined();
   });
 });
