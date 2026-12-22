@@ -1,49 +1,20 @@
 import React from 'react';
 import type { Part } from '@/lib/chat/types';
-import MessageList, { type MessageListHandle } from './MessageList';
-import { StatusRowContainer } from './StatusRowContainer';
-import { PromptNavigatorRail } from './components/PromptNavigatorRail';
-import { ScrollShadow } from '@/components/ui/ScrollShadow';
 import type { ContentChangeReason } from '@/hooks/useChatAutoFollow';
 import { OverlayScrollbar } from '@/components/ui/OverlayScrollbar';
+import { ScrollShadow } from '@/components/ui/ScrollShadow';
+import { isInteractiveTarget } from './chatContainerNavigation';
+import { PromptNavigatorRail } from './components/PromptNavigatorRail';
 import { ContentChangeContext } from './contentChangeContext';
-import type { SessionActivity } from './lib/turns/types';
-import type { PiCompactionInfo } from '@/lib/pi/types';
-import {
-  CHAT_SCROLL_STYLE,
-  type SessionMessageRecord,
-  shouldIgnoreChatNavigationTarget,
-} from './chatContainerNavigation';
+import type { ChatMessageEntry, SessionActivity } from './lib/turns/types';
+import { StatusRowContainer } from './StatusRowContainer';
 
-export type ChatViewportProps = {
-  currentSessionId: string;
-  currentSessionKey: string;
-  isMobile: boolean;
-  scrollRef: React.RefObject<HTMLDivElement | null>;
-  messageListRef: React.RefObject<MessageListHandle | null>;
-  renderedMessages: SessionMessageRecord[];
-  activity: SessionActivity;
-  retryOverlay: {
-    sessionId: string;
-    message: string;
-    confirmedAt?: number;
-    fallbackTimestamp?: number;
-  } | null;
-  compactionOverlay: {
-    sessionId: string;
-    compaction: PiCompactionInfo;
-  } | null;
-  handleMessageContentChange: (reason?: ContentChangeReason) => void;
-  isProgrammaticFollowActive: boolean;
-  turnIds: string[];
-  activeTurnId: string | null;
-  onSelectTurn: (turnId: string) => void;
-  showPromptNavigator: boolean;
-  canLoadEarlierPrompts: boolean;
-  isLoadingOlderPrompts: boolean;
-  onLoadEarlierPrompts: () => void;
-};
-
+const SCROLL_STYLE = {
+  overflowAnchor: 'none',
+  overscrollBehavior: 'contain',
+  // A short top fade: the default 48px washed out the row just below the header.
+  '--scroll-shadow-top-size': '16px',
+} as const;
 const HIDDEN: React.CSSProperties = { opacity: 0 };
 
 /**
@@ -51,10 +22,8 @@ const HIDDEN: React.CSSProperties = { opacity: 0 };
  * renders its whole transcript in one long task; a fade that started with it
  * would be over before the first frame showed, so this one starts after.
  */
-function useRevealAfterPaint(): boolean {
-  const [revealed, setRevealed] = React.useState(
-    () => typeof window === 'undefined' || Boolean(window.matchMedia?.('(prefers-reduced-motion: reduce)').matches),
-  );
+const useRevealAfterPaint = (): boolean => {
+  const [revealed, setRevealed] = React.useState(() => window.matchMedia('(prefers-reduced-motion: reduce)').matches);
   React.useEffect(() => {
     if (revealed) return;
     let frame = requestAnimationFrame(() => {
@@ -63,177 +32,89 @@ function useRevealAfterPaint(): boolean {
     return () => cancelAnimationFrame(frame);
   }, [revealed]);
   return revealed;
-}
+};
 
-export const ChatViewport = React.memo(
-  ({
-    currentSessionId,
-    currentSessionKey,
-    isMobile,
-    scrollRef,
-    messageListRef,
-    renderedMessages,
-    activity,
-    retryOverlay,
-    compactionOverlay,
-    handleMessageContentChange,
-    isProgrammaticFollowActive,
-    turnIds,
-    activeTurnId,
-    onSelectTurn,
-    showPromptNavigator,
-    canLoadEarlierPrompts,
-    isLoadingOlderPrompts,
-    onLoadEarlierPrompts,
-  }: ChatViewportProps) => {
-    const revealed = useRevealAfterPaint();
-    const promptPreviewsByTurnIdRef = React.useRef<Map<string, Part[]>>(new Map());
-    const promptPreviewsByTurnId = React.useMemo(() => {
-      const next = new Map<string, Part[]>();
-      for (const { info, parts } of renderedMessages) {
-        if (info.role === 'user' && parts.length > 0) next.set(info.id, parts);
-      }
-      const prev = promptPreviewsByTurnIdRef.current;
-      if (prev.size === next.size) {
-        let unchanged = true;
-        for (const [id, parts] of next) {
-          if (prev.get(id) !== parts) {
-            unchanged = false;
-            break;
-          }
-        }
-        if (unchanged) {
-          return prev;
-        }
-      }
-      promptPreviewsByTurnIdRef.current = next;
-      return next;
-    }, [renderedMessages]);
-    // Only prompts with something to show become rail entries; selection still
-    // targets the same turn anchors as the timeline.
-    const promptTurnIds = React.useMemo(
-      () => turnIds.filter((id) => promptPreviewsByTurnId.has(id)),
-      [promptPreviewsByTurnId, turnIds]
-    );
-    // If the viewport sits in a filtered-out turn, treat the
-    // nearest preceding real prompt as active so the rail doesn't jump.
-    const railActiveTurnId = React.useMemo(() => {
-      if (!activeTurnId || promptPreviewsByTurnId.has(activeTurnId)) {
-        return activeTurnId;
-      }
-      const activeIndex = turnIds.indexOf(activeTurnId);
-      for (let index = activeIndex - 1; index >= 0; index -= 1) {
-        const turnId = turnIds[index];
-        if (promptPreviewsByTurnId.has(turnId)) {
-          return turnId;
-        }
-      }
-      return null;
-    }, [activeTurnId, promptPreviewsByTurnId, turnIds]);
-    const focusScrollContainer = React.useCallback(
-      (event: React.MouseEvent<HTMLElement>) => {
-        if (event.defaultPrevented || shouldIgnoreChatNavigationTarget(event.target)) {
-          return;
-        }
+/** The scrolling part of an open session, with its scrollbar and the prompt rail. */
+export const ChatViewport: React.FC<{
+  children: React.ReactNode;
+  scrollRef: React.RefObject<HTMLDivElement | null>;
+  messages: ChatMessageEntry[];
+  activity: SessionActivity;
+  isMobile: boolean;
+  isFollowingWork: boolean;
+  onContentChange: (reason?: ContentChangeReason) => void;
+  turnIds: string[];
+  activeTurnId: string | null;
+  onSelectTurn: (turnId: string) => void;
+  olderHistory: { available: boolean; loading: boolean; load: () => void };
+}> = ({ children, scrollRef, messages, activity, isMobile, isFollowingWork, onContentChange, turnIds, activeTurnId, onSelectTurn, olderHistory }) => {
+  const revealed = useRevealAfterPaint();
+  // Only prompts with something to show get a mark on the rail.
+  const prompts = React.useMemo(
+    () => new Map<string, Part[]>(messages.flatMap(({ info, parts }) => (info.role === 'user' && parts.length > 0 ? [[info.id, parts]] : []))),
+    [messages],
+  );
+  const promptIds = React.useMemo(() => [...prompts.keys()], [prompts]);
+  // While a prompt without a mark is read, the one before it is marked.
+  const activePromptId = activeTurnId === null ? null
+    : turnIds.slice(0, turnIds.indexOf(activeTurnId) + 1).reverse().find((id) => prompts.has(id)) ?? null;
 
-        if (typeof window !== 'undefined' && window.getSelection()?.type === 'Range') {
-          return;
-        }
+  const focusChat = ({ defaultPrevented, target }: React.MouseEvent) => {
+    if (defaultPrevented || isInteractiveTarget(target) || window.getSelection()?.type === 'Range') return;
+    scrollRef.current?.focus({ preventScroll: true });
+  };
 
-        scrollRef.current?.focus({ preventScroll: true });
-      },
-      [scrollRef]
-    );
-
-    return (
+  return (
+    <div className="relative min-h-0 flex-1">
       <div
-        className="relative min-h-0 flex-1"
+        className="absolute inset-0 transition-opacity duration-200 ease-out motion-reduce:transition-none"
+        style={revealed ? undefined : HIDDEN}
+        data-chat-revealed={revealed}
       >
-        <div
-          className="absolute inset-0 transition-opacity duration-200 ease-out motion-reduce:transition-none"
-          style={revealed ? undefined : HIDDEN}
-          data-chat-revealed={revealed ? 'true' : 'false'}
+        <ScrollShadow
+          className="absolute inset-0 overflow-y-auto overflow-x-hidden z-0 chat-scroll overlay-scrollbar-target"
+          ref={scrollRef}
+          style={SCROLL_STYLE}
+          observeMutations={false}
+          // Shallow, so a half-scrolled command header or exit badge under
+          // the session header still reads as live text, not disabled.
+          size={24}
+          tabIndex={0}
+          onClick={focusChat}
+          data-scrollbar="chat"
         >
-          <ScrollShadow
-            className="absolute inset-0 overflow-y-auto overflow-x-hidden z-0 chat-scroll overlay-scrollbar-target"
-            ref={scrollRef}
-            style={CHAT_SCROLL_STYLE}
-            observeMutations={false}
-            // Shallow, so a half-scrolled command header or exit badge under
-            // the session header still reads as live text, not disabled.
-            size={24}
-            tabIndex={0}
-            onClick={focusScrollContainer}
-            data-scrollbar="chat"
-          >
-            <div className="relative z-0 min-h-full">
-              <ContentChangeContext.Provider value={handleMessageContentChange}>
-              <MessageList
-                key={currentSessionKey}
-                ref={messageListRef}
-                sessionKey={currentSessionId}
-                messages={renderedMessages}
-                activity={activity}
-                retryOverlay={retryOverlay}
-                compactionOverlay={compactionOverlay}
-                scrollRef={scrollRef}
-              />
-              </ContentChangeContext.Provider>
-
-              {/* A session can become busy before its first user/assistant
-                  record is materialized. Keep the initial Thinking row visible
-                  in that short transcript-less window. Normal turns own the row
-                  in TurnItem so it sits directly below the user prompt. */}
-              {turnIds.length === 0 && activity.isWorking ? (
-                <div className="mb-3">
-                  <StatusRowContainer />
-                </div>
-              ) : turnIds.length === 0 && activity.isAwaitingRecovery ? (
-                // Same window while the transport is unverified: last seen
-                // working, but not presented as current work (no timer).
-                <div className="chat-message-column mb-3">
-                  <span
-                    className="typography-markdown leading-5 text-muted-foreground"
-                    role="status"
-                    data-turn-reconnecting="true"
-                  >
-                    Reconnecting · last seen working
-                  </span>
-                </div>
-              ) : null}
-
-              <div
-                className="flex-shrink-0"
-                style={{
-                  height: isMobile
-                    ? 'calc(40px + var(--oc-safe-area-bottom, 0px))'
-                    : 'calc(10vh + var(--oc-safe-area-bottom, 0px))',
-                }}
-                aria-hidden="true"
-              />
-            </div>
-          </ScrollShadow>
-          <OverlayScrollbar
-            containerRef={scrollRef}
-            suppressVisibility={isProgrammaticFollowActive}
-            userIntentOnly
-            observeMutations={false}
-          />
-          {showPromptNavigator && promptTurnIds.length >= 2 ? (
-            <PromptNavigatorRail
-              turnIds={promptTurnIds}
-              previewsByTurnId={promptPreviewsByTurnId}
-              activeTurnId={railActiveTurnId}
-              onSelectTurn={onSelectTurn}
-              canLoadEarlier={canLoadEarlierPrompts}
-              isLoadingOlder={isLoadingOlderPrompts}
-              onLoadEarlier={onLoadEarlierPrompts}
+          <div className="relative z-0 min-h-full">
+            <ContentChangeContext.Provider value={onContentChange}>{children}</ContentChangeContext.Provider>
+            {/* A session can be busy before its first message is there. Later the turn shows this itself. */}
+            {turnIds.length === 0 && activity.isWorking ? (
+              <div className="mb-3"><StatusRowContainer /></div>
+            ) : turnIds.length === 0 && activity.isAwaitingRecovery ? (
+              <div className="chat-message-column mb-3">
+                <span className="typography-markdown leading-5 text-muted-foreground" role="status" data-turn-reconnecting="true">
+                  Reconnecting · last seen working
+                </span>
+              </div>
+            ) : null}
+            <div
+              className="flex-shrink-0"
+              style={{ height: `calc(${isMobile ? '40px' : '10vh'} + var(--oc-safe-area-bottom, 0px))` }}
+              aria-hidden="true"
             />
-          ) : null}
-        </div>
+          </div>
+        </ScrollShadow>
+        <OverlayScrollbar containerRef={scrollRef} suppressVisibility={isFollowingWork} userIntentOnly observeMutations={false} />
+        {!isMobile && promptIds.length >= 2 ? (
+          <PromptNavigatorRail
+            turnIds={promptIds}
+            previewsByTurnId={prompts}
+            activeTurnId={activePromptId}
+            onSelectTurn={onSelectTurn}
+            canLoadEarlier={olderHistory.available}
+            isLoadingOlder={olderHistory.loading}
+            onLoadEarlier={olderHistory.load}
+          />
+        ) : null}
       </div>
-    );
-  }
-);
-
-ChatViewport.displayName = 'ChatViewport';
+    </div>
+  );
+};

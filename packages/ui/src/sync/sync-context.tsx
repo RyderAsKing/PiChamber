@@ -276,7 +276,7 @@ export function useSessionDirectory(sessionID?: string | null): string | undefin
   return directory ?? (openDirectory || undefined);
 }
 
-export function useSyncDirectory(): string {
+function useSyncDirectory(): string {
   return usePiSessionSnapshot((state) => state.directory ?? '', undefined, 'chrome');
 }
 
@@ -405,10 +405,6 @@ export function useSessionReducerPart(
   }, [enabled, partId, sessionId, store]);
   const part = useSyncExternalStore(subscribe, getPart, getPart);
   return part ? toPart(part) : null;
-}
-
-export function useSessionMessageCount(sessionID: string): number {
-  return useSessionState(sessionID, (session) => session?.messages.size ?? 0);
 }
 
 export function useSessionHistoryPagination(sessionID: string | null | undefined) {

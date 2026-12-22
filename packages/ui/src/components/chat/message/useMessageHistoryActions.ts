@@ -4,9 +4,10 @@ import { toast } from '@/components/ui';
 import { usePiSessionSnapshot } from '@/sync/pi-session-context';
 import { useSessionUIStore } from '@/sync/session-ui-store';
 import { errorMessage } from '@/lib/errorMessage';
+import { describeSandboxSendError } from '@/lib/pi/sandboxText';
 
 /** Whether Pi is answering in the session; history actions wait until it ends. */
-export const useSessionStreaming = (sessionId?: string | null): boolean => usePiSessionSnapshot(
+const useSessionStreaming = (sessionId?: string | null): boolean => usePiSessionSnapshot(
   (state) => {
     const lifecycle = state.reducer.bySession.get(sessionId ?? '')?.lifecycle;
     return lifecycle === 'busy' || lifecycle === 'retry';
@@ -19,7 +20,8 @@ export const useSessionStreaming = (sessionId?: string | null): boolean => usePi
 const toEntryId = (messageId: string) => (messageId.includes(':') ? messageId.split(':')[0] ?? messageId : messageId);
 
 type MessageHistoryAction = {
-  run: () => Promise<void>;
+  /** Whether it worked; what went wrong is said in a toast. */
+  run: () => Promise<boolean>;
   busy: boolean;
   disabled: boolean;
 };
@@ -39,7 +41,7 @@ export const useMessageHistoryAction = (
   const [busy, setBusy] = React.useState(false);
 
   const run = React.useCallback(async () => {
-    if (!sessionId || !messageId || busy || isStreaming) return;
+    if (!sessionId || !messageId || busy || isStreaming) return false;
     const entryId = toEntryId(messageId);
     if (import.meta.env.DEV) {
       console.log(`[${kind}] session`, sessionId, 'messageId', messageId, 'entryId', entryId);
@@ -53,11 +55,13 @@ export const useMessageHistoryAction = (
         await forkFromMessage(sessionId, entryId);
         toast.success('Forked — new session created from this message.');
       }
+      return true;
     } catch (error) {
       const fallback = kind === 'revert' ? 'Failed to revert conversation' : 'Failed to fork session';
       // Surface the Pi code (e.g. INVALID_REQUEST) in dev so a 400 is actionable.
       if (import.meta.env.DEV) console.error(`[${kind}] failed`, { sessionId, messageId, entryId, error });
-      toast.error(errorMessage(error, fallback));
+      toast.error(describeSandboxSendError(error) ?? errorMessage(error, fallback));
+      return false;
     } finally {
       setBusy(false);
     }

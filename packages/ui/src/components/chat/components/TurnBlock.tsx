@@ -59,7 +59,7 @@ export const TurnBlock = React.memo(({ turn, session }: {
     }), [activityParts, answerMessageId, assistantMessages, hasActivity, isExpanded, turn.notices]);
 
     return (
-        <section className="relative w-full" id={`turn-${turnId}`} data-turn-id={turnId} data-scroll-spy-id={turnId}>
+        <section className="relative w-full" data-turn-id={turnId}>
             {turn.userMessage.parts.length > 0 ? <UserMessage message={turn.userMessage} /> : null}
             {assistantMessages.length > 0 || isWorking || isAwaitingRecovery ? (
                 <TurnWorkingHeader

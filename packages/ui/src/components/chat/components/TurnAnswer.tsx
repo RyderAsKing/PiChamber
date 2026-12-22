@@ -4,7 +4,6 @@ import { Icon } from '@/components/icon/Icon';
 import { Button } from '@/components/ui/button';
 import type { TextPart } from '@/lib/chat/types';
 import { getEntryCreatedAt, splitNoticesByAnchors } from '../lib/turns/placeTurnNotices';
-import { subscribeToTurnAssistantRevealRequests } from '../lib/turns/turnAssistantReveal';
 import type { ChatMessageEntry, TurnRecord } from '../lib/turns/types';
 import { getAssistantError } from '../message/assistantError';
 import { AssistantMessage } from '../message/AssistantMessage';
@@ -27,7 +26,7 @@ const TurnAnswer: React.FC<{
     isAwaitingRecovery: boolean;
     streamingMessageId: string | null;
 }> = ({ turn, notices, revealedPartIds, isLastTurn, isAwaitingRecovery, streamingMessageId }) => {
-    const { turnId, activityParts, assistantMessages } = turn;
+    const { activityParts, assistantMessages } = turn;
     const [shownCount, setShownCount] = React.useState(SHOWN_BATCH);
 
     const answers = React.useMemo(() => {
@@ -41,13 +40,6 @@ const TurnAnswer: React.FC<{
     }, [activityParts, assistantMessages, revealedPartIds]);
     const hiddenCount = streamingMessageId ? 0 : Math.max(0, answers.length - shownCount);
     const shown = answers.slice(hiddenCount);
-
-    // A jump to a message (timeline, search) opens what hides it.
-    React.useEffect(() => subscribeToTurnAssistantRevealRequests(turnId, (messageId) => {
-        const index = answers.findIndex(({ info }) => info.id === messageId);
-        if (index >= 0) setShownCount((current) => Math.max(current, answers.length - index));
-        return index >= 0;
-    }), [answers, turnId]);
 
     const lastMessageId = assistantMessages.at(-1)?.info.id;
     const split = splitNoticesByAnchors(notices, shown.map((message) => ({

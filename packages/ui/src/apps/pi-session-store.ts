@@ -38,7 +38,7 @@ import {
 } from '@/sync/pi-session/types';
 import { clearAllRevertNavigations } from '@/sync/revert-navigation-store';
 
-export { TOPIC_CATALOG, TOPIC_CHROME, TOPIC_DIALOGS };
+export { TOPIC_CATALOG, TOPIC_CHROME };
 export type { PiConnectionState, PiSessionsListStatus, PiSessionStoreState, PiSessionTopic };
 export type { DraftEventListener, ExtensionSurfaceDismissal, PendingInputTransition };
 

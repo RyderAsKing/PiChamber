@@ -345,7 +345,7 @@ down; `dispose` may clear listener sets after the final broadcast.
 
 ### Folder switch loading contract
 
-A folder click cannot flash `ChatEmptyState` or an auto-open blank chat.
+A folder click cannot flash an auto-open blank chat.
 The chat surface already shows the existing PiChamber logo loader when its
 selected id is not yet in `hydratedSessionIds`; `focusPending` extends that
 loader preconditions to a folder switch without a known id, and

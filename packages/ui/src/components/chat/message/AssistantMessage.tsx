@@ -170,7 +170,7 @@ export const AssistantMessage = React.memo<AssistantMessageProps>(({
   }, [isUnsettled]);
 
   return (
-    <div className={cn('group w-full', endsTurn && 'pb-2')} id={`message-${info.id}`} data-message-id={info.id}>
+    <div className={cn('group w-full', endsTurn && 'pb-2')} data-message-id={info.id}>
       <div className="chat-message-column">
         <div ref={rootRef} className="group/message relative w-full" style={CONTAIN_LAYOUT_STYLE}>
           <TextSelectionMenu containerRef={rootRef} />

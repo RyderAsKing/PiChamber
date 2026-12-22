@@ -39,7 +39,7 @@ export const UserMessage = React.memo(({ message: { info, parts } }: { message: 
   const alwaysShowActions = isMobile || isTablet;
 
   return (
-    <div className={cn('group w-full', isMobile ? 'pt-2' : 'pb-2 pt-4')} id={`message-${info.id}`} data-message-id={info.id}>
+    <div className={cn('group w-full', isMobile ? 'pt-2' : 'pb-2 pt-4')} data-message-id={info.id}>
       <div className="chat-message-column">
         <div
           className={cn(

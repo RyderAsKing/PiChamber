@@ -1,10 +1,8 @@
 import { act, mountHook, setGlobal } from '@/test-kit/page';
-import { holdWaitsFrom, pass, pendingWaits } from '@/test-kit/clock';
+import { pass } from '@/test-kit/clock';
 import { describe, expect, test } from 'bun:test';
 
 import { useChatAutoFollow } from './useChatAutoFollow';
-
-holdWaitsFrom(100);
 
 let resized = () => {};
 setGlobal('ResizeObserver', class {
@@ -13,7 +11,7 @@ setGlobal('ResizeObserver', class {
   disconnect() {}
 });
 
-type Props = { sessionMessageCount: number; latestTailEntryId?: string; sessionIsWorking: boolean; isMobile: boolean };
+type Props = { messageCount: number; latestTailEntryId?: string; isWorking: boolean; isMobile: boolean };
 /** A session opened at its end, in a scroller with a size: 600 px of a 2,000 px chat. */
 const openSession = async (options: Partial<Props> = {}) => {
   const box = { height: 2000, width: 900, view: 600, top: 0 };
@@ -27,10 +25,10 @@ const openSession = async (options: Partial<Props> = {}) => {
   }) as HTMLDivElement;
   document.body.append(scroller);
   const hook = await mountHook((props: Props) => {
-    const follow = useChatAutoFollow({ currentSessionId: 's1', currentSessionKey: 's1-key', ...props });
+    const follow = useChatAutoFollow({ isActive: true, sessionKey: 's1', ...props });
     follow.scrollRef.current = scroller;
     return follow;
-  }, { sessionMessageCount: 2, sessionIsWorking: false, isMobile: false, ...options } as Props);
+  }, { messageCount: 2, isWorking: false, isMobile: false, ...options } as Props);
   const chat = {
     hook,
     fromEnd: () => end() - box.top,
@@ -39,7 +37,6 @@ const openSession = async (options: Partial<Props> = {}) => {
     resize: (change: Partial<typeof box>) => act(async () => { Object.assign(box, change); box.top = Math.min(box.top, end()); resized(); }),
     gesture: (type: string, detail: object) => act(async () => { scroller.dispatchEvent(Object.assign(new Event(type, { bubbles: true }), detail)); }),
   };
-  await act(async () => { await hook.current.restoreSnapshot(); });
   await chat.resize({});
   return chat;
 };
@@ -48,12 +45,13 @@ const settled = () => pass(10_000);
 describe('a reader at the end stays there', () => {
   test.each([
     ['rows that finish drawing right after opening', {}, async (chat) => { await chat.resize({ height: 2600 }); }],
-    ['a reply being written', { sessionIsWorking: true }, async (chat) => { await settled(); await chat.resize({ height: 2600 }); }],
-    ['the last rows just after the turn', { sessionIsWorking: true }, async (chat) => {
-      await settled(); await chat.hook.rerender({ sessionIsWorking: false }); await chat.resize({ height: 2600 });
+    ['rows above that push it away while they are drawn', {}, async (chat) => { await chat.resize({ height: 2600 }); await chat.scrollTo(1700); }],
+    ['a reply being written', { isWorking: true }, async (chat) => { await settled(); await chat.resize({ height: 2600 }); }],
+    ['the last rows just after the turn', { isWorking: true }, async (chat) => {
+      await settled(); await chat.hook.rerender({ isWorking: false }); await chat.resize({ height: 2600 });
     }],
     ['a row added while idle', {}, async (chat) => {
-      await settled(); await chat.resize({ height: 2600 }); await chat.hook.rerender({ sessionMessageCount: 3 });
+      await settled(); await chat.resize({ height: 2600 }); await chat.hook.rerender({ messageCount: 3 });
     }],
     ['a newest row replaced in a full list', {}, async (chat) => {
       await settled(); await chat.resize({ height: 2600 }); await chat.hook.rerender({ latestTailEntryId: 'notice-1' });
@@ -61,23 +59,24 @@ describe('a reader at the end stays there', () => {
     ['a side panel that opens and wraps every row anew', {}, async (chat) => {
       await settled(); await chat.resize({ width: 500, height: 2600 }); await chat.resize({ height: 3000 });
     }],
-  ] as Array<[string, { sessionIsWorking?: boolean }, (chat: Awaited<ReturnType<typeof openSession>>) => Promise<void>]>)('through %s', async (_what, options, happen) => {
+  ] as Array<[string, { isWorking?: boolean }, (chat: Awaited<ReturnType<typeof openSession>>) => Promise<void>]>)('through %s', async (_what, options, happen) => {
     const chat = await openSession(options);
     expect(chat.fromEnd()).toBe(0);
     await happen(chat);
     expect(chat.fromEnd()).toBe(0);
-    expect(chat.hook.current).toMatchObject({ isPinned: true, showScrollButton: false, isOverflowing: true });
+    expect(chat.hook.current).toMatchObject({ isPinned: true, showScrollButton: false });
   });
 });
 
 describe('a reader who scrolled up stays there', () => {
   test.each([
     ['a longer reply', (chat) => chat.resize({ height: 2600 })],
-    ['a new row', (chat) => chat.hook.rerender({ sessionMessageCount: 3, latestTailEntryId: 'notice-1' })],
+    ['a new row', (chat) => chat.hook.rerender({ messageCount: 3, latestTailEntryId: 'notice-1' })],
     ['a side panel', (chat) => chat.resize({ width: 500, height: 2600 })],
-    ['a row that says it changed', (chat) => act(async () => chat.hook.current.notifyContentChange())],
+    ['a row that says it changed', (chat) => act(async () => chat.hook.current.contentChanged())],
   ] as Array<[string, (chat: Awaited<ReturnType<typeof openSession>>) => Promise<unknown>]>)('through %s', async (_what, happen) => {
-    const chat = await openSession({ sessionIsWorking: true });
+    const chat = await openSession({ isWorking: true });
+    await settled();
     await chat.scrollTo(300);
     expect(chat.hook.current).toMatchObject({ isPinned: false, showScrollButton: true });
     await happen(chat);
@@ -87,18 +86,18 @@ describe('a reader who scrolled up stays there', () => {
     expect(chat.fromEnd()).toBe(3000 - 600 - 300);
   });
 
-  test('until they scroll back, press the button, or send', async () => {
-    const chat = await openSession({ sessionIsWorking: true });
+  test('until they scroll back, press the button or send', async () => {
+    const chat = await openSession({ isWorking: true });
+    await settled();
     for (const back of [
       () => chat.scrollTo(1400),
-      () => act(async () => chat.hook.current.goToBottom('smooth')),
-      () => act(async () => chat.hook.current.scrollToBottomOnSend()),
+      () => act(async () => chat.hook.current.goToEnd()),
     ]) {
       await chat.scrollTo(300);
       expect(chat.hook.current.isPinned).toBe(false);
       await back();
       expect(chat.fromEnd()).toBe(0);
-      expect(chat.hook.current).toMatchObject({ isPinned: true, isFollowingProgrammatically: true });
+      expect(chat.hook.current).toMatchObject({ isPinned: true });
     }
   });
 });
@@ -110,7 +109,7 @@ test.each([
   ['keydown', { key: 'PageUp', ctrlKey: true }, true],
   ['keydown', { key: 'PageDown' }, true],
 ])('%s %p while a reply is written keeps following: %p', async (type, detail, follows) => {
-  const chat = await openSession({ sessionIsWorking: true });
+  const chat = await openSession({ isWorking: true });
   await chat.gesture(type, detail);
   await chat.resize({ height: 2600 });
   expect(chat.hook.current.isPinned).toBe(follows);
@@ -118,7 +117,7 @@ test.each([
 });
 
 test('a finger pulling the chat down stops the follow; a small slip does not', async () => {
-  const chat = await openSession({ sessionIsWorking: true, isMobile: true });
+  const chat = await openSession({ isWorking: true, isMobile: true });
   const finger = (type: string, clientY: number) => chat.gesture(type, { touches: { item: () => ({ clientY }) } });
   await finger('touchstart', 100);
   await finger('touchmove', 101);
@@ -141,12 +140,5 @@ test('a chat that fits is always at its end, also after it was scrolled up', asy
   const chat = await openSession();
   await chat.scrollTo(300);
   await chat.resize({ height: 400 });
-  expect(chat.hook.current).toMatchObject({ isPinned: true, isOverflowing: false, showScrollButton: false });
-});
-
-test('leaving the chat leaves no wait behind', async () => {
-  const chat = await openSession();
-  expect(pendingWaits()).toBeGreaterThan(0);
-  await chat.hook.unmount();
-  expect(pendingWaits()).toBe(0);
+  expect(chat.hook.current).toMatchObject({ isPinned: true, showScrollButton: false });
 });

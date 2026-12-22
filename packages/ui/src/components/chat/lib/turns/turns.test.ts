@@ -9,19 +9,16 @@ import { isOnlyLiveTailChanged, selectStreamingAssistantMessageId } from '@/sync
 import { dedupeMessagesById } from '../messageListHelpers';
 import { getMessagePreview } from '../messagePreview';
 import { applyBashExecutionOverlay } from './applyBashExecutionOverlay';
-import { applyCompactionOverlay } from './applyCompactionOverlay';
 import { applyExtensionNoticeOverlay } from './applyExtensionNoticeOverlay';
-import { applyRetryOverlay } from './applyRetryOverlay';
+import { applyStatusOverlay } from './applyStatusOverlay';
 import { isLastTurnWorking, isSessionAssistantWorking, resolveSessionWorkingPresentation } from './assistantWorkingState';
 import { nextRevealedOlderCount, revealedCountForTurn, shouldFoldHistoryTurn } from './foldHistoryTurns';
 import { partitionTurnNotices, splitNoticesByAnchors } from './placeTurnNotices';
 import { projectTurnRecords } from './projectTurnRecords';
 import { buildRenderEntries, withLiveParts } from './renderEntries';
 import { formatTurnActivityClauses, formatTurnActivityFailures, summarizeTurnActivity } from './summarizeTurnActivity';
-import { revealTurnAssistantMessage, subscribeToTurnAssistantRevealRequests } from './turnAssistantReveal';
 import { buildProjectionCacheKey } from './turnProjectionCache';
 import type { ChatMessageEntry, SessionActivity, TurnActivityRecord } from './types';
-import { buildTurnWindowModel, canReuseTurnWindowModel } from './windowTurns';
 
 // A session is written as its messages in display order. Times are in the ids'
 // order unless given: `user('u1', 100)`, `reply('a1', 'u1', 200, 300)`.
@@ -223,39 +220,24 @@ describe('rows laid over the transcript', () => {
         expect(finished.info.time).toEqual({ created: 5, completed: 9 });
     });
 
-    test('a retry replaces the failed reply\'s error', () => {
-        const failed = reply('a2', 'u2', 500, 600, [], { error: { name: 'ASSISTANT_ERROR' } });
-        const rows = applyRetryOverlay([...messages.slice(0, 3), failed], { sessionId: 's1', message: 'Retrying', fallbackTimestamp: 3 });
-        expect(rows.map(({ info }) => info.error?.name)).toEqual([undefined, undefined, undefined, 'SessionRetry']);
-        expect(rows[3]!.info.error).toMatchObject({ message: 'Retrying', data: { message: 'Retrying' } });
-    });
-
-    test.each([[undefined, 3], [2, 2]])('a retry before any reply gets its own row (confirmed at %p)', (confirmedAt, time) => {
-        const rows = applyRetryOverlay(messages.slice(0, 3), { sessionId: 's1', message: 'Retrying', confirmedAt, fallbackTimestamp: 3 });
-        expect(shape(rows)).toBe('u1: a1 | u2: synthetic_retry_notice_s1');
-        expect(rows[3]!.info.time).toEqual({ created: time, completed: time });
-    });
-
-    const compactedAt = (time: number, phase: 'running' | 'completed' = 'completed') => applyCompactionOverlay(messages, 's1', {
-        phase, message: 'Compacted', ...(phase === 'running' ? { startedAt: time } : { startedAt: 1, completedAt: time }),
-    });
-
-    test.each<[number, 'running' | 'completed', number]>([[350, 'completed', 1], [700, 'completed', 3], [700, 'running', 3]])(
-        'compaction at %p (%s) shows on the turn it happened in', (time, phase, index) => {
-            const rows = compactedAt(time, phase);
-            expect(rows.findIndex(({ info }) => info.error)).toBe(index);
-            expect(rows.filter(({ info }) => info.error)).toHaveLength(1);
-            expect(rows[index]!.info.error).toMatchObject({ name: 'SessionCompaction', message: 'Compacted', data: { phase } });
-        });
-
-    test('compaction before any reply gets its own row', () => {
-        const rows = compactedAt(150);
-        expect(rows[1]!.info).toMatchObject({ id: 'synthetic_compaction_notice_s1', parentID: 'u1', time: { created: 150, completed: 150 } });
-        expect(shape(rows)).toBe('u1: synthetic_compaction_notice_s1 a1 | u2: a2');
+    test.each<[string, Parameters<typeof applyStatusOverlay>[1], number, number | undefined, string]>([
+        ['a retry replaces the error of the failed reply', 'SessionRetry', 4, undefined, 'a2'],
+        ['a retry before any reply has a row of its own', 'SessionRetry', 3, undefined, 'SessionRetry:u2'],
+        ['compaction during a turn shows on its reply', 'SessionCompaction', 4, 350, 'a1'],
+        ['compaction that runs shows on the last one', 'SessionCompaction', 4, undefined, 'a2'],
+        ['compaction before any reply has a row of its own', 'SessionCompaction', 4, 150, 'SessionCompaction:u1'],
+    ])('%s', (_name, status, count, at, id) => {
+        const before = messages.slice(0, count);
+        const rows = applyStatusOverlay(before, status, { message: 'Please wait' }, at);
+        const marked = rows.filter(({ info }) => info.error);
+        expect(ids(marked)).toEqual([id]);
+        expect(marked[0]!.info.error).toMatchObject({ name: status, message: 'Please wait', data: { message: 'Please wait' } });
+        expect(rows.filter(({ info }) => !info.error)).toEqual(before.filter(({ info }) => info.id !== id));
+        const prompt = id.split(':')[1];
+        if (prompt) expect(shape(rows)).toContain(`${prompt}: ${id}`);
     });
 
     test('with nothing to add, the messages come back as they are', () => {
-        const retry = { message: 'Retrying', fallbackTimestamp: 3 };
         const run: PiBashExecution = { id: 'b1', command: 'ls', phase: 'running', startedAt: 5 };
         const orphan = [card('x1')];
         for (const [result, input] of [
@@ -263,11 +245,9 @@ describe('rows laid over the transcript', () => {
             [applyExtensionNoticeOverlay(messages, [notice('n', 1)], null), messages],
             [applyBashExecutionOverlay(messages, [], 's1'), messages],
             [applyBashExecutionOverlay(messages, [run], null), messages],
-            [applyRetryOverlay(messages, { ...retry, sessionId: null }), messages],
-            [applyRetryOverlay(orphan, { ...retry, sessionId: 's1' }), orphan],
-            [applyCompactionOverlay(messages, 's1', null), messages],
-            [applyCompactionOverlay(messages, null, { phase: 'running' }), messages],
-            [applyCompactionOverlay(orphan, 's1', { phase: 'running' }), orphan],
+            [applyStatusOverlay(messages, 'SessionRetry', null), messages],
+            [applyStatusOverlay(messages, 'SessionCompaction', {}, 50), messages],
+            [applyStatusOverlay(orphan, 'SessionRetry', {}), orphan],
         ] as const) expect(result).toBe(input as ChatMessageEntry[]);
     });
 });
@@ -350,21 +330,6 @@ describe('the list around the live turn', () => {
         expect(layout(messages)).toEqual([before, after]);
     });
 
-    test('the window model places messages, and is kept while a reply streams', () => {
-        const messages = [card('x0'), user('u1'), reply('a1', 'u1'), reply('a0', undefined), card('x1'), user('u2'), reply('a2', 'u1')];
-        const model = buildTurnWindowModel(messages);
-        expect(model.turnIds).toEqual(['u1', 'u2']);
-        expect([...model.turnIndexById]).toEqual([['u1', 0], ['u2', 1]]);
-        expect([...model.messageToTurnIndex]).toEqual([['u1', 0], ['a1', 0], ['x1', 0], ['u2', 1], ['a2', 0]]);
-
-        const change = (next: ChatMessageEntry) => canReuseTurnWindowModel(messages, [...messages.slice(0, -1), next]);
-        expect(change(reply('a2', 'u1', 0, 9, [text('p')]))).toBe(true);
-        expect(change(reply('a2', 'u2'))).toBe(false);
-        expect(change(reply('a3', 'u1'))).toBe(false);
-        expect(change(user('a2'))).toBe(false);
-        expect(canReuseTurnWindowModel(messages, [...messages, user('u3')])).toBe(false);
-    });
-
     test('long histories fold all but the last two turns, revealed two at a time or up to a turn', () => {
         const folded = (count: number, revealed: number) =>
             Array.from({ length: count }, (_, index) => index).filter((index) => shouldFoldHistoryTurn(index, count, revealed));
@@ -374,20 +339,6 @@ describe('the list around the live turn', () => {
         expect(nextRevealedOlderCount(6, 1)).toBe(7);
         expect(folded(6, revealedCountForTurn(1, 6))).toEqual([0]);
         expect(revealedCountForTurn(5, 6)).toBe(0);
-    });
-
-    test('a jump to a message asks the mounted turns that hold it', () => {
-        const asked: string[] = [];
-        const listen = (handled: boolean) => subscribeToTurnAssistantRevealRequests('t1', (id) => { asked.push(id); return handled; });
-        const stop = [listen(true), listen(false)];
-        expect(revealTurnAssistantMessage('t1', 'a4')).toBe(true);
-        expect(revealTurnAssistantMessage('t2', 'a4')).toBe(false);
-        expect(asked).toEqual(['a4', 'a4']);
-        stop[0]!();
-        expect(revealTurnAssistantMessage('t1', 'a5')).toBe(false);
-        stop[1]!();
-        expect(revealTurnAssistantMessage('t1', 'a6')).toBe(false);
-        expect(asked).toEqual(['a4', 'a4', 'a5']);
     });
 });
 

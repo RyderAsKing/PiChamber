@@ -1,28 +1,27 @@
 import React from 'react';
 
+import { NEAR_TOP_VIEWS } from './useHeldPrepends';
+
 type OlderHistoryDemandOptions = {
     /** False once nothing older exists, or enough of it already waits folded. */
     wanted: boolean;
     beforeCursor?: string;
-    resolveScrollContainer: () => HTMLDivElement | null;
+    container: HTMLElement | null;
     loadOlder: () => Promise<boolean>;
 };
-
-const HISTORY_PREPEND_NEAR_TOP_VIEWPORTS = 1.5;
 
 /** Loads a page of older messages while the reader is near the top. */
 export const useOlderHistoryDemand = ({
     wanted,
     beforeCursor,
-    resolveScrollContainer,
+    container,
     loadOlder,
 }: OlderHistoryDemandOptions): void => {
     React.useEffect(() => {
-        const container = resolveScrollContainer();
         if (!wanted || !beforeCursor || !container) return;
         let requested = false;
         const requestIfNeeded = () => {
-            const nearTop = container.scrollTop < container.clientHeight * HISTORY_PREPEND_NEAR_TOP_VIEWPORTS;
+            const nearTop = container.scrollTop < container.clientHeight * NEAR_TOP_VIEWS;
             if (requested || !nearTop) return;
             requested = true;
             // A page that arrives brings another cursor, which starts this
@@ -32,5 +31,5 @@ export const useOlderHistoryDemand = ({
         container.addEventListener('scroll', requestIfNeeded, { passive: true });
         requestIfNeeded();
         return () => container.removeEventListener('scroll', requestIfNeeded);
-    }, [beforeCursor, loadOlder, resolveScrollContainer, wanted]);
+    }, [beforeCursor, container, loadOlder, wanted]);
 };

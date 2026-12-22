@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, test } from 'bun:test';
 
-import { applyRetryOverlay } from '@/components/chat/lib/turns/applyRetryOverlay';
+import { applyStatusOverlay } from '@/components/chat/lib/turns/applyStatusOverlay';
 import { projectTurnRecords } from '@/components/chat/lib/turns/projectTurnRecords';
 import { piProjectedToRecords } from '@/lib/chat/pi-to-renderable';
 import { selectStreamingAssistantMessageId } from '@/sync/suspend-live-tail-records';
@@ -172,7 +172,7 @@ describe('a turn', () => {
     feed.send('session.lifecycle', { state: 'retry', ...retry });
     expect(feed.session.retry).toEqual(retry);
     expect(working()).toBe('failed');
-    const overlaid = applyRetryOverlay(records(feed), { sessionId: 's1', message: retry.message, fallbackTimestamp: 2_000 });
+    const overlaid = applyStatusOverlay(records(feed), 'SessionRetry', { message: retry.message });
     expect(overlaid.find((record) => record.info.id === 'failed')?.info.error).toMatchObject({ name: 'SessionRetry' });
 
     feed.send('session.lifecycle', { state: 'busy' });
