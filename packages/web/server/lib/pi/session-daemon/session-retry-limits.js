@@ -12,43 +12,22 @@ const isValidRetryLimit = (value) => Number.isInteger(value) && value >= PI_MIN_
  * Precedence: an explicit per-create payload value wins; otherwise the
  * PiChamber default-retry-limit sidecar setting applies. When neither is
  * configured the result is `undefined` and the caller must leave the runtime's
- * own retry settings untouched — Pi stays authoritative and its built-in
- * default (3) already matches the documented fallback.
+ * own retry settings untouched: Pi stays authoritative and its built-in
+ * default (3) already matches the documented fallback. A malformed sidecar
+ * fails loudly.
  */
-const resolveEffectiveRetryLimit = async ({ payloadRetryLimit, readSettingsFile = readFile, settingsPath } = {}) => {
-  if (payloadRetryLimit !== undefined) {
-    if (!isValidRetryLimit(payloadRetryLimit)) {
-      throw new Error('The retry limit must be an integer between 0 and 10.');
-    }
-    return payloadRetryLimit;
-  }
-
-  if (settingsPath !== undefined) {
+export const resolveEffectiveRetryLimit = async ({ payloadRetryLimit, dataDir }) => {
+  let limit = payloadRetryLimit;
+  if (limit === undefined) {
     try {
-      const raw = await readSettingsFile(settingsPath, 'utf8');
-      const parsed = JSON.parse(raw);
-      if (isValidRetryLimit(parsed?.defaultRetryLimit)) return parsed.defaultRetryLimit;
-      if (parsed?.defaultRetryLimit !== undefined && parsed?.defaultRetryLimit !== null) {
-        throw new Error('The retry limit must be an integer between 0 and 10.');
-      }
+      limit = JSON.parse(await readFile(join(dataDir, 'pi', 'settings.json'), 'utf8'))?.defaultRetryLimit ?? undefined;
     } catch (error) {
-      // A malformed sidecar value must fail loudly; absence (ENOENT / empty
-      // file) is the normal no-override case and resolves to undefined.
       if (error?.code === 'ENOENT') return undefined;
-      if (error instanceof SyntaxError || error?.message?.includes('retry limit')) throw error;
       throw error;
     }
   }
-  return undefined;
+  if (limit !== undefined && !isValidRetryLimit(limit)) {
+    throw new Error('The retry limit must be an integer between 0 and 10.');
+  }
+  return limit;
 };
-
-/** Convenience wrapper used by the daemon with its standard data-dir path. */
-export const resolveEffectiveRetryLimitFromDataDir = async ({ payloadRetryLimit, dataDir }) => (
-  resolveEffectiveRetryLimit({
-    payloadRetryLimit,
-    // An explicit payload value never reads the sidecar, so no path is needed.
-    ...(payloadRetryLimit === undefined && dataDir !== undefined
-      ? { settingsPath: join(dataDir, 'pi', 'settings.json') }
-      : {}),
-  })
-);

@@ -65,7 +65,7 @@ export const isValidEngineId = (value) => typeof value === 'string'
  * Whether a value is usable as a session engine label: a non-empty string
  * of at most 64 characters. Missing labels default to the engine id.
  */
-export const isValidEngineLabel = (value) => typeof value === 'string'
+const isValidEngineLabel = (value) => typeof value === 'string'
   && value.length > 0
   && value.length <= 64;
 
@@ -159,7 +159,7 @@ const engineLabelOf = (engine) => (
   typeof engine.label === 'string' && engine.label.length > 0 ? engine.label : engine.id
 );
 
-export const engineCommandsOf = (engine) => Object.keys(engine?.handlers ?? {}).sort();
+const engineCommandsOf = (engine) => Object.keys(engine?.handlers ?? {}).sort();
 
 const isRecord = (value) => Boolean(value) && typeof value === 'object' && !Array.isArray(value);
 

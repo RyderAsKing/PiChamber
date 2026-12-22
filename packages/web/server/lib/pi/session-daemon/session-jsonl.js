@@ -14,7 +14,7 @@ export const encodePiSessionCwd = (cwd) => `--${cwd.replace(/^[/\\]/, '').replac
  * path. Mirrors Pi's `normalizeWindowsShellPath` so a folder picked as
  * `/c/Users/name/project` still lands in the same session directory as Pi.
  */
-export const normalizeWindowsShellPath = (filePath) => {
+const normalizeWindowsShellPath = (filePath) => {
   if (!filePath.startsWith('/') || filePath.startsWith('//') || filePath.includes('\\')) return filePath;
   const match = filePath.match(/^\/(?:mnt\/|cygdrive\/)?([a-z])(?:\/(.*))?$/i);
   if (!match) return filePath;
@@ -133,7 +133,7 @@ const sessionInfoName = (entry) => {
  * validation stays on open of a chosen transcript so a 16MB log cannot
  * block every `sessions.list`.
  */
-export const matchesPiSessionJsonlName = (fileName, sessionId) => (
+const matchesPiSessionJsonlName = (fileName, sessionId) => (
   typeof fileName === 'string'
   && typeof sessionId === 'string'
   && sessionId.length > 0
@@ -266,13 +266,9 @@ const USER_TOKEN = Buffer.from('"user"');
 
 /**
  * Per-file list metadata cache. Entries are keyed by absolute path and
- * validated by dev/ino + size + mtimeMs. `stats` counts disk work so tests
- * can prove the unchanged-file path is stat-only.
+ * validated by dev/ino + size + mtimeMs.
  */
-export const createPiSessionJsonlListCache = () => ({
-  entries: new Map(),
-  stats: { fullScans: 0, incrementalScans: 0, bytesRead: 0 },
-});
+export const createPiSessionJsonlListCache = () => ({ entries: new Map() });
 
 const defaultListCache = createPiSessionJsonlListCache();
 
@@ -348,7 +344,7 @@ const applyCompleteLines = (state, buffer, end) => {
  * yet it is parsed transiently so a header-only file without a newline
  * still lists, as before.
  */
-async function scanPiSessionJsonlRange(filePath, state, size, stats) {
+async function scanPiSessionJsonlRange(filePath, state, size) {
   let handle;
   try {
     handle = await openTranscript(filePath);
@@ -360,7 +356,6 @@ async function scanPiSessionJsonlRange(filePath, state, size, stats) {
       const chunk = Buffer.allocUnsafe(length);
       const { bytesRead } = await handle.read(chunk, 0, length, position);
       if (bytesRead <= 0) break;
-      stats.bytesRead += bytesRead;
       position += bytesRead;
       const data = chunk.subarray(0, bytesRead);
       const lastNewline = data.lastIndexOf(NEWLINE);
@@ -412,10 +407,8 @@ async function readPiSessionJsonlListFieldsCached(filePath, fileStat, cache) {
   const state = incremental
     ? { ...cached.state }
     : { offset: 0, header: undefined, name: undefined, firstMessage: undefined, firstMessageFound: false };
-  if (incremental) cache.stats.incrementalScans += 1;
-  else cache.stats.fullScans += 1;
   try {
-    await scanPiSessionJsonlRange(filePath, state, fileStat.size, cache.stats);
+    await scanPiSessionJsonlRange(filePath, state, fileStat.size);
   } catch (error) {
     cache.entries.delete(filePath);
     throw error;

@@ -148,5 +148,3 @@ export function createSessionRuntimeRegistry({ onSessionEvent = () => {} } = {})
     },
   };
 }
-
-export { SessionRuntimeRegistryError };

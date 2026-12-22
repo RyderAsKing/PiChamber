@@ -12,14 +12,14 @@ import { randomUUID } from 'node:crypto';
  * the bounded replay log, so a chatty command must not flood it.
  */
 
-export const USER_BASH_CUSTOM_TYPE = 'pichamber.bash';
+const USER_BASH_CUSTOM_TYPE = 'pichamber.bash';
 const USER_BASH_MAX_COMMAND_CHARS = 100_000;
 /** Minimum spacing between live output events for one command. */
 const USER_BASH_OUTPUT_FLUSH_MS = 100;
 /** Largest single output event; a larger backlog is replaced by its tail. */
-export const USER_BASH_OUTPUT_FLUSH_MAX_CHARS = 16 * 1024;
+const USER_BASH_OUTPUT_FLUSH_MAX_CHARS = 16 * 1024;
 /** Live output tail kept for snapshots and late-joining clients. */
-export const USER_BASH_LIVE_OUTPUT_MAX_CHARS = 64 * 1024;
+const USER_BASH_LIVE_OUTPUT_MAX_CHARS = 64 * 1024;
 /** Output carried by a recorded transcript item (Pi keeps a 50KB tail). */
 const USER_BASH_RECORDED_OUTPUT_MAX_CHARS = 64 * 1024;
 
@@ -84,9 +84,6 @@ export function createUserBash({
   publish,
   redact = (value) => value,
   onSettled = () => {},
-  now = () => Date.now(),
-  setTimer = setTimeout,
-  clearTimer = clearTimeout,
 } = {}) {
   /** sessionId -> live executions in start order (running, awaiting record, latest failure). */
   const executionsBySession = new Map();
@@ -117,7 +114,7 @@ export function createUserBash({
 
   const cancelFlush = (execution) => {
     if (execution.flushTimer !== undefined) {
-      clearTimer(execution.flushTimer);
+      clearTimeout(execution.flushTimer);
       execution.flushTimer = undefined;
     }
   };
@@ -144,7 +141,7 @@ export function createUserBash({
       }
     }
     if (execution.flushTimer === undefined) {
-      execution.flushTimer = setTimer(() => {
+      execution.flushTimer = setTimeout(() => {
         execution.flushTimer = undefined;
         flushOutput(execution);
       }, USER_BASH_OUTPUT_FLUSH_MS);
@@ -159,7 +156,7 @@ export function createUserBash({
     flushOutput(execution);
     if (execution.recorded) return;
     execution.phase = result.cancelled === true ? 'cancelled' : 'completed';
-    execution.completedAt = now();
+    execution.completedAt = Date.now();
     execution.exitCode = Number.isSafeInteger(result.exitCode) ? result.exitCode : undefined;
     execution.truncated = result.truncated === true;
     execution.fullOutputPath = typeof result.fullOutputPath === 'string' && result.fullOutputPath.length > 0
@@ -174,7 +171,7 @@ export function createUserBash({
     flushOutput(execution);
     if (execution.recorded) return;
     execution.phase = 'failed';
-    execution.completedAt = now();
+    execution.completedAt = Date.now();
     execution.error = message;
     publishState(execution);
   };
@@ -221,7 +218,7 @@ export function createUserBash({
     }
     const entry = manager.getEntry?.(entryId);
     const projected = projectBashExecutionEntry(
-      { type: 'message', id: entryId, timestamp: entry?.timestamp ?? new Date(now()).toISOString(), message },
+      { type: 'message', id: entryId, timestamp: entry?.timestamp ?? new Date().toISOString(), message },
       { sessionId, directory, redact },
     );
     publish('session.bash.recorded', {
@@ -254,7 +251,7 @@ export function createUserBash({
       command,
       excludeFromContext,
       phase: 'running',
-      startedAt: now(),
+      startedAt: Date.now(),
       output: '',
       pendingDelta: '',
       pendingReset: false,

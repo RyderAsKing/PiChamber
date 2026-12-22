@@ -68,7 +68,7 @@ import {
   isValidStreamEpoch,
   stableFingerprint,
 } from './send-operation-registry.js';
-import { resolveEffectiveRetryLimitFromDataDir as resolveEffectiveRetryLimit } from './session-retry-limits.js';
+import { resolveEffectiveRetryLimit } from './session-retry-limits.js';
 import { createSkillReadClassifier } from './skill-read-classifier.js';
 import { createSessionRuntimeRegistry } from './runtime-registry.js';
 import { acquireSessionLease, releaseSessionLease } from './session-lease.js';

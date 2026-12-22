@@ -21,11 +21,11 @@ const findPersistedMessageEntry = (sessionManager, message) => {
  * oldest scopes beyond MAX_SCOPES). Deleted sessions are cleared eagerly via
  * clearSession; pruning here only bounds the ones that are merely abandoned.
  */
-export const ALIAS_SCOPE_IDLE_TTL_MS = 24 * 60 * 60 * 1000;
-export const MAX_SCOPES = 512;
+const ALIAS_SCOPE_IDLE_TTL_MS = 24 * 60 * 60 * 1000;
+const MAX_SCOPES = 512;
 const PRUNE_EVERY_N_RETAINS = 64;
 
-export function createMessageEntryAliases({ scheduleMicrotask = queueMicrotask, now = () => Date.now() } = {}) {
+export function createMessageEntryAliases() {
   const aliasesByScope = new Map();
   const pendingByMessage = new WeakMap();
   let retainsSincePrune = 0;
@@ -55,7 +55,7 @@ export function createMessageEntryAliases({ scheduleMicrotask = queueMicrotask, 
     const key = scopeKey(cwd, sessionId);
     let entry = aliasesByScope.get(key);
     if (!entry && create) {
-      entry = { aliases: new Map(), lastTouchedAt: now() };
+      entry = { aliases: new Map(), lastTouchedAt: Date.now() };
       aliasesByScope.set(key, entry);
     }
     return entry;
@@ -69,11 +69,11 @@ export function createMessageEntryAliases({ scheduleMicrotask = queueMicrotask, 
     const alias = { message };
     const entry = getScopeEntry(cwd, sessionId, true);
     entry.aliases.set(syntheticMessageId, alias);
-    entry.lastTouchedAt = now();
+    entry.lastTouchedAt = Date.now();
     pendingByMessage.set(message, { alias });
     if (++retainsSincePrune >= PRUNE_EVERY_N_RETAINS) {
       retainsSincePrune = 0;
-      pruneScopes(now());
+      pruneScopes(Date.now());
     }
   };
 
@@ -97,7 +97,7 @@ export function createMessageEntryAliases({ scheduleMicrotask = queueMicrotask, 
       alias.message = message;
       const pending = { alias };
       pendingByMessage.set(message, pending);
-      scheduleMicrotask(() => {
+      queueMicrotask(() => {
         releasePersisted(pending, sessionManager);
       });
     },
