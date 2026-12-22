@@ -1390,6 +1390,15 @@ const requestSessionOperation = async (req, res, daemonPool, command, payload = 
   }
 };
 
+/** Answer with what `project` makes of a daemon result, or say it is malformed. */
+const sendProjected = (res, status, project) => {
+  try {
+    res.status(status).json(project());
+  } catch (error) {
+    writeDaemonError(res, error);
+  }
+};
+
 /**
  * Browser-visible Pi runtime and session-collection routes. The authenticated
  * /api middleware is registered by the server composition root before these
@@ -3045,22 +3054,25 @@ export const registerPiRuntimeRoutes = (app, {
 
   app.get('/api/pi/sessions/:sessionId/tree', async (req, res) => {
     const result = await requestSessionOperation(req, res, daemonPool, 'sessions.tree', {}, sandboxManager);
-    if (result !== undefined) res.json(projectSessionTree(result));
+    if (result !== undefined) sendProjected(res, 200, () => projectSessionTree(result));
   });
 
   app.post('/api/pi/sessions/:sessionId/navigate', async (req, res) => {
     const result = await requestSessionOperation(req, res, daemonPool, 'sessions.navigate', { messageId: req.body?.messageId }, sandboxManager);
     if (result === undefined) return;
-    const detail = projectSessionDetail(result);
-    const navigation = sanitizeNavigation(result.navigation);
-    if (navigation) detail.navigation = navigation;
-    res.json(withStream(detail, sessionRouteDirectory(req, res), res));
+    sendProjected(res, 200, () => {
+      const detail = projectSessionDetail(result);
+      const navigation = sanitizeNavigation(result.navigation);
+      if (navigation) detail.navigation = navigation;
+      return withStream(detail, sessionRouteDirectory(req, res), res);
+    });
   });
 
   for (const [suffix, command] of [['fork', 'sessions.fork'], ['clone', 'sessions.clone']]) {
     app.post(`/api/pi/sessions/:sessionId/${suffix}`, async (req, res) => {
       const result = await requestSessionOperation(req, res, daemonPool, command, req.body && typeof req.body === 'object' ? req.body : {}, sandboxManager);
-      if (result !== undefined) res.status(201).json(withStream(withSandbox(projectSessionDetail(result)), sessionRouteDirectory(req, res), res));
+      if (result === undefined) return;
+      sendProjected(res, 201, () => withStream(withSandbox(projectSessionDetail(result)), sessionRouteDirectory(req, res), res));
     });
   }
 

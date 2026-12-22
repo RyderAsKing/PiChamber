@@ -250,6 +250,10 @@ describe('Pi routes', () => {
     ['GET', '/resources', undefined, 'resources.list'],
     ['GET', '/extensions/config', undefined, 'extensions.config.list'],
     ['POST', '/sessions', { cwd: '/work' }, 'sessions.create'],
+    ['GET', '/sessions/s1/tree', undefined, 'sessions.tree'],
+    ['POST', '/sessions/s1/navigate', { messageId: 'e1' }, 'sessions.navigate'],
+    ['POST', '/sessions/s1/fork', { messageId: 'e1' }, 'sessions.fork'],
+    ['POST', '/sessions/s1/clone', {}, 'sessions.clone'],
   ])('reports a failure of %s %s instead of an empty answer', async (method, path, body, command) => {
     const daemon = fakeDaemon({ [command]: daemonError('DAEMON_UNAVAILABLE') });
     const call = await startRoutes(daemon);
