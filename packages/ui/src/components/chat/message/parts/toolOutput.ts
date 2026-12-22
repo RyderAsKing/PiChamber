@@ -157,7 +157,7 @@ export const getStreamingOutputAppend = (previous: string, next: string): string
     return next.startsWith(previous) ? next.slice(previous.length) : undefined;
 };
 
-/** DeepSeek chat tool cards keep 8–16 lines in the DOM. Live bash follows the same cap. */
+/** How many lines of a live log are kept on the page. */
 export const STREAM_OUTPUT_MAX_LINES = 16;
 
 export const lastOutputLines = (output: string, maxLines: number = STREAM_OUTPUT_MAX_LINES): string => {

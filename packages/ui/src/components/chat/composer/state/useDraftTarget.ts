@@ -162,7 +162,6 @@ export function useDraftTarget(enabled: boolean) {
             directory: selectedDraftDirectory,
             gitAvailable: Boolean(runtimeGit),
             isGitRepository: selectedDirectoryIsGitRepo === true,
-            hasCachedBranches: cachedBranches !== null,
         })) {
             setIsDiscoveringDraftBranches(false);
             return;

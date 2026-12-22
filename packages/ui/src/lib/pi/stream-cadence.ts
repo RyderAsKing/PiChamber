@@ -67,7 +67,7 @@ export const foldConsecutiveStreamDeltas = (events: readonly PiSessionEvent[]): 
 };
 
 /**
- * DeepSeek-style cadence: token deltas and live tool output flush once per
+ * Token deltas and live tool output flush once per
  * animation frame. Boundary events (start/end/lifecycle) flush any pending
  * stream frames first, then publish immediately so ordering and terminal
  * events stay intact.

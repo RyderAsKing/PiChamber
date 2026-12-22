@@ -6,7 +6,6 @@ import { highlightCodeInWorker } from './markdown-worker';
 import { escapeRawMarkdownHtml, MARKDOWN_FORBIDDEN_TAGS } from './markdownSecurity';
 import {
   releaseStreamParser,
-  streamMarkdownBlocks,
   streamParserFor,
   type MarkdownBlock,
 } from './markdownStreamBlocks';
@@ -35,7 +34,7 @@ type MathToken = { type: string; raw: string; text: string; display: boolean; ht
 
 // KaTeX (259 kB) is the largest eager dependency in the chat render path.
 // Load it only when math is actually present, and never during streaming's
-// hot path — DeepSeek keeps Shiki/KaTeX off until the message settles.
+// hot path: code colour and math wait until the message settles.
 let katexPromise: Promise<{ renderToString: (tex: string, opts: { displayMode: boolean; throwOnError: boolean }) => string }> | null = null;
 const loadKatex = (): Promise<{ renderToString: (tex: string, opts: { displayMode: boolean; throwOnError: boolean }) => string }> => {
   if (!katexPromise) {
@@ -335,9 +334,8 @@ const touch = (key: string, entry: { hash: string; html: string }): void => {
 const parseBlock = async (block: MarkdownBlock): Promise<string> => {
   const parser = block.highlight ? settledParser : streamParser;
   const parsed = await (parser.parse(block.src) as Promise<string>);
-  // DeepSeek leaves KaTeX and Shiki off until the message settles. Cheap
-  // stream blocks (`highlight: false`) skip both; the finalize pass re-parses
-  // as `full` with highlighting.
+  // Stream blocks (`highlight: false`) skip math and code colour; the pass
+  // after the message settles parses it whole, with both.
   const withMath = block.highlight ? await renderMathExpressions(parsed) : parsed;
   const highlighted = block.highlight ? await highlightCodeBlocks(withMath) : withMath;
   return sanitize(highlighted);
@@ -348,7 +346,7 @@ const parseBlock = async (block: MarkdownBlock): Promise<string> => {
  * (Shiki-in-worker highlight) resolves. Produces the SAME structural HTML as
  * `renderMarkdownBlocks` minus syntax coloring — but intentionally without
  * KaTeX: the eager `katex` import (259 kB) is now behind a dynamic import on
- * the async path. Streaming keeps KaTeX off until settle (DeepSeek), and the
+ * the async path. Streaming keeps KaTeX off until settle, and the
  * first-paint sync block shows raw delimiters for at most one frame before
  * `renderMarkdownBlocks` replaces it with rendered math. This keeps the
  * synchronous path hot and avoids pulling KaTeX into the initial chunk.
@@ -397,13 +395,12 @@ export const renderMarkdownBlocks = async (
     blocks = streamParserFor(cacheKey).update(text);
   } else {
     releaseStreamParser(cacheKey);
-    blocks = streamMarkdownBlocks(text, false);
+    blocks = [{ raw: text, src: text, mode: 'full', highlight: true }];
   }
   return Promise.all(
     blocks.map(async (block, index) => {
       // Live tail stays a growing text node. Parsing it to HTML every chunk is
-      // quadratic in the last paragraph and is the stream hitch DeepSeek avoids
-      // by keeping the unstable tail as plain React text.
+      // quadratic in the last paragraph and makes the stream stutter.
       if (block.mode === 'live') {
         return { id: `live:${index}`, html: '', mode: 'live' as const, raw: block.raw };
       }

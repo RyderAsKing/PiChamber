@@ -115,7 +115,7 @@ interface RaisedToast {
  * metadata backfill then resolves the real label (for example "Awaiting
  * first prompt"), and the toast must follow so every surface agrees.
  */
-export const selectRelabeledAlertToasts = (
+const selectRelabeledAlertToasts = (
   raised: ReadonlyMap<string, { label: string }>,
   labelFor: (sessionId: string) => string,
 ): Array<[sessionId: string, label: string]> => {
@@ -132,7 +132,7 @@ export const selectRelabeledAlertToasts = (
  * later label change cannot re-show it. A close callback from an older raise
  * of the same session's toast is ignored, so it cannot drop a newer one.
  */
-export const forgetClosedAlertToast = (
+const forgetClosedAlertToast = (
   content: Map<string, { raise: number }>,
   raisedToastIds: Set<string>,
   sessionId: string,
@@ -163,7 +163,7 @@ interface NeedingAlertCatalogEntry {
  * never emit transitions, so without this the alert surfaces would linger
  * forever.
  */
-export const selectStaleNeedingAlertSessions = (
+const selectStaleNeedingAlertSessions = (
   raisedSessionIds: readonly string[],
   needingSessionIds: ReadonlySet<string>,
   lookup: (sessionId: string) => NeedingAlertCatalogEntry,

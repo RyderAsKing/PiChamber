@@ -10,7 +10,7 @@
 type InputAlertDecision = 'none' | 'toast' | 'toast-and-notify';
 
 /** Replay bursts after reconnect must not alert for ancient requests. */
-export const PENDING_INPUT_MAX_ALERT_AGE_MS = 10 * 60 * 1000;
+const PENDING_INPUT_MAX_ALERT_AGE_MS = 10 * 60 * 1000;
 
 /** Shared toast id namespace for pending-input alerts (`pending-input:<sessionId>`). */
 export const PENDING_INPUT_TOAST_ID_PREFIX = 'pending-input:';
