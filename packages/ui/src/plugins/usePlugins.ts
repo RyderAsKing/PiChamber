@@ -1,5 +1,6 @@
 import React from 'react';
 
+import { onWindowReturn } from '@/lib/onWindowReturn';
 import type { PiPluginView } from '@/lib/pi/protocol';
 import { selectPlugins, usePluginsStore, type PluginsEntry } from './store';
 
@@ -18,17 +19,7 @@ export function usePlugins(directory?: string | null): {
 
   React.useEffect(() => {
     void load(directory);
-    if (typeof window === 'undefined' || typeof document === 'undefined') return;
-    const refresh = () => {
-      if (document.visibilityState === 'hidden') return;
-      void load(directory);
-    };
-    document.addEventListener('visibilitychange', refresh);
-    window.addEventListener('focus', refresh);
-    return () => {
-      document.removeEventListener('visibilitychange', refresh);
-      window.removeEventListener('focus', refresh);
-    };
+    return onWindowReturn(() => void load(directory));
   }, [directory, load]);
 
   return { plugins, entry };
