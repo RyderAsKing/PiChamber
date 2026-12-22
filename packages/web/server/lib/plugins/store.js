@@ -257,5 +257,5 @@ export const createPluginStore = ({ file = join(resolvePiChamberDataDir(), 'pi',
     return removed;
   };
 
-  return { file, read, setEnabled, setState, setSessionState, forgetSession };
+  return { read, setEnabled, setState, setSessionState, forgetSession };
 };

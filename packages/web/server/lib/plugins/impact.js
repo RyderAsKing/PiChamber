@@ -25,7 +25,7 @@ const PROMPT_AFFECTING = new Set(PROMPT_AFFECTING_EVENTS);
 const MEASURE_TIMEOUT_MS = 5_000;
 
 /** Token estimate for one tool declaration: ceil(chars / 4) of its JSON. */
-export const estimateToolTokens = ({ name, description, parameters }) => (
+const estimateToolTokens = ({ name, description, parameters }) => (
   Math.ceil(JSON.stringify({ name, description, parameters }).length / 4)
 );
 
@@ -98,12 +98,9 @@ const shortReason = (error) => {
  * Measure one plugin. Resolves `{ impact }` or `{ impact: null, impactError }`;
  * it never rejects.
  */
-export const measurePluginImpact = async (manifest, {
-  importModule = (entry) => import(pathToFileURL(entry).href),
-  timeoutMs = MEASURE_TIMEOUT_MS,
-} = {}) => {
+export const measurePluginImpact = async (manifest, { timeoutMs = MEASURE_TIMEOUT_MS } = {}) => {
   try {
-    const module = await withTimeout(importModule(manifest.entry), timeoutMs);
+    const module = await withTimeout(import(pathToFileURL(manifest.entry).href), timeoutMs);
     const factory = module?.default;
     if (typeof factory !== 'function') throw new Error('the agent half has no default export');
     const recording = createRecordingApi();
@@ -121,14 +118,14 @@ export const measurePluginImpact = async (manifest, {
 };
 
 /** Caches measurements per plugin id and version. */
-export const createImpactCache = ({ measure = measurePluginImpact } = {}) => {
+export const createImpactCache = () => {
   const cache = new Map();
   return {
     get: (manifest) => {
       const key = `${manifest.id}@${manifest.version}`;
       let entry = cache.get(key);
       if (!entry) {
-        entry = measure(manifest);
+        entry = measurePluginImpact(manifest);
         cache.set(key, entry);
       }
       return entry;
