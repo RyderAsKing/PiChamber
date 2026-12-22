@@ -45,7 +45,7 @@ const isLeaseHolderRunning = async (lease, { processLike, readStart, pidAnswers 
     && await isRecordedProcess({ pid: lease.daemonPid, startId: lease.daemonStartTime, recordedAt: lease.acquiredAt }, { readStart });
 };
 
-export const canonicalizeLeaseDir = (value, platform = process.platform) => {
+const canonicalizeLeaseDir = (value, platform = process.platform) => {
   const resolved = resolve(String(value ?? ''));
   if (platform === 'win32') {
     return resolved.replace(/\\/g, '/').replace(/^([a-z]):/i, (match) => match.toLowerCase());
@@ -237,14 +237,4 @@ export const releaseSessionLease = async ({
     await rm(file, { force: true });
     return { released: true };
   }, { timeoutMs, processLike, readStart });
-};
-
-export const readSessionLeaseOwner = async ({ agentDir, cwd, sessionId, scope, platform = process.platform } = {}) => {
-  const { file } = resolveSessionLeaseFile({ agentDir, cwd, sessionId, scope, platform });
-  try {
-    const current = JSON.parse(await readSmallRegularFile(file));
-    return isValidLease(current) ? current : null;
-  } catch {
-    return null;
-  }
 };

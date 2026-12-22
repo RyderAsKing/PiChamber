@@ -128,9 +128,10 @@ export const cleanUpPi = async () => {
 /**
  * A machine with Pi on it. `prepare(session, runtime)` runs for every session
  * a runtime opens, before the daemon sees it. `start()` boots a daemon; calling
- * it again boots a second one next to it (see `options.name`).
+ * it again boots a second one next to it (see `options.name`). `patience` is
+ * how long `watch().next()` waits, in milliseconds.
  */
-export const createPi = async ({ prepare = () => {} } = {}) => {
+export const createPi = async ({ prepare = () => {}, patience = 4_000 } = {}) => {
   // Short, since macOS allows a socket path of about 100 bytes.
   const root = await mkdtemp(join(tmpdir(), 'pc-pi-'));
   cleanups.push(() => rm(root, { recursive: true, force: true }));
@@ -220,7 +221,7 @@ export const createPi = async ({ prepare = () => {} } = {}) => {
       });
       cleanups.push(() => daemon.stop());
       await daemon.start();
-      return { ...connect(endpoint), daemon, endpoint, stop: () => daemon.stop() };
+      return { ...connect(endpoint, patience), daemon, endpoint, stop: () => daemon.stop() };
     },
     endpointFor: (name) => (process.platform === 'win32'
       ? `\\\\.\\pipe\\pichamber-test-${createHash('sha1').update(join(root, name)).digest('hex').slice(0, 16)}`
@@ -231,7 +232,7 @@ export const createPi = async ({ prepare = () => {} } = {}) => {
   return pi;
 };
 
-const connect = (endpoint) => {
+const connect = (endpoint, patience) => {
   /** One request on its own connection. Rejects with the daemon's error code. */
   const request = (command, payload = {}) => requestSessionDaemon({ endpoint, credential, command, payload });
   let markers = 0;
@@ -263,7 +264,7 @@ const connect = (endpoint) => {
       const timer = setTimeout(() => {
         checks.delete(check);
         reject(new Error(`No matching ${event} among: ${frames.map((frame) => frame.event).join(', ')}`));
-      }, 4_000);
+      }, patience);
       checks.add(check);
       check();
     });

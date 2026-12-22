@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import { assistantEntry, cleanUpPi, createPi, toolCall, toolResultEntry, userEntry } from './pi-test-kit.js';
+import { subscribeSessionDaemon } from './ipc-client.js';
+import { assistantEntry, cleanUpPi, createPi, credential, toolCall, toolResultEntry, userEntry } from './pi-test-kit.js';
 import { createSessionReplayLog, MAX_REPLAY_BYTES, MAX_REPLAY_EVENTS } from './session-replay.js';
 
 const MIB = 1024 * 1024;
@@ -126,6 +127,41 @@ describe('reconnecting to a daemon', () => {
     expect(opened).toMatchObject({ lifecycle: 'idle', isStreaming: false });
     expect(opened.messages.flatMap((message) => message.parts ?? []).find((part) => part.toolCallId === 'huge'))
       .toMatchObject({ state: 'completed', output: 'final file contents' });
+  });
+
+  // Sequence numbers start over with the daemon, so a cursor only means
+  // something together with the stream epoch it came from.
+  it.each([
+    ['has not come as far', 0],
+    ['already passed', 20],
+  ])('sends the full state for a cursor from before a restart, which the new daemon %s', async (_name, renames) => {
+    const { pi, daemon, sessionId, say, lastSequence } = await start();
+    const events = await daemon.watch();
+    const old = events.frames[0].streamEpoch;
+    expect(old).toMatch(/^[\w-]{16,}$/);
+    for (const delta of ['one', 'two', 'three']) say(delta);
+    expect((await events.next('assistant.message.delta')).streamEpoch).toBe(old);
+    expect((await daemon.request('sessions.open', { sessionId })).streamEpoch).toBe(old);
+    expect(events.snapshot).not.toHaveProperty('resync');
+    const cursor = await lastSequence();
+    // Without its epoch the cursor cannot be checked, so it is refused.
+    await expect(new Promise((resolve, reject) => {
+      subscribeSessionDaemon({ endpoint: daemon.endpoint, credential, fromSequence: cursor, onEvent: resolve, onError: reject });
+    })).rejects.toMatchObject({ code: 'DAEMON_PROTOCOL_MISMATCH' });
+    await daemon.stop();
+
+    const restarted = await pi.start();
+    await restarted.create({ cwd: pi.project });
+    const watching = await restarted.watch();
+    for (let index = 0; index < renames; index += 1) pi.session.emit('session_info_changed', { name: `name ${index}` });
+    await watching.caughtUp();
+    const returning = await (await restarted.watch({ fromSequence: cursor, streamEpoch: old })).caughtUp();
+    const [snapshot] = returning.frames;
+    expect(snapshot).toMatchObject({ event: 'session.snapshot', payload: { resync: true } });
+    expect(snapshot.sequence > cursor).toBe(renames > 0);
+    const { streamEpoch } = await restarted.request('runtime.health');
+    expect(returning.frames.map((frame) => frame.streamEpoch)).toEqual(returning.frames.map(() => streamEpoch));
+    expect(streamEpoch).not.toBe(old);
   });
 
   // Every open device costs one write per event, not one encoding.
