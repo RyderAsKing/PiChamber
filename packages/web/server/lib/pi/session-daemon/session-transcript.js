@@ -30,6 +30,12 @@ export const thinkingFromContent = (content) => redactAttachmentPaths(content
 
 export const assistantError = (message) => ({ code: 'ASSISTANT_ERROR', message: redactAttachmentPaths(message) });
 
+/** Why a reply is not whole: it failed, or somebody stopped it. */
+export const replyError = ({ stopReason, errorMessage }) => {
+  if (stopReason === 'aborted') return { error: { code: 'TURN_STOPPED' } };
+  return errorMessage ? { error: assistantError(errorMessage) } : {};
+};
+
 /**
  * What an extension entry shows: a card (`pichamber.*`) or a displayed custom
  * message. Everything else an extension saves is its own state, which Pi never
@@ -205,7 +211,7 @@ export const createSessionTranscript = ({ activity, tools, toolRenderer, message
           ...(parentId ? { parentId } : {}),
           model: { providerId: message.provider, modelId: message.model },
           ...(isPiThinkingLevel(message.thinkingLevel) ? { thinkingLevel: message.thinkingLevel } : {}),
-          ...(message.errorMessage ? { error: assistantError(message.errorMessage) } : {}),
+          ...replyError(message),
           ...(usage ? { usage } : {}),
         },
         parts,

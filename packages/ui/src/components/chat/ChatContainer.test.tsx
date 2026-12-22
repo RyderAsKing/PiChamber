@@ -46,6 +46,14 @@ describe('a finished turn', () => {
     expect(rows()).toBe('Half an');
   });
 
+  test.each([
+    ['somebody stopped keeps its half answer in view', 'TURN_STOPPED', ['Half an', 'Stopped']],
+    ['Pi quit in says so', 'SESSION_INTERRUPTED', ['Pi quit before this answer was finished.']],
+  ])('that %s', async (_name, code, end) => {
+    await open(turn([says('Half an')], { error: { code } }));
+    expect(said()).toEqual(['Fix it', 'Worked for 47.0s', ...end]);
+  });
+
   test('of many tools shows the newest forty until asked for the rest', async () => {
     await open(turn([...Array.from({ length: 41 }, (_, index) => tool('grep', { input: { pattern: `p${index}` } })), says('Done')]));
     await page.click(activity());

@@ -7,7 +7,8 @@ import {
 interface AssistantError {
   /** Markdown. */
   text: string;
-  variant: 'error' | 'info';
+  /** `plain` is a line of small print, for what the user did on purpose. */
+  variant: 'error' | 'info' | 'plain';
 }
 
 const info = (text: string): AssistantError => ({ text, variant: 'info' });
@@ -51,9 +52,8 @@ export const getAssistantError = (message: Message): AssistantError | undefined 
 
   if (raw?.name === 'SessionRetry') return info(`Retrying after an error:\n\`${detail}\``);
   if (raw?.name === 'SessionCompaction') return describeCompaction(raw.data ?? {});
+  if (raw?.name === 'TURN_STOPPED') return { text: 'Stopped', variant: 'plain' };
+  if (raw?.name === 'SESSION_INTERRUPTED') return error('Pi quit before this answer was finished.');
   if (isLikelyProviderAuthFailure(detail)) return error(PROVIDER_AUTH_FAILURE_MESSAGE);
-  if (detail.toLowerCase() === 'aborted') {
-    return info('The running turn was stopped before the next message could be sent.');
-  }
   return error(`Failed to send message with error:\n\`${detail}\``);
 };

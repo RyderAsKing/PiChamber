@@ -57,6 +57,8 @@ export type PiErrorCode =
   | 'RUNTIME_DISPOSAL_FAILED'
   | 'ARCHIVE_METADATA_INVALID'
   | 'ASSISTANT_ERROR'
+  /** Somebody stopped the turn before the reply was finished. */
+  | 'TURN_STOPPED'
   | 'SANDBOX_UNAVAILABLE'
   | 'INVALID_SANDBOX_SETTING'
   | 'PROJECT_NOT_FOUND';

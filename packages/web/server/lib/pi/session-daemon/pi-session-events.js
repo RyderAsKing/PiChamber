@@ -4,7 +4,7 @@ import { cardEntryAnchor, cardEntryId } from '../extension-card.js';
 import { projectUsage } from '../usage.js';
 import { redactAttachmentPaths, redactAttachmentValues, textFromContent, withoutAttachmentNotes } from './attachments.js';
 import { isDisplayedExtensionEntryType, isRetiredExtensionEntry } from './extension-bridge.js';
-import { assistantError, modelRefOf, thinkingFromContent } from './session-transcript.js';
+import { assistantError, modelRefOf, replyError, thinkingFromContent } from './session-transcript.js';
 import { projectToolResult } from './tool-presentation.js';
 
 const MIN_REPLY_MS = 100;
@@ -76,7 +76,7 @@ export const createPiSessionEvents = ({ stream, activity, residency, refresh, ex
       sessionManager: runtime?.session.sessionManager,
     });
     if (message.role === 'user') return;
-    const { content, errorMessage } = message;
+    const { content } = message;
     const usage = projectUsage(message.usage);
     publish('assistant.message.end', {
       messageId: replyIdOf(target),
@@ -84,7 +84,7 @@ export const createPiSessionEvents = ({ stream, activity, residency, refresh, ex
       thinking: thinkingFromContent(content),
       durationMs: Math.max(MIN_REPLY_MS, Date.now() - (state.reply?.startedAt ?? Date.now())),
       ...(content.some(({ type }) => type === 'toolCall') ? { continuing: true } : {}),
-      ...(errorMessage ? { error: assistantError(errorMessage) } : {}),
+      ...replyError(message),
       ...(usage ? { usage } : {}),
     }, sessionId, directory);
     state.reply = undefined;

@@ -404,6 +404,8 @@ test('a session opened by its link while the app starts does not open the folder
   getPiSessionStore().dispose();
   useProjectsStore.setState({ projects: [APP], activeProjectId: 'app' });
   ui().setCurrentSession('linked');
+  // The chat asks for its session at once, before anything is connected.
+  await showSession('linked');
   await getPiSessionStore().start({ sessionId: 'linked' });
   expect(getPiSessionStore().getState()).toMatchObject({ directory: '/srv/lib', selectedSessionId: 'linked' });
   expect(pi.requests.filter((request) => /^(getSession|selectProject)/.test(request)))

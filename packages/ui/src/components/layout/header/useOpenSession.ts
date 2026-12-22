@@ -1,8 +1,8 @@
 import React from 'react';
 import { useLastRequest } from '@/hooks/useLastRequest';
+import { useProjectInView } from '@/hooks/useProjectForDirectory';
 import type { Session } from '@/lib/chat/types';
 import { normalizePath } from '@/lib/pathNormalization';
-import { useProjectsStore } from '@/stores/useProjectsStore';
 import { useSessionUIStore } from '@/sync/session-ui-store';
 import { useSession } from '@/sync/sync-context';
 
@@ -38,9 +38,9 @@ export const useOpenSession = () => {
   const draftDirectory = useSessionUIStore((state) => state.newSessionDraft?.directoryOverride);
   const sessionId = useSessionUIStore((state) => state.currentSessionId);
   const session = useSteadySession(sessionId);
-  const project = useProjectsStore((state) => state.projects.find(({ id }) => id === state.activeProjectId) ?? null);
 
   const directory = normalizePath(isDraft ? draftDirectory : session?.directory) ?? '';
+  const project = useProjectInView(directory);
   const workingDirectory = directory || normalizePath(project?.path) || '';
   const projectId = project?.id;
   const projectPath = project?.path;

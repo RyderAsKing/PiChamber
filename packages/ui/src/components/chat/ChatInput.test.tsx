@@ -702,7 +702,10 @@ test.each([
 
 test('a file the model cannot read is pointed out, again when the model changes', async () => {
   const model = (name: string, kinds: string[]) => settle(() => useConfigStore.setState({
-    currentModelId: name, modelsMetadata: new Map([[`acme/${name}`, { id: name, name, modalities: { input: kinds } }]]) as never,
+    currentModelId: name,
+    // A model its provider lists has its details put together anew each time they are asked for.
+    providers: [{ id: 'acme', name: 'Acme', models: [{ id: name, name }] }] as never,
+    modelsMetadata: new Map([[`acme/${name}`, { id: name, name, modalities: { input: kinds } }]]) as never,
   }));
   await open();
   await model('Plain', ['text']);

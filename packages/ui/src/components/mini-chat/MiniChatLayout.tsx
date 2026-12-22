@@ -9,15 +9,14 @@ import { Button } from '@/components/ui/button';
 import { ContextGauge, ContextUsageDetails } from '@/components/ui/ContextUsageDisplay';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
 import { useContextUsage } from '@/hooks/useContextUsage';
+import { useProjectInView } from '@/hooks/useProjectForDirectory';
 import { useRuntimeAPIs } from '@/hooks/useRuntimeAPIs';
 import { invokeDesktop, isDesktopShell, usesFramelessElectronChrome } from '@/lib/desktop';
-import { isFilePathWithinDirectory } from '@/lib/path-utils';
 import { normalizePath } from '@/lib/pathNormalization';
 import { getProjectDisplayLabel } from '@/lib/projectDisplayLabel';
 import { cn, formatPathForDisplay } from '@/lib/utils';
 import { useDirectoryStore } from '@/stores/useDirectoryStore';
 import { useGitBranchLabel, useGitStore } from '@/stores/useGitStore';
-import { useProjectsStore } from '@/stores/useProjectsStore';
 import { useSessionUIStore } from '@/sync/session-ui-store';
 import { useSession } from '@/sync/sync-context';
 
@@ -58,12 +57,7 @@ const MiniChatHeader: React.FC<{ mode: 'session' | 'draft' }> = ({ mode }) => {
   const currentDirectory = useDirectoryStore((state) => state.currentDirectory);
   const homeDirectory = useDirectoryStore((state) => state.homeDirectory);
   const directory = normalizePath(session?.directory || draft?.directoryOverride || currentDirectory) ?? '';
-  const project = useProjectsStore((state) => (
-    state.projects
-      .filter((entry) => isFilePathWithinDirectory(directory, entry.path))
-      .sort((left, right) => right.path.length - left.path.length)[0]
-    ?? state.getActiveProject()
-  ));
+  const project = useProjectInView(directory);
   const branch = useGitBranchLabel(directory || null);
   const { git } = useRuntimeAPIs();
   const [pinned, setPinned] = React.useState(false);

@@ -4,7 +4,7 @@ import {
   type PiReducerSessionState,
 } from '@/lib/pi/event-reducer';
 import type { PiBootstrapOptions } from '@/lib/pi/bootstrap';
-import { piClient, type PiRequestError } from '@/lib/pi/client';
+import { piClient, PiRequestError } from '@/lib/pi/client';
 import type { PiSessionDetailResponse, PiSessionEvent, PiSessionNavigateResponse } from '@/lib/pi/protocol';
 import type { PiSessionId } from '@/lib/pi/types';
 import { getRuntimeKey } from '@/lib/runtime-switch';
@@ -87,7 +87,12 @@ export class Transcripts {
     const { known } = options;
     const { runtimeGeneration } = core;
     const isRuntimeCurrent = () => runtimeGeneration === core.runtimeGeneration;
-    const directory = core.directoryOf(sessionId) || core.focusedDirectory();
+    const directory = core.directoryOf(sessionId) || core.state.directory;
+    if (!directory) {
+      // A start under way reads the session itself, once it knows its folder.
+      if (core.state.connection !== 'loading') connection.reportError(new PiRequestError('DAEMON_UNAVAILABLE'));
+      return;
+    }
     const attachedStream = connection.stream;
     if (!options.force && !known && attachedStream && this.isResident(sessionId)) {
       // Opening a resident chat is no evidence that the connection is back; a

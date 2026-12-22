@@ -130,7 +130,7 @@ export const piMessageToRecord = (message: PiProjectedMessage, sessionId: string
     }
   }
   const isCompletedAssistant = message.role === 'assistant' && !message.streaming;
-  const finish = isCompletedAssistant ? (message.error ? 'error' : 'stop') : undefined;
+  const finish = isCompletedAssistant ? (message.error && message.error.code !== 'TURN_STOPPED' ? 'error' : 'stop') : undefined;
   const info: Message = {
     id: message.id,
     sessionID: sessionId,

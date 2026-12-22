@@ -292,6 +292,11 @@ describe('a streamed turn', () => {
     expect([failed.parentId, recovered.parentId]).toEqual([user.messageId, user.messageId]);
     expect(events.all('assistant.message.delta')[0].payload).toMatchObject({ messageId: recovered.messageId, delta: 'Recovered' });
     expect(events.all('session.error')).toEqual([]);
+
+    // Stopping a turn is no failure, whatever its provider called it.
+    session.emit('message_end', { message: { role: 'assistant', content: [text('Recov')], stopReason: 'aborted', errorMessage: 'This operation was aborted' } });
+    await events.caughtUp();
+    expect(events.all('assistant.message.end').map(({ payload }) => payload.error)).toEqual([{ code: 'ASSISTANT_ERROR', message }, { code: 'TURN_STOPPED' }]);
   });
 
   it('follows the session a runtime switches to, not the one it left', async () => {

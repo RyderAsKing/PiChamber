@@ -68,7 +68,8 @@ const Footer: React.FC<Pick<AssistantMessageProps, 'message' | 'isLatest' | 'thi
   const level = (info.variant as string | undefined) || thinkingLevel;
   const logo = useProviderLogo(providerId);
 
-  const text = getAssistantError(info)?.text || messageText(parts);
+  const error = getAssistantError(info);
+  const text = (error?.variant !== 'plain' && error?.text) || messageText(parts);
   const time = info.time?.completed || info.time?.created;
   const timestamp = time ? formatTimestampForDisplay(time, timeFormatPreference) : '';
   const previewUrl = isMobile || isMiniChat || !directory ? undefined : findPreviewUrl(parts);
@@ -185,7 +186,9 @@ export const AssistantMessage = React.memo<AssistantMessageProps>(({
                 <AssistantTextPart part={part} messageId={info.id} isStreaming={isStreaming} />
               </div>
             ))}
-            {error ? (
+            {error?.variant === 'plain' ? (
+              <p className="typography-meta text-muted-foreground">{error.text}</p>
+            ) : error ? (
               <div
                 className={cn(
                   'mt-3 flex max-w-full items-center gap-2 break-words rounded-lg border p-3',
