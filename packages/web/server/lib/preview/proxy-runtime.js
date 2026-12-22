@@ -7,7 +7,7 @@ const CLIENT_TOKEN_QUERY_PARAM = 'oc_client_token';
 const URL_AUTH_TOKEN_QUERY_PARAM = 'oc_url_token';
 const PREVIEW_PASSTHROUGH_REQUEST_HEADERS = ['x-inertia', 'x-inertia-version'];
 const PREVIEW_PASSTHROUGH_RESPONSE_HEADERS = ['x-inertia', 'x-inertia-location'];
-export const PREVIEW_TARGET_ERROR_HEADER = 'x-pichamber-preview-target-error';
+const PREVIEW_TARGET_ERROR_HEADER = 'x-pichamber-preview-target-error';
 
 const LOOPBACK_HOSTS = new Set([
   'localhost',
@@ -19,17 +19,6 @@ const LOOPBACK_HOSTS = new Set([
 
 const PREVIEW_BRIDGE_SCRIPT_ID = 'pichamber-preview-bridge';
 
-const parsePreviewResourcePath = (url) => {
-  try {
-    const parsed = new URL(String(url || ''), 'http://localhost');
-    const match = parsed.pathname.match(/^\/api\/preview\/proxy\/[a-f0-9]{16,64}(\/.*)?$/i);
-    const path = match ? (match[1] || '/') : parsed.pathname;
-    return path + parsed.search;
-  } catch {
-    return String(url || '');
-  }
-};
-
 const readHeader = (headers, name) => {
   if (!headers || typeof headers !== 'object') return undefined;
   const direct = headers[name];
@@ -39,7 +28,7 @@ const readHeader = (headers, name) => {
   return key ? headers[key] : undefined;
 };
 
-export const applyPreviewPassthroughRequestHeaders = (req, proxyReq) => {
+const applyPreviewPassthroughRequestHeaders = (req, proxyReq) => {
   for (const headerName of PREVIEW_PASSTHROUGH_REQUEST_HEADERS) {
     const value = readHeader(req?.headers, headerName);
     if (value !== undefined) {
@@ -58,7 +47,7 @@ const PREVIEW_PROXY_QUERY_PARAMS = [TOKEN_QUERY_PARAM, CLIENT_TOKEN_QUERY_PARAM,
 // any other site keep their headers so the target can still refuse them. A
 // PiChamber referer outside this target's proxy path is dropped rather than
 // forwarded, so the target never sees PiChamber URLs or preview tokens.
-export const rewritePreviewRequestOriginHeaders = ({ headers, proxyReq, targetOrigin, proxyBasePath, ownOrigin, ownReferer }) => {
+const rewritePreviewRequestOriginHeaders = ({ headers, proxyReq, targetOrigin, proxyBasePath, ownOrigin, ownReferer }) => {
   if (!proxyReq || !targetOrigin) return;
   if (ownOrigin) {
     proxyReq.setHeader('origin', targetOrigin);
@@ -90,7 +79,7 @@ export const rewritePreviewRequestOriginHeaders = ({ headers, proxyReq, targetOr
   }
 };
 
-export const applyPreviewPassthroughResponseHeaders = (proxyRes, res) => {
+const applyPreviewPassthroughResponseHeaders = (proxyRes, res) => {
   if (!res || res.headersSent || typeof res.setHeader !== 'function') return;
   for (const headerName of PREVIEW_PASSTHROUGH_RESPONSE_HEADERS) {
     const value = readHeader(proxyRes?.headers, headerName);
@@ -98,145 +87,6 @@ export const applyPreviewPassthroughResponseHeaders = (proxyRes, res) => {
       res.setHeader(headerName, value);
     }
   }
-};
-
-const previewResourceNoiseRuleSets = [
-  {
-    name: 'vite',
-    suppress: ({ lower, path, tag }) => path === '/@vite/client'
-      || path === '/@react-refresh'
-      || path.startsWith('/@id/__x00__vite/')
-      || lower.includes('/node_modules/.vite/')
-      || lower.includes('/vite/dist/client/')
-      || (tag === 'script' && lower.includes('/@id/')),
-  },
-  {
-    name: 'astro',
-    suppress: ({ lower, path, tag }) => path.startsWith('/@id/astro:')
-      || lower.includes('/astro/dist/runtime/client/dev-toolbar/')
-      || (tag === 'script' && lower.includes('.astro?') && lower.includes('type=script'))
-      || (tag === 'script' && (
-        lower.endsWith('.css')
-        || lower.includes('.css?')
-        || lower.includes('type=style')
-        || lower.includes('lang.css')
-      )),
-  },
-  {
-    name: 'next',
-    suppress: ({ lower, path, tag }) => tag === 'script' && (
-      path === '/_next/webpack-hmr'
-      || lower.includes('/_next/static/webpack/')
-      || lower.includes('/_next/static/chunks/webpack')
-      || lower.includes('/_next/static/chunks/react-refresh')
-      || lower.includes('/_next/static/development/')
-    ),
-  },
-  {
-    name: 'sveltekit',
-    suppress: ({ lower, tag }) => tag === 'script' && (
-      lower.includes('/@id/__x00__virtual:')
-      || lower.includes('/@id/virtual:')
-      || lower.includes('/.svelte-kit/generated/')
-      || lower.includes('/node_modules/.vite/deps/')
-    ),
-  },
-  {
-    name: 'remix',
-    suppress: ({ lower, tag }) => tag === 'script' && (
-      lower.includes('/@remix-run/dev/')
-      || lower.includes('/__manifest')
-      || lower.includes('/__hmr')
-    ),
-  },
-  {
-    name: 'nuxt',
-    suppress: ({ lower, tag }) => tag === 'script' && (
-      lower.includes('/_nuxt/@vite/client')
-      || lower.includes('/_nuxt/@id/')
-      || lower.includes('/_nuxt/node_modules/.vite/')
-      || lower.includes('/__nuxt_error')
-      || lower.includes('/__nuxt_vite_node__')
-    ),
-  },
-  {
-    name: 'webpack',
-    suppress: ({ lower, path, tag }) => tag === 'script' && (
-      path === '/sockjs-node/info'
-      || lower.includes('/webpack-dev-server/')
-      || lower.includes('/webpack/hot/')
-      || lower.includes('/__webpack_hmr')
-      || lower.includes('/ws') && lower.includes('webpack')
-    ),
-  },
-];
-
-export const classifyPreviewResourceError = ({ tagName, url }) => {
-  const tag = typeof tagName === 'string' ? tagName.toLowerCase() : '';
-  if (tag !== 'script' && tag !== 'link') return 'report';
-
-  const pathAndSearch = parsePreviewResourcePath(url);
-  const lower = pathAndSearch.toLowerCase();
-  const path = pathAndSearch.split('?', 1)[0] || '';
-  const context = { tag, path, pathAndSearch, lower };
-
-  if (previewResourceNoiseRuleSets.some((ruleSet) => ruleSet.suppress(context))) return 'suppress';
-
-  return 'report';
-};
-
-export const classifyPreviewNavigation = ({ url, currentUrl, targetOrigin }) => {
-  let parsed;
-  try {
-    parsed = new URL(String(url || ''), currentUrl || 'http://localhost/');
-  } catch {
-    return { action: 'allow', url: String(url || '') };
-  }
-
-  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
-    return { action: 'allow', url: parsed.toString() };
-  }
-
-  let current;
-  try {
-    current = new URL(currentUrl || 'http://localhost/');
-  } catch {
-    current = null;
-  }
-
-  if (current
-    && parsed.origin === current.origin
-    && parsed.pathname === current.pathname
-    && parsed.search === current.search
-    && parsed.hash
-  ) {
-    return { action: 'allow', url: parsed.toString() };
-  }
-
-  const path = parsed.pathname || '/';
-  const proxyMatch = current?.pathname?.match(/^(\/api\/preview\/proxy\/[a-f0-9]{16,64})(?:\/|$)/i);
-  if (parsed.origin === current?.origin && path.startsWith('/api/preview/proxy/')) {
-    return { action: 'allow', url: parsed.toString() };
-  }
-
-  if (proxyMatch && parsed.origin === current?.origin && path.startsWith('/') && !path.startsWith(proxyMatch[1])) {
-    try {
-      if (targetOrigin) {
-        const upstreamUrl = new URL(`${parsed.pathname}${parsed.search}${parsed.hash}`, targetOrigin);
-        return { action: 'proxy', url: upstreamUrl.toString() };
-      }
-    } catch {
-      // fall through to the default policy
-    }
-  }
-
-  const host = parsed.hostname;
-  const isLoopback = host === 'localhost' || host === '127.0.0.1' || host === '0.0.0.0' || host === '::1' || host === '[::1]';
-  if (isLoopback || (parsed.origin === current?.origin && path.startsWith('/'))) {
-    return { action: 'proxy', url: parsed.toString() };
-  }
-
-  return { action: 'external', url: parsed.toString() };
 };
 
 const PREVIEW_BRIDGE_SCRIPT = String.raw`(() => {
@@ -995,7 +845,7 @@ const buildCookie = ({
 // resolves to a private IP (DNS rebinding) is not caught and would need
 // resolve-time IP pinning. Loopback for local preview goes through the non-external
 // path (allowExternal=false), which is unaffected.
-export const normalizeProxyTargetUrl = (rawUrl, { allowExternal = false } = {}) => {
+const normalizeProxyTargetUrl = (rawUrl, { allowExternal = false } = {}) => {
   let url;
   try {
     url = new URL(rawUrl);
@@ -1052,7 +902,7 @@ const appendProxyAuthToProxyUrl = (value, { previewToken = '', urlAuthToken = ''
 
 const normalizeLoopbackUrl = (rawUrl) => normalizeProxyTargetUrl(rawUrl, { allowExternal: false });
 
-export const rewritePreviewBody = ({ bodyText, proxyBasePath, targetOrigin, kind, previewToken = '', urlAuthToken = '' }) => {
+const rewritePreviewBody = ({ bodyText, proxyBasePath, targetOrigin, kind, previewToken = '', urlAuthToken = '' }) => {
   if (typeof bodyText !== 'string' || bodyText.length === 0) {
     return bodyText;
   }
@@ -1147,7 +997,7 @@ export const rewritePreviewBody = ({ bodyText, proxyBasePath, targetOrigin, kind
 // per-response nonce, while keeping the dev server's own script restrictions.
 // frame-ancestors is dropped (it blocks embedding) and require-trusted-types-for
 // is dropped (it can block the bridge's DOM use); everything else is preserved.
-export const rewritePreviewCspHeader = (cspValue, nonce) => {
+const rewritePreviewCspHeader = (cspValue, nonce) => {
   if (typeof cspValue !== 'string' || cspValue.length === 0) return cspValue;
   const nonceSource = nonce ? `'nonce-${nonce}'` : '';
   const directives = cspValue
@@ -1181,7 +1031,7 @@ export const rewritePreviewCspHeader = (cspValue, nonce) => {
   return rebuilt.length > 0 ? rebuilt.join('; ') : null;
 };
 
-export const rewritePreviewRedirectLocation = ({ location, proxyBasePath, targetOrigin, previewToken = '', urlAuthToken = '' }) => {
+const rewritePreviewRedirectLocation = ({ location, proxyBasePath, targetOrigin, previewToken = '', urlAuthToken = '' }) => {
   if (typeof location !== 'string' || !location) return location;
   const prefix = proxyBasePath.endsWith('/') ? proxyBasePath.slice(0, -1) : proxyBasePath;
   const target = targetOrigin ? new URL(targetOrigin) : null;
@@ -1408,6 +1258,11 @@ export const createPreviewProxyRuntime = ({
       });
     };
 
+    // Keep local dev servers from receiving PiChamber credentials.
+    const removePiChamberCredentials = (proxyReq) => {
+      for (const name of ['cookie', 'authorization', 'x-pichamber-ui-session']) proxyReq.removeHeader(name);
+    };
+
     const injectPreviewBridge = (bodyText, targetOrigin, bridgeNonce) => {
       if (typeof bodyText !== 'string' || bodyText.includes(PREVIEW_BRIDGE_SCRIPT_ID)) {
         return bodyText;
@@ -1536,14 +1391,12 @@ export const createPreviewProxyRuntime = ({
         proxyReq: (proxyReq, req) => {
           applyPreviewPassthroughRequestHeaders(req, proxyReq);
           applyOwnHeaderRewrite(proxyReq, req);
-          // Keep local dev servers from receiving PiChamber credentials.
-          proxyReq.removeHeader('cookie');
-          proxyReq.removeHeader('authorization');
-          proxyReq.removeHeader('x-pichamber-ui-session');
+          removePiChamberCredentials(proxyReq);
           proxyReq.setHeader('accept-encoding', 'identity');
         },
         proxyReqWs: (proxyReq, req) => {
           applyOwnHeaderRewrite(proxyReq, req);
+          removePiChamberCredentials(proxyReq);
         },
         proxyRes: responseInterceptor(applyingHeaderEdits(async (responseBuffer, proxyRes, req, res) => {
           // This header is reserved for failures produced before proxying. Do
