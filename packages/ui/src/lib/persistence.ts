@@ -153,11 +153,7 @@ const runSettingsSync = async (mode: 'load' | 'refresh'): Promise<void> => {
       .filter((key) => settings[key] === undefined)
       .map((key) => [key, local[key]]));
     const document = { ...withDefaultSettings(settings), ...adopted };
-    if (mode === 'refresh') {
-      // Which folder is open is this client's own once it has booted, so a
-      // refresh never takes the folder another client last opened.
-      delete document.activeProjectId;
-    } else {
+    if (mode === 'load') {
       try {
         persistToLocalStorage(settings);
       } catch (error) {

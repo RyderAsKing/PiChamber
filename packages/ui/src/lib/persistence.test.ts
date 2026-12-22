@@ -560,7 +560,7 @@ describe('reading again later', () => {
     expect([host.gets, ui().sidebarViewMode]).toEqual([1, 'timeline']);
   });
 
-  test('takes the folder list, but not which folder another client has open', async () => {
+  test('takes the folder list, but does not start in the folder another client has open', async () => {
     const heard: Doc[] = [];
     const listen = (event: Event) => heard.push((event as CustomEvent<Doc>).detail);
     window.addEventListener('pichamber:settings-synced', listen);
@@ -570,7 +570,7 @@ describe('reading again later', () => {
     await refresh();
     window.removeEventListener('pichamber:settings-synced', listen);
     const listed = (path: string) => [{ id: createProjectIdFromPath(path)!, path }];
-    expect(heard.map(({ projects, activeProjectId }) => [projects, activeProjectId])).toEqual([[listed('/work/a'), 'a'], [listed('/work/b'), undefined]]);
+    expect(heard.map(({ projects, activeProjectId }) => [projects, activeProjectId])).toEqual([[listed('/work/a'), 'a'], [listed('/work/b'), 'b']]);
     expect(localStorage.getItem('activeProjectId')).toBe('a');
   });
 

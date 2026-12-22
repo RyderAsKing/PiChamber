@@ -110,6 +110,14 @@ const persistProjects = (projects: ProjectEntry[], activeProjectId: string | nul
 };
 
 const initialProjects = readPersistedProjects();
+
+/**
+ * Whether the open folder is this client's own: picked here, or taken from the
+ * server at startup. The document also names the folder last opened by any
+ * client, and comes with every save, so it must not move this one again.
+ */
+let hasOwnFolder = false;
+
 const persistedActiveProjectId = readCached('activeProjectId')?.trim();
 
 const requestIcon = async (
@@ -174,6 +182,7 @@ export const useProjectsStore = create<ProjectsStore>()(
     setActiveProject: (id) => {
       const { projects, activeProjectId } = get();
       const target = projects.find((project) => project.id === id);
+      if (target) hasOwnFolder = true;
       if (!target || activeProjectId === id) return;
 
       const nextProjects = projects.map((project) => (project === target ? { ...project, lastOpenedAt: Date.now() } : project));
@@ -184,9 +193,9 @@ export const useProjectsStore = create<ProjectsStore>()(
 
     setActiveProjectIdOnly: (id: string) => {
       const { projects, activeProjectId } = get();
-      if (activeProjectId === id || !projects.some((project) => project.id === id)) {
-        return;
-      }
+      if (!projects.some((project) => project.id === id)) return;
+      hasOwnFolder = true;
+      if (activeProjectId === id) return;
 
       // Session/worktree navigation changes only the active pointer. Keeping
       // the project list reference stable prevents every project-wide sidebar,
@@ -244,19 +253,16 @@ export const useProjectsStore = create<ProjectsStore>()(
       // storage while being unusable by a Linux/WSL daemon. The authenticated
       // settings snapshot for the new runtime is the authority and will
       // repopulate this store.
+      hasOwnFolder = false;
       set({ projects: [], activeProjectId: null });
     },
 
     synchronizeFromSettings: (settings: DesktopSettings) => {
       const incomingProjects = readProjectEntries(settings.projects, normalizeProjectPath);
       const current = get();
-      // A document without the pointer (a post-boot settings refresh) keeps
-      // this client's open folder while it still exists.
-      const incomingActive = settings.activeProjectId === undefined
-        ? (incomingProjects.some((project) => project.id === current.activeProjectId) ? current.activeProjectId : null)
-        : typeof settings.activeProjectId === 'string' && settings.activeProjectId.trim()
-          ? settings.activeProjectId.trim()
-          : null;
+      const isStillOwn = (hasOwnFolder || settings.activeProjectId === undefined) && incomingProjects.some((project) => project.id === current.activeProjectId);
+      const incomingActive = isStillOwn ? current.activeProjectId : settings.activeProjectId?.trim() || null;
+      hasOwnFolder = incomingActive !== null;
 
       const projectsChanged = JSON.stringify(current.projects) !== JSON.stringify(incomingProjects);
       const activeChanged = current.activeProjectId !== incomingActive;
@@ -265,9 +271,8 @@ export const useProjectsStore = create<ProjectsStore>()(
       set({ projects: incomingProjects, activeProjectId: incomingActive });
       cacheProjects(incomingProjects, incomingActive);
 
-      // A pointer-less refresh that kept the open folder must not move the
-      // current directory back to the folder root.
-      if (incomingActive && (activeChanged || settings.activeProjectId !== undefined)) {
+      // Keeping the open folder must not move the current directory back to its root.
+      if (incomingActive && !isStillOwn) {
         const activeProject = incomingProjects.find((project) => project.id === incomingActive);
         if (activeProject) useDirectoryStore.getState().setDirectory(activeProject.path);
       }

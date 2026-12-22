@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test"
 import type { ProjectEntry } from "@/lib/api/types"
 import type { DesktopSettings } from "@/lib/desktop"
 import { createProjectIdFromPath } from "@/lib/projectId"
+import { useDirectoryStore } from "./useDirectoryStore"
 import { useProjectsStore } from "./useProjectsStore"
 
 // Settings snapshots are sanitized on the way in, which derives ids from paths.
@@ -99,6 +100,33 @@ describe("useProjectsStore settings synchronization", () => {
     useProjectsStore.getState().synchronizeFromSettings({ projects: [added, first, second] } as DesktopSettings)
 
     expect(useProjectsStore.getState().activeProjectId).toBe(second.id)
+  })
+
+  test("takes the folder another client opened last only at startup, and only until one is picked here", () => {
+    const [first, second, third] = [entry("/repo-a", "Repo A"), entry("/repo-b", "Repo B"), entry("/repo-c", "Repo C")]
+    const store = useProjectsStore.getState()
+    const open = () => useProjectsStore.getState().activeProjectId
+    // Any save answers with the whole document, which names that folder too.
+    const answer = (active: ProjectEntry, projects = [first, second, third]) =>
+      store.synchronizeFromSettings({ projects, activeProjectId: active.id } as DesktopSettings)
+
+    store.resetForRuntimeSwitch()
+    answer(first)
+    expect(open()).toBe(first.id)
+    useDirectoryStore.getState().setDirectory("/repo-a/worktree")
+    answer(second, [first, second])
+    expect([open(), useDirectoryStore.getState().currentDirectory]).toEqual([first.id, "/repo-a/worktree"])
+    answer(second, [second])
+    expect(open()).toBe(second.id)
+
+    for (const pick of [store.setActiveProject, store.setActiveProjectIdOnly]) {
+      store.resetForRuntimeSwitch()
+      useProjectsStore.setState({ projects: [first, second], activeProjectId: first.id })
+      // The folder already shown counts as picked as well.
+      pick(first.id)
+      answer(third)
+      expect(open()).toBe(first.id)
+    }
   })
 
   test("clears the open folder when a refresh shows it was closed elsewhere", () => {
