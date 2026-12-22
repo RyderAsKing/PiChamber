@@ -25,7 +25,7 @@ const reconnect = async (options: Partial<PiReconnectOptions> = {}, live: Health
     fetchHealth: async () => live,
     createStream: (_handlers, streamOptions) => {
       attached.push(streamOptions);
-      return { dispose: () => undefined, reconnect: () => undefined, eventsUrl: '' };
+      return { dispose: () => undefined };
     },
   });
   return result;

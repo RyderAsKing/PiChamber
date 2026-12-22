@@ -75,12 +75,10 @@ const runtimeFetch = async (path: string, init: RequestInit & { query?: Record<s
   return new Response(null, { status: answer });
 };
 
-/** EventSource and WebSocket: the client sets the `on…` handlers. */
-class FakeSocket {
+class FakeEventSource {
   onopen?: () => void;
   onmessage?: (event: { data: string }) => void;
   onerror?: () => void;
-  onclose?: (event: { code: number }) => void;
   private listeners = new Map<string, () => void>();
   private connection: Connection;
 
@@ -91,7 +89,7 @@ class FakeSocket {
       open: () => this.onopen?.(),
       write: (data) => this.onmessage?.({ data }),
       heartbeat: () => this.listeners.get('heartbeat')?.(),
-      drop: () => (url.startsWith('ws') ? this.onclose?.({ code: 1006 }) : this.onerror?.()),
+      drop: () => this.onerror?.(),
     };
     server.connections.push(this.connection);
     if (nextAnswer() === 'stream') queueMicrotask(this.connection.open);
@@ -104,15 +102,14 @@ class FakeSocket {
 
 let runtimeKey = 'runtime-a';
 let native = false;
-const urlOf = (scheme: string) => (path: string, query: Record<string, string>) => `${scheme}://runtime${path}?${new URLSearchParams(query)}`;
+const urlOf = (path: string, query: Record<string, string>) => `http://runtime${path}?${new URLSearchParams(query)}`;
 
 mock.module('@/lib/runtime-fetch', () => ({ runtimeFetch }));
 mock.module('@/lib/runtime-auth', () => ({
   refreshRuntimeUrlAuthToken: () => (server.mintsTokens ? Promise.resolve('token') : new Promise(() => undefined)),
 }));
 mock.module('@/lib/runtime-switch', () => ({ getRuntimeKey: () => runtimeKey }));
-mock.module('@/lib/runtime-url', () => ({ getRuntimeUrlResolver: () => ({ websocket: urlOf('ws'), sse: urlOf('http') }) }));
-mock.module('@/lib/relay/runtime-socket', () => ({ openRuntimeWebSocket: (url: string) => new FakeSocket(url) }));
+mock.module('@/lib/runtime-url', () => ({ getRuntimeUrlResolver: () => ({ sse: urlOf }) }));
 mock.module('@/lib/relay/runtime-tunnel', () => ({ isRelayModeActive: () => false }));
 mock.module('@/lib/platform', () => ({ isCapacitorApp: () => native }));
 
@@ -132,26 +129,15 @@ const watch = async (options: Options = {}) => {
     onDisconnect: (reason) => seen.disconnects.push(reason),
     onReconnect: () => { seen.healthy += 1; },
     onAuthRequired: () => { seen.authRequired += 1; },
-  }, { sessionId: 's1', fromSequence: 7, streamEpoch: 'epoch-a', reconnectDelayMs: 0, ...options });
+  }, { fromSequence: 7, streamEpoch: 'epoch-a', ...options });
   await settle();
   const send = async (...frames: string[]) => { frames.forEach((frame) => last().write(frame)); await settle(); };
-  /** Drop the stream on purpose and wait for the next one. */
-  const resubscribe = async () => { stream.reconnect(); await clock.advance(1_000); };
+  /** Drop the stream and wait for the next one. */
+  const resubscribe = async () => { last().drop(); await clock.advance(1_000); };
   return { stream, seen, send, resubscribe };
 };
 
-const kinds = {
-  'a fetched stream': {},
-  'a native EventSource': { native: true },
-  'a WebSocket': { transport: 'ws' },
-} as const;
-
-/** Options for one kind of connection; switches the app to native if needed. */
-const kindOptions = (kind: keyof typeof kinds): Options => {
-  const chosen: { native?: boolean; transport?: 'ws' } = kinds[kind];
-  native = chosen.native === true;
-  return chosen.transport ? { transport: chosen.transport } : {};
-};
+const kinds = [['a fetched stream', false], ['a native EventSource', true]] as const;
 
 let clock: FakeClock;
 const globals = globalThis as Record<string, unknown>;
@@ -165,7 +151,7 @@ beforeEach(() => {
   native = false;
   globals.window = new EventTarget();
   globals.document = Object.assign(new EventTarget(), { visibilityState: 'visible' });
-  globals.EventSource = FakeSocket;
+  globals.EventSource = FakeEventSource;
   Math.random = () => 0;
   clock = new FakeClock();
   clock.install();
@@ -179,15 +165,16 @@ afterEach(() => {
 });
 
 describe('a stream', () => {
-  for (const kind of Object.keys(kinds) as Array<keyof typeof kinds>) {
+  for (const [kind, isNative] of kinds) {
     test(`over ${kind} joins at the owner's cursor and resumes after the last event it got`, async () => {
-      const { stream, seen, send } = await watch(kindOptions(kind));
-      expect(last().query).toEqual({ capabilities: 'events.streamEpoch', sessionId: 's1', fromSequence: '7', streamEpoch: 'epoch-a' });
+      native = isNative;
+      const { stream, seen, send } = await watch();
+      expect(last().query).toEqual({ capabilities: 'events.streamEpoch', fromSequence: '7', streamEpoch: 'epoch-a' });
       await send(event(8), 'not json', event(9, { name: 'unknown' }));
       expect(seen.events).toEqual([8]);
 
-      stream.reconnect();
-      await clock.advance(0);
+      // It goes silent, so the client gives up on it.
+      await clock.advance(30_250);
       expect(server.connections.map((connection) => connection.closed)).toEqual([true, false]);
       expect(last().query.fromSequence).toBe('8');
       // What the closed stream still had in the pipe comes again on the new one.
@@ -204,22 +191,13 @@ describe('a stream', () => {
   }
 
   test('asks for no replay before any epoch is known, and takes the first one it sees', async () => {
-    const { seen, send, resubscribe } = await watch({ sessionId: undefined, fromSequence: undefined, streamEpoch: undefined });
+    const { seen, send, resubscribe } = await watch({ fromSequence: undefined, streamEpoch: undefined });
     expect(last().query).toEqual({ capabilities: 'events.streamEpoch' });
     await send(event(3, { streamEpoch: 'epoch-a' }));
     expect(seen).toMatchObject({ events: [3], epochs: ['epoch-a'] });
     expect(server.probes).toBe(0);
     await resubscribe();
     expect(last().query).toMatchObject({ fromSequence: '3', streamEpoch: 'epoch-a' });
-  });
-
-  test('ends with the owner\'s signal', async () => {
-    const owner = new AbortController();
-    await watch({ signal: owner.signal });
-    owner.abort();
-    expect(last().closed).toBe(true);
-    await clock.advance(60_000);
-    expect(server.connections).toHaveLength(1);
   });
 
   test('delivers nothing and stays down once the app has moved to another server', async () => {
@@ -233,16 +211,16 @@ describe('a stream', () => {
 });
 
 describe('a stream that breaks', () => {
-  for (const [kind, situation, answer, wait, reason] of [
-    ['a fetched stream', 'the server is failing', 503, 0, 'sse-status-503'],
-    ['a fetched stream', 'the network is down', 'unreachable', 0, 'sse-error:Failed to fetch'],
-    ['a fetched stream', 'the server never answers', 'hang', 10_000, 'sse-setup-timeout'],
-    ['a native EventSource', 'it never opens', 'hang', 10_000, 'sse-setup-timeout'],
-    ['a WebSocket', 'it never opens', 'hang', 2_000, 'ws-ready-timeout'],
+  for (const [isNative, situation, answer, wait, reason] of [
+    [false, 'the server is failing', 503, 0, 'sse-status-503'],
+    [false, 'the network is down', 'unreachable', 0, 'sse-error:Failed to fetch'],
+    [false, 'the server never answers', 'hang', 10_000, 'sse-setup-timeout'],
+    [true, 'it never opens', 'hang', 10_000, 'sse-setup-timeout'],
   ] as const) {
-    test(`is tried again, not taken for a lost login, when ${situation} (${kind})`, async () => {
+    test(`is tried again, not taken for a lost login, when ${situation}`, async () => {
       server.answers = [answer, 'stream'];
-      const { seen, send } = await watch({ ...kindOptions(kind), reconnectDelayMs: undefined });
+      native = isNative;
+      const { seen, send } = await watch();
       await clock.advance(wait);
       expect(seen.disconnects).toEqual([reason]);
       // An answer after the deadline belongs to a given-up attempt.
@@ -254,19 +232,19 @@ describe('a stream that breaks', () => {
     });
   }
 
-  for (const [kind, reason] of [
-    ['a fetched stream', 'sse-eof'], ['a native EventSource', 'sse-error'], ['a WebSocket', 'ws-close-1006'],
+  for (const [kind, isNative, reason] of [
+    ['a fetched stream', false, 'sse-eof'], ['a native EventSource', true, 'sse-error'],
   ] as const) {
     test(`is opened again when ${kind} drops or goes silent`, async () => {
-      const { seen, send } = await watch(kindOptions(kind));
+      native = isNative;
+      const { seen, send } = await watch();
       last().drop();
-      await clock.advance(0);
+      await clock.advance(250);
       expect(server.connections).toHaveLength(2);
       await send(event(8));
       await clock.advance(20_000);
-      // A heartbeat counts as life; a WebSocket has only its events.
+      // A heartbeat counts as life.
       last().heartbeat();
-      if (kind === 'a WebSocket') await send(event(9));
       await clock.advance(20_000);
       expect(seen.disconnects).toEqual([reason]);
       await clock.advance(10_000);
@@ -276,27 +254,24 @@ describe('a stream that breaks', () => {
   }
 
   test('is opened again when it opens and then never says anything', async () => {
-    const { seen } = await watch(kindOptions('a fetched stream'));
+    const { seen } = await watch();
     await clock.advance(29_000);
     expect(seen.disconnects).toEqual([]);
     await clock.advance(1_000);
     expect(seen.disconnects).toEqual(['heartbeat-timeout']);
   });
 
-  for (const [kind, reason] of [
-    ['a native EventSource', 'sse-auth-token-unavailable'], ['a WebSocket', 'ws-auth-token-unavailable'],
-  ] as const) {
-    test(`is tried again when no token for ${kind} comes back`, async () => {
-      server.mintsTokens = false;
-      const { seen } = await watch(kindOptions(kind));
-      await clock.advance(5_000);
-      expect(seen.disconnects).toEqual([reason]);
-      expect(server.connections).toHaveLength(0);
-      server.mintsTokens = true;
-      await clock.advance(5_500);
-      expect(server.connections).toHaveLength(1);
-    });
-  }
+  test('is tried again when no token for a native EventSource comes back', async () => {
+    server.mintsTokens = false;
+    native = true;
+    const { seen } = await watch();
+    await clock.advance(5_000);
+    expect(seen.disconnects).toEqual(['sse-auth-token-unavailable']);
+    expect(server.connections).toHaveLength(0);
+    server.mintsTokens = true;
+    await clock.advance(5_500);
+    expect(server.connections).toHaveLength(1);
+  });
 
   for (const [situation, isNative, status, reason] of [
     ['the stream answers 401', false, 401, 'sse-auth-401'],
@@ -308,21 +283,17 @@ describe('a stream that breaks', () => {
       native = isNative;
       server.healthStatus = status;
       server.answers = [isNative ? 'hang' : status];
-      const { stream, seen } = await watch();
+      const { seen } = await watch();
       if (isNative) last().drop();
       await clock.advance(120_000);
       expect(seen).toMatchObject({ disconnects: [reason], authRequired: 1 });
-      const attempts = server.connections.length;
-      server.answers = ['stream'];
-      stream.reconnect();
-      await clock.advance(0);
-      expect(server.connections).toHaveLength(attempts + 1);
+      expect(server.requests).toHaveLength(1);
     });
   }
 
   test('waits longer after each failure, and starts over only after 30 healthy seconds', async () => {
     server.answers = [503];
-    await watch({ reconnectDelayMs: undefined });
+    await watch();
     await clock.advance(17_750);
     const waits = () => server.requests.slice(1).map((at, index) => at - server.requests[index]);
     expect(waits()).toEqual([250, 500, 1_000, 2_000, 4_000, 5_000, 5_000]);
@@ -350,7 +321,7 @@ describe('a stream that breaks', () => {
       const wake = async () => { (globals[target] as EventTarget).dispatchEvent(new Event(type)); await settle(); };
       server.answers = [503];
       page.visibilityState = 'hidden';
-      const { stream } = await watch({ reconnectDelayMs: undefined });
+      const { stream } = await watch();
       await clock.advance(300_000);
       expect(server.requests.at(-1)! - server.requests.at(-2)!).toBe(60_000);
 
@@ -379,7 +350,7 @@ describe('a stream that breaks', () => {
     const resume = () => (globals.window as EventTarget).dispatchEvent(new Event('pichamber:system-resume'));
     resume();
     resume();
-    await clock.advance(0);
+    await settle();
     expect(server.connections.map((connection) => connection.closed)).toEqual([true, false]);
     expect(last().query.fromSequence).toBe('8');
     expect(seen.disconnects).toEqual([]);
@@ -423,7 +394,7 @@ describe('a daemon that restarts', () => {
       const { seen, send } = await watch();
       server.healthStatus = status;
       await send(restarted(2));
-      await clock.advance(0);
+      await clock.advance(250);
       expect(seen).toMatchObject({ events: [], epochs: [], disconnects: [reason], authRequired });
       expect(server.connections).toHaveLength(attempts);
     });
@@ -438,7 +409,7 @@ describe('a daemon that restarts', () => {
     await resubscribe();
     expect(seen.epochs).toEqual(['epoch-b']);
     // The old cursor means nothing to the new daemon.
-    expect(last().query).toEqual({ capabilities: 'events.streamEpoch', sessionId: 's1', streamEpoch: 'epoch-b' });
+    expect(last().query).toEqual({ capabilities: 'events.streamEpoch', streamEpoch: 'epoch-b' });
   });
 
   for (const [situation, status] of [['the same daemon', 200], ['a daemon that cannot be checked', 503]] as const) {
