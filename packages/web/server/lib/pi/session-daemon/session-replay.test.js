@@ -54,7 +54,7 @@ describe('the replay log', () => {
     expect(logOf([]).canReplay(0, 0)).toBe(false);
     const log = logOf([[1], [2]]);
     for (const cursor of [99, -1, 1.5, undefined]) expect(log.canReplay(cursor, 2)).toBe(false);
-    expect(log.canReplay(2, 2)).toBe(true);
+    for (const cursor of [0, 2]) expect(log.canReplay(cursor, 2)).toBe(true);
     expect(after(log, 2)).toEqual([]);
   });
 

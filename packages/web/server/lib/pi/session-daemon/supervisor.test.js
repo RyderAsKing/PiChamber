@@ -44,7 +44,7 @@ const createMachine = async () => {
     await mkdir(directory, { recursive: true });
     await writeFile(join(directory, name), content);
   };
-  return { cwd, supervise, writeSession };
+  return { cwd, dataDir, supervise, writeSession };
 };
 
 /** A server that has exited since: its pid names no process. */
@@ -270,7 +270,7 @@ describe('what an earlier server left behind', () => {
 
 describe('server profiles', () => {
   it('have their own files and endpoint', async () => {
-    const { supervise } = await createMachine();
+    const { dataDir, supervise } = await createMachine();
     const all = [
       supervise({ port: 3000 }),
       supervise({ port: 3000, env: { PICHAMBER_SERVER_PROFILE_KIND: 'dev' } }),
@@ -281,6 +281,10 @@ describe('server profiles', () => {
       for (const paths of all) expect(paths[name]).toContain(paths.profileKey);
     }
     expect(new Set(all.map(({ endpoint }) => endpoint)).size).toBe(3);
+    // Sockets go in the user's runtime folder when the system has one.
+    const socketFor = (XDG_RUNTIME_DIR) => supervise({ platform: 'linux', env: { XDG_RUNTIME_DIR } }).paths.endpoint;
+    expect(socketFor('/run/user/7')).toBe('/run/user/7/pichamber/pi-daemons/web/daemon.sock');
+    expect(socketFor(' ')).toBe(join(dataDir, 'runtime', 'pi-daemons', 'web', 'daemon.sock'));
     // Windows has no socket files, so the pipe is named per user.
     expect(supervise({ platform: 'win32' }).paths.endpoint).toMatch(/^\\\\\.\\pipe\\pichamber-pi-session-daemon-[0-9a-f]{16}-web$/);
   });

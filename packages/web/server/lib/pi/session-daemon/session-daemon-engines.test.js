@@ -191,6 +191,7 @@ describe('engine events', () => {
     ['no event name', ['', {}]],
     ['no session', ['session.updated', {}, '']],
     ['no folder', ['session.updated', {}, 'fake-session-1', '']],
+    ['a folder that is not text', ['session.updated', {}, 'fake-session-1', 42]],
     ['a relative folder', ['session.updated', {}, 'fake-session-1', 'relative/path']],
     ['a malformed input count', ['session.input', { pending: { count: 'many' } }]],
     ['no input state', ['session.input', {}]],

@@ -125,6 +125,12 @@ describe('settings Pi reads back', () => {
     }
   });
 
+  it('writes nothing when a package already inherits', () => {
+    const settingsManager = fakeSettings({ project: { packages: ['npm:keep'] } });
+    expect(setProjectResourceOverride({ settingsManager, cwd: CWD, agentDir: AGENT }, userPackage, 'inherit')).toBe(false);
+    expect(settingsManager.state).toEqual({ global: {}, project: { packages: ['npm:keep'] } });
+  });
+
   it.each([
     ['a pattern relative to the file\'s own folder', userFile, { extensions: ['!extensions/foo.ts'] }, 'unload'],
     ['the last of two entries', userFile, { extensions: [`-${userFile.path}`, `+${userFile.path}`] }, 'load'],

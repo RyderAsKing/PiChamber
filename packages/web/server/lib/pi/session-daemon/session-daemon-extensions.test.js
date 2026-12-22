@@ -81,7 +81,7 @@ describe('dialogs', () => {
   it('shows a waiting session everywhere a client can look, until it is answered', async () => {
     const { ui, daemon, target, open, dialog } = await startSession();
     const answered = ui.confirm('Pending?', 'Someone must answer');
-    const { answer } = await dialog('Pending?');
+    const { answer, requestId } = await dialog('Pending?');
     const views = async () => [
       (await daemon.request('sessions.list', { directory: target.directory })).sessions[0].inputState,
       (await open()).inputState,
@@ -89,6 +89,10 @@ describe('dialogs', () => {
     ];
     const waiting = { count: 1, kind: 'input', since: expect.any(Number) };
     for (const view of await views()) expect(view.pending).toEqual(waiting);
+    // The dialog itself, for a client that missed its event.
+    expect((await daemon.watch()).snapshot.extensionDialogs).toEqual([
+      { requestId, method: 'confirm', title: 'Pending?', message: 'Someone must answer' },
+    ]);
     expect(await daemon.request('sessions.pendingInput')).toEqual({
       sessions: [expect.objectContaining({ ...target, pending: waiting })],
       sequence: expect.any(Number),
