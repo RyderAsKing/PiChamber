@@ -37,7 +37,7 @@ const splitName = (qualified) => {
  * `registeredNames`: Map of plugin id to `['tool:x', 'command:y', ...]`.
  * Returns `[{ id, registers: { kind, name }, byLoadedPath }]`.
  */
-export const findReplacedPlugins = ({ loaded, configuredPluginIds, registeredNames }) => {
+const findReplacedPlugins = ({ loaded, configuredPluginIds, registeredNames }) => {
   const extensions = Array.isArray(loaded) ? loaded : [];
   const loadedPaths = new Set(extensions.map((extension) => extension?.path));
   // Same table Pi builds: a later extension's name overwrites an earlier one.
@@ -70,7 +70,7 @@ export const findReplacedPlugins = ({ loaded, configuredPluginIds, registeredNam
  * warning text only fills the optional details, left out when it does not
  * match. Returns `[{ path, registers?, byPath? }]`.
  */
-export const findReplacedBuiltins = ({ warnings }) => {
+const findReplacedBuiltins = ({ warnings }) => {
   const found = new Map();
   for (const warning of Array.isArray(warnings) ? warnings : []) {
     if (typeof warning?.path !== 'string' || !warning.path.startsWith(BUILTIN_PATH_PREFIX)) continue;
@@ -94,7 +94,7 @@ export const findReplacedBuiltins = ({ warnings }) => {
  * `by: { path, name }`. `path` is the loaded file (for the caller to map to an
  * item id and then drop); `name` is `nameOf(loadedPath)`, path-free.
  */
-export const findReplacements = ({ extensionsResult, configuredPluginIds, registeredNames, nameOf }) => {
+const findReplacements = ({ extensionsResult, configuredPluginIds, registeredNames, nameOf }) => {
   const loaded = Array.isArray(extensionsResult?.extensions) ? extensionsResult.extensions : [];
   const winner = (loadedPath) => {
     const match = loaded.find((extension) => extension?.path === loadedPath);

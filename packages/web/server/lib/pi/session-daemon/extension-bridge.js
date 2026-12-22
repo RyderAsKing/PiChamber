@@ -70,8 +70,6 @@ export const createExtensionBridge = ({
   customHost,
   // The `ctx.mode` new bindings report (extension-ui-mode.js).
   resolveExtensionMode = () => 'tui',
-  // Clock and timers for panel coalescing and the stale grace (tests inject them).
-  panelTimers,
 }) => {
   const extensionStatusesBySession = new Map();
   const extensionWidgetsBySession = new Map();
@@ -94,7 +92,6 @@ export const createExtensionBridge = ({
   // Rail panels extensions declare with `pichamber.panel` (extension-panels.js).
   const extensionPanels = createExtensionPanels({
     publish: (sessionId, payload) => publishForSession('extension.panel', payload, sessionId),
-    ...panelTimers,
   });
 
   const cancelPendingExtensionDialogs = (sessionId, reason = 'aborted') => {

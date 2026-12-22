@@ -28,8 +28,8 @@ const ATTENTION = new Set(['warning', 'error']);
 export const MAX_PANELS_PER_SESSION = 8;
 const MAX_PANEL_BYTES = 256 * 1024;
 const PANEL_PUBLISH_DELAY_MS = 100;
-export const PANEL_CALLS_PER_SECOND = 10;
-export const PANEL_CALL_BURST = 60;
+const PANEL_CALLS_PER_SECOND = 10;
+const PANEL_CALL_BURST = 60;
 const PANEL_STALE_GRACE_MS = 3_000;
 // Top-level fields an update may clear with `null`.
 const CLEARABLE = ['icon', 'badge', 'count', 'attention', 'body'];
@@ -200,12 +200,7 @@ export const normalizeExtensionPanelEvent = (payload) => {
  * to declare them again; a panel still stale then is removed. A stale panel
  * does not hold a place against the limit: a new panel takes it.
  */
-export const createExtensionPanels = ({
-  publish,
-  now = () => Date.now(),
-  setTimer = (callback, ms) => setTimeout(callback, ms),
-  clearTimer = (timer) => clearTimeout(timer),
-}) => {
+export const createExtensionPanels = ({ publish }) => {
   // sessionId -> {
   //   panels: Map<id, { panel, json, stale, publishedBodyJson, publishedHtml }>, publishTimers: Map<id, timer>,
   //   staleTimer, meter: { tokens, at }, held: Map<id, { raw, replace }>, heldTimer,
@@ -219,7 +214,7 @@ export const createExtensionPanels = ({
         panels: new Map(),
         publishTimers: new Map(),
         staleTimer: undefined,
-        meter: { tokens: PANEL_CALL_BURST, at: now() },
+        meter: { tokens: PANEL_CALL_BURST, at: Date.now() },
         held: new Map(),
         heldTimer: undefined,
       };
@@ -234,7 +229,7 @@ export const createExtensionPanels = ({
   };
 
   const refill = (meter) => {
-    const at = now();
+    const at = Date.now();
     meter.tokens = Math.min(PANEL_CALL_BURST, meter.tokens + ((at - meter.at) * PANEL_CALLS_PER_SECOND) / 1000);
     meter.at = at;
   };
@@ -259,7 +254,7 @@ export const createExtensionPanels = ({
   // `keepBody`: clients keep the body they have. Snapshots are always whole.
   const schedulePublish = (sessionId, state, id) => {
     if (state.publishTimers.has(id)) return;
-    state.publishTimers.set(id, unref(setTimer(() => {
+    state.publishTimers.set(id, unref(setTimeout(() => {
       state.publishTimers.delete(id);
       const entry = state.panels.get(id);
       if (!entry) return;
@@ -285,7 +280,7 @@ export const createExtensionPanels = ({
   const removePanel = (sessionId, state, id) => {
     const timer = state.publishTimers.get(id);
     if (timer !== undefined) {
-      clearTimer(timer);
+      clearTimeout(timer);
       state.publishTimers.delete(id);
     }
     if (!state.panels.delete(id)) return false;
@@ -356,7 +351,7 @@ export const createExtensionPanels = ({
 
   const scheduleHeld = (sessionId, state) => {
     if (state.heldTimer !== undefined) return;
-    state.heldTimer = unref(setTimer(() => flushHeld(sessionId), Math.ceil(1000 / PANEL_CALLS_PER_SECOND)));
+    state.heldTimer = unref(setTimeout(() => flushHeld(sessionId), Math.ceil(1000 / PANEL_CALLS_PER_SECOND)));
   };
 
   /**
@@ -409,9 +404,9 @@ export const createExtensionPanels = ({
     const state = bySession.get(sessionId);
     if (!state) return;
     bySession.delete(sessionId);
-    if (state.staleTimer !== undefined) clearTimer(state.staleTimer);
-    if (state.heldTimer !== undefined) clearTimer(state.heldTimer);
-    for (const timer of state.publishTimers.values()) clearTimer(timer);
+    if (state.staleTimer !== undefined) clearTimeout(state.staleTimer);
+    if (state.heldTimer !== undefined) clearTimeout(state.heldTimer);
+    for (const timer of state.publishTimers.values()) clearTimeout(timer);
     for (const id of state.panels.keys()) publish(sessionId, { id, removed: true });
   };
 
@@ -420,7 +415,7 @@ export const createExtensionPanels = ({
     const state = bySession.get(sessionId);
     if (!state) return;
     if (state.staleTimer !== undefined) {
-      clearTimer(state.staleTimer);
+      clearTimeout(state.staleTimer);
       state.staleTimer = undefined;
     }
     for (const entry of state.panels.values()) entry.stale = true;
@@ -430,7 +425,7 @@ export const createExtensionPanels = ({
     const state = bySession.get(sessionId);
     if (!state) return;
     if (state.staleTimer !== undefined) {
-      clearTimer(state.staleTimer);
+      clearTimeout(state.staleTimer);
       state.staleTimer = undefined;
     }
     for (const [id, entry] of [...state.panels.entries()]) if (entry.stale) removePanel(sessionId, state, id);
@@ -441,8 +436,8 @@ export const createExtensionPanels = ({
   const sessionStarted = (sessionId) => {
     const state = bySession.get(sessionId);
     if (!state || ![...state.panels.values()].some((entry) => entry.stale)) return;
-    if (state.staleTimer !== undefined) clearTimer(state.staleTimer);
-    state.staleTimer = unref(setTimer(() => {
+    if (state.staleTimer !== undefined) clearTimeout(state.staleTimer);
+    state.staleTimer = unref(setTimeout(() => {
       state.staleTimer = undefined;
       removeStale(sessionId);
     }, PANEL_STALE_GRACE_MS));
