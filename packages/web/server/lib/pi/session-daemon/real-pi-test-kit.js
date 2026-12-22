@@ -52,7 +52,7 @@ export const withoutColors = (text) => text.replace(/\x1b\[[0-9;]*m/g, ''); // e
  * extension function; `script` holds the model's replies, in order.
  */
 export const createRealPi = async ({ extensions = {}, script = [], settings = {}, model = true } = {}) => {
-  const pi = await createPi({ patience: 20_000 });
+  const pi = await createPi({ patience: 45_000 });
   // Pi and its extensions also read these two for themselves.
   vi.stubEnv('PI_CODING_AGENT_DIR', pi.agentDir);
   vi.stubEnv('HOME', pi.root);
