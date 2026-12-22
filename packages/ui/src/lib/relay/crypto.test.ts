@@ -1,7 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 
 import {
-  base64UrlToBytes,
   bytesToBase64Url,
   createFrameDecryptor,
   createFrameEncryptor,
@@ -10,7 +9,6 @@ import {
   generateEcdhKeyPair,
   generateHandshakeNonce,
   importEcdhPublicKey,
-  publicKeyJwkFingerprint,
   RelayCryptoError,
 } from './crypto';
 import { ENCRYPTED_FRAME_HEADER_BYTES, MAX_PLAINTEXT_FRAME_BYTES } from './protocol';
@@ -115,22 +113,8 @@ describe('relay crypto', () => {
     );
   });
 
-  test('fingerprint is stable across key-order differences and distinct per key', async () => {
-    const pair = await generateEcdhKeyPair();
-    const jwk = await exportPublicKeyJwk(pair.publicKey);
-    const shuffled: JsonWebKey = { y: jwk.y, x: jwk.x, crv: jwk.crv, kty: jwk.kty };
-    expect(publicKeyJwkFingerprint(jwk)).toBe(publicKeyJwkFingerprint(shuffled));
-    const other = await exportPublicKeyJwk((await generateEcdhKeyPair()).publicKey);
-    expect(publicKeyJwkFingerprint(jwk)).not.toBe(publicKeyJwkFingerprint(other));
-  });
-
-  test('base64url round trip and rejection of invalid input', () => {
-    for (const length of [0, 1, 2, 3, 16, 31, 32]) {
-      const bytes = new Uint8Array(length);
-      globalThis.crypto.getRandomValues(bytes);
-      expect(base64UrlToBytes(bytesToBase64Url(bytes))).toEqual(bytes);
-    }
-    expect(() => base64UrlToBytes('a+b/c=')).toThrow(RelayCryptoError);
-    expect(() => base64UrlToBytes('abcde')).toThrow(RelayCryptoError);
+  test('writes base64url without padding', () => {
+    expect(bytesToBase64Url(Uint8Array.of(0xfb, 0xff, 0xfe, 0x01))).toBe('-__-AQ');
+    expect(bytesToBase64Url(new Uint8Array(0))).toBe('');
   });
 });

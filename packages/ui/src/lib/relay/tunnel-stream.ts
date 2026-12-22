@@ -1,11 +1,8 @@
-import {
-  TunnelFrameType,
-  type TunnelHttpRequestPayload,
-  type TunnelWsOpenPayload,
-} from './protocol';
+import { TunnelFrameType, type TunnelFrameTypeValue, type TunnelHttpRequestPayload, type TunnelWsOpenPayload } from './protocol';
 import {
   chunkPayload,
   decodeJsonPayload,
+  EMPTY_PAYLOAD,
   encodeFragmentedMessage,
   encodeJsonPayload,
   encodeTunnelFrame,
@@ -17,193 +14,151 @@ import {
   normalizeTunnelRequest,
 } from './tunnel-payloads';
 import type { ActiveChannel } from './tunnel-types';
-import {
-  type RelayTunnelWebSocket,
-  WS_CONNECTING,
-  WS_OPEN,
-  WS_CLOSING,
-  WS_CLOSED,
-} from './wire-socket';
+import { type RelayTunnelWebSocket, WS_CLOSED, WS_CONNECTING, WS_OPEN } from './wire-socket';
 
-const EMPTY_PAYLOAD = new Uint8Array(0);
-const textEncoder = new TextEncoder();
-const textDecoder = new TextDecoder();
+type WaitForChannel = (signal?: AbortSignal) => Promise<ActiveChannel>;
 
 const toError = (value: unknown): Error => (value instanceof Error ? value : new Error(String(value)));
 const abortError = (): DOMException => new DOMException('The operation was aborted.', 'AbortError');
 
+const readAbortReason = (payload: Uint8Array): string => {
+  try {
+    return decodeJsonPayload(payload, isStreamAbortPayload).reason;
+  } catch {
+    return 'stream aborted by host';
+  }
+};
+
+/** `fetch` over the tunnel. A request that was sent is never sent again: the server may have run it. */
 export const tunnelFetch = async (
-  waitForChannel: (signal?: AbortSignal) => Promise<ActiveChannel>,
+  waitForChannel: WaitForChannel,
   input: string | URL | Request,
-  init?: RequestInit
+  init?: RequestInit,
 ): Promise<Response> => {
-  const request = await normalizeTunnelRequest(input, init);
-  const signal = request.signal;
+  const { body: requestBody, signal, ...head } = await normalizeTunnelRequest(input, init);
   if (signal?.aborted) throw abortError();
   const channel = await waitForChannel(signal);
+  if (signal?.aborted) throw abortError();
   const streamId = channel.nextStreamId();
+  const send = (type: TunnelFrameTypeValue, payload: Uint8Array = EMPTY_PAYLOAD) => (
+    channel.send(encodeTunnelFrame(type, streamId, payload))
+  );
+  const sendAbort = (reason: string) => send(TunnelFrameType.StreamAbort, encodeJsonPayload({ reason }));
 
-  return await new Promise<Response>((resolve, reject) => {
-    let responseDelivered = false;
+  return new Promise<Response>((resolve, reject) => {
+    let answered = false;
     let finished = false;
-    let bodyController: ReadableStreamDefaultController<Uint8Array> | null = null;
-    let onAbort: (() => void) | null = null;
+    let responseBody: ReadableStreamDefaultController<Uint8Array> | null = null;
 
-    const cleanupStream = (): void => {
-      channel.streams.delete(streamId);
-      channel.assembler.dropStream(streamId);
-      if (onAbort && signal) signal.removeEventListener('abort', onAbort);
-    };
-
-    const finishError = (error: Error): void => {
-      if (finished) return;
+    const finish = (): void => {
       finished = true;
-      cleanupStream();
-      if (!responseDelivered) {
-        reject(error);
-        return;
-      }
-      try {
-        bodyController?.error(error);
-      } catch {
-        // Controller may already be closed.
-      }
+      channel.dropStream(streamId);
+      signal?.removeEventListener('abort', onAbort);
     };
-
-    const sendAbort = (reason: string): void => {
-      if (!channel.dead) {
-        channel.send(encodeTunnelFrame(TunnelFrameType.StreamAbort, streamId, encodeJsonPayload({ reason })));
-      }
+    const fail = (error: Error): void => {
+      if (finished) return;
+      finish();
+      if (answered) responseBody?.error(error);
+      else reject(error);
     };
-
-    onAbort = () => {
+    const onAbort = (): void => {
       sendAbort('aborted');
-      finishError(abortError());
+      fail(abortError());
     };
 
-    channel.streams.set(streamId, {
-      handleFrame(frameType, payload) {
-        if (frameType === TunnelFrameType.HttpResponse) {
-          if (responseDelivered || finished) return;
-          let head;
-          try {
-            head = decodeJsonPayload(payload, isHttpResponsePayload);
-          } catch (error) {
-            sendAbort('malformed response head');
-            finishError(new Error(toError(error).message));
-            return;
-          }
-          const nullBody = head.status === 204 || head.status === 205 || head.status === 304;
-          let body: ReadableStream<Uint8Array> | null = null;
-          if (!nullBody) {
-            body = new ReadableStream<Uint8Array>({
-              start(controller) {
-                bodyController = controller;
-              },
-              cancel() {
-                if (finished) return;
-                finished = true;
-                cleanupStream();
-                sendAbort('response body cancelled');
-              },
-            });
-          }
-          responseDelivered = true;
-          resolve(new Response(body, { status: head.status, headers: head.headers }));
-          if (nullBody) {
-            finished = true;
-            cleanupStream();
-          }
-          return;
-        }
-        if (frameType === TunnelFrameType.HttpBody) {
-          if (!responseDelivered || finished) return;
-          try {
-            bodyController?.enqueue(payload);
-          } catch {
-            // Consumer already cancelled the stream.
-          }
-          return;
-        }
-        if (frameType === TunnelFrameType.StreamEnd) {
+    const answer = (payload: Uint8Array): void => {
+      const { status, headers } = decodeJsonPayload(payload, isHttpResponsePayload);
+      const hasBody = status !== 204 && status !== 205 && status !== 304;
+      const body = hasBody ? new ReadableStream<Uint8Array>({
+        start(controller) {
+          responseBody = controller;
+        },
+        cancel() {
           if (finished) return;
-          if (!responseDelivered) {
-            finishError(new Error('tunnel stream ended before response head'));
-            return;
-          }
-          finished = true;
-          cleanupStream();
-          try {
-            bodyController?.close();
-          } catch {
-            // Consumer already cancelled the stream.
-          }
-          return;
-        }
-        if (frameType === TunnelFrameType.StreamAbort) {
-          let reason = 'stream aborted by host';
-          try {
-            reason = decodeJsonPayload(payload, isStreamAbortPayload).reason;
-          } catch {
-            // Keep the generic reason.
-          }
-          finishError(new Error(reason));
-        }
-      },
-      fail(error) {
-        // Channel death (reconnect, keepalive timeout) with this stream still
-        // open — same rule as above: dispatched, outcome unknown. A fresh
-        // error is tagged instead of the shared one so the tag cannot leak to
-        // waiters whose request never reached the wire.
-        finishError(new Error(error.message));
-      },
-    });
-
-    if (signal) signal.addEventListener('abort', onAbort, { once: true });
-
-    const head: TunnelHttpRequestPayload = {
-      method: request.method,
-      path: request.path,
-      query: request.query,
-      headers: request.headers,
+          finish();
+          sendAbort('response body cancelled');
+        },
+      }) : null;
+      answered = true;
+      resolve(new Response(body, { status, headers }));
+      if (!hasBody) finish();
     };
-    channel.send(encodeTunnelFrame(TunnelFrameType.HttpRequest, streamId, encodeJsonPayload(head)));
-    void (async () => {
-      try {
-        if (request.body) {
-          for await (const chunk of request.body) {
-            if (finished || channel.dead) return;
-            for (const piece of chunkPayload(chunk)) {
-              channel.send(encodeTunnelFrame(TunnelFrameType.HttpBody, streamId, piece));
+
+    channel.addStream(streamId, {
+      handleFrame(frameType, payload) {
+        switch (frameType) {
+          case TunnelFrameType.HttpResponse:
+            if (answered) return;
+            try {
+              answer(payload);
+            } catch (error) {
+              sendAbort('malformed response head');
+              fail(toError(error));
             }
-          }
+            return;
+          case TunnelFrameType.HttpBody:
+            responseBody?.enqueue(payload);
+            return;
+          case TunnelFrameType.StreamEnd:
+            if (!answered) {
+              fail(new Error('tunnel stream ended before response head'));
+              return;
+            }
+            finish();
+            responseBody?.close();
+            return;
+          case TunnelFrameType.StreamAbort:
+            fail(new Error(readAbortReason(payload)));
         }
-        if (!finished && !channel.dead) {
-          channel.send(encodeTunnelFrame(TunnelFrameType.StreamEnd, streamId, EMPTY_PAYLOAD));
-        }
-      } catch (error) {
-        sendAbort('request body failed');
-        finishError(new Error(toError(error).message));
+      },
+      fail,
+    });
+    signal?.addEventListener('abort', onAbort, { once: true });
+
+    const sendRequest = async (): Promise<void> => {
+      send(TunnelFrameType.HttpRequest, encodeJsonPayload(head satisfies TunnelHttpRequestPayload));
+      for await (const chunk of requestBody ?? []) {
+        if (finished) return;
+        for (const piece of chunkPayload(chunk)) send(TunnelFrameType.HttpBody, piece);
       }
-    })();
+      if (!finished) send(TunnelFrameType.StreamEnd);
+    };
+    sendRequest().catch((error: unknown) => {
+      if (finished) return;
+      sendAbort('request body failed');
+      fail(toError(error));
+    });
   });
 };
 
-const splitPathQuery = (pathWithQuery: string): { path: string; query: string } => {
-  const index = pathWithQuery.indexOf('?');
-  if (index === -1) return { path: pathWithQuery, query: '' };
-  return { path: pathWithQuery.slice(0, index), query: pathWithQuery.slice(index + 1) };
+const textEncoder = new TextEncoder();
+const textDecoder = new TextDecoder();
+
+/** Runs a caller's handler. One that throws must not take the tunnel's other streams with it. */
+const notify = (handler: () => void): void => {
+  try {
+    handler();
+  } catch {
+    // The caller's own problem.
+  }
 };
 
 export const openTunnelWebSocket = (
-  waitForChannel: () => Promise<ActiveChannel>,
+  waitForChannel: WaitForChannel,
   pathWithQuery: string,
-  protocols?: string[]
+  protocols: string[] = [],
 ): RelayTunnelWebSocket => {
   let readyState = WS_CONNECTING;
-  let channelRef: ActiveChannel | null = null;
+  let channel: ActiveChannel | null = null;
   let streamId = 0;
-  let finished = false;
+
+  const settle = (code: number, reason: string, failed = false): void => {
+    if (readyState === WS_CLOSED) return;
+    readyState = WS_CLOSED;
+    channel?.dropStream(streamId);
+    if (failed) notify(() => socket.onerror?.());
+    notify(() => socket.onclose?.({ code, reason }));
+  };
 
   const socket: RelayTunnelWebSocket = {
     get readyState() {
@@ -214,136 +169,63 @@ export const openTunnelWebSocket = (
     onerror: null,
     onclose: null,
     send(data) {
-      if (readyState !== WS_OPEN || !channelRef || channelRef.dead) {
-        throw new Error('relay tunnel socket is not open');
-      }
-      if (typeof data === 'string') {
-        for (const frame of encodeFragmentedMessage(TunnelFrameType.WsText, streamId, textEncoder.encode(data))) {
-          channelRef.send(frame);
-        }
-        return;
-      }
-      const bytes =
-        data instanceof ArrayBuffer
-          ? new Uint8Array(data.slice(0))
-          : (() => {
-              const copy = new Uint8Array(data.byteLength);
-              copy.set(new Uint8Array(data.buffer, data.byteOffset, data.byteLength));
-              return copy;
-            })();
-      for (const frame of encodeFragmentedMessage(TunnelFrameType.WsBinary, streamId, bytes)) {
-        channelRef.send(frame);
-      }
+      if (readyState !== WS_OPEN || !channel) throw new Error('relay tunnel socket is not open');
+      const frames = typeof data === 'string'
+        ? encodeFragmentedMessage(TunnelFrameType.WsText, streamId, textEncoder.encode(data))
+        : encodeFragmentedMessage(TunnelFrameType.WsBinary, streamId, data instanceof ArrayBuffer
+          ? new Uint8Array(data)
+          : new Uint8Array(data.buffer, data.byteOffset, data.byteLength));
+      frames.forEach(channel.send);
     },
     close(code = 1000, reason = '') {
-      if (readyState === WS_CLOSED || readyState === WS_CLOSING) return;
-      if (readyState === WS_OPEN && channelRef && !channelRef.dead) {
-        readyState = WS_CLOSING;
-        channelRef.send(encodeTunnelFrame(TunnelFrameType.WsClose, streamId, encodeJsonPayload({ code, reason })));
-      }
-      settleClose(code, reason);
+      if (readyState === WS_CLOSED) return;
+      // Also while the host is still opening it, or its end would stay open.
+      channel?.send(encodeTunnelFrame(TunnelFrameType.WsClose, streamId, encodeJsonPayload({ code, reason })));
+      settle(code, reason);
     },
   };
 
-  const settleClose = (code: number, reason: string, errored = false): void => {
-    if (finished) return;
-    finished = true;
-    if (channelRef) {
-      channelRef.streams.delete(streamId);
-      channelRef.assembler.dropStream(streamId);
-    }
-    readyState = WS_CLOSED;
-    if (errored) {
-      try {
-        socket.onerror?.();
-      } catch {
-        // Handler failures must not break teardown.
-      }
-    }
-    try {
-      socket.onclose?.({ code, reason });
-    } catch {
-      // Handler failures must not break teardown.
-    }
-  };
-
-  void (async () => {
-    let channel: ActiveChannel;
-    try {
-      channel = await waitForChannel();
-    } catch (error) {
-      settleClose(1006, toError(error).message, true);
-      return;
-    }
-    if (finished) return;
-    channelRef = channel;
+  const open = async (): Promise<void> => {
+    const opened = await waitForChannel();
+    if (readyState === WS_CLOSED) return;
+    channel = opened;
     streamId = channel.nextStreamId();
-    channel.streams.set(streamId, {
+    channel.addStream(streamId, {
       handleFrame(frameType, payload) {
-        if (frameType === TunnelFrameType.WsOpened) {
-          if (readyState === WS_CONNECTING) {
+        switch (frameType) {
+          case TunnelFrameType.WsOpened:
             readyState = WS_OPEN;
+            notify(() => socket.onopen?.());
+            return;
+          case TunnelFrameType.WsText:
+            notify(() => socket.onmessage?.({ data: textDecoder.decode(payload) }));
+            return;
+          case TunnelFrameType.WsBinary:
+            notify(() => socket.onmessage?.({ data: payload.slice().buffer }));
+            return;
+          case TunnelFrameType.WsClose: {
+            let close = { code: 1000, reason: '' };
             try {
-              socket.onopen?.();
+              close = decodeJsonPayload(payload, isWsClosePayload);
             } catch {
-              // Handler failures must not break the stream.
+              // It is closed all the same.
             }
+            settle(close.code, close.reason);
+            return;
           }
-          return;
-        }
-        if (frameType === TunnelFrameType.WsText) {
-          try {
-            socket.onmessage?.({ data: textDecoder.decode(payload) });
-          } catch {
-            // Handler failures must not break the stream.
-          }
-          return;
-        }
-        if (frameType === TunnelFrameType.WsBinary) {
-          const buffer = new ArrayBuffer(payload.byteLength);
-          new Uint8Array(buffer).set(payload);
-          try {
-            socket.onmessage?.({ data: buffer });
-          } catch {
-            // Handler failures must not break the stream.
-          }
-          return;
-        }
-        if (frameType === TunnelFrameType.WsClose) {
-          let code = 1000;
-          let reason = '';
-          try {
-            const parsed = decodeJsonPayload(payload, isWsClosePayload);
-            code = parsed.code;
-            reason = parsed.reason;
-          } catch {
-            // Keep defaults.
-          }
-          settleClose(code, reason);
-          return;
-        }
-        if (frameType === TunnelFrameType.StreamAbort) {
-          let reason = 'stream aborted';
-          try {
-            reason = decodeJsonPayload(payload, isStreamAbortPayload).reason;
-          } catch {
-            // Keep the generic reason.
-          }
-          settleClose(1006, reason, true);
+          case TunnelFrameType.StreamAbort:
+            settle(1006, readAbortReason(payload), true);
         }
       },
-      fail(error) {
-        // Spec: streams killed by a tunnel reset close with 1012 so callers'
-        // reconnect machinery treats it as "host went away, retry".
-        settleClose(1012, error.message, true);
-      },
+      // 1012: the host went away, so callers' own reconnects try again.
+      fail: (error) => settle(1012, error.message, true),
     });
-    const { path, query } = splitPathQuery(pathWithQuery);
-    // The host sets the WS Origin itself (to the loopback origin it dials); the
-    // client's window.location.origin is unreliable in WKWebView, so we don't send it.
-    const openPayload: TunnelWsOpenPayload = protocols && protocols.length > 0 ? { path, query, protocols } : { path, query };
-    channel.send(encodeTunnelFrame(TunnelFrameType.WsOpen, streamId, encodeJsonPayload(openPayload)));
-  })();
+    const [path, ...rest] = pathWithQuery.split('?');
+    // No Origin: the host sets its own, and ours is unreliable in WKWebView.
+    const head: TunnelWsOpenPayload = { path, query: rest.join('?'), ...(protocols.length > 0 ? { protocols } : {}) };
+    channel.send(encodeTunnelFrame(TunnelFrameType.WsOpen, streamId, encodeJsonPayload(head)));
+  };
+  open().catch((error: unknown) => settle(1006, toError(error).message, true));
 
   return socket;
 };

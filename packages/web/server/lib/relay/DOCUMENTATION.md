@@ -39,9 +39,10 @@ Host side (`packages/web/server/lib/relay/`):
 
 Client side (`packages/ui/src/lib/relay/`):
 - `protocol.ts` — the shared contract: constants, frame types, message shapes. The normative source both implementations follow.
-- `crypto.ts`, `handshake.ts` — the E2EE primitives and handshake state machines (initiator + responder).
+- `crypto.ts`, `handshake.ts` — the E2EE primitives and the client's half of the handshake. The host's half is only in `e2ee.js`; the client's tests run against it.
 - `tunnel-codec.ts` — Layer 3 frame codec, fragmentation, and outbound frame batching.
-- `tunnel-client.ts` — the client tunnel: exposes a `fetch()`-compatible and a WebSocket-compatible surface backed by the encrypted tunnel.
+- `tunnel-connection.ts` — one connection: the socket to the relay, the handshake, keepalive, and frames in and out.
+- `tunnel-client.ts` — status, reconnects, and the active connection, behind a `fetch()`-compatible and a WebSocket-compatible surface (`tunnel-stream.ts`).
 - `tunnel-payloads.ts`, `runtime-tunnel.ts`, `runtime-socket.ts` — payload helpers, the active-tunnel singleton, and the shared "open a runtime WebSocket the right way" helper.
 
 Relay is not a separate link format: it is one transport candidate inside the unified **pairing v2** payload (`packages/ui/src/lib/connectionPayload.ts`). A relay candidate is `{ type: 'relay', relayUrl, serverId, hostEncPubJwk }` — no embedded token; the client redeems the one-time pairing secret over the tunnel like any other candidate.

@@ -1,20 +1,15 @@
-// Opens a runtime WebSocket the right way for the active runtime: through the
-// relay tunnel when relay mode is active, or a native browser WebSocket
-// otherwise (wrapped to the same shape). Every runtime WS consumer — the event
-// pipeline, dictation, terminal — must go through here so relay mode carries
-// ALL socket traffic, not just the main event stream. A raw `new WebSocket(url)`
-// against a relay-mode runtime fails: the resolver yields a tunnel-virtual URL
-// (or a capacitor:// origin) that the platform WebSocket rejects with
-// "The string did not match the expected pattern".
-
 import { getActiveRelayTunnel } from './runtime-tunnel';
 import { wsUrlToTunnelPath } from './tunnel-payloads';
-import { wrapBrowserWebSocket, type RelayTunnelWebSocket } from './tunnel-client';
+import { openNativeWebSocket, type RelayTunnelWebSocket } from './wire-socket';
 
+/**
+ * Opens a WebSocket to the runtime: through the relay tunnel in relay mode,
+ * directly otherwise. Every runtime socket (events, dictation, terminal) must
+ * come from here: in relay mode the URL resolver answers with a URL the
+ * platform's own WebSocket rejects ("The string did not match the expected
+ * pattern").
+ */
 export const openRuntimeWebSocket = (url: string, protocols?: string[]): RelayTunnelWebSocket => {
   const relay = getActiveRelayTunnel();
-  if (relay) {
-    return relay.openWebSocket(wsUrlToTunnelPath(url), protocols);
-  }
-  return wrapBrowserWebSocket(protocols ? new WebSocket(url, protocols) : new WebSocket(url));
+  return relay ? relay.openWebSocket(wsUrlToTunnelPath(url), protocols) : openNativeWebSocket(url, protocols);
 };

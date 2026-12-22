@@ -1,19 +1,17 @@
-import type { createFragmentAssembler } from './tunnel-codec';
+import type { TunnelFrame } from './tunnel-codec';
 
-export type StreamHandler = {
-  handleFrame(frameType: number, payload: Uint8Array): void;
+export interface StreamHandler {
+  handleFrame(frameType: TunnelFrame['frameType'], payload: Uint8Array): void;
+  /** The connection ended with this stream still open. */
   fail(error: Error): void;
-};
+}
 
-export type ActiveChannel = {
-  streams: Map<number, StreamHandler>;
-  assembler: ReturnType<typeof createFragmentAssembler>;
+/** An established connection to the host, as the streams on it see it. */
+export interface ActiveChannel {
   nextStreamId(): number;
+  addStream(id: number, handler: StreamHandler): void;
+  dropStream(id: number): void;
+  /** Does nothing once the connection has ended. */
   send(frame: Uint8Array): void;
-  dead: boolean;
-};
-
-export type ChannelWaiter = {
-  resolve(channel: ActiveChannel): void;
-  reject(error: Error): void;
-};
+  readonly dead: boolean;
+}
