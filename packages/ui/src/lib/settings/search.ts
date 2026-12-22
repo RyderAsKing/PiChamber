@@ -229,6 +229,20 @@ const SETTINGS_SEARCH_ITEMS: readonly SettingsSearchItem[] = [
     keywords: ['api key', 'server url', 'audio transcriptions'],
   },
   {
+    id: 'language-servers.servers',
+    page: 'language-servers',
+    title: "Language servers",
+    description: "Enable or disable the language servers the editor can use.",
+    keywords: ['lsp', 'language server', 'code intelligence', 'completion', 'diagnostics', 'hover', 'definition'],
+  },
+  {
+    id: 'language-servers.trusted-folders',
+    page: 'language-servers',
+    title: "Trusted folders",
+    description: "Folders where language servers may start.",
+    keywords: ['lsp', 'trust', 'trusted', 'folder', 'directory'],
+  },
+  {
     id: 'about.desktop-update-channel',
     page: 'about',
     title: "Desktop app channel",
