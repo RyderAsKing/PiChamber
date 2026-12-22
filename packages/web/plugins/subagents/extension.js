@@ -10,7 +10,7 @@
 // state(directory, sessionId), onStateChange }).
 // The Pi CLI passes none, so the manifest defaults apply (tool on).
 
-import { spawn as nodeSpawn } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -18,13 +18,13 @@ import { fileURLToPath } from 'node:url';
 import { CONFIG_DIR_NAME, getAgentDir, parseFrontmatter } from '@earendil-works/pi-coding-agent';
 
 export const TOOL_NAME = 'subagent';
-export const MAX_PARALLEL_TASKS = 8;
-export const MAX_CONCURRENCY = 4;
-export const OUTPUT_CAP = 50 * 1024;
-export const ERROR_CAP = 2_000;
+const MAX_PARALLEL_TASKS = 8;
+const MAX_CONCURRENCY = 4;
+const OUTPUT_CAP = 50 * 1024;
+const ERROR_CAP = 2_000;
 export const ACTIVITY_LIMIT = 40;
-export const ACTIVITY_TEXT_CAP = 400;
-export const UPDATE_INTERVAL_MS = 250;
+const ACTIVITY_TEXT_CAP = 400;
+const UPDATE_INTERVAL_MS = 250;
 const KILL_DELAY_MS = 5_000;
 const BUNDLED_AGENTS_DIR = fileURLToPath(new URL('./agents/', import.meta.url));
 const DEFAULT_STATE = Object.freeze({ on: true });
@@ -77,7 +77,7 @@ const parseToolList = (value) => {
 };
 
 /** Read `*.md` agent files from a folder. A bad file is skipped, never fatal. */
-export const loadAgentsFromDir = (dir, source) => {
+const loadAgentsFromDir = (dir, source) => {
   let entries;
   try {
     entries = fs.readdirSync(dir, { withFileTypes: true });
@@ -134,7 +134,7 @@ const findNearestProjectAgentsDir = (cwd) => {
  * Bundled agents are the base layer; user agents override them by name, and
  * project agents (scope project/both) override both.
  */
-export const discoverAgents = (cwd, scope, { userAgentsDir, bundledAgentsDir = BUNDLED_AGENTS_DIR } = {}) => {
+const discoverAgents = (cwd, scope, { userAgentsDir, bundledAgentsDir = BUNDLED_AGENTS_DIR } = {}) => {
   const userDir = userAgentsDir ?? path.join(getAgentDir(), 'agents');
   const projectAgentsDir = findNearestProjectAgentsDir(cwd);
   const map = new Map();
@@ -251,8 +251,8 @@ const pushActivity = (run, item) => {
   if (run.activity.length > ACTIVITY_LIMIT) run.activity.splice(0, run.activity.length - ACTIVITY_LIMIT);
 };
 
-/** Apply one JSON-mode event line from the child. Exported for tests. */
-export const applyChildEvent = (run, event) => {
+/** Apply one JSON-mode event line from the child. */
+const applyChildEvent = (run, event) => {
   if (event?.type !== 'message_end' || !event.message) return false;
   const msg = event.message;
   if (msg.role !== 'assistant') return true;
@@ -284,7 +284,7 @@ export const applyChildEvent = (run, event) => {
 };
 
 /** Run the example's Pi invocation logic: reuse this process's Pi CLI. */
-export const getPiInvocation = (args) => {
+const getPiInvocation = (args) => {
   const currentScript = process.argv[1];
   const isBunVirtualScript = currentScript?.startsWith('/$bunfs/root/');
   if (currentScript && !isBunVirtualScript && fs.existsSync(currentScript)) {
@@ -303,7 +303,7 @@ const writePromptToTempFile = async (tmpRoot, agentName, prompt) => {
 };
 
 /** Coalesce updates to one per interval; `flush` sends the latest at once. */
-export const createThrottle = (send, intervalMs) => {
+const createThrottle = (send, intervalMs) => {
   let last = 0;
   let timer = null;
   let pending = null;
@@ -347,11 +347,10 @@ const mapWithConcurrencyLimit = async (items, concurrency, fn) => {
 };
 
 /**
- * Build the extension. Tests inject `spawn`, agent folders, the temp root,
+ * Build the extension. Tests inject the program, agent folders, the temp root,
  * and timings; the default export uses the real ones.
  */
 export const createSubagentsExtension = ({
-  spawn = nodeSpawn,
   invocation = getPiInvocation,
   bundledAgentsDir = BUNDLED_AGENTS_DIR,
   userAgentsDir,
