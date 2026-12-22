@@ -38,12 +38,7 @@ const colorReport = (code, color) => {
 
 export const terminalThemeModeReport = (themeMode) => `\u001b[?997;${themeMode === 'light' ? 2 : 1}n`;
 
-export const consumeTerminalThemeQueries = (
-  pending,
-  data,
-  appearance,
-  { respondToPrimaryDeviceAttributes = false } = {},
-) => {
+export const consumeTerminalThemeQueries = (pending, data, appearance) => {
   if (!pending && !data.includes('\u001b')) return { pending: '', responses: [], modeEnabled: appearance.modeEnabled === true };
   const input = `${pending}${data}`;
   const responses = [];
@@ -72,7 +67,7 @@ export const consumeTerminalThemeQueries = (
       continue;
     }
     const primaryDeviceAttributeQuery = PRIMARY_DEVICE_ATTRIBUTE_QUERIES.find((query) => input.startsWith(query, index));
-    if (primaryDeviceAttributeQuery && respondToPrimaryDeviceAttributes) {
+    if (primaryDeviceAttributeQuery) {
       // A shell can ask before any browser terminal is attached. Answer with a
       // conservative VT100 DA1 response so Fish does not block startup for its
       // ten-second query timeout while waiting for a renderer that cannot see it.
