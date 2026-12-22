@@ -1,19 +1,18 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { execFile, spawn as spawnChildProcess } from 'node:child_process';
 import { closeSync, openSync } from 'node:fs';
-import { chmod, lstat, mkdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
+import { chmod, lstat, mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { userInfo } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
 
 import { resolvePiChamberDataDir } from '../../pichamber-data-dir.js';
-import { readSmallRegularFile } from '../../server/cross-process-lock.js';
-import { isRecordedProcess, readProcessStart } from '../../server/process-identity.js';
+import { CrossProcessLockError, readSmallRegularFile, withCrossProcessLock } from '../../server/cross-process-lock.js';
+import { isRecordedProcess, parseProcessStat, readProcessStart } from '../../server/process-identity.js';
 import { resolveServerProfile } from '../../server/server-profile.js';
-import { isLocalSessionDaemonEndpoint } from './ipc-protocol.js';
+import { isLocalSessionDaemonEndpoint, SESSION_DAEMON_PROTOCOL_VERSION as PROTOCOL_VERSION } from './ipc-protocol.js';
 import { requestSessionDaemon, SessionDaemonClientError, subscribeSessionDaemon } from './ipc-client.js';
 
-const PROTOCOL_VERSION = 1;
 const OPERATION_TIMEOUT_MS = 5_000;
 const DAEMON_READY_TIMEOUT_MS = 15_000;
 // A sandbox daemon starts the same Node process behind nono's setup and its
@@ -32,6 +31,26 @@ class PiSessionDaemonUnavailableError extends Error {
     this.code = code;
   }
 }
+
+// What a caller sees for any failure to reach the daemon.
+const toUnavailable = (error) => {
+  if (error instanceof PiSessionDaemonUnavailableError) return error;
+  return new PiSessionDaemonUnavailableError(
+    error instanceof SessionDaemonClientError && error.code !== 'DAEMON_CONNECTION_REFUSED' ? error.code : 'DAEMON_UNAVAILABLE',
+  );
+};
+
+const isUnreachable = (error) => error instanceof SessionDaemonClientError
+  && (error.code === 'DAEMON_CONNECTION_REFUSED' || error.code === 'DAEMON_UNAVAILABLE');
+
+// The result of a start or health check that found the daemon ready.
+const readyResult = ({ capabilities, streamEpoch }, extra) => ({
+  state: 'ready',
+  ...extra,
+  protocolVersion: PROTOCOL_VERSION,
+  capabilities: capabilities ?? [],
+  ...(typeof streamEpoch === 'string' && streamEpoch.length > 0 ? { streamEpoch } : {}),
+});
 
 const delay = (milliseconds) => new Promise((resolveDelay) => setTimeout(resolveDelay, milliseconds));
 
@@ -72,23 +91,11 @@ const hasValidStateIdentity = (state) => (
 
 const isValidState = (state) => hasValidStateIdentity(state) && typeof state.startedAt === 'string';
 
-const daemonEntrypointMatches = (state) => (
-  typeof state?.entrypoint === 'string' && state.entrypoint === DAEMON_ENTRYPOINT
-);
-
 const isValidFailureState = (state) => hasValidStateIdentity(state)
   && state.state === 'failed'
   && typeof state.error?.code === 'string';
 
 const isPermanentStartupFailure = (code) => code === 'MALFORMED_SESSION_JSONL' || code === 'SESSION_JSONL_UNREADABLE';
-
-const buildSessionDaemonChildEnv = ({ env = {}, electronVersion } = {}) => {
-  const next = { ...env };
-  if (typeof electronVersion === 'string' && electronVersion.length > 0) {
-    next.ELECTRON_RUN_AS_NODE = '1';
-  }
-  return next;
-};
 
 // The server's own settings stay out of a sandbox: its UI password, JWT
 // secret and tunnel token would let sandboxed code sign in to this server and
@@ -121,35 +128,21 @@ const isPidAlive = (processLike, pid) => {
 const readProcessIdentityFor = (platform) => async (pid) => {
   if (!Number.isInteger(pid) || pid <= 1) return null;
   if (platform === 'linux') {
-    try {
-      const stat = await readFile(`/proc/${pid}/stat`, 'utf8');
-      // The command name (field 2) can hold spaces and parentheses, so fields
-      // are counted from the last ')'. fields[0] is the state (field 3) and
-      // fields[19] the start time (field 22).
-      const fields = stat.slice(stat.lastIndexOf(')') + 2).split(' ');
-      if (fields[0] === 'Z' || fields[0] === 'X') return null;
-      return /^\d+$/.test(fields[19] ?? '') ? `linux-start:${fields[19]}` : null;
-    } catch {
-      return null;
-    }
+    const process = parseProcessStat(await readFile(`/proc/${pid}/stat`, 'utf8').catch(() => null));
+    return process && process.state !== 'Z' && process.state !== 'X' ? `linux-start:${process.ticks}` : null;
   }
   if (platform === 'darwin') {
     return new Promise((resolveIdentity) => {
       execFile('/bin/ps', ['-o', 'stat=', '-o', 'lstart=', '-p', String(pid)], { timeout: 2_000 }, (error, stdout) => {
         const line = typeof stdout === 'string' ? stdout.trim() : '';
-        if (error || !line || line.startsWith('Z')) {
-          resolveIdentity(null);
-          return;
-        }
-        resolveIdentity(`darwin-start:${line.replace(/^\S+\s+/, '').replace(/\s+/g, ' ')}`);
+        resolveIdentity(error || !line || line.startsWith('Z')
+          ? null
+          : `darwin-start:${line.replace(/^\S+\s+/, '').replace(/\s+/g, ' ')}`);
       });
     });
   }
   return null;
 };
-
-const RETRYABLE_LOCK_CREATE_CODES = new Set(['EEXIST', 'EPERM', 'EACCES', 'EBUSY', 'EAGAIN']);
-const FRESH_LOCK_MS = 250;
 
 const chmodIfPossible = async (filePath, mode) => {
   try {
@@ -163,15 +156,9 @@ const chmodIfPossible = async (filePath, mode) => {
   }
 };
 
-const readLockClaim = async (lockFile) => {
-  try {
-    const claim = JSON.parse(await readFile(lockFile, 'utf8'));
-    if (Number.isInteger(claim?.pid) && claim.pid > 0) return { claim };
-    return { stale: true };
-  } catch (error) {
-    if (error?.code === 'ENOENT') return { missing: true };
-    return { stale: true };
-  }
+const makePrivateDir = async (directory) => {
+  await mkdir(directory, { recursive: true, mode: 0o700 });
+  await chmodIfPossible(directory, 0o700);
 };
 
 // Whether the process a pid record names is still running: the pid answers
@@ -182,25 +169,6 @@ const readLockClaim = async (lockFile) => {
 const isRecordedPidRunning = async (processLike, readStart, { pid, startId, recordedAt }) => (
   isPidAlive(processLike, pid) && await isRecordedProcess({ pid, startId, recordedAt }, { readStart })
 );
-
-const shouldStealOperationLock = async (lockFile, processLike, readStart) => {
-  const result = await readLockClaim(lockFile);
-  if (result.missing) return false;
-  if (result.claim && await isRecordedPidRunning(processLike, readStart, {
-    pid: result.claim.pid,
-    startId: result.claim.startTime,
-    recordedAt: result.claim.claimedAt,
-  })) return false;
-  if (result.stale) {
-    try {
-      const info = await stat(lockFile);
-      if (Date.now() - info.mtimeMs < FRESH_LOCK_MS) return false;
-    } catch (error) {
-      return error?.code === 'ENOENT' ? false : true;
-    }
-  }
-  return true;
-};
 
 const resolvePiSessionDaemonPaths = ({
   env = process.env,
@@ -268,20 +236,16 @@ const resolvePiSessionDaemonPaths = ({
   };
 };
 
-const LEGACY_DAEMON_FILES = (dataDir) => ({
-  stateFile: join(dataDir, 'pi', 'session-daemon-state.json'),
-});
-
 // Best-effort removal of a dead legacy (pre-profile) daemon record. A live
 // legacy daemon is never signaled or adopted; it keeps running until its own
 // owner stops it.
 const cleanupDeadLegacyDaemonState = async ({ dataDir, processLike, readStart = readProcessStart }) => {
+  const stateFile = join(dataDir, 'pi', 'session-daemon-state.json');
   try {
-    const raw = await readFile(LEGACY_DAEMON_FILES(dataDir).stateFile, 'utf8');
-    const state = JSON.parse(raw);
+    const state = JSON.parse(await readFile(stateFile, 'utf8'));
     if (!Number.isInteger(state?.pid) || state.pid <= 0) return;
     if (await isRecordedPidRunning(processLike, readStart, { pid: state.pid, recordedAt: state.startedAt })) return;
-    await rm(LEGACY_DAEMON_FILES(dataDir).stateFile, { force: true });
+    await rm(stateFile, { force: true });
   } catch {
     // Legacy cleanup must never block profile daemon startup.
   }
@@ -364,67 +328,34 @@ export const createPiSessionDaemonSupervisor = ({
   });
 
   const withOperationLock = async (operation) => {
-    const deadline = Date.now() + startupTimeoutMs;
-    const nonce = randomUUID();
-    const startTime = (await readStart(processLike.pid))?.id;
     // The profile folder for the main daemon; the launcher folder for a
     // launcher daemon.
-    await mkdir(dirname(paths.lockFile), { recursive: true, mode: 0o700 });
-    await chmodIfPossible(dirname(paths.lockFile), 0o700);
-    while (true) {
-      try {
-        await writeFile(
-          paths.lockFile,
-          JSON.stringify({
-            pid: processLike.pid,
-            ...(startTime ? { startTime } : {}),
-            nonce,
-            claimedAt: new Date().toISOString(),
-          }),
-          { flag: 'wx', mode: 0o600 },
-        );
-        await chmodIfPossible(paths.lockFile, 0o600);
-      } catch (error) {
-        if (!RETRYABLE_LOCK_CREATE_CODES.has(error?.code)) throw new PiSessionDaemonUnavailableError('DAEMON_LOCK_UNAVAILABLE');
-        if (await shouldStealOperationLock(paths.lockFile, processLike, readStart)) {
-          await rm(paths.lockFile, { force: true });
-        }
-        if (Date.now() >= deadline) throw new PiSessionDaemonUnavailableError('DAEMON_LOCK_TIMEOUT');
-        await wait(RETRY_DELAY_MS);
-        continue;
-      }
-      try {
-        return await operation();
-      } finally {
-        try {
-          const claim = JSON.parse(await readFile(paths.lockFile, 'utf8'));
-          if (claim?.pid === processLike.pid && claim?.nonce === nonce) await rm(paths.lockFile, { force: true });
-        } catch {
-          // A missing or already-replaced lock must not remove another owner.
-        }
-      }
+    await makePrivateDir(dirname(paths.lockFile));
+    let locked = false;
+    try {
+      return await withCrossProcessLock(paths.lockFile, () => {
+        locked = true;
+        return operation();
+      }, { timeoutMs: startupTimeoutMs, retryDelayMs: RETRY_DELAY_MS, processLike, wait, readStart });
+    } catch (error) {
+      if (locked || !(error instanceof CrossProcessLockError)) throw error;
+      throw new PiSessionDaemonUnavailableError(`DAEMON_${error.code}`);
     }
   };
 
   // A launcher daemon writes its own state file, so it is read as hostile
   // input: never through a symlink, and never a FIFO that would block.
-  const readState = async () => {
+  const readStateFile = async (isValid) => {
     try {
       const state = JSON.parse(await readSmallRegularFile(paths.stateFile));
-      return isValidState(state) ? state : null;
+      return isValid(state) ? state : null;
     } catch {
       return null;
     }
   };
-
-  const readFailureState = async () => {
-    try {
-      const state = JSON.parse(await readSmallRegularFile(paths.stateFile));
-      return isValidFailureState(state) ? state : null;
-    } catch {
-      return null;
-    }
-  };
+  const readState = () => readStateFile(isValidState);
+  const readFailureState = () => readStateFile(isValidFailureState);
+  const isOwnRecord = (state) => state?.endpoint === paths.endpoint && state.profileKey === paths.profileKey;
 
   const readCredential = async () => {
     try {
@@ -437,10 +368,8 @@ export const createPiSessionDaemonSupervisor = ({
   };
 
   const ensureCredential = async () => {
-    await mkdir(paths.profileDir, { recursive: true, mode: 0o700 });
-    await chmodIfPossible(paths.profileDir, 0o700);
-    await mkdir(dirname(paths.credentialFile), { recursive: true, mode: 0o700 });
-    await chmodIfPossible(dirname(paths.credentialFile), 0o700);
+    await makePrivateDir(paths.profileDir);
+    await makePrivateDir(dirname(paths.credentialFile));
     try {
       const credential = await readCredential();
       await chmodIfPossible(paths.credentialFile, 0o600);
@@ -460,22 +389,22 @@ export const createPiSessionDaemonSupervisor = ({
     }
   };
 
+  const ask = (credential, command, payload) => request({
+    endpoint: paths.endpoint,
+    credential,
+    command,
+    ...(payload ? { payload } : {}),
+    timeoutMs: startupTimeoutMs,
+  });
+
   const probe = async (credential) => {
     const state = await readState();
-    if (!state || state.endpoint !== paths.endpoint || state.profileKey !== paths.profileKey) {
+    if (!isOwnRecord(state)) {
       const failure = await readFailureState();
-      if (failure?.endpoint === paths.endpoint && failure?.profileKey === paths.profileKey) {
-        throw new PiSessionDaemonUnavailableError(failure.error.code);
-      }
-      throw new PiSessionDaemonUnavailableError('DAEMON_UNAVAILABLE');
+      throw new PiSessionDaemonUnavailableError(isOwnRecord(failure) ? failure.error.code : 'DAEMON_UNAVAILABLE');
     }
     try {
-      const health = await rejectAfter(request({
-        endpoint: paths.endpoint,
-        credential,
-        command: 'runtime.health',
-        timeoutMs: startupTimeoutMs,
-      }), startupTimeoutMs, 'DAEMON_UNAVAILABLE');
+      const health = await rejectAfter(ask(credential, 'runtime.health'), startupTimeoutMs, 'DAEMON_UNAVAILABLE');
       if (health?.state !== 'ready'
         || health.daemonPid !== state.pid
         || health.profileKey !== paths.profileKey
@@ -487,33 +416,40 @@ export const createPiSessionDaemonSupervisor = ({
       }
       return { state, health };
     } catch (error) {
-      if (error instanceof PiSessionDaemonUnavailableError) throw error;
-      throw new PiSessionDaemonUnavailableError(
-        error instanceof SessionDaemonClientError && error.code !== 'DAEMON_CONNECTION_REFUSED'
-          ? error.code
-          : 'DAEMON_UNAVAILABLE',
-      );
+      throw toUnavailable(error);
     }
   };
 
-  const endpointExists = async () => {
-    if (platform === 'win32') return false;
+  // Whether a daemon runs this server's code. A development server also never
+  // reuses the daemon of an earlier server instance.
+  const isCurrentBuild = ({ state, health }) => state.entrypoint === DAEMON_ENTRYPOINT
+    && state.buildId === paths.buildId
+    && health.buildId === paths.buildId
+    && (!paths.profileDevelopment || state.serverInstanceId === paths.serverInstanceId);
+
+  // What sits at the endpoint's path, or null when nothing does.
+  const endpointEntry = async () => {
+    if (platform === 'win32') return null;
     try {
-      await lstat(paths.endpoint);
-      return true;
+      return await lstat(paths.endpoint);
     } catch (error) {
-      if (error?.code === 'ENOENT') return false;
+      if (error?.code === 'ENOENT') return null;
       throw new PiSessionDaemonUnavailableError('DAEMON_ENDPOINT_UNREADABLE');
     }
   };
 
   const removeStaleState = async (state) => {
     const current = await readState() ?? await readFailureState();
-    if (current?.pid === state?.pid
-      && current.endpoint === paths.endpoint
-      && current.profileKey === paths.profileKey) {
-      await rm(paths.stateFile, { force: true });
+    if (isOwnRecord(current) && current.pid === state.pid) await rm(paths.stateFile, { force: true });
+  };
+
+  const waitForDaemonExit = async (state) => {
+    const deadline = Date.now() + startupTimeoutMs;
+    while (isPidAlive(processLike, state.pid)) {
+      if (Date.now() >= deadline) throw new PiSessionDaemonUnavailableError('DAEMON_STOP_TIMEOUT');
+      await wait(RETRY_DELAY_MS);
     }
+    await removeStaleState(state);
   };
 
   // Launcher record: the process this server spawned for a launcher daemon
@@ -568,19 +504,11 @@ export const createPiSessionDaemonSupervisor = ({
   // its own shutdown finished.
   const finishLauncherDaemonStop = async (state) => {
     const record = await readLauncherRecord();
-    const deadline = Date.now() + startupTimeoutMs;
     if (!record) {
       // No record (a daemon started before records existed, or a lost
       // record): signal nothing and give the authenticated shutdown time to
       // take effect. A forged `state.pid` can only make this wait time out.
-      while (state && Date.now() < deadline) {
-        if (!isPidAlive(processLike, state.pid)) {
-          await removeStaleState(state);
-          return;
-        }
-        await wait(RETRY_DELAY_MS);
-      }
-      if (state) throw new PiSessionDaemonUnavailableError('DAEMON_STOP_TIMEOUT');
+      if (state) await waitForDaemonExit(state);
       return;
     }
     if (await isLauncherAlive(record)) {
@@ -589,6 +517,7 @@ export const createPiSessionDaemonSupervisor = ({
       } catch {
         if (await isLauncherAlive(record)) throw new PiSessionDaemonUnavailableError('DAEMON_STOP_FAILED');
       }
+      const deadline = Date.now() + startupTimeoutMs;
       while (await isLauncherAlive(record)) {
         if (Date.now() >= deadline) throw new PiSessionDaemonUnavailableError('DAEMON_STOP_TIMEOUT');
         await wait(RETRY_DELAY_MS);
@@ -603,49 +532,26 @@ export const createPiSessionDaemonSupervisor = ({
   // acknowledging the claim, keeping IPC identity and the sidecar in sync.
   const claimDaemonOwnership = async (credential) => {
     try {
-      await request({
-        endpoint: paths.endpoint,
-        credential,
-        command: 'runtime.claim',
-        payload: { serverInstanceId: paths.serverInstanceId, serverPid },
-        timeoutMs: startupTimeoutMs,
-      });
+      await ask(credential, 'runtime.claim', { serverInstanceId: paths.serverInstanceId, serverPid });
     } catch (error) {
-      if (error instanceof SessionDaemonClientError && error.code === 'UNKNOWN_COMMAND') return false;
-      if (error instanceof SessionDaemonClientError && error.code === 'OWNERSHIP_CONFLICT') {
-        throw new PiSessionDaemonUnavailableError('DAEMON_PROFILE_IN_USE');
-      }
-      if (error instanceof SessionDaemonClientError) {
-        throw new PiSessionDaemonUnavailableError(error.code);
-      }
-      throw error;
+      if (!(error instanceof SessionDaemonClientError)) throw error;
+      if (error.code === 'UNKNOWN_COMMAND') return false;
+      throw new PiSessionDaemonUnavailableError(error.code === 'OWNERSHIP_CONFLICT' ? 'DAEMON_PROFILE_IN_USE' : error.code);
     }
     return true;
   };
 
   const recoverVerifiedStaleEndpoint = async (state, credential) => {
-    if (platform === 'win32' || !state || await isStateDaemonRunning(state)) return false;
-    try {
-      const endpoint = await lstat(paths.endpoint);
-      if (!endpoint.isSocket()) return false;
-    } catch (error) {
-      if (error?.code === 'ENOENT') return false;
-      throw new PiSessionDaemonUnavailableError('DAEMON_ENDPOINT_UNREADABLE');
-    }
+    if (!state || await isStateDaemonRunning(state) || !(await endpointEntry())?.isSocket()) return false;
 
     try {
-      await request({
-        endpoint: paths.endpoint,
-        credential,
-        command: 'runtime.health',
-        timeoutMs: startupTimeoutMs,
-      });
+      await ask(credential, 'runtime.health');
       return false;
     } catch (error) {
       // A dead owner plus an owner-only socket that either refuses or never
       // completes authenticated IPC is a verified stale endpoint. Protocol,
       // authentication, or malformed-response errors remain unverifiable.
-      if (!(error instanceof SessionDaemonClientError) || !['DAEMON_CONNECTION_REFUSED', 'DAEMON_UNAVAILABLE'].includes(error.code)) return false;
+      if (!isUnreachable(error)) return false;
     }
 
     await rm(paths.endpoint, { force: false });
@@ -657,22 +563,10 @@ export const createPiSessionDaemonSupervisor = ({
   // instance receives an ownership error and must not terminate anything.
   const requestShutdownOverIpc = async (state, credential) => {
     try {
-      await request({
-        endpoint: paths.endpoint,
-        credential,
-        command: 'runtime.shutdown',
-        payload: { serverInstanceId: paths.serverInstanceId, daemonId: state.daemonId },
-        timeoutMs: startupTimeoutMs,
-      });
+      await ask(credential, 'runtime.shutdown', { serverInstanceId: paths.serverInstanceId, daemonId: state.daemonId });
     } catch (error) {
-      if (error instanceof SessionDaemonClientError
-        && (error.code === 'DAEMON_OWNERSHIP_MISMATCH' || error.code === 'OWNERSHIP_MISMATCH')) {
-        throw new PiSessionDaemonUnavailableError('DAEMON_OWNERSHIP_MISMATCH');
-      }
-      if (error instanceof SessionDaemonClientError
-        && !['DAEMON_CONNECTION_REFUSED', 'DAEMON_UNAVAILABLE'].includes(error.code)
-        && error.code !== 'UNKNOWN_COMMAND') {
-        throw new PiSessionDaemonUnavailableError(error.code);
+      if (error instanceof SessionDaemonClientError && !isUnreachable(error) && error.code !== 'UNKNOWN_COMMAND') {
+        throw new PiSessionDaemonUnavailableError(error.code === 'OWNERSHIP_MISMATCH' ? 'DAEMON_OWNERSHIP_MISMATCH' : error.code);
       }
       // UNKNOWN_COMMAND (a daemon that predates shutdown) and unreachable
       // daemons fall through to the PID wait below; only a verified owner
@@ -681,7 +575,6 @@ export const createPiSessionDaemonSupervisor = ({
   };
 
   const requestDaemonShutdown = async (state, credential) => {
-    if (!state || !Number.isInteger(state.pid) || state.pid <= 0) return;
     if (state.profileKey !== paths.profileKey) {
       throw new PiSessionDaemonUnavailableError('DAEMON_OWNERSHIP_MISMATCH');
     }
@@ -697,15 +590,7 @@ export const createPiSessionDaemonSupervisor = ({
       await removeStaleState(state);
       return;
     }
-    const deadline = Date.now() + startupTimeoutMs;
-    while (Date.now() < deadline) {
-      if (!isPidAlive(processLike, state.pid)) {
-        await removeStaleState(state);
-        return;
-      }
-      await wait(RETRY_DELAY_MS);
-    }
-    throw new PiSessionDaemonUnavailableError('DAEMON_STOP_TIMEOUT');
+    await waitForDaemonExit(state);
   };
 
   const start = async () => {
@@ -719,10 +604,6 @@ export const createPiSessionDaemonSupervisor = ({
       await cleanupDeadLegacyDaemonState({ dataDir: dirname(paths.piDataDir), processLike, readStart });
       try {
         const existing = await probe(credential);
-        const isCompatibleBuild = daemonEntrypointMatches(existing.state)
-          && existing.state.buildId === paths.buildId
-          && existing.health.buildId === paths.buildId
-          && (!paths.profileDevelopment || existing.state.serverInstanceId === paths.serverInstanceId);
         const claimed = await claimDaemonOwnership(credential);
         if (claimed) {
           // The daemon now answers to this server, so the launcher record,
@@ -732,17 +613,8 @@ export const createPiSessionDaemonSupervisor = ({
             await writeLauncherRecord({ ...record, serverInstanceId: paths.serverInstanceId });
           }
         }
-        if (isCompatibleBuild && claimed) {
-          const ready = await probe(credential);
-          return {
-            state: 'ready',
-            reused: true,
-            protocolVersion: PROTOCOL_VERSION,
-            capabilities: ready.health.capabilities ?? [],
-            ...(typeof ready.health.streamEpoch === 'string' && ready.health.streamEpoch.length > 0
-              ? { streamEpoch: ready.health.streamEpoch }
-              : {}),
-          };
+        if (claimed && isCurrentBuild(existing)) {
+          return readyResult((await probe(credential)).health, { reused: true });
         }
         // Replace an older protocol/build, and always replace a development
         // daemon so a source restart cannot keep running stale module code.
@@ -765,12 +637,9 @@ export const createPiSessionDaemonSupervisor = ({
         if (await isLauncherAlive(previousLauncher)) throw new PiSessionDaemonUnavailableError('DAEMON_UNAVAILABLE');
         await removeLauncherRecord(previousLauncher);
       }
-      if (await endpointExists()) {
-        const recovered = await recoverVerifiedStaleEndpoint(staleState, credential);
-        if (!recovered) {
-          // Do not unlink a socket we could not authenticate and identify.
-          throw new PiSessionDaemonUnavailableError('DAEMON_ENDPOINT_UNVERIFIED');
-        }
+      if (await endpointEntry()) {
+        // Do not unlink a socket we could not authenticate and identify.
+        if (!await recoverVerifiedStaleEndpoint(staleState, credential)) throw new PiSessionDaemonUnavailableError('DAEMON_ENDPOINT_UNVERIFIED');
       }
       if (staleState) await removeStaleState(staleState);
       await mkdir(dirname(paths.stateFile), { recursive: true, mode: 0o700 });
@@ -778,18 +647,17 @@ export const createPiSessionDaemonSupervisor = ({
         await mkdir(paths.runtimeDir, { recursive: true, mode: 0o700 });
         await chmod(paths.runtimeDir, 0o700);
       }
-      await mkdir(dirname(paths.logFile), { recursive: true, mode: 0o700 });
-      await chmodIfPossible(dirname(paths.logFile), 0o700);
+      await makePrivateDir(dirname(paths.logFile));
 
       const daemonId = randomUUID();
+      // A log that cannot be opened only costs the daemon its log.
       let logFd = null;
-      try {
-        logFd = openSync(paths.logFile, 'a');
-      } catch {
-        logFd = null;
-      }
+      try { logFd = openSync(paths.logFile, 'a'); } catch {}
+      const closeLog = () => {
+        try { if (logFd !== null) closeSync(logFd); } catch {}
+      };
       let child;
-      let spawnError = null;
+      let spawnFailed = false;
       let command = processLike.execPath;
       let args = [
         DAEMON_ENTRYPOINT,
@@ -814,19 +682,14 @@ export const createPiSessionDaemonSupervisor = ({
         // store locks it beside the real file (read-only-auth.js).
         ...(launch ? ['--read-only-auth'] : []),
       ];
-      let childEnv = buildSessionDaemonChildEnv({
-        env,
-        electronVersion: processLike.versions?.electron,
-      });
+      let childEnv = { ...env, ...(processLike.versions?.electron ? { ELECTRON_RUN_AS_NODE: '1' } : {}) };
       try {
         // A sandbox launcher wraps the unchanged daemon command. Its stop
         // signals only the launcher process recorded below, never the pid in
         // the state sidecar.
         if (launch) ({ command, args, env: childEnv } = await launch({ command, args, env: childEnv, cwd, paths }));
       } catch (error) {
-        if (logFd !== null) {
-          try { closeSync(logFd); } catch { /* nothing was spawned */ }
-        }
+        closeLog();
         throw new PiSessionDaemonUnavailableError(typeof error?.code === 'string' ? error.code : 'SANDBOX_LAUNCH_FAILED');
       }
       try {
@@ -840,15 +703,9 @@ export const createPiSessionDaemonSupervisor = ({
       } catch {
         throw new PiSessionDaemonUnavailableError('DAEMON_SPAWN_FAILED');
       } finally {
-        if (logFd !== null) {
-          try { closeSync(logFd); } catch { /* the child holds its own copy */ }
-        }
+        closeLog();
       }
-      if (typeof child?.once === 'function') {
-        child.once('error', (err) => {
-          spawnError = err ?? true;
-        });
-      }
+      child?.once?.('error', () => { spawnFailed = true; });
       child?.unref?.();
       if (launch && Number.isInteger(child?.pid) && child.pid > 1) {
         // Record the launcher before waiting for readiness, so a daemon that
@@ -878,28 +735,17 @@ export const createPiSessionDaemonSupervisor = ({
       // legitimately exceed the short lock/stop operation budget.
       const deadline = Date.now() + daemonReadyTimeoutMs;
       while (Date.now() < deadline) {
-        if (spawnError) throw new PiSessionDaemonUnavailableError('DAEMON_SPAWN_FAILED');
+        if (spawnFailed) throw new PiSessionDaemonUnavailableError('DAEMON_SPAWN_FAILED');
         try {
-          const started = await probe(credential);
-          return {
-            state: 'ready',
-            reused: false,
-            protocolVersion: PROTOCOL_VERSION,
-            capabilities: started.health.capabilities ?? [],
-            ...(typeof started.health.streamEpoch === 'string' && started.health.streamEpoch.length > 0
-              ? { streamEpoch: started.health.streamEpoch }
-              : {}),
-          };
+          return readyResult((await probe(credential)).health, { reused: false });
         } catch (error) {
-          if (spawnError) throw new PiSessionDaemonUnavailableError('DAEMON_SPAWN_FAILED');
+          if (spawnFailed) throw new PiSessionDaemonUnavailableError('DAEMON_SPAWN_FAILED');
           if (error instanceof PiSessionDaemonUnavailableError && isPermanentStartupFailure(error.code)) throw error;
           await wait(RETRY_DELAY_MS);
         }
       }
       try {
-        if (child?.pid) {
-          processLike.kill(child.pid, 'SIGTERM');
-        }
+        if (child?.pid) processLike.kill(child.pid, 'SIGTERM');
       } catch {
         // The child may have exited before the timeout; either way it is not ready.
       }
@@ -920,10 +766,7 @@ export const createPiSessionDaemonSupervisor = ({
     let credential = await readCredential();
     try {
       const ready = await probe(credential);
-      if (daemonEntrypointMatches(ready.state)
-        && ready.state.buildId === paths.buildId
-        && ready.health.buildId === paths.buildId
-        && (!paths.profileDevelopment || ready.state.serverInstanceId === paths.serverInstanceId)) {
+      if (isCurrentBuild(ready)) {
         hasBeenReady = true;
         return { credential, ready };
       }
@@ -967,11 +810,7 @@ export const createPiSessionDaemonSupervisor = ({
         ...(Number.isFinite(options?.timeoutMs) && options.timeoutMs > 0 ? { timeoutMs: options.timeoutMs } : {}),
       });
     } catch (error) {
-      throw new PiSessionDaemonUnavailableError(
-        error instanceof SessionDaemonClientError && error.code !== 'DAEMON_CONNECTION_REFUSED'
-          ? error.code
-          : error instanceof PiSessionDaemonUnavailableError ? error.code : 'DAEMON_UNAVAILABLE',
-      );
+      throw toUnavailable(error);
     }
   };
 
@@ -982,11 +821,7 @@ export const createPiSessionDaemonSupervisor = ({
       if (signal?.aborted) return () => {};
       return await subscribeSessionDaemon({ endpoint: paths.endpoint, credential, sessionId, fromSequence, streamEpoch, onEvent, onError, signal });
     } catch (error) {
-      throw new PiSessionDaemonUnavailableError(
-        error instanceof SessionDaemonClientError && error.code !== 'DAEMON_CONNECTION_REFUSED'
-          ? error.code
-          : error instanceof PiSessionDaemonUnavailableError ? error.code : 'DAEMON_UNAVAILABLE',
-      );
+      throw toUnavailable(error);
     }
   };
 
@@ -1011,20 +846,12 @@ export const createPiSessionDaemonSupervisor = ({
   // Never rejects: a failure is an `unavailable` answer with its code.
   const readHealth = async () => {
     try {
-      const { ready } = await ensureReadyAndNotify();
-      return {
-        state: 'ready',
-        protocolVersion: PROTOCOL_VERSION,
-        capabilities: ready.health.capabilities ?? [],
-        ...(typeof ready.health.streamEpoch === 'string' && ready.health.streamEpoch.length > 0
-          ? { streamEpoch: ready.health.streamEpoch }
-          : {}),
-      };
+      return readyResult((await ensureReadyAndNotify()).ready.health);
     } catch (error) {
       return {
         state: 'unavailable',
         protocolVersion: PROTOCOL_VERSION,
-        error: { code: error instanceof PiSessionDaemonUnavailableError ? error.code : 'DAEMON_UNAVAILABLE' },
+        error: { code: toUnavailable(error).code },
       };
     }
   };
@@ -1058,7 +885,6 @@ export const createPiSessionDaemonSupervisor = ({
       const launcherRecord = await readLauncherRecord();
       if (launcherRecord) {
         await stopRecordedLauncherDaemon(launcherRecord);
-        intentionallyStopped = true;
         return { state: 'stopped' };
       }
       let credential;
@@ -1066,14 +892,12 @@ export const createPiSessionDaemonSupervisor = ({
         credential = await readCredential();
       } catch (error) {
         if (error?.code !== 'DAEMON_CREDENTIAL_UNAVAILABLE') throw error;
-        intentionallyStopped = true;
         return { state: 'stopped' };
       }
       const recordedState = await readState();
       if (!recordedState) {
         const failureState = await readFailureState();
         if (failureState && !(await isStateDaemonRunning(failureState))) await removeStaleState(failureState);
-        intentionallyStopped = true;
         return { state: 'stopped' };
       }
       const { state } = await probe(credential);
@@ -1084,7 +908,6 @@ export const createPiSessionDaemonSupervisor = ({
         throw new PiSessionDaemonUnavailableError('DAEMON_OWNERSHIP_MISMATCH');
       }
       await requestDaemonShutdown(state, credential);
-      intentionallyStopped = true;
       return { state: 'stopped' };
     });
   };
@@ -1092,8 +915,7 @@ export const createPiSessionDaemonSupervisor = ({
   /** Read-only liveness check: never starts a daemon or mutates state. */
   const isRunning = async () => {
     const state = await readState();
-    if (!state || state.endpoint !== paths.endpoint || state.profileKey !== paths.profileKey) return false;
-    return Boolean(await isStateDaemonRunning(state));
+    return isOwnRecord(state) && await isStateDaemonRunning(state);
   };
 
   return { paths, start, health, isRunning, request: requestDaemon, subscribe, stop };

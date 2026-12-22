@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { readFile, stat, writeFile } from 'node:fs/promises';
+import { access, readFile, stat, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 
@@ -595,6 +595,17 @@ describe('session commands', () => {
     expect(session.aborted).toBe(1);
     await daemon.request('sessions.delete', { sessionId });
     await expect(events.next('session.deleted')).resolves.toMatchObject({ payload: { sessionId, directory: pi.project } });
+  });
+
+  it('answers for the folder after its only open session is deleted', async () => {
+    const pi = await createPi();
+    const record = await pi.addSession('gone');
+    const daemon = await pi.start();
+    const target = { sessionId: 'gone', directory: pi.project };
+    await daemon.request('sessions.open', target);
+    await daemon.request('sessions.delete', target);
+    await expect(access(record.path)).rejects.toMatchObject({ code: 'ENOENT' });
+    await expect(daemon.request('providers.list', { directory: pi.project })).resolves.toMatchObject({ providers: [{ id: 'test' }] });
   });
 
   // Live rows carry an id made before Pi saved the message. It has to keep
