@@ -4441,6 +4441,9 @@ export class PiSessionStore {
 
   private restoreTranscript(sessionId: PiSessionId) {
     if (!sessionId || this.restoringTranscriptById.has(sessionId)) return;
+    // Without a folder there is nowhere to read from yet, as with a draft's
+    // session on a new install; opening the session reads it.
+    if (!this.resolveSessionDirectory(sessionId) && !this.state.directory) return;
     this.restoringTranscriptById.add(sessionId);
     const expected = this.runtimeGeneration;
     // Force the fetch: a live event may already have created a one-turn

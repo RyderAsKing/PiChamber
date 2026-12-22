@@ -281,6 +281,16 @@ describe('starting', () => {
     const store = pi.newStore();
     await store.start();
     expect(store.getState()).toMatchObject({ connection: 'ready', directory: null, sessions: [], error: null });
+
+    // The new-session screen's hidden session reports itself before any folder is known.
+    const unhandled: unknown[] = [];
+    const note = (error: unknown) => unhandled.push(error);
+    process.on('unhandledRejection', note);
+    await pi.emitSnapshot('draft');
+    await settle();
+    process.off('unhandledRejection', note);
+    expect(unhandled).toEqual([]);
+    expect(store.getState().error).toBeNull();
   });
 
   test('a second start only changes the folder', async () => {
