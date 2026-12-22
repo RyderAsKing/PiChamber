@@ -9,7 +9,7 @@ import {
   SETTINGS_NUMBER_UNIT_CLASS,
 } from '@/components/sections/shared/SettingsSection';
 import { useUIStore } from '@/stores/useUIStore';
-import { useSessionAutoCleanup } from '@/hooks/useSessionAutoCleanup';
+import { useManualSessionCleanup } from '@/hooks/useSessionAutoCleanup';
 import { formatSessionCount } from '@/lib/sessionRetention';
 
 const MIN_DAYS = 1;
@@ -104,14 +104,14 @@ const ArchiveAndDeleteFields: React.FC = () => {
 
 /**
  * Auto-archive and auto-delete (`sessionAutoArchiveAfterDays`,
- * `sessionAutoDeleteAfterDays`; 0 is off). The passes themselves run in
- * `useSessionAutoCleanup`; this page only edits the two values and offers a
+ * `sessionAutoDeleteAfterDays`; 0 is off). The runs themselves are in
+ * `useSessionAutoCleanup.ts`; this page only edits the two values and offers a
  * manual run.
  */
 export const SessionRetentionSettings: React.FC = () => {
-  const { archiveCandidates, deleteCandidates, isRunning, runCleanup } = useSessionAutoCleanup({ autoRun: false });
+  const { archiveCount, deleteCount, isRunning, runCleanup } = useManualSessionCleanup();
 
-  const handleRunCleanup = React.useCallback(async () => {
+  const handleRunCleanup = async () => {
     const result = await runCleanup();
     const archivedCount = result.archive.completedIds.length;
     const deletedCount = result.delete.completedIds.length;
@@ -138,7 +138,7 @@ export const SessionRetentionSettings: React.FC = () => {
     if (deletedCount > 0) toast.success(`Deleted ${formatSessionCount(deletedCount)}`);
     if (failedArchive > 0) toast.error(`Could not archive ${formatSessionCount(failedArchive)}`);
     if (failedDelete > 0) toast.error(`Could not delete ${formatSessionCount(failedDelete)}`);
-  }, [runCleanup]);
+  };
 
   return (
     <SettingsSection
@@ -151,7 +151,7 @@ export const SessionRetentionSettings: React.FC = () => {
       <SettingsFieldRow
         settingsItem="sessions.auto-cleanup"
         label={"Run now"}
-        description={`Ready to archive: ${archiveCandidates.length}. Ready to delete: ${deleteCandidates.length}.`}
+        description={`Ready to archive: ${archiveCount}. Ready to delete: ${deleteCount}.`}
       >
         <Button
           type="button"
