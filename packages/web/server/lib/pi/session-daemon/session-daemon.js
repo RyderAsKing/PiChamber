@@ -1758,7 +1758,7 @@ export function createSessionDaemon({
         return;
       }
       void disposeIdleSessionRuntime(sessionId);
-    }, releaseRequestedBySession.has(sessionId) ? 0 : idleTimeoutMs);
+    }, releaseRequestedBySession.has(sessionId) || shutdownRequestedBySession.has(sessionId) ? 0 : idleTimeoutMs);
     idleDisposeTimers.set(sessionId, timer);
   };
 
@@ -4907,9 +4907,9 @@ export function createSessionDaemon({
         // Re-arm whenever the settlement left the session idle: this covers
         // extension commands that resolve without starting an agent turn
         // (no agent_settled follows) as well as ordinary turn completion.
-        if (!shutdownRequestedBySession.has(payload.sessionId)) {
-          safeTouchIdleDisposal(payload.sessionId);
-        }
+        // A shutdown the command asked for could not go ahead before
+        // `endSessionInput`, so it does from here.
+        safeTouchIdleDisposal(payload.sessionId);
       }).catch(() => {});
       void flushPendingRuntimeRecreation().catch(() => {});
     });
