@@ -70,7 +70,7 @@ const mapLimited = async (items, limit, task) => {
  * Search text as npm should see it: one line, no `keywords:` or other
  * qualifiers (the keyword filter is ours to set), length capped.
  */
-export const normalizeQuery = (value) => {
+const normalizeQuery = (value) => {
   if (typeof value !== 'string') return '';
   return value
     // eslint-disable-next-line no-control-regex

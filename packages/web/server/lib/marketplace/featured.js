@@ -30,7 +30,7 @@ const isRecord = (value) => value !== null && typeof value === 'object' && !Arra
  * whole (wrong version, bad date, not an object); a bad entry is skipped.
  * `{ version: 1, updated: 'YYYY-MM-DD', featured: [{ name, note? }], hidden: [name] }`.
  */
-export const parseFeaturedList = (value) => {
+const parseFeaturedList = (value) => {
   if (!isRecord(value) || value.version !== 1) return undefined;
   if (typeof value.updated !== 'string' || !DATE_PATTERN.test(value.updated) || !Number.isFinite(Date.parse(value.updated))) {
     return undefined;
@@ -68,7 +68,6 @@ export const createFeaturedSource = ({
   builtinPath = BUILTIN_FEATURED_PATH,
   cachePath,
   remoteUrl = DEFAULT_FEATURED_URL,
-  fetchImpl = globalThis.fetch,
   now = () => Date.now(),
   logger = console,
 } = {}) => {
@@ -123,7 +122,7 @@ export const createFeaturedSource = ({
     const timer = setTimeout(() => controller.abort(), TIMEOUT_MS);
     timer.unref?.();
     try {
-      const response = await fetchImpl(remoteUrl, {
+      const response = await fetch(remoteUrl, {
         headers: { accept: 'application/json', 'user-agent': 'PiChamber' },
         signal: controller.signal,
       });
@@ -172,5 +171,5 @@ export const createFeaturedSource = ({
     return { ...list, source: list === base ? 'builtin' : 'remote' };
   };
 
-  return { get, refresh };
+  return { get };
 };

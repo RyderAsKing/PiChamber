@@ -64,7 +64,7 @@ const keywordsOf = (value) => {
 };
 
 /** An http(s) link the UI may open, credentials removed. Anything else is dropped. */
-export const safeLink = (value) => {
+const safeLink = (value) => {
   if (typeof value !== 'string' || value.length > MAX_URL_LENGTH) return undefined;
   let text = value.trim();
   // npm's repository field: `git+https://host/x.git`, `git://host/x`, `github:user/repo`.
@@ -103,14 +103,9 @@ const piContents = (pi) => (isRecord(pi)
  * first, then the stream is cut off at `maxBytes`.
  */
 const readJson = async (response, maxBytes) => {
-  const declared = Number(response.headers?.get?.('content-length'));
+  const declared = Number(response.headers.get('content-length'));
   if (Number.isFinite(declared) && declared > maxBytes) throw new MarketplaceError('MARKETPLACE_UNAVAILABLE', 'npm answer too large');
-  const reader = response.body?.getReader?.();
-  if (!reader) {
-    const text = await response.text();
-    if (text.length > maxBytes) throw new MarketplaceError('MARKETPLACE_UNAVAILABLE', 'npm answer too large');
-    return JSON.parse(text);
-  }
+  const reader = response.body.getReader();
   const chunks = [];
   let size = 0;
   for (;;) {
@@ -123,7 +118,7 @@ const readJson = async (response, maxBytes) => {
     }
     chunks.push(value);
   }
-  return JSON.parse(Buffer.concat(chunks.map((chunk) => Buffer.from(chunk))).toString('utf8'));
+  return JSON.parse(Buffer.concat(chunks).toString('utf8'));
 };
 
 /**
@@ -179,13 +174,11 @@ export const summarizeManifest = (manifest) => {
 };
 
 /**
- * `fetchImpl` is the global `fetch` by default; tests pass a stub. Every
- * request has a timeout and a size cap. Failures throw `MarketplaceError`:
+ * Every request has a timeout and a size cap. Failures throw `MarketplaceError`:
  * `MARKETPLACE_UNAVAILABLE` (network, status, malformed answer) or
  * `MARKETPLACE_PACKAGE_NOT_FOUND` (404 for a package).
  */
 export const createNpmRegistry = ({
-  fetchImpl = globalThis.fetch,
   registryUrl = DEFAULT_REGISTRY_URL,
   downloadsUrl = DEFAULT_DOWNLOADS_URL,
   timeoutMs = DEFAULT_TIMEOUT_MS,
@@ -197,7 +190,7 @@ export const createNpmRegistry = ({
     try {
       let response;
       try {
-        response = await fetchImpl(url, {
+        response = await fetch(url, {
           headers: { accept: 'application/json', 'user-agent': USER_AGENT },
           redirect: 'follow',
           signal: controller.signal,

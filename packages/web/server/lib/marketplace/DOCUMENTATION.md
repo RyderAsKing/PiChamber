@@ -13,7 +13,7 @@ is a Pi package-manager write owned by the session daemon
 ## Entrypoints
 
 - `npm-registry.js` is the only code that talks to npm.
-  `createNpmRegistry({ fetchImpl, registryUrl, downloadsUrl, timeoutMs })`
+  `createNpmRegistry({ registryUrl, downloadsUrl, timeoutMs })`
   returns `searchRaw`, `latest(name)` and `weeklyDownloads(name)`. Responses
   are size-capped (search 2 MB, manifest 512 KB) and time out after 8 s.
   Failures are `MarketplaceError` with code `MARKETPLACE_UNAVAILABLE` or
@@ -91,5 +91,6 @@ hours; a release carries the file as the fallback.
 
 ## Tests
 
-`*.test.js` beside each file (vitest), with a fake `fetchImpl`; nothing
-reaches the network.
+`marketplace.test.js` drives the routes against a small made-up npm on
+loopback, which also serves the remote featured list; nothing reaches the
+network.
