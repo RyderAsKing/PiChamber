@@ -1,7 +1,10 @@
 import React from "react";
 import { useSnippetsStore } from "@/stores/useSnippetsStore";
 import { usePromptTemplatesStore } from "@/stores/usePromptTemplatesStore";
-import { usePiProviderSelectionStore } from "@/lib/pi/provider-selection";
+import {
+  PI_CUSTOM_PROVIDER_SELECTION,
+  usePiProviderSelectionStore,
+} from "@/lib/pi/provider-selection";
 import {
   buildSettingsSearchResults,
   type SettingsSearchResult,
@@ -10,7 +13,21 @@ import type {
   SettingsPageSlug,
   SettingsRuntimeContext,
 } from "@/lib/settings/metadata";
+import { useConfigStore } from "@/stores/useConfigStore";
+import { useProjectsStore } from "@/stores/useProjectsStore";
+import { useUIStore } from "@/stores/useUIStore";
 import { nextUniqueName } from "./settingsViewHelpers";
+
+/** How long a setting may take to appear: its page may still be reading what it shows. */
+const TARGET_WAIT_MS = 3_000;
+
+/** Where to go when a setting does not show in the current state. */
+const STAND_INS: Record<string, string> = {
+  "remote-access.tailscale-port": "remote-access.tailscale",
+};
+
+/** Settings one project has, on that project's own page. The rest are beside the list of projects. */
+const PROJECT_OWN = new Set(["projects.name", "projects.default-model", "projects.sandbox"]);
 
 export function useSettingsSearch({
   runtimeCtx,
@@ -82,8 +99,21 @@ export function useSettingsSearch({
           : result.id;
       }
 
-      if (result.id === "providers.connect") {
-        usePiProviderSelectionStore.getState().setSelectedProviderId(null);
+      if (result.page === "projects") {
+        const { settingsProjectsSelectedId, setSettingsProjectsSelectedId } = useUIStore.getState();
+        setSettingsProjectsSelectedId(PROJECT_OWN.has(result.id)
+          ? settingsProjectsSelectedId ?? useProjectsStore.getState().activeProjectId
+          : null);
+      }
+
+      if (result.page === "providers") {
+        const { selectedProviderId, setSelectedProviderId } = usePiProviderSelectionStore.getState();
+        const shown = selectedProviderId === PI_CUSTOM_PROVIDER_SELECTION ? null : selectedProviderId;
+        setSelectedProviderId(
+          result.id === "providers.connect" ? null
+            : result.id === "providers.custom" ? PI_CUSTOM_PROVIDER_SELECTION
+              : shown ?? useConfigStore.getState().providers[0]?.id ?? null,
+        );
       }
 
       return result.id;
@@ -217,27 +247,14 @@ export function useSettingsSearch({
   );
 
   React.useEffect(() => {
-    const targetId = pendingSearchItemId;
-    if (!targetId) {
-      return;
-    }
+    const container = containerRef.current;
+    if (!pendingSearchItemId || !container) return;
 
-    let cancelled = false;
-    const frame = window.requestAnimationFrame(() => {
-      if (cancelled) {
-        return;
-      }
-      const escapedId =
-        typeof CSS !== "undefined" && CSS.escape
-          ? CSS.escape(targetId)
-          : targetId.replace(/[^a-zA-Z0-9_-]/g, "\\$&");
-      const target = containerRef.current?.querySelector<HTMLElement>(
-        `[data-settings-item="${escapedId}"]`,
-      );
-      if (!target) {
-        return;
-      }
+    const find = (id: string | undefined) =>
+      container.querySelector<HTMLElement>(`[data-settings-item="${id}"]`);
+    const finish = (target: HTMLElement | null) => {
       setPendingSearchItemId(null);
+      if (!target) return;
       // A target inside a collapsed SettingsDisclosure has no box until it opens.
       for (let details = target.closest('details'); details; details = details.parentElement?.closest('details') ?? null) {
         details.open = true;
@@ -247,11 +264,20 @@ export function useSettingsSearch({
       window.setTimeout(() => {
         target.removeAttribute("data-settings-search-highlight");
       }, 1600);
-    });
+    };
+    const look = () => {
+      const target = find(pendingSearchItemId);
+      if (target) finish(target);
+    };
 
+    const frame = window.requestAnimationFrame(look);
+    const observer = new MutationObserver(look);
+    observer.observe(container, { childList: true, subtree: true });
+    const giveUp = window.setTimeout(() => finish(find(STAND_INS[pendingSearchItemId])), TARGET_WAIT_MS);
     return () => {
-      cancelled = true;
       window.cancelAnimationFrame(frame);
+      observer.disconnect();
+      window.clearTimeout(giveUp);
     };
   }, [containerRef, pendingSearchItemId, settingsSlug]);
 
