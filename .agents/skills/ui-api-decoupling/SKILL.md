@@ -20,7 +20,7 @@ description: Use when creating or modifying PiChamber shared UI data access, Pi 
 | PiChamber HTTP route | `runtimeFetch('/api/...')` |
 | Runtime-owned capability | Extend `RuntimeAPIs` and implement each applicable runtime |
 | Browser-owned authenticated URL | Runtime URL resolver and scoped URL auth |
-| SSE/WebSocket | Owning realtime transport; also load `relay-transport` |
+| SSE/WebSocket | Owning realtime transport; also load `runtime-transport` |
 
 ## Load References By Task
 

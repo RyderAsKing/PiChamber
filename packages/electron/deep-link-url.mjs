@@ -3,7 +3,7 @@
 import { normalizeHostUrl, text } from './host-records.mjs';
 
 const PROTOCOL = 'pichamber:';
-const CANDIDATE_TYPES = ['lan', 'tunnel', 'tailscale', 'relay'];
+const CANDIDATE_TYPES = ['lan', 'tunnel', 'tailscale'];
 
 export const isDeepLink = (value) => typeof value === 'string' && value.startsWith(`${PROTOCOL}//`);
 

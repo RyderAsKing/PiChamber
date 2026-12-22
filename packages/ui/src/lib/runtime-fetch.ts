@@ -1,7 +1,5 @@
 import { raceSignalAbort } from './concurrency';
 import { isCapacitorApp } from './platform';
-import { getActiveRelayTunnel } from './relay/runtime-tunnel';
-import { TUNNEL_PARSE_BASE } from './relay/tunnel-payloads';
 import { buildRuntimeAuthHeaders } from './runtime-auth';
 import { getRuntimeUrlResolver, type RuntimeUrlQuery } from './runtime-url';
 
@@ -114,54 +112,8 @@ const mergeHeaders = (inputHeaders?: HeadersInit, initHeaders?: HeadersInit, att
   return attachAuth ? buildRuntimeAuthHeaders(headers) : headers;
 };
 
-// ── Relay-mode routing ─────────────────────────────────────────────────────
-// When the active runtime is a private relay, runtime HTTP does not go to the
-// network: it rides the E2EE tunnel. We route exactly the same paths we would
-// resolve for a network runtime (/api, /auth, /health) and attach identical
-// auth headers; the bearer/url-token semantics are unchanged, only the
-// transport differs. Non-runtime requests (external URLs) fall through to the
-// real network fetch.
-const appendPathQuery = (path: string, query?: RuntimeUrlQuery): string => {
-  if (!query) return path;
-  const url = new URL(path, TUNNEL_PARSE_BASE);
-  appendRuntimeQuery(url, query);
-  return `${url.pathname}${url.search}`;
-};
-
-const extractRelayPath = (input: string | URL | Request, query?: RuntimeUrlQuery): string | null => {
-  const raw = input instanceof Request ? input.url : input.toString();
-  if (!isAbsoluteUrl(raw)) {
-    if (!shouldResolveApiPath(raw)) return null;
-    return appendPathQuery(raw, query);
-  }
-  try {
-    const url = new URL(raw);
-    if (!isCurrentWindowUrl(url) || !shouldResolveApiPath(url.pathname)) return null;
-    appendRuntimeQuery(url, query);
-    return `${url.pathname}${url.search}`;
-  } catch {
-    return null;
-  }
-};
-
-/** The request as the relay takes it, or null when it goes to the network. */
-const prepareRelayFetch = (
-  input: string | URL | Request,
-  init: RequestInit,
-  query?: RuntimeUrlQuery,
-): { url: string; send: () => Promise<Response> } | null => {
-  const relay = getActiveRelayTunnel();
-  const path = relay ? extractRelayPath(input, query) : null;
-  if (!relay || path === null) return null;
-  const headers = mergeHeaders(input instanceof Request ? input.headers : undefined, init.headers);
-  // A Request goes on itself: the tunnel reads its method, body and signal
-  // (streams too), and `new Request(path, input)` throws on a stream body
-  // without duplex:'half'.
-  return { url: path, send: () => relay.fetch(input instanceof Request ? input : path, { ...init, headers }) };
-};
-
-/** The request as it goes over the network. */
-const prepareDirectFetch = (
+/** The request with its URL, headers and credentials, ready to send. */
+const prepareFetch = (
   input: string | URL | Request,
   init: RequestInit,
   query?: RuntimeUrlQuery,
@@ -220,9 +172,7 @@ const coalesceReadKey = (method: string, url: string, hasSignal: boolean): strin
 
 export const runtimeFetch = async (input: string | URL | Request, init: RuntimeFetchOptions = {}): Promise<Response> => {
   const { query, ...requestInit } = init;
-  // Reads are coalesced on both ways: a tunnel is bound by its bandwidth, so
-  // one request instead of several matters there most.
-  const { url, send } = prepareRelayFetch(input, requestInit, query) ?? prepareDirectFetch(input, requestInit, query);
+  const { url, send } = prepareFetch(input, requestInit, query);
   const method = String(requestInit.method ?? (input instanceof Request ? input.method : 'GET')).toUpperCase();
 
   // A Request always carries a (possibly default) signal; treat any Request, or
@@ -252,8 +202,6 @@ export const installRuntimeFetchBridge = (): void => {
 
   const nativeFetch = window.fetch.bind(window);
   window.fetch = async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
-    const tunneled = prepareRelayFetch(input, init ?? {});
-    if (tunneled) return tunneled.send();
     const raw = input instanceof Request ? input.url : String(input);
     const isRewritten = shouldResolveFetchInput(raw);
     if (!isRewritten && !isActiveRuntimeServiceUrl(raw)) return nativeFetch(input, init);

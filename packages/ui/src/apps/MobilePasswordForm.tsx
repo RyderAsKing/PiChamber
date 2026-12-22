@@ -13,7 +13,6 @@ export const MobilePasswordForm: React.FC<{
   pendingConnection: MobilePendingConnection;
 }> = ({ conn, pendingConnection }) => {
   const [password, setPassword] = React.useState('');
-  const isDirect = pendingConnection.candidates.some(({ kind }) => kind === 'direct');
   return (
     <form
       className="flex w-full flex-col gap-3"
@@ -29,7 +28,7 @@ export const MobilePasswordForm: React.FC<{
         <div className="min-w-0 text-left">
           <p className="truncate typography-ui-label text-foreground">{pendingConnection.label}</p>
           <p className="truncate typography-small text-muted-foreground">
-            {isDirect ? connectionDisplayUrl(pendingConnection) : 'via PiChamber Relay'}
+            {connectionDisplayUrl(pendingConnection)}
           </p>
         </div>
       </div>

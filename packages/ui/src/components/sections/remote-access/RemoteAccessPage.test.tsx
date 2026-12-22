@@ -15,7 +15,7 @@ const device = (id: string, rest: Partial<RemoteClientRecord> = {}): RemoteClien
 /** A PiChamber server that other devices may reach: its routes, its devices, Tailscale beside it, and the desktop app around it. */
 class Server {
   isDown = false;
-  transports: PairingTransports = { local: LOCAL, lan: null, relayAvailable: false };
+  transports: PairingTransports = { local: LOCAL, lan: null };
   clients: RemoteClientRecord[] = [];
   pairings: Array<{ id: string; expiresAt: string }> = [];
   made = 0;
@@ -60,13 +60,12 @@ class Server {
       this.asked = input;
       const pairing = { id: `pair-${++this.made}`, label: '', expiresAt: new Date(Date.now() + 120_000).toISOString() };
       this.pairings.push(pairing);
-      const { lan, tailscale, relayAvailable } = this.transports;
+      const { lan, tailscale } = this.transports;
       const publicUrl = this.transports.publicUrl ?? this.transports.requestUrl;
       return { pairing: { ...pairing, secret: 'one-time' }, server: { label: 'Studio', candidates: [
         ...(publicUrl ? [{ type: publicUrl.startsWith('https') ? 'tunnel' : 'lan', url: publicUrl }] : []),
         ...(lan ? [{ type: 'lan', url: lan, priority: 10 }] : []),
         ...(tailscale ? [{ type: 'tailscale', url: tailscale.url, mode: tailscale.mode }] : []),
-        ...(relayAvailable ? [{ type: 'relay', relayUrl: 'wss://relay.example/ws', serverId: 'studio', hostEncPubJwk: { kty: 'EC', crv: 'P-256', x: 'x', y: 'y' } }] : []),
       ] } };
     }),
     cancelPairing: this.api((id: string) => { this.pairings = this.pairings.filter((pairing) => pairing.id !== id); }),
@@ -371,17 +370,17 @@ describe('adding a device', () => {
   };
 
   test('one code carries every route, and closes once a device has paired with it', async () => {
-    Object.assign(server.transports, { lan: LAN, publicUrl: 'https://pi.example', relayAvailable: true, tailscale: { available: true, url: TAILNET, mode: 'public' } });
+    Object.assign(server.transports, { lan: LAN, publicUrl: 'https://pi.example', tailscale: { available: true, url: TAILNET, mode: 'public' } });
     await open();
     await askForCode();
     expect(wholePage.select('img')[0]?.getAttribute('src')).toMatch(/^data:image\/png/);
     expect(wholePage.lines()).toEqual(expect.arrayContaining([
-      'Expires in 2:00', 'Public address · pi.example', 'Local network · 192.168.1.10', 'Tailscale · Public', 'Relay · works away from home', 'Waiting for device…',
+      'Expires in 2:00', 'Public address · pi.example', 'Local network · 192.168.1.10', 'Tailscale · Public', 'Waiting for device…',
     ]));
-    expect(server.asked).toEqual({ allowedClientKinds: ['mobile', 'desktop'], serverUrl: LAN, includeRelay: true, includeDirect: true });
+    expect(server.asked).toEqual({ allowedClientKinds: ['mobile', 'desktop'], serverUrl: LAN });
     expect(await link()).toMatchObject({
       pairingId: 'pair-1', secret: 'one-time', label: 'Studio',
-      candidates: [{ type: 'tunnel', url: 'https://pi.example' }, { type: 'lan', url: LAN, priority: 10 }, { type: 'tailscale', url: TAILNET, mode: 'public' }, { type: 'relay', serverId: 'studio' }],
+      candidates: [{ type: 'tunnel', url: 'https://pi.example' }, { type: 'lan', url: LAN, priority: 10 }, { type: 'tailscale', url: TAILNET, mode: 'public' }],
     });
     server.clients.push(device('tablet', { pairingId: 'pair-0' }));
     await pass(5_000);
@@ -478,13 +477,13 @@ describe('devices with access', () => {
 
   test('each one says where it is', async () => {
     server.clients = [
-      device('Phone', { devicePlatform: 'ios', lastUsedAt: seconds(30) }), device('Laptop', { devicePlatform: 'darwin', lastUsedAt: seconds(30), lastTransport: 'relay' }),
+      device('Phone', { devicePlatform: 'ios', lastUsedAt: seconds(30) }), device('Laptop', { devicePlatform: 'darwin', lastUsedAt: seconds(30) }),
       device('Tablet', { devicePlatform: 'android', lastUsedAt: '2026-06-01T09:05:00' }), device('New one', { devicePlatform: 'toaster' }),
-      device('This Mac', { clientKind: 'desktop-local', lastTransport: 'relay' }), device('Old', { lastUsedAt: seconds(5), revokedAt: seconds(1) }),
+      device('This Mac', { clientKind: 'desktop-local' }), device('Old', { lastUsedAt: seconds(5), revokedAt: seconds(1) }),
     ];
     await open();
     const text = part('remote-access.devices');
-    for (const row of ['PhoneiOSConnected · Local network', 'LaptopmacOSConnected · Relay', 'TabletAndroidLast used Jun 1', 'New oneNever used', 'This MacThis deviceConnected · Local network', 'OldRevoked']) expect(text).toContain(row);
+    for (const row of ['PhoneiOSConnected', 'LaptopmacOSConnected', 'TabletAndroidLast used Jun 1', 'New oneNever used', 'This MacThis deviceConnected', 'OldRevoked']) expect(text).toContain(row);
     expect([wholePage.find('Revoke Old').disabled, wholePage.find('Revoke Phone').disabled]).toEqual([true, false]);
   });
 

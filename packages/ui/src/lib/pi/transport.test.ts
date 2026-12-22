@@ -110,7 +110,6 @@ mock.module('@/lib/runtime-auth', () => ({
 }));
 mock.module('@/lib/runtime-switch', () => ({ getRuntimeKey: () => runtimeKey }));
 mock.module('@/lib/runtime-url', () => ({ getRuntimeUrlResolver: () => ({ sse: urlOf }) }));
-mock.module('@/lib/relay/runtime-tunnel', () => ({ isRelayModeActive: () => false }));
 mock.module('@/lib/platform', () => ({ isCapacitorApp: () => native }));
 
 const { createPiEventStream } = await import('./transport');

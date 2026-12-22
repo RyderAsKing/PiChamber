@@ -2,39 +2,17 @@ import { isRecord } from './isRecord';
 
 const MAX_PAIRING_PAYLOAD_LENGTH = 16_384;
 
-// A pairing candidate is one way to reach the host's HTTP API. `type`
-// discriminates the transport:
-//   - lan / tunnel / tailscale: reach `url` directly (health-check, then redeem over fetch).
-//   - relay: no reachable URL — open the E2EE relay tunnel to `serverId` via
-//     `relayUrl`, trusting `hostEncPubJwk`, then redeem over the tunnel.
-// The `tailscale` type marks a Tailscale serve/funnel URL (tailnet or public)
-// so new clients can label it; it is redeemed exactly like a direct URL.
-// Backward compatibility: parsers drop unknown candidate types, so old
-// clients ignore `tailscale` candidates and use the remaining ones.
-// The one-time pairing `secret` (payload level) is the single auth credential,
-// redeemed over whichever transport connects first. Relay carries no embedded
-// bearer token — that is the v1 sin this format replaces.
-type PairingDirectCandidate = {
+// A pairing candidate is one address of the server: health-check it, then redeem
+// the one-time `secret` there. `tailscale` marks a Tailscale serve/funnel URL
+// (tailnet or public) so clients can label it. Parsers drop types they do not
+// know, so links of newer and older versions still open by their other addresses.
+export type PairingEndpointCandidate = {
   type: 'lan' | 'tunnel' | 'tailscale';
   url: string;
   priority?: number;
   /** Present on `tailscale` candidates: 'private' (tailnet serve) or 'public' (funnel). */
   mode?: 'private' | 'public';
 };
-
-type PairingRelayCandidate = {
-  type: 'relay';
-  relayUrl: string;
-  serverId: string;
-  hostEncPubJwk: JsonWebKey;
-  // One-time relay-infrastructure authorization. Reserved: the v1 relay worker
-  // ignores it (E2EE + the pairing secret are the actual gates). Plumbed for
-  // future relay-side per-device/traffic control. Never persisted.
-  grant?: string;
-  priority?: number;
-};
-
-export type PairingEndpointCandidate = PairingDirectCandidate | PairingRelayCandidate;
 
 export type PairingConnectionPayload = {
   v: 2;
@@ -56,12 +34,12 @@ const base64UrlDecode = (value: string): string => {
   return new TextDecoder().decode(Uint8Array.from(binary, (char) => char.charCodeAt(0)));
 };
 
-/** The address without its fragment, if it uses one of these schemes. */
-const parseUrl = (value: unknown, protocols: string[]): string | null => {
+/** The http(s) address without its fragment or closing slashes. */
+const parseUrl = (value: unknown): string | null => {
   try {
     const parsed = new URL(trimmedText(value));
     parsed.hash = '';
-    return protocols.includes(parsed.protocol) ? parsed.toString() : null;
+    return /^https?:$/.test(parsed.protocol) ? parsed.toString().replace(/\/+$/, '') : null;
   } catch {
     return null;
   }
@@ -69,36 +47,18 @@ const parseUrl = (value: unknown, protocols: string[]): string | null => {
 
 const trimmedText = (value: unknown): string => typeof value === 'string' ? value.trim() : '';
 
-// EC P-256 public JWK (the relay E2EE trust anchor). Strict: only the four
-// public-key members are retained; a private `d` or any other member is dropped.
-const normalizeEcPublicJwk = (value: unknown): JsonWebKey | null => {
-  if (!isRecord(value) || value.kty !== 'EC' || value.crv !== 'P-256') return null;
-  const { x, y } = value;
-  return typeof x === 'string' && x && typeof y === 'string' && y ? { kty: 'EC', crv: 'P-256', x, y } : null;
-};
-
 const normalizePairingCandidate = (value: unknown): PairingEndpointCandidate | null => {
   if (!isRecord(value)) return null;
-  const { type, mode } = value;
-  const priority = typeof value.priority === 'number' && Number.isFinite(value.priority) ? { priority: value.priority } : {};
-
-  if (type === 'lan' || type === 'tunnel' || type === 'tailscale') {
-    const url = parseUrl(value.url, ['http:', 'https:'])?.replace(/\/+$/, '');
-    if (!url) return null;
-    return { type, url, ...(type === 'tailscale' && (mode === 'private' || mode === 'public') ? { mode } : {}), ...priority };
-  }
-
-  if (type === 'relay') {
-    // The relay's path is part of its address (`/ws`), so its end is kept as it is.
-    const relayUrl = parseUrl(value.relayUrl, ['ws:', 'wss:']);
-    const serverId = trimmedText(value.serverId);
-    const hostEncPubJwk = normalizeEcPublicJwk(value.hostEncPubJwk);
-    const grant = trimmedText(value.grant);
-    if (!relayUrl || !serverId || !hostEncPubJwk) return null;
-    return { type, relayUrl, serverId, hostEncPubJwk, ...(grant ? { grant } : {}), ...priority };
-  }
-
-  return null;
+  const { type, mode, priority } = value;
+  if (type !== 'lan' && type !== 'tunnel' && type !== 'tailscale') return null;
+  const url = parseUrl(value.url);
+  if (!url) return null;
+  return {
+    type,
+    url,
+    ...(type === 'tailscale' && (mode === 'private' || mode === 'public') ? { mode } : {}),
+    ...(typeof priority === 'number' && Number.isFinite(priority) ? { priority } : {}),
+  };
 };
 
 const normalizePairingPayload = (value: unknown): PairingConnectionPayload | null => {

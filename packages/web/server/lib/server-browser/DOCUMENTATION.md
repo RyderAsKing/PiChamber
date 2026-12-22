@@ -101,8 +101,8 @@ per-run directory in the system temp directory (see Downloads below).
 ## Viewer Protocol
 
 Viewers connect to `/api/server-browser/ws?tab=<key>&url=<start>` through
-`openRuntimeWebSocket` with a URL token; the path is on the URL-token and
-relay WebSocket allowlists. The tab key is derived from the directory and
+`openRuntimeWebSocket` with a URL token; the path is on the URL-token
+allowlist. The tab key is derived from the directory and
 the Browser page id (`serverBrowserTabKey`), so every device viewing the
 same page shares one server page. A Browser page opened for a popup adds
 `&popup=<id>` until its first socket opens; the server makes the held popup

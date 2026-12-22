@@ -2,6 +2,7 @@ import React from 'react';
 
 import type { PairingConnectionPayload } from '@/lib/connectionPayload';
 import { isCapacitorApp } from '@/lib/platform';
+import { switchRuntimeEndpoint } from '@/lib/runtime-switch';
 import { createBrowserUuid } from '@/lib/uuid';
 import {
   mobileClientDedupeKey,
@@ -19,14 +20,12 @@ import {
   candidateSetsMatch,
   connectionDisplayUrl,
   deleteMobileConnection,
-  directCandidates,
   getConnectionLabel,
   getConnectionStorageKey,
   loadMobileConnections,
   readConnections,
   readSavedToken,
   readSecureToken,
-  relayCandidateOf,
   secureTokenKeyOf,
   upsertConnectionInList,
   writeConnections,
@@ -35,16 +34,13 @@ import {
 } from './mobile/mobileConnectionStorage';
 import {
   autoConnectLastInstance,
-  closeTransport,
   establishLiveTransport,
   getAutoConnectTargetLabel,
   isActiveRuntimeConnection,
-  learnedServerId,
   pairingCandidatesToMobile,
   probeConnectionCandidates,
   reprobeActiveConnection,
   restoreColdLaunchCredential,
-  switchToTransport,
 } from './mobile/mobileConnectionTransport';
 import { logConnect, postJson } from './mobile/mobileServerRequests';
 
@@ -78,9 +74,9 @@ const clientIdentity = () => ({
 const readIssuedToken = (answer: { clientToken?: unknown } | null): string =>
   typeof answer?.clientToken === 'string' ? answer.clientToken.trim() : '';
 
-/** The direct addresses as one comparable value, whatever their order. */
-const directAddressesKey = (candidates: MobileTransportCandidate[]): string =>
-  [...new Set(directCandidates({ candidates }).map((c) => getConnectionStorageKey(c.url)))].sort().join('\n');
+/** The addresses as one comparable value, whatever their order. */
+const addressesKey = (candidates: MobileTransportCandidate[]): string =>
+  [...new Set(candidates.map((c) => getConnectionStorageKey(c.url)))].sort().join('\n');
 
 export const useMobileConnection = (onConnected?: () => void): UseMobileConnection => {
   const [connections, setConnections] = React.useState<MobileSavedConnection[]>(() =>
@@ -135,9 +131,9 @@ export const useMobileConnection = (onConnected?: () => void): UseMobileConnecti
 
   // Save a server that let this phone in, with the identity it proved, and open it.
   const openConnection = React.useCallback(
-    (draft: MobileConnectionDraft, transport: LiveTransport) => {
-      persistMetadata({ ...draft, pinnedServerId: learnedServerId(transport) });
-      switchToTransport(transport, draft.clientToken ?? null, secureTokenKeyOf(draft));
+    (draft: MobileConnectionDraft, { url, serverId }: LiveTransport) => {
+      persistMetadata({ ...draft, pinnedServerId: serverId });
+      switchRuntimeEndpoint({ apiBaseUrl: url, clientToken: draft.clientToken ?? null, runtimeKey: secureTokenKeyOf(draft) });
       onConnected?.();
     },
     [onConnected, persistMetadata]
@@ -176,7 +172,7 @@ export const useMobileConnection = (onConnected?: () => void): UseMobileConnecti
         }
 
         logConnect('connect:start', {
-          candidates: candidates.map((c) => c.kind),
+          candidates: candidates.length,
           hasToken: Boolean(token),
         });
         const result = await probeConnectionCandidates(candidates, token, {
@@ -228,10 +224,8 @@ export const useMobileConnection = (onConnected?: () => void): UseMobileConnecti
       const savedForPin = connectionsRef.current.find((c) =>
         candidateSetsMatch(c.candidates, candidates)
       );
-      let chosen: LiveTransport | null = null;
-      let adopted = false;
       try {
-        chosen = await establishLiveTransport(candidates, savedForPin?.pinnedServerId);
+        const chosen = await establishLiveTransport(candidates, savedForPin?.pinnedServerId);
         if (!chosen) {
           setError(UNREACHABLE);
           return;
@@ -264,12 +258,10 @@ export const useMobileConnection = (onConnected?: () => void): UseMobileConnecti
           (typeof serverLabel === 'string' && serverLabel) ||
           getConnectionLabel(connectionDisplayUrl({ candidates }));
         openConnection({ id: savedForPin?.id, label, candidates, clientToken }, chosen);
-        adopted = true;
       } catch (error) {
         console.warn('[mobile-connect] pairing threw', error);
         setError(NEEDS_CREDENTIAL);
       } finally {
-        if (!adopted) closeTransport(chosen);
         endBusy('pairing');
       }
     },
@@ -285,16 +277,14 @@ export const useMobileConnection = (onConnected?: () => void): UseMobileConnecti
       const attempt = ++passwordAttemptRef.current;
       const isGivenUp = () => passwordAttemptRef.current !== attempt;
       const { id, label, candidates, pinnedServerId } = pendingConnection;
-      let chosen: LiveTransport | null = null;
-      let adopted = false;
       try {
-        chosen = await establishLiveTransport(candidates, pinnedServerId);
+        const chosen = await establishLiveTransport(candidates, pinnedServerId);
         if (isGivenUp()) return;
         if (!chosen) {
           setError(UNREACHABLE);
           return;
         }
-        logConnect('password:start', { transport: chosen.kind });
+        logConnect('password:start');
         const response = await postJson(
           chosen,
           '/auth/session',
@@ -316,7 +306,7 @@ export const useMobileConnection = (onConnected?: () => void): UseMobileConnecti
 
         // Without a token the login rides on its cookie, which only a browser
         // on the server's own address keeps.
-        if (!clientToken && (chosen.kind === 'relay' || isCapacitorApp())) {
+        if (!clientToken && isCapacitorApp()) {
           setError(NEEDS_CREDENTIAL);
           return;
         }
@@ -324,13 +314,11 @@ export const useMobileConnection = (onConnected?: () => void): UseMobileConnecti
         if (isGivenUp()) return;
         setPendingConnection(null);
         openConnection({ id, label, candidates, clientToken }, chosen);
-        adopted = true;
       } catch (error) {
         if (isGivenUp()) return;
         console.warn('[mobile-connect] password threw', error);
         setError(WRONG_PASSWORD);
       } finally {
-        if (!adopted) closeTransport(chosen);
         if (!isGivenUp()) endBusy('password');
       }
     },
@@ -350,23 +338,21 @@ export const useMobileConnection = (onConnected?: () => void): UseMobileConnecti
       let candidates = buildCandidatesFromInput(input);
       const existing = connectionsRef.current.find((connection) => connection.id === input.id);
       if (existing) {
-        const typed = directCandidates({ candidates });
-        const typedKeys = typed.map((c) => getConnectionStorageKey(c.url));
-        const savedHttps = directCandidates(existing).filter(
-          (c) => c.url.startsWith('https://') && !typedKeys.includes(getConnectionStorageKey(c.url))
+        const typed = candidates;
+        const savedHttps = existing.candidates.filter(
+          (c) => c.url.startsWith('https://') && !candidateSetsMatch([c], typed)
         );
-        const relay = relayCandidateOf(existing);
-        candidates = [...typed, ...savedHttps, ...(relay ? [{ kind: 'relay' as const, relay }] : [])];
+        candidates = [...typed, ...savedHttps];
       }
       if (candidates.length === 0) {
         setError('Enter a server URL.');
         return null;
       }
-      // A changed direct address is a different server: drop a pin that was
+      // A changed address is a different server: drop a pin that was
       // learned for the old address instead of enforcing it (or worse,
       // keeping it) against the new one.
       const keepsPin =
-        existing && directAddressesKey(existing.candidates) === directAddressesKey(candidates);
+        existing && addressesKey(existing.candidates) === addressesKey(candidates);
       const clientToken = input.clientToken?.trim() || undefined;
       const label =
         input.label?.trim() ||

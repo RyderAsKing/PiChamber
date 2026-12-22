@@ -17,7 +17,6 @@ const describe = (client) => ({
   devicePlatform: text(client.devicePlatform),
   deviceModel: text(client.deviceModel),
   appVersion: text(client.appVersion),
-  usesRelay: client.usesRelay === true,
 });
 
 const publicClient = ({ tokenHash: _tokenHash, dedupeKey: _dedupeKey, ...client }) => client;
@@ -35,7 +34,6 @@ export const createRemoteClientAuthRuntime = ({ storePath }) => {
       createdAt: text(client.createdAt),
       lastUsedAt: text(client.lastUsedAt),
       revokedAt: text(client.revokedAt),
-      lastTransport: ['relay', 'direct'].includes(client.lastTransport) ? client.lastTransport : null,
       ...describe(client),
     }),
   });
@@ -50,7 +48,6 @@ export const createRemoteClientAuthRuntime = ({ storePath }) => {
       createdAt: now(),
       lastUsedAt: null,
       revokedAt: null,
-      lastTransport: null,
       ...describe(details),
     };
     // One client per dedupe key. A token with a kind and a key also replaces
@@ -86,23 +83,14 @@ export const createRemoteClientAuthRuntime = ({ storePath }) => {
   // the caller tries again instead of taking it for an empty list.
   const listRevokedClientIds = () => store.use((clients) => clients.filter((entry) => entry.revokedAt).map((entry) => entry.id));
 
-  const authenticateBearerToken = async (token, req) => {
+  const authenticateBearerToken = async (token) => {
     if (typeof token !== 'string' || !token.startsWith(TOKEN_PREFIX)) return null;
-    // The relay's tunnel proxy stamps every request it forwards; anything else
-    // is direct (local, LAN or a tunnel URL).
-    const transport = req?.headers?.['x-pichamber-relay-connection'] ? 'relay' : 'direct';
     return store.use(async (clients, save) => {
       const client = clients.find((entry) => !entry.revokedAt && matchesHash(entry.tokenHash, token));
       if (!isValid(client)) return null;
       const lastUsedAt = Date.parse(client.lastUsedAt ?? '');
-      const isDue = !Number.isFinite(lastUsedAt) || Date.now() - lastUsedAt >= LAST_USED_WRITE_INTERVAL_MS;
-      // A changed transport is written at once, so the device list shows it
-      // without the wait. A device once seen on the relay keeps `usesRelay`,
-      // whatever its pairing recorded.
-      if (isDue || client.lastTransport !== transport) {
-        client.usesRelay ||= transport === 'relay';
+      if (!Number.isFinite(lastUsedAt) || Date.now() - lastUsedAt >= LAST_USED_WRITE_INTERVAL_MS) {
         client.lastUsedAt = now();
-        client.lastTransport = transport;
         await save(clients);
       }
       return { ok: true, clientId: client.id, sessionToken: client.id, client: publicClient(client) };

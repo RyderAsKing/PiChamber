@@ -50,7 +50,7 @@ function App({ apis }: { apis?: RuntimeAPIs }) {
 
   React.useEffect(() => {
     return subscribeRuntimeEndpointChanged((detail) => {
-      // A same-runtime LAN↔relay change keeps session and terminal state.
+      // Another address of the same runtime keeps session and terminal state.
       // A different runtime clears state so IDs and paths cannot cross hosts.
       if (detail.runtimeKey === detail.previousRuntimeKey) {
         resetTerminalTransport();

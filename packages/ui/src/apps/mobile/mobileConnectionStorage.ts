@@ -8,7 +8,6 @@ import {
   MOBILE_SECURE_TIMEOUT_MS,
   raceWithTimeout,
   type MobileConnectInput,
-  type MobileRelayConfig,
   type MobileSavedConnection,
   type MobileTransportCandidate,
   type SecureTokenReadResult,
@@ -49,64 +48,20 @@ export const isSameConnectionUrl = (left: string, right: string): boolean =>
   getConnectionStorageKey(left) === getConnectionStorageKey(right);
 
 // ---------------------------------------------------------------------------
-// Relay helpers
+// Saved addresses
 // ---------------------------------------------------------------------------
 
-const relayConnectionRuntimeKey = (relay: MobileRelayConfig): string =>
-  `relay:${relay.serverId}@${relay.relayUrl.trim()}`;
+type WithCandidates = { candidates: MobileTransportCandidate[] };
 
-const canonicalRelayUrl = (relay: MobileRelayConfig): string =>
-  `relay://${relay.serverId}`;
+/** A connection is known by its first address: that one is shown, and names its token. */
+export const connectionDisplayUrl = ({ candidates }: WithCandidates): string => candidates[0]?.url ?? '';
 
-export const directCandidates = (connection: {
-  candidates: MobileTransportCandidate[];
-}): Array<{ kind: 'direct'; url: string }> =>
-  connection.candidates.filter(
-    (c): c is { kind: 'direct'; url: string } => c.kind === 'direct'
-  );
+export const secureTokenKeyOf = (connection: WithCandidates): string =>
+  getConnectionStorageKey(connectionDisplayUrl(connection));
 
-export const relayCandidateOf = (connection: {
-  candidates: MobileTransportCandidate[];
-}): MobileRelayConfig | null => {
-  const found = connection.candidates.find((c) => c.kind === 'relay');
-  return found && found.kind === 'relay' ? found.relay : null;
-};
-
-export const connectionDisplayUrl = (connection: {
-  candidates: MobileTransportCandidate[];
-}): string => {
-  const direct = directCandidates(connection)[0];
-  if (direct) return direct.url;
-  const relay = relayCandidateOf(connection);
-  return relay ? canonicalRelayUrl(relay) : '';
-};
-
-export const secureTokenKeyOf = (connection: {
-  candidates: MobileTransportCandidate[];
-}): string => {
-  const relay = relayCandidateOf(connection);
-  if (relay) return relayConnectionRuntimeKey(relay);
-  const direct = directCandidates(connection)[0];
-  return direct ? getConnectionStorageKey(direct.url) : '';
-};
-
-export const candidateSetsMatch = (
-  a: MobileTransportCandidate[],
-  b: MobileTransportCandidate[]
-): boolean => {
-  const aRelay = a.find((c) => c.kind === 'relay');
-  const aServerId = aRelay && aRelay.kind === 'relay' ? aRelay.relay.serverId : null;
-  const aUrls = new Set(
-    a
-      .filter((c) => c.kind === 'direct')
-      .map((c) => getConnectionStorageKey((c as { url: string }).url))
-  );
-  return b.some((c) => {
-    if (c.kind === 'relay')
-      return aServerId !== null && c.relay.serverId === aServerId;
-    return aUrls.has(getConnectionStorageKey(c.url));
-  });
-};
+/** Whether two connections share an address, and so are one server. */
+export const candidateSetsMatch = (a: MobileTransportCandidate[], b: MobileTransportCandidate[]): boolean =>
+  a.some((left) => b.some((right) => isSameConnectionUrl(left.url, right.url)));
 
 export const directCandidatesFromUrl = (url: string): MobileTransportCandidate[] => {
   try {
@@ -117,60 +72,12 @@ export const directCandidatesFromUrl = (url: string): MobileTransportCandidate[]
   }
 };
 
-export const buildCandidatesFromInput = ({
-  candidates,
-  url = '',
-}: MobileConnectInput): MobileTransportCandidate[] => {
-  if (candidates?.length) return candidates;
-  return /^relay:\/\//i.test(url.trim()) ? [] : directCandidatesFromUrl(url);
-};
+export const buildCandidatesFromInput = ({ candidates, url = '' }: MobileConnectInput): MobileTransportCandidate[] =>
+  candidates?.length ? candidates : directCandidatesFromUrl(url);
 
-export const parseRelayConfig = (value: unknown): MobileRelayConfig | null => {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
-  const record = value as Record<string, unknown>;
-  if (typeof record.relayUrl !== 'string' || !record.relayUrl.trim()) return null;
-  if (typeof record.serverId !== 'string' || !record.serverId.trim()) return null;
-  const jwk = record.hostEncPubJwk;
-  if (!jwk || typeof jwk !== 'object' || Array.isArray(jwk)) return null;
-  const key = jwk as Record<string, unknown>;
-  if (key.kty !== 'EC' || key.crv !== 'P-256') return null;
-  if (
-    typeof key.x !== 'string' ||
-    !key.x ||
-    typeof key.y !== 'string' ||
-    !key.y
-  )
-    return null;
-  return {
-    relayUrl: record.relayUrl,
-    serverId: record.serverId,
-    hostEncPubJwk: { kty: 'EC', crv: 'P-256', x: key.x, y: key.y },
-  };
-};
-
-const parseCandidate = (value: unknown): MobileTransportCandidate | null => {
-  if (!value || typeof value !== 'object') return null;
-  const c = value as Record<string, unknown>;
-  if (c.kind === 'direct') {
-    return typeof c.url === 'string' && c.url.trim()
-      ? { kind: 'direct', url: c.url }
-      : null;
-  }
-  if (c.kind === 'relay') {
-    const relay = parseRelayConfig(c.relay);
-    return relay ? { kind: 'relay', relay } : null;
-  }
-  return null;
-};
-
-const migrateLegacyCandidates = (
-  c: Record<string, unknown>
-): MobileTransportCandidate[] => {
-  if (c.mode === 'relay') {
-    const relay = parseRelayConfig(c.relay);
-    return relay ? [{ kind: 'relay', relay }] : [];
-  }
-  return typeof c.url === 'string' ? directCandidatesFromUrl(c.url) : [];
+const parseCandidate = (value: unknown): MobileTransportCandidate[] => {
+  const { kind, url } = (value ?? {}) as { kind?: unknown; url?: unknown };
+  return kind === 'direct' && typeof url === 'string' && url.trim() ? [{ kind, url }] : [];
 };
 
 const readRows = (): unknown[] => {
@@ -199,10 +106,8 @@ export const readConnections = (): MobileSavedConnection[] => {
       const c = item as Record<string, unknown>;
       if (typeof c.id !== 'string') return [];
       const candidates = Array.isArray(c.candidates)
-        ? c.candidates
-            .map(parseCandidate)
-            .filter((x): x is MobileTransportCandidate => Boolean(x))
-        : migrateLegacyCandidates(c);
+        ? c.candidates.flatMap(parseCandidate)
+        : directCandidatesFromUrl(typeof c.url === 'string' ? c.url : '');
       if (candidates.length === 0) return [];
       const inlineToken =
         typeof c.clientToken === 'string' && c.clientToken.trim()

@@ -1,7 +1,6 @@
 import { refreshRuntimeUrlAuthToken, setRuntimeAuthApiBaseUrl, setRuntimeBearerToken, setRuntimeExtraHeaders } from '@/lib/runtime-auth';
 import { configureRuntimeUrlResolver } from '@/lib/runtime-url';
 import { getDeferredSafeStorage } from '@/stores/utils/safeStorage';
-import { activateRelayTunnel, deactivateRelayTunnel, type RelayRuntimeDescriptor } from '@/lib/relay/runtime-tunnel';
 
 export type RuntimeEndpointChangedDetail = {
   apiBaseUrl: string;
@@ -178,7 +177,6 @@ export const switchRuntimeEndpoint = (options: {
   clientToken?: string | null;
   runtimeKey?: string | null;
   requestHeaders?: Record<string, string> | null;
-  relay?: RelayRuntimeDescriptor | null;
 }): void => {
   const apiBaseUrl = options.apiBaseUrl.trim();
   const previousApiBaseUrl = getRuntimeApiBaseUrl();
@@ -202,14 +200,6 @@ export const switchRuntimeEndpoint = (options: {
   setRuntimeAuthApiBaseUrl(apiBaseUrl);
   setRuntimeExtraHeaders(options.requestHeaders || null);
   setRuntimeBearerToken(options.clientToken || null);
-  // Relay mode routes runtime HTTP/WS through an E2EE tunnel instead of the
-  // network. Activate the tunnel BEFORE minting the url token, since the mint
-  // itself rides the tunnel (runtimeFetch -> tunnel.fetch).
-  if (options.relay) {
-    activateRelayTunnel(options.relay);
-  } else {
-    deactivateRelayTunnel();
-  }
   void refreshRuntimeUrlAuthToken(apiBaseUrl).catch(() => {});
   announce(RUNTIME_ENDPOINT_CHANGED_EVENT, detail);
 };

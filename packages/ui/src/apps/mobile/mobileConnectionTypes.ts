@@ -1,7 +1,6 @@
 import { Capacitor } from '@capacitor/core';
 import type { PairingConnectionPayload } from '@/lib/connectionPayload';
 import { createBrowserUuid } from '@/lib/uuid';
-import type { createRelayTunnelClient } from '@/lib/relay/tunnel-client';
 
 export const MOBILE_CONNECTIONS_STORAGE_KEY = 'pichamber.mobile.connections.v1';
 export const MOBILE_SECURE_STORAGE_PREFIX = 'pichamber.mobile.';
@@ -12,12 +11,6 @@ export const MOBILE_CONNECT_TIMEOUT_MS = 8000;
 export const MOBILE_NATIVE_HTTP_TIMEOUT_MS = 2500;
 export const MOBILE_SECURE_TIMEOUT_MS = 5000;
 export const MOBILE_FAST_PROBE_TIMEOUT_MS = 2500;
-export const RELAY_CONNECT_TIMEOUT_MS = 15_000;
-// A fast relay probe still pays for a fresh relay WebSocket, the E2EE
-// handshake, and one tunneled round trip; the direct LAN budget is too short.
-export const RELAY_FAST_PROBE_TIMEOUT_MS = 8_000;
-export const RELAY_RACE_HEADSTART_MS = 1_500;
-export const CANDIDATE_REFRESH_DELAY_MS = 5_000;
 
 export const getMobileDeviceId = (): string => {
   try {
@@ -64,15 +57,8 @@ export const raceWithTimeout = async <T,>(
   }
 };
 
-export type MobileRelayConfig = {
-  relayUrl: string;
-  serverId: string;
-  hostEncPubJwk: JsonWebKey;
-};
-
-export type MobileTransportCandidate =
-  | { kind: 'direct'; url: string }
-  | { kind: 'relay'; relay: MobileRelayConfig };
+/** One address of a server. Rows of older versions can hold other kinds, which are dropped when read. */
+export type MobileTransportCandidate = { kind: 'direct'; url: string };
 
 export type MobileSavedConnection = {
   id: string;
@@ -120,13 +106,7 @@ export type ProbeResult =
   | { status: 'unreachable'; reason?: 'wrong-server' };
 
 /** A server that just answered; `serverId` is what its /health says it is. */
-export type LiveTransport =
-  | { kind: 'direct'; url: string; serverId?: string }
-  | {
-      kind: 'relay';
-      relay: MobileRelayConfig;
-      tunnel: ReturnType<typeof createRelayTunnelClient>;
-    };
+export type LiveTransport = { url: string; serverId?: string };
 
 export type AutoConnectOutcome =
   | { status: 'connected' }
@@ -143,8 +123,6 @@ export type ReprobeOutcome =
   | 'no-connection'
   /** The open server or its saved addresses changed before the answer came, so it says nothing. */
   | 'superseded';
-
-export type CandidateRefreshResult = 'updated' | 'unchanged' | 'skipped';
 
 export type SecureTokenReadResult =
   | { status: 'present'; token: string }

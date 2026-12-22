@@ -24,7 +24,7 @@ import {
   readCloseToTrayEnabled,
   readMinimizeToTrayEnabled,
 } from './desktop-window-behavior.mjs';
-import { defaultRemoteHost, hostRuntime, hostWindowRuntime, normalizeHostUrl, sameOrigin, text } from './host-records.mjs';
+import { defaultRemoteHost, hostRuntime, normalizeHostUrl, sameOrigin, text } from './host-records.mjs';
 import { confirmLinuxAppImageUpdate } from './linux-appimage-update.mjs';
 import { inspectPackagedUi } from './packaged-ui.mjs';
 import { openExternalUrlIfSafe } from './path-open-utils.mjs';
@@ -72,7 +72,6 @@ const applyRuntimeInPage = ({ localUrl, runtime, home, macosMajor, packagedOrigi
 };
 
 const rendererRuntime = (url, runtime) => ({
-  relayHostId: runtime.relayHostId || '',
   ...(shouldUseDevProxy(url, runtime.apiBaseUrl)
     ? { apiBaseUrl: '', clientToken: '', requestHeaders: {} }
     : {
@@ -211,7 +210,6 @@ const createWindow = ({ url, runtime, ...options }) => {
           `--pichamber-api-base-url=${fixedRuntime.apiBaseUrl}`,
           `--pichamber-client-token=${fixedRuntime.clientToken}`,
           `--pichamber-runtime-headers=${JSON.stringify(fixedRuntime.requestHeaders)}`,
-          `--pichamber-relay-host-id=${fixedRuntime.relayHostId}`,
         ] : []),
       ],
       preload: preloadPath(),
@@ -461,8 +459,7 @@ export const openAppWindow = (runtime) => {
 /** New Window: on the default host, or the local server when that was unreachable. */
 export const openDefaultWindow = () => {
   const host = defaultRemoteHost(readHostsConfig());
-  const usable = host && (host.relay || !state.unreachableHosts.has(hostRuntime(host).apiBaseUrl));
-  openAppWindow(usable ? hostWindowRuntime(host) : localRuntime());
+  openAppWindow(host && !state.unreachableHosts.has(host.apiUrl) ? hostRuntime(host) : localRuntime());
 };
 
 // --- Mini Chat ----------------------------------------------------------------

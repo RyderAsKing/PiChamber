@@ -513,7 +513,7 @@ const SETTINGS_SEARCH_ITEMS: readonly SettingsSearchItem[] = [
     page: 'remote-access',
     title: "Add a device",
     description: "Create a one-time QR code so the PiChamber app on another device can connect to this server.",
-    keywords: ['pairing link', 'pair', 'qr', 'device', 'devices', 'mobile', 'phone', 'remote access', 'relay', 'connect from anywhere'],
+    keywords: ['pairing link', 'pair', 'qr', 'device', 'devices', 'mobile', 'phone', 'remote access', 'connect from anywhere'],
   },
   {
     id: 'remote-access.ways',

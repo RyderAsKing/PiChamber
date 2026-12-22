@@ -1,34 +1,30 @@
 import { act, setGlobal, settle } from '@/test-kit/page';
 import { pass } from '@/test-kit/clock';
 import { afterEach, beforeEach, describe, expect, mock, test } from 'bun:test';
-import type { RelayRuntimeDescriptor } from './relay/runtime-tunnel';
 
 const [HOME, BOX, OTHER] = ['http://127.0.0.1:3000', 'https://box.example', 'https://other.example'];
-const relay: RelayRuntimeDescriptor = { relayUrl: 'wss://relay.example', serverId: 'server-1', hostEncPubJwk: { kty: 'EC', x: 'x' }, grant: 'one-time' };
 
-type Sent = { to: string; url: string; auth: string | null; headers: Headers; method: string; body?: BodyInit | null; signal?: AbortSignal | null };
+type Sent = { url: string; auth: string | null; headers: Headers; method: string; body?: BodyInit | null; signal?: AbortSignal | null };
 let sent: Sent[];
 let isNative = false;
 /** What a server does with a request. By default it mints a token per request, or says ok. */
 let serve: (request: Sent) => Response | Promise<Response>;
 const mint = () => Response.json({ token: `url-token-${mints().length}`, expiresAt: Date.now() + 60_000 });
 const mints = () => sent.filter(({ url }) => url.endsWith('/auth/url-token'));
-const take = async (to: string, input: RequestInfo | URL, init: RequestInit = {}) => {
+const take = async (input: RequestInfo | URL, init: RequestInit = {}) => {
   const request = input instanceof Request ? input : null;
   const headers = new Headers(init.headers ?? request?.headers);
-  const taken = { to, url: request?.url ?? String(input), auth: headers.get('Authorization'), headers, method: init.method ?? request?.method ?? 'GET', body: init.body, signal: init.signal };
+  const taken = { url: request?.url ?? String(input), auth: headers.get('Authorization'), headers, method: init.method ?? request?.method ?? 'GET', body: init.body, signal: init.signal };
   sent.push(taken);
   return serve(taken);
 };
-mock.module('./relay/tunnel-client', () => ({ createRelayTunnelClient: () => ({ fetch: (input: string | Request, init?: RequestInit) => take('relay', input, init), close: () => {} }) }));
 mock.module('./platform', () => ({ isCapacitorApp: () => isNative }));
-setGlobal('fetch', (input: RequestInfo | URL, init?: RequestInit) => take('network', input, init));
+setGlobal('fetch', take);
 
 const auth = await import('./runtime-auth');
 const { runtimeFetch, installRuntimeFetchBridge } = await import('./runtime-fetch');
 const { runtimeUpload } = await import('./runtime-upload');
 const { configureRuntimeUrlResolver, getRuntimeUrlResolver, createRuntimeUrlResolver } = await import('./runtime-url');
-const { getActiveRelayDescriptor } = await import('./relay/runtime-tunnel');
 const runtime = await import('./runtime-switch');
 
 const page = window as unknown as Record<string, unknown>;
@@ -93,20 +89,6 @@ describe('switching servers', () => {
     await switchTo(OTHER);
     await settle(() => late(Response.json({ token: 'from-box', expiresAt: Date.now() + 60_000 })));
     expect(auth.getRuntimeUrlAuthTokenSync()).toBe('url-token-2');
-  });
-
-  test('to a relay sends everything of the server\'s through it, and nothing else', async () => {
-    await switchTo(HOME, { relay, clientToken: 'secret' });
-    expect(getActiveRelayDescriptor()).toEqual({ relayUrl: relay.relayUrl, serverId: 'server-1', hostEncPubJwk: relay.hostEncPubJwk });
-    await runtimeFetch('/api/fs/list', { query: { path: '/a b', none: undefined }, method: 'POST' });
-    await runtimeFetch(new Request(`${window.location.origin}/health`));
-    await runtimeFetch(`${OTHER}/api/x`);
-    expect(sent.map(({ to, url, auth: shown }) => [to, url, shown])).toEqual([
-      ['relay', '/auth/url-token', 'Bearer secret'],
-      ['relay', '/api/fs/list?path=%2Fa+b', 'Bearer secret'],
-      ['relay', `${window.location.origin}/health`, 'Bearer secret'],
-      ['network', `${OTHER}/api/x`, null],
-    ]);
   });
 });
 
@@ -206,14 +188,6 @@ describe('an upload', () => {
     expect([(body as File).name, await (body as File).text()]).toEqual(['año 1.txt', 'hello']);
     const file = new File(['x'], 'x.txt');
     expect((await upload(file)).body).toBe(file);
-  });
-
-  test('goes in parts over a relay', async () => {
-    await switchTo(HOME, { relay });
-    let size = 0;
-    serve = async ({ body }) => { size = (await new Response(body as ReadableStream).arrayBuffer()).byteLength; return Response.json({}); };
-    expect((await upload(new Blob([new Uint8Array(100_000)]))).progress).toEqual([65_536, 100_000]);
-    expect(size).toBe(100_000);
   });
 });
 

@@ -1,6 +1,5 @@
 import type { TerminalAPI, TerminalError, TerminalHandlers, TerminalShellOption, TerminalStreamEvent } from './api/types';
-import { openRuntimeWebSocket } from './relay/runtime-socket';
-import type { RelayTunnelWebSocket } from './relay/tunnel-client';
+import { openRuntimeWebSocket, type RuntimeWebSocket } from './runtime-socket';
 import { runtimeFetch } from './runtime-fetch';
 import { getRuntimeUrlResolver } from './runtime-url';
 import { clearRuntimeUrlAuthToken, refreshRuntimeUrlAuthToken } from './runtime-auth';
@@ -67,12 +66,12 @@ const trimProjection = (value: string): string => {
 
 type TerminalTransportDependencies = {
   refreshAuth: () => Promise<string>;
-  openSocket: (urlAuthToken: string) => RelayTunnelWebSocket;
+  openSocket: (urlAuthToken: string) => RuntimeWebSocket;
   clearUrlAuthToken?: (expectedToken?: string) => void;
 };
 
 export class TerminalTransport {
-  private socket: RelayTunnelWebSocket | null = null;
+  private socket: RuntimeWebSocket | null = null;
   private opening: Promise<void> | null = null;
   private subscribers = new Map<string, Set<Subscriber>>();
   private projections = new Map<string, TerminalProjection>();
@@ -221,7 +220,7 @@ export class TerminalTransport {
         let settled = false;
         let opened = false;
         let authInvalidated = false;
-        let pendingSocket: RelayTunnelWebSocket | null = null;
+        let pendingSocket: RuntimeWebSocket | null = null;
         const isCurrentSocket = () => (
           generation === this.generation &&
           !this.disposed &&
@@ -248,7 +247,6 @@ export class TerminalTransport {
         try {
           const socket = this.dependencies.openSocket(urlAuthToken);
           pendingSocket = socket;
-          socket.binaryType = 'arraybuffer';
           this.socket = socket;
           socket.onopen = () => {
             if (!isCurrentSocket()) { socket.close(); finish(new Error('Terminal runtime changed')); return; }

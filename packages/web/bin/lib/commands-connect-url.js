@@ -1,5 +1,4 @@
 import os from 'os';
-import crypto from 'crypto';
 import { EXIT_CODE, TunnelCliError } from './cli-errors.js';
 import {
   assertSafeBrowserPort,
@@ -12,15 +11,12 @@ import {
 } from './cli-network.js';
 import { discoverRunningInstances } from './cli-lifecycle.js';
 import { requestJson } from './cli-http.js';
-import { inDataDir, readJsonObject } from './cli-paths.js';
+import { inDataDir } from './cli-paths.js';
 import { readRunSettings } from './cli-process.js';
 import { isLoopbackBindHost } from '../../server/lib/security/bind-host.js';
-import { resolvePiChamberDataDir } from '../../server/lib/pichamber-data-dir.js';
 import { parsePublicUrl } from '../../server/lib/server/public-url.js';
 import { createRemoteClientAuthRuntime } from '../../server/lib/client-auth/remote-clients.js';
 import { createClientPairingRuntime } from '../../server/lib/client-auth/pairing.js';
-import { createRelayIdentityRuntime } from '../../server/lib/relay/identity.js';
-import { createRelayIdentityStore } from '../../server/lib/relay/identity-store.js';
 import {
   intro,
   outro,
@@ -82,40 +78,13 @@ function describeInactiveTailscale(status) {
   return ['[TAILSCALE_NOT_ACTIVE]', `Tailscale state is ${status.state}${status.errorMessage ? `: ${status.errorMessage}` : ''}.`];
 }
 
-const readRelayUrl = (value) => {
-  const text = typeof value === 'string' ? value.trim() : '';
-  return URL.canParse(text) && ['ws:', 'wss:'].includes(new URL(text).protocol) ? text : null;
-};
-
-/**
- * The relay as an address for the link. Only a relay the user named counts,
- * in PICHAMBER_RELAY_URL or the settings: there is no hosted one. The address
- * holds no secret. A client redeems the pairing secret through the relay's
- * encrypted tunnel, as over any other address.
- */
-async function buildRelayCandidate(options) {
-  const { privateRelay } = readJsonObject(inDataDir('settings.json')) ?? {};
-  const relayUrl = readRelayUrl(process.env.PICHAMBER_RELAY_URL) ?? readRelayUrl(privateRelay?.relayUrl);
-  const isEnabled = privateRelay?.enabled === true;
-  if (!relayUrl && options.relay) {
-    throw usageError('Relay requested but no relay URL is configured. Set PICHAMBER_RELAY_URL to a ws:// or wss:// relay URL (self-hosted relay) and try again.');
-  }
-  if (!options.relay && !isEnabled) return { candidate: null };
-  if (!relayUrl) {
-    return { candidate: null, warning: 'Relay is enabled in settings but no relay URL is configured (PICHAMBER_RELAY_URL). The link has no relay fallback.' };
-  }
-  const identity = createRelayIdentityRuntime({ crypto, ...createRelayIdentityStore({ dataDir: resolvePiChamberDataDir() }) });
-  const { serverId, hostEncPubJwk } = await identity.getRelayIdentity();
-  return { candidate: { type: 'relay', relayUrl, serverId, hostEncPubJwk, priority: 30 } };
-}
-
 /** Writes to the files the running server reads, so it can redeem the pairing. */
-async function createPairing({ label, usesRelay }) {
+async function createPairing(label) {
   const pairings = createClientPairingRuntime({
     storePath: inDataDir('client-pairing-sessions.json'),
     remoteClientAuthRuntime: createRemoteClientAuthRuntime({ storePath: inDataDir('remote-clients.json') }),
   });
-  return (await pairings.createPairingSession({ label, usesRelay })).pairing;
+  return (await pairings.createPairingSession({ label })).pairing;
 }
 
 /** Keep in step with encodePairingConnectionPayload in @pichamber/ui, which the CLI cannot import. */
@@ -150,7 +119,7 @@ async function resolveServerUrl({ port, host }, settings) {
 }
 
 /** Says how far the server's own address reaches when other devices may not get there. */
-function showReach({ source, serverUrl, publicUrl, relay }) {
+function showReach({ source, serverUrl, publicUrl }) {
   const warn = (text) => logStatus('warning', '[LAN_UNREACHABLE]', text);
   if (source === 'lan-detected') {
     log.info('Detected a LAN address because PiChamber is bound to all interfaces. Use --server to override it.');
@@ -161,9 +130,7 @@ function showReach({ source, serverUrl, publicUrl, relay }) {
   } else if (source === 'docker-container') {
     warn('PiChamber runs in a container, and other devices cannot reach its own address. Set PICHAMBER_PUBLIC_URL, or use --server with the address and port the host publishes.');
   } else if (isLoopbackUrl(serverUrl)) {
-    warn(relay
-      ? 'PiChamber only listens on this machine, so devices will always connect through the relay. Restart with --lan to allow direct home-network connections.'
-      : 'PiChamber only listens on this machine, so other devices cannot use this link. Restart with --lan, or use --server to provide a reachable URL.');
+    warn('PiChamber only listens on this machine, so other devices cannot use this link. Restart with --lan, or use --server to provide a reachable URL.');
   }
 }
 
@@ -175,7 +142,6 @@ function createConnectUrlCommand({ serveCommand }) {
     const explicitUrl = options.server ? readServerUrl(options.server) : null;
     if (options.server && !explicitUrl) throw usageError('Invalid --server URL. Use an http:// or https:// URL.');
     const requestedPublicUrl = explicitUrl ? null : resolvePublicUrlOption(options);
-    const relay = await buildRelayCandidate(options);
 
     const autoStarted = !(await discoverRunningInstances()).some((entry) => entry.port === port);
     if (autoStarted) {
@@ -192,18 +158,17 @@ function createConnectUrlCommand({ serveCommand }) {
     const { serverUrl, source } = explicitUrl ? { serverUrl: explicitUrl, source: 'explicit' } : await resolveServerUrl(options, settings);
     const publicUrl = explicitUrl ? null : options.publicUrl || parsePublicUrl(settings.publicUrl, { source: 'stored --public-url' }) || requestedPublicUrl;
 
-    // Clients try the lowest priority number first, and the relay last. Next
-    // to a public URL, a loopback address is one no other device can use.
+    // Clients try the lowest priority number first. Next to a public URL, a
+    // loopback address is one no other device can use.
     const directUrls = publicUrl ? [publicUrl, ...(isLoopbackUrl(serverUrl) ? [] : [serverUrl])] : [serverUrl];
     const candidates = [...new Set(directUrls)].map((url) => ({ type: url.startsWith('https://') ? 'tunnel' : 'lan', url, priority: 10 }));
-    if (relay.candidate) candidates.push(relay.candidate);
     const tailscale = options.tailscale ? await enableTailscale(options) : null;
     if (tailscale?.url && !candidates.some(({ url }) => url === tailscale.url)) {
       candidates.push({ type: 'tailscale', url: tailscale.url, mode: tailscale.mode || 'private', priority: 20 });
     }
 
     const label = options.name || os.hostname();
-    const pairing = await createPairing({ label, usesRelay: Boolean(relay.candidate) });
+    const pairing = await createPairing(label);
     const connectUrl = buildConnectUrl(pairing, label, candidates);
     const tailscaleNotice = describeInactiveTailscale(tailscale);
     // Scripts read only the link from stdout.
@@ -230,10 +195,8 @@ function createConnectUrlCommand({ serveCommand }) {
         log.info(`Server URL: ${serverUrl}`);
         if (tailscaleNotice) logStatus('warning', ...tailscaleNotice);
         else if (tailscale?.url) log.info(`Tailscale URL: ${tailscale.url}`);
-        if (relay.candidate) log.info(`Relay fallback: ${relay.candidate.relayUrl}`);
-        if (relay.warning) logStatus('warning', '[RELAY_NO_URL]', relay.warning);
         if (pairing.fingerprint) log.info(`Fingerprint: ${pairing.fingerprint}`);
-        showReach({ source, serverUrl, publicUrl, relay: options.relay });
+        showReach({ source, serverUrl, publicUrl });
         log.info('Scan or paste this link into another PiChamber client. It is single-use and expires.');
       },
     });

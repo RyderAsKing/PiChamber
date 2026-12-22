@@ -50,7 +50,6 @@ export const createClientPairingRuntime = ({ storePath, remoteClientAuthRuntime,
       fingerprint: text(session.fingerprint),
       allowedClientKinds: allowedKinds(session.allowedClientKinds),
       createdByClientId: text(session.createdByClientId),
-      usesRelay: session.usesRelay === true,
     }),
   });
 
@@ -60,7 +59,7 @@ export const createClientPairingRuntime = ({ storePath, remoteClientAuthRuntime,
     return endedAt ? Date.parse(endedAt) >= Date.now() - ttlMs : isPending(session);
   };
 
-  const createPairingSession = ({ label, allowedClientKinds, createdByClientId, usesRelay } = {}) => store.use(async (sessions, save) => {
+  const createPairingSession = ({ label, allowedClientKinds, createdByClientId } = {}) => store.use(async (sessions, save) => {
     const secret = randomSecret();
     const session = {
       id: `pair_${randomHex(12)}`,
@@ -74,7 +73,6 @@ export const createClientPairingRuntime = ({ storePath, remoteClientAuthRuntime,
       fingerprint: `${randomHex(2)}-${randomHex(2)}`.toUpperCase(),
       allowedClientKinds: allowedKinds(allowedClientKinds),
       createdByClientId: text(createdByClientId),
-      usesRelay: usesRelay === true,
     };
     await save([...sessions.filter(isWorthKeeping), session]);
     return { pairing: { ...publicSession(session), secret } };
@@ -112,7 +110,6 @@ export const createClientPairingRuntime = ({ storePath, remoteClientAuthRuntime,
       devicePlatform: device.devicePlatform,
       deviceModel: device.deviceModel,
       appVersion: device.appVersion,
-      usesRelay: session.usesRelay,
     });
     session.usedAt = now();
     session.clientId = client.id;

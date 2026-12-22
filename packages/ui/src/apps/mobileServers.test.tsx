@@ -1,12 +1,12 @@
 import { beforeEach, expect, mock, test } from 'bun:test';
 import { deferred, mount, mountHook, setGlobal, settle, until, wholePage } from '@/test-kit/page';
-import { pass, pendingWaits } from '@/test-kit/clock';
+import { pass } from '@/test-kit/clock';
 
 import { buildPairingConnectionPayload, encodePairingConnectionPayload } from '@/lib/connectionPayload';
 import { getRuntimeBearerTokenSync, setRuntimeBearerToken } from '@/lib/runtime-auth';
 
 // Saved servers on the phone, from the hook the screens use down to the
-// requests sent. Made up here: the servers, the relay, and the phone's keystore.
+// requests sent. Made up here: the servers and the phone's keystore.
 
 type Server = {
   /** What /health says the server is called. */
@@ -21,11 +21,9 @@ type Server = {
   refusal: number;
   /** Holds back answers to this path until released. */
   hold?: { path: string; until: Promise<unknown> };
-  candidates?: object[];
 };
 let servers: Record<string, Server>;
 let sent: Array<{ to: string; token?: string; body?: Record<string, unknown> }>;
-let tunnels: { opened: number; closed: number };
 const server = (url: string, about: Partial<Server> = {}) => {
   servers[url] = { up: true, tokens: [], refusal: 401, ...about };
   return servers[url]!;
@@ -49,7 +47,6 @@ const ask = async (url: string, path: string, init: { method?: string; headers?:
   if (path === '/api/client-auth/pairing/redeem') {
     return body.secret === 'one-time' ? Response.json({ clientToken: 'paired', server: { label: 'Studio' } }) : new Response(null, { status: 403 });
   }
-  if (path === '/api/client-auth/connection/candidates') return Response.json({ serverId: at.id, candidates: at.candidates });
   return new Response(null, { status: 404 });
 };
 const split = (url: string) => {
@@ -57,17 +54,6 @@ const split = (url: string) => {
   return [origin, pathname] as const;
 };
 globalThis.fetch = ((url: RequestInfo | URL, init?: RequestInit) => ask(...split(String(url)), init)) as typeof fetch;
-mock.module('@/lib/relay/tunnel-client', () => ({
-  createRelayTunnelClient: ({ serverId }: { serverId: string }) => {
-    tunnels.opened += 1;
-    let open = true;
-    return {
-      fetch: (path: string, init?: RequestInit) => ask(`relay:${serverId}`, path, init),
-      close: () => { if (open) tunnels.closed += 1; open = false; },
-    };
-  },
-}));
-
 let native: boolean;
 const platform = await import('@/lib/platform');
 mock.module('@/lib/platform', () => ({ ...platform, isCapacitorApp: () => native }));
@@ -107,7 +93,6 @@ mock.module('@aparajita/capacitor-secure-storage', () => ({
 }));
 
 const { getRuntimeApiBaseUrl, switchRuntimeEndpoint } = await import('@/lib/runtime-switch');
-const { getActiveRelayDescriptor } = await import('@/lib/relay/runtime-tunnel');
 const { __resetMobileProbeStateForTests: relaunch, autoConnectLastInstance, reprobeActiveConnection, restoreColdLaunchCredential } =
   await import('./mobile/mobileConnectionTransport');
 const { loadMobileConnections, secureTokenKeyOf } = await import('./mobile/mobileConnectionStorage');
@@ -121,7 +106,6 @@ const home = 'http://192.168.1.10:2606';
 const away = 'https://studio.example';
 const relay = { relayUrl: 'wss://relay.example/tunnel', serverId: 'srv', hostEncPubJwk: { kty: 'EC', crv: 'P-256', x: 'eHhY', y: 'eVlZ' } } as const;
 const direct = (url: string) => ({ kind: 'direct' as const, url });
-const viaRelay = { kind: 'relay' as const, relay };
 type Row = NonNullable<Awaited<ReturnType<typeof loadMobileConnections>>[number]>;
 const row = (about: Partial<Row> = {}): Row => ({ id: 'studio', label: 'Studio', candidates: [direct(home)], lastUsedAt: 1, ...about });
 const store = (...rows: unknown[]) => localStorage.setItem(MOBILE_CONNECTIONS_STORAGE_KEY, JSON.stringify(rows));
@@ -129,8 +113,7 @@ const stored = () => JSON.parse(localStorage.getItem(MOBILE_CONNECTIONS_STORAGE_
 /** Saves a row and opens the app on it at `url`, with its token in use. */
 const openOn = (saved: Row, url = home, token = saved.clientToken) => {
   store(saved);
-  switchRuntimeEndpoint({ apiBaseUrl: url, runtimeKey: secureTokenKeyOf(saved), clientToken: token, relay: url.startsWith('relay') ? relay : null });
-  tunnels = { opened: tunnels.opened, closed: 0 };
+  switchRuntimeEndpoint({ apiBaseUrl: url, runtimeKey: secureTokenKeyOf(saved), clientToken: token });
   sent = [];
 };
 const leave = () => switchRuntimeEndpoint({ apiBaseUrl: '', runtimeKey: 'mobile-disconnected' });
@@ -141,7 +124,7 @@ const begin = async <T,>(work: () => Promise<T>) => {
   return { done: () => settle(() => started.done) };
 };
 /** Where the app is connected, and with which token. */
-const on = () => [getActiveRelayDescriptor() ? 'relay' : getRuntimeApiBaseUrl(), getRuntimeBearerTokenSync() || null];
+const on = () => [getRuntimeApiBaseUrl(), getRuntimeBearerTokenSync() || null];
 const nowhere = ['', null];
 
 let connected: number;
@@ -161,7 +144,7 @@ const open = async () => {
     unlock: (password: string) => settle(() => conn().submitPassword(password)),
     asks: () => conn().pendingConnection?.label ?? null,
     error: () => conn().error,
-    rows: () => hook.current.items.map(({ label, status, activeRoute }) => [label, status, activeRoute?.kind ?? null]),
+    rows: () => hook.current.items.map(({ label, status }) => [label, status]),
   };
 };
 
@@ -179,7 +162,6 @@ beforeEach(() => {
   leave();
   relaunch();
   sent = [];
-  tunnels = { opened: 0, closed: 0 };
 });
 
 // ---- Connecting to a server ---------------------------------------------------
@@ -194,7 +176,7 @@ test.each<[string, Partial<Server>, object, unknown[]]>([
   await app.connect({ url: '192.168.1.10:2606/', label: ' Studio ', ...input });
   expect([app.error(), app.asks(), on(), connected]).toEqual([null, null, expected, 1]);
   expect(stored()).toMatchObject([{ label: 'Studio', candidates: [direct(home)], pinnedServerId: 'srv' }]);
-  expect(app.rows()).toEqual([['Studio', 'connected', 'lan']]);
+  expect(app.rows()).toEqual([['Studio', 'connected']]);
 });
 
 test.each<[string, Partial<Server> | null, object, string | null, string | null]>([
@@ -237,7 +219,7 @@ test('the right password connects and is not asked for again; a wrong one says s
   native = true;
   const app = await open();
   await app.connect({ url: home, label: 'Studio' });
-  expect(app.rows()).toEqual([['Studio', 'unknown', null]]);
+  expect(app.rows()).toEqual([['Studio', 'unknown']]);
   await app.unlock('nope');
   expect([app.error(), app.asks(), on()]).toEqual(['Could not unlock that server. Check the password.', 'Studio', nowhere]);
   await app.unlock('pw');
@@ -286,18 +268,11 @@ test('a pairing link connects, best address first, and keeps the token in the ke
   native = true;
   server(home, { id: 'srv' });
   const app = await open();
-  await app.pair([{ type: 'relay', relayUrl: relay.relayUrl, serverId: 'srv', hostEncPubJwk: relay.hostEncPubJwk, priority: 30 }, { type: 'lan', url: home, priority: 10 }]);
-  expect([on(), connected, tunnels.opened]).toEqual([[home, 'paired'], 1, 0]);
-  expect(stored()).toMatchObject([{ label: 'Studio', candidates: [direct(home), viaRelay], hasToken: true, pinnedServerId: 'srv' }]);
+  // A link of an older version may name a relay, which counts for nothing.
+  await app.pair([{ type: 'relay', ...relay, priority: 1 }, { type: 'tunnel', url: away, priority: 30 }, { type: 'lan', url: home, priority: 10 }]);
+  expect([on(), connected]).toEqual([[home, 'paired'], 1]);
+  expect(stored()).toMatchObject([{ label: 'Studio', candidates: [direct(home), direct(away)], hasToken: true, pinnedServerId: 'srv' }]);
   expect([...keystore.values()]).toEqual(['paired']);
-});
-
-test('away from home it pairs through the relay, on one tunnel', async () => {
-  server('relay:srv');
-  const app = await open();
-  await app.pair([{ type: 'lan', url: home }, { type: 'relay', relayUrl: relay.relayUrl, serverId: 'srv', hostEncPubJwk: relay.hostEncPubJwk }]);
-  expect([on(), connected, tunnels]).toEqual([['relay', 'paired'], 1, { opened: 1, closed: 0 }]);
-  expect(app.rows()).toEqual([['Studio', 'connected', 'relay']]);
 });
 
 test.each<[string, () => void, string]>([
@@ -305,11 +280,11 @@ test.each<[string, () => void, string]>([
   ['the keystore cannot save the token', () => { keystoreState = { message: 'busy' }; }, 'one-time'],
 ])('pairing saves nothing when %s', async (_, arrange, secret) => {
   native = true;
-  server('relay:srv');
+  server(home);
   arrange();
   const app = await open();
-  await app.pair([{ type: 'relay', relayUrl: relay.relayUrl, serverId: 'srv', hostEncPubJwk: relay.hostEncPubJwk }], secret);
-  expect([app.error(), on(), stored(), tunnels]).toEqual(['This server needs a password or client token.', nowhere, [], { opened: 1, closed: 1 }]);
+  await app.pair(undefined, secret);
+  expect([app.error(), on(), stored()]).toEqual(['This server needs a password or client token.', nowhere, []]);
 });
 
 // ---- The saved list -----------------------------------------------------------
@@ -351,17 +326,15 @@ test('removing the open server or the last one leaves the app; removing another 
   expect(dropped).toBe(2);
 });
 
-test('a server reached another way joins its saved row, and a different relay server gets its own', async () => {
-  server('relay:srv');
-  server('relay:cabin');
+test('a server reached another way joins its saved row, and its row says when the connection is in doubt', async () => {
+  server(home);
+  server(away);
   const app = await open();
-  await app.connect({ candidates: [viaRelay], label: 'Studio' });
-  await app.connect({ candidates: [direct(away), viaRelay], label: 'Den' });
-  await app.connect({ candidates: [{ kind: 'relay', relay: { ...relay, serverId: 'cabin' } }], label: 'Cabin' });
-  expect(stored().map(({ label }) => label).sort()).toEqual(['Cabin', 'Den']);
-  expect(app.rows()).toContainEqual(['Cabin', 'connected', 'relay']);
+  await app.connect({ url: home, label: 'Studio' });
+  await app.connect({ candidates: [direct(away), direct(home)], label: 'Den' });
+  expect(app.rows()).toEqual([['Den', 'connected']]);
   await settle(() => setMobileConnectionUncertain(true));
-  expect(app.rows()).toContainEqual(['Cabin', 'offline', null]);
+  expect(app.rows()).toEqual([['Den', 'offline']]);
   await settle(() => setMobileConnectionUncertain(false));
 });
 
@@ -371,18 +344,17 @@ test('two taps on one server ask it once, and its row says it is being checked',
   store(row());
   const app = await open();
   const taps = await begin(() => Promise.all([app.hook.current.connectServer('studio'), app.hook.current.connectServer('studio')]));
-  expect(app.rows()).toEqual([['Studio', 'checking', null]]);
+  expect(app.rows()).toEqual([['Studio', 'checking']]);
   gate.resolve();
   await taps.done();
   expect([sent.length, on(), connected]).toEqual([2, [home, null], 1]);
 });
 
-test('the screen names each server and how it is reached, never the relay\'s own address', async () => {
-  store(row({ lastUsedAt: 2 }), row({ id: 'cabin', label: 'Cabin', candidates: [viaRelay] }));
+test('the screen names each server and how it is reached', async () => {
+  store(row({ lastUsedAt: 2 }), row({ id: 'cabin', label: 'Cabin', candidates: [direct(away)] }));
   const page = await mount(<MobileServersManager onConnect={() => {}} onActiveConnectionDeleted={() => {}} />);
   expect(['Connect to Studio', 'Connect to Cabin', 'Add server'].filter((name) => !page.has(name))).toEqual([]);
-  expect(page.lines()).toEqual(expect.arrayContaining(['Local network', 'PiChamber Relay']));
-  expect(page.text()).not.toContain('relay://');
+  expect(page.lines()).toEqual(expect.arrayContaining(['Local network', 'Direct']));
 
   // The first screen lists the same rows, with the camera offered where there is one.
   const plugins = { getPlatform: () => 'ios', isNativePlatform: () => true, Plugins: { BarcodeScanner: { scan: async () => undefined } } };
@@ -392,7 +364,6 @@ test('the screen names each server and how it is reached, never the relay\'s own
   setGlobal('Capacitor', undefined);
   native = false;
   expect([welcome.has('Connect to Studio'), welcome.has('Scan QR code'), welcome.lines().includes('Saved servers')]).toEqual([true, true, true]);
-  expect(welcome.text()).not.toContain('relay://');
 
   store();
   const empty = await mount(<MobileServersManager onConnect={() => {}} onActiveConnectionDeleted={() => {}} />);
@@ -447,7 +418,7 @@ test('both screens scan a code, take a pasted link, and ask for a password in pl
 });
 
 test('a server is edited in place, and the list changing meanwhile keeps what was typed', async () => {
-  store(row(), row({ id: 'cabin', label: 'Cabin', candidates: [viaRelay] }));
+  store(row(), row({ id: 'cabin', label: 'Cabin', candidates: [direct(away)] }));
   const page = await mount(<MobileServersManager onConnect={() => {}} onActiveConnectionDeleted={() => {}} />);
   await page.click('Actions for Studio');
   await wholePage.click('Edit');
@@ -466,14 +437,15 @@ test('rows from older versions still load; broken ones are dropped', async () =>
   store(
     { id: 'a', label: 'Studio', url: home, lastUsedAt: 10, clientToken: 'good' },
     { id: 'b', url: away, lastUsedAt: 5 },
-    { id: 'c', label: 'Cabin', mode: 'relay', relay, lastUsedAt: 4 },
-    { id: 'd', mode: 'relay', relay: { ...relay, hostEncPubJwk: {} } },
-    { id: 'e', candidates: [{ kind: 'direct', url: '' }] }, { url: home }, null, 'x',
+    { id: 'c', label: 'Cabin', candidates: [{ kind: 'relay', relay }, direct(away)], lastUsedAt: 4 },
+    // The relay is gone, and with it the servers known only by it.
+    { id: 'd', candidates: [{ kind: 'relay', relay }] }, { id: 'e', mode: 'relay', relay },
+    { id: 'f', candidates: [{ kind: 'direct', url: '' }] }, { url: home }, null, 'x',
   );
   expect((await loadMobileConnections()).map(({ id, label, candidates, clientToken }) => [id, label, candidates, clientToken])).toEqual([
     ['a', 'Studio', [direct(home)], 'good'],
     ['b', 'studio.example', [direct(away)], undefined],
-    ['c', 'Cabin', [viaRelay], undefined],
+    ['c', 'Cabin', [direct(away)], undefined],
   ]);
   for (const broken of ['{', '{}']) {
     localStorage.setItem(MOBILE_CONNECTIONS_STORAGE_KEY, broken);
@@ -501,38 +473,17 @@ test.each<[string, Row, Record<string, Partial<Server>>, string, unknown[]]>([
   ['moves to a better address that answers', row({ ...both, clientToken: 'good' }), { [home]: { tokens: ['good'] }, [away]: { tokens: ['good'] } }, 'switched', [home, 'good']],
   ['works for a server that has no password', row(both), { [away]: {} }, 'unchanged', [away, null]],
   ['moves to a better address without a password', row(both), { [home]: {} }, 'switched', [home, null]],
-  ['falls back to the relay', row({ candidates: [direct(away), viaRelay], clientToken: 'good' }), { 'relay:srv': { tokens: ['good'] } }, 'switched', ['relay', 'good']],
+  ['falls back to another address', row({ candidates: [direct(away), direct(home)], clientToken: 'good' }), { [home]: { tokens: ['good'] } }, 'switched', [home, 'good']],
   ['says when nothing answers', row({ ...both, clientToken: 'good' }), {}, 'unreachable', [away, 'good']],
   ['asks for a sign-in when the token is refused', row({ ...both, clientToken: 'old' }), { [away]: { tokens: ['good'] } }, 'needs-login', [away, 'old']],
   ['asks for a sign-in when the cookie ran out', row(both), { [away]: { password: 'pw', refusal: 200 } }, 'needs-login', [away, null]],
   ['waits out a server error', row({ ...both, clientToken: 'good' }), { [away]: { tokens: ['x'], refusal: 503 } }, 'unreachable', [away, 'good']],
-  ['waits out a server error behind the relay', row({ candidates: [direct(away), viaRelay], clientToken: 'good' }), { 'relay:srv': { tokens: ['x'], refusal: 503 } }, 'unreachable', [away, 'good']],
   ['stays when only the better address wants a sign-in', row(both), { [home]: { password: 'pw' }, [away]: { password: 'pw', cookie: true } }, 'unchanged', [away, null]],
   ['asks for a sign-in when that is all that answers', row(both), { [home]: { password: 'pw' } }, 'needs-login', [away, null]],
 ])('a check of the open server %s', async (_, saved, reachable, outcome, expected) => {
   for (const [url, about] of Object.entries(reachable)) server(url, about);
   openOn(saved, away);
   expect([await reprobeActiveConnection(), on()]).toEqual([outcome as never, expected]);
-  expect(tunnels.opened - tunnels.closed).toBe(expected[0] === 'relay' ? 1 : 0);
-});
-
-test.each([[false, 'unreachable'], [true, 'unreachable']] as const)('over the relay no answer or a refusal is tried again, not a reason to pair again (answers: %p)', async (up, outcome) => {
-  server('relay:srv', { up, tokens: ['other'] });
-  openOn(row({ candidates: [viaRelay], clientToken: 'good' }), 'relay:srv');
-  expect(await reprobeActiveConnection()).toBe(outcome);
-});
-
-test('a relay that is slow at the start is asked once, on one tunnel', async () => {
-  const [slowHome, viaTunnel] = [deferred(), deferred()];
-  server(home, { up: false, hold: { path: '/health', until: slowHome.promise } });
-  server('relay:srv', { tokens: ['good'], hold: { path: '/auth/session', until: viaTunnel.promise } });
-  store(row({ candidates: [direct(home), viaRelay], clientToken: 'good' }));
-  const connecting = autoConnectLastInstance();
-  await settle();
-  await pass(1500);
-  await settle(() => slowHome.resolve());
-  await settle(() => viaTunnel.resolve());
-  expect([await connecting, tunnels]).toEqual([{ status: 'connected' }, { opened: 1, closed: 0 }]);
 });
 
 test('a check left behind by a switch ends, so the next one can run', async () => {
@@ -540,7 +491,7 @@ test('a check left behind by a switch ends, so the next one can run', async () =
   server(home, { hold: { path: '/health', until: gate.promise } });
   server(elsewhere, { tokens: ['good'] });
   const attic = row({ id: 'attic', candidates: [direct(elsewhere)], clientToken: 'good' });
-  const studio = row({ candidates: [direct(home), viaRelay], clientToken: 'good' });
+  const studio = row({ clientToken: 'good' });
   openOn(studio, away);
   const before = reprobeActiveConnection();
   await settle();
@@ -556,12 +507,11 @@ test.each<[string, () => void]>([
   ['left and came back', () => { leave(); switchRuntimeEndpoint({ apiBaseUrl: away, runtimeKey: home, clientToken: 'good' }); }],
   ['removed the server', () => store()],
 ])('an answer that comes after the person %s changes nothing', async (_, move) => {
-  for (const path of ['/health', '/auth/session', 'relay']) {
+  for (const path of ['/health', '/auth/session']) {
     const gate = deferred();
-    const [first, url] = path === 'relay' ? [viaRelay, 'relay:srv'] : [direct(home), home];
     servers = {};
-    server(url, { tokens: ['good'], hold: { path: path === 'relay' ? '/auth/session' : path, until: gate.promise } });
-    const saved = row({ candidates: [first, direct(away)], clientToken: 'good' });
+    server(home, { tokens: ['good'], hold: { path, until: gate.promise } });
+    const saved = row({ ...both, clientToken: 'good' });
     openOn(saved, away);
     const check = reprobeActiveConnection();
     await settle();
@@ -570,8 +520,7 @@ test.each<[string, () => void]>([
     gate.resolve();
     expect(await check).toBe('superseded');
     expect([on(), stored()]).toEqual([place, rows]);
-    expect(sent.filter(({ to, token }) => token && !to.startsWith(url))).toEqual([]);
-    expect(tunnels.closed).toBe(path === 'relay' ? 1 : 0);
+    expect(sent.filter(({ to, token }) => token && !to.startsWith(home))).toEqual([]);
   }
 });
 
@@ -587,31 +536,6 @@ test('checks at the same time share one; a changed address list gets its own', a
   gate.resolve();
   expect(await Promise.all(checks)).toEqual(['superseded', 'superseded', 'switched']);
   expect(sent.filter(({ to }) => to === `${home}/health`)).toHaveLength(2);
-});
-
-test('after five seconds over the relay the server\'s other addresses are learned and the best one used', async () => {
-  server('relay:srv', { id: 'srv', tokens: ['good'], candidates: [{ type: 'tailscale', url: 'https://studio.ts.net' }, { type: 'lan', url: home }, { type: 'lan', url: 'http://[' }, { type: 'other', url: elsewhere }] });
-  const saved = row({ candidates: [direct(away), viaRelay], clientToken: 'good' });
-  openOn(saved, 'relay:srv');
-  expect(await reprobeActiveConnection()).toBe('unchanged');
-  server(home, { id: 'srv', tokens: ['good'] });
-  await pass(4999);
-  expect(stored()[0]?.candidates).toEqual(saved.candidates);
-  await pass(1);
-  expect(stored()[0]?.candidates).toEqual([direct(home), direct('https://studio.ts.net'), direct(away), viaRelay]);
-  expect(on()).toEqual([home, 'good']);
-});
-
-test.each<[string, Partial<Server>]>([
-  ['another server', { id: 'stranger', candidates: [{ type: 'lan', url: home }] }],
-  ['no addresses', { id: 'srv', candidates: [] }],
-])('addresses are not taken from %s', async (_, about) => {
-  server('relay:srv', { tokens: ['good'], ...about });
-  const saved = row({ candidates: [viaRelay], clientToken: 'good' });
-  openOn(saved, 'relay:srv');
-  await reprobeActiveConnection();
-  await pass(5000);
-  expect(stored()[0]?.candidates).toEqual([viaRelay]);
 });
 
 // ---- Starting the app -----------------------------------------------------------
@@ -718,33 +642,6 @@ test('the phone\'s own request gets 2.5 seconds, then the page\'s gets the rest 
   await pass(1);
   await connecting.done();
   expect(app.error()).toBe('Could not reach that PiChamber server.');
-});
-
-test('the relay gets a turn when home is slow, and a tunnel that is not needed is closed', async () => {
-  const gate = deferred();
-  const saved = row({ candidates: [direct(home), viaRelay], clientToken: 'good' });
-  const relayGate = deferred();
-  server(home, { tokens: ['good'], hold: { path: '/health', until: gate.promise } });
-  server('relay:srv', { tokens: ['good'], hold: { path: '/auth/session', until: relayGate.promise } });
-  store(saved);
-  const connecting = autoConnectLastInstance();
-  await settle();
-  await pass(1499);
-  expect(tunnels.opened).toBe(0);
-  await pass(1);
-  expect(tunnels.opened).toBe(1);
-  await settle(() => gate.resolve());
-  expect([await connecting, on()]).toEqual([{ status: 'connected' }, [home, 'good']]);
-  await settle(() => relayGate.resolve());
-  expect(tunnels.closed).toBe(1);
-
-  leave();
-  servers[home]!.hold = { path: '/health', until: new Promise(() => {}) };
-  const again = autoConnectLastInstance();
-  await settle();
-  await pass(1500);
-  expect([await again, on()]).toEqual([{ status: 'connected' }, ['relay', 'good']]);
-  expect(pendingWaits()).toBeGreaterThan(0);
 });
 
 // ---- Ids on plain-HTTP pages --------------------------------------------------------

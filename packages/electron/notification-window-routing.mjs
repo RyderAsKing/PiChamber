@@ -20,7 +20,7 @@ export const normalizeHostKey = (value) => {
       return parsed.origin.toLowerCase();
     }
   } catch {
-    // Non-URL host identifier (e.g. a saved relay host id or "local").
+    // Non-URL host identifier (e.g. a saved host id or "local").
   }
   return trimmed.toLowerCase();
 };
@@ -98,7 +98,7 @@ export const selectNotificationTargetWindow = ({
       // What the page reported wins: a Mini Chat can move on to another session.
       sessionId: tracked ? tracked.sessionId : openedMiniChatSession(miniChatWindowsBySession, window),
       directory: tracked?.directory || '',
-      hostKey: tracked?.hostKey || normalizeHostKey(runtime?.relayHostId) || normalizeHostKey(runtime?.apiBaseUrl),
+      hostKey: tracked?.hostKey || normalizeHostKey(runtime?.apiBaseUrl),
       isMiniChat: tracked?.isMiniChat || window.__ocMiniChat === true,
     };
   });

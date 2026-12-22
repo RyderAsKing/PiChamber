@@ -11,7 +11,6 @@ const pairing = (payload, version = '2') => {
 const candidates = [
   { type: 'tunnel', url: 'https://later.example' },
   { type: 'lan', url: 'http://10.0.0.2:3000', priority: 1 },
-  { type: 'relay', url: 'wss://relay.example' },
   { type: 'other', url: 'https://unknown.example', priority: 0 },
 ];
 

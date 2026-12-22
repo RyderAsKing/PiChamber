@@ -6,11 +6,9 @@ import {
   resolveCurrentDesktopHost,
 } from '@/lib/desktopCurrentHost';
 import {
-  connectDirect,
-  connectRelay,
+  connectToDesktopHost,
   isHostReached,
   probeDesktopHost,
-  reachDesktopHost,
   type HostProbeResult,
 } from '@/lib/desktopHostConnection';
 import { redeemDesktopHostPairing, withPairedDesktopHost } from '@/lib/desktopHostPairing';
@@ -18,7 +16,6 @@ import {
   desktopHostsGet,
   desktopLocalClientTokenGet,
   desktopOpenNewWindowAtUrl,
-  desktopOpenNewWindowForHost,
   getDesktopHostApiUrl,
   redactSensitiveUrl,
   resolveDesktopHostUrl,
@@ -84,18 +81,16 @@ export function useDesktopServers({ autoLoad = true }: { autoLoad?: boolean } = 
 
   const items = React.useMemo(() => sortServerListItems(allHosts.map((host) => {
     const probe = probes[host.id] as HostProbeResult | undefined;
-    const isRelayOnly = Boolean(host.relay) && !host.apiUrl;
     return serverListItem({
       id: host.id,
       label: redactSensitiveUrl(host.label),
       isCurrent: host.id === current.id,
       isDefault: host.id === defaultId,
       isLocal: host.id === LOCAL_HOST_ID,
-      addresses: isRelayOnly ? [] : [redactSensitiveUrl(getDesktopHostApiUrl(host))],
-      hasRelay: Boolean(host.relay),
+      addresses: [redactSensitiveUrl(getDesktopHostApiUrl(host))],
       // A known answer stays while the server is asked again.
       status: probe ? PROBE_STATUS[probe.status] : probing ? 'checking' : 'unknown',
-      ...(probe?.status === 'ok' && { via: probe.via ?? 'direct', latencyMs: probe.latencyMs }),
+      ...(probe?.status === 'ok' && { latencyMs: probe.latencyMs }),
     });
   })), [allHosts, current, defaultId, probes, probing]);
 
@@ -198,19 +193,13 @@ export function useDesktopServers({ autoLoad = true }: { autoLoad?: boolean } = 
       const host = await withToken(saved);
       // A server that just answered is not asked again: that doubles the wait.
       const known = probes[hostId];
-      const reached = known?.status === 'ok' ? { result: known } : await reachDesktopHost(host);
-      rememberProbes({ [hostId]: reached.result });
-      if (reached.result.via === 'relay') {
-        connectRelay(host, 'tunnel' in reached ? reached.tunnel : undefined);
-      } else if (isHostReached(reached.result) && !(host.relay && !host.apiUrl)) {
-        connectDirect(host);
-      } else {
-        const label = redactSensitiveUrl(host.label);
-        toast.error(reached.result.status === 'auth'
-          ? `"${label}" no longer accepts this app. Pair it again.`
-          : `Server "${label}" is unreachable`);
+      const probe = known?.status === 'ok' ? known : await probeDesktopHost(host);
+      rememberProbes({ [hostId]: probe });
+      if (!isHostReached(probe)) {
+        toast.error(`Server "${redactSensitiveUrl(host.label)}" is unreachable`);
         return;
       }
+      connectToDesktopHost(host);
       onSwitched?.();
     } finally {
       setSwitchingHostId(null);
@@ -220,13 +209,10 @@ export function useDesktopServers({ autoLoad = true }: { autoLoad?: boolean } = 
   const openInNewWindow = React.useCallback((hostId: string): void => {
     const host = allHosts.find((entry) => entry.id === hostId);
     if (!host) return;
-    const opening = host.relay
-      ? desktopOpenNewWindowForHost(host.id)
-      : desktopOpenNewWindowAtUrl(getDesktopHostApiUrl(host), {
-          clientToken: host.clientToken,
-          requestHeaders: host.requestHeaders,
-        });
-    opening.catch((err: unknown) => toast.error('Failed to open new window', { description: errorMessage(err) }));
+    desktopOpenNewWindowAtUrl(getDesktopHostApiUrl(host), {
+      clientToken: host.clientToken,
+      requestHeaders: host.requestHeaders,
+    }).catch((err: unknown) => toast.error('Failed to open new window', { description: errorMessage(err) }));
   }, [allHosts]);
 
   return {

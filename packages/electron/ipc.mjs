@@ -37,7 +37,6 @@ import {
   findHost,
   findHostByUrl,
   hostRuntime,
-  hostWindowRuntime,
   normalizeHostUrl,
   sameOrigin,
   text,
@@ -129,11 +128,6 @@ const COMMANDS = {
   ),
 
   desktop_new_window_at_url: openWindowAtUrl,
-  desktop_new_window_for_host: ({ hostId }) => {
-    const host = findHost(readHostsConfig(), text(hostId));
-    if (!host) throw new Error('Host not found');
-    openAppWindow(hostWindowRuntime(host));
-  },
   desktop_open_session_mini_chat_window: (args, { browserWindow }) => {
     if (!text(args.sessionId)) throw new Error('Session id is required');
     return openMiniChatWindow(browserWindow, args);
@@ -162,7 +156,7 @@ const COMMANDS = {
     const saved = isLocal ? null : findHostByUrl(readHostsConfig(), url);
     return probeHost({ url, clientToken, requestHeaders, expectedServerId, ...saved && {
       ...hostRuntime(saved),
-      expectedServerId: saved.serverId || saved.relay?.serverId,
+      expectedServerId: saved.serverId,
     } });
   },
   desktop_remote_password_login: loginAndIssueClientToken,
@@ -244,7 +238,6 @@ const COMMANDS_SAFE_FOR_REMOTE = new Set([
   'desktop_hosts_get',
   'desktop_host_probe',
   'desktop_new_window_at_url',
-  'desktop_new_window_for_host',
   'desktop_set_window_title',
   'desktop_set_window_session',
   'desktop_set_window_theme',

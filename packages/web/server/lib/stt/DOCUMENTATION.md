@@ -20,7 +20,7 @@ This module owns final-only composer dictation for web, Electron, hosted mobile,
 - `DELETE /api/stt/models/:modelId`
 - `WS /api/stt/ws`
 
-All routes use the existing `/api` authentication middleware. The WebSocket path is in both the URL-token and private-relay allowlists. Shared UI opens it through `openRuntimeWebSocket` with the token returned by that connection's URL-auth mint. A failed older connection cannot clear a newer shared token.
+All routes use the existing `/api` authentication middleware. The WebSocket path is on the URL-token allowlist. Shared UI opens it through `openRuntimeWebSocket` with the token returned by that connection's URL-auth mint. A failed older connection cannot clear a newer shared token.
 
 The WebSocket is served by `../security/authenticated-websocket.js`, which checks sign-in and origin, registers the socket for live revocation, and pings it every 30 seconds. See `../client-auth/DOCUMENTATION.md`.
 

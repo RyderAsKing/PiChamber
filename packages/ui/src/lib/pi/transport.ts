@@ -1,10 +1,8 @@
 /**
  * Browser transport for the public Pi event stream: authenticated SSE from the
- * PiChamber server, through `runtimeFetch` so relay mode stays transparent, or
- * a native EventSource where the platform's fetch cannot stream.
+ * PiChamber server through `runtimeFetch`, or a native EventSource where the platform's fetch cannot stream.
  */
 
-import { isRelayModeActive } from '@/lib/relay/runtime-tunnel';
 import { refreshRuntimeUrlAuthToken } from '@/lib/runtime-auth';
 import { raceSignalAbort } from '@/lib/concurrency';
 import { runtimeFetch } from '@/lib/runtime-fetch';
@@ -79,15 +77,10 @@ export const getObservedPiStreamEpoch = (runtimeKey: string = getRuntimeKey(), s
  * CapacitorHttp patches `fetch` on native mobile. That is correct for ordinary
  * API calls, especially plain-http LAN servers, but its response is buffered
  * rather than exposed as a long-lived ReadableStream. Using it for SSE makes a
- * live event stream appear to work briefly and then stall. Native direct
- * connections use EventSource instead; relay connections must stay on
- * runtimeFetch because the relay is not addressable by the browser.
+ * live event stream appear to work briefly and then stall. The native
+ * app uses EventSource instead.
  */
-const shouldUseCapacitorEventSource = (): boolean => (
-  isCapacitorApp()
-  && !isRelayModeActive()
-  && typeof EventSource !== 'undefined'
-);
+const shouldUseCapacitorEventSource = (): boolean => isCapacitorApp() && typeof EventSource !== 'undefined';
 
 export interface PiStreamHandlers {
   onEvent: (event: PiSessionEvent) => void;

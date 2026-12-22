@@ -1033,7 +1033,6 @@ export interface GitHubAPI {
 export interface PairingTransports {
   local: string | null;
   lan: string | null;
-  relayAvailable: boolean;
   tailscale?: { available: boolean; url: string | null; mode: 'private' | 'public' } | null;
   /** Operator-configured public URL (PICHAMBER_PUBLIC_URL / serve --public-url). */
   publicUrl?: string | null;
@@ -1056,9 +1055,6 @@ export interface RemoteClientRecord {
   pairingId?: string | null;
   deviceName?: string | null;
   devicePlatform?: string | null;
-  usesRelay?: boolean;
-  /** Transport that carried the device's most recent authenticated request. */
-  lastTransport?: 'relay' | 'direct' | null;
 }
 
 // A pairing link that has been created but not yet redeemed by a device.
@@ -1067,7 +1063,6 @@ export interface PendingPairingRecord {
   label?: string;
   fingerprint?: string | null;
   expiresAt?: string;
-  usesRelay?: boolean;
 }
 
 export interface PairingSessionCreateResult {
@@ -1080,9 +1075,8 @@ export interface PairingSessionCreateResult {
   };
   server: {
     label: string;
-    // Transport candidates for the pairing-v2 payload. Shape matches
-    // PairingEndpointCandidate in `@/lib/connectionPayload` (direct lan/tunnel or
-    // relay); left as a structural type here so this contract file stays leaf.
+    // The server's addresses for the pairing-v2 payload. Shape matches
+    // PairingEndpointCandidate in `@/lib/connectionPayload`; left as a structural type here so this contract file stays leaf.
     candidates: Array<Record<string, unknown>>;
   };
 }
@@ -1090,19 +1084,12 @@ export interface PairingSessionCreateResult {
 export interface ClientAuthAPI {
   listClients(): Promise<RemoteClientRecord[]>;
   // Creates a one-time pairing session (pairing v2). `serverUrl` is the
-  // externally reachable URL to advertise as the direct candidate (the desktop
-  // UI talks to its server over loopback, so it must supply the LAN URL); the
-  // server folds in a relay candidate when its relay host is enabled.
+  // externally reachable URL to put in the link (the desktop UI talks to its
+  // server over loopback, so it must supply the LAN URL).
   createPairingSession(input?: {
     label?: string;
     allowedClientKinds?: Array<'mobile' | 'desktop'>;
     serverUrl?: string;
-    // Per-link transport choice. `includeRelay: true` adds the relay candidate
-    // and enables the relay host on demand; `false` omits it; omitted keeps the
-    // legacy "relay only if already enabled" behavior. `includeDirect: false`
-    // produces a relay-only link (no direct candidate).
-    includeRelay?: boolean;
-    includeDirect?: boolean;
   }): Promise<PairingSessionCreateResult>;
   purgeRevokedClients(): Promise<void>;
   revokeClient(id: string): Promise<void>;

@@ -15,7 +15,6 @@ const isLoopbackHost = (host: string): boolean =>
 /** Whether a code would hold an address another device can reach. A public URL set to loopback is none. */
 export const isReachable = (transports: PairingTransports): boolean =>
   Boolean(transports.lan)
-  || transports.relayAvailable
   || Boolean(transports.tailscale?.available && transports.tailscale.url)
   || [transports.publicUrl, transports.requestUrl].some((url) => {
     const host = hostOf(url ?? '');
@@ -28,15 +27,14 @@ export const isReachable = (transports: PairingTransports): boolean =>
  * one; any other direct address is on the local network.
  */
 export const getIncludedRoutes = (candidates: PairingEndpointCandidate[], publicUrl?: string | null): string[] => {
-  const direct = candidates.flatMap((candidate) => (candidate.type === 'lan' || candidate.type === 'tunnel' ? [candidate] : []));
+  const direct = candidates.filter(({ type }) => type !== 'tailscale');
   const publicOne = direct.find(({ url }) => url === publicUrl) ?? direct.find(({ type }) => type === 'tunnel');
   const local = direct.find((candidate) => candidate.type === 'lan' && candidate !== publicOne);
   const tailscale = candidates.find((candidate) => candidate.type === 'tailscale');
   return [
     ...(publicOne ? [`Public address · ${hostOf(publicOne.url)}`] : []),
     ...(local ? [`Local network · ${hostOf(local.url)}`] : []),
-    ...(tailscale ? [`Tailscale · ${'mode' in tailscale && tailscale.mode === 'public' ? 'Public' : 'Private'}`] : []),
-    ...(candidates.some(({ type }) => type === 'relay') ? ['Relay · works away from home'] : []),
+    ...(tailscale ? [`Tailscale · ${tailscale.mode === 'public' ? 'Public' : 'Private'}`] : []),
   ];
 };
 

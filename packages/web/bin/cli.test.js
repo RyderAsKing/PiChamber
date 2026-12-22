@@ -53,7 +53,7 @@ describe('arguments', () => {
     [['serve', '--public-url=http://box.lan:8080'], { publicUrl: 'http://box.lan:8080' }],
     [['connect-url', '--server', PUBLIC_URL, '--port', '3002'], { server: PUBLIC_URL, port: 3002 }],
     [['connect-url', '--server-url=http://homebridge:3002'], { server: 'http://homebridge:3002' }],
-    [['connect-url', '--relay', '--name', 'My laptop'], { relay: true, name: 'My laptop' }],
+    [['connect-url', '--name', 'My laptop'], { name: 'My laptop' }],
     [['connect-url', '--api-only'], { apiOnly: true }],
     [['pair', '--tailscale', '--public', '--https-port', '8443'], { tailscale: true, public: true, httpsPort: 8443 }],
     [['startup', 'enable', '--api-only', '--lan', '--port', '3002', '--ui-password', 'secret'], { apiOnly: true, lan: true, host: '0.0.0.0', port: 3002, uiPassword: 'secret' }],

@@ -8,7 +8,7 @@ import { ServerList, type ServerListProps } from './ServerList';
 type Server = Parameters<typeof serverListItem>[0];
 const LAN = 'http://192.168.1.74:4020';
 const server = (about: Partial<Server> = {}) => serverListItem({
-  id: 'studio', label: 'Studio', isCurrent: false, status: 'unknown', addresses: [LAN], hasRelay: false, ...about,
+  id: 'studio', label: 'Studio', isCurrent: false, status: 'unknown', addresses: [LAN], ...about,
 });
 /** What a row was asked to do. */
 let asked: string[] = [];
@@ -22,10 +22,8 @@ const actions = {
 const list = (about: Partial<Server>, props: Partial<ServerListProps> = actions) => mount(<ServerList items={[server(about)]} {...props} />);
 
 test.each<[string, Partial<Server>, string[]]>([
-  ['this computer', { isLocal: true, isCurrent: true, addresses: ['http://127.0.0.1:4020'], status: 'connected', via: 'direct', latencyMs: 2.6 }, ['Studio', 'This computer', 'Current', 'Connected · 3ms', 'http://127.0.0.1:4020']],
+  ['this computer', { isLocal: true, isCurrent: true, addresses: ['http://127.0.0.1:4020'], status: 'connected', latencyMs: 2.6 }, ['Studio', 'This computer', 'Current', 'Connected · 3ms', 'http://127.0.0.1:4020']],
   ['one not asked yet', {}, ['Studio', 'Local network', 'Unknown', LAN]],
-  ['one reached over its relay', { hasRelay: true, status: 'connected', via: 'relay' }, ['Studio', 'PiChamber Relay', 'Connected', LAN]],
-  ['one known only by its relay', { addresses: [], hasRelay: true, status: 'offline' }, ['Studio', 'PiChamber Relay', 'Offline']],
   ['one that refused the app', { status: 'sign-in-required', addresses: ['https://box.tail.ts.net'] }, ['Studio', 'Tailscale', 'Sign-in required', 'https://box.tail.ts.net']],
   ['a tunnel', { addresses: ['https://a.trycloudflare.com', 'https://b.cfargotunnel.com'], status: 'wrong-service' }, ['Studio', 'Tunnel', 'Wrong service', 'https://a.trycloudflare.com']],
   ['a name on the local network', { addresses: ['http://server.local:1'], status: 'checking' }, ['Studio', 'Local network', 'Checking', 'http://server.local:1']],
@@ -37,8 +35,6 @@ test.each<[string, Partial<Server>, string[]]>([
 
 test.each<[string, Partial<Server>, string[]]>([
   ['a saved server', {}, ['Switch to this server', 'Open in new window', 'Edit', 'Remove']],
-  // Nothing to edit: such a server is paired again instead.
-  ['one known only by its relay', { addresses: [], hasRelay: true, status: 'connected' }, ['Switch to this server', 'Open in new window', 'Remove']],
   ['this computer', { isLocal: true, isCurrent: true }, ['Current server', 'Open in new window']],
   ['one that is offline', { status: 'offline' }, ['Switch to this server', 'Server unreachable', 'Edit', 'Remove']],
 ])('the menu of %s offers what can be done with it', async (_, about, expected) => {

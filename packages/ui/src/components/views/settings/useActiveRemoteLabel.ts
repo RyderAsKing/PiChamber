@@ -46,11 +46,6 @@ export function useActiveRemoteLabel(mobileAppInstanceLabel?: string | null): st
         setActiveRemoteLabel('Local');
         return;
       }
-      if (key.startsWith('relay:')) {
-        const serverId = key.split(':')[1]?.split('@')[0];
-        setActiveRemoteLabel(serverId ? `Relay ${serverId.slice(0, 8)}` : 'Private relay');
-        return;
-      }
       if (key.startsWith('host:')) {
         setActiveRemoteLabel(key.replace('host:', ''));
         return;

@@ -25,8 +25,7 @@ const direct = (url) => ({ type: url.startsWith('https://') ? 'tunnel' : 'lan', 
 const directCandidates = (urls) => [...new Set(urls.filter(Boolean))].map(direct);
 
 /**
- * The addresses other devices can reach this server at: what pairing links and
- * paired devices are told. `publicUrl` is the configured public URL, or null.
+ * The addresses other devices can reach this server at, for pairing links. `publicUrl` is the configured public URL, or null.
  *
  * `advertiseInterfaces: false` (Docker) lists no interface addresses: inside a
  * container they are the container's own, which other devices cannot reach, and
@@ -64,20 +63,6 @@ export const createServerAddresses = ({
       return [...directCandidates(others.length > 0 ? others : urls), ...(tailscale ? [tailscale] : [])];
     },
 
-    /**
-     * Candidates for a device that is already paired. It keeps the address it
-     * came in at: behind a plain-http proxy or a Docker port mapping that is
-     * the only direct one that works.
-     */
-    forPairedDevice(req) {
-      const tailscale = getTailscaleCandidate();
-      const requestUrl = reachableOrigin(req);
-      return [
-        ...directCandidates([publicUrl, requestUrl === tailscale?.url ? null : requestUrl, ...lanUrls()]),
-        ...(tailscale ? [tailscale] : []),
-      ];
-    },
-
     /** What the create-device dialog offers. */
     transports(req) {
       const port = getPort();
@@ -85,6 +70,7 @@ export const createServerAddresses = ({
       return {
         local: port ? `http://127.0.0.1:${port}` : null,
         lan: lanUrls()[0] ?? null,
+        // Older clients take a missing answer for a yes, and offer a relay.
         relayAvailable: false,
         tailscale: { available: Boolean(tailscale), url: tailscale?.url ?? null, mode: tailscale?.mode ?? 'private' },
         // Tells the UI why `lan` is null in Docker, so it can point to

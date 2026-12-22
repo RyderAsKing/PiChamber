@@ -195,19 +195,11 @@ describe('live credential revocation across transports', () => {
       };
       const urlTokenA = await mintToken(deviceA.token);
 
-      // Device A: direct SSE, SSE with a relay's header (transport
-      // classification and usesRelay), terminal WS, dictation WS.
-      const sseDirect = await fetch(`${base}/api/pi/events`, { headers: { authorization: `Bearer ${deviceA.token}` } });
-      expect(sseDirect.status).toBe(200);
-      const sseRelayClassified = await fetch(`${base}/api/pi/events`, {
-        headers: { authorization: `Bearer ${deviceA.token}`, 'x-pichamber-relay-connection': 'tunnel-conn-1' },
-      });
-      expect(sseRelayClassified.status).toBe(200);
+      // Device A: SSE, terminal WS, dictation WS.
+      const sseA = await fetch(`${base}/api/pi/events`, { headers: { authorization: `Bearer ${deviceA.token}` } });
+      expect(sseA.status).toBe(200);
       const sseOther = await fetch(`${base}/api/pi/events`, { headers: { authorization: `Bearer ${deviceB.token}` } });
       expect(sseOther.status).toBe(200);
-      // Relay traffic must not be misclassified: the store heals usesRelay.
-      const listedA = (await remoteClientAuthRuntime.listClients()).find((client) => client.id === deviceA.client.id);
-      expect(listedA.usesRelay).toBe(true);
 
       const wsHeaders = { origin };
       const terminalSocket = await openWebSocket(`${base}/api/terminal/ws?oc_url_token=${encodeURIComponent(urlTokenA)}`, wsHeaders);
@@ -215,8 +207,8 @@ describe('live credential revocation across transports', () => {
       const sttSocket = await openWebSocket(`${base}/api/stt/ws?oc_url_token=${encodeURIComponent(urlTokenA)}`, wsHeaders);
       expect(sttSocket.result).toBe('open');
 
-      // Four live connections for A, none for B.
-      expect(liveRevocation.countPrincipal(`client:${deviceA.client.id}`)).toBe(4);
+      // Three live connections for A, one for B.
+      expect(liveRevocation.countPrincipal(`client:${deviceA.client.id}`)).toBe(3);
       expect(liveRevocation.countPrincipal(`client:${deviceB.client.id}`)).toBe(1);
 
       // Revoke A through the route: the response reports the closed sockets.
@@ -227,12 +219,11 @@ describe('live credential revocation across transports', () => {
       expect(revokeResponse.status).toBe(200);
       const revokeBody = await revokeResponse.json();
       expect(revokeBody.revoked).toBe(true);
-      expect(revokeBody.closedConnections).toBe(4);
+      expect(revokeBody.closedConnections).toBe(3);
 
       // Every A connection ends bounded (destroy surfaces as either a clean
       // end or a connection reset, depending on flush timing); B survives.
-      expect(['ended', 'destroyed']).toContain(await waitForSseEnd(sseDirect));
-      expect(['ended', 'destroyed']).toContain(await waitForSseEnd(sseRelayClassified));
+      expect(['ended', 'destroyed']).toContain(await waitForSseEnd(sseA));
       expect(await waitForSocketClose(terminalSocket.socket)).toBe('closed');
       expect(await waitForSocketClose(sttSocket.socket)).toBe('closed');
       await wait(60);

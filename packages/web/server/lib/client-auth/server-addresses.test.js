@@ -37,7 +37,6 @@ const send = (method, path, headers, { requireAuth = (_req, _res, next) => next(
     addresses: createServerAddresses({
       getPort: () => 3000, bindHost: '0.0.0.0', publicUrl: null, getTailscaleCandidate: () => null, networkInterfaces, ...overrides,
     }),
-    getServerId: async () => 'server-1',
     serverLabel: 'box',
   });
   app.use('/api', createApiGate({ tunnelAuthController: { classifyRequestScope: () => 'local' }, uiAuthController: { requireAuth } }));
@@ -59,29 +58,11 @@ describe('the addresses a pairing link carries', () => {
     ['opened at the Tailscale address: left to its own entry', proxied('box.tail1.ts.net'), { serverUrl: LAN }, withTailscale, [lan(), tailscale]],
     ['only the Tailscale address: also direct, for older clients',
       proxied('box.tail1.ts.net'), {}, withTailscale, [tunnel(TAILSCALE), tailscale]],
-    ['a relay-only link: none', proxied('pichamber.example.com'), { includeDirect: false }, withPublicUrl, []],
   ])('%s', async (_name, headers, body, overrides, candidates) => {
     const response = await send('post', '/api/client-auth/pairing/sessions', headers, overrides)
-      .send({ label: 'phone', includeRelay: false, includeDirect: true, ...body });
+      .send({ label: 'phone', ...body });
     expect(response.status).toBe(201);
     expect(response.body.server.candidates).toEqual(candidates);
-  });
-});
-
-describe('the addresses a paired device refreshes', () => {
-  test.each([
-    ['on this machine', { Host: '127.0.0.1:3000' }, {}, [lan()]],
-    ['the public URL leads', { Host: '127.0.0.1:3000' }, withPublicUrl, [tunnel(), lan()]],
-    ['the address the device used is kept', { Host: '192.168.1.10:32145' }, { networkInterfaces: () => ({ eth0: [{ family: 'IPv4', internal: false, address: '172.17.0.2' }] }) },
-      [lan('http://192.168.1.10:32145'), lan('http://172.17.0.2:3000')]],
-    ['a loopback-only server has no LAN address', { Host: '127.0.0.1:3000' }, { bindHost: '127.0.0.1' }, []],
-    ['a container has none, since they are its own', { Host: '127.0.0.1:3000' }, { advertiseInterfaces: false }, []],
-    ['the LAN address is listed once', { Host: '192.168.1.20:3000' }, withTailscale, [lan(), tailscale]],
-    ['the Tailscale address is left to its own entry', rewritten('box.tail1.ts.net', '127.0.0.1:3000'), withTailscale, [lan(), tailscale]],
-  ])('%s', async (_name, headers, overrides, candidates) => {
-    const response = await send('get', '/api/client-auth/connection/candidates', headers, overrides);
-    expect(response.status).toBe(200);
-    expect(response.body).toEqual({ label: 'box', serverId: 'server-1', candidates });
   });
 });
 
@@ -92,6 +73,7 @@ test.each([
     { local: 'http://127.0.0.1:3000', relayAvailable: false, tailscale: { available: false, url: null, mode: 'private' }, publicUrl: null, requestUrl: null }],
   ['pairing options with Tailscale, in a container', '/api/client-auth/pairing/transports', { Host: '127.0.0.1:3000' }, { ...withTailscale, advertiseInterfaces: false },
     { lan: null, inContainer: true, tailscale: { available: true, url: TAILSCALE, mode: 'private' } }],
+  ['pairing options of a server only this machine reaches', '/api/client-auth/pairing/transports', { Host: '127.0.0.1:3000' }, { bindHost: '127.0.0.1' }, { lan: null }],
   ['Settings, About behind a proxy', '/api/system/addresses', rewritten('pichamber.example.com', '172.17.0.2:3000'), withPublicUrl,
     { publicUrl: PUBLIC, requestUrl: PUBLIC }],
   ['Settings, About on this machine, with the mapped port', '/api/system/addresses', { Host: '127.0.0.1:32145' }, {},

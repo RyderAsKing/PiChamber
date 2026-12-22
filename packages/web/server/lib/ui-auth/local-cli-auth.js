@@ -33,7 +33,6 @@ const FORWARDING_HEADERS = [
   'true-client-ip',
   'tailscale-user-login',
   'tailscale-funnel-request',
-  'x-pichamber-relay-connection',
 ];
 
 export const createCliToken = () => `${CLI_TOKEN_PREFIX}${crypto.randomBytes(32).toString('base64url')}`;

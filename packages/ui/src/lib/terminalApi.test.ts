@@ -1,7 +1,7 @@
 import { settle, until } from '@/test-kit/page';
 import { pass, pendingWaits } from '@/test-kit/clock';
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
-import type { RelayTunnelWebSocket } from './relay/tunnel-client';
+import type { RuntimeWebSocket } from './runtime-socket';
 import { getTerminalTransportGeneration, resetTerminalTransport, subscribeTerminalTransportGeneration, TerminalTransport } from './terminalApi';
 
 type Message = Record<string, unknown>;
@@ -12,16 +12,16 @@ class Server {
   answersPings = true;
   signIns = 0;
   forgotten: string[] = [];
-  sockets: Array<Omit<RelayTunnelWebSocket, 'readyState'> & { readyState: number; receive: (message: Message) => void }> = [];
+  sockets: Array<Omit<RuntimeWebSocket, 'readyState'> & { readyState: number; receive: (message: Message) => void }> = [];
   /** What the current socket was told, as `type session data`. */
   heard: string[] = [];
 
-  connect(): RelayTunnelWebSocket {
+  connect(): RuntimeWebSocket {
     if (this.network === 'broken') throw new Error('offline');
     const encode = (message: Message) => new Uint8Array([1, ...new TextEncoder().encode(JSON.stringify({ v: 3, ...message }))]).buffer;
     this.heard = [];
     const socket: Server['sockets'][number] = {
-      readyState: 0, binaryType: 'blob', onopen: null, onmessage: null, onerror: null, onclose: null,
+      readyState: 0, onopen: null, onmessage: null, onerror: null, onclose: null,
       send: (frame) => {
         const { t, s, d } = JSON.parse(new TextDecoder().decode((frame as Uint8Array).subarray(1))) as Message;
         this.heard.push([t, s, d].filter(Boolean).join(' '));

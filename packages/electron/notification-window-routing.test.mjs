@@ -27,7 +27,7 @@ const makeWindow = ({
 test('normalizeHostKey normalizes URL origins and non-URL host ids', () => {
   assert.equal(normalizeHostKey('HTTP://127.0.0.1:3902/api/pi'), 'http://127.0.0.1:3902');
   assert.equal(normalizeHostKey('https://HOST.Example:443/sub'), 'https://host.example');
-  assert.equal(normalizeHostKey('Relay-Host-1'), 'relay-host-1');
+  assert.equal(normalizeHostKey('Saved-Host-1'), 'saved-host-1');
   assert.equal(normalizeHostKey('   '), '');
 });
 
@@ -281,10 +281,10 @@ test('prefers lastFocusedWindowId over mainWindowId when multiple windows match 
   assert.equal(result?.reason, 'host');
 });
 
-test('falls back from empty relayHostId to apiBaseUrl when determining window host', () => {
+test('reads the host of a window from its runtime when it reported none', () => {
   const main = {
     ...makeWindow({ id: 1 }),
-    __ocRuntimeConfig: { relayHostId: '', apiBaseUrl: 'http://127.0.0.1:3902' },
+    __ocRuntimeConfig: { apiBaseUrl: 'http://127.0.0.1:3902' },
   };
 
   const result = selectNotificationTargetWindow({

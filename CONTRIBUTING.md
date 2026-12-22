@@ -3,7 +3,7 @@
 PiChamber is open to contributions. It is a Pi-native workspace with web,
 desktop, hosted-mobile, and Capacitor mobile clients. The Pi SDK owns sessions,
 providers, prompts, skills, extensions, and the session daemon. PiChamber owns
-the workspace UI, server lifecycle, authentication, device connections, relay,
+the workspace UI, server lifecycle, authentication, device connections,
 and native shells.
 
 Please open an issue or discussion before starting a large feature. Small fixes,

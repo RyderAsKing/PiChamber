@@ -28,13 +28,11 @@ mounted owner for web, desktop, mini-chat, and mobile chrome. Session truth
 lives in `PiSessionStore` via `PiSessionProvider`; chat leaves consume
 `pi-to-renderable` adapters and local render contracts.
 
-Capacitor's native HTTP fetch adapter buffers long responses, so direct native
+Capacitor's native HTTP fetch adapter buffers long responses, so native
 mobile clients use URL-authenticated `EventSource` for `/api/pi/events`.
 WKWebView can preserve a dead `EventSource` across suspension without firing an
 error, so the native system-resume signal replaces that connection and resumes
-from its last accepted sequence. Relay-backed mobile clients continue through
-`runtimeFetch` and the encrypted tunnel, where browser `EventSource` cannot
-address the virtual endpoint.
+from its last accepted sequence.
 
 ## Public types vs. private runtime
 
@@ -270,8 +268,8 @@ Service requests capture an optional runtime key and re-check it after the
 response has arrived, so a remote-host switch cannot commit an old response
 into the new runtime. Stream generations use the same captured identity; old-
 runtime events and reconnect completions are ignored. The event stream uses
-`runtimeFetch`, which also carries it over the relay, or on a native phone with
-a direct server the shared authenticated URL resolver and an EventSource. Only
+`runtimeFetch`, or on a native phone the shared authenticated URL resolver and
+an EventSource. Only
 one connection is active per generation.
 
 The client retries a transient 503 or a lost connection once for GETs, and

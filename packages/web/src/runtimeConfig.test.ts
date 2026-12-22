@@ -10,16 +10,15 @@ vi.mock('@pichamber/ui/lib/runtime-switch', () => ({
   getRuntimeApiBaseUrl: vi.fn(() => ''),
   getRuntimeKey: vi.fn(() => 'local'),
   initializeRuntimeEndpoint: vi.fn(),
-  switchRuntimeEndpoint: vi.fn(),
 }));
-vi.mock('@pichamber/ui/lib/desktopRelayRestore', () => ({ restoreDesktopRelayRuntime: vi.fn(() => Promise.resolve()) }));
+vi.mock('@pichamber/ui/lib/desktopHostRestore', () => ({ restoreDesktopHost: vi.fn(() => Promise.resolve()) }));
 vi.mock('@pichamber/ui/lib/runtime-url', () => ({ configureRuntimeUrlResolver: vi.fn(() => ({})) }));
 vi.mock('./api', () => ({ createWebAPIs: vi.fn() }));
 
 import { refreshRuntimeUrlAuthToken, setRuntimeBearerToken, setRuntimeExtraHeaders } from '@pichamber/ui/lib/runtime-auth';
-import { initializeRuntimeEndpoint, switchRuntimeEndpoint } from '@pichamber/ui/lib/runtime-switch';
-import { restoreDesktopRelayRuntime } from '@pichamber/ui/lib/desktopRelayRestore';
-import { createConfiguredWebAPIs, getDesktopRelayRestoreReady, readRuntimeBootstrapConfig } from './runtimeConfig';
+import { initializeRuntimeEndpoint } from '@pichamber/ui/lib/runtime-switch';
+import { restoreDesktopHost } from '@pichamber/ui/lib/desktopHostRestore';
+import { createConfiguredWebAPIs, getDesktopHostRestoreReady, readRuntimeBootstrapConfig } from './runtimeConfig';
 
 const originalWindow = globalThis.window;
 
@@ -57,16 +56,14 @@ describe('readRuntimeBootstrapConfig', () => {
     current.__PICHAMBER_API_BASE_URL__ = ' https://remote.example.com ';
     current.__PICHAMBER_CLIENT_TOKEN__ = ' remote-token ';
     current.__PICHAMBER_LOCAL_ORIGIN__ = ' http://127.0.0.1:3000 ';
-    current.__PICHAMBER_RUNTIME_HEADERS__ = { 'x-pichamber-relay': 'relay-value' };
-    current.__PICHAMBER_RELAY_HOST_ID__ = ' remote-host ';
+    current.__PICHAMBER_RUNTIME_HEADERS__ = { 'x-team': 'core' };
     installWindow(current);
 
     expect(readRuntimeBootstrapConfig()).toEqual({
       apiBaseUrl: 'https://remote.example.com',
       clientToken: 'remote-token',
       localOrigin: 'http://127.0.0.1:3000',
-      runtimeHeaders: { 'x-pichamber-relay': 'relay-value' },
-      relayHostId: 'remote-host',
+      runtimeHeaders: { 'x-team': 'core' },
     });
   });
 
@@ -83,7 +80,6 @@ describe('readRuntimeBootstrapConfig', () => {
       clientToken: '',
       localOrigin: '',
       runtimeHeaders: undefined,
-      relayHostId: '',
     });
   });
 
@@ -93,29 +89,27 @@ describe('createConfiguredWebAPIs', () => {
   test('waits for desktop credential restore before minting a URL token', async () => {
     let finishRestore!: () => void;
     const restoring = new Promise<void>((resolve) => { finishRestore = resolve; });
-    vi.mocked(restoreDesktopRelayRuntime).mockReturnValueOnce(restoring);
+    vi.mocked(restoreDesktopHost).mockReturnValueOnce(restoring);
 
     createConfiguredWebAPIs({
       apiBaseUrl: 'http://127.0.0.1:10000',
       clientToken: '',
       localOrigin: 'http://127.0.0.1:10000',
-      relayHostId: '',
     });
 
     expect(refreshRuntimeUrlAuthToken).not.toHaveBeenCalled();
     finishRestore();
-    await getDesktopRelayRestoreReady();
+    await getDesktopHostRestoreReady();
     await Promise.resolve();
     expect(refreshRuntimeUrlAuthToken).toHaveBeenCalledOnce();
   });
 
-  test('applies an explicit runtime bootstrap before restoring its relay host', () => {
+  test('applies an explicit runtime bootstrap before restoring its server', () => {
     const bootstrap = {
       apiBaseUrl: 'https://remote.example.com',
       clientToken: 'client-token',
       localOrigin: 'pichamber-ui://app',
       runtimeHeaders: { 'x-runtime': 'value' },
-      relayHostId: 'host-1',
     };
 
     createConfiguredWebAPIs(bootstrap);
@@ -126,32 +120,6 @@ describe('createConfiguredWebAPIs', () => {
     });
     expect(setRuntimeBearerToken).toHaveBeenCalledWith(bootstrap.clientToken);
     expect(setRuntimeExtraHeaders).toHaveBeenCalledWith(bootstrap.runtimeHeaders);
-    expect(restoreDesktopRelayRuntime).toHaveBeenCalledWith(bootstrap.relayHostId);
-  });
-
-  test('activates an injected relay without relying on Electron preload IPC', () => {
-    const relay = {
-      relayUrl: 'wss://relay.example.com',
-      serverId: 'server-1',
-      hostEncPubJwk: { kty: 'EC', crv: 'P-256', x: 'public-x', y: 'public-y' },
-    };
-    const bootstrap = {
-      apiBaseUrl: 'pichamber-ui://app',
-      clientToken: 'client-token',
-      localOrigin: 'http://127.0.0.1:3000',
-      relayHostId: 'host-1',
-      relay,
-    };
-
-    createConfiguredWebAPIs(bootstrap);
-
-    expect(switchRuntimeEndpoint).toHaveBeenCalledWith({
-      apiBaseUrl: bootstrap.apiBaseUrl,
-      clientToken: bootstrap.clientToken,
-      requestHeaders: null,
-      runtimeKey: 'host:host-1',
-      relay,
-    });
-    expect(restoreDesktopRelayRuntime).not.toHaveBeenCalled();
+    expect(restoreDesktopHost).toHaveBeenCalledOnce();
   });
 });

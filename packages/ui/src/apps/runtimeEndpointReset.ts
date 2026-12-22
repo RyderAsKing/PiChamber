@@ -27,7 +27,7 @@ import { resetSessionOrdering } from '@/sync/session-ordering';
 import { resetSessionActivityTiming } from '@/sync/session-activity-timing';
 import { updateBrowserURL } from '@/lib/router';
 
-// A same-device LAN⇄relay switch preserves the mounted sync and terminal state.
+// A switch between two addresses of one server preserves the mounted sync and terminal state.
 // Resetting the terminal transport prompts mounted views to reattach their PTYs.
 export const reconnectAppForTransportSwitch = (): void => {
   resetTerminalTransport();

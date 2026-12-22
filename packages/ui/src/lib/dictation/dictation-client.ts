@@ -1,6 +1,5 @@
 import { clearRuntimeUrlAuthToken, refreshRuntimeUrlAuthToken } from '@/lib/runtime-auth';
-import { openRuntimeWebSocket } from '@/lib/relay/runtime-socket';
-import type { RelayTunnelWebSocket } from '@/lib/relay/tunnel-client';
+import { openRuntimeWebSocket, type RuntimeWebSocket } from '@/lib/runtime-socket';
 import { getRuntimeUrlResolver } from '@/lib/runtime-url';
 
 const SOCKET_OPEN = 1;
@@ -21,7 +20,7 @@ const id = (): string => typeof crypto.randomUUID === 'function'
 
 export class DictationClient {
   private readonly recordingId = id();
-  private socket: RelayTunnelWebSocket | null = null;
+  private socket: RuntimeWebSocket | null = null;
   private socketStarted = false;
   private chunks: Uint8Array[] = [];
   private audioBytes = 0;
@@ -90,7 +89,6 @@ export class DictationClient {
       const urlAuthToken = await refreshRuntimeUrlAuthToken();
       if (this.cancelled || generation !== this.generation) return;
       const socket = openRuntimeWebSocket(getRuntimeUrlResolver().websocket('/api/stt/ws', undefined, urlAuthToken));
-      socket.binaryType = 'arraybuffer';
       this.socket = socket;
       let opened = false;
       socket.onopen = () => {

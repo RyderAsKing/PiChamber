@@ -38,7 +38,6 @@ const ROUTE_LABELS: Record<ServerRouteKind, string> = {
   local: 'This computer',
   lan: 'Local network',
   tailscale: 'Tailscale',
-  relay: 'PiChamber Relay',
   tunnel: 'Tunnel',
   direct: 'Direct',
 };
@@ -80,13 +79,11 @@ export const ServerRow: React.FC<ServerRowProps> = ({
 
   const { label: statusLabel, tone, description } = STATUSES[item.status];
   const isBlocked = item.status === 'offline' || item.status === 'wrong-service' || item.status === 'incompatible';
-  const route = item.activeRoute ?? item.routes[0];
-  const address = item.activeRoute?.address || item.routes.find((entry) => entry.address)?.address;
+  const route = item.routes[0];
   const touch = layout === 'touch';
   const busy = actionsDisabled || pending;
 
-  // A server known only by its relay has no address to edit; it is paired again instead.
-  const showEdit = Boolean(onEdit) && !item.isLocal && item.routes.some(({ kind }) => kind !== 'relay');
+  const showEdit = Boolean(onEdit) && !item.isLocal;
   const showRemove = Boolean(onRemove) && !item.isLocal;
   const hasOtherActions = Boolean(onSwitch || onOpenInNewWindow || showEdit);
 
@@ -140,8 +137,8 @@ export const ServerRow: React.FC<ServerRowProps> = ({
           {item.latencyMs === null ? '' : ` · ${item.latencyMs}ms`}
           {refreshing && item.status !== 'checking' ? ' · checking' : ''}
         </span>
-        {address ? (
-          <span className={cn('block truncate font-mono text-subtle-foreground', touch ? 'typography-meta' : 'typography-micro')}>{address}</span>
+        {route ? (
+          <span className={cn('block truncate font-mono text-subtle-foreground', touch ? 'typography-meta' : 'typography-micro')}>{route.address}</span>
         ) : null}
       </span>
     </>

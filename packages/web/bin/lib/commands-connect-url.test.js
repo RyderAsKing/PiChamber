@@ -1,5 +1,3 @@
-import fs from 'node:fs';
-import path from 'node:path';
 import { describe, expect, test, vi } from 'vitest';
 
 import { LOCAL, capture, recordRun, startServer, useTempDataDir } from '../cli.test-kit.js';
@@ -8,9 +6,8 @@ import { createConnectUrlCommand } from './commands-connect-url.js';
 
 const PORT = 45671;
 const PUBLIC = 'https://pichamber.example.com';
-const RELAY = 'wss://relay.example.test/ws';
 
-const dataDir = useTempDataDir();
+useTempDataDir();
 const serveCommand = vi.fn();
 
 /** Runs `pichamber pair`. Nothing listens on the port, so it would start a server. */
@@ -26,7 +23,6 @@ const linkIn = (text) => {
 
 const tunnel = (url) => ({ type: 'tunnel', url, priority: 10 });
 const lan = (url) => ({ type: 'lan', url, priority: 10 });
-const relay = { type: 'relay', relayUrl: RELAY, priority: 30, serverId: expect.any(String), hostEncPubJwk: expect.any(Object) };
 const local = lan(`http://${LOCAL}:${PORT}`);
 
 describe('the addresses in the link', () => {
@@ -42,8 +38,6 @@ describe('the addresses in the link', () => {
       { publicUrl: PUBLIC }, PUBLIC, [tunnel(PUBLIC)]],
     ['the host the server was started with', { host: undefined }, {}, { host: '192.168.1.20' }, null, [lan(`http://192.168.1.20:${PORT}`)]],
     ['only the one in --server', { server: 'https://other.example.com' }, { PICHAMBER_PUBLIC_URL: PUBLIC }, {}, null, [tunnel('https://other.example.com')]],
-    ['the relay last, when asked for', { relay: true }, { PICHAMBER_RELAY_URL: RELAY }, {}, null, [local, relay]],
-    ['no relay with a broken relay URL', {}, { PICHAMBER_RELAY_URL: 'https://relay.example.test/ws' }, {}, null, [local]],
   ])('%s', async (_name, options, env, run, publicUrl, candidates) => {
     if (Object.keys(run).length > 0) await recordRun(PORT, run);
     const { stdout } = await pair({ json: true, ...options }, env);
@@ -51,13 +45,10 @@ describe('the addresses in the link', () => {
     expect(body).toMatchObject({ publicUrl, candidates, autoStarted: true });
     expect(body.candidates).toHaveLength(candidates.length);
     expect(linkIn(body.connectUrl)).toMatchObject({ v: 2, pairingId: body.pairingId, secret: expect.any(String), candidates });
-    // Relay keys are made only for a relay.
-    expect(fs.existsSync(path.join(dataDir(), 'relay-identity.json'))).toBe(candidates.includes(relay));
   });
 });
 
 test.each([
-  ['a relay without a relay URL', { relay: true }, {}, 'PICHAMBER_RELAY_URL'],
   ['an unusable public URL', {}, { PICHAMBER_PUBLIC_URL: 'https://example.com/pichamber' }, 'PICHAMBER_PUBLIC_URL'],
   ['an unusable --server', { server: 'ftp://example.com' }, {}, '--server'],
   ['--public without --tailscale', { public: true }, {}, '--tailscale'],

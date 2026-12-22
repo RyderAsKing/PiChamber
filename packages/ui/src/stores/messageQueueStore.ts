@@ -92,7 +92,7 @@ interface MessageQueueState {
     followUpBehavior: FollowUpBehavior;
     /**
      * Messages whose send is awaiting the server. They stay in the queue until
-     * it answers, which over a relay takes seconds, so this is what stops a
+     * it answers, which over a slow link takes seconds, so this is what stops a
      * second send, an edit or a removal meanwhile. Never saved: a restart has
      * no sends in flight, and `deliveryAttempt` covers the reload.
      */

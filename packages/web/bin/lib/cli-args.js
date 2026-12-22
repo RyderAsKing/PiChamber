@@ -21,7 +21,6 @@ const SWITCHES = {
   'token-stdin': { tokenStdin: true },
   'no-follow': { follow: false },
   'no-env-snapshot': { envSnapshot: false },
-  relay: { relay: true },
   tailscale: { tailscale: true },
   public: { public: true },
   qr: { qr: true, explicitQr: true },
@@ -98,6 +97,7 @@ const IGNORED_VALUES = new Set([
 ]);
 
 const REMOVED = {
+  relay: '`--relay` was removed: PiChamber has no relay. Use `pichamber pair --tailscale`, or set a public URL with --public-url.',
   'try-cf-tunnel': '`--try-cf-tunnel` was removed. Quick tunnels were removed; use `pichamber pair --tailscale` or `pichamber tunnel start --mode managed-remote --token-file <path> --hostname <host>`.',
   'tunnel-qr': '`--tunnel-qr` was removed. Use: pichamber tunnel start ... --qr',
   'tunnel-password-url': '`--tunnel-password-url` was removed. Use UI password auth directly after tunnel start.',

@@ -1,7 +1,6 @@
 import 'reflect-metadata';
 import compression from 'compression';
 import express from 'express';
-import crypto from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
@@ -17,7 +16,7 @@ import { resolvePiChamberDataDir } from './lib/pichamber-data-dir.js';
 import { onShutdownSignal } from './lib/server/shutdown-signals.js';
 import { createTunnelService } from './lib/server/tunnel-service.js';
 import { createTailscaleService } from './lib/tailscale/service.js';
-import { createServerIdResolver } from './lib/relay/server-id.js';
+import { createServerIdResolver } from './lib/client-auth/server-id.js';
 import { registerTailscaleRoutes } from './lib/tailscale/routes.js';
 import { registerPiRuntimeRoutes } from './lib/pi/routes.js';
 import { createPiDaemonPool } from './lib/pi/session-daemon/daemon-pool.js';
@@ -221,15 +220,11 @@ export async function startWebUiServer(options = {}) {
     tunnelAuthController,
   });
   const hasUiPasswordConfigured = () => uiAuthCredentials.uiAuthConfigured;
-  // One stable server identity: the relay signing-key serverId, shared by
-  // /health, /api/version, connection candidates, and the Tailscale probe.
-  const serverIdResolver = createServerIdResolver({ dataDir: PICHAMBER_DATA_DIR, crypto });
-  // Resolve the identity before anything can rewrite settings.json: the UI
-  // settings store drops keys it does not own, so a legacy install's key must
-  // be copied into relay-identity.json first. Failure is not fatal here; the
-  // routes retry on demand.
+  const serverIdResolver = createServerIdResolver({ dataDir: PICHAMBER_DATA_DIR });
+  // Before anything rewrites settings.json, where an old install keeps the key
+  // behind its id. A failure is not fatal here: the routes ask again.
   await serverIdResolver.getServerId().catch((error) => {
-    console.warn(`[relay-identity] Failed to resolve serverId at startup: ${error?.message || error}`);
+    console.warn(`[server-id] Could not read this server's id at startup: ${error?.message || error}`);
   });
   // Tailscale remote access (tailnet-only serve / public funnel). Off by
   // default; enabled only via its settings API or CLI flags. The service
@@ -310,7 +305,6 @@ export async function startWebUiServer(options = {}) {
     clientPairingRuntime,
     liveRevocation,
     addresses,
-    getServerId: serverIdResolver.getServerId,
     serverLabel: os.hostname() || 'PiChamber',
   });
   // Each route below still enforces its own narrower limit.

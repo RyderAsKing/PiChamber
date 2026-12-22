@@ -12,7 +12,7 @@ const config: CapacitorConfig = {
     // and WebSocket calls to plain-http LAN servers (http://192.168.x.x) are
     // blocked as mixed content even with cleartext allowed in the manifest.
     // Allow it — LAN transport is a core feature; iOS has no equivalent issue
-    // (capacitor:// scheme) and relay/tunnel traffic is TLS anyway.
+    // (capacitor:// scheme) and tunnel traffic is TLS anyway.
     allowMixedContent: true,
   },
   plugins: {

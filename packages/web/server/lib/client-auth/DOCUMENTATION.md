@@ -15,7 +15,8 @@ revoked or globally invalidated.
 - `routes.js`: `/api/client-auth/*`: devices, pairing links and redemption.
   Registered before the `/api` gate; each route checks its caller itself.
 - `server-addresses.js`: the addresses this server is reachable at, as pairing
-  links, paired devices and the create-device dialog are told.
+  links and the create-device dialog are told.
+- `server-id.js`: the server's stable identity (see below).
 - `record-store.js`: the locked, private JSON file both credential lists use.
   A damaged file is an error, never an empty list, so nothing is saved over it.
 - `remote-clients.js`: trusted-device client tokens (stored hashed), bearer
@@ -56,8 +57,7 @@ deterministic barriers cover mint, auth, track, and upgrade:
 3. **Close established connections.** The coordinator closes the tracked
    connections of the revoked principal. Applies to SSE event streams
    (`/api/pi/events`) and the terminal (`/api/terminal/ws`) and dictation
-   (`/api/stt/ws`) WebSocket upgrades. The `x-pichamber-relay-connection`
-   header only classifies the transport.
+   (`/api/stt/ws`) WebSocket upgrades.
 4. **Reject late registration (verify-registration race, track/upgrade).**
    Bearer/URL validation awaits the store and the WebSocket path additionally
    awaits the origin gate, so a revocation can commit+close between
@@ -158,14 +158,22 @@ never happened.
   enforced in `routes.js`; the tracker keys off the store-derived
   principal only and never trusts a caller-supplied ID.
 
+## Server identity (`server-id.js`)
+
+`serverId` is the hash of a public key made on first start. `/health` reports
+it, so a client that paired before checks it is talking to the same server
+before it sends its token. The key pair is in `<dataDir>/relay-identity.json`
+under `relaySigningKey`, or in `settings.json` for older installs, from which
+it is moved. Both names date from a relay that was removed. Keep them: a new
+file or key would give every server a new identity, and paired devices would
+refuse it.
+
 ## Pairing candidates (`server-addresses.js`)
 
-Pairing v2 payloads (`POST /api/client-auth/pairing/sessions`) and the
-refresh endpoint (`GET /api/client-auth/connection/candidates`) advertise
-transport candidates ordered by priority: direct LAN (`lan`, 10), Tailscale
+Pairing v2 payloads (`POST /api/client-auth/pairing/sessions`) advertise
+addresses ordered by priority: direct LAN (`lan`, 10), Tailscale
 (`tailscale`, 20, only while the mapping is `active` — see
-`../tailscale/DOCUMENTATION.md`). The CLI's `pair --relay` adds relay (`relay`,
-30); the server itself runs no relay host and advertises none. The Tailscale
+`../tailscale/DOCUMENTATION.md`). The Tailscale
 candidate is `{ type: 'tailscale', url, mode, priority }` and is redeemed
 over its `url` like any direct URL. `tailscale` is a distinct type so new
 clients can label it; old parsers drop unknown candidate types, so old
@@ -180,8 +188,8 @@ each URL once:
    parsed by `../server/public-url.js`);
 2. the origin the create request reached the server at (`X-Forwarded-Host`
    when present, else `Host`, with `X-Forwarded-Proto`), unless its host is
-   loopback (the desktop shell, relay-tunnelled requests, and Tailscale's
-   local leg all arrive over loopback). A UI opened through a reverse proxy
+   loopback (the desktop shell and Tailscale's local leg arrive over
+   loopback). A UI opened through a reverse proxy
    therefore pairs through that proxy even though the dialog sends the LAN
    URL as `serverUrl`;
 3. the caller's `serverUrl` (the dialog sends the server's LAN URL);
@@ -191,15 +199,9 @@ A direct URL equal to the live Tailscale URL is left to the `tailscale`
 candidate while another direct URL remains; when it is the only one it stays,
 because clients older than the `tailscale` type drop that candidate. Within
 one priority the phone tries https before http, so an http public URL can
-follow an https request origin. An https direct URL is typed `tunnel`, an http one `lan`. The
-refresh endpoint lists the configured public URL first, then the non-loopback
-origin the refresh request reached the server at (unless it is the Tailscale
-URL, which stays the `tailscale` entry), then the interface LAN URLs, each URL
-once; the mobile and desktop refreshes learn `lan`, `tunnel`, and `tailscale`
-entries. The desktop probes them in order and saves the first that proves the
-host's identity; when none answers it still saves a moved http LAN address but
-never an unverified https one, since a saved https address ends later
-refreshes. In Docker (`PICHAMBER_DEPLOYMENT_KIND=docker`) the server lists no
+follow an https request origin. An https direct URL is typed `tunnel`, an http one `lan`.
+
+In Docker (`PICHAMBER_DEPLOYMENT_KIND=docker`) the server lists no
 interface URLs, since they are the container's own, and `pairing/transports`
 adds `inContainer: true` so the UI points to `PICHAMBER_PUBLIC_URL`.
 `pairing/transports` also reports `publicUrl` (configured, or null) and
@@ -213,8 +215,8 @@ as above, and `requestUrl`, the request origin even when it is loopback, so a
 Docker port mapping shows the host port the client used. Instance URLs lists
 the public URL, then the address the client uses when it differs: a browser
 page's own origin, else (desktop shell, phone app) `requestUrl`, which the
-phone app hides when it is loopback (the relay's leg). Only a 404 (a server
-older than the route) falls back to `http://localhost:<port>/` from
+phone app hides when it is loopback (a proxy that rewrites `Host`). Only a 404
+(a server older than the route) falls back to `http://localhost:<port>/` from
 `/api/system/info`; any other failure hides the row.
 
 The configured public URL is also one of the origins the request-security
@@ -230,8 +232,7 @@ cd packages/web && npx vitest run server/lib/client-auth server/lib/ui-auth
 ```
 
 `live-revocation.test.js` exercises the real auth and origin gates (no
-stubbed upgrades) with synthetic credentials over direct and
-relay-classified SSE (by header), terminal and
+stubbed upgrades) with synthetic credentials over SSE, terminal and
 dictation WebSocket upgrades with trusted/untrusted origins, another-device
 isolation, the race between a revocation and the sign-in check, the
 cross-process second-runtime revocation, and shutdown cleanup.

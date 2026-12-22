@@ -1,6 +1,5 @@
 import * as React from 'react';
 
-import { isRelayModeActive, subscribeRelayMode } from '@/lib/relay/runtime-tunnel';
 import { serverListItem, sortServerListItems, type ServerStatus } from '@/lib/servers/serverViewModel';
 import { shareInFlight } from '@/lib/shareInFlight';
 import { useMobileConnection } from '../mobileConnections';
@@ -22,7 +21,6 @@ export function useMobileServers({ onConnected, onActiveConnectionDeleted }: Use
   const conn = useMobileConnection(onConnected);
   const { connections, connect, removeConnection, pendingConnection } = conn;
   const uncertain = useMobileConnectionUncertain();
-  const relayActive = React.useSyncExternalStore(subscribeRelayMode, isRelayModeActive, isRelayModeActive);
   const [connectingId, setConnectingId] = React.useState<string | null>(null);
 
   const connectServer = async (id: string): Promise<void> => {
@@ -61,9 +59,7 @@ export function useMobileServers({ onConnected, onActiveConnectionDeleted }: Use
       label,
       isCurrent,
       status,
-      addresses: candidates.flatMap((candidate) => (candidate.kind === 'direct' ? [candidate.url] : [])),
-      hasRelay: candidates.some(({ kind }) => kind === 'relay'),
-      ...(status === 'connected' && { via: relayActive ? 'relay' : 'direct' }),
+      addresses: candidates.map(({ url }) => url),
     });
   }));
 

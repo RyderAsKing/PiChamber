@@ -90,30 +90,6 @@ describe('remote client auth runtime', () => {
     }
   });
 
-  it('self-heals usesRelay when a request arrives through the relay tunnel', async () => {
-    const { dir, runtime } = await createRuntime();
-    try {
-      // Pairing-time snapshot said "no relay" (pre-pairing-v2 record, or a QR
-      // without a relay candidate).
-      const created = await runtime.createClient({ label: 'Phone' });
-      expect(created.client.usesRelay).toBe(false);
-
-      // A tunneled request is the authoritative proof the device uses the relay.
-      const relayReq = { headers: { 'x-pichamber-relay-connection': 'conn-1' } };
-      const authenticated = await runtime.authenticateBearerToken(created.token, relayReq);
-      expect(authenticated?.ok).toBe(true);
-      expect(authenticated?.client.usesRelay).toBe(true);
-
-      // Sticky: a later direct request must not clear it.
-      await runtime.authenticateBearerToken(created.token, { headers: {} });
-      const listed = await runtime.listClients();
-      expect(listed[0].usesRelay).toBe(true);
-      expect(listed[0].lastTransport).toBe('direct');
-    } finally {
-      await fs.rm(dir, { recursive: true, force: true });
-    }
-  });
-
   it('reports a damaged store instead of forgetting every device', async () => {
     const { dir, runtime } = await createRuntime();
     try {

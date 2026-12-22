@@ -45,7 +45,7 @@ const trackSender = (contents) => {
 /** Host a page works on: the runtime its window was given, else its own origin. */
 const windowHostKey = (contents, isLocal) => {
   const runtime = BrowserWindow.fromWebContents(contents)?.__ocRuntimeConfig;
-  return normalizeHostKey(runtime?.relayHostId || runtime?.apiBaseUrl)
+  return normalizeHostKey(runtime?.apiBaseUrl)
     || normalizeHostKey(isLocal ? state.localUrl : originOfUrl(contents.getURL()));
 };
 

@@ -15,7 +15,7 @@ Identify existing behavior covered by tests or callers; preserve it unless the r
 
 Pi owns sessions, providers, resources, prompts, skills, extensions, and the
 session daemon. PiChamber owns the workspace UI, `/api/pi/*` facade, runtime
-transport, authentication, server lifecycle, relay, and native shells. Keep Pi
+transport, authentication, server lifecycle, and native shells. Keep Pi
 behavior behind `piClient` and the server's Pi routes. Do not rebuild Pi
 semantics in components, stores, or Electron code.
 
@@ -37,7 +37,7 @@ When instructions materially conflict, stop and resolve the conflict instead of 
 | Module contract | Exported API/type or documented module invariant | Inspect consumers; update contract tests and owning docs |
 | Cross-workspace contract | Shared UI/runtime/package shape consumed by multiple workspaces | Trace every actual consumer and runtime; validate across workspaces |
 | Persisted or external behavior | Stored settings/data, routes, IDs, files, CLI output | Define compatibility, round-trip, failure, and conversion behavior for existing consumers |
-| Platform/runtime behavior | Electron, hosted mobile, Capacitor mobile, relay, native or packaged behavior | Run the relevant runtime/build/integration validation |
+| Platform/runtime behavior | Electron, hosted mobile, Capacitor mobile, native or packaged behavior | Run the relevant runtime/build/integration validation |
 
 Apply every matching category. Do not escalate local work into workspace-wide ritual, and do not treat a type-only export as local merely because it emits no JavaScript.
 
@@ -127,7 +127,7 @@ Each behavior is proven once, by the smallest test that would fail if it broke.
 - Run focused regression tests for the changed contract.
 - Preserve unrelated changes encountered in shared files.
 - Re-read the owning docs and update them when the implementation changed their truth.
-- Do not claim runtime, relay, performance, or platform correctness from type-check/lint alone.
+- Do not claim runtime, performance, or platform correctness from type-check/lint alone.
 
 ## Common Failure Modes
 

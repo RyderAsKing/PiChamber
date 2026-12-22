@@ -58,13 +58,12 @@ const configuredRemote = (config) => {
 };
 
 const probeRemote = async ({ host, runtime }) => {
-  if (!runtime.apiBaseUrl) return { status: 'unreachable' };
   const target = {
     ...runtime,
     url: runtime.apiBaseUrl,
     // The stored bearer must not leave this machine before the stored host's
     // pinned identity is verified.
-    expectedServerId: host?.serverId || host?.relay?.serverId,
+    expectedServerId: host?.serverId,
   };
   const probe = await probeHost(target);
   return probe.status === 'unreachable' ? probeHost({ ...target, timeoutMs: 10_000 }) : probe;
@@ -88,7 +87,7 @@ export const resolveStartup = async () => {
   }
 
   const probe = await probeRemote(remote);
-  if (remote.host && !remote.host.relay?.serverId) {
+  if (remote.host) {
     await pinHostServerId(remote.host.id, probe)
       .catch((error) => log.warn('[electron] failed to pin boot host serverId:', error));
   }

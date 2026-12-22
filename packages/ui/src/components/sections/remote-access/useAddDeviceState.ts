@@ -71,8 +71,6 @@ export const useAddDeviceState = (
       const { pairing, server } = await clientAuth.createPairingSession({
         allowedClientKinds: ['mobile', 'desktop'],
         ...(transports.lan ? { serverUrl: transports.lan } : {}),
-        includeRelay: transports.relayAvailable,
-        includeDirect: true,
       });
       const candidates = server.candidates as unknown as PairingEndpointCandidate[];
       const url = encodePairingConnectionPayload(buildPairingConnectionPayload({

@@ -195,11 +195,10 @@ States: `off` | `unavailable` (not installed/running/logged in) | `blocked`
 (auth gate) | `starting` (applied, URL not yet verified) |
 `needs-approval` (+ `approvalUrl`) | `active` (+ `url`) | `conflict` |
 `error`. `url` is set ONLY after a credential-free probe of `<url>/health`
-reports this server's `serverId` — the stable relay signing-key identity
-(`deriveServerId` of the `relaySigningKey` public JWK in the host-local
-`<dataDir>/relay-identity.json`, the same id reported on `/health`,
-`/api/version`, and relay pairing candidates, so clients verify a learned
-address BEFORE sending a bearer token). `settings.json` is portable (copied
+reports this server's `serverId` — the identity of
+`../client-auth/server-id.js`, the same id reported on `/health` and
+`/api/version`, so clients verify a learned address BEFORE sending a bearer
+token. `settings.json` is portable (copied
 between hosts) and must never hold host identity. The probe compares against
 the injected `getServerId` (a null/throwing id fails the probe, so the URL
 stays `starting` and is never advertised). `starting` keeps re-probing the
@@ -260,8 +259,7 @@ hit retry.
 
 When `active`, the service exposes `{ type: 'tailscale', url, mode,
 priority: 20 }` via `getPairingCandidate()`. Server routes append it to
-Pairing v2 payloads and `GET /api/client-auth/connection/candidates` after
-LAN candidates (priority 10) and before the relay candidate (priority 30).
+Pairing v2 payloads after the direct candidates (priority 10).
 `tailscale` is a distinct candidate type: old parsers drop unknown types
 (verified in `connectionPayload.ts` and Electron `deep-link-url.mjs`), so old clients
 ignore it and use the rest; new desktop/mobile clients redeem over its `url`

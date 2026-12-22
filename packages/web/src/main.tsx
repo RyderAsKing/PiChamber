@@ -1,4 +1,4 @@
-import { createConfiguredWebAPIs, getDesktopRelayRestoreReady } from './runtimeConfig';
+import { createConfiguredWebAPIs, getDesktopHostRestoreReady } from './runtimeConfig';
 import { registerSW } from 'virtual:pwa-register';
 
 import type { RuntimeAPIs } from '@pichamber/ui/lib/api/types';
@@ -91,8 +91,8 @@ const start = async (): Promise<void> => {
     return;
   }
 
-  // Hold the render until a desktop relay-host restore has picked its transport.
-  await getDesktopRelayRestoreReady();
+  // Hold the render until the desktop app has picked its server.
+  await getDesktopHostRestoreReady();
   await import('@pichamber/ui/main');
 };
 

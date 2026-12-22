@@ -38,12 +38,11 @@ export const createWebClientAuthAPI = (): ClientAuthAPI => ({
 
   async getPairingTransports() {
     // Servers before these fields leave them out.
-    const { local, lan, relayAvailable, tailscale, publicUrl, requestUrl, inContainer } =
+    const { local, lan, tailscale, publicUrl, requestUrl, inContainer } =
       await request<Partial<PairingTransports>>('GET', 'pairing/transports', 'load pairing transports');
     return {
       local: local ?? null,
       lan: lan ?? null,
-      relayAvailable: relayAvailable !== false,
       ...(typeof tailscale?.available === 'boolean'
         ? { tailscale: { available: tailscale.available, url: tailscale.url ?? null, mode: tailscale.mode === 'public' ? 'public' : 'private' } }
         : {}),

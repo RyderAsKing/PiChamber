@@ -1,32 +1,16 @@
 import { hasDesktopInvoke, invokeDesktop } from '@/lib/desktop';
 
-/**
- * Private-relay reachability for a host. A host may carry this ALONGSIDE a
- * direct `apiUrl` (direct on the home network, E2EE tunnel away) or as its
- * only transport. `hostEncPubJwk` is the trust anchor that pins the tunnel to
- * the real server. The relay admission `grant` is a one-time pairing artifact
- * and is intentionally NOT persisted.
- */
-export type DesktopHostRelay = {
-  relayUrl: string;
-  serverId: string;
-  hostEncPubJwk: JsonWebKey;
-};
-
 /** A saved server, as the desktop app's main process keeps and checks it. */
 export type DesktopHost = {
   id: string;
   label: string;
-  /** For relay-only hosts this is a `relay://<serverId>` pseudo-URL that is never fetched or shown. */
   url: string;
-  /** Absent for relay-only hosts. */
   apiUrl?: string;
   clientToken?: string;
   requestHeaders?: Record<string, string>;
-  relay?: DesktopHostRelay;
   /**
    * Pinned server identity (trust on first use): learned at pairing or by the
-   * main process on the first verified connect, and checked on later direct
+   * main process on the first verified connect, and checked on later
    * probes before the bearer is sent. Older records lack it and keep working.
    */
   serverId?: string;
@@ -88,7 +72,7 @@ export const locationMatchesHost = (locationHref: string, hostUrl: string): bool
 export const getDesktopHostApiUrl = (host: DesktopHost): string => host.apiUrl || host.url;
 
 /**
- * Points a host at a manually edited URL. The pinned direct `serverId`
+ * Points a host at a manually edited URL. The pinned `serverId`
  * belongs to the old address, so it is dropped when the address changes;
  * otherwise every probe of the new server would fail as wrong-service. The
  * next verified connect pins the new identity.
@@ -144,13 +128,4 @@ export const desktopOpenNewWindowAtUrl = async (
   options: { clientToken?: string; requestHeaders?: Record<string, string> } = {},
 ): Promise<void> => {
   await invokeDesktop('desktop_new_window_at_url', { url, ...options });
-};
-
-/**
- * Opens a saved host in a new window by id. Required for relay-capable hosts:
- * the new window picks the transport itself (direct first, E2EE tunnel
- * fallback), which a fixed URL cannot express.
- */
-export const desktopOpenNewWindowForHost = async (hostId: string): Promise<void> => {
-  await invokeDesktop('desktop_new_window_for_host', { hostId });
 };

@@ -162,7 +162,7 @@ export const createUiAuth = ({
     const token = getBearerTokenFromRequest(req);
     if (!token || !clientAuthController) return null;
     try {
-      const result = await clientAuthController.authenticateBearerToken(token, req);
+      const result = await clientAuthController.authenticateBearerToken(token);
       return result?.ok ? result : null;
     } catch {
       return null;

@@ -14,10 +14,10 @@ export type ServerStatus =
   | 'wrong-service'
   | 'unknown';
 
-export type ServerRouteKind = 'local' | 'lan' | 'tailscale' | 'relay' | 'tunnel' | 'direct';
+export type ServerRouteKind = 'local' | 'lan' | 'tailscale' | 'tunnel' | 'direct';
 
-/** One way to reach a server. The relay has no address of its own to show. */
-export type ServerRoute = { kind: ServerRouteKind; address: string | null };
+/** One way to reach a server. */
+export type ServerRoute = { kind: ServerRouteKind; address: string };
 
 export type ServerListItem = {
   id: string;
@@ -26,8 +26,6 @@ export type ServerListItem = {
   isDefault: boolean;
   isLocal: boolean;
   routes: ServerRoute[];
-  /** The route in use, or that last answered. */
-  activeRoute: ServerRoute | null;
   status: ServerStatus;
   latencyMs: number | null;
 };
@@ -49,29 +47,24 @@ const routeKindOf = (address: string): ServerRouteKind => {
 type ServerListItemInput = Pick<ServerListItem, 'id' | 'label' | 'isCurrent' | 'status'> & {
   isDefault?: boolean;
   isLocal?: boolean;
-  /** Direct addresses, best first. The first of a kind stands for that kind. */
+  /** Best first. The first of a kind stands for that kind. */
   addresses: string[];
-  hasRelay: boolean;
-  /** How the server was reached, once it was. */
-  via?: 'direct' | 'relay';
   latencyMs?: number;
 };
 
 export const serverListItem = ({
-  addresses, hasRelay, via, latencyMs, isDefault = false, isLocal = false, ...server
+  addresses, latencyMs, isDefault = false, isLocal = false, ...server
 }: ServerListItemInput): ServerListItem => {
   const routes: ServerRoute[] = [];
   for (const address of addresses) {
     const kind = isLocal ? 'local' : routeKindOf(address);
     if (!routes.some((route) => route.kind === kind)) routes.push({ kind, address });
   }
-  if (hasRelay) routes.push({ kind: 'relay', address: null });
   return {
     ...server,
     isDefault,
     isLocal,
     routes,
-    activeRoute: (via && routes.find((route) => (route.kind === 'relay') === (via === 'relay'))) ?? null,
     latencyMs: latencyMs === undefined ? null : Math.max(0, Math.round(latencyMs)),
   };
 };

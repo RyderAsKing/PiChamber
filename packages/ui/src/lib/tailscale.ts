@@ -3,8 +3,7 @@ import { runtimeFetch } from '@/lib/runtime-fetch';
 /**
  * Tailscale remote-access client surface (no components — a later task builds
  * the settings UI). Shared by web, desktop, hosted-mobile and Capacitor
- * runtimes: every call goes through `runtimeFetch` so relay/tunnel transports
- * keep working, and no runtime URL is cached across endpoint switches.
+ * runtimes: every call goes through `runtimeFetch` and no runtime URL is cached across endpoint switches.
  */
 
 export type TailscaleMode = 'private' | 'public';

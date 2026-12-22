@@ -4,7 +4,6 @@ import { isCapacitorApp } from '@/lib/platform';
 import {
   MOBILE_CONNECT_TIMEOUT_MS,
   MOBILE_NATIVE_HTTP_TIMEOUT_MS,
-  RELAY_CONNECT_TIMEOUT_MS,
   raceWithTimeout,
   type LiveTransport,
   type MobileFetchResponse,
@@ -88,28 +87,25 @@ const requestWithTimeout = async (
   );
 };
 
-/** Posts JSON to the server a live transport was just opened to. */
+/** Posts JSON to a server that just answered. */
 export const postJson = (
-  transport: LiveTransport,
+  { url }: LiveTransport,
   path: string,
   body: Record<string, unknown>,
   credentials?: RequestCredentials
 ): Promise<MobileFetchResponse | null> => {
-  const init: RequestInit = {
+  return requestWithTimeout(`${url}${path}`, {
     method: 'POST',
     credentials,
     headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
     body: JSON.stringify(body),
-  };
-  return transport.kind === 'relay'
-    ? raceWithTimeout<MobileFetchResponse>(RELAY_CONNECT_TIMEOUT_MS, transport.tunnel.fetch(path, init))
-    : requestWithTimeout(`${transport.url}${path}`, init);
+  });
 };
 
-export const bearerHeaders = (token: string | undefined): HeadersInit | undefined =>
+const bearerHeaders = (token: string | undefined): HeadersInit | undefined =>
   token ? { Authorization: `Bearer ${token}` } : undefined;
 
-export const fetchDirectSession = (
+export const fetchSession = (
   url: string,
   token: string | undefined,
   timeoutMs?: number
@@ -150,7 +146,7 @@ export const checkSession = async (response: MobileFetchResponse | null): Promis
 
 type ServerIdentity = { reachable: boolean; status: number | null; serverId?: string };
 
-/** Asks a direct address which server it is, without any credential. */
+/** Asks an address which server it is, without any credential. */
 export const identifyServer = async (url: string, timeoutMs?: number): Promise<ServerIdentity> => {
   const health = await requestWithTimeout(`${url}/health`, { method: 'GET' }, timeoutMs);
   if (!health?.ok) return { reachable: false, status: health?.status ?? null };

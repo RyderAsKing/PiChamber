@@ -290,8 +290,8 @@ describe('the command line\'s own token', () => {
     ['from another machine', { remote: '192.168.1.20', local: '192.168.1.5', host: '192.168.1.5:3000' }, 401],
     ['from another machine that says it is this one', { remote: '203.0.113.9', local: '10.0.0.2' }, 401],
     ['by a public name', { host: 'box.tailnet.ts.net' }, 401],
-    // Tailscale, tunnels, and the relay all arrive from this machine.
-    ...['x-forwarded-for', 'x-forwarded-proto', 'x-forwarded-port', 'x-real-ip', 'via', 'cf-connecting-ip', 'tailscale-user-login', 'x-pichamber-relay-connection'].map(proxied),
+    // Tailscale and tunnels arrive from this machine.
+    ...['x-forwarded-for', 'x-forwarded-proto', 'x-forwarded-port', 'x-real-ip', 'via', 'cf-connecting-ip', 'tailscale-user-login'].map(proxied),
   ])('%s', async (_where, from, expected) => {
     const cliToken = createCliToken();
     expect(await start({ password: PASSWORD, cliToken }).ask(fromCli(cliToken, from))).toBe(expected);

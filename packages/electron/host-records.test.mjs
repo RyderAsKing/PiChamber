@@ -1,24 +1,22 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { defaultRemoteHost, hostRuntime, hostWindowRuntime, normalizeHostUrl, sameOrigin, sanitizeHosts, withoutCredentials } from './host-records.mjs';
-
-const relay = { relayUrl: 'wss://relay.example', serverId: 'server-1', hostEncPubJwk: { kty: 'EC', crv: 'P-256', x: 'x' } };
+import { defaultRemoteHost, hostRuntime, normalizeHostUrl, sameOrigin, sanitizeHosts, withoutCredentials } from './host-records.mjs';
 
 test('keeps usable hosts and their credentials', () => {
   const hosts = sanitizeHosts([
     { id: 'direct', url: 'https://remote.example#x', apiUrl: 'https://api.remote.example', clientToken: ' token ', requestHeaders: { 'X-Test': 'ok', Authorization: 'no' } },
-    { id: 'away', label: 'Away', relay },
-    { id: 'both', url: 'http://10.0.0.2:3000', relay },
+    // Saved by a version with a relay: its address and who it is stay.
+    { id: 'relayed', label: 'Relayed', url: 'http://10.0.0.2:3000', relay: { serverId: 'server-1' } },
+    { id: 'relay-only', url: 'relay://server-1', relay: { serverId: 'server-1' } },
     { id: 'local', url: 'https://reserved.example' },
     { id: 'script', url: 'javascript:alert(1)' },
-    { id: 'broken-relay', relay: { ...relay, relayUrl: 'https://relay.example' } },
     { url: 'https://no-id.example' },
     null,
   ]);
-  assert.deepEqual(hosts.map((host) => host.id), ['direct', 'away', 'both']);
+  assert.deepEqual(hosts.map((host) => host.id), ['direct', 'relayed']);
 
-  const [direct, away, both] = hosts;
+  const [direct, relayed] = hosts;
   assert.equal(defaultRemoteHost({ hosts, defaultHostId: 'direct' }), direct);
   assert.equal(defaultRemoteHost({ hosts, defaultHostId: 'local' }), undefined);
   assert.deepEqual(hostRuntime(direct), {
@@ -32,10 +30,13 @@ test('keeps usable hosts and their credentials', () => {
     url: 'https://remote.example/',
     apiUrl: 'https://api.remote.example/',
   });
-  assert.equal(hostRuntime(away).apiBaseUrl, '');
-  // A relay leg leaves the transport to the renderer even when a direct one exists.
-  assert.equal(hostWindowRuntime(both).apiBaseUrl, '');
-  assert.equal(hostWindowRuntime(both).relayHostId, 'both');
+  assert.deepEqual(relayed, {
+    id: 'relayed',
+    label: 'Relayed',
+    url: 'http://10.0.0.2:3000/',
+    apiUrl: 'http://10.0.0.2:3000/',
+    serverId: 'server-1',
+  });
 });
 
 test('only real origins match', () => {

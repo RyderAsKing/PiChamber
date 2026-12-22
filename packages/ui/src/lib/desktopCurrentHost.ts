@@ -5,16 +5,13 @@ import {
   redactSensitiveUrl,
   type DesktopHost,
 } from '@/lib/desktopHosts';
-import { getRuntimeApiBaseUrl, getRuntimeKey } from '@/lib/runtime-switch';
+import { getRuntimeApiBaseUrl } from '@/lib/runtime-switch';
 
 /**
  * Which configured instance the window is actually talking to.
  *
  * This lives outside the host switcher because the header names the same
- * instance on its button. When the header carried its own copy of the matching
- * rules it was missing the relay branch, so a relay instance — whose API base
- * is the window origin and therefore matches no host URL — fell through to the
- * word "Instance" while the switcher two clicks away named it correctly.
+ * instance on its button, and the two must agree on its name.
  */
 
 export const LOCAL_HOST_ID = 'local';
@@ -43,8 +40,7 @@ type DesktopHostIdentity =
 
 /**
  * Map the active runtime onto a saved desktop host. Prefer the stable
- * `host:<id>` key (relay hosts share the window origin, so URL matching cannot
- * tell them apart), then the API URL, then the local origin.
+ * `host:<id>` key, then the API URL, then the local origin.
  */
 export const resolveDesktopHostIdentity = (options: {
   runtimeKey: string;
@@ -83,15 +79,6 @@ export const resolveCurrentDesktopHost = (hosts: DesktopHost[]): ResolvedDesktop
   const runtimeApiBaseUrl = getRuntimeApiBaseUrl();
   const normalizedLocal = normalizeHostUrl(localOrigin) || localOrigin;
   const normalizedCurrent = normalizeHostUrl(currentHref) || currentHref;
-
-  // Relay hosts share the window origin as their (virtual) API base, so URL
-  // matching can't distinguish them — identify the active relay host by its
-  // stable runtime key instead.
-  const activeRuntimeKey = getRuntimeKey();
-  const relayMatch = hosts.find((host) => host.relay && runtimeKeyForDesktopHost(host) === activeRuntimeKey);
-  if (relayMatch) {
-    return { id: relayMatch.id, label: relayMatch.label, url: relayMatch.url };
-  }
 
   if (runtimeApiBaseUrl && locationMatchesHost(runtimeApiBaseUrl, localOrigin)) {
     return { id: LOCAL_HOST_ID, label: 'Local', url: normalizedLocal };

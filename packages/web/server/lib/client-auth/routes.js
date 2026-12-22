@@ -49,7 +49,7 @@ const pairingManagers = (client) => (
  * `serverLabel` is the name a paired device shows for this server.
  */
 export const registerClientAuthRoutes = (app, {
-  uiAuthController, remoteClientAuthRuntime, clientPairingRuntime, liveRevocation, addresses, getServerId, serverLabel,
+  uiAuthController, remoteClientAuthRuntime, clientPairingRuntime, liveRevocation, addresses, serverLabel,
 }) => {
   /**
    * A device-management route. A signed-in browser may always use it. `refuse`
@@ -105,11 +105,10 @@ export const registerClientAuthRoutes = (app, {
   ));
 
   app.post('/api/client-auth/pairing/sessions', managementRoute(pairingManagers, async (req, res, { clientId }) => {
-    const { label, allowedClientKinds, serverUrl, includeDirect } = req.body ?? {};
+    const { label, allowedClientKinds, serverUrl } = req.body ?? {};
     const result = await clientPairingRuntime.createPairingSession({ label, allowedClientKinds, createdByClientId: clientId });
-    const candidates = includeDirect === false ? [] : addresses.forPairing(req, { serverUrl });
     res.setHeader('Cache-Control', 'no-store');
-    res.status(201).json({ ...result, server: { label: serverLabel, candidates } });
+    res.status(201).json({ ...result, server: { label: serverLabel, candidates: addresses.forPairing(req, { serverUrl }) } });
   }));
 
   // Links made whose device has not connected yet. Never with their secrets.
@@ -127,17 +126,6 @@ export const registerClientAuthRoutes = (app, {
   app.get('/api/client-auth/pairing/transports', managementRoute(pairingManagers, (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
     res.json(addresses.transports(req));
-  }));
-
-  // Where an already paired device can reach the server now. The candidates in
-  // its pairing link are a snapshot: once DHCP moves this machine, its saved
-  // LAN address is dead. `serverId` lets it check that this answer, and later
-  // /health probes of the new addresses, come from the server it knows before
-  // it sends its bearer token there.
-  app.get('/api/client-auth/connection/candidates', managementRoute(null, async (req, res) => {
-    const serverId = await getServerId().catch(() => undefined);
-    res.setHeader('Cache-Control', 'no-store');
-    res.json({ label: serverLabel, serverId, candidates: addresses.forPairedDevice(req) });
   }));
 
   const redeemLimiter = createRedeemLimiter();

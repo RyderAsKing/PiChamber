@@ -8,7 +8,7 @@ const pairing = buildPairingConnectionPayload({
   pairingId: 'pair_abc', secret: 'one-time', label: 'My Desktop',
   candidates: [
     { type: 'lan', url: 'http://192.168.1.20:4096', priority: 10 },
-    { type: 'relay', relayUrl: 'wss://relay.example/ws', serverId: 'srv_1', hostEncPubJwk: { kty: 'EC', crv: 'P-256', x: 'eHhY', y: 'eVlZ' }, priority: 30 },
+    { type: 'tailscale', url: 'https://box.tail.ts.net', mode: 'private', priority: 30 },
   ],
 });
 const link = encodePairingConnectionPayload(pairing);

@@ -277,7 +277,7 @@ test('an outage ends when a retry finds another route; one that was overtaken is
   await pass(1000);
   log = [];
   await settle(() => {
-    switchRuntimeEndpoint({ apiBaseUrl: 'https://relay.example', runtimeKey: 'studio' });
+    switchRuntimeEndpoint({ apiBaseUrl: 'https://studio.example', runtimeKey: 'studio' });
     gate.resolve('switched');
   });
   expect([sees(), log]).toEqual([shell, ['rebind', 'bootstrap']]);
@@ -416,7 +416,7 @@ test.each<[string, () => unknown, string[]]>([
 test('another route to the same server only rebinds; another server starts over', async () => {
   await launch();
   log = [];
-  await settle(() => switchRuntimeEndpoint({ apiBaseUrl: 'https://relay.example', runtimeKey: 'studio' }));
+  await settle(() => switchRuntimeEndpoint({ apiBaseUrl: 'https://studio.example', runtimeKey: 'studio' }));
   expect(log).toEqual(['rebind']);
   await settle(() => switchRuntimeEndpoint({ apiBaseUrl: 'https://attic.example', runtimeKey: 'attic' }));
   expect(log).toEqual(['rebind', 'reset', 'bootstrap']);
