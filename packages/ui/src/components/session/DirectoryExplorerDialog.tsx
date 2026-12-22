@@ -10,7 +10,7 @@ import { useDeviceInfo } from '@/lib/device';
 import { errorMessage } from '@/lib/errorMessage';
 import { cn } from '@/lib/utils';
 import { useProjectsStore } from '@/stores/useProjectsStore';
-import { asFolder, folderKey, nameProblem, repositoryName, withoutEnd, withSlashes } from './addFolderPaths';
+import { asFolder, asOnePath, folderKey, nameProblem, repositoryName, withoutEnd, withSlashes } from './addFolderPaths';
 import { addFolder, cloneRepository, createProject } from './addFolderRequests';
 import { useDirectoryBrowser } from './useDirectoryBrowser';
 
@@ -305,7 +305,7 @@ const AddFolder: React.FC<{ inputRef: React.RefObject<HTMLInputElement | null>; 
     highlight(null);
     if (step === 'clone-url') return setUrl(next);
     if (step === 'new-name') return setName(next);
-    if (picksFolder) return browser.type(withSlashes(next).replace(/\/{2,}/g, '/'));
+    if (picksFolder) return browser.type(asOnePath(next));
     const typed = next.trimStart();
     const isUrl = GIT_URL.test(typed);
     if (!isUrl && !PATH.test(typed)) return setFilter(next);

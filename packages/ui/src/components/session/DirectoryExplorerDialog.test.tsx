@@ -79,6 +79,11 @@ test('picks a folder on the server with the keyboard', async () => {
   await type('already');
   await press('Enter');
   expect([path(), ...rows()]).toEqual(['~/', '>code', 'notes']);
+  // A whole path pasted after the `~/` that is there.
+  for (const [written, becomes] of [['~/~/code/', '~/code/'], ['~//srv/apps', '/srv/apps'], ['~/C:\\Code', 'C:/Code'], ['~//', '~/']]) {
+    await type(written);
+    expect(path()).toBe(becomes);
+  }
   await type('~/co');
   expect(rows()).toEqual(['>code']);
   await press('Tab');

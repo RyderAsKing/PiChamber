@@ -1,5 +1,9 @@
 /** The Add folder dialog shows paths the way people type them: `/` between folders, and `~` for home. */
 export const withSlashes = (path: string): string => path.replace(/\\/g, '/');
+
+/** What the path field holds. It starts at `~/`, and a whole path written after that takes its place. */
+export const asOnePath = (typed: string): string =>
+  withSlashes(typed).replace(/^~\/(?=~\/|\/[^/]|[A-Za-z]:\/)/, '').replace(/\/{2,}/g, '/');
 export const withoutEnd = (path: string): string => path.replace(/(?!^)\/+$/, '');
 export const asFolder = (path: string): string => (!path.trim() || path.trim().endsWith('/') ? path.trim() : `${path.trim()}/`);
 
