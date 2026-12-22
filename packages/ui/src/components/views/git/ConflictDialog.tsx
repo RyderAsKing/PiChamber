@@ -72,12 +72,6 @@ const Conflict: React.FC<ConflictProps> = ({ conflict: { operation, files }, dir
           </ul>
         </div>
       ) : null}
-      {details?.headInfo ? (
-        <div>
-          <p className="mb-1 typography-meta text-muted-foreground">HEAD information:</p>
-          <p className="max-h-24 overflow-y-auto whitespace-pre-wrap break-words rounded-lg bg-surface-elevated p-3 font-mono typography-code text-foreground">{details.headInfo}</p>
-        </div>
-      ) : null}
       <div className="flex flex-col gap-2 pt-2">
         <Button variant="default" onClick={() => resolve('new')} disabled={!details} className="w-full">Resolve in new session</Button>
         <Button variant="outline" onClick={() => resolve('current')} disabled={!details || !currentSessionId} className="w-full">Resolve in current session</Button>

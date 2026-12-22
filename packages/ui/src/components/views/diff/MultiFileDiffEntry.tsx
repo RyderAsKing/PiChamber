@@ -5,6 +5,7 @@ import type { GitDiffSource } from '@/lib/api/types';
 import { useGitStore } from '@/stores/useGitStore';
 import { useUIStore } from '@/stores/useUIStore';
 import { describeGitChange } from '../git/gitChangeDescriptors';
+import { isConflictedStatusFile } from '../git/gitStatusPredicates';
 import { DiffViewToggle } from '@/components/chat/message/DiffViewToggle';
 import { FileTypeIcon } from '@/components/icons/FileTypeIcon';
 import { Icon } from '@/components/icon/Icon';
@@ -421,6 +422,7 @@ export const MultiFileDiffEntry = React.memo<MultiFileDiffEntryProps>(function M
                     filePath={file.path}
                     staged={staged}
                     partlyStaged={partlyStaged}
+                    conflicted={isConflictedStatusFile(file)}
                     busyAction={fileAction}
                     disabled={fileAction !== null}
                     onAction={handleFileAction}

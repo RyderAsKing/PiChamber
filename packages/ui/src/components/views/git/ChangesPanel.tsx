@@ -11,7 +11,7 @@ import { cn } from '@/lib/utils';
 import { useUIStore } from '@/stores/useUIStore';
 import { ChangeRow, MoveButton } from './ChangeRow';
 import { changesTreeRows } from './changesTree';
-import type { GitStatusFile } from './gitStatusPredicates';
+import { isConflictedStatusFile, type GitStatusFile } from './gitStatusPredicates';
 import type { MoveDirection } from './useGitIndexMoves';
 
 const GROUPS = [
@@ -85,7 +85,7 @@ export const ChangesPanel: React.FC<ChangesPanelProps> = ({ diffStats, reverting
               stats={diffStats?.[item.file.path]}
               moveButton={<MoveButton label={`${group.verb} ${item.file.path}`} symbol={group.symbol} onClick={() => onMove([item.file.path], group.direction)} />}
               onViewDiff={() => onViewDiff(item.file.path, group.id === 'staged')}
-              onRevert={group.id === 'working' ? () => onRevert(item.file.path) : undefined}
+              onRevert={group.id === 'working' && !isConflictedStatusFile(item.file) ? () => onRevert(item.file.path) : undefined}
               isReverting={reverting.has(item.file.path)}
             />
           ) : (

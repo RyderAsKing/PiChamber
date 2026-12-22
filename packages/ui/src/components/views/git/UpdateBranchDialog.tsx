@@ -37,7 +37,7 @@ export const UpdateBranchDialog: React.FC<UpdateBranchDialogProps> = ({ open, on
   const [isPicking, setIsPicking] = React.useState(false);
   const [steps, setSteps] = React.useState<Step[]>([]);
   const isRunning = steps.at(-1)?.state === 'running';
-  const branch = picked ?? [...remoteBranches, ...localBranches].find((name) => name === updateTarget) ?? null;
+  const branch = picked ?? [...remoteBranches, ...localBranches].find((name) => name === updateTarget && name !== currentBranch) ?? null;
   // A branch a remote has too is offered as the remote has it, which is fetched first.
   const onRemotes = new Set(remoteBranches.map((name) => name.slice(name.indexOf('/') + 1)));
 

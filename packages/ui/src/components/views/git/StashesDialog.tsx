@@ -93,7 +93,7 @@ const Stashes: React.FC<{ repository: GitRepository }> = ({ repository }) => {
         {shown?.length === 0 ? <p className="py-8 text-center text-muted-foreground">{search ? 'No matching stashes.' : 'No stashes yet.'}</p> : null}
         <ul>
           {shown?.map(({ ref, message: name, relativeTime, place }) => (
-            <li key={ref} className="group flex min-h-12 items-center gap-2 rounded px-2 py-1.5 transition-colors hover:bg-interactive-hover/30">
+            <li key={ref} className="group flex min-h-14 items-center gap-2 rounded px-2 py-1.5 transition-colors hover:bg-interactive-hover/30">
               {dropping === ref ? (
                 <ConfirmRow
                   question={`Drop "${name || ref}"? Its changes cannot be restored.`}

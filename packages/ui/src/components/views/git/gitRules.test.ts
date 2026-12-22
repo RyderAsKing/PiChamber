@@ -71,7 +71,7 @@ describe('a new pull request', () => {
 
 test.each([
   ['??', '? Untracked file'], ['A ', 'A New file'], ['D ', 'D Deleted file'], ['R ', 'R Renamed file'], ['C ', 'C Copied file'],
-  ['MD', 'M Modified file'], [' D', 'D Deleted file'], ['X ', 'M Modified file'],
+  ['MD', 'M Modified file'], [' D', 'D Deleted file'], ['X ', 'M Modified file'], ['UU', '! File in conflict'], ['AA', '! File in conflict'],
 ])('git status "%s" reads as "%s"', (letters, expected) => {
   const { code, description } = describeGitChange({ path: 'a.ts', index: letters[0]!, working_dir: letters[1]! });
   expect(`${code} ${description}`).toBe(expected);

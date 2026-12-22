@@ -59,7 +59,7 @@ beforeEach(() => {
 
 /** The rows, each as `letter path (what is staged)`. */
 const changes = () => page.select('div[role=button]').map((row) => {
-  const [letter, ...rest] = row.textContent.replace(/\+1-1$/, '').split(/(?=Staged$|Partly staged$|Not staged$)/).join('|').split(/^(.)/).filter(Boolean);
+  const [letter, ...rest] = row.textContent.replace(/\+1-1$/, '').split(/(?=Staged$|Partly staged$|Not staged$|Conflict$)/).join('|').split(/^(.)/).filter(Boolean);
   return `${letter} ${rest.join('').replace('|', ', ')}`;
 });
 const row = (path: string) => page.select('div[role=button]').find((element) => element.textContent.includes(path))!;
@@ -260,6 +260,7 @@ describe('syncing', () => {
 
   test('fetches from any remote, one it was only told of by a branch too', async () => {
     repo.remotes = [];
+    repo.branches = ['feature', 'main'];
     repo.branches.push('remotes/fork/main');
     await open();
     await menu('Fetch from fork');
@@ -329,6 +330,15 @@ describe('updating the branch', () => {
     await click('Done');
   });
 
+  test('offers no branch to merge into itself', async () => {
+    repo.current = 'main';
+    repo.remotes = [];
+    repo.branches = ['feature', 'main'];
+    await open({ 'x.ts': ' M' });
+    await menu('Update branch');
+    expect(wholePage.has('Select branch')).toBe(true);
+  });
+
   test('says what went wrong', async () => {
     repo.broken.set('merge', 'refusing to merge unrelated histories');
     await open();
@@ -356,7 +366,7 @@ describe('updating the branch', () => {
     repo.conflictsWith = { conflictFiles: ['both.ts'] };
     await open();
     await update(operation);
-    expect(wholePage.lines()).toEqual(expect.arrayContaining(['Conflicted files:', 'both.ts', 'HEAD at newest']));
+    expect(wholePage.lines()).toEqual(expect.arrayContaining(['Conflicted files:', 'both.ts']));
     await click('Continue later');
     await page.unmount();
     await open();
@@ -379,6 +389,9 @@ describe('updating the branch', () => {
     repo.inProgress = 'merge';
     await open({ 'added.ts': 'AA', 'changed.ts': 'UU', 'deleted.ts': 'DU', 'fine.ts': 'M ' });
     expect(page.lines()).toContain('Merge in progress: 3 conflicts');
+    expect(changes()).toEqual(['! added.ts, Conflict', '! changed.ts, Conflict', '! deleted.ts, Conflict', 'M fine.ts, Staged']);
+    await toggle('changed.ts');
+    expect([page.has('Revert changes in changed.ts'), page.has('Mark changed.ts as resolved')]).toEqual([false, true]);
     await click('Resolve with AI');
     const dialog = wholePage.lines().slice(wholePage.lines().indexOf('Conflicted files:'));
     expect(dialog.filter((line) => line.endsWith('.ts'))).toEqual(['added.ts', 'changed.ts', 'deleted.ts']);

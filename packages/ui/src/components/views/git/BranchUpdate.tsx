@@ -122,7 +122,7 @@ export const BranchUpdate: React.FC<BranchUpdateProps> = ({ repository, isOpen, 
               {conflicted.length > 0 ? `: ${conflicted.length} ${conflicted.length === 1 ? 'conflict' : 'conflicts'}` : null}
             </p>
             <p className="break-words typography-micro text-muted-foreground">
-              {running === 'merge' ? `Merging ${merge?.message || merge?.head}` : `Rebasing ${rebase?.headName || currentBranch} onto ${rebase?.onto}`}
+              {running === 'merge' ? merge?.message || `Merging ${merge?.head}` : `Rebasing ${rebase?.headName || currentBranch} onto ${rebase?.onto}`}
             </p>
           </div>
           <div className="flex flex-wrap items-center justify-between gap-2">
