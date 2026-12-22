@@ -34,6 +34,7 @@ const ALLOWED_WS_PATHS = new Set([
   '/api/terminal/ws',
   '/api/stt/ws',
   '/api/server-browser/ws',
+  '/api/lsp/ws',
 ]);
 
 // Hop-by-hop headers stripped from tunneled requests; `host` is set by fetch
