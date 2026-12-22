@@ -23,7 +23,7 @@ const getIdentity = (runtime, session, fallbackCwd) => {
  * Runtime replacement is serialized by the SDK; this registry rebinds only
  * after the SDK has installed the replacement session.
  */
-export function createSessionRuntimeRegistry({ onSessionEvent = () => {} } = {}) {
+export function createSessionRuntimeRegistry({ onSessionEvent = () => {}, onSessionReplaced = () => {} } = {}) {
   const recordsByKey = new Map();
   const recordsByRuntime = new Map();
 
@@ -44,11 +44,16 @@ export function createSessionRuntimeRegistry({ onSessionEvent = () => {} } = {})
       throw new SessionRuntimeRegistryError('SESSION_RUNTIME_CONFLICT', 'A Pi runtime already owns this session and directory.');
     }
 
-    record.unsubscribe?.();
+    const { cwd, sessionId } = record.identity;
+    record.unsubscribe();
     recordsByKey.delete(record.identity.key);
     record.identity = nextIdentity;
     recordsByKey.set(nextIdentity.key, record);
     subscribe(record, session);
+    // A reload or tree change may install the same session again.
+    if (nextIdentity.sessionId !== sessionId || nextIdentity.cwd !== cwd) {
+      await onSessionReplaced({ cwd, sessionId }, { cwd: nextIdentity.cwd, sessionId: nextIdentity.sessionId });
+    }
   };
 
   const register = (runtime, { cwd } = {}) => {
@@ -132,10 +137,6 @@ export function createSessionRuntimeRegistry({ onSessionEvent = () => {} } = {})
         }
       }
       return results;
-    },
-    has({ cwd, sessionId } = {}) {
-      if (typeof cwd !== 'string' || typeof sessionId !== 'string') return false;
-      return recordsByKey.has(identityKey({ cwd, sessionId }));
     },
     register,
     dispose,

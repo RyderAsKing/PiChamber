@@ -12,7 +12,7 @@ import {
   getPiRuntimeExtensionFactories,
   LOADED_BUILTIN_EXTENSIONS,
 } from './builtin-extensions.js';
-import { createPiSessionRuntime } from './session-daemon.js';
+import { createPiSessionRuntime } from './pi-session-runtime.js';
 import { getPiSessionDirectory } from './session-jsonl.js';
 import { createReadOnlyAuthModelRuntime, loadReadOnlyAuthStorage, withReadOnlyAuth } from './read-only-auth.js';
 

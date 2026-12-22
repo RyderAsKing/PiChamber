@@ -4,6 +4,7 @@ import { dirname, join, resolve } from 'node:path';
 
 import { readSmallRegularFile, withCrossProcessLock } from '../../server/cross-process-lock.js';
 import { isRecordedProcess, processWideSet, readProcessStart } from '../../server/process-identity.js';
+import { SessionDaemonProtocolError } from './ipc-protocol.js';
 
 class SessionLeaseError extends Error {
   constructor(code, message = 'The Pi session lease is unavailable.') {
@@ -237,4 +238,60 @@ export const releaseSessionLease = async ({
     await rm(file, { force: true });
     return { released: true };
   }, { timeoutMs, processLike, readStart });
+};
+
+/**
+ * The leases one daemon holds, as `{ cwd, sessionId }`. `getOwner()` answers
+ * null for a daemon without an identity, which then takes no leases. Changes
+ * to one session's lease run in order, so retrying a failed release cannot
+ * remove a lease that opening the session took in the meantime.
+ */
+export const createResidentLeases = ({ agentDir, scope, getOwner }) => {
+  const queues = new Map();
+  // Leases still held for sessions this daemon no longer runs, because
+  // releasing them failed. They keep every other daemon out while this one
+  // lives, so `sessions.release` retries them.
+  const unreleased = new Map();
+
+  const inOrder = (sessionId, work) => {
+    const run = (queues.get(sessionId) ?? Promise.resolve()).then(work);
+    const tail = run.catch(() => {});
+    queues.set(sessionId, tail);
+    void tail.then(() => {
+      if (queues.get(sessionId) === tail) queues.delete(sessionId);
+    });
+    return run;
+  };
+
+  const release = (lease, { onlyUnreleased = false } = {}) => inOrder(lease.sessionId, async () => {
+    const owner = getOwner();
+    if (!owner) return { released: false };
+    if (onlyUnreleased && !unreleased.has(lease.sessionId)) return { released: false, skipped: true };
+    try {
+      const result = await releaseSessionLease({ agentDir, scope, owner, ...lease });
+      unreleased.delete(lease.sessionId);
+      return result;
+    } catch {
+      unreleased.set(lease.sessionId, lease);
+      return { released: false };
+    }
+  });
+
+  return {
+    acquire: (lease) => inOrder(lease.sessionId, async () => {
+      const owner = getOwner();
+      if (!owner) return;
+      const { acquired } = await acquireSessionLease({ agentDir, scope, owner, ...lease }).catch(() => {
+        throw new SessionDaemonProtocolError('SESSION_LEASE_UNAVAILABLE', 'The session ownership check is temporarily unavailable.');
+      });
+      if (!acquired) throw new SessionDaemonProtocolError('SESSION_IN_USE', 'Another PiChamber instance is currently using this session.');
+      unreleased.delete(lease.sessionId);
+    }),
+    /** Never throws: a lease left behind can be taken over once this daemon has exited. */
+    release,
+    /** Release again what could not be released; `skipped` when the session is open here again. */
+    retryRelease: (lease) => release(lease, { onlyUnreleased: true }),
+    isUnreleased: (sessionId) => unreleased.has(sessionId),
+    listUnreleased: () => [...unreleased.values()],
+  };
 };
