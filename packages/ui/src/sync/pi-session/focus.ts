@@ -139,10 +139,14 @@ export class Focus {
    * state while the list and the transcript load.
    */
   async focusProject(directory: string | null, sessionId: PiSessionId | null = null): Promise<void> {
-    const { core, tracks } = this.store;
+    const { core, tracks, connection } = this.store;
     const next = directory?.trim() || null;
     if (isSameDirectory(next, core.state.directory)) {
       if (sessionId && sessionId !== core.state.selectedSessionId) await this.select(sessionId);
+      return;
+    }
+    if (next && !connection.isUsable()) {
+      await this.open(next, sessionId);
       return;
     }
     const request = {};
@@ -333,7 +337,21 @@ export class Focus {
       }
       if (isCurrent() && core.state.connection === 'ready') connection.markAttached();
     } catch (error) {
-      if (isCurrent()) connection.reportError(error);
+      if (!isCurrent()) return;
+      if (asError(error).code !== 'INVALID_ARGUMENT') {
+        connection.reportError(error);
+        return;
+      }
+      // The server works and refuses this folder only: the one used last can
+      // be gone. The wanted session, such as a link's, can be in another.
+      const sought = this.wanted;
+      const detail = sought
+        ? await (takePrefetch(sought) ?? piClient.getSession(sought, { runtimeKey })).catch(() => null)
+        : null;
+      if (!isCurrent()) return;
+      if (detail?.session.directory && !isSameDirectory(detail.session.directory, directory)) {
+        await this.open(detail.session.directory, detail.session.id, detail);
+      } else await this.connectWithoutProject();
     }
   }
 

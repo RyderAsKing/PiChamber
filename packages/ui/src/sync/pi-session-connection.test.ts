@@ -313,6 +313,24 @@ describe('starting', () => {
     expect(pi.requests).not.toContain('selectProject:C:/stale-home');
   });
 
+  test('when the folder used last is gone, a link opens its session, and without one no folder is shown', async () => {
+    pi.add('s1', { directory: '/server/repo' });
+    pi.fail('selectProject:/gone', new PiRequestError('INVALID_ARGUMENT', 'no such folder', 400));
+    let store = pi.newStore();
+    await store.start({ directory: '/gone' });
+    expect(store.getState()).toMatchObject({ directory: null, selectedSessionId: null, connection: 'ready', error: null });
+    store = pi.newStore();
+    await store.start({ directory: '/gone', sessionId: 's1' });
+    expect(store.getState()).toMatchObject({ directory: '/server/repo', selectedSessionId: 's1', connection: 'ready', error: null });
+    expect(pi.requests.filter((request) => request === 'getSession:s1')).toHaveLength(1);
+    // A phone can focus the folder before the link reaches the store.
+    store = pi.newStore();
+    void store.focusProject('/gone');
+    await store.start({ directory: '/gone', sessionId: 's1' });
+    await settle();
+    expect(store.getState()).toMatchObject({ directory: '/server/repo', selectedSessionId: 's1', connection: 'ready' });
+  });
+
   test('a link that knows its folder reads the list and the session once', async () => {
     pi.add('s1');
     await pi.newStore().start({ directory: '/repo', sessionId: 's1' });
