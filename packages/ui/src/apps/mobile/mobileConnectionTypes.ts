@@ -42,18 +42,26 @@ export const mobileDevicePlatform = (): string | undefined => {
   }
 };
 
-export const createMobilePasswordOperationTracker = () => {
-  let current = 0;
-  return {
-    begin: (): number => {
-      current += 1;
-      return current;
-    },
-    cancel: (): void => {
-      current += 1;
-    },
-    isCurrent: (operation: number): boolean => operation === current,
-  };
+/** The operation's answer, or null when it fails or takes longer than this. */
+export const raceWithTimeout = async <T,>(
+  timeoutMs: number,
+  operation: Promise<T | null>,
+  onTimeout?: () => void
+): Promise<T | null> => {
+  let timeoutId: number | undefined;
+  const timeout = new Promise<null>((resolve) => {
+    timeoutId = window.setTimeout(() => {
+      onTimeout?.();
+      resolve(null);
+    }, timeoutMs);
+  });
+  try {
+    return await Promise.race([operation, timeout]);
+  } catch {
+    return null;
+  } finally {
+    window.clearTimeout(timeoutId);
+  }
 };
 
 export type MobileRelayConfig = {
@@ -89,8 +97,6 @@ export type MobilePendingConnection = {
   id: string;
   label: string;
   candidates: MobileTransportCandidate[];
-  relay?: MobileRelayConfig;
-  relayGrant?: string;
   pinnedServerId?: string;
 };
 
@@ -100,50 +106,20 @@ export type MobileConnectInput = {
   candidates?: MobileTransportCandidate[];
   clientToken?: string;
   label?: string;
-  relay?: MobileRelayConfig;
-  relayGrant?: string;
 };
 
 export type MobileFetchResponse = {
   ok: boolean;
   status: number;
-  source: 'native-http' | 'browser-fetch';
   json: () => Promise<unknown>;
 };
 
-export type MobileSessionStatus = {
-  authenticated?: boolean;
-  disabled?: boolean;
-  scope?: string;
-};
-
-export type PairingRedeemResponse = {
-  ok?: boolean;
-  clientToken?: unknown;
-  client?: { label?: unknown } | null;
-  server?: { label?: unknown; url?: unknown } | null;
-};
-
-export type ChosenTransport =
-  | { kind: 'direct'; url: string; serverId?: string }
-  | {
-      kind: 'relay';
-      relay: MobileRelayConfig;
-      tunnel?: ReturnType<typeof createRelayTunnelClient>;
-    };
-
-export type RelayProbeOutcome = 'ok' | 'needs-login' | 'auth-failed' | 'unreachable';
-
-export type RelayProbeResult = {
-  outcome: RelayProbeOutcome;
-  tunnel?: ReturnType<typeof createRelayTunnelClient>;
-};
-
 export type ProbeResult =
-  | { status: 'ok'; transport: ChosenTransport; serverId?: string }
+  | { status: 'ok'; transport: LiveTransport }
   | { status: 'needs-login' }
   | { status: 'unreachable'; reason?: 'wrong-server' };
 
+/** A server that just answered; `serverId` is what its /health says it is. */
 export type LiveTransport =
   | { kind: 'direct'; url: string; serverId?: string }
   | {

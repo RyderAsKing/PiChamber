@@ -4,8 +4,6 @@ import type { PairingConnectionPayload } from '@/lib/connectionPayload';
 import { isCapacitorApp } from '@/lib/platform';
 import { createBrowserUuid } from '@/lib/uuid';
 import {
-  RELAY_CONNECT_TIMEOUT_MS,
-  createMobilePasswordOperationTracker,
   mobileClientDedupeKey,
   mobileDevicePlatform,
   type AutoConnectOutcome,
@@ -14,7 +12,6 @@ import {
   type MobilePendingConnection,
   type MobileSavedConnection,
   type MobileTransportCandidate,
-  type PairingRedeemResponse,
   type UseMobileConnection,
 } from './mobile/mobileConnectionTypes';
 import {
@@ -25,27 +22,29 @@ import {
   directCandidates,
   getConnectionLabel,
   getConnectionStorageKey,
-  isSameConnectionUrl,
   loadMobileConnections,
   readConnections,
+  readSavedToken,
   readSecureToken,
   relayCandidateOf,
   secureTokenKeyOf,
   upsertConnectionInList,
   writeConnections,
   writeSecureToken,
+  type MobileConnectionDraft,
 } from './mobile/mobileConnectionStorage';
 import {
   autoConnectLastInstance,
+  closeTransport,
   establishLiveTransport,
   getAutoConnectTargetLabel,
   isActiveRuntimeConnection,
+  learnedServerId,
   logConnect,
   pairingCandidatesToMobile,
+  postJson,
   probeConnectionCandidates,
-  raceWithTimeout,
   reprobeActiveConnection,
-  requestWithTimeout,
   restoreColdLaunchCredential,
   switchToTransport,
 } from './mobile/mobileConnectionTransport';
@@ -63,31 +62,51 @@ export {
 
 export type { AutoConnectOutcome };
 
+type BusyOperation = 'connect' | 'password' | 'pairing';
+
+const UNREACHABLE = 'Could not reach that PiChamber server.';
+const NEEDS_CREDENTIAL = 'This server needs a password or client token.';
+const WRONG_PASSWORD = 'Could not unlock that server. Check the password.';
+
+/** How this phone names itself to the server when it asks for a token. */
+const clientIdentity = () => ({
+  clientLabel: 'PiChamber Mobile',
+  clientKind: 'mobile',
+  devicePlatform: mobileDevicePlatform(),
+  dedupeKey: mobileClientDedupeKey(),
+});
+
+const readIssuedToken = (answer: { clientToken?: unknown } | null): string =>
+  typeof answer?.clientToken === 'string' ? answer.clientToken.trim() : '';
+
+/** The direct addresses as one comparable value, whatever their order. */
+const directAddressesKey = (candidates: MobileTransportCandidate[]): string =>
+  [...new Set(directCandidates({ candidates }).map((c) => getConnectionStorageKey(c.url)))].sort().join('\n');
+
 export const useMobileConnection = (onConnected: () => void): UseMobileConnection => {
   const [connections, setConnections] = React.useState<MobileSavedConnection[]>(() =>
     readConnections()
   );
-  const [busyOperation, setBusyOperation] = React.useState<
-    'connect' | 'password' | 'pairing' | null
-  >(null);
+  const [busyOperation, setBusyOperation] = React.useState<BusyOperation | null>(null);
   const [error, setError] = React.useState<string | null>(null);
   const [pendingConnection, setPendingConnection] =
     React.useState<MobilePendingConnection | null>(null);
   const connectionsRef = React.useRef(connections);
-  const busyRef = React.useRef<'connect' | 'password' | 'pairing' | null>(null);
-  const passwordOperationRef = React.useRef(createMobilePasswordOperationTracker());
+  const busyRef = React.useRef<BusyOperation | null>(null);
+  /** Goes up with every password attempt and when one is given up; only the newest may still act. */
+  const passwordAttemptRef = React.useRef(0);
 
   const applyConnections = React.useCallback((next: MobileSavedConnection[]) => {
     connectionsRef.current = next;
     setConnections(next);
   }, []);
 
-  const beginBusy = React.useCallback((operation: 'connect' | 'password' | 'pairing') => {
+  const beginBusy = React.useCallback((operation: BusyOperation) => {
     busyRef.current = operation;
     setBusyOperation(operation);
   }, []);
 
-  const endBusy = React.useCallback((operation: 'connect' | 'password' | 'pairing') => {
+  const endBusy = React.useCallback((operation: BusyOperation) => {
     if (busyRef.current !== operation) return;
     busyRef.current = null;
     setBusyOperation(null);
@@ -106,19 +125,23 @@ export const useMobileConnection = (onConnected: () => void): UseMobileConnectio
 
   // Persist metadata for a connection and reflect it in state immediately.
   const persistMetadata = React.useCallback(
-    (draft: {
-      id?: string;
-      label: string;
-      candidates: MobileTransportCandidate[];
-      clientToken?: string;
-      pinnedServerId?: string | null;
-    }) => {
+    (draft: MobileConnectionDraft): MobileSavedConnection | undefined => {
       const next = upsertConnectionInList(connectionsRef.current, draft);
       applyConnections(next);
       writeConnections(next);
-      return next;
+      return next[0];
     },
     [applyConnections]
+  );
+
+  // Save a server that let this phone in, with the identity it proved, and open it.
+  const openConnection = React.useCallback(
+    (draft: MobileConnectionDraft, transport: LiveTransport) => {
+      persistMetadata({ ...draft, pinnedServerId: learnedServerId(transport) });
+      switchToTransport(transport, draft.clientToken ?? null, secureTokenKeyOf(draft));
+      onConnected();
+    },
+    [onConnected, persistMetadata]
   );
 
   const connect = React.useCallback(
@@ -140,27 +163,17 @@ export const useMobileConnection = (onConnected: () => void): UseMobileConnectio
           input.label?.trim() ||
           saved?.label ||
           getConnectionLabel(connectionDisplayUrl({ candidates }));
-        const grant = input.relayGrant;
 
         // Resolve a token: explicit input wins, otherwise read the saved one.
-        let token = input.clientToken?.trim() || undefined;
-        const tokenIsNew = Boolean(token);
-        if (!token) {
-          if (isCapacitorApp()) {
-            if (saved?.hasToken) {
-              const readResult = await readSecureToken(
-                secureTokenKeyOf({ candidates })
-              );
-              if (readResult.status === 'present') {
-                token = readResult.token;
-              } else if (readResult.status === 'failure') {
-                setError('Could not read saved credentials. Please try again.');
-                return;
-              }
-            }
-          } else {
-            token = saved?.clientToken;
+        const newToken = input.clientToken?.trim() || undefined;
+        let token = newToken;
+        if (!token && saved) {
+          const savedToken = await readSavedToken({ ...saved, candidates });
+          if (savedToken.status === 'failure') {
+            setError('Could not read saved credentials. Please try again.');
+            return;
           }
+          if (savedToken.status === 'present') token = savedToken.token;
         }
 
         logConnect('connect:start', {
@@ -173,11 +186,11 @@ export const useMobileConnection = (onConnected: () => void): UseMobileConnectio
         logConnect('connect:probe', { status: result.status });
 
         if (result.status === 'unreachable') {
-          if (result.reason === 'wrong-server') {
-            setError('That address belongs to a different server. Check the address or re-pair.');
-          } else {
-            setError('Could not reach that PiChamber server.');
-          }
+          setError(
+            result.reason === 'wrong-server'
+              ? 'That address belongs to a different server. Check the address or re-pair.'
+              : UNREACHABLE
+          );
           return;
         }
         if (result.status === 'needs-login') {
@@ -186,34 +199,15 @@ export const useMobileConnection = (onConnected: () => void): UseMobileConnectio
             id: saved?.id ?? createBrowserUuid(),
             label,
             candidates,
-            relay: relayCandidateOf({ candidates }) ?? undefined,
-            relayGrant: grant,
-            ...(saved?.pinnedServerId ? { pinnedServerId: saved.pinnedServerId } : {}),
+            pinnedServerId: saved?.pinnedServerId,
           });
           return;
         }
 
-        // Connected. Trust on first use: pin the verified server identity
-        // when this record has none yet.
-        const learnedPin = !saved?.pinnedServerId && result.serverId ? result.serverId : undefined;
-
-        // Connected. Persist a user-supplied token before switching so a cold
-        // restart won't re-prompt.
-        if (token && tokenIsNew && isCapacitorApp()) {
-          await writeSecureToken(secureTokenKeyOf({ candidates }), token);
-        }
-        persistMetadata({
-          id: saved?.id,
-          label,
-          candidates,
-          clientToken: token,
-          ...(learnedPin ? { pinnedServerId: learnedPin } : {}),
-        });
-        switchToTransport(result.transport, token ?? null, {
-          runtimeKey: secureTokenKeyOf({ candidates }),
-          grant,
-        });
-        onConnected();
+        // Persist a user-supplied token before switching so a cold restart
+        // won't re-prompt.
+        if (newToken) await writeSecureToken(secureTokenKeyOf({ candidates }), newToken);
+        openConnection({ id: saved?.id, label, candidates, clientToken: token }, result.transport);
       } catch (error) {
         console.warn('[mobile-connect] connect threw', error);
         setError('That server URL is not valid.');
@@ -221,7 +215,7 @@ export const useMobileConnection = (onConnected: () => void): UseMobileConnectio
         endBusy('connect');
       }
     },
-    [beginBusy, endBusy, onConnected, persistMetadata]
+    [beginBusy, endBusy, openConnection, persistMetadata]
   );
 
   const redeemPairingConnection = React.useCallback(
@@ -229,109 +223,58 @@ export const useMobileConnection = (onConnected: () => void): UseMobileConnectio
       if (busyRef.current === 'pairing') return;
       setError(null);
       beginBusy('pairing');
-      const deviceCandidates = pairingCandidatesToMobile(payload.candidates);
+      const candidates = pairingCandidatesToMobile(payload.candidates);
       // A pairing link for an already-saved address inherits its pin: the
       // fresh secret is never sent to a mismatched server.
       const savedForPin = connectionsRef.current.find((c) =>
-        candidateSetsMatch(c.candidates, deviceCandidates)
+        candidateSetsMatch(c.candidates, candidates)
       );
       let chosen: LiveTransport | null = null;
       let adopted = false;
       try {
-        chosen = await establishLiveTransport(deviceCandidates, savedForPin?.pinnedServerId);
+        chosen = await establishLiveTransport(candidates, savedForPin?.pinnedServerId);
         if (!chosen) {
-          setError('Could not reach that PiChamber server.');
+          setError(UNREACHABLE);
           return;
         }
 
-        const redeemBody = JSON.stringify({
+        const response = await postJson(chosen, '/api/client-auth/pairing/redeem', {
+          ...clientIdentity(),
           pairingId: payload.pairingId,
           secret: payload.secret,
-          clientLabel: 'PiChamber Mobile',
-          clientKind: 'mobile',
           deviceName: 'PiChamber Mobile',
-          devicePlatform: mobileDevicePlatform(),
-          dedupeKey: mobileClientDedupeKey(),
         });
-        const redeemInit = {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-          body: redeemBody,
-        } as const;
-        const response =
-          chosen.kind === 'relay'
-            ? await raceWithTimeout(
-                RELAY_CONNECT_TIMEOUT_MS,
-                chosen.tunnel
-                  .fetch('/api/client-auth/pairing/redeem', redeemInit)
-                  .catch(() => null)
-              )
-            : await requestWithTimeout(
-                `${chosen.url}/api/client-auth/pairing/redeem`,
-                redeemInit
-              );
-        if (!response?.ok) {
-          setError('This server needs a password or client token.');
+        const answer = response?.ok
+          ? ((await response.json().catch(() => null)) as {
+              clientToken?: unknown;
+              server?: { label?: unknown } | null;
+            } | null)
+          : null;
+        const clientToken = readIssuedToken(answer);
+        const stored =
+          clientToken &&
+          (!isCapacitorApp() ||
+            (await writeSecureToken(secureTokenKeyOf({ candidates }), clientToken)));
+        if (!stored) {
+          setError(NEEDS_CREDENTIAL);
           return;
         }
-        const result = (await response.json().catch(() => null)) as
-          | PairingRedeemResponse
-          | null;
-        const issuedToken =
-          typeof result?.clientToken === 'string'
-            ? result.clientToken.trim()
-            : '';
-        if (!issuedToken) {
-          setError('This server needs a password or client token.');
-          return;
-        }
-        const serverLabel =
-          typeof result?.server?.label === 'string' ? result.server.label : '';
+        const serverLabel = answer?.server?.label;
         const label =
           payload.label ||
-          serverLabel ||
-          getConnectionLabel(
-            connectionDisplayUrl({ candidates: deviceCandidates })
-          );
-
-        if (isCapacitorApp()) {
-          const stored = await writeSecureToken(
-            secureTokenKeyOf({ candidates: deviceCandidates }),
-            issuedToken
-          );
-          if (!stored) {
-            setError('This server needs a password or client token.');
-            return;
-          }
-        }
-        persistMetadata({
-          id: savedForPin?.id,
-          label,
-          candidates: deviceCandidates,
-          clientToken: issuedToken,
-          // Pin the verified server identity at redemption when unknown.
-          ...(!savedForPin?.pinnedServerId && chosen.kind === 'direct' && chosen.serverId
-            ? { pinnedServerId: chosen.serverId }
-            : {}),
-        });
-        switchToTransport(
-          chosen.kind === 'relay'
-            ? { kind: 'relay', relay: chosen.relay, tunnel: chosen.tunnel }
-            : { kind: 'direct', url: chosen.url },
-          issuedToken,
-          { runtimeKey: secureTokenKeyOf({ candidates: deviceCandidates }) }
-        );
-        adopted = chosen.kind === 'relay';
-        onConnected();
+          (typeof serverLabel === 'string' && serverLabel) ||
+          getConnectionLabel(connectionDisplayUrl({ candidates }));
+        openConnection({ id: savedForPin?.id, label, candidates, clientToken }, chosen);
+        adopted = true;
       } catch (error) {
         console.warn('[mobile-connect] pairing threw', error);
-        setError('This server needs a password or client token.');
+        setError(NEEDS_CREDENTIAL);
       } finally {
-        if (!adopted && chosen?.kind === 'relay') chosen.tunnel.close();
+        if (!adopted) closeTransport(chosen);
         endBusy('pairing');
       }
     },
-    [beginBusy, endBusy, onConnected, persistMetadata]
+    [beginBusy, endBusy, openConnection]
   );
 
   const submitPassword = React.useCallback(
@@ -340,118 +283,63 @@ export const useMobileConnection = (onConnected: () => void): UseMobileConnectio
         return;
       setError(null);
       beginBusy('password');
-      const operation = passwordOperationRef.current.begin();
-      const isCurrentOperation = () =>
-        passwordOperationRef.current.isCurrent(operation);
-      const { id, label, candidates } = pendingConnection;
-      const pendingPin = pendingConnection.pinnedServerId;
+      const attempt = ++passwordAttemptRef.current;
+      const isGivenUp = () => passwordAttemptRef.current !== attempt;
+      const { id, label, candidates, pinnedServerId } = pendingConnection;
       let chosen: LiveTransport | null = null;
       let adopted = false;
       try {
-        chosen = await establishLiveTransport(candidates, pendingPin);
-        if (!isCurrentOperation()) return;
+        chosen = await establishLiveTransport(candidates, pinnedServerId);
+        if (isGivenUp()) return;
         if (!chosen) {
-          setError('Could not reach that PiChamber server.');
+          setError(UNREACHABLE);
           return;
         }
-        const loginInit = {
-          method: 'POST',
-          credentials: 'include' as const,
-          headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-          body: JSON.stringify({
-            password,
-            trustDevice: true,
-            issueClientToken: true,
-            clientLabel: 'PiChamber Mobile',
-            clientKind: 'mobile',
-            devicePlatform: mobileDevicePlatform(),
-            dedupeKey: mobileClientDedupeKey(),
-          }),
-        };
         logConnect('password:start', { transport: chosen.kind });
-        const response =
-          chosen.kind === 'relay'
-            ? await raceWithTimeout(
-                RELAY_CONNECT_TIMEOUT_MS,
-                chosen.tunnel.fetch('/auth/session', loginInit).catch(() => null)
-              )
-            : await requestWithTimeout(`${chosen.url}/auth/session`, loginInit);
-        if (!isCurrentOperation()) return;
+        const response = await postJson(
+          chosen,
+          '/auth/session',
+          { ...clientIdentity(), password, trustDevice: true, issueClientToken: true },
+          'include'
+        );
+        if (isGivenUp()) return;
         logConnect('password:done', {
           ok: response?.ok === true,
           status: response?.status ?? null,
         });
         if (!response?.ok) {
-          setError('Could not unlock that server. Check the password.');
+          setError(WRONG_PASSWORD);
           return;
         }
-        const body = (await response.json().catch(() => null)) as {
-          clientToken?: unknown;
-        } | null;
-        if (!isCurrentOperation()) return;
-        const issuedToken =
-          typeof body?.clientToken === 'string' ? body.clientToken.trim() : '';
-        logConnect('password:token', { issued: Boolean(issuedToken) });
+        const clientToken = readIssuedToken((await response.json().catch(() => null)) as { clientToken?: unknown } | null) || undefined;
+        if (isGivenUp()) return;
+        logConnect('password:token', { issued: Boolean(clientToken) });
 
-        if (!issuedToken) {
-          if (chosen.kind === 'direct' && !isCapacitorApp()) {
-            persistMetadata({ id, label, candidates });
-            setPendingConnection(null);
-            switchToTransport(
-              { kind: 'direct', url: chosen.url },
-              null,
-              { runtimeKey: secureTokenKeyOf({ candidates }) }
-            );
-            onConnected();
-            return;
-          }
-          setError('This server needs a password or client token.');
+        // Without a token the login rides on its cookie, which only a browser
+        // on the server's own address keeps.
+        if (!clientToken && (chosen.kind === 'relay' || isCapacitorApp())) {
+          setError(NEEDS_CREDENTIAL);
           return;
         }
-
-        if (isCapacitorApp()) {
-          if (!isCurrentOperation()) return;
-          await writeSecureToken(
-            secureTokenKeyOf({ candidates }),
-            issuedToken
-          );
-          if (!isCurrentOperation()) return;
-        }
-        if (!isCurrentOperation()) return;
-        persistMetadata({
-          id,
-          label,
-          candidates,
-          clientToken: issuedToken,
-          ...(!pendingPin && chosen.kind === 'direct' && chosen.serverId
-            ? { pinnedServerId: chosen.serverId }
-            : {}),
-        });
+        if (clientToken) await writeSecureToken(secureTokenKeyOf({ candidates }), clientToken);
+        if (isGivenUp()) return;
         setPendingConnection(null);
-        switchToTransport(
-          chosen.kind === 'relay'
-            ? { kind: 'relay', relay: chosen.relay, tunnel: chosen.tunnel }
-            : { kind: 'direct', url: chosen.url },
-          issuedToken,
-          { runtimeKey: secureTokenKeyOf({ candidates }) }
-        );
-        adopted = chosen.kind === 'relay';
-        if (!isCurrentOperation()) return;
-        onConnected();
+        openConnection({ id, label, candidates, clientToken }, chosen);
+        adopted = true;
       } catch (error) {
-        if (!isCurrentOperation()) return;
+        if (isGivenUp()) return;
         console.warn('[mobile-connect] password threw', error);
-        setError('Could not unlock that server. Check the password.');
+        setError(WRONG_PASSWORD);
       } finally {
-        if (!adopted && chosen?.kind === 'relay') chosen.tunnel.close();
-        if (isCurrentOperation()) endBusy('password');
+        if (!adopted) closeTransport(chosen);
+        if (!isGivenUp()) endBusy('password');
       }
     },
-    [beginBusy, endBusy, onConnected, pendingConnection, persistMetadata]
+    [beginBusy, endBusy, openConnection, pendingConnection]
   );
 
   const cancelPassword = React.useCallback(() => {
-    passwordOperationRef.current.cancel();
+    passwordAttemptRef.current += 1;
     endBusy('password');
     setPendingConnection(null);
     setError(null);
@@ -461,27 +349,15 @@ export const useMobileConnection = (onConnected: () => void): UseMobileConnectio
     async (input: MobileConnectInput): Promise<MobileSavedConnection | null> => {
       setError(null);
       let candidates = buildCandidatesFromInput(input);
-      const existing = input.id
-        ? connectionsRef.current.find(
-            (connection) => connection.id === input.id
-          ) ?? null
-        : null;
+      const existing = connectionsRef.current.find((connection) => connection.id === input.id);
       if (existing) {
-        const inputDirects = candidates.filter(
-          (c): c is Extract<MobileTransportCandidate, { kind: 'direct' }> =>
-            c.kind === 'direct'
-        );
-        const preservedHttps = directCandidates(existing).filter(
-          (c) =>
-            c.url.startsWith('https://') &&
-            !inputDirects.some((n) => isSameConnectionUrl(n.url, c.url))
+        const typed = directCandidates({ candidates });
+        const typedKeys = typed.map((c) => getConnectionStorageKey(c.url));
+        const savedHttps = directCandidates(existing).filter(
+          (c) => c.url.startsWith('https://') && !typedKeys.includes(getConnectionStorageKey(c.url))
         );
         const relay = relayCandidateOf(existing);
-        candidates = [
-          ...inputDirects,
-          ...preservedHttps,
-          ...(relay ? [{ kind: 'relay' as const, relay }] : []),
-        ];
+        candidates = [...typed, ...savedHttps, ...(relay ? [{ kind: 'relay' as const, relay }] : [])];
       }
       if (candidates.length === 0) {
         setError('Enter a server URL.');
@@ -490,47 +366,27 @@ export const useMobileConnection = (onConnected: () => void): UseMobileConnectio
       // A changed direct address is a different server: drop a pin that was
       // learned for the old address instead of enforcing it (or worse,
       // keeping it) against the new one.
-      const prevDirectUrls = new Set(
-        (existing ? directCandidates(existing) : []).map((c) => getConnectionStorageKey(c.url)),
-      );
-      const nextDirectUrls = new Set(
-        candidates
-          .filter((c): c is Extract<MobileTransportCandidate, { kind: 'direct' }> => c.kind === 'direct')
-          .map((c) => getConnectionStorageKey(c.url)),
-      );
-      const directSetChanged =
-        prevDirectUrls.size !== nextDirectUrls.size ||
-        [...nextDirectUrls].some((url) => !prevDirectUrls.has(url));
-      const nextPin = existing && !directSetChanged ? undefined : null;
+      const keepsPin =
+        existing && directAddressesKey(existing.candidates) === directAddressesKey(candidates);
       const clientToken = input.clientToken?.trim() || undefined;
       const label =
         input.label?.trim() ||
         getConnectionLabel(connectionDisplayUrl({ candidates }));
-      if (isCapacitorApp()) {
-        const nextKey = secureTokenKeyOf({ candidates });
-        if (clientToken) {
-          await writeSecureToken(nextKey, clientToken);
-        } else if (existing?.hasToken) {
-          const previousKey = secureTokenKeyOf(existing);
-          if (previousKey && nextKey && previousKey !== nextKey) {
-            const storedTokenResult = await readSecureToken(previousKey);
-            if (storedTokenResult.status === 'present') {
-              await writeSecureToken(nextKey, storedTokenResult.token);
-            }
-          }
-        }
+      const nextKey = secureTokenKeyOf({ candidates });
+      if (clientToken) {
+        await writeSecureToken(nextKey, clientToken);
+      } else if (existing?.hasToken && isCapacitorApp() && secureTokenKeyOf(existing) !== nextKey) {
+        const saved = await readSecureToken(secureTokenKeyOf(existing));
+        if (saved.status === 'present') await writeSecureToken(nextKey, saved.token);
       }
-      const next = persistMetadata({
-        id: input.id,
-        label,
-        candidates,
-        clientToken,
-        pinnedServerId: nextPin,
-      });
       return (
-        next.find((connection) =>
-          candidateSetsMatch(connection.candidates, candidates)
-        ) ?? null
+        persistMetadata({
+          id: input.id,
+          label,
+          candidates,
+          clientToken,
+          pinnedServerId: keepsPin ? undefined : null,
+        }) ?? null
       );
     },
     [persistMetadata]
