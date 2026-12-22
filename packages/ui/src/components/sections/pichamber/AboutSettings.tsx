@@ -11,6 +11,7 @@ import { isCapacitorApp } from '@/lib/platform';
 import type { UpdateInfo } from '@/lib/desktop';
 import { InstanceServiceUrls } from './InstanceServiceUrls';
 import { UpdateChannelSettings } from './UpdateChannelSettings';
+import { DiagnosticsSection } from './DiagnosticsSection';
 import {
   SettingsSection,
   SETTINGS_FIELD_LABEL_CLASS,
@@ -256,6 +257,7 @@ export const AboutSettings: React.FC<AboutSettingsProps> = ({ initialUpdateDialo
         />
       </SettingsSection>
       <UpdateChannelSettings />
+      <DiagnosticsSection hasSeparateServer={hasSeparateServer} clientVersion={clientVersion} />
       <AboutDetails />
     </>
   );
