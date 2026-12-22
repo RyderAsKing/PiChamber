@@ -56,17 +56,12 @@ export interface MentionRange {
     kind: MentionKind;
 }
 
-export interface HighlightPart {
-    text: string;
-    className: string;
-}
-
 /**
  * A resolved, non-overlapping stretch of text carrying exactly one class.
  * Offsets rather than text, so a decoration-based renderer (CodeMirror) can
  * consume the same resolution the mirror overlay does.
  */
-export interface HighlightSegment {
+interface HighlightSegment {
     start: number;
     end: number;
     className: string;
@@ -267,7 +262,7 @@ function scanInline(segment: string, base: number, out: HighlightRange[]): void 
  */
 const FENCE_OPEN = /^(\s*)(`{3,}|~{3,})\s*(\S*)/;
 
-export interface FenceOpen {
+interface FenceOpen {
     /** The full opening fence run, e.g. "```" or "~~~~". */
     marker: string;
     /** First info-string token (the language), or '' when absent. */
@@ -382,9 +377,8 @@ export function tokenizeMarkdown(text: string): HighlightRange[] {
 
 /**
  * Flatten a set of (possibly overlapping) ranges into non-overlapping segments,
- * resolving each stretch to the highest-priority range covering it. This is the
- * shared resolution step: the mirror overlay turns segments into spans,
- * CodeMirror turns them into mark decorations, and both agree on what wins.
+ * resolving each stretch to the highest-priority range covering it. CodeMirror
+ * turns the segments into mark decorations.
  *
  * Segments cover the whole text, including unstyled stretches, so callers can
  * reconstruct the input exactly.
@@ -469,23 +463,6 @@ export function resolveHighlightSegments(
     }
 
     return segments;
-}
-
-/**
- * Split `text` into styled parts for the mirror overlay. Returns null when
- * there is nothing to highlight so callers can skip the overlay entirely for
- * plain text.
- */
-export function buildHighlightParts(
-    text: string,
-    ranges: HighlightRange[],
-): HighlightPart[] | null {
-    const segments = resolveHighlightSegments(text, ranges);
-    if (segments.length === 0) return null;
-    return segments.map((segment) => ({
-        text: text.slice(segment.start, segment.end),
-        className: segment.className,
-    }));
 }
 
 /** The class an unstyled stretch of composer text carries. */

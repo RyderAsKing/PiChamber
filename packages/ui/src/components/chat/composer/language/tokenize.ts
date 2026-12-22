@@ -8,9 +8,8 @@
  * single entry point: give it the text and what the composer knows about the
  * workspace, get back the ranges.
  *
- * It is also the seam the editor renders through. The mirror overlay consumes
- * these ranges via `buildHighlightParts`; a CodeMirror view maps the same
- * ranges to decorations. Adding a construct to the language means adding it
+ * It is also the seam the editor renders through: CodeMirror maps the ranges
+ * to decorations. Adding a construct to the language means adding it
  * here, once.
  */
 
@@ -60,7 +59,7 @@ export function tokenizeMentions(
 }
 
 /**
- * Every highlight range in `text`. Ranges may overlap; `buildHighlightParts`
+ * Every highlight range in `text`. Ranges may overlap; `resolveHighlightSegments`
  * resolves them by priority.
  */
 export function tokenizeComposer(

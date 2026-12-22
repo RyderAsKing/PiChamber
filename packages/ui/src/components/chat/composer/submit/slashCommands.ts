@@ -8,7 +8,7 @@
 
 import { toast } from '@/components/ui/toast';
 
-export interface ParsedSlashCommand {
+interface ParsedSlashCommand {
     name: string;
     /** Everything typed after the command name, trimmed. */
     argument: string;
@@ -32,14 +32,14 @@ export function parseSlashCommand(text: string): ParsedSlashCommand | null {
     };
 }
 
-export const LOCAL_SLASH_COMMANDS = ['undo', 'redo', 'timeline', 'compact'] as const;
-export type LocalSlashCommandName = typeof LOCAL_SLASH_COMMANDS[number];
+const LOCAL_SLASH_COMMANDS = ['undo', 'redo', 'timeline', 'compact'] as const;
+type LocalSlashCommandName = typeof LOCAL_SLASH_COMMANDS[number];
 
 export function isLocalSlashCommand(name: string): name is LocalSlashCommandName {
     return (LOCAL_SLASH_COMMANDS as readonly string[]).includes(name);
 }
 
-export interface ExecuteLocalSlashCommandOptions {
+interface ExecuteLocalSlashCommandOptions {
     command: ParsedSlashCommand;
     currentSessionId: string | null;
     scrollToBottom?: () => void;

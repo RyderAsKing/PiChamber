@@ -29,7 +29,7 @@ const TRAILING_NOISE = /[)\]},.;:!?`"'>]+$/;
  */
 const BOUNDARY_BEFORE = /[\s()[\]{}<>"'`,;:]/;
 
-export interface PathToken {
+interface PathToken {
     /** Offset of the `~`. */
     start: number;
     /** Offset just past the path. */
@@ -57,7 +57,7 @@ function looksLikePath(value: string): boolean {
  * stops at `~`, so a doubled marker yields nothing to highlight and the fence
  * tokenizer keeps its own text.
  */
-export function scanPaths(text: string): PathToken[] {
+function scanPaths(text: string): PathToken[] {
     if (!text || !text.includes('~')) return [];
 
     const tokens: PathToken[] = [];

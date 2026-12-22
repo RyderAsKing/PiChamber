@@ -33,7 +33,7 @@ export const collectInlineSkillMentions = (text: string, skillNames: Set<string>
     // then keep only the `skill:<name>` form whose bare name exists.
     const invocationByLower = new Set<string>();
     for (const name of canonicalByLower.keys()) invocationByLower.add(`skill:${name}`);
-    const matched = collectKnownTokenNames(text, '/', invocationByLower, 'case-insensitive');
+    const matched = collectKnownTokenNames(text, '/', invocationByLower);
     const seen = new Set<string>();
     const resolved: string[] = [];
     for (const invocation of matched) {
@@ -53,14 +53,14 @@ export const buildSkillMentionInstruction = (skillNames: string[]): string | nul
     return `The user explicitly mentioned these skills in their message: ${formatted}. Use the corresponding skill tool when it is relevant to accomplishing the user's request.`;
 };
 
-export interface OutgoingPart {
+interface OutgoingPart {
     text: string;
     attachments?: AttachedFile[];
     /** Synthetic parts are context for the model, not shown as user content. */
     synthetic?: boolean;
 }
 
-export interface OutgoingMessage {
+interface OutgoingMessage {
     primaryText: string;
     primaryAttachments: AttachedFile[];
     additionalParts: OutgoingPart[];
@@ -70,12 +70,12 @@ export interface OutgoingMessage {
     isEmpty: boolean;
 }
 
-export interface QueuedInput {
+interface QueuedInput {
     content: string;
     attachments?: AttachedFile[];
 }
 
-export interface OutgoingMessageInput {
+interface OutgoingMessageInput {
     /** Messages queued while a turn was running, oldest first. */
     queued: readonly QueuedInput[];
     /** The composer's own text, or null when this send skips it. */
@@ -89,7 +89,7 @@ export interface OutgoingMessageInput {
  * The parts of assembly that depend on stores or async config, injected so the
  * assembly itself stays pure.
  */
-export interface OutgoingMessageDeps {
+interface OutgoingMessageDeps {
     /** Strip a leading `@agent` mention and report which agent it named. */
     parseAgentMention: (text: string) => { text: string; agentName?: string };
     /** Resolve `@path` references into server-side attachments. */

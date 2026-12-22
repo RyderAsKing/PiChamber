@@ -31,9 +31,9 @@ const TOKEN_NAME = '[A-Za-z0-9][A-Za-z0-9_-]*';
 const SLASH_TOKEN_NAME = '[A-Za-z0-9][^\\s/]*';
 
 /** Sigils that introduce a prefix token. */
-export type TokenPrefix = '/' | '#';
+type TokenPrefix = '/' | '#';
 
-export interface PrefixToken {
+interface PrefixToken {
     /** Offset of the sigil. */
     start: number;
     /** Offset just past the identifier. */
@@ -73,39 +73,15 @@ export function scanPrefixTokens(text: string, prefix: TokenPrefix): PrefixToken
     return tokens;
 }
 
-/**
- * The tokens whose name is present in `known`, in document order. `compare`
- * decides how a token name is matched against the set — snippets and slash
- * invocations both match case-insensitively, while the skill-instruction
- * builder matches the exact registered name.
- */
-export function filterKnownTokens(
-    tokens: readonly PrefixToken[],
-    known: ReadonlySet<string>,
-    compare: 'exact' | 'case-insensitive' = 'case-insensitive',
-): PrefixToken[] {
-    if (known.size === 0) return [];
-    return tokens.filter((token) => known.has(
-        compare === 'exact' ? token.name : token.name.toLowerCase(),
-    ));
+/** The tokens whose name is present in `known` (lowercase), in document order. */
+export function filterKnownTokens(tokens: readonly PrefixToken[], known: ReadonlySet<string>): PrefixToken[] {
+    return tokens.filter((token) => known.has(token.name.toLowerCase()));
 }
 
 /**
  * Distinct names of the known `prefix`-tokens in `text`, in first-occurrence
  * order. Used to tell the model which skills the user named explicitly.
  */
-export function collectKnownTokenNames(
-    text: string,
-    prefix: TokenPrefix,
-    known: ReadonlySet<string>,
-    compare: 'exact' | 'case-insensitive' = 'case-insensitive',
-): string[] {
-    const seen = new Set<string>();
-    const names: string[] = [];
-    for (const token of filterKnownTokens(scanPrefixTokens(text, prefix), known, compare)) {
-        if (seen.has(token.name)) continue;
-        seen.add(token.name);
-        names.push(token.name);
-    }
-    return names;
+export function collectKnownTokenNames(text: string, prefix: TokenPrefix, known: ReadonlySet<string>): string[] {
+    return [...new Set(filterKnownTokens(scanPrefixTokens(text, prefix), known).map((token) => token.name))];
 }

@@ -184,11 +184,3 @@ export const loadFencedLanguage = (info: string): Promise<Language | null> => {
     languageInFlight.set(normalized, promise);
     return promise;
 };
-
-/** Reset caches. Test-only: lets focused suites isolate load-once behavior. */
-export const clearFencedLanguageCacheForTests = (): void => {
-    languageCache.clear();
-    languageInFlight.clear();
-    cachedShellLanguage = null;
-    testPackLoader = null;
-};

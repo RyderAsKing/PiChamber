@@ -3,7 +3,7 @@ import { fuzzyMatch } from "@/lib/utils";
 export type CommandAutocompleteCategory =
   "all" | "system" | "skills" | "extensions" | "prompts";
 
-export interface CommandAutocompleteSearchItem {
+interface CommandAutocompleteSearchItem {
   name: string;
   /** Executable invocation without the leading `/` (for example `review`,
    * `skill:code-review`, or a Pi-generated extension `hello:2`). When absent,
@@ -103,7 +103,7 @@ export function mergeCommandAutocompleteItems<
   return merged;
 }
 
-export function commandMatchesCategory(
+function commandMatchesCategory(
   command: CommandAutocompleteSearchItem,
   category: CommandAutocompleteCategory,
 ): boolean {
@@ -121,7 +121,7 @@ export function commandMatchesCategory(
   }
 }
 
-export function commandMatchesSearch(
+function commandMatchesSearch(
   command: CommandAutocompleteSearchItem,
   query: string,
 ): boolean {

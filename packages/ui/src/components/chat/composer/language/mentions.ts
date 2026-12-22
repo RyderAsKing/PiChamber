@@ -34,7 +34,7 @@ const TRAILING_NOISE = /[)\]},.;:!?`"'>]+$/;
 
 const MENTION_SCAN = /@([^\s]+)/g;
 
-export interface MentionToken {
+interface MentionToken {
     /** Offset of the `@`. */
     start: number;
     /**
@@ -50,13 +50,13 @@ export interface MentionToken {
 }
 
 /** True when `@` at `index` starts a mention rather than continuing a word. */
-export function isMentionBoundary(text: string, index: number): boolean {
+function isMentionBoundary(text: string, index: number): boolean {
     if (index <= 0) return true;
     return MENTION_BOUNDARY_BEFORE.test(text[index - 1]);
 }
 
 /** Strip the punctuation that wraps a mention without belonging to it. */
-export function cleanMentionName(rawName: string): string {
+function cleanMentionName(rawName: string): string {
     return rawName
         .trim()
         .replace(LEADING_NOISE, '')
@@ -99,7 +99,7 @@ export function scanMentions(text: string): MentionToken[] {
 
 export type MentionKind = 'agent' | 'file';
 
-export interface MentionClassifier {
+interface MentionClassifier {
     /** Lowercased names of the agents that can be mentioned. */
     knownAgentNames: ReadonlySet<string>;
     /** Mention paths confirmed by the picker, a drop, or a restored draft. */
@@ -124,7 +124,7 @@ export function classifyMention(
     return null;
 }
 
-export function looksLikeFilePath(
+function looksLikeFilePath(
     name: string,
     confirmedMentions: ReadonlySet<string>,
 ): boolean {
