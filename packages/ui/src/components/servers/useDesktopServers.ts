@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { isDesktopShell, isElectronShell } from '@/lib/desktop';
+import { isDesktopShell, } from '@/lib/desktop';
 import {
   desktopHostProbe,
   desktopHostsGet,
@@ -76,7 +76,7 @@ const toNavigationUrl = (rawUrl: string): string => {
 };
 
 const getLocalClientToken = async (): Promise<string> => {
-  if (!isElectronShell()) return '';
+  if (!isDesktopShell()) return '';
   return desktopLocalClientTokenGet().catch(() => '');
 };
 
@@ -225,7 +225,7 @@ export function useDesktopServers(options?: { autoLoad?: boolean }) {
         };
         // Relay-only host: no HTTP address — probe through the E2EE tunnel.
         if (host.relay && !host.apiUrl) return probeRelayLeg();
-        const url = normalizeHostUrl(isElectronShell() ? getDesktopHostApiUrl(host) : host.url);
+        const url = normalizeHostUrl(isDesktopShell() ? getDesktopHostApiUrl(host) : host.url);
         if (!url) return { ...UNREACHABLE };
         const res = await desktopHostProbe(url, {
           clientToken: clientToken || null,
@@ -417,7 +417,7 @@ export function useDesktopServers(options?: { autoLoad?: boolean }) {
       const relayOnly = Boolean(host.relay) && !host.apiUrl && host.id !== LOCAL_HOST_ID;
       if (!origin && !relayOnly) return;
 
-      if (isElectronShell()) {
+      if (isDesktopShell()) {
         if (!apiOrigin && !host.relay) return;
         setSwitchingHostId(host.id);
         try {

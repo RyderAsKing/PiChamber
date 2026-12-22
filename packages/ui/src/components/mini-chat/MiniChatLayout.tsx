@@ -10,7 +10,7 @@ import { ContextGauge, ContextUsageDetails } from '@/components/ui/ContextUsageD
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
 import { useContextUsage } from '@/hooks/useContextUsage';
 import { useRuntimeAPIs } from '@/hooks/useRuntimeAPIs';
-import { invokeDesktop, isElectronShell, usesFramelessElectronChrome } from '@/lib/desktop';
+import { invokeDesktop, isDesktopShell, usesFramelessElectronChrome } from '@/lib/desktop';
 import { isFilePathWithinDirectory } from '@/lib/path-utils';
 import { normalizePath } from '@/lib/pathNormalization';
 import { getProjectDisplayLabel } from '@/lib/projectDisplayLabel';
@@ -74,7 +74,7 @@ const MiniChatHeader: React.FC<{ mode: 'session' | 'draft' }> = ({ mode }) => {
   }, [directory, git]);
 
   React.useEffect(() => {
-    if (!isElectronShell()) return;
+    if (!isDesktopShell()) return;
     void invokeDesktop<{ pinned?: boolean }>('desktop_get_window_pinned')
       .then((result) => setPinned(result?.pinned === true))
       .catch(() => {});

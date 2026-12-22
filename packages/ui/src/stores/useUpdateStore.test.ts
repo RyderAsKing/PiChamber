@@ -24,7 +24,7 @@ mock.module('@/lib/desktop', () => ({
   downloadDesktopUpdate: async () => true,
   restartDesktopApp: async () => true,
   isDesktopLocalOriginActive: () => localDesktop,
-  isElectronShell: () => !capacitorApp,
+  isDesktopShell: () => !capacitorApp,
 }));
 
 type RuntimeChange = { runtimeKey: string; previousRuntimeKey: string };

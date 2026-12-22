@@ -77,11 +77,3 @@ export function scanPrefixTokens(text: string, prefix: TokenPrefix): PrefixToken
 export function filterKnownTokens(tokens: readonly PrefixToken[], known: ReadonlySet<string>): PrefixToken[] {
     return tokens.filter((token) => known.has(token.name.toLowerCase()));
 }
-
-/**
- * Distinct names of the known `prefix`-tokens in `text`, in first-occurrence
- * order. Used to tell the model which skills the user named explicitly.
- */
-function collectKnownTokenNames(text: string, prefix: TokenPrefix, known: ReadonlySet<string>): string[] {
-    return [...new Set(filterKnownTokens(scanPrefixTokens(text, prefix), known).map((token) => token.name))];
-}

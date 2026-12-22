@@ -18,7 +18,7 @@ export type MobileWorkspaceTabDef = {
   icon: IconName;
 };
 
-export const MOBILE_WORKSPACE_TABS: readonly MobileWorkspaceTabDef[] = [
+const MOBILE_WORKSPACE_TABS: readonly MobileWorkspaceTabDef[] = [
   { id: 'changes', label: 'Changes', icon: 'git-branch' },
   { id: 'files', label: 'Files', icon: 'file-text' },
   { id: 'terminal', label: 'Terminal', icon: 'terminal-box' },
@@ -32,7 +32,7 @@ export const MOBILE_WORKSPACE_TABS: readonly MobileWorkspaceTabDef[] = [
 
 const KNOWN_TABS: ReadonlySet<string> = new Set(MOBILE_WORKSPACE_TABS.map((tab) => tab.id));
 
-export const isMobileWorkspaceTab = (value: unknown): value is MobileWorkspaceTab => {
+const isMobileWorkspaceTab = (value: unknown): value is MobileWorkspaceTab => {
   return typeof value === 'string' && KNOWN_TABS.has(value);
 };
 

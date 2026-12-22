@@ -13,7 +13,7 @@ export const getDesktopBridge = (): DesktopBridgeGlobal | null => {
   return (window as unknown as { __PICHAMBER_DESKTOP__?: DesktopBridgeGlobal }).__PICHAMBER_DESKTOP__ ?? null;
 };
 
-export const isElectronShell = (): boolean => getElectronRuntime()?.runtime === 'electron';
+export const isDesktopShell = (): boolean => getElectronRuntime()?.runtime === 'electron';
 
 export const getElectronPlatform = (): string | null => {
   if (typeof window === 'undefined') return null;
@@ -25,7 +25,7 @@ export const hasDesktopInvoke = (): boolean => {
   return typeof getDesktopBridge()?.invoke === 'function';
 };
 
-export const canUseElectronDesktopIPC = (): boolean => isElectronShell() && hasDesktopInvoke();
+export const canUseElectronDesktopIPC = (): boolean => isDesktopShell() && hasDesktopInvoke();
 
 export const invokeDesktop = async <T = unknown>(command: string, args?: Record<string, unknown>): Promise<T | null> => {
   const bridge = getDesktopBridge();
@@ -53,8 +53,6 @@ const reachesSameServer = (left: URL, right: URL): boolean => {
     && isLoopbackHost(left.hostname)
     && isLoopbackHost(right.hostname);
 };
-
-export const isDesktopShell = isElectronShell;
 
 export const isDesktopLocalOriginActive = (): boolean => {
   if (!isDesktopShell()) return false;

@@ -71,7 +71,7 @@ const UNSAFE_URL_PATTERN = /^\s*(javascript|vbscript|data|file|blob):/i;
  * `bodyHTML`. Mirrors the DOMPurify config above closely enough that the
  * security tests hold on both paths.
  */
-export const fallbackSanitizeGitHubHtml = (html: string): string => {
+const fallbackSanitizeGitHubHtml = (html: string): string => {
   if (!html) return '';
   let out = String(html);
   out = out.replace(/<!--[\s\S]*?-->/g, '');
@@ -189,7 +189,7 @@ const sanitizeCache = new Map<string, string>();
 let sanitizeCacheChars = 0;
 
 /** Memoized sanitization by exact HTML string (bounded by total characters). */
-export const getSanitizedGitHubHtml = (html: string): string => {
+const getSanitizedGitHubHtml = (html: string): string => {
   const cached = sanitizeCache.get(html);
   if (cached !== undefined) {
     sanitizeCache.delete(html);
@@ -210,7 +210,7 @@ export const getSanitizedGitHubHtml = (html: string): string => {
   return clean;
 };
 
-export const IMAGE_UNAVAILABLE_LABEL = 'Image unavailable — open on GitHub';
+const IMAGE_UNAVAILABLE_LABEL = 'Image unavailable — open on GitHub';
 
 /**
  * GitHub-rendered body (`bodyHTML`): sanitized HTML with the shared

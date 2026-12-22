@@ -8,7 +8,7 @@ import { preloadWhenIdle } from '@/lib/idlePreload';
 export const GitView = lazyWithChunkRecovery(() => import('@/components/views/GitView').then((m) => ({ default: m.GitView })));
 export const DiffView = lazyWithChunkRecovery(() => import('@/components/views/DiffView').then((m) => ({ default: m.DiffView })));
 export const FilesView = lazyWithChunkRecovery(() => import('@/components/views/FilesView').then((m) => ({ default: m.FilesView })));
-export const SettingsView = lazyWithChunkRecovery(() => import('@/components/views/SettingsView').then((m) => ({ default: m.SettingsView })));
+const SettingsView = lazyWithChunkRecovery(() => import('@/components/views/SettingsView').then((m) => ({ default: m.SettingsView })));
 export const SettingsWindow = lazyWithChunkRecovery(() => import('@/components/views/SettingsWindow').then((m) => ({ default: m.SettingsWindow })));
 export const PullRequestsSurface = lazyWithChunkRecovery(() => import('@/components/views/github/PullRequestsSurface').then((m) => ({ default: m.PullRequestsSurface })));
 export const IssuesSurface = lazyWithChunkRecovery(() => import('@/components/views/github/IssuesSurface').then((m) => ({ default: m.IssuesSurface })));

@@ -13,7 +13,7 @@ export const readPiHealth = async (): Promise<PiHealthProbe> => {
   return health.error?.code === 'DAEMON_STARTING' ? 'starting' : 'unavailable';
 };
 
-export const checkPiHealth = async (): Promise<boolean> => (await readPiHealth()) === 'ready';
+const checkPiHealth = async (): Promise<boolean> => (await readPiHealth()) === 'ready';
 
 export const probePiHealth = async (
   timeoutMs = CONNECTION_PROBE_TIMEOUT_MS

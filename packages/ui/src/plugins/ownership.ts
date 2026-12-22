@@ -12,14 +12,14 @@
  * it is turned off: they are part of the session.
  */
 
-export const PLUGIN_RESULT_KEY = 'pichamberPlugin';
+const PLUGIN_RESULT_KEY = 'pichamberPlugin';
 
 const isRecord = (value: unknown): value is Record<string, unknown> => (
   typeof value === 'object' && value !== null && !Array.isArray(value)
 );
 
 /** The plugin that stamped a tool result, or null. */
-export const resultPluginId = (metadata: unknown): string | null => {
+const resultPluginId = (metadata: unknown): string | null => {
   if (!isRecord(metadata)) return null;
   const id = metadata[PLUGIN_RESULT_KEY];
   return typeof id === 'string' && id.length > 0 ? id : null;

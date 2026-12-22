@@ -4,7 +4,7 @@ import { findHomeProject, isGlobalSessionDirectory } from "@/sync/global-session
 
 const normalizeProjectPath = normalizePath;
 
-export const resolveProjectForDirectory = (
+const resolveProjectForDirectory = (
   projects: ProjectEntry[],
   directory: string | null,
 ): ProjectEntry | null => {

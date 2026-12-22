@@ -53,7 +53,7 @@ export type StartSessionDeps = {
   }) => void;
 };
 
-export const branchNameForGitHubItem = (input: {
+const branchNameForGitHubItem = (input: {
   kind: 'issue' | 'pr';
   number: number;
   title: string;

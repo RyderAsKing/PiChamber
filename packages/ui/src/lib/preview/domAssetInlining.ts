@@ -24,7 +24,7 @@ export function getCaptureBackgroundColor(document: Document): string {
   return fallback;
 }
 
-export const blobToDataUrl = (blob: Blob): Promise<string> => new Promise((resolve, reject) => {
+const blobToDataUrl = (blob: Blob): Promise<string> => new Promise((resolve, reject) => {
   const reader = new FileReader();
   reader.onloadend = () => resolve(typeof reader.result === 'string' ? reader.result : TRANSPARENT_IMAGE_PLACEHOLDER);
   reader.onerror = () => reject(reader.error ?? new Error('Failed to read image blob'));
@@ -37,7 +37,7 @@ export const canvasToJpegBase64 = async (canvas: HTMLCanvasElement, quality = 0.
   return (await blobToDataUrl(blob)).split(',', 2)[1] || '';
 };
 
-export const fetchUrlAsDataUrl = async (url: string, credentials: RequestCredentials): Promise<string | null> => {
+const fetchUrlAsDataUrl = async (url: string, credentials: RequestCredentials): Promise<string | null> => {
   try {
     const response = await fetch(url, { credentials });
     if (!response.ok) return null;
@@ -47,7 +47,7 @@ export const fetchUrlAsDataUrl = async (url: string, credentials: RequestCredent
   }
 };
 
-export const getExternalResourceProxyUrl = async (url: URL): Promise<string> => {
+const getExternalResourceProxyUrl = async (url: URL): Promise<string> => {
   if (url.protocol !== 'http:' && url.protocol !== 'https:') return '';
 
   const targetKey = url.origin;
@@ -98,7 +98,7 @@ export const getExternalResourceProxyUrl = async (url: URL): Promise<string> => 
   return target ? `${target.proxyBasePath}${url.pathname}${url.search}${url.hash}` : '';
 };
 
-export const fetchFrameResourceAsDataUrl = async (rawUrl: string, document: Document): Promise<string> => {
+const fetchFrameResourceAsDataUrl = async (rawUrl: string, document: Document): Promise<string> => {
   if (!rawUrl || rawUrl.startsWith('data:')) return rawUrl;
 
   try {
@@ -117,7 +117,7 @@ export const fetchFrameResourceAsDataUrl = async (rawUrl: string, document: Docu
   }
 };
 
-export const inlineCssImageUrls = async (value: string, document: Document): Promise<string> => {
+const inlineCssImageUrls = async (value: string, document: Document): Promise<string> => {
   if (!value || value === 'none' || !value.includes('url(')) return value;
 
   const matches = Array.from(value.matchAll(/url\((['"]?)(.*?)\1\)/g));
@@ -131,7 +131,7 @@ export const inlineCssImageUrls = async (value: string, document: Document): Pro
   return nextValue;
 };
 
-export const waitForImage = (image: HTMLImageElement): Promise<void> => {
+const waitForImage = (image: HTMLImageElement): Promise<void> => {
   if (image.complete) return Promise.resolve();
   return new Promise((resolve) => {
     image.addEventListener('load', () => resolve(), { once: true });
@@ -139,19 +139,19 @@ export const waitForImage = (image: HTMLImageElement): Promise<void> => {
   });
 };
 
-export const getElementStyleRestore = (element: HTMLElement): (() => void) => {
+const getElementStyleRestore = (element: HTMLElement): (() => void) => {
   const cssText = element.style.cssText;
   return () => { element.style.cssText = cssText; };
 };
 
-export const getLineHeight = (style: CSSStyleDeclaration): number => {
+const getLineHeight = (style: CSSStyleDeclaration): number => {
   const lineHeight = Number.parseFloat(style.lineHeight);
   if (Number.isFinite(lineHeight) && lineHeight > 0) return lineHeight;
   const fontSize = Number.parseFloat(style.fontSize);
   return Number.isFinite(fontSize) && fontSize > 0 ? fontSize * 1.2 : 16;
 };
 
-export const preserveSingleLineTextElements = (
+const preserveSingleLineTextElements = (
   document: Document,
   viewportWidth: number,
   viewportHeight: number,
@@ -193,7 +193,7 @@ export const preserveSingleLineTextElements = (
   };
 };
 
-export const freezeViewportPositionedElements = (
+const freezeViewportPositionedElements = (
   document: Document,
   viewportWidth: number,
   viewportHeight: number,

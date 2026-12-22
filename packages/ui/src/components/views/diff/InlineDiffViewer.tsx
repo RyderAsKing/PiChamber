@@ -4,7 +4,7 @@ import { getLanguageFromExtension, isImageFile } from '@/lib/fileTypes';
 import { PierreDiffViewer } from '../PierreDiffViewer';
 import type { DiffData } from './diffTypes';
 
-export const BinaryDiffPlaceholder = React.memo(function BinaryDiffPlaceholder() {
+const BinaryDiffPlaceholder = React.memo(function BinaryDiffPlaceholder() {
   return (
     <div className="rounded-lg border border-border/60 bg-background px-3 py-2">
       <div className="typography-meta text-muted-foreground">{"Content of this file cannot be viewed."}</div>
@@ -18,7 +18,7 @@ export interface InlineImageDiffViewerProps {
   renderSideBySide: boolean;
 }
 
-export const InlineImageDiffViewer = React.memo<InlineImageDiffViewerProps>(function InlineImageDiffViewer({
+const InlineImageDiffViewer = React.memo<InlineImageDiffViewerProps>(function InlineImageDiffViewer({
   filePath,
   diff,
   renderSideBySide,

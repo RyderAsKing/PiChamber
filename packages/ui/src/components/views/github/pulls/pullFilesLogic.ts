@@ -7,10 +7,10 @@ import type { GitHubPullRequestFile } from '@/lib/api/types';
  */
 
 /** Files changing more than this many lines start collapsed behind a loader. */
-export const LARGE_FILE_CHANGED_LINES = 800;
+const LARGE_FILE_CHANGED_LINES = 800;
 
 /** How many leading small files start expanded. */
-export const DEFAULT_EXPANDED_FILES = 3;
+const DEFAULT_EXPANDED_FILES = 3;
 
 export type FileStatusKind = 'added' | 'removed' | 'modified' | 'renamed' | 'other';
 

@@ -63,7 +63,7 @@ export const SETTINGS_DESCRIPTION_CLASS =
 /** Supporting copy under group titles and fields. */
 export const SETTINGS_HELPER_CLASS = 'typography-meta text-muted-foreground';
 /** Callout / alert headline inside a section (not a control-group title). */
-export const SETTINGS_CALLOUT_TITLE_CLASS = 'typography-meta font-medium text-foreground';
+const SETTINGS_CALLOUT_TITLE_CLASS = 'typography-meta font-medium text-foreground';
 
 interface SettingsSectionProps {
   /** Section title. Strings render as the shared h2 style. */

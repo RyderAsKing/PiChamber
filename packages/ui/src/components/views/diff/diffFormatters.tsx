@@ -4,7 +4,7 @@ import { cn } from '@/lib/utils';
 import { fileDiffFromPatch } from '@/lib/diff/patchFileDiff';
 import type { DiffContextMode, DiffData } from './diffTypes';
 
-export const isBinaryPatch = (patch: string): boolean =>
+const isBinaryPatch = (patch: string): boolean =>
   /^Binary files .+ differ$/m.test(patch) || /^GIT binary patch$/m.test(patch);
 
 export const createTextDiffDataFromPatch = (

@@ -1,4 +1,4 @@
-export const isPreviewCaptureDebugEnabled = (): boolean => {
+const isPreviewCaptureDebugEnabled = (): boolean => {
   try {
     return Boolean((window as unknown as { __previewCaptureDebug?: boolean }).__previewCaptureDebug);
   } catch {
@@ -49,7 +49,7 @@ export const describeScrolledElements = (doc: Document, limit = 8): ScrolledElem
   return found;
 };
 
-export const FIXED_PIN_ATTR = 'data-oc-fixed-pin';
+const FIXED_PIN_ATTR = 'data-oc-fixed-pin';
 
 export const tagFixedElementsForClonePinning = (doc: Document, scrollX: number, scrollY: number): (() => void) => {
   if (scrollX <= 0 && scrollY <= 0) return () => { /* nothing scrolled */ };
@@ -104,7 +104,7 @@ export const snapdomFixedPinPlugin = {
   },
 };
 
-export const NESTED_SCROLL_ATTR = 'data-oc-scroll-pin';
+const NESTED_SCROLL_ATTR = 'data-oc-scroll-pin';
 
 export const captureNestedScrollState = (doc: Document): { reapply: () => void; cleanup: () => void; snapshot: ScrolledElementInfo[] } => {
   const entries: Array<{ el: HTMLElement; top: number; left: number; tagged: boolean }> = [];

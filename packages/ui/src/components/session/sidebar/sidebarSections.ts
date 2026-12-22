@@ -10,7 +10,7 @@ import { HOME_PROJECT_ID, type ProjectSection, type SessionListItem, type Sessio
 
 export type WorktreesByProject = ReadonlyMap<string, readonly GitWorktree[]>;
 
-export const HOME_PROJECT: SidebarProject = { id: HOME_PROJECT_ID, normalizedPath: '~', label: 'No folder' };
+const HOME_PROJECT: SidebarProject = { id: HOME_PROJECT_ID, normalizedPath: '~', label: 'No folder' };
 
 export const worktreeLabel = (worktree: GitWorktree): string =>
   worktree.branch || (worktree.detached ? 'Detached HEAD' : worktree.name);

@@ -21,7 +21,7 @@ import {
 } from '@/lib/settings/metadata';
 import { isPageAvailable } from './settingsViewHelpers';
 
-export function SettingsUnavailableView(): React.ReactNode {
+function SettingsUnavailableView(): React.ReactNode {
   return (
     <div className="flex h-full items-center justify-center px-6">
       <div className="max-w-md text-center">

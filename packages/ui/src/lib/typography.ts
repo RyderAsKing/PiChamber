@@ -25,8 +25,6 @@ const toolOutput = {
   fontWeight: 'var(--code-block-font-weight)',
 };
 
-export const typography = { tool: { popup: toolOutput } };
-
 const plainToolOutput = { ...toolOutput, background: 'transparent', backgroundColor: 'transparent', margin: 0 };
 
 export const toolDisplayStyles = {

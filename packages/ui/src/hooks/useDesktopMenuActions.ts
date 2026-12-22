@@ -1,6 +1,6 @@
 import React from 'react';
 import { useThemeSystem } from '@/contexts/useThemeSystem';
-import { getDesktopBridge, isElectronShell } from '@/lib/desktopBridge';
+import { getDesktopBridge, isDesktopShell } from '@/lib/desktopBridge';
 import { subscribeToDesktopMenuEvents } from '@/lib/desktopMenuEvents';
 import { sessionEvents } from '@/lib/sessionEvents';
 import { getEffectiveDirectory } from '@/hooks/useEffectiveDirectory';
@@ -122,7 +122,7 @@ export function useDesktopMenuActions(): void {
   }, []);
 
   React.useEffect(() => {
-    if (!isElectronShell()) return;
+    if (!isDesktopShell()) return;
 
     let disposed = false;
     let unsubscribe: () => void = () => undefined;

@@ -195,7 +195,7 @@ const isInlineSelectionNode = (node: SelectionNode): boolean => {
   return !node.isMarkdownBlock && !node.isCodeLines && node.component !== 'markdown-code' && !BLOCK_TAGS.has(node.tag);
 };
 
-export const selectionNodesToMarkdown = (nodes: SelectionNode[], plainText: string): string => {
+const selectionNodesToMarkdown = (nodes: SelectionNode[], plainText: string): string => {
   const trimmedNodes = trimSelectionNodes(nodes);
   if (trimmedNodes.every((node) => isInlineSelectionNode(node))) {
     const inlineMarkdown = trimSelectionValue(trimmedNodes.map((node) => renderInlineMarkdownNode(node)).join(''));

@@ -1,5 +1,5 @@
-export const BOTTOM_SPACER_DESKTOP_VH = 0.10;
-export const BOTTOM_SPACER_MOBILE_PX = 40;
+const BOTTOM_SPACER_DESKTOP_VH = 0.10;
+const BOTTOM_SPACER_MOBILE_PX = 40;
 export const TOUCH_FINGER_DOWN_THRESHOLD = 2;
 export const AUTO_MARK_TTL_MS = 1500;
 export const AUTO_MATCH_TOLERANCE_PX = 2;
@@ -10,7 +10,7 @@ export const ENTRY_STICK_MAX_MS = 8000;
 
 export const now = (): number => (typeof performance !== 'undefined' ? performance.now() : Date.now());
 
-export const computeBottomZoneThreshold = (isMobile: boolean, container?: HTMLElement | null): number => {
+const computeBottomZoneThreshold = (isMobile: boolean, container?: HTMLElement | null): number => {
   if (isMobile) return BOTTOM_SPACER_MOBILE_PX;
   const height = container?.clientHeight ?? 0;
   if (height <= 0) return 96;
@@ -43,7 +43,7 @@ export const isReleaseKey = (event: KeyboardEvent): boolean => {
   }
 };
 
-export const nestedScrollableTarget = (root: HTMLElement, target: EventTarget | null): HTMLElement | null => {
+const nestedScrollableTarget = (root: HTMLElement, target: EventTarget | null): HTMLElement | null => {
   if (!(target instanceof Element)) return null;
   const nested = target.closest('[data-scrollable]');
   if (!nested || nested === root || !(nested instanceof HTMLElement)) return null;

@@ -91,7 +91,7 @@ export const formatPreviewAnnotationMarkdown = ({
 
 export type CachedProxyTarget = { proxyBasePath: string; previewToken?: string; expiresAt: number };
 export const previewProxyTargetCache = new Map<string, CachedProxyTarget>();
-export const PREVIEW_PROXY_CACHE_SAFETY_MS = 30_000;
+const PREVIEW_PROXY_CACHE_SAFETY_MS = 30_000;
 
 export const getCachedProxyTarget = (url: string): CachedProxyTarget | null => {
   const entry = previewProxyTargetCache.get(url);

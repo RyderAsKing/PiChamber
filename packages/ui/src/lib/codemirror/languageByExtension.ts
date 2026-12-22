@@ -17,7 +17,7 @@ import { shell } from '@codemirror/legacy-modes/mode/shell';
 
 const shellLanguage = StreamLanguage.define(shell);
 
-export function codeBlockLanguageResolver(info: string): Language | LanguageDescription | null {
+function codeBlockLanguageResolver(info: string): Language | LanguageDescription | null {
   const normalized = info.trim().toLowerCase();
 
   switch (normalized) {

@@ -2,9 +2,8 @@ import type { StoreApi, UseBoundStore } from 'zustand';
 import type { ModelMetadata } from '@/types';
 import type { ProviderModel, ProviderWithModelList } from './selection';
 
-export const PROVIDER_CONFIG_REFRESH_CONCURRENCY = 4;
 export const CONNECTION_PROBE_TIMEOUT_MS = 800;
-export const CONFIG_REFRESH_TTL_MS = 30_000;
+const CONFIG_REFRESH_TTL_MS = 30_000;
 export const PROJECT_CONFIG_PREWARM_DELAY_MS = 1_000;
 
 export interface DirectoryScopedConfig {

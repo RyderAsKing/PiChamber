@@ -65,7 +65,7 @@ export const shouldRefreshMermaidViewers = (container: Pick<HTMLElement, 'queryS
   container.querySelector(MERMAID_BLOCK_SELECTOR) !== null
 );
 
-export const formatMermaidViewBox = (box: MermaidViewBox): string => (
+const formatMermaidViewBox = (box: MermaidViewBox): string => (
   [box.x, box.y, box.width, box.height]
     .map((value) => {
       const rounded = Number(value.toFixed(VIEW_BOX_PRECISION));
@@ -74,7 +74,7 @@ export const formatMermaidViewBox = (box: MermaidViewBox): string => (
     .join(' ')
 );
 
-export const getMermaidSvgContentBox = (source: MermaidSvgBoundsSource): MermaidViewBox | null => {
+const getMermaidSvgContentBox = (source: MermaidSvgBoundsSource): MermaidViewBox | null => {
   const viewBoxParts = source.viewBox
     ?.trim()
     .split(/[\s,]+/)
@@ -109,7 +109,7 @@ const hashMermaidSignaturePart = (value: string): string => {
   return (hash >>> 0).toString(36);
 };
 
-export const getMermaidViewerSignature = (source: MermaidViewerSignatureSource): string => {
+const getMermaidViewerSignature = (source: MermaidViewerSignatureSource): string => {
   const renderMode = source.renderMode || 'unknown';
   const svgMarkup = source.svgMarkup ?? '';
   if (!svgMarkup) {
@@ -123,7 +123,7 @@ export const getMermaidViewerSignature = (source: MermaidViewerSignatureSource):
   ].join(':');
 };
 
-export const fitMermaidViewBox = (contentBox: MermaidViewBox, viewport: MermaidViewport): MermaidViewBox => {
+const fitMermaidViewBox = (contentBox: MermaidViewBox, viewport: MermaidViewport): MermaidViewBox => {
   if (!isPositiveFinite(viewport.width) || !isPositiveFinite(viewport.height)) {
     return contentBox;
   }
@@ -149,7 +149,7 @@ export const fitMermaidViewBox = (contentBox: MermaidViewBox, viewport: MermaidV
   };
 };
 
-export const panMermaidViewBox = ({
+const panMermaidViewBox = ({
   currentBox,
   viewport,
   delta,
@@ -175,13 +175,13 @@ export const panMermaidViewBox = ({
   };
 };
 
-export const hasMermaidPointerDragMoved = (start: MermaidPoint, current: MermaidPoint): boolean => {
+const hasMermaidPointerDragMoved = (start: MermaidPoint, current: MermaidPoint): boolean => {
   const deltaX = current.x - start.x;
   const deltaY = current.y - start.y;
   return (deltaX * deltaX) + (deltaY * deltaY) > (DRAG_CLICK_SUPPRESSION_THRESHOLD_PX * DRAG_CLICK_SUPPRESSION_THRESHOLD_PX);
 };
 
-export const zoomMermaidViewBoxAtPoint = ({
+const zoomMermaidViewBoxAtPoint = ({
   currentBox,
   contentBox,
   viewport,

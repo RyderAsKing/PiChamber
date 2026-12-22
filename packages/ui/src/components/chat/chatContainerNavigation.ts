@@ -24,7 +24,7 @@ export const composerLayerClassName = (overlayDims: boolean) => (overlayDims ? '
 export const composerBarClassName = (overlayDims = false) =>
   cn(composerLayerClassName(overlayDims), 'flex shrink-0 flex-col gap-2 bg-background');
 
-export const CHAT_NAVIGATION_IGNORED_TARGET_SELECTOR = [
+const CHAT_NAVIGATION_IGNORED_TARGET_SELECTOR = [
   'a[href]',
   'button',
   'input',

@@ -1,4 +1,4 @@
-import { isElectronShell } from '@/lib/desktop';
+import { isDesktopShell } from '@/lib/desktop';
 import { resolveDesktopHostIdentity, runtimeKeyForDesktopHost } from '@/lib/desktopCurrentHost';
 import {
   desktopHostProbe,
@@ -43,7 +43,7 @@ let candidateRefreshInFlight = false;
  * to it and the server does not know its own public hostnames.
  */
 const refreshDesktopHostCandidates = async (hostId: string): Promise<void> => {
-  if (!isElectronShell() || candidateRefreshInFlight) return;
+  if (!isDesktopShell() || candidateRefreshInFlight) return;
   const runtimeKey = `host:${hostId}`;
   // The candidates fetch rides the active runtime's transport — only meaningful
   // while this host IS the active runtime.
@@ -199,7 +199,7 @@ const applyHostTokenInPlace = (host: DesktopHost, runtimeKey: string): void => {
  * Safe to call unconditionally; it is a no-op outside the Electron shell.
  */
 export const restoreDesktopRelayRuntime = async (targetHostId?: string): Promise<void> => {
-  if (!isElectronShell()) return;
+  if (!isDesktopShell()) return;
   const config = await desktopHostsGet().catch(() => null);
   if (!config) return;
 

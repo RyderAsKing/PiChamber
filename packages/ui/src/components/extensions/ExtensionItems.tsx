@@ -42,7 +42,7 @@ const StatusWord: React.FC<{ status: NonNullable<ExtensionItem['status']> }> = (
 );
 
 /** The status word in its tone, after its mark. */
-export const ItemStatus: React.FC<{ status: NonNullable<ExtensionItem['status']> }> = ({ status }) => (
+const ItemStatus: React.FC<{ status: NonNullable<ExtensionItem['status']> }> = ({ status }) => (
     <span className={cn('inline-flex min-w-0 shrink-0 items-center gap-1.5 typography-micro font-medium', statusTone(status))}>
         <StatusMark status={status} />
         <StatusWord status={status} />
@@ -53,7 +53,7 @@ export const ItemStatus: React.FC<{ status: NonNullable<ExtensionItem['status']>
  * An item's tile: a provider's logo, or a named icon. A provider without a
  * logo shows its first letter; an icon this build does not have shows none.
  */
-export const ItemTile: React.FC<{ icon: ExtensionItemIcon; size?: 'lg' | 'sm' | 'xs' }> = ({ icon, size = 'sm' }) => {
+const ItemTile: React.FC<{ icon: ExtensionItemIcon; size?: 'lg' | 'sm' | 'xs' }> = ({ icon, size = 'sm' }) => {
     const providerId = 'provider' in icon ? icon.provider : '';
     const { src, hasLogo, onError } = useProviderLogo(providerId || null);
     const name = 'name' in icon ? icon.name : undefined;

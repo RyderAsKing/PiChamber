@@ -6,7 +6,7 @@ import {
   downloadDesktopUpdate,
   restartDesktopApp,
   isDesktopLocalOriginActive,
-  isElectronShell,
+  isDesktopShell,
 } from '@/lib/desktop';
 import { runtimeFetch } from '@/lib/runtime-fetch';
 import { subscribeRuntimeEndpointChanged } from '@/lib/runtime-switch';
@@ -119,7 +119,7 @@ async function checkForWebUpdates(
 
 function detectRuntimeType(): ClientRuntime {
   if (isCapacitorApp()) return 'mobile';
-  return isElectronShell() ? 'desktop' : 'web';
+  return isDesktopShell() ? 'desktop' : 'web';
 }
 
 type UpdateCheck = { info: UpdateInfo | null; serverInfo: UpdateInfo | null; nextCheckInSec?: number };

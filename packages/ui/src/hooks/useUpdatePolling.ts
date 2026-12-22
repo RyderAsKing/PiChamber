@@ -3,7 +3,7 @@ import React from 'react';
 import { usePiSessionSnapshot } from '@/sync/pi-session-context';
 import { useUpdateStore } from '@/stores/useUpdateStore';
 
-export function useUpdatePolling(enabled = true) {
+function useUpdatePolling(enabled = true) {
   const checkForUpdates = useUpdateStore((state) => state.checkForUpdates);
   const checkForUpdatesRef = React.useRef(checkForUpdates);
 

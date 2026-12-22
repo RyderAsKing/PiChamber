@@ -18,7 +18,7 @@ export interface FileDiffActionButtonProps {
   onClick: () => void;
 }
 
-export const FileDiffActionButton: React.FC<FileDiffActionButtonProps> = ({
+const FileDiffActionButton: React.FC<FileDiffActionButtonProps> = ({
   label,
   text,
   icon,

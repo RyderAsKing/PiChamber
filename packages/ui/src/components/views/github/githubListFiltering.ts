@@ -146,7 +146,7 @@ export const applyIssueStateView = <T extends IssueItem>(
   return items.filter((item) => item.state === state);
 };
 
-export const matchesPullInvolvement = (
+const matchesPullInvolvement = (
   item: PullItem,
   involvement: 'all' | 'mine' | 'review' | 'assigned',
   viewerLogin: string | null,
@@ -160,7 +160,7 @@ export const matchesPullInvolvement = (
   return loginsOf(item.assignees).includes(viewerLogin.toLowerCase());
 };
 
-export const matchesIssueInvolvement = (
+const matchesIssueInvolvement = (
   item: IssueItem,
   involvement: 'all' | 'mine' | 'assigned' | 'mentioned',
   viewerLogin: string | null,
@@ -196,7 +196,7 @@ const timestampOf = (value: string | null | undefined): number => {
   return Number.isFinite(parsed) ? parsed : 0;
 };
 
-export const sortListItems = <T extends { number: number; createdAt?: string | null; updatedAt?: string | null }>(
+const sortListItems = <T extends { number: number; createdAt?: string | null; updatedAt?: string | null }>(
   items: T[],
   sort: ListSort,
 ): T[] => {

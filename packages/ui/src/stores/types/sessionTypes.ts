@@ -26,8 +26,5 @@ export interface AttachedFile {
 export const hasPendingAttachmentUploads = (files: readonly AttachedFile[]): boolean =>
     files.some((file) => file.source === "local" && (file.uploadState?.status === "preparing" || file.uploadState?.status === "uploading"));
 
-export const hasFailedAttachmentUploads = (files: readonly AttachedFile[]): boolean =>
-    files.some((file) => file.source === "local" && file.uploadState?.status === "failed");
-
 export const areAttachmentsReadyToSend = (files: readonly AttachedFile[], now = Date.now()): boolean =>
     files.every((file) => file.source === "server" || (file.uploadState?.status === "ready" && file.uploadState.expiresAt > now));

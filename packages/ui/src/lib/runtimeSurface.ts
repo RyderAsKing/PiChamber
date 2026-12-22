@@ -27,7 +27,7 @@ const isTouchOrCoarsePointer = (): boolean => {
  * Priority: explicit stamp (set once at boot) → URL override → Capacitor
  * shell (always the mobile surface) → desktop shells → phone heuristic.
  */
-export const detectHostedSurface = (): HostedSurface => {
+const detectHostedSurface = (): HostedSurface => {
   if (typeof window === 'undefined') return 'desktop';
 
   const explicitSurface = window.__PICHAMBER_SURFACE__;

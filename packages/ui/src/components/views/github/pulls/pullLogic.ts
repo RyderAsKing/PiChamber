@@ -8,7 +8,6 @@ import type {
 } from '@/lib/api/types';
 import {
   gateCommentAccess,
-  isAuthorLogin,
   requiresPush,
   requiresPushOrAuthor,
   titleValidationError,
@@ -17,7 +16,6 @@ import {
 } from '../githubPermissions';
 
 export type { ActionGate, ViewerAccess };
-export { isAuthorLogin };
 
 /**
  * Pure list/detail helpers for the Pull requests surface.
