@@ -1,5 +1,4 @@
 import { isRecord } from '@/lib/isRecord';
-import { markStartupTrace, measureStartupTrace } from '@/lib/startupTrace';
 import type { ModelMetadata } from '@/types';
 import type { ProviderModel } from './selection';
 
@@ -57,25 +56,14 @@ const fetchModelsDevMetadata = async (): Promise<Map<string, ModelMetadata>> => 
   }
 };
 
-let inFlight: Promise<Map<string, ModelMetadata>> | null = null;
-// Metadata reads during render (`getModelMetadata`) trigger the load, so a
-// failed download (offline, CSP/CORS block, 8 s abort) must not restart on
-// every render. After a failure, further triggers wait out this cooldown;
-// an explicit cache invalidation clears it.
+let inFlight: Promise<void> | null = null;
+// Rendering a model asks for the metadata, so a failed download (offline,
+// blocked, timed out) must not restart on every render.
 const MODEL_METADATA_FAILURE_COOLDOWN_MS = 30_000;
 let lastFailureAt: number | null = null;
 
-// Idle-deferred trigger so the ~424 KB models.dev download starts after
-// first paint instead of competing with startup requests and main-thread
-// work inside `loadProviders`. Single scheduled trigger (deduped); the idle
-// callback itself calls `ensureModelMetadataLoaded`, which dedupes against
-// an in-flight or completed load, so an on-demand load before idle fires
-// means the later idle trigger does not refetch.
-//
-// Runtime intent: `requestIdleCallback` exists in Chromium (web, desktop
-// Electron) and Firefox, but not in Safari/WKWebView (hosted mobile,
-// Capacitor iOS) — those fall back to `setTimeout(…, 1500)`. The timeout
-// option on the idle path guarantees the load still fires on a busy tab.
+// The ~424 KB download waits for an idle moment, so it does not compete with
+// startup. Safari and WKWebView have no `requestIdleCallback` and use a timer.
 const IDLE_FALLBACK_MS = 1500;
 let cancelScheduled: (() => void) | null = null;
 
@@ -85,21 +73,10 @@ export const ensureModelMetadataLoaded = (
 ): void => {
   if (getMetadata().size > 0 || inFlight) return;
   if (lastFailureAt !== null && Date.now() - lastFailureAt < MODEL_METADATA_FAILURE_COOLDOWN_MS) return;
-  markStartupTrace('modelsMetadata:queued');
-  inFlight = measureStartupTrace('modelsMetadata', fetchModelsDevMetadata)
+  inFlight = fetchModelsDevMetadata()
     .then((metadata) => {
-      if (metadata.size > 0) {
-        lastFailureAt = null;
-        markStartupTrace('modelsMetadata:set', { entries: metadata.size });
-        setMetadata(metadata);
-      } else {
-        lastFailureAt = Date.now();
-      }
-      return metadata;
-    })
-    .catch(() => {
-      lastFailureAt = Date.now();
-      return new Map<string, ModelMetadata>();
+      lastFailureAt = metadata.size > 0 ? null : Date.now();
+      if (metadata.size > 0) setMetadata(metadata);
     })
     .finally(() => {
       inFlight = null;
@@ -116,10 +93,8 @@ export const scheduleModelMetadataLoad = (
   setMetadata: (metadata: Map<string, ModelMetadata>) => void,
 ): void => {
   if (getMetadata().size > 0 || inFlight || cancelScheduled) return;
-  markStartupTrace('modelsMetadata:scheduledIdle');
   const run = (): void => {
     cancelScheduled = null;
-    markStartupTrace('modelsMetadata:idleFired');
     ensureModelMetadataLoaded(getMetadata, setMetadata);
   };
   if (typeof requestIdleCallback === 'function') {

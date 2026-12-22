@@ -70,7 +70,7 @@ export const DefaultsSettings: React.FC = () => {
   }, [setSettingsDefaultModel, setSettingsDefaultThinking, setSettingsDefaultThinkingByModel]);
 
   React.useEffect(() => {
-    void loadProviders({ source: 'sessionsDefaults' });
+    void loadProviders();
   }, [loadProviders]);
 
   React.useEffect(() => {

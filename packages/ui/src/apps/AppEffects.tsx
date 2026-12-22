@@ -132,7 +132,7 @@ export const ConfigStoreBootstrap: React.FC = () => {
 
   React.useEffect(() => {
     if (!pi.directory || pi.connection !== 'ready' || !isConnected) return;
-    if (providersCount === 0) void loadProviders({ source: 'webApp:recovery' });
+    if (providersCount === 0) void loadProviders();
   }, [isConnected, loadProviders, pi.connection, pi.directory, providersCount]);
 
   return null;

@@ -29,7 +29,7 @@ export const ProjectIdentityFields: React.FC<ProjectIdentityFieldsProps> = ({ fo
   const loadProviders = useConfigStore((state) => state.loadProviders);
 
   React.useEffect(() => {
-    void loadProviders({ source: 'projectSettings' });
+    void loadProviders();
   }, [loadProviders]);
 
   if (!project) {

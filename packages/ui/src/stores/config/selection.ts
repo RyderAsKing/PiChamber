@@ -3,10 +3,6 @@ import { configurableThinkingLevels, parsePiThinkingLevel } from '@/lib/pi/think
 
 export const ADD_PROVIDER_SENTINEL = "__add_provider__";
 
-export const parseModelString = (modelString: string): { providerId: string; modelId: string } | null => {
-    return parseModelIdentifier(modelString);
-};
-
 export type ProviderModel = {
     id: string;
     name?: string;
@@ -25,29 +21,7 @@ export type ProviderWithModelList = {
     [key: string]: unknown;
 };
 
-export const resolveThinkingVariant = (model: ProviderModel | undefined, variant: string | undefined): string | undefined => {
-    const parsed = parsePiThinkingLevel(variant);
-    return parsed && configurableThinkingLevels(model).includes(parsed) ? parsed : undefined;
-};
-
-type ProviderModelSelection = { providerId: string; modelId: string; variant?: string } | null;
-
-export const sanitizePersistedSelectedProviderId = (providerId: string | undefined): string => (
-    providerId === ADD_PROVIDER_SENTINEL ? "" : (providerId ?? "")
-);
-
-const hasProviderModel = (
-    providers: ProviderWithModelList[],
-    providerId: string,
-    modelId: string
-): boolean => {
-    const provider = providers.find((item) => item.id === providerId);
-    if (!provider) {
-        return false;
-    }
-    return provider.models.some((model) => model.id === modelId);
-};
-
+/** The model to use: the current one while it is offered, else the default, else the first of a usable provider. */
 export const resolveProviderModelSelection = ({
     providers,
     currentProviderId,
@@ -57,48 +31,25 @@ export const resolveProviderModelSelection = ({
     settingsDefaultVariant,
 }: {
     providers: ProviderWithModelList[];
-    currentProviderId?: string;
-    currentModelId?: string;
+    currentProviderId: string;
+    currentModelId: string;
     currentVariant?: string;
     settingsDefaultModel?: string;
     settingsDefaultVariant?: string;
-}): ProviderModelSelection => {
-    const resolveVariant = (providerId: string, modelId: string, variant?: string): string | undefined => {
-        if (!variant) {
-            return undefined;
-        }
-
-        const model = providers
-            .find((provider) => provider.id === providerId)
-            ?.models.find((entry) => entry.id === modelId);
-
-        return resolveThinkingVariant(model, variant);
-    };
-
-    if (currentProviderId && currentModelId && hasProviderModel(providers, currentProviderId, currentModelId)) {
-        return {
-            providerId: currentProviderId,
-            modelId: currentModelId,
-            variant: resolveVariant(currentProviderId, currentModelId, currentVariant),
-        };
+}): { providerId: string; modelId: string; variant?: string } | null => {
+    const wanted = [
+        { providerId: currentProviderId, modelId: currentModelId, level: currentVariant },
+        { ...parseModelIdentifier(settingsDefaultModel), level: settingsDefaultVariant },
+    ];
+    for (const { providerId, modelId, level } of wanted) {
+        const model = providers.find((provider) => provider.id === providerId)?.models.find((entry) => entry.id === modelId);
+        if (!model || !providerId) continue;
+        const variant = parsePiThinkingLevel(level);
+        const isOffered = variant && configurableThinkingLevels(model).includes(variant);
+        return { providerId, modelId: model.id, variant: isOffered ? variant : undefined };
     }
 
-    if (settingsDefaultModel) {
-        const parsed = parseModelString(settingsDefaultModel);
-        if (parsed && hasProviderModel(providers, parsed.providerId, parsed.modelId)) {
-            return {
-                providerId: parsed.providerId,
-                modelId: parsed.modelId,
-                variant: resolveVariant(parsed.providerId, parsed.modelId, settingsDefaultVariant),
-            };
-        }
-    }
-
-    const firstProvider = providers.find((p) => p.authenticated && p.models.length > 0) || providers.find((p) => p.models.length > 0) || providers[0];
-    const firstModel = firstProvider?.models[0];
-    if (firstProvider && firstModel) {
-        return { providerId: firstProvider.id, modelId: firstModel.id };
-    }
-
-    return null;
+    const usable = providers.filter((provider) => provider.models.length > 0);
+    const first = usable.find((provider) => provider.authenticated) ?? usable[0];
+    return first ? { providerId: first.id, modelId: first.models[0].id } : null;
 };

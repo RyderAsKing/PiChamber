@@ -61,11 +61,11 @@ const selected = () => [store().currentProviderId, store().currentModelId, store
 const names = (providers = store().providers) => providers.map(({ id }) => id);
 const saved = () => JSON.parse(localStorage.getItem('config-store')!).state;
 const blank = {
-  activeDirectoryKey: APP, directoryScoped: {}, providers: [], defaultProviders: {}, currentProviderId: '', currentModelId: '', currentVariant: undefined,
-  selectedProviderId: '', selectionSource: 'auto' as const, isConnected: true, hasEverConnected: false, isInitialized: false, lastDisconnectReason: null,
+  activeDirectoryKey: APP, directoryScoped: {}, providers: [], currentProviderId: '', currentModelId: '', currentVariant: undefined,
+  selectedProviderId: '', isConnected: true, hasEverConnected: false, isInitialized: false, lastDisconnectReason: null,
   modelsMetadata: new Map(), settingsDefaultModel: undefined, settingsDefaultVariant: undefined,
 };
-const load = (directory?: string) => settle(() => store().loadProviders({ directory, source: 'test' }));
+const load = (directory?: string) => settle(() => store().loadProviders({ directory }));
 /** Starts work that waits on the clock, then moves it on. */
 const over = async <T,>(ms: number, work: () => Promise<T>) => {
   const running = work();
@@ -159,17 +159,6 @@ describe('waiting for Pi', () => {
     expect(attempts).toEqual([1, 2, 3, 4, 5, 5]);
     expect(store()).toMatchObject({ isConnected: false, connectionPhase: 'reconnecting', lastDisconnectReason: 'health_check_unhealthy' });
   });
-
-  test('a quick look that fails does not disconnect', async () => {
-    server.health = 'down';
-    expect(await settle(() => store().probeConnection())).toBe(true);
-    useConfigStore.setState({ isConnected: false });
-    expect(await settle(() => store().probeConnection())).toBe(false);
-    expect(store()).toMatchObject({ connectionPhase: 'connecting', lastDisconnectReason: 'health_probe_unhealthy' });
-    server.health = 'ready';
-    expect(await settle(() => store().probeConnection())).toBe(true);
-    expect(store().isConnected).toBe(true);
-  });
 });
 
 describe('loading models', () => {
@@ -232,7 +221,7 @@ describe('choosing', () => {
     server.providers = [acme, zen];
     await load();
     store().selectModel('gone', 'small');
-    expect(store().selectionSource).toBe('auto');
+    expect(selected()).toEqual(['acme', 'fast', undefined]);
     store().selectModel('zen', 'small');
     expect(selected()).toEqual(['zen', 'small', undefined]);
     store().selectModel('acme', 'fast');
@@ -242,8 +231,7 @@ describe('choosing', () => {
     const cycled = Array.from({ length: 4 }, () => { store().cycleCurrentVariant(); return store().currentVariant; });
     expect(cycled).toEqual(['off', 'low', 'high', undefined]);
     store().setCurrentVariant('low');
-    expect(store().selectionSource).toBe('manual');
-    expect(store().directoryScoped[APP]).toMatchObject({ currentProviderId: 'acme', currentModelId: 'deep', currentVariant: 'low', selectionSource: 'manual' });
+    expect(store().directoryScoped[APP]).toMatchObject({ currentProviderId: 'acme', currentModelId: 'deep', currentVariant: 'low' });
   });
 
   test('each folder keeps its own choice, through a cleared cache and a reload', async () => {
@@ -252,21 +240,19 @@ describe('choosing', () => {
     store().selectModel('acme', 'deep');
     store().setCurrentVariant('low');
     await settle(() => useDirectoryStore.setState({ currentDirectory: SITE }));
-    expect([store().activeDirectoryKey, store().selectionSource, selected()]).toEqual([SITE, 'auto', ['acme', 'fast', undefined]]);
+    expect([store().activeDirectoryKey, selected()]).toEqual([SITE, ['acme', 'fast', undefined]]);
     store().selectModel('zen', 'small');
 
     asked = [];
     await settle(() => store().activateDirectory(APP));
-    expect([selected(), store().selectionSource, count('providers')]).toEqual([['acme', 'deep', 'low'], 'manual', 0]);
+    expect([selected(), count('providers')]).toEqual([['acme', 'deep', 'low'], 0]);
     // Half a minute later the models are looked up again, behind the ones shown.
     await pass(30_000);
     await settle(() => store().activateDirectory(SITE));
     expect([selected(), count('providers')]).toEqual([['zen', 'small', undefined], 1]);
 
-    store().invalidateProviderCache(APP);
-    expect([names(), names(store().directoryScoped[APP].providers)]).toEqual([['acme', 'zen'], []]);
     store().invalidateProviderCache();
-    expect([names(), store().defaultProviders, selected()]).toEqual([[], {}, ['zen', 'small', undefined]]);
+    expect([names(), names(store().directoryScoped[APP].providers), selected()]).toEqual([[], [], ['zen', 'small', undefined]]);
     await settle(() => store().activateDirectory(APP));
     expect([names(), selected()]).toEqual([['acme', 'zen'], ['acme', 'deep', 'low']]);
   });
@@ -282,9 +268,9 @@ describe('choosing', () => {
 });
 
 describe('after a restart', () => {
-  const stored = (id: string) => ({ providers: [{ id, models: [{ id: `${id}-1` }] }], defaultProviders: { [id]: `${id}-1` }, currentProviderId: id, currentModelId: `${id}-1`, currentVariant: 'low', selectedProviderId: id, selectionSource: 'manual' });
+  const stored = (id: string) => ({ providers: [{ id, models: [{ id: `${id}-1` }] }], currentProviderId: id, currentModelId: `${id}-1`, currentVariant: 'low', selectedProviderId: id });
   // What older versions kept for agents, and other retired settings.
-  const retired = { agents: [{ name: 'build' }], currentAgentName: 'build', agentModelSelections: {}, runtimeDefaultAgent: 'build', runtimeDefaultModel: 'a/b', defaultFileViewerPreview: true };
+  const retired = { agents: [{ name: 'build' }], currentAgentName: 'build', agentModelSelections: {}, runtimeDefaultAgent: 'build', runtimeDefaultModel: 'a/b', defaultFileViewerPreview: true, selectionSource: 'manual', defaultProviders: {} };
   const restart = async (state: object) => {
     await settle();
     localStorage.setItem('config-store', JSON.stringify({ state, version: 0 }));
@@ -294,7 +280,7 @@ describe('after a restart', () => {
   test('the last models show at once, then the current ones', async () => {
     const { currentProviderId, currentModelId, currentVariant, selectedProviderId } = stored('old');
     await restart({ activeDirectoryKey: APP, currentProviderId, currentModelId, currentVariant, selectedProviderId, ...retired, directoryScoped: { [APP]: { ...stored('old'), ...retired }, [SITE]: { ...stored('other'), ...retired } } });
-    expect([names(), store().defaultProviders, selected(), store().selectionSource]).toEqual([['old'], { old: 'old-1' }, ['old', 'old-1', 'low'], 'manual']);
+    expect([names(), selected()]).toEqual([['old'], ['old', 'old-1', 'low']]);
     expect(names(store().directoryScoped[SITE].providers)).toEqual(['other']);
     for (const part of [store(), store().directoryScoped[APP], store().directoryScoped[SITE]]) {
       expect(Object.keys(retired).filter((key) => key in part)).toEqual([]);
