@@ -35,6 +35,8 @@ export interface SettingsRuntimeContext {
   isMobile: boolean;
   /** Native Capacitor shell (iOS/Android app); absent/false elsewhere. */
   isCapacitor?: boolean;
+  /** Opened as an installed web app, not in a browser tab. */
+  isInstalled?: boolean;
 }
 
 export interface SettingsPageMeta {

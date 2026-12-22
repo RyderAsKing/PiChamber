@@ -104,7 +104,7 @@ const SETTINGS_SEARCH_ITEMS: readonly SettingsSearchItem[] = [
     title: "Install app name",
     description: "Used by PWA installation process.",
     keywords: ['pwa', 'installed app'],
-    isAvailable: (ctx) => ctx.isWeb && !ctx.isDesktop,
+    isAvailable: (ctx) => ctx.isWeb && !ctx.isDesktop && !ctx.isInstalled,
   },
   {
     id: 'appearance.pwa-orientation',

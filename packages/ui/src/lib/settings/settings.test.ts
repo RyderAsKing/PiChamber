@@ -1,3 +1,4 @@
+import '@/test-kit/page';
 import { describe, expect, test } from 'bun:test';
 import { SETTINGS_PAGE_METADATA, getSettingsNavIcon, resolveSettingsSlug } from './metadata';
 import { buildSettingsSearchResults } from './search';
@@ -9,6 +10,7 @@ const on = (flags: Partial<Parameters<typeof buildSettingsSearchResults>[0]['run
 });
 const places = {
   browser: on({ isWeb: true }),
+  'installed web app': on({ isWeb: true, isInstalled: true }),
   'phone browser': on({ isWeb: true, isMobile: true }),
   'phone app': on({ isMobile: true, isCapacitor: true }),
   'desktop app': on({ isDesktop: true, isDesktopLocalOrigin: true, isMac: true }),
@@ -25,7 +27,7 @@ test('every page people can open has its place in the list and its own icon', ()
 });
 
 test.each<[string, Place[]]>([
-  ['remote-access', ['browser', 'desktop app', 'desktop app on another server']],
+  ['remote-access', ['browser', 'installed web app', 'desktop app', 'desktop app on another server']],
   ['servers', ['phone app', 'desktop app', 'desktop app on another server']],
   ['appearance', everywhere],
   ['tunnel', []],
@@ -37,6 +39,14 @@ test.each<[string, Place[]]>([
 test('the phone app is told apart from a phone browser', () => {
   expect(buildRuntimeContext(false, true, true)).toMatchObject({ isMobile: true, isCapacitor: true });
   expect(buildRuntimeContext(false, true)).toMatchObject({ isMobile: true, isCapacitor: false });
+});
+
+test('an installed web app is told apart from a browser tab', () => {
+  const { matchMedia } = window;
+  expect(buildRuntimeContext(false, false).isInstalled).toBe(false);
+  window.matchMedia = ((query: string) => ({ matches: query === '(display-mode: standalone)' })) as never;
+  expect(buildRuntimeContext(false, false).isInstalled).toBe(true);
+  window.matchMedia = matchMedia;
 });
 
 test.each([
@@ -66,7 +76,7 @@ describe('search', () => {
 
   test.each<[string, string, Place[]]>([
     ['update channel', 'about.desktop-update-channel', ['desktop app', 'desktop app on another server']],
-    ['update channel', 'about.server-update-channel', ['browser', 'phone browser', 'phone app', 'desktop app on another server']],
+    ['update channel', 'about.server-update-channel', ['browser', 'installed web app', 'phone browser', 'phone app', 'desktop app on another server']],
     ['update channel', 'about.app-update-channel', ['phone app']],
     ['import link', 'servers.direct-hosts', ['phone app', 'desktop app', 'desktop app on another server']],
     ['desktop ui password', 'sessions.desktop-ui-password', ['desktop app']],
