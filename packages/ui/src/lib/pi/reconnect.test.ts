@@ -69,7 +69,6 @@ describe('reconnecting a session', () => {
     });
     const { result } = await reconnect();
     expect(result).toMatchObject({ runStartedAt: 1_000, serverNow: 2_000 });
-    expect(result.snapshotState.bySession.get('s1')).toMatchObject({ isStreaming: true, lifecycle: 'busy' });
     const session = result.reducerState.bySession.get('s1')!;
     expect(session.lifecycle).toBe('busy');
     expect([...session.streamingMessages]).toEqual(['m1']);

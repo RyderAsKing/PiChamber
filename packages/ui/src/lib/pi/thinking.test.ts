@@ -2,13 +2,9 @@ import { describe, expect, test } from 'bun:test';
 
 import {
   catalogThinkingLevels,
-  clampThinkingLevel,
   configurableThinkingLevels,
   cycleThinkingLevel,
-  getSupportedThinkingLevels,
-  modelHasConfigurableThinking,
   nearestDiscreteIndex,
-  parsePiThinkingLevel,
   resolveComposerThinkingForModel,
   resolveCreateThinking,
   resolveExistingSessionComposerSelection,
@@ -16,146 +12,68 @@ import {
 } from './thinking';
 
 describe('thinking levels', () => {
-  test('parses the full Pi vocabulary', () => {
-    expect(parsePiThinkingLevel('high')).toBe('high');
-    expect(parsePiThinkingLevel('minimal')).toBe('minimal');
-    expect(parsePiThinkingLevel('max')).toBe('max');
-    expect(parsePiThinkingLevel('bogus')).toBeNull();
+  test.each([
+    [{ thinkingLevels: ['high', 'bad', 'low'] }, ['low', 'high'], ['low', 'high']],
+    [{ thinkingLevels: ['off'] }, ['off'], []],
+    [{ thinkingLevels: ['bad'] }, ['off'], []],
+    [{ reasoning: true }, ['off', 'minimal', 'low', 'medium', 'high'], ['off', 'minimal', 'low', 'medium', 'high']],
+    [{ supportsThinking: true, thinkingLevels: [] }, ['off', 'minimal', 'low', 'medium', 'high'], ['off', 'minimal', 'low', 'medium', 'high']],
+    [null, ['off'], []],
+  ])('the model %j has %j and offers %j', (model, levels, offered) => {
+    expect(catalogThinkingLevels(model)).toEqual(levels as never);
+    expect(configurableThinkingLevels(model)).toEqual(offered as never);
   });
 
-  test('projects Pi thinkingLevelMap the same way the daemon does', () => {
-    expect(getSupportedThinkingLevels({ reasoning: false })).toEqual(['off']);
-    expect(getSupportedThinkingLevels({ reasoning: true })).toEqual(['off', 'minimal', 'low', 'medium', 'high']);
-    expect(getSupportedThinkingLevels({
-      reasoning: true,
-      thinkingLevelMap: { low: 1, high: null, xhigh: 2 },
-    })).toEqual(['off', 'minimal', 'low', 'medium', 'xhigh']);
-  });
-
-  test('clamps a missing level up, then down', () => {
-    expect(clampThinkingLevel(['off', 'minimal', 'low', 'medium'], 'high')).toBe('medium');
-    expect(clampThinkingLevel(['off', 'high', 'xhigh'], 'low')).toBe('high');
-  });
-
-  test('hides thinking when the catalog only offers off', () => {
-    expect(modelHasConfigurableThinking(['off'])).toBe(false);
-    expect(configurableThinkingLevels({ thinkingLevels: ['off'] })).toEqual([]);
-    expect(catalogThinkingLevels({ thinkingLevels: ['off'] })).toEqual(['off']);
-    expect(catalogThinkingLevels({ thinkingLevels: ['low', 'bad', 'high'] })).toEqual(['low', 'high']);
-    expect(configurableThinkingLevels({ thinkingLevels: ['off', 'low', 'high'] })).toEqual(['off', 'low', 'high']);
-  });
-
-  test('cycles Default through thinking levels and wraps', () => {
-    const levels = ['off', 'low', 'high'];
-    expect(cycleThinkingLevel(levels, undefined, 1)).toBe('off');
-    expect(cycleThinkingLevel(levels, 'off', 1)).toBe('low');
-    expect(cycleThinkingLevel(levels, 'high', 1)).toBe(undefined);
-    expect(cycleThinkingLevel(levels, 'high', -1)).toBe('low');
-    expect(cycleThinkingLevel(levels, undefined, -1)).toBe('high');
-    expect(cycleThinkingLevel(['off'], undefined, 1)).toBe(undefined);
-    expect(cycleThinkingLevel(levels, 'xhigh', 1)).toBe('off');
-  });
-
-  test('labels thinking levels and snaps slider ticks', () => {
-    expect(thinkingLevelLabel(undefined)).toBe('Default');
-    expect(thinkingLevelLabel('xhigh')).toBe('Extra high');
-    expect(nearestDiscreteIndex(0, 4)).toBe(0);
-    expect(nearestDiscreteIndex(1, 4)).toBe(3);
-    expect(nearestDiscreteIndex(0.5, 3)).toBe(1);
-  });
-
-  test('resolves new-session thinking from the per-model map before leftover global', () => {
-    expect(resolveCreateThinking({
-      model: { providerId: 'anthropic', modelId: 'opus' },
-      defaultThinkingByModel: { 'anthropic/opus': 'high' },
-      defaultThinking: 'low',
-    })).toBe('high');
-    expect(resolveCreateThinking({
-      defaultThinking: 'medium',
-    })).toBe('medium');
-    expect(resolveCreateThinking({
-      thinking: 'minimal',
-      defaultThinking: 'high',
-    })).toBe('minimal');
-  });
-
-  test('applies a model default and does not carry xhigh onto a medium-only model', () => {
-    expect(resolveComposerThinkingForModel({
-      providerId: 'p',
-      modelId: 'm',
-      thinkingLevels: ['off', 'low', 'medium'],
-      previousThinking: 'xhigh',
-    })).toBe('medium');
-    expect(resolveComposerThinkingForModel({
-      providerId: 'p',
-      modelId: 'm',
-      thinkingLevels: ['off', 'low', 'medium', 'high'],
-      defaultThinkingByModel: { 'p/m': 'high' },
-      previousThinking: 'low',
-    })).toBe('high');
-    expect(resolveComposerThinkingForModel({
-      providerId: 'p',
-      modelId: 'plain',
-      thinkingLevels: ['off'],
-      previousThinking: 'high',
-    })).toBe(undefined);
-  });
-
-  test('keeps the live session model and thinking over the last assistant turn', () => {
-    // A revert, a failed turn, or a switch not yet prompted on: the transcript
-    // names a model the session has left.
-    expect(resolveExistingSessionComposerSelection({
-      model: { providerId: 'openai', modelId: 'gpt-5' },
-      thinking: 'low',
-      messages: [
-        { role: 'user', createdAt: 1 },
-        {
-          role: 'assistant',
-          createdAt: 2,
-          model: { providerId: 'anthropic', modelId: 'sonnet' },
-          thinkingLevel: 'max',
-        },
-      ],
-    })).toEqual({
-      model: { providerId: 'openai', modelId: 'gpt-5' },
-      thinking: 'low',
+  test.each([
+    [['off', 'low', 'high'], [undefined, 'off', 'low', 'high']],
+    [['off'], [undefined]],
+  ])('cycling %j goes round Default and each level, both ways', (levels, order) => {
+    order.forEach((level, index) => {
+      const next = order[(index + 1) % order.length];
+      expect(cycleThinkingLevel(levels, level, 1)).toBe(next as never);
+      expect(cycleThinkingLevel(levels, next, -1)).toBe(level as never);
     });
+    // A level this model lacks counts as Default.
+    expect(cycleThinkingLevel(levels, 'xhigh', 1)).toBe(order[1 % order.length] as never);
   });
 
-  test('fills missing live fields from the latest assistant turn', () => {
-    expect(resolveExistingSessionComposerSelection({
-      messages: [
-        { role: 'user', createdAt: 1 },
-        {
-          role: 'assistant',
-          createdAt: 2,
-          model: { providerId: 'anthropic', modelId: 'opus' },
-          thinkingLevel: 'high',
-        },
-        {
-          role: 'assistant',
-          createdAt: 3,
-          model: { providerId: 'anthropic', modelId: 'sonnet' },
-          thinkingLevel: 'max',
-        },
-      ],
-    })).toEqual({
-      model: { providerId: 'anthropic', modelId: 'sonnet' },
-      thinking: 'max',
-    });
+  test('names and slider ticks', () => {
+    expect([undefined, 'xhigh', 'odd'].map(thinkingLevelLabel)).toEqual(['Default', 'Extra high', 'Odd']);
+    expect([[0, 4], [1, 4], [0.5, 3], [2, 4], [-1, 4], [NaN, 4], [1, 1]].map(([ratio, count]) => nearestDiscreteIndex(ratio, count))).toEqual([0, 3, 1, 3, 0, 0, 0]);
   });
 
-  test('uses live session fields when the transcript has no assistant model', () => {
-    expect(resolveExistingSessionComposerSelection({
-      model: { providerId: 'openai', modelId: 'gpt-5' },
-      thinking: 'medium',
-      messages: [{ role: 'user', createdAt: 1 }],
-    })).toEqual({
-      model: { providerId: 'openai', modelId: 'gpt-5' },
-      thinking: 'medium',
-    });
-    expect(resolveExistingSessionComposerSelection({
-      messages: [{ role: 'assistant', createdAt: 1, thinkingLevel: 'bogus' }],
-    })).toEqual({});
+  test.each([
+    [{ thinking: 'minimal' as const, defaultThinking: 'high' }, 'minimal'],
+    [{ model: { providerId: 'p', modelId: 'm' }, defaultThinkingByModel: { 'p/m': 'high' }, defaultThinking: 'low' }, 'high'],
+    [{ model: { providerId: 'p', modelId: 'other' }, defaultThinkingByModel: { 'p/m': 'high' }, defaultThinking: 'low' }, 'low'],
+    [{ defaultThinking: 'bogus' }, undefined],
+  ])('a new session with %j starts at %s', (options, level) => {
+    expect(resolveCreateThinking(options)).toBe(level as never);
+  });
+
+  test.each([
+    // A level the model lacks moves up first, then down.
+    [{ thinkingLevels: ['off', 'low', 'medium'], previousThinking: 'xhigh' }, 'medium'],
+    [{ thinkingLevels: ['off', 'high', 'xhigh'], previousThinking: 'low' }, 'high'],
+    [{ thinkingLevels: ['off', 'low', 'high'], defaultThinkingByModel: { 'p/m': 'high' }, previousThinking: 'low' }, 'high'],
+    [{ thinkingLevels: ['off', 'low', 'high'], defaultThinking: 'high', previousThinking: 'low' }, 'low'],
+    [{ thinkingLevels: ['off', 'low', 'high'], defaultThinking: 'high' }, 'high'],
+    [{ thinkingLevels: ['off', 'low', 'high'] }, undefined],
+    [{ thinkingLevels: ['off'], previousThinking: 'high' }, undefined],
+  ])('picking a model with %j selects %s', (options, level) => {
+    expect(resolveComposerThinkingForModel({ providerId: 'p', modelId: 'm', ...options })).toBe(level as never);
+  });
+
+  const opus = { providerId: 'anthropic', modelId: 'opus' };
+  const sonnet = { providerId: 'anthropic', modelId: 'sonnet' };
+  const reply = (createdAt: number, model?: typeof opus, thinkingLevel?: string) => ({ role: 'assistant', createdAt, model, thinkingLevel });
+  test.each([
+    // A revert, a failed turn or a switch not prompted on yet: the last reply names a model the session has left.
+    ['its live selection', { model: opus, thinking: 'low', messages: [reply(2, sonnet, 'max')] }, { model: opus, thinking: 'low' }],
+    ['its newest reply when nothing is live', { messages: [{ role: 'user', createdAt: 1 }, reply(3, sonnet, 'max'), reply(2, opus, 'high'), reply(4)] }, { model: sonnet, thinking: 'max' }],
+    ['the reply only for what is missing', { model: opus, messages: [reply(2, sonnet, 'max')] }, { model: opus, thinking: 'max' }],
+    ['nothing it cannot read', { model: { providerId: ' ', modelId: 'x' }, messages: [reply(1, undefined, 'bogus')] }, {}],
+  ])('an open session shows %s', (_name, session, selection) => {
+    expect(resolveExistingSessionComposerSelection(session)).toEqual(selection as never);
   });
 });

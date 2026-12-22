@@ -22,32 +22,8 @@ export const parsePiThinkingLevel = (value: unknown): PiThinkingLevel | null => 
   isPiThinkingLevel(value) ? value : null
 );
 
-type ThinkingMapModel = {
-  thinkingLevelMap?: Record<string, unknown> | null;
-  reasoning?: unknown;
-};
-
-/**
- * Mirror of Pi `getSupportedThinkingLevels`.
- * `reasoning: false` → `['off']`. A `null` map entry hides that level.
- * `xhigh`/`max` are opt-in (must be present and non-null in the map).
- */
-export const getSupportedThinkingLevels = (model: ThinkingMapModel | null | undefined): PiThinkingLevel[] => {
-  if (!model || model.reasoning !== true) return ['off'];
-  const map = model.thinkingLevelMap && typeof model.thinkingLevelMap === 'object'
-    ? model.thinkingLevelMap
-    : undefined;
-  const supported = PI_THINKING_LEVELS.filter((level) => {
-    const mapped = map?.[level];
-    if (mapped === null) return false;
-    if (level === 'xhigh' || level === 'max') return mapped !== undefined;
-    return true;
-  });
-  return supported.length > 0 ? supported : ['off'];
-};
-
 /** If `requested` is missing, walk up the ordered list, then down. */
-export const clampThinkingLevel = (supported: readonly string[], requested?: string): PiThinkingLevel => {
+const clampThinkingLevel = (supported: readonly string[], requested?: string): PiThinkingLevel => {
   const available = supported.filter(isPiThinkingLevel);
   const levels: PiThinkingLevel[] = available.length > 0 ? available : ['off'];
   if (requested && levels.includes(requested as PiThinkingLevel)) return requested as PiThinkingLevel;

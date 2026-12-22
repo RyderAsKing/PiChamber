@@ -8,7 +8,7 @@ import { isLoopbackBrowserUrl } from '@/components/layout/context-panel/browserR
  */
 
 /** A request older than this (server clock) is not shown at all; it was missed. */
-export const OPEN_REQUEST_NOTICE_MS = 10 * 60_000;
+const OPEN_REQUEST_NOTICE_MS = 10 * 60_000;
 
 interface OpenRequestInput {
   url: string;

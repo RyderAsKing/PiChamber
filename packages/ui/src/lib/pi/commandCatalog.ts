@@ -91,13 +91,6 @@ export const toCatalogCommands = (commands: readonly PiCommand[]): CatalogComman
   });
 };
 
-/** Lowercased executable invocations for tokenizer membership checks. */
-export const catalogInvocationSet = (commands: readonly Pick<CatalogCommand, "invocationName">[]): Set<string> => {
-  const set = new Set<string>();
-  for (const command of commands) set.add(command.invocationName.toLowerCase());
-  return set;
-};
-
 export interface CommandCatalogCacheEntry {
   commands: CatalogCommand[];
   /** `Date.now()` when the last authoritative fetch for this scope succeeded. */

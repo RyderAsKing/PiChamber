@@ -85,16 +85,6 @@ export interface PiBootstrapError {
   status?: number;
 }
 
-interface PiBootstrapDependencies {
-  fetchHealth: typeof fetchPiRuntimeHealth;
-  createStream: typeof createPiEventStream;
-}
-
-const defaultDependencies: PiBootstrapDependencies = {
-  fetchHealth: fetchPiRuntimeHealth,
-  createStream: createPiEventStream,
-};
-
 export interface PiBootstrapOptions {
   directory: string;
   scope?: PiClientScope;
@@ -154,7 +144,6 @@ const toError = (error: unknown): PiBootstrapError => {
  */
 export const bootstrapPiDirectory = async (
   options: PiBootstrapOptions,
-  dependencies: PiBootstrapDependencies = defaultDependencies,
 ): Promise<PiBootstrapResult> => {
   const result: PiBootstrapResult = {
     phase: 'idle',
@@ -169,7 +158,7 @@ export const bootstrapPiDirectory = async (
 
   // 1. Probe runtime health.
   result.phase = 'runtime-probe';
-  const health = options.initialHealth ?? await task(() => dependencies.fetchHealth(options.signal, options.runtimeKey));
+  const health = options.initialHealth ?? await task(() => fetchPiRuntimeHealth(options.signal, options.runtimeKey));
   if (health.state === 'ready') {
     // Fail-visible compatibility gate: a runtime without the restart-safe
     // stream epoch cannot keep cursors meaningful across a daemon restart.
@@ -303,7 +292,7 @@ export const bootstrapPiDirectory = async (
     const streamFromSequence = options.selectedSessionId
       ? result.lastSequence.get(options.selectedSessionId)
       : options.fromSequence;
-    const handle = dependencies.createStream(
+    const handle = createPiEventStream(
       {
         onEvent: options.onEvent,
         onDisconnect: (reason) => options.onStreamDisconnect?.(reason),
@@ -332,7 +321,3 @@ export const bootstrapPiDirectory = async (
   result.phase = runtimeProbeFailed ? 'failed' : 'ready';
   return result;
 };
-
-/**
- * The currently-known bootstrap phase names. Useful for diagnostics.
- */

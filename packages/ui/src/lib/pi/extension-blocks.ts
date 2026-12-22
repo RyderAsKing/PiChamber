@@ -25,7 +25,7 @@ import {
   type ExtensionUiTone,
 } from './extension-ui';
 
-export const MAX_EXTENSION_BLOCKS = 200;
+const MAX_EXTENSION_BLOCKS = 200;
 const MAX_EXTENSION_BLOCK_DEPTH = 4;
 const MAX_EXTENSION_ITEMS = 200;
 /** Items in one body, counted through sections and details (the daemon refuses more). */

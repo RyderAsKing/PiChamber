@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, test } from 'bun:test';
 
+import { piMessageToRecord } from '@/lib/chat/pi-to-renderable';
 import { mergeHydratedSession } from '@/sync/pi-session-store-helpers';
 import { hasSameTranscriptInputs, shouldReuseUserHistory } from '@/sync/suspend-live-tail-records';
 
@@ -160,6 +161,24 @@ describe('extension state', () => {
     const read = new SessionFeed({ messages: rows.map(({ id, ...fields }) => stored(id, 'extension', fields)) });
     for (const feed of [live, read]) {
       expect(feed.shown).toMatchObject(rows.map((row) => ({ ...row, role: 'extension' })));
+    }
+  });
+
+  // The daemon draws a message with the extension's own renderer. A drawing
+  // that is not lines of text is dropped, and the message shows its text.
+  test.each([
+    [{ message: ['done', '  3 files'], messageExpanded: ['done', 'a.ts'] }, { message: ['done', '  3 files'], messageExpanded: ['done', 'a.ts'] }],
+    ...['text', [], [null]].map((messageExpanded) => [{ message: ['done'], messageExpanded }, { message: ['done'] }] as [unknown, unknown]),
+    ...[undefined, 'text', 42, { message: 'text' }, { message: [] }, { message: [42] }].map((render) => [render, undefined] as [unknown, unknown]),
+  ])('a message drawn as %j shows %j, live and when read back', (render: unknown, shown: unknown) => {
+    const fields = { customType: 'my-ext', text: 'note', createdAt: 1, ...(render ? { render } : {}) };
+    const live = new SessionFeed();
+    live.send('extension.message', { id: 'm1', ...fields } as never);
+    const read = new SessionFeed({ messages: [stored('m1', 'extension', fields)] });
+    for (const feed of [live, read]) {
+      const { info } = piMessageToRecord(feed.shown[0], 's1');
+      expect((info as { render?: unknown }).render).toEqual(shown);
+      expect('render' in info).toBe(shown !== undefined);
     }
   });
 });

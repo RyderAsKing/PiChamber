@@ -1,42 +1,18 @@
-import { describe, expect, test } from 'bun:test';
+import { expect, test } from 'bun:test';
 
-import { COW_MAP_MAX_DEPTH, CowMap } from './cow-map';
+import { CowMap } from './cow-map';
 
-describe('CowMap', () => {
-  test('forked snapshots keep historical values and isolate writes', () => {
-    const root = CowMap.empty<string>();
-    root.set('a', 'one');
-    root.set('b', 'two');
-    const next = root.fork();
-    next.set('a', 'one-new');
-
-    expect(root.get('a')).toBe('one');
-    expect(root.get('b')).toBe('two');
-    expect(next.get('a')).toBe('one-new');
-    expect(next.get('b')).toBe('two');
-    expect(next.has('b')).toBe(true);
-  });
-
-  test('fork does not copy historical entries', () => {
-    const root = CowMap.empty<object>();
-    const historical = { n: 1 };
-    root.set('old', historical);
-    const next = root.fork();
-    next.set('live', { n: 2 });
-    expect(next.get('old')).toBe(historical);
-    expect(next.size).toBe(2);
-    expect(root.size).toBe(1);
-  });
-
-  test('flattens after the depth cap so lookups stay bounded', () => {
-    let map = CowMap.empty<number>();
-    map.set('keep', 1);
-    for (let index = 0; index <= COW_MAP_MAX_DEPTH + 2; index += 1) {
-      map = map.fork();
-      map.set('live', index);
-    }
-    expect(map.depth <= COW_MAP_MAX_DEPTH).toBe(true);
-    expect(map.get('keep')).toBe(1);
-    expect(map.get('live')).toBe(COW_MAP_MAX_DEPTH + 2);
-  });
+test('a fork sees what was there, keeps its own writes, and never gets slow to read', () => {
+  let map = CowMap.from([['kept', 0], ['live', -1]]);
+  const forks = [map];
+  for (let index = 0; index < 60; index += 1) {
+    map = map.fork();
+    map.set('live', index);
+    forks.push(map);
+  }
+  expect(forks.map((fork) => fork.get('live'))).toEqual(Array.from({ length: 61 }, (_, index) => index - 1));
+  expect([map.has('kept'), map.has('gone'), map.get('kept'), map.size]).toEqual([true, false, 0, 2]);
+  expect([...map].sort()).toEqual([['kept', 0], ['live', 59]]);
+  // Each level is one more lookup.
+  expect(Math.max(...forks.map((fork) => fork.depth)) < 30).toBe(true);
 });

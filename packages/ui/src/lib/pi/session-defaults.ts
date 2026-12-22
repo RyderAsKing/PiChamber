@@ -18,7 +18,7 @@ export const formatPiModelRef = (model?: PiModelRef | null): string | undefined 
   return `${providerId}/${modelId}`;
 };
 
-export const parsePiModelRef = (value: string | undefined | null): PiModelRef | null => {
+const parsePiModelRef = (value: string | undefined | null): PiModelRef | null => {
   const parsed = parseModelIdentifier(value ?? undefined);
   if (!parsed) return null;
   return { providerId: parsed.providerId, modelId: parsed.modelId };

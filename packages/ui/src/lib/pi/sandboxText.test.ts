@@ -1,93 +1,58 @@
 import { describe, expect, test } from 'bun:test';
+
 import { PiRequestError } from './client';
 import { describeSandboxSendError, isSessionSwitchingError, sandboxLimitText, sandboxReasonText, sessionSandboxLabel } from './sandboxText';
 
-describe('sandboxReasonText', () => {
-  test('explains each launcher reason code', () => {
-    expect(sandboxReasonText('NOT_INSTALLED')).toBe('nono is not installed on the server machine.');
-    expect(sandboxReasonText('NO_LANDLOCK')).toContain('Landlock');
-    expect(sandboxReasonText('UNSUPPORTED_PLATFORM')).toContain('Linux');
-    expect(sandboxReasonText('PROVIDER_HOSTS_UNAVAILABLE')).toContain('model providers');
-    expect(sandboxReasonText('UNSUPPORTED_PLATFORM')).toContain('macOS');
-    expect(sandboxReasonText('WSL_KERNEL_TOO_OLD')).toContain('wsl --update');
-    expect(sandboxReasonText('SANDBOX_LIMITS_NOT_ACCEPTED')).toContain('Settings, Projects, Sandboxing');
-  });
+const unknown = 'The sandbox is unavailable on the server machine.';
 
-  test('falls back to a sentence for unknown or missing codes', () => {
-    expect(sandboxReasonText('SOMETHING_NEW')).toBe('The sandbox is unavailable on the server machine.');
-    expect(sandboxReasonText(undefined)).toBe('The sandbox is unavailable on the server machine.');
-    expect(sandboxReasonText('toString')).toBe('The sandbox is unavailable on the server machine.');
-  });
+// Every code the server sends (packages/web/server/lib/pi/sandbox) has words
+// that say what to do; one from a newer server still reads as a sentence.
+test.each([
+  ['NOT_INSTALLED', 'nono is not installed'],
+  ['NO_LANDLOCK', 'Landlock'],
+  ['UNSUPPORTED_PLATFORM', 'macOS'],
+  ['PROVIDER_HOSTS_UNAVAILABLE', 'model providers'],
+  ['WSL_KERNEL_TOO_OLD', 'wsl --update'],
+  ['SANDBOX_LIMITS_NOT_ACCEPTED', 'Settings, Projects, Sandboxing'],
+  ...['SANDBOX_SETTING_CHANGED', 'SANDBOX_SETTINGS_UNREADABLE', 'SANDBOX_PORT_REFUSED', 'SANDBOX_INVALID_NETWORK', 'SANDBOX_SHADOW_CONFLICT', 'DAEMON_START_TIMEOUT']
+    .map((code) => [code, ' ']),
+])('%s is explained', (code, says) => {
+  expect(sandboxReasonText(code)).toContain(says);
+  expect(sandboxReasonText(code)).not.toBe(unknown);
 });
 
-describe('sandboxLimitText', () => {
-  test('names and explains each host limit, and falls back for unknown codes', () => {
-    expect(sandboxLimitText('UNIX_SOCKETS').title).toBe('Unix sockets are not blocked');
-    expect(sandboxLimitText('PROXY_PORT').text).toContain('any server');
-    const fallback = { title: 'Part of the policy is not enforced', text: 'The sandbox on this server cannot enforce part of its policy.' };
-    expect(sandboxLimitText('SOMETHING_NEW')).toEqual(fallback);
-    expect(sandboxLimitText('toString')).toEqual(fallback);
-  });
+test('codes this app does not know get a general sentence', () => {
+  expect(['SOMETHING_NEW', undefined, 'toString'].map(sandboxReasonText)).toEqual([unknown, unknown, unknown]);
+  expect(sandboxLimitText('UNIX_SOCKETS').title).toBe('Unix sockets are not blocked');
+  expect(sandboxLimitText('PROXY_PORT').text).toContain('any server');
+  expect(sandboxLimitText('toString').title).toBe('Part of the policy is not enforced');
 });
 
-describe('sessionSandboxLabel', () => {
-  test('is empty for an unsandboxed session with nothing pending', () => {
-    expect(sessionSandboxLabel({ sandboxed: false })).toBeNull();
-  });
-
-  test('labels a sandboxed session', () => {
-    expect(sessionSandboxLabel({ sandboxed: true })).toEqual({ icon: 'lock', text: 'Sandboxed' });
-  });
-
-  test('a pending switch wins over the current state, in both directions', () => {
-    expect(sessionSandboxLabel({ sandboxed: false, pendingSwitch: { to: 'nono' } }))
-      .toEqual({ icon: 'lock-unlock', text: 'Moves into the sandbox after this turn' });
-    expect(sessionSandboxLabel({ sandboxed: true, pendingSwitch: { to: 'off' } }))
-      .toEqual({ icon: 'lock-unlock', text: 'Leaves the sandbox after this turn' });
-  });
+test.each([
+  [{ sandboxed: false }, undefined],
+  [{ sandboxed: true }, 'Sandboxed'],
+  // The change a session waits for wins over what it is now.
+  [{ sandboxed: false, pendingSwitch: { to: 'nono' as const } }, 'Moves into the sandbox after this turn'],
+  [{ sandboxed: true, pendingSwitch: { to: 'off' as const } }, 'Leaves the sandbox after this turn'],
+])('%j is labelled %s', (session, label) => {
+  expect(sessionSandboxLabel(session)?.text).toBe(label as string);
 });
 
-describe('describeSandboxSendError', () => {
-  test('explains an unavailable sandbox with its reason', () => {
-    const error = new PiRequestError('SANDBOX_UNAVAILABLE', 'Sandbox unavailable', 503, 'NO_LANDLOCK');
-    expect(describeSandboxSendError(error)).toBe(
-      `This project is sandboxed, but its sandbox cannot start. ${sandboxReasonText('NO_LANDLOCK')}`,
-    );
-  });
-
-  test('explains SESSION_IN_USE only while the session has a pending switch', () => {
-    const error = new PiRequestError('SESSION_IN_USE', 'busy', 409);
-    expect(describeSandboxSendError(error, { sandboxed: true, pendingSwitch: { to: 'off' } }))
-      .toContain('finishing its turn');
-    // Without a pending switch it means another PiChamber instance holds it.
-    expect(describeSandboxSendError(error, { sandboxed: true })).toBeNull();
-    expect(describeSandboxSendError(error)).toBeNull();
-  });
-
-  test('explains a switching refusal from its reason, whatever the session state says', () => {
-    const error = new PiRequestError('SESSION_IN_USE', 'busy', 409, 'SESSION_SWITCHING');
-    expect(isSessionSwitchingError(error)).toBe(true);
-    expect(describeSandboxSendError(error)).toContain('finishing its turn');
-    expect(isSessionSwitchingError(new PiRequestError('SESSION_IN_USE', 'busy', 409))).toBe(false);
-    expect(isSessionSwitchingError(new Error('network'))).toBe(false);
-  });
-
-  test('has text for every reason the server reports', () => {
-    for (const reason of [
-      'SANDBOX_SETTING_CHANGED',
-      'SANDBOX_SETTINGS_UNREADABLE',
-      'SANDBOX_PORT_REFUSED',
-      'SANDBOX_INVALID_NETWORK',
-      'SANDBOX_SHADOW_CONFLICT',
-      'DAEMON_START_TIMEOUT',
-    ]) {
-      expect(sandboxReasonText(reason)).not.toBe(sandboxReasonText('SOMETHING_UNKNOWN'));
-    }
-  });
-
-  test('leaves other errors to the caller', () => {
-    expect(describeSandboxSendError(new PiRequestError('INVALID_SESSION', 'gone', 404))).toBeNull();
-    expect(describeSandboxSendError(new Error('network'))).toBeNull();
-    expect(describeSandboxSendError(null)).toBeNull();
+describe('a prompt that was refused', () => {
+  const inUse = (reason?: string) => new PiRequestError('SESSION_IN_USE', 'busy', 409, reason);
+  const waiting = 'finishing its turn';
+  test.each([
+    ['its sandbox cannot start', new PiRequestError('SANDBOX_UNAVAILABLE', '', 503, 'NO_LANDLOCK'), undefined, 'cannot start'],
+    ['it is changing sandbox', inUse('SESSION_SWITCHING'), undefined, waiting],
+    ['it will change sandbox', inUse(), { sandboxed: true, pendingSwitch: { to: 'off' as const } }, waiting],
+    // Another PiChamber has the session: not the sandbox's doing.
+    ['another app holds it', inUse(), { sandboxed: true }, null],
+    ['it is gone', new PiRequestError('INVALID_SESSION', 'gone', 404), undefined, null],
+    ['the network failed', new Error('network'), undefined, null],
+  ] as const)('because %s', (_why, error, session, says) => {
+    const text = describeSandboxSendError(error, session);
+    if (says) expect(text).toContain(says);
+    else expect(text).toBeNull();
+    expect(isSessionSwitchingError(error)).toBe((error as PiRequestError).reason === 'SESSION_SWITCHING');
   });
 });

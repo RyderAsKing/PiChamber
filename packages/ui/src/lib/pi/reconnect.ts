@@ -23,11 +23,6 @@
 import { fetchPiRuntimeHealth } from './transport';
 import { piClient, PiRequestError } from './client';
 import { PI_STREAM_EPOCH_CAPABILITY, type PiSessionEvent } from './protocol';
-import {
-  applySnapshot,
-  createSnapshotReducerState,
-  type PiSnapshotReducerState,
-} from './snapshot';
 import { hydrateSessionFromDetail, type PiReducerState } from './event-reducer';
 import {
   createPiEventStream,
@@ -46,7 +41,6 @@ export type PiReconnectPhase =
 
 export interface PiReconnectResult {
   phase: PiReconnectPhase;
-  snapshotState: PiSnapshotReducerState;
   /** Hydrated transcript state used by the sync-layer store. */
   reducerState: PiReducerState;
   stream: PiStreamHandle | null;
@@ -128,9 +122,9 @@ const toError = (error: unknown): { code: string; message?: string; status?: num
 };
 
 /**
- * Run a reconnect. The function returns the snapshot reducer state and
- * a live stream handle. The caller is responsible for wiring the snapshot
- * into the main reducer before applying events from `onEvent`.
+ * Run a reconnect. The function returns the session as read and a live
+ * stream handle. The caller is responsible for wiring that state into the
+ * main reducer before applying events from `onEvent`.
  */
 export const reconnectPiSession = async (
   options: PiReconnectOptions,
@@ -138,7 +132,6 @@ export const reconnectPiSession = async (
 ): Promise<PiReconnectResult> => {
   const result: PiReconnectResult = {
     phase: 'idle',
-    snapshotState: createSnapshotReducerState(),
     reducerState: { bySession: new Map(), lastSequence: new Map() },
     stream: null,
     lastSequence: options.lastKnownSequence ?? -1,
@@ -229,36 +222,6 @@ export const reconnectPiSession = async (
       result.runStartedAt = detail.runStartedAt;
       if (Number.isFinite(detail.serverNow)) result.serverNow = detail.serverNow;
     }
-    // Synthesize a snapshot event from the detail response. We use the
-    // event reducer's snapshot path so the reconnect logic stays in one
-    // place.
-    const snapshotEvent: PiSessionEvent = {
-      protocolVersion: 1,
-      kind: 'event',
-      name: 'session.snapshot',
-      sequence: detail.lastSequence,
-      sessionId: detail.session.id,
-      directory: detail.session.directory,
-      payload: {
-        snapshot: {
-          sessionId: detail.session.id,
-          directory: detail.session.directory,
-          lastSequence: detail.lastSequence,
-          isStreaming: detail.isStreaming === true,
-          queue: { steering: 0, followUp: 0 },
-          lifecycle: detail.lifecycle ?? (detail.isStreaming ? 'busy' : 'idle'),
-          ...(detail.command ? { command: detail.command } : {}),
-          ...(detail.retry ? { retry: detail.retry } : {}),
-          ...(detail.compaction ? { compaction: detail.compaction } : {}),
-          ...(Number.isFinite(detail.runStartedAt) ? { runStartedAt: detail.runStartedAt } : {}),
-          ...(Number.isFinite(detail.serverNow) ? { serverNow: detail.serverNow } : {}),
-          ...(detail.session.model ? { model: detail.session.model } : {}),
-          ...(detail.session.thinking ? { thinking: detail.session.thinking } : {}),
-        },
-      },
-    };
-    const applied = applySnapshot(result.snapshotState, snapshotEvent.payload.snapshot);
-    result.snapshotState = applied.state;
     // Daemon sequences are global within one stream lifetime, and the
     // detail cursor is that global head. Resume from the client's own cursor
     // when it belongs to this epoch: jumping to the head would skip every

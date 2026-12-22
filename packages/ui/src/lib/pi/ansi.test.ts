@@ -1,290 +1,72 @@
-import { describe, expect, test } from "bun:test"
+import { expect, test } from 'bun:test';
 
-import {
-  containsAnsiEscape,
-  extractAnsiTruecolor,
-  parseAnsiSegments,
-  safeHyperlink,
-  stripAnsi,
-  THEME_BG_COLORS,
-  THEME_COLORS,
-} from "./ansi"
+import { parseAnsiSegments, safeHyperlink, stripAnsi, THEME_BG_COLORS, THEME_COLORS } from './ansi';
 
+const ESC = '\u001b[';
+// A terminal screen can bring its own palette; elsewhere the app's colour applies.
+const term = (name: string, app: string) => `var(--term-${name}, var(--${app}))`;
+const tint = (name: string, status: string) =>
+  `var(--term-${name}, var(--status-${status}-background, color-mix(in srgb, var(--status-${status}) 15%, transparent)))`;
+const fg = (index: number) => `${ESC}38;2;1;1;${index}m`;
 
-// Surfaces can supply a terminal palette; elsewhere the fallback (the app token) applies.
-const term = (name: string, fallback: string) => `var(--term-${name}, ${fallback})`
+test.each([
+  ['', []],
+  ['array[0] = [38;2;1m', [{ text: 'array[0] = [38;2;1m' }]],
+  [`${ESC}1mbold${ESC}22m ${ESC}2mdim${ESC}22m`, [{ text: 'bold', bold: true }, { text: ' ' }, { text: 'dim', dim: true }]],
+  [`${ESC}3ma${ESC}23mb${ESC}4mc${ESC}24md${ESC}9me${ESC}29mf`, [
+    { text: 'a', italic: true }, { text: 'b' }, { text: 'c', underline: true }, { text: 'd' }, { text: 'e', strikethrough: true }, { text: 'f' },
+  ]],
+  // One reset ends everything; an empty code is a reset.
+  [`${ESC}1;2;3;4;7;9;31;41mall${ESC}mplain`, [
+    { text: 'all', bold: true, dim: true, italic: true, underline: true, inverse: true, strikethrough: true, fg: term('ansi-1', 'status-error'), bg: tint('ansi-1', 'error') },
+    { text: 'plain' },
+  ]],
+  [`${ESC}7ma${ESC}27mb`, [{ text: 'a', inverse: true }, { text: 'b' }]],
+  [`${ESC}32ma${ESC}39mb${ESC}42mc${ESC}49md`, [{ text: 'a', fg: term('ansi-2', 'status-success') }, { text: 'b' }, { text: 'c', bg: tint('ansi-2', 'success') }, { text: 'd' }]],
+  [`${ESC}90ma${ESC}97mb`, [{ text: 'a', fg: term('ansi-8', 'muted-foreground') }, { text: 'b', fg: term('ansi-15', 'foreground') }]],
+  [`${ESC}100ma${ESC}107mb`, [{ text: 'a', bg: term('ansi-8', 'muted') }, { text: 'b', bg: term('ansi-15', 'surface-elevated') }]],
+  // 256 colours: the 16 basic ones, a colour cube, then greys.
+  [`${ESC}38;5;1ma${ESC}38;5;9mb${ESC}38;5;196mc${ESC}48;5;244md`, [
+    { text: 'a', fg: term('ansi-1', 'status-error') }, { text: 'b', fg: term('ansi-9', 'status-error') },
+    { text: 'c', fg: 'rgb(255, 0, 0)' }, { text: 'd', fg: 'rgb(255, 0, 0)', bg: 'rgb(128, 128, 128)' },
+  ]],
+  [`${ESC}38;2;244;114;182ma${ESC}48;2;50;60;70;1mb`, [
+    { text: 'a', fg: 'rgb(244, 114, 182)' }, { text: 'b', fg: 'rgb(244, 114, 182)', bg: 'rgb(50, 60, 70)', bold: true },
+  ]],
+  // Unfinished colours and codes nobody knows change nothing.
+  [`${ESC}38;5ma${ESC}48;2;1mb${ESC}38mc${ESC}999md`, [{ text: 'abcd' }]],
+  // Pi's theme colours travel as rgb(1, 1, index).
+  [`${fg(THEME_COLORS.indexOf('success'))}a${ESC}48;2;1;1;${THEME_BG_COLORS.indexOf('selectedBg')}mb`, [
+    { text: 'a', fg: term('success', 'status-success') }, { text: 'b', fg: term('success', 'status-success'), bg: term('selectedBg', 'interactive-selection') },
+  ]],
+  // Cursor moves, modes, titles, and data for the terminal are not text.
+  [`${ESC}2Ka${ESC}?25hb${ESC}?2004lc\u001b]0;title\u0007d\u001b_Gdata\u001b\\e`, [{ text: 'abcde' }]],
+  // A link ends with its own mark, not with a colour reset.
+  [`\u001b]8;;https://x.test/?a=1;b\u001b\\${ESC}36ma${ESC}0mb\u001b]8;;\u001b\\c`, [
+    { text: 'a', fg: term('ansi-6', 'status-info'), href: 'https://x.test/?a=1;b' }, { text: 'b', href: 'https://x.test/?a=1;b' }, { text: 'c' },
+  ]],
+  ['\u001b]8;id=1;https://x.test/\u0007a\u001b]8;;\u0007b', [{ text: 'a', href: 'https://x.test/' }, { text: 'b' }]],
+])('terminal text %j', (text, segments) => {
+  expect(parseAnsiSegments(text)).toEqual(segments);
+  expect(stripAnsi(text)).toBe(segments.map((segment) => segment.text).join(''));
+});
 
-describe("canonical theme lists", () => {
-  test("pins the canonical THEME_COLORS and THEME_BG_COLORS lists in exact order", () => {
-    expect(THEME_COLORS).toEqual([
-      "accent",
-      "border",
-      "borderAccent",
-      "borderMuted",
-      "success",
-      "error",
-      "warning",
-      "muted",
-      "dim",
-      "text",
-      "thinkingText",
-      "scrollbarTrack",
-      "scrollbarThumb",
-      "searchMatchText",
-      "userMessageText",
-      "customMessageText",
-      "customMessageLabel",
-      "toolTitle",
-      "toolOutput",
-      "mdHeading",
-      "mdLink",
-      "mdLinkUrl",
-      "mdCode",
-      "mdCodeBlock",
-      "mdCodeBlockBorder",
-      "mdQuote",
-      "mdQuoteBorder",
-      "mdHr",
-      "mdListBullet",
-      "toolDiffAdded",
-      "toolDiffRemoved",
-      "toolDiffContext",
-      "syntaxComment",
-      "syntaxKeyword",
-      "syntaxFunction",
-      "syntaxVariable",
-      "syntaxString",
-      "syntaxNumber",
-      "syntaxType",
-      "syntaxOperator",
-      "syntaxPunctuation",
-      "thinkingOff",
-      "thinkingMinimal",
-      "thinkingLow",
-      "thinkingMedium",
-      "thinkingHigh",
-      "thinkingXhigh",
-      "thinkingMax",
-      "bashMode",
-    ])
+test('every theme colour the server names has a colour here', () => {
+  const shown = (names: readonly string[], code: string) => names.map((_, index) => {
+    const [segment] = parseAnsiSegments(`${ESC}${code};2;1;1;${index}mx`);
+    return (segment.fg ?? segment.bg)!.slice('var(--term-'.length).split(',')[0];
+  });
+  expect(shown(THEME_COLORS, '38')).toEqual([...THEME_COLORS]);
+  expect(shown(THEME_BG_COLORS, '48')).toEqual([...THEME_BG_COLORS]);
+});
 
-    expect(THEME_BG_COLORS).toEqual([
-      "selectedBg",
-      "searchMatchBg",
-      "userMessageBg",
-      "customMessageBg",
-      "toolPendingBg",
-      "toolSuccessBg",
-      "toolErrorBg",
-    ])
-  })
-})
-
-describe("stripAnsi", () => {
-  test("returns clean text unchanged", () => {
-    expect(stripAnsi("mode:balance/max")).toBe("mode:balance/max")
-    expect(stripAnsi("")).toBe("")
-  })
-
-  test("strips 24-bit foreground color sequences (dotfiles modes.ts pattern)", () => {
-    const raw = "\u001b[38;2;244;114;182mmode:balance/max\u001b[39m"
-    expect(stripAnsi(raw)).toBe("mode:balance/max")
-  })
-
-  test("strips basic SGR colors and resets", () => {
-    expect(stripAnsi("\u001b[31merror\u001b[0m")).toBe("error")
-    expect(stripAnsi("\u001b[1m\u001b[32mtok/s\u001b[39m\u001b[22m")).toBe("tok/s")
-  })
-
-  test("strips non-color CSI sequences (cursor movement)", () => {
-    expect(stripAnsi("\u001b[2Kdone\u001b[1G")).toBe("done")
-  })
-
-  test("handles multiple escapes inside one string", () => {
-    expect(stripAnsi("TPS: \u001b[36m127.1 tok/s\u001b[39m TTFT: \u001b[2m1371 ms\u001b[22m"))
-      .toBe("TPS: 127.1 tok/s TTFT: 1371 ms")
-  })
-
-  test("leaves regular brackets and numbers untouched", () => {
-    expect(stripAnsi("[38;2;244m without escape")).toBe("[38;2;244m without escape")
-    expect(stripAnsi("array[0] = {a: 1}")).toBe("array[0] = {a: 1}")
-  })
-})
-
-describe("extractAnsiTruecolor", () => {
-  test("extracts rgb components from a 24-bit sequence", () => {
-    // balance mode pink from modes.json (#F472B6)
-    expect(extractAnsiTruecolor("\u001b[38;2;244;114;182mmode:balance/max\u001b[39m"))
-      .toBe("rgb(244, 114, 182)")
-  })
-
-  test("returns undefined for plain text and non-truecolor SGR", () => {
-    expect(extractAnsiTruecolor("plain status")).toBe(undefined)
-    expect(extractAnsiTruecolor("\u001b[31mred\u001b[0m")).toBe(undefined)
-  })
-
-  test("uses the first truecolor when several appear", () => {
-    expect(extractAnsiTruecolor("\u001b[38;2;1;2;3ma\u001b[39m\u001b[38;2;9;9;9mb\u001b[39m"))
-      .toBe("rgb(1, 2, 3)")
-  })
-})
-
-describe("containsAnsiEscape", () => {
-  test("detects escape characters cheaply", () => {
-    expect(containsAnsiEscape("\u001b[39m")).toBe(true)
-    expect(containsAnsiEscape("clean")).toBe(false)
-    expect(containsAnsiEscape("")).toBe(false)
-  })
-})
-
-describe("parseAnsiSegments", () => {
-  test("fast path returns clean text without allocating extra objects", () => {
-    expect(parseAnsiSegments("simple string")).toEqual([{ text: "simple string" }])
-    expect(parseAnsiSegments("")).toEqual([])
-  })
-
-  test("parses styles: bold, dim, italic, underline, strikethrough, inverse", () => {
-    const raw = "\u001b[1mbold\u001b[22m \u001b[2mdim\u001b[22m \u001b[3mitalic\u001b[23m \u001b[4munderline\u001b[24m \u001b[9mstrike\u001b[29m"
-    const segments = parseAnsiSegments(raw)
-    expect(segments).toEqual([
-      { text: "bold", bold: true },
-      { text: " " },
-      { text: "dim", dim: true },
-      { text: " " },
-      { text: "italic", italic: true },
-      { text: " " },
-      { text: "underline", underline: true },
-      { text: " " },
-      { text: "strike", strikethrough: true },
-    ])
-  })
-
-  test("handles full reset \u001b[0m", () => {
-    const raw = "\u001b[1m\u001b[31mboldred\u001b[0mplain"
-    const segments = parseAnsiSegments(raw)
-    expect(segments).toEqual([
-      { text: "boldred", bold: true, fg: term("ansi-1", "var(--status-error)") },
-      { text: "plain" },
-    ])
-  })
-
-  test("maps basic 16 foreground and background colors to semantic variables", () => {
-    const raw = "\u001b[31merror\u001b[39m \u001b[32msuccess\u001b[39m \u001b[33mwarn\u001b[39m \u001b[34minfo\u001b[39m \u001b[41mbg-err\u001b[49m"
-    const segments = parseAnsiSegments(raw)
-    expect(segments).toEqual([
-      { text: "error", fg: term("ansi-1", "var(--status-error)") },
-      { text: " " },
-      { text: "success", fg: term("ansi-2", "var(--status-success)") },
-      { text: " " },
-      { text: "warn", fg: term("ansi-3", "var(--status-warning)") },
-      { text: " " },
-      { text: "info", fg: term("ansi-4", "var(--status-info)") },
-      { text: " " },
-      { text: "bg-err", bg: term("ansi-1", "var(--status-error-background, color-mix(in srgb, var(--status-error) 15%, transparent))") },
-    ])
-  })
-
-  test("maps bright colors to the upper eight terminal slots", () => {
-    const raw = "\u001b[90ma\u001b[97mb\u001b[39m\u001b[100mc\u001b[107md"
-    const slots = parseAnsiSegments(raw).map((segment) => (segment.fg ?? segment.bg ?? "").slice(0, "var(--term-ansi-NN".length))
-    expect(slots).toEqual(["var(--term-ansi-8,", "var(--term-ansi-15", "var(--term-ansi-8,", "var(--term-ansi-15"])
-  })
-
-  test("parses 256 colors (38;5;n and 48;5;n)", () => {
-    // 16 is 0,0,0
-    const raw = "\u001b[38;5;16mcolor16\u001b[39m \u001b[48;5;196mbg196\u001b[49m"
-    const segments = parseAnsiSegments(raw)
-    expect(segments).toEqual([
-      { text: "color16", fg: "rgb(0, 0, 0)" },
-      { text: " " },
-      { text: "bg196", bg: "rgb(255, 0, 0)" },
-    ])
-  })
-
-  test("parses literal truecolor (38;2;r;g;b and 48;2;r;g;b)", () => {
-    const raw = "\u001b[38;2;244;114;182mpink\u001b[39m \u001b[48;2;50;60;70mbg\u001b[49m"
-    const segments = parseAnsiSegments(raw)
-    expect(segments).toEqual([
-      { text: "pink", fg: "rgb(244, 114, 182)" },
-      { text: " " },
-      { text: "bg", bg: "rgb(50, 60, 70)" },
-    ])
-  })
-
-  test("decodes reserved marker tuples (38;2;1;1;<index> and 48;2;1;1;<index>) to PiChamber CSS tokens", () => {
-    const successIndex = THEME_COLORS.indexOf("success")
-    const selectedBgIndex = THEME_BG_COLORS.indexOf("selectedBg")
-    const raw = `\u001b[38;2;1;1;${successIndex}msuccessText\u001b[39m \u001b[48;2;1;1;${selectedBgIndex}mselectedBg\u001b[49m`
-    const segments = parseAnsiSegments(raw)
-    expect(segments).toEqual([
-      { text: "successText", fg: term("success", "var(--status-success)") },
-      { text: " " },
-      { text: "selectedBg", bg: term("selectedBg", "var(--interactive-selection)") },
-    ])
-  })
-
-  test("handles inverse formatting flag", () => {
-    const raw = "\u001b[31m\u001b[42m\u001b[7minverted\u001b[27m"
-    const segments = parseAnsiSegments(raw)
-    expect(segments).toEqual([
-      {
-        text: "inverted",
-        fg: term("ansi-1", "var(--status-error)"),
-        bg: term("ansi-2", "var(--status-success-background, color-mix(in srgb, var(--status-success) 15%, transparent))"),
-        inverse: true,
-      },
-    ])
-  })
-
-  test("strips non-SGR CSI commands and ignores malformed sequences gracefully", () => {
-    const raw = "\u001b[2Kcleaned\u001b[1G \u001b[38;2;999;999;999mtext\u001b[999m done"
-    const segments = parseAnsiSegments(raw)
-    expect(segments.map((s) => s.text).join("")).toBe("cleaned text done")
-  })
-
-  test("strips private-mode CSI sequences without leaking sequence parameter text", () => {
-    const raw = "Cursor \u001b[?25hshown, bracketed paste \u001b[?2004lenabled\u001b[?25l"
-    const segments = parseAnsiSegments(raw)
-    expect(segments).toEqual([
-      { text: "Cursor shown, bracketed paste enabled" },
-    ])
-
-    // Private mode mixed with styled text
-    const mixed = "\u001b[?25h\u001b[32mSuccess\u001b[39m\u001b[?2004l \u001b[38;2;1;1;4mThemeToken\u001b[39m"
-    const mixedSegments = parseAnsiSegments(mixed)
-    expect(mixedSegments).toEqual([
-      { text: "Success", fg: term("ansi-2", "var(--status-success)") },
-      { text: " " },
-      { text: "ThemeToken", fg: term("success", "var(--status-success)") },
-    ])
-  })
-})
-
-describe("OSC 8 hyperlinks", () => {
-  test("carry the link target on the text they wrap, with either terminator", () => {
-    const st = "\x1b]8;;https://auth.example/authorize?x=1\x1b\\open\x1b]8;;\x1b\\ after"
-    expect(parseAnsiSegments(st)).toEqual([
-      { text: "open", href: "https://auth.example/authorize?x=1" },
-      { text: " after" },
-    ])
-    const bel = "\x1b]8;id=a;https://x.example/\x07link\x1b]8;;\x07"
-    expect(parseAnsiSegments(bel)).toEqual([{ text: "link", href: "https://x.example/" }])
-  })
-
-  test("survive SGR resets inside the link, as in a terminal", () => {
-    const text = "\x1b]8;;https://x.example/\x07\x1b[36mab\x1b[0mcd\x1b]8;;\x07"
-    expect(parseAnsiSegments(text)).toEqual([
-      { text: "ab", fg: term("ansi-6", "var(--status-info)"), href: "https://x.example/" },
-      { text: "cd", href: "https://x.example/" },
-    ])
-  })
-
-  test("only http and https targets are linkable", () => {
-    expect(safeHyperlink("https://x.example/a b")).toBe("https://x.example/a%20b")
-    expect(safeHyperlink("http://127.0.0.1:3000/")).toBe("http://127.0.0.1:3000/")
-    expect(safeHyperlink("javascript:alert(1)")).toBeUndefined()
-    expect(safeHyperlink("file:///etc/passwd")).toBeUndefined()
-    expect(safeHyperlink("not a url")).toBeUndefined()
-    expect(safeHyperlink(undefined)).toBeUndefined()
-  })
-})
+test.each([
+  ['https://x.test/a b', 'https://x.test/a%20b'],
+  ['http://127.0.0.1:3000/', 'http://127.0.0.1:3000/'],
+  ['javascript:alert(1)', undefined],
+  ['file:///etc/passwd', undefined],
+  ['not a url', undefined],
+  [undefined, undefined],
+])('a link to %s opens %s', (href, opens) => {
+  expect(safeHyperlink(href)).toBe(opens as string);
+});

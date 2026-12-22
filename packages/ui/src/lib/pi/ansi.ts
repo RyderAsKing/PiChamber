@@ -224,8 +224,6 @@ function xterm256ToColor(code: number): string {
 
 // eslint-disable-next-line no-control-regex
 const ANSI_PATTERN = /\u001b(?:\[[0-?]*[ -/]*[@-~]|\][^\u0007\u001b]*(?:\u0007|\u001b\\)|_[^\u0007\u001b]*(?:\u0007|\u001b\\)|[PX^_][^\u001b]*\u001b\\|[@-Z\\-_])/g;
-// eslint-disable-next-line no-control-regex
-const ANSI_TRUECOLOR_FG_PATTERN = /\u001b\[38;2;(\d+);(\d+);(\d+)m/;
 
 /**
  * The URL to open for an OSC 8 hyperlink, or undefined when it is not an
@@ -244,22 +242,6 @@ export function safeHyperlink(href: string | undefined): string | undefined {
 /** Remove every ANSI escape sequence (colors, cursor moves, resets, OSC/APC). */
 export function stripAnsi(text: string): string {
   return text.replace(ANSI_PATTERN, '');
-}
-
-/**
- * Extract a leading 24-bit foreground color as a CSS `rgb()` string, or
- * `undefined` when the text carries no truecolor sequence.
- */
-export function extractAnsiTruecolor(text: string): string | undefined {
-  const match = text.match(ANSI_TRUECOLOR_FG_PATTERN);
-  if (!match) return undefined;
-  const r = parseInt(match[1]!, 10);
-  const g = parseInt(match[2]!, 10);
-  const b = parseInt(match[3]!, 10);
-  if (r === 1 && g === 1 && b in THEME_COLOR_VARS) {
-    return THEME_COLOR_VARS[b];
-  }
-  return `rgb(${r}, ${g}, ${b})`;
 }
 
 /** Fast containment check so clean text skips regex work entirely. */

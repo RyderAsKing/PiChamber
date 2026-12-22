@@ -185,8 +185,6 @@ const truncateActionText = (value: string, maxLength: number): string => (
   value.length > maxLength ? value.slice(0, maxLength) : value
 );
 
-export const normalizeExtensionCommandArgs = (value: string | undefined): string => normalizeCommandArgs(value);
-
 export const parseActions = (value: unknown): ExtensionUiAction[] | undefined => {
   if (!Array.isArray(value)) return undefined;
   const actions: ExtensionUiAction[] = [];
@@ -219,7 +217,7 @@ export const parseActions = (value: unknown): ExtensionUiAction[] | undefined =>
     actions.push({
       ...base,
       command,
-      ...(asString(record.args) !== undefined ? { args: normalizeExtensionCommandArgs(asString(record.args)) } : {}),
+      ...(asString(record.args) !== undefined ? { args: normalizeCommandArgs(asString(record.args)) } : {}),
       ...(record.loading === true ? { loading: true } : {}),
       ...(asString(record.confirm) !== undefined ? { confirm: truncateActionText(asString(record.confirm) ?? '', 500) } : {}),
       ...(promptForArgsSource

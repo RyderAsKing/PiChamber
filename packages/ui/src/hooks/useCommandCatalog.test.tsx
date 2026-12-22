@@ -1,368 +1,178 @@
-import React, { act } from 'react';
-import { createRoot, type Root } from 'react-dom/client';
-import { afterEach, beforeEach, describe, expect, mock, test } from 'bun:test';
+import { deferred, mount, settle } from '@/test-kit/page';
+import { pass } from '@/test-kit/clock';
+import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 
-import type { CatalogCommand } from '@/lib/pi/commandCatalog';
+import { piClient } from '@/lib/pi/client';
+import { invalidateCommandCatalogCache } from '@/lib/pi/commandCatalog';
+import type { PiCommand } from '@/lib/pi/protocol';
+import { switchRuntimeEndpoint } from '@/lib/runtime-switch';
+import { usePromptTemplatesStore } from '@/stores/usePromptTemplatesStore';
+import { useSkillsStore } from '@/stores/useSkillsStore';
+import { useCommandCatalog } from './useCommandCatalog';
 
-type CommandRow = {
-  name: string;
-  description?: string;
-  source: 'prompt' | 'extension' | 'skill';
-  scope?: string;
+const SYSTEM = ['undo', 'redo', 'timeline', 'compact'];
+
+/** What Pi lists per folder, and every folder it was asked for. */
+let pi: { commands: PiCommand[]; asked: string[]; answer?: () => Promise<void> };
+const { listCommands } = piClient;
+let server = 0;
+
+beforeEach(() => {
+  pi = { commands: [{ name: 'review', source: 'prompt', scope: 'global' }], asked: [] };
+  piClient.listCommands = (async (directory: string) => {
+    pi.asked.push(directory);
+    const { commands } = pi;
+    await pi.answer?.();
+    return { directory, commands };
+  }) as typeof listCommands;
+  switchRuntimeEndpoint({ apiBaseUrl: `http://server-${server += 1}.test` });
+  discover([], []);
+});
+afterEach(() => { piClient.listCommands = listCommands; });
+
+/** The prompts and skills the app has read for its own pages. */
+const discover = (prompts: string[], skills: string[] = []) => {
+  usePromptTemplatesStore.setState({ prompts: prompts.map((name) => ({ id: name, name, location: 'global', editable: true })) });
+  useSkillsStore.setState({ skills: skills.map((name) => ({ id: name, name, path: name, scope: 'user', source: 'agents', location: 'global' })) });
 };
 
-let commandCalls = 0;
-let listCommandsImpl: (directory?: string) => Promise<{ directory?: string; commands: CommandRow[] }>;
-let runtimeKey = 'test-runtime';
+// The message box and its command menu each read the list.
+const seen: Array<ReturnType<typeof useCommandCatalog>> = [];
+const Reader = ({ at, folder }: { at: number; folder?: string }) => { seen[at] = useCommandCatalog(folder); return null; };
+const Both = ({ folder }: { folder?: string }) => <><Reader at={0} folder={folder} /><Reader at={1} folder={folder} /></>;
 
-mock.module('@/lib/pi/client', () => ({
-  piClient: {
-    listCommands: (directory?: string) => {
-      commandCalls += 1;
-      return listCommandsImpl(directory);
-    },
-  },
-}));
-mock.module('@/lib/runtime-switch', () => ({
-  getRuntimeKey: () => runtimeKey,
-  subscribeRuntimeEndpointChanged: () => () => undefined,
-}));
-
-const { useCommandCatalog } = await import('./useCommandCatalog');
-const { usePromptTemplatesStore } = await import('@/stores/usePromptTemplatesStore');
-const { useSkillsStore } = await import('@/stores/useSkillsStore');
-const {
-  clearCommandCatalogForRuntimeSwitch,
-  readCommandCatalogEntry,
-} = await import('@/lib/pi/commandCatalog');
-
-type Snapshot = { commands: CatalogCommand[]; isLoading: boolean };
-let snapshots: Snapshot[] = [];
-
-const Probe = ({ directory }: { directory?: string }) => {
-  // Two mounts for the same directory, mirroring ChatInput (highlighting)
-  // and CommandAutocomplete (dropdown) sharing one catalog.
-  const first = useCommandCatalog(directory);
-  const second = useCommandCatalog(directory);
-  snapshots = [first, second];
-  return null;
+const open = async (folder?: string) => {
+  const box = await mount(<Both folder={folder} />);
+  await settle();
+  return box;
 };
-
-const installMinimalDom = () => {
-  const descriptors = new Map<string, PropertyDescriptor | undefined>();
-  const setGlobal = (name: string, value: unknown) => {
-    descriptors.set(name, Object.getOwnPropertyDescriptor(globalThis, name));
-    Object.defineProperty(globalThis, name, { configurable: true, writable: true, value });
-  };
-  class ElementStub {}
-  const documentStub: Record<string, unknown> = {
-    nodeType: 9,
-    defaultView: globalThis,
-    activeElement: null,
-    addEventListener: () => undefined,
-    removeEventListener: () => undefined,
-  };
-  const container = {
-    nodeType: 1,
-    tagName: 'DIV',
-    nodeName: 'DIV',
-    namespaceURI: 'http://www.w3.org/1999/xhtml',
-    ownerDocument: documentStub,
-    addEventListener: () => undefined,
-    removeEventListener: () => undefined,
-  };
-  documentStub.documentElement = container;
-  documentStub.body = container;
-  setGlobal('document', documentStub);
-  setGlobal('window', globalThis);
-  setGlobal('Element', ElementStub);
-  setGlobal('HTMLElement', ElementStub);
-  setGlobal('HTMLIFrameElement', ElementStub);
-  setGlobal('IS_REACT_ACT_ENVIRONMENT', true);
-  return {
-    restore: () => {
-      for (const [name, descriptor] of descriptors) {
-        if (descriptor) Object.defineProperty(globalThis, name, descriptor);
-        else Reflect.deleteProperty(globalThis, name);
-      }
-    },
-  };
+/** The commands Pi gave, as both readers list them after PiChamber's own. */
+const listed = () => {
+  const [first, second] = seen.map(({ commands }) => commands.map((command) => command.invocationName));
+  expect(second).toEqual(first);
+  expect(first.slice(0, 4)).toEqual(SYSTEM);
+  return first.slice(4);
 };
+const loading = () => seen.map(({ isLoading }) => isLoading);
 
-type Mount = { root: Root; restore: () => void };
+test('a command is called the way Pi runs it', async () => {
+  pi.commands = [
+    { name: 'review', source: 'prompt', scope: 'global', description: 'Review it' },
+    { name: 'skill:code-review', source: 'skill', scope: 'project' },
+    { name: 'bare', source: 'skill' },
+    { name: 'hello:2', source: 'extension' },
+  ];
+  await open('/work');
+  expect(seen[0].commands.slice(4)).toEqual([
+    { id: 'prompt:global:review', name: 'review', invocationName: 'review', source: 'prompt', scope: 'global', description: 'Review it' },
+    { id: 'skill:project:skill:code-review', name: 'code-review', invocationName: 'skill:code-review', source: 'skill', scope: 'project' },
+    { id: 'skill:runtime:skill:bare', name: 'bare', invocationName: 'skill:bare', source: 'skill' },
+    { id: 'extension:runtime:hello:2', name: 'hello:2', invocationName: 'hello:2', source: 'extension' },
+  ]);
+});
 
-const activeMounts: Mount[] = [];
+describe('asking Pi', () => {
+  test('happens once for every reader, and not again for 30 seconds', async () => {
+    const answer = deferred();
+    pi.answer = () => answer.promise;
+    const box = await open('/work');
+    expect([listed(), loading()]).toEqual([[], [true, true]]);
+    await settle(() => answer.resolve());
+    expect([listed(), loading(), pi.asked]).toEqual([['review'], [false, false], ['/work']]);
 
-const mountProbe = async (directory?: string): Promise<Mount> => {
-  const dom = installMinimalDom();
-  const container = (globalThis as unknown as { document: { body: unknown } }).document.body as unknown as Element;
-  const root = createRoot(container);
-  await act(async () => {
-    root.render(<Probe directory={directory} />);
-  });
-  const mount = { root, restore: dom.restore };
-  activeMounts.push(mount);
-  return mount;
-};
-
-const unmountProbe = async (mount: Mount): Promise<void> => {
-  const index = activeMounts.indexOf(mount);
-  if (index >= 0) activeMounts.splice(index, 1);
-  await act(async () => {
-    mount.root.unmount();
-  });
-  mount.restore();
-};
-
-const deferred = <T,>() => {
-  let resolve!: (value: T) => void;
-  let reject!: (reason?: unknown) => void;
-  const promise = new Promise<T>((res, rej) => { resolve = res; reject = rej; });
-  return { promise, resolve, reject };
-};
-
-const flush = async (): Promise<void> => {
-  await act(async () => {});
-};
-
-const reviewCommands = (tag: string): CommandRow[] => [
-  { name: `review-${tag}`, description: 'Review', source: 'prompt', scope: 'global' },
-];
-
-const invocations = (snapshot: Snapshot): string[] =>
-  snapshot.commands.map((command) => command.invocationName);
-
-const setPromptStore = (prompts: Array<{ id: string; name: string; location: 'global' | 'project' | 'package' | 'path' }>) => {
-  usePromptTemplatesStore.setState({
-    prompts: prompts.map((prompt) => ({ ...prompt, editable: true })),
-    isLoading: false,
-    selectedPromptId: null,
-    activeCacheKey: '',
-    promptDraft: null,
-  });
-};
-
-const setSkillStore = (skills: Array<{ id: string; name: string; scope: 'user' | 'project' }>) => {
-  useSkillsStore.setState({
-    skills: skills.map((skill) => ({
-      ...skill,
-      path: skill.id,
-      source: 'agents' as const,
-      location: (skill.scope === 'project' ? 'project' : 'global') as 'global' | 'project',
-    })),
-    isLoading: false,
-    selectedSkillName: null,
-  });
-};
-
-describe('useCommandCatalog request sharing', () => {
-  beforeEach(() => {
-    commandCalls = 0;
-    runtimeKey = 'test-runtime';
-    listCommandsImpl = async (directory) => ({ directory, commands: reviewCommands('v1') });
-    clearCommandCatalogForRuntimeSwitch();
-    setPromptStore([]);
-    setSkillStore([]);
-    snapshots = [];
+    await box.unmount();
+    await open('/work');
+    expect(pi.asked).toHaveLength(1);
+    await pass(30_000);
+    await open('/work');
+    expect(pi.asked).toHaveLength(2);
   });
 
-  afterEach(async () => {
-    while (activeMounts.length > 0) {
-      const mount = activeMounts.shift();
-      if (mount) await unmountProbe(mount);
-    }
-    snapshots = [];
+  test('is not needed without a folder', async () => {
+    await open();
+    expect([listed(), loading(), pi.asked]).toEqual([[], [false, false], []]);
   });
 
-  test('two mounts for the same scope share one request', async () => {
-    const gate = deferred<{ directory?: string; commands: CommandRow[] }>();
-    listCommandsImpl = () => gate.promise;
-    const mount = await mountProbe('/work');
-    expect(commandCalls).toBe(1);
-
-    await act(async () => {
-      gate.resolve({ directory: '/work', commands: reviewCommands('v1') });
-      await gate.promise;
-    });
-    await flush();
-
-    expect(commandCalls).toBe(1);
-    expect(invocations(snapshots[0])).toContain('review-v1');
-    expect(invocations(snapshots[1])).toContain('review-v1');
-    // System commands are always present alongside fetched rows.
-    expect(invocations(snapshots[0])).toContain('undo');
-    expect(snapshots[0].isLoading).toBe(false);
-    expect(snapshots[1].isLoading).toBe(false);
-    await unmountProbe(mount);
+  test('happens again when a prompt or skill changed, but not when they are first read', async () => {
+    await open('/work');
+    await settle(() => discover(['review'], ['explain']));
+    expect(pi.asked).toHaveLength(1);
+    pi.commands = [{ name: 'plan', source: 'prompt' }];
+    await settle(() => discover(['review', 'plan'], ['explain']));
+    expect([listed(), pi.asked.length]).toEqual([['plan'], 2]);
+    await settle(() => discover(['review', 'plan'], ['explain', 'fix']));
+    expect(pi.asked).toHaveLength(3);
   });
 
-  test('remount within freshness issues zero requests', async () => {
-    const first = await mountProbe('/work');
-    await flush();
-    expect(commandCalls).toBe(1);
-    expect(invocations(snapshots[0])).toContain('review-v1');
-    await unmountProbe(first);
-
-    await mountProbe('/work');
-    await flush();
-    expect(commandCalls).toBe(1);
-    expect(invocations(snapshots[0])).toContain('review-v1');
-    expect(snapshots[0].isLoading).toBe(false);
+  // The answer may be from before the change, so it is asked once more.
+  test.each([
+    ['prompt', () => discover(['review', 'plan'], ['explain'])],
+    ['skill', () => discover(['review'], ['explain', 'fix'])],
+  ])('happens again after the answer when a %s changed while Pi was answering', async (_what, change) => {
+    discover(['review'], ['explain']);
+    const answer = deferred();
+    pi.answer = () => answer.promise;
+    await open('/work');
+    await settle(change);
+    expect(pi.asked).toHaveLength(1);
+    pi.commands = [{ name: 'plan', source: 'prompt' }];
+    await settle(() => answer.resolve());
+    expect([listed(), pi.asked.length]).toEqual([['plan'], 2]);
   });
 
-  test('a real signature change refetches', async () => {
-    setPromptStore([{ id: 'p1', name: 'review', location: 'global' }]);
-    setSkillStore([{ id: 's1', name: 'code-review', scope: 'user' }]);
-    const mount = await mountProbe('/work');
-    await flush();
-    expect(commandCalls).toBe(1);
-    expect(readCommandCatalogEntry('test-runtime', '/work')?.promptSignature).toContain('p1');
-
-    listCommandsImpl = async (directory) => ({ directory, commands: reviewCommands('v2') });
-    await act(async () => {
-      setPromptStore([
-        { id: 'p1', name: 'review', location: 'global' },
-        { id: 'p2', name: 'plan', location: 'project' },
-      ]);
-    });
-    await flush();
-    expect(commandCalls).toBe(2);
-    expect(invocations(snapshots[0])).toContain('review-v2');
-    await unmountProbe(mount);
+  test('happens again when resources are reloaded, and the older answer is dropped', async () => {
+    const old = deferred();
+    pi.answer = () => old.promise;
+    await open('/work');
+    pi.answer = undefined;
+    pi.commands = [{ name: 'plan', source: 'prompt' }];
+    await settle(() => invalidateCommandCatalogCache('/work'));
+    await settle(() => old.resolve());
+    expect([listed(), pi.asked.length]).toEqual([['plan'], 2]);
   });
+});
 
-  test('boot transition (fetch resolves before stores load) does not refetch', async () => {
-    const gate = deferred<{ directory?: string; commands: CommandRow[] }>();
-    listCommandsImpl = () => gate.promise;
-    const mount = await mountProbe('/work');
-    expect(commandCalls).toBe(1);
+test('when Pi cannot answer, the last list stays and the next open asks again', async () => {
+  const down = async () => { throw new Error('daemon down'); };
+  pi.answer = down;
+  await (await open('/work')).unmount();
+  expect([listed(), loading()]).toEqual([[], [false, false]]);
 
-    await act(async () => {
-      gate.resolve({ directory: '/work', commands: reviewCommands('v1') });
-      await gate.promise;
-    });
-    await flush();
-    expect(invocations(snapshots[0])).toContain('review-v1');
+  pi.answer = undefined;
+  discover(['review']);
+  const box = await open('/work');
+  pi.answer = down;
+  await settle(() => discover(['review', 'plan']));
+  expect([listed(), loading(), pi.asked.length]).toEqual([['review'], [false, false], 3]);
+  await box.unmount();
+  await open('/work');
+  expect(pi.asked).toHaveLength(4);
+});
 
-    // Prompt/skill discovery settling after the commands fetch is the boot
-    // race: the entry is adopted, not refetched.
-    await act(async () => {
-      setPromptStore([{ id: 'p1', name: 'review', location: 'global' }]);
-      setSkillStore([{ id: 's1', name: 'code-review', scope: 'user' }]);
-    });
-    await flush();
-    expect(commandCalls).toBe(1);
-    expect(invocations(snapshots[0])).toContain('review-v1');
-    const entry = readCommandCatalogEntry('test-runtime', '/work');
-    expect(entry?.promptSignature).toContain('p1');
-    expect(entry?.skillSignature).toContain('s1');
-    await unmountProbe(mount);
-  });
+test('a folder or server never shows another one\'s commands', async () => {
+  const box = await open('/work');
+  const answer = deferred();
+  pi.answer = () => answer.promise;
+  pi.commands = [{ name: 'plan', source: 'prompt' }];
+  await box.render(<Both folder="/other" />);
+  expect(listed()).toEqual([]);
+  await settle(() => answer.resolve());
+  expect(listed()).toEqual(['plan']);
+  // Back where the list is still fresh.
+  await box.render(<Both folder="/work" />);
+  expect([listed(), pi.asked]).toEqual([['review'], ['/work', '/other']]);
 
-  test('boot transition (stores load mid-flight) shares the in-flight request', async () => {
-    const gate = deferred<{ directory?: string; commands: CommandRow[] }>();
-    listCommandsImpl = () => gate.promise;
-    const mount = await mountProbe('/work');
-    expect(commandCalls).toBe(1);
+  await settle(() => switchRuntimeEndpoint({ apiBaseUrl: 'http://next.test' }));
+  expect([listed(), pi.asked]).toEqual([['plan'], ['/work', '/other', '/work']]);
+});
 
-    await act(async () => {
-      setPromptStore([{ id: 'p1', name: 'review', location: 'global' }]);
-    });
-    expect(commandCalls).toBe(1);
-
-    await act(async () => {
-      gate.resolve({ directory: '/work', commands: reviewCommands('v1') });
-      await gate.promise;
-    });
-    await flush();
-    expect(commandCalls).toBe(1);
-    expect(invocations(snapshots[0])).toContain('review-v1');
-    await unmountProbe(mount);
-  });
-
-  test('failure keeps the last-known catalog and is not marked fresh', async () => {
-    setPromptStore([{ id: 'p1', name: 'review', location: 'global' }]);
-    const mount = await mountProbe('/work');
-    await flush();
-    expect(commandCalls).toBe(1);
-    expect(invocations(snapshots[0])).toContain('review-v1');
-
-    listCommandsImpl = async () => {
-      throw new Error('daemon down');
-    };
-    await act(async () => {
-      setPromptStore([
-        { id: 'p1', name: 'review', location: 'global' },
-        { id: 'p2', name: 'plan', location: 'project' },
-      ]);
-    });
-    await flush();
-    expect(commandCalls).toBe(2);
-    // Last-known catalog survives the failed refresh.
-    expect(invocations(snapshots[0])).toContain('review-v1');
-    expect(snapshots[0].isLoading).toBe(false);
-    await unmountProbe(mount);
-
-    // The failure did not mark the scope fresh: a remount retries.
-    await mountProbe('/work');
-    await flush();
-    expect(commandCalls).toBe(3);
-  });
-
-  test('first-load failure renders system commands and retries on remount', async () => {
-    listCommandsImpl = async () => {
-      throw new Error('daemon down');
-    };
-    const mount = await mountProbe('/work');
-    await flush();
-    expect(commandCalls).toBe(1);
-    expect(invocations(snapshots[0])).toContain('undo');
-    expect(invocations(snapshots[0])).not.toContain('review-v1');
-    expect(snapshots[0].isLoading).toBe(false);
-    await unmountProbe(mount);
-
-    await mountProbe('/work');
-    await flush();
-    expect(commandCalls).toBe(2);
-  });
-
-  test('a real store change mid-flight follows up once', async () => {
-    setPromptStore([{ id: 'p1', name: 'review', location: 'global' }]);
-    setSkillStore([{ id: 's1', name: 'code-review', scope: 'user' }]);
-    const firstGate = deferred<{ directory?: string; commands: CommandRow[] }>();
-    const secondGate = deferred<{ directory?: string; commands: CommandRow[] }>();
-    const seen: number[] = [];
-    listCommandsImpl = () => {
-      seen.push(commandCalls);
-      return seen.length === 1 ? firstGate.promise : secondGate.promise;
-    };
-    const mount = await mountProbe('/work');
-    expect(commandCalls).toBe(1);
-
-    await act(async () => {
-      setSkillStore([
-        { id: 's1', name: 'code-review', scope: 'user' },
-        { id: 's2', name: 'explain', scope: 'user' },
-      ]);
-    });
-    // The signature change shares the in-flight request instead of firing.
-    expect(commandCalls).toBe(1);
-
-    await act(async () => {
-      firstGate.resolve({ directory: '/work', commands: reviewCommands('stale') });
-      await firstGate.promise;
-    });
-    await flush();
-    // The stale completion chains one follow-up under the new signatures.
-    expect(commandCalls).toBe(2);
-
-    await act(async () => {
-      secondGate.resolve({ directory: '/work', commands: reviewCommands('fresh') });
-      await secondGate.promise;
-    });
-    await flush();
-    expect(commandCalls).toBe(2);
-    expect(invocations(snapshots[0])).toContain('review-fresh');
-    await unmountProbe(mount);
-  });
+test('lists are kept for the last 20 folders', async () => {
+  const box = await mount(<Both folder="/0" />);
+  for (let index = 1; index <= 20; index += 1) await box.render(<Both folder={`/${index}`} />);
+  await settle();
+  pi.asked = [];
+  await box.render(<Both folder="/1" />);
+  expect(pi.asked).toEqual([]);
+  await box.render(<Both folder="/0" />);
+  expect(pi.asked).toEqual(['/0']);
 });

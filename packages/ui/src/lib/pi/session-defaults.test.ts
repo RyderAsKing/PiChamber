@@ -1,56 +1,22 @@
-import { describe, expect, test } from 'bun:test';
+import { expect, test } from 'bun:test';
 
-import {
-  formatPiModelRef,
-  hasLegacyUiModelDefaultsPatch,
-  legacyUiModelDefaultsPatch,
-  parsePiModelRef,
-  parsePiThinkingLevel,
-} from './session-defaults';
+import { formatPiModelRef, hasLegacyUiModelDefaultsPatch, legacyUiModelDefaultsPatch } from './session-defaults';
 
-describe('session-defaults', () => {
-  test('formats and parses provider/model refs', () => {
-    expect(formatPiModelRef({ providerId: 'anthropic', modelId: 'claude-opus' })).toBe('anthropic/claude-opus');
-    expect(parsePiModelRef('anthropic/claude-opus')).toEqual({ providerId: 'anthropic', modelId: 'claude-opus' });
-    expect(parsePiModelRef('')).toBeNull();
-    expect(parsePiModelRef('nopath')).toBeNull();
-  });
+const gpt = { providerId: 'openai', modelId: 'gpt-5' };
+const mini = { providerId: 'openai', modelId: 'org/mini' };
+const saved = { defaultModel: 'openai/gpt-5', smallModelUseDefault: false, smallModelOverride: 'openai/org/mini' };
 
-  test('accepts only PiChamber thinking levels', () => {
-    expect(parsePiThinkingLevel('high')).toBe('high');
-    expect(parsePiThinkingLevel('minimal')).toBe('minimal');
-    expect(parsePiThinkingLevel('max')).toBe('max');
-  });
+test.each([
+  ['are moved to the server', saved, {}, { defaultModel: gpt, smallModel: mini }],
+  ['do not replace what the server has', saved, { defaultModel: mini }, { smallModel: mini }],
+  ['leave out a small model that follows the default', { ...saved, smallModelUseDefault: true }, {}, { defaultModel: gpt }],
+  ['leave out a name that is no model', { defaultModel: 'nopath' }, {}, {}],
+  ['may not exist', null, {}, {}],
+])('model defaults an older app saved %s', (_name, settings, current, patch) => {
+  expect(legacyUiModelDefaultsPatch(settings, current)).toEqual(patch);
+  expect(hasLegacyUiModelDefaultsPatch(patch)).toBe(Object.keys(patch).length > 0);
+});
 
-  test('adopts leftover UI model strings only for unset sidecar fields', () => {
-    const patch = legacyUiModelDefaultsPatch({
-      defaultModel: 'openai/gpt-5',
-      smallModelUseDefault: false,
-      smallModelOverride: 'openai/gpt-4.1-mini',
-    });
-    expect(patch).toEqual({
-      defaultModel: { providerId: 'openai', modelId: 'gpt-5' },
-      smallModel: { providerId: 'openai', modelId: 'gpt-4.1-mini' },
-    });
-    expect(hasLegacyUiModelDefaultsPatch(patch)).toBe(true);
-  });
-
-  test('does not adopt a small-model override while the default-small checkbox is on', () => {
-    expect(legacyUiModelDefaultsPatch({
-      smallModelUseDefault: true,
-      smallModelOverride: 'openai/gpt-4.1-mini',
-    })).toEqual({});
-  });
-
-  test('skips leftover UI values that already exist on the sidecar', () => {
-    expect(legacyUiModelDefaultsPatch({
-      defaultModel: 'openai/gpt-5',
-      smallModelUseDefault: false,
-      smallModelOverride: 'openai/mini',
-    }, {
-      defaultModel: { providerId: 'google', modelId: 'gemini' },
-    })).toEqual({
-      smallModel: { providerId: 'openai', modelId: 'mini' },
-    });
-  });
+test('a model is written as provider/model', () => {
+  expect([mini, { providerId: ' ', modelId: 'x' }, null].map(formatPiModelRef)).toEqual(['openai/org/mini', undefined, undefined]);
 });
