@@ -38,8 +38,6 @@ interface AddProviderModelDialogProps {
   onOpenChange: (open: boolean) => void;
   providerId: string;
   providerLabel: string;
-  /** Test-only initial disclosure state. Defaults to collapsed. */
-  initialAdvancedOpen?: boolean;
   /**
    * Called after a successful add with its identity and deferred recreation
    * status so the parent can refresh immediately or wait for that model to
@@ -81,7 +79,6 @@ export const AddProviderModelDialog: React.FC<AddProviderModelDialogProps> = ({
   providerId,
   providerLabel,
   onAdded,
-  initialAdvancedOpen = false,
 }) => {
   const [modelId, setModelId] = React.useState("");
   const [displayName, setDisplayName] = React.useState("");
@@ -91,7 +88,7 @@ export const AddProviderModelDialog: React.FC<AddProviderModelDialogProps> = ({
   const [inputImage, setInputImage] = React.useState(false);
   const [supportsThinking, setSupportsThinking] = React.useState(false);
   const [thinkingLevelMapText, setThinkingLevelMapText] = React.useState("");
-  const [advancedOpen, setAdvancedOpen] = React.useState(initialAdvancedOpen);
+  const [advancedOpen, setAdvancedOpen] = React.useState(false);
   const [fieldErrors, setFieldErrors] =
     React.useState<AddProviderModelFieldErrors>({});
   const [submitError, setSubmitError] = React.useState<string | null>(null);
@@ -107,11 +104,11 @@ export const AddProviderModelDialog: React.FC<AddProviderModelDialogProps> = ({
     setInputImage(false);
     setSupportsThinking(false);
     setThinkingLevelMapText("");
-    setAdvancedOpen(initialAdvancedOpen);
+    setAdvancedOpen(false);
     setFieldErrors({});
     setSubmitError(null);
     setSaving(false);
-  }, [open, providerId, initialAdvancedOpen]);
+  }, [open, providerId]);
 
   const handleOpenChange = (next: boolean) => {
     if (saving && !next) return;

@@ -74,6 +74,13 @@ const screen = (scope: PageNode) => {
     click: (target: string | PageElement) => act(async () => {
       (typeof target === 'string' ? find(target) : target).click();
     }),
+    /** Opens this list and taps the option. */
+    pick: async (target: string | PageElement, option: string) => {
+      await act(async () => (typeof target === 'string' ? find(target) : target).click());
+      await settle();
+      await fire(screen(document).find(option), 'pointerdown', { pointerType: 'touch' });
+      await act(async () => screen(document).find(option).click());
+    },
     press: (target: string | PageElement, key: string, init: Record<string, unknown> = {}) =>
       fire(target, 'keydown', { key, ...init }),
     type: (target: string | PageElement, value: string) => act(async () => {

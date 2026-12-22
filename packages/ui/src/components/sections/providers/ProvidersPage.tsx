@@ -29,6 +29,7 @@ export const ProvidersPage: React.FC = () => {
     selectedProviderId,
     setSelectedProviderId,
     hiddenModels,
+    toggleHiddenModel,
     hideAllModels,
     showAllModels,
     settingsDefaultThinkingByModel,
@@ -44,14 +45,12 @@ export const ProvidersPage: React.FC = () => {
     busy,
     failed,
     refreshing,
-    refreshingCatalog,
     catalogRefreshFeedback,
     thinkingBusyKeys,
     providerQuery,
     setProviderQuery,
     setVisibleCap,
     refreshProviders,
-    refreshCatalog,
     refreshAfterModelAdd,
     provider,
     filteredProviders,
@@ -62,7 +61,6 @@ export const ProvidersPage: React.FC = () => {
     submitPrompt,
     logout,
     handleThinkingChange,
-    handleToggleHidden,
   } = useProvidersPageState();
   const [addModelOpen, setAddModelOpen] = React.useState(false);
 
@@ -83,15 +81,7 @@ export const ProvidersPage: React.FC = () => {
   const isCreatingCustom = selectedProviderId === PI_CUSTOM_PROVIDER_SELECTION;
   if (customEditing || isCreatingCustom) {
     const editableConfig = providerConfig?.providerId === provider?.id ? providerConfig : null;
-    const initialValues = editableConfig
-      ? providerToCustomFormState({
-          id: editableConfig.providerId,
-          name: editableConfig.label,
-          options: { baseURL: editableConfig.baseUrl },
-          api: editableConfig.api,
-          models: editableConfig.models,
-        })
-      : undefined;
+    const initialValues = editableConfig ? providerToCustomFormState(editableConfig) : undefined;
     return (
       <SettingsPageLayout title={editableConfig ? 'Edit custom provider' : 'Custom provider'}>
         <CustomProviderForm
@@ -210,12 +200,12 @@ export const ProvidersPage: React.FC = () => {
               <Button
                 variant="ghost"
                 size={isMobile ? 'sm' : 'icon'}
-                onClick={() => void refreshCatalog()}
-                disabled={refreshingCatalog || busy}
+                onClick={() => void refreshProviders({ announce: true })}
+                disabled={refreshing || busy}
                 aria-label="Refresh model catalog"
                 title="Refresh model catalog"
               >
-                {refreshingCatalog ? <WorkingMark className="size-4" /> : <Icon name="refresh" className="size-4" />}
+                {refreshing ? <WorkingMark className="size-4" /> : <Icon name="refresh" className="size-4" />}
               </Button>
               {isConnected ? (
                 <>
@@ -236,7 +226,7 @@ export const ProvidersPage: React.FC = () => {
           }
         >
           <div aria-live="polite" className="sr-only">
-            {refreshingCatalog
+            {refreshing
               ? 'Refreshing model catalog'
               : catalogRefreshFeedback === 'success'
                 ? 'Model catalog refreshed'
@@ -264,7 +254,7 @@ export const ProvidersPage: React.FC = () => {
                     isHidden={hidden}
                     isConnected={isConnected}
                     onThinkingChange={handleThinkingChange}
-                    onToggleHidden={handleToggleHidden}
+                    onToggleHidden={toggleHiddenModel}
                   />
                 );
               })
@@ -290,43 +280,15 @@ export const ProvidersPage: React.FC = () => {
     );
   }
 
-  // Grid browse view (no provider selected)
-  if (providers === null) {
-    return (
-      <SettingsPageLayout
-        title={isMobile ? undefined : 'Providers'}
-        description={isMobile ? undefined : 'Manage model providers and authentication. Authenticated providers appear first.'}
-        headerEnd={
-          <div className="flex flex-wrap items-center gap-2">
-            <Button
-              variant="ghost"
-              size={isMobile ? 'sm' : 'icon'}
-              onClick={() => void refreshProviders()}
-              disabled={refreshing}
-              aria-label="Refresh providers"
-              title="Refresh providers"
-            >
-              {refreshing ? <WorkingMark className="size-4" /> : <Icon name="refresh" className="size-4" />}
-            </Button>
-          </div>
-        }
-      >
-        <SettingsSection title="Providers" divider={false} settingsItem="providers.browse">
-          <div className="grid grid-cols-1 gap-3 @xl:grid-cols-2 @3xl:grid-cols-3">
-            <ProviderCardSkeleton count={6} />
-          </div>
-        </SettingsSection>
-      </SettingsPageLayout>
-    );
-  }
-
-  if (filteredProviders.length === 0 && providerQuery.trim() === '' && providers.length === 0) {
-    return (
-      <SettingsPageLayout
-        title={isMobile ? undefined : 'Providers'}
-        description={isMobile ? undefined : 'Manage model providers and authentication. Authenticated providers appear first.'}
-        headerEnd={
-          <div className="flex flex-wrap items-center gap-2">
+  const addCustomProvider = () => setSelectedProviderId(PI_CUSTOM_PROVIDER_SELECTION);
+  const hasNone = providers?.length === 0;
+  return (
+    <SettingsPageLayout
+      title={isMobile ? undefined : 'Providers'}
+      description={isMobile ? undefined : 'Manage model providers and authentication. Authenticated providers appear first.'}
+      headerEnd={
+        <div className="flex flex-wrap items-center gap-2">
+          {providers ? (
             <div className="relative min-w-0 max-w-full">
               <Icon
                 name="search"
@@ -340,65 +302,18 @@ export const ProvidersPage: React.FC = () => {
                 aria-label="Search providers"
                 className="h-9 w-[18rem] max-w-full pl-8"
               />
+              {providerQuery ? (
+                <button
+                  type="button"
+                  onClick={() => setProviderQuery('')}
+                  aria-label="Clear search"
+                  className="absolute right-1 top-1/2 inline-flex size-7 -translate-y-1/2 items-center justify-center rounded text-muted-foreground hover:bg-interactive-hover hover:text-foreground"
+                >
+                  <Icon name="close" className="size-4" />
+                </button>
+              ) : null}
             </div>
-            <Button
-              variant="ghost"
-              size={isMobile ? 'sm' : 'icon'}
-              onClick={() => void refreshProviders()}
-              disabled={refreshing}
-              aria-label="Refresh providers"
-              title="Refresh providers"
-            >
-              {refreshing ? <WorkingMark className="size-4" /> : <Icon name="refresh" className="size-4" />}
-            </Button>
-            <Button variant="outline" size="sm" onClick={() => setSelectedProviderId(PI_CUSTOM_PROVIDER_SELECTION)}>
-              <Icon name="add" className="size-4" />
-              Add custom provider
-            </Button>
-          </div>
-        }
-      >
-        <div className="flex flex-col items-center justify-center gap-3 py-12 text-center">
-          <Icon name="cloud-off" className="size-8 text-subtle-foreground" aria-hidden />
-          <p className="typography-meta text-muted-foreground">No providers</p>
-          <Button variant="outline" size="sm" onClick={() => setSelectedProviderId(PI_CUSTOM_PROVIDER_SELECTION)}>
-            Add custom provider
-          </Button>
-        </div>
-      </SettingsPageLayout>
-    );
-  }
-
-  return (
-    <SettingsPageLayout
-      title={isMobile ? undefined : 'Providers'}
-      description={isMobile ? undefined : 'Manage model providers and authentication. Authenticated providers appear first.'}
-      headerEnd={
-        <div className="flex flex-wrap items-center gap-2">
-          <div className="relative min-w-0 max-w-full">
-            <Icon
-              name="search"
-              className="pointer-events-none absolute left-2.5 top-1/2 size-4 -translate-y-1/2 text-muted-foreground"
-              aria-hidden
-            />
-            <Input
-              value={providerQuery}
-              onChange={(event) => setProviderQuery(event.target.value)}
-              placeholder="Search providers"
-              aria-label="Search providers"
-              className="h-9 w-[18rem] max-w-full pl-8"
-            />
-            {providerQuery ? (
-              <button
-                type="button"
-                onClick={() => setProviderQuery('')}
-                aria-label="Clear search"
-                className="absolute right-1 top-1/2 inline-flex size-7 -translate-y-1/2 items-center justify-center rounded text-muted-foreground hover:bg-interactive-hover hover:text-foreground"
-              >
-                <Icon name="close" className="size-4" />
-              </button>
-            ) : null}
-          </div>
+          ) : null}
           <Button
             variant="ghost"
             size={isMobile ? 'sm' : 'icon'}
@@ -409,48 +324,64 @@ export const ProvidersPage: React.FC = () => {
           >
             {refreshing ? <WorkingMark className="size-4" /> : <Icon name="refresh" className="size-4" />}
           </Button>
-          <Button variant="outline" size="sm" onClick={() => setSelectedProviderId(PI_CUSTOM_PROVIDER_SELECTION)}>
-            <Icon name="add" className="size-4" />
-            Add custom provider
-          </Button>
+          {providers ? (
+            <Button variant="outline" size="sm" onClick={addCustomProvider}>
+              <Icon name="add" className="size-4" />
+              Add custom provider
+            </Button>
+          ) : null}
         </div>
       }
     >
-      {failed ? <p className="typography-meta text-[var(--status-error)]">Refresh failed — showing cached providers.</p> : null}
-      <SettingsSection title="Providers" divider={false} settingsItem="providers.browse">
-        {filteredProviders.length === 0 ? (
-          <div className="flex flex-col items-center justify-center gap-2 py-12 text-center">
-            <p className="typography-meta text-muted-foreground">No providers match “{providerQuery}”.</p>
-            <Button variant="ghost" size="xs" onClick={() => setProviderQuery('')}>
-              Clear search
-            </Button>
-          </div>
-        ) : (
-          <div className="grid grid-cols-1 gap-3 @xl:grid-cols-2 @3xl:grid-cols-3">
-            {filteredProviders.map((p) => (
-              <ProviderCard key={p.id} provider={p} onSelect={setSelectedProviderId} />
-            ))}
-            <button
-              type="button"
-              onClick={() => setSelectedProviderId(PI_CUSTOM_PROVIDER_SELECTION)}
-              aria-label="Add custom provider"
-              className={cn(
-                'group flex min-h-[118px] flex-col items-center justify-center gap-2 rounded-xl border border-dashed p-4',
-                'border-border/60 bg-transparent text-muted-foreground',
-                'hover:border-border hover:bg-interactive-hover hover:text-foreground',
-                'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--interactive-focus-ring)]',
-                'transition-colors duration-150',
+      {failed ? <p className="typography-meta text-[var(--status-error)]">Refresh failed. Showing the last list.</p> : null}
+      {hasNone ? (
+        <div className="flex flex-col items-center justify-center gap-3 py-12 text-center">
+          <Icon name="cloud-off" className="size-8 text-subtle-foreground" aria-hidden />
+          <p className="typography-meta text-muted-foreground">No providers</p>
+          <Button variant="outline" size="sm" onClick={addCustomProvider}>
+            Add custom provider
+          </Button>
+        </div>
+      ) : (
+        <SettingsSection title="Providers" divider={false} settingsItem="providers.browse">
+          {providers && filteredProviders.length === 0 ? (
+            <div className="flex flex-col items-center justify-center gap-2 py-12 text-center">
+              <p className="typography-meta text-muted-foreground">No providers match “{providerQuery}”.</p>
+              <Button variant="ghost" size="xs" onClick={() => setProviderQuery('')}>
+                Clear search
+              </Button>
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 gap-3 @xl:grid-cols-2 @3xl:grid-cols-3">
+              {providers === null ? <ProviderCardSkeleton count={6} /> : (
+                <>
+                  {filteredProviders.map((p) => (
+                    <ProviderCard key={p.id} provider={p} onSelect={setSelectedProviderId} />
+                  ))}
+                  <button
+                    type="button"
+                    onClick={addCustomProvider}
+                    aria-label="Add custom provider"
+                    className={cn(
+                      'group flex min-h-[118px] flex-col items-center justify-center gap-2 rounded-xl border border-dashed p-4',
+                      'border-border/60 bg-transparent text-muted-foreground',
+                      'hover:border-border hover:bg-interactive-hover hover:text-foreground',
+                      'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--interactive-focus-ring)]',
+                      'transition-colors duration-150',
+                    )}
+                  >
+                    <span className="inline-flex size-9 items-center justify-center rounded-full bg-muted">
+                      <Icon name="add" className="size-5" />
+                    </span>
+                    <span className="typography-ui-label font-medium">Add custom provider</span>
+                    <span className="typography-micro text-muted-foreground">OpenAI-compatible</span>
+                  </button>
+                </>
               )}
-            >
-              <span className="inline-flex size-9 items-center justify-center rounded-full bg-muted">
-                <Icon name="add" className="size-5" />
-              </span>
-              <span className="typography-ui-label font-medium">Add custom provider</span>
-              <span className="typography-micro text-muted-foreground">OpenAI-compatible</span>
-            </button>
-          </div>
-        )}
-      </SettingsSection>
+            </div>
+          )}
+        </SettingsSection>
+      )}
     </SettingsPageLayout>
   );
 };

@@ -17,7 +17,7 @@ import {
 
 export type ProviderModel = PiModel & { contextWindow?: number; reasoning?: unknown };
 
-export interface ProviderModelRowProps {
+interface ProviderModelRowProps {
   providerId: string;
   model: ProviderModel;
   storedLevel?: PiThinkingLevel;
