@@ -1,4 +1,4 @@
-import type { GitAPI, GitStatus, GitWorktree } from './api/types';
+import type { GitAPI, GitWorktree } from './api/types';
 import { runtimeFetch } from './runtime-fetch';
 import { getRuntimeKey } from './runtime-switch';
 
@@ -40,8 +40,6 @@ const createCache = <T>(keepFor: (value: T) => number) => {
   };
 };
 
-const statuses = createCache<GitStatus>(() => 1_200);
-const lightStatuses = createCache<GitStatus>(() => 1_200);
 // `/check` spawns git per call. A folder can become a repository at any time
 // (`git init`), but a repository rarely stops being one.
 const repositories = createCache<boolean>((isRepository) => (isRepository ? 5 * 60_000 : 30_000));
@@ -51,7 +49,8 @@ const cacheKey = (directory: string): string => JSON.stringify([getRuntimeKey(),
 
 /** Every git answer kept here belongs to one server. */
 export const resetGitHttpCachesForRuntimeSwitch = (): void => {
-  for (const cache of [statuses, lightStatuses, repositories, worktrees]) cache.clear();
+  repositories.clear();
+  worktrees.clear();
 };
 
 /** Sends one request; a failure carries the server's own words, else "Failed to `action`". */
@@ -73,23 +72,15 @@ const request = async <T>(method: Method, directory: string, path: string, actio
 const get = <T>(directory: string, path: string, action: string, query?: RequestParts['query']) =>
   request<T>('GET', directory, path, action, { query });
 
-/** A request that may change the repository, even one that fails partway. */
-const change = async <T>(method: Method, directory: string, path: string, action: string, body?: unknown): Promise<T> => {
-  const key = cacheKey(directory);
-  try {
-    return await request<T>(method, directory, path, action, { body });
-  } finally {
-    statuses.drop(key);
-    lightStatuses.drop(key);
-  }
-};
+const change = <T>(method: Method, directory: string, path: string, action: string, body?: unknown) =>
+  request<T>(method, directory, path, action, { body });
 
 const changeWorktrees = async <T>(method: Method, directory: string, action: string, body: { directory?: string }): Promise<T> => {
   const keys = [directory, body.directory].filter((entry) => entry !== undefined).map(cacheKey);
   try {
     return await change<T>(method, directory, 'worktrees', action, body);
   } finally {
-    for (const key of keys) for (const cache of [statuses, lightStatuses, repositories, worktrees]) cache.drop(key);
+    for (const key of keys) for (const cache of [repositories, worktrees]) cache.drop(key);
   }
 };
 
@@ -105,8 +96,7 @@ export const gitApiHttp: GitAPI = {
     const answer = await get<{ isGitRepository?: boolean }>(directory, 'check', 'check git repository');
     return Boolean(answer.isGitRepository);
   }),
-  getGitStatus: (directory, options) => (options?.mode ? lightStatuses : statuses).read(cacheKey(directory), () =>
-    get(directory, 'status', 'get git status', { mode: options?.mode })),
+  getGitStatus: (directory, options) => get(directory, 'status', 'get git status', { mode: options?.mode }),
   getGitDiff: (directory, { path, staged, contextLines, source = staged ? 'staged' : 'unstaged' }) =>
     get(directory, 'diff', 'get git diff', { path, source, staged: source === 'staged' ? 'true' : undefined, context: contextLines }),
   getGitFileDiff: (directory, { path, staged }) =>

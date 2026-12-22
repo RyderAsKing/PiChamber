@@ -99,8 +99,6 @@ test.each([
 describe('answers', () => {
   const isRepository = (value: boolean) => ({ body: { isGitRepository: value } });
   test.each<[string, () => Promise<unknown>, { body: unknown }, number]>([
-    ['the status', status, { body: {} }, 1.2 * SECOND],
-    ['the light status', () => git.getGitStatus('/repo', { mode: 'light' }), { body: {} }, 1.2 * SECOND],
     ['a repository', () => git.checkIsGitRepository('/repo'), isRepository(true), 300 * SECOND],
     ['a plain folder', () => git.checkIsGitRepository('/repo'), isRepository(false), 30 * SECOND],
     ['worktrees', () => git.listGitWorktrees('/repo'), { body: { worktrees: [] } }, 10 * SECOND],
@@ -126,25 +124,27 @@ describe('answers', () => {
     await expect(git.listGitWorktrees('/repo')).rejects.toThrow('Git worktree response is invalid');
   });
 
-  test('from before a change are not reused, even one that failed or was still running', async () => {
-    for (const read of [status, () => git.getGitStatus('/repo', { mode: 'light' })]) {
-      asked = [];
-      await read();
-      answer = { status: 500, body: {} };
-      await expect(git.gitPull('/repo')).rejects.toThrow('Failed to pull');
-      answer = { body: {} };
-      gate = deferred();
-      const open = gate;
-      let slow: Promise<unknown> | undefined;
-      await settle(() => { slow = read(); });
-      gate = null;
-      await git.stageGitFile('/repo', 'a.ts');
-      await read();
-      await settle(() => open.resolve());
-      await slow;
-      await read();
-      expect(requests().filter((request) => String(request).startsWith('GET'))).toHaveLength(3);
-    }
+  test('about the status are never old ones: files change without a word to this client', async () => {
+    await status();
+    await status();
+    expect(asked).toHaveLength(2);
+  });
+
+  test('from before a worktree came are not reused, even one still running or after a failure', async () => {
+    const read = () => git.checkIsGitRepository('/repo');
+    answer = isRepository(true);
+    gate = deferred();
+    const open = gate;
+    let slow: Promise<unknown> | undefined;
+    await settle(() => { slow = read(); });
+    gate = null;
+    answer = { status: 500, body: {} };
+    await expect(git.createGitWorktree('/repo', { mode: 'new', startRef: 'main' })).rejects.toThrow('Failed to');
+    answer = isRepository(true);
+    await settle(() => open.resolve());
+    await slow;
+    await read();
+    expect(requests().filter((request) => String(request).startsWith('GET'))).toHaveLength(2);
   });
 
   test('about both folders of a worktree are dropped when it comes or goes', async () => {
@@ -154,14 +154,13 @@ describe('answers', () => {
       for (const directory of ['/repo', '/tree', '/other']) {
         await git.checkIsGitRepository(directory);
         await git.listGitWorktrees(directory);
-        await git.getGitStatus(directory);
       }
       return requests();
     };
-    expect(await read()).toHaveLength(9);
+    expect(await read()).toHaveLength(6);
     await git.deleteGitWorktree('/repo', { directory: '/tree' });
-    expect(await read()).toEqual(['/repo', '/tree'].flatMap((directory) => ['check', 'worktrees', 'status'].map((path) => `GET ${path}?directory=${directory}`)));
+    expect(await read()).toEqual(['/repo', '/tree'].flatMap((directory) => ['check', 'worktrees'].map((path) => `GET ${path}?directory=${directory}`)));
     await git.createGitWorktree('/repo', { mode: 'new', startRef: 'main' });
-    expect(await read()).toHaveLength(3);
+    expect(await read()).toHaveLength(2);
   });
 });
