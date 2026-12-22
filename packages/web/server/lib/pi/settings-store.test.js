@@ -1,180 +1,103 @@
-import { mkdtemp, mkdir, readFile, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
 import { createPiSettingsStore } from './settings-store.js';
+import { clampThinkingLevel, getSupportedThinkingLevels } from './thinking-levels.js';
 
-describe('Pi settings sidecar', () => {
-  it('ignores the removed walkthroughModel key sent by older clients, and drops it from stored files', async () => {
-    const root = await mkdtemp(join(tmpdir(), 'pichamber-pi-settings-'));
-    const file = join(root, 'pi', 'settings.json');
-    await mkdir(join(root, 'pi'), { recursive: true });
-    await writeFile(file, JSON.stringify({ version: 1, walkthroughModel: { providerId: 'p', modelId: 'm' } }));
-    const store = createPiSettingsStore({ file });
-    await expect(store.read()).resolves.toEqual({ version: 1 });
-    await expect(store.update({ walkthroughModel: { providerId: 'p', modelId: 'm' } })).resolves.toEqual({ version: 1 });
+describe('defaults for new sessions', () => {
+  const model = { providerId: 'provider', modelId: 'model' };
+  let root;
+  let file;
+  let store;
+
+  beforeEach(async () => {
+    root = await mkdtemp(join(tmpdir(), 'pichamber-pi-settings-'));
+    file = join(root, 'pi', 'settings.json');
+    store = createPiSettingsStore({ file });
+    await mkdir(join(root, 'pi'));
+  });
+  afterEach(() => rm(root, { recursive: true, force: true }));
+
+  // Each step is a change and what is stored after it.
+  it.each([
+    ['models', [
+      [{ defaultModel: model, smallModel: { providerId: ' provider ', modelId: 'small' } }, { defaultModel: model, smallModel: { providerId: 'provider', modelId: 'small' } }],
+      [{ smallModel: null }, { defaultModel: model }],
+      [{ defaultModel: null }, {}],
+    ]],
+    ['a thinking level, kept with the model it was picked for', [
+      [{ defaultThinking: 'minimal' }, { defaultThinking: 'minimal' }],
+      [{ defaultModel: model }, { defaultModel: model, defaultThinkingByModel: { 'provider/model': 'minimal' } }],
+    ]],
+    ['thinking levels per model, one at a time', [
+      [{ defaultThinkingByModel: { 'provider/a': 'low', 'provider/b': 'high' } }, { defaultThinkingByModel: { 'provider/a': 'low', 'provider/b': 'high' } }],
+      [{ defaultThinkingByModel: { 'provider/b': null, 'provider/c/d': 'max' } }, { defaultThinkingByModel: { 'provider/a': 'low', 'provider/c/d': 'max' } }],
+      [{ defaultThinkingByModel: null }, {}],
+    ]],
+    ['a retry limit, zero included', [
+      [{ defaultRetryLimit: 0 }, { defaultRetryLimit: 0 }],
+      [{ defaultRetryLimit: 10 }, { defaultRetryLimit: 10 }],
+    ]],
+    ['the extension interface and title switch', [
+      [{ extensionUi: 'dialogs', autoGenerateTitles: false }, { extensionUi: 'dialogs', autoGenerateTitles: false }],
+      [{ extensionUi: 'terminal' }, { extensionUi: 'terminal', autoGenerateTitles: false }],
+      [{ extensionUi: null, autoGenerateTitles: null }, {}],
+    ]],
+    ['nothing of a setting that was removed', [
+      [{ walkthroughModel: model }, {}],
+    ]],
+  ])('keep %s', async (_case, steps) => {
+    for (const [change, stored] of steps) {
+      expect(await store.update(change)).toEqual({ version: 1, ...stored });
+      expect(await store.read()).toEqual({ version: 1, ...stored });
+      expect(JSON.parse(await readFile(file, 'utf8'))).toEqual({ version: 1, ...stored });
+    }
   });
 
-  it('round-trips PiChamber defaults without mixing them into Pi settings', async () => {
-    const root = await mkdtemp(join(tmpdir(), 'pichamber-pi-settings-'));
-    const piSettings = join(root, 'agent-settings.json');
-    const file = join(root, 'pi', 'settings.json');
-    await writeFile(piSettings, JSON.stringify({ defaultProvider: 'pi-owned' }));
-    const store = createPiSettingsStore({ file });
-
-    await expect(store.update({
-      defaultModel: { providerId: 'provider', modelId: 'model' },
-      defaultThinking: 'high',
-      smallModel: { providerId: 'provider', modelId: 'small' },
-      walkthroughModel: { providerId: 'provider', modelId: 'review' },
-    })).resolves.toEqual({
-      version: 1,
-      defaultModel: { providerId: 'provider', modelId: 'model' },
-      defaultThinkingByModel: { 'provider/model': 'high' },
-      smallModel: { providerId: 'provider', modelId: 'small' },
-    });
-    await expect(store.read()).resolves.not.toHaveProperty('walkthroughModel');
-    await expect(store.read()).resolves.toMatchObject({ defaultThinkingByModel: { 'provider/model': 'high' } });
-    await expect(store.read()).resolves.not.toHaveProperty('defaultThinking');
-    await expect(readFile(piSettings, 'utf8')).resolves.toBe(JSON.stringify({ defaultProvider: 'pi-owned' }));
+  it.each([
+    { defaultModel: { providerId: 'provider' } },
+    { defaultThinking: 'ultra' },
+    { defaultThinkingByModel: { nopath: 'high' } },
+    { defaultThinkingByModel: { 'provider/a': 'ultra' } },
+    { defaultRetryLimit: -1 },
+    { defaultRetryLimit: 11 },
+    { defaultRetryLimit: 2.5 },
+    { extensionUi: 'tui' },
+    { autoGenerateTitles: 'yes' },
+    [],
+  ])('refuse %j and stay as they were', async (change) => {
+    const before = await store.update({ defaultThinkingByModel: { 'provider/a': 'low' }, defaultRetryLimit: 3 });
+    await expect(store.update(change)).rejects.toMatchObject({ code: 'PI_SETTINGS_INVALID' });
+    expect(await store.read()).toEqual(before);
   });
 
-  it('keeps malformed sidecar state explicit rather than treating it as defaults', async () => {
-    const root = await mkdtemp(join(tmpdir(), 'pichamber-pi-settings-'));
-    const file = join(root, 'pi', 'settings.json');
-    const store = createPiSettingsStore({ file });
-    await store.update({ defaultThinking: 'medium' });
+  it('read an older file, and report a broken one instead of starting over', async () => {
+    await writeFile(file, JSON.stringify({ version: 1, defaultModel: model, defaultThinking: 'max', walkthroughModel: model }));
+    expect(await store.read()).toEqual({ version: 1, defaultModel: model, defaultThinkingByModel: { 'provider/model': 'max' } });
     await writeFile(file, '{not json');
     await expect(store.read()).rejects.toMatchObject({ code: 'PI_SETTINGS_INVALID' });
+    await expect(store.update({ defaultRetryLimit: 1 })).rejects.toMatchObject({ code: 'PI_SETTINGS_INVALID' });
+    expect(await readFile(file, 'utf8')).toBe('{not json');
+  });
+});
+
+describe('thinking levels', () => {
+  it.each([
+    ['a model that does not reason', {}, ['off']],
+    ['one that does', { reasoning: true }, ['off', 'minimal', 'low', 'medium', 'high']],
+    ['one that hides and adds some', { reasoning: true, thinkingLevelMap: { low: 'l', high: null, xhigh: 'x' } }, ['off', 'minimal', 'low', 'medium', 'xhigh']],
+  ])('of %s', (_case, model, levels) => {
+    expect(getSupportedThinkingLevels(model)).toEqual(levels);
   });
 
-  it('clears a model field when the patch sets it to null', async () => {
-    const root = await mkdtemp(join(tmpdir(), 'pichamber-pi-settings-'));
-    const file = join(root, 'pi', 'settings.json');
-    const store = createPiSettingsStore({ file });
-    await store.update({ defaultModel: { providerId: 'provider', modelId: 'model' } });
-    await expect(store.update({ defaultModel: null })).resolves.toEqual({ version: 1 });
-  });
-
-  it('keeps leftover global thinking when no default model is set', async () => {
-    const root = await mkdtemp(join(tmpdir(), 'pichamber-pi-settings-'));
-    const file = join(root, 'pi', 'settings.json');
-    const store = createPiSettingsStore({ file });
-    await expect(store.update({ defaultThinking: 'minimal' })).resolves.toEqual({
-      version: 1,
-      defaultThinking: 'minimal',
-    });
-  });
-
-  it('migrates stored global thinking onto the default model on read', async () => {
-    const root = await mkdtemp(join(tmpdir(), 'pichamber-pi-settings-'));
-    const file = join(root, 'pi', 'settings.json');
-    await mkdir(join(root, 'pi'), { recursive: true });
-    await writeFile(file, JSON.stringify({
-      version: 1,
-      defaultModel: { providerId: 'provider', modelId: 'model' },
-      defaultThinking: 'max',
-    }));
-    const store = createPiSettingsStore({ file });
-    await expect(store.read()).resolves.toEqual({
-      version: 1,
-      defaultModel: { providerId: 'provider', modelId: 'model' },
-      defaultThinkingByModel: { 'provider/model': 'max' },
-    });
-  });
-
-  it('merges per-model thinking without wiping unrelated keys', async () => {
-    const root = await mkdtemp(join(tmpdir(), 'pichamber-pi-settings-'));
-    const file = join(root, 'pi', 'settings.json');
-    const store = createPiSettingsStore({ file });
-    await store.update({
-      defaultThinkingByModel: { 'provider/a': 'low', 'provider/b': 'high' },
-    });
-    await expect(store.update({
-      defaultThinkingByModel: { 'provider/b': null, 'provider/c': 'medium' },
-    })).resolves.toEqual({
-      version: 1,
-      defaultThinkingByModel: { 'provider/a': 'low', 'provider/c': 'medium' },
-    });
-  });
-
-  it('rejects an invalid thinking key without erasing the existing map', async () => {
-    const root = await mkdtemp(join(tmpdir(), 'pichamber-pi-settings-'));
-    const file = join(root, 'pi', 'settings.json');
-    const store = createPiSettingsStore({ file });
-    await store.update({ defaultThinkingByModel: { 'provider/a': 'low' } });
-    await expect(store.update({
-      defaultThinkingByModel: { nopath: 'high' },
-    })).rejects.toMatchObject({ code: 'PI_SETTINGS_INVALID' });
-    await expect(store.read()).resolves.toEqual({
-      version: 1,
-      defaultThinkingByModel: { 'provider/a': 'low' },
-    });
-  });
-
-  it('clears every thinking default when the map patch is null', async () => {
-    const root = await mkdtemp(join(tmpdir(), 'pichamber-pi-settings-'));
-    const file = join(root, 'pi', 'settings.json');
-    const store = createPiSettingsStore({ file });
-    await store.update({ defaultThinkingByModel: { 'provider/a': 'low' } });
-    await expect(store.update({ defaultThinkingByModel: null })).resolves.toEqual({ version: 1 });
-  });
-
-  it('round-trips default retry limit with validation and persistence', async () => {
-    const root = await mkdtemp(join(tmpdir(), 'pichamber-pi-settings-'));
-    const file = join(root, 'pi', 'settings.json');
-    const store = createPiSettingsStore({ file });
-    await expect(store.update({ defaultRetryLimit: 5 })).resolves.toEqual({ version: 1, defaultRetryLimit: 5 });
-    await expect(store.read()).resolves.toEqual({ version: 1, defaultRetryLimit: 5 });
-    await expect(store.update({ defaultRetryLimit: 0 })).resolves.toEqual({ version: 1, defaultRetryLimit: 0 });
-    await expect(store.read()).resolves.toEqual({ version: 1, defaultRetryLimit: 0 });
-  });
-
-  it('rejects invalid retry limits without erasing existing value', async () => {
-    const root = await mkdtemp(join(tmpdir(), 'pichamber-pi-settings-'));
-    const file = join(root, 'pi', 'settings.json');
-    const store = createPiSettingsStore({ file });
-    await store.update({ defaultRetryLimit: 3 });
-    await expect(store.update({ defaultRetryLimit: -1 })).rejects.toMatchObject({ code: 'PI_SETTINGS_INVALID' });
-    await expect(store.update({ defaultRetryLimit: 11 })).rejects.toMatchObject({ code: 'PI_SETTINGS_INVALID' });
-    await expect(store.update({ defaultRetryLimit: 2.5 })).rejects.toMatchObject({ code: 'PI_SETTINGS_INVALID' });
-    await expect(store.read()).resolves.toEqual({ version: 1, defaultRetryLimit: 3 });
-  });
-
-  it('round-trips the extension UI mode, rejects unknown modes, and clears with null', async () => {
-    const root = await mkdtemp(join(tmpdir(), 'pichamber-pi-settings-'));
-    const file = join(root, 'pi', 'settings.json');
-    const store = createPiSettingsStore({ file });
-    await expect(store.update({ extensionUi: 'dialogs' })).resolves.toEqual({ version: 1, extensionUi: 'dialogs' });
-    await expect(store.update({ defaultRetryLimit: 4 })).resolves.toEqual({ version: 1, defaultRetryLimit: 4, extensionUi: 'dialogs' });
-    await expect(store.update({ extensionUi: 'tui' })).rejects.toMatchObject({ code: 'PI_SETTINGS_INVALID' });
-    await expect(store.read()).resolves.toEqual({ version: 1, defaultRetryLimit: 4, extensionUi: 'dialogs' });
-    await expect(store.update({ extensionUi: null })).resolves.toEqual({ version: 1, defaultRetryLimit: 4 });
-  });
-
-  it('round-trips the automatic title switch, rejects non-booleans, and clears with null', async () => {
-    const root = await mkdtemp(join(tmpdir(), 'pichamber-pi-settings-'));
-    const file = join(root, 'pi', 'settings.json');
-    const store = createPiSettingsStore({ file });
-    await expect(store.read()).resolves.toEqual({ version: 1 });
-    await expect(store.update({ autoGenerateTitles: true })).resolves.toEqual({ version: 1, autoGenerateTitles: true });
-    await expect(store.update({ defaultRetryLimit: 4 })).resolves.toEqual({ version: 1, defaultRetryLimit: 4, autoGenerateTitles: true });
-    await expect(store.update({ autoGenerateTitles: 'yes' })).rejects.toMatchObject({ code: 'PI_SETTINGS_INVALID' });
-    await expect(store.read()).resolves.toEqual({ version: 1, defaultRetryLimit: 4, autoGenerateTitles: true });
-    await expect(store.update({ autoGenerateTitles: false })).resolves.toEqual({ version: 1, defaultRetryLimit: 4, autoGenerateTitles: false });
-    await expect(store.update({ autoGenerateTitles: null })).resolves.toEqual({ version: 1, defaultRetryLimit: 4 });
-  });
-
-  it('preserves explicit per-run retry over stored default', async () => {
-    const resolveEffective = (explicit, stored) => {
-      if (Number.isInteger(explicit)) return explicit;
-      if (Number.isInteger(stored)) return stored;
-      return 3;
-    };
-    expect(resolveEffective(undefined, 5)).toBe(5);
-    expect(resolveEffective(7, 5)).toBe(7);
-    expect(resolveEffective(undefined, undefined)).toBe(3);
-    expect(resolveEffective(0, 5)).toBe(0);
+  it.each([
+    [['low', 'medium'], 'low', 'low'],
+    [['off', 'high', 'xhigh'], 'low', 'high'],
+    [['off', 'minimal', 'low', 'medium'], 'high', 'medium'],
+    [['off', 'minimal'], 'bogus', 'off'],
+  ])('among %j, %s becomes %s', (supported, requested, level) => {
+    expect(clampThinkingLevel(supported, requested)).toBe(level);
   });
 });

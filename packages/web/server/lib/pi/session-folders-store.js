@@ -39,15 +39,12 @@ const validateSnapshot = (value) => {
   return snapshot;
 };
 
-export const createPiSessionFoldersStore = ({
-  file = join(resolvePiChamberDataDir(), 'pi', 'session-folders.json'),
-  fs = { chmod, mkdir, readFile, rename, writeFile },
-} = {}) => {
+export const createPiSessionFoldersStore = ({ file = join(resolvePiChamberDataDir(), 'pi', 'session-folders.json') } = {}) => {
   let mutation = Promise.resolve();
 
   const read = async () => {
     try {
-      const raw = await fs.readFile(file, 'utf8');
+      const raw = await readFile(file, 'utf8');
       if (Buffer.byteLength(raw) > MAX_FILE_BYTES) throw invalid();
       return { exists: true, ...validateSnapshot(JSON.parse(raw)) };
     } catch (error) {
@@ -62,7 +59,7 @@ export const createPiSessionFoldersStore = ({
       // Stale snapshots must not silently overwrite newer folders: concurrent
       // servers share this file and only the lock serializes them.
       try {
-        const raw = await fs.readFile(file, 'utf8');
+        const raw = await readFile(file, 'utf8');
         const current = validateSnapshot(JSON.parse(raw));
         const sameRevision = current.updatedAt === snapshot.updatedAt;
         const sameSnapshot = sameRevision && JSON.stringify(current) === JSON.stringify(snapshot);
@@ -77,11 +74,11 @@ export const createPiSessionFoldersStore = ({
         else throw invalid();
       }
       const parent = dirname(file);
-      await fs.mkdir(parent, { recursive: true, mode: 0o700 });
+      await mkdir(parent, { recursive: true, mode: 0o700 });
       const temporary = `${file}.tmp-${process.pid}-${randomUUID()}`;
-      await fs.writeFile(temporary, `${JSON.stringify(snapshot, null, 2)}\n`, { encoding: 'utf8', mode: 0o600 });
-      await fs.rename(temporary, file);
-      if (process.platform !== 'win32') await fs.chmod(file, 0o600);
+      await writeFile(temporary, `${JSON.stringify(snapshot, null, 2)}\n`, { encoding: 'utf8', mode: 0o600 });
+      await rename(temporary, file);
+      if (process.platform !== 'win32') await chmod(file, 0o600);
       return { exists: true, ...snapshot };
     }));
     mutation = operation.catch(() => {});

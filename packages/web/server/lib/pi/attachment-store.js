@@ -9,7 +9,7 @@ const MAX_ATTACHMENTS_PER_MESSAGE = 20;
 const ATTACHMENT_TTL_MS = 60 * 60 * 1_000;
 const REJECTED_MIME_PREFIXES = ['application/x-msdownload', 'application/x-dosexec'];
 
-export class PiAttachmentStoreError extends Error {
+class PiAttachmentStoreError extends Error {
   constructor(code) {
     super('The Pi attachment could not be processed.');
     this.code = code;
@@ -48,17 +48,13 @@ const normalizeMime = (value) => {
  * Accepted uploads move to a retired map so repeated sends free active slots,
  * while their files remain until the original expiry for daemon access.
  */
-export const createPiAttachmentStore = ({
-  directory = join(tmpdir(), 'pichamber-pi-attachments'),
-  now = () => Date.now(),
-  ttlMs = ATTACHMENT_TTL_MS,
-} = {}) => {
+export const createPiAttachmentStore = ({ directory = join(tmpdir(), 'pichamber-pi-attachments') } = {}) => {
   const entries = new Map();
   const retiredEntries = new Map();
   let pendingCreates = 0;
 
   const cleanupMap = async (map) => {
-    const expired = [...map.values()].filter((entry) => entry.expiresAt <= now());
+    const expired = [...map.values()].filter((entry) => entry.expiresAt <= Date.now());
     await Promise.all(expired.map(async (entry) => {
       map.delete(entry.id);
       await rm(entry.path, { force: true });
@@ -80,7 +76,7 @@ export const createPiAttachmentStore = ({
     pendingCreates += 1;
     try {
       await mkdir(directory, { recursive: true, mode: 0o700 });
-      return { id, name: safeName, mime: safeMime, path, expiresAt: now() + ttlMs };
+      return { id, name: safeName, mime: safeMime, path, expiresAt: Date.now() + ATTACHMENT_TTL_MS };
     } catch (error) {
       pendingCreates -= 1;
       throw error;
