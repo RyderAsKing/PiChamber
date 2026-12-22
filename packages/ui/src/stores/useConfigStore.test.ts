@@ -257,6 +257,23 @@ describe('choosing', () => {
     expect([names(), selected()]).toEqual([['acme', 'zen'], ['acme', 'deep', 'low']]);
   });
 
+  test('a new chat in a project with a default model starts on it, when it is offered', async () => {
+    server.providers = [acme, zen];
+    // Before the models are known it is checked once they are.
+    await settle(() => store().activateDirectory(APP, 'acme/deep'));
+    expect(selected()).toEqual(['acme', 'deep', undefined]);
+    store().setCurrentVariant('low');
+    await settle(() => store().activateDirectory(APP, 'acme/deep'));
+    expect(selected()).toEqual(['acme', 'deep', 'low']);
+    store().selectModel('acme', 'fast');
+    for (const [startModel, after] of [['acme/gone', 'fast'], [undefined, 'fast'], ['zen/small', 'small']] as const) {
+      await settle(() => store().activateDirectory(APP, startModel));
+      expect(store().currentModelId).toBe(after);
+    }
+    await settle(() => store().activateDirectory(SITE, 'acme/gone'));
+    expect(selected()).toEqual(['acme', 'fast', undefined]);
+  });
+
   test('offline, a folder shows what it had', async () => {
     await load();
     useConfigStore.setState({ isConnected: false });

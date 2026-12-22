@@ -4,6 +4,7 @@ import { getPiSessionStore } from '@/apps/pi-session-store';
 import { PiSendUnconfirmedError } from '@/lib/pi/client';
 import { getRuntimeKey } from '@/lib/runtime-switch';
 import { getDeferredSafeStorage } from '@/stores/utils/safeStorage';
+import { useConfigStore } from '@/stores/useConfigStore';
 import { useDirectoryStore } from '@/stores/useDirectoryStore';
 import { useProjectsStore } from '@/stores/useProjectsStore';
 
@@ -229,6 +230,24 @@ describe('the folder a new draft opens on', () => {
       });
     }
   });
+});
+
+test('a new chat starts on its project\'s default model, and keeps the one picked after that', () => {
+  const model = () => useConfigStore.getState().currentModelId;
+  useProjectsStore.setState({
+    projects: [{ ...APP, defaultModel: 'p/app-model' }, { ...project('lib', '/srv/lib'), defaultModel: 'p/lib-model' }],
+    activeProjectId: 'app',
+  });
+  useConfigStore.setState({ directoryScoped: {}, providers: [], isConnected: false });
+  ui().openNewSessionDraft({ selectedProjectId: 'app', directoryOverride: '/srv/app' });
+  expect(model()).toBe('app-model');
+  useConfigStore.setState({ currentModelId: 'picked', directoryScoped: {
+    '/srv/app': { providers: [], currentProviderId: 'p', currentModelId: 'picked', currentVariant: undefined, selectedProviderId: 'p' },
+  } });
+  ui().setNewSessionDraftTarget({ directoryOverride: '/srv/app' });
+  expect(model()).toBe('picked');
+  ui().setNewSessionDraftTarget({ projectId: 'lib', directoryOverride: '/srv/lib' });
+  expect(model()).toBe('lib-model');
 });
 
 describe('sending a draft', () => {

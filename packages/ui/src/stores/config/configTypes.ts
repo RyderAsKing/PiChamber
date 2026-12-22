@@ -34,7 +34,8 @@ export interface ConfigStore extends DirectoryScopedConfig {
   settingsDefaultThinking: string | undefined;
   settingsDefaultThinkingByModel: Record<string, string>;
 
-  activateDirectory: (directory: string | null | undefined) => Promise<void>;
+  /** Shows the folder's config. `startModel` (`provider/model`) replaces its last choice when offered: a new chat in a project with a default model. */
+  activateDirectory: (directory: string | null | undefined, startModel?: string) => Promise<void>;
   /** Loads the folder's providers, or the open folder's. */
   loadProviders: (options?: { directory?: string | null }) => Promise<void>;
   invalidateModelMetadataCache: () => void;

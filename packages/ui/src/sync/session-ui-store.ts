@@ -140,7 +140,7 @@ export const useSessionUIStore = create<SessionUIState>()((set, get) => ({
     // Providers and the default model belong to the project. A worktree's own
     // list may lack some, which would pick the wrong default model.
     const project = useProjectsStore.getState().projects.find(({ id }) => id === projectId)
-    void useConfigStore.getState().activateDirectory(project?.path ?? directory)
+    void useConfigStore.getState().activateDirectory(project?.path ?? directory, project?.defaultModel)
 
     const inView = useDirectoryStore.getState().currentDirectory
     goToDirectory(directory)
@@ -173,7 +173,10 @@ export const useSessionUIStore = create<SessionUIState>()((set, get) => ({
       },
     })
     persistDraftTarget({ projectId, directory })
-    void useConfigStore.getState().activateDirectory(directory)
+    const project = projectId === (draft.selectedProjectId ?? null)
+      ? undefined
+      : useProjectsStore.getState().projects.find(({ id }) => id === projectId)
+    void useConfigStore.getState().activateDirectory(directory, project?.defaultModel)
     goToDirectory(directory)
   },
 

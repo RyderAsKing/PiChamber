@@ -4,6 +4,7 @@ import type { ModelMetadata } from "@/types";
 import { createDeferredSafeJSONStorage } from "./utils/safeStorage";
 import { useDirectoryStore } from "@/stores/useDirectoryStore";
 import { useProjectsStore } from "@/stores/useProjectsStore";
+import { parseModelIdentifier } from "@/lib/modelIdentifier";
 import { resolveProjectForSessionDirectory } from "@/lib/projectResolution";
 import { configurableThinkingLevels, cycleThinkingLevel } from "@/lib/pi/thinking";
 import { ensureModelMetadataLoaded, invalidateModelMetadataLoad, resolveModelMetadata, scheduleModelMetadataLoad } from "./config/modelMetadata";
@@ -66,6 +67,16 @@ const offerProviders = (key: string, providers: ProviderWithModelList[]) => (sta
         currentVariant: model?.variant,
         selectedProviderId: isSelectedProviderKnown ? folder.selectedProviderId : model?.providerId ?? providers[0]?.id ?? "",
     });
+};
+
+/** Chooses a project's own default model. Before the providers are known it is only wanted: loading them checks it. */
+const startWith = (startModel: string | undefined) => (state: ConfigStore) => {
+    const model = parseModelIdentifier(startModel);
+    if (!model || (model.providerId === state.currentProviderId && model.modelId === state.currentModelId)) return state;
+    const { providerId, modelId } = model;
+    const isOffered = state.providers.some(({ id, models }) => id === providerId && models.some((entry) => entry.id === modelId));
+    if (state.providers.length > 0 && !isOffered) return state;
+    return choose({ currentProviderId: providerId, currentModelId: modelId, currentVariant: undefined, selectedProviderId: providerId })(state);
 };
 
 const disconnected = (lastDisconnectReason: string) => (state: ConfigStore) => ({
@@ -167,11 +178,12 @@ export const useConfigStore = create<ConfigStore>()(devtools(persist((set, get) 
         settingsDefaultThinking: undefined,
         settingsDefaultThinkingByModel: {},
 
-        activateDirectory: async (directory) => {
+        activateDirectory: async (directory, startModel) => {
             const configDirectory = resolveConfigDirectory(directory);
             if (!configDirectory && directory?.trim()) return;
             const key = toDirectoryKey(configDirectory);
             set((state) => ({ activeDirectoryKey: key, ...(state.directoryScoped[key] ?? NO_CONFIG) }));
+            set(startWith(startModel));
             if (!get().isConnected) return;
 
             const load = () => get().loadProviders({ directory: configDirectory });
