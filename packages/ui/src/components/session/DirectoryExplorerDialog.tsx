@@ -208,6 +208,10 @@ export const DirectoryExplorerDialog: React.FC<DirectoryExplorerDialogProps> = (
     : browser.browseErrorReason
       ? 'PiChamber can’t read this location.'
       : null;
+  const cloneLocationProblem: string | null =
+    browser.browseErrorReason && browser.browseErrorReason !== 'not-found'
+      ? 'PiChamber can’t read this location.'
+      : null;
   const browsing = !browser.isSettled || browser.isPickingLocation;
 
   const cloneName = repositoryFolderName(remoteUrl);
@@ -240,8 +244,8 @@ export const DirectoryExplorerDialog: React.FC<DirectoryExplorerDialogProps> = (
     submitVerb = 'Clone';
     pendingLabel = 'Cloning…';
     const target = childDisplayPath(location, cloneName);
-    if (locationProblem) {
-      summary = { tone: 'problem', text: locationProblem };
+    if (cloneLocationProblem) {
+      summary = { tone: 'problem', text: cloneLocationProblem };
     } else if (existingNames.has(cloneName)) {
       summary = { tone: 'problem', text: 'Already exists:', path: target };
     } else {
@@ -538,7 +542,9 @@ export const DirectoryExplorerDialog: React.FC<DirectoryExplorerDialogProps> = (
     if (browser.browseErrorReason === 'not-found') {
       notice = step === 'folder'
         ? { tone: 'quiet', text: 'This folder doesn’t exist yet. Adding it creates it.' }
-        : { tone: 'problem', text: 'This folder doesn’t exist. Pick a location that does.' };
+        : step === 'clone-location'
+          ? { tone: 'quiet', text: 'This folder doesn’t exist yet. Cloning creates it.' }
+          : { tone: 'problem', text: 'This folder doesn’t exist. Pick a location that does.' };
     } else if (browser.browseErrorReason) {
       notice = {
         tone: 'problem',

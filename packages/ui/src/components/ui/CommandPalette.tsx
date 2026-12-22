@@ -58,7 +58,8 @@ import { MiddleTruncate } from '@/components/ui/MiddleTruncate';
 import { sessionEvents } from '@/lib/sessionEvents';
 import { useProjectsStore } from '@/stores/useProjectsStore';
 import { getProjectDisplayLabel } from '@/lib/projectDisplayLabel';
-import { getRuntimeKey, subscribeRuntimeEndpointChanged } from '@/lib/runtime-switch';
+import { getRuntimeEndpointGeneration, getRuntimeKey, subscribeRuntimeEndpointChanged } from '@/lib/runtime-switch';
+import { isFilesystemError } from '@/lib/api/files-errors';
 import { listLocalDirectory } from '@/lib/fsApi';
 import {
   normalizeProjectComparisonPath,
@@ -567,7 +568,22 @@ export const CommandPalette: React.FC = () => {
   );
 
   const handleOpenProjectFolder = React.useCallback(
-    (folderPath: string) => {
+    async (folderPath: string) => {
+      const generation = getRuntimeEndpointGeneration();
+      try {
+        await listLocalDirectory(folderPath, { throwOnError: true });
+      } catch (error) {
+        if (getRuntimeEndpointGeneration() !== generation) return;
+        const reason = isFilesystemError(error) ? error.reason : 'unknown';
+        const message = reason === 'not-found'
+          ? 'Folder no longer exists'
+          : reason === 'os-permission'
+            ? 'Permission denied for project folder'
+            : 'Could not open project folder';
+        toast.error(message);
+        return;
+      }
+      if (getRuntimeEndpointGeneration() !== generation) return;
       const added = useProjectsStore.getState().addProject(folderPath);
       if (!added) {
         toast.error('Could not open project folder');
@@ -744,7 +760,9 @@ export const CommandPalette: React.FC = () => {
                       <CommandItem
                         key={`folder:${folder.path}`}
                         value={`folder:${folder.path}`}
-                        onSelect={() => handleOpenProjectFolder(folder.path)}
+                        onSelect={() => {
+                          void handleOpenProjectFolder(folder.path);
+                        }}
                       >
                         <Icon name="folder-6" className="mr-2 size-4 shrink-0 text-muted-foreground" aria-hidden />
                         <span className="truncate">{folder.name}</span>

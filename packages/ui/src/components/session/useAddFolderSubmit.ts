@@ -1,5 +1,6 @@
 import React from 'react';
 import { runtimeFetch } from '@/lib/runtime-fetch';
+import { getRuntimeEndpointGeneration } from '@/lib/runtime-switch';
 import { useProjectsStore } from '@/stores/useProjectsStore';
 import { useUIStore } from '@/stores/useUIStore';
 import { useSessionUIStore } from '@/sync/session-ui-store';
@@ -94,11 +95,15 @@ export function useAddFolderSubmit({
   const addFolder = React.useCallback(
     (target: string, options: { create: boolean; location: string }) =>
       run('add', async () => {
+        const generation = getRuntimeEndpointGeneration();
         if (options.create) {
           let workspace: string | null = options.location;
           let lastError = 'Couldn’t create the folder.';
           let created = false;
           for (let depth = 0; depth < 32 && workspace; depth += 1) {
+            if (getRuntimeEndpointGeneration() !== generation) {
+              throw new Error('The runtime changed. Try the folder again.');
+            }
             const response = await postJson('/api/fs/mkdir', { path: target }, { directory: workspace });
             if (response.ok) {
               created = true;
@@ -116,6 +121,9 @@ export function useAddFolderSubmit({
             throw new Error(message);
           }
           if (!created) throw new Error(lastError);
+        }
+        if (getRuntimeEndpointGeneration() !== generation) {
+          throw new Error('The runtime changed. Try the folder again.');
         }
         addAndOpen(target);
       }),

@@ -27,7 +27,7 @@ interface DirectoryStore {
   resetForRuntimeSwitch: () => void;
   discardUnconfirmedBootDirectory: () => string | null;
   confirmBootDirectory: () => void;
-  synchronizeHomeDirectory: (path: string) => void;
+  synchronizeHomeDirectory: (path: string, options?: { authoritative?: boolean }) => void;
 }
 
 let cachedHomeDirectory: string | null = null;
@@ -186,18 +186,23 @@ const persistResolvedHome = (resolved: string) => {
   return resolved;
 };
 
-const initializeHomeDirectory = async (generation = homeResolveGeneration) => {
-  const acceptCandidate = (candidate?: string | null) => {
+const initializeHomeDirectory = async (
+  generation = homeResolveGeneration,
+): Promise<{ home: string; authoritative: boolean }> => {
+  const acceptCandidate = (candidate?: string | null, allowRoot = false) => {
     if (generation !== homeResolveGeneration) return null;
+    if (allowRoot && typeof candidate === 'string' && candidate.trim().replace(/\\/g, '/') === '/') {
+      return persistResolvedHome('/');
+    }
     const normalized = normalizeHomeCandidate(candidate);
     return normalized ? persistResolvedHome(normalized) : null;
   };
 
   try {
     const fsHome = await getFilesystemHome();
-    const resolved = acceptCandidate(fsHome);
+    const resolved = acceptCandidate(fsHome, true);
     if (resolved) {
-      return resolved;
+      return { home: resolved, authoritative: true };
     }
   } catch (filesystemError) {
     console.warn('Failed to obtain filesystem home directory:', filesystemError);
@@ -212,7 +217,7 @@ const initializeHomeDirectory = async (generation = homeResolveGeneration) => {
       const desktopHome = await getDesktopHomeDirectory();
       const resolved = acceptCandidate(desktopHome);
       if (resolved) {
-        return resolved;
+        return { home: resolved, authoritative: true };
       }
     } catch (desktopError) {
       console.warn('Failed to obtain desktop-integrated home directory:', desktopError);
@@ -222,10 +227,10 @@ const initializeHomeDirectory = async (generation = homeResolveGeneration) => {
   const fallback = getHomeDirectory();
   const resolvedFallback = acceptCandidate(fallback);
   if (resolvedFallback) {
-    return resolvedFallback;
+    return { home: resolvedFallback, authoritative: true };
   }
 
-  return fallback;
+  return { home: fallback, authoritative: false };
 };
 
 const initialHomeDirectory = getHomeDirectory();
@@ -359,7 +364,7 @@ export const useDirectoryStore = create<DirectoryStore>()(
         const homeDir =
           cachedHomeDirectory ||
           get().homeDirectory ||
-          (await initializeHomeDirectory());
+          (await initializeHomeDirectory()).home;
         get().setDirectory(homeDir);
       },
 
@@ -415,7 +420,7 @@ export const useDirectoryStore = create<DirectoryStore>()(
         });
       },
 
-      synchronizeHomeDirectory: (homePath: string) => {
+      synchronizeHomeDirectory: (homePath: string, options?: { authoritative?: boolean }) => {
         const state = get();
         const resolvedHome = homePath;
         cachedHomeDirectory = resolvedHome;
@@ -438,14 +443,16 @@ export const useDirectoryStore = create<DirectoryStore>()(
             ? resolveDirectoryPath(savedLastDirectory as string, resolvedHome)
             : null;
 
+        const resolvedReady = typeof resolvedHome === 'string'
+          && resolvedHome !== ''
+          && (options?.authoritative === true || resolvedHome !== '/');
+
         if (!needsUpdate && !shouldReplaceCurrent && !savedDirectoryToAdopt) {
-          if (!state.isHomeReady) {
+          if (!state.isHomeReady && resolvedReady) {
             set({ isHomeReady: true });
           }
           return;
         }
-
-        const resolvedReady = typeof resolvedHome === 'string' && resolvedHome !== '' && resolvedHome !== '/';
 
         const resolvedCurrent = savedDirectoryToAdopt
           ?? (state.currentDirectory
@@ -502,16 +509,16 @@ const HOME_RETRY_DELAYS_MS = [500, 1500, 4000, 10000];
 const isUnresolvedHome = (home: string): boolean => !home || home === '/';
 
 const resolveHomeForRuntime = (generation: number, attempt = 0): void => {
-  void initializeHomeDirectory(generation).then((home) => {
+  void initializeHomeDirectory(generation).then(({ home, authoritative }) => {
     if (generation !== homeResolveGeneration) return;
-    const retryDelay = isUnresolvedHome(home) ? HOME_RETRY_DELAYS_MS[attempt] : undefined;
+    const retryDelay = !authoritative && isUnresolvedHome(home) ? HOME_RETRY_DELAYS_MS[attempt] : undefined;
     if (retryDelay !== undefined) {
       setTimeout(() => {
         if (generation === homeResolveGeneration) resolveHomeForRuntime(generation, attempt + 1);
       }, retryDelay);
       return;
     }
-    useDirectoryStore.getState().synchronizeHomeDirectory(home);
+    useDirectoryStore.getState().synchronizeHomeDirectory(home, { authoritative });
   });
 };
 
