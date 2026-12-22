@@ -5,11 +5,15 @@ import {
   migrateMessageQueueState,
   parseMessageQueueKey,
   useMessageQueueStore,
+  type MessageQueueTarget,
 } from "./messageQueueStore"
 import { piClient } from "@/lib/pi/client"
-import { getObservedPiStreamEpoch, observePiStreamEpoch } from "@/lib/pi/transport"
+import { observePiStreamEpoch } from "@/lib/pi/transport"
 import { getRuntimeKey } from "@/lib/runtime-switch"
 import type { AttachedFile } from "./types/sessionTypes"
+
+const queueOf = (target: MessageQueueTarget) =>
+  useMessageQueueStore.getState().queuedMessages[getMessageQueueKey(target)] ?? []
 
 const readyAttachment = (localId: string, attachmentId: string): AttachedFile => ({
   id: localId,
@@ -35,8 +39,8 @@ describe("message queue runtime ownership", () => {
     useMessageQueueStore.getState().addToQueue(a, { content: "from A" })
     useMessageQueueStore.getState().addToQueue(b, { content: "from B" })
 
-    expect(useMessageQueueStore.getState().getQueueForTarget(a)[0]?.content).toBe("from A")
-    expect(useMessageQueueStore.getState().getQueueForTarget(b)[0]?.content).toBe("from B")
+    expect(queueOf(a)[0]?.content).toBe("from A")
+    expect(queueOf(b)[0]?.content).toBe("from B")
   })
 
   test("round trips a composite queue key", () => {
@@ -61,13 +65,13 @@ describe("message queue runtime ownership", () => {
       expect(useMessageQueueStore.getState().addToQueue(target, { content: `message-${index}` })).toBe(true)
     }
 
-    const before = useMessageQueueStore.getState().getQueueForTarget(target)
+    const before = queueOf(target)
     expect(before).toHaveLength(20)
     // Bounded capacity rejects before any mutation: no silent eviction of the
     // oldest in-flight/uncertain entry, explicit false instead of truncation.
     expect(useMessageQueueStore.getState().addToQueue(target, { content: "message-20" })).toBe(false)
 
-    const after = useMessageQueueStore.getState().getQueueForTarget(target)
+    const after = queueOf(target)
     expect(after).toHaveLength(20)
     expect(after[0]?.content).toBe("message-0")
     expect(after[19]?.content).toBe("message-19")
@@ -83,11 +87,11 @@ describe("message queue runtime ownership", () => {
     const extra = createMessageQueueTarget("session-extra", "/repo", "runtime-a")!
     expect(useMessageQueueStore.getState().addToQueue(extra, { content: "extra" })).toBe(false)
     expect(Object.keys(useMessageQueueStore.getState().queuedMessages)).toHaveLength(50)
-    expect(useMessageQueueStore.getState().getQueueForTarget(extra)).toHaveLength(0)
+    expect(queueOf(extra)).toHaveLength(0)
     // An existing target below its per-target limit still accepts.
     const existing = createMessageQueueTarget("session-0", "/repo", "runtime-a")!
     expect(useMessageQueueStore.getState().addToQueue(existing, { content: "more" })).toBe(true)
-    expect(useMessageQueueStore.getState().getQueueForTarget(existing)).toHaveLength(2)
+    expect(queueOf(existing)).toHaveLength(2)
   })
 
   test("full queue retains attempts and attachments with no deletion on reject", () => {
@@ -104,16 +108,16 @@ describe("message queue runtime ownership", () => {
         })
         expect(ok).toBe(true)
       }
-      const queue = useMessageQueueStore.getState().getQueueForTarget(target)
+      const queue = queueOf(target)
       useMessageQueueStore.getState().markDeliveryAttempt(target, queue[0]!.id, "followUp")
       deleted.length = 0
 
-      const snapshot = JSON.stringify(useMessageQueueStore.getState().getQueueForTarget(target))
+      const snapshot = JSON.stringify(queueOf(target))
       expect(useMessageQueueStore.getState().addToQueue(target, { content: "overflow" })).toBe(false)
       // No mutation and no side-effect cleanup on rejection.
-      expect(JSON.stringify(useMessageQueueStore.getState().getQueueForTarget(target))).toBe(snapshot)
+      expect(JSON.stringify(queueOf(target))).toBe(snapshot)
       expect(deleted).toEqual([])
-      const retained = useMessageQueueStore.getState().getQueueForTarget(target)
+      const retained = queueOf(target)
       expect(retained).toHaveLength(20)
       expect(retained[0]?.deliveryAttempt).toEqual({ kind: "followUp", operationId: retained[0]!.id, streamEpoch: "epoch-current" })
       expect(retained[0]?.attachments?.[0]?.uploadState?.status).toBe("ready")
@@ -129,15 +133,14 @@ describe("atomic follow-up claims", () => {
   test("duplicate claim for the same id returns null for the second claimant", () => {
     const target = createMessageQueueTarget("session-1", "/repo", getRuntimeKey())!
     useMessageQueueStore.getState().addToQueue(target, { content: "first" })
-    const [first] = useMessageQueueStore.getState().getQueueForTarget(target)
+    const [first] = queueOf(target)
 
     const firstClaim = useMessageQueueStore.getState().claimQueuedMessage(target, first.id)
     expect(firstClaim?.id).toBe(first.id)
 
     const secondClaim = useMessageQueueStore.getState().claimQueuedMessage(target, first.id)
     expect(secondClaim).toBeNull()
-    expect(useMessageQueueStore.getState().getSendableQueue(target)).toHaveLength(0)
-    expect(useMessageQueueStore.getState().getQueueForTarget(target)).toHaveLength(1)
+    expect(queueOf(target)).toHaveLength(1)
   })
 
   test("auto candidate returns the oldest sendable; a claim hides it from later claimants", () => {
@@ -157,7 +160,7 @@ describe("atomic follow-up claims", () => {
   test("claim reads the latest store, not a stale snapshot", () => {
     const target = createMessageQueueTarget("session-1", "/repo", getRuntimeKey())!
     useMessageQueueStore.getState().addToQueue(target, { content: "first" })
-    const staleSnapshot = useMessageQueueStore.getState().getQueueForTarget(target)
+    const staleSnapshot = queueOf(target)
     expect(staleSnapshot).toHaveLength(1)
     useMessageQueueStore.getState().addToQueue(target, { content: "second" })
 
@@ -167,13 +170,13 @@ describe("atomic follow-up claims", () => {
     expect(claimed?.content).toBe("first")
     // The stale snapshot still has length 1, but the live store has 2 — the
     // claim must have come from live state.
-    expect(useMessageQueueStore.getState().getQueueForTarget(target)).toHaveLength(2)
+    expect(queueOf(target)).toHaveLength(2)
   })
 
   test("completing only the captured id preserves entries queued during awaits", () => {
     const target = createMessageQueueTarget("session-1", "/repo", getRuntimeKey())!
     useMessageQueueStore.getState().addToQueue(target, { content: "first" })
-    const [first] = useMessageQueueStore.getState().getQueueForTarget(target)
+    const [first] = queueOf(target)
     const claimed = useMessageQueueStore.getState().claimQueuedMessage(target, first.id)
     expect(claimed?.id).toBe(first.id)
 
@@ -182,10 +185,10 @@ describe("atomic follow-up claims", () => {
     // Plain removal refuses a claimed id so pending uploads survive; only the
     // completion path may remove it.
     useMessageQueueStore.getState().removeFromQueue(target, claimed!.id)
-    expect(useMessageQueueStore.getState().getQueueForTarget(target)).toHaveLength(2)
+    expect(queueOf(target)).toHaveLength(2)
     useMessageQueueStore.getState().completeQueuedSend(target, claimed!.id)
 
-    const remaining = useMessageQueueStore.getState().getQueueForTarget(target)
+    const remaining = queueOf(target)
     expect(remaining).toHaveLength(1)
     expect(remaining[0]?.content).toBe("second")
   })
@@ -193,10 +196,11 @@ describe("atomic follow-up claims", () => {
   test("clearSending releases the claim so an explicit retry can proceed", () => {
     const target = createMessageQueueTarget("session-1", "/repo", getRuntimeKey())!
     useMessageQueueStore.getState().addToQueue(target, { content: "first" })
-    const [first] = useMessageQueueStore.getState().getQueueForTarget(target)
+    const [first] = queueOf(target)
     expect(useMessageQueueStore.getState().claimQueuedMessage(target, first.id)?.id).toBe(first.id)
     expect(useMessageQueueStore.getState().claimQueuedMessage(target, first.id)).toBeNull()
     useMessageQueueStore.getState().clearSending(target, first.id)
+    expect(useMessageQueueStore.getState().sendingIds).toEqual({})
     expect(useMessageQueueStore.getState().claimQueuedMessage(target, first.id)?.id).toBe(first.id)
   })
 
@@ -206,7 +210,7 @@ describe("atomic follow-up claims", () => {
       content: "first",
       sendConfig: { providerID: "cap-p", modelID: "cap-m" },
     })
-    const [first] = useMessageQueueStore.getState().getQueueForTarget(target)
+    const [first] = queueOf(target)
     const claimed = useMessageQueueStore.getState().claimQueuedMessage(target, first.id)
     expect(claimed?.sendConfig?.providerID).toBe("cap-p")
     expect(claimed?.sendConfig?.modelID).toBe("cap-m")
@@ -215,36 +219,17 @@ describe("atomic follow-up claims", () => {
 })
 
 describe("in-flight queued sends", () => {
-  test("hides a dispatched message from the sendable queue but keeps it visible", () => {
-    const target = createMessageQueueTarget("session-1", "/repo", "runtime-a")!
-    const store = useMessageQueueStore.getState()
-    store.addToQueue(target, { content: "first" })
-    store.addToQueue(target, { content: "second" })
-    const [first] = useMessageQueueStore.getState().getQueueForTarget(target)
-
-    useMessageQueueStore.getState().markSending(target, first.id)
-
-    expect(useMessageQueueStore.getState().getQueueForTarget(target)).toHaveLength(2)
-    const sendable = useMessageQueueStore.getState().getSendableQueue(target)
-    expect(sendable).toHaveLength(1)
-    expect(sendable[0]?.content).toBe("second")
-
-    useMessageQueueStore.getState().clearSending(target, first.id)
-    expect(useMessageQueueStore.getState().getSendableQueue(target)).toHaveLength(2)
-    expect(useMessageQueueStore.getState().sendingIds).toEqual({})
-  })
-
   test("clearQueue retains a message whose send is still awaiting the server", () => {
-    const target = createMessageQueueTarget("session-1", "/repo", "runtime-a")!
+    const target = createMessageQueueTarget("session-1", "/repo")!
     const store = useMessageQueueStore.getState()
     store.addToQueue(target, { content: "in flight" })
     store.addToQueue(target, { content: "merged by composer" })
-    const [inFlight] = useMessageQueueStore.getState().getQueueForTarget(target)
-    useMessageQueueStore.getState().markSending(target, inFlight.id)
+    const [inFlight] = queueOf(target)
+    useMessageQueueStore.getState().claimQueuedMessage(target, inFlight.id)
 
     useMessageQueueStore.getState().clearQueue(target)
 
-    const remaining = useMessageQueueStore.getState().getQueueForTarget(target)
+    const remaining = queueOf(target)
     expect(remaining).toHaveLength(1)
     expect(remaining[0]?.id).toBe(inFlight.id)
   })
@@ -255,7 +240,7 @@ describe("in-flight queued sends", () => {
 
     useMessageQueueStore.getState().clearQueue(target)
 
-    expect(useMessageQueueStore.getState().getQueueForTarget(target)).toHaveLength(0)
+    expect(queueOf(target)).toHaveLength(0)
   })
 })
 
@@ -263,10 +248,10 @@ describe("durable delivery attempts", () => {
   test("markDeliveryAttempt persists kind + stable operationId and blocks claims", () => {
     const target = createMessageQueueTarget("session-1", "/repo", getRuntimeKey())!
     useMessageQueueStore.getState().addToQueue(target, { content: "first" })
-    const [first] = useMessageQueueStore.getState().getQueueForTarget(target)
+    const [first] = queueOf(target)
 
     useMessageQueueStore.getState().markDeliveryAttempt(target, first.id, "followUp")
-    const stored = useMessageQueueStore.getState().getQueueForTarget(target)[0]
+    const stored = queueOf(target)[0]
     expect(stored?.deliveryAttempt).toEqual({ kind: "followUp", operationId: first.id, streamEpoch: "epoch-current" })
     expect(stored?.sendFailed).toBe(undefined)
     // An uncertain attempt refuses a new claim: Check status first, never a
@@ -278,11 +263,11 @@ describe("durable delivery attempts", () => {
   test("confirmed rejection clears the attempt but persists a fixed failure label", () => {
     const target = createMessageQueueTarget("session-1", "/repo", getRuntimeKey())!
     useMessageQueueStore.getState().addToQueue(target, { content: "first" })
-    const [first] = useMessageQueueStore.getState().getQueueForTarget(target)
+    const [first] = queueOf(target)
     useMessageQueueStore.getState().markDeliveryAttempt(target, first.id, "steer")
 
     useMessageQueueStore.getState().markSendFailed(target, first.id)
-    const stored = useMessageQueueStore.getState().getQueueForTarget(target)[0]
+    const stored = queueOf(target)[0]
     expect(stored?.deliveryAttempt).toBe(undefined)
     expect(stored?.sendFailed).toBe(true)
     // A confirmed failure never stores raw error text.
@@ -292,11 +277,11 @@ describe("durable delivery attempts", () => {
   test("a send refused before it ran drops the attempt without a failure label", () => {
     const target = createMessageQueueTarget("session-1", "/repo", getRuntimeKey())!
     useMessageQueueStore.getState().addToQueue(target, { content: "first" })
-    const [first] = useMessageQueueStore.getState().getQueueForTarget(target)
+    const [first] = queueOf(target)
     useMessageQueueStore.getState().markDeliveryAttempt(target, first.id, "followUp")
 
     useMessageQueueStore.getState().releaseRefusedSend(target, first.id)
-    const stored = useMessageQueueStore.getState().getQueueForTarget(target)[0]
+    const stored = queueOf(target)[0]
     expect(stored?.deliveryAttempt).toBe(undefined)
     expect(stored?.sendFailed).toBe(undefined)
     expect(useMessageQueueStore.getState().getAutoSendCandidate(target)?.id).toBe(first.id)
@@ -305,20 +290,20 @@ describe("durable delivery attempts", () => {
   test("unconfirmed error retains the attempt for reload hold", () => {
     const target = createMessageQueueTarget("session-1", "/repo", getRuntimeKey())!
     useMessageQueueStore.getState().addToQueue(target, { content: "first" })
-    const [first] = useMessageQueueStore.getState().getQueueForTarget(target)
+    const [first] = queueOf(target)
     useMessageQueueStore.getState().markDeliveryAttempt(target, first.id, "followUp")
 
     useMessageQueueStore.getState().markSendUnconfirmed(target, first.id, "followUp")
-    const stored = useMessageQueueStore.getState().getQueueForTarget(target)[0]
+    const stored = queueOf(target)[0]
     expect(stored?.deliveryAttempt).toEqual({ kind: "followUp", operationId: first.id, streamEpoch: "epoch-current" })
     expect(stored?.sendFailed).toBe(undefined)
     expect(useMessageQueueStore.getState().getAutoSendCandidate(target)).toBeNull()
   })
 
-  test("missing or stale epochs hold until an explicit new intent is created", () => {
+  test("an attempt saved before sends carried an epoch holds", () => {
     const target = createMessageQueueTarget("session-1", "/repo", getRuntimeKey())!
     useMessageQueueStore.getState().addToQueue(target, { content: "first" })
-    const [first] = useMessageQueueStore.getState().getQueueForTarget(target)
+    const [first] = queueOf(target)
     useMessageQueueStore.setState((state) => ({
       queuedMessages: {
         ...state.queuedMessages,
@@ -328,22 +313,13 @@ describe("durable delivery attempts", () => {
 
     expect(useMessageQueueStore.getState().claimQueuedMessage(target, first.id)).toBeNull()
     expect(useMessageQueueStore.getState().getAutoSendCandidate(target)).toBeNull()
-
-    const newId = useMessageQueueStore.getState().requeueWithNewIntent(target, first.id)
-    expect(newId).not.toBeNull()
-    expect(newId).not.toBe(first.id)
-    const requeued = useMessageQueueStore.getState().getQueueForTarget(target)[0]
-    expect(requeued?.id).toBe(newId)
-    expect(requeued?.deliveryAttempt).toBeUndefined()
-    expect(getObservedPiStreamEpoch(target.runtimeKey)).toBe("epoch-current")
-    expect(useMessageQueueStore.getState().getAutoSendCandidate(target)?.id).toBe(newId)
   })
 
   test("auto candidate skips a failed head but holds behind an uncertain head (FIFO)", () => {
     const target = createMessageQueueTarget("session-1", "/repo", getRuntimeKey())!
     useMessageQueueStore.getState().addToQueue(target, { content: "first" })
     useMessageQueueStore.getState().addToQueue(target, { content: "second" })
-    const [first, second] = useMessageQueueStore.getState().getQueueForTarget(target)
+    const [first, second] = queueOf(target)
 
     useMessageQueueStore.getState().markSendFailed(target, first.id)
     // A failed entity never blocks unrelated later entries.
@@ -354,22 +330,22 @@ describe("durable delivery attempts", () => {
 
     useMessageQueueStore.getState().markDeliveryAttempt(target, first.id, "followUp")
     // A new attempt clears the failure label and holds the queue (safe FIFO).
-    expect(useMessageQueueStore.getState().getQueueForTarget(target)[0]?.sendFailed).toBe(undefined)
+    expect(queueOf(target)[0]?.sendFailed).toBe(undefined)
     expect(useMessageQueueStore.getState().getAutoSendCandidate(target)).toBeNull()
   })
 
   test("pop and remove refuse a sending id; completion removes it", () => {
     const target = createMessageQueueTarget("session-1", "/repo", getRuntimeKey())!
     useMessageQueueStore.getState().addToQueue(target, { content: "first" })
-    const [first] = useMessageQueueStore.getState().getQueueForTarget(target)
+    const [first] = queueOf(target)
     expect(useMessageQueueStore.getState().claimQueuedMessage(target, first.id)?.id).toBe(first.id)
 
     expect(useMessageQueueStore.getState().popToInput(target, first.id)).toBeNull()
     useMessageQueueStore.getState().removeFromQueue(target, first.id)
-    expect(useMessageQueueStore.getState().getQueueForTarget(target)).toHaveLength(1)
+    expect(queueOf(target)).toHaveLength(1)
 
     useMessageQueueStore.getState().completeQueuedSend(target, first.id)
-    expect(useMessageQueueStore.getState().getQueueForTarget(target)).toHaveLength(0)
+    expect(queueOf(target)).toHaveLength(0)
     expect(useMessageQueueStore.getState().sendingIds).toEqual({})
   })
 })
@@ -393,7 +369,7 @@ describe("clear retention for in-flight and uncertain deliveries", () => {
         content: "uncertain",
         attachments: [readyAttachment("local-uncertain", "att-uncertain")],
       })).toBe(true)
-      const [, sending, uncertain] = useMessageQueueStore.getState().getQueueForTarget(target)
+      const [, sending, uncertain] = queueOf(target)
       expect(sending).toBeDefined()
       expect(uncertain).toBeDefined()
       expect(useMessageQueueStore.getState().claimQueuedMessage(target, sending.id)?.id).toBe(sending.id)
@@ -402,59 +378,12 @@ describe("clear retention for in-flight and uncertain deliveries", () => {
 
       useMessageQueueStore.getState().clearQueue(target)
 
-      const remaining = useMessageQueueStore.getState().getQueueForTarget(target)
+      const remaining = queueOf(target)
       expect(remaining.map((entry) => entry.id).sort()).toEqual([sending.id, uncertain.id].sort())
       // Only the ordinary display entry may delete uploads; potential SDK
       // bytes for sending/uncertain are never deleted.
       expect(deleted).toEqual(["att-ordinary"])
       expect(useMessageQueueStore.getState().getAutoSendCandidate(target)).toBeNull()
-    } finally {
-      piClient.deleteAttachment = originalDelete
-    }
-  })
-
-  test("clearAllQueues retains sending and uncertain across targets and only deletes ordinary attachments", () => {
-    const originalDelete = piClient.deleteAttachment
-    const deleted: string[] = []
-    piClient.deleteAttachment = (async (id: string) => { deleted.push(id) }) as typeof piClient.deleteAttachment
-    try {
-      const targetA = createMessageQueueTarget("session-a", "/repo")!
-      const targetB = createMessageQueueTarget("session-b", "/repo")!
-      expect(useMessageQueueStore.getState().addToQueue(targetA, {
-        content: "a-ordinary",
-        attachments: [readyAttachment("local-a-ordinary", "att-a-ordinary")],
-      })).toBe(true)
-      expect(useMessageQueueStore.getState().addToQueue(targetA, {
-        content: "a-uncertain",
-        attachments: [readyAttachment("local-a-uncertain", "att-a-uncertain")],
-      })).toBe(true)
-      expect(useMessageQueueStore.getState().addToQueue(targetB, {
-        content: "b-sending",
-        attachments: [readyAttachment("local-b-sending", "att-b-sending")],
-      })).toBe(true)
-      expect(useMessageQueueStore.getState().addToQueue(targetB, {
-        content: "b-ordinary",
-        attachments: [readyAttachment("local-b-ordinary", "att-b-ordinary")],
-      })).toBe(true)
-      const queueA = useMessageQueueStore.getState().getQueueForTarget(targetA)
-      const aUncertain = queueA[1]!
-      const queueB = useMessageQueueStore.getState().getQueueForTarget(targetB)
-      const bSending = queueB[0]!
-      expect(useMessageQueueStore.getState().claimQueuedMessage(targetB, bSending.id)?.id).toBe(bSending.id)
-      useMessageQueueStore.getState().markDeliveryAttempt(targetA, aUncertain.id, "steer")
-      deleted.length = 0
-
-      useMessageQueueStore.getState().clearAllQueues()
-
-      const remainingA = useMessageQueueStore.getState().getQueueForTarget(targetA)
-      const remainingB = useMessageQueueStore.getState().getQueueForTarget(targetB)
-      expect(remainingA).toHaveLength(1)
-      expect(remainingA[0]?.id).toBe(aUncertain.id)
-      expect(remainingB).toHaveLength(1)
-      expect(remainingB[0]?.id).toBe(bSending.id)
-      expect(deleted.sort()).toEqual(["att-a-ordinary", "att-b-ordinary"].sort())
-      // Retained sending claims stay so completion can still resolve.
-      expect(useMessageQueueStore.getState().sendingIds[getMessageQueueKey(targetB)]).toEqual([bSending.id])
     } finally {
       piClient.deleteAttachment = originalDelete
     }
@@ -472,12 +401,12 @@ describe("explicit removal preserves uncertain server bytes", () => {
         content: "uncertain",
         attachments: [readyAttachment("local-u", "att-u")],
       })).toBe(true)
-      const [entry] = useMessageQueueStore.getState().getQueueForTarget(target)
+      const [entry] = queueOf(target)
       useMessageQueueStore.getState().markDeliveryAttempt(target, entry.id, "followUp")
       deleted.length = 0
 
       useMessageQueueStore.getState().removeFromQueue(target, entry.id)
-      expect(useMessageQueueStore.getState().getQueueForTarget(target)).toHaveLength(0)
+      expect(queueOf(target)).toHaveLength(0)
       expect(deleted).toEqual([])
     } finally {
       piClient.deleteAttachment = originalDelete
@@ -494,11 +423,11 @@ describe("explicit removal preserves uncertain server bytes", () => {
         content: "ordinary",
         attachments: [readyAttachment("local-o", "att-o")],
       })).toBe(true)
-      const [entry] = useMessageQueueStore.getState().getQueueForTarget(target)
+      const [entry] = queueOf(target)
       deleted.length = 0
 
       useMessageQueueStore.getState().removeFromQueue(target, entry.id)
-      expect(useMessageQueueStore.getState().getQueueForTarget(target)).toHaveLength(0)
+      expect(queueOf(target)).toHaveLength(0)
       expect(deleted).toEqual(["att-o"])
     } finally {
       piClient.deleteAttachment = originalDelete

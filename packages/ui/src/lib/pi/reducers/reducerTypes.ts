@@ -1,23 +1,22 @@
 import { CowMap } from '../cow-map';
 import type { ExtensionPanel } from '../extension-blocks';
-import type {
-  PiBashExecution,
-  PiComposerControl,
-  PiExtensionDialogPayload,
-  PiToolRender,
-} from '../protocol';
+import type { PiBashExecution, PiComposerControl, PiExtensionDialogPayload } from '../protocol';
 import type {
   PiAttachment,
   PiCompactionInfo,
   PiExtensionMessageRender,
+  PiMessageFile,
   PiModelRef,
   PiRetryInfo,
   PiSessionLifecycleState,
   PiSessionId,
   PiThinkingLevel,
+  PiToolCall,
   PiUsage,
 } from '../types';
+import type { PiExtensionSurfaceState } from './customSurfaceReducers';
 
+/** Replaced, never changed in place, so readers can compare by reference. */
 export interface PiReducerMessagePart {
   id: string;
   index: number;
@@ -26,31 +25,9 @@ export interface PiReducerMessagePart {
   text: string;
   /** Set while the part is still accepting deltas. */
   streaming: boolean;
-  /** For tool parts. */
-  tool?: {
-    toolCallId: string;
-    name: string;
-    input?: unknown;
-    output?: unknown;
-    /** Custom ANSI line rendering for extension tools. */
-    render?: PiToolRender;
-    /** Error message when the tool ended in an error state. */
-    error?: string;
-    /** Renderer metadata (edit diffs, truncation notes). */
-    metadata?: Record<string, unknown>;
-    isError?: boolean;
-    state: 'pending' | 'running' | 'completed' | 'error' | 'cancelled';
-    startedAt?: number;
-    endedAt?: number;
-  };
-  /** For attachment parts. */
+  tool?: PiToolCall;
   attachment?: PiAttachment;
-  /** For file parts (historical images and attachment names). */
-  file?: {
-    mime?: string;
-    filename?: string;
-    url?: string;
-  };
+  file?: PiMessageFile;
 }
 
 export interface PiReducerMessage {
@@ -58,19 +35,16 @@ export interface PiReducerMessage {
   sessionId: PiSessionId;
   directory: string;
   role: 'user' | 'assistant' | 'extension';
-  /** Extension-role only: the pi customType that authored this item. */
+  /** Extension rows only; see `PiMessage`. */
   customType?: string;
-  /** Extension-role only: payload of a custom entry (`appendEntry`). */
   data?: unknown;
-  /** Extension-role only: details payload of a custom message (`sendMessage`). */
   details?: unknown;
-  /** Extension-role only: daemon-rendered lines (`registerMessageRenderer`). */
   render?: PiExtensionMessageRender;
   /** User message that owns this assistant turn. */
   parentId?: string;
   /** Created-at (ms epoch) the reducer keeps for ordering. */
   createdAt: number;
-  /** Assistant-only: model & thinking captured at creation time. */
+  /** Replies only: what produced them. */
   model?: PiModelRef;
   thinkingLevel?: PiThinkingLevel;
   /** Final assembled text/thinking for assistant messages. */
@@ -81,11 +55,14 @@ export interface PiReducerMessage {
   streaming: boolean;
   /** Set when the assistant message ended in an interrupted/error state. */
   error?: { code: string; message?: string };
-  /** Assistant-only: Pi usage for the producing turn. */
   usage?: PiUsage;
 }
 
 export type PiReducerPartMap = CowMap<PiReducerMessagePart>;
+
+export const createReducerPartMap = (
+  entries?: Iterable<readonly [string, PiReducerMessagePart]>,
+): PiReducerPartMap => (entries ? CowMap.from(entries) : CowMap.empty());
 
 /** Live-only fire-and-forget extension notification (`ctx.ui.notify`).
  *  Rendered inline in the chat where it arrived; never persisted. */
@@ -95,11 +72,6 @@ export interface PiExtensionNotice {
   level: 'info' | 'warning' | 'error';
   createdAt: number;
 }
-export type PiReducerMutationKind = 'part' | 'structure';
-
-export const createReducerPartMap = (
-  entries?: Iterable<readonly [string, PiReducerMessagePart]>,
-): PiReducerPartMap => (entries ? CowMap.from(entries) : CowMap.empty());
 
 export interface PiExtensionEditorOp {
   text: string;
@@ -112,7 +84,6 @@ export interface PiReducerSessionState {
   directory: string;
   /** Last sequence the reducer has accepted for this session. */
   lastSequence: number;
-  /** Authoritative lifecycle phase. */
   lifecycle: PiSessionLifecycleState;
   /** Retry countdown/error context while `lifecycle` is `retry`. */
   retry?: PiRetryInfo;
@@ -136,12 +107,12 @@ export interface PiReducerSessionState {
   hasMoreBefore?: boolean;
   /** Opaque cursor for the next older page. */
   beforeCursor?: string;
-  /** Messages keyed by message id, ordered by `createdAt`. */
+  /** Messages by id. A live id may name the same message as its stored id. */
   messages: Map<string, PiReducerMessage>;
   /** Part order per message id. */
   partOrder: Map<string, string[]>;
   parts: PiReducerPartMap;
-  /** Pending tool calls (toolCallId → messageId) so an end event can find its parent. */
+  /** Tool calls (toolCallId → messageId) so an end event can find its parent. */
   toolsByCallId: Map<string, string>;
   /** Assistant messages that still own live token or tool-continuation work. */
   streamingMessages: Set<string>;
@@ -157,9 +128,9 @@ export interface PiReducerSessionState {
   queue: { steering: number; followUp: number };
   /** Live extension status texts (`ctx.ui.setStatus`). Key → text. */
   extensionStatuses: Map<string, string>;
-  /** Composer controls extensions declared (`pichamber.control`). Id → control; absent means none. */
+  /** Composer controls extensions declared (`pichamber.control`), by id. */
   extensionControls?: Map<string, PiComposerControl>;
-  /** Rail panels extensions declared (`pichamber.panel`), parsed. Id → panel; absent means none. Replaced copy-on-write. */
+  /** Rail panels extensions declared (`pichamber.panel`), parsed, by id. */
   extensionPanels?: Map<string, ExtensionPanel>;
   /** Live extension widgets (`ctx.ui.setWidget`). Key → lines + placement. */
   extensionWidgets: Map<string, { lines: string[]; placement: 'aboveEditor' | 'belowEditor' }>;
@@ -169,13 +140,10 @@ export interface PiReducerSessionState {
   extensionNotices: PiExtensionNotice[];
   /** Bounded feed of extension runtime errors. */
   extensionErrors: Array<{ id: string; source: string; event?: string; message: string; createdAt: number }>;
-  /** Low-frequency invalidation counters for extension-owned catalogs and labels. */
-  extensionCatalogRevision?: number;
+  /** Counts changes to the session tree, so its reader loads it again. */
   sessionTreeRevision?: number;
   /** Pending live standard-RPC editor operations, applied in order by the composer. */
   extensionEditorOps?: PiExtensionEditorOp[];
-  /** Latest live standard-RPC editor operation, applied once by the composer. */
-  extensionEditor?: PiExtensionEditorOp;
   /** Session-scoped standard-RPC window/tab title. */
   extensionTitle?: string;
   /** Live extension working message/visibility. */
@@ -183,7 +151,7 @@ export interface PiReducerSessionState {
   /** Whether the session daemon is tracking editor draft text for extensions. */
   extensionDraftTracked?: boolean;
   /** Open `ctx.ui.custom()` surfaces by id. Absent when none are open. */
-  extensionSurfaces?: Map<string, import('./customSurfaceReducers').PiExtensionSurfaceState>;
+  extensionSurfaces?: Map<string, PiExtensionSurfaceState>;
   /** User shell commands not yet recorded in the transcript, in start order.
    *  Absent when there are none. */
   bashExecutions?: PiBashExecution[];
@@ -192,7 +160,7 @@ export interface PiReducerSessionState {
    * uses this instead of walking every historical part on each token.
    */
   lastMutatedMessageId?: string;
-  lastMutationKind?: PiReducerMutationKind;
+  lastMutationKind?: 'part' | 'structure';
 }
 
 export interface PiReducerState {
@@ -206,59 +174,15 @@ export const createReducerState = (): PiReducerState => ({
   lastSequence: new Map(),
 });
 
-export interface ApplyEventResult {
-  state: PiReducerState;
-  /** True when the event was accepted (sequence advanced). */
-  didApply: boolean;
-  /** The session id the event applied to, when it applied. */
-  sessionId?: PiSessionId;
-}
+export type PiProjectedMessagePart = Omit<PiReducerMessagePart, 'index'>;
 
-export interface PiProjectedMessagePart {
-  id: string;
-  type: PiReducerMessagePart['type'];
-  text: string;
-  streaming: boolean;
-  tool?: PiReducerMessagePart['tool'];
-  attachment?: PiAttachment;
-  file?: PiReducerMessagePart['file'];
-}
-
-export interface PiProjectedMessage {
-  id: string;
-  role: 'user' | 'assistant' | 'extension';
-  parentId?: string;
-  /** Extension-role only: pi customType that authored this item. */
-  customType?: string;
-  /** Extension-role only: custom entry payload. */
-  data?: unknown;
-  /** Extension-role only: custom message details payload. */
-  details?: unknown;
-  /** Extension-role only: daemon-rendered lines (`registerMessageRenderer`). */
-  render?: PiExtensionMessageRender;
-  text: string;
-  thinking: string;
-  streaming: boolean;
-  createdAt: number;
-  durationMs?: number;
-  error?: { code: string; message?: string };
-  model?: PiModelRef;
-  thinkingLevel?: PiThinkingLevel;
-  usage?: PiUsage;
+export interface PiProjectedMessage extends Omit<PiReducerMessage, 'sessionId' | 'directory'> {
   parts: PiProjectedMessagePart[];
 }
 
-export interface PiProjectedSession {
-  sessionId: PiSessionId;
-  directory: string;
-  lifecycle: PiSessionLifecycleState;
-  model?: PiModelRef;
-  thinking?: PiThinkingLevel;
-  queue: { steering: number; followUp: number };
+export interface PiProjectedSession extends Pick<
+  PiReducerSessionState,
+  'sessionId' | 'directory' | 'lifecycle' | 'model' | 'thinking' | 'queue'
+> {
   messages: PiProjectedMessage[];
-}
-
-export interface ProjectSessionPrevious {
-  session: PiReducerSessionState;
-  projection: PiProjectedSession;
 }

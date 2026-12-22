@@ -7,6 +7,7 @@ import { useConfigStore } from '@/stores/useConfigStore';
 import { getDeferredSafeStorage } from '@/stores/utils/safeStorage';
 import {
   applyArchiveChange,
+  applyDetailMessageCount,
   applyDirectoryListToCatalog,
   applyLifecycleChange,
   applyTitleGenerating,
@@ -14,6 +15,9 @@ import {
   listLiveSessionRecordsFromCatalog,
   listUiSessionsFromCatalog,
   liveSessionRecordToUiSession,
+  recordFromSession,
+  upsertRecord,
+  upsertStubRecord,
   type PiSessionCatalogState,
 } from '@/sync/pi-session-catalog';
 import { getSessionLifecycleOrderValue } from '@/sync/session-ordering';
@@ -79,6 +83,13 @@ describe('session rows from listings', () => {
 });
 
 describe('creating a session', () => {
+  test('in a sandboxed folder marks its row before the folder is listed again', async () => {
+    const store = await attach();
+    pi.boxes.set('/repo', { stream: 'box', epoch: 'box-1', sequence: 0 });
+    const id = await store.create('New chat');
+    expect(rowOf(store, id)?.sandboxed).toBe(true);
+  });
+
   const model = { providerId: 'anthropic', modelId: 'opus' };
   const settings = {
     version: 1,
@@ -145,7 +156,7 @@ describe('session rows from events', () => {
       messageId: 'u1', role: 'user', text: 'Inspect this report\n\nDetails below', startedAt: 2,
     });
     expect(members(store, '/repo-b')).toEqual(['remote']);
-    expect(rowOf(store, 'remote')).toMatchObject({ title: 'Inspect this report', lifecycle: 'busy', hydrated: false });
+    expect(rowOf(store, 'remote')).toMatchObject({ title: 'Inspect this report', lifecycle: 'busy' });
     await store.refreshDirectoryCatalog('/repo-b');
     expect(rowOf(store, 'remote')).toMatchObject({ title: 'remote', lifecycle: 'busy' });
   });
@@ -265,7 +276,7 @@ describe('a listing that was read before a change', () => {
       await store.ensureHydrated('s1');
     });
     expect(rowOf(store, 's1')).toMatchObject({
-      title: 'renamed elsewhere', archived: true, archivedAt: 7, lifecycle: 'busy', hydrated: true,
+      title: 'renamed elsewhere', archived: true, archivedAt: 7, lifecycle: 'busy',
     });
   });
 
@@ -408,6 +419,22 @@ describe('catalog updates', () => {
     expect(after.byId.get('s1')?.sandboxed).toBeUndefined();
     expect(after.byId.get('s2')).toMatchObject({ sandboxed: true, messageCount: 4 });
     expect(after.byId.get('s2')?.pendingSwitch).toBeUndefined();
+  });
+
+  test('a missing or unusable message count is unknown and never clears a known one', () => {
+    const row = (messageCount?: number) => recordFromSession(
+      { id: 's1', directory: '/repo', createdAt: 1, updatedAt: 1, ...(messageCount === undefined ? {} : { messageCount }) },
+      catalog.byId.get('s1'),
+    );
+    let catalog = upsertStubRecord(initialCatalog(), 's1', '/repo', 'idle');
+    const count = (value: unknown) => applyDetailMessageCount(catalog, 's1', '/repo', value);
+    for (const unusable of [undefined, 'zero', -1]) expect(count(unusable)).toBe(catalog);
+    catalog = count(0);
+    expect(catalog.byId.get('s1')?.messageCount).toBe(0);
+    for (const same of [undefined, 0]) expect(count(same)).toBe(catalog);
+    catalog = upsertRecord(catalog, row());
+    expect(catalog.byId.get('s1')?.messageCount).toBe(0);
+    expect(row(2).messageCount).toBe(2);
   });
 
   test('archive time is what the server or the archive action says, never a guess', () => {

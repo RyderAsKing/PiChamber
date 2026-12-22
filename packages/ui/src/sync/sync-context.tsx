@@ -1,9 +1,8 @@
-/* eslint-disable @typescript-eslint/no-unused-vars */
 import { useCallback, useMemo, useRef, useSyncExternalStore } from 'react';
-import { getPiSessionStore } from '@/apps/pi-session-store';
+import { getPiSessionStore, type PiSessionTopic } from '@/apps/pi-session-store';
 import { piProjectedToRecords, mapPart } from '@/lib/chat/pi-to-renderable';
-import type { Message, Part, Session, SessionStatus } from '@/lib/chat/types';
-import { projectSession, type PiReducerMessage, type PiReducerMessagePart, type PiReducerSessionState } from '@/lib/pi/event-reducer';
+import type { Part, Session, SessionStatus } from '@/lib/chat/types';
+import { projectSession, type PiReducerMessagePart, type PiReducerSessionState } from '@/lib/pi/event-reducer';
 import type { PiExtensionNotice } from '@/lib/pi/reducers/reducerTypes';
 import type { PiBashExecution, PiErrorCode, PiPendingInputSummary } from '@/lib/pi/protocol';
 import type { PiCompactionInfo, PiRetryInfo } from '@/lib/pi/types';
@@ -15,10 +14,10 @@ import {
   selectSessionsNeedingInput,
   sessionsNeedingInputEqual,
   uiSessionListEqual,
-  type LiveSessionLifecycle,
+  type LiveSessionRecord,
   type SessionNeedingInput,
 } from './pi-session-catalog';
-import { hasSameTranscriptInputs, selectAwaitingPromptEcho, selectStreamingAssistantMessageId, shouldReuseSuspendedRecords, shouldReuseUserHistory } from './suspend-live-tail-records';
+import { hasSameTranscriptInputs, isOnlyLiveTailChanged, selectAwaitingPromptEcho, selectStreamingAssistantMessageId, shouldReuseUserHistory } from './suspend-live-tail-records';
 
 const IDLE: SessionStatus = { type: 'idle' };
 const BUSY: SessionStatus = { type: 'busy' };
@@ -36,13 +35,44 @@ const READY_LOAD_STATE = {
 };
 const EMPTY_PARTS: Part[] = [];
 const liveMappedParts = new WeakMap<PiReducerMessagePart, Part>();
-const TOPIC_CATALOG = 'catalog';
-const TOPIC_CHROME = 'chrome';
-/** Build the per-session topic key for `usePiSessionSnapshot`. */
-const sessionTopic = (sessionId: string) => `session:${sessionId}` as const;
+
+/** Reads one session's live transcript state. Other sessions' events do not wake the caller. */
+function useSessionState<T>(
+  sessionId: string | null | undefined,
+  select: (session: PiReducerSessionState | null) => T,
+  isEqual?: (a: T, b: T) => boolean,
+): T {
+  return usePiSessionSnapshot(
+    (state) => select((sessionId ? state.reducer.bySession.get(sessionId) : null) ?? null),
+    isEqual,
+    sessionId ? `session:${sessionId}` : 'chrome',
+  );
+}
+
+/** Reads one session's catalog row. Token deltas never touch the catalog. */
+function useSessionRow<T>(
+  sessionId: string | null | undefined,
+  select: (row: LiveSessionRecord | undefined) => T,
+): T {
+  return usePiSessionSnapshot(
+    (state) => select(sessionId ? state.catalog.byId.get(sessionId) : undefined),
+    undefined,
+    'catalog',
+    sessionId ?? '',
+  );
+}
+
+const toPart = (part: PiReducerMessagePart): Part => {
+  const known = liveMappedParts.get(part);
+  if (known) return known;
+  const { id, type, text, streaming, tool, attachment } = part;
+  const mapped = mapPart({ id, type, text, streaming, ...(tool ? { tool } : {}), ...(attachment ? { attachment } : {}) }, { full: true });
+  liveMappedParts.set(part, mapped);
+  return mapped;
+};
 
 const sessionStatusFromLifecycle = (
-  lifecycle: LiveSessionLifecycle | undefined,
+  lifecycle: LiveSessionRecord['lifecycle'] | undefined,
   retry?: PiRetryInfo,
 ): SessionStatus => {
   if (lifecycle === 'busy') return BUSY;
@@ -61,64 +91,38 @@ export function useCatalogUiSessions(options?: { archived?: boolean; directory?:
   return usePiSessionSnapshot(
     (state) => listUiSessionsFromCatalog(state.catalog, { archived, directory }),
     uiSessionListEqual,
-    TOPIC_CATALOG,
+    'catalog',
   );
 }
 
-export function useGlobalSessionStatus(sessionID: string, directory?: string): SessionStatus {
-  return useSessionStatus(sessionID, directory);
-}
 /**
  * Pending-input summary for one session: the value the daemon reports for
  * "sessions needing input". `null` is authoritatively nothing pending;
  * `undefined` is unknown (older server or never observed).
  */
 export function useSessionPendingInput(sessionID: string): PiPendingInputSummary | null | undefined {
-  return usePiSessionSnapshot(
-    (state) => (sessionID ? state.catalog.byId.get(sessionID)?.pendingInput : undefined),
-    undefined,
-    TOPIC_CATALOG,
-    sessionID,
-  );
+  return useSessionRow(sessionID, (row) => row?.pendingInput);
 }
-/**
- * Whether the daemon is writing this session's title right now —
- * automatically on a new chat's first prompt, or on an explicit
- * regeneration. `false` for a session the catalog does not know, so a caller
- * renders no throbber rather than guessing. Selects the flag itself, so a
- * sidebar row re-renders only when its own flag flips.
- */
+
+/** Whether the daemon is writing this session's title right now, for a new chat or on request. */
 export function useSessionTitleGenerating(sessionID: string): boolean {
-  return usePiSessionSnapshot(
-    (state) => (sessionID ? state.catalog.byId.get(sessionID)?.titleGenerating === true : false),
-    undefined,
-    TOPIC_CATALOG,
-    sessionID,
-  );
+  return useSessionRow(sessionID, (row) => row?.titleGenerating === true);
 }
+
 /**
  * Sandbox label for one session (#242): whether a sandbox daemon runs it
  * now, and any switch waiting for its turn to end. From the server's
  * session rows; a session the catalog does not know reads as unsandboxed.
  */
 export function useSessionSandboxLabel(sessionID: string): SessionSandboxLabel | null {
-  const sandboxed = usePiSessionSnapshot(
-    (state) => state.catalog.byId.get(sessionID)?.sandboxed === true,
-    undefined,
-    TOPIC_CATALOG,
-    sessionID,
-  );
-  const pendingTo = usePiSessionSnapshot(
-    (state) => state.catalog.byId.get(sessionID)?.pendingSwitch?.to,
-    undefined,
-    TOPIC_CATALOG,
-    sessionID,
-  );
+  const sandboxed = useSessionRow(sessionID, (row) => row?.sandboxed === true);
+  const pendingTo = useSessionRow(sessionID, (row) => row?.pendingSwitch?.to);
   return useMemo(
     () => sessionSandboxLabel({ sandboxed, pendingSwitch: pendingTo ? { to: pendingTo } : undefined }),
     [sandboxed, pendingTo],
   );
 }
+
 /**
  * Every session waiting for the user, oldest waiter first. Subscribes on
  * `catalog` only, so streaming token deltas never recompute it; the
@@ -128,9 +132,10 @@ export function useSessionsNeedingInput(): ReadonlyArray<SessionNeedingInput> {
   return usePiSessionSnapshot(
     (state) => selectSessionsNeedingInput(state.catalog),
     sessionsNeedingInputEqual,
-    TOPIC_CATALOG,
+    'catalog',
   );
 }
+
 /**
  * Which sessions are running (busy or retrying) and which wait on the user,
  * from the live catalog. The sidebar shelves read both: a working session
@@ -152,7 +157,7 @@ export function useSessionShelfLiveState(enabled = true): {
     }
     if (working.length === 0 && needsInput.length === 0) return '';
     return JSON.stringify([working.sort(), needsInput.sort()]);
-  }, undefined, TOPIC_CATALOG);
+  }, undefined, 'catalog');
   return useMemo(() => {
     if (!key) return { working: EMPTY_ID_SET, needsInput: EMPTY_ID_SET };
     const [working, needsInput] = JSON.parse(key) as [string[], string[]];
@@ -172,116 +177,43 @@ export function setActiveSession(directory: string, sessionId: string) {
   void store.select(sessionId, directory || undefined);
 }
 
-export function useSessionMessages(sessionID: string, _directory?: string) {
+export function useSessionMessages(sessionID: string) {
   const records = useSessionMessageRecords(sessionID);
   return useMemo(() => records.map((record) => record.info), [records]);
 }
 
-/**
- * Live-tail part lookup. Pass a `sessionId` whenever the caller knows it so
- * the hook subscribes to a single session's reducer entry rather than the
- * whole cluster map (and never scans all sessions on every event).
- */
-export function useSessionParts(
-  sessionId: string | null | undefined,
-  messageID: string,
-  directory?: string,
-): Part[] {
-  // Narrow subscription: subscribe to that one session's reducer record
-  // only. When the caller doesn't know the session id (legacy
-  // single-arg form), fall back to a broadcast scan — the legacy path
-  // cannot be topic-narrowed because it has no session id to scope to.
-  const narrow = usePiSessionSnapshot(
-    (state) => (sessionId ? state.reducer.bySession.get(sessionId) ?? null : null),
-    undefined,
-    sessionId ? sessionTopic(sessionId) : '*',
-  );
-  // Legacy scan: subscribe to the cluster map and walk every session. The
-  // topic stays broadcast (`*`) only when the caller has no id to narrow
-  // on. When the caller does pass a session id the selector returns
-  // `null`, but it must still sit on `session:{id}` — a leftover
-  // `*` subscription wakes this hook on every catalog chrome flip even
-  // though it has nothing to return for background sessions.
-  const bySession = usePiSessionSnapshot(
-    (state) => (sessionId ? null : state.reducer.bySession),
-    undefined,
-    sessionId ? sessionTopic(sessionId) : '*',
-  );
-  const legacyScan = useMemo(() => {
-    if (sessionId) return null;
-    if (!messageID || directory !== undefined) return null;
-    if (!bySession) return null;
-    for (const candidate of bySession.values()) {
-      if (candidate.messages.has(messageID)) return candidate;
-    }
-    return null;
-  }, [bySession, messageID, sessionId, directory]);
-  const session = narrow ?? legacyScan;
+/** One message's live parts, for the tail that `useSessionMessageRecords` freezes. */
+export function useSessionParts(sessionId: string | null | undefined, messageID: string): Part[] {
+  const session = useSessionState(sessionId, (state) => state);
   return useMemo(() => {
-    if (!messageID || !session) return EMPTY_PARTS;
-    const message = session.messages.get(messageID);
-    if (!message) return EMPTY_PARTS;
-    const order = session.partOrder.get(messageID) ?? [];
-    if (order.length > 0) {
-      const parts: Part[] = [];
-      for (const partId of order) {
+    const message = session?.messages.get(messageID);
+    if (!session || !message) return EMPTY_PARTS;
+    const order = session.partOrder.get(messageID);
+    if (order?.length) {
+      return order.flatMap((partId) => {
         const part = session.parts.get(partId);
-        if (!part) continue;
-        const cached = liveMappedParts.get(part);
-        if (cached) {
-          parts.push(cached);
-          continue;
-        }
-        const mapped = mapPart({
-          id: part.id,
-          type: part.type,
-          text: part.text,
-          streaming: part.streaming,
-          ...(part.tool ? { tool: part.tool } : {}),
-          ...(part.attachment ? { attachment: part.attachment } : {}),
-        }, { full: true });
-        liveMappedParts.set(part, mapped);
-        parts.push(mapped);
-      }
-      return parts;
+        return part ? [toPart(part)] : [];
+      });
     }
-    const fallback: Part[] = [];
-    if (message.thinking) {
-      fallback.push({ id: `${message.id}:thinking`, type: 'reasoning', text: message.thinking, streaming: false });
-    }
-    if (message.text) {
-      fallback.push({ id: `${message.id}:text`, type: 'text', text: message.text });
-    }
-    return fallback;
+    return [
+      ...(message.thinking ? [{ id: `${message.id}:thinking`, type: 'reasoning', text: message.thinking, streaming: false } as const] : []),
+      ...(message.text ? [{ id: `${message.id}:text`, type: 'text', text: message.text } as const] : []),
+    ];
   }, [messageID, session]);
 }
 
-export function useSessionStatus(sessionID: string, _directory?: string): SessionStatus {
-  const lifecycle = usePiSessionSnapshot(
-    (state) => state.catalog.byId.get(sessionID)?.lifecycle,
-    undefined,
-    TOPIC_CATALOG,
-    sessionID,
-  );
-  const retry = usePiSessionSnapshot(
-    (state) => state.catalog.byId.get(sessionID)?.retry,
-    undefined,
-    TOPIC_CATALOG,
-    sessionID,
-  );
-  return useMemo(() => (sessionID ? sessionStatusFromLifecycle(lifecycle, retry) : IDLE), [sessionID, lifecycle, retry]);
+export function useSessionStatus(sessionID: string): SessionStatus {
+  const lifecycle = useSessionRow(sessionID, (row) => row?.lifecycle);
+  const retry = useSessionRow(sessionID, (row) => row?.retry);
+  return sessionStatusFromLifecycle(lifecycle, retry);
 }
 
 export function usePiConnectionState() {
-  return usePiSessionSnapshot((state) => state.connection, undefined, TOPIC_CHROME);
+  return usePiSessionSnapshot((state) => state.connection, undefined, 'chrome');
 }
 
 export function useSessionCompaction(sessionID: string): PiCompactionInfo | null {
-  return usePiSessionSnapshot(
-    (state) => (sessionID ? state.reducer.bySession.get(sessionID)?.compaction ?? null : null),
-    undefined,
-    sessionID ? sessionTopic(sessionID) : '*',
-  );
+  return useSessionState(sessionID, (session) => session?.compaction ?? null);
 }
 
 /**
@@ -290,11 +222,7 @@ export function useSessionCompaction(sessionID: string): PiCompactionInfo | null
  * steering, and Stop has no turn to stop.
  */
 export function useSessionRunningCommand(sessionID: string): string | null {
-  return usePiSessionSnapshot(
-    (state) => (sessionID ? state.reducer.bySession.get(sessionID)?.runningCommand ?? null : null),
-    undefined,
-    sessionID ? sessionTopic(sessionID) : '*',
-  );
+  return useSessionState(sessionID, (session) => session?.runningCommand ?? null);
 }
 
 const EMPTY_EXTENSION_NOTICES: PiExtensionNotice[] = [];
@@ -305,11 +233,11 @@ const EMPTY_EXTENSION_NOTICES: PiExtensionNotice[] = [];
  * details never replace this feed, so hydration keeps the same reference.
  */
 export function useSessionExtensionNotices(sessionID: string): PiExtensionNotice[] {
-  return usePiSessionSnapshot(
-    (state) => (sessionID ? state.reducer.bySession.get(sessionID)?.extensionNotices ?? EMPTY_EXTENSION_NOTICES : EMPTY_EXTENSION_NOTICES),
+  return useSessionState(
+    sessionID,
+    (session) => session?.extensionNotices ?? EMPTY_EXTENSION_NOTICES,
     (previous, next) => previous.length === next.length
       && previous.every((notice, index) => notice.id === next[index]?.id),
-    sessionID ? sessionTopic(sessionID) : '*',
   );
 }
 
@@ -320,11 +248,7 @@ const EMPTY_BASH_EXECUTIONS: PiBashExecution[] = [];
  * replaces the list on every change, so reference equality is exact.
  */
 export function useSessionBashExecutions(sessionID: string): PiBashExecution[] {
-  return usePiSessionSnapshot(
-    (state) => (sessionID ? state.reducer.bySession.get(sessionID)?.bashExecutions ?? EMPTY_BASH_EXECUTIONS : EMPTY_BASH_EXECUTIONS),
-    undefined,
-    sessionID ? sessionTopic(sessionID) : '*',
-  );
+  return useSessionState(sessionID, (session) => session?.bashExecutions ?? EMPTY_BASH_EXECUTIONS);
 }
 
 /**
@@ -332,181 +256,113 @@ export function useSessionBashExecutions(sessionID: string): PiBashExecution[] {
  * subscribers re-render when one starts or settles, not on every output delta.
  */
 export function useSessionHasLiveBashExecution(sessionID: string): boolean {
-  return usePiSessionSnapshot(
-    (state) => Boolean(sessionID && state.reducer.bySession.get(sessionID)?.bashExecutions?.length),
-    undefined,
-    sessionID ? sessionTopic(sessionID) : '*',
-  );
+  return useSessionState(sessionID, (session) => Boolean(session?.bashExecutions?.length));
 }
 
+/** The open folder's sessions, without the archived ones. */
 export function useSessions(): Session[] {
-  // Directory pointer lives on `chrome`; the catalog-driven list comes
-  // from `useCatalogUiSessions` on `catalog`. Both are needed because
-  // `refreshDirectoryCatalog` success is catalog-only — chrome-only
-  // would miss list/title/membership updates.
-  const directory = usePiSessionSnapshot((state) => state.directory, undefined, TOPIC_CHROME);
-  return useCatalogUiSessions({ archived: false, directory: directory || null });
-}
-export function useSession(sessionID?: string | null, _directory?: string): Session | undefined {
-  // Select this session's record only: a row or header must not re-render
-  // because another session changed. The id is the cache key, so switching ids
-  // without a store commit still resolves the new entity.
-  const record = usePiSessionSnapshot(
-    (state) => (sessionID ? state.catalog.byId.get(sessionID) ?? null : null),
-    undefined,
-    TOPIC_CATALOG,
-    sessionID ?? '',
-  );
-  return record ? liveSessionRecordToUiSession(record) : undefined;
+  return useCatalogUiSessions({ archived: false, directory: useSyncDirectory() || null });
 }
 
+export function useSession(sessionID?: string | null): Session | undefined {
+  const row = useSessionRow(sessionID, (record) => record);
+  return row && liveSessionRecordToUiSession(row);
+}
+
+/** The session's folder, or the open folder while the session is unknown. */
 export function useSessionDirectory(sessionID?: string | null): string | undefined {
-  const recordDirectory = usePiSessionSnapshot(
-    (state) => (sessionID ? state.catalog.byId.get(sessionID)?.directory : undefined),
-    undefined,
-    TOPIC_CATALOG,
-    sessionID ?? '',
-  );
-  const directory = usePiSessionSnapshot((state) => state.directory, undefined, TOPIC_CHROME);
-  return recordDirectory ?? directory ?? undefined;
+  const directory = useSessionRow(sessionID, (row) => row?.directory);
+  const openDirectory = useSyncDirectory();
+  return directory ?? (openDirectory || undefined);
 }
+
 export function useSyncDirectory(): string {
-  return usePiSessionSnapshot((state) => state.directory ?? '', undefined, TOPIC_CHROME);
+  return usePiSessionSnapshot((state) => state.directory ?? '', undefined, 'chrome');
 }
-export function useSessionMessageLoadState(sessionID: string, _directory?: string) {
-  // Load state is a chrome signal — it depends on `hydratedSessionIds`,
-  // `selectedSessionId`, `connection`, and `error`. Token deltas on
-  // background sessions must not wake the loader math.
-  const hydratedSessionIds = usePiSessionSnapshot((state) => state.hydratedSessionIds, undefined, TOPIC_CHROME);
-  const selectedSessionId = usePiSessionSnapshot((state) => state.selectedSessionId, undefined, TOPIC_CHROME);
-  const connection = usePiSessionSnapshot((state) => state.connection, undefined, TOPIC_CHROME);
-  const error = usePiSessionSnapshot((state) => state.error, undefined, TOPIC_CHROME);
-  const sessionLoadErrorById = usePiSessionSnapshot((state) => state.sessionLoadErrorById, undefined, TOPIC_CHROME);
+
+export function useSessionMessageLoadState(sessionID: string) {
+  const isReady = useSessionRenderable(sessionID);
+  const isSelected = usePiSessionSnapshot((state) => state.selectedSessionId === sessionID, undefined, 'chrome', sessionID);
+  const connection = usePiConnectionState();
+  const connectionError = usePiSessionSnapshot((state) => state.error, undefined, 'chrome');
+  const loadError = usePiSessionSnapshot((state) => state.sessionLoadErrorById.get(sessionID), undefined, 'chrome', sessionID);
   return useMemo(() => {
-    if (!sessionID) return READY_LOAD_STATE;
-    const isHydrated = hydratedSessionIds.has(sessionID);
-    if (isHydrated) return READY_LOAD_STATE;
+    if (isReady) return READY_LOAD_STATE;
     // A daemon still on its first start is not a load failure: the chat
     // keeps loading while connection recovery waits for it.
-    const sessionError = sessionLoadErrorById.get(sessionID)
-      ?? (connection === 'error' && error && error.code !== 'DAEMON_STARTING' ? error : null);
-    if (sessionError) {
+    const error = loadError
+      ?? (connection === 'error' && connectionError?.code !== 'DAEMON_STARTING' ? connectionError : null);
+    if (error) {
       return {
         loading: false,
         status: 'error' as const,
-        error: sessionError.message ?? 'Session load failed',
-        errorCode: sessionError.code as PiErrorCode,
-        errorReason: sessionError.reason ?? null,
+        error: error.message ?? 'Session load failed',
+        errorCode: error.code as PiErrorCode,
+        errorReason: error.reason ?? null,
       };
     }
-    const isLoading = selectedSessionId === sessionID || connection === 'loading';
-    return {
-      loading: isLoading,
-      status: isLoading ? ('loading' as const) : ('ready' as const),
-      error: null,
-      errorCode: null,
-      errorReason: null,
-    };
-  }, [connection, error, hydratedSessionIds, selectedSessionId, sessionID, sessionLoadErrorById]);
+    const loading = isSelected || connection === 'loading';
+    return { ...READY_LOAD_STATE, loading, status: loading ? 'loading' as const : 'ready' as const };
+  }, [connection, connectionError, isReady, isSelected, loadError]);
 }
 
-export function useSessionRenderable(sessionID: string, _directory?: string): boolean {
-  const hydratedSessionIds = usePiSessionSnapshot((state) => state.hydratedSessionIds, undefined, TOPIC_CHROME);
-  return !sessionID || hydratedSessionIds.has(sessionID);
+export function useSessionRenderable(sessionID: string): boolean {
+  return usePiSessionSnapshot((state) => !sessionID || state.hydratedSessionIds.has(sessionID), undefined, 'chrome', sessionID);
 }
 
 /** What the user has sent in this session, newest first. */
 export function useUserMessageHistory(sessionID: string): string[] {
-  // Subscribe narrowly to one session's reducer record — other sessions'
-  // events won't invalidate the memo. Assistant token deltas keep the same
-  // published session for this hook so the composer does not walk every
-  // historical user turn on each token.
-  const session = usePiSessionSnapshot(
-    (state) => (sessionID ? state.reducer.bySession.get(sessionID) ?? null : null),
-    (previous, next) => {
-      if (Object.is(previous, next)) return true;
-      if (!previous || !next) return false;
-      return shouldReuseUserHistory(previous, next);
-    },
-    sessionID ? sessionTopic(sessionID) : '*',
+  // The composer must not walk every past message on each assistant token.
+  const session = useSessionState(
+    sessionID,
+    (state) => state,
+    (previous, next) => previous === next || Boolean(previous && next && shouldReuseUserHistory(previous, next)),
   );
   return useMemo(() => {
     if (!session) return EMPTY_USER_HISTORY;
-    const history: string[] = [];
-    const seen = new Set<string>();
-    const users: PiReducerMessage[] = [];
-    for (const message of session.messages.values()) {
-      if (message.role !== 'user' || seen.has(message.id)) continue;
-      seen.add(message.id);
-      users.push(message);
-    }
-    users.sort((a, b) => a.createdAt - b.createdAt);
-    for (const message of users) {
-      const order = session.partOrder.get(message.id) ?? [];
-      const text = order.length > 0
-        ? order
+    // A message can sit in the map under two ids for a while, so go by its own.
+    const sent = new Map([...session.messages.values()]
+      .filter((message) => message.role === 'user')
+      .map((message) => [message.id, message]));
+    return [...sent.values()]
+      .sort((a, b) => a.createdAt - b.createdAt)
+      .map((message) => {
+        const order = session.partOrder.get(message.id);
+        if (!order?.length) return message.text ?? '';
+        return order
           .map((partId) => session.parts.get(partId))
-          .filter((part) => part?.type === 'text')
-          .map((part) => part?.text ?? '')
-          .join('')
-        : (message.text ?? '');
-      if (text) history.push(text);
-    }
-    return history.reverse();
+          .map((part) => (part?.type === 'text' ? part.text ?? '' : ''))
+          .join('');
+      })
+      .filter(Boolean)
+      .reverse();
   }, [session]);
 }
 
 export function useSessionStreamingMessageId(sessionID: string): string | null {
-  return usePiSessionSnapshot(
-    (state) => selectStreamingAssistantMessageId(
-      sessionID ? state.reducer.bySession.get(sessionID) ?? null : null,
-    ),
-    Object.is,
-    sessionID ? sessionTopic(sessionID) : '*',
-  );
+  return useSessionState(sessionID, selectStreamingAssistantMessageId);
 }
 
 export function useSessionAwaitingPromptEcho(sessionID: string): boolean {
-  return usePiSessionSnapshot(
-    (state) => selectAwaitingPromptEcho(
-      sessionID ? state.reducer.bySession.get(sessionID) ?? null : null,
-    ),
-    Object.is,
-    sessionID ? sessionTopic(sessionID) : '*',
-  );
+  return useSessionState(sessionID, selectAwaitingPromptEcho);
 }
 
-export function useSessionMessageRecords(
-  sessionID: string,
-  _directory?: string,
-  options?: {
-    /** Set `false` to rebuild records on every part delta. Default freezes the live tail. */
-    suspendPartUpdates?: boolean;
-    suspendPartUpdatesForMessageId?: string | null;
-  },
-) {
-  const suspendPartUpdates = options?.suspendPartUpdates !== false;
-  const explicitSuspendMessageId = options?.suspendPartUpdatesForMessageId ?? null;
-  // Subscribe to one session's reducer entry; other sessions' stream
-  // events keep the same reference so React skips recomputation.
-  // Live-tail text/thinking/tool-part updates freeze the published records
-  // array so ChatContainer, the composer, and the status row do not
-  // re-project the whole transcript on every token. The live tail overlays
-  // parts from `useSessionParts`.
-  const session = usePiSessionSnapshot(
-    (state) => (sessionID ? state.reducer.bySession.get(sessionID) ?? null : null),
+/**
+ * A session's transcript records. While a message streams they stay as they
+ * are, so the chat, the composer, and the status row do not go through the
+ * whole transcript on every token; `useSessionParts` supplies the live tail.
+ */
+export function useSessionMessageRecords(sessionID: string) {
+  const session = useSessionState(
+    sessionID,
+    (state) => state,
     (previous, next) => {
-      if (Object.is(previous, next)) return true;
-      if (previous && next && hasSameTranscriptInputs(previous, next)) return true;
-      if (!suspendPartUpdates || !previous || !next) return false;
-      const suspendMessageId = explicitSuspendMessageId ?? selectStreamingAssistantMessageId(next);
-      if (!suspendMessageId) return false;
-      return shouldReuseSuspendedRecords(previous, next, suspendMessageId);
+      if (previous === next) return true;
+      if (!previous || !next) return false;
+      return hasSameTranscriptInputs(previous, next) || isOnlyLiveTailChanged(previous, next);
     },
-    sessionID ? sessionTopic(sessionID) : '*',
   );
   const previousRef = useRef<{
-    sessionId: string;
     session: PiReducerSessionState;
     projection: ReturnType<typeof projectSession>;
     records: ReturnType<typeof piProjectedToRecords>;
@@ -517,41 +373,19 @@ export function useSessionMessageRecords(
       previousRef.current = null;
       return EMPTY_MESSAGE_RECORDS;
     }
-
-    const previous = previousRef.current;
-    const suspendMessageId = explicitSuspendMessageId ?? selectStreamingAssistantMessageId(session);
-    if (
-      suspendPartUpdates
-      && suspendMessageId
-      && previous
-      && previous.sessionId === sessionID
-      && shouldReuseSuspendedRecords(previous.session, session, suspendMessageId)
-    ) {
-      previousRef.current = {
-        sessionId: sessionID,
-        session,
-        projection: previous.projection,
-        records: previous.records,
-      };
+    const previous = previousRef.current?.session.sessionId === session.sessionId ? previousRef.current : null;
+    if (previous && isOnlyLiveTailChanged(previous.session, session)) {
+      previousRef.current = { ...previous, session };
       return previous.records;
     }
-
-    const projection = projectSession(
-      session,
-      previous && previous.sessionId === sessionID
-        ? { session: previous.session, projection: previous.projection }
-        : null,
-    );
-    const records = piProjectedToRecords(projection);
-    const previousRecords = previous?.records;
-    const reusedRecords = previousRecords
-      && previousRecords.length === records.length
-      && previousRecords.every((record, index) => record === records[index])
-      ? previousRecords
-      : records;
-    previousRef.current = { sessionId: sessionID, session, projection, records: reusedRecords };
-    return reusedRecords;
-  }, [explicitSuspendMessageId, session, sessionID, suspendPartUpdates]);
+    const projection = projectSession(session, previous?.projection);
+    let records = piProjectedToRecords(projection);
+    if (previous?.records.length === records.length && previous.records.every((record, index) => record === records[index])) {
+      records = previous.records;
+    }
+    previousRef.current = { session, projection, records };
+    return records;
+  }, [session]);
 }
 
 export function useSessionReducerPart(
@@ -563,62 +397,27 @@ export function useSessionReducerPart(
   // flipping `enabled` (expanding a settled tool row) without a store change
   // would keep returning the earlier null. getSnapshot is rebuilt per input.
   const store = usePiSessionStore();
-  const topic = enabled && sessionId ? sessionTopic(sessionId) : TOPIC_CHROME;
-  const subscribe = useMemo(
-    () => (listener: () => void) => store.subscribe(listener, topic),
-    [store, topic],
-  );
+  const topic: PiSessionTopic = enabled && sessionId ? `session:${sessionId}` : 'chrome';
+  const subscribe = useCallback((listener: () => void) => store.subscribe(listener, topic), [store, topic]);
   const getPart = useCallback(() => {
     if (!enabled || !sessionId || !partId) return null;
     return store.getState().reducer.bySession.get(sessionId)?.parts.get(partId) ?? null;
   }, [enabled, partId, sessionId, store]);
   const part = useSyncExternalStore(subscribe, getPart, getPart);
-  return useMemo(() => {
-    if (!enabled || !part) return null;
-    return mapPart({
-      id: part.id,
-      type: part.type,
-      text: part.text,
-      streaming: part.streaming,
-      ...(part.tool ? { tool: part.tool } : {}),
-      ...(part.attachment ? { attachment: part.attachment } : {}),
-    }, { full: true });
-  }, [enabled, part]);
+  return part ? toPart(part) : null;
 }
 
-export function useSessionMessageCount(sessionID: string, _directory?: string): number {
-  return usePiSessionSnapshot(
-    (state) => (sessionID ? state.reducer.bySession.get(sessionID)?.messages.size ?? 0 : 0),
-    undefined,
-    sessionID ? sessionTopic(sessionID) : '*',
-  );
+export function useSessionMessageCount(sessionID: string): number {
+  return useSessionState(sessionID, (session) => session?.messages.size ?? 0);
 }
 
 export function useSessionHistoryPagination(sessionID: string | null | undefined) {
   const store = usePiSessionStore();
-  const hasMoreBefore = usePiSessionSnapshot(
-    (state) => Boolean(sessionID && state.reducer.bySession.get(sessionID)?.hasMoreBefore),
-    undefined,
-    sessionID ? sessionTopic(sessionID) : '*',
+  const hasMoreBefore = useSessionState(sessionID, (session) => Boolean(session?.hasMoreBefore));
+  const beforeCursor = useSessionState(sessionID, (session) => session?.beforeCursor);
+  const loadOlder = useCallback(
+    () => (sessionID ? store.loadOlderMessages(sessionID) : Promise.resolve(false)),
+    [sessionID, store],
   );
-  const beforeCursor = usePiSessionSnapshot(
-    (state) => sessionID ? state.reducer.bySession.get(sessionID)?.beforeCursor : undefined,
-    undefined,
-    sessionID ? sessionTopic(sessionID) : '*',
-  );
-  const loadOlder = useCallback(() => {
-    if (!sessionID) return Promise.resolve(false);
-    return store.loadOlderMessages(sessionID);
-  }, [sessionID, store]);
   return { hasMoreBefore, beforeCursor, loadOlder };
-}
-
-export function useEnsureSessionMessages(sessionID: string, _directory?: string, enabled = true) {
-  const store = usePiSessionStore();
-  if (!enabled || !sessionID) return;
-  // Background hydrations (e.g. child sessions inside a tool call) must
-  // not change `selectedSessionId` or directory focus: they would steal
-  // the visible chat. The store's `ensureHydrated` hydrates the session
-  // if it isn't already resident and is otherwise a no-op.
-  void store.ensureHydrated(sessionID);
 }

@@ -74,6 +74,15 @@ export const settle = async (): Promise<void> => {
   for (let round = 0; round < 4; round += 1) await new Promise((resolve) => setImmediate(resolve));
 };
 
+/** The sessions of the shown folder, the most recent first. */
+export const listedIds = (store: PiSessionStore): string[] => {
+  const { catalog, directory } = store.getState();
+  return [...catalog.byId.values()]
+    .filter((row) => row.directory === directory)
+    .sort((a, b) => b.updatedAt - a.updatedAt)
+    .map((row) => row.id);
+};
+
 /** For the few cases that wait on one of the client's own short timers. */
 export const waitFor = async (condition: () => boolean, timeoutMs = 2_000): Promise<void> => {
   const deadline = Date.now() + timeoutMs;
@@ -393,8 +402,8 @@ export class FakePi {
         return { session: this.sessionOf(session) };
       }
       case 'deleteSession':
-        this.sessions.delete(fields.sessionId as string);
-        return { session: { id: fields.sessionId } };
+        this.sessions.delete(input as string);
+        return { session: { id: input } };
       case 'forkSession':
         return this.detailOf(this.add(`fork-${this.sessions.size}`, {
           ...this.find(fields.sessionId as string),
@@ -458,6 +467,7 @@ export class FakePi {
     return {
       id, directory, title, archived, timeArchived, createdAt, updatedAt, parentId, model, thinking,
       messageCount: session.messages.length,
+      ...(this.boxes.has(directory) ? { sandboxed: true } : {}),
     };
   }
 

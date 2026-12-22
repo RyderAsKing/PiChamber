@@ -157,7 +157,7 @@ beforeEach(async () => {
   useDirectoryStore.setState({ currentDirectory: '/repo' });
   useMessageQueueStore.setState({ queuedMessages: {}, sendingIds: {}, followUpBehavior: 'queue' });
   useSnippetsStore.setState({ snippets: [] });
-  useWorktreeCreationStore.getState().resetForRuntimeSwitch(getRuntimeKey());
+  useWorktreeCreationStore.getState().resetForRuntimeSwitch();
   useConfigStore.setState({ currentProviderId: 'acme', currentModelId: 'large', currentVariant: undefined, modelsMetadata: new Map() });
   pi.add('s1', { messages: [{ id: 'u1', role: 'user', text: 'first', createdAt: 1 }, { id: 'a1', role: 'assistant', text: 'ok', createdAt: 2 }, { id: 'u2', role: 'user', text: 'second', createdAt: 3 }] });
   pi.add('s2');
@@ -717,8 +717,7 @@ test('a file the model cannot read is pointed out, again when the model changes'
 });
 
 test.each<[name: string, act: () => unknown, after: string]>([
-  ['a prompt starter', () => input().requestStarterInsert('review'), '/review |my text'],
-  ['a text starter', () => input().requestStarterTextInsert('Explain this'), 'Explain this |my text'],
+  ['a starter', () => input().requestStarterInsert('Explain this'), 'Explain this |my text'],
   ['a comment added to the chat', () => input().setPendingInputText('more', 'append'), 'my text\n\nmore\n\n|'],
   ['a mention added to the chat', () => input().setPendingInputText('@a.ts', 'append-inline'), 'my text @a.ts |'],
   ['a replacement', () => input().setPendingInputText('new'), 'new|'],

@@ -19,7 +19,6 @@ export type ChatViewportProps = {
   currentSessionId: string;
   currentSessionKey: string;
   isMobile: boolean;
-  directory?: string;
   scrollRef: React.RefObject<HTMLDivElement | null>;
   messageListRef: React.RefObject<MessageListHandle | null>;
   renderedMessages: SessionMessageRecord[];
@@ -71,7 +70,6 @@ export const ChatViewport = React.memo(
     currentSessionId,
     currentSessionKey,
     isMobile,
-    directory,
     scrollRef,
     messageListRef,
     renderedMessages,
@@ -181,7 +179,6 @@ export const ChatViewport = React.memo(
                 retryOverlay={retryOverlay}
                 compactionOverlay={compactionOverlay}
                 scrollRef={scrollRef}
-                directory={directory}
               />
               </ContentChangeContext.Provider>
 

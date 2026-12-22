@@ -1,7 +1,7 @@
 /* eslint-disable react-refresh/only-export-components */
 import React from 'react';
 
-import { getPiSessionStore, subscribePendingInputTransitions } from '@/apps/pi-session-store';
+import { getPiSessionStore } from '@/apps/pi-session-store';
 import { toast } from '@/components/ui';
 import { getRegisteredRuntimeAPIs } from '@/contexts/runtimeAPIRegistry';
 import { isDesktopShell } from '@/lib/desktop';
@@ -17,7 +17,7 @@ import { usePiSessionSnapshot } from '@/sync/pi-session-context';
 import { useSessionsNeedingInput } from '@/sync/sync-context';
 import { useSessionUIStore } from '@/sync/session-ui-store';
 import type { PiPendingInputSummary } from '@/lib/pi/protocol';
-import { TOPIC_CATALOG } from '@/sync/pi-session-store-types';
+import { TOPIC_CATALOG } from '@/sync/pi-session/types';
 
 /**
  * Needs-input alerts and attention badges.
@@ -105,7 +105,7 @@ export const NeedsInputAlerts: React.FC = () => {
   }, []);
 
   // Only live events announce a request; lists and snapshots never do.
-  React.useEffect(() => subscribePendingInputTransitions(({ type, sessionId, directory, pending, serverNow }) => {
+  React.useEffect(() => getPiSessionStore().subscribePendingInputTransitions(({ type, sessionId, directory, pending, serverNow }) => {
     dismiss(sessionId);
     if (type === 'cleared' || !pending) return;
     const { toastWanted, notifyWanted } = alertsFor(sessionId, pending, serverNow);

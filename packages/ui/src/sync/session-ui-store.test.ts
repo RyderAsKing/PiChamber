@@ -8,8 +8,10 @@ import { useDirectoryStore } from '@/stores/useDirectoryStore';
 import { useProjectsStore } from '@/stores/useProjectsStore';
 
 import { FakePi, settle } from './__tests__/fake-pi';
-import { isNewSessionDraftSendPending, persistDraftTarget, readPersistedDraftTarget } from './session-ui-draft-helpers';
+import { persistDraftTarget, readPersistedDraftTarget } from './draft-target';
+import { isNewSessionDraftSendPending } from './session-ui-draft-helpers';
 import type { AttachedFile, SendMessageOptions } from './session-ui-types';
+import { showSession } from './session-actions';
 import { useSessionUIStore } from './session-ui-store';
 
 // Sending, drafts and navigation as the composer and sidebar use them, against
@@ -331,7 +333,7 @@ describe('sending a draft', () => {
     open();
     expect(isSending()).toBe(false);
     expect(ui().sendingNewSessionDraftId).not.toBeNull();
-    ui().restoreForRuntimeSwitch();
+    ui().restoreForRuntimeSwitch('another');
     expect(ui().sendingNewSessionDraftId).toBeNull();
   });
 });
@@ -406,6 +408,20 @@ test('a session opened by its link while the app starts does not open the folder
   expect(getPiSessionStore().getState()).toMatchObject({ directory: '/srv/lib', selectedSessionId: 'linked' });
   expect(pi.requests.filter((request) => /^(getSession|selectProject)/.test(request)))
     .toEqual(['getSession:linked', 'selectProject:/srv/lib']);
+});
+
+test('showing a session selects it, or reads it again when it is selected but not loaded', async () => {
+  const shown = async (id: string) => {
+    pi.requests = [];
+    await showSession(id);
+    return { selected: getPiSessionStore().getState().selectedSessionId, reads: pi.requests.filter((name) => name.startsWith('getSession:')) };
+  };
+  expect(await shown('s1')).toEqual({ selected: 's1', reads: [] });
+  expect(await shown('other')).toEqual({ selected: 'other', reads: ['getSession:other'] });
+  getPiSessionStore().clear();
+  pi.fail('getSession:s1', new Error('offline'));
+  await getPiSessionStore().start({ directory: '/repo', sessionId: 's1' });
+  expect(await shown('s1')).toEqual({ selected: 's1', reads: ['getSession:s1'] });
 });
 
 test('the folder of a session comes from the list when it is not the open one', async () => {

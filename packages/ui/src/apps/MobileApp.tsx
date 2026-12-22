@@ -147,7 +147,7 @@ export function MobileApp({ apis }: MobileAppProps) {
             void refreshDesktopSettings();
             void useConfigStore.getState().initializeApp();
             const snapshot = useConfigStore.getState();
-            if (snapshot.providers.length === 0) void snapshot.loadProviders({ source: 'mobileApp:recovery' });
+            if (snapshot.providers.length === 0) void snapshot.loadProviders();
           }
         },
         onAuthExpired: () => {
@@ -315,7 +315,7 @@ export function MobileApp({ apis }: MobileAppProps) {
     // startup/manual probe in flight returns null and commits nothing.
     const refreshInPlace = () => {
       void initializeApp();
-      if (providersCount === 0) void loadProviders({ source: 'mobileApp:nativeResume' });
+      if (providersCount === 0) void loadProviders();
     };
 
     const recovery = recoveryRef.current;
@@ -623,7 +623,7 @@ export function MobileApp({ apis }: MobileAppProps) {
 
   React.useEffect(() => {
     if (!isConnected) return;
-    if (providersCount === 0) void loadProviders({ source: 'mobileApp:recovery' });
+    if (providersCount === 0) void loadProviders();
   }, [isConnected, loadProviders, providersCount]);
 
   // Cold-launch continuity: after the launch instance connects, reopen the

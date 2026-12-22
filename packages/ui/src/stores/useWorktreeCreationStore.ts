@@ -14,16 +14,11 @@ import { errorMessage } from '@/lib/errorMessage';
 
 const BOOTSTRAP_POLL_MS = 500;
 
-export const WORKTREE_CREATION_SUPERSEDED = 'Worktree creation superseded.';
+const WORKTREE_CREATION_SUPERSEDED = 'Worktree creation superseded.';
 
-type WorktreeCreationPhase =
-  | 'naming'
-  | 'creating'
-  | 'checking-out'
-  | 'setting-up'
-  | 'failed';
+type WorktreeCreationPhase = 'naming' | 'creating' | 'checking-out' | 'setting-up' | 'failed';
 
-export type WorktreeCreationState = {
+type WorktreeCreationState = {
   phase: WorktreeCreationPhase;
   label: string;
   error?: string;
@@ -41,11 +36,10 @@ export type WorktreeCreationEntry = {
   state: WorktreeCreationState | null;
   receipt: DraftWorktreeCreationReceipt | null;
   /**
-   * Task-owned prompt/mentions/attachment snapshot retained through receipt
-   * until prompt dispatch settles. Pre-receipt failure exposes it as a failed
-   * recovery; post-receipt prompt failure transitions the same entry to failed
-   * with the snapshot intact; prompt acceptance consumes the exact generation.
-   * Memory-only.
+   * The task's own copy of what was to be sent, kept until the prompt is
+   * accepted, so a failed worktree or a failed send can be restored. It also
+   * names the attempt: a result that arrives late carries an older copy and
+   * changes nothing. Memory-only.
    */
   failedSend: WorktreeFailedSend | null;
   notificationSent: boolean;
@@ -58,17 +52,7 @@ type WorktreeCreationRequestParams = {
   taskId?: string;
   intent: DraftWorktreeIntent;
   prompt: string;
-  /**
-   * Task-owned prompt recovery payload retained through receipt until prompt
-   * dispatch settles. Pre-receipt failure exposes it as failed recovery;
-   * post-receipt prompt failure transitions the same entry; prompt acceptance
-   * consumes the exact generation.
-   */
-  failedSend?: {
-    prompt: string;
-    confirmedMentions: readonly string[] | Set<string>;
-    attachments: readonly AttachedFile[];
-  };
+  failedSend?: WorktreeFailedSend;
   /** Nullable: a missing runtime git still retains `failedSend` in task state. */
   git: GitAPI | null | undefined;
   refreshProject: (projectRoot: string, git: GitAPI, options?: { force?: boolean }) => Promise<unknown>;
@@ -76,33 +60,18 @@ type WorktreeCreationRequestParams = {
 };
 
 type WorktreeCreationStore = {
-  runtimeKey: string;
   entries: Map<string, WorktreeCreationEntry>;
-  getEntry: (intent: DraftWorktreeIntent | null | undefined) => WorktreeCreationEntry | null;
   getEntryByKey: (key: string) => WorktreeCreationEntry | null;
   clearEntry: (key: string) => void;
-  /**
-   * Guarded restore consume: delete only the same failed entry/payload that
-   * was read. Refuses when the key now holds a newer in-flight, completed,
-   * or re-failed generation (different `failedSend` identity).
-   */
+  /** Removes a failed task whose copy was restored into a draft. False when it holds another attempt. */
   consumeFailedSend: (key: string, expected: WorktreeFailedSend) => boolean;
-  /**
-   * Prompt acceptance: delete the task only when the live entry still holds
-   * the exact snapshot captured at receipt. A late success never clears a
-   * newer generation. Requires a receipt so in-flight entries are preserved.
-   */
+  /** Removes a finished task whose prompt was accepted. */
   markWorktreePromptSucceeded: (key: string, expected: WorktreeFailedSend) => boolean;
-  /**
-   * Post-receipt prompt failure: transition the same receipt entry into an
-   * explicit failed-send recovery with the snapshot intact. Guarded to the
-   * exact generation like `consumeFailedSend`; a late failure never
-   * overwrites a newer generation.
-   */
+  /** Marks a finished task as failed because its prompt was not sent. */
   markWorktreePromptFailed: (key: string, expected: WorktreeFailedSend, error: string) => boolean;
   markNotificationSent: (key: string) => void;
   dismissFailed: (key: string) => void;
-  resetForRuntimeSwitch: (runtimeKey: string) => void;
+  resetForRuntimeSwitch: () => void;
   request: (params: WorktreeCreationRequestParams) => Promise<DraftWorktreeCreationReceipt>;
 };
 
@@ -121,27 +90,12 @@ const delay = (milliseconds: number): Promise<void> =>
     setTimeout(resolve, milliseconds);
   });
 
-export const worktreeCreationIntentMatches = (
-  left: DraftWorktreeIntent | null | undefined,
-  right: DraftWorktreeIntent | null | undefined,
-): boolean =>
-  Boolean(
-    left
-      && right
-      && left.runtimeKey === right.runtimeKey
-      && normalizePath(left.projectRoot) === normalizePath(right.projectRoot)
-      && normalizePath(left.sourceDirectory) === normalizePath(right.sourceDirectory)
-      && left.startRef === right.startRef,
-  );
-
 const generations = new Map<string, number>();
 const inFlight = new Map<string, Promise<DraftWorktreeCreationReceipt>>();
 
-const cloneFailedSend = (
-  failedSend: NonNullable<WorktreeCreationRequestParams["failedSend"]>,
-): WorktreeFailedSend => ({
+const cloneFailedSend = (failedSend: WorktreeFailedSend): WorktreeFailedSend => ({
   prompt: failedSend.prompt,
-  confirmedMentions: Array.from(new Set(Array.isArray(failedSend.confirmedMentions) ? failedSend.confirmedMentions : [...failedSend.confirmedMentions])),
+  confirmedMentions: [...new Set(failedSend.confirmedMentions)],
   attachments: failedSend.attachments.map(cloneAttachmentSnapshot),
 });
 
@@ -194,9 +148,7 @@ export const useWorktreeCreationStore = create<WorktreeCreationStore>()((set, ge
     }));
   };
 
-  // Structural stale-failure clear: re-entering naming/in-flight must not
-  // retain a previous generation's `failedSend`, or a deferred restore
-  // could read the old payload and a stale failure could linger in the UI.
+  // Clears an earlier attempt's copy, which a restore could otherwise still read.
   const setProgress = (key: string, intent: DraftWorktreeIntent, phase: WorktreeCreationPhase, label: string): void =>
     setEntry(key, intent, { state: { phase, label }, failedSend: null });
 
@@ -264,11 +216,8 @@ export const useWorktreeCreationStore = create<WorktreeCreationStore>()((set, ge
       let bootstrap = created.bootstrapStatus;
       while (bootstrap.status === 'pending') {
         if (isStale()) return receipt;
-        if (bootstrap.phase === 'directory-created') {
-          setProgress(key, intent, 'checking-out', 'Checking out files...');
-        } else {
-          setProgress(key, intent, 'setting-up', 'Setting up project...');
-        }
+        if (bootstrap.phase === 'directory-created') setProgress(key, intent, 'checking-out', 'Checking out files...');
+        else setProgress(key, intent, 'setting-up', 'Setting up project...');
         await delay(pollIntervalMs);
         if (isStale()) return receipt;
         bootstrap = await git.getGitWorktreeBootstrapStatus(created.path);
@@ -285,36 +234,20 @@ export const useWorktreeCreationStore = create<WorktreeCreationStore>()((set, ge
       }
       if (isStale()) return receipt;
 
-      // Retain the task-owned snapshot through receipt while prompt
-      // materialization/dispatch is pending. Prompt acceptance consumes the
-      // exact generation; post-receipt failure transitions this same entry
-      // to failed with the snapshot intact.
-      setEntry(key, intent, {
-        intent,
-        receipt,
-        state: null,
-        failedSend: failedSendSnapshot,
-        path: created.path,
-        branch: created.branch,
-      });
+      setEntry(key, intent, { intent, receipt, state: null, failedSend: failedSendSnapshot });
       return receipt;
     } catch (error) {
       if (isStale()) throw error;
-      const message = errorMessage(error, 'Failed to create the worktree.');
-      if (message === WORKTREE_CREATION_SUPERSEDED) throw error;
       // Forced: creation may have partially completed, so the freshness
       // window must not hide the new topology.
       void refreshProject(intent.projectRoot, git, { force: true }).catch(() => undefined);
-      fail(message);
+      fail(errorMessage(error, 'Failed to create the worktree.'));
       throw error;
     }
   };
 
   return {
-    runtimeKey: getRuntimeKey(),
     entries: new Map(),
-
-    getEntry: (intent) => get().entries.get(getWorktreeCreationKey(intent) ?? '') ?? null,
 
     getEntryByKey: (key) => get().entries.get(key) ?? null,
 
@@ -341,10 +274,10 @@ export const useWorktreeCreationStore = create<WorktreeCreationStore>()((set, ge
       patchExpected(key, (entry) => entry.state?.phase === 'failed', () => null);
     },
 
-    resetForRuntimeSwitch: (runtimeKey) => {
+    resetForRuntimeSwitch: () => {
       generations.clear();
       inFlight.clear();
-      set({ runtimeKey, entries: new Map() });
+      set({ entries: new Map() });
     },
 
     request: (params) => {

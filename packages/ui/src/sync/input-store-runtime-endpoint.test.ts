@@ -1,8 +1,8 @@
-import "./input-store-runtime-window-setup"
+import "@/test-kit/page"
 import { afterEach, beforeEach, describe, expect, test } from "bun:test"
 import { piClient } from "@/lib/pi/client"
 import { getRuntimeKey, switchRuntimeEndpoint } from "@/lib/runtime-switch"
-import { useInputStore } from "./input-store"
+import { useInputStore, type PendingWorktreeRestore } from "./input-store"
 
 const originalUploadAttachment = piClient.uploadAttachment
 const originalDeleteAttachment = piClient.deleteAttachment
@@ -84,8 +84,11 @@ describe("input-store runtime endpoint change while uploading", () => {
     expect(useInputStore.getState().attachedFiles).toEqual([])
     expect(Object.keys(useInputStore.getState().stashedAttachmentsByDraft)).toContain("draft-a")
 
+    useInputStore.getState().publishSentDraftClear("draft-a", "sent text")
+    useInputStore.setState({ pendingWorktreeRestore: { targetKey: "draft-a" } as PendingWorktreeRestore })
     switchRuntimeEndpoint({ apiBaseUrl: "https://runtime-b.example", runtimeKey: "runtime-b" })
     expect(aborted).toBe(true)
+    expect(useInputStore.getState()).toMatchObject({ sentDraftClear: null, pendingWorktreeRestore: null })
 
     useInputStore.getState().activateAttachmentsDraft("draft-a")
     const failed = useInputStore.getState().attachedFiles

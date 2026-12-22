@@ -68,10 +68,12 @@ test('any other event goes out at once, behind the text that waited', () => {
   expect(published).toHaveLength(1);
 });
 
-test('ending the stream loses nothing', () => {
+test('what waits can be published early or dropped, once', () => {
   text('a');
-  cadence.dispose();
+  cadence.flush();
+  cadence.flush();
+  text('b');
+  cadence.drop();
+  nextFrame();
   expect(published).toEqual([[['assistant.message.delta', 1, 'a']]]);
-  cadence.dispose();
-  expect(published).toHaveLength(1);
 });

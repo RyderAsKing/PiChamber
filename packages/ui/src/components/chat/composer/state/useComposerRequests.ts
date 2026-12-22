@@ -21,7 +21,7 @@ export function useComposerRequests(box: ComposerBox): (starter: string) => void
   const starter = useInputStore((state) => state.pendingStarterInsert);
   React.useEffect(() => {
     const pending = starter && useInputStore.getState().consumePendingStarterInsert();
-    if (pending) insertStarter('text' in pending ? pending.text : `/${pending.name} `);
+    if (pending) insertStarter(pending);
   }, [insertStarter, starter]);
 
   const input = useInputStore((state) => state.pendingInputText);

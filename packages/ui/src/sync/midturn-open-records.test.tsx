@@ -4,6 +4,8 @@ import { afterEach, describe, expect, test } from 'bun:test';
 
 import { getPiSessionStore } from '@/apps/pi-session-store';
 import { piClient } from '@/lib/pi/client';
+import type { PiSessionEvent } from '@/lib/pi/protocol';
+import { insideStore } from '@/sync/__tests__/store-inside';
 import { useSessionMessageRecords } from '@/sync/sync-context';
 
 // The records the chat renders for a session opened while its turn is still
@@ -87,7 +89,7 @@ const frame = (name: string, sequence: number, payload: Record<string, unknown>)
 
 let latest: ReturnType<typeof useSessionMessageRecords> = [];
 const Probe = () => {
-  latest = useSessionMessageRecords('live', DIR);
+  latest = useSessionMessageRecords('live');
   return null;
 };
 
@@ -133,7 +135,7 @@ describe('records rendered for a session opened mid-turn', () => {
     expect(store.getState().reducer.bySession.get('live')?.messages.get('a1')?.streaming).toBe(true);
     expect(assistantRecord().time?.completed).toBeUndefined();
 
-    const commit = (events: unknown[]) => (store as unknown as { commitEvents: (events: unknown[]) => void }).commitEvents(events);
+    const commit = (events: unknown[]) => insideStore(store).events.commit(events as PiSessionEvent[]);
     await act(async () => {
       commit([frame('session.snapshot', 41, { snapshot: { sessionId: 'live', directory: DIR, isStreaming: true, lifecycle: 'busy', queue: { steering: 0, followUp: 0 }, lastText: 'word1 word2', lastSequence: 41, serverNow: Date.now() } })]);
     });

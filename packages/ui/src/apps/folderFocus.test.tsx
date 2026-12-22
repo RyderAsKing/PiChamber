@@ -40,6 +40,7 @@ const folder = create<{ currentDirectory: string; setDirectory: (directory: stri
 mock.module('@/stores/useDirectoryStore', () => ({ useDirectoryStore: folder }));
 
 const { getPiSessionStore } = await import('./pi-session-store');
+const { connectStore } = await import('@/sync/__tests__/store-inside');
 const { SyncAppEffects } = await import('./AppEffects');
 const { useMobileFolderFocus } = await import('./useMobileFolderFocus');
 
@@ -58,9 +59,7 @@ const pi = () => getPiSessionStore();
 /** Puts the store on `directory` as if its stream had connected there. */
 const piOn = (directory: string | null) => {
   pi().dispose();
-  const inside = pi() as unknown as { stream: unknown; state: object };
-  inside.stream = { dispose: () => undefined };
-  inside.state = { ...pi().getState(), directory, connection: 'ready', selectedSessionId: null };
+  connectStore(pi(), directory);
 };
 
 const Phone = () => {

@@ -28,7 +28,7 @@ describe('live status in a listing', () => {
     const now = Date.now();
     const store = await attach({ lifecycle: 'busy', sequence: 7, runStartedAt: now - 30_000, serverNow: now });
     await store.refreshDirectoryCatalog('/other');
-    expect(rowOf(store, 's1')).toMatchObject({ lifecycle: 'busy', hydrated: false });
+    expect(rowOf(store, 's1')).toMatchObject({ lifecycle: 'busy' });
     const startedAt = useSessionActivityTimingStore.getState().startedAt.get('s1')!;
     expect(Math.abs(startedAt - (now - 30_000))).toBeLessThan(2_000);
   });

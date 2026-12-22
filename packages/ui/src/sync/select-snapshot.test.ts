@@ -1,27 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 
 import { createSnapshotSelectorCache } from './select-snapshot';
-import { isPiSessionLive } from './pi-session-live';
-import type { PiReducerSessionState } from '@/lib/pi/event-reducer';
-import { createReducerPartMap } from '@/lib/pi/event-reducer';
-
-const session = (overrides: Partial<PiReducerSessionState> & Pick<PiReducerSessionState, 'sessionId'>): PiReducerSessionState => ({
-  directory: '/work',
-  lastSequence: 1,
-  lifecycle: 'idle',
-  messages: new Map(),
-  partOrder: new Map(),
-  parts: createReducerPartMap(),
-  toolsByCallId: new Map(),
-  streamingMessages: new Set(),
-      extensionStatuses: new Map(),
-      extensionWidgets: new Map(),
-      extensionDialogs: [],
-      extensionNotices: [],
-      extensionErrors: [],
-  queue: { steering: 0, followUp: 0 },
-  ...overrides,
-});
 
 describe('createSnapshotSelectorCache', () => {
   test('keeps the previous selection when the store snapshot identity is unchanged, even if the selector allocates', () => {
@@ -70,14 +49,5 @@ describe('createSnapshotSelectorCache', () => {
     const getSelection = createSnapshotSelectorCache<{ n: number }, number>();
     expect(getSelection({ n: 1 }, (snapshot) => snapshot.n, '/repo' as never)).toBe(1);
     expect(getSelection({ n: 1 }, (snapshot) => snapshot.n, undefined)).toBe(1);
-  });
-});
-
-describe('a live session', () => {
-  test('is busy or retrying; leftover streaming flags do not count', () => {
-    expect(isPiSessionLive(session({ sessionId: 'idle' }))).toBe(false);
-    expect(isPiSessionLive(session({ sessionId: 'busy', lifecycle: 'busy' }))).toBe(true);
-    expect(isPiSessionLive(session({ sessionId: 's1', streamingMessages: new Set(['m1']) }))).toBe(false);
-    expect(isPiSessionLive(session({ sessionId: 's2', lifecycle: 'retry' }))).toBe(true);
   });
 });

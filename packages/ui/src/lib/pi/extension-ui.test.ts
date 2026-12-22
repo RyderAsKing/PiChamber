@@ -1,8 +1,9 @@
 import { describe, expect, test } from 'bun:test'
 
-import { parseExtensionChatItem, PI_EXTENSION_CARD_TYPE, renderRestatesText, tidyMessageRender } from './extension-ui'
+import { parseExtensionChatItem } from './extension-ui'
+import { renderRestatesText, tidyMessageRender } from './message-render'
 
-const card = (data: unknown, customType = PI_EXTENSION_CARD_TYPE) => {
+const card = (data: unknown, customType = 'pichamber.card') => {
   const parsed = parseExtensionChatItem({ customType, data })
   return parsed.kind === 'ui' ? parsed.descriptor : parsed.kind
 }
@@ -41,9 +42,9 @@ describe('what an extension can put on a card', () => {
     expect(body(component, props)).toEqual(shown as never)
   })
 
-  test('a card has an id, a title and blocks, and an empty list of blocks is no card', () => {
+  test('a card has a title and blocks, and an empty list of blocks is no card', () => {
     const blocks = [{ component: 'items', props: { items: [{ id: 'a', title: 'scout' }] } }]
-    expect(card({ id: 'run', title: 'Run', blocks })).toMatchObject({ id: 'run', title: 'Run', blocks })
+    expect(card({ title: 'Run', blocks })).toMatchObject({ title: 'Run', blocks })
     expect(card({ blocks: [] })).toBe('fallback')
   })
 
@@ -61,8 +62,8 @@ describe('what an extension can put on a card', () => {
       const parsed = parseExtensionChatItem(item)
       return parsed.kind === 'fallback' ? [parsed.title, parsed.body] : parsed.kind
     }
-    const [title, text] = shown({ customType: PI_EXTENSION_CARD_TYPE, data: { component: 'hologram' }, text: 'note' })
-    expect(title).toBe(PI_EXTENSION_CARD_TYPE)
+    const [title, text] = shown({ customType: 'pichamber.card', data: { component: 'hologram' }, text: 'note' })
+    expect(title).toBe('pichamber.card')
     expect(text).toContain('hologram')
     expect(text).toContain('note')
     expect(shown({ customType: 'my-extension', details: { count: 3 }, text: 'Status' })[0]).toBe('my-extension')

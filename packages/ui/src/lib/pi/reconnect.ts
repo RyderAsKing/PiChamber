@@ -7,7 +7,7 @@ import type { PiSessionId } from './types';
 export interface PiReconnectOptions {
   directory: string;
   sessionId: PiSessionId;
-  runtimeKey?: string;
+  runtimeKey: string;
   /** Sequence the client last applied; absent when it has none. */
   lastKnownSequence?: number;
   /** Daemon lifetime `lastKnownSequence` belongs to. */
@@ -27,16 +27,6 @@ interface PiReconnectResult {
   detail: PiSessionDetailResponse;
   stream: PiStreamHandle;
 }
-
-interface PiReconnectDependencies {
-  fetchHealth: typeof fetchPiRuntimeHealth;
-  createStream: typeof createPiEventStream;
-}
-
-const defaultDependencies: PiReconnectDependencies = {
-  fetchHealth: fetchPiRuntimeHealth,
-  createStream: createPiEventStream,
-};
 
 /** Reject a detail that a previous main daemon answered, or that cannot be placed. */
 const assertDetailCurrent = (detail: PiSessionDetailResponse, epoch: string): void => {
@@ -70,19 +60,16 @@ const resumeSequence = (detail: PiSessionDetailResponse, epoch: string, options:
  * session. Rejects, without a stream, when the runtime is not ready or the
  * session cannot be read.
  */
-export const reconnectPiSession = async (
-  options: PiReconnectOptions,
-  dependencies: PiReconnectDependencies = defaultDependencies,
-): Promise<PiReconnectResult> => {
+export const reconnectPiSession = async (options: PiReconnectOptions): Promise<PiReconnectResult> => {
   const { directory, sessionId, runtimeKey, cursor } = options;
-  const epoch = requireStreamEpoch(await dependencies.fetchHealth(undefined, runtimeKey, { fresh: true }));
-  const detail = await piClient.getSession(sessionId, { directory, ...(runtimeKey ? { runtimeKey } : {}) });
+  const epoch = requireStreamEpoch(await fetchPiRuntimeHealth(undefined, runtimeKey, { fresh: true }));
+  const detail = await piClient.getSession(sessionId, { directory, runtimeKey });
   assertDetailCurrent(detail, epoch);
-  const stream = dependencies.createStream(options.handlers, {
+  const stream = createPiEventStream(options.handlers, {
     fromSequence: resumeSequence(detail, epoch, options),
     streamEpoch: epoch,
-    ...(cursor ? { cursor } : {}),
-    ...(runtimeKey ? { runtimeKey } : {}),
+    cursor,
+    runtimeKey,
   });
   return { epoch, detail, stream };
 };

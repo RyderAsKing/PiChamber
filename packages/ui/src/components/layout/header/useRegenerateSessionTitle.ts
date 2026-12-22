@@ -48,7 +48,7 @@ export const useRegenerateSessionTitle = (
     inFlightSessionId.current = sessionId;
     setRegeneratingSessionId(sessionId);
     try {
-      await piClient.generateSessionTitle({ sessionId, ...(directory ? { directory } : {}) });
+      await piClient.generateSessionTitle(sessionId, directory ? { directory } : undefined);
       return null;
     } catch (error) {
       return titleGenerationFailureCause(error);

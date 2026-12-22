@@ -60,7 +60,7 @@ export function useProvidersPageState() {
       setFailed(true);
       return;
     }
-    void useConfigStore.getState().loadProviders({ source: 'providersPage:refresh' });
+    void useConfigStore.getState().loadProviders();
   }, [showProviders]);
 
   /** Asks Pi to read its model catalogs again. `announce` says how it went. */
@@ -72,7 +72,7 @@ export function useProvidersPageState() {
       showProviders((await piClient.refreshProviders(providerScope())).providers);
       const configStore = useConfigStore.getState();
       configStore.invalidateProviderCache();
-      void configStore.loadProviders({ source: 'providersPage:refreshCatalog' });
+      void configStore.loadProviders();
       if (announce) {
         setCatalogRefreshFeedback('success');
         toast.success('Model catalog refreshed');
@@ -106,7 +106,7 @@ export function useProvidersPageState() {
       showProviders(result);
       const configStore = useConfigStore.getState();
       configStore.invalidateProviderCache();
-      void configStore.loadProviders({ source: 'providersPage:addModel' });
+      void configStore.loadProviders();
     } catch {
       if (scope.runtimeKey !== getRuntimeKey()) return;
       // Preserve the prior authoritative list; a post-save refresh failure is
@@ -326,7 +326,7 @@ export function useProvidersPageState() {
     if (!provider || busy) return;
     setBusy(true);
     try {
-      await piClient.logoutProvider({ providerId: provider.id }, providerScope());
+      await piClient.logoutProvider(provider.id, providerScope());
       setLogin(null);
       await refresh();
     } catch {

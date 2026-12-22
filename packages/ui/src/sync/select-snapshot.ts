@@ -6,26 +6,19 @@
  */
 export const createSnapshotSelectorCache = <TSnapshot, TSelection>() => {
   let hasValue = false;
-  let snapshot: TSnapshot | undefined;
-  let selection: TSelection | undefined;
+  let snapshot: TSnapshot;
+  let selection: TSelection;
 
   return (
     nextSnapshot: TSnapshot,
     selector: (snapshot: TSnapshot) => TSelection,
     isEqual: (a: TSelection, b: TSelection) => boolean = Object.is,
   ): TSelection => {
-    if (hasValue && Object.is(snapshot, nextSnapshot)) {
-      return selection as TSelection;
-    }
+    if (hasValue && Object.is(snapshot, nextSnapshot)) return selection;
     const nextSelection = selector(nextSnapshot);
-    const equal = typeof isEqual === 'function' ? isEqual : Object.is;
-    if (hasValue && equal(selection as TSelection, nextSelection)) {
-      snapshot = nextSnapshot;
-      return selection as TSelection;
-    }
-    hasValue = true;
     snapshot = nextSnapshot;
-    selection = nextSelection;
-    return nextSelection;
+    if (!hasValue || !isEqual(selection, nextSelection)) selection = nextSelection;
+    hasValue = true;
+    return selection;
   };
 };

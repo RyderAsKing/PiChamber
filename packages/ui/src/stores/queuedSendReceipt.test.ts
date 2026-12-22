@@ -7,6 +7,7 @@ import {
   createMessageQueueTarget,
   getMessageQueueKey,
   useMessageQueueStore,
+  type MessageQueueTarget,
 } from './messageQueueStore';
 import {
   isQueuedSendUnconfirmedError,
@@ -16,6 +17,8 @@ import { PiSendUnconfirmedError } from '@/lib/pi/client';
 
 const target = createMessageQueueTarget('session-1', '/repo', getRuntimeKey())!;
 
+const queueOf = (queued: MessageQueueTarget) => useMessageQueueStore.getState().queuedMessages[getMessageQueueKey(queued)] ?? [];
+
 beforeEach(() => {
   observePiStreamEpoch(getRuntimeKey(), 'epoch-receipt');
   useMessageQueueStore.setState({ queuedMessages: {}, quarantinedLegacyMessages: {}, sendingIds: {} });
@@ -24,7 +27,7 @@ beforeEach(() => {
 describe('queued send receipt query', () => {
   test('removes the entry only on an accepted receipt', async () => {
     useMessageQueueStore.getState().addToQueue(target, { content: 'first' });
-    const [entry] = useMessageQueueStore.getState().getQueueForTarget(target);
+    const [entry] = queueOf(target);
     useMessageQueueStore.getState().markDeliveryAttempt(target, entry.id, 'followUp');
     const key = getMessageQueueKey(target);
     const queued = useMessageQueueStore.getState().queuedMessages[key] ?? [];
@@ -38,7 +41,7 @@ describe('queued send receipt query', () => {
       expect(await queryQueuedSendReceipt(target, attempt)).toBe('accepted');
       // Only the caller removes, and only for accepted.
       useMessageQueueStore.getState().completeQueuedSend(target, entry.id);
-      expect(useMessageQueueStore.getState().getQueueForTarget(target)).toHaveLength(0);
+      expect(queueOf(target)).toHaveLength(0);
 
       const heldStatuses: PiSendReceiptResult[] = [
         { status: 'pending' },
@@ -47,16 +50,16 @@ describe('queued send receipt query', () => {
       ];
       for (const result of heldStatuses) {
         useMessageQueueStore.getState().addToQueue(target, { content: 'held' });
-        const [held] = useMessageQueueStore.getState().getQueueForTarget(target);
+        const [held] = queueOf(target);
         useMessageQueueStore.getState().markDeliveryAttempt(target, held.id, 'followUp');
-        const heldQueue = useMessageQueueStore.getState().getQueueForTarget(target);
+        const heldQueue = queueOf(target);
         const heldAttempt = heldQueue[0]?.deliveryAttempt;
         if (!heldAttempt) throw new Error('expected a persisted delivery attempt');;
         piClient.getSendReceipt = (async () => result) as typeof piClient.getSendReceipt;
         const status = await queryQueuedSendReceipt(target, heldAttempt);
         expect(status === 'accepted').toBe(false);
         // Non-accepted states keep the entry visible with no replay.
-        expect(useMessageQueueStore.getState().getQueueForTarget(target)).toHaveLength(1);
+        expect(queueOf(target)).toHaveLength(1);
         useMessageQueueStore.setState({ queuedMessages: {}, sendingIds: {} });
       }
     } finally {
@@ -66,16 +69,16 @@ describe('queued send receipt query', () => {
 
   test('a throwing receipt query resolves unknown and keeps the entry', async () => {
     useMessageQueueStore.getState().addToQueue(target, { content: 'first' });
-    const [entry] = useMessageQueueStore.getState().getQueueForTarget(target);
+    const [entry] = queueOf(target);
     useMessageQueueStore.getState().markDeliveryAttempt(target, entry.id, 'steer');
-    const storedQueue = useMessageQueueStore.getState().getQueueForTarget(target);
+    const storedQueue = queueOf(target);
     const attempt = storedQueue[0]?.deliveryAttempt;
     if (!attempt) throw new Error('expected a persisted delivery attempt');
     const original = piClient.getSendReceipt.bind(piClient);
     try {
       piClient.getSendReceipt = (async () => { throw new Error('receipt failed'); }) as typeof piClient.getSendReceipt;
       expect(await queryQueuedSendReceipt(target, attempt)).toBe('unknown');
-      expect(useMessageQueueStore.getState().getQueueForTarget(target)).toHaveLength(1);
+      expect(queueOf(target)).toHaveLength(1);
     } finally {
       piClient.getSendReceipt = original as typeof piClient.getSendReceipt;
     }

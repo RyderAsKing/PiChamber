@@ -1,54 +1,46 @@
-import type { StoreApi, UseBoundStore } from 'zustand';
 import type { ModelMetadata } from '@/types';
-import type { ProviderModel, ProviderWithModelList } from './selection';
+import { ADD_PROVIDER_SENTINEL, type ProviderModel, type ProviderWithModelList } from './selection';
 
-export const CONNECTION_PROBE_TIMEOUT_MS = 800;
-const CONFIG_REFRESH_TTL_MS = 30_000;
-export const PROJECT_CONFIG_PREWARM_DELAY_MS = 1_000;
-
+/** What each folder keeps for itself. The open folder's copy is also at the top of the store. */
 export interface DirectoryScopedConfig {
   providers: ProviderWithModelList[];
   currentProviderId: string;
   currentModelId: string;
   currentVariant?: string | undefined;
   selectedProviderId: string;
-  defaultProviders: { [key: string]: string };
-  selectionSource?: 'auto' | 'manual';
 }
 
-export interface ConfigStore {
+export const NO_CONFIG: DirectoryScopedConfig = {
+  providers: [],
+  currentProviderId: '',
+  currentModelId: '',
+  currentVariant: undefined,
+  selectedProviderId: '',
+};
+
+export interface ConfigStore extends DirectoryScopedConfig {
   activeDirectoryKey: string;
   directoryScoped: Record<string, DirectoryScopedConfig>;
 
-  providers: ProviderWithModelList[];
-  currentProviderId: string;
-  currentModelId: string;
-  currentVariant: string | undefined;
-  selectedProviderId: string;
-  defaultProviders: { [key: string]: string };
-  selectionSource: 'auto' | 'manual';
   isConnected: boolean;
   hasEverConnected: boolean;
   connectionPhase: 'connecting' | 'connected' | 'reconnecting';
   lastDisconnectReason: string | null;
   isInitialized: boolean;
   modelsMetadata: Map<string, ModelMetadata>;
-  // PiChamber settings-based defaults (fallback when no explicit provider/model selection)
+  // PiChamber's own defaults, used when no provider or model was chosen
   settingsDefaultModel: string | undefined; // format: "provider/model"
   settingsDefaultVariant: string | undefined;
   settingsDefaultThinking: string | undefined;
   settingsDefaultThinkingByModel: Record<string, string>;
 
   activateDirectory: (directory: string | null | undefined) => Promise<void>;
-
-  loadProviders: (options?: {
-    directory?: string | null;
-    source?: string;
-  }) => Promise<void>;
+  /** Loads the folder's providers, or the open folder's. */
+  loadProviders: (options?: { directory?: string | null }) => Promise<void>;
   invalidateModelMetadataCache: () => void;
   /** Start the models.dev load immediately (deduped). Picker opens call this so badges never wait for idle. */
   ensureModelMetadata: () => void;
-  invalidateProviderCache: (directory?: string | null) => void;
+  invalidateProviderCache: () => void;
   /** Does nothing for a provider that is not listed. */
   selectModel: (providerId: string, modelId: string) => void;
   setCurrentVariant: (variant: string | undefined) => void;
@@ -58,116 +50,48 @@ export interface ConfigStore {
   setSettingsDefaultModel: (model: string | undefined) => void;
   setSettingsDefaultThinking: (thinking: string | undefined) => void;
   setSettingsDefaultThinkingByModel: (map: Record<string, string>) => void;
-  probeConnection: (options?: { timeoutMs?: number }) => Promise<boolean>;
   checkConnection: () => Promise<boolean>;
   initializeApp: () => Promise<void>;
-  prewarmProjectConfigs: (initialDirectory?: string | null) => Promise<void>;
   getCurrentProvider: () => ProviderWithModelList | undefined;
   getCurrentModel: () => ProviderModel | undefined;
-  getModelMetadata: (
-    providerId: string,
-    modelId: string
-  ) => ModelMetadata | undefined;
+  getModelMetadata: (providerId: string, modelId: string) => ModelMetadata | undefined;
 }
 
-declare global {
-  interface Window {
-    __zustand_config_store__?: UseBoundStore<StoreApi<ConfigStore>>;
-  }
-}
+const pick = <T extends object, K extends keyof T>(source: T, keys: readonly K[]): Pick<T, K> =>
+  Object.fromEntries(keys.filter((key) => key in source).map((key) => [key, source[key]])) as Pick<T, K>;
 
-/**
- * Lift the active directory's cached provider snapshot into the top-level
- * fields the pickers read (`providers`, selections), so a cold start
- * paints instantly from persisted data. Falls back to whatever top-level data
- * was persisted; handles legacy persisted blobs that only stored directoryScoped.
- * Legacy generic-agent fields (`agents`, `currentAgentName`,
- * `agentModelSelections`, `runtimeDefaultAgent`, `runtimeDefaultModel`) that
- * older builds persisted are stripped from both the root state and every
- * directory snapshot and never restored: the config-level agent registry is
- * retired (the daemon exposes no agent list endpoint), so those values are
- * discarded even when older blobs hold non-empty data. The retired Gitmoji
- * preference (`settingsGitmojiEnabled`) is stripped the same way. Per-session
- * agent/model/variant preferences live canonically in `sync/selection-store.ts`
- * (the legacy `stores/contextStore.ts` was retired and migrated once there).
- */
-export const hydrateActiveDirectorySnapshot = <T extends Partial<ConfigStore>>(
-  merged: T
-): T => {
-  // Strip obsolete generic-agent fields from the root state and every persisted
-  // snapshot so they can never repopulate live state or be written back out.
-  // Older builds stored `agents`, `currentAgentName`, `agentModelSelections`,
-  // `runtimeDefaultAgent`, and `runtimeDefaultModel`; the config-level agent
-  // registry is retired, so those values are discarded even when older blobs
-  // hold non-empty data. Work on copies so caller-owned objects are not mutated.
-  const sanitized = { ...merged } as unknown as Record<string, unknown>;
-  delete sanitized.agents;
-  delete sanitized.currentAgentName;
-  delete sanitized.agentModelSelections;
-  delete sanitized.runtimeDefaultAgent;
-  delete sanitized.runtimeDefaultModel;
-  delete sanitized.settingsDefaultFileViewerPreview;
-  delete sanitized.defaultFileViewerPreview;
-  delete sanitized.settingsGitmojiEnabled;
-  delete sanitized.gitmojiEnabled;
-  const directoryScoped = merged.directoryScoped;
-  if (directoryScoped && typeof directoryScoped === 'object') {
-    const cleaned: Record<string, DirectoryScopedConfig> = {};
-    for (const [key, snapshot] of Object.entries(directoryScoped)) {
-      if (!snapshot || typeof snapshot !== 'object') {
-        cleaned[key] = snapshot as DirectoryScopedConfig;
-        continue;
-      }
-      const copy = { ...(snapshot as unknown as Record<string, unknown>) };
-      delete copy.agents;
-      delete copy.currentAgentName;
-      delete copy.agentModelSelections;
-      delete copy.runtimeDefaultAgent;
-      delete copy.runtimeDefaultModel;
-      delete copy.settingsDefaultFileViewerPreview;
-      delete copy.defaultFileViewerPreview;
-      cleaned[key] = copy as unknown as DirectoryScopedConfig;
-    }
-    sanitized.directoryScoped = cleaned;
-  }
-  const cleanedScoped = sanitized.directoryScoped as
-    | Record<string, DirectoryScopedConfig>
-    | undefined;
-  const activeKey = sanitized.activeDirectoryKey as string | undefined;
-  if (!cleanedScoped || !activeKey) return sanitized as unknown as T;
-  const snapshot = cleanedScoped[activeKey];
-  if (!snapshot) return sanitized as unknown as T;
+const FOLDER_KEYS = Object.keys(NO_CONFIG) as (keyof DirectoryScopedConfig)[];
+const SAVED_KEYS = [
+  ...FOLDER_KEYS,
+  'activeDirectoryKey',
+  'directoryScoped',
+  'settingsDefaultModel',
+  'settingsDefaultVariant',
+  'settingsDefaultThinking',
+  'settingsDefaultThinkingByModel',
+] as const;
 
-  const next = { ...sanitized } as unknown as Partial<ConfigStore>;
-  if (
-    (!next.providers || next.providers.length === 0) &&
-    snapshot.providers?.length
-  ) {
-    next.providers = snapshot.providers;
-  }
-  if (
-    !next.defaultProviders ||
-    Object.keys(next.defaultProviders).length === 0
-  ) {
-    if (
-      snapshot.defaultProviders &&
-      Object.keys(snapshot.defaultProviders).length > 0
-    ) {
-      next.defaultProviders = snapshot.defaultProviders;
-    }
-  }
-  if (snapshot.selectionSource) {
-    next.selectionSource = snapshot.selectionSource;
-  }
-  return next as unknown as T;
-};
+/** Keeps the known fields of every folder, so what older versions stored is not carried along. */
+const cleanFolders = (folders: ConfigStore['directoryScoped']): ConfigStore['directoryScoped'] =>
+  Object.fromEntries(Object.entries(folders).map(([key, folder]) => [key, {
+    ...NO_CONFIG,
+    ...pick(folder, FOLDER_KEYS),
+    // The form for a new provider is not something to come back to after a restart.
+    selectedProviderId: folder.selectedProviderId === ADD_PROVIDER_SENTINEL ? '' : folder.selectedProviderId ?? '',
+  }]));
 
-export const _providersLoadedAt = new Map<string, number>();
+export const toSavedConfig = (state: ConfigStore): Pick<ConfigStore, (typeof SAVED_KEYS)[number]> => ({
+  ...pick(state, SAVED_KEYS),
+  selectedProviderId: state.selectedProviderId === ADD_PROVIDER_SENTINEL ? '' : state.selectedProviderId,
+  directoryScoped: cleanFolders(state.directoryScoped),
+});
 
-export const isConfigFresh = (
-  loadedAt: Map<string, number>,
-  key: string
-): boolean => {
-  const at = loadedAt.get(key);
-  return typeof at === 'number' && Date.now() - at < CONFIG_REFRESH_TTL_MS;
+/** Older versions saved providers only per folder, so the open folder's fill in for missing ones. */
+export const readSavedConfig = (saved: unknown): Partial<ConfigStore> => {
+  if (!saved || typeof saved !== 'object') return {};
+  const config: Partial<ConfigStore> = pick(saved as ConfigStore, SAVED_KEYS);
+  if (!config.directoryScoped) return config;
+  config.directoryScoped = cleanFolders(config.directoryScoped);
+  if (!config.providers?.length) config.providers = config.directoryScoped[config.activeDirectoryKey ?? '']?.providers ?? [];
+  return config;
 };

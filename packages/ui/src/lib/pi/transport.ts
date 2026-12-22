@@ -19,19 +19,13 @@ const RECONNECT_BACKOFF_BASE_MS = 250;
 const RECONNECT_BACKOFF_CAP_VISIBLE_MS = 5_000;
 const RECONNECT_BACKOFF_CAP_HIDDEN_OR_OFFLINE_MS = 60_000;
 const RECONNECT_BACKOFF_MAX_EXPONENT = 8;
-/** SSE connections that never produce a response (or a ready signal) within
- *  this window are torn down; a late response is rejected by the generation
- *  guard instead of adopting a stale attempt. */
+/** How long a connection may take to get its response. */
 const SETUP_TIMEOUT_MS = 10_000;
-/** Bounded window for minting the short-lived URL auth token before a
- *  native EventSource connect. */
 const AUTH_TOKEN_TIMEOUT_MS = 5_000;
 /** The consecutive-failure count only resets after a connection stayed
  *  healthy this long, so a flapping link cannot keep resetting its own
  *  backoff to the base delay. */
 const HEALTH_RESET_MS = 30_000;
-/** Bounded authoritative health probe used to verify a foreign stream epoch
- *  observed on the wire (and to classify native EventSource errors). */
 const EPOCH_PROBE_TIMEOUT_MS = 5_000;
 /** Disconnect reasons that mean the runtime refuses this client. */
 const AUTH_FAILURE_REASONS = new Set(['sse-auth-401', 'sse-auth-403', 'sse-auth-probe']);
@@ -45,11 +39,8 @@ export const observePiStreamEpoch = (runtimeKey: string, epoch: string): void =>
   if (!runtimeKey || !epoch || epoch.length > 128) return;
   observedStreamEpochByRuntime.delete(runtimeKey);
   observedStreamEpochByRuntime.set(runtimeKey, epoch);
-  while (observedStreamEpochByRuntime.size > MAX_OBSERVED_RUNTIME_EPOCHS) {
-    const oldest = observedStreamEpochByRuntime.keys().next();
-    if (oldest.done) break;
-    observedStreamEpochByRuntime.delete(oldest.value);
-  }
+  const [oldest] = observedStreamEpochByRuntime.keys();
+  if (observedStreamEpochByRuntime.size > MAX_OBSERVED_RUNTIME_EPOCHS) observedStreamEpochByRuntime.delete(oldest);
 };
 
 /**
@@ -102,28 +93,20 @@ export interface PiStreamHandlers {
   onEvent: (event: PiSessionEvent) => void;
   onReconnect?: () => void;
   onDisconnect?: (reason: string) => void;
-  /** The stream observed a stream-epoch transition that an authoritative
-   *  health probe verified against the live daemon. The transport has
-   *  already reset its own replay cursor and retired the previous epoch
-   *  when this fires; unverified foreign epochs never reach it. */
+  /** Health confirmed that another daemon lifetime is live. The stream has
+   *  already moved its own position to it. */
   onEpochChange?: (epoch: string) => void;
-  /** A known authorization failure (401/403 on the stream, or confirmed by
-   *  a bounded authoritative probe for native EventSource). The transport
-   *  stops retrying; the existing auth flow owns recovery. Local work is
-   *  never cleared by this callback. */
+  /** The runtime refuses this client. The stream stops retrying; the auth
+   *  flow starts a new one when it is done. */
   onAuthRequired?: () => void;
 }
 
 interface PiStreamOptions {
   fromSequence?: number;
-  /** Stream-lifetime id the replay cursor was established under. Sent as the
-   *  `streamEpoch` subscribe parameter so the daemon can refuse to replay a
-   *  cursor from a retired epoch. When the transport itself verifies an epoch
-   *  transition, its own adopted epoch takes precedence. */
+  /** Daemon lifetime `fromSequence` belongs to. */
   streamEpoch?: string;
-  /** Opaque project-daemon resume cursor the owner last accepted (the
-   *  `cursor` of the newest event that carried one). The stream then keeps
-   *  its own copy current from the frames it receives. */
+  /** Opaque resume position of the project daemons: the `cursor` of the
+   *  newest event that carried one. The stream keeps it current from there. */
   cursor?: string;
   /** Runtime identity captured by the owner; old-runtime events are rejected. */
   runtimeKey?: string;
@@ -144,27 +127,10 @@ export interface PiRuntimeHealthResult {
 }
 
 /**
- * Short settled memo for boot-time `GET /api/pi/runtime` bursts.
- *
- * Cold start probes health from several owners at once (config connection
- * check, first-attach open/connect). Genuinely concurrent requests already
- * merge in `runtimeFetch`'s read coalescing; this memo additionally collapses
- * sequential boot probes that land within a few seconds of each other.
- *
- * Safety rules (see `sync-state-invariants`: failure is not empty):
- *
- * - Only `ready` results memoize, for `PI_RUNTIME_HEALTH_MEMO_TTL_MS`.
- *   Unavailable/error results never memoize, so reconnect and retry loops
- *   always observe the live daemon.
- * - Keyed by `getRuntimeKey()` and cleared by `resetPiRuntimeHealthCache()`
- *   (wired through the central runtime-endpoint reset), so a runtime switch
- *   can never serve the previous host's health.
- * - Recovery/reconnect probing inside this module bypasses with
- *   `{ fresh: true }`: the stream-epoch verification probes and the
- *   EventSource auth-classifier probe all pass it, because a stale `ready`
- *   would mask a restarted or unreachable daemon. The reconnect owner
- *   (`reconnect.ts`) also passes `{ fresh: true }`. Boot callers use the
- *   default memoized path.
+ * Several owners ask for health while the app starts, a few seconds apart.
+ * Only a `ready` answer is kept, for one runtime, so a failure is always asked
+ * again. A stale `ready` would hide a restarted daemon: whoever recovers or
+ * checks an epoch passes `{ fresh: true }`.
  */
 const PI_RUNTIME_HEALTH_MEMO_TTL_MS = 3_000;
 
@@ -433,18 +399,13 @@ export const createPiEventStream = (
    *  transition replaces it, so `fromSequence` never mixes two sequence
    *  spaces. */
   let currentEpoch: string | null = options.streamEpoch || null;
-  // A cursor is meaningful only inside an established stream epoch. The
-  // pre-bootstrap recovery stream has neither, so its first request must omit
-  // `fromSequence` and let the daemon provide a snapshot baseline.
+  // A position means nothing without its epoch. A stream opened with neither
+  // sends none, and the daemon answers with a snapshot.
   let lastSequence = options.fromSequence !== undefined
     ? Math.max(0, options.fromSequence)
     : currentEpoch ? 0 : undefined;
-  // Project daemon positions travel separately from the main daemon's
-  // `lastSequence`/epoch as one opaque value the server minted.
   let cursor = options.cursor || undefined;
-  /** Epochs that a verified transition (or an authoritative rejection)
-   *  retired. Frames stamped with a retired epoch are dropped without
-   *  further probing — a retired lifetime can never downgrade the cursor. */
+  /** Epochs of earlier daemon lifetimes. Their frames are dropped without asking health. */
   const retiredEpochs = new Set<string>();
   let epochProbeInFlight = false;
   /** First foreign-epoch frame that arrived while the resubscribe probe ran.
@@ -486,10 +447,6 @@ export const createPiEventStream = (
     resumeRecoveryInFlight = false;
     if (!healthyConnection) {
       healthyConnection = true;
-      // Sustained health before resetting the failure count: the connection
-      // must stay alive (and liveness-verified) for the whole window, so a
-      // link that flaps every few seconds keeps its exponential backoff
-      // instead of restarting at the base delay on every blip.
       healthResetTimer = setTimeout(() => {
         attempt = 0;
       }, HEALTH_RESET_MS);
@@ -519,9 +476,7 @@ export const createPiEventStream = (
     reconnectTimer = setTimeout(retryNow, computeBackoff());
   };
 
-  /** Wake a pending backoff immediately (online / visible / resume). The
-   *  pending timer is the single gate, so only one wake can act, and the
-   *  woken attempt still counts as a failure attempt. */
+  /** Retry now instead of after the backoff. It still counts as a failed attempt. */
   const wakePendingReconnect = () => {
     if (reconnectTimer === undefined) return;
     clearTimeout(reconnectTimer);
@@ -532,8 +487,6 @@ export const createPiEventStream = (
     if (!isCurrent(connectionId)) return;
     invalidateConnection();
     if (AUTH_FAILURE_REASONS.has(reason)) {
-      // Known authorization failure. Stop the retry loop: the existing auth
-      // flow owns recovery, and starts a new stream when it is done.
       recordMobileDiagnostic('stream-auth', { code: reason });
       handlers.onDisconnect?.(reason);
       handlers.onAuthRequired?.();
@@ -562,9 +515,8 @@ export const createPiEventStream = (
       handleDisconnect('runtime-change', connectionId);
       return;
     }
-    // Frames from a project daemon (`stream`) and server-made move notices
-    // are outside the main daemon's sequence space: they never move the
-    // main cursor or epoch. The store checks each project stream's epoch.
+    // Frames of a project daemon and the server's move notices are not
+    // numbered by the main daemon. The store checks their epochs.
     if (typeof event.stream === 'string' || event.name === 'session.moved') {
       if (typeof event.cursor === 'string' && event.cursor.length > 0) cursor = event.cursor;
       markActivity(connectionId);
@@ -574,15 +526,11 @@ export const createPiEventStream = (
     const { streamEpoch } = event;
     if (streamEpoch && streamEpoch !== currentEpoch) {
       if (retiredEpochs.has(streamEpoch)) {
-        // A retired daemon lifetime re-appeared on the wire: stale or
-        // replayed frame. Never deliver it and never downgrade the cursor.
         recordMobileDiagnostic('stream-epoch', { code: 'retired-frame' });
         return;
       }
       if (currentEpoch !== null) {
-        // A foreign epoch on an established stream. The wire frame alone is
-        // not authoritative: verify it against the runtime health endpoint
-        // before resetting the replay cursor or notifying the owner. Frames
+        // A frame alone does not prove a restart, so health decides. Frames
         // are dropped while a probe runs; the first is kept for a resubscribe
         // probe to hand on (see `verifyEpochAfterResubscribe`).
         if (epochProbeInFlight) pendingForeignFrame ??= { event, connectionId };
@@ -625,10 +573,7 @@ export const createPiEventStream = (
     if (connectionId !== null && isCurrent(connectionId)) void verifyEpochAfterResubscribe(connectionId);
   };
 
-  /** Authoritatively verify a foreign stream epoch before establishing it as
-   *  the new baseline. Only a live daemon health probe can confirm the
-   *  transition; anything else is dropped (and retired when contradicted),
-   *  and an unverifiable frame re-establishes the stream instead. */
+  /** Adopt a frame's unknown epoch only when health names the same one. */
   const verifyForeignEpoch = async (event: PiSessionEvent, epoch: string, connectionId: number): Promise<void> => {
     await probeEpoch(connectionId, (health) => {
       if (health.state === 'ready' && health.streamEpoch === epoch) {
@@ -638,14 +583,11 @@ export const createPiEventStream = (
       } else if (health.error?.code === 'DAEMON_AUTH_FAILED') {
         handleDisconnect('sse-auth-probe', connectionId);
       } else if (health.state === 'ready') {
-        // The live daemon contradicts the frame: it was emitted by a retired
-        // lifetime. Reject it without touching the cursor.
+        // The live daemon says otherwise: the frame is from an earlier one.
         retiredEpochs.add(epoch);
         recordMobileDiagnostic('stream-epoch', { code: 'rejected' });
       } else {
-        // The probe could not confirm anything (unavailable/timeout). Do not
-        // adopt, do not reject wholesale: re-establish the stream under a
-        // fresh health gate through the normal reconnect loop.
+        // Nobody could say. Connect again instead of guessing.
         recordMobileDiagnostic('stream-epoch', { code: 'unverified' });
         handleDisconnect('epoch-unverified', connectionId);
       }
@@ -654,12 +596,9 @@ export const createPiEventStream = (
     runDeferredResubscribeProbe();
   };
 
-  /** One bounded health probe after a resubscribe. A different live epoch is
-   *  adopted exactly like a verified foreign frame. An unchanged or
-   *  unverifiable result changes nothing; later frames or reconnects still go
-   *  through the frame-driven verification. A foreign frame held back while
-   *  the probe ran is then delivered when the probe adopted its epoch, or
-   *  verified on its own otherwise. */
+  /** Ask health once after a resubscribe and adopt another live epoch. A frame
+   *  held back meanwhile is then delivered, or verified on its own when its
+   *  epoch was not the adopted one. */
   const verifyEpochAfterResubscribe = async (connectionId: number): Promise<void> => {
     if (currentEpoch === null) return;
     if (epochProbeInFlight) {
@@ -688,17 +627,11 @@ export const createPiEventStream = (
 
   const subscribeQuery = (): Record<string, string> => ({
     ...(lastSequence !== undefined ? { fromSequence: String(lastSequence) } : {}),
-    // The epoch the replay cursor belongs to. The daemon compares it with its
-    // own stream lifetime: a cursor from a retired epoch can never be
-    // replayed, even when the new daemon's sequence numerically overtook it.
+    // The daemon replays nothing for a position from another lifetime.
     ...(currentEpoch ? { streamEpoch: currentEpoch } : {}),
-    // Opaque resume position of every project daemon (sandboxed projects),
-    // taken verbatim from the newest frame that carried one.
     ...(cursor ? { cursor } : {}),
-    // Capability negotiation. This client understands the restart-safe stream
-    // epoch; a server treats a subscriber without this marker as a legacy
-    // client and falls back to a snapshot baseline instead of replaying a
-    // cursor it cannot epoch-verify. The marker alone is non-secret and stable.
+    // Without this marker the server takes the client for an old one that
+    // cannot check epochs, and sends a snapshot instead of a replay.
     capabilities: PI_STREAM_EPOCH_CAPABILITY,
   });
 
@@ -747,11 +680,9 @@ export const createPiEventStream = (
     clearTimeout(reconnectTimer);
     reconnectTimer = undefined;
     invalidateConnection();
-    // WKWebView can preserve a dead EventSource across suspension without
-    // firing `error`. Replace it locally instead of reporting a daemon
-    // disconnect: the app may still be waiting for its network resume probe,
-    // and the resumed stream already replays from `lastSequence` (or receives
-    // a snapshot when the replay window has expired).
+    // WKWebView can keep a dead EventSource after suspension without firing
+    // `error`. Replace it without reporting a disconnect: the new one replays
+    // what was missed.
     scheduleReconnect('system-resume');
   };
   if (typeof window !== 'undefined') {

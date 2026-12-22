@@ -9,7 +9,7 @@ import { buildAvailableWorktreesByProject, useWorktreeStore } from '@/stores/use
 import { getActiveSyncSessions } from '@/sync/sync-refs';
 import { draftBranchCheckoutReceiptMatches } from '@/sync/session-ui-draft-helpers';
 import { useSessionUIStore } from '@/sync/session-ui-store';
-import type { DraftBranchCheckoutReceipt, DraftBranchIntent } from '@/sync/session-ui-types';
+import type { DraftBranchIntent } from '@/sync/session-ui-types';
 import { toast } from '@/components/ui';
 import type { DraftBranchCheckoutDialogState } from '../ui/DraftBranchCheckoutDialog';
 import {
@@ -60,9 +60,9 @@ export function useDraftBranchCheckout(intent: DraftBranchIntent | null | undefi
     const [pending, setPending] = React.useState<PendingCheckout | null>(null);
     /** Goes up when a checkout ends, so what was still running for it is dropped. */
     const operationRef = React.useRef(0);
-    const answerRef = React.useRef<((receipt: DraftBranchCheckoutReceipt | null) => void) | null>(null);
+    const answerRef = React.useRef<((receipt: DraftBranchIntent | null) => void) | null>(null);
 
-    const finish = React.useCallback((receipt: DraftBranchCheckoutReceipt | null) => {
+    const finish = React.useCallback((receipt: DraftBranchIntent | null) => {
         operationRef.current += 1;
         setPending(null);
         answerRef.current?.(receipt);
@@ -74,7 +74,7 @@ export function useDraftBranchCheckout(intent: DraftBranchIntent | null | undefi
     React.useEffect(() => cancel, [cancel, intentKey]);
     React.useEffect(() => subscribeRuntimeEndpointChanged(cancel), [cancel]);
 
-    const ensure = async (wanted: DraftBranchIntent, projectId: string | null): Promise<DraftBranchCheckoutReceipt | null> => {
+    const ensure = async (wanted: DraftBranchIntent, projectId: string | null): Promise<DraftBranchIntent | null> => {
         if (answerRef.current) return null;
         if (!git) {
             toast.error('Git is not available for the selected runtime.');
@@ -85,7 +85,7 @@ export function useDraftBranchCheckout(intent: DraftBranchIntent | null | undefi
             return null;
         }
         const { runtimeKey, directory, branch } = wanted;
-        const answer = new Promise<DraftBranchCheckoutReceipt | null>((resolve) => { answerRef.current = resolve; });
+        const answer = new Promise<DraftBranchIntent | null>((resolve) => { answerRef.current = resolve; });
         const operation = operationRef.current;
         const refuse = (message: string) => { toast.error(message); finish(null); };
         try {

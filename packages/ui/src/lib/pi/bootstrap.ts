@@ -77,9 +77,9 @@ export const bootstrapPiSession = async (options: PiBootstrapOptions): Promise<P
   }
 
   const stream = createPiEventStream(options.handlers, {
-    ...(detail && detail.lastSequence >= 0 ? { fromSequence: detail.lastSequence } : {}),
+    fromSequence: detail && detail.lastSequence >= 0 ? detail.lastSequence : undefined,
     streamEpoch,
     runtimeKey,
   });
-  return { streamEpoch, stream, ...(detail ? { detail } : {}) };
+  return { streamEpoch, stream, detail };
 };

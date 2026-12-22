@@ -9,12 +9,11 @@ import { useGitBranches, useGitStore, useIsGitRepo } from '@/stores/useGitStore'
 import { useProjectsStore } from '@/stores/useProjectsStore';
 import { buildAvailableWorktreesByProject, useWorktreeProjects } from '@/stores/useWorktreeStore';
 import { useDirectoryStore } from '@/stores/useDirectoryStore';
-import { findHomeProject, isGlobalSessionDirectory } from '@/sync/global-session-directory';
+import { GLOBAL_PROJECT_ID, findHomeProject, isGlobalSessionDirectory } from '@/sync/global-session-directory';
 import { useSessionUIStore } from '@/sync/session-ui-store';
 import { buildLocalDraftBranchOptions, shouldRefreshDraftBranchesOnDraftEntry } from './draftTargetBranches';
 import {
     buildDraftTargetProjects,
-    GLOBAL_PROJECT_ID,
     shouldSyncDraftTargetToActiveProject,
 } from './draftTargetProjects';
 

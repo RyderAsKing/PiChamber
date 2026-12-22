@@ -49,7 +49,7 @@ export const DraftWelcome: React.FC = () => {
         )}
       </h1>
       <DraftPresetChips
-        onInsert={(text) => useInputStore.getState().requestStarterTextInsert(text)}
+        onInsert={(text) => useInputStore.getState().requestStarterInsert(text)}
         className="oc-draft-starters mt-8 max-w-md"
       />
     </div>

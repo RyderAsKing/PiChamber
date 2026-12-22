@@ -14,7 +14,7 @@ export const ProjectIdentityFields = ({ project }: { project: ProjectEntry }) =>
   const [name, setName] = React.useState(project.label ?? '');
   const loadProviders = useConfigStore((state) => state.loadProviders);
   const update = useProjectsStore((state) => state.updateProjectMeta);
-  React.useEffect(() => { void loadProviders({ source: 'projectSettings' }); }, [loadProviders]);
+  React.useEffect(() => { void loadProviders(); }, [loadProviders]);
 
   const label = name.trim();
   useAutoSave(label && label !== project.label ? label : null, () => update(project.id, { label }));

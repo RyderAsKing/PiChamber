@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 
 import type { PiSessionStore } from '@/apps/pi-session-store';
 import { PiRequestError } from '@/lib/pi/client';
-import { FakePi, settle, type FakeMessage } from '@/sync/__tests__/fake-pi';
+import { FakePi, listedIds, settle, type FakeMessage } from '@/sync/__tests__/fake-pi';
 
 let pi: FakePi;
 beforeEach(() => { pi = new FakePi(); });
@@ -11,15 +11,13 @@ afterEach(() => pi.dispose());
 const user = (id: string): FakeMessage => ({ id, role: 'user', text: id });
 const missing = () => new PiRequestError('INVALID_SESSION', 'missing', 404);
 const selected = (store: PiSessionStore) => store.getState().selectedSessionId;
-const listed = (store: PiSessionStore) => store.getState().sessions.map((item) => item.session.id);
 
 /** Every place a session can still show up in. */
 const tracesOf = (store: PiSessionStore, id: string): string[] => {
-  const { catalog, reducer, sessions, hydratedSessionIds, sessionLoadErrorById } = store.getState();
+  const { catalog, reducer, hydratedSessionIds, sessionLoadErrorById } = store.getState();
   return Object.entries({
     row: catalog.byId.has(id) || [...catalog.byDirectory.values()].some((ids) => ids.includes(id)),
     chat: reducer.bySession.has(id),
-    list: sessions.some((item) => item.session.id === id),
     hydrated: hydratedSessionIds.has(id),
     error: sessionLoadErrorById.has(id),
     selection: selected(store) === id,
@@ -70,7 +68,7 @@ describe('a deleted session', () => {
       const store = await pi.attach('/repo', 'open');
       await deleteElsewhere(deleted);
       expect(selected(store)).toBe(next);
-      expect(listed(store)).toEqual([kept.id]);
+      expect(listedIds(store)).toEqual([kept.id]);
     });
   }
 
@@ -124,7 +122,7 @@ describe('a deleted session', () => {
     await store.open('/repo', 'active');
     expect(store.getState().connection).toBe('ready');
     expect(tracesOf(store, 'deleted')).toEqual([]);
-    expect(listed(store)).toEqual(['active']);
+    expect(listedIds(store)).toEqual(['active']);
   });
 
   test('stays when the server refused to delete it', async () => {
@@ -133,7 +131,7 @@ describe('a deleted session', () => {
     pi.fail('deleteSession', new Error('daemon unavailable'));
     await expect(store.remove('s1')).rejects.toThrow('daemon unavailable');
     expect(store.isDeleted('s1')).toBe(false);
-    expect(tracesOf(store, 's1')).toEqual(['row', 'chat', 'list', 'hydrated', 'selection']);
+    expect(tracesOf(store, 's1')).toEqual(['row', 'chat', 'hydrated', 'selection']);
   });
 
   test('noticed only by its absence is remembered once, and the memory is bounded', async () => {
@@ -168,7 +166,7 @@ describe('asking for a session that no longer exists', () => {
         expect(selected(store)).toBe(archived ? null : 'other');
         expect(store.isDeleted('missing')).toBe(true);
         expect(tracesOf(store, 'missing')).toEqual([]);
-        expect(listed(store)).toEqual(['other']);
+        expect(listedIds(store)).toEqual(['other']);
         expect(store.getState()).toMatchObject({ connection: 'ready', focusPending: false });
         expect(pi.requests.filter((request) => request.startsWith('getSession'))).toEqual(
           archived ? ['getSession:missing'] : ['getSession:missing', 'getSession:other'],
@@ -185,7 +183,7 @@ describe('asking for a session that no longer exists', () => {
     await pi.emit('session.deleted', 'deleted', {});
     await store.focusProject('/repo', 'deleted');
     expect(selected(store)).toBe('active');
-    expect(listed(store)).toEqual(['active']);
+    expect(listedIds(store)).toEqual(['active']);
     expect(pi.requests).not.toContain('getSession:deleted');
   });
 
@@ -223,7 +221,8 @@ describe('asking for a session that no longer exists', () => {
     await lookup.fail(missing());
     await opening;
     expect(store.isDeleted('missing')).toBe(false);
-    expect(store.getState()).toMatchObject({ selectedSessionId: null, sessions: [], connection: 'ready' });
+    expect(store.getState()).toMatchObject({ selectedSessionId: null, connection: 'ready' });
+    expect(listedIds(store)).toEqual([]);
   });
 
   /**

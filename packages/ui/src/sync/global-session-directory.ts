@@ -2,6 +2,9 @@ import { isDesktopLocalOriginActive } from '@/lib/desktop';
 import { normalizePath } from '@/lib/pathNormalization';
 import { getDeferredSafeStorage } from '@/stores/utils/safeStorage';
 
+/** Stands for "Don't work in a folder": sessions that start at home. */
+export const GLOBAL_PROJECT_ID = '__home__';
+
 export const getGlobalSessionDirectories = (homeDirectory?: string | null): string[] => {
   const directories = ['~'];
   const add = (candidate: string | null | undefined): void => {

@@ -5,7 +5,7 @@ import { useExtensionTextClass } from '@/components/chat/extension/custom/extens
 import { Icon } from '@/components/icon/Icon';
 import { Button } from '@/components/ui/button';
 import { stripAnsi } from '@/lib/pi/ansi';
-import { renderRestatesText, tidyMessageRender } from '@/lib/pi/extension-ui';
+import { renderRestatesText, tidyMessageRender } from '@/lib/pi/message-render';
 import { hasColumns, isTerminalReport } from '@/lib/pi/terminal-report';
 import type { PiExtensionMessageRender } from '@/lib/pi/types';
 import { cn } from '@/lib/utils';

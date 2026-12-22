@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import type { PiSessionStore } from '@/apps/pi-session-store';
 import { piMessageToRecord } from '@/lib/chat/pi-to-renderable';
 import { PiRequestError } from '@/lib/pi/client';
-import { FakePi, settle, type FakeMessage } from '@/sync/__tests__/fake-pi';
+import { FakePi, listedIds, settle, type FakeMessage } from '@/sync/__tests__/fake-pi';
 
 let pi: FakePi;
 beforeEach(() => { pi = new FakePi(); });
@@ -25,13 +25,13 @@ describe('opening a session as the app starts', () => {
       const opening = store.open('/repo', 's1');
       await settle();
       expect(reads('s1')).toBe(1);
-      expect(store.getState().sessions).toEqual([]);
+      expect(listedIds(store)).toEqual([]);
       await list.release();
       await opening;
       expect(shown(store, 's1')).toEqual(['u1']);
       expect(isHydrated(store, 's1')).toBe(true);
       expect(store.getState()).toMatchObject({ selectedSessionId: 's1', connection: 'ready' });
-      expect(store.getState().sessions.map((item) => item.session.id).sort()).toEqual(['other', 's1']);
+      expect(listedIds(store).sort()).toEqual(['other', 's1']);
       expect(reads('s1')).toBe(1);
     });
   }
@@ -72,6 +72,18 @@ describe('opening a session as the app starts', () => {
     expect(reads('s1')).toBe(1);
   });
 
+  test('does not come back with its folder once no folder is shown', async () => {
+    pi.add('s1', { directory: '/other' });
+    const store = await pi.attach('/repo');
+    const list = pi.hold('listSessions:/other');
+    const focusing = store.focusProject('/other', 's1');
+    await settle();
+    await store.focusProject(null);
+    await list.release();
+    await focusing;
+    expect(store.getState()).toMatchObject({ directory: null, sessionsListStatus: 'idle', focusPending: false });
+  });
+
   test('that cannot be read says so in its chat, and leaves the rest of the app alone', async () => {
     pi.add('s1');
     pi.fail('getSession', new PiRequestError('DAEMON_REQUEST_FAILED', 'boom'));
@@ -98,7 +110,8 @@ describe('opening a session as the app starts', () => {
     await list.release();
     await opening;
     expect(store.isDeleted('s1')).toBe(false);
-    expect(store.getState()).toMatchObject({ selectedSessionId: null, sessions: [] });
+    expect(store.getState()).toMatchObject({ selectedSessionId: null });
+    expect(listedIds(store)).toEqual([]);
   });
 
   test('reads it again when the daemon restarted after the first read', async () => {

@@ -14,7 +14,6 @@ const row = (id: string, extra: Partial<LiveSessionRecord> = {}): LiveSessionRec
   createdAt: 1,
   updatedAt: 2,
   lifecycle: 'idle',
-  hydrated: false,
   ...extra,
 });
 

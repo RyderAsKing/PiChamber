@@ -1,4 +1,4 @@
-import { getRememberedSessionDirectory } from '@/sync/session-ui-draft-helpers';
+import { readLastActiveSession } from '@/sync/last-session-cache';
 import { useSessionUIStore } from '@/sync/session-ui-store';
 import { useDirectoryStore } from '@/stores/useDirectoryStore';
 import { useProjectsStore } from '@/stores/useProjectsStore';
@@ -11,7 +11,6 @@ import { gitApiHttp } from '@/lib/gitApiHttp';
 import { streamDebugEnabled } from '@/stores/utils/streamDebug';
 import { getSafeStorage } from '@/stores/utils/safeStorage';
 import { getSyncSessions, getAllSyncSessions, getSyncSessionDirectory } from '@/sync/sync-refs';
-import { getRecentSendFailures } from '@/sync/send-failure-log';
 import { selectStreamingAssistantMessageId } from '@/sync/suspend-live-tail-records';
 import { runtimeFetch } from '@/lib/runtime-fetch';
 import { errorMessage } from '@/lib/errorMessage';
@@ -95,10 +94,6 @@ export const debugUtils = {
       pichamber: {
         settingsInfo,
       },
-      // Empty is a meaningful answer here: it means no prompt was rejected in
-      // this session, so a "my message disappeared" report is not a rejected
-      // send and needs a different explanation.
-      recentSendFailures: getRecentSendFailures(),
       currentSessionDirectoryResolution: sessionState.currentSessionId
         ? this.diagnoseSessionDirectory(sessionState.currentSessionId)
         : null,
@@ -106,21 +101,6 @@ export const debugUtils = {
 
     console.log('[DEBUG] App status snapshot:', report);
     return report;
-  },
-
-  /**
-   * Prompt sends that were rejected and rolled back in this app session.
-   * Newest first; empty means no send was rejected.
-   */
-  getRecentSendFailures() {
-    const failures = getRecentSendFailures();
-    if (failures.length === 0) {
-      console.log('[OK] No prompt sends were rejected in this session.');
-    } else {
-      console.warn(`[ALERT] ${failures.length} rejected prompt send(s):`);
-      console.table(failures);
-    }
-    return failures;
   },
 
   /**
@@ -146,13 +126,13 @@ export const debugUtils = {
       : null;
 
     const routedDirectory = sessionState.getDirectoryForSession(targetSessionId);
-    const remembered = getRememberedSessionDirectory(targetSessionId);
+    const lastActive = readLastActiveSession(getRuntimeKey());
+    const persisted = lastActive?.sessionId === targetSessionId ? lastActive.directory : null;
     const conflictCandidates = [
       ['owning child store', owningStoreDirectory],
       ['session record', recordDirectory],
       ['current selection', selected],
-      ['runtime memory', remembered.runtime],
-      ['persisted memory', remembered.persisted],
+      ['persisted memory', persisted],
     ] as const;
     const conflict = routedDirectory
       ? conflictCandidates.find(([, value]) => value && value !== routedDirectory)
@@ -168,8 +148,7 @@ export const debugUtils = {
         sessionRecordDirectory: recordDirectory,
         sessionIndexed: Boolean(sessionRecord),
         currentSessionDirectory: sessionState.currentSessionDirectory,
-        rememberedForRuntime: remembered.runtime,
-        persistedAcrossRestarts: remembered.persisted,
+        persistedAcrossRestarts: persisted,
         activeDirectory: useDirectoryStore.getState().currentDirectory ?? null,
         piSessionDirectory: getPiSessionStore().getState().directory ?? null,
       },
@@ -219,7 +198,6 @@ if (typeof window !== 'undefined') {
     console.log('Available commands:');
     console.log('  __piDebug.getAppStatus() - Show app status snapshot');
     console.log('  __piDebug.diagnoseSessionDirectory(sessionId?) - Show how the session directory is resolved');
-    console.log('  __piDebug.getRecentSendFailures() - List prompt sends that were rejected and rolled back');
     console.log('  __piDebug.getStreamingState() - Get streaming state info');
   }
 

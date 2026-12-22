@@ -17,7 +17,7 @@ interface WorktreeSend {
     draft: NewSessionDraftState;
     intent: DraftWorktreeIntent;
     prompt: string;
-    mentions: readonly string[];
+    mentions: string[];
     files: readonly AttachedFile[];
     git: GitAPI | undefined;
     /** Empties the message box, once the message is safely in the task. */

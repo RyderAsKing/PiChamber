@@ -88,19 +88,19 @@ const rows: Row[] = [
   { call: (scope) => client.getSession('s/1', { ...here, ...scope }), sends: ['GET', '/sessions/s%2F1?directory=%2Fa+b'] },
   { call: (scope) => client.getSessionMessages('s1', { before: 'e5', limit: 25 }, { ...here, ...scope }), sends: ['GET', '/sessions/s1/messages?directory=%2Fa+b&before=e5&limit=25'] },
   { call: (scope) => client.renameSession({ sessionId: 's1', title: 'New' }, scope), sends: ['PATCH', '/sessions/s1', { sessionId: 's1', title: 'New' }], result: undefined },
-  { call: (scope) => client.generateSessionTitle({ sessionId: 's1', directory: '/a b' }, scope), sends: ['POST', '/sessions/s1/generate-title?directory=%2Fa+b'] },
+  { call: (scope) => client.generateSessionTitle('s1', { directory: '/a b', ...scope }), sends: ['POST', '/sessions/s1/generate-title?directory=%2Fa+b'] },
   { call: (scope) => client.discardDraftSession('s1', { ...here, ...scope }), sends: ['POST', '/sessions/s1/discard-draft?directory=%2Fa+b'], reply: { discarded: true }, result: true },
-  { call: (scope) => client.deleteSession({ sessionId: 's1' }, { ...here, ...scope }), sends: ['DELETE', '/sessions/s1?directory=%2Fa+b'], result: true },
+  { call: (scope) => client.deleteSession('s1', { ...here, ...scope }), sends: ['DELETE', '/sessions/s1?directory=%2Fa+b'], result: true },
   { call: (scope) => client.archiveSession({ sessionId: 's1', archived: true }, { ...here, ...scope }), sends: ['POST', '/sessions/s1/archive', { sessionId: 's1', archived: true, directory: '/a b' }], result: undefined },
   { call: (scope) => client.getSessionTree('s1', scope), sends: ['GET', '/sessions/s1/tree'] },
   { call: (scope) => client.navigateSession('s1', 'm1', scope), sends: ['POST', '/sessions/s1/navigate', { messageId: 'm1' }] },
   { call: (scope) => client.forkSession({ sessionId: 's1', messageId: 'm1' }, scope), sends: ['POST', '/sessions/s1/fork', { sessionId: 's1', messageId: 'm1' }] },
-  { call: (scope) => client.abortSession({ sessionId: 's1' }, scope), sends: ['POST', '/sessions/s1/abort'], result: undefined },
+  { call: (scope) => client.abortSession('s1', scope), sends: ['POST', '/sessions/s1/abort'], result: undefined },
   { call: (scope) => client.setSessionModel({ sessionId: 's1', model }, scope), sends: ['POST', '/sessions/s1/model', { sessionId: 's1', model }], result: undefined },
   { call: (scope) => client.setSessionThinking({ sessionId: 's1', thinking: 'high' }, scope), sends: ['POST', '/sessions/s1/thinking', { sessionId: 's1', thinking: 'high' }], result: undefined },
   { call: (scope) => client.compactSession({ sessionId: 's1', customInstructions: 'Keep' }, scope), sends: ['POST', '/sessions/s1/compact', { sessionId: 's1', customInstructions: 'Keep' }], reply: { accepted: true }, result: undefined },
   { call: (scope) => client.runBash({ sessionId: 's1', command: 'ls', excludeFromContext: true, clientId: 'tab' }, scope), sends: ['POST', '/sessions/s1/bash', { command: 'ls', excludeFromContext: true, clientId: 'tab' }], reply: { accepted: true, id: 'bash-1' }, result: { id: 'bash-1' } },
-  { call: (scope) => client.abortBash({ sessionId: 's1' }, scope), sends: ['POST', '/sessions/s1/bash/abort'], result: undefined },
+  { call: (scope) => client.abortBash('s1', scope), sends: ['POST', '/sessions/s1/bash/abort'], result: undefined },
 
   { call: (scope) => client.listEngines(scope), sends: ['GET', '/engines'] },
   { call: (scope) => client.listProviders(scope), sends: ['GET', '/providers'] },
@@ -108,7 +108,7 @@ const rows: Row[] = [
   { call: (scope) => client.loginProvider({ providerId: 'p1', type: 'api_key', apiKey: 'not-a-key' }, scope), sends: ['POST', '/providers/p1/login', { providerId: 'p1', type: 'api_key', apiKey: 'not-a-key' }] },
   { call: (scope) => client.getProviderLogin('p1', 'l1', scope), sends: ['GET', '/providers/p1/login/l1'] },
   { call: (scope) => client.respondProviderLogin('p1', 'l1', 'code', scope), sends: ['POST', '/providers/p1/login/l1/respond', { value: 'code' }] },
-  { call: (scope) => client.logoutProvider({ providerId: 'p1' }, scope), sends: ['POST', '/providers/p1/logout', { providerId: 'p1' }], result: undefined },
+  { call: (scope) => client.logoutProvider('p1', scope), sends: ['POST', '/providers/p1/logout', { providerId: 'p1' }], result: undefined },
   { call: (scope) => client.getProviderConfig('p1', scope), sends: ['GET', '/providers/p1/config'] },
   { call: (scope) => client.setProviderModels(provider as never, scope), sends: ['PUT', '/providers/custom/models', provider] },
   { call: (scope) => client.addProviderModel({ providerId: 'custom', model: modelInput } as never, scope), sends: ['POST', '/providers/custom/models', modelInput] },
@@ -207,13 +207,13 @@ describe('an answer', () => {
 
   test('of 404 to a deletion means it is already gone', async () => {
     replies = [failure(404, 'INVALID_SESSION')];
-    expect((await outcomeOf(client.deleteSession({ sessionId: 's1' }))).value).toBe(true);
+    expect((await outcomeOf(client.deleteSession('s1'))).value).toBe(true);
   });
 
   for (const [what, call, seconds] of [
     ['an ordinary call', () => client.listSessions(), 30],
     ['a call that may start a sandbox', () => client.getSession('s1'), 60],
-    ['a title', () => client.generateSessionTitle({ sessionId: 's1' }), 50],
+    ['a title', () => client.generateSessionTitle('s1'), 50],
     ['a package install', () => client.installExtensionPackage({ name: 'x' } as never), 660],
   ] as const) {
     test(`is waited for ${seconds} seconds for ${what}`, async () => {

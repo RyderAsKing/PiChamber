@@ -1,10 +1,10 @@
 import { useSessionUnseenCount } from '@/sync/notification-store';
-import { useGlobalSessionStatus, useSessionPendingInput } from '@/sync/sync-context';
+import { useSessionStatus, useSessionPendingInput } from '@/sync/sync-context';
 import { formatNeedsInputLabel, resolveSessionAttention } from '../sessionAttention';
 
 /** What a session's row should draw attention to, wherever sessions are listed. */
 export const useSessionAttention = (sessionId: string, isActive: boolean) => {
-  const status = useGlobalSessionStatus(sessionId)?.type;
+  const status = useSessionStatus(sessionId)?.type;
   const isWorking = status === 'busy' || status === 'retry';
   const unseenCount = useSessionUnseenCount(sessionId);
   const pendingInput = useSessionPendingInput(sessionId);

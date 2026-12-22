@@ -18,10 +18,7 @@ export function useExtensionEditor(box: ComposerBox, text: string, sessionId: st
   const topic = sessionId ? `session:${sessionId}` as const : 'chrome';
 
   const lastWrite = usePiSessionSnapshot(
-    (state) => {
-      const session = sessionId ? state.reducer.bySession.get(sessionId) : undefined;
-      return session?.extensionEditorOps?.at(-1)?.sequence ?? session?.extensionEditor?.sequence;
-    },
+    (state) => sessionId ? state.reducer.bySession.get(sessionId)?.extensionEditorOps?.at(-1)?.sequence : undefined,
     Object.is,
     topic,
     sessionId ?? '',
@@ -29,8 +26,7 @@ export function useExtensionEditor(box: ComposerBox, text: string, sessionId: st
   React.useEffect(() => {
     if (!sessionId || lastWrite === undefined) return;
     const store = getPiSessionStore();
-    const session = store.getState().reducer.bySession.get(sessionId);
-    const writes = session?.extensionEditorOps ?? (session?.extensionEditor ? [session.extensionEditor] : []);
+    const writes = store.getState().reducer.bySession.get(sessionId)?.extensionEditorOps ?? [];
     if (writes.length === 0) return;
     // Only what follows the last whole text still counts.
     const whole = writes.map((write) => write.mode !== 'paste').lastIndexOf(true);

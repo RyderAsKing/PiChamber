@@ -302,6 +302,28 @@ describe("input-store per-draft attachment slots", () => {
     expect(useInputStore.getState().attachedFiles.map((file) => file.filename)).toEqual(["b.txt"])
   })
 
+  test.each(["prepared", "uploaded"])("a file whose draft is left before it is %s finishes in its own draft", async (moment) => {
+    let finishUpload!: () => void
+    const uploadGate = new Promise<void>((resolve) => { finishUpload = resolve })
+    piClient.uploadAttachment = async (file, input) => {
+      await uploadGate
+      return readyUpload(file, input)
+    }
+    const drafts = useInputStore.getState()
+    drafts.activateAttachmentsDraft("draft-a")
+    const added = drafts.addAttachedFile(new File(["hello"], "notes.custom"))
+    if (moment === "uploaded") await added
+    drafts.activateAttachmentsDraft("draft-b")
+    expect(await added).toBe(true)
+    finishUpload()
+
+    const fileInStash = () => useInputStore.getState().stashedAttachmentsByDraft["draft-a"][0]
+    await waitFor(() => fileInStash().uploadState?.status === "ready")
+    drafts.activateAttachmentsDraft("draft-a")
+    expect(useInputStore.getState().attachedFiles).toMatchObject([{ filename: "notes.custom", uploadState: { status: "ready" } }])
+    piClient.uploadAttachment = originalUploadAttachment
+  })
+
   test("activating the current draft key is a no-op", () => {
     seedServerFile("a.txt")
     useInputStore.getState().activateAttachmentsDraft("draft-a")

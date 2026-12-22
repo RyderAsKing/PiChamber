@@ -1,305 +1,237 @@
 import type {
-  PiAssistantMessageDeltaPayload,
-  PiAssistantThinkingDeltaPayload,
+  PiEventPayloads,
+  PiMessageDeltaPayload,
   PiMessageEndPayload,
   PiMessageStartPayload,
   PiToolUpdatePayload,
 } from '../protocol';
 import { toClientTimestamp } from '../server-clock';
-import type { PiRetryInfo, PiSessionLifecycleState } from '../types';
-import type { PiReducerMessage, PiReducerSessionState } from './reducerTypes';
+import type { PiReducerMessage, PiReducerMessagePart, PiReducerSessionState } from './reducerTypes';
 import {
-  assembleMessageText,
-  ensureMessage,
-  ensureTextPart,
-  finalizeAssembledParts,
+  appendPart,
+  definedFields,
+  finalizeParts,
+  markMutation,
+  partsOf,
+  replaceMessages,
   resolveAssistantMessage,
+  settleMessages,
   settleThinkingParts,
+  startMessage,
 } from './reducerHelpers';
 
 export const reduceLifecycle = (
   session: PiReducerSessionState,
-  payload: { state: PiSessionLifecycleState; command?: string } & PiRetryInfo,
+  { state, command, attempt, next, message }: PiEventPayloads['session.lifecycle'],
 ): void => {
   // Only a busy frame names a running command; any other frame (a turn
   // starting, retry, idle) ends the command-only run.
-  if (payload.state === 'busy' && typeof payload.command === 'string') session.runningCommand = payload.command;
-  else delete session.runningCommand;
-  if (payload.state === 'retry') {
-    session.lifecycle = 'retry';
-    session.retry = {
-      ...(payload.attempt !== undefined ? { attempt: payload.attempt } : {}),
-      ...(payload.next !== undefined ? { next: payload.next } : {}),
-      ...(payload.message !== undefined ? { message: payload.message } : {}),
-    };
-    return;
-  }
-  if (payload.state === 'busy' && session.retry) {
+  delete session.runningCommand;
+  if (state === 'busy' && command !== undefined) session.runningCommand = command;
+  if (state === 'retry') session.retry = definedFields({ attempt, next, message });
+  if (state === 'retry' || (state === 'busy' && session.retry)) {
     session.lifecycle = 'retry';
     return;
   }
-  session.lifecycle = payload.state;
+  session.lifecycle = state;
   session.retry = undefined;
-  if (payload.state === 'busy') return;
-  session.streamingMessages = new Set();
+  if (state !== 'busy') settleMessages(session);
+};
+
+/** Output proves the turn runs, also when a retry was waiting. */
+const noteOutput = (session: PiReducerSessionState): void => {
+  session.lifecycle = 'busy';
+  session.retry = undefined;
+};
+
+export const reduceMessageStart = (session: PiReducerSessionState, payload: PiMessageStartPayload): void => {
+  // A message start is live turn evidence even when the lifecycle frame
+  // was missed or has not arrived yet. During an automatic retry it only
+  // means the request started; keep the retry notice until actual output
+  // arrives.
+  session.lifecycle = session.retry ? 'retry' : 'busy';
+  delete session.runningCommand;
   session.messages = new Map(session.messages);
-  for (const [messageId, message] of session.messages) {
-    if (message.streaming) session.messages.set(messageId, { ...message, streaming: false });
+  session.streamingMessages = new Set(session.streamingMessages);
+  if (payload.files?.length) {
+    session.parts = session.parts.fork();
+    session.partOrder = new Map(session.partOrder);
   }
+  startMessage(session, payload);
+  if (payload.role === 'assistant') session.streamingMessages.add(payload.messageId);
+  markMutation(session, payload.messageId, 'structure');
 };
 
-export const reduceMessageStart = (
+/** The part a delta continues. A stored reply names its parts differently than its live events do. */
+const findStreamedPart = (
   session: PiReducerSessionState,
-  directory: string,
-  payload: PiMessageStartPayload,
-): void => {
-  ensureMessage(session, payload, directory);
-};
-
-export const reduceAssistantDelta = (
-  session: PiReducerSessionState,
-  payload: PiAssistantMessageDeltaPayload | PiAssistantThinkingDeltaPayload,
+  messageId: string,
   type: 'text' | 'thinking',
-): boolean => {
-  const message = resolveAssistantMessage(session, payload.messageId);
-  if (!message) return false;
+  contentIndex: number,
+): PiReducerMessagePart | undefined => {
+  const named = [`${messageId}:${type}:${contentIndex}`, `${messageId}:${contentIndex}`, `${messageId}:${type}`]
+    .map((partId) => session.parts.get(partId))
+    .find((part) => part?.type === type);
+  return named ?? partsOf(session, messageId).find((part) => part.type === type && part.index === contentIndex);
+};
+
+const appendDelta = (
+  session: PiReducerSessionState,
+  { messageId, partId, contentIndex, delta }: PiMessageDeltaPayload,
+  type: 'text' | 'thinking',
+): void => {
+  const message = resolveAssistantMessage(session, messageId);
+  if (!message) return;
   message.streaming = true;
   session.streamingMessages.add(message.id);
-  session.streamingMessages.add(payload.messageId);
-  if (type === 'text') {
-    settleThinkingParts(session, message.id);
-  }
-  const partId = payload.partId ?? `${message.id}:${type}`;
-  let existing = session.parts.get(partId);
+  session.streamingMessages.add(messageId);
+  if (type === 'text') settleThinkingParts(session, message.id);
+  const id = partId ?? `${message.id}:${type}`;
+  const existing = session.parts.get(id) ?? findStreamedPart(session, message.id, type, contentIndex);
   if (!existing) {
-    const contentIndex = (payload as { contentIndex?: number }).contentIndex;
-    if (typeof contentIndex === 'number') {
-      const candidateIds = [
-        `${message.id}:${type}:${contentIndex}`,
-        `${message.id}:${contentIndex}`,
-        `${message.id}:${type}`,
-      ];
-      for (const candidateId of candidateIds) {
-        const candidate = session.parts.get(candidateId);
-        if (candidate && candidate.type === type) {
-          existing = candidate;
-          break;
-        }
-      }
-      if (!existing) {
-        const order = session.partOrder.get(message.id) ?? [];
-        for (const id of order) {
-          const candidate = session.parts.get(id);
-          if (candidate && candidate.type === type && candidate.index === contentIndex) {
-            existing = candidate;
-            break;
-          }
-        }
-      }
-    }
-  }
-  if (existing) {
-    if (existing.type !== type) return false;
-    const updated = {
-      ...existing,
-      text: existing.text + payload.delta,
-      streaming: true,
-    };
+    appendPart(session, message.id, { id, type, text: delta, streaming: true });
+  } else if (existing.type === type) {
+    const updated = { ...existing, text: existing.text + delta, streaming: true };
     session.parts.set(existing.id, updated);
-    if (partId !== existing.id) {
-      session.parts.set(partId, updated);
-    }
-    return true;
+    if (id !== existing.id) session.parts.set(id, updated);
+  } else {
+    return;
   }
-  const part = ensureTextPart(session, message, type, partId);
-  session.parts.set(part.id, { ...part, text: payload.delta, streaming: true });
-  return true;
+  noteOutput(session);
 };
 
-export const reduceMessageEnd = (
+export const reduceDelta = (
   session: PiReducerSessionState,
-  payload: PiMessageEndPayload,
+  payload: PiMessageDeltaPayload,
+  type: 'text' | 'thinking',
 ): void => {
+  session.parts = session.parts.fork();
+  appendDelta(session, payload, type);
+  markMutation(session, payload.messageId, 'part');
+};
+
+/** At least a visible moment, for a reply whose end does not say how long it took. */
+const elapsedSince = (createdAt: number): number => Math.max(100, Date.now() - createdAt);
+
+const finishMessage = (session: PiReducerSessionState, payload: PiMessageEndPayload): void => {
   const message = resolveAssistantMessage(session, payload.messageId);
   if (!message) return;
-  const { text, thinking } = assembleMessageText(session, message.id);
-  message.text = typeof payload.text === 'string' ? payload.text : text;
-  message.thinking = typeof payload.thinking === 'string' ? payload.thinking : thinking;
-  finalizeAssembledParts(session, message.id, 'text', message.text);
-  finalizeAssembledParts(session, message.id, 'thinking', message.thinking);
-  // `continuing:true` ends a text segment, not the turn: Pi will execute
-  // tool calls on the same assistant message. Keep `streaming:true` and live
-  // ownership so the projection stays live across the message-end/tool-start
-  // boundary and the frozen tail does not hold a completed snapshot.
-  // Terminal and errored ends still settle.
-  if (payload.continuing === true && !payload.error) {
-    message.streaming = true;
-    session.streamingMessages.add(message.id);
-    session.streamingMessages.add(payload.messageId);
-  } else {
-    message.streaming = false;
-  }
-  if (typeof payload.durationMs === 'number') {
-    message.durationMs = payload.durationMs;
-  } else if (typeof message.createdAt === 'number' && message.createdAt > 0) {
-    message.durationMs = Math.max(100, Date.now() - message.createdAt);
-  }
+  const assembled = (type: 'text' | 'thinking') => partsOf(session, message.id)
+    .map((part) => (part.type === type ? part.text : ''))
+    .join('');
+  message.text = payload.text ?? assembled('text');
+  message.thinking = payload.thinking ?? assembled('thinking');
+  finalizeParts(session, message.id, 'text', message.text);
+  finalizeParts(session, message.id, 'thinking', message.thinking);
+  if (payload.durationMs !== undefined) message.durationMs = payload.durationMs;
+  else if (message.createdAt > 0) message.durationMs = elapsedSince(message.createdAt);
   if (payload.thinkingLevel) message.thinkingLevel = payload.thinkingLevel;
   if (payload.error) message.error = payload.error;
   if (payload.usage) message.usage = payload.usage;
-  if (payload.continuing !== true && !payload.error) {
-    session.streamingMessages.delete(message.id);
-    session.streamingMessages.delete(payload.messageId);
+  // `continuing` ends a text segment, not the turn: Pi will execute tool
+  // calls on the same message, so it stays live across the boundary. A
+  // failed reply stops streaming but keeps the turn, since Pi may retry.
+  message.streaming = payload.continuing === true && !payload.error;
+  for (const id of [message.id, payload.messageId]) {
+    if (message.streaming) session.streamingMessages.add(id);
+    else if (!payload.error) session.streamingMessages.delete(id);
   }
+};
+
+export const reduceMessageEnd = (session: PiReducerSessionState, payload: PiMessageEndPayload): void => {
+  session.messages = new Map(session.messages);
+  session.parts = session.parts.fork();
+  session.streamingMessages = new Set(session.streamingMessages);
+  finishMessage(session, payload);
+  markMutation(session, payload.messageId, 'structure');
+};
+
+const updateTool = (
+  session: PiReducerSessionState,
+  phase: 'start' | 'update' | 'end',
+  { partId, messageId, serverNow, ...call }: PiToolUpdatePayload,
+): void => {
+  const { toolCallId } = call;
+  const message = resolveAssistantMessage(session, session.toolsByCallId.get(toolCallId) ?? messageId);
+  if (!message) return;
+  settleThinkingParts(session, message.id);
+  if (phase !== 'end') {
+    message.streaming = true;
+    session.streamingMessages.add(message.id);
+  }
+  const part = session.parts.get(partId)
+    ?? [...session.parts.values()].find((candidate) => candidate.tool?.toolCallId === toolCallId);
+  if (part ? part.type !== 'tool' : phase !== 'start') return;
+  const clientNow = Date.now();
+  const tool = {
+    ...part?.tool,
+    ...definedFields({
+      ...call,
+      render: call.render && { ...part?.tool?.render, ...call.render },
+      startedAt: toClientTimestamp(call.startedAt, serverNow, clientNow),
+      endedAt: toClientTimestamp(call.endedAt, serverNow, clientNow),
+    }),
+  };
+  if (part) {
+    session.parts.set(part.id, { ...part, tool, streaming: phase === 'end' ? false : part.streaming });
+  } else {
+    appendPart(session, message.id, { id: partId, type: 'tool', text: '', streaming: false, tool });
+    session.toolsByCallId = new Map(session.toolsByCallId).set(toolCallId, message.id);
+  }
+  noteOutput(session);
 };
 
 export const reduceTool = (
   session: PiReducerSessionState,
   phase: 'start' | 'update' | 'end',
   payload: PiToolUpdatePayload,
-): boolean => {
-  const rawMessageId = session.toolsByCallId.get(payload.toolCallId) ?? payload.messageId;
-  const message = resolveAssistantMessage(session, rawMessageId);
-  if (!message) return false;
-  settleThinkingParts(session, message.id);
-  const clientNow = Date.now();
-  const startedAt = toClientTimestamp(payload.startedAt, payload.serverNow, clientNow);
-  const endedAt = toClientTimestamp(payload.endedAt, payload.serverNow, clientNow);
-  if (phase !== 'end') {
-    message.streaming = true;
-    session.streamingMessages.add(message.id);
-  }
-  const part =
-    session.parts.get(payload.partId) ??
-    Array.from(session.parts.values()).find(
-      (candidate) => candidate.type === 'tool' && candidate.tool?.toolCallId === payload.toolCallId,
-    );
-
-  if (phase === 'start' && !part) {
-    const synthetic = {
-      id: payload.partId,
-      index: (session.partOrder.get(message.id) ?? []).length,
-      type: 'tool' as const,
-      text: '',
-      streaming: false,
-      tool: {
-        toolCallId: payload.toolCallId,
-        name: payload.name,
-        ...(payload.input !== undefined ? { input: payload.input } : {}),
-        ...(payload.render !== undefined ? { render: payload.render } : {}),
-        state: payload.state,
-        ...(startedAt !== undefined ? { startedAt } : {}),
-      },
-    };
-    session.parts.set(synthetic.id, synthetic);
-    const order = [...(session.partOrder.get(message.id) ?? [])];
-    order.push(synthetic.id);
-    session.partOrder.set(message.id, order);
-    session.toolsByCallId.set(payload.toolCallId, message.id);
-    return true;
-  }
-  if (!part || part.type !== 'tool') return false;
-  const nextPart = { ...part };
-  const previous = part.tool;
-  const render = payload.render !== undefined
-    ? { ...(previous?.render ?? {}), ...payload.render }
-    : previous?.render;
-  nextPart.tool = {
-    toolCallId: payload.toolCallId,
-    name: payload.name,
-    ...(payload.input !== undefined
-      ? { input: payload.input }
-      : previous?.input !== undefined
-        ? { input: previous.input }
-        : {}),
-    ...(payload.output !== undefined
-      ? { output: payload.output }
-      : previous?.output !== undefined
-        ? { output: previous.output }
-        : {}),
-    ...(render !== undefined ? { render } : {}),
-    ...(payload.error !== undefined
-      ? { error: payload.error }
-      : previous?.error !== undefined
-        ? { error: previous.error }
-        : {}),
-    ...(payload.metadata !== undefined
-      ? { metadata: payload.metadata }
-      : previous?.metadata !== undefined
-        ? { metadata: previous.metadata }
-        : {}),
-    ...(payload.isError !== undefined
-      ? { isError: payload.isError }
-      : previous?.isError !== undefined
-        ? { isError: previous.isError }
-        : {}),
-    state: payload.state,
-    ...(startedAt !== undefined
-      ? { startedAt }
-      : previous?.startedAt !== undefined
-        ? { startedAt: previous.startedAt }
-        : {}),
-    ...(endedAt !== undefined
-      ? { endedAt }
-      : previous?.endedAt !== undefined
-        ? { endedAt: previous.endedAt }
-        : {}),
-  };
-  if (phase === 'end') nextPart.streaming = false;
-  session.parts.set(nextPart.id, nextPart);
-  return true;
+): void => {
+  session.parts = session.parts.fork();
+  updateTool(session, phase, payload);
+  markMutation(session, payload.messageId, 'part');
 };
+
+const liveReplies = (session: PiReducerSessionState): PiReducerMessage[] => [
+  ...new Set([...session.streamingMessages].flatMap((messageId) => session.messages.get(messageId) ?? [])),
+];
 
 export const reduceInterrupted = (session: PiReducerSessionState, streaming: boolean): void => {
   session.lifecycle = 'interrupted';
   session.retry = undefined;
   if (!streaming) return;
-  for (const messageId of session.streamingMessages) {
-    const message = session.messages.get(messageId);
-    if (!message) continue;
-    message.streaming = false;
-    message.error = { code: 'SESSION_INTERRUPTED' };
-  }
-  session.streamingMessages.clear();
+  const live = new Set(liveReplies(session));
+  replaceMessages(session, (message) => (
+    live.has(message) ? { ...message, streaming: false, error: { code: 'SESSION_INTERRUPTED' } } : message
+  ));
+  session.streamingMessages = new Set();
 };
 
-export const reduceError = (session: PiReducerSessionState, code: string, message?: string): void => {
+export const reduceError = (session: PiReducerSessionState, code: string, reason?: string): void => {
   session.lifecycle = 'error';
   session.retry = undefined;
-  const now = Date.now();
+  const live = liveReplies(session);
+  // One failure is one error row: the newest live reply carries it.
+  const failed = live.reduce<PiReducerMessage | undefined>(
+    (latest, reply) => (!latest || reply.createdAt >= latest.createdAt ? reply : latest),
+    undefined,
+  );
+  replaceMessages(session, (message) => (live.includes(message) ? {
+    ...message,
+    streaming: false,
+    error: message === failed ? definedFields({ code, message: reason }) : undefined,
+    durationMs: message.durationMs ?? (message.createdAt > 0 ? elapsedSince(message.createdAt) : undefined),
+  } : message));
+  session.streamingMessages = new Set();
   session.parts = session.parts.fork();
-  session.partOrder = new Map(session.partOrder);
-  const streamingEntries = [...session.streamingMessages]
-    .map((messageId) => session.messages.get(messageId))
-    .filter((entry, index, entries): entry is PiReducerMessage => Boolean(entry) && entries.indexOf(entry) === index);
-  const terminalEntry = streamingEntries.reduce<PiReducerMessage | undefined>((latest, entry) => {
-    if (!latest || entry.createdAt >= latest.createdAt) return entry;
-    return latest;
-  }, undefined);
-  for (const entry of streamingEntries) {
-    entry.streaming = false;
-    entry.error = entry === terminalEntry
-      ? { code, ...(message ? { message } : {}) }
-      : undefined;
-    if (entry.durationMs === undefined && entry.createdAt > 0) {
-      entry.durationMs = Math.max(100, now - entry.createdAt);
-    }
-    for (const partId of session.partOrder.get(entry.id) ?? []) {
-      const part = session.parts.get(partId);
-      if (!part) continue;
-      const toolRunning = part.tool?.state === 'running' || part.tool?.state === 'pending';
-      if (!part.streaming && !toolRunning) continue;
-      const next = { ...part, streaming: false };
-      if (toolRunning && next.tool) {
-        next.tool = {
-          ...next.tool,
-          state: 'error',
-          ...(message ? { error: message } : {}),
-          endedAt: next.tool.endedAt ?? now,
-        };
-      }
-      session.parts.set(partId, next);
-    }
+  const now = Date.now();
+  for (const part of live.flatMap((reply) => partsOf(session, reply.id))) {
+    const { tool } = part;
+    const isRunning = tool?.state === 'running' || tool?.state === 'pending';
+    if (!part.streaming && !isRunning) continue;
+    session.parts.set(part.id, {
+      ...part,
+      streaming: false,
+      ...(isRunning ? { tool: { ...tool, state: 'error', error: reason ?? tool.error, endedAt: tool.endedAt ?? now } } : {}),
+    });
   }
-  session.streamingMessages.clear();
 };

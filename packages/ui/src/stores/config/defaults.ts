@@ -1,7 +1,6 @@
 import { parseModelIdentifier } from '@/lib/modelIdentifier';
 import { parsePiThinkingLevel } from '@/lib/pi/thinking';
 import { runtimeFetch } from '@/lib/runtime-fetch';
-import { markStartupTrace } from '@/lib/startupTrace';
 import { loadSharedSettingsDocument } from '@/lib/persistence';
 
 interface PiChamberDefaults {
@@ -44,15 +43,12 @@ const loadSidecarDefaults = async (): Promise<PiChamberDefaults | null> => {
 };
 
 export const fetchPiChamberDefaults = async (): Promise<PiChamberDefaults> => {
-    markStartupTrace('config.defaults:start');
     const sidecar = await loadSidecarDefaults();
     // Asked again after a failed read: without the defaults a new session gets the wrong model.
     const settings = await loadSharedSettingsDocument() ?? await loadSharedSettingsDocument();
-    const defaults: PiChamberDefaults = {
+    return {
         defaultModel: trimmed(settings?.defaultModel) || undefined,
         defaultVariant: trimmed(settings?.defaultVariant) || undefined,
         ...sidecar,
     };
-    markStartupTrace('config.defaults:end', { hasDefaultModel: Boolean(defaults.defaultModel) });
-    return defaults;
 };

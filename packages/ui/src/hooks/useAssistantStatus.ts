@@ -150,8 +150,7 @@ export const getActiveAssistantContext = (messages: Message[]): ActiveAssistantC
 
 export function useAssistantStatus(): AssistantStatus {
     const currentSessionId = useSessionUIStore((state) => state.currentSessionId);
-    const directory = useSessionUIStore((state) => state.currentSessionDirectory) ?? undefined;
-    const messages = useSessionMessages(currentSessionId ?? '', directory);
+    const messages = useSessionMessages(currentSessionId ?? '');
     const activeAssistant = React.useMemo(() => getActiveAssistantContext(messages), [messages]);
     const lastAssistantId = activeAssistant.assistantId;
 
@@ -174,7 +173,7 @@ export function useAssistantStatus(): AssistantStatus {
         currentSessionId ? `session:${currentSessionId}` : 'chrome',
     );
     const isWorking = useCurrentSessionActivity().phase !== 'idle';
-    const status = useSessionStatus(currentSessionId ?? '', directory);
+    const status = useSessionStatus(currentSessionId ?? '');
     const retry = status?.type === 'retry' ? status as { attempt?: number; next?: number } : null;
     const attempt = retry?.attempt;
     const next = retry?.next;

@@ -27,7 +27,8 @@ import { useGitStore, useIsGitRepo } from '@/stores/useGitStore';
 import { useSessionUIStore } from '@/sync/session-ui-store';
 import { useIsMiniChat } from '../../chatSurfaceContext';
 import { PendingChangesBar } from '../../PendingChangesBar';
-import { GLOBAL_PROJECT_ID, type DraftTargetProject } from '../state/draftTargetProjects';
+import { GLOBAL_PROJECT_ID } from '@/sync/global-session-directory';
+import type { DraftTargetProject } from '../state/draftTargetProjects';
 import { useDraftTarget, type DraftTarget } from '../state/useDraftTarget';
 
 type Target = DraftTarget & { project: DraftTargetProject };

@@ -46,7 +46,6 @@ const execute = (intent: DeepLinkIntent): boolean => {
         store.setNewSessionDraftTarget({
           directoryOverride: intent.directory ?? null,
           projectId: intent.projectId ?? null,
-          selectedProjectId: intent.projectId ?? null,
         });
       }
       return true;

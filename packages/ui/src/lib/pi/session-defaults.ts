@@ -2,8 +2,6 @@ import { parseModelIdentifier } from '@/lib/modelIdentifier';
 import type { PiChamberDefaultsUpdateInput } from './protocol';
 import type { PiModelRef } from './types';
 
-export { parsePiThinkingLevel } from './thinking';
-
 type LegacyUiModelDefaults = {
   defaultModel?: unknown;
   smallModelUseDefault?: unknown;
@@ -18,11 +16,9 @@ export const formatPiModelRef = (model?: PiModelRef | null): string | undefined 
   return `${providerId}/${modelId}`;
 };
 
-const parsePiModelRef = (value: string | undefined | null): PiModelRef | null => {
-  const parsed = parseModelIdentifier(value ?? undefined);
-  if (!parsed) return null;
-  return { providerId: parsed.providerId, modelId: parsed.modelId };
-};
+const parsePiModelRef = (value: unknown): PiModelRef | null => (
+  typeof value === 'string' ? parseModelIdentifier(value) : null
+);
 
 /** Copy leftover UI/desktop model strings into sidecar fields that are still unset. */
 export const legacyUiModelDefaultsPatch = (
@@ -32,11 +28,11 @@ export const legacyUiModelDefaultsPatch = (
   if (!uiSettings) return {};
   const patch: PiChamberDefaultsUpdateInput = {};
   if (!current.defaultModel) {
-    const model = parsePiModelRef(typeof uiSettings.defaultModel === 'string' ? uiSettings.defaultModel : undefined);
+    const model = parsePiModelRef(uiSettings.defaultModel);
     if (model) patch.defaultModel = model;
   }
   if (!current.smallModel && uiSettings.smallModelUseDefault === false) {
-    const small = parsePiModelRef(typeof uiSettings.smallModelOverride === 'string' ? uiSettings.smallModelOverride : undefined);
+    const small = parsePiModelRef(uiSettings.smallModelOverride);
     if (small) patch.smallModel = small;
   }
   return patch;

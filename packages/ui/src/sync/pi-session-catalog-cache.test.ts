@@ -87,12 +87,12 @@ test('a saved row keeps its details but not what the session was doing or asking
   save('server', {
     ...catalog,
     byId: new Map([['s1', {
-      ...row, lifecycle: 'busy' as const, hydrated: true, pendingInput: { count: 1, kind: 'input' as const, since: 5 },
+      ...row, lifecycle: 'busy' as const, pendingInput: { count: 1, kind: 'input' as const, since: 5 },
     }]]),
   });
   expect(cache.read('server')?.byId.get('s1')).toEqual({
     id: 's1', directory: '/repo', parentId: null, title: 'Session s1', archived: false, createdAt: 1, updatedAt: 2,
-    preview: 'Preview s1', messageCount: 2, lifecycle: 'idle', hydrated: false,
+    preview: 'Preview s1', messageCount: 2, lifecycle: 'idle',
   });
 });
 

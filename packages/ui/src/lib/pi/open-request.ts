@@ -1,4 +1,5 @@
 import { isLoopbackBrowserUrl } from '@/components/layout/context-panel/browserRoute';
+import type { PiEventPayloads } from './protocol';
 
 /**
  * Open requests (`session.openUrl`): something on the server machine asked
@@ -10,41 +11,23 @@ import { isLoopbackBrowserUrl } from '@/components/layout/context-panel/browserR
 /** A request older than this (server clock) is not shown at all; it was missed. */
 const OPEN_REQUEST_NOTICE_MS = 10 * 60_000;
 
-interface OpenRequestInput {
-  url: string;
-  createdAt: number;
-  serverNow: number;
-}
-
 export type OpenRequestTarget =
   /** Server-local address: the PiChamber browser, through the server. */
   | 'panel'
   /** Anything else: the device's own browser. */
   | 'external';
 
-interface OpenRequestDecision {
-  showNotice: boolean;
-  target: OpenRequestTarget;
-}
-
 export const resolveOpenRequestTarget = (url: string): OpenRequestTarget => (
   isLoopbackBrowserUrl(url) ? 'panel' : 'external'
 );
 
-/** Age on the server's own clock, so device clock skew does not matter. */
-const openRequestAgeMs = (request: Pick<OpenRequestInput, 'createdAt' | 'serverNow'>): number => (
-  Math.max(0, request.serverNow - request.createdAt)
-);
-
-export const decideOpenRequest = (request: OpenRequestInput): OpenRequestDecision => ({
-  showNotice: openRequestAgeMs(request) <= OPEN_REQUEST_NOTICE_MS,
-  target: resolveOpenRequestTarget(request.url),
+export const decideOpenRequest = (
+  { url, createdAt, serverNow }: Pick<PiEventPayloads['session.openUrl'], 'url' | 'createdAt' | 'serverNow'>,
+) => ({
+  // Both times are the server's, so a wrong device clock does not matter.
+  showNotice: serverNow - createdAt <= OPEN_REQUEST_NOTICE_MS,
+  target: resolveOpenRequestTarget(url),
 });
-
-interface OpenRequestPromptContext {
-  /** A phone-sized layout, which has no PiChamber browser. */
-  isMobile: boolean;
-}
 
 interface OpenRequestPrompt {
   title: string;
@@ -57,12 +40,12 @@ interface OpenRequestPrompt {
 export const describeOpenRequestPrompt = (
   label: string,
   target: OpenRequestTarget,
-  context: OpenRequestPromptContext,
+  { isMobile }: { isMobile: boolean },
 ): OpenRequestPrompt => {
   if (target === 'external') {
     return { title: 'Open this page?', description: `${label}. Opens in your browser.`, canOpen: true };
   }
-  if (context.isMobile) {
+  if (isMobile) {
     return {
       title: 'A page is ready to view',
       description: `${label}. Open PiChamber on a larger screen to view it.`,
@@ -72,16 +55,20 @@ export const describeOpenRequestPrompt = (
   return { title: 'Open this page?', description: `${label}. Opens in the PiChamber browser.`, canOpen: true };
 };
 
+const parseUrl = (url: string): URL | null => {
+  try {
+    return new URL(url);
+  } catch {
+    return null;
+  }
+};
+
 /** A short label for a URL: host and path, without the query. */
 export const describeOpenRequestUrl = (url: string): string => {
-  try {
-    const parsed = new URL(url);
-    const path = parsed.pathname === '/' ? '' : parsed.pathname;
-    const label = `${parsed.host}${path}`;
-    return label.length > 80 ? `${label.slice(0, 79)}…` : label;
-  } catch {
-    return url.slice(0, 80);
-  }
+  const parsed = parseUrl(url);
+  if (!parsed) return url.slice(0, 80);
+  const label = `${parsed.host}${parsed.pathname === '/' ? '' : parsed.pathname}`;
+  return label.length > 80 ? `${label.slice(0, 79)}…` : label;
 };
 
 // eslint-disable-next-line no-control-regex
@@ -94,20 +81,12 @@ const HTTP_URL_PATTERN = /\bhttps?:\/\/[^\s<>"'`\u0000-\u001f]+/gi;
  * most `limit`. Trailing punctuation unlikely to belong to the URL is dropped.
  */
 export const extractOpenableUrls = (text: string, limit = 3): string[] => {
-  if (!text) return [];
   const out: string[] = [];
   // Colored output puts an escape right before the URL; strip it first.
   for (const raw of text.replace(ANSI_SEQUENCE_PATTERN, ' ').match(HTTP_URL_PATTERN) ?? []) {
     const cleaned = raw.replace(/[),.;:!?'"`\]]+$/g, '');
-    let parsed: URL;
-    try {
-      parsed = new URL(cleaned);
-    } catch {
-      continue;
-    }
-    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') continue;
-    if (out.includes(cleaned)) continue;
-    out.push(cleaned);
+    if (!parseUrl(cleaned)) continue;
+    if (!out.includes(cleaned)) out.push(cleaned);
     if (out.length >= limit) break;
   }
   return out;
