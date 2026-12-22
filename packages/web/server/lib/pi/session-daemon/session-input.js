@@ -9,7 +9,7 @@ import { invalidArgument, isId, SessionDaemonProtocolError } from './ipc-protoco
 import { createSendOperationRegistry, isValidSendOperationId, isValidStreamEpoch } from './send-operation-registry.js';
 import { validateThinking } from './session-model.js';
 import { assistantError, modelRefOf } from './session-transcript.js';
-import { UserBashError, validateUserBashRequest } from './user-bash.js';
+import { validateUserBashRequest } from './user-bash.js';
 
 const MAX_PROMPT_BYTES = 64 * 1024;
 /** How long a draft's adoption or disposal waits for the commands its controls run. */
@@ -324,19 +324,12 @@ export const createSessionInput = ({
 
     /** Run a user's `!command`. Its extensions' surfaces use the sending tab's size, like a prompt's. */
     async runBash(payload, directory) {
-      const reported = (run) => {
-        try {
-          return run();
-        } catch (error) {
-          throw error instanceof UserBashError ? new SessionDaemonProtocolError(error.code, error.message) : error;
-        }
-      };
-      const request = reported(() => validateUserBashRequest(payload));
+      const request = validateUserBashRequest(payload);
       const { sessionId } = payload;
       const { session, cwd } = await residency.open(sessionId, directory);
       requireNoCommand(session);
       activity.of(sessionId).inputClientId = browserId(payload.clientId);
-      const { id } = reported(() => userBash.start({ sessionId, directory: cwd, session, ...request }));
+      const { id } = userBash.start({ sessionId, directory: cwd, session, ...request });
       return { accepted: true, id };
     },
 

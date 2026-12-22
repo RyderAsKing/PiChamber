@@ -182,7 +182,7 @@ export const createSessionResidency = ({
     try {
       directories.refuseSandboxed(cwd);
       runtime = await createRuntime({ cwd, agentDir, ...(sessionFile ? { sessionFile } : {}) }, hooks);
-      registry.register(runtime, { cwd });
+      registry.register(runtime);
       return runtime;
     } catch (error) {
       await Promise.resolve(runtime?.dispose()).catch(() => {});
@@ -294,7 +294,7 @@ export const createSessionResidency = ({
 
     /** Take in a new session's runtime, whose lease is held. */
     adopt(runtime) {
-      registry.register(runtime, { cwd: runtime.cwd });
+      registry.register(runtime);
       idle.touch(runtime.session.sessionId);
     },
     /** Dispose the runtime of a session that could not be created, now or at a later `retryFailedCreate`. */

@@ -8,7 +8,6 @@ import { redactAttachmentPaths, textFromContent } from './attachments.js';
 import { SessionDaemonProtocolError } from './ipc-protocol.js';
 import {
   findPiSessionJsonlById,
-  listPiSessionJsonlDirectory,
   readPiSessionJsonlHeader,
   validatePiSessionJsonlFile,
 } from './session-jsonl.js';
@@ -44,7 +43,7 @@ export const createSessionCatalog = ({
   activity,
   pendingInput,
   getSequence,
-  listStored = listPiSessionJsonlDirectory,
+  listStored,
 }) => {
   /** A folder's stored session. */
   const findIn = async (sessionId, directory) => (await listStored({ cwd: directory, agentDir })).find(({ id }) => id === sessionId)?.path;

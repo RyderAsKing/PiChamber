@@ -1,151 +1,92 @@
 import { resolve } from 'node:path';
 
-class SessionRuntimeRegistryError extends Error {
-  constructor(code, message) {
-    super(message);
-    this.code = code;
-  }
-}
+import { SessionDaemonProtocolError, isId } from './ipc-protocol.js';
 
-const identityKey = ({ cwd, sessionId }) => JSON.stringify([cwd, sessionId]);
-
-const getIdentity = (runtime, session, fallbackCwd) => {
-  const cwd = typeof runtime?.cwd === 'string' && runtime.cwd.length > 0 ? runtime.cwd : fallbackCwd;
-  const sessionId = session?.sessionId;
-  if (typeof cwd !== 'string' || cwd.length === 0 || typeof sessionId !== 'string' || sessionId.length === 0) {
-    throw new SessionRuntimeRegistryError('INVALID_SESSION_RUNTIME', 'The Pi session runtime identity is invalid.');
-  }
-  return { cwd, sessionId, key: identityKey({ cwd, sessionId }) };
-};
+const keyOf = ({ cwd, sessionId }) => JSON.stringify([cwd, sessionId]);
 
 /**
- * Owns active Pi SDK runtime identities and session-local event subscriptions.
- * Runtime replacement is serialized by the SDK; this registry rebinds only
- * after the SDK has installed the replacement session.
+ * The Pi runtimes in memory, each under the folder and session it runs, with
+ * the subscription to its session's events. Pi can replace a runtime's
+ * session (new, fork, switch); the runtime then moves to its new identity
+ * here.
  */
 export function createSessionRuntimeRegistry({ onSessionEvent = () => {}, onSessionReplaced = () => {} } = {}) {
+  // runtime -> { runtime, cwd, sessionId, session, unsubscribe }
+  const records = new Map();
   const recordsByKey = new Map();
-  const recordsByRuntime = new Map();
 
-  const subscribe = (record, session) => {
-    if (typeof session?.subscribe !== 'function') {
-      throw new SessionRuntimeRegistryError('INVALID_SESSION_RUNTIME', 'The Pi session runtime cannot subscribe to session events.');
+  /** The identity a runtime takes with this session, which no other runtime may have. */
+  const claimIdentity = ({ runtime }, session) => {
+    const { cwd } = runtime;
+    const sessionId = session?.sessionId;
+    if (!isId(cwd) || !isId(sessionId)) {
+      throw new SessionDaemonProtocolError('INVALID_SESSION_RUNTIME', 'The Pi session runtime identity is invalid.');
+    }
+    const holder = recordsByKey.get(keyOf({ cwd, sessionId }));
+    if (holder && holder.runtime !== runtime) {
+      throw new SessionDaemonProtocolError('SESSION_RUNTIME_CONFLICT', 'A Pi runtime already owns this session and directory.');
+    }
+    return { cwd, sessionId };
+  };
+
+  const follow = (record, session) => {
+    if (typeof session.subscribe !== 'function') {
+      throw new SessionDaemonProtocolError('INVALID_SESSION_RUNTIME', 'The Pi session runtime cannot subscribe to session events.');
     }
     record.session = session;
-    record.unsubscribe = session.subscribe((event) => {
-      onSessionEvent({ cwd: record.identity.cwd, sessionId: record.identity.sessionId }, event);
-    });
+    record.unsubscribe = session.subscribe((event) => onSessionEvent({ cwd: record.cwd, sessionId: record.sessionId }, event));
   };
 
   const rebind = async (record, session) => {
-    const nextIdentity = getIdentity(record.runtime, session, record.identity.cwd);
-    const conflictingRecord = recordsByKey.get(nextIdentity.key);
-    if (conflictingRecord && conflictingRecord !== record) {
-      throw new SessionRuntimeRegistryError('SESSION_RUNTIME_CONFLICT', 'A Pi runtime already owns this session and directory.');
-    }
-
-    const { cwd, sessionId } = record.identity;
+    const next = claimIdentity(record, session);
+    const { cwd, sessionId } = record;
     record.unsubscribe();
-    recordsByKey.delete(record.identity.key);
-    record.identity = nextIdentity;
-    recordsByKey.set(nextIdentity.key, record);
-    subscribe(record, session);
+    recordsByKey.delete(keyOf(record));
+    Object.assign(record, next);
+    recordsByKey.set(keyOf(record), record);
+    follow(record, session);
     // A reload or tree change may install the same session again.
-    if (nextIdentity.sessionId !== sessionId || nextIdentity.cwd !== cwd) {
-      await onSessionReplaced({ cwd, sessionId }, { cwd: nextIdentity.cwd, sessionId: nextIdentity.sessionId });
-    }
+    if (next.sessionId !== sessionId || next.cwd !== cwd) await onSessionReplaced({ cwd, sessionId }, next);
   };
 
-  const register = (runtime, { cwd } = {}) => {
-    const existingRecord = recordsByRuntime.get(runtime);
-    if (existingRecord) return { ...existingRecord.identity };
-
-    const identity = getIdentity(runtime, runtime?.session, cwd);
-    const conflictingRecord = recordsByKey.get(identity.key);
-    if (conflictingRecord && conflictingRecord.runtime !== runtime) {
-      throw new SessionRuntimeRegistryError('SESSION_RUNTIME_CONFLICT', 'A Pi runtime already owns this session and directory.');
-    }
-
-    const record = { runtime, identity, session: undefined, unsubscribe: undefined };
-    recordsByKey.set(identity.key, record);
-    recordsByRuntime.set(runtime, record);
-    try {
-      subscribe(record, runtime.session);
-      if (typeof runtime.setRebindSession === 'function') {
-        runtime.setRebindSession((session) => rebind(record, session));
-      }
-    } catch (error) {
-      record.unsubscribe?.();
-      recordsByKey.delete(identity.key);
-      recordsByRuntime.delete(runtime);
-      throw error;
-    }
-    return { ...identity };
+  const register = (runtime) => {
+    if (records.has(runtime)) return;
+    const record = { runtime };
+    Object.assign(record, claimIdentity(record, runtime.session));
+    follow(record, runtime.session);
+    records.set(runtime, record);
+    recordsByKey.set(keyOf(record), record);
+    runtime.setRebindSession((session) => rebind(record, session));
   };
 
+  /** Stop a runtime. One that fails to stop stays here and is still heard. */
   const dispose = async (runtime) => {
-    const record = recordsByRuntime.get(runtime);
-    if (!record) return false;
-
-    record.unsubscribe?.();
+    const record = records.get(runtime);
+    if (!record) return;
+    record.unsubscribe();
     try {
-      await runtime.dispose?.();
+      await runtime.dispose();
     } catch (error) {
-      subscribe(record, record.session);
+      follow(record, record.session);
       throw error;
     }
-
-    runtime.setRebindSession?.(undefined);
-    recordsByKey.delete(record.identity.key);
-    recordsByRuntime.delete(runtime);
-    return true;
-  };
-
-  const disposeAll = async () => {
-    const errors = [];
-    for (const record of [...recordsByRuntime.values()]) {
-      try {
-        await dispose(record.runtime);
-      } catch (error) {
-        errors.push(error);
-      }
-    }
-    if (errors.length > 0) {
-      throw new AggregateError(errors, 'One or more Pi session runtimes could not be disposed.');
-    }
+    runtime.setRebindSession(undefined);
+    recordsByKey.delete(keyOf(record));
+    records.delete(runtime);
   };
 
   return {
-    get({ cwd, sessionId } = {}) {
-      if (typeof cwd !== 'string' || typeof sessionId !== 'string') return undefined;
-      return recordsByKey.get(identityKey({ cwd, sessionId }))?.runtime;
-    },
-    findBySessionId(sessionId) {
-      if (typeof sessionId !== 'string' || sessionId.length === 0) return undefined;
-      for (const record of recordsByKey.values()) {
-        if (record.identity.sessionId === sessionId) return record.runtime;
-      }
-      return undefined;
-    },
-    listByDirectory(cwd) {
-      if (typeof cwd !== 'string' || cwd.length === 0) return [];
-      const normalized = resolve(cwd);
-      const results = [];
-      for (const record of recordsByKey.values()) {
-        if (resolve(record.identity.cwd) === normalized) {
-          results.push(record.runtime);
-        }
-      }
-      return results;
-    },
+    get size() { return records.size; },
+    get: (identity) => recordsByKey.get(keyOf(identity))?.runtime,
+    findBySessionId: (sessionId) => [...records.values()].find((record) => record.sessionId === sessionId)?.runtime,
+    listByDirectory: (directory) => [...records.values()].filter(({ cwd }) => resolve(cwd) === resolve(directory)).map(({ runtime }) => runtime),
+    listAll: () => [...records.keys()],
     register,
     dispose,
-    disposeAll,
-    listAll() {
-      return [...recordsByKey.values()].map((record) => record.runtime);
-    },
-    get size() {
-      return recordsByKey.size;
+    async disposeAll() {
+      const errors = [];
+      for (const runtime of [...records.keys()]) await dispose(runtime).catch((error) => { errors.push(error); });
+      if (errors.length > 0) throw new AggregateError(errors, 'One or more Pi session runtimes could not be disposed.');
     },
   };
 }
