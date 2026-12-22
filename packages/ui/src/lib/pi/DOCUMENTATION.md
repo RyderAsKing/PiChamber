@@ -283,10 +283,13 @@ for SSE, and `openRuntimeWebSocket` for WS/relay operation. Only one connection
 is active per generation; a failed WS is closed before SSE fallback or
 reconnect begins.
 
-Sends (`sendPrompt`/`sendSteer`/`sendFollowUp`) are attempted exactly once
-(`retry: false` in `jsonRequest`): transient 503/network retries remain for
-GETs and other calls, but an accepted send whose reply was lost across a
-daemon restart must never auto-retry. Callers label each intent with a stable
+`jsonRequest` retries a transient 503 or a lost connection once for GETs, and
+for the few POSTs that only read (send receipt, extension palette, surface
+refresh) or carry a revision the daemon drops repeats by (editor draft). Every
+other write goes out once and fails visibly, because the server may have done
+the work before its reply was lost: a retried create, fork, or shell command
+would run twice. Sends (`sendPrompt`/`sendSteer`/`sendFollowUp`) follow the
+same rule across a daemon restart. Callers label each intent with a stable
 `PiPromptInput.operationId`; the client captures the active runtime's latest
 health-verified `streamEpoch` at the send boundary, and
 `PiPromptResult.deduplicated` marks same-epoch daemon deduplication.

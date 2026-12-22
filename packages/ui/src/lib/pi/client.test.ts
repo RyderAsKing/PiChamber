@@ -66,8 +66,8 @@ interface Row {
   /** The server's answer; when `result` is left out the caller gets it as is. */
   reply?: unknown;
   result?: unknown;
-  /** A lost answer must not run it twice. */
-  once?: true;
+  /** A POST that is safe to repeat; any other write goes out once. */
+  again?: true;
 }
 
 const here: PiClientScope = { directory: '/a b' };
@@ -148,19 +148,18 @@ const rows: Row[] = [
 
   { call: (scope) => client.listExtensions('/work', scope), sends: ['GET', '/extensions?directory=%2Fwork'] },
   { call: (scope) => client.getExtensionConfig('/work', scope), sends: ['GET', '/extensions/config?directory=%2Fwork'] },
-  { call: (scope) => client.setExtensionConfig('x', { enabled: true } as never, scope), sends: ['PUT', '/extensions/config/x', { enabled: true }], once: true },
-  { call: (scope) => client.removeExtensionPackage('x', '/work', scope), sends: ['DELETE', '/extensions/packages/x?directory=%2Fwork'], once: true },
-  { call: (scope) => client.installExtensionPackage({ name: 'x' } as never, scope), sends: ['POST', '/extensions/packages', { name: 'x' }], once: true },
-  { call: (scope) => client.updateExtensionPackage('x', '/work', scope), sends: ['POST', '/extensions/packages/x/update?directory=%2Fwork'], once: true },
-  { call: (scope) => client.getExtensionPalette(terminal, scope), sends: ['POST', '/extensions/palette', { terminal }] },
+  { call: (scope) => client.setExtensionConfig('x', { enabled: true } as never, scope), sends: ['PUT', '/extensions/config/x', { enabled: true }] },
+  { call: (scope) => client.removeExtensionPackage('x', '/work', scope), sends: ['DELETE', '/extensions/packages/x?directory=%2Fwork'] },
+  { call: (scope) => client.installExtensionPackage({ name: 'x' } as never, scope), sends: ['POST', '/extensions/packages', { name: 'x' }] },
+  { call: (scope) => client.updateExtensionPackage('x', '/work', scope), sends: ['POST', '/extensions/packages/x/update?directory=%2Fwork'] },
+  { call: (scope) => client.getExtensionPalette(terminal, scope), sends: ['POST', '/extensions/palette', { terminal }], again: true },
   { call: (scope) => client.respondToExtensionDialog({ requestId: 'r1' } as never, scope), sends: ['POST', '/extensions/respond', { requestId: 'r1' }], result: undefined },
-  { call: (scope) => client.runExtensionControl({ sessionId: 's1', id: 'mode', value: 'x' }, { ...here, ...scope }), sends: ['POST', '/extensions/control', { sessionId: 's1', id: 'mode', value: 'x', directory: '/a b' }], reply: { ran: true }, result: { ran: true }, once: true },
-  { call: (scope) => client.runExtensionCommand({ sessionId: 's1', command: 'go' }, { ...here, ...scope }), sends: ['POST', '/extensions/command', { sessionId: 's1', command: 'go', directory: '/a b' }], reply: {}, result: { ran: false }, once: true },
-  // Keys typed into an extension, and its Esc button, must not be typed twice.
-  { call: (scope) => client.sendExtensionSurface('input', { sessionId: 's1', surfaceId: 'x', items: ['\r'] }, scope), sends: ['POST', '/sessions/s1/extensions/custom/input', { surfaceId: 'x', items: ['\r'] }], result: undefined, once: true },
-  { call: (scope) => client.sendExtensionSurface('close', { sessionId: 's1', surfaceId: 'x' }, scope), sends: ['POST', '/sessions/s1/extensions/custom/close', { surfaceId: 'x' }], result: undefined, once: true },
-  { call: (scope) => client.sendExtensionSurface('refresh', { sessionId: 's1', surfaceId: 'x' }, scope), sends: ['POST', '/sessions/s1/extensions/custom/refresh', { surfaceId: 'x' }], result: undefined },
-  { call: (scope) => client.updateExtensionDraft({ sessionId: 's1', text: 'hi', revision: 3 }, scope), sends: ['POST', '/sessions/s1/editor-draft', { text: 'hi', revision: 3 }], result: undefined },
+  { call: (scope) => client.runExtensionControl({ sessionId: 's1', id: 'mode', value: 'x' }, { ...here, ...scope }), sends: ['POST', '/extensions/control', { sessionId: 's1', id: 'mode', value: 'x', directory: '/a b' }], reply: { ran: true }, result: { ran: true } },
+  { call: (scope) => client.runExtensionCommand({ sessionId: 's1', command: 'go' }, { ...here, ...scope }), sends: ['POST', '/extensions/command', { sessionId: 's1', command: 'go', directory: '/a b' }], reply: {}, result: { ran: false } },
+  { call: (scope) => client.sendExtensionSurface('input', { sessionId: 's1', surfaceId: 'x', items: ['\r'] }, scope), sends: ['POST', '/sessions/s1/extensions/custom/input', { surfaceId: 'x', items: ['\r'] }], result: undefined },
+  { call: (scope) => client.sendExtensionSurface('close', { sessionId: 's1', surfaceId: 'x' }, scope), sends: ['POST', '/sessions/s1/extensions/custom/close', { surfaceId: 'x' }], result: undefined },
+  { call: (scope) => client.sendExtensionSurface('refresh', { sessionId: 's1', surfaceId: 'x' }, scope), sends: ['POST', '/sessions/s1/extensions/custom/refresh', { surfaceId: 'x' }], result: undefined, again: true },
+  { call: (scope) => client.updateExtensionDraft({ sessionId: 's1', text: 'hi', revision: 3 }, scope), sends: ['POST', '/sessions/s1/editor-draft', { text: 'hi', revision: 3 }], result: undefined, again: true },
 
   { call: (scope) => client.searchMarketplace({ query: 'a', from: 20, pichamberOnly: true }, scope), sends: ['GET', '/marketplace/search?q=a&from=20&pichamber=1'] },
   { call: (scope) => client.getMarketplaceFeatured(scope), sends: ['GET', '/marketplace/featured'] },
@@ -169,8 +168,8 @@ const rows: Row[] = [
 ];
 
 describe('every call', () => {
-  for (const { call, sends: [method, url, body], once, ...row } of rows) {
-    test(`${method} ${url} sends its input, ${once ? 'never twice' : 'again after a blip'}, and never to another server`, async () => {
+  for (const { call, sends: [method, url, body], again = method === 'GET', ...row } of rows) {
+    test(`${method} ${url} sends its input, ${again ? 'again after a blip' : 'never twice'}, and never to another server`, async () => {
       const reply = 'reply' in row ? row.reply : { ok: true };
       replies = [json(reply)];
       expect((await outcomeOf(call({}))).value).toEqual('result' in row ? row.result : reply);
@@ -181,7 +180,7 @@ describe('every call', () => {
       invalidateResourcesCache();
       // A failure is an error, never an empty answer.
       expect((await outcomeOf(call({}))).error).toMatchObject({ name: 'PiRequestError', code: 'DAEMON_UNAVAILABLE', status: 503 });
-      expect(requests).toHaveLength(once ? 1 : 2);
+      expect(requests).toHaveLength(again ? 2 : 1);
 
       requests = [];
       expect((await outcomeOf(call({ runtimeKey: 'runtime-before' }))).error).toBeInstanceOf(PiRequestError);

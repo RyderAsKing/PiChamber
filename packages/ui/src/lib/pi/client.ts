@@ -128,13 +128,10 @@ interface JsonRequestInit<TBody> {
   signal?: AbortSignal;
   runtimeKey?: string;
   /**
-   * Per-request retry control. When `false`, transient 503/network retries
-   * are disabled and the request is attempted exactly once. Sends
-   * (prompt/steer/followUp) must pass `false`: an accepted send whose reply
-   * was lost cannot be retried across a daemon restart without risking a
-   * duplicate turn. Custom-surface key input must pass `false` too: a
-   * replayed batch would type the same keys twice. All other callers keep
-   * the default transient retry.
+   * Ask once more after a lost connection or a daemon that is restarting.
+   * On for GET. Every other call goes out once, because the server may have
+   * done the work before its answer was lost; the ones that turn this on
+   * only read, or carry a number the daemon drops repeats by.
    */
   retry?: boolean;
   /** Abort after this many ms instead of `DEFAULT_REQUEST_TIMEOUT_MS`. */
@@ -168,8 +165,7 @@ const jsonRequest = async <TBody, TResponse>(
     : '';
   const headers: Record<string, string> = { Accept: 'application/json' };
   if (init.body !== undefined) headers['Content-Type'] = 'application/json';
-  const allowRetry = init.retry !== false;
-  const maxTransientRetries = allowRetry ? MAX_TRANSIENT_RETRIES : 0;
+  const maxTransientRetries = (init.retry ?? init.method === 'GET') ? MAX_TRANSIENT_RETRIES : 0;
 
   let lastError: unknown;
   for (let attempt = 0; attempt <= maxTransientRetries; attempt += 1) {
@@ -830,6 +826,7 @@ export class PiService {
       {
         method: 'POST',
         body: { kind: input.kind, operationId: input.operationId, streamEpoch },
+        retry: true,
         ...(directory ? { query: { directory } } : {}),
         runtimeKey,
       },
@@ -876,7 +873,6 @@ export class PiService {
           body: { ...input, streamEpoch },
           ...(directory ? { query: { directory } } : {}),
           runtimeKey,
-          retry: false,
           timeoutMs: SANDBOX_START_REQUEST_TIMEOUT_MS,
         },
       );
@@ -1448,7 +1444,7 @@ export class PiService {
     assertRuntimeUnchanged(scope);
     return jsonRequest<PiExtensionConfigWrite, PiExtensionConfigResponse>(
       `/api/pi/extensions/config/${encodeURIComponent(id)}`,
-      { method: 'PUT', body: input, retry: false, ...(scope?.runtimeKey ? { runtimeKey: scope.runtimeKey } : {}) },
+      { method: 'PUT', body: input, ...(scope?.runtimeKey ? { runtimeKey: scope.runtimeKey } : {}) },
     );
   }
 
@@ -1466,7 +1462,6 @@ export class PiService {
       `/api/pi/extensions/packages/${encodeURIComponent(id)}`,
       {
         method: 'DELETE',
-        retry: false,
         ...(directory ? { query: { directory } } : {}),
         ...(scope?.runtimeKey ? { runtimeKey: scope.runtimeKey } : {}),
       },
@@ -1485,7 +1480,6 @@ export class PiService {
     return jsonRequest<PiExtensionPackageInstall, PiExtensionPackageInstallResponse>('/api/pi/extensions/packages', {
       method: 'POST',
       body: input,
-      retry: false,
       timeoutMs: PACKAGE_WRITE_TIMEOUT_MS,
       ...(scope?.runtimeKey ? { runtimeKey: scope.runtimeKey } : {}),
     });
@@ -1502,7 +1496,6 @@ export class PiService {
       `/api/pi/extensions/packages/${encodeURIComponent(id)}/update`,
       {
         method: 'POST',
-        retry: false,
         timeoutMs: PACKAGE_WRITE_TIMEOUT_MS,
         ...(directory ? { query: { directory } } : {}),
         ...(scope?.runtimeKey ? { runtimeKey: scope.runtimeKey } : {}),
@@ -1556,7 +1549,7 @@ export class PiService {
   async getExtensionPalette(terminal: PiTerminalColors, scope?: PiClientScope): Promise<PiExtensionPalette> {
     assertRuntimeUnchanged(scope);
     return jsonRequest<{ terminal: PiTerminalColors }, PiExtensionPalette>('/api/pi/extensions/palette', {
-      method: 'POST', body: { terminal }, ...(scope?.runtimeKey ? { runtimeKey: scope.runtimeKey } : {}),
+      method: 'POST', body: { terminal }, retry: true, ...(scope?.runtimeKey ? { runtimeKey: scope.runtimeKey } : {}),
     });
   }
 
@@ -1584,8 +1577,7 @@ export class PiService {
     // to the daemon that runs its project.
     const body = { ...input, ...(scope?.directory ? { directory: scope.directory } : {}) };
     const result = await jsonRequest<typeof body, { ran?: unknown }>('/api/pi/extensions/control', {
-      // A click runs a command once; a lost answer must not run it again.
-      method: 'POST', body, retry: false, ...(scope?.runtimeKey ? { runtimeKey: scope.runtimeKey } : {}),
+      method: 'POST', body, ...(scope?.runtimeKey ? { runtimeKey: scope.runtimeKey } : {}),
     });
     return { ran: result?.ran === true };
   }
@@ -1604,8 +1596,7 @@ export class PiService {
     assertRuntimeUnchanged(scope);
     const body = { ...input, ...(scope?.directory ? { directory: scope.directory } : {}) };
     const result = await jsonRequest<typeof body, { ran?: unknown }>('/api/pi/extensions/command', {
-      // A click runs a command once; a lost answer must not run it again.
-      method: 'POST', body, retry: false, ...(scope?.runtimeKey ? { runtimeKey: scope.runtimeKey } : {}),
+      method: 'POST', body, ...(scope?.runtimeKey ? { runtimeKey: scope.runtimeKey } : {}),
     });
     return { ran: result?.ran === true };
   }
@@ -1640,10 +1631,9 @@ export class PiService {
       {
         method: 'POST',
         body,
-        // Keys are not idempotent: a batch the daemon handled but whose reply
-        // was lost must not be sent again. Failed keys are dropped. `close`
-        // is the Esc button, one Esc per press, so it is a key too.
-        ...(action === 'input' || action === 'close' ? { retry: false } : {}),
+        // A refresh only asks for full frames. Keys (and `close`, which is one
+        // Esc press) must never be typed twice.
+        retry: action === 'refresh',
         ...(scope?.runtimeKey ? { runtimeKey: scope.runtimeKey } : {}),
       },
     );
@@ -1664,6 +1654,8 @@ export class PiService {
           revision: input.revision,
           ...(input.directory ? { directory: input.directory } : {}),
         },
+        // The daemon ignores a revision it already has.
+        retry: true,
         ...(scope?.runtimeKey ? { runtimeKey: scope.runtimeKey } : {}),
       },
     );
