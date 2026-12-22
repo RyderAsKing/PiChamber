@@ -73,14 +73,14 @@ export const MessageList = React.memo(({ ref, sessionId, messages, activity, ret
         return applyBashExecutionOverlay(applyExtensionNoticeOverlay(withCompaction, notices, sessionId), bashExecutions, sessionId);
     }), [bashExecutions, compaction, messages, notices, retry, sessionId]);
 
-    const { projection: { ungroupedMessageIds }, staticTurns, streamingTurn: lastTurn } = useTurnRecords(drawnMessages, { sessionKey: sessionId, revealAll });
+    const { ungroupedMessageIds, earlierTurns, lastTurn } = useTurnRecords(drawnMessages, sessionId, revealAll);
     const ungroupedSource = ungroupedMessageIds.size > 0 ? drawnMessages : NO_MESSAGES;
     const lastTurnId = lastTurn?.turnId;
     const { before, after } = React.useMemo(
         () => streamPerfMeasure('ui.message_list.render_entries_ms', () => buildRenderEntries({
-            earlierTurns: staticTurns, lastTurnId, messages: ungroupedSource, ungroupedMessageIds,
+            earlierTurns, lastTurnId, messages: ungroupedSource, ungroupedMessageIds,
         })),
-        [lastTurnId, staticTurns, ungroupedMessageIds, ungroupedSource],
+        [lastTurnId, earlierTurns, ungroupedMessageIds, ungroupedSource],
     );
 
     const [unfoldedCount, setUnfoldedCount] = React.useState(() => unfoldedTurns.get(sessionId) ?? 0);
@@ -90,13 +90,13 @@ export const MessageList = React.memo(({ ref, sessionId, messages, activity, ret
         const shown = before.filter((entry) => {
             if (entry.kind !== 'turn') return true;
             ordinal += 1;
-            if (!shouldFoldHistoryTurn(ordinal, staticTurns.length, unfoldedCount)) return true;
+            if (!shouldFoldHistoryTurn(ordinal, earlierTurns.length, unfoldedCount)) return true;
             folded.push(entry.turn);
             return false;
         });
         const gate: RenderEntry[] = folded.length > 0 ? [{ kind: 'history-gate', key: 'history-gate', turns: folded }] : [];
         return { history: folded.length > 0 ? [...gate, ...shown] : shown, foldedTurns: folded };
-    }, [before, staticTurns.length, unfoldedCount]);
+    }, [before, earlierTurns.length, unfoldedCount]);
 
     // Older turns arrive folded, so they never fill the page: enough of them
     // waiting behind the gate is what ends the demand.
@@ -156,7 +156,7 @@ export const MessageList = React.memo(({ ref, sessionId, messages, activity, ret
     const scrollToTurn = (turnId: string, behavior: ScrollBehavior = 'auto'): boolean => {
         const ordinal = foldedTurns.findIndex((turn) => turn.turnId === turnId);
         if (ordinal >= 0) {
-            unfold(Math.max(unfoldedCount, revealedCountForTurn(ordinal, staticTurns.length)), () => latestScroll.current(turnId, behavior));
+            unfold(Math.max(unfoldedCount, revealedCountForTurn(ordinal, earlierTurns.length)), () => latestScroll.current(turnId, behavior));
             return true;
         }
         const turn = container?.querySelector(`[data-turn-id="${turnId}"]`);

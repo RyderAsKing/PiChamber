@@ -1,87 +1,28 @@
 import React from 'react';
+import { RecentMap } from '@/lib/recentMap';
+import { streamPerfMeasure } from '@/stores/utils/streamDebug';
 import { projectTurnRecords } from '../lib/turns/projectTurnRecords';
 import type { ChatMessageEntry, TurnProjectionResult, TurnRecord } from '../lib/turns/types';
-import { buildProjectionCacheKey, getCachedProjection, setCachedProjection } from '../lib/turns/turnProjectionCache';
-import { streamPerfMeasure } from '@/stores/utils/streamDebug';
 
-interface UseTurnRecordsOptions {
-    sessionKey?: string;
-    /** Show all agent responses; see projectTurnActivity. */
-    revealAll: boolean;
-}
+/** The turns of sessions seen lately: only a turn that changed is made again. */
+const projections = new RecentMap<TurnProjectionResult>(4);
 
-export interface TurnRecordsResult {
-    projection: TurnProjectionResult;
-    staticTurns: TurnProjectionResult['turns'];
-    streamingTurn: TurnProjectionResult['turns'][number] | undefined;
-}
+export const useTurnRecords = (messages: ChatMessageEntry[], sessionId: string, revealAll: boolean) => {
+    const projection = React.useMemo(() => streamPerfMeasure('ui.turns.projection_ms', () => {
+        const key = `${revealAll}:${sessionId}`;
+        const next = projectTurnRecords(messages, { previousProjection: projections.get(key), revealAll });
+        projections.set(key, next);
+        return next;
+    }), [messages, revealAll, sessionId]);
 
-export const useTurnRecords = (
-    messages: ChatMessageEntry[],
-    options: UseTurnRecordsOptions,
-): TurnRecordsResult => {
-    const previousProjectionRef = React.useRef<TurnProjectionResult | null>(null);
-    const staticTurnsRef = React.useRef<TurnRecord[]>([]);
-    const previousSessionKeyRef = React.useRef<string | undefined>(options.sessionKey);
-    const { sessionKey, revealAll } = options;
-    const previousRevealAllRef = React.useRef(revealAll);
-
-    if (previousSessionKeyRef.current !== sessionKey || previousRevealAllRef.current !== revealAll) {
-        previousSessionKeyRef.current = sessionKey;
-        previousRevealAllRef.current = revealAll;
-        previousProjectionRef.current = null;
-        staticTurnsRef.current = [];
-    }
-
-    const projection = React.useMemo(() => {
-        const cacheKey = buildProjectionCacheKey(sessionKey ?? '', messages, revealAll);
-        const cached = getCachedProjection(cacheKey);
-        if (cached) {
-            previousProjectionRef.current = cached;
-            return cached;
-        }
-
-        return streamPerfMeasure('ui.turns.projection_ms', () => {
-            const nextProjection = projectTurnRecords(messages, {
-                previousProjection: previousProjectionRef.current,
-                revealAll,
-            });
-            previousProjectionRef.current = nextProjection;
-
-            setCachedProjection(cacheKey, nextProjection);
-
-            return nextProjection;
-        });
-    }, [messages, sessionKey, revealAll]);
-
-    const staticTurns = React.useMemo(() => {
-        const nextStatic = projection.turns.length <= 1
-            ? []
-            : projection.turns.slice(0, -1);
-        const previousStatic = staticTurnsRef.current;
-
-        if (previousStatic.length === nextStatic.length) {
-            let isSame = true;
-            for (let index = 0; index < nextStatic.length; index += 1) {
-                if (previousStatic[index] !== nextStatic[index]) {
-                    isSame = false;
-                    break;
-                }
-            }
-            if (isSame) {
-                return previousStatic;
-            }
-        }
-
-        staticTurnsRef.current = nextStatic;
-        return nextStatic;
+    // The same list while only the last turn changes, as it does for each word of a reply.
+    const earlier = React.useRef<TurnRecord[]>([]);
+    const earlierTurns = React.useMemo(() => {
+        const next = projection.turns.slice(0, -1);
+        const isSame = next.length === earlier.current.length && next.every((turn, index) => turn === earlier.current[index]);
+        if (!isSame) earlier.current = next;
+        return earlier.current;
     }, [projection.turns]);
 
-    const streamingTurn = projection.turns.at(-1);
-
-    return {
-        projection,
-        staticTurns,
-        streamingTurn,
-    };
+    return { ungroupedMessageIds: projection.ungroupedMessageIds, earlierTurns, lastTurn: projection.turns.at(-1) };
 };

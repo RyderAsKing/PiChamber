@@ -1,3 +1,5 @@
+import { hashText } from '@/lib/hash';
+
 type MermaidViewBox = {
   x: number;
   y: number;
@@ -100,15 +102,6 @@ const getMermaidSvgContentBox = (source: MermaidSvgBoundsSource): MermaidViewBox
   return { x: 0, y: 0, width, height };
 };
 
-const hashMermaidSignaturePart = (value: string): string => {
-  let hash = 2166136261;
-  for (let i = 0; i < value.length; i += 1) {
-    hash ^= value.charCodeAt(i);
-    hash = Math.imul(hash, 16777619);
-  }
-  return (hash >>> 0).toString(36);
-};
-
 const getMermaidViewerSignature = (source: MermaidViewerSignatureSource): string => {
   const renderMode = source.renderMode || 'unknown';
   const svgMarkup = source.svgMarkup ?? '';
@@ -117,10 +110,7 @@ const getMermaidViewerSignature = (source: MermaidViewerSignatureSource): string
     return bounds.some((part) => part !== '') ? `${renderMode}:bounds:${bounds.join(':')}` : `${renderMode}:no-svg`;
   }
 
-  return [
-    renderMode,
-    hashMermaidSignaturePart(svgMarkup),
-  ].join(':');
+  return `${renderMode}:${hashText(svgMarkup)}`;
 };
 
 const fitMermaidViewBox = (contentBox: MermaidViewBox, viewport: MermaidViewport): MermaidViewBox => {

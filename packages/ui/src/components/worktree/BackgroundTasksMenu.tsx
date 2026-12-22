@@ -19,21 +19,10 @@ import {
 import { useWorktreeCreationStore, type WorktreeCreationEntry } from '@/stores/useWorktreeCreationStore';
 import { useSessionUIStore } from '@/sync/session-ui-store';
 import { HEADER_BUTTON_CLASS } from '@/components/layout/header/headerButton';
+import { hashText } from '@/lib/hash';
 
-/**
- * Concise stable task identifier for screen-reader Restore draft names.
- * Full task keys are long intent JSON or timestamp draft IDs; a 32-bit FNV-1a
- * hash rendered in base36 stays short while distinguishing concurrent rows
- * that share the same source directory and start ref.
- */
-const shortWorktreeTaskId = (key: string): string => {
-  let hash = 0x811c9dc5;
-  for (let index = 0; index < key.length; index += 1) {
-    hash ^= key.charCodeAt(index);
-    hash = Math.imul(hash, 0x01000193);
-  }
-  return (hash >>> 0).toString(36).padStart(7, '0').slice(-6);
-};
+/** A task's key is long JSON or a draft id; screen readers get a short name that still tells rows of the same folder and branch apart. */
+const shortWorktreeTaskId = (key: string): string => hashText(key).padStart(7, '0').slice(-6);
 
 export const BackgroundTasksMenu: React.FC<{ variant?: 'desktop' | 'mobile' }> = ({
   variant = 'desktop',

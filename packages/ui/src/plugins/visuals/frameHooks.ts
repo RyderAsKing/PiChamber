@@ -2,7 +2,8 @@ import React from 'react';
 
 import { useThemeSystem } from '@/contexts/useThemeSystem';
 import { buildVisualDocument, readVisualTheme, type VisualDetails } from './document';
-import { pageHeightKey, rememberPageHeight, rememberedPageHeight } from './frameHeights';
+import { contentKey } from '@/lib/hash';
+import { pageHeights } from './frameHeights';
 
 /** Mount the frame a little before it scrolls into view. */
 const MOUNT_MARGIN = '600px 0px';
@@ -58,12 +59,12 @@ const clamp = (value: number, min: number, max: number) => Math.min(max, Math.ma
  */
 export function usePageHeight({ html, height: asked }: VisualDetails, { min, max }: PageHeightBounds) {
   const [reported, setReported] = React.useState<number | null>(null);
-  const key = React.useMemo(() => pageHeightKey(html), [html]);
+  const key = React.useMemo(() => contentKey(html), [html]);
   const onHeight = (next: number) => {
     const height = clamp(next, min, max);
-    rememberPageHeight(key, height);
+    pageHeights.set(key, height);
     setReported(height);
   };
-  const waiting = rememberedPageHeight(key) ?? (asked === undefined ? PLACEHOLDER_HEIGHT : clamp(asked, 120, 2000));
+  const waiting = pageHeights.get(key) ?? (asked === undefined ? PLACEHOLDER_HEIGHT : clamp(asked, 120, 2000));
   return { height: reported ?? waiting, fitted: reported !== null, onHeight };
 }

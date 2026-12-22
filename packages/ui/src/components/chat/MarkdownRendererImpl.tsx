@@ -21,7 +21,7 @@ import {
 import { createMermaidViewerRegistry, shouldRefreshMermaidViewers } from './markdown/mermaidViewer';
 import { streamPerfCount, streamPerfObserve } from '@/stores/utils/streamDebug';
 import { useMarkdownLinks } from './markdown/markdownLinks';
-import { cachedMermaidRender, mermaidColorsFromTheme, useMermaidPreview } from './markdown/mermaidInteractions';
+import { mermaidRenders, mermaidColorsFromTheme, useMermaidPreview } from './markdown/mermaidInteractions';
 
 const useCurrentMermaidTheme = () => {
   const themeSystem = useOptionalThemeSystem();
@@ -78,7 +78,7 @@ const useDecorateContext = (
   const colors = mermaidColorsFromTheme(currentTheme);
   const themeId = currentTheme.metadata?.id ?? 'theme';
   const renderMermaid = (source: string): MermaidRender =>
-    cachedMermaidRender(`${themeId}:svg:${source}`, () => {
+    mermaidRenders.getOrMake(`${themeId}:svg:${source}`, () => {
       try {
         return { svg: renderMermaidSVG(source, colors) };
       } catch {

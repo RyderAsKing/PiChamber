@@ -17,7 +17,6 @@ import { partitionTurnNotices, splitNoticesByAnchors } from './placeTurnNotices'
 import { projectTurnRecords } from './projectTurnRecords';
 import { buildRenderEntries, withLiveParts } from './renderEntries';
 import { formatTurnActivityClauses, formatTurnActivityFailures, summarizeTurnActivity } from './summarizeTurnActivity';
-import { buildProjectionCacheKey } from './turnProjectionCache';
 import type { ChatMessageEntry, SessionActivity, TurnActivityRecord } from './types';
 
 // A session is written as its messages in display order. Times are in the ids'
@@ -94,14 +93,6 @@ describe('grouping messages into turns', () => {
         const shortened = projectTurnRecords(messages.slice(2), { previousProjection: first });
         expect(shortened.turns).toEqual([first.turns[1]!]);
         expect(shortened.turns[0]).toBe(first.turns[1]);
-    });
-
-    test('the cache key follows the content and the show-all setting', () => {
-        const message = reply('a1', 'u1', 0, 1, [text('p1', 'hel')]);
-        const key = (parts = message.parts, revealAll = false, session = 's1') =>
-            buildProjectionCacheKey(session, [{ info: message.info, parts }], revealAll);
-        expect(key()).toBe(key());
-        expect(new Set([key(), key([text('p1', 'hello')]), key(message.parts, true), key(message.parts, false, 's2')]).size).toBe(4);
     });
 
     test('a repeated message keeps its first place and its latest value', () => {

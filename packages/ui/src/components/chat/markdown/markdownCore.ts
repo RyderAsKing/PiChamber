@@ -9,6 +9,8 @@ import {
   streamParserFor,
   type MarkdownBlock,
 } from './markdownStreamBlocks';
+import { hashText } from '@/lib/hash';
+import { RecentMap } from '@/lib/recentMap';
 
 const escapeAttr = (value: string): string =>
   value.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
@@ -306,30 +308,8 @@ const sanitize = (html: string): string => {
 };
 
 
-// ---------------------------------------------------------------------------
-// Per-block HTML cache (LRU, mirrors the shared checksum cache)
-// ---------------------------------------------------------------------------
-
-const CACHE_MAX = 240;
-const htmlCache = new Map<string, { hash: string; html: string }>();
-
-// FNV-1a 32-bit hash of the block content.
-const hash = (value: string): string => {
-  let h = 0x811c9dc5;
-  for (let i = 0; i < value.length; i += 1) {
-    h ^= value.charCodeAt(i);
-    h = Math.imul(h, 0x01000193);
-  }
-  return (h >>> 0).toString(36);
-};
-
-const touch = (key: string, entry: { hash: string; html: string }): void => {
-  htmlCache.delete(key);
-  htmlCache.set(key, entry);
-  if (htmlCache.size <= CACHE_MAX) return;
-  const oldest = htmlCache.keys().next().value;
-  if (oldest) htmlCache.delete(oldest);
-};
+/** The HTML of blocks drawn lately, by their place in the text. */
+const blockHtml = new RecentMap<{ hash: string; html: string }>(240);
 
 const parseBlock = async (block: MarkdownBlock): Promise<string> => {
   const parser = block.highlight ? settledParser : streamParser;
@@ -404,16 +384,15 @@ export const renderMarkdownBlocks = async (
       if (block.mode === 'live') {
         return { id: `live:${index}`, html: '', mode: 'live' as const, raw: block.raw };
       }
-      const contentHash = hash(block.raw);
+      const contentHash = hashText(block.raw);
       const id = `${contentHash}:${block.mode}:${block.highlight ? 1 : 0}`;
       const key = `${cacheKey}:${index}:${block.mode}`;
-      const cached = htmlCache.get(key);
+      const cached = blockHtml.get(key);
       if (cached && cached.hash === contentHash) {
-        touch(key, cached);
         return { id, html: cached.html, mode: block.mode, raw: block.raw };
       }
       const html = await parseBlock(block);
-      touch(key, { hash: contentHash, html });
+      blockHtml.set(key, { hash: contentHash, html });
       return { id, html, mode: block.mode, raw: block.raw };
     }),
   );

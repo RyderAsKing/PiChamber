@@ -1,5 +1,6 @@
 import { marked, type Tokens } from 'marked';
 import remend from 'remend';
+import { RecentMap } from '@/lib/recentMap';
 
 export type MarkdownBlock = {
   raw: string;
@@ -144,28 +145,13 @@ export class IncrementalMarkdownStream {
   }
 }
 
-const STREAM_PARSER_CACHE_MAX = 32;
-const streamParserCache = new Map<string, IncrementalMarkdownStream>();
+const streamParsers = new RecentMap<IncrementalMarkdownStream>(32);
 
-export const streamParserFor = (cacheKey: string): IncrementalMarkdownStream => {
-  const existing = streamParserCache.get(cacheKey);
-  if (existing) {
-    streamParserCache.delete(cacheKey);
-    streamParserCache.set(cacheKey, existing);
-    return existing;
-  }
-  const parser = new IncrementalMarkdownStream();
-  streamParserCache.set(cacheKey, parser);
-  while (streamParserCache.size > STREAM_PARSER_CACHE_MAX) {
-    const oldest = streamParserCache.keys().next().value;
-    if (typeof oldest !== 'string') break;
-    streamParserCache.delete(oldest);
-  }
-  return parser;
-};
+export const streamParserFor = (cacheKey: string): IncrementalMarkdownStream =>
+  streamParsers.getOrMake(cacheKey, () => new IncrementalMarkdownStream());
 
 export const releaseStreamParser = (cacheKey: string): void => {
-  streamParserCache.delete(cacheKey);
+  streamParsers.delete(cacheKey);
 };
 
 /** True when only the live tail raw changed; frozen leading blocks are identical. */

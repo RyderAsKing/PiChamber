@@ -1,5 +1,6 @@
 import { runtimeFetch } from './runtime-fetch';
 import { getRuntimeKey } from './runtime-switch';
+import { RecentMap } from '@/lib/recentMap';
 
 export interface ProjectFileSearchHit {
   name: string;
@@ -50,8 +51,7 @@ export const getFilesystemHome = async ({ fresh = false } = {}): Promise<string 
   (await (fresh ? readHome() : getFilesystemHomeState())).home;
 
 const SEARCH_KEPT_MS = 30_000;
-const SEARCHES_KEPT = 40;
-const searches = new Map<string, { at: number; hits: Promise<ProjectFileSearchHit[]> }>();
+const searches = new RecentMap<{ at: number; hits: Promise<ProjectFileSearchHit[]> }>(40);
 
 /** The files or folders of a folder that match, remembered for half a minute. */
 export const searchFiles = (text: string, options: {
@@ -71,9 +71,7 @@ export const searchFiles = (text: string, options: {
     const { files } = await response.json() as { files?: ProjectFileSearchHit[] };
     return Array.isArray(files) ? files : [];
   });
-  searches.delete(key);
   searches.set(key, { at: Date.now(), hits });
-  if (searches.size > SEARCHES_KEPT) searches.delete(searches.keys().next().value!);
   hits.catch(() => { if (searches.get(key)?.hits === hits) searches.delete(key); });
   return hits;
 };

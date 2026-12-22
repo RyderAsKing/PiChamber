@@ -2,19 +2,13 @@ import React from 'react';
 import { toast } from '@/components/ui';
 import type { GitRemote } from '@/lib/api/types';
 import { errorMessage } from '@/lib/errorMessage';
+import { RecentMap } from '@/lib/recentMap';
 import type { GitRepository } from './useGitRepository';
 
 export type SyncAction = 'fetch' | 'sync' | null;
 
 /** Unfinished commit messages by folder, the last written last. */
-const messages = new Map<string, string>();
-const MESSAGES_KEPT = 20;
-
-const keepMessage = (directory: string, message: string) => {
-  messages.delete(directory);
-  if (message) messages.set(directory, message);
-  if (messages.size > MESSAGES_KEPT) messages.delete(messages.keys().next().value!);
-};
+const messages = new RecentMap<string>(20);
 
 /** Takes in what the remote has and sends what it lacks. */
 const syncWith = async ({ git, directory, status }: GitRepository, remote: string) => {
@@ -40,7 +34,8 @@ export function useGitActions(repository: GitRepository, onCommitSynced?: () => 
   const [commitMessage, showCommitMessage] = React.useState(() => messages.get(directory) ?? '');
 
   const setCommitMessage = (message: string) => {
-    keepMessage(directory, message);
+    if (message) messages.set(directory, message);
+    else messages.delete(directory);
     showCommitMessage(message);
   };
 

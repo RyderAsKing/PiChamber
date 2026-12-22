@@ -6,40 +6,23 @@ import {
   type FileDiffMetadata,
 } from '@pierre/diffs';
 
-const PATCH_DIFF_CACHE_LIMIT = 64;
+import { RecentMap } from '@/lib/recentMap';
+
 const DEFAULT_PATCH_CONTEXT_LINES = 3;
-const patchFileDiffCache = new Map<string, FileDiffMetadata>();
+const fileDiffs = new RecentMap<FileDiffMetadata>(64);
 
 export const fileDiffFromPatch = (
   file: string,
   patch: string,
   contextLines = DEFAULT_PATCH_CONTEXT_LINES
-): FileDiffMetadata => {
-  const key = `${file}\0${contextLines}\0${patch}`;
-  const cached = patchFileDiffCache.get(key);
-  if (cached) {
-    patchFileDiffCache.delete(key);
-    patchFileDiffCache.set(key, cached);
-    return cached;
-  }
-
-  const completeContents = completePatchContents(patch);
-  const value = completeContents
-    ? (processFile(trimPatchContext(patch, contextLines), {
-      oldFile: { name: file, contents: completeContents.before },
-      newFile: { name: file, contents: completeContents.after },
-    }) ?? emptyFileDiff(file))
-    : (parsePatchFiles(withPatchHeader(file, patch))[0]?.files[0] ?? emptyFileDiff(file));
-  patchFileDiffCache.set(key, value);
-
-  while (patchFileDiffCache.size > PATCH_DIFF_CACHE_LIMIT) {
-    const firstKey = patchFileDiffCache.keys().next().value;
-    if (!firstKey) break;
-    patchFileDiffCache.delete(firstKey);
-  }
-
-  return value;
-};
+): FileDiffMetadata => fileDiffs.getOrMake(`${file}\0${contextLines}\0${patch}`, () => {
+  const complete = completePatchContents(patch);
+  if (!complete) return parsePatchFiles(withPatchHeader(file, patch))[0]?.files[0] ?? emptyFileDiff(file);
+  return processFile(trimPatchContext(patch, contextLines), {
+    oldFile: { name: file, contents: complete.before },
+    newFile: { name: file, contents: complete.after },
+  }) ?? emptyFileDiff(file);
+});
 
 const withPatchHeader = (file: string, patch: string): string => {
   if (!patch.trim()) {

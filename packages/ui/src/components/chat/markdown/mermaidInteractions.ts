@@ -3,6 +3,7 @@ import type { Theme } from '@/types/theme';
 import { useOpenChatPreview } from '../chatPreviewContext';
 import type { MermaidRender } from './decorate';
 import { MERMAID_BLOCK_SELECTOR } from './mermaidViewer';
+import { RecentMap } from '@/lib/recentMap';
 
 /** In a chat, a click on a diagram opens it large. */
 export const useMermaidPreview = (containerRef: React.RefObject<HTMLDivElement | null>) => {
@@ -30,30 +31,8 @@ export const useMermaidPreview = (containerRef: React.RefObject<HTMLDivElement |
   }, [containerRef, openPreview]);
 };
 
-// Mermaid layout is expensive; `decorate` would otherwise re-render every
-// diagram on every streaming morph. Memoize by theme+mode+source so a
-// stable diagram is laid out once and served from cache thereafter.
-const MERMAID_RENDER_CACHE = new Map<string, MermaidRender>();
-const MERMAID_RENDER_CACHE_MAX = 100;
-
-export const cachedMermaidRender = (
-  key: string,
-  compute: () => MermaidRender
-): MermaidRender => {
-  const existing = MERMAID_RENDER_CACHE.get(key);
-  if (existing) {
-    MERMAID_RENDER_CACHE.delete(key);
-    MERMAID_RENDER_CACHE.set(key, existing);
-    return existing;
-  }
-  const value = compute();
-  MERMAID_RENDER_CACHE.set(key, value);
-  if (MERMAID_RENDER_CACHE.size > MERMAID_RENDER_CACHE_MAX) {
-    const oldest = MERMAID_RENDER_CACHE.keys().next().value;
-    if (oldest) MERMAID_RENDER_CACHE.delete(oldest);
-  }
-  return value;
-};
+/** Diagrams drawn lately, by theme, mode, and source: layout is slow, and a reply being written asks for each one again and again. */
+export const mermaidRenders = new RecentMap<MermaidRender>(100);
 
 export const mermaidColorsFromTheme = (theme: Theme) => ({
   bg: theme.colors.surface.elevated,

@@ -13,6 +13,7 @@ import {
 
 import { useWorkerPool } from '@/contexts/DiffWorkerProvider';
 import { useOptionalThemeSystem } from '@/contexts/useThemeSystem';
+import { contentKey } from '@/lib/hash';
 import { ensurePierreThemeRegistered, getResolvedShikiTheme } from '@/lib/shiki/appThemeRegistry';
 import { getDefaultTheme } from '@/lib/theme/themes';
 import { PIERRE_STICKY_SCROLLBAR_HIDE_CSS } from './pierreScrollSync';
@@ -180,13 +181,6 @@ const DIFF_CSS = `
   }
   ${PIERRE_STICKY_SCROLLBAR_HIDE_CSS}
 `;
-
-/** Names a file's contents for Pierre's caches of parsed and highlighted text. */
-const contentKey = (contents: string): string => {
-  let hash = 0x811c9dc5;
-  for (let i = 0; i < contents.length; i += 1) hash = Math.imul(hash ^ contents.charCodeAt(i), 0x01000193);
-  return `${contents.length}:${(hash >>> 0).toString(16)}`;
-};
 
 const scrollParentOf = (node: HTMLElement): HTMLElement | null => {
   for (let parent = node.parentElement; parent; parent = parent.parentElement) {
