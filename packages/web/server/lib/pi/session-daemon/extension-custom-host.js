@@ -17,15 +17,13 @@
 // clients' sizes are kept but ignored, so idle screens never make the layout
 // flap between sizes.
 
-import { createRequire } from 'node:module';
-import { dirname, join } from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
 import { randomUUID } from 'node:crypto';
 
 import {
   MAX_CUSTOM_FRAME_LINES as MAX_FRAME_LINES,
   MAX_CUSTOM_LINE_CHARS as MAX_LINE_CHARS,
 } from '../extension-protocol.js';
+import { importPiDistModule, importPiTuiModule } from './pi-dist-module.js';
 
 const MAX_SURFACES_PER_SESSION = 16;
 const MAX_TITLE_CHARS = 128;
@@ -49,15 +47,12 @@ export const normalizeCustomViewport = (value) => {
 
 // Pi's TUI classes are not all exported from the package index: the overlay
 // layout lives on `TuiBase` and the app keybindings in the SDK's
-// `core/keybindings.js`. Both are loaded from the installed SDK so they are
-// the same module instances the SDK and extensions use.
+// `core/keybindings.js`.
 const loadPiTui = async (agentDir) => {
-  const sdkDist = dirname(fileURLToPath(import.meta.resolve('@earendil-works/pi-coding-agent')));
-  const tuiEntry = createRequire(join(dirname(sdkDist), 'package.json')).resolve('@earendil-works/pi-tui');
   const [index, tui, { KeybindingsManager }] = await Promise.all([
-    import(pathToFileURL(tuiEntry).href),
-    import(pathToFileURL(join(dirname(tuiEntry), 'tui.js')).href),
-    import(pathToFileURL(join(sdkDist, 'core', 'keybindings.js')).href),
+    importPiTuiModule(),
+    importPiTuiModule('tui.js'),
+    importPiDistModule('core', 'keybindings.js'),
   ]);
   const keybindings = agentDir ? KeybindingsManager.create(agentDir) : new KeybindingsManager();
   // pi-tui components (SelectList, Input, Editor) read the process-wide

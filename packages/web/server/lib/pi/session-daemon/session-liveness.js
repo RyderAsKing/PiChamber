@@ -2,7 +2,7 @@
 // it has background work that will come back to the session.
 //
 // The daemon disposes a runtime that has been idle for five minutes
-// (`scheduleIdleDisposal` in session-daemon.js), and it judges "idle" by what
+// (session-idle.js), and it judges "idle" by what
 // the session itself is doing: a turn, a compaction, a shell command, an open
 // dialog. A subagent run that an extension started in the background, and
 // that will wake the session with its result, is none of those. Disposing the

@@ -13,7 +13,7 @@ export const writeFrame = (socket, frame) => {
 };
 
 /**
- * `isDraft(sessionId)` marks a new-session draft's events (session-drafts.js),
+ * `isDraft(sessionId)` marks a new-session draft's events (session-residency.js),
  * `defaultSessionId()` and `defaultDirectory()` fill in what an event does not
  * name, and `attachFrames(socket, sessionId, { replayed, resync })` writes what
  * a client that attaches needs besides a replay.

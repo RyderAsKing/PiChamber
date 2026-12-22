@@ -1,8 +1,5 @@
-import { createRequire } from 'node:module';
-import { dirname, join } from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
-
 import { THEME_BG_COLORS, THEME_COLORS } from './extension-theme.js';
+import { importPiDistModule, importPiTuiModule } from './pi-dist-module.js';
 
 /**
  * Pi's colours for extension surfaces: the colours Pi would draw with in a
@@ -24,19 +21,14 @@ import { THEME_BG_COLORS, THEME_COLORS } from './extension-theme.js';
  * throws and surfaces keep PiChamber's own colours.
  */
 
-const PI_PACKAGE = '@earendil-works/pi-coding-agent';
 const TOKENS = new Set([...THEME_COLORS, ...THEME_BG_COLORS]);
 const HEX = /^#[0-9a-f]{6}$/i;
 
 const loadPiThemeModules = async () => {
-  const entry = fileURLToPath(import.meta.resolve(PI_PACKAGE));
-  const themeDir = join(dirname(entry), 'modes', 'interactive', 'theme');
-  // pi-tui is Pi's dependency, not ours: resolve it from Pi's package.
-  const tuiEntry = createRequire(join(dirname(dirname(entry)), 'package.json')).resolve('@earendil-works/pi-tui');
   const [theme, system, tui] = await Promise.all([
-    import(pathToFileURL(join(themeDir, 'theme.js')).href),
-    import(pathToFileURL(join(themeDir, 'system-theme.js')).href),
-    import(pathToFileURL(tuiEntry).href),
+    importPiDistModule('modes', 'interactive', 'theme', 'theme.js'),
+    importPiDistModule('modes', 'interactive', 'theme', 'system-theme.js'),
+    importPiTuiModule(),
   ]);
   return { theme, system, toHex: (value) => tui.colorToHex(tui.parseColor(value)) };
 };

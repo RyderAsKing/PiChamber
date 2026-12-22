@@ -1,4 +1,4 @@
-import { readFile, chmod, rename, rm, writeFile } from 'node:fs/promises';
+import { readFile, rename, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import { dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -6,32 +6,30 @@ import { fileURLToPath } from 'node:url';
 import { createSessionDaemon } from './session-daemon.js';
 import { createSandboxedFoldersReader } from '../sandbox/sandboxed-folders.js';
 import { ensureOpenUrlBrowser, watchOpenUrlBrowser } from '../../open-url/browser-env.js';
+import { SESSION_DAEMON_PROTOCOL_VERSION } from './ipc-protocol.js';
 import { sessionEngineFactories } from './engines/index.js';
 import { readProcessStart } from '../../server/process-identity.js';
 
 const DAEMON_ENTRYPOINT = fileURLToPath(import.meta.url);
 
 const argument = (name) => {
-  const index = process.argv.indexOf(name);
+  const index = process.argv.indexOf(`--${name}`);
   return index === -1 ? undefined : process.argv[index + 1];
 };
 
-const endpoint = argument('--endpoint');
-const credentialFile = argument('--credential-file');
-const stateFile = argument('--state-file');
-const cwd = argument('--cwd');
-const agentDir = argument('--agent-dir');
-const leaseAgentDir = argument('--lease-agent-dir');
-const leaseScope = argument('--lease-scope');
-const profileKey = argument('--profile-key');
-const serverInstanceId = argument('--server-instance-id');
-const serverPid = Number(argument('--server-pid'));
-const daemonId = argument('--daemon-id');
-const daemonRuntime = argument('--runtime');
-const buildId = argument('--build-id');
-const openUrlSocket = argument('--open-url-socket');
-const sandboxedFoldersFile = argument('--sandboxed-folders-file');
-const readOnlyAuth = process.argv.includes('--read-only-auth');
+const endpoint = argument('endpoint');
+const credentialFile = argument('credential-file');
+const stateFile = argument('state-file');
+const cwd = argument('cwd');
+const agentDir = argument('agent-dir');
+const profileKey = argument('profile-key');
+const serverInstanceId = argument('server-instance-id');
+const serverPid = Number(argument('server-pid'));
+const daemonId = argument('daemon-id');
+const daemonRuntime = argument('runtime');
+const buildId = argument('build-id');
+const openUrlSocket = argument('open-url-socket');
+const sandboxedFoldersFile = argument('sandboxed-folders-file');
 const startedAt = new Date().toISOString();
 // Which process this is, beside its pid: the state file outlives the daemon
 // (it sits in the data folder, a volume in a container), and a later
@@ -44,61 +42,28 @@ const pidStart = (await readProcessStart(process.pid))?.id;
 // the daemon uses for everything else.
 if (agentDir) process.env.PI_CODING_AGENT_DIR = agentDir;
 
-const exitWithFailure = (code) => {
-  // Do not log configuration paths, credentials, or session data from this
-  // private process. The parent maps startup failure to a stable error code.
-  process.exitCode = code;
-};
-
-const chmodIfPossible = async (filePath, mode) => {
-  try {
-    await chmod(filePath, mode);
-  } catch {
-    // Windows and some filesystems reject POSIX mode bits; the sidecar must
-    // still become the ready/failure record.
-  }
-};
-
 const writeState = async (state) => {
   const temporaryPath = `${stateFile}.${process.pid}.tmp`;
-  await writeFile(temporaryPath, JSON.stringify(state), { mode: 0o600 });
-  await chmodIfPossible(temporaryPath, 0o600);
+  // The mode only counts for a new file, and one left by a dead daemon with
+  // this pid may be there.
+  await rm(temporaryPath, { force: true });
+  await writeFile(temporaryPath, JSON.stringify({
+    protocolVersion: SESSION_DAEMON_PROTOCOL_VERSION,
+    pid: process.pid,
+    ...(pidStart ? { pidStart } : {}),
+    endpoint,
+    profileKey,
+    serverInstanceId,
+    serverPid,
+    daemonId,
+    runtime: daemonRuntime,
+    buildId,
+    ...state,
+  }), { mode: 0o600 });
   await rename(temporaryPath, stateFile);
-  await chmodIfPossible(stateFile, 0o600);
 };
 
-const writeReadyState = ({
-  ownerServerInstanceId = serverInstanceId,
-  ownerServerPid = serverPid,
-} = {}) => writeState({
-  protocolVersion: 1,
-  pid: process.pid,
-  ...(pidStart ? { pidStart } : {}),
-  endpoint,
-  entrypoint: DAEMON_ENTRYPOINT,
-  startedAt,
-  profileKey,
-  serverInstanceId: ownerServerInstanceId,
-  serverPid: ownerServerPid,
-  daemonId,
-  runtime: daemonRuntime || 'web',
-  buildId: buildId || 'unknown',
-});
-
-const writeFailureState = (code) => writeState({
-  protocolVersion: 1,
-  pid: process.pid,
-  ...(pidStart ? { pidStart } : {}),
-  endpoint,
-  state: 'failed',
-  error: { code },
-  profileKey,
-  serverInstanceId,
-  serverPid,
-  daemonId,
-  runtime: daemonRuntime || 'web',
-  buildId: buildId || 'unknown',
-});
+const writeReadyState = (owner) => writeState({ entrypoint: DAEMON_ENTRYPOINT, startedAt, ...owner });
 
 const removeOwnState = async () => {
   try {
@@ -110,8 +75,8 @@ const removeOwnState = async () => {
 };
 
 if (!endpoint || !credentialFile || !stateFile || !cwd || !profileKey || !serverInstanceId
-  || !Number.isInteger(serverPid) || serverPid <= 0 || !daemonId) {
-  exitWithFailure(64);
+  || !Number.isInteger(serverPid) || serverPid <= 0 || !daemonId || !daemonRuntime || !buildId) {
+  process.exitCode = 64;
 } else {
   let daemon;
   let stopping = false;
@@ -139,25 +104,22 @@ if (!endpoint || !credentialFile || !stateFile || !cwd || !profileKey || !server
       endpoint,
       credential,
       cwd,
-      ...(agentDir ? { agentDir } : {}),
-      ...(leaseAgentDir ? { leaseAgentDir } : {}),
-      ...(leaseScope ? { leaseScope } : {}),
-      ...(readOnlyAuth ? { readOnlyAuth } : {}),
+      agentDir,
+      leaseAgentDir: argument('lease-agent-dir'),
+      leaseScope: argument('lease-scope'),
+      readOnlyAuth: process.argv.includes('--read-only-auth'),
       engines: sessionEngineFactories,
       profileKey,
       serverInstanceId,
       serverPid,
       daemonId,
-      daemonRuntime: daemonRuntime || 'web',
-      buildId: buildId || 'unknown',
+      daemonRuntime,
+      buildId,
       healthMetadata: { daemonPid: process.pid },
       // Only the main daemon is started with the list of folders that
       // sandbox daemons own; it never starts a runtime in one.
-      ...(sandboxedFoldersFile ? { isSandboxedDirectory: createSandboxedFoldersReader({ file: sandboxedFoldersFile }) } : {}),
-      onOwnershipClaim: ({ serverInstanceId: nextServerInstanceId, serverPid: nextServerPid }) => writeReadyState({
-        ownerServerInstanceId: nextServerInstanceId,
-        ownerServerPid: nextServerPid,
-      }),
+      isSandboxedDirectory: sandboxedFoldersFile && createSandboxedFoldersReader({ file: sandboxedFoldersFile }),
+      onOwnershipClaim: writeReadyState,
       onShutdown: () => {
         void stop().finally(() => process.exit(0));
       },
@@ -165,21 +127,15 @@ if (!endpoint || !credentialFile || !stateFile || !cwd || !profileKey || !server
     await daemon.start();
     await writeReadyState();
   } catch (error) {
-    try {
-      await daemon?.stop();
-    } catch {
-      // Process exit closes the local listener if startup cleanup also failed.
-    }
+    // Nothing is logged: errors here can name configuration paths. The parent
+    // maps a failed start to a stable error code.
+    await daemon?.stop().catch(() => {});
     if (error?.code === 'MALFORMED_SESSION_JSONL' || error?.code === 'SESSION_JSONL_UNREADABLE') {
-      try {
-        await writeFailureState(error.code);
-      } catch {
-        // The supervisor will report the generic startup failure when the sidecar cannot be written.
-      }
+      await writeState({ state: 'failed', error: { code: error.code } }).catch(() => {});
     } else {
       await removeOwnState();
     }
-    exitWithFailure(1);
+    process.exitCode = 1;
   }
 
   for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) {
