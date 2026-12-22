@@ -1089,7 +1089,14 @@ export const createPiSessionDaemonSupervisor = ({
     });
   };
 
-  return { paths, start, health, request: requestDaemon, subscribe, stop };
+  /** Read-only liveness check: never starts a daemon or mutates state. */
+  const isRunning = async () => {
+    const state = await readState();
+    if (!state || state.endpoint !== paths.endpoint || state.profileKey !== paths.profileKey) return false;
+    return Boolean(await isStateDaemonRunning(state));
+  };
+
+  return { paths, start, health, isRunning, request: requestDaemon, subscribe, stop };
 };
 
 /**

@@ -4,10 +4,21 @@ import { getRuntimeKey } from '@/lib/runtime-switch';
 export interface SttModelStatus {
   id: string;
   description: string;
+  // Servers released before the model cards send none of these four, nor
+  // `outdated` or `updating`.
+  /** Logo id in `assets/provider-logos`, e.g. `nvidia`. */
+  vendor?: string;
+  vendorName?: string;
+  name?: string;
+  language?: string;
   sizeBytes: number;
   installed: boolean;
+  /** Installed from an earlier release; it keeps working, and Update replaces it with the current one. */
+  outdated?: boolean;
   corrupt: boolean;
   downloading: boolean;
+  /** The download replaces an installed earlier release, which keeps working meanwhile. */
+  updating?: boolean;
   downloadProgress: number | null;
   downloadError: string | null;
 }

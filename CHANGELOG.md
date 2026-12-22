@@ -6,6 +6,8 @@ Release notes from before 0.1.0 are in [docs/legacy-changelog.md](docs/legacy-ch
 
 ## [Unreleased]
 
+- **A settings change waits for background subagent runs.** A session whose extension reported background work through the session liveness registry was still reloaded or recreated after a settings, extension, or resource change, which ran `session_shutdown` and stopped the run. Resource reloads and runtime recreation now wait while that work is active and apply at the next lifecycle edge, as idle unloading already did.
+
 ## [1.1.3] - 2026-12-11
 
 An option to show every agent response of a turn, background subagent runs that outlive idle unloading, llama.cpp models, and Pi 1.9.0, plus Pi packages in Docker, sessions that open after a container restart, and a focused composer in new sessions. Includes everything from 1.1.3-rc.1 and 1.1.3-rc.2.

@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 
-import { createPluginDaemonSync } from './daemon-sync.js';
+import { combineDaemonReadyHooks, createPluginDaemonSync } from './daemon-sync.js';
 
 const deferred = () => {
   let resolve;
@@ -104,5 +104,23 @@ describe('plugin daemon sync', () => {
     await Promise.all([first, second]);
     // The first push already carried the newer value; nothing older lands last.
     expect(pushed.at(-1)).toBe(1);
+  });
+
+  it('pushes with its own command when given one', async () => {
+    const sync = createPluginDaemonSync({ command: 'titles.configure', label: 'titles', buildConfig: async () => ({ autoGenerateTitles: true, model: null }) });
+    const request = vi.fn(async () => ({}));
+    await sync.onDaemonReady({ health: { streamEpoch: 'a' }, request });
+    expect(request).toHaveBeenCalledWith('titles.configure', { autoGenerateTitles: true, model: null });
+  });
+
+  it('runs every combined hook, even after one throws', async () => {
+    const calls = [];
+    const hook = combineDaemonReadyHooks(
+      async () => { calls.push('first'); throw new Error('boom'); },
+      undefined,
+      async (context) => { calls.push(context.health.streamEpoch); },
+    );
+    await expect(hook({ health: { streamEpoch: 'a' } })).resolves.toBeUndefined();
+    expect(calls).toEqual(['first', 'a']);
   });
 });
