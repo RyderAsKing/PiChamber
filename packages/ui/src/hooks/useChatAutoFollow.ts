@@ -9,10 +9,11 @@ const OWN_SCROLL_MS = 1500;
 const OWN_SCROLL_PX = 2;
 /** A row that opens changes size on every frame for about this long. */
 const ANIMATION_MS = 350;
-/** New rows grow while they are drawn: the end is held until they have been still for this long, */
-const STILL_MS = 600;
-/** and never longer than this. */
-const HOLD_MAX_MS = 8000;
+/**
+ * New rows grow while they are drawn, on a busy machine seconds later: the end
+ * is held for this long, or until the reader does something in the chat.
+ */
+const HOLD_MS = 8000;
 const FINGER_SLIP_PX = 2;
 const RELEASE_KEYS = ['ArrowUp', 'PageUp', 'Home'];
 
@@ -40,7 +41,7 @@ const createChatFollow = (show: React.Dispatch<React.SetStateAction<View>>) => {
   let settledAt = 0;
   let animatedUntil = 0;
   let ownScroll = { top: 0, until: 0 };
-  let hold: { height: number; until: number; atMost: number } | null = null;
+  let heldUntil = 0;
   let lastTop = 0;
   let lastWidth = 0;
 
@@ -58,13 +59,13 @@ const createChatFollow = (show: React.Dispatch<React.SetStateAction<View>>) => {
     ownScroll = { top: Math.max(0, chat.scrollHeight - chat.clientHeight), until: Date.now() + OWN_SCROLL_MS };
     chat.scrollTop = chat.scrollHeight + 4096;
   };
-  const isHeld = () => hold !== null && Date.now() < Math.min(hold.until, hold.atMost);
+  const isHeld = () => Date.now() < heldUntil;
   const holdEnd = () => {
     goToEnd();
-    if (chat) hold = { height: chat.scrollHeight, until: Date.now() + STILL_MS, atMost: Date.now() + HOLD_MAX_MS };
+    heldUntil = Date.now() + HOLD_MS;
   };
   const keepUp = () => {
-    if (isFollowing && (isWorking || Date.now() < settledAt)) goToEnd();
+    if (isFollowing && (isWorking || isHeld() || Date.now() < settledAt)) goToEnd();
   };
 
   const follow = () => {
@@ -73,7 +74,7 @@ const createChatFollow = (show: React.Dispatch<React.SetStateAction<View>>) => {
     update();
   };
   const release = () => {
-    hold = null;
+    heldUntil = 0;
     if (!chat || !isFollowing) return;
     isFollowing = !canScroll(chat);
     update();
@@ -97,18 +98,14 @@ const createChatFollow = (show: React.Dispatch<React.SetStateAction<View>>) => {
   };
   const onResize = () => {
     if (!chat || isKeyboardMoving) return update();
-    const { clientWidth, scrollHeight } = chat;
+    const { clientWidth } = chat;
     // From or to zero the chat was hidden, not resized.
     const isRewrapped = lastWidth > 0 && clientWidth > 0 && clientWidth !== lastWidth;
     lastWidth = clientWidth;
     if (!canScroll(chat)) isFollowing = true;
     // A side panel or a rotation wraps every row anew over the next frames.
     else if (isFollowing && isRewrapped) holdEnd();
-    else if (hold && isHeld()) {
-      if (scrollHeight > hold.height + 1) hold.until = Date.now() + STILL_MS;
-      hold.height = scrollHeight;
-      goToEnd();
-    } else keepUp();
+    else keepUp();
     update();
   };
 
@@ -134,10 +131,7 @@ const createChatFollow = (show: React.Dispatch<React.SetStateAction<View>>) => {
     },
     contentChanged: (reason?: ContentChangeReason) => {
       if (reason === 'animation') animatedUntil = Date.now() + ANIMATION_MS;
-      if (hold && isHeld()) {
-        hold.until = Date.now() + STILL_MS;
-        goToEnd();
-      } else keepUp();
+      keepUp();
       update();
     },
     attach: (element: HTMLElement) => {
@@ -162,7 +156,14 @@ const createChatFollow = (show: React.Dispatch<React.SetStateAction<View>>) => {
       const onWindow = (type: string, run: (event: Event) => void, capture = false) =>
         window.addEventListener(type, run, { capture, signal: listeners.signal });
       onWindow('pointerdown', ({ target }) => {
-        if (target instanceof Element && target.closest('[data-overlay-scrollbar-thumb]')) release();
+        if (!(target instanceof Element)) return;
+        if (target.closest('[data-overlay-scrollbar-thumb]')) release();
+        else if (element.contains(target)) heldUntil = 0;
+      }, true);
+      // Find in page (Ctrl+F) moves the chat too, from wherever the focus is.
+      onWindow('keydown', (event) => {
+        const { ctrlKey, metaKey, target } = event as KeyboardEvent;
+        if (ctrlKey || metaKey || element.contains(target as Node)) heldUntil = 0;
       }, true);
       onWindow('oc:keyboard-anim', (event) => {
         isKeyboardMoving = true;

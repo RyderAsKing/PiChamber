@@ -45,6 +45,7 @@ const settled = () => pass(10_000);
 describe('a reader at the end stays there', () => {
   test.each([
     ['rows that finish drawing right after opening', {}, async (chat) => { await chat.resize({ height: 2600 }); }],
+    ['formatting that a busy machine finishes seconds later', {}, async (chat) => { await pass(3000); await chat.resize({ height: 2600 }); }],
     ['rows above that push it away while they are drawn', {}, async (chat) => { await chat.resize({ height: 2600 }); await chat.scrollTo(1700); }],
     ['a reply being written', { isWorking: true }, async (chat) => { await settled(); await chat.resize({ height: 2600 }); }],
     ['the last rows just after the turn', { isWorking: true }, async (chat) => {
@@ -114,6 +115,14 @@ test.each([
   await chat.resize({ height: 2600 });
   expect(chat.hook.current.isPinned).toBe(follows);
   expect(chat.fromEnd()).toBe(follows ? 0 : 600);
+});
+
+test.each([['pointerdown', {}], ['keydown', { key: 'Enter' }]])('a row opened at the end with %s stays where it is', async (type, detail) => {
+  const chat = await openSession();
+  await pass(1000);
+  await chat.gesture(type, detail);
+  await chat.resize({ height: 2600 });
+  expect(chat.fromEnd()).toBe(600);
 });
 
 test('a finger pulling the chat down stops the follow; a small slip does not', async () => {
