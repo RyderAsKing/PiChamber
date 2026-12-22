@@ -122,7 +122,7 @@ export const buildContextPanelTabID = (mode: ContextPanelMode, dedupeKey: string
 
 // The PiChamber browser is one panel tab per project; its pages are tabs
 // inside it.
-export const BROWSER_TAB_DEDUPE_KEY = 'desktop-browser';
+const BROWSER_TAB_DEDUPE_KEY = 'desktop-browser';
 export const BROWSER_TAB_ID = `browser:${BROWSER_TAB_DEDUPE_KEY}`;
 
 /** Applies `update` to the Browser tab's pages; unchanged when there is none. */

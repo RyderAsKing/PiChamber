@@ -43,7 +43,7 @@ export interface PiBootstrapOptions {
   initialDetail?: PiSessionDetailResponse;
 }
 
-export interface PiBootstrapResult {
+interface PiBootstrapResult {
   streamEpoch: string;
   stream: PiStreamHandle;
   /**

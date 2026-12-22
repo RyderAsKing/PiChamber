@@ -9,7 +9,7 @@
  * context.
  */
 
-export const DEEP_LINK_SCHEME = 'pichamber';
+const DEEP_LINK_SCHEME = 'pichamber';
 
 export type SessionsFilter = 'all' | 'attention' | 'recent';
 export type ViewTarget = 'files' | 'mcp' | 'instances' | 'update';

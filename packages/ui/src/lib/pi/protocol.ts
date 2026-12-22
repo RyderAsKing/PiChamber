@@ -385,7 +385,7 @@ export interface PiPendingInputSummary {
 }
 
 /** Pending-input state without a sequence (snapshots and details). */
-export interface PiSessionInputState {
+interface PiSessionInputState {
   pending: PiPendingInputSummary | null;
 }
 
@@ -1225,7 +1225,7 @@ export interface PiEventPayloads {
   'extension.custom.dismiss': { surfaceId: string; reason: 'done' | 'cancelled' | 'session-closed' | 'reload' | 'daemon-stopped' };
 }
 
-export type PiEventName = keyof PiEventPayloads;
+type PiEventName = keyof PiEventPayloads;
 
 /** Common envelope for every public event. */
 export interface PiEvent<TName extends PiEventName> {
@@ -1706,7 +1706,7 @@ export interface PiExtensionSurfaceFullFrame extends PiExtensionSurfaceFrameComm
   cells?: Record<number, PiExtensionSurfaceLineCells>;
 }
 
-export interface PiExtensionSurfacePatchFrame extends PiExtensionSurfaceFrameCommon {
+interface PiExtensionSurfacePatchFrame extends PiExtensionSurfaceFrameCommon {
   /** The version this patch applies to. */
   base: number;
   changes: Array<{ index: number; line: string; cells?: PiExtensionSurfaceLineCells }>;

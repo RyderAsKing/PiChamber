@@ -13,7 +13,7 @@ type StreamPerfState = {
     lastUpdatedAt: number;
 };
 
-export type StreamPerfSnapshot = {
+type StreamPerfSnapshot = {
     enabled: boolean;
     startedAt: number | null;
     lastUpdatedAt: number | null;

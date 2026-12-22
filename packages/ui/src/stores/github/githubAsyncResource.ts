@@ -16,7 +16,7 @@ import { getRuntimeKey } from '@/lib/runtime-switch';
  * Entries live outside React state and every change notifies that key's subscribers only, so a load settling for one
  * pull request never re-renders another one or another repo's list.
  */
-export type GitHubResourceEntry<TData> = {
+type GitHubResourceEntry<TData> = {
   data: TData | null;
   fetchedAt: number | null;
   isLoading: boolean;

@@ -15,7 +15,7 @@ import type { PiSessionId } from '../types';
 const emptySessionParts = (): PiReducerPartMap => createReducerPartMap();
 
 /** Upper bound for bounded extension feeds; oldest entries drop first. */
-export const MAX_EXTENSION_FEED_ITEMS = 10;
+const MAX_EXTENSION_FEED_ITEMS = 10;
 
 /** Upper bound for the live extension notice feed. Notices render as chat
  *  rows, so they keep a deeper window than the other status feeds. */
@@ -76,18 +76,18 @@ export const getOrCreateSession = (
   return fresh;
 };
 
-export const isSyntheticUserMessageId = (messageId: string, sessionId: string): boolean => (
+const isSyntheticUserMessageId = (messageId: string, sessionId: string): boolean => (
   messageId.startsWith(`user-${sessionId}-`)
 );
 
-export const USER_MESSAGE_RECONCILE_WINDOW_MS = 250;
+const USER_MESSAGE_RECONCILE_WINDOW_MS = 250;
 
 type OrderedMessagesCache = {
   size: number;
   list: PiReducerMessage[];
 };
 
-export const orderedMessagesByMap = new WeakMap<Map<string, PiReducerMessage>, OrderedMessagesCache>();
+const orderedMessagesByMap = new WeakMap<Map<string, PiReducerMessage>, OrderedMessagesCache>();
 
 // Reducers replace a message under its existing key in a map they already own
 // (for example, hydration marking the in-flight assistant streaming), which
@@ -127,7 +127,7 @@ export const uniqueSessionMessages = (session: PiReducerSessionState): PiReducer
   return messages;
 };
 
-export const findReusablePersistedUser = (
+const findReusablePersistedUser = (
   session: PiReducerSessionState,
   text: string,
   createdAt: number,
@@ -341,7 +341,7 @@ export const resolveAssistantMessage = (
   return undefined;
 };
 
-export const settleStreamingParts = (
+const settleStreamingParts = (
   session: PiReducerSessionState,
   messageId: string,
   match: (part: PiReducerMessagePart) => boolean,

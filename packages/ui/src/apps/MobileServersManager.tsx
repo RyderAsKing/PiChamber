@@ -26,7 +26,7 @@ import { mobileConnectionInputClass, mobileInputKeyboardProps } from './mobileCo
 import { MobileQrConnectionLoading, MobileQrScannerOverlay } from './MobileQrScannerOverlay';
 import { useNativeAndroidBackButton } from './mobileNativeChrome';
 
-export type MobileServersManagerProps = {
+type MobileServersManagerProps = {
   onConnect: () => void;
   onActiveConnectionDeleted: () => void;
   /** Sheet-only extras (diagnostics export lives on the Instances sheet). */

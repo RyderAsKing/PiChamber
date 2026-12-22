@@ -15,7 +15,7 @@ const BOOTSTRAP_POLL_MS = 500;
 
 export const WORKTREE_CREATION_SUPERSEDED = 'Worktree creation superseded.';
 
-export type WorktreeCreationPhase =
+type WorktreeCreationPhase =
   | 'naming'
   | 'creating'
   | 'checking-out'

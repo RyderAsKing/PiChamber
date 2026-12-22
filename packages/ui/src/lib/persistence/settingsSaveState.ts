@@ -1,4 +1,4 @@
-export type SettingsSaveState = 'idle' | 'saving' | 'error';
+type SettingsSaveState = 'idle' | 'saving' | 'error';
 
 const ERROR_SHOWN_MS = 6_000;
 

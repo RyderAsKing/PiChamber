@@ -189,7 +189,7 @@ export const tunnelFetch = async (
   });
 };
 
-export const splitPathQuery = (pathWithQuery: string): { path: string; query: string } => {
+const splitPathQuery = (pathWithQuery: string): { path: string; query: string } => {
   const index = pathWithQuery.indexOf('?');
   if (index === -1) return { path: pathWithQuery, query: '' };
   return { path: pathWithQuery.slice(0, index), query: pathWithQuery.slice(index + 1) };

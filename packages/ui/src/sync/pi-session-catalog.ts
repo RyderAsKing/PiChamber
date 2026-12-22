@@ -737,7 +737,7 @@ export interface SessionNeedingInput {
   pending: PiPendingInputSummary;
 }
 
-export const EMPTY_SESSIONS_NEEDING_INPUT: ReadonlyArray<SessionNeedingInput> = [];
+const EMPTY_SESSIONS_NEEDING_INPUT: ReadonlyArray<SessionNeedingInput> = [];
 
 /**
  * Every catalog row with a non-null `pendingInput`, sorted by
@@ -867,7 +867,7 @@ export const liveSessionRecordToUiSession = (record: LiveSessionRecord): Session
   return session;
 };
 
-export const EMPTY_UI_SESSIONS: Session[] = [];
+const EMPTY_UI_SESSIONS: Session[] = [];
 
 export const uiSessionListEqual = (left: readonly Session[], right: readonly Session[]): boolean => {
   if (left === right) return true;

@@ -20,7 +20,7 @@ const tellWindow = async (command: string, args: InvokeArgs): Promise<void> => {
 
 export const setDesktopWindowTitle = (title: string): Promise<void> => tellWindow('desktop_set_window_title', { title });
 
-export interface DesktopWindowSessionReport {
+interface DesktopWindowSessionReport {
   sessionId?: string | null;
   directory?: string | null;
   hostKey?: string | null;

@@ -114,7 +114,7 @@ export interface PiStreamHandlers {
   onAuthRequired?: () => void;
 }
 
-export interface PiStreamOptions {
+interface PiStreamOptions {
   fromSequence?: number;
   /** Stream-lifetime id the replay cursor was established under. Sent as the
    *  `streamEpoch` subscribe parameter so the daemon can refuse to replay a

@@ -10,7 +10,7 @@ interface RuntimeUrlConfig {
   currentHref?: () => string;
 }
 
-export interface RuntimeUrlResolver {
+interface RuntimeUrlResolver {
   api(path: string, query?: RuntimeUrlQuery): string;
   authenticatedAsset(path: string, query?: RuntimeUrlQuery): string;
   auth(path: string, query?: RuntimeUrlQuery): string;

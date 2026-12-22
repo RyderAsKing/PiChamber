@@ -2,7 +2,7 @@ import type { IconName } from '@/components/icon/icons';
 import type { ContextPanelMode } from '@/stores/useUIStore';
 import type { RailPanelEntry, RailPanelId } from './panels';
 
-export type ContextSurfaceId =
+type ContextSurfaceId =
   | 'editor'
   | 'git'
   | 'terminal'
@@ -13,7 +13,7 @@ export type ContextSurfaceId =
   | 'issues'
   | 'extensions';
 
-export type ContextSurfaceDescriptor = {
+type ContextSurfaceDescriptor = {
   id: ContextSurfaceId;
   /** The context panel tab mode this surface activates. 1:1 in the current model. */
   mode: ContextPanelMode;
@@ -120,7 +120,7 @@ export const CONTEXT_SURFACES: readonly ContextSurfaceDescriptor[] = [
  * plugin's such as Agents) after the built-ins. Panels all open the
  * `extension-panel` mode with their rail id as the tab's `targetPath`.
  */
-export type ContextRailItem =
+type ContextRailItem =
   | { kind: 'surface'; id: ContextSurfaceId; surface: ContextSurfaceDescriptor }
   | { kind: 'panel'; id: RailPanelId; panel: RailPanelEntry };
 
@@ -176,7 +176,7 @@ export const sortContextSurfaces = (railOrder: readonly string[]): ContextSurfac
   return ordered;
 };
 
-export type GitHubRailScopeState = {
+type GitHubRailScopeState = {
   /** True while scope resolution is in flight and no result exists yet. */
   isLoading: boolean;
   /** True when scope resolved (even to zero repos) or failed. */
@@ -189,7 +189,7 @@ export type GitHubRailScopeState = {
 
 /** Minimal scope-entry shape for deriving rail/mobile visibility. Structural
  * (not the store type) so lib stays free of store imports. */
-export type GitHubScopeEntryLike = {
+type GitHubScopeEntryLike = {
   scope: { repositories: ReadonlyArray<{ host: string | null; owner: string | null; repo: string | null; disabledReason?: string | null }> } | null;
   isLoading: boolean;
   error: unknown;

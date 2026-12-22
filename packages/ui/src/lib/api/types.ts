@@ -674,7 +674,7 @@ export type GitHubChecksResult = {
   fetchedAt: number;
 };
 
-export type GitHubPullRequest = {
+type GitHubPullRequest = {
   number: number;
   title: string;
   body?: string;

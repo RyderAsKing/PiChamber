@@ -1,6 +1,6 @@
 import type { Session } from '@/lib/chat/types';
 
-export type SessionDeleteRequest = {
+type SessionDeleteRequest = {
   sessions: Session[];
   dateLabel?: string;
   mode?: 'session';

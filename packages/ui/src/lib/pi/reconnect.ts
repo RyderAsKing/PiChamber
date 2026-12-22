@@ -17,7 +17,7 @@ export interface PiReconnectOptions {
   handlers: PiStreamHandlers;
 }
 
-export interface PiReconnectResult {
+interface PiReconnectResult {
   /** Lifetime of the running daemon; the owner compares it with its own to
    *  notice a restart. */
   epoch: string;

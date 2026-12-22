@@ -153,20 +153,6 @@ export interface PiExtensionMessageRender {
   messageExpanded?: string[];
 }
 
-export interface PiExtensionMessage extends PiMessageBase {
-  role: 'extension';
-  /** The pi customType that authored this item (e.g. `pichamber.card`). */
-  customType: string;
-  /** Text content for custom messages. Absent for custom entries. */
-  text?: string;
-  /** Arbitrary payload for custom entries (`entry.data`). */
-  data?: unknown;
-  /** Arbitrary details payload for custom messages (`message.details`). */
-  details?: unknown;
-  /** Daemon-rendered lines for custom messages with a message renderer. */
-  render?: PiExtensionMessageRender;
-}
-
 /**
  * PiChamber-owned `PiUsage` record. Numbers are coerced to finite, non-negative
  * values at the daemon boundary; the public protocol never carries floating
@@ -212,7 +198,7 @@ export interface PiAttachment {
   path?: string;
 }
 
-export type PiPartId = string;
+type PiPartId = string;
 
 interface PiPartBase {
   id: PiPartId;
@@ -221,23 +207,6 @@ interface PiPartBase {
   /** Order within a message. Pi preserves monotonic per-message order. */
   index: number;
   createdAt: number;
-}
-
-export interface PiTextPart extends PiPartBase {
-  type: 'text';
-  text: string;
-  /**
-   * True while the daemon is still streaming text. Becomes `false` after
-   * `assistant.message.end`. UI components can key off this for streaming
-   * animations; they should not treat it as authoritative.
-   */
-  streaming?: boolean;
-}
-
-export interface PiThinkingPart extends PiPartBase {
-  type: 'thinking';
-  text: string;
-  streaming?: boolean;
 }
 
 export interface PiToolPart extends PiPartBase {
@@ -259,11 +228,6 @@ export interface PiToolPart extends PiPartBase {
   startedAt?: number;
   /** Client-clock-normalized server timestamp for the tool end. */
   endedAt?: number;
-}
-
-export interface PiAttachmentPart extends PiPartBase {
-  type: 'attachment';
-  attachment: PiAttachment;
 }
 
 /**

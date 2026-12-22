@@ -18,7 +18,7 @@ import {
 // URL helpers
 // ---------------------------------------------------------------------------
 
-export const normalizeConnectionUrl = (value: string): string => {
+const normalizeConnectionUrl = (value: string): string => {
   const trimmed = value.trim();
   if (!trimmed) return '';
   const withScheme = /^https?:\/\//i.test(trimmed) ? trimmed : `http://${trimmed}`;
@@ -52,7 +52,7 @@ export const isSameConnectionUrl = (left: string, right: string): boolean =>
 // Relay helpers
 // ---------------------------------------------------------------------------
 
-export const relayConnectionRuntimeKey = (relay: MobileRelayConfig): string =>
+const relayConnectionRuntimeKey = (relay: MobileRelayConfig): string =>
   `relay:${relay.serverId}@${relay.relayUrl.trim()}`;
 
 const canonicalRelayUrl = (relay: MobileRelayConfig): string =>

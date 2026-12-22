@@ -4,7 +4,7 @@ import { runtimeFetch } from '@/lib/runtime-fetch';
 import { markStartupTrace } from '@/lib/startupTrace';
 import { loadSharedSettingsDocument } from '@/lib/persistence';
 
-export interface PiChamberDefaults {
+interface PiChamberDefaults {
     defaultModel?: string;
     defaultVariant?: string;
     defaultThinking?: string;
