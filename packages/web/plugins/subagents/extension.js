@@ -428,9 +428,11 @@ export const createSubagentsExtension = ({
           signal?.removeEventListener?.('abort', onAbort);
           resolveExit(code);
         };
-        proc.on('close', (code) => {
+        proc.on('close', (code, killedBy) => {
           if (buffer.trim()) processLine(buffer);
-          settle(code ?? 0);
+          // No exit code means a signal ended it, for example when memory ran out.
+          if (code === null && !aborted) run.errorMessage ??= `The sub-agent was stopped by ${killedBy}.`;
+          settle(code ?? 1);
         });
         proc.on('error', (error) => {
           run.stderr += error?.message ?? '';
