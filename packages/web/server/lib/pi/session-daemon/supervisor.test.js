@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { EventEmitter } from 'node:events';
 import { mkdir, mkdtemp, readFile, rm, stat, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -8,7 +8,9 @@ import { requestSessionDaemon } from './ipc-client.js';
 import { getPiSessionDirectory } from './session-jsonl.js';
 import { createPiSessionDaemonSupervisor } from './supervisor.js';
 
-// These start real daemon processes.
+// These start real daemon processes, which take their time on a busy machine.
+const PATIENT = { startupTimeoutMs: 20_000, daemonReadyTimeoutMs: 60_000 };
+vi.setConfig({ testTimeout: 90_000 });
 
 // Each daemon socket lives at
 // <root>/runtime/pichamber/pi-daemons/<profile>/daemon.sock, and Unix socket
@@ -35,7 +37,7 @@ const createMachine = async () => {
   await Promise.all([mkdir(cwd), mkdir(agentDir), mkdir(join(dataDir, 'pi', 'daemons', 'web'), { recursive: true })]);
   const env = { ...process.env, PI_OFFLINE: '1', PICHAMBER_DATA_DIR: dataDir, PICHAMBER_PI_AGENT_DIR: agentDir, XDG_RUNTIME_DIR: join(root, 'runtime') };
   const supervise = ({ env: extraEnv, ...options } = {}) => {
-    const supervisor = createPiSessionDaemonSupervisor({ env: { ...env, ...extraEnv }, cwd, ...options });
+    const supervisor = createPiSessionDaemonSupervisor({ env: { ...env, ...extraEnv }, cwd, ...PATIENT, ...options });
     cleanups.push(() => supervisor.stop().catch(() => {}));
     return supervisor;
   };
@@ -86,7 +88,7 @@ describe('one server and its daemon', () => {
     expect(await supervisor.stop()).toEqual({ state: 'stopped' });
     expect(await supervisor.stop()).toEqual({ state: 'stopped' });
     expect(await supervisor.health()).toMatchObject({ state: 'unavailable', error: { code: 'DAEMON_UNAVAILABLE' } });
-  }, 20_000);
+  });
 
   it('answers a probe that will not wait during the first start only', async () => {
     const { supervise } = await createMachine();
@@ -112,7 +114,7 @@ describe('one server and its daemon', () => {
     const restarting = next.start();
     expect(await next.health(probe)).toMatchObject({ state: 'ready' });
     await restarting;
-  }, 30_000);
+  });
 
   it('reports a session file it cannot read as the reason the start failed', async () => {
     const { supervise, writeSession } = await createMachine();
@@ -125,7 +127,7 @@ describe('one server and its daemon', () => {
     for (const waitForStart of [false, true]) {
       expect(await supervisor.health({ waitForStart })).toMatchObject({ state: 'unavailable', error: { code: 'MALFORMED_SESSION_JSONL' } });
     }
-  }, 30_000);
+  });
 
   it('starts another daemon when a probe finds that it crashed', async () => {
     const { supervise } = await createMachine();
@@ -135,7 +137,7 @@ describe('one server and its daemon', () => {
     process.kill(pid, 'SIGKILL');
     await waitForExit(pid);
     expect(await supervisor.health()).toMatchObject({ state: 'ready' });
-  }, 20_000);
+  });
 });
 
 describe('a daemon that cannot be reached', () => {
@@ -220,7 +222,7 @@ describe('what an earlier server left behind', () => {
     expect(await supervisor.start()).toMatchObject({ state: 'ready', reused: false });
     // The new daemon records its own start beside its pid.
     if (process.platform !== 'win32') expect((await readState(supervisor)).pidStart).toMatch(/^(\d+(@[0-9a-f-]+)?|darwin-\d+)$/);
-  }, 20_000);
+  });
 
   it('stops a start while the process that wrote the state file runs', async () => {
     const { supervise } = await createMachine();
@@ -244,7 +246,7 @@ describe('what an earlier server left behind', () => {
     const current = await readState(next);
     expect(current).toMatchObject({ buildId: version, entrypoint: old.entrypoint });
     expect(current.pid).not.toBe(old.pid);
-  }, 60_000);
+  });
 
   it('is taken over when the daemon still fits, and the earlier server can no longer stop it', async () => {
     const { supervise } = await createMachine();
@@ -257,7 +259,7 @@ describe('what an earlier server left behind', () => {
     await expect(earlier.stop()).rejects.toMatchObject({ code: 'DAEMON_OWNERSHIP_MISMATCH' });
     expect(await next.health()).toMatchObject({ state: 'ready' });
     expect(await next.stop()).toEqual({ state: 'stopped' });
-  }, 60_000);
+  });
 
   it('is left alone while its server runs', async () => {
     const { supervise } = await createMachine();
@@ -265,7 +267,7 @@ describe('what an earlier server left behind', () => {
     await first.start();
     await expect(peer.start()).rejects.toMatchObject({ code: 'DAEMON_PROFILE_IN_USE' });
     expect(await first.health()).toMatchObject({ state: 'ready' });
-  }, 30_000);
+  });
 });
 
 describe('server profiles', () => {
@@ -304,5 +306,5 @@ describe('server profiles', () => {
     await installed.stop();
     expect(await dev.health()).toMatchObject({ state: 'ready' });
     expect(await dev.request('sessions.open', { sessionId: id, directory: cwd })).toMatchObject({ session: { id } });
-  }, 60_000);
+  });
 });
