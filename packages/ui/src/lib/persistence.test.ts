@@ -210,7 +210,6 @@ describe('each setting', () => {
   test.each<[name: string, kept: unknown[], dropped: unknown[]]>([
     ['desktopUpdateChannel', ['stable', 'rc'], ['beta', true]],
     ['serverUpdateChannel', ['stable', 'rc'], ['beta', true]],
-    ['tunnelMode', ['managed-remote', 'managed-local'], ['quick', null]],
     ['hiddenModels', [Array.from({ length: 900 }, (_, index) => model(`m${index}`))], [null]],
   ])('%s keeps only values it knows', (name, kept, dropped) => {
     for (const value of kept) expect(sanitizeWebSettings({ [name]: value })).toEqual({ [name]: value });
@@ -443,8 +442,8 @@ describe('a save the server already has', () => {
     ['another order', { favoriteModels: [model('b'), model('a')] }, { favoriteModels: [model('b'), model('a')] }],
     ['a field more', { favoriteModels: [{ ...model('a'), x: 1 }, model('b')] }, { favoriteModels: [{ ...model('a'), x: 1 }, model('b')] }],
     ['an object for a list', { pinnedDirectories: {} }, { pinnedDirectories: {} }],
-    ['null where nothing is saved', { tunnelSessionTtlMs: null }, { tunnelSessionTtlMs: null }],
-    ['undefined where nothing is saved', { tunnelSessionTtlMs: undefined }, null],
+    ['null where nothing is saved', { sidebarViewMode: null }, { sidebarViewMode: null }],
+    ['undefined where nothing is saved', { sidebarViewMode: undefined }, null],
   ])('%s', async (_, changes, sent) => {
     const host = await read(saved);
     const one = change(changes);

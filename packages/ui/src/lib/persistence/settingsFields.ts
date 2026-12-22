@@ -32,7 +32,6 @@ const flag = only((value): value is boolean => typeof value === 'boolean');
 const number = only((value): value is number => Number.isFinite(value));
 const text = only((value): value is string => typeof value === 'string' && value.length > 0);
 const trimmed: Read<string> = (value) => (typeof value === 'string' ? value.trim() : undefined);
-const word: Read<string> = (value) => trimmed(value)?.toLowerCase() || undefined;
 const updateChannel = oneOf('stable', 'rc');
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
@@ -165,20 +164,6 @@ const OTHER_FIELDS = {
   pinnedDirectories: texts(),
   draftStarters: (value) => (Array.isArray(value) ? sanitizeStarterRefs(value) : undefined),
   draftStartersScheduleTaskAdded: flag,
-  tunnelProvider: word,
-  // Stored 'quick' modes from older versions are dropped: quick tunnels were
-  // removed, and callers fall back to managed-remote instead.
-  tunnelMode: (value) => oneOf('managed-remote', 'managed-local')(word(value)),
-  tunnelBootstrapTtlMs: orNull(number),
-  tunnelSessionTtlMs: number,
-  managedLocalTunnelConfigPath: (value) => (trimmed(value) === '' ? null : orNull(trimmed)(value)),
-  managedRemoteTunnelHostname: trimmed,
-  managedRemoteTunnelToken: orNull(trimmed),
-  managedRemoteTunnelPresets: (value) =>
-    rows(['id', 'name', 'hostname'], [(row) => row.id, (row) => row.hostname.toLowerCase()])(value)
-      ?.map((preset) => ({ ...preset, hostname: preset.hostname.toLowerCase() })),
-  managedRemoteTunnelSelectedPresetId: (value) => trimmed(value) || undefined,
-  managedRemoteTunnelPresetTokens: textByName,
   defaultModel: text,
   defaultVariant: text,
   smallModelUseDefault: flag,

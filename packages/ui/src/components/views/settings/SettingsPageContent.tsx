@@ -97,7 +97,6 @@ export function SettingsPageContent({
     case 'shortcuts':
     case 'sessions':
     case 'notifications':
-    case 'tunnel':
       return <PiChamberPage page={slug} />;
     case 'home':
     default:

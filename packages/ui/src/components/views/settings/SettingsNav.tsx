@@ -282,16 +282,7 @@ export function SettingsNav({
                                 name={iconName}
                                 className="h-[18px] w-[18px] shrink-0 sm:h-4 sm:w-4"
                               />
-                              <span className="flex items-center gap-1.5 whitespace-nowrap overflow-hidden transition-opacity duration-150 opacity-100">
-                                <span className="typography-ui-label font-normal truncate">
-                                  {page.title}
-                                </span>
-                                {page.slug === 'tunnel' && (
-                                  <span className="shrink-0 typography-micro px-1 rounded leading-none pb-px text-[var(--status-warning)] bg-[var(--status-warning)]/10">
-                                    {"beta"}
-                                  </span>
-                                )}
-                              </span>
+                              <span className="truncate typography-ui-label font-normal">{page.title}</span>
                             </button>
                           </TooltipTrigger>
                         </Tooltip>

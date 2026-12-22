@@ -21,7 +21,6 @@ export const pageOrder: SettingsPageSlug[] = [
   'projects',
   'remote-access',
   'servers',
-  'tunnel',
   'git',
   'providers',
   'behavior',

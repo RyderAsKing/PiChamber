@@ -13,7 +13,6 @@ import { EditorAndTerminalSettings } from './EditorAndTerminalSettings';
 import { KeyboardShortcutsSettings } from './KeyboardShortcutsSettings';
 import { NotificationSettings } from './NotificationSettings';
 import { SessionRetentionSettings } from './SessionRetentionSettings';
-import { TunnelSettings } from './TunnelSettings';
 import { AppInstallSection } from './visual/AppInstallSection';
 import { DensityAndTypeSection } from './visual/DensityAndTypeSection';
 import { LocalizationSection } from './visual/LocalizationSection';
@@ -76,11 +75,6 @@ const PAGES = {
     title: 'Notifications',
     description: 'Choose when and how you get notified.',
     content: () => <NotificationSettings />,
-  },
-  tunnel: {
-    title: 'External tunnel',
-    description: 'Expose this instance over a remote tunnel.',
-    content: () => <TunnelSettings />,
   },
 };
 

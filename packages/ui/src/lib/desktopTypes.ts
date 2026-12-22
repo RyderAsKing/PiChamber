@@ -5,12 +5,6 @@ import type { MobileKeyboardMode } from '@/lib/mobileKeyboardMode';
 import type { SidebarViewMode } from '@/lib/sidebarViewMode';
 import type { Wallpaper } from '@/lib/wallpaper';
 
-export type ManagedRemoteTunnelPreset = {
-  id: string;
-  name: string;
-  hostname: string;
-};
-
 export type UpdateInfo = {
   available: boolean;
   version?: string;
@@ -64,17 +58,6 @@ export type DesktopSettings = {
   autoSaveEnabled?: boolean;
   autoDeleteAfterDays?: number;
   sessionRetentionAction?: 'archive' | 'delete';
-  tunnelProvider?: string;
-  tunnelMode?: 'managed-remote' | 'managed-local';
-  tunnelBootstrapTtlMs?: number | null;
-  tunnelSessionTtlMs?: number;
-  managedLocalTunnelConfigPath?: string | null;
-  managedRemoteTunnelHostname?: string;
-  managedRemoteTunnelToken?: string | null;
-  hasManagedRemoteTunnelToken?: boolean;
-  managedRemoteTunnelPresets?: ManagedRemoteTunnelPreset[];
-  managedRemoteTunnelSelectedPresetId?: string;
-  managedRemoteTunnelPresetTokens?: Record<string, string>;
   defaultModel?: string;
   defaultVariant?: string;
   smallModelUseDefault?: boolean;

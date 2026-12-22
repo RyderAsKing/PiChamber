@@ -28,7 +28,6 @@ test.each<[string, Place[]]>([
   ['remote-access', ['browser', 'desktop app', 'desktop app on another server']],
   ['servers', ['phone app', 'desktop app', 'desktop app on another server']],
   ['appearance', everywhere],
-  ['tunnel', []],
 ])('the page %s is shown in: %p', (slug, shownIn) => {
   const page = SETTINGS_PAGE_METADATA.find((one) => one.slug === slug)!;
   expect(everywhere.filter((place) => isPageAvailable(page, places[place]))).toEqual(shownIn);
