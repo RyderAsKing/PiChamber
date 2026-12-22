@@ -87,7 +87,12 @@ describe('the timeline', () => {
     const messages = [...turns(3), { id: id('u'), role: 'user' as const, text: '', createdAt: 3_000 }];
     messages[2]!.label = 'Milestone';
     await open(messages);
+    const scrolledTo: Element[] = [];
+    const { scrollIntoView } = Element.prototype;
+    Element.prototype.scrollIntoView = function () { scrolledTo.push(this); };
     await show();
+    Element.prototype.scrollIntoView = scrollIntoView;
+    expect(scrolledTo).toContain(list()[3]!);
     expect(listed()).toEqual(['ask 1', 'Milestoneask 2', 'ask 3', '[No text content]']);
     expect(selected()).toBe(3);
 
@@ -139,6 +144,7 @@ describe('the timeline', () => {
     await wholePage.click('Load older messages');
     await settle();
     expect(listed()).toEqual(['ask 1', 'ask 2']);
+    expect(document.activeElement).toBe(wholePage.find('Message list'));
     expect(wholePage.has('Load older messages')).toBe(false);
   });
 });

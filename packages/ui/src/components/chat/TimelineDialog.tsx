@@ -76,8 +76,14 @@ export const TimelineDialog: React.FC<{
   const selectedId = rows[selectedIndex]?.id;
   const listRef = React.useRef<HTMLDivElement>(null);
   const rowOf = (id: string | undefined) => listRef.current?.querySelector(`[data-timeline-message-id="${id}"]`);
-  const openingRef = React.useRef<HTMLDivElement>(null);
-  React.useEffect(() => { openingRef.current?.scrollIntoView({ block: 'nearest' }); }, [query]);
+  const selectedRowRef = React.useRef<HTMLDivElement>(null);
+  const showSelected = React.useCallback(() => selectedRowRef.current?.scrollIntoView({ block: 'nearest' }), []);
+  React.useEffect(() => { showSelected(); }, [query, showSelected]);
+  // The dialog draws its content later than this component runs its first effects.
+  const attachList = React.useCallback((list: HTMLDivElement | null) => {
+    listRef.current = list;
+    if (list) showSelected();
+  }, [showSelected]);
 
   const revert = useMessageHistoryAction('revert', sessionId, selectedId ?? '');
   const fork = useMessageHistoryAction('fork', sessionId, selectedId ?? '');
@@ -103,6 +109,8 @@ export const TimelineDialog: React.FC<{
   const loadOlder = () => {
     lengthBefore.current = listRef.current?.scrollHeight ?? null;
     if (selectedId) setChosenId(selectedId);
+    // The arrow keys go on from here; the button is about to be disabled.
+    listRef.current?.focus();
     olderHistory.load();
   };
 
@@ -152,7 +160,7 @@ export const TimelineDialog: React.FC<{
           </div>
         ) : null}
 
-        <div ref={listRef} tabIndex={0} onKeyDown={onKeyDown} className="flex-1 overflow-y-auto rounded outline-none focus-visible:ring-1 focus-visible:ring-ring" aria-label="Message list">
+        <div ref={attachList} tabIndex={0} onKeyDown={onKeyDown} className="flex-1 overflow-y-auto rounded outline-none focus-visible:ring-1 focus-visible:ring-ring" aria-label="Message list">
           {rows.length === 0 ? (
             <p className="py-8 text-center text-muted-foreground">{query ? 'No messages found' : 'No messages in this session yet'}</p>
           ) : null}
@@ -169,7 +177,7 @@ export const TimelineDialog: React.FC<{
                   </div>
                 )}
                 <div
-                  ref={isSelected ? openingRef : undefined}
+                  ref={isSelected ? selectedRowRef : undefined}
                   data-timeline-message-id={id}
                   className={cn(
                     'flex cursor-pointer items-center gap-3 rounded py-1.5 transition-colors',
