@@ -50,7 +50,6 @@ import { createRequestSecurityRuntime } from './lib/security/request-security.js
 import { createPairingTransportResolvers } from './lib/server/lan-addresses.js';
 import { parsePublicUrl, PublicUrlError } from './lib/server/public-url.js';
 import { parseServeCliOptions } from './lib/server/cli-options.js';
-import { runCliEntryIfMain } from './lib/server/cli-entry-runtime.js';
 import {
   registerAuthAndAccessRoutes,
   registerCommonRequestMiddleware,
@@ -67,22 +66,15 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const DEFAULT_PORT = 3000;
 const PICHAMBER_DATA_DIR = resolvePiChamberDataDir();
-const PICHAMBER_VERSION = (() => {
+const PACKAGE_JSON = (() => {
   try {
-    return JSON.parse(fs.readFileSync(path.resolve(__dirname, '..', 'package.json'), 'utf8')).version || 'unknown';
+    return JSON.parse(fs.readFileSync(path.resolve(__dirname, '..', 'package.json'), 'utf8'));
   } catch {
-    return 'unknown';
+    return {};
   }
 })();
-const PI_SDK_VERSION = (() => {
-  try {
-    const pkg = JSON.parse(fs.readFileSync(path.resolve(__dirname, '..', 'package.json'), 'utf8'));
-    const version = pkg?.dependencies?.['@earendil-works/pi-coding-agent'];
-    return typeof version === 'string' && version.trim() ? version.trim() : null;
-  } catch {
-    return null;
-  }
-})();
+const PICHAMBER_VERSION = PACKAGE_JSON.version || 'unknown';
+const PI_SDK_VERSION = PACKAGE_JSON.dependencies?.['@earendil-works/pi-coding-agent'] ?? null;
 
 let activeController = null;
 let signalsAttached = false;
@@ -196,7 +188,7 @@ export async function startWebUiServer(options = {}) {
   };
   const serverStartedAt = new Date().toISOString();
   const dataPath = (name) => path.join(PICHAMBER_DATA_DIR, name);
-  const remoteClientAuthRuntime = createRemoteClientAuthRuntime({ fsPromises: fs.promises, path, crypto: await import('node:crypto'), storePath: dataPath('remote-clients.json') });
+  const remoteClientAuthRuntime = createRemoteClientAuthRuntime({ fsPromises: fs.promises, crypto: await import('node:crypto'), storePath: dataPath('remote-clients.json') });
   // Live credential revocation (#9): tracks authenticated SSE/terminal/dictation
   // connections and closes a revoked principal's connections. The revoke route
   // closes in-process immediately; the bounded poll converges with revocations
@@ -303,7 +295,6 @@ export async function startWebUiServer(options = {}) {
     gracefulShutdown,
     getHealthSnapshot: () => ({ pi: { state: 'ready' }, apiOnly }),
     getServerPort: boundPort,
-    getTunnelUrl: () => null,
     getServerId: serverIdResolver.getServerId,
     tunnelAuthController,
     uiAuthController,
@@ -520,7 +511,6 @@ export async function startWebUiServer(options = {}) {
     expressApp: app,
     httpServer: server,
     getPort: boundPort,
-    getTunnelUrl: () => null,
     getDaemonProfileKey: () => piSessionDaemonRuntime?.paths?.profileKey ?? null,
     getTailscaleStatus: () => tailscaleService.getStatus(),
     getQuitRiskStatus: () => ({ tunnel: { active: false }, tailscale: tailscaleService.getTransports() }),
@@ -556,15 +546,10 @@ export async function startWebUiServer(options = {}) {
   return controller;
 }
 
-runCliEntryIfMain({
-  process,
-  currentFilename: __filename,
-  parseServeCliOptions,
-  defaultPort: DEFAULT_PORT,
-  cloudflareProvider: 'cloudflare',
-  managedLocalMode: 'managed-local',
-  setExitOnShutdown: () => {},
-  startServer: startWebUiServer,
-});
-
-export const parseArgs = (argv = []) => parseServeCliOptions({ argv, env: process.env, defaultPort: DEFAULT_PORT, cloudflareProvider: 'cloudflare', managedLocalMode: 'managed-local' });
+if (process.argv[1] === __filename) {
+  const options = parseServeCliOptions({ argv: process.argv.slice(2), env: process.env, defaultPort: DEFAULT_PORT });
+  startWebUiServer({ ...options, attachSignals: true, exitOnShutdown: true }).catch((error) => {
+    console.error('Failed to start server:', error);
+    process.exit(1);
+  });
+}

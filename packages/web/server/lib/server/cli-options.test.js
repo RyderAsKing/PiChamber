@@ -2,9 +2,7 @@ import { expect, test } from 'vitest';
 
 import { parseServeCliOptions } from './cli-options.js';
 
-const parse = (argv, env = {}) => parseServeCliOptions({
-  argv, env, defaultPort: 3000, cloudflareProvider: 'cloudflare', managedLocalMode: 'managed-local',
-});
+const parse = (argv, env = {}) => parseServeCliOptions({ argv, env, defaultPort: 3000 });
 
 test.each([
   ['nothing given leaves the public URL to PICHAMBER_PUBLIC_URL', [], {}, { port: 3000, uiPassword: null, apiOnly: false, publicUrl: undefined }],

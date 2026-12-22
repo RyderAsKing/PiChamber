@@ -83,7 +83,7 @@ describe('live credential revocation across transports', () => {
     } = await loadModules();
 
     const storePath = path.join(dataDir, 'remote-clients.json');
-    const remoteClientAuthRuntime = createRemoteClientAuthRuntime({ fsPromises: fs.promises, path, crypto, storePath });
+    const remoteClientAuthRuntime = createRemoteClientAuthRuntime({ fsPromises: fs.promises, crypto, storePath });
     // Bounded poll: in-process revocations close immediately through the
     // revoke route; this interval also bounds cross-process convergence.
     const liveRevocation = createRevocationCoordinator({
@@ -267,7 +267,7 @@ describe('live credential revocation across transports', () => {
       // picked up by the bounded poll when storage reads succeed (healthy
       // storage). While polls fail, established cross-process connections are
       // retained (degraded); new establishment stays authoritatively gated.
-      const secondProcessRuntime = createRemoteClientAuthRuntime({ fsPromises: fs.promises, path, crypto, storePath });
+      const secondProcessRuntime = createRemoteClientAuthRuntime({ fsPromises: fs.promises, crypto, storePath });
       await secondProcessRuntime.revokeClient(deviceB.client.id);
       // B's stream only ends once the poll observes the cross-process write.
       expect(['ended', 'destroyed']).toContain(await waitForSseEnd(sseOther));
@@ -288,7 +288,7 @@ describe('live credential revocation across transports', () => {
       createTerminalRuntime,
     } = await loadModules();
     const storePath = path.join(dataDir, `remote-clients-origin-${Date.now()}-${Math.random().toString(36).slice(2)}.json`);
-    const remoteClientAuthRuntime = createRemoteClientAuthRuntime({ fsPromises: fs.promises, path, crypto, storePath });
+    const remoteClientAuthRuntime = createRemoteClientAuthRuntime({ fsPromises: fs.promises, crypto, storePath });
     const liveRevocation = createRevocationCoordinator({
       listRevokedClientIds: () => remoteClientAuthRuntime.listRevokedClientIds(),
       pollIntervalMs: 60_000,
@@ -371,7 +371,7 @@ describe('live credential revocation across transports', () => {
       createTerminalRuntime,
     } = await loadModules();
     const storePath = path.join(dataDir, `remote-clients-race-${Date.now()}-${Math.random().toString(36).slice(2)}.json`);
-    const remoteClientAuthRuntime = createRemoteClientAuthRuntime({ fsPromises: fs.promises, path, crypto, storePath });
+    const remoteClientAuthRuntime = createRemoteClientAuthRuntime({ fsPromises: fs.promises, crypto, storePath });
     const liveRevocation = createRevocationCoordinator({
       listRevokedClientIds: () => remoteClientAuthRuntime.listRevokedClientIds(),
       pollIntervalMs: 60_000,
@@ -473,7 +473,7 @@ describe('live credential revocation across transports', () => {
     } = await loadModules();
     const { TunnelFrameType, encodeTunnelFrame, decodeTunnelFrame, encodeJsonPayload } = tunnelCodec;
     const storePath = path.join(dataDir, `remote-clients-tunnel-${Date.now()}-${Math.random().toString(36).slice(2)}.json`);
-    const remoteClientAuthRuntime = createRemoteClientAuthRuntime({ fsPromises: fs.promises, path, crypto, storePath });
+    const remoteClientAuthRuntime = createRemoteClientAuthRuntime({ fsPromises: fs.promises, crypto, storePath });
     const liveRevocation = createRevocationCoordinator({
       listRevokedClientIds: () => remoteClientAuthRuntime.listRevokedClientIds(),
       pollIntervalMs: 60_000,

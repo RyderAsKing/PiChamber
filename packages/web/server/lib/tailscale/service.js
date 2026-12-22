@@ -25,7 +25,6 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 import {
-  TAILSCALE_APPLY_TIMEOUT_MS,
   TAILSCALE_APPROVAL_WAIT_MS,
   TAILSCALE_DEFAULT_HTTPS_PORT,
   TAILSCALE_DEFAULT_MODE,
@@ -90,7 +89,6 @@ export const createDefaultTailscaleRunner = ({ spawnFn = spawn, platform = proce
     let stdout = '';
     let stderr = '';
     let timedOut = false;
-    let aborted = false;
     let settled = false;
     let timer = null;
     const finish = (result) => {
@@ -101,7 +99,6 @@ export const createDefaultTailscaleRunner = ({ spawnFn = spawn, platform = proce
       resolve(result);
     };
     const onAbort = () => {
-      aborted = true;
       try {
         child.kill('SIGKILL');
       } catch {
@@ -483,7 +480,7 @@ export const createTailscaleService = ({
     }
     if (!queried.ok) return { verified: false };
     const mapping = queried.status ? findServeMappingForPort(queried.status, record.httpsPort) : null;
-    const classification = classifyServeMapping({ mapping, httpsPort: record.httpsPort, boundPort: record.localPort });
+    const classification = classifyServeMapping({ mapping, boundPort: record.localPort });
     if (classification.kind === 'ours') {
       const { removed } = await removeMapping({ mode: record.mode, httpsPort: record.httpsPort });
       if (!removed) {
@@ -513,7 +510,7 @@ export const createTailscaleService = ({
         return;
       }
       const mapping = queried.status ? findServeMappingForPort(queried.status, httpsPort) : null;
-      const classification = classifyServeMapping({ mapping, httpsPort, boundPort: localPort });
+      const classification = classifyServeMapping({ mapping, boundPort: localPort });
       if (classification.kind === 'ours') {
         await removeMapping({ mode, httpsPort });
       }
@@ -832,7 +829,7 @@ export const createTailscaleService = ({
       return getStatus();
     }
     const mapping = queried.status ? findServeMappingForPort(queried.status, config.httpsPort) : null;
-    const classification = classifyServeMapping({ mapping, httpsPort: config.httpsPort, boundPort });
+    const classification = classifyServeMapping({ mapping, boundPort });
     if (classification.kind === 'foreign') {
       // Crash-restart on a new local port: the live mapping points at the
       // recorded port instead of this bound port. The record (same
@@ -848,7 +845,7 @@ export const createTailscaleService = ({
         && record.httpsPort === config.httpsPort
         && record.mode === config.mode
         && record.localPort !== boundPort
-        && classifyServeMapping({ mapping, httpsPort: config.httpsPort, boundPort: record.localPort }).kind === 'ours';
+        && classifyServeMapping({ mapping, boundPort: record.localPort }).kind === 'ours';
       if (!recordedOurs) {
         setRuntime({ state: 'conflict', url: null, errorCode: 'conflict', errorMessage: conflictMessageForPort(config.httpsPort) });
         return getStatus();
@@ -1037,7 +1034,7 @@ export const createTailscaleService = ({
           logWarn('[tailscale] Shutdown: serve status query failed; leaving the mapping for next-start cleanup.');
         } else {
           const mapping = queried.status ? findServeMappingForPort(queried.status, record.httpsPort) : null;
-          const classification = classifyServeMapping({ mapping, httpsPort: record.httpsPort, boundPort: record.localPort });
+          const classification = classifyServeMapping({ mapping, boundPort: record.localPort });
           if (classification.kind === 'ours') {
             const { removed } = await removeMapping({ mode: record.mode, httpsPort: record.httpsPort, timeoutMs: SHUTDOWN_REMOVE_TIMEOUT_MS });
             if (!removed) {
