@@ -39,6 +39,7 @@ Release notes from before 0.1.0 are in [docs/legacy-changelog.md](docs/legacy-ch
 - **Dialogs in the Server browser close at once.** When a click opened a page's alert or confirm dialog, your answer reached the page only after 10 seconds.
 - **Merge and Mark ready work on pull requests.** Both buttons sent GitHub a request it does not have, so they always failed with a "no access" error.
 - **A sub-agent that was killed no longer counts as done.** When the system stopped one, for example because memory ran out, its card showed a finished run. It now shows a failed one and says why.
+- **`pichamber pair --tailscale` makes a working link.** A link made with it carried no addresses at all, so no device could connect.
 - **A smaller install.** Three unused libraries and about 190 test files no longer ship with the `@pi-chamber/web` package.
 - **A settings change waits for background subagent runs.** A session whose extension reported background work through the session liveness registry was still reloaded or recreated after a settings, extension, or resource change, which ran `session_shutdown` and stopped the run. Resource reloads and runtime recreation now wait while that work is active and apply at the next lifecycle edge, as idle unloading already did.
 

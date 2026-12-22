@@ -101,8 +101,8 @@ async function enableTailscaleForPairing(options) {
 
 function appendTailscaleCandidate(candidates, tailscaleStatus) {
   const url = typeof tailscaleStatus?.url === 'string' ? tailscaleStatus.url : null;
-  if (!url || candidates.some((candidate) => candidate?.url === url)) return candidates;
-  return [...candidates, { type: 'tailscale', url, mode: tailscaleStatus.mode || 'private', priority: 20 }];
+  if (!url || candidates.some((candidate) => candidate.url === url)) return;
+  candidates.push({ type: 'tailscale', url, mode: tailscaleStatus.mode || 'private', priority: 20 });
 }
 
 function isValidRelayUrl(value) {
@@ -392,9 +392,7 @@ function createConnectUrlCommand({ serveCommand }) {
     let tailscale = null;
     if (options.tailscale === true) {
       tailscale = await enableTailscaleForPairing(options);
-      const withTailscale = appendTailscaleCandidate(candidates, tailscale);
-      candidates.length = 0;
-      candidates.push(...withTailscale);
+      appendTailscaleCandidate(candidates, tailscale);
     }
 
     const pairingRuntime = createCliPairingRuntime();
