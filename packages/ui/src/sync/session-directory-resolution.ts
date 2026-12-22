@@ -19,8 +19,3 @@ export function resolveSessionDirectoryFromSources(sources: SessionDirectorySour
   );
   return { directory, source: directory ? 'session' : undefined };
 }
-
-export function describeSessionDirectorySources(sources?: SessionDirectorySources): string {
-  void sources;
-  return '';
-}

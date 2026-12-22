@@ -10,7 +10,7 @@ import {
   SettingsSection,
 } from '@/components/sections/shared/SettingsSection';
 import { Input } from '@/components/ui/input';
-import { usePwaDetection } from '@/hooks/usePwaDetection';
+import { useIsBrowserTab } from '@/lib/device';
 import { updateDesktopSettings } from '@/lib/persistence';
 import { PWA_NAME_MAX_LENGTH, normalizePwaName, normalizePwaOrientation, type PwaOrientation } from '@/lib/pwaKeys';
 import { runtimeFetch } from '@/lib/runtime-fetch';
@@ -38,7 +38,7 @@ type ManifestWindow = Window & {
 
 /** Settings → Appearance in a browser: how the installed web app is named and turned, and what the phone keyboard does. */
 export const AppInstallSection: React.FC = () => {
-  const { browserTab } = usePwaDetection();
+  const browserTab = useIsBrowserTab();
   const keyboardMode = useUIStore((state) => state.mobileKeyboardMode);
   const setKeyboardMode = useUIStore((state) => state.setMobileKeyboardMode);
   const [saved, setSaved] = React.useState<{ name: string; orientation: PwaOrientation } | null>(null);

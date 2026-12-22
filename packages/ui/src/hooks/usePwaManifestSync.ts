@@ -1,92 +1,44 @@
 import React from 'react';
 import { useSessionUIStore } from '@/sync/session-ui-store';
 import { useSessions } from '@/sync/sync-context';
-import { isWebRuntime } from '@/lib/desktop';
-import { PWA_RECENT_SESSIONS_STORAGE_KEY } from '@/lib/pwa';
-
-type RecentSessionShortcut = {
-  sessionId: string;
-  title: string;
-};
+import { PWA_RECENT_SESSIONS_STORAGE_KEY } from '@/lib/pwaKeys';
+import { getSafeStorage } from '@/stores/utils/safeStorage';
 
 type ManifestSyncWindow = Window & {
   __PICHAMBER_UPDATE_PWA_MANIFEST__?: () => void;
 };
 
 const MAX_RECENT_SHORTCUTS = 3;
+const MAX_TITLE_LENGTH = 48;
 
-const normalizeRecentTitle = (value: string | undefined, fallback: string): string => {
-  if (typeof value !== 'string') {
-    return fallback;
-  }
-  const normalized = value.trim().replace(/\s+/g, ' ');
-  if (!normalized) {
-    return fallback;
-  }
-  return normalized.slice(0, 48);
-};
-
+/** The installed app's icon menu: the open session first, then the others in list order. */
 const buildRecentShortcuts = (
   sessions: Array<{ id: string; title?: string }>,
   currentSessionId: string | null,
-): RecentSessionShortcut[] => {
-  const ordered = currentSessionId
-    ? [
-        ...sessions.filter((session) => session.id === currentSessionId),
-        ...sessions.filter((session) => session.id !== currentSessionId),
-      ]
-    : sessions;
-
-  const shortcuts: RecentSessionShortcut[] = [];
-  const seen = new Set<string>();
-
-  for (const session of ordered) {
-    const sessionId = typeof session.id === 'string' ? session.id.trim() : '';
-    if (!sessionId || seen.has(sessionId)) {
-      continue;
-    }
-
-    seen.add(sessionId);
-    shortcuts.push({
-      sessionId,
-      title: normalizeRecentTitle(session.title, `Session ${shortcuts.length + 1}`),
-    });
-
-    if (shortcuts.length >= MAX_RECENT_SHORTCUTS) {
-      break;
-    }
-  }
-
-  return shortcuts;
+): Array<{ sessionId: string; title: string }> => {
+  const current = sessions.filter((session) => session.id === currentSessionId);
+  const others = sessions.filter((session) => session.id !== currentSessionId);
+  return [...current, ...others].slice(0, MAX_RECENT_SHORTCUTS).map((session, index) => ({
+    sessionId: session.id,
+    title: session.title?.trim().replace(/\s+/g, ' ').slice(0, MAX_TITLE_LENGTH) || `Session ${index + 1}`,
+  }));
 };
 
+/** Hands the shortcuts to `index.html`, which builds the web manifest from local storage. */
 export const usePwaManifestSync = () => {
   const sessions = useSessions();
   const currentSessionId = useSessionUIStore((state) => state.currentSessionId);
-
-  const recentShortcuts = React.useMemo(() => {
-    return buildRecentShortcuts(sessions, currentSessionId);
-  }, [currentSessionId, sessions]);
-
-  const signature = React.useMemo(() => JSON.stringify(recentShortcuts), [recentShortcuts]);
-  const hasRecentShortcuts = recentShortcuts.length > 0;
+  const signature = React.useMemo(
+    () => JSON.stringify(buildRecentShortcuts(sessions, currentSessionId)),
+    [currentSessionId, sessions],
+  );
 
   React.useEffect(() => {
-    if (typeof window === 'undefined' || !isWebRuntime()) {
-      return;
+    if (signature === '[]') {
+      getSafeStorage().removeItem(PWA_RECENT_SESSIONS_STORAGE_KEY);
+    } else {
+      getSafeStorage().setItem(PWA_RECENT_SESSIONS_STORAGE_KEY, signature);
     }
-
-    try {
-      if (!hasRecentShortcuts) {
-        localStorage.removeItem(PWA_RECENT_SESSIONS_STORAGE_KEY);
-      } else {
-        localStorage.setItem(PWA_RECENT_SESSIONS_STORAGE_KEY, signature);
-      }
-    } catch {
-      return;
-    }
-
-    const win = window as ManifestSyncWindow;
-    win.__PICHAMBER_UPDATE_PWA_MANIFEST__?.();
-  }, [hasRecentShortcuts, signature]);
+    (window as ManifestSyncWindow).__PICHAMBER_UPDATE_PWA_MANIFEST__?.();
+  }, [signature]);
 };

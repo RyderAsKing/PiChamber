@@ -1,3 +1,5 @@
+import { getSafeStorage } from '@/stores/utils/safeStorage';
+
 type StartupTraceEvent = {
   t: number;
   name: string;
@@ -13,72 +15,40 @@ declare global {
 
 const MAX_STARTUP_TRACE_EVENTS = 500;
 
-const enabled = () => {
-  if (typeof window === 'undefined') return false;
-  try {
-    const params = new URLSearchParams(window.location.search);
-    return params.get('startupTrace') === '1' || window.localStorage?.getItem('PICHAMBER_STARTUP_TRACE') === '1';
-  } catch {
-    return false;
-  }
-};
+const enabled = () => typeof window !== 'undefined' && (
+  new URLSearchParams(window.location?.search).get('startupTrace') === '1'
+  || getSafeStorage().getItem('PICHAMBER_STARTUP_TRACE') === '1'
+);
 
+/** Notes a startup step in `window.__PICHAMBER_STARTUP_TRACE__`, when `?startupTrace=1` or its storage flag asks for it. */
 export const markStartupTrace = (name: string, data?: Record<string, unknown>) => {
   if (!enabled()) return;
-  const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
+  const now = performance.now();
   window.__PICHAMBER_STARTUP_TRACE_START__ ??= now;
-  window.__PICHAMBER_STARTUP_TRACE__ ??= [];
-  window.__PICHAMBER_STARTUP_TRACE__.push({
+  const trace = (window.__PICHAMBER_STARTUP_TRACE__ ??= []);
+  trace.push({
     t: Math.round(now - window.__PICHAMBER_STARTUP_TRACE_START__),
     name,
     ...(data ? { data } : {}),
   });
-  if (window.__PICHAMBER_STARTUP_TRACE__.length > MAX_STARTUP_TRACE_EVENTS) {
-    window.__PICHAMBER_STARTUP_TRACE__.splice(
-      0,
-      window.__PICHAMBER_STARTUP_TRACE__.length - MAX_STARTUP_TRACE_EVENTS,
-    );
-  }
+  if (trace.length > MAX_STARTUP_TRACE_EVENTS) trace.shift();
 };
-
-const getStartupTraceSummary = () => {
-  const trace = typeof window !== 'undefined' ? window.__PICHAMBER_STARTUP_TRACE__ ?? [] : [];
-  const readyIndex = trace.findIndex((event) => event.name === 'ModelControls:ready');
-  const endIndex = readyIndex >= 0 ? Math.min(trace.length, readyIndex + 8) : trace.length;
-  return trace.slice(0, endIndex).filter((event) => (
-    event.name.includes('checkConnection')
-    || event.name.includes('checkHealth')
-    || event.name.includes('initializeApp')
-    || event.name.includes('initApp')
-    || event.name.includes('loadProviders')
-    || event.name.includes('config.defaults')
-    || event.name.includes('modelsMetadata')
-    || event.name.includes('ModelControls')
-    || event.name.includes('activateDirectory')
-  ));
-};
-
-if (typeof window !== 'undefined') {
-  (window as typeof window & { __PICHAMBER_STARTUP_TRACE_SUMMARY__?: typeof getStartupTraceSummary })
-    .__PICHAMBER_STARTUP_TRACE_SUMMARY__ = getStartupTraceSummary;
-}
 
 export const measureStartupTrace = async <T>(
   name: string,
   fn: () => Promise<T>,
   data?: Record<string, unknown>,
 ): Promise<T> => {
-  const started = typeof performance !== 'undefined' ? performance.now() : Date.now();
+  const started = performance.now();
+  const durationMs = () => Math.round(performance.now() - started);
   markStartupTrace(`${name}:start`, data);
   try {
     const result = await fn();
-    const ended = typeof performance !== 'undefined' ? performance.now() : Date.now();
-    markStartupTrace(`${name}:end`, { durationMs: Math.round(ended - started) });
+    markStartupTrace(`${name}:end`, { durationMs: durationMs() });
     return result;
   } catch (error) {
-    const ended = typeof performance !== 'undefined' ? performance.now() : Date.now();
     markStartupTrace(`${name}:error`, {
-      durationMs: Math.round(ended - started),
+      durationMs: durationMs(),
       error: error instanceof Error ? error.message : String(error),
     });
     throw error;
