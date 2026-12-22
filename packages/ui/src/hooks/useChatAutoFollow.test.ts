@@ -100,6 +100,11 @@ describe('a reader who scrolled up stays there', () => {
       expect(chat.fromEnd()).toBe(0);
       expect(chat.hook.current).toMatchObject({ isPinned: true });
     }
+    // The rows it comes past get their real height, which moves the chat.
+    await chat.resize({ height: 2600 });
+    await chat.scrollTo(1700);
+    expect(chat.fromEnd()).toBe(0);
+    expect(chat.hook.current).toMatchObject({ isPinned: true });
   });
 });
 

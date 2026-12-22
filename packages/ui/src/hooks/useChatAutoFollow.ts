@@ -68,9 +68,10 @@ const createChatFollow = (show: React.Dispatch<React.SetStateAction<View>>) => {
     if (isFollowing && (isWorking || isHeld() || Date.now() < settledAt)) goToEnd();
   };
 
+  /** A session opens at its end; the button and sending go there. */
   const follow = () => {
     isFollowing = true;
-    goToEnd();
+    holdEnd();
     update();
   };
   const release = () => {
@@ -117,12 +118,6 @@ const createChatFollow = (show: React.Dispatch<React.SetStateAction<View>>) => {
       isWorking = value;
       if (!value) settledAt = Date.now() + SETTLE_MS;
       else if (isFollowing) follow();
-    },
-    /** A session opens at its end. */
-    open: () => {
-      isFollowing = true;
-      holdEnd();
-      update();
     },
     /** A row that came while nothing runs: a notice, a shell command, a message from another device. */
     rowAdded: () => {
@@ -218,7 +213,7 @@ export const useChatAutoFollow = ({
     if (!isActive || !container || !sessionKey) return;
     if (opened.current?.container === container && opened.current.sessionKey === sessionKey) return;
     opened.current = { container, sessionKey };
-    chat.open();
+    chat.follow();
   }, [chat, container, isActive, sessionKey]);
 
   const tail = React.useRef({ sessionKey, messageCount, latestTailEntryId });
