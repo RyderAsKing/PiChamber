@@ -45,8 +45,7 @@ export const measureContext = (
   };
 };
 
-export const formatTokens = (tokens: number): string => {
-  if (tokens >= 1_000_000) return `${(tokens / 1_000_000).toFixed(1)}M`;
-  if (tokens >= 1_000) return `${(tokens / 1_000).toFixed(1)}K`;
-  return String(tokens);
-};
+const compactNumber = new Intl.NumberFormat('en-US', { notation: 'compact', maximumFractionDigits: 1 });
+
+/** 12.3K, 200K, 1M */
+export const formatTokens = (tokens: number): string => compactNumber.format(tokens);

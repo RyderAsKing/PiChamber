@@ -52,8 +52,7 @@ const thinkingSelectOptions = (levels: PiThinkingLevel[], stored?: PiThinkingLev
 export const DefaultsSettings: React.FC = () => {
   const providers = useConfigStore((state) => state.providers);
   const loadProviders = useConfigStore((state) => state.loadProviders);
-  const setProvider = useConfigStore((state) => state.setProvider);
-  const setModel = useConfigStore((state) => state.setModel);
+  const selectModel = useConfigStore((state) => state.selectModel);
   const setSettingsDefaultModel = useConfigStore((state) => state.setSettingsDefaultModel);
   const setSettingsDefaultThinking = useConfigStore((state) => state.setSettingsDefaultThinking);
   const setSettingsDefaultThinkingByModel = useConfigStore((state) => state.setSettingsDefaultThinkingByModel);
@@ -126,15 +125,9 @@ export const DefaultsSettings: React.FC = () => {
   }, [providers]);
 
   const handleDefaultModelChange = React.useCallback((model: PiModelRef | null) => {
-    if (model) {
-      const provider = providers.find((entry) => entry.id === model.providerId);
-      if (provider) {
-        setProvider(model.providerId);
-        setModel(model.modelId);
-      }
-    }
+    if (model) selectModel(model.providerId, model.modelId);
     void persist({ defaultModel: model });
-  }, [persist, providers, setModel, setProvider]);
+  }, [persist, selectModel]);
 
   const persistThinkingForModel = React.useCallback((model: PiModelRef, level: PiThinkingLevel | null) => {
     const key = thinkingModelKey(model);

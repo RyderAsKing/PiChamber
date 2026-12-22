@@ -7,36 +7,13 @@ export const parseModelString = (modelString: string): { providerId: string; mod
     return parseModelIdentifier(modelString);
 };
 
-type ProviderModelCapabilitySet = {
-    text: boolean;
-    audio: boolean;
-    image: boolean;
-    video: boolean;
-    pdf: boolean;
-};
-
 export type ProviderModel = {
     id: string;
     name?: string;
     providerID?: string;
     reasoning?: boolean;
-    supportsThinking?: boolean;
     thinkingLevels?: string[];
-    capabilities?: {
-        toolcall?: boolean;
-        reasoning?: boolean;
-        temperature?: boolean;
-        attachment?: boolean;
-        input?: ProviderModelCapabilitySet;
-        output?: ProviderModelCapabilitySet;
-    };
-    cost?: {
-        input?: number;
-        output?: number;
-        cache?: { read?: number; write?: number };
-    };
     limit?: { context?: number; output?: number };
-    release_date?: string;
     [key: string]: unknown;
 };
 

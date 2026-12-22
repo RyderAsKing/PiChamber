@@ -21,7 +21,7 @@ This directory owns the Pi-native runtime boundary. It defines:
 - The configured-provider helper for selection catalogs (`configured-providers.ts`).
 - Hidden-model selection filtering (`hidden-models.ts`).
 - Session default helpers (`session-defaults.ts`) and Pi thinking-level rules (`thinking.ts`).
-- Composer thinking override (`apply-composer-thinking.ts`). Picker changes stay local; `routeMessage` commits them on send.
+- Composer model and thinking picks live in `useConfigStore` and stay local; `routeMessage` commits them on send. `components/chat/controls/useComposerModel.ts` keeps them in step with the open chat.
 
 The module uses native `Response` parsing through `runtimeFetch` so callers
 can distinguish failure from a successful empty result. `MainLayout` is the

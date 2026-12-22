@@ -215,7 +215,7 @@ describe('loading models', () => {
 
   test('a request that keeps failing is given up, and the models known before stay', async () => {
     await load();
-    store().setModel('deep');
+    store().selectModel('acme', 'deep');
     server.providers = 'down';
     await over(10_000, () => store().loadProviders());
     expect([count('providers'), names(), selected()]).toEqual([1 + 3 * 2, ['acme'], ['acme', 'deep', undefined]]);
@@ -231,13 +231,13 @@ describe('choosing', () => {
   test('a provider, model and thinking level', async () => {
     server.providers = [acme, zen];
     await load();
-    store().setProvider('gone');
+    store().selectModel('gone', 'small');
     expect(store().selectionSource).toBe('auto');
-    store().setProvider('zen');
+    store().selectModel('zen', 'small');
     expect(selected()).toEqual(['zen', 'small', undefined]);
-    store().setProvider('acme');
+    store().selectModel('acme', 'fast');
     expect(store().getCurrentModelVariants()).toEqual([]);
-    store().setModel('deep');
+    store().selectModel('acme', 'deep');
     expect(store().getCurrentModelVariants()).toEqual(['off', 'low', 'high']);
     const cycled = Array.from({ length: 4 }, () => { store().cycleCurrentVariant(); return store().currentVariant; });
     expect(cycled).toEqual(['off', 'low', 'high', undefined]);
@@ -249,11 +249,11 @@ describe('choosing', () => {
   test('each folder keeps its own choice, through a cleared cache and a reload', async () => {
     server.providers = [acme, zen];
     await load();
-    store().setModel('deep');
+    store().selectModel('acme', 'deep');
     store().setCurrentVariant('low');
     await settle(() => useDirectoryStore.setState({ currentDirectory: SITE }));
     expect([store().activeDirectoryKey, store().selectionSource, selected()]).toEqual([SITE, 'auto', ['acme', 'fast', undefined]]);
-    store().setProvider('zen');
+    store().selectModel('zen', 'small');
 
     asked = [];
     await settle(() => store().activateDirectory(APP));

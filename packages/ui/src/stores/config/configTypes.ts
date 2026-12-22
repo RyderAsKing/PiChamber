@@ -50,8 +50,8 @@ export interface ConfigStore {
   /** Start the models.dev load immediately (deduped). Picker opens call this so badges never wait for idle. */
   ensureModelMetadata: () => void;
   invalidateProviderCache: (directory?: string | null) => void;
-  setProvider: (providerId: string) => void;
-  setModel: (modelId: string) => void;
+  /** Does nothing for a provider that is not listed. */
+  selectModel: (providerId: string, modelId: string) => void;
   setCurrentVariant: (variant: string | undefined) => void;
   cycleCurrentVariant: () => void;
   getCurrentModelVariants: () => string[];

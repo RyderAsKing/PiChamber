@@ -67,7 +67,7 @@ import type {
 } from "./CommandAutocomplete";
 import type { SnippetAutocompleteHandle } from "./SnippetAutocomplete";
 import { cn } from "@/lib/utils";
-import { ModelControls } from "./ModelControls";
+import { ModelControls, type MobileControlsPanel } from "./ModelControls";
 import { PendingChangesBar } from "./PendingChangesBar";
 import { useIsMiniChat } from "./chatSurfaceContext";
 import { useCurrentSessionActivity } from "@/hooks/useSessionActivity";
@@ -75,7 +75,6 @@ import { toast } from "@/components/ui";
 import { isMobileConnectionUncertain, useMobileConnectionUncertain } from "@/apps/mobile/mobileRecoveryStatus";
 import { useTabletLayout } from "@/lib/device";
 import { useHardwareKeyboard } from "@/lib/hardwareKeyboard";
-import type { MobileControlsPanel } from "./mobileControlsUtils";
 import { useThemeSystem } from "@/contexts/useThemeSystem";
 import { Icon } from "@/components/icon/Icon";
 import { Button } from "@/components/ui/button";

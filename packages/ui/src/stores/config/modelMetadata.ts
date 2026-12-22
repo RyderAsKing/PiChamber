@@ -1,169 +1,48 @@
-import type { ModelMetadata } from '@/types';
+import { isRecord } from '@/lib/isRecord';
 import { markStartupTrace, measureStartupTrace } from '@/lib/startupTrace';
+import type { ModelMetadata } from '@/types';
+import type { ProviderModel } from './selection';
 
 const MODELS_DEV_API_URL = 'https://models.dev/api.json';
 
-type CapabilitySet = {
-  text: boolean;
-  audio: boolean;
-  image: boolean;
-  video: boolean;
-  pdf: boolean;
-};
+const buildKey = (providerId: string, modelId: string) => `${providerId.toLowerCase()}/${modelId}`;
 
-type ProviderModelLike = {
-  id: string;
-  name?: string;
-  capabilities?: {
-    toolcall?: boolean;
-    reasoning?: boolean;
-    temperature?: boolean;
-    attachment?: boolean;
-    input?: CapabilitySet;
-    output?: CapabilitySet;
-  };
-  cost?: {
-    input?: number;
-    output?: number;
-    cache?: { read?: number; write?: number };
-  };
-  limit?: { context?: number; output?: number };
-  release_date?: string;
-};
+const isStringArray = (value: unknown): value is string[] => Array.isArray(value) && value.every((item) => typeof item === 'string');
 
-type ModelsDevModelEntry = {
-  id?: string;
-  name?: string;
-  tool_call?: boolean;
-  reasoning?: boolean;
-  temperature?: boolean;
-  attachment?: boolean;
-  structured_output?: boolean;
-  modalities?: { input?: string[]; output?: string[] };
-  cost?: ModelMetadata['cost'];
-  limit?: ModelMetadata['limit'];
-  knowledge?: string;
-  release_date?: string;
-  last_updated?: string;
-};
+const as = <T extends 'string' | 'boolean'>(type: T, value: unknown) =>
+  (typeof value === type ? value : undefined) as (T extends 'string' ? string : boolean) | undefined;
 
-type ModelsDevProviderEntry = {
-  id?: string;
-  models?: Record<string, ModelsDevModelEntry | undefined>;
-};
-
-const isRecord = (value: unknown): value is Record<string, unknown> => (
-  typeof value === 'object' && value !== null
-);
-
-const isStringArray = (value: unknown): value is string[] => (
-  Array.isArray(value) && value.every((item) => typeof item === 'string')
-);
-
-const isModelsDevModelEntry = (value: unknown): value is ModelsDevModelEntry => {
-  if (!isRecord(value)) return false;
-  const candidate = value as ModelsDevModelEntry;
-  if (!candidate.modalities) return true;
-  const { input, output } = candidate.modalities;
-  return (!input || isStringArray(input)) && (!output || isStringArray(output));
-};
-
-const isModelsDevProviderEntry = (value: unknown): value is ModelsDevProviderEntry => {
-  if (!isRecord(value)) return false;
-  const candidate = value as ModelsDevProviderEntry;
-  return candidate.models === undefined || isRecord(candidate.models);
-};
-
-const buildKey = (providerId: string, modelId: string): string => {
-  const normalizedProvider = providerId?.toLowerCase?.() ?? '';
-  if (!normalizedProvider || !modelId) return '';
-  return `${normalizedProvider}/${modelId}`;
-};
-
-const mapModalities = (cap: CapabilitySet | undefined): string[] => {
-  if (!cap) return [];
-  const result: string[] = [];
-  if (cap.text) result.push('text');
-  if (cap.audio) result.push('audio');
-  if (cap.image) result.push('image');
-  if (cap.video) result.push('video');
-  if (cap.pdf) result.push('pdf');
-  return result;
-};
-
-const deriveModelMetadata = (providerId: string, model: ProviderModelLike): ModelMetadata => ({
-  id: model.id,
-  providerId,
-  name: model.name,
-  tool_call: model.capabilities?.toolcall,
-  reasoning: model.capabilities?.reasoning,
-  temperature: model.capabilities?.temperature,
-  attachment: model.capabilities?.attachment,
-  modalities: model.capabilities ? {
-    input: mapModalities(model.capabilities.input),
-    output: mapModalities(model.capabilities.output),
-  } : undefined,
-  cost: model.cost ? {
-    input: model.cost.input,
-    output: model.cost.output,
-    cache_read: model.cost.cache?.read,
-    cache_write: model.cost.cache?.write,
-  } : undefined,
-  limit: model.limit,
-  release_date: model.release_date,
-});
-
-const transformModelsDevResponse = (payload: unknown): Map<string, ModelMetadata> => {
+/** The catalog, by `provider/model`. Entries of another shape are left out. */
+const readCatalog = (payload: unknown): Map<string, ModelMetadata> => {
   const metadata = new Map<string, ModelMetadata>();
-  if (!isRecord(payload)) return metadata;
-
-  for (const [providerKey, providerValue] of Object.entries(payload)) {
-    if (!isModelsDevProviderEntry(providerValue)) continue;
-    const providerId = typeof providerValue.id === 'string' && providerValue.id.length > 0
-      ? providerValue.id
-      : providerKey;
-    const models = providerValue.models;
-    if (!models || !isRecord(models)) continue;
-
-    for (const [modelKey, modelValue] of Object.entries(models)) {
-      if (!isModelsDevModelEntry(modelValue)) continue;
-      const modelId = modelKey || modelValue.id;
-      if (!modelId) continue;
-      const key = buildKey(providerId, modelId);
-      if (!key) continue;
-      metadata.set(key, {
-        id: typeof modelValue.id === 'string' && modelValue.id.length > 0 ? modelValue.id : modelId,
+  for (const [providerKey, provider] of Object.entries(isRecord(payload) ? payload : {})) {
+    if (!isRecord(provider) || !isRecord(provider.models)) continue;
+    const providerId = as('string', provider.id) || providerKey;
+    for (const [modelId, model] of Object.entries(provider.models)) {
+      if (!isRecord(model) || !modelId) continue;
+      const { input, output } = isRecord(model.modalities) ? model.modalities : {};
+      if ([input, output].some((kinds) => kinds && !isStringArray(kinds))) continue;
+      metadata.set(buildKey(providerId, modelId), {
+        id: as('string', model.id) || modelId,
         providerId,
-        name: typeof modelValue.name === 'string' ? modelValue.name : undefined,
-        tool_call: typeof modelValue.tool_call === 'boolean' ? modelValue.tool_call : undefined,
-        reasoning: typeof modelValue.reasoning === 'boolean' ? modelValue.reasoning : undefined,
-        temperature: typeof modelValue.temperature === 'boolean' ? modelValue.temperature : undefined,
-        attachment: typeof modelValue.attachment === 'boolean' ? modelValue.attachment : undefined,
-        structured_output: typeof modelValue.structured_output === 'boolean' ? modelValue.structured_output : undefined,
-        modalities: modelValue.modalities ? {
-          input: isStringArray(modelValue.modalities.input) ? modelValue.modalities.input : undefined,
-          output: isStringArray(modelValue.modalities.output) ? modelValue.modalities.output : undefined,
-        } : undefined,
-        cost: modelValue.cost,
-        limit: modelValue.limit,
-        knowledge: typeof modelValue.knowledge === 'string' ? modelValue.knowledge : undefined,
-        release_date: typeof modelValue.release_date === 'string' ? modelValue.release_date : undefined,
-        last_updated: typeof modelValue.last_updated === 'string' ? modelValue.last_updated : undefined,
+        name: as('string', model.name),
+        tool_call: as('boolean', model.tool_call),
+        reasoning: as('boolean', model.reasoning),
+        modalities: { input: input as string[] | undefined, output: output as string[] | undefined },
+        cost: isRecord(model.cost) ? model.cost : undefined,
+        limit: isRecord(model.limit) ? model.limit : undefined,
+        knowledge: as('string', model.knowledge),
+        release_date: as('string', model.release_date),
       });
     }
   }
-
   return metadata;
 };
 
 const fetchModelsDevMetadata = async (): Promise<Map<string, ModelMetadata>> => {
-  if (typeof fetch !== 'function') return new Map();
-
-  const controller = typeof AbortController !== 'undefined' ? new AbortController() : undefined;
-  const timeout = controller ? setTimeout(() => controller.abort(), 8000) : undefined;
   try {
     const response = await fetch(MODELS_DEV_API_URL, {
-      signal: controller?.signal,
+      signal: AbortSignal.timeout(8000),
       headers: { Accept: 'application/json' },
       cache: 'no-store',
       mode: 'cors',
@@ -171,16 +50,10 @@ const fetchModelsDevMetadata = async (): Promise<Map<string, ModelMetadata>> => 
     if (!response.ok) {
       throw new Error(`Metadata request to ${MODELS_DEV_API_URL} returned status ${response.status}`);
     }
-    return transformModelsDevResponse(await response.json());
+    return readCatalog(await response.json());
   } catch (error: unknown) {
-    if ((error as Error)?.name === 'AbortError') {
-      console.warn(`Model metadata request aborted (${MODELS_DEV_API_URL})`);
-    } else {
-      console.warn(`Failed to fetch model metadata from ${MODELS_DEV_API_URL}:`, error);
-    }
+    console.warn(`Failed to fetch model metadata from ${MODELS_DEV_API_URL}:`, error);
     return new Map();
-  } finally {
-    if (timeout) clearTimeout(timeout);
   }
 };
 
@@ -204,37 +77,7 @@ let lastFailureAt: number | null = null;
 // Capacitor iOS) — those fall back to `setTimeout(…, 1500)`. The timeout
 // option on the idle path guarantees the load still fires on a busy tab.
 const IDLE_FALLBACK_MS = 1500;
-type ScheduledIdle = { kind: 'idle'; handle: number } | { kind: 'timeout'; handle: ReturnType<typeof setTimeout> };
-let scheduledIdle: ScheduledIdle | null = null;
-
-const getRequestIdleCallback = (): ((cb: () => void, opts?: { timeout: number }) => number) | null => {
-    if (typeof window !== 'undefined' && typeof window.requestIdleCallback === 'function') {
-        return window.requestIdleCallback.bind(window);
-    }
-    const globalIdle = (globalThis as { requestIdleCallback?: unknown }).requestIdleCallback;
-    return typeof globalIdle === 'function'
-        ? (globalIdle as (cb: () => void, opts?: { timeout: number }) => number)
-        : null;
-};
-
-const clearScheduledIdle = (): void => {
-    if (!scheduledIdle) return;
-    if (scheduledIdle.kind === 'idle') {
-        if (typeof window !== 'undefined' && typeof window.cancelIdleCallback === 'function') {
-            window.cancelIdleCallback(scheduledIdle.handle);
-        } else {
-            const cancelIdle = (globalThis as { cancelIdleCallback?: unknown }).cancelIdleCallback;
-            if (typeof cancelIdle === 'function') {
-                (cancelIdle as (handle: number) => void)(scheduledIdle.handle);
-            } else {
-                clearTimeout(scheduledIdle.handle as unknown as ReturnType<typeof setTimeout>);
-            }
-        }
-    } else {
-        clearTimeout(scheduledIdle.handle);
-    }
-    scheduledIdle = null;
-};
+let cancelScheduled: (() => void) | null = null;
 
 export const ensureModelMetadataLoaded = (
   getMetadata: () => Map<string, ModelMetadata>,
@@ -272,35 +115,39 @@ export const scheduleModelMetadataLoad = (
   getMetadata: () => Map<string, ModelMetadata>,
   setMetadata: (metadata: Map<string, ModelMetadata>) => void,
 ): void => {
-  if (getMetadata().size > 0 || inFlight || scheduledIdle) return;
+  if (getMetadata().size > 0 || inFlight || cancelScheduled) return;
   markStartupTrace('modelsMetadata:scheduledIdle');
   const run = (): void => {
-    scheduledIdle = null;
+    cancelScheduled = null;
     markStartupTrace('modelsMetadata:idleFired');
     ensureModelMetadataLoaded(getMetadata, setMetadata);
   };
-  const requestIdle = getRequestIdleCallback();
-  if (requestIdle) {
-    scheduledIdle = { kind: 'idle', handle: requestIdle(run, { timeout: 5000 }) };
+  if (typeof requestIdleCallback === 'function') {
+    const handle = requestIdleCallback(run, { timeout: 5000 });
+    cancelScheduled = () => cancelIdleCallback(handle);
     return;
   }
-  scheduledIdle = { kind: 'timeout', handle: setTimeout(run, IDLE_FALLBACK_MS) };
+  const timer = setTimeout(run, IDLE_FALLBACK_MS);
+  cancelScheduled = () => clearTimeout(timer);
 };
 
 /** Test-only: reset in-flight and scheduled state between suites. */
 export const resetModelMetadataForTests = (): void => {
   inFlight = null;
   lastFailureAt = null;
-  clearScheduledIdle();
+  cancelScheduled?.();
+  cancelScheduled = null;
 };
 
+/** What models.dev says about a model, with the limits Pi runs it at. */
 export const resolveModelMetadata = (
   metadata: Map<string, ModelMetadata>,
   providerId: string,
   modelId: string,
-  model?: ProviderModelLike,
+  model?: ProviderModel,
 ): ModelMetadata | undefined => {
-  const key = buildKey(providerId, modelId);
-  if (!key) return undefined;
-  return metadata.get(key) ?? (model ? deriveModelMetadata(providerId, model) : undefined);
+  const known = metadata.get(buildKey(providerId, modelId));
+  if (!model) return known;
+  const limit = { ...known?.limit, ...model.limit };
+  return known ? { ...known, limit } : { id: model.id, providerId, name: model.name, reasoning: model.reasoning, limit };
 };

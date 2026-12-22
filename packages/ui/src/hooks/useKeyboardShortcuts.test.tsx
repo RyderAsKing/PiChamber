@@ -94,8 +94,7 @@ describe('keyboard shortcuts', () => {
     const picked: string[] = [];
     useConfigStore.setState({
       currentProviderId: 'other',
-      setProvider: (currentProviderId: string) => useConfigStore.setState({ currentProviderId }),
-      setModel: (currentModelId: string) => { picked.push(currentModelId); useConfigStore.setState({ currentModelId }); },
+      selectModel: (currentProviderId: string, currentModelId: string) => { picked.push(currentModelId); useConfigStore.setState({ currentProviderId, currentModelId }); },
     } as Partial<ReturnType<typeof useConfigStore.getState>>);
     for (const combo of ['Ctrl+[', 'Ctrl+]', 'Ctrl+]', 'Ctrl+[']) await press(combo);
     expect(picked).toEqual(['three', 'one', 'two', 'one']);

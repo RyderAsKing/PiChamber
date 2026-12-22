@@ -87,8 +87,7 @@ interface FakeConfig {
   currentModelId: string;
   currentVariant: string | undefined;
   providers: Array<{ id: string; models: Array<{ id: string }> }>;
-  setProvider: (id: string) => void;
-  setModel: (id: string) => void;
+  selectModel: (providerId: string, modelId: string) => void;
   setCurrentVariant: (variant: string | undefined) => void;
   getCurrentModelVariants: () => string[];
 }
@@ -99,8 +98,7 @@ const useFakeConfig = create<FakeConfig>((set, get) => ({
   currentModelId: 'm1',
   currentVariant: 'low',
   providers: [{ id: 'p', models: [{ id: 'm1' }, { id: 'm2' }, { id: 'm3' }] }],
-  setProvider: (id) => set({ currentProviderId: id }),
-  setModel: (id) => set({ currentModelId: id }),
+  selectModel: (currentProviderId, currentModelId) => set({ currentProviderId, currentModelId }),
   setCurrentVariant: (variant) => set({ currentVariant: variant }),
   getCurrentModelVariants: () => VARIANTS[get().currentModelId] ?? [],
 }));
@@ -363,11 +361,11 @@ describe('draft runtime', () => {
 
   test('a model picked in the draft reaches its runtime', async () => {
     await ensureDraftRuntime(target);
-    useFakeConfig.getState().setModel('m2');
+    useFakeConfig.getState().selectModel('p', 'm2');
     await new Promise((resolve) => setTimeout(resolve, 350));
     expect(calls.at(-1)).toEqual(['model', { sessionId: 'pi-draft', model: { providerId: 'p', modelId: 'm2' } }]);
     // Its echo changes nothing.
-    useFakeConfig.getState().setModel('m1');
+    useFakeConfig.getState().selectModel('p', 'm1');
     emit(event('session.model', { model: { providerId: 'p', modelId: 'm2' } }));
     expect(useFakeConfig.getState().currentModelId).toBe('m1');
   });
@@ -502,7 +500,7 @@ describe('draft runtime', () => {
       if (gone-- > 0) throw Object.assign(new Error('gone'), { code: 'INVALID_SESSION' });
     };
     createImpl = async () => detail('pi-draft-2');
-    useFakeConfig.getState().setModel('m2');
+    useFakeConfig.getState().selectModel('p', 'm2');
     await new Promise((resolve) => setTimeout(resolve, 350));
     await settle();
     expect(entry()).toMatchObject({ status: 'ready', sessionId: 'pi-draft-2' });
@@ -512,7 +510,7 @@ describe('draft runtime', () => {
     modelImpl = async () => {
       throw Object.assign(new Error('gone'), { code: 'INVALID_SESSION' });
     };
-    useFakeConfig.getState().setModel('m1');
+    useFakeConfig.getState().selectModel('p', 'm1');
     await new Promise((resolve) => setTimeout(resolve, 350));
     await settle();
     expect(entry()).toMatchObject({ status: 'failed', sessionId: null });
@@ -603,7 +601,7 @@ describe('draft runtime', () => {
     // A model the user picks clears it.
     await ensureDraftRuntime({ draftId: 'draft-2', directory: '/work' });
     emit(event('session.model', { model: { providerId: 'ext', modelId: 'secret' } }));
-    useFakeConfig.getState().setModel('m2');
+    useFakeConfig.getState().selectModel('p', 'm2');
     expect(entry()?.modelUnlisted).toBe(false);
   });
 

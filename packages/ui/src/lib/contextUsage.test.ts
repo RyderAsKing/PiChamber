@@ -28,7 +28,7 @@ describe('context usage', () => {
     expect(measureContext({ usage: counted, model }, limit, 0)).toMatchObject(expected);
   });
 
-  test.each([[999, '999'], [1_500, '1.5K'], [2_000_000, '2.0M']])('writes %d as %s', (tokens, text) => {
+  test.each([[999, '999'], [1_500, '1.5K'], [2_000_000, '2M']])('writes %d as %s', (tokens, text) => {
     expect(formatTokens(tokens)).toBe(text);
   });
 });

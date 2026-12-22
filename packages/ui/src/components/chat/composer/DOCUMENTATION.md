@@ -9,7 +9,7 @@ belongs to one of them. `ChatContainer` pins that chrome with `shrink-0` at the
 bottom of the overflow-hidden chat column so the transcript scroller cannot
 collapse the editor or the in-card footer.
 
-`ModelControls.tsx` owns model/thinking selection and synchronization. Pure capability, modality, cost, limit, and date formatting lives in `../modelControlsMetadata.ts` so picker state is not mixed with metadata derivation.
+`../ModelControls.tsx` draws the model and thinking controls: dropdowns, or sheets on phones. `../controls/useComposerModel.ts` owns the selection and keeps it in step with the open chat. The lists come from `components/model-picker`, shared with the settings: `useModelGroups` searches and groups the models, `modelFacts.ts` words what is known about one.
 
 ## Layers
 

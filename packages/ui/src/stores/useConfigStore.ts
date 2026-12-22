@@ -50,6 +50,15 @@ const DAEMON_STARTING_WAIT_MS = 120_000;
 const _inFlightProviders = new Map<string, Promise<void>>();
 let _initializeAppInFlight: Promise<void> | null = null;
 
+/** What the user chose, for the app and for the folder it is in. */
+const choose = (choice: Partial<Pick<DirectoryScopedConfig, "currentProviderId" | "currentModelId" | "currentVariant" | "selectedProviderId">>) => (state: ConfigStore) => {
+    const { providers, currentProviderId, currentModelId, currentVariant, selectedProviderId, defaultProviders, activeDirectoryKey, directoryScoped } = state;
+    const folder = directoryScoped[activeDirectoryKey]
+        ?? { providers, currentProviderId, currentModelId, currentVariant, selectedProviderId, defaultProviders };
+    const manual = { ...choice, selectionSource: "manual" as const };
+    return { ...manual, directoryScoped: { ...directoryScoped, [activeDirectoryKey]: { ...folder, ...manual } } };
+};
+
 export const useConfigStore = create<ConfigStore>()(
     devtools(
         persist(
@@ -372,109 +381,13 @@ export const useConfigStore = create<ConfigStore>()(
                     return promise;
                 },
 
-                setProvider: (providerId: string) => {
-                    const { providers } = get();
-                    const provider = providers.find((p) => p.id === providerId);
-
-                    if (!provider) {
-                        return;
-                    }
-
-                    const firstModel = provider.models[0];
-                    const newModelId = firstModel?.id || "";
-
-                    set((state) => {
-                        const directoryKey = state.activeDirectoryKey;
-                        const baseSnapshot: DirectoryScopedConfig = state.directoryScoped[directoryKey] ?? {
-                            providers: state.providers,
-                            currentProviderId: state.currentProviderId,
-                            currentModelId: state.currentModelId,
-                            currentVariant: state.currentVariant,
-                            selectedProviderId: state.selectedProviderId,
-                            defaultProviders: state.defaultProviders,
-                        };
-
-                        const nextSnapshot: DirectoryScopedConfig = {
-                            ...baseSnapshot,
-                            currentProviderId: providerId,
-                            currentModelId: newModelId,
-                            selectedProviderId: providerId,
-                            selectionSource: "manual",
-                        };
-
-                        return {
-                            currentProviderId: providerId,
-                            currentModelId: newModelId,
-                            selectedProviderId: providerId,
-                            selectionSource: "manual",
-                            directoryScoped: {
-                                ...state.directoryScoped,
-                                [directoryKey]: nextSnapshot,
-                            },
-                        };
-                    });
-                },
-
-                setModel: (modelId: string) => {
-                    set((state) => {
-                        const directoryKey = state.activeDirectoryKey;
-                        const baseSnapshot: DirectoryScopedConfig = state.directoryScoped[directoryKey] ?? {
-                            providers: state.providers,
-                            currentProviderId: state.currentProviderId,
-                            currentModelId: state.currentModelId,
-                            currentVariant: state.currentVariant,
-                            selectedProviderId: state.selectedProviderId,
-                            defaultProviders: state.defaultProviders,
-                        };
-
-                        const nextSnapshot: DirectoryScopedConfig = {
-                            ...baseSnapshot,
-                            currentModelId: modelId,
-                            selectionSource: "manual",
-                        };
-
-                        return {
-                            currentModelId: modelId,
-                            selectionSource: "manual",
-                            directoryScoped: {
-                                ...state.directoryScoped,
-                                [directoryKey]: nextSnapshot,
-                            },
-                        };
-                    });
+                selectModel: (providerId: string, modelId: string) => {
+                    if (!get().providers.some((provider) => provider.id === providerId)) return;
+                    set(choose({ currentProviderId: providerId, currentModelId: modelId, selectedProviderId: providerId }));
                 },
 
                 setCurrentVariant: (variant: string | undefined) => {
-                    set((state) => {
-                        if (state.currentVariant === variant) {
-                            return state;
-                        }
-
-                        const directoryKey = state.activeDirectoryKey;
-                        const baseSnapshot: DirectoryScopedConfig = state.directoryScoped[directoryKey] ?? {
-                            providers: state.providers,
-                            currentProviderId: state.currentProviderId,
-                            currentModelId: state.currentModelId,
-                            currentVariant: state.currentVariant,
-                            selectedProviderId: state.selectedProviderId,
-                            defaultProviders: state.defaultProviders,
-                        };
-
-                        const nextSnapshot: DirectoryScopedConfig = {
-                            ...baseSnapshot,
-                            currentVariant: variant,
-                            selectionSource: "manual",
-                        };
-
-                        return {
-                            currentVariant: variant,
-                            selectionSource: "manual",
-                            directoryScoped: {
-                                ...state.directoryScoped,
-                                [directoryKey]: nextSnapshot,
-                            },
-                        };
-                    });
+                    if (get().currentVariant !== variant) set(choose({ currentVariant: variant }));
                 },
 
                 getCurrentModelVariants: () => configurableThinkingLevels(get().getCurrentModel()),
@@ -484,33 +397,7 @@ export const useConfigStore = create<ConfigStore>()(
                     get().setCurrentVariant(next);
                 },
 
-                setSelectedProvider: (providerId: string) => {
-                    set((state) => {
-                        const directoryKey = state.activeDirectoryKey;
-                        const baseSnapshot: DirectoryScopedConfig = state.directoryScoped[directoryKey] ?? {
-                            providers: state.providers,
-                            currentProviderId: state.currentProviderId,
-                            currentModelId: state.currentModelId,
-                            selectedProviderId: state.selectedProviderId,
-                            defaultProviders: state.defaultProviders,
-                        };
-
-                        const nextSnapshot: DirectoryScopedConfig = {
-                            ...baseSnapshot,
-                            selectedProviderId: providerId,
-                            selectionSource: "manual",
-                        };
-
-                        return {
-                            selectedProviderId: providerId,
-                            selectionSource: "manual",
-                            directoryScoped: {
-                                ...state.directoryScoped,
-                                [directoryKey]: nextSnapshot,
-                            },
-                        };
-                    });
-                },
+                setSelectedProvider: (providerId: string) => set(choose({ selectedProviderId: providerId })),
 
                 invalidateModelMetadataCache: () => {
                     invalidateModelMetadataLoad();

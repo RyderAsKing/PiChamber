@@ -231,8 +231,7 @@ const adoptRuntimeModel = (model: PiModelRef) => {
   patchEntry({ model, modelUnlisted: !listed });
   if (!listed) return;
   if (config.currentProviderId === model.providerId && config.currentModelId === model.modelId) return;
-  if (config.currentProviderId !== model.providerId) config.setProvider(model.providerId);
-  useConfigStore.getState().setModel(model.modelId);
+  config.selectModel(model.providerId, model.modelId);
   // Pi reports a command's thinking change before its model change, so the
   // thinking may have been skipped as unsupported by the previous model.
   // Take the runtime's thinking now, or the composer would keep (and push

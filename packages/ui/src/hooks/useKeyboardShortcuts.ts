@@ -12,7 +12,6 @@ import { useCurrentSessionActivity } from '@/hooks/useSessionActivity';
 import { addSelectionToChat } from '@/lib/addSelectionToChat';
 import { canUseElectronDesktopIPC } from '@/lib/desktop';
 import { cycleDraftFolder, cycleSessionFolder } from '@/lib/folderCycle';
-import { cycleComposerThinking } from '@/lib/pi/apply-composer-thinking';
 import { triggerPromptText } from '@/lib/pi/command-triggers';
 import {
   eventMatchesShortcut,
@@ -76,13 +75,12 @@ const switchRailPanel = (position: number): boolean => {
 const cycleFavoriteModel = (step: 1 | -1): boolean => {
   const { favoriteModels, addRecentModel } = useUIStore.getState();
   if (hasBlockingChatOverlay() || favoriteModels.length === 0) return false;
-  const { currentProviderId, currentModelId, setProvider, setModel } = useConfigStore.getState();
+  const { currentProviderId, currentModelId, selectModel } = useConfigStore.getState();
   const index = favoriteModels.findIndex((model) => model.providerID === currentProviderId && model.modelID === currentModelId);
   // With another model selected, forward starts at the first favorite and backward at the last.
   const from = index === -1 && step === -1 ? 0 : index;
   const next = favoriteModels[(from + step + favoriteModels.length) % favoriteModels.length];
-  setProvider(next.providerID);
-  setModel(next.modelID);
+  selectModel(next.providerID, next.modelID);
   addRecentModel(next.providerID, next.modelID);
   return true;
 };
@@ -117,8 +115,9 @@ const ACTIONS: ReadonlyArray<readonly [actionId: string, run: (event: KeyboardEv
     ui.setModelSelectorOpen(!ui.isModelSelectorOpen);
   }],
   ['cycle_thinking_variant', () => {
-    if (hasBlockingChatOverlay() || useConfigStore.getState().getCurrentModelVariants().length === 0) return false;
-    void cycleComposerThinking(1).catch(() => toast.error("Couldn't update thinking"));
+    const config = useConfigStore.getState();
+    if (hasBlockingChatOverlay() || config.getCurrentModelVariants().length === 0) return false;
+    config.cycleCurrentVariant();
   }],
   ['cycle_favorite_model_forward', () => cycleFavoriteModel(1)],
   ['cycle_favorite_model_backward', () => cycleFavoriteModel(-1)],
