@@ -38,6 +38,7 @@ import {
   writeCreatePrDraft,
   type CreatePrMode,
 } from './createPullRequestLogic';
+import { errorMessage } from '@/lib/errorMessage';
 
 const DESCRIPTION_MAX_HEIGHT = 320;
 
@@ -149,7 +150,7 @@ export const CreatePullRequestForm: React.FC<{
         try {
           await apis.git.gitPush(directory);
         } catch (error) {
-          setSubmitError(error instanceof Error ? error.message : 'Push failed. Create the pull request after pushing.');
+          setSubmitError(errorMessage(error, 'Push failed. Create the pull request after pushing.'));
           return;
         } finally {
           setPushing(false);

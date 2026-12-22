@@ -17,6 +17,7 @@ import {
   shouldWrapSelectionAsLink,
   withInlineInsertionBoundaries,
 } from '../text';
+import { errorMessage } from '@/lib/errorMessage';
 
 export interface UseComposerPasteOptions {
   inputMode: 'normal' | 'shell';
@@ -197,7 +198,7 @@ export function useComposerPaste({
         } catch (error) {
           console.error('Clipboard image attach failed', error);
           toast.error(
-            error instanceof Error ? error.message : 'Failed to attach image from clipboard'
+            errorMessage(error, 'Failed to attach image from clipboard')
           );
         } finally {
           pendingPastedAttachmentFilenamesRef.current.delete(filename);

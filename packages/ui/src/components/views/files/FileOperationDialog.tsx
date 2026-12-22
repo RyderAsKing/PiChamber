@@ -11,6 +11,7 @@ import type { FilesAPI } from '@/lib/api/types';
 import { useUIStore } from '@/stores/useUIStore';
 import { discardEdits, findUnsavedFile } from './fileDocument';
 import { getFileName, getParentFolder, joinPath } from './filesViewModel';
+import { errorMessage } from '@/lib/errorMessage';
 
 /** `path` is the folder to create in, or what to rename or delete. */
 export type FileOperation = { kind: 'createFile' | 'createFolder' | 'rename' | 'delete'; path: string };
@@ -80,7 +81,7 @@ const OperationForm: React.FC<FormProps> = ({ root, operation, inputRef, onChang
       onChanged(changed);
       onClose();
     } catch (error) {
-      toast.error((error instanceof Error && error.message) || 'Operation failed');
+      toast.error(errorMessage(error, 'Operation failed'));
       setBusy(false);
     }
   };

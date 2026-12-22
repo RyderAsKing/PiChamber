@@ -5,6 +5,7 @@ import { toast } from '@/components/ui';
 import type { GitAPI, GitHubAPI } from '@/lib/api/types';
 import { buildIssueAgentPromptText, issueWorktreeBranchName, slugifyIssueBranchPart } from '../issues/issueLogic';
 import { refreshWorktreeTopology } from './refreshWorktreeTopology';
+import { errorMessage } from '@/lib/errorMessage';
 
 /**
  * Start a session from a GitHub issue or pull request.
@@ -79,7 +80,7 @@ export const startSessionFromGitHubItem = async (
     );
     contextText = context.text;
   } catch (error) {
-    return { ok: false, error: error instanceof Error ? error.message : 'Failed to load issue context' };
+    return { ok: false, error: errorMessage(error, 'Failed to load issue context') };
   }
 
   const kindLabel = input.kind === 'pr' ? 'PR' : 'Issue';
@@ -140,7 +141,7 @@ export const startSessionFromGitHubItem = async (
       if (!path) throw new Error('worktree path missing');
     }
   } catch (error) {
-    return { ok: false, error: error instanceof Error ? error.message : 'Worktree creation failed' };
+    return { ok: false, error: errorMessage(error, 'Worktree creation failed') };
   }
   // Register the new worktree in the sidebar before the draft opens there.
   await refreshWorktrees?.(input.directory);

@@ -1,6 +1,7 @@
 import { useSyncExternalStore } from 'react';
 import type { GitHubAPIError, GitHubErrorBody } from '@/lib/api/types';
 import { getRuntimeKey } from '@/lib/runtime-switch';
+import { errorMessage } from '@/lib/errorMessage';
 
 /**
  * What the GitHub stores have read, one entry per key.
@@ -31,7 +32,7 @@ export const buildGitHubResourceKey = (parts: Array<string | number | undefined>
 export const toGitHubError = (error: unknown, fallback = 'GitHub request failed'): GitHubErrorBody => {
   const body = (error as GitHubAPIError | null)?.body;
   if (body && typeof body.kind === 'string') return body;
-  return { kind: 'failed', message: error instanceof Error ? error.message : fallback };
+  return { kind: 'failed', message: errorMessage(error, fallback) };
 };
 
 const EMPTY_ENTRY = { data: null, fetchedAt: null, isLoading: false, stale: false, error: null };

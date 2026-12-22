@@ -4,6 +4,7 @@ import type { GitAPI, GitWorktree } from '@/lib/api/types';
 import { normalizePath } from '@/lib/pathNormalization';
 import { useThrottledStore } from '@/hooks/useThrottledStore';
 import { getRuntimeKey } from '@/lib/runtime-switch';
+import { errorMessage } from '@/lib/errorMessage';
 
 type WorktreeLoadStatus = 'idle' | 'loading' | 'ready' | 'failed';
 
@@ -120,7 +121,7 @@ export const useWorktreeStore = create<WorktreeStore>()((set, get) => ({
           || runtimeKey !== getRuntimeKey()
           || get().runtimeKey !== runtimeKey
         ) return null;
-        const message = error instanceof Error ? error.message : 'Failed to discover Git worktrees.';
+        const message = errorMessage(error, 'Failed to discover Git worktrees.');
         set((state) => {
           const current = state.projects.get(normalizedRoot) ?? previous;
           const projects = new Map(state.projects);

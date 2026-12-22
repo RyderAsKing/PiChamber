@@ -22,6 +22,7 @@ import {
   type BrowseRow,
   resolveFreshFilesystemHome,
 } from './directoryExplorerTypes';
+import { errorMessage } from '@/lib/errorMessage';
 
 /** One folder's listing, tagged with the path it was read for. */
 type Listing = {
@@ -271,7 +272,7 @@ export function useDirectoryBrowser({
       await applyPickedLocation(picked.path);
     } catch (error) {
       toast.error('Failed to select directory', {
-        description: error instanceof Error ? error.message : 'Unknown error occurred.',
+        description: errorMessage(error, 'Unknown error occurred.'),
       });
     } finally {
       setIsPickingLocation(false);

@@ -6,6 +6,7 @@ import { runtimeFetch } from '@/lib/runtime-fetch';
 import { getRuntimeEndpointGeneration, subscribeRuntimeEndpointChanged } from '@/lib/runtime-switch';
 import { subscribeServerUpdateChannelChanged } from '@/lib/server-update-events';
 import { describeServerPlatform, type ServerPlatform } from './serverPlatform';
+import { errorMessage } from '@/lib/errorMessage';
 
 export interface DesktopInstance {
   label: string;
@@ -80,7 +81,7 @@ export const useRemoteInstanceUpdate = ({ isLocal, label }: DesktopInstance): Re
       setUpdate((state) => ({ ...state, checking: true, error: null }));
       const next = await readRemoteUpdate().then(
         (info) => ({ info, checking: false, error: null }),
-        (error) => ({ info: null, checking: false, error: error instanceof Error ? error.message : 'Failed to check remote instance updates' }),
+        (error) => ({ info: null, checking: false, error: errorMessage(error, 'Failed to check remote instance updates') }),
       );
       if (request === latest) setUpdate(next);
     };

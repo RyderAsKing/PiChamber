@@ -14,6 +14,7 @@ import {
 } from '@/lib/passkeys';
 import { SettingsSection, SettingsFieldRow } from '@/components/sections/shared/SettingsSection';
 import { useUIStore } from '@/stores/useUIStore';
+import { errorMessage } from '@/lib/errorMessage';
 
 const RowButton: React.FC<React.ComponentProps<typeof Button>> = (props) => (
   <Button type="button" variant="ghost" size="xs" className="!font-normal text-muted-foreground hover:text-foreground" {...props} />
@@ -40,7 +41,7 @@ export const PasskeySettings: React.FC = () => {
       await work();
     } catch (cause) {
       if (isPasskeyCeremonyAbort(cause)) toast.message('Passkey setup canceled');
-      else setError(cause instanceof Error ? cause.message : String(cause));
+      else setError(errorMessage(cause));
     } finally {
       setBusyWith(null);
     }

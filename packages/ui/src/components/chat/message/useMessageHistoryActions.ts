@@ -3,6 +3,7 @@ import React from 'react';
 import { toast } from '@/components/ui';
 import { usePiSessionSnapshot } from '@/sync/pi-session-context';
 import { useSessionUIStore } from '@/sync/session-ui-store';
+import { errorMessage } from '@/lib/errorMessage';
 
 /** Whether Pi is answering in the session; history actions wait until it ends. */
 export const useSessionStreaming = (sessionId?: string | null): boolean => usePiSessionSnapshot(
@@ -56,7 +57,7 @@ export const useMessageHistoryAction = (
       const fallback = kind === 'revert' ? 'Failed to revert conversation' : 'Failed to fork session';
       // Surface the Pi code (e.g. INVALID_REQUEST) in dev so a 400 is actionable.
       if (import.meta.env.DEV) console.error(`[${kind}] failed`, { sessionId, messageId, entryId, error });
-      toast.error(error instanceof Error ? error.message : fallback);
+      toast.error(errorMessage(error, fallback));
     } finally {
       setBusy(false);
     }

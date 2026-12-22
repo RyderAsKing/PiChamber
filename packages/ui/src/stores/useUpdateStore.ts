@@ -12,6 +12,7 @@ import { runtimeFetch } from '@/lib/runtime-fetch';
 import { subscribeRuntimeEndpointChanged } from '@/lib/runtime-switch';
 import { getClientPlatform, isCapacitorApp } from '@/lib/platform';
 import { getMobileUpdateChannel, type UpdateChannel } from '@/lib/updateChannel';
+import { errorMessage } from '@/lib/errorMessage';
 
 declare const __APP_VERSION__: string | undefined;
 
@@ -214,7 +215,7 @@ export const useUpdateStore = create<UpdateStore>()((set, get) => ({
     } catch (error) {
       set({
         downloading: false,
-        error: error instanceof Error ? error.message : 'Failed to download update',
+        error: errorMessage(error, 'Failed to download update'),
       });
     }
   },

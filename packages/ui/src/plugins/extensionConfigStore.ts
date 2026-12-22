@@ -7,6 +7,7 @@ import type {
   PiExtensionOverrideState,
 } from '@/lib/pi/protocol';
 import { getRuntimeKey } from '@/lib/runtime-switch';
+import { errorMessage } from '@/lib/errorMessage';
 
 /**
  * Pi's extensions and packages per directory, as the server resolves them.
@@ -64,10 +65,6 @@ export const installKey = (name: string): string => `install:${name}`;
 const FRESH_MS = 5_000;
 
 const keyFor = (directory?: string | null): string => directory?.trim() ?? '';
-
-const errorMessage = (error: unknown): string => (
-  error instanceof Error && error.message ? error.message : 'Could not reach the server.'
-);
 
 let generation = 0;
 let writeSeq = 0;
@@ -277,7 +274,7 @@ export const useExtensionConfigStore = create<ExtensionConfigStore>()((set, get)
               [entryKey]: {
                 config: state.entries[entryKey]?.config ?? null,
                 status: 'error',
-                error: errorMessage(error),
+                error: errorMessage(error, 'Could not reach the server.'),
                 loadedAt: state.entries[entryKey]?.loadedAt ?? 0,
               },
             },

@@ -7,6 +7,7 @@ import { isAbsoluteFilePath, normalizeFilePath } from '@/lib/path-utils';
 import { getRuntimeKey } from '@/lib/runtime-switch';
 import { useFilesViewTabsStore } from '@/stores/useFilesViewTabsStore';
 import { joinPath, listNodes, type FileNode } from './filesViewModel';
+import { errorMessage } from '@/lib/errorMessage';
 
 /** Asked for but not there yet when it has neither. A failed refresh keeps the last listing. */
 type Folder = { nodes?: FileNode[]; error?: string };
@@ -51,7 +52,7 @@ const readFolder = async (files: FilesAPI, key: string, path: string) => {
     ));
   } catch (error) {
     if (latest.get(id) !== request) return;
-    const message = error instanceof Error ? error.message : String(error);
+    const message = errorMessage(error);
     if (message === 'Directory not found' && path !== root) {
       useFilesViewTabsStore.getState().removeExpandedPathsByPrefix(root, path);
     }

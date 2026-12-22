@@ -10,6 +10,7 @@ import { useDirectoryStore } from './useDirectoryStore';
 import { expandTilde } from '@/lib/directoryPathKey';
 import { runtimeFetch } from '@/lib/runtime-fetch';
 import { getRuntimeApiBaseUrl } from '@/lib/runtime-switch';
+import { errorMessage } from '@/lib/errorMessage';
 
 type IconResult = { ok: boolean; error?: string };
 
@@ -127,7 +128,7 @@ const requestIcon = async (
     if (payload?.settings) useProjectsStore.getState().synchronizeFromSettings(payload.settings);
     return { ok: true };
   } catch (error) {
-    return { ok: false, error: (error instanceof Error ? error.message : String(error)) || failure };
+    return { ok: false, error: errorMessage(error, failure) };
   }
 };
 

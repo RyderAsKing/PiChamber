@@ -17,6 +17,7 @@ import {
     hasNewActiveSessions,
     type DraftBranchActiveSession,
 } from './draftBranchActiveSessions';
+import { errorMessage } from '@/lib/errorMessage';
 
 type PendingCheckout<T> = DraftBranchCheckoutDialogState & {
     runtimeKey: string;
@@ -151,7 +152,7 @@ export function useDraftBranchCheckout<T>(input: {
                 continuation: params.continuation,
             });
         } catch (error) {
-            toast.error(error instanceof Error ? error.message : 'Failed to inspect the selected branch.');
+            toast.error(errorMessage(error, 'Failed to inspect the selected branch.'));
         } finally {
             preflightInFlightRef.current = false;
         }
@@ -229,7 +230,7 @@ export function useDraftBranchCheckout<T>(input: {
             setReady(checkout.continuation, checkout);
         } catch (error) {
             if (operationRef.current !== operation) return;
-            const rawMessage = error instanceof Error ? error.message : 'Failed to check out the selected branch.';
+            const rawMessage = errorMessage(error, 'Failed to check out the selected branch.');
             let currentAfterFailure: string | null | undefined;
             try {
                 currentAfterFailure = (await git.getGitBranches(checkout.directory)).current?.trim() || null;

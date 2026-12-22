@@ -3,6 +3,7 @@ import { create } from 'zustand';
 import { piClient } from '@/lib/pi/client';
 import type { PiPluginStateValue, PiPluginView } from '@/lib/pi/protocol';
 import { getRuntimeKey } from '@/lib/runtime-switch';
+import { errorMessage } from '@/lib/errorMessage';
 
 /**
  * Plugin list per directory, as the server resolves it. `''` holds the
@@ -30,10 +31,6 @@ interface PluginsStore {
 const FRESH_MS = 5_000;
 
 const keyFor = (directory?: string | null): string => directory?.trim() ?? '';
-
-const errorMessage = (error: unknown): string => (
-  error instanceof Error && error.message ? error.message : 'Could not reach the server.'
-);
 
 let generation = 0;
 let writeSeq = 0;
@@ -133,7 +130,7 @@ export const usePluginsStore = create<PluginsStore>()((set, get) => ({
             [entryKey]: {
               plugins: state.entries[entryKey]?.plugins ?? null,
               status: 'error',
-              error: errorMessage(error),
+              error: errorMessage(error, 'Could not reach the server.'),
               loadedAt: state.entries[entryKey]?.loadedAt ?? 0,
             },
           },

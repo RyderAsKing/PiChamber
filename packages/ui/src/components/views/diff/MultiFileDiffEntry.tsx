@@ -29,6 +29,7 @@ import {
   LARGE_DIFF_CHANGED_LINES,
 } from './diffConstants';
 import { WorkingMark } from '@/components/ui/WorkingMark';
+import { errorMessage } from '@/lib/errorMessage';
 
 export interface MultiFileDiffEntryProps {
   directory: string;
@@ -173,7 +174,7 @@ export const MultiFileDiffEntry = React.memo<MultiFileDiffEntryProps>(function M
       })
       .catch((error) => {
         if (cancelled) return;
-        const message = error instanceof Error ? error.message : String(error);
+        const message = errorMessage(error);
         setDiffLoadError(message);
         setIsLoading(false);
       });
@@ -207,7 +208,7 @@ export const MultiFileDiffEntry = React.memo<MultiFileDiffEntryProps>(function M
       setDiffRetryNonce((nonce) => nonce + 1);
       await fetchStatus(directory, git);
     } catch (error) {
-      toast.error(error instanceof Error ? error.message : `Failed to ${action === 'discard' ? 'revert' : action} changes`);
+      toast.error(errorMessage(error, `Failed to ${action === 'discard' ? 'revert' : action} changes`));
     } finally {
       setFileAction((current) => (current === action ? null : current));
     }

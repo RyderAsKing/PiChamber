@@ -8,6 +8,7 @@ import {
 } from '@/lib/desktop';
 import { runtimeFetch } from '@/lib/runtime-fetch';
 import { getRuntimeApiBaseUrl } from '@/lib/runtime-switch';
+import { errorMessage } from '@/lib/errorMessage';
 
 /**
  * Desktop LAN access + desktop UI password (remote-access controls).
@@ -91,7 +92,7 @@ export const useDesktopLanAccessState = (): DesktopLanAccessState => {
         setError(null);
       } catch (cause) {
         if (!cancelled) {
-          setError(cause instanceof Error ? cause.message : 'Failed to load desktop settings');
+          setError(errorMessage(cause, 'Failed to load desktop settings'));
         }
       } finally {
         if (!cancelled) {
@@ -186,7 +187,7 @@ export const useDesktopLanAccessState = (): DesktopLanAccessState => {
         throw new Error('Saved, but failed to restart app');
       }
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : 'Failed to save desktop settings');
+      setError(errorMessage(cause, 'Failed to save desktop settings'));
       setIsSaving(false);
     }
   }, [draftPassword, draftValue, isDirty]);

@@ -25,6 +25,7 @@ import {
   normalizeManualOpenUrl,
   stripControlChars,
 } from './projectActionUrlHelpers';
+import { errorMessage } from '@/lib/errorMessage';
 
 export type UrlWatchEntry = {
   lastSeenChunkId: number | null;
@@ -444,7 +445,7 @@ export function useProjectActionsRunner({
       delete streamCleanupByRunKeyRef.current[runKey];
       window.clearTimeout(previewWaitTimeoutByRunKeyRef.current[runKey]);
       delete previewWaitTimeoutByRunKeyRef.current[runKey];
-      toast.error(error instanceof Error ? error.message : "Failed to run action");
+      toast.error(errorMessage(error, "Failed to run action"));
     } finally {
       startingRunKeysRef.current.delete(runKey);
     }

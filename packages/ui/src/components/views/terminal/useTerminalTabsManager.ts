@@ -2,6 +2,7 @@ import React from 'react';
 import { useTerminalStore } from '@/stores/useTerminalStore';
 import type { TerminalAPI, TerminalShell } from '@/lib/api/types';
 import { FALLBACK_TERMINAL_SIZE } from './terminalStreamHelpers';
+import { errorMessage } from '@/lib/errorMessage';
 
 export function useTerminalTabsManager({
   terminal,
@@ -101,7 +102,7 @@ export function useTerminalTabsManager({
         activeTabIdRef.current !== tabId
       )
         return;
-      setConnectionError(error instanceof Error ? error.message : 'Failed to restart terminal');
+      setConnectionError(errorMessage(error, 'Failed to restart terminal'));
       setIsFatalError(false);
       setIsReconnectPending(false);
       terminalIdRef.current = originalSessionId;
@@ -171,7 +172,7 @@ export function useTerminalTabsManager({
         if (sessionId) await terminal.close(sessionId);
         closeTab(effectiveDirectory, tabId);
       })().catch((error) =>
-        setConnectionError(error instanceof Error ? error.message : 'Terminal session ended'),
+        setConnectionError(errorMessage(error, 'Terminal session ended')),
       );
     },
     [closeTab, effectiveDirectory, setConnectionError, setIsFatalError, setIsReconnectPending, terminal],

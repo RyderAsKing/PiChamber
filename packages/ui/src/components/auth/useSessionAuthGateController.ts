@@ -30,6 +30,7 @@ import {
   TRUST_DEVICE_STORAGE_KEY,
   type GateState,
 } from './sessionAuthHelpers';
+import { errorMessage as describeError } from '@/lib/errorMessage';
 
 export function useSessionAuthGateController() {
   const showHostSwitcher = React.useMemo(() => isDesktopShell(), []);
@@ -293,7 +294,7 @@ export function useSessionAuthGateController() {
           // The endpoint changed mid-ceremony; its own reset owns the gate.
           if (!isRuntimeIdentityActive(runtime)) return;
           if (isPasskeyCeremonyAbort(error)) toast.message('Passkey setup canceled');
-          else toast.error(error instanceof Error ? error.message : 'Passkey setup failed.');
+          else toast.error(describeError(error, 'Passkey setup failed.'));
         }
       }
       setState('authenticated');
@@ -342,7 +343,7 @@ export function useSessionAuthGateController() {
       if (isPasskeyCeremonyAbort(error)) {
         return;
       }
-      const message = error instanceof Error ? error.message : 'Passkey sign-in failed.';
+      const message = describeError(error, 'Passkey sign-in failed.');
       setErrorMessage(message);
     } finally {
       if (isRuntimeIdentityActive(runtime)) {

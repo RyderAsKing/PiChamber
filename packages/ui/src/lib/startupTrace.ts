@@ -1,4 +1,5 @@
 import { getSafeStorage } from '@/stores/utils/safeStorage';
+import { errorMessage } from '@/lib/errorMessage';
 
 type StartupTraceEvent = {
   t: number;
@@ -49,7 +50,7 @@ export const measureStartupTrace = async <T>(
   } catch (error) {
     markStartupTrace(`${name}:error`, {
       durationMs: durationMs(),
-      error: error instanceof Error ? error.message : String(error),
+      error: errorMessage(error),
     });
     throw error;
   }

@@ -4,6 +4,7 @@ import { attachContext, useInputStore } from '@/sync/input-store';
 import { toast } from '@/components/ui';
 import type { GitHubContextType } from '@/lib/api/types';
 import { buildAgentContextPayloadText, buildAgentContextVisibleText, type AgentContextKind } from './pullLogic';
+import { errorMessage } from '@/lib/errorMessage';
 
 /**
  * Every "Send to agent" on a pull request: adds a line to the composer and
@@ -50,7 +51,7 @@ export const useSendGitHubContextToComposer = () => {
         toast.success('Added to composer');
         return true;
       } catch (error) {
-        toast.error(error instanceof Error ? error.message : 'Failed to fetch GitHub context');
+        toast.error(errorMessage(error, 'Failed to fetch GitHub context'));
         return false;
       } finally {
         setSendingKey(null);

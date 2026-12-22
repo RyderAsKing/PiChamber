@@ -12,6 +12,7 @@ import { useBusyDirectories } from './hooks/useBusyDirectories';
 import { useLastRequest } from '@/hooks/useLastRequest';
 import { worktreeLabel } from './sidebarSections';
 import type { SidebarProject } from './types';
+import { errorMessage } from '@/lib/errorMessage';
 
 export interface WorktreeCloseRequest {
   project: SidebarProject;
@@ -83,7 +84,7 @@ const WorktreeCloseForm: React.FC<FormProps> = ({ request, busy, setBusy, onCanc
       else toast.warning('Worktree closed, but the sidebar could not be refreshed.');
       onClosed(request);
     } catch (error) {
-      toast.error('Failed to close worktree.', { description: error instanceof Error ? error.message : 'Try again.' });
+      toast.error('Failed to close worktree.', { description: errorMessage(error, 'Try again.') });
     } finally {
       setBusy(false);
     }

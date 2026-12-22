@@ -17,6 +17,7 @@ import { describeSandboxSendError } from '@/lib/pi/sandboxText';
 import { useSessionUIStore } from '@/sync/session-ui-store';
 import { useRevertNavigation } from '@/sync/revert-navigation-store';
 import { WorkingMark } from '@/components/ui/WorkingMark';
+import { errorMessage } from '@/lib/errorMessage';
 
 type RevertedMessageDockProps = {
     sessionId: string | null;
@@ -65,7 +66,7 @@ export const RevertedMessageDock: React.FC<RevertedMessageDockProps> = React.mem
                 await handleSlashRedo(sessionId);
             }
         } catch (error) {
-            toast.error(error instanceof Error ? error.message : 'Failed to restore messages');
+            toast.error(errorMessage(error, 'Failed to restore messages'));
         } finally {
             setRestoringId(null);
         }
@@ -77,7 +78,7 @@ export const RevertedMessageDock: React.FC<RevertedMessageDockProps> = React.mem
         try {
             await forkFromMessage(sessionId, messageId);
         } catch (error) {
-            toast.error(describeSandboxSendError(error) ?? (error instanceof Error ? error.message : 'Failed to fork session'));
+            toast.error(describeSandboxSendError(error) ?? errorMessage(error, 'Failed to fork session'));
         } finally {
             setForkingId(null);
         }

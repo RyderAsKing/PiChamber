@@ -12,6 +12,7 @@ import { GitHubSearchInput } from '../GitHubListPrimitives';
 import { RepositoryPicker, toPickerEntries } from '../RepositoryPicker';
 import { parseGitHubLinkInput } from '../issues/issueLogic';
 import { linkGitHubItemInComposer } from './githubLink';
+import { errorMessage } from '@/lib/errorMessage';
 
 type Kind = 'issue' | 'pr';
 type Item = { number: number; title: string; url: string; state: string; draft?: boolean };
@@ -20,8 +21,6 @@ const KINDS = [
   { id: 'issue', tab: 'Issues', noun: 'issue', linked: 'Issue linked' },
   { id: 'pr', tab: 'Pull requests', noun: 'pull request', linked: 'Pull request linked' },
 ] as const;
-
-const messageOf = (error: unknown, fallback: string) => (error instanceof Error && error.message ? error.message : fallback);
 
 const findItem = async (github: GitHubAPI, directory: string, repo: string, kind: Kind, number: number): Promise<Item | null> =>
   kind === 'pr'
@@ -72,7 +71,7 @@ export const GitHubLinkPicker: React.FC<{
         const page = await (kind === 'pr' ? github.pullsList(directory, repo, search) : github.issuesList(directory, repo, search));
         if (current) setFound({ items: page.items.slice(0, 60), error: null });
       } catch (error) {
-        if (current) setFound({ items: [], error: messageOf(error, 'Search failed') });
+        if (current) setFound({ items: [], error: errorMessage(error, 'Search failed') });
       }
     }, 250);
     return () => {
@@ -95,7 +94,7 @@ export const GitHubLinkPicker: React.FC<{
       toast.success(KINDS.find((entry) => entry.id === itemKind)!.linked);
       onClose();
     } catch (error) {
-      toast.error(messageOf(error, 'Failed to link'));
+      toast.error(errorMessage(error, 'Failed to link'));
     } finally {
       setLinking(null);
     }

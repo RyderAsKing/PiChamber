@@ -8,6 +8,7 @@ import {
   type PairingEndpointCandidate,
 } from '@/lib/connectionPayload';
 import { getIncludedRoutes, isReachable } from './addDeviceViewModel';
+import { errorMessage } from '@/lib/errorMessage';
 
 export interface PairingCode {
   pairingId: string;
@@ -92,7 +93,7 @@ export const useAddDeviceState = (
       if (show({ kind: 'code', code })) reload();
       else cancel(pairing.id);
     } catch (cause) {
-      show({ kind: 'failed', message: cause instanceof Error ? cause.message : String(cause) });
+      show({ kind: 'failed', message: errorMessage(cause) });
     }
   };
 

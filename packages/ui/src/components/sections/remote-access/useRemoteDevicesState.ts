@@ -4,6 +4,7 @@ import type { ClientAuthAPI, PendingPairingRecord, RemoteClientRecord } from '@/
 import { desktopHostsGet, desktopHostsSet } from '@/lib/desktopHosts';
 import { isDesktopShell } from '@/lib/desktop';
 import { getRuntimeApiBaseUrl, switchRuntimeEndpoint } from '@/lib/runtime-switch';
+import { errorMessage } from '@/lib/errorMessage';
 
 /**
  * Devices-with-access list state (trusted-device clients + pending pairings).
@@ -49,7 +50,7 @@ export const useRemoteDevicesState = (clientAuth: ClientAuthAPI | undefined): Re
         setRemoteClients(clients);
         if (pending) setPendingPairings(pending);
       } catch (err) {
-        if (!options?.silent) setError(err instanceof Error ? err.message : String(err));
+        if (!options?.silent) setError(errorMessage(err));
       } finally {
         if (!options?.silent) setLoading(false);
       }
@@ -75,7 +76,7 @@ export const useRemoteDevicesState = (clientAuth: ClientAuthAPI | undefined): Re
         setPendingPairings((prev) => prev.filter((entry) => entry.id !== id));
         await loadRemoteClients({ silent: true });
       } catch (err) {
-        setError(err instanceof Error ? err.message : String(err));
+        setError(errorMessage(err));
       }
     },
     [clientAuth, loadRemoteClients],
@@ -106,7 +107,7 @@ export const useRemoteDevicesState = (clientAuth: ClientAuthAPI | undefined): Re
         }
         await loadRemoteClients();
       } catch (err) {
-        setError(err instanceof Error ? err.message : String(err));
+        setError(errorMessage(err));
       }
     },
     [clientAuth, loadRemoteClients],
@@ -119,7 +120,7 @@ export const useRemoteDevicesState = (clientAuth: ClientAuthAPI | undefined): Re
       await clientAuth.purgeRevokedClients();
       await loadRemoteClients();
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      setError(errorMessage(err));
     }
   }, [clientAuth, loadRemoteClients]);
 

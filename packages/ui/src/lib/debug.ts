@@ -14,15 +14,14 @@ import { getSyncSessions, getAllSyncSessions, getSyncSessionDirectory } from '@/
 import { getRecentSendFailures } from '@/sync/send-failure-log';
 import { selectStreamingAssistantMessageId } from '@/sync/suspend-live-tail-records';
 import { runtimeFetch } from '@/lib/runtime-fetch';
-
-const errorText = (error: unknown): string => (error instanceof Error ? error.message : String(error));
+import { errorMessage } from '@/lib/errorMessage';
 
 const readJson = async (url: string): Promise<unknown> => {
   try {
     const response = await runtimeFetch(url);
     return response.ok ? await response.json().catch(() => null) : { status: response.status };
   } catch (error) {
-    return { error: errorText(error) };
+    return { error: errorMessage(error) };
   }
 };
 
@@ -46,11 +45,11 @@ export const debugUtils = {
 
     const settingsInfo = await readJson('/api/pi/ui-settings');
     const piHealth: unknown = await piClient.health({ runtimeKey: getRuntimeKey() })
-      .catch((error) => ({ error: errorText(error) }));
+      .catch((error) => ({ error: errorMessage(error) }));
     const git = currentDirectory
       ? await gitApiHttp.checkIsGitRepository(currentDirectory).then(
         (isGitRepo) => ({ isGitRepo }),
-        (error) => ({ isGitRepo: null, error: errorText(error) }),
+        (error) => ({ isGitRepo: null, error: errorMessage(error) }),
       )
       : { isGitRepo: null };
 

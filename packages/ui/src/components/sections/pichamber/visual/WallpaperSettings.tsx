@@ -23,6 +23,7 @@ import { removeWallpaperPicture, uploadWallpaperPicture } from '@/lib/wallpaperP
 import { useUIStore } from '@/stores/useUIStore';
 import { SettingsInfoHint } from '@/components/sections/shared/SettingsInfoHint';
 import { cn } from '@/lib/utils';
+import { errorMessage } from '@/lib/errorMessage';
 
 const WALLPAPERS: Array<{ value: Wallpaper; label: string }> = [
   { value: 'none', label: 'None' },
@@ -92,9 +93,6 @@ const PictureThumbnail: React.FC<{ picture: ImageBitmap | null; pending: boolean
     </div>
   );
 };
-
-const errorMessage = (error: unknown, fallback: string): string =>
-  error instanceof Error && error.message ? error.message : fallback;
 
 /**
  * Settings → Appearance → Wallpaper: a still tile per pattern, the uploaded

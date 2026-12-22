@@ -1,4 +1,5 @@
 import { isFilePathWithinDirectory, normalizeFilePath } from '@/lib/path-utils';
+import { errorMessage } from '@/lib/errorMessage';
 
 export type FileNode = {
   name: string;
@@ -53,7 +54,7 @@ export const listNodes = (nodes: FileNode[], showIgnored: boolean): FileNode[] =
   .sort((a, b) => (a.type === b.type ? a.name.localeCompare(b.name) : a.type === 'directory' ? -1 : 1));
 
 const says = (error: unknown, ...phrases: string[]): boolean => {
-  const message = (error instanceof Error ? error.message : String(error ?? '')).toLowerCase();
+  const message = errorMessage(error).toLowerCase();
   return phrases.some((phrase) => message.includes(phrase));
 };
 /** There is no file at the path: nothing, or a folder. */

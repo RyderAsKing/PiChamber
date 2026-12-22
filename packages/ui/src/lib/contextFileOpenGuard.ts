@@ -1,6 +1,7 @@
 import type { FilesAPI } from '@/lib/api/types';
 import { MAX_OPEN_FILE_LINES, countLinesWithLimit } from '@/lib/fileOpenLimits';
 import { isBinaryFile, isImageFile, isPdfFile, looksLikeBinaryText } from '@/lib/fileTypes';
+import { errorMessage } from '@/lib/errorMessage';
 
 export type ContextFileOpenFailureReason = 'too-large' | 'missing' | 'unreadable' | 'binary';
 
@@ -13,7 +14,7 @@ export type ContextFileOpenOptions = {
 };
 
 const classifyReadError = (error: unknown): ContextFileOpenFailureReason => {
-  const message = error instanceof Error ? error.message : String(error ?? '');
+  const message = errorMessage(error);
   const normalized = message.toLowerCase();
 
   if (

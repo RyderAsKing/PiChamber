@@ -16,6 +16,7 @@ import type {
   UpdateInfo,
   UpdateProgress,
 } from './desktopTypes';
+import { errorMessage } from '@/lib/errorMessage';
 
 type SystemStatus = { supported: boolean; enabled: boolean; active?: boolean };
 
@@ -57,7 +58,7 @@ type FileAccessResult = { success: boolean; path?: string; outsideFileGrant?: st
 
 const accessFailure = (what: string, error: unknown): FileAccessResult => {
   console.warn(`Failed to request ${what} access`, error);
-  return { success: false, error: error instanceof Error ? error.message : String(error) };
+  return { success: false, error: errorMessage(error) };
 };
 
 const readFileGrant = (selected: unknown): { path?: string; outsideFileGrant?: string } => {

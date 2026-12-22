@@ -3,6 +3,7 @@ import React from 'react';
 import { Button } from '@/components/ui/button';
 import { Icon } from "@/components/icon/Icon";
 import { JsonTreeViewer } from './JsonTreeViewer';
+import { errorMessage } from '@/lib/errorMessage';
 
 /** A JSON file as a tree, with one step to open or close all of it. */
 export const JsonTreeView = React.memo(function JsonTreeView({ jsonString }: { jsonString: string }) {
@@ -12,7 +13,7 @@ export const JsonTreeView = React.memo(function JsonTreeView({ jsonString }: { j
     try {
       return { data: JSON.parse(jsonString) as unknown };
     } catch (error) {
-      return { error: error instanceof Error ? error.message : 'Invalid JSON' };
+      return { error: errorMessage(error, 'Invalid JSON') };
     }
   }, [jsonString]);
 

@@ -17,6 +17,7 @@ import {
   serializeEditorContent,
   type FileLineEnding,
 } from './filesViewModel';
+import { errorMessage } from '@/lib/errorMessage';
 
 type FileKind = 'text' | 'svg' | 'image' | 'pdf' | 'binary';
 
@@ -40,8 +41,6 @@ const kindFromName = (path: string): FileKind => {
   if (isPdfFile(path)) return 'pdf';
   return isBinaryFile(path) ? 'binary' : 'text';
 };
-
-const messageOf = (error: unknown, fallback: string) => (error instanceof Error && error.message) || fallback;
 
 /** Files that are open, and files left with edits that are not on disk yet. */
 const documents = new Map<string, FileDocument>();
@@ -144,7 +143,7 @@ export class FileDocument {
       if (isNoFileError(error)) {
         toast.info(`${getFileName(this.path)} is no longer there`);
         useUIStore.getState().closeFiles(this.root, this.path);
-      } else this.set({ status: 'failed', error: messageOf(error, 'Failed to read file') });
+      } else this.set({ status: 'failed', error: errorMessage(error, 'Failed to read file') });
     }
   }
 
@@ -195,7 +194,7 @@ export class FileDocument {
     } catch (error) {
       if (!isFileRevisionConflict(error)) {
         this.set({ saving: false, refused: true });
-        toast.error(messageOf(error, 'Failed to write file'));
+        toast.error(errorMessage(error, 'Failed to write file'));
         return;
       }
       const onDisk = await this.files.readFile(this.path, this.readOptions).catch(() => null);

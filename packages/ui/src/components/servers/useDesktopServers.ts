@@ -37,6 +37,7 @@ import { adoptRelayTunnel } from '@/lib/relay/runtime-tunnel';
 import type { createRelayTunnelClient } from '@/lib/relay/tunnel-client';
 import { subscribeRuntimeEndpointChanged, switchRuntimeEndpoint } from '@/lib/runtime-switch';
 import { toast } from '@/components/ui';
+import { errorMessage } from '@/lib/errorMessage';
 
 export type DesktopProbeSnapshot = {
   status: HostProbeResult['status'];
@@ -96,7 +97,7 @@ const INVALID_LINK_ERROR = 'Invalid PiChamber connection link.';
 const INVALID_URL_ERROR = 'Invalid URL (must be http/https)';
 
 const pairingErrorMessage = (err: unknown): string => {
-  const code = err instanceof Error ? err.message : String(err);
+  const code = errorMessage(err);
   if (code === 'invalid-connect-link') return INVALID_LINK_ERROR;
   return INVALID_URL_ERROR;
 };
@@ -171,7 +172,7 @@ export function useDesktopServers(options?: { autoLoad?: boolean }) {
       setRemoteHosts(config.hosts || []);
       setDefaultHostId(config.defaultHostId ?? null);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to load');
+      setError(errorMessage(err, 'Failed to load'));
       setRemoteHosts([]);
       setDefaultHostId(null);
     } finally {
@@ -196,7 +197,7 @@ export function useDesktopServers(options?: { autoLoad?: boolean }) {
         setRemoteHosts(nextRemote);
         setDefaultHostId(nextDefaultHostId);
       } catch (err) {
-        setError(err instanceof Error ? err.message : 'Failed to save');
+        setError(errorMessage(err, 'Failed to save'));
         throw err;
       } finally {
         setSaving(false);
@@ -528,7 +529,7 @@ export function useDesktopServers(options?: { autoLoad?: boolean }) {
       if (!host) return;
       const reportFailure = (err: unknown) => {
         toast.error('Failed to open new window', {
-          description: err instanceof Error ? err.message : String(err),
+          description: errorMessage(err),
         });
       };
       // Relay-capable hosts can't be expressed as a fixed window URL — the new

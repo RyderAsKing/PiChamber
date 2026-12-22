@@ -11,6 +11,7 @@ import {
 } from '@/components/sections/shared/SettingsSection';
 import { clearServerBrowserData } from '@/lib/serverBrowser/api';
 import { useUIStore, type ChatLinkTarget } from '@/stores/useUIStore';
+import { errorMessage } from '@/lib/errorMessage';
 
 const LINK_TARGET_OPTIONS: Array<{ value: ChatLinkTarget; label: string }> = [
   { value: 'system', label: 'System browser' },
@@ -31,7 +32,7 @@ export const BrowserSettings: React.FC = () => {
       toast.success('Browsing data cleared');
       setConfirming(false);
     } catch (error) {
-      toast.error(error instanceof Error ? error.message : 'Could not clear browsing data');
+      toast.error(errorMessage(error, 'Could not clear browsing data'));
     } finally {
       setClearing(false);
     }

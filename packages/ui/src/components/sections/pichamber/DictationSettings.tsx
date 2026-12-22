@@ -21,6 +21,7 @@ import { reportSettingsSaveState } from '@/lib/persistence';
 import { runtimeFetch } from '@/lib/runtime-fetch';
 import { fetchSttStatus, type SttModelStatus, type SttStatus, type SttConfigState as SttConfig } from '@/lib/dictation/stt-status';
 import { cn } from '@/lib/utils';
+import { errorMessage } from '@/lib/errorMessage';
 
 const REMOTE_ID = 'openai-compatible';
 const megabytes = (bytes: number): string => `${Math.round(bytes / 1024 / 1024)} MB`;
@@ -184,7 +185,7 @@ export function DictationSettings() {
         : await runtimeFetch(`${path}/${action}`, { method: 'POST' });
       if (!response.ok) throw new Error((await response.json().catch(() => null))?.error || 'Model action failed');
       await refresh({ fresh: true });
-    } catch (error) { setLoadError(error instanceof Error ? error.message : String(error)); }
+    } catch (error) { setLoadError(errorMessage(error)); }
     finally { setBusyModel(null); }
   };
 
@@ -196,7 +197,7 @@ export function DictationSettings() {
         providerConfigId: REMOTE_ID,
       });
       setRemoteApiKey('');
-    } catch (error) { setLoadError(error instanceof Error ? error.message : String(error)); }
+    } catch (error) { setLoadError(errorMessage(error)); }
     finally { setSavingRemote(false); }
   };
 

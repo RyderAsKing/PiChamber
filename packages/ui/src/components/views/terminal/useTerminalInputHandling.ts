@@ -11,6 +11,7 @@ import {
   QUICK_KEY_MAP,
   resolveTerminalControlKey,
 } from './terminalStreamHelpers';
+import { errorMessage } from '@/lib/errorMessage';
 
 export function useTerminalInputHandling({
   terminal,
@@ -80,7 +81,7 @@ export function useTerminalInputHandling({
 
       void terminal.sendInput(terminalId, payload).catch((error: unknown) => {
         if (!isReconnectPending) {
-          setConnectionError(error instanceof Error ? error.message : 'Failed to send input');
+          setConnectionError(errorMessage(error, 'Failed to send input'));
         }
       });
 

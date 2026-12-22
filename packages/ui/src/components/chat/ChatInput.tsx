@@ -1,3 +1,4 @@
+import { errorMessage } from '@/lib/errorMessage';
 /* eslint-disable */
 import React from "react";
 // sessionStore removed — currentSessionId comes from useSessionUIStore
@@ -1095,7 +1096,7 @@ const ChatInputComponent: React.FC<ChatInputProps> = ({
   }, []);
 
   const getSubmitErrorMessage = (error: unknown, fallback: string) => {
-    const message = error instanceof Error ? error.message : "";
+    const message = errorMessage(error, "");
     return message.toLowerCase().includes("runtime changed")
       ? "Message failed to send. Attachments restored."
       : message || fallback;

@@ -39,6 +39,7 @@ import { ServerBrowserDownloads } from './ServerBrowserDownloads';
 import { ConnectionOverlay, CrashedPage, FileChooserBar, PageDialog } from './ServerBrowserOverlays';
 import { useServerBrowserFrames } from './useServerBrowserFrames';
 import { useServerBrowserInput } from './useServerBrowserInput';
+import { errorMessage } from '@/lib/errorMessage';
 
 type Props = {
   initialUrl: string;
@@ -373,7 +374,7 @@ export const ServerBrowserPane: React.FC<Props> = ({ initialUrl, directory, page
     if (phase !== 'unavailable' || status) return;
     let cancelled = false;
     void fetchServerBrowserStatus().then((next) => { if (!cancelled) setStatus(next); }).catch((error: unknown) => {
-      if (!cancelled) setFailure(error instanceof Error ? error.message : 'Could not check the server browser');
+      if (!cancelled) setFailure(errorMessage(error, 'Could not check the server browser'));
     });
     return () => { cancelled = true; };
   }, [phase, status]);
@@ -423,7 +424,7 @@ export const ServerBrowserPane: React.FC<Props> = ({ initialUrl, directory, page
       const uploadIds = await Promise.all(picked.map((file) => uploadServerBrowserFile(file)));
       send({ type: 'file-chooser', id: chooser.id, uploadIds });
     } catch (error) {
-      toast.error(error instanceof Error ? error.message : 'Upload failed');
+      toast.error(errorMessage(error, 'Upload failed'));
     } finally {
       setUploading(false);
       if (fileInputRef.current) fileInputRef.current.value = '';

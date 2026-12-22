@@ -1,3 +1,4 @@
+import { errorMessage } from '@/lib/errorMessage';
 import { create } from "zustand";
 import { devtools, persist } from "zustand/middleware";
 import type { ModelMetadata } from "@/types";
@@ -299,7 +300,7 @@ export const useConfigStore = create<ConfigStore>()(
                                 requestedDirectory,
                                 effectiveDirectory,
                                 attempt: attempt + 1,
-                                error: error instanceof Error ? error.message : String(error),
+                                error: errorMessage(error),
                             });
                             const waitMs = 200 * (attempt + 1);
                             await new Promise((resolve) => setTimeout(resolve, waitMs));
@@ -312,7 +313,7 @@ export const useConfigStore = create<ConfigStore>()(
                         source,
                         requestedDirectory,
                         effectiveDirectory,
-                        error: lastError instanceof Error ? lastError.message : String(lastError),
+                        error: errorMessage(lastError),
                     });
 
                     set((state) => {
@@ -719,7 +720,7 @@ export const useConfigStore = create<ConfigStore>()(
                                 connectionPhase: get().hasEverConnected ? "reconnecting" : "connecting",
                                 lastDisconnectReason: 'init_error',
                             });
-                            markStartupTrace('initializeApp:error', { error: error instanceof Error ? error.message : String(error) });
+                            markStartupTrace('initializeApp:error', { error: errorMessage(error) });
                         }
                     })().finally(() => {
                         _initializeAppInFlight = null;

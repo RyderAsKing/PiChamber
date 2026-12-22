@@ -3,6 +3,7 @@
 import { bundledLanguages, createHighlighter, type BundledLanguage } from 'shiki';
 import { MARKDOWN_SHIKI_THEME, MARKDOWN_SHIKI_THEME_DEFINITION } from './markdownShikiThemeDefinition';
 import type { MarkdownWorkerRequest, MarkdownWorkerResponse } from './markdown-worker-protocol';
+import { errorMessage } from '@/lib/errorMessage';
 
 // Single shared highlighter for the worker. Languages load lazily on demand.
 let highlighter: ReturnType<typeof createHighlighter> | undefined;
@@ -57,7 +58,7 @@ async function highlight(request: Extract<MarkdownWorkerRequest, { type: 'highli
     });
     post({ type: 'highlight', id: request.id, html });
   } catch (error) {
-    post({ type: 'error', id: request.id, message: error instanceof Error ? error.message : String(error) });
+    post({ type: 'error', id: request.id, message: errorMessage(error) });
   }
 }
 
@@ -78,7 +79,7 @@ async function highlightTokens(request: Extract<MarkdownWorkerRequest, { type: '
     );
     post({ type: 'highlightTokens', id: request.id, lines });
   } catch (error) {
-    post({ type: 'error', id: request.id, message: error instanceof Error ? error.message : String(error) });
+    post({ type: 'error', id: request.id, message: errorMessage(error) });
   }
 }
 

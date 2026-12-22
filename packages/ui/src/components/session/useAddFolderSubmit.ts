@@ -3,6 +3,7 @@ import { runtimeFetch } from '@/lib/runtime-fetch';
 import { useProjectsStore } from '@/stores/useProjectsStore';
 import { useSessionUIStore } from '@/sync/session-ui-store';
 import { trimTrailingSeparators } from './directoryExplorerPaths';
+import { errorMessage } from '@/lib/errorMessage';
 
 export type AddFolderPending = 'add' | 'clone' | 'create';
 
@@ -75,7 +76,7 @@ export function useAddFolderSubmit({
       try {
         await task();
       } catch (cause) {
-        setError(cause instanceof Error && cause.message ? cause.message : 'Something went wrong. Try again.');
+        setError(errorMessage(cause, 'Something went wrong. Try again.'));
       } finally {
         setPending(null);
       }

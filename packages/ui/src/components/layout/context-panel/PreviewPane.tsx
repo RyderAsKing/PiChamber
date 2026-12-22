@@ -17,6 +17,7 @@ import { getPreviewTargetRecoveryAction } from '@/lib/preview/proxy-response';
 import { type PreviewElementMetadata, isPreviewElementMetadata, formatPreviewAnnotationMarkdown, renderPreviewScreenshot, getCachedProxyTarget, previewProxyTargetCache } from '@/lib/preview/screenshot-capture';
 import { PREVIEW_CONSOLE_EVENT_LIMIT, getPreviewConsoleFilterMatch, getPreviewProxyOrigin, parsePreviewProxyTargetResponse, postPreviewBridgeMessage, stripPreviewTokenFromUrl, type PreviewBridgeMessage, type PreviewConsoleEvent, type PreviewConsoleFilter, type PreviewProxyState } from './previewShared';
 import { usePreviewProxyAuthReadyKey } from './usePreviewProxyAuth';
+import { errorMessage } from '@/lib/errorMessage';
 
 type PreviewPaneProps = {
   rawUrl: string;
@@ -105,7 +106,7 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({ rawUrl, onNavigate }) 
       } catch (error) {
         previewProxyTargetCache.delete(proxyCacheKey);
         if (!cancelled) {
-          const message = error instanceof Error ? error.message : String(error);
+          const message = errorMessage(error);
           setProxyState({ status: 'error', message });
         }
       }

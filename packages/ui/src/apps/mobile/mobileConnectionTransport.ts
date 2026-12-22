@@ -43,6 +43,7 @@ import {
   migrateLegacyInlineTokens,
   __resetMobileTokenCacheForTests,
 } from './mobileConnectionStorage';
+import { errorMessage } from '@/lib/errorMessage';
 
 export const logConnect = (
   step: string,
@@ -57,7 +58,7 @@ export const logConnect = (
 };
 
 const logRequestFailure = (via: string, url: string, error: unknown): void => {
-  const reason = error instanceof Error ? error.message : String(error);
+  const reason = errorMessage(error);
   console.warn('[mobile-connect]', `${via} failed`, JSON.stringify({ url, error: reason }));
 };
 

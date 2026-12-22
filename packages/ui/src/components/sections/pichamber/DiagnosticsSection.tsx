@@ -25,6 +25,7 @@ import {
   type DiagnosticTone,
   type ServerDiagnostics,
 } from './diagnosticsReport';
+import { errorMessage } from '@/lib/errorMessage';
 
 const DIAGNOSTICS_INFO = 'Runs read-only checks on demand for versions, tools, daemons, and platform settings. Copied reports omit secrets, tokens, URLs, usernames, and paths.';
 
@@ -78,7 +79,7 @@ export const DiagnosticsSection: React.FC<DiagnosticsSectionProps> = ({
       if (!controller.signal.aborted) setData(next);
     } catch (err) {
       if (!controller.signal.aborted) {
-        setError(err instanceof Error ? err.message : 'Could not run diagnostics');
+        setError(errorMessage(err, 'Could not run diagnostics'));
       }
     } finally {
       if (!controller.signal.aborted) setLoading(false);

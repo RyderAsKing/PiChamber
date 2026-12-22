@@ -1,6 +1,7 @@
 import { runtimeFetch } from './runtime-fetch';
 import { getRuntimeKey } from './runtime-switch';
 import { getRuntimeUrlResolver } from './runtime-url';
+import { errorMessage } from '@/lib/errorMessage';
 
 export interface FilesystemEntry {
   name: string;
@@ -192,7 +193,7 @@ export async function pickLocalDirectory(defaultPath = ''): Promise<DirectoryPic
   } catch (error) {
     return {
       status: 'failed',
-      error: error instanceof Error ? error.message : 'Failed to select directory.',
+      error: errorMessage(error, 'Failed to select directory.'),
     };
   }
 }

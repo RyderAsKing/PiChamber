@@ -10,6 +10,7 @@ import type {
 } from '@/sync/session-ui-types';
 import type { AttachedFile } from '@/stores/types/sessionTypes';
 import { deriveWorktreeName } from '@/components/chat/composer/state/worktreeName';
+import { errorMessage } from '@/lib/errorMessage';
 
 const BOOTSTRAP_POLL_MS = 500;
 
@@ -299,7 +300,7 @@ export const useWorktreeCreationStore = create<WorktreeCreationStore>()((set, ge
       return receipt;
     } catch (error) {
       if (isStale()) throw error;
-      const message = error instanceof Error ? error.message : 'Failed to create the worktree.';
+      const message = errorMessage(error, 'Failed to create the worktree.');
       if (message === WORKTREE_CREATION_SUPERSEDED) throw error;
       // Forced: creation may have partially completed, so the freshness
       // window must not hide the new topology.

@@ -5,6 +5,7 @@ import type { DiffData, DiffScope, TurnSnapshotDiff } from './diffTypes';
 import { createTextDiffDataFromPatch } from './diffFormatters';
 import { DEFAULT_CONTEXT_DIFF_LINES } from './diffConstants';
 import { getLastTurnDiffs, parseRangeDiff } from './diffTurnUtils';
+import { errorMessage } from '@/lib/errorMessage';
 
 const patchesToDiffData = (diffs: TurnSnapshotDiff[]): Map<string, DiffData> => {
   const map = new Map<string, DiffData>();
@@ -72,7 +73,7 @@ export function useBranchAndTurnDiffs({
         if (cancelled) return;
         setBranchDiffs([]);
         setBranchDiffLoading(false);
-        setBranchDiffError(error instanceof Error ? error.message : String(error));
+        setBranchDiffError(errorMessage(error));
       });
 
     return () => {

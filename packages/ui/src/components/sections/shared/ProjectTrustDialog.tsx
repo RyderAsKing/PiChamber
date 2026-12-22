@@ -11,6 +11,7 @@ import {
   isDeferredPiMutation,
   isSessionBusyError,
 } from '@/lib/pi/mutation-status';
+import { errorMessage } from '@/lib/errorMessage';
 
 /** Resolves Pi's persisted project-resource trust decision before protected resources are shown. */
 export const ProjectTrustDialog: React.FC<{ onResolved?: () => void }> = ({ onResolved }) => {
@@ -36,7 +37,7 @@ export const ProjectTrustDialog: React.FC<{ onResolved?: () => void }> = ({ onRe
       }
       onResolved?.();
     } catch (error) {
-      const message = error instanceof Error && error.message ? error.message : 'Failed to update project trust';
+      const message = errorMessage(error, 'Failed to update project trust');
       if (isSessionBusyError(error)) {
         toast.info(busySettingsMessage('Project trust'));
       } else {

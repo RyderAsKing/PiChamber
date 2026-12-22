@@ -3,6 +3,7 @@ import { useTerminalStore } from '@/stores/useTerminalStore';
 import type { TerminalStreamEvent, TerminalAPI, TerminalError, TerminalShell } from '@/lib/api/types';
 import { getTerminalTransportGeneration, subscribeTerminalTransportGeneration } from '@/lib/terminalApi';
 import { TerminalPreviewScanner, FALLBACK_TERMINAL_SIZE } from './terminalStreamHelpers';
+import { errorMessage } from '@/lib/errorMessage';
 
 type TabIdentity = {
   id: string;
@@ -428,7 +429,7 @@ export function useTerminalSessionStream({
           setConnecting(directory, tabId, false);
           if (directoryRef.current !== directory || activeTabIdRef.current !== tabId) return;
           setConnectionError(
-            error instanceof Error ? error.message : 'Failed to start terminal session',
+            errorMessage(error, 'Failed to start terminal session'),
           );
           setIsFatalError(true);
           setIsReconnectPending(false);

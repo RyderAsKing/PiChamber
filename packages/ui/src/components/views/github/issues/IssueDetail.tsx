@@ -35,6 +35,7 @@ import { viewerAccess } from '../githubPermissions';
 import { openPullRequestInSurface } from '../openPullRequestInSurface';
 import { CLOSE_OPTIONS, buildIssueStatePatch, gateIssueAction, issueStateConfirmCopy, type IssueStateAction } from './issueLogic';
 import { StartSessionDialog } from './StartSessionDialog';
+import { errorMessage } from '@/lib/errorMessage';
 
 const LabelsAndAssigneesEditor: React.FC<{
   directory: string;
@@ -144,7 +145,7 @@ export const IssueDetail: React.FC<{ directory: string; repo: string; number: nu
       linkGitHubItemInComposer({ kind: 'issue', number, title: issue.title, url: issue.url, contextText: context.text });
       toast.success('Added to composer');
     } catch (error) {
-      toast.error(error instanceof Error ? error.message : 'Failed to fetch GitHub context');
+      toast.error(errorMessage(error, 'Failed to fetch GitHub context'));
     } finally {
       setAsking(false);
     }
