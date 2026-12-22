@@ -1,4 +1,5 @@
 import { errorMessage } from '@/lib/errorMessage';
+import { describeSandboxSendError } from '@/lib/pi/sandboxText';
 import { getRuntimeKey } from '@/lib/runtime-switch';
 
 /** What every cached answer carries beside its data. The data stays when a later read fails. */
@@ -82,7 +83,7 @@ export const createServerCache = () => {
           const overtakenBy = [...lastWrite].flatMap(([written, write]) => (write > writesBefore ? [written] : []));
           put({ ...now(), status: 'ready', error: null, loadedAt: Date.now(), ...merge(answer, now(), overtakenBy) });
         } catch (error) {
-          if (isCurrent()) put({ ...now(), status: 'error', error: errorMessage(error, 'Could not reach the server.') });
+          if (isCurrent()) put({ ...now(), status: 'error', error: describeSandboxSendError(error) ?? errorMessage(error, 'Could not reach the server.') });
         }
       });
     },

@@ -321,7 +321,7 @@ export const PAGES = {
   'settings-project-sandbox': openNightShift({ text: 'Allowed hosts', scroll: true }),
   // The transcript is read from disk even when the sandbox cannot run, so wait for its message besides the titles.
   'session-sandboxed': sessionPage(SHELF.sandboxed, {
-    settled: inPage(({ $ }, title) => Boolean($('[role="img"][aria-label="Sandboxed"]')) && document.body.innerText.split(title).length > 3, SHELF.sandboxed.title),
+    settled: inPage(({ $ }, title) => Boolean($('[role="img"][aria-label="Sandboxed"]')) && document.body.textContent.split(title).length > 3, SHELF.sandboxed.title),
   }),
   'terminal-sandboxed': desktop(sessionPage(SHELF.sandboxed, {
     settled: inPage(({ openPanel, hasText }) => openPanel('Terminal') && hasText('runs outside the sandbox')),
@@ -355,6 +355,8 @@ export const PAGES = {
   }))),
   'settings-extensions': settingsPage('plugins', ['Pi extensions', 'review-kit', 'Built into Pi'], { settled: atSetting('plugins.extensions') }),
   'settings-extensions-project': settingsPage('plugins', ['Pi extensions', 'review-kit', 'Built into Pi'], {
+    // A named session: without one the page takes the project used last, which may be the sandboxed one.
+    path: `${SESSIONS.demo.path}&settings=plugins`,
     expand: '[aria-label="Extension settings for"] button:nth-of-type(2)',
     settled: all(exists('[data-settings-item="plugins.extensions"] [aria-label$=" in this project"]'), atSetting('plugins.extensions')),
   }),

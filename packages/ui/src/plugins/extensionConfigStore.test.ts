@@ -117,13 +117,13 @@ describe('useExtensionConfigStore', () => {
     expect(itemOf()?.id).toBe('ext-modes');
   });
 
-  test('a failed first read is an error, not an empty list', async () => {
+  test('a failed first read is an error, not an empty list, and says when the sandbox is why', async () => {
     readImpl = async () => {
-      throw new Error('offline');
+      throw Object.assign(new Error('Request failed'), { code: 'SANDBOX_UNAVAILABLE' });
     };
     await store().load();
-    expect(store().entries['']?.config).toBeNull();
-    expect(store().entries['']?.status).toBe('error');
+    expect(store().entries['']).toMatchObject({ config: null, status: 'error' });
+    expect(store().entries['']?.error).toContain('its sandbox cannot start');
   });
 
   test('a global switch shows at once, then takes the server list and ages other views', async () => {
