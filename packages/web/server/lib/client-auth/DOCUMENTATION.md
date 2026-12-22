@@ -12,9 +12,14 @@ revoked or globally invalidated.
 
 ## Files
 
-- `remote-clients.js`: trusted-device client token storage (hashed tokens,
-  atomic writes, cross-process file lock), bearer authentication, last-used
-  tracking, relay-demand signals, revocation, and principal validation.
+- `routes.js`: `/api/client-auth/*`: devices, pairing links and redemption.
+  Registered before the `/api` gate; each route checks its caller itself.
+- `server-addresses.js`: the addresses this server is reachable at, as pairing
+  links, paired devices and the create-device dialog are told.
+- `record-store.js`: the locked, private JSON file both credential lists use.
+  A damaged file is an error, never an empty list, so nothing is saved over it.
+- `remote-clients.js`: trusted-device client tokens (stored hashed), bearer
+  authentication, last-used tracking, revocation, and principal validation.
 - `pairing.js`: short-lived Pairing v2 sessions and one-time secret redemption
   into trusted-device client tokens.
 - `principal-tracker.js`: the revocation coordinator, which knows the live
@@ -153,16 +158,17 @@ never happened.
   reject-closed. The terminal/STT runtimes' own shutdown terminates their
   sockets through their normal paths.
 - Revoke/self-revoke authorization (which caller may revoke which ID) is
-  enforced at the core route; the tracker keys off the store-derived
+  enforced in `routes.js`; the tracker keys off the store-derived
   principal only and never trusts a caller-supplied ID.
 
-## Pairing candidates (routes in `../server/core-routes.js`)
+## Pairing candidates (`server-addresses.js`)
 
 Pairing v2 payloads (`POST /api/client-auth/pairing/sessions`) and the
 refresh endpoint (`GET /api/client-auth/connection/candidates`) advertise
 transport candidates ordered by priority: direct LAN (`lan`, 10), Tailscale
 (`tailscale`, 20, only while the mapping is `active` — see
-`../tailscale/DOCUMENTATION.md`), relay (`relay`, 30). The Tailscale
+`../tailscale/DOCUMENTATION.md`). The CLI's `pair --relay` adds relay (`relay`,
+30); the server itself runs no relay host and advertises none. The Tailscale
 candidate is `{ type: 'tailscale', url, mode, priority }` and is redeemed
 over its `url` like any direct URL. `tailscale` is a distinct type so new
 clients can label it; old parsers drop unknown candidate types, so old
@@ -204,7 +210,7 @@ adds `inContainer: true` so the UI points to `PICHAMBER_PUBLIC_URL`.
 either as a reachable route, so a server bound to loopback behind a proxy
 still gets a QR code.
 
-Settings → About reads `GET /api/system/addresses` (in `../server/core-routes.js`,
+Settings → About reads `GET /api/system/addresses` (in `../server/system-routes.js`,
 behind the `/api` auth gate, unlike the open `/api/system/info`): `publicUrl`
 as above, and `requestUrl`, the request origin even when it is loopback, so a
 Docker port mapping shows the host port the client used. Instance URLs lists

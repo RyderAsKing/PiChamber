@@ -1,37 +1,24 @@
+import http from 'node:http';
+
 import express from 'express';
 import request from 'supertest';
 import { describe, expect, test, vi } from 'vitest';
 
-import { registerAuthAndAccessRoutes } from './core-routes.js';
+import { createApiGate } from '../ui-auth/routes.js';
+import { registerSystemRoutes } from './system-routes.js';
 
-const createApp = (overrides = {}) => {
+const createApp = ({ requireAuth = (_req, _res, next) => next(), getDiagnostics } = {}) => {
   const app = express();
-  registerAuthAndAccessRoutes(app, {
-    express,
-    tunnelAuthController: {
-      classifyRequestScope: () => 'local',
-      requireTunnelSession: (_req, _res, next) => next(),
-    },
-    uiAuthController: {
-      resolveAuthContext: async () => ({ type: 'session' }),
-      requireAuth: (_req, _res, next) => next(),
-    },
-    remoteClientAuthRuntime: { listClients: async () => [] },
-    clientPairingRuntime: {
-      createPairingSession: async () => ({ pairing: { id: 'p1', secret: 's', expiresAt: null } }),
-    },
-    ...overrides,
-  });
+  app.use(express.json());
+  app.use('/api', createApiGate({ tunnelAuthController: { classifyRequestScope: () => 'local' }, uiAuthController: { requireAuth } }));
+  registerSystemRoutes(app, { publicUrl: null, getDiagnostics });
   return app;
 };
 
 describe('GET /api/system/diagnostics', () => {
   test('requires auth via the /api gate', async () => {
     const app = createApp({
-      uiAuthController: {
-        resolveAuthContext: async () => null,
-        requireAuth: (_req, res) => res.status(401).json({ error: 'Unauthorized' }),
-      },
+      requireAuth: (_req, res) => res.status(401).json({ error: 'Unauthorized' }),
       getDiagnostics: vi.fn(async () => ({ ok: true })),
     });
 
@@ -68,12 +55,6 @@ describe('GET /api/system/diagnostics', () => {
     expect(getDiagnostics).toHaveBeenCalledTimes(1);
   });
 
-  test('returns 503 when diagnostics collector is not wired', async () => {
-    const response = await request(createApp()).get('/api/system/diagnostics');
-    expect(response.status).toBe(503);
-    expect(response.headers['cache-control']).toBe('no-store');
-  });
-
   test('coalesces overlapping diagnostics requests onto one collector run', async () => {
     let release;
     let markStarted;
@@ -108,5 +89,22 @@ describe('GET /api/system/diagnostics', () => {
     const third = await request(app).get('/api/system/diagnostics');
     expect(third.status).toBe(200);
     expect(getDiagnostics).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe('POST /api/system/probe-url', () => {
+  test.each(['127.0.0.1', '::1'])('answers what a server on %s says, and only for this machine', async (host) => {
+    const server = http.createServer((_req, res) => res.writeHead(418).end());
+    await new Promise((resolve, reject) => server.once('error', reject).listen(0, host, resolve));
+    const url = `http://${host.includes(':') ? `[${host}]` : host}:${server.address().port}/`;
+    try {
+      const probe = (body) => request(createApp()).post('/api/system/probe-url').send(body);
+      expect((await probe({ url })).body).toEqual({ ok: true, status: 418 });
+      for (const other of ['http://192.168.1.1/', 'http://127.0.0.1.example.com/', 'file:///etc/passwd', undefined]) {
+        expect((await probe({ url: other })).status).toBe(400);
+      }
+    } finally {
+      await new Promise((resolve) => server.close(resolve));
+    }
   });
 });

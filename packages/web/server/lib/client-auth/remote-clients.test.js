@@ -2,14 +2,11 @@ import { describe, expect, it } from 'bun:test';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import crypto from 'node:crypto';
 import { createRemoteClientAuthRuntime } from './remote-clients.js';
 
 const createRuntime = async () => {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'pichamber-remote-clients-test-'));
   const runtime = createRemoteClientAuthRuntime({
-    fsPromises: fs,
-    crypto,
     storePath: path.join(dir, 'remote-clients.json'),
   });
   return { dir, runtime };
@@ -100,38 +97,33 @@ describe('remote client auth runtime', () => {
       // without a relay candidate).
       const created = await runtime.createClient({ label: 'Phone' });
       expect(created.client.usesRelay).toBe(false);
-      expect(await runtime.hasActiveRelayClients()).toBe(false);
 
       // A tunneled request is the authoritative proof the device uses the relay.
       const relayReq = { headers: { 'x-pichamber-relay-connection': 'conn-1' } };
       const authenticated = await runtime.authenticateBearerToken(created.token, relayReq);
       expect(authenticated?.ok).toBe(true);
       expect(authenticated?.client.usesRelay).toBe(true);
-      expect(await runtime.hasActiveRelayClients()).toBe(true);
 
-      // Sticky: a later direct request must not clear relay demand.
+      // Sticky: a later direct request must not clear it.
       await runtime.authenticateBearerToken(created.token, { headers: {} });
       const listed = await runtime.listClients();
       expect(listed[0].usesRelay).toBe(true);
       expect(listed[0].lastTransport).toBe('direct');
-      expect(await runtime.hasActiveRelayClients()).toBe(true);
     } finally {
       await fs.rm(dir, { recursive: true, force: true });
     }
   });
 
-  it('counts an observed relay transport as relay demand even without the pairing flag', async () => {
+  it('reports a damaged store instead of forgetting every device', async () => {
     const { dir, runtime } = await createRuntime();
     try {
-      const created = await runtime.createClient({ label: 'Tablet' });
-      // Simulate a store written by a build that tracked lastTransport but not
-      // the healed usesRelay flag.
-      const storePath = path.join(dir, 'remote-clients.json');
-      const store = JSON.parse(await fs.readFile(storePath, 'utf8'));
-      store.clients[0].lastTransport = 'relay';
-      await fs.writeFile(storePath, JSON.stringify(store));
-      expect(created.client.usesRelay).toBe(false);
-      expect(await runtime.hasActiveRelayClients()).toBe(true);
+      const file = path.join(dir, 'remote-clients.json');
+      for (const damaged of ['{"version":1,"clie', '{"version":1}']) {
+        await fs.writeFile(file, damaged);
+        await expect(runtime.listClients()).rejects.toThrow('is damaged');
+        await expect(runtime.createClient({ label: 'Phone' })).rejects.toThrow('is damaged');
+        expect(await fs.readFile(file, 'utf8')).toBe(damaged);
+      }
     } finally {
       await fs.rm(dir, { recursive: true, force: true });
     }

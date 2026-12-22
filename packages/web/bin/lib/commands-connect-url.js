@@ -1,6 +1,4 @@
-import fs from 'fs';
 import os from 'os';
-import path from 'path';
 import crypto from 'crypto';
 import { EXIT_CODE, TunnelCliError } from './cli-errors.js';
 import {
@@ -113,14 +111,9 @@ async function buildRelayCandidate(options) {
 
 /** Writes to the files the running server reads, so it can redeem the pairing. */
 async function createPairing({ label, usesRelay }) {
-  const fsPromises = fs.promises;
-  const remoteClientAuthRuntime = createRemoteClientAuthRuntime({ fsPromises, crypto, storePath: inDataDir('remote-clients.json') });
   const pairings = createClientPairingRuntime({
-    fsPromises,
-    path,
-    crypto,
     storePath: inDataDir('client-pairing-sessions.json'),
-    remoteClientAuthRuntime,
+    remoteClientAuthRuntime: createRemoteClientAuthRuntime({ storePath: inDataDir('remote-clients.json') }),
   });
   return (await pairings.createPairingSession({ label, usesRelay })).pairing;
 }

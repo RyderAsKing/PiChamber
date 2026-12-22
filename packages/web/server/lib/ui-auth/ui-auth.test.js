@@ -1,4 +1,3 @@
-import crypto from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -43,7 +42,7 @@ const bearer = (token) => ({ authorization: `Bearer ${token}` });
 
 /** The real sign-in, with a real store of paired devices, as one server start sees them. */
 const start = (options = { password: PASSWORD }) => {
-  const devices = createRemoteClientAuthRuntime({ fsPromises: fs.promises, crypto, storePath: path.join(dataDir, 'remote-clients.json') });
+  const devices = createRemoteClientAuthRuntime({ storePath: path.join(dataDir, 'remote-clients.json') });
   const auth = createUiAuth({ clientAuthController: devices, ...options });
   running.push(auth);
   /** What a request gets past `guard`: 'ok', or its refusal. */

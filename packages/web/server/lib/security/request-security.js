@@ -1,5 +1,6 @@
 import { isAllowedUiCorsOrigin } from '../server/cors.js';
 import { PACKAGED_CLIENT_ORIGINS } from './packaged-client-origins.js';
+import { httpOrigin, requestOrigin } from './request-address.js';
 
 const SAFE_METHODS = new Set(['GET', 'HEAD', 'OPTIONS']);
 // Proxied dev-server traffic: it carries no PiChamber credentials (the proxy
@@ -7,16 +8,6 @@ const SAFE_METHODS = new Set(['GET', 'HEAD', 'OPTIONS']);
 const PREVIEW_PROXY_PREFIX = '/api/preview/proxy/';
 const LOOPBACK_NAMES = ['localhost', '127.0.0.1', '[::1]'];
 const STATUS_TEXT = { 401: 'Unauthorized', 403: 'Forbidden', 404: 'Not Found', 500: 'Internal Server Error', 503: 'Service Unavailable' };
-
-const originOf = (value) => {
-  try {
-    return new URL(value).origin;
-  } catch {
-    return '';
-  }
-};
-
-const firstValue = (header) => (typeof header === 'string' ? header.split(',')[0].trim() : '');
 
 const rejectWebSocketUpgrade = (socket, statusCode, message) => {
   if (socket.destroyed) return;
@@ -37,26 +28,20 @@ const rejectWebSocketUpgrade = (socket, statusCode, message) => {
  */
 export const createRequestSecurityRuntime = ({ getPublicUrl = () => null } = {}) => {
   const ownOrigins = (req) => {
-    const origins = new Set();
-    const protocol = firstValue(req.headers['x-forwarded-proto']).toLowerCase() || (req.socket?.encrypted ? 'https' : 'http');
-    const host = firstValue(req.headers['x-forwarded-host']) || (req.headers.host ?? '').trim();
-    const address = host && URL.canParse(`${protocol}://${host}`) ? new URL(`${protocol}://${host}`) : null;
-    if (address) {
-      origins.add(address.origin);
-      if (LOOPBACK_NAMES.includes(address.hostname)) {
-        for (const name of LOOPBACK_NAMES) origins.add(originOf(`${protocol}://${name}${address.port ? `:${address.port}` : ''}`));
-      }
+    const own = requestOrigin(req);
+    const origins = new Set([own, httpOrigin(getPublicUrl())]);
+    const loopbackName = own && LOOPBACK_NAMES.find((name) => name === new URL(own).hostname);
+    if (loopbackName) {
+      for (const name of LOOPBACK_NAMES) origins.add(own.replace(loopbackName, name));
     }
-    const publicUrl = getPublicUrl();
-    if (publicUrl) origins.add(originOf(publicUrl));
     return origins;
   };
 
   /** Whether `origin` is where this request's PiChamber is served from, or a packaged client. */
   const isOwnOrigin = (req, origin) => {
     if (PACKAGED_CLIENT_ORIGINS.has(origin)) return true;
-    const normalized = originOf(origin);
-    return Boolean(normalized) && ownOrigins(req).has(normalized);
+    const normalized = httpOrigin(origin);
+    return normalized !== null && ownOrigins(req).has(normalized);
   };
 
   const isRequestOriginAllowed = (req) => isOwnOrigin(req, (req.headers.origin ?? '').trim());

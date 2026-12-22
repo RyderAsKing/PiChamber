@@ -59,7 +59,7 @@ Sandboxing: Only Pi session daemons (the agent) run in the sandbox. PiChamber's 
 Registered in `packages/web/server/lib/workspace/host.js` via
 `registerGitHubRoutes(app)` alongside the git/fs routes. All `/api/*`
 routes run behind the global auth gate in
-`lib/server/core-routes.js`, which is what protects the mutating routes —
+`lib/ui-auth/routes.js` (`createApiGate`), which is what protects the mutating routes —
 no per-route auth is added here.
 
 ## Credential model (§3.1, §3.2)

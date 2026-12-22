@@ -63,4 +63,14 @@ describe('createUiPasskeys when the WebAuthn library cannot load', () => {
       expect(error.statusCode).toBe(503);
     }
   });
+
+  it('reports a damaged store instead of forgetting every passkey, until a global sign-out', () => {
+    const passkeys = createPasskeys(vi.fn());
+    fs.writeFileSync(storeFile, '{"version":1,"passk');
+
+    expect(() => passkeys.listPasskeys(makeRequest())).toThrow('cannot be read');
+    expect(fs.readFileSync(storeFile, 'utf8')).toBe('{"version":1,"passk');
+    expect(passkeys.clearAllPasskeys()).toEqual({ clearedCount: 0 });
+    expect(passkeys.listPasskeys(makeRequest())).toEqual([]);
+  });
 });
