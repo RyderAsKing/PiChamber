@@ -12,7 +12,7 @@ import { normalizeNetwork, SandboxLaunchError } from './launcher.js';
 // Pi reads these single files from its agent folder. They are granted
 // read-only on the real file and reached through a symlink in the shadow
 // folder, so Pi's lock folders land in the shadow, not beside the real file.
-const PI_CONFIG_FILES = ['settings.json', 'auth.json', 'models.json', 'trust.json', 'mcp.json'];
+export const PI_CONFIG_FILES = ['settings.json', 'auth.json', 'models.json', 'trust.json', 'mcp.json'];
 const PI_RESOURCE_FOLDERS = ['extensions', 'prompts', 'themes', 'skills', 'tools', 'bin'];
 const REFUSED_PORTS = new Set([80, 443]);
 

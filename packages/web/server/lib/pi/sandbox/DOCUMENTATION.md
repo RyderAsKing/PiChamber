@@ -12,10 +12,17 @@ The daemon side (the supervisor launching a daemon through a launcher, launch id
 - `nono-launcher.js`: the nono probe and the `nono run` command. `nono-profile.json`, `nono-profile-wsl2.json`, `nono-profile-macos.json`: PiChamber's static nono policy for each host kind.
 - `project-sandbox.js`: one project's grants, network, shadow Pi agent folder, and private temp folder (`prepareProjectSandbox`).
 - `project-sandbox-setting.js`: the per-project `sandbox` setting and its normalization.
-- `project-sandbox-manager.js`: registers sandbox daemons in the daemon pool and starts them lazily. It also answers the fail-closed and read-only fallbacks, drains sessions between daemons, replaces stale daemons, refreshes OAuth through the main daemon, resets trust when a project is switched off.
+- `project-sandbox-manager.js`: registers sandbox daemons in the daemon pool, starts them on first use, and answers the fail-closed and read-only fallbacks. It replaces stale daemons, stops idle ones, and routes folders and sessions while a project is sandboxed.
+- `project-plans.js`: what each sandboxed project owns and runs with, from the stored settings and the disk (worktree id, folders, why it may not start).
+- `sandbox-launch.js`: starts one project's daemon (OAuth refresh through the main daemon, provider hosts, grants, intake, supervisor) and tells when a running one is stale.
+- `launcher-state.js`: the remembered launcher probe, the host limits the owner accepted, and the `SANDBOX_UNAVAILABLE` error.
+- `session-drains.js`: moves sessions from one daemon to another, and maps a just-moved session's epoch.
+- `session-locations.js`: which folder a session belongs to, by where its transcript is stored.
+- `trust-resets.js`: sets Pi's trust back to "ask" when a project leaves its sandbox, and retries what failed.
 - `sandbox-routes.js`: `/api/pi/sandbox` (status and `recheck`), `/api/pi/sandbox/projects`, `/api/pi/sandbox/defaults`, and `/api/pi/sandbox/profile`.
 - `worktree-ids.js`: the remembered worktree folder id of each sandboxed project.
 - `trust-ask.js`: the server-owned list of folders whose Pi trust must stay "ask".
+- `folder-list.js`: the file format and the daemon-side reader that `trust-ask.js` and `sandboxed-folders.js` share.
 - `sandboxed-folders.js`: the server-owned record of the folders sandbox daemons own, which the main daemon reads before it starts a runtime.
 
 The composition root (`packages/web/server/index.js`) creates the manager with the nono launcher, and passes the manager to the Pi routes (`../routes.js`). The manager calls `supervisorOptions({ roots })` for each launch with the folders that daemon owns; the composition root uses it to give the daemon a plugin sync hook whose `plugins.configure` payload lists only those folders' project values (`../../plugins/DOCUMENTATION.md`).

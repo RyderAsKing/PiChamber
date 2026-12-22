@@ -34,77 +34,26 @@ export const registerPiSandboxRoutes = (app, { sandboxManager }) => {
     });
   };
 
-  app.get('/api/pi/sandbox', async (_req, res) => {
+  const route = (method, path, run) => app[method](`/api/pi/sandbox${path}`, async (req, res) => {
     try {
-      res.json({ launchers: await sandboxManager.launcherStatus() });
+      res.json(await run(req));
     } catch (error) {
       fail(res, error);
     }
   });
 
-  app.post('/api/pi/sandbox/recheck', async (_req, res) => {
-    try {
-      res.json({ launchers: await sandboxManager.launcherStatus({ recheck: true }) });
-    } catch (error) {
-      fail(res, error);
-    }
+  route('get', '', async () => ({ launchers: await sandboxManager.launcherStatus() }));
+  route('post', '/recheck', async () => ({ launchers: await sandboxManager.launcherStatus({ recheck: true }) }));
+  route('get', '/projects', async () => ({ projects: await sandboxManager.listProjects() }));
+  route('put', '/projects/:projectId', async (req) => (
+    { project: await sandboxManager.setProjectSandbox(req.params.projectId, req.body) }
+  ));
+  route('get', '/defaults', async () => ({ defaults: await sandboxManager.sandboxDefaults() }));
+  route('put', '/defaults', async (req) => {
+    const defaults = await sandboxManager.setSandboxDefaults(req.body);
+    return { defaults, projects: await sandboxManager.listProjects() };
   });
-
-  app.get('/api/pi/sandbox/projects', async (_req, res) => {
-    try {
-      res.json({ projects: await sandboxManager.listProjects() });
-    } catch (error) {
-      fail(res, error);
-    }
-  });
-
-  app.get('/api/pi/sandbox/defaults', async (_req, res) => {
-    try {
-      res.json({ defaults: await sandboxManager.sandboxDefaults() });
-    } catch (error) {
-      fail(res, error);
-    }
-  });
-
-  app.put('/api/pi/sandbox/defaults', async (req, res) => {
-    try {
-      const defaults = await sandboxManager.setSandboxDefaults(req.body);
-      res.json({ defaults, projects: await sandboxManager.listProjects() });
-    } catch (error) {
-      fail(res, error);
-    }
-  });
-
-  app.put('/api/pi/sandbox/projects/:projectId', async (req, res) => {
-    try {
-      const project = await sandboxManager.setProjectSandbox(req.params.projectId, req.body);
-      res.json({ project });
-    } catch (error) {
-      fail(res, error);
-    }
-  });
-
-  app.get('/api/pi/sandbox/profile', async (_req, res) => {
-    try {
-      res.json({ profile: await sandboxManager.sandboxProfile() });
-    } catch (error) {
-      fail(res, error);
-    }
-  });
-
-  app.put('/api/pi/sandbox/profile', async (req, res) => {
-    try {
-      res.json({ profile: await sandboxManager.setSandboxProfile(req.body?.content) });
-    } catch (error) {
-      fail(res, error);
-    }
-  });
-
-  app.delete('/api/pi/sandbox/profile', async (_req, res) => {
-    try {
-      res.json({ profile: await sandboxManager.resetSandboxProfile() });
-    } catch (error) {
-      fail(res, error);
-    }
-  });
+  route('get', '/profile', async () => ({ profile: await sandboxManager.sandboxProfile() }));
+  route('put', '/profile', async (req) => ({ profile: await sandboxManager.setSandboxProfile(req.body?.content) }));
+  route('delete', '/profile', async () => ({ profile: await sandboxManager.resetSandboxProfile() }));
 };
