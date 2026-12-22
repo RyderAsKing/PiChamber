@@ -1278,9 +1278,8 @@ const ChatInputComponent: React.FC<ChatInputProps> = ({
           // Task-owned recovery: the failed prompt/mentions/attachments are
           // retained in the creation entry for an explicit Restore draft
           // action. Never merge into a newer draft automatically.
-          const failedEntry = draftAtSend.id
-            ? useWorktreeCreationStore.getState().getEntryByKey(draftAtSend.id)
-            : useWorktreeCreationStore.getState().getEntry(worktreeIntent);
+          const failedEntry = useWorktreeCreationStore.getState()
+            .getEntryByKey(draftAtSend.id ?? getWorktreeCreationKey(worktreeIntent));
           if (failedEntry?.failedSend) {
             toast.error('Worktree creation failed', {
               description: 'Your prompt was kept in Background tasks. Use Restore draft to retry.',

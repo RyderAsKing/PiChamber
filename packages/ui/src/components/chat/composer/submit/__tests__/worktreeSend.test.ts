@@ -20,7 +20,7 @@ mock.module('@/sync/session-ui-store', () => ({
   },
 }));
 
-const { useWorktreeCreationStore } = await import('@/stores/useWorktreeCreationStore');
+const { getWorktreeCreationKey, useWorktreeCreationStore } = await import('@/stores/useWorktreeCreationStore');
 const { useInputStore } = await import('@/sync/input-store');
 const { createChatDraftIdentity, readChatDraft, writeChatDraft } = await import('@/lib/chatDraftPersistence');
 const { getDeferredSafeStorage } = await import('@/stores/utils/safeStorage');
@@ -97,7 +97,7 @@ beforeEach(() => {
   onScreen = '/other';
   git = { made: [], setup: [] };
   switchRuntime('runtime-a');
-  tasks().resetForRuntimeSwitch('runtime-a');
+  tasks().resetForRuntimeSwitch();
   useInputStore.setState({
     attachedFiles: [], stashedAttachmentsByDraft: {}, activeAttachmentsDraftKey: draftKey('/other'), pendingWorktreeRestore: null,
   });
@@ -126,8 +126,8 @@ test('one request at a time per task, or per place when it has no task', async (
   await Promise.all(['/repo', '/repo/'].map((path) =>
     send('c', [], { taskId: undefined, intent: intent({ projectRoot: path, sourceDirectory: path }) })));
   expect(git.made).toHaveLength(3);
-  expect(tasks().getEntry(intent({ sourceDirectory: '/repo/' }))?.receipt?.path).toBe('/worktrees/tree-3');
-  expect(tasks().getEntry(intent({ startRef: 'dev' }))).toBeNull();
+  expect(tasks().getEntryByKey(getWorktreeCreationKey(intent({ sourceDirectory: '/repo/' })))?.receipt?.path).toBe('/worktrees/tree-3');
+  expect(tasks().getEntryByKey(getWorktreeCreationKey(intent({ startRef: 'dev' })))).toBeNull();
 });
 
 test.each<[string, () => object | void, string]>([
@@ -157,7 +157,7 @@ test.each([
   await soon();
   expect([tasks().entries.size, task()?.state?.phase === 'failed']).toEqual([1, false]);
   switchRuntime('runtime-b');
-  tasks().resetForRuntimeSwitch('runtime-b');
+  tasks().resetForRuntimeSwitch();
   open();
   await sending;
   expect(tasks().entries.size).toBe(0);

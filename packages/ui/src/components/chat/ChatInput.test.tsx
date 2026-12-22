@@ -159,7 +159,7 @@ beforeEach(async () => {
   useDirectoryStore.setState({ currentDirectory: '/repo' });
   useMessageQueueStore.setState({ queuedMessages: {}, sendingIds: {}, followUpBehavior: 'queue' });
   useSnippetsStore.setState({ snippets: [] });
-  useWorktreeCreationStore.getState().resetForRuntimeSwitch(getRuntimeKey());
+  useWorktreeCreationStore.getState().resetForRuntimeSwitch();
   useConfigStore.setState({ currentProviderId: 'acme', currentModelId: 'large', currentVariant: undefined, modelsMetadata: new Map() });
   pi.add('s1', { messages: [{ id: 'u1', role: 'user', text: 'first', createdAt: 1 }, { id: 'a1', role: 'assistant', text: 'ok', createdAt: 2 }, { id: 'u2', role: 'user', text: 'second', createdAt: 3 }] });
   pi.add('s2');

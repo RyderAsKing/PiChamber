@@ -77,7 +77,7 @@ export const resetAppForRuntimeEndpointChange = (detail: RuntimeEndpointChangedD
   useGitStore.getState().resetForRuntimeSwitch(detail.runtimeKey);
   useWorktreeStore.getState().resetForRuntimeSwitch(detail.runtimeKey);
   resetGitHttpCachesForRuntimeSwitch();
-  useWorktreeCreationStore.getState().resetForRuntimeSwitch(detail.runtimeKey);
+  useWorktreeCreationStore.getState().resetForRuntimeSwitch();
   useGitHubPrStatusStore.getState().resetForRuntimeSwitch();
   useFilesViewTabsStore.getState().resetForRuntimeSwitch(detail.runtimeKey);
   useSessionUIStore.getState().restoreForRuntimeSwitch(detail.runtimeKey);

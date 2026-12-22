@@ -4,16 +4,14 @@ import { useRuntimeAPIs } from '@/hooks/useRuntimeAPIs';
 import { getRuntimeKey } from '@/lib/runtime-switch';
 import { useWorktreeStore } from '@/stores/useWorktreeStore';
 import {
-  WORKTREE_CREATION_SUPERSEDED,
   getWorktreeCreationKey,
   useWorktreeCreationStore,
-  worktreeCreationIntentMatches,
+  type WorktreeFailedSend,
 } from '@/stores/useWorktreeCreationStore';
 import type {
   DraftWorktreeCreationReceipt,
   DraftWorktreeIntent,
 } from '@/sync/session-ui-types';
-import type { AttachedFile } from '@/stores/types/sessionTypes';
 
 /** Tracks and requests the worktree task owned by one submitted draft. */
 export function useDraftWorktreeCreation(input: {
@@ -34,11 +32,7 @@ export function useDraftWorktreeCreation(input: {
   const request = React.useCallback(async (params: {
     intent: DraftWorktreeIntent;
     prompt: string;
-    failedSend?: {
-      prompt: string;
-      confirmedMentions: readonly string[] | Set<string>;
-      attachments: readonly AttachedFile[];
-    };
+    failedSend?: WorktreeFailedSend;
   }): Promise<DraftWorktreeCreationReceipt | null> => {
     // No early return when git is unavailable: the store owns the failure
     // entry (including `failedSend`) so Background tasks can Restore draft
@@ -55,21 +49,18 @@ export function useDraftWorktreeCreation(input: {
       });
       if (params.intent.runtimeKey !== getRuntimeKey()) return null;
       return receipt;
-    } catch (error) {
-      if (error instanceof Error && error.message === WORKTREE_CREATION_SUPERSEDED) return null;
+    } catch {
       return null;
     }
   }, [git, refreshProject, taskId]);
 
   const getReceipt = React.useCallback(
     (candidate: DraftWorktreeIntent | null | undefined): DraftWorktreeCreationReceipt | null => {
-      const entry = entryKey
-        ? useWorktreeCreationStore.getState().getEntryByKey(entryKey)
-        : useWorktreeCreationStore.getState().getEntry(candidate);
-      if (!entry?.receipt || !candidate) return null;
-      return worktreeCreationIntentMatches(candidate, entry.receipt) ? entry.receipt : null;
+      const candidateKey = getWorktreeCreationKey(candidate);
+      const receipt = useWorktreeCreationStore.getState().getEntryByKey(taskId ?? candidateKey ?? '')?.receipt;
+      return receipt && candidateKey === getWorktreeCreationKey(receipt) ? receipt : null;
     },
-    [entryKey],
+    [taskId],
   );
 
   return {
