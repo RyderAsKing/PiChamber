@@ -16,8 +16,7 @@ describe('thinking levels', () => {
     [{ thinkingLevels: ['high', 'bad', 'low'] }, ['low', 'high'], ['low', 'high']],
     [{ thinkingLevels: ['off'] }, ['off'], []],
     [{ thinkingLevels: ['bad'] }, ['off'], []],
-    [{ reasoning: true }, ['off', 'minimal', 'low', 'medium', 'high'], ['off', 'minimal', 'low', 'medium', 'high']],
-    [{ supportsThinking: true, thinkingLevels: [] }, ['off', 'minimal', 'low', 'medium', 'high'], ['off', 'minimal', 'low', 'medium', 'high']],
+    [{ reasoning: true, thinkingLevels: [] }, ['off', 'minimal', 'low', 'medium', 'high'], ['off', 'minimal', 'low', 'medium', 'high']],
     [null, ['off'], []],
   ])('the model %j has %j and offers %j', (model, levels, offered) => {
     expect(catalogThinkingLevels(model)).toEqual(levels as never);

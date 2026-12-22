@@ -14,41 +14,30 @@ export const PI_THINKING_LEVEL_LABELS: Record<PiThinkingLevel, string> = {
 };
 
 export const isPiThinkingLevel = (value: unknown): value is PiThinkingLevel => (
-  value === 'off' || value === 'minimal' || value === 'low' || value === 'medium'
-  || value === 'high' || value === 'xhigh' || value === 'max'
+  (PI_THINKING_LEVELS as readonly unknown[]).includes(value)
 );
 
 export const parsePiThinkingLevel = (value: unknown): PiThinkingLevel | null => (
   isPiThinkingLevel(value) ? value : null
 );
 
-/** If `requested` is missing, walk up the ordered list, then down. */
-const clampThinkingLevel = (supported: readonly string[], requested?: string): PiThinkingLevel => {
-  const available = supported.filter(isPiThinkingLevel);
-  const levels: PiThinkingLevel[] = available.length > 0 ? available : ['off'];
-  if (requested && levels.includes(requested as PiThinkingLevel)) return requested as PiThinkingLevel;
-  const requestedIndex = PI_THINKING_LEVELS.indexOf(requested as PiThinkingLevel);
-  if (requestedIndex === -1) return levels[0];
-  for (let index = requestedIndex + 1; index < PI_THINKING_LEVELS.length; index += 1) {
-    if (levels.includes(PI_THINKING_LEVELS[index])) return PI_THINKING_LEVELS[index];
-  }
-  for (let index = requestedIndex - 1; index >= 0; index -= 1) {
-    if (levels.includes(PI_THINKING_LEVELS[index])) return PI_THINKING_LEVELS[index];
-  }
-  return levels[0];
+/** `requested`, or the next level above it that the model has, or else the next below. */
+const clampThinkingLevel = (supported: readonly PiThinkingLevel[], requested: PiThinkingLevel): PiThinkingLevel => {
+  const index = PI_THINKING_LEVELS.indexOf(requested);
+  const nearest = [...PI_THINKING_LEVELS.slice(index), ...PI_THINKING_LEVELS.slice(0, index).reverse()];
+  return nearest.find((level) => supported.includes(level)) ?? 'off';
 };
 
 export const catalogThinkingLevels = (model: {
   thinkingLevels?: unknown;
   reasoning?: unknown;
-  supportsThinking?: unknown;
 } | null | undefined): PiThinkingLevel[] => {
   if (Array.isArray(model?.thinkingLevels) && model.thinkingLevels.length > 0) {
     const catalog = model.thinkingLevels;
     const levels = PI_THINKING_LEVELS.filter((level) => catalog.includes(level));
     return levels.length > 0 ? levels : ['off'];
   }
-  if (model?.reasoning === true || model?.supportsThinking === true) {
+  if (model?.reasoning === true) {
     return PI_THINKING_LEVELS.filter((level) => level !== 'xhigh' && level !== 'max');
   }
   return ['off'];
@@ -95,62 +84,43 @@ export const cycleThinkingLevel = (
   return options[(index + direction + options.length) % options.length];
 };
 
+const asModelRef = (model?: PiModelRef | null): PiModelRef | undefined => {
+  const providerId = model?.providerId.trim();
+  const modelId = model?.modelId.trim();
+  return providerId && modelId ? { providerId, modelId } : undefined;
+};
+
 export const thinkingModelKey = (model?: PiModelRef | null): string | undefined => {
-  if (!model) return undefined;
-  const providerId = model.providerId.trim();
-  const modelId = model.modelId.trim();
-  if (!providerId || !modelId) return undefined;
-  return `${providerId}/${modelId}`;
+  const ref = asModelRef(model);
+  return ref && `${ref.providerId}/${ref.modelId}`;
 };
 
-const thinkingFromMap = (
-  map: Record<string, string> | undefined,
-  key: string | undefined,
-): PiThinkingLevel | undefined => {
-  if (!key || !map) return undefined;
-  return parsePiThinkingLevel(map[key]) ?? undefined;
-};
+interface ThinkingDefaults {
+  defaultThinkingByModel?: Record<string, string>;
+  defaultThinking?: string;
+}
 
-export const resolveCreateThinking = (options: {
+const modelDefault = (model: PiModelRef | null | undefined, { defaultThinkingByModel }: ThinkingDefaults) => (
+  parsePiThinkingLevel(defaultThinkingByModel?.[thinkingModelKey(model) ?? ''])
+);
+
+export const resolveCreateThinking = (options: ThinkingDefaults & {
   thinking?: PiThinkingLevel;
   model?: PiModelRef | null;
-  defaultThinkingByModel?: Record<string, string>;
-  defaultThinking?: string;
-}): PiThinkingLevel | undefined => {
-  if (options.thinking) return options.thinking;
-  const key = thinkingModelKey(options.model);
-  return thinkingFromMap(options.defaultThinkingByModel, key)
-    ?? parsePiThinkingLevel(options.defaultThinking)
-    ?? undefined;
-};
+}): PiThinkingLevel | undefined => (
+  options.thinking ?? modelDefault(options.model, options) ?? parsePiThinkingLevel(options.defaultThinking) ?? undefined
+);
 
-export const resolveComposerThinkingForModel = (options: {
-  providerId: string;
-  modelId: string;
+export const resolveComposerThinkingForModel = (options: ThinkingDefaults & PiModelRef & {
   thinkingLevels?: unknown;
   reasoning?: unknown;
-  supportsThinking?: unknown;
-  defaultThinkingByModel?: Record<string, string>;
-  defaultThinking?: string;
   previousThinking?: string;
 }): PiThinkingLevel | undefined => {
-  const levels = catalogThinkingLevels(options);
-  if (!modelHasConfigurableThinking(levels)) return undefined;
-  const key = thinkingModelKey({ providerId: options.providerId, modelId: options.modelId });
-  const requested = thinkingFromMap(options.defaultThinkingByModel, key)
-    ?? (isPiThinkingLevel(options.previousThinking) ? options.previousThinking : undefined)
-    ?? parsePiThinkingLevel(options.defaultThinking)
-    ?? undefined;
-  if (!requested) return undefined;
-  return clampThinkingLevel(levels, requested);
-};
-
-const asModelRef = (model?: PiModelRef | null): PiModelRef | undefined => {
-  if (!model) return undefined;
-  const providerId = model.providerId.trim();
-  const modelId = model.modelId.trim();
-  if (!providerId || !modelId) return undefined;
-  return { providerId, modelId };
+  const levels = configurableThinkingLevels(options);
+  const requested = modelDefault(options, options)
+    ?? parsePiThinkingLevel(options.previousThinking)
+    ?? parsePiThinkingLevel(options.defaultThinking);
+  return levels.length > 0 && requested ? clampThinkingLevel(levels, requested) : undefined;
 };
 
 /**
@@ -171,29 +141,19 @@ export const resolveExistingSessionComposerSelection = (session: {
     thinkingLevel?: unknown;
   }>;
 }): { model?: PiModelRef; thinking?: PiThinkingLevel } => {
-  let lastAssistant: {
-    createdAt: number;
-    model?: PiModelRef;
-    thinkingLevel?: PiThinkingLevel;
-  } | undefined;
-  if (session.messages) {
-    for (const message of session.messages) {
-      if (message.role !== 'assistant') continue;
-      const model = asModelRef(message.model);
-      const thinkingLevel = parsePiThinkingLevel(message.thinkingLevel) ?? undefined;
-      if (!model && !thinkingLevel) continue;
-      const createdAt = typeof message.createdAt === 'number' && Number.isFinite(message.createdAt)
-        ? message.createdAt
-        : 0;
-      if (!lastAssistant || createdAt >= lastAssistant.createdAt) {
-        lastAssistant = { createdAt, ...(model ? { model } : {}), ...(thinkingLevel ? { thinkingLevel } : {}) };
-      }
-    }
+  let model: PiModelRef | undefined;
+  let thinking: PiThinkingLevel | undefined;
+  let newest = -Infinity;
+  for (const message of session.messages ?? []) {
+    if (message.role !== 'assistant') continue;
+    const messageModel = asModelRef(message.model);
+    const messageThinking = parsePiThinkingLevel(message.thinkingLevel) ?? undefined;
+    const createdAt = message.createdAt ?? 0;
+    if ((!messageModel && !messageThinking) || createdAt < newest) continue;
+    [model, thinking, newest] = [messageModel, messageThinking, createdAt];
   }
-  const model = asModelRef(session.model) ?? lastAssistant?.model;
-  const thinking = parsePiThinkingLevel(session.thinking) ?? lastAssistant?.thinkingLevel;
   return {
-    ...(model ? { model } : {}),
-    ...(thinking ? { thinking } : {}),
+    model: asModelRef(session.model) ?? model,
+    thinking: parsePiThinkingLevel(session.thinking) ?? thinking,
   };
 };
