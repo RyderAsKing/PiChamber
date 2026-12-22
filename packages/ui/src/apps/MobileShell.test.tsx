@@ -141,6 +141,11 @@ test('a drawer follows the finger without rendering the chat, and closes towards
   expect(openPanels()).toEqual([]);
   expect(drawer('Sessions').style.transform).toBe('translateX(-100%)');
   expect(chatRenders).toBe(renders);
+
+  // The dimmed page beside it takes the swipe too.
+  await swipe(on('Chat'), 180);
+  await swipe(on('Close sessions'), -300);
+  expect(openPanels()).toEqual([]);
 });
 
 test.each<[string, () => Promise<void>]>([

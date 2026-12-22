@@ -466,6 +466,11 @@ describe('on a phone', () => {
     expect(diffOf('a.ts')).toBe('staged change');
   });
 
+  test('a changed picture shows before and after', async () => {
+    await open({ 'logo.png': ' M' }, { ...phone, initialDiffPath: 'logo.png' });
+    expect(page.select('img').map((image) => image.getAttribute('alt'))).toEqual(['Original: logo.png', 'Modified: logo.png']);
+  });
+
   test('a commit says what is missing', async () => {
     await open({ 'a.ts': 'M ' }, phone);
     await page.type('Commit message', 'my change');

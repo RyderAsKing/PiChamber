@@ -9,10 +9,9 @@ import { ScrollShadow } from '@/components/ui/ScrollShadow';
 import { WorkingMark } from '@/components/ui/WorkingMark';
 import { useLoaded } from '@/hooks/useLoaded';
 import { errorMessage } from '@/lib/errorMessage';
-import { getLanguageFromExtension, isImageFile } from '@/lib/fileTypes';
 import { DiffView } from '@/lib/lazyViews';
 import { getGitRailPresentation } from '@/lib/surfaces/registry';
-import { PierreDiffViewer } from '../PierreDiffViewer';
+import { InlineDiffViewer } from '../diff/InlineDiffViewer';
 import { BranchSelector } from './BranchSelector';
 import { ChangesPanel } from './ChangesPanel';
 import { CommitSection } from './CommitSection';
@@ -78,17 +77,9 @@ const FileDiffPage: React.FC<SelectedFile & { repository: GitRepository; onBack:
     }
     if (!diff) return <Message icon="working" title="Loading diff..." />;
     if (diff.isBinary) return <Message icon="git-branch" title="Content of this file cannot be viewed." />;
-    if (isImageFile(path)) return <Message icon="git-branch" title="Image diffs are not available in mobile Changes yet." />;
     return (
       <ScrollShadow className="h-full overflow-y-auto overflow-x-hidden p-3" data-diff-virtual-root data-diff-virtual-content>
-        <PierreDiffViewer
-          original={diff.original ?? ''}
-          modified={diff.modified ?? ''}
-          language={getLanguageFromExtension(path) || 'text'}
-          fileName={path}
-          renderSideBySide={false}
-          wrapLines
-        />
+        <InlineDiffViewer filePath={path} diff={diff} renderSideBySide={false} wrapLines />
       </ScrollShadow>
     );
   };

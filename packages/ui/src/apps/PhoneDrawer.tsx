@@ -19,8 +19,8 @@ export const PhoneDrawer: React.FC<{
   const { side, root, scrim, drawer } = surface;
   const styles = phoneDrawerStyles(side, open);
 
-  // Swiping towards its own side closes it.
-  useSwipe(drawer, {
+  // Swiping towards its own side closes it, also from the dimmed page beside it.
+  useSwipe(root, {
     enabled: open,
     overControls: true,
     panelFor: (direction) => (direction === side ? { side, isOpen: true, surface, setOpen: onOpenChange } : null),
