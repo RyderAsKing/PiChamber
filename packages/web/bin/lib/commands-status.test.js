@@ -31,6 +31,14 @@ test.each([
   expect(details.trimEnd().endsWith(['public: https://pichamber.example.com', human].filter(Boolean).join('; '))).toBe(true);
 });
 
+test('says when an instance has no password', async () => {
+  const { port } = await startServer({ pid: process.pid });
+  await recordRun(port, { pid: process.pid });
+  const status = async (mode) => (await capture(() => statusCommand({ explicitPort: true, port, ...mode }))).stdout;
+  expect(await status({ quiet: true })).toContain(' pass:no');
+  expect(await status({})).toContain('password: no');
+});
+
 test('says when nothing runs', async () => {
   expect((await capture(() => statusCommand({ quiet: true }))).stdout).toBe('stopped\n');
 });

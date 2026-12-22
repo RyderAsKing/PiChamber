@@ -199,6 +199,11 @@ describe.skipIf(process.platform === 'win32')('the launcher', () => {
     },
   );
 
+  test('is not put in a temp folder $BROWSER cannot name', async () => {
+    const spaced = await folder('with space');
+    expect(await installOpenUrlBrowser(options({}, { socketPath: path.join(spaced, 'open-url.sock'), tmpdir: spaced }))).toBeNull();
+  });
+
   test.each([
     ['another user owns the folder', { uid: process.getuid?.() + 1 }],
     ['it is Windows', { platform: 'win32' }],

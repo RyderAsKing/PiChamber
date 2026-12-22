@@ -85,6 +85,7 @@ test.each([
   ['a turn that was streaming when the watcher connected', [snapshot({ isStreaming: true }), idle], ['Work completed']],
   ['a turn that was retrying when the watcher connected', [snapshot({ lifecycle: 'retry' }), idle], ['Work completed']],
   ['once when it fails twice', [busy, ['session.error', { code: 'ASSISTANT_ERROR' }], lifecycle('error')], ['Work failed']],
+  ['a failure told by its error alone', [busy, ['session.error', { code: 'ASSISTANT_ERROR' }]], ['Work failed']],
   ['a failed lifecycle', [busy, lifecycle('error')], ['Work failed']],
   ['no work', [snapshot({ lifecycle: 'idle' }), idle], []],
   ['work that a later snapshot says is over', [busy, snapshot({ lifecycle: 'idle' }), idle], []],

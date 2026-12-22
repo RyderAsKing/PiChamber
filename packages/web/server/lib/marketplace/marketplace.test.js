@@ -143,11 +143,11 @@ describe('search', () => {
     expect(new URL(npm.requests[0], npm.url).searchParams.get('text')).toBe(`${text} keywords:pi-package`);
   });
 
-  test('hidden and bundled packages, and ones without the right keywords, never show', async () => {
+  test('hidden and bundled packages, badly named ones, and ones without the right keywords, never show', async () => {
     const both = ['pi-package', 'pichamber'];
     const { names } = await startMarketplace({
       packages: [pkg('pi-good'), pkg('pi-ready', { keywords: both }), pkg('evil', { keywords: both }), pkg('own', { keywords: both }),
-        pkg('claims-only', { keywords: ['pichamber'] })],
+        pkg('claims-only', { keywords: ['pichamber'] }), pkg('../escape')],
       builtin: list({ hidden: ['evil'] }),
       bundled: ['own'],
     });

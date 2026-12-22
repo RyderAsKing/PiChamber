@@ -59,10 +59,11 @@ it("lists the server's own web servers, the project's first", async () => {
 it('reads them from lsof on macOS, and says other systems are unsupported', async () => {
   const execFile = async (_file, args) => (args.includes('cwd')
     ? 'p101\nfcwd\nn/Users/me/app\n'
-    : 'p101\ncnode\nn*:5173\nn[::1]:5173\np202\ncpostgres\nn10.0.0.2:5432\n');
+    : 'p101\ncnode\nn*:5173\nn[::1]:5173\nn[::]:6001\np202\ncpostgres\nn10.0.0.2:5432\n');
   const finder = createDevServerFinder({ platform: 'darwin', execFile, probe: async () => 'App' });
   expect((await finder.find({ directory: '/Users/me/app' })).servers).toEqual([
     { url: 'http://localhost:5173/', port: 5173, title: 'App', process: 'node', inProject: true },
+    { url: 'http://localhost:6001/', port: 6001, title: 'App', process: 'node', inProject: true },
   ]);
   expect(await createDevServerFinder({ platform: 'win32' }).find()).toEqual({ supported: false, servers: [] });
 });
