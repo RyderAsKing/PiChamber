@@ -38,16 +38,6 @@ const loadPiThemeModules = async () => {
     import(pathToFileURL(join(themeDir, 'system-theme.js')).href),
     import(pathToFileURL(tuiEntry).href),
   ]);
-  for (const name of ['resolveThemeSetting', 'getResolvedThemeColors', 'getThemeExportColors', 'getThemeByName', 'isLightTheme', 'getAvailableThemes']) {
-    if (typeof theme[name] !== 'function') throw new Error(`Pi's theme module has no ${name}()`);
-  }
-  for (const name of ['generateSystemThemeColors', 'terminalAppearance']) {
-    if (typeof system[name] !== 'function') throw new Error(`Pi's system theme module has no ${name}()`);
-  }
-  if (typeof system.SYSTEM_THEME_NAME !== 'string') throw new Error("Pi's system theme module has no SYSTEM_THEME_NAME");
-  for (const name of ['parseColor', 'colorToHex']) {
-    if (typeof tui[name] !== 'function') throw new Error(`pi-tui has no ${name}()`);
-  }
   return { theme, system, toHex: (value) => tui.colorToHex(tui.parseColor(value)) };
 };
 
@@ -56,14 +46,11 @@ const toRgb = (hex) => {
   return { r: value >> 16, g: (value >> 8) & 255, b: value & 255 };
 };
 
+const isHex = (value) => typeof value === 'string' && HEX.test(value);
+
 /** True for `{ background, foreground, palette }` of `#rrggbb` strings, 16 palette entries. */
-export const isTerminalColors = (value) => Boolean(
-  value && typeof value === 'object'
-  && typeof value.background === 'string' && HEX.test(value.background)
-  && typeof value.foreground === 'string' && HEX.test(value.foreground)
-  && Array.isArray(value.palette) && value.palette.length === 16
-  && value.palette.every((color) => typeof color === 'string' && HEX.test(color)),
-);
+export const isTerminalColors = (value) => isHex(value?.background) && isHex(value.foreground)
+  && Array.isArray(value.palette) && value.palette.length === 16 && value.palette.every(isHex);
 
 /**
  * Known tokens with concrete `#rrggbb` colours. Pi's "" (terminal default)
@@ -71,24 +58,17 @@ export const isTerminalColors = (value) => Boolean(
  * named theme `getResolvedThemeColors` fills those from Pi's process-wide
  * terminal colours or a guess, so `terminalDefaults` names them to drop.
  */
-const concreteColors = (colors, terminalDefaults = new Set()) => Object.fromEntries(
-  Object.entries(colors ?? {})
-    .filter(([token, color]) => TOKENS.has(token) && !terminalDefaults.has(token) && typeof color === 'string' && HEX.test(color))
+const concreteColors = (colors, terminalDefaults = []) => Object.fromEntries(
+  Object.entries(colors)
+    .filter(([token, color]) => TOKENS.has(token) && !terminalDefaults.includes(token) && isHex(color))
     .map(([token, color]) => [token, color.toLowerCase()]),
 );
 
-/** The tokens a named theme leaves to the terminal default. */
-const terminalDefaultTokens = (themeObject) => new Set([
-  ...(Array.isArray(themeObject?.defaultForegroundTokens) ? themeObject.defaultForegroundTokens : []),
-  ...(Array.isArray(themeObject?.defaultBackgroundTokens) ? themeObject.defaultBackgroundTokens : []),
-]);
-
 /** A theme's export colour as `#rrggbb`: Pi passes `#rgb` and `oklch()` through as written. */
 const exportHex = (value, toHex) => {
-  if (typeof value !== 'string' || value === '') return undefined;
   try {
-    const hex = toHex(value);
-    return typeof hex === 'string' && HEX.test(hex) ? hex.toLowerCase() : undefined;
+    const hex = value && toHex(value);
+    return isHex(hex) ? hex.toLowerCase() : undefined;
   } catch {
     return undefined;
   }
@@ -114,11 +94,11 @@ export const createExtensionPaletteResolver = ({ loadModules = loadPiThemeModule
     const background = toRgb(terminal.background);
     const foreground = toRgb(terminal.foreground);
     const terminalAppearance = system.terminalAppearance(background, foreground);
-    const requested = theme.resolveThemeSetting(typeof themeSetting === 'string' ? themeSetting : undefined, terminalAppearance);
-    const known = requested && requested !== system.SYSTEM_THEME_NAME && theme.getAvailableThemes().includes(requested);
-    if (known) {
+    const requested = theme.resolveThemeSetting(themeSetting, terminalAppearance);
+    if (requested && requested !== system.SYSTEM_THEME_NAME && theme.getAvailableThemes().includes(requested)) {
       try {
-        const colors = concreteColors(theme.getResolvedThemeColors(requested), terminalDefaultTokens(theme.getThemeByName(requested)));
+        const { defaultForegroundTokens = [], defaultBackgroundTokens = [] } = theme.getThemeByName(requested);
+        const colors = concreteColors(theme.getResolvedThemeColors(requested), [...defaultForegroundTokens, ...defaultBackgroundTokens]);
         const pageBg = exportHex(theme.getThemeExportColors(requested)?.pageBg, toHex);
         return {
           theme: requested,

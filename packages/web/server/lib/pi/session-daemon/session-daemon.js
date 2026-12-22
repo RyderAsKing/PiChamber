@@ -213,7 +213,6 @@ export function createSessionDaemon({
       const entry = sessionManager.getEntry(sessionManager.appendCustomEntry(customType, data));
       if (entry) onSessionEvent(sessionId, { type: 'entry_appended', entry }, sessionManager.getCwd());
     },
-    protocolError: (code, message) => new SessionDaemonProtocolError(code, message),
     renderExtensionMessage: messageRenderer.renderMessage,
     requestSessionShutdown: (sessionId) => { activity.of(sessionId).shutdownRequested = true; },
     pendingInput,

@@ -5,16 +5,14 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { DefaultPackageManager, SettingsManager } from '@earendil-works/pi-coding-agent';
 
+import { createExtensionConfig, displayPackageSource, sanitizeErrorMessage } from './extension-config.js';
 import {
   BUILTIN_PATH_PREFIX,
-  createExtensionConfig,
-  displayPackageSource,
   getProjectOverrideState,
   getResourceItemKey,
-  sanitizeErrorMessage,
   setGlobalResourceEnabled,
   setProjectResourceOverride,
-} from './extension-config.js';
+} from './extension-overrides.js';
 
 // Expected settings follow Pi's documented filter rules (docs/settings.md
 // "Resources", docs/packages.md) and its `pi config` screen
@@ -376,7 +374,6 @@ describe('packages', () => {
     };
     const service = createExtensionConfig({
       agentDir: AGENT,
-      builtinExtensions: [],
       createSettingsManager: () => {
         let flushed = false;
         return {
