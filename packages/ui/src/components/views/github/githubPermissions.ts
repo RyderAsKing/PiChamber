@@ -31,6 +31,19 @@ export const isAuthorLogin = (authorLogin?: string | null, viewerLogin?: string 
   return authorLogin.toLowerCase() === viewerLogin.toLowerCase();
 };
 
+type AccessSource = {
+  capabilities?: GitHubCapabilities | null;
+  viewerLogin?: string | null;
+  viewerPermission?: { fallback?: boolean } | null;
+};
+
+/** What the viewer may do, from the detail read of the item they opened. */
+export const viewerAccess = (detail: AccessSource | null, authorLogin: string | null | undefined) => ({
+  capabilities: detail?.capabilities ?? null,
+  isAuthor: isAuthorLogin(authorLogin, detail?.viewerLogin),
+  permissionFallback: detail?.viewerPermission?.fallback === true,
+});
+
 /** Push-gated action (merge, labels, resolve): the author exception does not apply. */
 export const requiresPush = (access: ViewerAccess): boolean => {
   if (!access || access.permissionFallback) return false;

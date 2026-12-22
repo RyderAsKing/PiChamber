@@ -6,12 +6,10 @@ import { Textarea } from '@/components/ui/textarea';
 import { toast } from '@/components/ui';
 import type {
   GitHubAPI,
-  GitHubPullRequestDetail,
   GitHubReviewInlineComment,
 } from '@/lib/api/types';
 import { useGitHubPullRequestsStore } from '@/stores/useGitHubPullRequestsStore';
 import {
-  useDebouncedCommentDraft,
   useGitHubPendingReviewStore,
   usePendingReviewComments,
   usePendingReviewSummary,
@@ -20,76 +18,9 @@ import {
 import {
   allowedReviewVerdicts,
   canSubmitReview,
-  gatePullAction,
-  gatePullComment,
   type PullReviewVerdict,
   type ViewerAccess,
 } from './pullLogic';
-import { GitHubCommentForm } from '../GitHubCommentForm';
-import { useCommentWithFollowUp } from '../useCommentWithFollowUp';
-
-/**
- * Inline comment form at the end of the Summary tab's Comments section.
- * Drafts live in the pending-review store, so text survives tab switches;
- * Ctrl/⌘+Enter posts.
- */
-export const PullCommentForm: React.FC<{
-  directory: string;
-  repo: string;
-  number: number;
-  github: GitHubAPI;
-  pr: GitHubPullRequestDetail;
-  access: ViewerAccess;
-  onCommented: () => void;
-}> = ({ directory, repo, number, github, pr, access, onCommented }) => {
-  const addComment = useGitHubPullRequestsStore((state) => state.addComment);
-  const performAction = useGitHubPullRequestsStore((state) => state.performAction);
-  const clearCommentDraft = useGitHubPendingReviewStore((state) => state.clearCommentDraft);
-  const { draft, onDraftChange, flushDraft } = useDebouncedCommentDraft(repo, number);
-  const { busy, error, submit } = useCommentWithFollowUp({
-    postComment: (body) => addComment(directory, repo, number, body, github),
-    runFollowUp: (followUp) => performAction(directory, repo, number, followUp, github),
-    verbs: { close: 'close', reopen: 'reopen' },
-    doneLabels: { close: 'Closed with comment', reopen: 'Reopened with comment' },
-    afterPost: () => {
-      onDraftChange('');
-      clearCommentDraft(repo, number);
-      onCommented();
-    },
-  });
-
-  const commentGate = gatePullComment(access);
-  const followUpAction =
-    pr.state === 'open' ? ('close' as const) : pr.state === 'closed' ? ('reopen' as const) : null;
-  const followUpGate = followUpAction ? gatePullAction(followUpAction, pr, access) : null;
-
-  if (!commentGate.allowed) return null;
-
-  return (
-    <GitHubCommentForm
-      draft={draft}
-      onDraftChange={onDraftChange}
-      onDraftBlur={flushDraft}
-      ariaLabel="Leave a comment on this pull request"
-      busy={busy}
-      error={error}
-      disabledReason={commentGate.reason}
-      followUp={
-        followUpAction
-          ? {
-              id: followUpAction,
-              label: followUpAction === 'close' ? 'Close with comment' : 'Reopen with comment',
-              busyLabel: followUpAction === 'close' ? 'Closing…' : 'Reopening…',
-              onRun: () => void submit(followUpAction, draft),
-              allowed: followUpGate?.allowed === true,
-              reason: followUpGate?.reason,
-            }
-          : null
-      }
-      onSubmitComment={() => void submit('comment', draft)}
-    />
-  );
-};
 
 const VERDICT_LABELS: Record<PullReviewVerdict, string> = {
   comment: 'Comment',
@@ -186,9 +117,7 @@ export const PullReviewControl: React.FC<{
   number: number;
   github: GitHubAPI;
   access: ViewerAccess;
-  size?: 'xs' | 'sm';
-  onReviewSubmitted?: () => void;
-}> = ({ directory, repo, number, github, access, size = 'sm', onReviewSubmitted }) => {
+}> = ({ directory, repo, number, github, access }) => {
   const submitReviewAction = useGitHubPullRequestsStore((state) => state.submitReview);
   const removeComments = useGitHubPendingReviewStore((state) => state.removeComments);
   const clearSummary = useGitHubPendingReviewStore((state) => state.clearSummary);
@@ -211,7 +140,7 @@ export const PullReviewControl: React.FC<{
     if (!open) return;
     const frame = window.requestAnimationFrame(() => reviewRef.current?.focus({ preventScroll: true }));
     return () => window.cancelAnimationFrame(frame);
-  }, [open ]);
+  }, [open]);
 
   if (verdicts.length === 0) return null;
 
@@ -250,7 +179,6 @@ export const PullReviewControl: React.FC<{
       clearSummary(repo, number, submittedSummary);
       toast.success(effectiveVerdict === 'approve' ? 'Pull request approved' : effectiveVerdict === 'request-changes' ? 'Changes requested' : 'Review submitted');
       setOpen(false);
-      onReviewSubmitted?.();
     } finally {
       setReviewBusy(false);
     }
@@ -265,7 +193,7 @@ export const PullReviewControl: React.FC<{
           <Button
             type="button"
             variant={pendingCount > 0 ? 'default' : 'outline'}
-            size={size}
+            size="xs"
             className="shrink-0"
             aria-label={
               pendingCount > 0

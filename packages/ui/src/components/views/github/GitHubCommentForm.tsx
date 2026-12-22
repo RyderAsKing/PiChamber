@@ -4,51 +4,21 @@ import { Textarea } from '@/components/ui/textarea';
 
 const COMMENT_FIELD_MAX_HEIGHT = 240;
 
-export type GitHubCommentFormFollowUp = {
-  /** Busy key while this follow-up runs (e.g. `'close'` / `'reopen'`). */
-  id: string;
-  label: string;
-  busyLabel: string;
-  onRun: () => void;
-  allowed: boolean;
-  reason?: string | null;
-};
-
 /**
- * Shared presentational inline comment form: auto-growing draft,
- * Comment button + optional ghost close/reopen-with-comment,
- * Ctrl/⌘+Enter. Draft/busy/error state stays with the caller.
+ * The comment field and its buttons: grows with the text, Ctrl/⌘+Enter posts.
+ * Everything locks while `busy`.
  */
 export const GitHubCommentForm: React.FC<{
+  label: string;
   draft: string;
   onDraftChange: (value: string) => void;
-  placeholder?: string;
-  ariaLabel?: string;
-  /**
-   * Busy key: `null` when idle, `'comment'` while posting, or the
-   * follow-up `id` while the follow-up action runs. Everything locks while
-   * non-null.
-   */
-  busy: string | null;
-  error?: string | null;
-  /** Disabled reason for the Comment button's `title`. */
-  disabledReason?: string | null;
-  followUp?: GitHubCommentFormFollowUp | null;
-  onSubmitComment: () => void;
-  /** Flush hook for debounced drafts (persist on blur). */
-  onDraftBlur?: () => void;
-}> = ({
-  draft,
-  onDraftChange,
-  placeholder = 'Leave a comment',
-  ariaLabel = 'Leave a comment',
-  busy,
-  error,
-  disabledReason,
-  followUp,
-  onSubmitComment,
-  onDraftBlur,
-}) => {
+  onDraftBlur: () => void;
+  busy: 'comment' | 'follow-up' | null;
+  error: string | null;
+  /** Post and close or reopen, in one press. */
+  followUp: { label: string; busyLabel: string; onRun: () => void } | null;
+  onSubmit: () => void;
+}> = ({ label, draft, onDraftChange, onDraftBlur, busy, error, followUp, onSubmit }) => {
   const fieldRef = React.useRef<HTMLTextAreaElement>(null);
   const [multiline, setMultiline] = React.useState(false);
   // Line height + vertical padding are read once: per-keystroke
@@ -83,10 +53,10 @@ export const GitHubCommentForm: React.FC<{
   return (
     <form
       className="flex flex-col gap-2 border-t border-border/60 pt-5"
-      aria-label={ariaLabel}
+      aria-label={label}
       onSubmit={(event) => {
         event.preventDefault();
-        onSubmitComment();
+        onSubmit();
       }}
     >
       <div className={`flex ${multiline ? 'items-end' : 'items-center'} gap-1.5 rounded-md border border-border bg-[var(--surface-elevated)] py-1 pr-1 focus-within:border-[var(--interactive-focus-ring)]`}>
@@ -95,11 +65,11 @@ export const GitHubCommentForm: React.FC<{
           ref={fieldRef}
           rows={1}
           value={draft}
-          placeholder={`${placeholder} (⌘↩)`}
-          aria-label={ariaLabel}
+          placeholder="Leave a comment (⌘↩)"
+          aria-label={label}
           disabled={locked}
           onChange={(event) => onDraftChange(event.target.value)}
-          onBlur={() => onDraftBlur?.()}
+          onBlur={onDraftBlur}
           outerClassName="min-w-0 flex-1"
           className="min-h-0 w-full resize-none overflow-y-auto border-0 bg-transparent px-2.5 py-1 typography-ui text-foreground shadow-none outline-none placeholder:text-muted-foreground focus-visible:ring-0"
           onKeyDown={(event) => {
@@ -113,20 +83,19 @@ export const GitHubCommentForm: React.FC<{
             ) {
               event.preventDefault();
               event.stopPropagation();
-              if (!empty && !locked) onSubmitComment();
+              if (!empty && !locked) onSubmit();
             }
           }}
         />
-        {!empty && followUp && followUp.allowed ? (
+        {!empty && followUp ? (
           <Button
             type="button"
             variant="ghost"
             size="xs"
             disabled={locked}
-            title={followUp.reason ?? followUp.label}
             onClick={followUp.onRun}
           >
-            {busy === followUp.id ? followUp.busyLabel : followUp.label}
+            {busy === 'follow-up' ? followUp.busyLabel : followUp.label}
           </Button>
         ) : null}
         <Button
@@ -134,8 +103,7 @@ export const GitHubCommentForm: React.FC<{
           variant="default"
           size="xs"
           disabled={empty || locked}
-          title={disabledReason ?? 'Post comment'}
-          onClick={onSubmitComment}
+          onClick={onSubmit}
         >
           {busy === 'comment' ? 'Posting…' : 'Comment'}
         </Button>

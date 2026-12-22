@@ -7,7 +7,6 @@ import type {
   GitHubAPI,
   GitHubErrorBody,
   GitHubPullRequestFile,
-  GitHubPullRequestFilesResult,
   GitHubReviewThread,
 } from '@/lib/api/types';
 import { cn } from '@/lib/utils';
@@ -27,6 +26,7 @@ import {
   statusKindForFile,
   statusTintForFile,
 } from './pullFilesLogic';
+import { useGitHubPullRequestsStore, usePullFilesEntry } from '@/stores/useGitHubPullRequestsStore';
 import { usePendingReviewComments } from '@/stores/github/useGitHubPendingReviewStore';
 import { useGitHubViewedFilesStore, useViewedFileCount, useViewedFilePaths } from '@/stores/github/useGitHubViewedFilesStore';
 
@@ -230,12 +230,6 @@ const useStickySidebarHeight = (
 
 /** Files ("Code") tab of the PR detail: summary bar plus one review-capable diff card per file. */
 export const PullFilesTab: React.FC<{
-  files: GitHubPullRequestFilesResult | null;
-  filesLoading: boolean;
-  filesError: GitHubErrorBody | null;
-  filesHasMore: boolean;
-  onLoadMoreFiles: () => void;
-  onRetryFiles: () => void;
   threads: GitHubReviewThread[];
   threadsError: GitHubErrorBody | null;
   onRetryDetail: () => void;
@@ -244,12 +238,11 @@ export const PullFilesTab: React.FC<{
   number: number;
   github: GitHubAPI;
   access: ViewerAccess;
-  headSha?: string | null;
-  /** Refresh callback after the review popover submits (detail read). */
-  onReviewSubmitted?: () => void;
-}> = (props) => {
-  const { directory, repo, number, github, access, headSha = null } = props;
-  const files = props.files?.files ?? EMPTY_FILES;
+  headSha: string | null;
+}> = ({ threads, threadsError, onRetryDetail, directory, repo, number, github, access, headSha }) => {
+  const entry = usePullFilesEntry(repo, number);
+  const files = entry?.data?.files ?? EMPTY_FILES;
+  const loading = entry?.isLoading ?? false;
   const viewedPaths = useViewedFilePaths(repo, number);
   const viewedCount = useViewedFileCount(repo, number);
   const pendingComments = usePendingReviewComments(repo, number);
@@ -272,14 +265,14 @@ export const PullFilesTab: React.FC<{
   const totals = React.useMemo(() => fileTotals(files), [files]);
   const threadsByPath = React.useMemo(() => {
     const map = new Map<string, GitHubReviewThread[]>();
-    for (const thread of props.threads) {
+    for (const thread of threads) {
       if (!thread.path) continue;
       const list = map.get(thread.path) ?? [];
       list.push(thread);
       map.set(thread.path, list);
     }
     return map;
-  }, [props.threads]);
+  }, [threads]);
   const threadCounts = React.useMemo(() => {
     const counts = new Map<string, number>();
     for (const [path, list] of threadsByPath) counts.set(path, list.length);
@@ -335,8 +328,8 @@ export const PullFilesTab: React.FC<{
 
   return (
     <section aria-label="Changed files" className="@container flex flex-col gap-2" data-diff-virtual-content>
-      <SectionError error={props.filesError} onRetry={props.onRetryFiles} label="Changed files" />
-      <SectionError error={props.threadsError} onRetry={props.onRetryDetail} label="Review threads" />
+      <SectionError error={entry?.error} onRetry={() => void useGitHubPullRequestsStore.getState().ensureFiles(directory, repo, number, github)} label="Changed files" />
+      <SectionError error={threadsError} onRetry={onRetryDetail} label="Review threads" />
       <div className="sticky top-0 z-10 flex h-8 shrink-0 items-center gap-2 border-b border-border/60 bg-[var(--surface-background)] px-1 text-[12px]">
         <span className="shrink-0 text-muted-foreground">{fileCountLabel}</span>
         <GitHubDiffStat additions={totals.additions} deletions={totals.deletions} />
@@ -350,8 +343,6 @@ export const PullFilesTab: React.FC<{
             number={number}
             github={github}
             access={access}
-            size="xs"
-            onReviewSubmitted={props.onReviewSubmitted}
           />
           <span className="@4xl:hidden">
             <FilesJumpControl
@@ -386,10 +377,10 @@ export const PullFilesTab: React.FC<{
           </Button>
         </span>
       </div>
-      {props.filesLoading && visibleFiles.length === 0 ? (
+      {loading && visibleFiles.length === 0 ? (
         <GitHubListSkeleton rows={5} label="Loading changed files" />
       ) : null}
-      {!props.filesLoading && visibleFiles.length === 0 ? (
+      {!loading && !entry?.error && visibleFiles.length === 0 ? (
         <p className="px-1 py-4 typography-micro text-muted-foreground">No changed files</p>
       ) : null}
       {visibleFiles.length > 0 ? (
@@ -424,7 +415,6 @@ export const PullFilesTab: React.FC<{
                   number={number}
                   github={github}
                   access={access}
-                  onThreadsChanged={props.onRetryDetail}
                 />
               </div>
             ))}
@@ -438,10 +428,10 @@ export const PullFilesTab: React.FC<{
           </Button>
         </div>
       ) : null}
-      {props.filesHasMore ? (
+      {entry?.data?.nextCursor != null ? (
         <div>
-          <Button type="button" variant="outline" size="sm" onClick={props.onLoadMoreFiles}>
-            Load more files
+          <Button type="button" variant="outline" size="sm" onClick={() => void useGitHubPullRequestsStore.getState().loadMoreFiles(directory, repo, number, github)} disabled={loading}>
+            {loading ? 'Loading…' : 'Load more files'}
           </Button>
         </div>
       ) : null}

@@ -5,50 +5,19 @@ import type { IconName } from '@/components/icon/icons';
 import type { GitHubErrorBody } from '@/lib/api/types';
 import { Input } from '@/components/ui/input';
 import { cn } from '@/lib/utils';
-import { describeSectionError, shouldRenderSectionError } from './pulls/pullLogic';
+import { describeSectionError } from './pulls/pullLogic';
 
 /**
  * Reusable list primitives shared by the PR and Issues surfaces.
  */
-
-/** Segmented state/involvement filter bar (kept for the composer link picker). */
-export const GitHubFilterTabBar: React.FC<{
-  options: Array<{ id: string; label: string }>;
-  value: string;
-  onChange: (id: string) => void;
-  ariaLabel: string;
-}> = ({ options, value, onChange, ariaLabel }) => {
-  return (
-    <div role="tablist" aria-label={ariaLabel} className="flex flex-wrap gap-1">
-      {options.map((option) => {
-        const selected = option.id === value;
-        return (
-          <Button
-            key={option.id}
-            type="button"
-            variant="chip"
-            size="xs"
-            role="tab"
-            aria-selected={selected}
-            aria-pressed={selected}
-            onClick={() => onChange(option.id)}
-            className={cn(selected && 'bg-interactive-selection text-interactive-selection-foreground')}
-          >
-            {option.label}
-          </Button>
-        );
-      })}
-    </div>
-  );
-};
 
 /** Debounced (80 ms) search input with an icon addon. Filtering is
  * client-side over the loaded collections, so typing never fetches. */
 export const GitHubSearchInput: React.FC<{
   value: string;
   onChange: (value: string) => void;
-  placeholder?: string;
-  ariaLabel?: string;
+  placeholder: string;
+  ariaLabel: string;
 }> = ({ value, onChange, placeholder, ariaLabel }) => {
   const [draft, setDraft] = React.useState(value);
   React.useEffect(() => setDraft(value), [value]);
@@ -71,8 +40,8 @@ export const GitHubSearchInput: React.FC<{
       <Input
         value={draft}
         onChange={(event) => setDraft(event.target.value)}
-        placeholder={placeholder ?? 'Search'}
-        aria-label={ariaLabel ?? 'Search'}
+        placeholder={placeholder}
+        aria-label={ariaLabel}
         className="h-8 pl-7"
       />
     </span>
@@ -123,102 +92,13 @@ export const GitHubCenteredState: React.FC<{
   );
 };
 
-export const GitHubLoadMore: React.FC<{
-  hasMore: boolean;
-  isLoading: boolean;
-  onLoadMore: () => void;
-  label?: string;
-}> = ({ hasMore, isLoading, onLoadMore, label }) => {
-  if (!hasMore) return null;
-  return (
-    <div className="flex justify-center px-2 py-2">
-      <Button type="button" variant="outline" size="sm" onClick={onLoadMore} disabled={isLoading}>
-        {isLoading ? 'Loading…' : (label ?? 'Load more')}
-      </Button>
-    </div>
-  );
-};
-
-/**
- * Honesty footer for incomplete collections with an active filter.
- */
-export const GitHubIncompleteNotice: React.FC<{
-  matchSummary: string;
-  searching: boolean;
-  onSearchAll: () => void;
-}> = ({ matchSummary, searching, onSearchAll }) => {
-  return (
-    <div className="flex flex-wrap items-center gap-x-2 gap-y-1 border-t border-border/60 px-2 py-1.5 typography-micro text-muted-foreground">
-      <span className="min-w-0 flex-1 truncate" title={matchSummary}>
-        {matchSummary}
-      </span>
-      <Button type="button" variant="ghost" size="xs" onClick={onSearchAll} disabled={searching}>
-        {searching ? 'Searching…' : 'Search all on GitHub'}
-      </Button>
-    </div>
-  );
-};
-
-/**
- * Remote results section below the local rows. Errors stay inline here —
- * they never replace local results.
- */
-export const GitHubRemoteSection: React.FC<{
-  title: string;
-  isSearching: boolean;
-  error: { kind: string; message?: string; retryAt?: number | null } | null;
-  hasResults: boolean;
-  hasMore: boolean;
-  isLoadingMore: boolean;
-  onRetry: () => void;
-  onLoadMore: () => void;
-  children: React.ReactNode;
-}> = ({ title, isSearching, error, hasResults, hasMore, isLoadingMore, onRetry, onLoadMore, children }) => {
-  const errorText =
-    error?.kind === 'rate-limited'
-      ? 'GitHub rate limit reached — try again in a little while.'
-      : "Couldn't search GitHub.";
-  return (
-    <section aria-label={title} className="border-t border-border/60">
-      <p className="px-3 pb-0.5 pt-1.5 typography-micro font-medium text-muted-foreground">{title}</p>
-      {error && !hasResults ? (
-        <div className="flex flex-wrap items-center gap-2 px-3 py-2 typography-micro text-muted-foreground">
-          <Icon name="error-warning" className="size-3.5 shrink-0" aria-hidden="true" />
-          <span className="min-w-0 flex-1">{errorText}</span>
-          <Button type="button" variant="outline" size="xs" onClick={onRetry}>
-            Retry
-          </Button>
-        </div>
-      ) : null}
-      {error && hasResults ? (
-        <div className="flex flex-wrap items-center gap-2 px-3 py-1 typography-micro text-muted-foreground">
-          <span className="min-w-0 flex-1">{errorText}</span>
-          <Button type="button" variant="ghost" size="xs" onClick={onRetry}>
-            Retry
-          </Button>
-        </div>
-      ) : null}
-      {!error && isSearching && !hasResults ? (
-        <p className="px-3 py-2 typography-micro text-muted-foreground" role="status">
-          Searching GitHub…
-        </p>
-      ) : null}
-      {hasResults ? <div className="flex flex-col p-1 pt-0.5">{children}</div> : null}
-      {!error && hasResults ? (
-        <GitHubLoadMore hasMore={hasMore} isLoading={isLoadingMore} onLoadMore={onLoadMore} label="Load more results" />
-      ) : null}
-    </section>
-  );
-};
-
 /** Per-section failure row: a failed section never renders as an empty one. */
 export const SectionError: React.FC<{ error: GitHubErrorBody | null | undefined; onRetry: () => void; label: string }> = ({
   error,
   onRetry,
   label,
 }) => {
-  if (!shouldRenderSectionError(error)) return null;
-  const detail = describeSectionError(error);
+  if (!error) return null;
   return (
     <div
       className="flex items-center gap-2 rounded-md border border-[var(--status-error-border)] bg-[var(--status-error-background)] px-3 py-2 typography-micro text-foreground"
@@ -227,84 +107,11 @@ export const SectionError: React.FC<{ error: GitHubErrorBody | null | undefined;
     >
       <Icon name="error-warning" className="size-4 shrink-0 text-[var(--status-error)]" />
       <span className="min-w-0 flex-1 truncate">
-        {label} failed to load{error ? ` — ${detail}` : ''}
+        {label} failed to load — {describeSectionError(error)}
       </span>
       <Button type="button" variant="outline" size="xs" onClick={onRetry}>
         Retry
       </Button>
     </div>
-  );
-};
-
-/** Direct jump row for `#123` / `123` queries missing from the loaded items. */
-export const GitHubNumberJumpRow: React.FC<{
-  number: number;
-  kindLabel: string;
-  onOpen: () => void;
-}> = ({ number, kindLabel, onOpen }) => {
-  return (
-    <div className="flex flex-col p-1">
-      <button
-        type="button"
-        onClick={onOpen}
-        aria-label={`Open ${kindLabel} #${number}`}
-        className="group/github-row flex w-full items-center gap-2 rounded-md px-2 py-1 text-left hover:bg-interactive-hover"
-      >
-        <span className="inline-flex w-4 shrink-0 items-center justify-center">
-          <Icon name="external-link" className="size-3.5 text-muted-foreground" aria-hidden="true" />
-        </span>
-        <span className="min-w-0 flex-1 truncate typography-ui-label text-foreground">
-          Open #{number}
-        </span>
-        <span className="shrink-0 typography-micro text-muted-foreground">Not in the loaded list</span>
-      </button>
-    </div>
-  );
-};
-
-/** Stale banner: saved results with a failed refresh. One per surface. */
-export const GitHubStaleBanner: React.FC<{ onRetry: () => void }> = ({ onRetry }) => {
-  return (
-    <div className="flex shrink-0 items-center gap-2 border-b border-[var(--status-warning-border)] bg-[var(--status-warning-background)] px-3 py-1.5 typography-micro text-foreground">
-      <Icon name="error-warning" className="size-3.5 shrink-0 text-[var(--status-warning)]" />
-      <span className="min-w-0 flex-1 truncate">Showing saved results — last refresh failed</span>
-      <button type="button" onClick={onRetry} className="shrink-0 underline" aria-label="Retry GitHub refresh">
-        Retry
-      </button>
-    </div>
-  );
-};
-
-export const GitHubEmptyState: React.FC<{
-  kind: 'no-items' | 'no-match';
-  noItemsTitle: string;
-  noItemsBody?: string;
-  noItemsIcon?: IconName;
-  noItemsAction?: React.ReactNode;
-  onClearFilters?: () => void;
-}> = ({ kind, noItemsTitle, noItemsBody, noItemsIcon, noItemsAction, onClearFilters }) => {
-  if (kind === 'no-match') {
-    return (
-      <GitHubCenteredState
-        icon="search"
-        title="Nothing matches these filters"
-        description="Try fewer words, or search by number, author, or label."
-        action={
-          onClearFilters ? (
-            <Button type="button" variant="outline" size="sm" onClick={onClearFilters}>
-              Clear filters
-            </Button>
-          ) : undefined
-        }
-      />
-    );
-  }
-  return (
-    <GitHubCenteredState
-      icon={noItemsIcon ?? 'git-pull-request'}
-      title={noItemsTitle}
-      description={noItemsBody}
-      action={noItemsAction}
-    />
   );
 };

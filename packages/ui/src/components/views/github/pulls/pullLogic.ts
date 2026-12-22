@@ -24,26 +24,6 @@ export { isAuthorLogin };
  * Kept free of React/store imports so unit tests stay self-contained.
  */
 
-export const PULL_STATE_TABS = [
-  { id: 'open', label: 'Open' },
-  { id: 'closed', label: 'Closed' },
-  { id: 'merged', label: 'Merged' },
-  { id: 'all', label: 'All' },
-] as const;
-
-export const PULL_INVOLVEMENT_TABS = [
-  { id: 'all', label: 'All' },
-  { id: 'mine', label: 'Created by me' },
-  { id: 'review', label: 'Review requested' },
-  { id: 'assigned', label: 'Assigned' },
-] as const;
-
-export const PULL_SORT_OPTIONS = [
-  { id: 'updated', label: 'Recently updated' },
-  { id: 'newest', label: 'Newest' },
-  { id: 'oldest', label: 'Oldest' },
-] as const;
-
 export type ChecksOutcomeGroup = 'failed' | 'pending' | 'passed' | 'other';
 
 /** Failed, errored, cancelled, timed-out, or blocked-on-action check runs. */
@@ -312,9 +292,6 @@ export const canSubmitReview = (input: {
   return input.summary.trim().length > 0 || input.pendingCount > 0;
 };
 
-/** Thread replies need comment access, like top-level comments. */
-export const gatePullThreadReply = (access?: ViewerAccess): ActionGate => gatePullComment(access);
-
 /** Resolving a thread needs push access (author exception does not apply). */
 export const gatePullThreadResolve = (access?: ViewerAccess): ActionGate => {
   if (!access || access.permissionFallback) return { allowed: true, reason: null };
@@ -494,11 +471,7 @@ export const gatePullEdit = (
 /** Top-level comments and reviews require read access. */
 export const gatePullComment = gateCommentAccess;
 
-export const shouldRenderSectionError = (sectionError: GitHubErrorBody | null | undefined): boolean =>
-  Boolean(sectionError);
-
-export const describeSectionError = (sectionError: GitHubErrorBody | null | undefined): string => {
-  if (!sectionError) return '';
+export const describeSectionError = (sectionError: GitHubErrorBody): string => {
   if (sectionError.kind === 'rate-limited') return 'Rate limited';
   if (sectionError.kind === 'failed') return sectionError.message || 'Request failed';
   return 'Unavailable';

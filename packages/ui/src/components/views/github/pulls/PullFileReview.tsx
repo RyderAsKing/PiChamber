@@ -20,11 +20,11 @@ import {
 import { useSendGitHubContextToComposer } from './useSendGitHubContextToComposer';
 import {
   gatePullComment,
-  gatePullThreadReply,
   gatePullThreadResolve,
   languageForFile,
   mapPatchLinesToSynthetic,
   synthesizeOriginalModifiedFromPatch,
+  type ActionGate,
   type ViewerAccess,
 } from './pullLogic';
 import { cn } from '@/lib/utils';
@@ -79,15 +79,13 @@ const PendingReviewCommentCard: React.FC<{
 /** A conversation already on the host, with reply and resolve controls. */
 const ReviewThreadCard: React.FC<{
   thread: GitHubReviewThread;
-  replyAllowed: boolean;
-  replyDisabledReason: string | null;
-  resolveAllowed: boolean;
-  resolveDisabledReason: string | null;
+  replyGate: ActionGate;
+  resolveGate: ActionGate;
   busy: boolean;
   /** Resolves to whether the host took the reply, so a failed reply keeps its text. */
   onReply: (body: string) => Promise<boolean>;
   onToggleResolved: () => void;
-}> = ({ thread, replyAllowed, replyDisabledReason, resolveAllowed, resolveDisabledReason, busy, onReply, onToggleResolved }) => {
+}> = ({ thread, replyGate, resolveGate, busy, onReply, onToggleResolved }) => {
   // A resolved thread is finished work: it opens collapsed and stays one line until asked for.
   const [expanded, setExpanded] = React.useState(!thread.resolved);
   const [replying, setReplying] = React.useState(false);
@@ -136,8 +134,8 @@ const ReviewThreadCard: React.FC<{
           variant="ghost"
           size="xs"
           className="ml-auto"
-          disabled={!resolveAllowed || busy}
-          title={resolveDisabledReason ?? (thread.resolved ? 'Reopen this conversation' : 'Resolve this conversation')}
+          disabled={!resolveGate.allowed || busy}
+          title={resolveGate.reason ?? (thread.resolved ? 'Reopen this conversation' : 'Resolve this conversation')}
           aria-label={thread.resolved ? 'Reopen conversation' : 'Resolve conversation'}
           onClick={onToggleResolved}
         >
@@ -155,7 +153,7 @@ const ReviewThreadCard: React.FC<{
               </div>
             ))}
           </div>
-          {replyAllowed ? (
+          {replyGate.allowed ? (
             replying ? (
               <div className="mt-2">
                 <textarea
@@ -200,11 +198,9 @@ const ReviewThreadCard: React.FC<{
                 Reply
               </Button>
             )
-          ) : replyDisabledReason ? (
-            <p className="mt-2 typography-micro text-muted-foreground" title={replyDisabledReason}>
-              Reply unavailable — {replyDisabledReason.charAt(0).toLowerCase() + replyDisabledReason.slice(1)}
-            </p>
-          ) : null}
+          ) : (
+            <p className="mt-2 typography-micro text-muted-foreground">{replyGate.reason}</p>
+          )}
         </>
       ) : null}
     </div>
@@ -319,8 +315,7 @@ const FileCardInner: React.FC<{
   number: number;
   github: GitHubAPI;
   access: ViewerAccess;
-  onThreadsChanged: () => void;
-}> = ({ file, collapsed, onToggleCollapse, viewed, onToggleViewed, blobUrl, threads, directory, repo, number, github, access, onThreadsChanged }) => {
+}> = ({ file, collapsed, onToggleCollapse, viewed, onToggleViewed, blobUrl, threads, directory, repo, number, github, access }) => {
   const threadAction = useGitHubPullRequestsStore((state) => state.threadAction);
   // Actions only (stable references): subscribing to the whole store would
   // re-render every FileCard on each keystroke/draft change elsewhere.
@@ -334,9 +329,8 @@ const FileCardInner: React.FC<{
   const lineMaps = React.useMemo(() => mapPatchLinesToSynthetic(file.patch), [file.patch]);
   const fileKey = `pr-${number}-file-${file.filename}`;
 
-  const commentGate = gatePullComment(access);
-  const replyGate = gatePullThreadReply(access);
-  const resolveGate = gatePullThreadResolve(access);
+  const commentGate = React.useMemo(() => gatePullComment(access), [access]);
+  const resolveGate = React.useMemo(() => gatePullThreadResolve(access), [access]);
   // A range collapses to its last line: the review API takes one line per
   // comment, so a multi-line selection anchors to where it ends.
   const beginCommentFromRange = React.useCallback(
@@ -459,13 +453,12 @@ const FileCardInner: React.FC<{
           return false;
         }
         toast.success('Reply posted');
-        onThreadsChanged();
         return true;
       } finally {
         setThreadBusy(false);
       }
     },
-    [directory, repo, number, github, threadAction, threadBusy, onThreadsChanged],
+    [directory, repo, number, github, threadAction, threadBusy],
   );
 
   const handleToggleResolved = React.useCallback(
@@ -475,32 +468,29 @@ const FileCardInner: React.FC<{
       void threadAction(directory, repo, number, thread.id, thread.resolved ? { action: 'unresolve' } : { action: 'resolve' }, github)
         .then((result) => {
           if (!result.ok) toast.error('Failed to update thread');
-          else {
-            toast.success(thread.resolved ? 'Thread reopened' : 'Thread resolved');
-            onThreadsChanged();
-          }
+          else toast.success(thread.resolved ? 'Thread reopened' : 'Thread resolved');
         })
         .finally(() => setThreadBusy(false));
     },
-    [directory, repo, number, github, threadAction, threadBusy, onThreadsChanged],
+    [directory, repo, number, github, threadAction, threadBusy],
   );
+
+  const renderThread = React.useCallback((thread: GitHubReviewThread) => (
+    <ReviewThreadCard
+      key={thread.id}
+      thread={thread}
+      replyGate={commentGate}
+      resolveGate={resolveGate}
+      busy={threadBusy}
+      onReply={(body) => handleReply(thread, body)}
+      onToggleResolved={() => handleToggleResolved(thread)}
+    />
+  ), [commentGate, resolveGate, threadBusy, handleReply, handleToggleResolved]);
 
   const renderAnnotation = React.useCallback(
     (annotation: PullLineAnnotation): React.ReactNode => (
       <div className="flex flex-col gap-1.5 px-3 py-2" contentEditable={false} onPointerDown={(event) => event.stopPropagation()}>
-        {annotation.metadata.threads.map((thread) => (
-          <ReviewThreadCard
-            key={thread.id}
-            thread={thread}
-            replyAllowed={replyGate.allowed}
-            replyDisabledReason={replyGate.reason}
-            resolveAllowed={resolveGate.allowed}
-            resolveDisabledReason={resolveGate.reason}
-            busy={threadBusy}
-            onReply={(body) => handleReply(thread, body)}
-            onToggleResolved={() => handleToggleResolved(thread)}
-          />
-        ))}
+        {annotation.metadata.threads.map(renderThread)}
         {annotation.metadata.pendings.map((pending) => (
           <PendingReviewCommentCard
             key={pending.id}
@@ -544,7 +534,7 @@ const FileCardInner: React.FC<{
         ) : null}
       </div>
     ),
-    [replyGate.allowed, replyGate.reason, resolveGate.allowed, resolveGate.reason, threadBusy, handleReply, handleToggleResolved, removePendingComment, addPendingComment, repo, number, file.filename, fileKey, sendingKey, directory, send],
+    [renderThread, removePendingComment, addPendingComment, repo, number, file.filename, fileKey, sendingKey, directory, send],
   );
 
   return (
@@ -599,19 +589,7 @@ const FileCardInner: React.FC<{
               <p className="typography-micro text-muted-foreground">
                 Other conversations ({orphans.length}) — {orphans.length === 1 ? 'this line is' : 'these lines are'} no longer in the diff
               </p>
-              {orphans.map((thread) => (
-                <ReviewThreadCard
-                  key={thread.id}
-                  thread={thread}
-                  replyAllowed={replyGate.allowed}
-                  replyDisabledReason={replyGate.reason}
-                  resolveAllowed={resolveGate.allowed}
-                  resolveDisabledReason={resolveGate.reason}
-                  busy={threadBusy}
-                  onReply={(body) => handleReply(thread, body)}
-                  onToggleResolved={() => handleToggleResolved(thread)}
-                />
-              ))}
+              {orphans.map(renderThread)}
             </div>
           ) : null}
           {showLargeGate ? (

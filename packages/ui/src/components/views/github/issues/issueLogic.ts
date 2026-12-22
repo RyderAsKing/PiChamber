@@ -5,6 +5,7 @@ import {
   requiresPush,
   requiresPushOrAuthor,
   titleValidationError,
+  type ActionGate,
   type ViewerAccess,
 } from '../githubPermissions';
 
@@ -13,33 +14,12 @@ import {
  * Kept free of React/store imports so unit tests stay self-contained.
  */
 
-export const ISSUE_STATE_TABS = [
-  { id: 'open', label: 'Open' },
-  { id: 'closed', label: 'Closed' },
-  { id: 'all', label: 'All' },
-] as const;
+export type IssueStateAction = 'close-completed' | 'close-not-planned' | 'reopen';
 
-export const ISSUE_INVOLVEMENT_TABS = [
-  { id: 'all', label: 'All' },
-  { id: 'mine', label: 'Created by me' },
-  { id: 'assigned', label: 'Assigned to me' },
-  { id: 'mentioned', label: 'Mentioned' },
-] as const;
-
-export const ISSUE_SORT_OPTIONS = [
-  { id: 'updated', label: 'Recently updated' },
-  { id: 'newest', label: 'Newest' },
-  { id: 'oldest', label: 'Oldest' },
-] as const;
-
-export type IssueCloseReason = 'completed' | 'not_planned';
-
-export const CLOSE_REASON_OPTIONS: Array<{ id: IssueCloseReason; label: string }> = [
-  { id: 'completed', label: 'Completed' },
-  { id: 'not_planned', label: 'Not planned' },
+export const CLOSE_OPTIONS: Array<{ id: Exclude<IssueStateAction, 'reopen'>; label: string }> = [
+  { id: 'close-completed', label: 'Close as completed' },
+  { id: 'close-not-planned', label: 'Close as not planned' },
 ];
-
-export type IssueActionGate = { allowed: boolean; reason: string | null };
 
 /**
  * Permission gating for issue actions. Close/reopen and title/body edits
@@ -47,10 +27,10 @@ export type IssueActionGate = { allowed: boolean; reason: string | null };
  * comments require read access.
  */
 export const gateIssueAction = (
-  action: 'close' | 'reopen' | 'edit' | 'labels' | 'assignees' | 'comment',
+  action: 'close' | 'reopen' | 'edit' | 'labels' | 'comment',
   issue: Pick<GitHubIssue, 'state'> | null,
   access?: ViewerAccess,
-): IssueActionGate => {
+): ActionGate => {
   if (!issue && action !== 'comment') return { allowed: false, reason: 'Issue is still loading' };
   switch (action) {
     case 'close':
@@ -65,10 +45,7 @@ export const gateIssueAction = (
       if (requiresPushOrAuthor(access)) return { allowed: false, reason: 'You need write access or be the author to edit' };
       return { allowed: true, reason: null };
     case 'labels':
-      if (requiresPush(access)) return { allowed: false, reason: 'You need write access to change labels' };
-      return { allowed: true, reason: null };
-    case 'assignees':
-      if (requiresPush(access)) return { allowed: false, reason: 'You need write access to change assignees' };
+      if (requiresPush(access)) return { allowed: false, reason: 'You need write access to change labels and assignees' };
       return { allowed: true, reason: null };
     case 'comment':
       return gateCommentAccess(access);
@@ -79,7 +56,7 @@ export const gateIssueAction = (
 
 /** Confirm-popover copy for issue Close/Reopen (same titles/consequences/progress shape as the PR actions). */
 export const issueStateConfirmCopy = (
-  action: 'close-completed' | 'close-not-planned' | 'reopen',
+  action: IssueStateAction,
   number: number,
 ): { title: string; detail: string; confirm: string; progress: string } => {
   switch (action) {
@@ -110,7 +87,7 @@ export const issueStateConfirmCopy = (
 
 /** Build the state patch the store sends for Close/Reopen. */
 export const buildIssueStatePatch = (
-  action: 'close-completed' | 'close-not-planned' | 'reopen',
+  action: IssueStateAction,
 ): IssueStatePatch => {
   if (action === 'reopen') return { state: 'open' };
   return { state: 'closed', stateReason: action === 'close-not-planned' ? 'not_planned' : 'completed' };
@@ -149,56 +126,37 @@ export const slugifyIssueBranchPart = (title: string): string =>
 export const issueWorktreeBranchName = (number: number, title: string): string =>
   `issue-${number}-${slugifyIssueBranchPart(title)}`;
 
-export type ParsedGitHubLink =
-  | { kind: 'issue'; number: number; owner: string; repo: string }
-  | { kind: 'pr'; number: number; owner: string; repo: string };
+/** What someone typed to name one issue or pull request. `ref` is null for a
+ * bare `#123` (the picked repository), `kind` null when the text does not say. */
+export type ParsedGitHubLink = { number: number; ref: string | null; kind: 'issue' | 'pr' | null };
 
 /**
- * Parse composer link input: `#123`, `owner/repo#123`, or a GitHub URL for a
- * repository in scope. Returns null for anything else; out-of-scope
- * repositories are reported through `outOfScope` so the picker can explain
- * instead of guessing.
+ * Reads `#123`, `owner/repo#123`, or a GitHub URL. A repository outside
+ * `refs` (`host/owner/repo`) comes back as `outOfScope`, so the picker can
+ * explain instead of guessing.
  */
 export const parseGitHubLinkInput = (
   raw: string,
-  scopeRepos: Array<{ owner: string | null; repo: string | null; ref: string }>,
+  refs: readonly string[],
 ): { link: ParsedGitHubLink | null; outOfScope: boolean } => {
   const input = raw.trim();
-  if (!input) return { link: null, outOfScope: false };
+  const found = (number: string, ref: string | null | undefined, kind: ParsedGitHubLink['kind']) =>
+    ref === undefined ? { link: null, outOfScope: true } : { link: { number: Number(number), ref, kind }, outOfScope: false };
 
-  const shortMatch = input.match(/^#(\d{1,7})$/);
-  if (shortMatch) {
-    return { link: { kind: 'issue', number: Number(shortMatch[1]), owner: '', repo: '' }, outOfScope: false };
+  const short = input.match(/^#(\d{1,7})$/);
+  if (short) return found(short[1], null, null);
+
+  const qualified = input.match(/^([\w.-]+\/[\w.-]+)#(\d{1,7})$/);
+  if (qualified) {
+    const name = `/${qualified[1].toLowerCase()}`;
+    return found(qualified[2], refs.find((ref) => ref.toLowerCase().endsWith(name)), null);
   }
 
-  const qualifiedMatch = input.match(/^([\w.-]+)\/([\w.-]+)#(\d{1,7})$/);
-  if (qualifiedMatch) {
-    const owner = qualifiedMatch[1].toLowerCase();
-    const repo = qualifiedMatch[2].toLowerCase();
-    const number = Number(qualifiedMatch[3]);
-    const inScope = scopeRepos.some(
-      (entry) => entry.owner?.toLowerCase() === owner && entry.repo?.toLowerCase() === repo,
-    );
-    if (!inScope) return { link: null, outOfScope: true };
-    return { link: { kind: 'issue', number, owner, repo }, outOfScope: false };
+  const url = input.match(/^https?:\/\/([^/]+\/[\w.-]+\/[\w.-]+)\/(issues|pull)\/(\d{1,7})(?:[/?#].*)?$/i);
+  if (url) {
+    const name = url[1].toLowerCase().replace(/\.git$/, '');
+    return found(url[3], refs.find((ref) => ref.toLowerCase() === name), url[2].toLowerCase() === 'pull' ? 'pr' : 'issue');
   }
-
-  const urlMatch = input.match(
-    /^https?:\/\/([^/]+)\/([\w.-]+)\/([\w.-]+)\/(issues|pull)\/(\d{1,7})(?:[/?#].*)?$/i,
-  );
-  if (urlMatch) {
-    const host = urlMatch[1].toLowerCase();
-    const owner = urlMatch[2].toLowerCase();
-    const repo = urlMatch[3].toLowerCase().replace(/\.git$/, '');
-    const kind = urlMatch[4].toLowerCase() === 'pull' ? 'pr' : 'issue';
-    const number = Number(urlMatch[5]);
-    const inScope = scopeRepos.some(
-      (entry) => entry.ref.toLowerCase() === `${host}/${owner}/${repo}`,
-    );
-    if (!inScope) return { link: null, outOfScope: true };
-    return { link: { kind, number, owner, repo }, outOfScope: false };
-  }
-
   return { link: null, outOfScope: false };
 };
 

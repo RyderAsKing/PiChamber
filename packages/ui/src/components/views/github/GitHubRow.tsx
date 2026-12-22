@@ -2,32 +2,6 @@ import React from 'react';
 import { GitHubAvatar, GitHubLabelChip, formatGitHubRelativeTime } from './GitHubDetailScaffold';
 import { cn } from '@/lib/utils';
 
-/**
- * Shared two-line row for the PR and Issues lists (t3code
- * `PullRequestListRow` contract, PiChamber tokens).
- *
- * Leading glyph column (`w-4`), line 1 = `#N` mono muted tabular + title
- * truncate + signals + `ml-auto` status, line 2 = muted micro meta with
- * `ml-auto` relative time (`3h ago`). Flat rows (`rounded-md`), hover
- * background, selection token when selected — no chevron, no borders.
- */
-
-const GITHUB_ROW_NUMBER_CLASS =
-  'shrink-0 font-mono typography-micro tabular-nums text-muted-foreground';
-
-const GitHubRowGlyph: React.FC<{
-  glyph: React.ReactNode;
-  /** Stacked under the glyph, level with the second line (e.g. PR checks). */
-  below?: React.ReactNode;
-}> = ({ glyph, below }) => {
-  return (
-    <span className="flex w-4 shrink-0 flex-col items-center gap-0.5">
-      <span className="inline-flex">{glyph}</span>
-      {below ? <span className="inline-flex">{below}</span> : null}
-    </span>
-  );
-};
-
 export const GitHubRowAuthor: React.FC<{ login?: string | null; avatarUrl?: string | null }> = ({
   login,
   avatarUrl,
@@ -93,50 +67,44 @@ export const GitHubRowLabels: React.FC<{ labels: Array<{ name: string; color?: s
   );
 };
 
+/** One row: what it is and its number and title, then who, where, and when. */
 export const GitHubRow: React.FC<{
   glyph: React.ReactNode;
+  /** Stacked under the glyph, level with the second line (a pull request's checks). */
   glyphBelow?: React.ReactNode;
   number: string;
   title: string;
   signals?: React.ReactNode;
-  /** Right end of line 1 (PR diffstat). */
+  /** Right end of the first line (a pull request's diff size). */
   status?: React.ReactNode;
-  meta?: React.ReactNode;
+  meta: React.ReactNode;
   updatedAt?: string | null;
-  selected?: boolean;
   onOpen: () => void;
   ariaLabel: string;
-}> = ({ glyph, glyphBelow, number, title, signals, status, meta, updatedAt, selected, onOpen, ariaLabel }) => {
-  return (
-    <button
-      type="button"
-      onClick={onOpen}
-      aria-label={ariaLabel}
-      aria-current={selected ? 'true' : undefined}
-      className={cn(
-        '@container/github-row group/github-row flex w-full items-center gap-2 rounded-md px-2 py-1 text-left',
-        selected ? 'bg-interactive-selection text-interactive-selection-foreground' : 'hover:bg-interactive-hover',
-      )}
-    >
-      <GitHubRowGlyph glyph={glyph} below={glyphBelow} />
-      <span className="min-w-0 flex-1">
-        <span className="flex min-w-0 items-center gap-1.5">
-          <span className={GITHUB_ROW_NUMBER_CLASS}>{number}</span>
-          <span className="min-w-0 flex-1 truncate typography-ui-label text-foreground" title={title}>
-            {title}
-          </span>
-          {signals ? <span className="flex shrink-0 items-center gap-1">{signals}</span> : null}
-          {status ? <span className="ml-auto flex shrink-0 items-center gap-1.5">{status}</span> : null}
-        </span>
-        <span className="flex min-w-0 items-center gap-1.5 overflow-hidden typography-micro text-muted-foreground">
-          {meta}
-          {updatedAt ? (
-            <span className="ml-auto shrink-0 whitespace-nowrap tabular-nums">
-              {formatGitHubRelativeTime(updatedAt)}
-            </span>
-          ) : null}
-        </span>
+}> = ({ glyph, glyphBelow, number, title, signals, status, meta, updatedAt, onOpen, ariaLabel }) => (
+  <button
+    type="button"
+    onClick={onOpen}
+    aria-label={ariaLabel}
+    className="@container/github-row flex w-full items-center gap-2 rounded-md px-2 py-1 text-left hover:bg-interactive-hover"
+  >
+    <span className="flex w-4 shrink-0 flex-col items-center gap-0.5">
+      {glyph}
+      {glyphBelow}
+    </span>
+    <span className="min-w-0 flex-1">
+      <span className="flex min-w-0 items-center gap-1.5">
+        <span className="shrink-0 font-mono typography-micro tabular-nums text-muted-foreground">{number}</span>
+        <span className="min-w-0 flex-1 truncate typography-ui-label text-foreground" title={title}>{title}</span>
+        {signals}
+        {status}
       </span>
-    </button>
-  );
-};
+      <span className="flex min-w-0 items-center gap-1.5 overflow-hidden typography-micro text-muted-foreground">
+        {meta}
+        {updatedAt ? (
+          <span className="ml-auto shrink-0 whitespace-nowrap tabular-nums">{formatGitHubRelativeTime(updatedAt)}</span>
+        ) : null}
+      </span>
+    </span>
+  </button>
+);
