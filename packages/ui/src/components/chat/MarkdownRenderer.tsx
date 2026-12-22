@@ -1,7 +1,7 @@
 import React from 'react';
 import { isMobileSurfaceRuntime } from '@/lib/runtimeSurface';
 import { cn } from '@/lib/utils';
-import { LazyMarkdownRenderer, LazySimpleMarkdownRenderer } from './markdownRendererLoader';
+import { LazyMarkdownRenderer } from './markdownRendererLoader';
 
 // Thin lazy wrapper around the MarkdownRenderer implementation.
 // The full implementation (marked + Shiki highlighting + KaTeX + morphdom
@@ -31,11 +31,5 @@ const MobileMarkdownFallback = (props: { content?: unknown; className?: unknown;
 export const MarkdownRenderer: React.FC<React.ComponentPropsWithoutRef<typeof LazyMarkdownRenderer>> = (props) => (
   <React.Suspense fallback={<MobileMarkdownFallback {...props} />}>
     <LazyMarkdownRenderer {...props} />
-  </React.Suspense>
-);
-
-export const SimpleMarkdownRenderer: React.FC<React.ComponentPropsWithoutRef<typeof LazySimpleMarkdownRenderer>> = (props) => (
-  <React.Suspense fallback={<MobileMarkdownFallback {...props} />}>
-    <LazySimpleMarkdownRenderer {...props} />
   </React.Suspense>
 );

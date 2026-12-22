@@ -94,13 +94,6 @@ export type Part = TextPart | ReasoningPart | FilePart | ToolPart | {
   [key: string]: unknown;
 };
 
-export interface Todo {
-  id?: string;
-  content?: string;
-  status?: string;
-  [key: string]: unknown;
-}
-
 export type SessionMessageRecord = { info: Message; parts: Part[] };
 
 export type Event = {

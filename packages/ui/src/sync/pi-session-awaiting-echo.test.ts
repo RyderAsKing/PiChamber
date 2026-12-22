@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, expect, test } from 'bun:test';
 
 import type { PiSessionStore } from '@/apps/pi-session-store';
-import { shouldShowTurnWorkingStatus } from '@/components/chat/lib/turns/assistantWorkingState';
+import { isLastTurnWorking } from '@/components/chat/lib/turns/assistantWorkingState';
 
 import { FakePi, settle } from './__tests__/fake-pi';
 import { selectAwaitingPromptEcho } from './suspend-live-tail-records';
@@ -20,13 +20,15 @@ afterEach(() => pi.dispose());
 
 const session = () => store.getState().reducer.bySession.get('s1')!;
 const awaiting = () => selectAwaitingPromptEcho(session());
-const lastTurnLooksWorking = () => shouldShowTurnWorkingStatus({
-  isLastTurn: true,
-  sessionIsWorking: session().lifecycle === 'busy',
-  turnIsInActiveStream: false,
-  activeStreamingMessageId: null,
-  awaitingPromptEcho: awaiting(),
-});
+const lastTurnLooksWorking = () => isLastTurnWorking(
+  { assistantMessages: [], isStreaming: false, isSteering: false },
+  {
+    isWorking: session().lifecycle === 'busy',
+    isAwaitingRecovery: false,
+    awaitingPromptEcho: awaiting(),
+    streamingMessageId: null,
+  },
+);
 
 test('the previous turn does not look busy until the sent prompt shows up', async () => {
   const sending = pi.hold('sendPrompt');

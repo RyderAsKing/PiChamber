@@ -21,7 +21,7 @@ import { DeferredUpdatePolling } from '@/hooks/useUpdatePolling';
 import { useDeviceInfo } from '@/lib/device';
 import { useEdgeSwipe } from '@/apps/useEdgeSwipe';
 import { cn } from '@/lib/utils';
-import { DiagramView, DiffView, FilesView, GitView, SettingsView, SettingsWindow } from '@/lib/lazyViews';
+import { DiffView, FilesView, GitView, SettingsView, SettingsWindow } from '@/lib/lazyViews';
 
 import { ChatView } from '@/components/views/ChatView';
 
@@ -342,11 +342,10 @@ export const MainLayout: React.FC = () => {
 
     const secondaryView = React.useMemo(() => {
         // Desktop surfaces live in the context panel; the only full-view
-        // overlays left there are the terminal (promoted by project actions)
-        // and the diagram viewer. Mobile keeps the full tab set; the Git view
+        // overlay left there is the terminal (promoted by project actions). Mobile keeps the full tab set; the Git view
         // is normally opened in the right drawer and is not mounted at startup.
         // A route-addressable active Git tab remains available as a full view.
-        if (!isMobile && activeMainTab !== 'terminal' && activeMainTab !== 'diagram') {
+        if (!isMobile && activeMainTab !== 'terminal') {
             return null;
         }
         const mobileGitDrawerVisible = mobileRightSidebarOpen || mobileRightDrawerVisible;
@@ -364,8 +363,6 @@ export const MainLayout: React.FC = () => {
                 return <TerminalView onCloseView={() => useUIStore.getState().setActiveMainTab('chat')} />;
             case 'files':
                 return <React.Suspense fallback={null}><FilesView /></React.Suspense>;
-            case 'diagram':
-                return <React.Suspense fallback={null}><DiagramView /></React.Suspense>;
             default:
                 return null;
         }

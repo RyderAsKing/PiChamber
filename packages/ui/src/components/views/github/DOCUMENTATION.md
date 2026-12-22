@@ -129,7 +129,7 @@ sections, and comment cards.
   to GitHub via `timeHref`, body `px-3 py-3`), `GitHubMarkdownBody` (renders
   GitHub's `bodyHTML` via `github/GitHubRichBody.tsx` — DOMPurify-sanitized
   with lazy/async/no-referrer images, external links via `openExternalUrl`,
-  and an expired-image fallback link — falling back to `SimpleMarkdownRenderer`
+  and an expired-image fallback link — falling back to `MarkdownRenderer`
   with raw `<img>` tags preprocessed into image syntax when html is absent;
   images load without credentials; sanitize results are memoized bounded
   by total characters), `GitHubCollapsibleBody` (same body with long text

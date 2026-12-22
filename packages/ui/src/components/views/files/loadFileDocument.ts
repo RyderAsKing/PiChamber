@@ -4,7 +4,7 @@ import {
   isPdfFile,
   isSvgFile,
   looksLikeBinaryText,
-} from '@/lib/toolHelpers';
+} from '@/lib/fileTypes';
 import {
   MAX_VIEW_CHARS,
   detectFileLineEnding,

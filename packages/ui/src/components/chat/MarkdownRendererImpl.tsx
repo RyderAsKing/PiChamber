@@ -1,13 +1,10 @@
 import React from 'react';
 import morphdom from 'morphdom';
 import { renderMermaidSVG } from 'beautiful-mermaid';
-import type { Part } from '@/lib/chat/types';
 import { cn } from '@/lib/utils';
 import { useOptionalThemeSystem } from '@/contexts/useThemeSystem';
 import { getDefaultTheme } from '@/lib/theme/themes';
 import type { Theme } from '@/types/theme';
-import type { ToolPopupContent } from './message/types';
-import { FadeInOnReveal } from './message/FadeInOnReveal';
 import { useUIStore } from '@/stores/useUIStore';
 import { useEffectiveDirectory } from '@/hooks/useEffectiveDirectory';
 import { renderMarkdownBlocks, renderMarkdownSync, type RenderedBlock } from './markdown/markdownCore';
@@ -19,23 +16,12 @@ import {
   applyMarkdownCodeBlockWrapState,
   decorateMarkdown,
   type DecorateContext,
-  type DecorateLabels,
-  type MermaidControlOptions,
   type MermaidRender,
 } from './markdown/decorate';
 import { createMermaidViewerRegistry, shouldRefreshMermaidViewers } from './markdown/mermaidViewer';
 import { streamPerfCount, streamPerfObserve } from '@/stores/utils/streamDebug';
-import {
-  useExternalLinkInteractions,
-  useFileReferenceInteractions,
-} from './markdown/fileReferenceInteractions';
-import {
-  DEFAULT_MERMAID_CONTROLS,
-  DEFAULT_MERMAID_FULLSCREEN_ENABLED,
-  useMermaidInlineInteractions,
-  cachedMermaidRender,
-  mermaidColorsFromTheme,
-} from './markdown/mermaidInteractions';
+import { useMarkdownLinks } from './markdown/markdownLinks';
+import { cachedMermaidRender, mermaidColorsFromTheme, useMermaidPreview } from './markdown/mermaidInteractions';
 
 const useCurrentMermaidTheme = () => {
   const themeSystem = useOptionalThemeSystem();
@@ -64,59 +50,43 @@ export type MarkdownVariant = 'assistant' | 'tool' | 'reasoning';
 
 interface MarkdownRendererProps {
   content: string;
-  part?: Part;
-  messageId: string;
-  isAnimated?: boolean;
-  skipFadeIn?: boolean;
+  /**
+   * Names transcript text while it streams, so each chunk extends the last
+   * parse. Links to local servers in it also get a Preview button.
+   */
+  cacheKey?: string;
   className?: string;
   isStreaming?: boolean;
-  disableStreamAnimation?: boolean;
   variant?: MarkdownVariant;
-  onShowPopup?: (content: ToolPopupContent) => void;
-  enableFileReferences?: boolean;
+  stripFrontmatter?: boolean;
+  /** Leave links to the browser, where there is no project to open files from. */
+  plainLinks?: boolean;
+  /** Copy and Download on diagrams; zoom is always there. */
+  mermaidExport?: boolean;
 }
-
 
 // ---------------------------------------------------------------------------
 // Rendering core: marked -> math -> shiki -> sanitize -> decorate -> morphdom
 // ---------------------------------------------------------------------------
 
-
-
 const useDecorateContext = (
   currentTheme: Theme,
   deferCodeLineNumberSync: boolean,
+  mermaidExport: boolean,
   onPreviewLoopback?: (url: string) => void,
-  mermaidControls: MermaidControlOptions = DEFAULT_MERMAID_CONTROLS,
-): DecorateContext => {
-  const labels: DecorateLabels = React.useMemo(() => ({
-    copy: "Copy code",
-    copied: "Copied",
-    copyTable: "Copy table",
-    downloadTable: "Download table",
-    copyDiagram: "Copy source",
-    downloadDiagram: "Download SVG",
-    zoomInDiagram: "Zoom in",
-    zoomOutDiagram: "Zoom out",
-    resetDiagramView: "Reset view",
-    previewLabel: "Preview",
-    previewTitle: "Open preview pane",
-  }), []);
-
-  return React.useMemo<DecorateContext>(() => {
-    const colors = mermaidColorsFromTheme(currentTheme);
-    const themeId = currentTheme.metadata?.id ?? 'theme';
-    const renderMermaid = (source: string): MermaidRender =>
-      cachedMermaidRender(`${themeId}:svg:${source}`, () => {
-        try {
-          return { svg: renderMermaidSVG(source, colors) };
-        } catch {
-          return {};
-        }
-      });
-    return { labels, mermaidControls, deferCodeLineNumberSync, renderMermaid, onPreviewLoopback };
-  }, [currentTheme, labels, mermaidControls, deferCodeLineNumberSync, onPreviewLoopback]);
-};
+): DecorateContext => React.useMemo(() => {
+  const colors = mermaidColorsFromTheme(currentTheme);
+  const themeId = currentTheme.metadata?.id ?? 'theme';
+  const renderMermaid = (source: string): MermaidRender =>
+    cachedMermaidRender(`${themeId}:svg:${source}`, () => {
+      try {
+        return { svg: renderMermaidSVG(source, colors) };
+      } catch {
+        return {};
+      }
+    });
+  return { mermaidExport, deferCodeLineNumberSync, renderMermaid, onPreviewLoopback };
+}, [currentTheme, mermaidExport, deferCodeLineNumberSync, onPreviewLoopback]);
 
 const resetMarkdownBlockLayout = (el: HTMLElement): void => {
   el.style.display = 'contents';
@@ -370,146 +340,49 @@ const markdownContentClassName = (variant: MarkdownVariant, isStreaming?: boolea
 
 const MarkdownRendererImpl: React.FC<MarkdownRendererProps> = ({
   content,
-  part,
-  messageId,
-  isAnimated = true,
-  skipFadeIn = false,
+  cacheKey,
   className,
   isStreaming = false,
-  disableStreamAnimation = false,
   variant = 'assistant',
-  onShowPopup,
-  enableFileReferences = true,
+  stripFrontmatter = false,
+  plainLinks = false,
+  mermaidExport = true,
 }) => {
   streamPerfCount('ui.markdown_renderer.render');
   if (isStreaming) streamPerfCount('ui.markdown_renderer.render.streaming');
   streamPerfObserve('ui.markdown_renderer.content_len', content.length);
   const currentTheme = useCurrentMermaidTheme();
   const containerRef = React.useRef<HTMLDivElement>(null);
-  const effectiveDirectory = useEffectiveDirectory() ?? '';
+  const directory = useEffectiveDirectory() ?? '';
   const openContextPreview = useUIStore((state) => state.openContextPreview);
-
-  const handlePreviewLoopback = React.useCallback((url: string) => {
-    if (!effectiveDirectory) return;
-    openContextPreview(effectiveDirectory, url);
-  }, [effectiveDirectory, openContextPreview]);
-
-  const live = isStreaming && !disableStreamAnimation;
-
-  useMermaidInlineInteractions({
-    containerRef,
-    onShowPopup,
-    enableFullscreen: DEFAULT_MERMAID_FULLSCREEN_ENABLED,
-    enablePanZoom: DEFAULT_MERMAID_CONTROLS.showPanZoomControls,
-  });
-  useFileReferenceInteractions({
-    containerRef,
-    effectiveDirectory,
-    enabled: enableFileReferences && !isStreaming,
-  });
-  useExternalLinkInteractions({ containerRef, effectiveDirectory });
-
-  const syntaxVars = React.useMemo(() => getMarkdownSyntaxVars(currentTheme), [currentTheme]);
-  const ctx = useDecorateContext(currentTheme, live, effectiveDirectory ? handlePreviewLoopback : undefined, DEFAULT_MERMAID_CONTROLS);
-  const cacheKey = `markdown-${part?.id ? `part-${part.id}` : `message-${messageId}`}`;
-
-  useMorphdomMarkdown({ containerRef, text: content, streaming: live, cacheKey, syntaxVars, ctx });
-
-  const markdownContent = (
-    <div className={cn('break-words w-full min-w-0', className)} ref={containerRef}>
-      <div className={markdownContentClassName(variant, live)} data-markdown-content />
-    </div>
+  const previewLoopback = React.useCallback(
+    (url: string) => openContextPreview(directory, url),
+    [directory, openContextPreview],
   );
 
-  if (isAnimated) {
-    return (
-      <FadeInOnReveal key={cacheKey} skipAnimation={skipFadeIn}>
-        {markdownContent}
-      </FadeInOnReveal>
-    );
-  }
-
-  return markdownContent;
-};
-
-export const MarkdownRenderer = React.memo(MarkdownRendererImpl);
-
-const SimpleMarkdownRendererImpl: React.FC<{
-  content: string;
-  className?: string;
-  variant?: MarkdownVariant;
-  disableLinkSafety?: boolean;
-  stripFrontmatter?: boolean;
-  onShowPopup?: (content: ToolPopupContent) => void;
-  mermaidControls?: MermaidControlOptions;
-  allowMermaidWheelEvents?: boolean;
-  enableFileReferences?: boolean;
-}> = ({
-  content,
-  className,
-  variant = 'assistant',
-  disableLinkSafety,
-  stripFrontmatter = false,
-  onShowPopup,
-  mermaidControls = DEFAULT_MERMAID_CONTROLS,
-  allowMermaidWheelEvents = false,
-  enableFileReferences = true,
-}) => {
-  const currentTheme = useCurrentMermaidTheme();
-  const containerRef = React.useRef<HTMLDivElement>(null);
-  const effectiveDirectory = useEffectiveDirectory() ?? '';
-
-  const renderedContent = React.useMemo(
+  const text = React.useMemo(
     () => (stripFrontmatter ? stripLeadingFrontmatter(content) : content),
     [content, stripFrontmatter],
   );
-
-  useMermaidInlineInteractions({
-    containerRef,
-    onShowPopup,
-    enableFullscreen: DEFAULT_MERMAID_FULLSCREEN_ENABLED,
-    enablePanZoom: mermaidControls.showPanZoomControls,
-    allowMermaidWheelEvents,
-  });
-  useFileReferenceInteractions({
-    containerRef,
-    effectiveDirectory,
-    enabled: enableFileReferences,
-  });
-  useExternalLinkInteractions({ containerRef, effectiveDirectory, enabled: !disableLinkSafety });
-
   const syntaxVars = React.useMemo(() => getMarkdownSyntaxVars(currentTheme), [currentTheme]);
-  const ctx = useDecorateContext(currentTheme, false, undefined, mermaidControls);
+  const ctx = useDecorateContext(currentTheme, isStreaming, mermaidExport, cacheKey && directory ? previewLoopback : undefined);
 
+  useMermaidPreview(containerRef);
+  useMarkdownLinks(containerRef, directory, !plainLinks);
   useMorphdomMarkdown({
     containerRef,
-    text: renderedContent,
-    streaming: false,
-    cacheKey: `simple:${variant}`,
+    text,
+    streaming: isStreaming,
+    cacheKey: cacheKey ?? `simple:${variant}`,
     syntaxVars,
     ctx,
   });
 
   return (
     <div className={cn('break-words w-full min-w-0', className)} ref={containerRef}>
-      <div className={markdownContentClassName(variant)} data-markdown-content />
+      <div className={markdownContentClassName(variant, isStreaming)} data-markdown-content />
     </div>
   );
 };
 
-export const SimpleMarkdownRenderer = React.memo(SimpleMarkdownRendererImpl, (prev, next) => {
-  const prevMermaidControls = prev.mermaidControls ?? DEFAULT_MERMAID_CONTROLS;
-  const nextMermaidControls = next.mermaidControls ?? DEFAULT_MERMAID_CONTROLS;
-
-  return prev.content === next.content
-    && prev.variant === next.variant
-    && prev.className === next.className
-    && prev.disableLinkSafety === next.disableLinkSafety
-    && prev.stripFrontmatter === next.stripFrontmatter
-    && prev.onShowPopup === next.onShowPopup
-    && prevMermaidControls.download === nextMermaidControls.download
-    && prevMermaidControls.copy === nextMermaidControls.copy
-    && prevMermaidControls.showPanZoomControls === nextMermaidControls.showPanZoomControls
-    && prev.allowMermaidWheelEvents === next.allowMermaidWheelEvents
-    && prev.enableFileReferences === next.enableFileReferences;
-});
+export const MarkdownRenderer = React.memo(MarkdownRendererImpl);

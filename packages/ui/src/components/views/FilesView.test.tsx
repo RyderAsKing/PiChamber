@@ -44,8 +44,8 @@ mock.module('@/components/diagram/DiagramEditor', () => ({
   },
 }));
 mock.module('@pierre/diffs/react', () => ({ File: ({ file }: { file: { contents: string } }) => <pre>{file.contents}</pre> }));
-mock.module('@/components/chat/MarkdownRenderer', () => ({ SimpleMarkdownRenderer: ({ content }: { content: string }) => <article>{content}</article> }));
-mock.module('@/components/chat/markdown/markdown-worker', () => ({ highlightLinesInWorker: async () => [], highlightTokensInWorker: async () => null, highlightCodeInWorker: async () => null }));
+mock.module('@/components/chat/MarkdownRenderer', () => ({ MarkdownRenderer: ({ content }: { content: string }) => <article>{content}</article> }));
+mock.module('@/components/chat/markdown/markdown-worker', () => ({ highlightTokensInWorker: async () => null, highlightCodeInWorker: async () => null }));
 const theme = { currentTheme: getDefaultTheme(false), availableThemes: [], lightThemeId: '', darkThemeId: '' };
 mock.module('@/contexts/useThemeSystem', () => ({ useThemeSystem: () => theme, useOptionalThemeSystem: () => null }));
 

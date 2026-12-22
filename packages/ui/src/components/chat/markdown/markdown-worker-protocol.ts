@@ -13,10 +13,6 @@ export type MarkdownWorkerRequest =
   | { type: 'init' }
   // Highlight a whole block to ready-to-splice Shiki `<pre>` HTML.
   | { type: 'highlight'; id: number; code: string; lang: string }
-  // Highlight a whole block but return per-line inner HTML (one entry per line),
-  // so per-line layouts (diffs, gutters, virtualization) tokenize in ONE call
-  // instead of one worker round-trip per line.
-  | { type: 'highlightLines'; id: number; code: string; lang: string }
   // Tokenize with an arbitrary registered theme and return per-line styled runs
   // with offsets — for building CodeMirror decorations. `theme` (a resolved
   // TextMate theme object) is sent only the first time a theme name is used;
@@ -25,6 +21,5 @@ export type MarkdownWorkerRequest =
 
 export type MarkdownWorkerResponse =
   | { type: 'highlight'; id: number; html: string }
-  | { type: 'highlightLines'; id: number; lines: string[] }
   | { type: 'highlightTokens'; id: number; lines: MarkdownTokenRun[][] }
   | { type: 'error'; id: number; message: string };

@@ -9,32 +9,25 @@ import { Button } from '@/components/ui/button';
 import { Icon } from '@/components/icon/Icon';
 import { cn } from '@/lib/utils';
 import { WorkingPlaceholder } from '../message/parts/WorkingPlaceholder';
-import { formatTurnDuration, resolveTurnDurationMs } from '../message/turnDuration';
+import { formatTurnDuration } from '../message/turnDuration';
 import { formatTurnActivityClauses, formatTurnActivityFailures, type TurnActivitySummary } from '../lib/turns/summarizeTurnActivity';
+import type { TurnRecord } from '../lib/turns/types';
 
 interface TurnWorkingHeaderProps {
-    turnId: string;
-    isLiveTurn: boolean;
+    turn: TurnRecord;
     isWorking: boolean;
-    /** Latest turn last seen working while the transport is unverified. */
-    isAwaitingRecovery?: boolean;
-    hasActivity: boolean;
+    /** The last turn, last seen working while the connection is unverified. */
+    isAwaitingRecovery: boolean;
     isActivityExpanded: boolean;
     onToggleActivity: () => void;
-    startedAt?: number;
-    completedAt?: number;
-    durationMs?: number;
-    liveStatusText?: string;
-    wasSteered?: boolean;
     /** What the turn's tools did, shown after the duration once it settles. */
     activitySummary?: TurnActivitySummary;
 }
 
 const LiveTurnStatus: React.FC<{
-    isWorking: boolean;
     startedAt?: number;
     statusText?: string;
-}> = React.memo(({ isWorking, startedAt, statusText }) => {
+}> = React.memo(({ startedAt, statusText }) => {
     const currentSessionId = useSessionUIStore((state) => state.currentSessionId);
     const extensionWorking = usePiSessionSnapshot(
         React.useCallback((state) => {
@@ -62,7 +55,7 @@ const LiveTurnStatus: React.FC<{
 
     return (
         <WorkingPlaceholder
-            isWorking={isWorking || working.isWorking}
+            isWorking
             statusText={effectiveStatusText}
             isGenericStatus={isGeneric}
             retryInfo={working.retryInfo}
@@ -78,39 +71,29 @@ const LiveTurnStatus: React.FC<{
 LiveTurnStatus.displayName = 'LiveTurnStatus';
 
 const TurnWorkingHeader: React.FC<TurnWorkingHeaderProps> = ({
-    turnId,
-    isLiveTurn,
+    turn: { turnId, startedAt, durationMs, isSteering, wasSteered, activityParts },
     isWorking,
-    isAwaitingRecovery = false,
-    hasActivity,
+    isAwaitingRecovery,
     isActivityExpanded,
     onToggleActivity,
-    startedAt,
-    completedAt,
-    durationMs,
-    liveStatusText,
-    wasSteered,
     activitySummary,
 }) => {
-    const resolvedDurationMs = resolveTurnDurationMs({ startedAt, completedAt, durationMs });
+    const hasActivity = activityParts.length > 0;
     // Reconnecting keeps the last-observed state visible without claiming it
     // is current (no live timer) or finished (no manufactured duration). A
     // settled turn without timing still labels its disclosure.
-    const isReconnecting = !isLiveTurn && isAwaitingRecovery;
-    const statusLabel = isLiveTurn
-        ? 'Agent working'
-        : isReconnecting
-          ? 'Reconnecting · last seen working'
-          : resolvedDurationMs !== null
-            ? `Worked for ${formatTurnDuration(resolvedDurationMs)}${wasSteered ? ' · Steered' : ''}`
+    const statusLabel = isAwaitingRecovery
+        ? 'Reconnecting · last seen working'
+        : durationMs !== undefined
+            ? `Worked for ${formatTurnDuration(durationMs)}${wasSteered ? ' · Steered' : ''}`
             : hasActivity
               ? 'Agent activity'
               : null;
     const activityId = `turn-${turnId}-activity`;
-    const clauses = !isLiveTurn && !isReconnecting && activitySummary
+    const clauses = !isAwaitingRecovery && activitySummary
         ? formatTurnActivityClauses(activitySummary)
         : [];
-    const failed = !isLiveTurn && !isReconnecting ? (activitySummary?.failed ?? 0) : 0;
+    const failed = isAwaitingRecovery ? 0 : activitySummary?.failed ?? 0;
     const chevron = (
         <Icon
             name="arrow-right-s"
@@ -121,7 +104,7 @@ const TurnWorkingHeader: React.FC<TurnWorkingHeaderProps> = ({
             aria-hidden="true"
         />
     );
-    const labelMarkers = isReconnecting
+    const labelMarkers = isAwaitingRecovery
         ? { 'data-turn-reconnecting': 'true' }
         : { 'data-agent-worked-row': 'true' };
 
@@ -129,13 +112,13 @@ const TurnWorkingHeader: React.FC<TurnWorkingHeaderProps> = ({
         <div
             className="chat-message-column mb-1"
             data-turn-working-header="true"
-            data-turn-working={isLiveTurn && isWorking ? 'true' : 'false'}
+            data-turn-working={isWorking ? 'true' : 'false'}
         >
             <div className="flex min-h-6 items-center gap-1 py-0.5">
-                {isLiveTurn ? (
+                {isWorking ? (
                     <>
                         <div className="flex min-w-0 items-center overflow-hidden">
-                            <LiveTurnStatus isWorking={isWorking} startedAt={startedAt} statusText={liveStatusText} />
+                            <LiveTurnStatus startedAt={startedAt} statusText={isSteering ? 'Steering agent' : undefined} />
                         </div>
                         {hasActivity ? (
                             <Button

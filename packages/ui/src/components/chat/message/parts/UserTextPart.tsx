@@ -1,7 +1,7 @@
 import React from 'react';
 import { cn } from '@/lib/utils';
-import type { Part, TextPart } from '@/lib/chat/types';
-import { SimpleMarkdownRenderer } from '../../MarkdownRenderer';
+import type { TextPart } from '@/lib/chat/types';
+import { MarkdownRenderer } from '../../MarkdownRenderer';
 import { useSkillsStore } from '@/stores/useSkillsStore';
 import { Icon } from "@/components/icon/Icon";
 import { useMobileAppActions } from '@/apps/mobileAppContext';
@@ -9,14 +9,8 @@ import { openSkillSettings } from '@/lib/skills/openSkillSettings';
 import { parseSkillHref } from '@/lib/messages/inlineMessageLinks';
 import { prepareUserMarkdownContent } from './userTextPartContent';
 
-type UserTextPartProps = {
-    part: Part;
-    messageId: string;
-    isMobile: boolean;
-};
-
-const UserTextPart: React.FC<UserTextPartProps> = ({ part, messageId }) => {
-    const textContent = (part as TextPart).text ?? '';
+const UserTextPart: React.FC<{ part: TextPart }> = ({ part }) => {
+    const textContent = part.text ?? '';
 
     const [isExpanded, setIsExpanded] = React.useState(false);
     const [isTruncated, setIsTruncated] = React.useState(false);
@@ -107,7 +101,7 @@ const UserTextPart: React.FC<UserTextPartProps> = ({ part, messageId }) => {
     }
 
     return (
-        <div className="relative" key={part.id || `${messageId}-user-text`}>
+        <div className="relative">
             {isExpanded && (
                 <button
                     type="button"
@@ -128,7 +122,7 @@ const UserTextPart: React.FC<UserTextPartProps> = ({ part, messageId }) => {
                 ref={textRef}
                 onClick={handleClick}
             >
-                <SimpleMarkdownRenderer
+                <MarkdownRenderer
                     content={processedMarkdownContent}
                     className={cn(
                         "[&_.markdown-content>*:first-child]:mt-0 [&_.markdown-content>*:last-child]:mb-0",
@@ -148,8 +142,6 @@ const UserTextPart: React.FC<UserTextPartProps> = ({ part, messageId }) => {
                              "[&_[data-md-code-line-break]]:!inline",
                          ]
                     )}
-                    disableLinkSafety
-                    enableFileReferences={false}
                 />
             </div>
         </div>

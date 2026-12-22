@@ -2,7 +2,7 @@ import { normalizeDirectoryPathKey } from '@/lib/directoryPathKey';
 
 import { createBrowserPages, sanitizeBrowserPages, type BrowserPages } from './browserPages';
 
-export type MainTab = 'chat' | 'git' | 'diff' | 'terminal' | 'files' | 'context' | 'diagram';
+export type MainTab = 'chat' | 'git' | 'diff' | 'terminal' | 'files' | 'context';
 export type PendingDiffScope = 'all' | 'working' | 'staged' | 'turn' | 'branch';
 // `extension-panel` tabs show one rail panel (an extension's, or a native
 // plugin's); their `targetPath` is the rail id (`ext:<id>`, `plugin:<id>/<id>`).

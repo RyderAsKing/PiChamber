@@ -69,7 +69,7 @@ const ExtensionSteps: React.FC<{ steps: readonly ExtensionUiStep[] }> = ({ steps
 export const ExtensionComponentBody: React.FC<{ component: ExtensionUiComponentBody; messageId: string }> = ({ component, messageId }) => {
     switch (component.component) {
         case 'markdown':
-            return <MarkdownRenderer messageId={messageId} content={component.body} className="text-sm" />;
+            return <MarkdownRenderer cacheKey={messageId} content={component.body} className="text-sm" />;
         case 'kv':
             return (
                 <dl className="grid grid-cols-[minmax(6rem,auto)_1fr] gap-x-3 gap-y-1.5 text-sm">

@@ -56,7 +56,6 @@ import {
 } from "@/lib/chatDraftPersistence";
 import { AttachedFilesList } from "./FileAttachment";
 import { lazyWithChunkRecovery } from "@/lib/chunkLoadRecovery";
-import type { ToolPopupContent } from "./message/types";
 import { QueuedMessageChips } from "./QueuedMessageChips";
 import { useExtensionDraftSync } from "./hooks/useExtensionDraftSync";
 import type { FileMentionHandle } from "./FileMentionAutocomplete";
@@ -91,7 +90,6 @@ import { useDialogPresence } from "@/hooks/useDialogPresence";
 import { useRuntimeAPIs } from "@/hooks/useRuntimeAPIs";
 import { useEffectiveDirectory } from "@/hooks/useEffectiveDirectory";
 import { useCommandCatalog } from "@/hooks/useCommandCatalog";
-import { extractGitChangedFiles } from "./changedFiles";
 import { sessionEvents } from "@/lib/sessionEvents";
 import {
   eventMatchesShortcut,
@@ -142,7 +140,6 @@ import { useComposerDraft } from "./composer/state/useComposerDraft";
 import { useComposerAutocompleteHandlers } from "./composer/state/useComposerAutocompleteHandlers";
 import { useComposerKeyNavigation } from "./composer/state/useComposerKeyNavigation";
 import { useDraftTarget } from "./composer/state/useDraftTarget";
-import { LazyToolOutputDialog } from "./message/LazyToolOutputDialog";
 import { useDraftBranchCheckout } from "./composer/state/useDraftBranchCheckout";
 import { useDraftWorktreeCreation } from "./composer/state/useDraftWorktreeCreation";
 import { useMobileComposerShell } from "./composer/state/useMobileComposerShell";
@@ -564,7 +561,6 @@ const ChatInputComponent: React.FC<ChatInputProps> = ({
   const hasHardwareKeyboard = useHardwareKeyboard();
   const { enabled: isTabletLayout } = useTabletLayout();
   const isMobileForDraft = isMobile && !isTabletLayout;
-  const setImagePreviewOpen = useUIStore((state) => state.setImagePreviewOpen);
   const inputBarOffset = useUIStore((state) => state.inputBarOffset);
   const isExpandedInput = useUIStore((state) => state.isExpandedInput);
   const setExpandedInput = useUIStore((state) => state.setExpandedInput);
@@ -600,12 +596,6 @@ const ChatInputComponent: React.FC<ChatInputProps> = ({
     intent: newSessionDraft?.worktreeIntent,
   });
   const [isNarrowComposer, setIsNarrowComposer] = React.useState(false);
-  const [attachmentPreview, setAttachmentPreview] =
-    React.useState<ToolPopupContent>({
-      open: false,
-      title: "",
-      content: "",
-    });
   const attachmentCompatibilityRef = React.useRef({
     modelKey: `${currentProviderId ?? ""}/${currentModelId ?? ""}`,
     modalitySignature:
@@ -663,23 +653,6 @@ const ChatInputComponent: React.FC<ChatInputProps> = ({
       { id: `attachment-modalities:${modelKey}` },
     );
   }, [attachedFiles, currentModelId, currentModelMetadata, currentProviderId]);
-
-  const handleShowAttachmentPreview = React.useCallback(
-    (content: ToolPopupContent) => {
-      if (!content.image) return;
-      setAttachmentPreview(content);
-      setImagePreviewOpen(true);
-    },
-    [setImagePreviewOpen],
-  );
-
-  const handleAttachmentPreviewOpenChange = React.useCallback(
-    (open: boolean) => {
-      setAttachmentPreview((prev) => ({ ...prev, open }));
-      setImagePreviewOpen(open);
-    },
-    [setImagePreviewOpen],
-  );
 
   React.useEffect(() => {
     if (!currentDirectory || !runtimeGit) return;
@@ -2305,14 +2278,8 @@ const ChatInputComponent: React.FC<ChatInputProps> = ({
     if (isGitRepo !== true || !currentGitStatus || currentGitStatus.isClean) {
       return false;
     }
-    return (
-      extractGitChangedFiles(
-        currentGitStatus.files,
-        currentGitStatus.diffStats,
-        currentDirectory,
-      ).length > 0
-    );
-  }, [currentDirectory, currentGitStatus, isGitRepo, isMiniChatSurface]);
+    return currentGitStatus.files.length > 0;
+  }, [currentGitStatus, isGitRepo, isMiniChatSurface]);
   const pendingChangesBar =
     hasPendingChanges ? (
       <PendingChangesBar align={showComposerTargetRow ? "end" : "start"} />
@@ -2676,7 +2643,6 @@ const ChatInputComponent: React.FC<ChatInputProps> = ({
                       ) : null}
                       <div className="relative z-10">
                         <AttachedFilesList
-                          onShowPopup={handleShowAttachmentPreview}
                           isInline={isInlineComposer}
                           isMobile={isMobile}
                         />
@@ -2810,12 +2776,6 @@ const ChatInputComponent: React.FC<ChatInputProps> = ({
           />
         ) : null}
       </form>
-
-      <LazyToolOutputDialog
-        popup={attachmentPreview}
-        onOpenChange={handleAttachmentPreviewOpenChange}
-        isMobile={isMobile}
-      />
 
       {/* Single always-mounted picker input. Keeping it outside composer
             controls prevents an overlay/control remount from detaching the native

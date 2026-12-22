@@ -7,7 +7,8 @@ import { ScrollShadow } from '@/components/ui/ScrollShadow';
 import type { ContentChangeReason } from '@/hooks/useChatAutoFollow';
 import { OverlayScrollbar } from '@/components/ui/OverlayScrollbar';
 import { cn } from '@/lib/utils';
-import type { StreamPhase } from './message/types';
+import { ContentChangeContext } from './contentChangeContext';
+import type { SessionActivity } from './lib/turns/types';
 import type { PiCompactionInfo } from '@/lib/pi/types';
 import {
   CHAT_SCROLL_STYLE,
@@ -24,12 +25,7 @@ export type ChatViewportProps = {
   scrollRef: React.RefObject<HTMLDivElement | null>;
   messageListRef: React.RefObject<MessageListHandle | null>;
   renderedMessages: SessionMessageRecord[];
-  sessionIsWorking: boolean;
-  sessionAwaitingRecovery: boolean;
-  /** Plain prompt send still waiting for the server user-message echo. */
-  awaitingPromptEcho: boolean;
-  streamingMessageId: string | null;
-  activeStreamingPhase: StreamPhase | null;
+  activity: SessionActivity;
   retryOverlay: {
     sessionId: string;
     message: string;
@@ -82,11 +78,7 @@ export const ChatViewport = React.memo(
     scrollRef,
     messageListRef,
     renderedMessages,
-    sessionIsWorking,
-    sessionAwaitingRecovery,
-    awaitingPromptEcho,
-    streamingMessageId,
-    activeStreamingPhase,
+    activity,
     retryOverlay,
     compactionOverlay,
     handleMessageContentChange,
@@ -188,32 +180,29 @@ export const ChatViewport = React.memo(
             data-scrollbar="chat"
           >
             <div className="relative z-0 min-h-full">
+              <ContentChangeContext.Provider value={handleMessageContentChange}>
               <MessageList
                 key={currentSessionKey}
                 ref={messageListRef}
                 sessionKey={currentSessionId}
                 messages={renderedMessages}
-                sessionIsWorking={sessionIsWorking}
-                sessionAwaitingRecovery={sessionAwaitingRecovery}
-                awaitingPromptEcho={awaitingPromptEcho}
-                activeStreamingMessageId={streamingMessageId}
-                activeStreamingPhase={activeStreamingPhase}
+                activity={activity}
                 retryOverlay={retryOverlay}
                 compactionOverlay={compactionOverlay}
-                onMessageContentChange={handleMessageContentChange}
                 scrollRef={scrollRef}
                 directory={directory}
               />
+              </ContentChangeContext.Provider>
 
               {/* A session can become busy before its first user/assistant
                   record is materialized. Keep the initial Thinking row visible
                   in that short transcript-less window. Normal turns own the row
                   in TurnItem so it sits directly below the user prompt. */}
-              {turnIds.length === 0 && sessionIsWorking ? (
+              {turnIds.length === 0 && activity.isWorking ? (
                 <div className="mb-3">
                   <StatusRowContainer />
                 </div>
-              ) : turnIds.length === 0 && sessionAwaitingRecovery ? (
+              ) : turnIds.length === 0 && activity.isAwaitingRecovery ? (
                 // Same window while the transport is unverified: last seen
                 // working, but not presented as current work (no timer).
                 <div className="chat-message-column mb-3">

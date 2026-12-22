@@ -3,23 +3,19 @@ import { elementScroll, useVirtualizer as useTanstackVirtualizer, type ReactVirt
 
 import FoldedHistoryGate from './components/FoldedHistoryGate';
 import { TurnBlock } from './components/TurnBlock';
-import { UngroupedMessageRow } from './components/UngroupedMessageRow';
+import { ExtensionRow } from './components/ExtensionRow';
 import { HISTORY_FOLD_REVEAL_BATCH, HISTORY_GATE_ESTIMATED_SIZE, nextRevealedOlderCount, revealedCountForTurn, shouldFoldHistoryTurn } from './lib/turns/foldHistoryTurns';
-import type { ContentChangeReason } from '@/hooks/useChatAutoFollow';
-import type { ChatMessageEntry, TurnRecord } from './lib/turns/types';
+import type { ChatMessageEntry, RenderEntry, SessionActivity, TurnRecord } from './lib/turns/types';
 import { useTurnRecords } from './hooks/useTurnRecords';
 import { useOlderHistoryDemand } from './hooks/useOlderHistoryDemand';
 import { applyCompactionOverlay } from './lib/turns/applyCompactionOverlay';
 import { applyRetryOverlay } from './lib/turns/applyRetryOverlay';
 import { applyExtensionNoticeOverlay } from './lib/turns/applyExtensionNoticeOverlay';
 import { applyBashExecutionOverlay } from './lib/turns/applyBashExecutionOverlay';
-import { buildStaticRenderEntries, type RenderEntry } from './lib/turns/staticRenderEntries';
-import { buildLiveStreamingEntry, type StreamingTailEntry } from './lib/turns/streamingTailEntry';
+import { buildRenderEntries, withLiveParts } from './lib/turns/renderEntries';
 import { revealTurnAssistantMessage } from './lib/turns/turnAssistantReveal';
-import { FadeInDisabledProvider } from './message/FadeInOnReveal';
-import { hasPendingUserSendAnimation, consumePendingUserSendAnimation } from '@/lib/userSendAnimation';
+import { claimUserSendAnimations } from '@/lib/userSendAnimation';
 import { streamPerfCount, streamPerfMark, streamPerfMeasure } from '@/stores/utils/streamDebug';
-import type { StreamPhase } from './message/types';
 import type { PiCompactionInfo } from '@/lib/pi/types';
 import { useSessionBashExecutions, useSessionHistoryPagination, useSessionParts, useSessionExtensionNotices, useSessionStreamingMessageId } from '@/sync/sync-context';
 import { useUIStore } from '@/stores/useUIStore';
@@ -27,8 +23,7 @@ import { isMobileSurfaceRuntime } from '@/lib/runtimeSurface';
 import { isMeasurableScrollElement } from './lib/scroll/readyScrollElement';
 import { dedupeMessagesById } from './lib/messageListHelpers';
 
-const EMPTY_STATIC_ENTRY_MESSAGES: ChatMessageEntry[] = [];
-const EMPTY_UNGROUPED_MESSAGE_IDS = new Set<string>();
+const NO_MESSAGES: ChatMessageEntry[] = [];
 const TIMELINE_CACHE_LIMIT = 16;
 
 const sameKeys = (a: readonly string[] | undefined, b: readonly string[] | undefined): boolean => {
@@ -131,25 +126,10 @@ const writeTanstackTimelineCache = (
     }
 };
 
-const useStableEvent = <TArgs extends unknown[], TResult>(handler: (...args: TArgs) => TResult) => {
-    const handlerRef = React.useRef(handler);
-    React.useEffect(() => {
-        handlerRef.current = handler;
-    }, [handler]);
-
-    return React.useCallback((...args: TArgs) => handlerRef.current(...args), []);
-};
-
 interface MessageListProps {
     sessionKey: string;
     messages: ChatMessageEntry[];
-    sessionIsWorking?: boolean;
-    /** Latest turn was last seen working while the transport is unverified. */
-    sessionAwaitingRecovery?: boolean;
-    /** Plain prompt send still waiting for the server user-message echo. */
-    awaitingPromptEcho?: boolean;
-    activeStreamingMessageId?: string | null;
-    activeStreamingPhase?: StreamPhase | null;
+    activity: SessionActivity;
     retryOverlay?: {
         sessionId: string;
         message: string;
@@ -160,7 +140,6 @@ interface MessageListProps {
         sessionId: string;
         compaction: PiCompactionInfo;
     } | null;
-    onMessageContentChange: (reason?: ContentChangeReason) => void;
     scrollRef?: React.RefObject<HTMLDivElement | null>;
     directory?: string;
 }
@@ -170,88 +149,12 @@ export interface MessageListHandle {
     scrollToMessageId: (messageId: string, options?: { behavior?: ScrollBehavior }) => boolean;
 }
 
-
-interface MessageListEntryProps {
-    entry: RenderEntry;
-    onMessageContentChange: (reason?: ContentChangeReason) => void;
-    sessionIsWorking: boolean;
-    sessionAwaitingRecovery?: boolean;
-    awaitingPromptEcho?: boolean;
-    shouldAnimateUserMessage: (message: ChatMessageEntry) => boolean;
-    onUserAnimationConsumed: (messageId: string) => void;
-    activeStreamingMessageId?: string | null;
-    activeStreamingPhase?: StreamPhase | null;
-    onLoadOlderHistory?: (foldedCount: number) => void;
-    onLoadAllHistory?: () => void;
-}
-
-const MessageListEntry = React.memo(({
-    entry,
-    onMessageContentChange,
-    sessionIsWorking,
-    sessionAwaitingRecovery = false,
-    awaitingPromptEcho = false,
-    shouldAnimateUserMessage,
-    onUserAnimationConsumed,
-    activeStreamingMessageId,
-    activeStreamingPhase,
-    onLoadOlderHistory,
-    onLoadAllHistory,
-}: MessageListEntryProps) => {
-    streamPerfCount('ui.message_list_entry.render');
-    if (entry.kind === 'ungrouped') {
-        return (
-            <UngroupedMessageRow
-                message={entry.message}
-                previousMessage={entry.previousMessage}
-                nextMessage={entry.nextMessage}
-                onMessageContentChange={onMessageContentChange}
-                shouldAnimateUserMessage={shouldAnimateUserMessage}
-                onUserAnimationConsumed={onUserAnimationConsumed}
-                activeStreamingMessageId={activeStreamingMessageId}
-                activeStreamingPhase={activeStreamingPhase}
-                />
-        );
-    }
-
-    if (entry.kind === 'history-gate') {
-        return (
-            <FoldedHistoryGate
-                foldedCount={entry.turns.length}
-                onLoadOlder={() => onLoadOlderHistory?.(entry.turns.length)}
-                onLoadAll={() => onLoadAllHistory?.()}
-            />
-        );
-    }
-
-    return (
-        <TurnBlock
-            turn={entry.turn}
-            isLastTurn={entry.isLastTurn}
-            nextEntryFirstMessage={entry.nextEntryFirstMessage}
-            sessionIsWorking={sessionIsWorking}
-            sessionAwaitingRecovery={sessionAwaitingRecovery}
-            awaitingPromptEcho={awaitingPromptEcho}
-            shouldAnimateUserMessage={shouldAnimateUserMessage}
-            onUserAnimationConsumed={onUserAnimationConsumed}
-            activeStreamingMessageId={activeStreamingMessageId}
-            activeStreamingPhase={activeStreamingPhase}
-            onMessageContentChange={onMessageContentChange}
-        />
-    );
-});
-
-MessageListEntry.displayName = 'MessageListEntry';
-
-// Inner component that renders staged turn entries.
-type StaticHistoryListProps = {
+/** Everything above the last turn. */
+type HistoryListProps = {
     entries: RenderEntry[];
     scrollRef?: React.RefObject<HTMLDivElement | null>;
     registerTanstackVirtualizer?: (virtualizer: TanstackVirtualizerInstance | null) => void;
     virtualizerKey: string;
-    onMessageContentChange: (reason?: ContentChangeReason) => void;
-    shouldAnimateUserMessage: (message: ChatMessageEntry) => boolean;
-    onUserAnimationConsumed: (messageId: string) => void;
     onLoadOlderHistory: (foldedCount: number) => void;
     onLoadAllHistory: () => void;
 };
@@ -265,7 +168,7 @@ type RevealViewportSnapshot = {
     } | null;
 };
 
-const StaticHistoryList = React.memo(({ entries, scrollRef, registerTanstackVirtualizer, virtualizerKey, onMessageContentChange, shouldAnimateUserMessage, onUserAnimationConsumed, onLoadOlderHistory, onLoadAllHistory, }: StaticHistoryListProps) => {
+const HistoryList = React.memo(({ entries, scrollRef, registerTanstackVirtualizer, virtualizerKey, onLoadOlderHistory, onLoadAllHistory }: HistoryListProps) => {
     // --- Quiet-window prepend (mobile) --------------------------------------
     // Gesture tracking for the deferred-prepend decision. Refs only: reading
     // them never re-renders, and the render-phase reconcile below needs them.
@@ -462,22 +365,17 @@ const StaticHistoryList = React.memo(({ entries, scrollRef, registerTanstackVirt
         };
     }, [virtualizerReady, registerTanstackVirtualizer, tanstackVirtualizer, virtualizerKey]);
 
-    const renderEntry = React.useCallback((entry: RenderEntry) => {
+    const renderEntry = (entry: RenderEntry) => {
+        if (entry.kind === 'turn') return <TurnBlock turn={entry.turn} />;
+        if (entry.kind === 'extension') return <ExtensionRow message={entry.message} />;
         return (
-            <MessageListEntry
-                key={entry.key}
-                entry={entry}
-                onMessageContentChange={onMessageContentChange}
-                sessionIsWorking={false}
-                shouldAnimateUserMessage={shouldAnimateUserMessage}
-                onUserAnimationConsumed={onUserAnimationConsumed}
-                activeStreamingMessageId={null}
-                activeStreamingPhase={null}
-                onLoadOlderHistory={onLoadOlderHistory}
-                onLoadAllHistory={onLoadAllHistory}
-                />
+            <FoldedHistoryGate
+                foldedCount={entry.turns.length}
+                onLoadOlder={() => onLoadOlderHistory(entry.turns.length)}
+                onLoadAll={onLoadAllHistory}
+            />
         );
-    }, [onLoadAllHistory, onLoadOlderHistory, onMessageContentChange, onUserAnimationConsumed, shouldAnimateUserMessage]);
+    };
 
     // Until the scroller has a size (its first commit) every row is drawn, in
     // the same tree, so the rows are kept when the virtualizer takes over.
@@ -515,73 +413,34 @@ const StaticHistoryList = React.memo(({ entries, scrollRef, registerTanstackVirt
     );
 });
 
-StaticHistoryList.displayName = 'StaticHistoryList';
+HistoryList.displayName = 'HistoryList';
 
-const StreamingTailContent: React.FC<{
-    entry: StreamingTailEntry;
-    sessionId: string | null;
+/** The last turn, with the text of the reply being written as it arrives. */
+const LastTurn: React.FC<{
+    turn: TurnRecord;
+    sessionId: string;
     directory?: string;
-    onMessageContentChange: (reason?: ContentChangeReason) => void;
-    sessionIsWorking: boolean;
-    sessionAwaitingRecovery?: boolean;
-    awaitingPromptEcho?: boolean;
-    shouldAnimateUserMessage: (message: ChatMessageEntry) => boolean;
-    onUserAnimationConsumed: (messageId: string) => void;
-    activeStreamingMessageId?: string | null;
-    activeStreamingPhase?: StreamPhase | null;
-}> = ({
-    entry,
-    sessionId,
-    directory,
-    onMessageContentChange,
-    sessionIsWorking,
-    sessionAwaitingRecovery = false,
-    awaitingPromptEcho = false,
-    shouldAnimateUserMessage,
-    onUserAnimationConsumed,
-    activeStreamingMessageId,
-    activeStreamingPhase,
-}) => {
-    // The entry's own parts stop at the start of the live message. While the
+    activity: SessionActivity;
+}> = ({ turn, sessionId, directory, activity }) => {
+    // The turn's own parts stop at the start of the live message. While the
     // connection is unverified no message counts as streaming, but what
     // arrived before stays on screen.
-    const liveMessageId = useSessionStreamingMessageId(sessionId ?? '');
-    const liveParts = useSessionParts(sessionId, liveMessageId ?? '', directory);
-    const showAllAgentResponses = useUIStore((state) => state.showAllAgentResponses);
-    const liveEntry = React.useMemo(() => buildLiveStreamingEntry(entry, {
-        activeStreamingMessageId: liveMessageId,
-        liveParts,
-        revealAll: showAllAgentResponses,
-    }), [entry, liveMessageId, liveParts, showAllAgentResponses]);
-
-    return (
-        <MessageListEntry
-            entry={liveEntry}
-            onMessageContentChange={onMessageContentChange}
-            sessionIsWorking={sessionIsWorking}
-            sessionAwaitingRecovery={sessionAwaitingRecovery}
-            awaitingPromptEcho={awaitingPromptEcho}
-            shouldAnimateUserMessage={shouldAnimateUserMessage}
-            onUserAnimationConsumed={onUserAnimationConsumed}
-            activeStreamingMessageId={activeStreamingMessageId}
-            activeStreamingPhase={activeStreamingPhase}
-        />
+    const messageId = useSessionStreamingMessageId(sessionId);
+    const parts = useSessionParts(sessionId, messageId ?? '', directory);
+    const revealAll = useUIStore((state) => state.showAllAgentResponses);
+    const liveTurn = React.useMemo(
+        () => withLiveParts(turn, { messageId, parts, revealAll }),
+        [messageId, parts, revealAll, turn],
     );
+    return <TurnBlock turn={liveTurn} session={activity} />;
 };
-
-StreamingTailContent.displayName = 'StreamingTailContent';
 
 const MessageList = React.forwardRef<MessageListHandle, MessageListProps>(({
     sessionKey,
     messages,
-    sessionIsWorking = false,
-    sessionAwaitingRecovery = false,
-    awaitingPromptEcho = false,
-    activeStreamingMessageId = null,
-    activeStreamingPhase = null,
+    activity,
     retryOverlay = null,
     compactionOverlay = null,
-    onMessageContentChange,
     scrollRef,
     directory,
 }, ref) => {
@@ -642,16 +501,6 @@ const MessageList = React.forwardRef<MessageListHandle, MessageListProps>(({
         pendingExpandedTurnScrollRef.current = turnId;
         setRevealedOlderTurns((current) => Math.max(current, revealedCountForTurn(ordinal, historyTurnCount)));
     }, [setRevealedOlderTurns]);
-    React.useLayoutEffect(() => {
-        setRevealedOlderCount(readRevealedOlderTurns(sessionKey));
-        pendingExpandedTurnScrollRef.current = null;
-    }, [sessionKey]);
-    const userAnimationRef = React.useRef<{
-        sessionKey: string | undefined;
-        previousOrder: string[];
-        animatedIds: Set<string>;
-    }>({ sessionKey: undefined, previousOrder: [], animatedIds: new Set() });
-
     const baseDisplayMessages = React.useMemo(
         () => streamPerfMeasure('ui.message_list.base_display_ms', () => dedupeMessagesById(messages)),
         [messages],
@@ -688,104 +537,34 @@ const MessageList = React.forwardRef<MessageListHandle, MessageListProps>(({
         sessionKey,
         revealAll: showAllAgentResponses,
     });
-    const hasUngroupedStaticEntries = projection.ungroupedMessageIds.size > 0;
-    const staticEntryMessages = hasUngroupedStaticEntries ? displayMessages : EMPTY_STATIC_ENTRY_MESSAGES;
-    const staticEntryUngroupedIds = hasUngroupedStaticEntries ? projection.ungroupedMessageIds : EMPTY_UNGROUPED_MESSAGE_IDS;
-    // Ungrouped messages after the tail turn's user message render after the
-    // streaming tail (see buildStaticRenderEntries).
-    const tailUserMessageId = streamingTurn?.userMessage.info.id;
-    const { entries: staticRenderEntries, trailing: trailingUngroupedEntries } = React.useMemo(
-        () => streamPerfMeasure('ui.message_list.render_entries_ms', () => buildStaticRenderEntries({
-            staticTurns,
-            messages: staticEntryMessages,
-            ungroupedMessageIds: staticEntryUngroupedIds,
-            lastTurnId: projection.lastTurnId,
-            tailUserMessageId,
+    const lastTurn = streamingTurn;
+    const ungroupedMessageIds = projection.ungroupedMessageIds;
+    const ungroupedSource = ungroupedMessageIds.size > 0 ? displayMessages : NO_MESSAGES;
+    const lastTurnId = lastTurn?.turnId;
+    const { before, after } = React.useMemo(
+        () => streamPerfMeasure('ui.message_list.render_entries_ms', () => buildRenderEntries({
+            earlierTurns: staticTurns,
+            lastTurnId,
+            messages: ungroupedSource,
+            ungroupedMessageIds,
         })),
-        [projection.lastTurnId, staticEntryMessages, staticEntryUngroupedIds, staticTurns, tailUserMessageId],
+        [lastTurnId, staticTurns, ungroupedMessageIds, ungroupedSource],
     );
 
-    const trailingStreamingEntry = React.useMemo<StreamingTailEntry | undefined>(() => {
-        if (streamingTurn) {
-            return {
-                kind: 'turn',
-                key: `turn:${streamingTurn.turnId}`,
-                turn: streamingTurn,
-                isLastTurn: streamingTurn.turnId === projection.lastTurnId,
-            } satisfies StreamingTailEntry;
-        }
-
-        if (projection.ungroupedMessageIds.size === 0) {
-            return undefined;
-        }
-
-        const lastMessage = displayMessages[displayMessages.length - 1];
-        if (!lastMessage || !projection.ungroupedMessageIds.has(lastMessage.info.id)) {
-            return undefined;
-        }
-
-        return {
-            kind: 'ungrouped',
-            key: `msg:${lastMessage.info.id}`,
-            message: lastMessage,
-            previousMessage: displayMessages.length > 1 ? displayMessages[displayMessages.length - 2] : undefined,
-            nextMessage: undefined,
-        } satisfies StreamingTailEntry;
-    }, [displayMessages, projection.lastTurnId, projection.ungroupedMessageIds, streamingTurn]);
-
-    if (trailingStreamingEntry) {
-        streamPerfCount('ui.message_list.render.streaming');
-    }
-
-    // Depend on the trailing entry's first message (stable while its assistant
-    // streams), not the trailing entry itself, so streaming updates do not
-    // recreate every static entry and re-render every turn block.
-    const trailingEntryFirstMessage = trailingStreamingEntry
-        ? (trailingStreamingEntry.kind === 'turn' ? trailingStreamingEntry.turn.userMessage : trailingStreamingEntry.message)
-        : undefined;
     const historyEntries = React.useMemo<RenderEntry[]>(() => {
-        const withNextMessage = staticRenderEntries.map((entry, index) => {
-            if (entry.kind !== 'turn') {
-                return entry;
-            }
-            const nextEntryFirstMessage = index < staticRenderEntries.length - 1
-                ? (() => {
-                    const nextEntry = staticRenderEntries[index + 1];
-                    return nextEntry && nextEntry.kind === 'turn'
-                        ? nextEntry.turn.userMessage
-                        : nextEntry?.kind === 'ungrouped' ? nextEntry.message : undefined;
-                })()
-                : trailingEntryFirstMessage;
-            if (!nextEntryFirstMessage) {
-                return entry;
-            }
-            return { ...entry, nextEntryFirstMessage };
-        });
-        let historyTurnCount = 0;
-        for (const entry of withNextMessage) {
-            if (entry.kind === 'turn') historyTurnCount += 1;
-        }
-        let turnOrdinal = -1;
         const foldedTurns: TurnRecord[] = [];
-        const visible: RenderEntry[] = [];
-        for (const entry of withNextMessage) {
-            if (entry.kind !== 'turn') {
-                visible.push(entry);
-                continue;
-            }
-            turnOrdinal += 1;
-            if (shouldFoldHistoryTurn(turnOrdinal, historyTurnCount, revealedOlderCount)) {
-                foldedTurns.push(entry.turn);
-                continue;
-            }
-            visible.push(entry);
-        }
-        if (foldedTurns.length === 0) return visible;
-        return [
-            { kind: 'history-gate' as const, key: 'history-gate', turns: foldedTurns },
-            ...visible,
-        ];
-    }, [revealedOlderCount, staticRenderEntries, trailingEntryFirstMessage]);
+        let ordinal = -1;
+        const visible = before.filter((entry) => {
+            if (entry.kind !== 'turn') return true;
+            ordinal += 1;
+            if (!shouldFoldHistoryTurn(ordinal, staticTurns.length, revealedOlderCount)) return true;
+            foldedTurns.push(entry.turn);
+            return false;
+        });
+        return foldedTurns.length === 0
+            ? visible
+            : [{ kind: 'history-gate', key: 'history-gate', turns: foldedTurns }, ...visible];
+    }, [before, revealedOlderCount, staticTurns.length]);
     const historyGate = historyEntries.find((entry) => entry.kind === 'history-gate');
     // Older turns arrive folded, so they never fill the page: enough of them
     // waiting behind the gate is what ends the demand.
@@ -836,114 +615,17 @@ const MessageList = React.forwardRef<MessageListHandle, MessageListProps>(({
         tanstackVirtualizerRef.current = virtualizer;
     }, []);
 
-    const allEntries = React.useMemo(() => {
-        const withTail = trailingStreamingEntry ? [...historyEntries, trailingStreamingEntry] : historyEntries;
-        return trailingUngroupedEntries.length > 0 ? [...withTail, ...trailingUngroupedEntries] : withTail;
-    }, [historyEntries, trailingStreamingEntry, trailingUngroupedEntries]);
-
-    const stableHistoryContentChange = useStableEvent((reason?: ContentChangeReason) => {
-        onMessageContentChange(reason);
-    });
-
-    const stableTailContentChange = useStableEvent((reason?: ContentChangeReason) => {
-        onMessageContentChange(reason);
-    });
-
-    const currentUserOrder = React.useMemo(() => {
-        return messages
-            .filter((message) => message.info.role === 'user')
-            .map((message) => message.info.id);
-    }, [messages]);
-
-    // Detect new user messages SYNCHRONOUSLY during render.
-    // Must happen during render (not in useEffect) so that ToolRevealOnMount
-    // receives animate=true on the FIRST render of the new message,
-    // starting it hidden (opacity 0). An effect-based approach causes
-    // the message to flash visible before the animation starts.
-    {
-        const anim = userAnimationRef.current;
-
-        // Reset on session switch
-        if (anim.sessionKey !== sessionKey) {
-            anim.sessionKey = sessionKey;
-            anim.previousOrder = currentUserOrder;
-            anim.animatedIds = new Set();
+    // A message the person just sent slides in. This runs before its row is
+    // drawn, so the row starts hidden instead of flashing first.
+    const previousUserIdsRef = React.useRef<string[] | null>(null);
+    React.useMemo(() => {
+        const previous = previousUserIdsRef.current;
+        const userIds = messages.flatMap(({ info }) => (info.role === 'user' ? info.id : []));
+        previousUserIdsRef.current = userIds;
+        if (previous?.every((id, index) => userIds[index] === id)) {
+            claimUserSendAnimations(sessionKey, userIds.slice(previous.length));
         }
-
-        // Detect appended user messages
-        const prev = anim.previousOrder;
-        if (currentUserOrder.length > prev.length) {
-            const isAppendOnly = prev.every((id, i) => currentUserOrder[i] === id);
-            if (isAppendOnly && hasPendingUserSendAnimation(sessionKey)) {
-                for (let i = prev.length; i < currentUserOrder.length; i += 1) {
-                    const id = currentUserOrder[i];
-                    if (id && !anim.animatedIds.has(id)) {
-                        if (!consumePendingUserSendAnimation(sessionKey)) break;
-                        anim.animatedIds.add(id);
-                    }
-                }
-            }
-        }
-        anim.previousOrder = currentUserOrder;
-    }
-
-    const shouldAnimateUserMessage = React.useCallback((message: ChatMessageEntry): boolean => {
-        if (message.info.role !== 'user') return false;
-        return userAnimationRef.current.animatedIds.has(message.info.id);
-    }, []);
-
-    const onUserAnimationConsumed = React.useCallback((messageId: string) => {
-        userAnimationRef.current.animatedIds.delete(messageId);
-    }, []);
-
-    const messageIndexMap = React.useMemo(() => {
-        const indexMap = new Map<string, number>();
-
-        allEntries.forEach((entry, index) => {
-            if (entry.kind === 'ungrouped') {
-                indexMap.set(entry.message.info.id, index);
-                return;
-            }
-            if (entry.kind === 'history-gate') {
-                entry.turns.forEach((turn) => {
-                    indexMap.set(turn.userMessage.info.id, index);
-                    turn.assistantMessages.forEach((message) => {
-                        indexMap.set(message.info.id, index);
-                    });
-                });
-                return;
-            }
-            indexMap.set(entry.turn.userMessage.info.id, index);
-            entry.turn.assistantMessages.forEach((message) => {
-                indexMap.set(message.info.id, index);
-            });
-        });
-
-        return indexMap;
-    }, [allEntries]);
-
-    const turnIndexMap = React.useMemo(() => {
-        const indexMap = new Map<string, number>();
-        allEntries.forEach((entry, index) => {
-            if (entry.kind === 'turn') {
-                indexMap.set(entry.turn.turnId, index);
-            }
-            if (entry.kind === 'history-gate') {
-                entry.turns.forEach((turn) => {
-                    indexMap.set(turn.turnId, index);
-                });
-            }
-        });
-        return indexMap;
-    }, [allEntries]);
-
-    const findMessageElement = React.useCallback((messageId: string): HTMLElement | null => {
-        const container = resolveScrollContainer();
-        if (!container) {
-            return null;
-        }
-        return container.querySelector(`[data-message-id="${messageId}"]`);
-    }, [resolveScrollContainer]);
+    }, [messages, sessionKey]);
 
     const scrollHistoryIndexIntoView = React.useCallback((index: number) => {
         if (index < 0 || index >= historyEntries.length) {
@@ -968,7 +650,7 @@ const MessageList = React.forwardRef<MessageListHandle, MessageListProps>(({
         if (!container) {
             return false;
         }
-        const messageElement = findMessageElement(messageId);
+        const messageElement = container.querySelector(`[data-message-id="${messageId}"]`);
         if (!messageElement) {
             return false;
         }
@@ -979,7 +661,7 @@ const MessageList = React.forwardRef<MessageListHandle, MessageListProps>(({
         const top = messageRect.top - containerRect.top + container.scrollTop - offset;
         container.scrollTo({ top, behavior });
         return true;
-    }, [findMessageElement, resolveScrollContainer]);
+    }, [resolveScrollContainer]);
 
     const scheduleDeferredMessageScroll = React.useCallback((
         turnId: string,
@@ -1004,138 +686,59 @@ const MessageList = React.forwardRef<MessageListHandle, MessageListProps>(({
         return true;
     }, [scrollMessageElementIntoView]);
 
-    React.useEffect(() => {
-        if (!ref) {
-            return;
-        }
+    React.useImperativeHandle(ref, (): MessageListHandle => {
+        /** Unfolds the turn if needed. Its row, or -1 when the history does not hold it. */
+        const revealTurn = (turnId: string): number => {
+            const [first] = historyEntries;
+            if (first?.kind === 'history-gate') revealFoldedTurn(turnId, first.turns, staticTurns.length);
+            return historyEntries.findIndex((entry) => (
+                entry.kind === 'turn' ? entry.turn.turnId === turnId
+                    : entry.kind === 'history-gate' && entry.turns.some((turn) => turn.turnId === turnId)
+            ));
+        };
+        const scrollToTurnId: MessageListHandle['scrollToTurnId'] = (turnId, { behavior = 'auto' } = {}) => {
+            const index = revealTurn(turnId);
+            const element = resolveScrollContainer()?.querySelector<HTMLElement>(`[data-turn-id="${turnId}"]`);
+            if (!element) return scrollHistoryIndexIntoView(index);
+            element.scrollIntoView({ behavior, block: 'start' });
+            return true;
+        };
 
-        const handle: MessageListHandle = {
-            scrollToTurnId: (turnId: string, options?: { behavior?: ScrollBehavior }) => {
-                const gate = historyEntries.find((entry) => entry.kind === 'history-gate');
-                if (gate?.kind === 'history-gate') {
-                    const visibleTurns = historyEntries.reduce((count, entry) => (
-                        entry.kind === 'turn' ? count + 1 : count
-                    ), 0);
-                    revealFoldedTurn(turnId, gate.turns, gate.turns.length + visibleTurns);
-                }
-                const behavior = options?.behavior ?? 'auto';
-                const index = turnIndexMap.get(turnId);
-                if (index === undefined) {
-                    return false;
-                }
-
-                const container = resolveScrollContainer();
-                if (!container) {
-                    return false;
-                }
-                const turnElement = container.querySelector<HTMLElement>(`[data-turn-id="${turnId}"]`);
-                if (turnElement) {
-                    turnElement.scrollIntoView({ behavior, block: 'start' });
-                    return true;
-                }
-
-                const targetIsTail = trailingStreamingEntry !== undefined && index >= historyEntries.length;
-                if (targetIsTail) {
-                    return false;
-                }
-
-                return scrollHistoryIndexIntoView(index);
-            },
-
-            scrollToMessageId: (messageId: string, options?: { behavior?: ScrollBehavior }) => {
-                const behavior = options?.behavior ?? 'auto';
-                const index = messageIndexMap.get(messageId);
-                if (index === undefined) {
-                    return false;
-                }
-                const entry = allEntries[index];
-                if (entry?.kind === 'history-gate') {
-                    const match = entry.turns.find((turn) => (
-                        turn.userMessage.info.id === messageId
-                        || turn.assistantMessages.some((message) => message.info.id === messageId)
-                    ));
-                    if (match) {
-                        const visibleTurns = historyEntries.reduce((count, historyEntry) => (
-                            historyEntry.kind === 'turn' ? count + 1 : count
-                        ), 0);
-                        revealFoldedTurn(match.turnId, entry.turns, entry.turns.length + visibleTurns);
-                    }
-                }
-
-                if (scrollMessageElementIntoView(messageId, behavior)) {
-                    return true;
-                }
-
-                const targetIsTail = trailingStreamingEntry !== undefined && index >= historyEntries.length;
-                if (!targetIsTail) {
-                    scrollHistoryIndexIntoView(index);
-                }
-
+        return {
+            scrollToTurnId,
+            scrollToMessageId: (messageId, { behavior = 'auto' } = {}) => {
                 const turnId = projection.messageToTurnId.get(messageId);
-                return turnId
-                    ? scheduleDeferredMessageScroll(turnId, messageId, behavior)
-                    : false;
+                const index = turnId === undefined
+                    ? historyEntries.findIndex(({ key }) => key === `msg:${messageId}`)
+                    : revealTurn(turnId);
+                if (scrollMessageElementIntoView(messageId, behavior)) return true;
+                scrollHistoryIndexIntoView(index);
+                return turnId !== undefined && scheduleDeferredMessageScroll(turnId, messageId, behavior);
             },
         };
-
-        if (typeof ref === 'function') {
-            ref(handle);
-            return () => {
-                ref(null);
-            };
-        }
-
-        const objectRef = ref;
-        objectRef.current = handle;
-        return () => {
-            objectRef.current = null;
-        };
-    }, [allEntries, findMessageElement, historyEntries, messageIndexMap, projection.messageToTurnId, resolveScrollContainer, revealFoldedTurn, scheduleDeferredMessageScroll, scrollHistoryIndexIntoView, scrollMessageElementIntoView, trailingStreamingEntry, turnIndexMap, ref]);
+    }, [historyEntries, projection.messageToTurnId, resolveScrollContainer, revealFoldedTurn, scheduleDeferredMessageScroll, scrollHistoryIndexIntoView, scrollMessageElementIntoView, staticTurns.length]);
 
     return (
         <div className="relative w-full">
-            {/* Virtualized history rows unmount/remount during scroll;
-                re-running the reveal fade on every remount reads as
-                blinking. History content is never "new", so fade-in
-                is disabled there — the streaming tail keeps it. */}
-            <FadeInDisabledProvider disabled>
-                <StaticHistoryList
-                    key={sessionKey}
-                    entries={historyEntries}
-                    scrollRef={scrollRef}
-                    registerTanstackVirtualizer={registerTanstackVirtualizer}
-                    virtualizerKey={sessionKey}
-                    onMessageContentChange={stableHistoryContentChange}
-                    shouldAnimateUserMessage={shouldAnimateUserMessage}
-                    onUserAnimationConsumed={onUserAnimationConsumed}
-                    onLoadOlderHistory={loadOlderHistory}
-                    onLoadAllHistory={loadAllHistory}
-                />
-            </FadeInDisabledProvider>
-            {trailingStreamingEntry ? (
-                <StreamingTailContent
-                    entry={trailingStreamingEntry}
-                    sessionId={sessionKey ?? null}
+            <HistoryList
+                entries={historyEntries}
+                scrollRef={scrollRef}
+                registerTanstackVirtualizer={registerTanstackVirtualizer}
+                virtualizerKey={sessionKey}
+                onLoadOlderHistory={loadOlderHistory}
+                onLoadAllHistory={loadAllHistory}
+            />
+            {lastTurn ? (
+                <LastTurn
+                    key={lastTurn.turnId}
+                    turn={lastTurn}
+                    sessionId={sessionKey}
                     directory={directory}
-                    onMessageContentChange={stableTailContentChange}
-                    sessionIsWorking={sessionIsWorking}
-                    sessionAwaitingRecovery={sessionAwaitingRecovery}
-                    awaitingPromptEcho={awaitingPromptEcho}
-                    shouldAnimateUserMessage={shouldAnimateUserMessage}
-                    onUserAnimationConsumed={onUserAnimationConsumed}
-                    activeStreamingMessageId={activeStreamingMessageId}
-                    activeStreamingPhase={activeStreamingPhase}
+                    activity={activity}
                 />
             ) : null}
-            {trailingUngroupedEntries.map((entry) => (
-                <MessageListEntry
-                    key={entry.key}
-                    entry={entry}
-                    onMessageContentChange={stableTailContentChange}
-                    sessionIsWorking={sessionIsWorking}
-                    shouldAnimateUserMessage={shouldAnimateUserMessage}
-                    onUserAnimationConsumed={onUserAnimationConsumed}
-                />
+            {after.map((entry) => (
+                entry.kind === 'extension' ? <ExtensionRow key={entry.key} message={entry.message} /> : null
             ))}
         </div>
     );

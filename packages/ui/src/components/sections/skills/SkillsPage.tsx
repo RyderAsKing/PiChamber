@@ -9,7 +9,7 @@ import { toast } from '@/components/ui';
 import { useDeviceInfo } from '@/lib/device';
 import { useSkillsStore } from '@/stores/useSkillsStore';
 import { SkillCard, SkillCardSkeleton } from '@/components/sections/skills/SkillCard';
-import { SimpleMarkdownRenderer } from '@/components/chat/MarkdownRenderer';
+import { MarkdownRenderer } from '@/components/chat/MarkdownRenderer';
 import { SnippetMarkdownEditor } from '@/components/sections/snippets/SnippetMarkdownEditor';
 import { WorkingMark } from '@/components/ui/WorkingMark';
 
@@ -199,7 +199,7 @@ export const SkillsPage: React.FC = () => {
               </>
             ) : hasContent ? (
               <div className="rounded-xl border border-border/60 bg-[var(--surface-elevated)] p-4 @xl:p-6">
-                <SimpleMarkdownRenderer content={skill.content ?? ''} stripFrontmatter className="max-w-none" />
+                <MarkdownRenderer content={skill.content ?? ''} stripFrontmatter className="max-w-none" />
               </div>
             ) : (
               <div className="flex flex-col items-center justify-center gap-2 rounded-xl border border-dashed border-border/60 bg-muted/20 px-4 py-10 text-center">

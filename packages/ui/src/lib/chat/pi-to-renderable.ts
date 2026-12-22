@@ -26,20 +26,8 @@ const stubSettledToolMetadata = (
   metadata: Record<string, unknown> | undefined,
 ): Record<string, unknown> | undefined => {
   if (!metadata) return metadata;
-  const heavy = metadata.patch ?? metadata.diff ?? (metadata.filediff as { patch?: unknown; diff?: unknown } | undefined)?.patch
-    ?? (metadata.filediff as { patch?: unknown; diff?: unknown } | undefined)?.diff;
-  if (measureUnknown(heavy) <= SETTLED_TOOL_RECORD_BUDGET_CHARS) return metadata;
-  const next = { ...metadata };
-  delete next.patch;
-  delete next.diff;
-  if (next.filediff && typeof next.filediff === 'object') {
-    const rest = { ...(next.filediff as Record<string, unknown>) };
-    delete rest.patch;
-    delete rest.diff;
-    next.filediff = rest;
-  }
-  next.deferredBody = true;
-  return next;
+  const { patch, diff, ...rest } = metadata;
+  return measureUnknown(patch ?? diff) > SETTLED_TOOL_RECORD_BUDGET_CHARS ? { ...rest, deferredBody: true } : metadata;
 };
 
 export const mapPart = (

@@ -3,65 +3,39 @@ import React from 'react';
 import { FileTypeIcon } from '@/components/icons/FileTypeIcon';
 import { ScrollShadow } from '@/components/ui/ScrollShadow';
 import { Text } from '@/components/ui/text';
+import { useDurationTickerNow } from '@/hooks/useDurationTicker';
+import type { ToolPart } from '@/lib/chat/types';
 import { cn } from '@/lib/utils';
 
 import { TOOL_ROW_DESCRIPTION_CLASS } from './toolPartStyles';
 
-interface ToolScrollableSectionProps {
+export const ToolScrollableSection: React.FC<{
     children: React.ReactNode;
-    maxHeightClass?: string;
     className?: string;
-    outerClassName?: string;
-    disableHorizontal?: boolean;
+    /** Live text to stay at the end of, until the reader scrolls up. */
     followKey?: string;
-}
-
-export const ToolScrollableSection: React.FC<ToolScrollableSectionProps> = ({
-    children,
-    maxHeightClass = 'max-h-[60vh]',
-    className,
-    outerClassName,
-    disableHorizontal = false,
-    followKey,
-}) => {
+}> = ({ children, className, followKey }) => {
     const scrollRef = React.useRef<HTMLElement>(null);
     const isFollowingRef = React.useRef(true);
 
     React.useLayoutEffect(() => {
         const element = scrollRef.current;
-        if (followKey === undefined) {
-            isFollowingRef.current = true;
-            return;
-        }
-        if (!element || !isFollowingRef.current) {
-            return;
-        }
-        element.scrollTop = element.scrollHeight;
+        if (followKey === undefined) isFollowingRef.current = true;
+        else if (element && isFollowingRef.current) element.scrollTop = element.scrollHeight;
     }, [followKey]);
 
     return (
-        <div className={cn('w-full min-w-0 flex-none overflow-hidden', outerClassName)}>
+        <div className="w-full min-w-0 flex-none overflow-hidden">
             <ScrollShadow
                 ref={scrollRef}
                 data-scrollable="true"
                 onWheelCapture={(event) => {
-                    if (followKey !== undefined && event.deltaY < 0) {
-                        isFollowingRef.current = false;
-                    }
+                    if (event.deltaY < 0) isFollowingRef.current = false;
                 }}
-                onScroll={(event) => {
-                    if (followKey === undefined) {
-                        return;
-                    }
-                    const element = event.currentTarget;
+                onScroll={({ currentTarget: element }) => {
                     isFollowingRef.current = element.scrollHeight - element.scrollTop - element.clientHeight <= 2;
                 }}
-                className={cn(
-                    'tool-output-surface p-2 rounded-xl w-full min-w-0',
-                    maxHeightClass,
-                    disableHorizontal ? 'overflow-y-auto overflow-x-hidden' : 'overflow-auto',
-                    className,
-                )}
+                className={cn('tool-output-surface max-h-[60vh] w-full min-w-0 overflow-auto rounded-xl p-2', className)}
             >
                 <div className="w-full min-w-0">{children}</div>
             </ScrollShadow>
@@ -69,92 +43,67 @@ export const ToolScrollableSection: React.FC<ToolScrollableSectionProps> = ({
     );
 };
 
-export const ToolGitPath: React.FC<{ path: string; grow?: boolean }> = ({ path, grow = true }) => {
-    const lastSlash = path.lastIndexOf('/');
-    if (lastSlash === -1) {
-        return (
-            <span
-                className={cn('min-w-0 truncate typography-ui-label text-foreground', grow && 'flex-1')}
-                style={{ direction: 'rtl', textAlign: 'left', unicodeBidi: 'plaintext' }}
-                title={path}
-            >
-                {path}
-            </span>
-        );
-    }
-
-    const dir = path.slice(0, lastSlash);
-    const name = path.slice(lastSlash + 1);
-    const hasAbsoluteRoot = dir.startsWith('/');
-    const displayDir = hasAbsoluteRoot ? dir.slice(1) : dir;
+/** A file path that gives up its folders before its name when room runs out. */
+export const ToolPath: React.FC<{ path: string; animate?: boolean; className?: string }> = ({ path, animate = false, className }) => {
+    const nameStart = path.lastIndexOf('/') + 1;
+    const isAbsolute = path.startsWith('/');
+    const folders = path.slice(isAbsolute ? 1 : 0, Math.max(0, nameStart - 1));
 
     return (
-        <span className={cn('min-w-0 flex items-baseline overflow-hidden typography-ui-label', grow && 'flex-1')} title={path}>
-            {hasAbsoluteRoot ? <span className="flex-shrink-0 text-muted-foreground">/</span> : null}
-            <span className="min-w-0 truncate text-muted-foreground" style={{ direction: 'rtl', textAlign: 'left', unicodeBidi: 'plaintext' }}>
-                {displayDir}
-            </span>
-            <span className="flex-shrink-0">
-                <span className="text-muted-foreground">/</span>
-                <span className="text-foreground">{name}</span>
-            </span>
-        </span>
-    );
-};
-
-export const AnimatedToolPath: React.FC<{
-    path: string;
-    animate?: boolean;
-    grow?: boolean;
-    showFileIcons?: boolean;
-}> = ({ path, animate = true, grow = true, showFileIcons = true }) => {
-    const lastSlash = path.lastIndexOf('/');
-
-    if (lastSlash === -1) {
-        return (
-            <span className={cn('min-w-0 inline-flex items-center gap-1 overflow-hidden', grow && 'flex-1')} title={path}>
-                {showFileIcons ? <FileTypeIcon filePath={path} className="h-3.5 w-3.5 flex-shrink-0" /> : null}
+        <span className={cn('inline-flex min-w-0 max-w-full items-center gap-1 overflow-hidden', TOOL_ROW_DESCRIPTION_CLASS, className)} title={path}>
+            <FileTypeIcon filePath={path} className="h-3.5 w-3.5 flex-shrink-0" />
+            <span className="inline-flex min-w-0 items-baseline overflow-hidden text-[var(--tools-description)]">
+                {isAbsolute ? <span className="flex-shrink-0">/</span> : null}
+                {folders ? (
+                    <>
+                        <span className="min-w-0 truncate" style={{ direction: 'rtl', textAlign: 'left', unicodeBidi: 'plaintext' }}>
+                            {folders}
+                        </span>
+                        <span className="flex-shrink-0">/</span>
+                    </>
+                ) : null}
                 <Text
                     variant={animate ? 'generate-effect' : 'static'}
-                    className={cn('min-w-0 truncate whitespace-nowrap', TOOL_ROW_DESCRIPTION_CLASS, grow && 'flex-1')}
-                    style={{ color: 'var(--tools-title)' }}
+                    className={cn('text-[var(--tools-title)]', folders ? 'flex-shrink-0' : 'truncate')}
                 >
-                    {path}
-                </Text>
-            </span>
-        );
-    }
-
-    const dir = path.slice(0, lastSlash);
-    const name = path.slice(lastSlash + 1);
-    const hasAbsoluteRoot = dir.startsWith('/');
-    const displayDir = hasAbsoluteRoot ? dir.slice(1) : dir;
-
-    return (
-        <span className={cn('min-w-0 inline-flex items-center gap-1 overflow-hidden', grow && 'flex-1')} title={path}>
-            {showFileIcons ? <FileTypeIcon filePath={path} className="h-3.5 w-3.5 flex-shrink-0" /> : null}
-            <span className={cn('min-w-0 inline-flex max-w-full items-baseline overflow-hidden', TOOL_ROW_DESCRIPTION_CLASS, grow && 'flex-1')}>
-                {hasAbsoluteRoot ? <span className="flex-shrink-0" style={{ color: 'var(--tools-description)' }}>/</span> : null}
-                <span
-                    className="min-w-0 shrink truncate whitespace-nowrap"
-                    style={{
-                        color: 'var(--tools-description)',
-                        direction: 'rtl',
-                        textAlign: 'left',
-                        unicodeBidi: 'plaintext',
-                    }}
-                >
-                    {displayDir}
-                </span>
-                <span className="flex-shrink-0" style={{ color: 'var(--tools-description)' }}>/</span>
-                <Text
-                    variant={animate ? 'generate-effect' : 'static'}
-                    className="flex-shrink-0"
-                    style={{ color: 'var(--tools-title)' }}
-                >
-                    {name}
+                    {path.slice(nameStart)}
                 </Text>
             </span>
         </span>
     );
 };
+
+export const ToolDuration: React.FC<{ part: ToolPart }> = ({ part }) => {
+    const { start, end } = part.state?.time ?? {};
+    const isRunning = part.state?.status === 'running';
+    const now = useDurationTickerNow(isRunning && start !== undefined, 250);
+    if (start === undefined || (end === undefined && !isRunning)) return null;
+
+    const seconds = Math.max(0, (end ?? now) - start) / 1000;
+    return (
+        <span className={cn('ml-auto flex-shrink-0 tabular-nums text-subtle-foreground', TOOL_ROW_DESCRIPTION_CLASS)} aria-label="Tool duration">
+            {`${(end === undefined ? seconds : Math.max(0.1, seconds)).toFixed(1)}s`}
+        </span>
+    );
+};
+
+/** Shows `fallback` when drawing fails, and tries again once `resetKey` changes. */
+export class ToolErrorBoundary extends React.Component<{
+    children: React.ReactNode;
+    fallback: (error: Error) => React.ReactNode;
+    resetKey: unknown;
+}, { error: Error | null }> {
+    state: { error: Error | null } = { error: null };
+
+    static getDerivedStateFromError(error: Error) {
+        return { error };
+    }
+
+    componentDidUpdate({ resetKey }: { resetKey: unknown }) {
+        if (resetKey !== this.props.resetKey && this.state.error) this.setState({ error: null });
+    }
+
+    render() {
+        return this.state.error ? this.props.fallback(this.state.error) : this.props.children;
+    }
+}

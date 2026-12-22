@@ -1,28 +1,4 @@
-import type { ChatMessageEntry } from './types';
-
-const isAssistantMessageCompleted = ({ info }: ChatMessageEntry): boolean =>
-    info.finish === 'stop' || info.finish === 'error' || (info.time?.completed ?? 0) > 0;
-
-export const resolveTurnStreamingAssistantId = (options: {
-    activeStreamingMessageId: string | null | undefined;
-    assistantMessages: ChatMessageEntry[];
-}): string | null => {
-    const { activeStreamingMessageId, assistantMessages } = options;
-    if (
-        activeStreamingMessageId &&
-        assistantMessages.some((assistant) => assistant.info.id === activeStreamingMessageId)
-    ) {
-        return activeStreamingMessageId;
-    }
-
-    for (let index = assistantMessages.length - 1; index >= 0; index--) {
-        if (!isAssistantMessageCompleted(assistantMessages[index])) {
-            return assistantMessages[index].info.id;
-        }
-    }
-
-    return null;
-};
+import type { SessionActivity, TurnRecord } from './types';
 
 export const isSessionAssistantWorking = (options: {
     connection: 'loading' | 'ready' | 'unavailable' | 'error';
@@ -55,34 +31,15 @@ export const resolveSessionWorkingPresentation = (options: {
     };
 };
 
-export const shouldShowTurnWorkingStatus = (options: {
-    isLastTurn: boolean;
-    sessionIsWorking: boolean;
-    turnIsInActiveStream: boolean;
-    activeStreamingMessageId: string | null | undefined;
-    isSteering?: boolean;
-    /**
-     * True while a plain prompt send still waits for the server to echo its
-     * user message. The busy state belongs to that unborn turn, so the
-     * last-turn fallback must not present it as live work on an older turn.
-     * The authoritative-stream branch stays unconditional.
-     */
-    awaitingPromptEcho?: boolean;
-}): boolean =>
-    options.turnIsInActiveStream
-    || (options.isLastTurn
-        && options.sessionIsWorking
-        && options.awaitingPromptEcho !== true
-        && (options.isSteering === true || !options.activeStreamingMessageId));
-
-export const isTurnAssistantWorking = (options: {
-    messageId: string;
-    activeStreamingMessageId: string | null | undefined;
-    isRetrying?: boolean;
-    /** Latest assistant of the latest turn while the session is awaiting
-     *  recovery: its completion footer waits for authoritative state. */
-    isAwaitingRecovery?: boolean;
-}): boolean =>
-    options.isRetrying === true
-    || options.isAwaitingRecovery === true
-    || (Boolean(options.activeStreamingMessageId) && options.messageId === options.activeStreamingMessageId);
+/**
+ * Whether the last turn is what the session is working on: it holds the reply
+ * being written, or nothing does and no newer prompt is on its way. A turn
+ * that steers the agent counts before its own reply starts.
+ */
+export const isLastTurnWorking = (
+    { assistantMessages, isStreaming, isSteering }: Pick<TurnRecord, 'assistantMessages' | 'isStreaming' | 'isSteering'>,
+    { isWorking, awaitingPromptEcho, streamingMessageId }: SessionActivity,
+): boolean => {
+    if (isStreaming && assistantMessages.some(({ info }) => info.id === streamingMessageId)) return true;
+    return isWorking && !awaitingPromptEcho && (isSteering || !streamingMessageId);
+};

@@ -1,6 +1,6 @@
 import React from 'react';
 
-import { SimpleMarkdownRenderer } from '@/components/chat/MarkdownRenderer';
+import { MarkdownRenderer } from '@/components/chat/MarkdownRenderer';
 import { Button } from '@/components/ui/button';
 import { cn } from '@/lib/utils';
 import { formatRunUsage, type SubagentRun } from './details';
@@ -84,7 +84,7 @@ export function SubagentRunDetail({ run }: { run: SubagentRun }) {
 
       {run.output && run.status === 'done' ? (
         <DetailSection title="Answer">
-          <SimpleMarkdownRenderer content={run.output} className="max-w-none" />
+          <MarkdownRenderer content={run.output} className="max-w-none" />
         </DetailSection>
       ) : null}
     </div>

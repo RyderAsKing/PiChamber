@@ -20,9 +20,9 @@ const Text = ({ content }: { content: string }) => <article>{content}</article>;
 mock.module('@/components/chat/ChatInput', () => ({
   ChatInput: () => <RevertedMessageDock sessionId={useSessionUIStore((state) => state.currentSessionId)} />,
 }));
-mock.module('@/components/chat/MarkdownRenderer', () => ({ MarkdownRenderer: Text, SimpleMarkdownRenderer: Text }));
+mock.module('@/components/chat/MarkdownRenderer', () => ({ MarkdownRenderer: Text }));
 mock.module('@/components/chat/markdown/markdown-worker', () => ({
-  highlightCodeInWorker: async () => null, highlightLinesInWorker: async () => [], highlightTokensInWorker: async () => null,
+  highlightCodeInWorker: async () => null, highlightTokensInWorker: async () => null,
 }));
 mock.module('@/components/code/WorkerHighlightedCode', () => ({ WorkerHighlightedCode: ({ code }: { code: string }) => <pre>{code}</pre> }));
 mock.module('@pierre/diffs/react', () => ({ PatchDiff: ({ patch }: { patch: string }) => <pre>{patch}</pre>, File: () => null }));

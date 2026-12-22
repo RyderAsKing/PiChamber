@@ -1,4 +1,4 @@
-import { getLanguageFromExtension } from '@/lib/toolHelpers';
+import { getLanguageFromExtension } from '@/lib/fileTypes';
 import { FILE_TYPE_ICON_IDS } from '@/lib/fileTypeIconIds';
 
 type ThemeVariant = 'light' | 'dark';

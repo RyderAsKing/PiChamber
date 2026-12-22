@@ -6,28 +6,21 @@ import { applyPiEvent, createReducerState, projectSession, type PiProjectedSessi
 import type { PiBashExecution, PiSessionEvent } from '@/lib/pi/protocol';
 import type { PiExtensionNotice } from '@/lib/pi/reducers/reducerTypes';
 import { selectStreamingAssistantMessageId, shouldReuseSuspendedRecords } from '@/sync/suspend-live-tail-records';
-import { dedupeMessagesById, turnContainsMessageId } from '../messageListHelpers';
+import { dedupeMessagesById } from '../messageListHelpers';
 import { getMessagePreview } from '../messagePreview';
 import { applyBashExecutionOverlay } from './applyBashExecutionOverlay';
 import { applyCompactionOverlay } from './applyCompactionOverlay';
 import { applyExtensionNoticeOverlay } from './applyExtensionNoticeOverlay';
 import { applyRetryOverlay } from './applyRetryOverlay';
-import {
-    isSessionAssistantWorking,
-    isTurnAssistantWorking,
-    resolveSessionWorkingPresentation,
-    resolveTurnStreamingAssistantId,
-    shouldShowTurnWorkingStatus,
-} from './assistantWorkingState';
+import { isLastTurnWorking, isSessionAssistantWorking, resolveSessionWorkingPresentation } from './assistantWorkingState';
 import { nextRevealedOlderCount, revealedCountForTurn, shouldFoldHistoryTurn } from './foldHistoryTurns';
 import { partitionTurnNotices, splitNoticesByAnchors } from './placeTurnNotices';
 import { projectTurnRecords } from './projectTurnRecords';
-import { buildStaticRenderEntries } from './staticRenderEntries';
-import { buildLiveStreamingEntry, type StreamingTailEntry } from './streamingTailEntry';
+import { buildRenderEntries, withLiveParts } from './renderEntries';
 import { formatTurnActivityClauses, formatTurnActivityFailures, summarizeTurnActivity } from './summarizeTurnActivity';
 import { revealTurnAssistantMessage, subscribeToTurnAssistantRevealRequests } from './turnAssistantReveal';
 import { buildProjectionCacheKey } from './turnProjectionCache';
-import type { ChatMessageEntry, TurnActivityRecord } from './types';
+import type { ChatMessageEntry, SessionActivity, TurnActivityRecord } from './types';
 import { buildTurnWindowModel, canReuseTurnWindowModel } from './windowTurns';
 
 // A session is written as its messages in display order. Times are in the ids'
@@ -62,9 +55,8 @@ describe('grouping messages into turns', () => {
         ['but opens one when nothing is before it', [user('h1', 0, []), reply('a1', 'h1')], 'h1: a1', []],
     ])('%s', (_name, messages, expected, ungrouped) => {
         expect(shape(messages)).toBe(expected);
-        const { ungroupedMessageIds, messageToTurnId, turns, lastTurnId } = projectTurnRecords(messages);
+        const { ungroupedMessageIds, messageToTurnId, turns } = projectTurnRecords(messages);
         expect([...ungroupedMessageIds]).toEqual(ungrouped);
-        expect(lastTurnId).toBe(turns.at(-1)!.turnId);
         for (const turn of turns) {
             for (const id of [turn.turnId, ...ids(turn.assistantMessages)]) expect(messageToTurnId.get(id)).toBe(turn.turnId);
         }
@@ -72,7 +64,7 @@ describe('grouping messages into turns', () => {
     });
 
     test('an empty session has no turns', () => {
-        expect(projectTurnRecords([])).toMatchObject({ turns: [], lastTurnId: null });
+        expect(projectTurnRecords([])).toMatchObject({ turns: [] });
     });
 
     test('a turn runs from its user message to the last completed reply', () => {
@@ -173,14 +165,14 @@ describe('what a turn did, and what it answered', () => {
             ['2 files read', '2 files edited']],
         ['calls without a path still count', [tool('1', 'read'), tool('2', 'read'), tool('3', 'edit')], ['2 files read', '1 file edited']],
         ['every kind, in reading order',
-            [tool('1', 'bash'), tool('2', 'grep'), tool('3', 'find'), tool('4', 'webfetch'), tool('5', 'task'), tool('6', 'todowrite'), tool('7', 'read', file)],
-            ['1 file read', '2 searches', '1 page fetched', '1 command', '1 sub-agent', '1 other tool']],
+            [tool('1', 'bash'), tool('2', 'grep'), tool('3', 'find'), tool('4', 'ls'), tool('5', 'web_search'), tool('6', 'read', file)],
+            ['1 file read', '3 searches', '1 command', '1 other tool']],
         ['the children a subagent call starts, not its guide, list or failed calls',
             [tool('1', 'subagent', { action: 'guide' }), tool('2', 'subagent', { action: 'list' }), tool('3', 'subagent', { workflow: true }, 'error'),
                 tool('4', 'subagent', { agent: 'scout', task: 'Map' }), tool('5', 'subagent', { tasks: [{ agent: 'a', task: 'x' }, { agent: 'b', task: 'y' }] })],
             ['3 sub-agents', '3 other tools', '1 error']],
-        ['failures of any kind', [tool('1', 'bash', {}, 'error'), tool('2', 'edit', file, 'failed'), tool('3', 'bash', {}, 'running')], ['1 file edited', '2 commands', '2 errors']],
-        ['"tools" when nothing else is named', [tool('1', 'mcp_lookup'), tool('2', 'question')], ['2 tools']],
+        ['failures of any kind', [tool('1', 'bash', {}, 'error'), tool('2', 'edit', file, 'error'), tool('3', 'bash', {}, 'running')], ['1 file edited', '2 commands', '2 errors']],
+        ['"tools" when nothing else is named', [tool('1', 'mcp_lookup'), tool('2', 'ask')], ['2 tools']],
         ['nothing for a turn that only thought', [thinking('r')], []],
     ])('the one-line summary counts %s', (_name, parts, expected) => {
         expect(summarize(...parts)).toEqual(expected);
@@ -340,33 +332,22 @@ describe('notices inside a turn', () => {
 });
 
 describe('the list around the live turn', () => {
-    // Every turn but the last is static; the last one renders as the tail.
     const layout = (messages: ChatMessageEntry[]) => {
-        const { turns, ungroupedMessageIds, lastTurnId } = projectTurnRecords(messages);
-        const { entries, trailing } = buildStaticRenderEntries({
-            staticTurns: turns.slice(0, -1), messages, ungroupedMessageIds, lastTurnId, tailUserMessageId: turns.at(-1)?.turnId,
+        const { turns, ungroupedMessageIds } = projectTurnRecords(messages);
+        const { before, after } = buildRenderEntries({
+            earlierTurns: turns.slice(0, -1), lastTurnId: turns.at(-1)?.turnId, messages, ungroupedMessageIds,
         });
-        return [entries, trailing].map((rows) => rows.map(({ key }) => key));
+        return [before, after].map((rows) => rows.map(({ key }) => key));
     };
 
     test.each<[string, ChatMessageEntry[], string[], string[]]>([
         ['cards keep their place, and those after the last turn follow it',
             [user('u1'), reply('a1', 'u1'), card('x1'), user('u2'), reply('a2', 'u2'), card('x2')], ['turn:u1', 'msg:x1'], ['msg:x2']],
         ['a card after the only turn does not jump above it', [user('u1'), card('x1')], [], ['msg:x1']],
-        ['without turns the last card is the tail and is not listed twice', [card('x1'), card('x2')], ['msg:x1'], []],
+        ['cards without turns', [card('x1'), card('x2')], ['msg:x1', 'msg:x2'], []],
         ['turns alone', [user('u1'), user('u2'), user('u3')], ['turn:u1', 'turn:u2'], []],
-    ])('%s', (_name, messages, entries, trailing) => {
-        expect(layout(messages)).toEqual([entries, trailing]);
-    });
-
-    test('a card row knows its neighbours', () => {
-        const messages = [user('u1'), card('x1'), user('u2'), card('x2')];
-        const { turns, ungroupedMessageIds } = projectTurnRecords(messages);
-        const { entries, trailing } = buildStaticRenderEntries({
-            staticTurns: [turns[0]!], messages, ungroupedMessageIds, lastTurnId: 'u2', tailUserMessageId: 'u2',
-        });
-        expect(entries[1]).toMatchObject({ previousMessage: messages[0], nextMessage: messages[2] });
-        expect(trailing[0]).toEqual({ kind: 'ungrouped', key: 'msg:x2', message: messages[3], previousMessage: messages[2], nextMessage: undefined });
+    ])('%s', (_name, messages, before, after) => {
+        expect(layout(messages)).toEqual([before, after]);
     });
 
     test('the window model places messages, and is kept while a reply streams', () => {
@@ -410,22 +391,17 @@ describe('the list around the live turn', () => {
     });
 });
 
-describe('live parts in the tail', () => {
-    const tail = (messages: ChatMessageEntry[]) => {
-        const turn = projectTurnRecords(messages).turns.at(-1)!;
-        return { kind: 'turn', key: 'turn', turn, isLastTurn: true } satisfies StreamingTailEntry;
-    };
-    const live = <T extends StreamingTailEntry>(value: T, id: string | null, liveParts: Part[], revealAll = false) =>
-        buildLiveStreamingEntry(value, { activeStreamingMessageId: id, liveParts, revealAll });
+describe('live parts in the last turn', () => {
+    const lastTurn = (messages: ChatMessageEntry[]) => projectTurnRecords(messages).turns.at(-1)!;
     const done = reply('a1', 'u1', 0, 1, [tool('t0'), text('p0')]);
 
     test('text keeps everything but the streaming message', () => {
-        const before = tail([user('u1'), done, reply('a2', 'u1', 2, undefined, [text('p1', 'hel')])]);
-        const { turn } = live(before, 'a2', [text('p1', 'hello')]);
+        const before = lastTurn([user('u1'), done, reply('a2', 'u1', 2, undefined, [text('p1', 'hel')])]);
+        const turn = withLiveParts(before, { messageId: 'a2', parts: [text('p1', 'hello')] });
         expect(turn.assistantMessages[1]!.parts).toEqual([text('p1', 'hello')]);
         expect(turn.assistantMessages[0]).toBe(done);
-        expect(turn.userMessage).toBe(before.turn.userMessage);
-        expect(turn.activityParts).toBe(before.turn.activityParts);
+        expect(turn.userMessage).toBe(before.userMessage);
+        expect(turn.activityParts).toBe(before.activityParts);
     });
 
     test.each<[string, Part[], string[]]>([
@@ -433,10 +409,10 @@ describe('live parts in the tail', () => {
         ['a tool that arrives', [tool('t1', 'bash', {}, 'running'), text('p1'), tool('t2')], ['t0', 'p0', 't1', 't2']],
         ['text replaced by thinking', [tool('t1', 'bash', {}, 'running'), thinking('r1')], ['t0', 't1', 'r1']],
         ['text with another id', [tool('t1', 'bash', {}, 'running'), text('p9')], ['t0', 'p0', 't1']],
-    ])('%s is read again', (_name, liveParts, rail) => {
-        const before = tail([user('u1'), done, reply('a2', 'u1', 2, undefined, [tool('t1', 'bash', {}, 'running'), text('p1')])]);
-        const { turn } = live({ ...before, turn: { ...before.turn, isSteering: true, notices: [noticeRow('n', 1)] } }, 'a2', liveParts, true);
-        expect(turn.activityParts).not.toBe(before.turn.activityParts);
+    ])('%s is read again', (_name, parts, rail) => {
+        const before = lastTurn([user('u1'), done, reply('a2', 'u1', 2, undefined, [tool('t1', 'bash', {}, 'running'), text('p1')])]);
+        const turn = withLiveParts({ ...before, isSteering: true, notices: [noticeRow('n', 1)] }, { messageId: 'a2', parts, revealAll: true });
+        expect(turn.activityParts).not.toBe(before.activityParts);
         expect(turn.activityParts.map(({ id }) => id)).toEqual(rail);
         expect(turn.revealedPartIds!.has('p0')).toBe(rail.includes('p0'));
         expect(turn).toMatchObject({ isStreaming: true, isSteering: true });
@@ -444,51 +420,27 @@ describe('live parts in the tail', () => {
     });
 
     test('nothing is rebuilt for a message that is not here or did not change', () => {
-        const before = tail([user('u1'), done]);
-        expect(live(before, null, [text('x')])).toBe(before);
-        expect(live(before, 'other', [text('x')])).toBe(before);
-        expect(live(before, 'a1', done.parts)).toBe(before);
-    });
-
-    test('a message outside any turn gets its live parts too', () => {
-        const before: StreamingTailEntry = { kind: 'ungrouped', key: 'msg:a1', message: done };
-        const parts = [text('p1')];
-        expect(live(before, 'a1', parts)).toEqual({ ...before, message: { ...done, parts } });
-        expect(live(before, 'a2', parts)).toBe(before);
+        const turn = lastTurn([user('u1'), done]);
+        for (const [messageId, parts] of [[null, [text('x')]], ['other', [text('x')]], ['a1', done.parts]] as const) {
+            expect(withLiveParts(turn, { messageId, parts: parts as Part[] })).toBe(turn);
+        }
     });
 });
 
-describe('whether a turn is working', () => {
-    test.each<[string, Parameters<typeof resolveTurnStreamingAssistantId>[0], string | null]>([
-        ['the live message, when it is in the turn', { activeStreamingMessageId: 'a1', assistantMessages: [reply('a1', 'u1'), reply('a2', 'u1')] }, 'a1'],
-        ['else the last unfinished reply', { activeStreamingMessageId: 'other', assistantMessages: [reply('a1', 'u1'), reply('a2', 'u1'), reply('a3', 'u1', 1, 2)] }, 'a2'],
-        ['none when all are complete', { activeStreamingMessageId: null, assistantMessages: [reply('a1', 'u1', 1, 2)] }, null],
-        ['a stopped or failed reply is complete without a time', { activeStreamingMessageId: null, assistantMessages: [reply('a1', 'u1', 1, undefined, [], { finish: 'stop' }), reply('a2', 'u1', 1, undefined, [], { finish: 'error' })] }, null],
-    ])('streaming reply: %s', (_name, options, expected) => {
-        expect(resolveTurnStreamingAssistantId(options)).toBe(expected);
-    });
-
-    const last = { isLastTurn: true, sessionIsWorking: true, turnIsInActiveStream: false, activeStreamingMessageId: null };
-    test.each<[string, Parameters<typeof shouldShowTurnWorkingStatus>[0], boolean]>([
-        ['the last turn of a working session', last, true],
-        ['not an earlier one', { ...last, isLastTurn: false }, false],
-        ['not an idle session', { ...last, sessionIsWorking: false }, false],
-        ['not while another turn holds the stream', { ...last, activeStreamingMessageId: 'a1' }, false],
-        ['unless this turn is steering that one', { ...last, activeStreamingMessageId: 'a1', isSteering: true }, true],
-        ['the turn that holds the stream, wherever it is', { ...last, isLastTurn: false, turnIsInActiveStream: true }, true],
-        ['not the old last turn while a prompt waits for its echo', { ...last, awaitingPromptEcho: true }, false],
-        ['though the stream still counts then', { ...last, awaitingPromptEcho: true, turnIsInActiveStream: true }, true],
-    ])('working status: %s', (_name, options, expected) => {
-        expect(shouldShowTurnWorkingStatus(options)).toBe(expected);
-    });
-
-    test('a reply keeps its footer back while it streams, retries or waits for recovery', () => {
-        const message = { messageId: 'a1', activeStreamingMessageId: null };
-        expect(isTurnAssistantWorking(message)).toBe(false);
-        expect(isTurnAssistantWorking({ ...message, activeStreamingMessageId: 'a2' })).toBe(false);
-        expect(isTurnAssistantWorking({ ...message, activeStreamingMessageId: 'a1' })).toBe(true);
-        expect(isTurnAssistantWorking({ ...message, isRetrying: true })).toBe(true);
-        expect(isTurnAssistantWorking({ ...message, isAwaitingRecovery: true })).toBe(true);
+describe('whether the last turn is working', () => {
+    const session: SessionActivity = { isWorking: true, isAwaitingRecovery: false, awaitingPromptEcho: false, streamingMessageId: null };
+    const settled = { assistantMessages: [reply('a1', 'u1', 1, 2)], isStreaming: false, isSteering: false };
+    const writing = { ...settled, assistantMessages: [reply('a1', 'u1')], isStreaming: true };
+    test.each<[string, typeof settled, Partial<SessionActivity>, boolean]>([
+        ['in a working session', settled, {}, true],
+        ['not in an idle one', settled, { isWorking: false }, false],
+        ['not while an earlier turn holds the stream', settled, { streamingMessageId: 'a0' }, false],
+        ['unless this turn is steering that one', { ...settled, isSteering: true }, { streamingMessageId: 'a0' }, true],
+        ['when it holds the stream', writing, { streamingMessageId: 'a1', isWorking: false }, true],
+        ['not while a prompt waits for its echo', settled, { awaitingPromptEcho: true }, false],
+        ['though the stream still counts then', writing, { awaitingPromptEcho: true, streamingMessageId: 'a1' }, true],
+    ])('%s', (_name, turn, change, expected) => {
+        expect(isLastTurnWorking(turn, { ...session, ...change })).toBe(expected);
     });
 
     const idle = { connection: 'ready' as const, transportUncertain: false, authoritativeWorking: false, hasPendingAssistant: false, hasRetainedStream: false };
@@ -531,15 +483,15 @@ test('a turn stays live across tool rounds and settles when the session is idle'
             const records = piProjectedToRecords(projection);
             const turn = projectTurnRecords(records).turns[0]!;
             const lastInfo = records.at(-1)!.info;
-            return shouldShowTurnWorkingStatus({
-                isLastTurn: true,
-                sessionIsWorking: isSessionAssistantWorking({
+            return isLastTurnWorking(turn, {
+                isWorking: isSessionAssistantWorking({
                     connection: 'ready',
                     authoritativeWorking: session.lifecycle === 'busy',
                     hasPendingAssistant: lastInfo.role === 'assistant' && lastInfo.time?.completed === undefined,
                 }),
-                turnIsInActiveStream: turn.isStreaming && turnContainsMessageId(turn, activeId),
-                activeStreamingMessageId: activeId,
+                isAwaitingRecovery: false,
+                awaitingPromptEcho: false,
+                streamingMessageId: activeId,
             });
         };
         return { fresh: isWorking(projectSession(session)), kept: isWorking(kept!.projection), activeId, reused };

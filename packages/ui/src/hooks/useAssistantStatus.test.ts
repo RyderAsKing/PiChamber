@@ -32,7 +32,7 @@ describe('getPiAssistantActivityStatus', () => {
     test.each([
         ['functions.read', 'reading files'],
         ['bash', 'executing commands'],
-        ['apply_patch', 'editing files'],
+        ['edit', 'editing files'],
         ['release_board', 'using release board'],
     ])('a running %s call reads "%s"', (name, expected) => {
         expect(status({ type: 'tool', tool: { toolCallId: 'c1', name, state: 'running' } })).toBe(expected);

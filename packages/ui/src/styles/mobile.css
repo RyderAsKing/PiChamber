@@ -64,21 +64,11 @@
     padding: 0.125rem 0.125rem 0.125rem 0.5rem;
   }
 
-  :root:is(.mobile-pointer, .device-mobile):not(.desktop-runtime) .oc-task-tool-summary {
-    padding: 0.125rem 0.125rem 0.125rem 0.375rem;
-  }
-
-  :root:is(.mobile-pointer, .device-mobile):not(.desktop-runtime) .oc-task-tool-summary::before {
-    left: 0;
-  }
-
-  :root:is(.mobile-pointer, .device-mobile):not(.desktop-runtime) .oc-tool-expanded-body > :not(:first-child),
-  :root:is(.mobile-pointer, .device-mobile):not(.desktop-runtime) .oc-task-tool-summary > :not(:first-child) {
+  :root:is(.mobile-pointer, .device-mobile):not(.desktop-runtime) .oc-tool-expanded-body > :not(:first-child) {
     margin-block-start: 0.25rem;
   }
 
-  :root:is(.mobile-pointer, .device-mobile):not(.desktop-runtime) .oc-tool-expanded-body .tool-output-surface[class~="p-2"],
-  :root:is(.mobile-pointer, .device-mobile):not(.desktop-runtime) .oc-task-tool-summary .tool-output-surface[class~="p-2"] {
+  :root:is(.mobile-pointer, .device-mobile):not(.desktop-runtime) .oc-tool-expanded-body .tool-output-surface[class~="p-2"] {
     padding: 0.25rem;
   }
 

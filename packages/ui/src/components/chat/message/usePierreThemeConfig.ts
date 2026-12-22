@@ -29,10 +29,9 @@ export const usePierreThemeConfig = (): PierreThemeConfig => {
     [availableThemes, darkThemeId, fallbackDarkTheme],
   );
 
-  React.useEffect(() => {
-    ensurePierreThemeRegistered(lightTheme);
-    ensurePierreThemeRegistered(darkTheme);
-  }, [darkTheme, lightTheme]);
+  // Drawing with a theme's id needs it registered first, so not in an effect.
+  ensurePierreThemeRegistered(lightTheme);
+  ensurePierreThemeRegistered(darkTheme);
 
   const currentVariant = themeSystem?.currentTheme.metadata.variant ?? 'light';
 

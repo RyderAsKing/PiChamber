@@ -4,7 +4,7 @@ import { Button } from '@/components/ui/button';
 import { Icon } from '@/components/icon/Icon';
 import type { IconName } from '@/components/icon/icons';
 import type { GitHubIssueComment } from '@/lib/api/types';
-import { SimpleMarkdownRenderer } from '@/components/chat/MarkdownRenderer';
+import { MarkdownRenderer } from '@/components/chat/MarkdownRenderer';
 import { GitHubRichBody, preprocessMarkdownImages } from './GitHubRichBody';
 import { isLongCommentBody, LONG_HTML_CHARS, shortRepoRef } from './githubBody';
 import { useGitHubScope } from '@/stores/useGitHubScopeStore';
@@ -558,7 +558,7 @@ export const GitHubMarkdownBody: React.FC<{ markdown: string; html?: string | nu
   if (!content.trim()) return null;
   return (
     <div className="min-w-0 break-words">
-      <SimpleMarkdownRenderer content={content} className="max-w-none" />
+      <MarkdownRenderer content={content} className="max-w-none" />
     </div>
   );
 };

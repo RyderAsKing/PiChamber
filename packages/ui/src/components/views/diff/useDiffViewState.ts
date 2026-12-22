@@ -3,7 +3,7 @@ import { useUIStore } from '@/stores/useUIStore';
 import { useEffectiveDirectory } from '@/hooks/useEffectiveDirectory';
 import { useGitStore, useGitStatus, useIsGitRepo, useGitLoadingStatus } from '@/stores/useGitStore';
 import { useRuntimeAPIs } from '@/hooks/useRuntimeAPIs';
-import type { DiffViewMode } from '@/components/chat/message/types';
+import type { DiffViewMode } from '@/components/chat/message/DiffViewToggle';
 import { useDeviceInfo } from '@/lib/device';
 import { sessionEvents } from '@/lib/sessionEvents';
 import { useSessionUIStore } from '@/sync/session-ui-store';

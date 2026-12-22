@@ -1,11 +1,6 @@
 import type { Part, TextPart } from '@/lib/chat/types';
 
-export const flattenAssistantTextParts = (parts: Part[]): string => {
-    const textParts = parts
-        .filter((part): part is TextPart => part.type === 'text')
-        .map((part) => (part.text || '').trim())
-        .filter((text) => text.length > 0);
-
-    const combined = textParts.join('\n');
-    return combined.replace(/\n\s*\n+/g, '\n');
-};
+/** A message's written text, as copied: its text parts as paragraphs, blank lines kept. */
+export const messageText = (parts: readonly Part[]): string => parts
+    .flatMap((part) => (part.type === 'text' ? (part as TextPart).text?.trim() || [] : []))
+    .join('\n\n');

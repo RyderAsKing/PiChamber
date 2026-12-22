@@ -1,4 +1,7 @@
-import { toAbsoluteFilePath } from '@/lib/path-utils';
+import { projectTurnRecords } from '@/components/chat/lib/turns/projectTurnRecords';
+import type { ChatMessageEntry } from '@/components/chat/lib/turns/types';
+import { countPatchLines, describeToolCall, getToolPatch, isFileEditTool, normalizeToolName } from '@/lib/chat/tools';
+import type { Part, ToolPart } from '@/lib/chat/types';
 import type { TurnSnapshotDiff } from './diffTypes';
 
 export const SIDE_BY_SIDE_MIN_WIDTH = 1100;
@@ -9,10 +12,6 @@ export const getStackedViewDefaultExpandedCount = (fileCount: number): number =>
   if (fileCount <= 12) return 6;
   if (fileCount <= 25) return 4;
   return 2;
-};
-
-export const toAbsolutePath = (directory: string, filePath: string): string => {
-  return toAbsoluteFilePath(directory, filePath);
 };
 
 export const getFirstChangedModifiedLine = (original: string, modified: string): number => {
@@ -54,12 +53,7 @@ export const parseRangeDiff = (value: string): TurnSnapshotDiff[] => {
       : body.includes('\nrename from ')
       ? 'renamed'
       : 'modified';
-    let additions = 0;
-    let deletions = 0;
-    for (const line of body.split('\n')) {
-      if (line.startsWith('+') && !line.startsWith('+++')) additions += 1;
-      if (line.startsWith('-') && !line.startsWith('---')) deletions += 1;
-    }
+    const { added: additions, removed: deletions } = countPatchLines(body);
 
     return [
       {
@@ -71,6 +65,42 @@ export const parseRangeDiff = (value: string): TurnSnapshotDiff[] => {
       },
     ];
   });
+};
+
+/**
+ * The files a turn's `edit` and `write` calls changed, with the lines they
+ * reported. A file edited once carries that edit's patch; one edited again
+ * has no single patch, so its diff comes from Git.
+ */
+const editedFiles = (parts: Part[], directory: string): TurnSnapshotDiff[] => {
+  const files = new Map<string, TurnSnapshotDiff>();
+  for (const part of parts) {
+    if (part.type !== 'tool') continue;
+    const tool = part as ToolPart;
+    if (tool.state?.status !== 'completed' || !isFileEditTool(normalizeToolName(tool.tool))) continue;
+    const { path } = describeToolCall(tool, directory);
+    if (!path) continue;
+    const patch = getToolPatch(tool);
+    const { added, removed } = countPatchLines(patch);
+    const earlier = files.get(path);
+    files.set(path, {
+      file: path,
+      status: 'modified',
+      additions: (earlier?.additions ?? 0) + added,
+      deletions: (earlier?.deletions ?? 0) + removed,
+      patch: earlier || !/^@@ -\d/m.test(patch) ? undefined : patch,
+    });
+  }
+  return [...files.values()];
+};
+
+/** What the newest turn that changed any files did to them. */
+export const getLastTurnDiffs = (messages: ChatMessageEntry[], directory: string): TurnSnapshotDiff[] => {
+  for (const { activityParts } of [...projectTurnRecords(messages).turns].reverse()) {
+    const diffs = editedFiles(activityParts.map(({ part }) => part), directory);
+    if (diffs.length > 0) return diffs;
+  }
+  return [];
 };
 
 export const statusToGitCode = (status?: string): string => {

@@ -185,7 +185,7 @@ export const ExtensionNoteRow: React.FC<ExtensionNoteRowProps> = ({
                     <span aria-hidden="true" className="pointer-events-none absolute bottom-0 left-0 top-0 w-px bg-[var(--tools-border)]" />
                     {hasText && (
                         <div className="w-full min-w-0 break-words pb-1 pt-1">
-                            <MarkdownRenderer messageId={messageId} content={text} variant="assistant" />
+                            <MarkdownRenderer cacheKey={messageId} content={text} />
                         </div>
                     )}
                     {hasPayload && (
@@ -201,7 +201,7 @@ export const ExtensionNoteRow: React.FC<ExtensionNoteRowProps> = ({
                 <TerminalReport text={text} />
             ) : (
                 <FoldedBody lineCount={text.split('\n').filter((line) => line.trim()).length} className="w-full min-w-0 break-words pb-1 pt-1">
-                    <MarkdownRenderer messageId={messageId} content={text} variant="assistant" />
+                    <MarkdownRenderer cacheKey={messageId} content={text} />
                 </FoldedBody>
             ))}
         </div>

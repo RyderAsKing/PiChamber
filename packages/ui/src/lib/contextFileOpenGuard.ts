@@ -1,7 +1,7 @@
 import type { FilesAPI } from '@/lib/api/types';
 import { MAX_OPEN_FILE_LINES, countLinesWithLimit } from '@/lib/fileOpenLimits';
 import { runtimeFetch } from '@/lib/runtime-fetch';
-import { isBinaryFile, isImageFile, isPdfFile, looksLikeBinaryText } from '@/lib/toolHelpers';
+import { isBinaryFile, isImageFile, isPdfFile, looksLikeBinaryText } from '@/lib/fileTypes';
 
 export type ContextFileOpenFailureReason = 'too-large' | 'missing' | 'unreadable' | 'binary';
 

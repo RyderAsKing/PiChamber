@@ -11,29 +11,9 @@ import { getMermaidViewerController } from './mermaidViewer';
 
 export type MermaidRender = { svg?: string };
 
-export type DecorateLabels = {
-  copy: string;
-  copied: string;
-  copyTable: string;
-  downloadTable: string;
-  copyDiagram: string;
-  downloadDiagram: string;
-  zoomInDiagram: string;
-  zoomOutDiagram: string;
-  resetDiagramView: string;
-  previewLabel: string;
-  previewTitle: string;
-};
-
-export type MermaidControlOptions = {
-  download: boolean;
-  copy: boolean;
-  showPanZoomControls: boolean;
-};
-
 export type DecorateContext = {
-  labels: DecorateLabels;
-  mermaidControls: MermaidControlOptions;
+  /** Copy and Download on diagrams. */
+  mermaidExport: boolean;
   deferCodeLineNumberSync?: boolean;
   // Renders a mermaid block source to svg using current theme colors.
   renderMermaid: (source: string) => MermaidRender;
@@ -53,6 +33,7 @@ const ICONS = {
   zoomIn: spriteIcon('add'),
   zoomOut: spriteIcon('subtract'),
   fit: spriteIcon('refresh'),
+  preview: spriteIcon('global'),
 } as const;
 
 const ICON_BTN_CLASS =
@@ -215,7 +196,7 @@ const decorateCodeBlocks = (root: HTMLElement, ctx: DecorateContext): void => {
     const langLabel = document.createElement('span');
     langLabel.className = 'font-mono text-[13px] text-muted-foreground';
     langLabel.textContent = language;
-    const copyBtn = makeIconButton('copy', ctx.labels.copy, 'copy-code');
+    const copyBtn = makeIconButton('copy', 'Copy code', 'copy-code');
     header.appendChild(langLabel);
     const actions = document.createElement('div');
     actions.className = 'flex items-center gap-1';
@@ -290,7 +271,7 @@ const buildTableMenu = (action: string, items: Array<{ key: string; label: strin
   return menu;
 };
 
-const decorateTables = (root: HTMLElement, labels: DecorateLabels): void => {
+const decorateTables = (root: HTMLElement): void => {
   const tables = root.querySelectorAll<HTMLTableElement>('table');
   for (const table of Array.from(tables)) {
     const existing = table.closest('[data-markdown="table-wrapper"]');
@@ -305,7 +286,7 @@ const decorateTables = (root: HTMLElement, labels: DecorateLabels): void => {
 
     const copyGroup = document.createElement('div');
     copyGroup.className = 'relative';
-    copyGroup.appendChild(makeIconButton('copy', labels.copyTable, 'table-copy-toggle'));
+    copyGroup.appendChild(makeIconButton('copy', 'Copy table', 'table-copy-toggle'));
     copyGroup.appendChild(buildTableMenu('table-copy', [
       { key: 'csv', label: 'CSV' },
       { key: 'tsv', label: 'TSV' },
@@ -314,7 +295,7 @@ const decorateTables = (root: HTMLElement, labels: DecorateLabels): void => {
 
     const downloadGroup = document.createElement('div');
     downloadGroup.className = 'relative';
-    downloadGroup.appendChild(makeIconButton('download', labels.downloadTable, 'table-download-toggle'));
+    downloadGroup.appendChild(makeIconButton('download', 'Download table', 'table-download-toggle'));
     downloadGroup.appendChild(buildTableMenu('table-download', [
       { key: 'csv', label: 'CSV' },
       { key: 'markdown', label: 'Markdown' },
@@ -385,18 +366,16 @@ const decorateMermaid = (root: HTMLElement, ctx: DecorateContext): void => {
       svgHost.innerHTML = rendered.svg;
       viewport.appendChild(svgHost);
       scroll.appendChild(viewport);
-      if (ctx.mermaidControls.showPanZoomControls) {
-        toolbar.appendChild(makeIconButton('zoomIn', ctx.labels.zoomInDiagram, 'mermaid-zoom-in'));
-        toolbar.appendChild(makeIconButton('zoomOut', ctx.labels.zoomOutDiagram, 'mermaid-zoom-out'));
-        toolbar.appendChild(makeIconButton('fit', ctx.labels.resetDiagramView, 'mermaid-fit'));
-      }
-      if (ctx.mermaidControls.copy) {
-        const copy = makeIconButton('copy', ctx.labels.copyDiagram, 'mermaid-copy');
+      toolbar.appendChild(makeIconButton('zoomIn', 'Zoom in', 'mermaid-zoom-in'));
+      toolbar.appendChild(makeIconButton('zoomOut', 'Zoom out', 'mermaid-zoom-out'));
+      toolbar.appendChild(makeIconButton('fit', 'Reset view', 'mermaid-fit'));
+      if (ctx.mermaidExport) {
+        const copy = makeIconButton('copy', 'Copy source', 'mermaid-copy');
         copy.setAttribute('data-md-source', source);
         toolbar.appendChild(copy);
       }
-      if (ctx.mermaidControls.download) {
-        const download = makeIconButton('download', ctx.labels.downloadDiagram, 'mermaid-download');
+      if (ctx.mermaidExport) {
+        const download = makeIconButton('download', 'Download SVG', 'mermaid-download');
         download.setAttribute('data-md-svg', '1');
         toolbar.appendChild(download);
       }
@@ -406,8 +385,8 @@ const decorateMermaid = (root: HTMLElement, ctx: DecorateContext): void => {
       fallbackPre.setAttribute('data-markdown', 'mermaid-ascii');
       fallbackPre.textContent = source;
       scroll.appendChild(fallbackPre);
-      if (ctx.mermaidControls.copy) {
-        const copy = makeIconButton('copy', ctx.labels.copyDiagram, 'mermaid-copy');
+      if (ctx.mermaidExport) {
+        const copy = makeIconButton('copy', 'Copy source', 'mermaid-copy');
         copy.setAttribute('data-md-source', source);
         toolbar.appendChild(copy);
       }
@@ -430,7 +409,6 @@ const decorateLinks = (root: HTMLElement, ctx: DecorateContext): void => {
   const anchors = root.querySelectorAll<HTMLAnchorElement>('a[href]');
   for (const anchor of Array.from(anchors)) {
     if (anchor.getAttribute('data-md-link-decorated') === 'true') continue;
-    if (anchor.getAttribute('data-pichamber-file-link') === 'true') continue;
     const href = anchor.getAttribute('href') ?? '';
     if (!isExternalHttpUrl(href)) continue;
     anchor.setAttribute('data-md-link-decorated', 'true');
@@ -458,9 +436,9 @@ const decorateLinks = (root: HTMLElement, ctx: DecorateContext): void => {
       preview.className = `ml-1 align-middle ${ICON_BTN_CLASS}`;
       preview.setAttribute('data-md-action', 'preview-loopback');
       preview.setAttribute('data-md-url', href);
-      preview.setAttribute('title', ctx.labels.previewTitle);
-      preview.setAttribute('aria-label', ctx.labels.previewLabel);
-      setIconHtml(preview, ICONS.download);
+      preview.setAttribute('title', 'Open preview pane');
+      preview.setAttribute('aria-label', 'Preview');
+      setIconHtml(preview, ICONS.preview);
       anchor.parentNode?.insertBefore(preview, anchor.nextSibling);
     }
   }
@@ -471,7 +449,7 @@ export const decorateMarkdown = (root: HTMLElement, ctx: DecorateContext): void 
   decorateInlineCode(root);
   decorateMermaid(root, ctx);
   decorateCodeBlocks(root, ctx);
-  decorateTables(root, ctx.labels);
+  decorateTables(root);
   decorateLinks(root, ctx);
 };
 
@@ -517,7 +495,7 @@ export const attachMarkdownInteractions = (
     if (action === 'copy-code') {
       const code = actionEl.closest('[data-component="markdown-code"]')?.querySelector('code');
       const text = code ? getMarkdownCodeText(code) : '';
-      if (text) void copyTextToClipboard(text).then(() => flashCopied(actionEl as HTMLButtonElement, ctx.labels.copied, 'copy', ctx.labels.copy));
+      if (text) void copyTextToClipboard(text).then(() => flashCopied(actionEl as HTMLButtonElement, 'Copied', 'copy', 'Copy code'));
       return;
     }
 
@@ -560,7 +538,7 @@ export const attachMarkdownInteractions = (
     // Mermaid copy source
     if (action === 'mermaid-copy') {
       const source = actionEl.getAttribute('data-md-source') ?? '';
-      if (source) void copyTextToClipboard(source).then(() => flashCopied(actionEl as HTMLButtonElement, ctx.labels.copied, 'copy', ctx.labels.copyDiagram));
+      if (source) void copyTextToClipboard(source).then(() => flashCopied(actionEl as HTMLButtonElement, 'Copied', 'copy', 'Copy source'));
       return;
     }
 

@@ -65,16 +65,6 @@ export const highlightCodeInWorker = async (code: string, lang: string): Promise
 };
 
 /**
- * Highlight a whole block and return per-line inner HTML (one entry per source
- * line). For per-line layouts (diffs, gutters, virtualization) — one worker
- * round-trip instead of one per line. Resolves to `null` on failure.
- */
-export const highlightLinesInWorker = async (code: string, lang: string): Promise<string[] | null> => {
-  const response = await request((id) => ({ type: 'highlightLines', id, code, lang }));
-  return response?.type === 'highlightLines' ? response.lines : null;
-};
-
-/**
  * Tokenize `code` with the given resolved TextMate theme and return per-line
  * styled runs with offsets — for building CodeMirror decorations that match the
  * Shiki file view exactly. The full theme object is shipped only the first time

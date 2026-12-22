@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 
-import { getStreamingOutputAppend, lastOutputLines, renderTerminalOutput } from './toolOutput';
+import { lastOutputLines, renderTerminalOutput } from './toolOutput';
 
 const E = '\x1b';
 
@@ -37,12 +37,6 @@ test.each([
   ['a\nb\nc', 2, 'b\nc'],
   ['a\nb', 2, 'a\nb'],
   ['a\nb\n', 2, 'b\n'],
-  ['a\nb', 0, 'a\nb'],
 ])('of %j the last %d lines are %j', (output, count, shown) => {
   expect(lastOutputLines(output, count)).toBe(shown);
-});
-
-test('a live log grows by what is new, or is drawn again', () => {
-  expect(getStreamingOutputAppend('ab', 'abc')).toBe('c');
-  expect(getStreamingOutputAppend('ab', 'xbc')).toBe(undefined);
 });

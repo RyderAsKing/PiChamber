@@ -50,7 +50,6 @@ for (const [module, ...names] of [
   ['./composer/ui/ComposerPluginToggles', 'ComposerPluginToggles'],
   ['./PendingChangesBar', 'PendingChangesBar'],
   ['./composer/ui/ComposerVoiceVisualizer', 'ComposerVoiceVisualizer'],
-  ['./message/LazyToolOutputDialog', 'LazyToolOutputDialog'],
 ] as string[][]) mock.module(module!, () => Object.fromEntries(names.map((name) => [name, () => null])));
 mock.module('@/contexts/useThemeSystem', () => ({ useThemeSystem: () => ({ currentTheme: null }), useOptionalThemeSystem: () => null }));
 mock.module('@/hooks/useRuntimeAPIs', () => ({ useRuntimeAPIs: () => ({ git }) }));

@@ -1,13 +1,10 @@
 import React from 'react';
 import type { GitAPI } from '@/lib/api/types';
-import type { ToolPart } from '@/lib/chat/types';
 import type { ChatMessageEntry } from '@/components/chat/lib/turns/types';
-import { extractChangedFiles } from '@/components/chat/changedFiles';
-import { projectTurnRecords } from '@/components/chat/lib/turns/projectTurnRecords';
 import type { DiffData, DiffScope, TurnSnapshotDiff } from './diffTypes';
 import { createTextDiffDataFromPatch } from './diffFormatters';
 import { DEFAULT_CONTEXT_DIFF_LINES } from './diffConstants';
-import { parseRangeDiff } from './diffTurnUtils';
+import { getLastTurnDiffs, parseRangeDiff } from './diffTurnUtils';
 
 const patchesToDiffData = (diffs: TurnSnapshotDiff[]): Map<string, DiffData> => {
   const map = new Map<string, DiffData>();
@@ -38,25 +35,10 @@ export function useBranchAndTurnDiffs({
   const [branchDiffError, setBranchDiffError] = React.useState<string | null>(null);
   const [branchDiffLoading, setBranchDiffLoading] = React.useState(false);
 
-  const lastTurnDiffs = React.useMemo<TurnSnapshotDiff[]>(() => {
-    for (const turn of projectTurnRecords(sessionMessageRecords).turns.reverse()) {
-      const toolParts = turn.activityParts
-        .map((activity) => activity.part)
-        .filter((part): part is ToolPart => part.type === 'tool');
-      const changedFiles = extractChangedFiles(toolParts);
-      if (changedFiles.length > 0) {
-        return changedFiles.map((file) => ({
-          file: file.path,
-          status: 'modified' as const,
-          additions: file.additions,
-          deletions: file.deletions,
-          patch: file.patch,
-        }));
-      }
-    }
-
-    return [];
-  }, [sessionMessageRecords]);
+  const lastTurnDiffs = React.useMemo(
+    () => getLastTurnDiffs(sessionMessageRecords, effectiveDirectory ?? ''),
+    [effectiveDirectory, sessionMessageRecords],
+  );
 
   React.useEffect(() => {
     if (

@@ -960,7 +960,6 @@ export const Header: React.FC<HeaderProps> = ({
         { id: 'files', label: "Files", icon: "file-text" },
         { id: 'terminal', label: "Terminal", icon: "terminal-box" },
         { id: 'context', label: "Context", icon: "file-list-2" },
-        { id: 'diagram', label: "Diagram", icon: 'file' },
       ];
 
       return base;
@@ -976,9 +975,8 @@ export const Header: React.FC<HeaderProps> = ({
 
   useEffect(() => {
     // Project actions may intentionally promote the terminal to the desktop
-    // main view, and diagram clicks open the diagram viewer; every other
-    // legacy main tab now lives in the context panel on desktop.
-    if (!isMobile && activeMainTab !== 'chat' && activeMainTab !== 'terminal' && activeMainTab !== 'diagram') {
+    // main view; every other main tab lives in the context panel there.
+    if (!isMobile && activeMainTab !== 'chat' && activeMainTab !== 'terminal') {
       setActiveMainTab('chat');
     }
   }, [activeMainTab, isMobile, setActiveMainTab]);

@@ -142,7 +142,6 @@ export const useKeyboardShortcuts = () => {
         isCommandPaletteOpen,
         isHelpDialogOpen,
         isSessionSwitcherOpen,
-        isImagePreviewOpen,
         activeMainTab,
         isPromptNavigatorPanelOpen,
       } = useUIStore.getState();
@@ -171,7 +170,7 @@ export const useKeyboardShortcuts = () => {
         return;
       }
 
-      const hasOverlay = isCommandPaletteOpen || isHelpDialogOpen || isSessionSwitcherOpen || isImagePreviewOpen;
+      const hasOverlay = isCommandPaletteOpen || isHelpDialogOpen || isSessionSwitcherOpen;
       const isChatActive = activeMainTab === 'chat';
 
       if (hasOverlay || !isChatActive) {

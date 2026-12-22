@@ -36,7 +36,7 @@ import {
 import { promptVariableChips } from "./promptVariables";
 import { SnippetCardSkeleton } from "@/components/sections/snippets/SnippetCard";
 import { SnippetMarkdownEditor } from "@/components/sections/snippets/SnippetMarkdownEditor";
-import { SimpleMarkdownRenderer } from "@/components/chat/MarkdownRenderer";
+import { MarkdownRenderer } from "@/components/chat/MarkdownRenderer";
 import {
   Dialog,
   DialogContent,
@@ -668,7 +668,7 @@ export const PromptTemplatesPage: React.FC = () => {
               <>
                 {(selected?.content ?? "").trim() ? (
                   <div className="rounded-xl border border-border/60 bg-[var(--surface-elevated)] p-4 @xl:p-6">
-                    <SimpleMarkdownRenderer content={selected?.content ?? ""} stripFrontmatter className="max-w-none" />
+                    <MarkdownRenderer content={selected?.content ?? ""} stripFrontmatter className="max-w-none" />
                   </div>
                 ) : (
                   <p className="typography-micro text-muted-foreground">No content.</p>

@@ -31,7 +31,7 @@ const FallbackBody: React.FC<{ body: string; messageId: string; text?: string }>
         <div className="flex flex-col gap-1.5">
             {hasText && (
                 <MarkdownRenderer
-                    messageId={messageId}
+                    cacheKey={messageId}
                     content={text}
                     className="text-sm text-foreground"
                 />

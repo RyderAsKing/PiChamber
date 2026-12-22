@@ -3,7 +3,7 @@ import * as React from 'react';
 import { toast } from '@/components/ui';
 import type { FileContentRevision, FilesAPI } from '@/lib/api/types';
 import { isFileRevisionConflict } from '@/lib/api/files-errors';
-import { isDrawioFile } from '@/lib/toolHelpers';
+import { isDrawioFile } from '@/lib/fileTypes';
 import { useFilesViewTabsStore } from '@/stores/useFilesViewTabsStore';
 import { buildGuardedWriteOptions, isSameScope, type FileRevisionScope } from './fileRevisionCache';
 import type { FileEditorConflict } from './useFileEditorSave';

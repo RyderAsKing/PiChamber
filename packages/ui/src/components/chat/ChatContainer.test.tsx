@@ -1,4 +1,4 @@
-import { event, id, open, page, pi, said, says, settle, tool, turn, type Fields } from './__tests__/chat-page';
+import { event, id, open, page, pi, said, says, settle, tool, turn, wholePage, type Fields } from './__tests__/chat-page';
 import { beforeEach, describe, expect, test } from 'bun:test';
 import type { FakeMessage } from '@/sync/__tests__/fake-pi';
 import { PiRequestError } from '@/lib/pi/client';
@@ -7,7 +7,7 @@ import { setMobileConnectionUncertain } from '@/apps/mobile/mobileRecoveryStatus
 const patchOf = (path: string, line = 4) => `--- a/${path}\n+++ b/${path}\n@@ -${line} +${line} @@\n-old\n+new`;
 const activity = () => page.select('[data-turn-activity-toggle=true]')[0]!;
 /** The rows under a turn's line, once it is open. */
-const rows = () => page.select('[data-turn-activity-panel=true]').map((panel) => panel.textContent).join('');
+const rows = () => page.select('[data-turn-activity-rail=true]').map((panel) => panel.textContent).join('');
 
 describe('a finished turn', () => {
   test('says how long it took and what its tools did, and opens to show them', async () => {
@@ -57,23 +57,15 @@ describe('a finished turn', () => {
 });
 
 const json = '{"issues":[{"identifier":"OPE-1","name":"Example"}]}';
-const changed = (path: string, line?: number) => ({ filePath: `/repo/${path}`, relativePath: path, patch: patchOf(path, line), additions: 1, deletions: 1, type: 'update' });
-const subtask = 'All good\n<task_metadata>{"sessionID":"child-1","calls":[{"id":"t1","tool":"read","title":"a.ts"}]}</task_metadata>';
-const todos = JSON.stringify([
-  { id: '1', content: 'Ship it', status: 'pending' }, { id: '2', content: { TODO: 'x' }, status: 'pending' }, { id: '3', content: 'Bad', status: {} },
-]);
 
 test.each<[string, string, Fields, closed: string, open: string | null]>([
   ['a command: its output as a terminal leaves it', 'bash', { input: { command: 'ls' }, output: '\x1b[32mGet 10%\r\x1b[2KGet 90%\x1b[0m' }, 'Shell commandls1.0s', 'lsGet 90%'],
   ['a failed command', 'bash', { input: { command: 'ls' }, output: 'x', state: 'error', error: 'exit 1' }, 'Shell commandls1.0s', 'lsxError:exit 1'],
   ['a read opens the file instead', 'read', { input: { path: '/repo/src/a.ts' }, output: 'text' }, 'Read filesrc/a.ts1.0s', null],
   ['an ordinary read of a skill file', 'read', { input: { path: '/repo/SKILL.md' } }, 'Read fileSKILL.md1.0s', null],
-  ['a search', 'grep', { input: { pattern: 'foo' }, output: 'a.ts:1: foo' }, 'Search files1.0s', 'Pattern: fooa.ts:1: foo'],
-  ['a new file', 'write', { input: { path: '/repo/n.ts', content: 'one\ntwo' }, output: 'ok' }, 'Write filen.ts+21.0s', '--- /dev/null\n+++ b/repo/n.ts\n@@ -0,0 +1,2 @@\n+one\n+two'],
+  ['a search', 'grep', { input: { pattern: 'foo' }, output: 'a.ts:1: foo' }, 'Search filesfoo1.0s', 'Pattern: fooa.ts:1: foo'],
+  ['a new file', 'write', { input: { path: '/repo/n.ts', content: 'one\ntwo' }, output: 'ok' }, 'Write filen.ts+21.0s', 'n.ts--- /dev/null\n+++ b/repo/n.ts\n@@ -0,0 +1,2 @@\n+one\n+two'],
   ['an edit', 'edit', { input: { path: '/repo/src/a.ts' }, metadata: { patch: patchOf('src/a.ts') } }, 'Edit filesrc/a.ts+1/-11.0s', `src/a.ts${patchOf('src/a.ts')}`],
-  ['a patch of two files', 'apply_patch', { metadata: { files: [changed('src/a.ts'), changed('src/b.ts')] } }, 'Apply patcha.ts+1/-1b.ts+1/-11.0s', `src/a.ts${patchOf('src/a.ts')}src/b.ts${patchOf('src/b.ts')}`],
-  ['a to-do list, without entries that are not text', 'todowrite', { output: todos }, 'Update todo list1.0s', 'Total: 1Pending: 1PendingShip it'],
-  ['a sub-agent', 'task', { input: { description: 'Look around', subagent_type: 'scout' }, output: subtask }, 'Agent taskLook around1.0sRead filea.tsOpen Scout subtaskOutput', ''],
   ['another tool: its JSON as a summary', 'linear_list_issues', { input: { limit: 1 }, output: json }, 'Linear list issues1.0s', 'Limit: 1Issues (1)OPE-1 · Example'],
   ['another tool that failed', 'my_tool', { state: 'error', error: 'It broke' }, 'My tool1.0s', 'Error:It broke'],
   ['lines an extension draws', 'crew', { render: { call: ['\x1b[1mTask\x1b[0m'], result: ['short'], resultExpanded: ['long', 'form'] } }, 'Crew1.0s', 'Tasklongform'],
@@ -82,7 +74,7 @@ test.each<[string, string, Fields, closed: string, open: string | null]>([
   await open(turn([tool(name, fields), says('Done')]));
   await page.click(activity());
   expect(rows()).toBe(closed);
-  const [row] = page.select('[data-turn-activity-panel=true] [role=button]');
+  const [row] = page.select('[data-turn-activity-rail=true] [role=button]');
   expect(row === undefined).toBe(opened === null);
   if (!row) return;
   await page.click(row);
@@ -96,7 +88,7 @@ test.each<[string, string, Fields, closed: string, open: string | null]>([
 test('JSON can be read as a summary, a tree, or the text itself', async () => {
   await open(turn([tool('lookup', { output: json }), says('Done')]));
   await page.click(activity());
-  await page.click(page.select('[data-turn-activity-panel=true] [role=button]')[0]!);
+  await page.click(page.select('[data-turn-activity-rail=true] [role=button]')[0]!);
   await settle(20);
   await page.click('Show formatted JSON');
   expect(rows()).toContain('[{2 items}]');
@@ -178,6 +170,15 @@ describe('your own message', () => {
     expect(said()[0]).toBe('Look at &lt;b&gt;this&lt;/b&gt;');
     await page.click('View 1 attachment');
     expect(page.text()).toContain('notes.zip');
+  });
+
+  test('shows an image large when it is pressed, one at a time', async () => {
+    const image = (name: string) => ({ type: 'file', filename: name, mime: 'image/png', url: `data:image/png;name=${name},` });
+    await own(image('one.png'), image('two.png'));
+    await page.click('View 2 attachments');
+    await page.click(wholePage.find('Preview two.png'));
+    await settle(50);
+    expect(wholePage.select('[role=dialog] img').map((element) => element.getAttribute('alt'))).toEqual(['two.png']);
   });
 
   test('can be only a file', async () => {

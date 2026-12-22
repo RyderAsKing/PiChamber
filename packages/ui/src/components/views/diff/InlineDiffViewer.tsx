@@ -1,6 +1,6 @@
 import React from 'react';
 
-import { getLanguageFromExtension, isImageFile } from '@/lib/toolHelpers';
+import { getLanguageFromExtension, isImageFile } from '@/lib/fileTypes';
 import { PierreDiffViewer } from '../PierreDiffViewer';
 import type { DiffData } from './diffTypes';
 

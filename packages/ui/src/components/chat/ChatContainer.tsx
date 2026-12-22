@@ -61,6 +61,7 @@ import {
 } from './chatContainerNavigation';
 import { DraftWelcome } from './DraftWelcome';
 import { DraftWallpaper, SessionWallpaper } from './DraftWallpaper';
+import { ChatPreviewProvider } from './ChatPreviewProvider';
 import { ChatViewport } from './ChatViewport';
 import { sandboxReasonText } from '@/lib/pi/sandboxText';
 import { SessionReadOnlyNote } from './SessionReadOnlyNote';
@@ -73,8 +74,13 @@ type ChatContainerProps = {
 
 const LOADING_INDICATOR_DELAY: React.CSSProperties = { animationDelay: '400ms', animationFillMode: 'both' };
 
-export const ChatContainer: React.FC<ChatContainerProps> = ({ active = true, autoOpenDraft = true }) => {
-    
+export const ChatContainer: React.FC<ChatContainerProps> = (props) => (
+    <ChatPreviewProvider>
+        <ChatPane {...props} />
+    </ChatPreviewProvider>
+);
+
+const ChatPane: React.FC<ChatContainerProps> = ({ active = true, autoOpenDraft = true }) => {
     // Session UI state
     const currentSessionId = useSessionUIStore((s) => s.currentSessionId);
     const currentSessionDirectory = useSessionUIStore((s) => s.currentSessionDirectory);
@@ -115,7 +121,6 @@ export const ChatContainer: React.FC<ChatContainerProps> = ({ active = true, aut
     const reducerStreamingMessageId = useSessionStreamingMessageId(currentSessionId ?? '');
     const transportVerified = connection === 'ready' && !transportUncertain;
     const streamingMessageId = transportVerified ? reducerStreamingMessageId : null;
-    const activeStreamingPhase = streamingMessageId ? 'streaming' : null;
     const sessionMessageCount = useSessionMessageCount(currentSessionId ?? '', effectiveSessionDirectory);
     const hasRenderableSessionSnapshot = useSessionRenderable(currentSessionId ?? '', effectiveSessionDirectory);
     // Messages from sync system
@@ -178,6 +183,9 @@ export const ChatContainer: React.FC<ChatContainerProps> = ({ active = true, aut
     const sessionHasLiveBash = useSessionHasLiveBashExecution(currentSessionId ?? '');
     const autoFollowActive = sessionIsWorking || sessionHasLiveBash;
     const awaitingPromptEcho = useSessionAwaitingPromptEcho(currentSessionId ?? '');
+    const activity = React.useMemo(() => ({
+        isWorking: sessionIsWorking, isAwaitingRecovery: sessionAwaitingRecovery, awaitingPromptEcho, streamingMessageId,
+    }), [awaitingPromptEcho, sessionAwaitingRecovery, sessionIsWorking, streamingMessageId]);
     const activeRetryStatus = React.useMemo(() => {
         if (!currentSessionId || sessionStatusForCurrent.type !== 'retry') {
             return null;
@@ -281,9 +289,6 @@ export const ChatContainer: React.FC<ChatContainerProps> = ({ active = true, aut
         isPinned,
         showScrollButton,
     });
-    const resumeToLatestInstant = React.useCallback(() => {
-        goToBottom('instant');
-    }, [goToBottom]);
     // Scrolling up loads older messages by itself (MessageList); the prompt
     // rail and the timeline dialog ask for them here.
     const olderHistory = useLoadOlderHistory(currentSessionId);
@@ -626,11 +631,7 @@ export const ChatContainer: React.FC<ChatContainerProps> = ({ active = true, aut
                 scrollRef={scrollRef}
                 messageListRef={messageListRef}
                 renderedMessages={timelineController.renderedMessages}
-                sessionIsWorking={sessionIsWorking}
-                sessionAwaitingRecovery={sessionAwaitingRecovery}
-                awaitingPromptEcho={awaitingPromptEcho}
-                streamingMessageId={streamingMessageId}
-                activeStreamingPhase={activeStreamingPhase}
+                activity={activity}
                 retryOverlay={retryOverlay}
                 compactionOverlay={compactionOverlay}
                 handleMessageContentChange={handleMessageContentChange}

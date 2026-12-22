@@ -3,7 +3,7 @@ import type { Extension } from '@codemirror/state';
 import type { EditorView } from '@codemirror/view';
 import { File as PierreFile } from '@pierre/diffs/react';
 
-import { SimpleMarkdownRenderer } from '@/components/chat/MarkdownRenderer';
+import { MarkdownRenderer } from '@/components/chat/MarkdownRenderer';
 import { DiagramEditor } from '@/components/diagram/DiagramEditor';
 import { Icon } from '@/components/icon/Icon';
 import { Button } from '@/components/ui/button';
@@ -14,7 +14,7 @@ import { ScrollableOverlay } from '@/components/ui/ScrollableOverlay';
 import { PIERRE_STICKY_SCROLLBAR_HIDE_CSS } from '@/components/views/pierreScrollSync';
 import { StickyHorizontalScrollbar } from '@/components/views/StickyHorizontalScrollbar';
 import { cn } from '@/lib/utils';
-import { getLanguageFromExtension, isDrawioFile } from '@/lib/toolHelpers';
+import { getLanguageFromExtension, isDrawioFile } from '@/lib/fileTypes';
 import {
   isHtmlFile,
   isJsonFile,
@@ -252,11 +252,10 @@ export const FileViewerContent: React.FC<FileViewerContentProps> = ({
               </div>
             }
           >
-            <SimpleMarkdownRenderer
+            <MarkdownRenderer
               content={fileContent}
               className="typography-markdown-body"
               stripFrontmatter
-              enableFileReferences={false}
             />
           </ErrorBoundary>
         </div>

@@ -1,58 +1,37 @@
-interface TurnActivityDisclosureInput {
-    isExpanded: boolean;
-    userToggled: boolean;
-    wasAutoCollapsed: boolean;
+import React from 'react';
+import { useContentChange } from '../contentChangeContext';
+
+/**
+ * Whether a turn's activity is open. While the turn works it opens by itself,
+ * closes when the answer starts, and opens again when that text turns out to
+ * lead to more work, unless the person chose otherwise. Once settled only
+ * they change it.
+ */
+export const useTurnActivityDisclosure = ({ hasActivity, isWorking, hasAnswer }: {
     hasActivity: boolean;
-    showWorkingStatus: boolean;
-    hasFinalText: boolean;
-    previousHadFinalText: boolean;
-    hasNewActivity: boolean;
-}
+    isWorking: boolean;
+    hasAnswer: boolean;
+}): { isExpanded: boolean; toggle: () => void } => {
+    const contentChanged = useContentChange();
+    const [isExpanded, setIsExpanded] = React.useState(isWorking && hasActivity && !hasAnswer);
+    const chosenRef = React.useRef(false);
+    const hadAnswerRef = React.useRef(hasAnswer);
 
-interface TurnActivityDisclosureResult {
-    isExpanded: boolean;
-    wasAutoCollapsed: boolean;
-    resetUserToggle: boolean;
-}
+    // A layout effect, so the answer's first words close the activity without
+    // a frame in between.
+    React.useLayoutEffect(() => {
+        const answerStarted = hasAnswer && !hadAnswerRef.current;
+        hadAnswerRef.current = hasAnswer;
+        if (!hasActivity || !isWorking) return;
+        if (answerStarted) chosenRef.current = false;
+        if (!chosenRef.current) setIsExpanded(!hasAnswer);
+    }, [hasActivity, hasAnswer, isWorking]);
 
-export const resolveTurnActivityDisclosure = ({
-    isExpanded,
-    userToggled,
-    wasAutoCollapsed,
-    hasActivity,
-    showWorkingStatus,
-    hasFinalText,
-    previousHadFinalText,
-    hasNewActivity,
-}: TurnActivityDisclosureInput): TurnActivityDisclosureResult => {
-    if (!hasActivity) {
-        return { isExpanded, wasAutoCollapsed, resetUserToggle: false };
-    }
+    const toggle = React.useCallback(() => {
+        chosenRef.current = true;
+        setIsExpanded((current) => !current);
+        contentChanged('structural');
+    }, [contentChanged]);
 
-    const finalOutputStarted = showWorkingStatus && hasFinalText && !previousHadFinalText;
-    if (finalOutputStarted) {
-        return {
-            isExpanded: false,
-            wasAutoCollapsed: true,
-            resetUserToggle: userToggled,
-        };
-    }
-
-    if (userToggled) {
-        return { isExpanded, wasAutoCollapsed, resetUserToggle: false };
-    }
-
-    if (hasNewActivity && wasAutoCollapsed) {
-        return { isExpanded: true, wasAutoCollapsed: false, resetUserToggle: false };
-    }
-
-    if (showWorkingStatus && !hasFinalText && !isExpanded) {
-        return { isExpanded: true, wasAutoCollapsed, resetUserToggle: false };
-    }
-
-    if (showWorkingStatus && hasFinalText && isExpanded) {
-        return { isExpanded: false, wasAutoCollapsed: true, resetUserToggle: false };
-    }
-
-    return { isExpanded, wasAutoCollapsed, resetUserToggle: false };
+    return { isExpanded, toggle };
 };

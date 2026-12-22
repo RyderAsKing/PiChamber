@@ -1,14 +1,14 @@
-import React, { memo, useState, useRef, useMemo, useCallback } from 'react';
+import React, { memo, useState, useRef, useCallback } from 'react';
 import { Popover } from '@base-ui/react/popover';
 import { AttachmentPreviewTooltipContent, attachmentPreviewTooltipContentClassName } from '../AttachmentPreviewTooltip';
+import { useOpenChatPreview } from '../chatPreviewContext';
 import { Icon } from '@/components/icon/Icon';
 import { FileTypeIcon } from '@/components/icons/FileTypeIcon';
 import { Tooltip, TooltipTrigger, TooltipContent } from '@/components/ui/tooltip';
 import { changedFilesPopoverClassName, changedFilesPopoverStyle } from '../changedFilesPopover';
+import { formatFileSize } from '@/lib/formatFileSize';
 import { cn } from '@/lib/utils';
-import { isDrawioFile } from '@/lib/toolHelpers';
-import { useUIStore } from '@/stores/useUIStore';
-import type { ToolPopupContent } from './types';
+import { getFileExtension } from '@/lib/fileTypes';
 
 export interface MessageFilePart {
   [key: string]: unknown;
@@ -18,20 +18,7 @@ export interface MessageFilePart {
   url?: string;
   filename?: string;
   size?: number;
-  source?: Record<string, unknown>;
 }
-
-const formatFileSize = (bytes?: number): string => {
-  if (!bytes || !Number.isFinite(bytes) || bytes <= 0) return '';
-  if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
-};
-
-const getFileExtension = (filename: string): string => {
-  const parts = filename.split('.');
-  return parts.length > 1 ? parts[parts.length - 1].toLowerCase() : '';
-};
 
 const extractFilename = (path?: string): string => {
   if (!path) return 'Unnamed file';
@@ -45,25 +32,14 @@ const resolveDisplayName = (file: MessageFilePart): string =>
 
 interface UserMessageAttachmentsProps {
   files: MessageFilePart[];
-  onShowPopup?: (content: ToolPopupContent) => void;
-  className?: string;
 }
 
-export const UserMessageAttachments = memo(({
-  files,
-  onShowPopup,
-  className,
-}: UserMessageAttachmentsProps) => {
+export const UserMessageAttachments = memo(({ files }: UserMessageAttachmentsProps) => {
   const [isOpen, setIsOpen] = useState(false);
   const [portalContainer, setPortalContainer] = useState<HTMLElement | null>(null);
   const triggerRef = useRef<HTMLButtonElement | null>(null);
 
-  const fileItems = useMemo(
-    () => files.filter((f) => f.type === 'file' && (f.filename || f.mime || f.url)),
-    [files],
-  );
-
-  const count = fileItems.length;
+  const count = files.length;
 
   const syncPortalContainer = useCallback(() => {
     const container = triggerRef.current?.closest(
@@ -72,14 +48,9 @@ export const UserMessageAttachments = memo(({
     setPortalContainer(container || null);
   }, []);
 
-  const handleNavigateToDiagram = useCallback((path: string) => {
-    useUIStore.getState().navigateToDiagram(path);
-    setIsOpen(false);
-  }, []);
-
   if (count === 0) return null;
 
-  const firstFile = fileItems[0];
+  const firstFile = files[0];
   const firstFileName = resolveDisplayName(firstFile);
   const firstFileSize = formatFileSize(firstFile.size);
   const triggerLabel = count === 1
@@ -95,11 +66,7 @@ export const UserMessageAttachments = memo(({
               <button
                 ref={triggerRef}
                 type="button"
-                className={cn(
-                  'inline-flex items-center gap-1.5 rounded-md px-1.5 py-1 text-xs font-medium',
-                  'text-subtle-foreground hover:text-foreground transition-colors cursor-pointer select-none',
-                  className,
-                )}
+                className="inline-flex cursor-pointer select-none items-center gap-1.5 rounded-md px-1.5 py-1 text-xs font-medium text-subtle-foreground transition-colors hover:text-foreground"
                 aria-label={`View ${count} attachment${count !== 1 ? 's' : ''}`}
                 onPointerDownCapture={syncPortalContainer}
                 onFocusCapture={syncPortalContainer}
@@ -137,16 +104,9 @@ export const UserMessageAttachments = memo(({
             </div>
 
             <div className="space-y-3 divide-y divide-border/20">
-              {fileItems.map((file, index) => {
+              {files.map((file, index) => {
                 const listKey = file.url || `${resolveDisplayName(file)}-${index}`;
-                return (
-                  <AttachmentRow
-                    key={listKey}
-                    file={file}
-                    onShowPopup={onShowPopup}
-                    onNavigateToDiagram={handleNavigateToDiagram}
-                  />
-                );
+                return <AttachmentRow key={listKey} file={file} />;
               })}
             </div>
           </Popover.Popup>
@@ -156,53 +116,15 @@ export const UserMessageAttachments = memo(({
   );
 });
 
-const AttachmentRow = memo(function AttachmentRow({
-  file,
-  onShowPopup,
-  onNavigateToDiagram,
-}: {
-  file: MessageFilePart;
-  onShowPopup?: UserMessageAttachmentsProps['onShowPopup'];
-  onNavigateToDiagram: (path: string) => void;
-}) {
+const AttachmentRow = memo(function AttachmentRow({ file }: { file: MessageFilePart }) {
   // The preview image mounts only while the shared tooltip is open, so
   // opening the list never decodes attachment bytes. The tooltip is
   // uncontrolled: previewing one file re-renders nothing in React.
   const fileName = resolveDisplayName(file);
   const ext = getFileExtension(fileName);
   const sizeText = formatFileSize(file.size);
-  const isImage = file.mime?.startsWith('image/');
-  const canPreview = Boolean(isImage && file.url);
-
-  const source = file.source;
-  const sourceType = typeof source?.type === 'string' ? source.type : undefined;
-  const sourcePath = source && typeof (source as Record<string, unknown>).path === 'string'
-    ? (source as Record<string, unknown>).path as string
-    : undefined;
-  const filePath = sourceType === 'file' && sourcePath ? sourcePath : (file.url || '');
-  const isDrawio = filePath && isDrawioFile(filePath);
-
-  const openPreviewDialog = useCallback(() => {
-    if (onShowPopup && file.url) {
-      onShowPopup({
-        open: true,
-        title: fileName,
-        content: '',
-        image: {
-          url: file.url,
-          mimeType: file.mime,
-          filename: fileName,
-          size: file.size,
-        },
-      });
-    }
-  }, [onShowPopup, file.url, file.mime, file.size, fileName]);
-  const handleKeyDown = useCallback((event: React.KeyboardEvent) => {
-    if (event.key === 'Enter' || event.key === ' ') {
-      event.preventDefault();
-      openPreviewDialog();
-    }
-  }, [openPreviewDialog]);
+  const showPreview = useOpenChatPreview();
+  const previewUrl = file.mime?.startsWith('image/') ? file.url : undefined;
 
   const rowBody = (
     <div className="flex items-start gap-2.5">
@@ -219,33 +141,12 @@ const AttachmentRow = memo(function AttachmentRow({
           {[ext.toUpperCase() || 'FILE', file.mime, sizeText].filter(Boolean).join(' · ')}
         </p>
       </div>
-
-      {isDrawio ? (
-        <button
-          type="button"
-          onClick={(event) => {
-            event.stopPropagation();
-            onNavigateToDiagram(filePath);
-          }}
-          className="shrink-0 p-1 text-muted-foreground hover:text-foreground rounded hover:bg-muted/40 transition-colors"
-          title="Open in diagram view"
-          aria-label="Open in diagram view"
-        >
-          <Icon name="external-link" className="h-4 w-4" />
-        </button>
-      ) : null}
     </div>
   );
 
-  if (!canPreview || !file.url) {
-    return (
-      <div className="pt-3 first:pt-0 space-y-2">
-        {rowBody}
-      </div>
-    );
-  }
+  if (!previewUrl) return <div className="pt-3 first:pt-0">{rowBody}</div>;
 
-  const previewUrl = file.url;
+  const openPreview = () => showPreview?.({ images: [{ url: previewUrl, filename: fileName }], index: 0 });
   return (
     <Tooltip>
       <TooltipTrigger asChild>
@@ -253,9 +154,13 @@ const AttachmentRow = memo(function AttachmentRow({
           role="button"
           tabIndex={0}
           aria-label={`Preview ${fileName}`}
-          onClick={openPreviewDialog}
-          onKeyDown={handleKeyDown}
-          className="pt-3 first:pt-0 space-y-2 cursor-pointer rounded-lg"
+          onClick={openPreview}
+          onKeyDown={(event) => {
+            if (event.key !== 'Enter' && event.key !== ' ') return;
+            event.preventDefault();
+            openPreview();
+          }}
+          className="cursor-pointer rounded-lg pt-3 first:pt-0"
         >
           {rowBody}
         </div>

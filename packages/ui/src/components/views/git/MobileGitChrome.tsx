@@ -9,7 +9,7 @@ import { FileTypeIcon } from '@/components/icons/FileTypeIcon';
 import { getGitRailPresentation } from '@/lib/surfaces/registry';
 import type { GitStatus } from '@/lib/api/types';
 import type { GitRemote } from '@/lib/api/types';
-import { getLanguageFromExtension, isImageFile } from '@/lib/toolHelpers';
+import { getLanguageFromExtension, isImageFile } from '@/lib/fileTypes';
 import { DiffView } from '@/lib/lazyViews';
 
 import { ChangesPanel, type ChangesGroupConfig } from './ChangesPanel';

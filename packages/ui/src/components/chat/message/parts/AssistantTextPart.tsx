@@ -1,50 +1,29 @@
 import React from 'react';
 import type { Part, TextPart } from '@/lib/chat/types';
 import { MarkdownRenderer } from '../../MarkdownRenderer';
-import type { StreamPhase, ToolPopupContent } from '../types';
-import type { ContentChangeReason } from '@/hooks/useChatAutoFollow';
-import { useStreamingTextThrottle } from '../../hooks/useStreamingTextThrottle';
 import { streamPerfCount, streamPerfObserve } from '@/stores/utils/streamDebug';
 import { cn } from '@/lib/utils';
 
 interface AssistantTextPartProps {
     part: Part;
-    sessionId?: string;
     messageId: string;
-    streamPhase: StreamPhase;
-    onContentChange?: (reason?: ContentChangeReason, messageId?: string) => void;
-    onShowPopup?: (content: ToolPopupContent) => void;
+    isStreaming: boolean;
     withinActivityRail?: boolean;
 }
 
 const AssistantTextPart: React.FC<AssistantTextPartProps> = ({
     part,
     messageId,
-    streamPhase,
-    onShowPopup,
+    isStreaming,
     withinActivityRail = false,
 }) => {
-    // Use part directly from props — parent provides the latest version from the store.
-    // No store subscription here to avoid re-render cascade from unrelated delta events.
-    const textContent = (part as TextPart).text ?? '';
-    const isStreaming = streamPhase === 'streaming' || streamPhase === 'cooldown';
+    const text = (part as TextPart).text ?? '';
 
     streamPerfCount('ui.assistant_text_part.render');
-    if (isStreaming) {
-        streamPerfCount('ui.assistant_text_part.render.streaming');
-    }
+    if (isStreaming) streamPerfCount('ui.assistant_text_part.render.streaming');
+    streamPerfObserve('ui.assistant_text_part.display_len', text.length);
 
-    const throttledTextContent = useStreamingTextThrottle({
-        text: textContent,
-        isStreaming,
-        identityKey: `${messageId}:${part.id}`,
-    });
-
-    const displayTextContent = isStreaming ? throttledTextContent : textContent;
-
-    streamPerfObserve('ui.assistant_text_part.display_len', displayTextContent.length);
-
-    if (displayTextContent.trim().length === 0) return null;
+    if (!text.trim()) return null;
 
     return (
         <div
@@ -58,14 +37,10 @@ const AssistantTextPart: React.FC<AssistantTextPartProps> = ({
             data-chat-assistant-text="true"
         >
             <MarkdownRenderer
-                content={displayTextContent}
-                part={part}
-                messageId={messageId}
-                isAnimated={false}
+                content={text}
+                cacheKey={part.id ?? messageId}
                 isStreaming={isStreaming}
                 variant={part.type === 'reasoning' ? 'reasoning' : 'assistant'}
-                enableFileReferences={false}
-                onShowPopup={onShowPopup}
             />
         </div>
     );

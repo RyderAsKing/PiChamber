@@ -58,7 +58,7 @@
   - `MobileWorkspaceDrawer` tab strip
   - `ComposerFooter` mobile actions
   - `TerminalView` quick-keys bar
-  - `MessageBody` code `pre` / font-mono blocks
+  - Code `pre` / font-mono blocks in messages
   - `FileAttachment` scroll container
   - `SidebarHeader` mobile tabs
   - `Header` main tab strip

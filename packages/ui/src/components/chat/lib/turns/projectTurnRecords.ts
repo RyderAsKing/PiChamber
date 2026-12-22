@@ -1,4 +1,3 @@
-import { isHiddenUserMessage } from '../../message/hiddenUserMessage';
 import { EXTENSION_NOTICE_CUSTOM_TYPE } from './applyExtensionNoticeOverlay';
 import { projectTurnActivity } from './projectTurnActivity';
 import type { ChatMessageEntry, TurnProjectionResult, TurnRecord } from './types';
@@ -117,7 +116,7 @@ export const projectTurnRecords = (
     messages.forEach((message) => {
         if (message.info.role !== 'user') return;
         const last = opened.at(-1);
-        const continues = last && isHiddenUserMessage(message);
+        const continues = last && message.parts.length === 0;
         const turn = continues ? last : { userMessage: message, assistantMessages: [] };
         if (!continues) opened.push(turn);
         turnByUserMessageId.set(message.info.id, turn);
@@ -160,7 +159,6 @@ export const projectTurnRecords = (
         turns,
         turnById: new Map(turns.map((turn) => [turn.turnId, turn])),
         messageToTurnId,
-        lastTurnId: turns.at(-1)?.turnId ?? null,
         // A reply whose user message is not loaded has no place to show, so it
         // is left out here as well.
         ungroupedMessageIds: new Set(messages.flatMap(({ info }) => (

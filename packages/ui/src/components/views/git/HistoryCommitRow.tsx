@@ -11,7 +11,7 @@ import { Icon } from "@/components/icon/Icon";
 import { cn } from '@/lib/utils';
 import type { GitLogEntry, CommitFileEntry, CommitFileDiffResponse } from '@/lib/api/types';
 import { PierreDiffViewer } from '@/components/views/PierreDiffViewer';
-import { getLanguageFromExtension } from '@/lib/toolHelpers';
+import { getLanguageFromExtension } from '@/lib/fileTypes';
 import type { LanedCommit } from './gitGraph';
 import { GitGraphSegment } from './GitGraphSegment';
 import { useRuntimeAPIs } from '@/hooks/useRuntimeAPIs';

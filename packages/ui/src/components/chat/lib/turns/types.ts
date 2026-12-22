@@ -51,19 +51,22 @@ export interface TurnProjectionResult {
     turns: TurnRecord[];
     turnById: Map<string, TurnRecord>;
     messageToTurnId: Map<string, string>;
-    lastTurnId: string | null;
     ungroupedMessageIds: Set<string>;
 }
 
-/** What an assistant message row needs to know about its turn. */
-export interface TurnGroupingContext {
-    isLastAssistantInTurn: boolean;
-    /** This message's own activity parts. */
-    activityParts: TurnActivityRecord[];
-    /** Mid-turn response part ids that Show all agent responses also renders
-     *  in the response body, muted; they stay in the activity rail too. */
-    revealedPartIds?: ReadonlySet<string>;
-    userMessageVariant?: string;
-    /** True only while this assistant is in the live `streamingMessages` set. Catalog busy is not enough. */
+/** What the open session is doing. Only its last turn can be part of it. */
+export interface SessionActivity {
     isWorking: boolean;
+    /** Last seen working, while the connection cannot confirm that it still is. */
+    isAwaitingRecovery: boolean;
+    /** A prompt was sent and its message has not come back from the server yet. */
+    awaitingPromptEcho: boolean;
+    /** The reply being written, when the connection is verified. */
+    streamingMessageId: string | null;
 }
+
+/** One row of the message list. */
+export type RenderEntry =
+    | { kind: 'extension'; key: string; message: ChatMessageEntry }
+    | { kind: 'history-gate'; key: string; turns: TurnRecord[] }
+    | { kind: 'turn'; key: string; turn: TurnRecord };

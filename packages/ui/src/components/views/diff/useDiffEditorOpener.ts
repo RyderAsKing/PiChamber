@@ -2,11 +2,12 @@ import React from 'react';
 import type { FilesAPI, GitAPI } from '@/lib/api/types';
 import { getRuntimeKey } from '@/lib/runtime-switch';
 import { toast } from '@/components/ui';
-import { isImageFile } from '@/lib/toolHelpers';
+import { isImageFile } from '@/lib/fileTypes';
 import { getContextFileOpenFailureMessage, validateContextFileOpen } from '@/lib/contextFileOpenGuard';
 import { getFirstChangedModifiedLineFromPatch } from '../diffPatchUtils';
 import type { DiffData } from './diffTypes';
-import { getFirstChangedModifiedLine, toAbsolutePath } from './diffTurnUtils';
+import { toAbsoluteFilePath } from '@/lib/path-utils';
+import { getFirstChangedModifiedLine } from './diffTurnUtils';
 
 export function useDiffEditorOpener({
   effectiveDirectory,
@@ -82,7 +83,7 @@ export function useDiffEditorOpener({
             ? 1
             : getFirstChangedModifiedLine(diffForNavigation.original, diffForNavigation.modified));
 
-        const absolutePath = toAbsolutePath(effectiveDirectory, filePath);
+        const absolutePath = toAbsoluteFilePath(effectiveDirectory, filePath);
         const openValidation = await validateContextFileOpen(files, absolutePath, {
           directory: effectiveDirectory,
         });

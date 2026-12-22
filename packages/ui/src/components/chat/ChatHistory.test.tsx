@@ -1,4 +1,4 @@
-import { event, id, open, page, pi, said, says, settle, toasts, turn, wholePage } from './__tests__/chat-page';
+import { event, id, open, page, pi, said, says, settle, toasts, tool, turn, wholePage } from './__tests__/chat-page';
 import { afterEach, describe, expect, test } from 'bun:test';
 import { useSessionUIStore } from '@/sync/session-ui-store';
 import { useUIStore } from '@/stores/useUIStore';
@@ -11,6 +11,18 @@ const turns = (count: number, from = 1) => Array.from({ length: count }, (_, ind
 const asked = () => said().filter((line) => line.startsWith('ask '));
 
 describe('under a message', () => {
+  test('Copy takes the words of the whole answer, blank lines and all, and not its work', async () => {
+    let copied = '';
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: async (text: string) => { copied = text; } } });
+    await open(turn([says('Looking'), tool('read'), says('First.\n\nSecond.')], {}, 'Why?\n\nReally?'));
+    const [own, answer] = page.all('Copy message text');
+    await page.click(answer!);
+    await settle(50);
+    expect(copied).toBe('First.\n\nSecond.');
+    await page.click(own!);
+    expect(copied).toBe('Why?\n\nReally?');
+  });
+
   test('Fork makes a new session beside this one, and says so once it exists', async () => {
     await open(turns(2));
     const answer = pi.hold('forkSession');

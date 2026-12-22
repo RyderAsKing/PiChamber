@@ -1,6 +1,7 @@
 import React from 'react';
 import type { Message } from '@/lib/chat/types';
 import type { PiReducerMessagePart } from '@/lib/pi/event-reducer';
+import { describeTool, normalizeToolName } from '@/lib/chat/tools';
 import { getProviderModelDisplayName } from '@/lib/modelDisplay';
 import { useConfigStore } from '@/stores/useConfigStore';
 import { useSessionUIStore } from '@/sync/session-ui-store';
@@ -29,51 +30,6 @@ interface ActiveAssistantContext {
 }
 
 const EMPTY_PI_PARTS = new Map<string, PiReducerMessagePart>();
-const TOOL_STATUS_PHRASES: Record<string, string> = {
-    read: 'reading files',
-    view: 'reading files',
-    file_read: 'reading files',
-    cat: 'reading files',
-    write: 'editing files',
-    create: 'editing files',
-    file_write: 'editing files',
-    edit: 'editing files',
-    multiedit: 'editing files',
-    apply_patch: 'editing files',
-    str_replace: 'editing files',
-    str_replace_based_edit_tool: 'editing files',
-    bash: 'executing commands',
-    shell: 'executing commands',
-    cmd: 'executing commands',
-    terminal: 'executing commands',
-    grep: 'searching code',
-    search: 'searching code',
-    find: 'searching files',
-    ripgrep: 'searching code',
-    glob: 'searching files',
-    list: 'listing files',
-    ls: 'listing files',
-    dir: 'listing files',
-    list_files: 'listing files',
-    task: 'delegating work',
-    subagent: 'delegating work',
-    webfetch: 'fetching a URL',
-    fetch: 'fetching a URL',
-    websearch: 'searching the web',
-    web_search: 'searching the web',
-    search_web: 'searching the web',
-    codesearch: 'searching code',
-    todowrite: 'updating tasks',
-    todoread: 'reviewing tasks',
-    skill: 'loading a skill',
-    question: 'waiting for input',
-    lsp: 'inspecting code',
-    structuredoutput: 'formatting the response',
-    structured_output: 'formatting the response',
-    pichamber: 'working in PiChamber',
-    plan_enter: 'switching to planning',
-    plan_exit: 'switching to building',
-};
 const WORKING_PHRASES = [
     'working',
     'processing',
@@ -99,18 +55,6 @@ type ParsedStatusResult = {
 const sameStatus = (a: ParsedStatusResult, b: ParsedStatusResult): boolean =>
     a.statusText === b.statusText && a.isGenericStatus === b.isGenericStatus;
 
-const normalizeStatusToolName = (toolName: string): string => {
-    const trimmed = toolName.trim().toLowerCase().replace(/:\d+$/, '');
-    if (!trimmed.includes('.')) return trimmed;
-    const segments = trimmed.split('.').filter(Boolean);
-    return segments[segments.length - 1] ?? trimmed;
-};
-
-const getToolStatusPhrase = (toolName: string): string => {
-    const normalized = normalizeStatusToolName(toolName);
-    return TOOL_STATUS_PHRASES[normalized] ?? `using ${normalized.replaceAll('_', ' ')}`;
-};
-
 const hashString = (value: string): number => {
     let hash = 0;
     for (let index = 0; index < value.length; index += 1) {
@@ -135,7 +79,7 @@ export const getPiAssistantActivityStatus = (
 
         if (part.type === 'tool' && (part.tool?.state === 'running' || part.tool?.state === 'pending')) {
             return {
-                statusText: getToolStatusPhrase(part.tool.name),
+                statusText: describeTool(normalizeToolName(part.tool.name)).doing,
                 isGenericStatus: false,
             };
         }

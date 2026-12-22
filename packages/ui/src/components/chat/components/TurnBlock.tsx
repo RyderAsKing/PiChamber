@@ -1,177 +1,99 @@
 import React from 'react';
 
-import type { ContentChangeReason } from '@/hooks/useChatAutoFollow';
-import {
-  isTurnAssistantWorking,
-  resolveTurnStreamingAssistantId,
-  shouldShowTurnWorkingStatus,
-} from '../lib/turns/assistantWorkingState';
-import type { ChatMessageEntry, TurnGroupingContext, TurnRecord } from '../lib/turns/types';
-import type { StreamPhase } from '../message/types';
-import {
-  isSessionRetryMessage,
-  turnContainsMessageId,
-} from '../lib/messageListHelpers';
-import TurnItem from './TurnItem';
+import { isLastTurnWorking } from '../lib/turns/assistantWorkingState';
+import { partitionTurnNotices } from '../lib/turns/placeTurnNotices';
+import { summarizeTurnActivity } from '../lib/turns/summarizeTurnActivity';
+import type { SessionActivity, TurnRecord } from '../lib/turns/types';
+import { UserMessage } from '../message/UserMessage';
+import TurnActivityRail from './TurnActivityRail';
+import TurnAnswer from './TurnAnswer';
+import TurnPluginArtifacts from './TurnPluginArtifacts';
+import TurnWorkingHeader from './TurnWorkingHeader';
+import { useTurnActivityDisclosure } from './turnActivityDisclosure';
 import { useTurnArtifacts } from './useTurnArtifacts';
-import { MessageRow } from './MessageRow';
 
-export interface TurnBlockProps {
-  turn: TurnRecord;
-  isLastTurn: boolean;
-  nextEntryFirstMessage?: ChatMessageEntry;
-  /** Live session activity keeps a latest turn visible before its first assistant record arrives. */
-  sessionIsWorking: boolean;
-  /**
-   * True while a plain prompt send still waits for the server to echo its
-   * user message. Suppresses the last-turn working fallback so the previous
-   * settled turn does not flash live status before the new turn appears.
-   */
-  awaitingPromptEcho?: boolean;
-  /** The session was last seen working while the transport is unverified. */
-  sessionAwaitingRecovery?: boolean;
-  onMessageContentChange: (reason?: ContentChangeReason) => void;
-  shouldAnimateUserMessage: (message: ChatMessageEntry) => boolean;
-  onUserAnimationConsumed: (messageId: string) => void;
-  activeStreamingMessageId?: string | null;
-  activeStreamingPhase?: StreamPhase | null;
-}
+/** Text that so far counts as work is not the answer: a reply can begin with prose and only then call a tool. */
+const findAnswerMessageId = ({ summary, activityParts }: TurnRecord): string | undefined => (
+    activityParts.some(({ id, kind }) => kind === 'justification' && id === summary.sourcePartId)
+        ? undefined
+        : summary.sourceMessageId
+);
 
-export const TurnBlock = React.memo(
-  ({
-    turn,
-    isLastTurn,
-    nextEntryFirstMessage,
-    sessionIsWorking,
-    sessionAwaitingRecovery = false,
-    awaitingPromptEcho = false,
-    onMessageContentChange,
-    shouldAnimateUserMessage,
-    onUserAnimationConsumed,
-    activeStreamingMessageId,
-    activeStreamingPhase,
-  }: TurnBlockProps) => {
-    const streamingAssistantMessageId = React.useMemo(
-      () =>
-        resolveTurnStreamingAssistantId({
-          activeStreamingMessageId,
-          assistantMessages: turn.assistantMessages,
-        }),
-      [activeStreamingMessageId, turn.assistantMessages],
-    );
-
-    const turnOwnsAuthoritativeStream = turnContainsMessageId(turn, activeStreamingMessageId);
-    // Only the latest turn can be the one an outage interrupted. Its last
-    // assistant keeps completion chrome hidden until authoritative state
-    // returns; settled history keeps its footers.
-    const turnAwaitingRecovery = isLastTurn && sessionAwaitingRecovery;
-
-    // With artifacts, the text between tool calls already sits outside the
-    // rail beside them (TurnPluginArtifacts), so Show all agent responses
-    // adds no second copy to the body.
-    const artifacts = useTurnArtifacts(turn);
-    const revealedPartIds = artifacts.length > 0 ? undefined : turn.revealedPartIds;
-
-    const activityPartsByMessageId = React.useMemo(() => {
-      const byMessageId = new Map<string, TurnRecord['activityParts']>();
-      for (const activity of turn.activityParts) {
-        const messageParts = byMessageId.get(activity.messageId);
-        if (messageParts) messageParts.push(activity);
-        else byMessageId.set(activity.messageId, [activity]);
-      }
-      return byMessageId;
-    }, [turn.activityParts]);
-
-    const { variant } = turn.userMessage.info;
-    const userMessageVariant = typeof variant === 'string' && variant.trim() ? variant : undefined;
-
-    const renderMessage = React.useCallback(
-      (message: ChatMessageEntry) => {
-        const isAssistantMessage = message.info.role === 'assistant';
-        const isLastAssistant = message === turn.assistantMessages.at(-1);
-        const previousMessage = message === turn.assistantMessages[0] ? turn.userMessage : undefined;
-        const nextMessage = isLastAssistant ? nextEntryFirstMessage : undefined;
-
-        const turnGroupingContext = isAssistantMessage
-          ? ({
-              isLastAssistantInTurn: isLastAssistant,
-              isWorking: isTurnAssistantWorking({
-                messageId: message.info.id,
-                activeStreamingMessageId,
-                isRetrying: isSessionRetryMessage(message),
-                isAwaitingRecovery: turnAwaitingRecovery && isLastAssistant,
-              }),
-              activityParts: activityPartsByMessageId.get(message.info.id) ?? [],
-              revealedPartIds,
-              userMessageVariant,
-            } satisfies TurnGroupingContext)
-          : undefined;
-
-        return (
-          <MessageRow
-            key={message.info.id}
-            message={message}
-            previousMessage={previousMessage}
-            nextMessage={nextMessage}
-            turnGroupingContext={turnGroupingContext}
-            isInActiveTurn={
-              Boolean(streamingAssistantMessageId) &&
-              message.info.id === streamingAssistantMessageId
-            }
-            activeStreamingPhase={
-              message.info.id === streamingAssistantMessageId ? activeStreamingPhase : null
-            }
-            animateUserOnMount={shouldAnimateUserMessage(message)}
-            onUserAnimationConsumed={onUserAnimationConsumed}
-            onContentChange={onMessageContentChange}
-          />
-        );
-      },
-      [
-        nextEntryFirstMessage,
-        turn.assistantMessages,
-        onMessageContentChange,
-        turn.userMessage,
-        revealedPartIds,
-        userMessageVariant,
-        streamingAssistantMessageId,
-        activeStreamingMessageId,
-        activeStreamingPhase,
-        activityPartsByMessageId,
-        turnAwaitingRecovery,
-        shouldAnimateUserMessage,
-        onUserAnimationConsumed,
-      ],
-    );
-
-    // Only the authoritative live message keeps a large turn fully mounted.
-    // Catalog busy and incomplete historical timestamps must not make settled
-    // sessions pay the full remount cost on every navigation.
-    const deferEarlierAssistantMessages = !turnContainsMessageId(turn, activeStreamingMessageId);
-    const showWorkingStatus = shouldShowTurnWorkingStatus({
-      isLastTurn,
-      sessionIsWorking,
-      turnIsInActiveStream: turn.isStreaming && turnOwnsAuthoritativeStream,
-      activeStreamingMessageId,
-      isSteering: turn.isSteering,
-      awaitingPromptEcho,
+/** A prompt with everything Pi did and said about it. */
+export const TurnBlock = React.memo(({ turn, session }: {
+    turn: TurnRecord;
+    /** Given to the last turn only. An earlier one is never live. */
+    session?: SessionActivity;
+}) => {
+    const { turnId, activityParts, assistantMessages } = turn;
+    const isWorking = session !== undefined && isLastTurnWorking(turn, session);
+    const isAwaitingRecovery = !isWorking && session?.isAwaitingRecovery === true;
+    const streamingMessageId = isWorking ? session.streamingMessageId : null;
+    const hasActivity = activityParts.length > 0;
+    const answerMessageId = findAnswerMessageId(turn);
+    const { isExpanded, toggle } = useTurnActivityDisclosure({
+        hasActivity,
+        isWorking,
+        hasAnswer: answerMessageId !== undefined,
     });
 
-    return (
-      <TurnItem
-        turn={turn}
-        renderMessage={renderMessage}
-        deferEarlierAssistantMessages={deferEarlierAssistantMessages}
-        showWorkingStatus={showWorkingStatus}
-        isAwaitingRecovery={turnAwaitingRecovery && !showWorkingStatus}
-        activeStreamingMessageId={activeStreamingMessageId}
-        activeStreamingPhase={activeStreamingPhase}
-        onActivityContentChange={onMessageContentChange}
-        artifacts={artifacts}
-        revealedPartIds={revealedPartIds}
-      />
+    // With artifacts, the text between tool calls leaves the rail and sits in
+    // order with them (TurnPluginArtifacts), so Show all agent responses adds
+    // no second copy to the answer.
+    const artifacts = useTurnArtifacts(turn);
+    const hasArtifacts = artifacts.length > 0;
+
+    // Only a settled turn shows the counts; the live one shows its phase.
+    const activitySummary = React.useMemo(
+        () => (isWorking || !hasActivity ? undefined : summarizeTurnActivity(activityParts)),
+        [activityParts, hasActivity, isWorking],
     );
-  },
-);
+    // Live notices render where they arrived: among the open rail's rows or
+    // among the answers.
+    const notices = React.useMemo(() => partitionTurnNotices({
+        notices: turn.notices,
+        activityParts,
+        assistantMessages,
+        railOpen: hasActivity && isExpanded,
+        finalAnswerMessageId: answerMessageId,
+    }), [activityParts, answerMessageId, assistantMessages, hasActivity, isExpanded, turn.notices]);
+
+    return (
+        <section className="relative w-full" id={`turn-${turnId}`} data-turn-id={turnId} data-scroll-spy-id={turnId}>
+            {turn.userMessage.parts.length > 0 ? <UserMessage message={turn.userMessage} /> : null}
+            {assistantMessages.length > 0 || isWorking || isAwaitingRecovery ? (
+                <TurnWorkingHeader
+                    turn={turn}
+                    isWorking={isWorking}
+                    isAwaitingRecovery={isAwaitingRecovery}
+                    isActivityExpanded={isExpanded}
+                    onToggleActivity={toggle}
+                    activitySummary={activitySummary}
+                />
+            ) : null}
+            {hasActivity ? (
+                <TurnActivityRail
+                    turn={turn}
+                    notices={notices.rail}
+                    isExpanded={isExpanded}
+                    isWorking={isWorking}
+                    streamingMessageId={streamingMessageId}
+                    hideText={hasArtifacts}
+                />
+            ) : null}
+            {hasArtifacts ? (
+                <TurnPluginArtifacts turn={turn} artifacts={artifacts} streamingMessageId={streamingMessageId} />
+            ) : null}
+            <TurnAnswer
+                turn={turn}
+                notices={notices.response}
+                revealedPartIds={hasArtifacts ? undefined : turn.revealedPartIds}
+                isLastTurn={session !== undefined}
+                isAwaitingRecovery={session?.isAwaitingRecovery === true}
+                streamingMessageId={streamingMessageId}
+            />
+        </section>
+    );
+});
 
 TurnBlock.displayName = 'TurnBlock';

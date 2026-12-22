@@ -11,7 +11,7 @@ import { shikiHighlightExtension } from '@/lib/codemirror/shikiHighlight';
 import { getResolvedShikiTheme } from '@/lib/shiki/appThemeRegistry';
 import { useDeviceInfo } from '@/lib/device';
 import { cn, hasModifier } from '@/lib/utils';
-import { getLanguageFromExtension, getImageMimeType, isBinaryFile, isDrawioFile, isImageFile, isPdfFile, isSvgFile } from '@/lib/toolHelpers';
+import { getLanguageFromExtension, getImageMimeType, isBinaryFile, isDrawioFile, isImageFile, isPdfFile, isSvgFile } from '@/lib/fileTypes';
 import { getClientPlatform } from '@/lib/platform';
 import { getRuntimeUrlResolver } from '@/lib/runtime-url';
 import { getOutsideFileGrant } from '@/lib/outsideFileGrants';

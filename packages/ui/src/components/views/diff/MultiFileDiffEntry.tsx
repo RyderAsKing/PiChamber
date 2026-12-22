@@ -6,7 +6,7 @@ import { useGitStore } from '@/stores/useGitStore';
 import { useUIStore } from '@/stores/useUIStore';
 import { describeGitChange } from '../git/gitChangeDescriptors';
 import { DiffViewToggle } from '@/components/chat/message/DiffViewToggle';
-import type { DiffViewMode } from '@/components/chat/message/types';
+import type { DiffViewMode } from '@/components/chat/message/DiffViewToggle';
 import { FileTypeIcon } from '@/components/icons/FileTypeIcon';
 import { Icon } from '@/components/icon/Icon';
 import { Button } from '@/components/ui/button';
@@ -19,7 +19,7 @@ import {
 import { toast } from '@/components/ui';
 import { cn } from '@/lib/utils';
 import { getRuntimeKey } from '@/lib/runtime-switch';
-import { isImageFile } from '@/lib/toolHelpers';
+import { isImageFile } from '@/lib/fileTypes';
 import { InlineDiffViewer } from './InlineDiffViewer';
 import { FileDiffActions } from './FileDiffActions';
 import { createTextDiffDataFromPatch, formatDiffTotals } from './diffFormatters';
