@@ -21,17 +21,10 @@ const sanitizeToken = (value) => {
   return value.trim();
 };
 
-const redactToken = (value) => {
-  if (!value || typeof value !== 'string') return '';
-  if (value.length <= 8) return '***';
-  return `${value.slice(0, 4)}***${value.slice(-4)}`;
-};
-
 export const createTunnelService = ({
   dataDir,
   getPort,
   tunnelAuthController,
-  getServerLabel = () => 'PiChamber',
 } = {}) => {
   const tokenPath = path.join(dataDir, TUNNEL_TOKEN_FILE);
   let activeController = null;
@@ -163,13 +156,9 @@ export const createTunnelService = ({
     if (mode === 'managed-remote') {
       controller = await startCloudflareManagedRemoteTunnel({ token, hostname });
       writeTokenStore(token, hostname);
-    } else if (mode === 'managed-local') {
+    } else {
       const configPath = typeof options.configPath === 'string' ? options.configPath : undefined;
       controller = await startCloudflareManagedLocalTunnel({ configPath, hostname });
-    } else {
-      const error = new Error(`Unsupported tunnel mode: ${mode}`);
-      error.code = 'mode_unsupported';
-      throw error;
     }
 
     activeController = controller;
@@ -215,7 +204,7 @@ export const createTunnelService = ({
     return { ok: true };
   };
 
-  const saveManagedRemoteToken = async ({ token, hostname, presetName }) => {
+  const saveManagedRemoteToken = async ({ token, hostname }) => {
     const cleanToken = sanitizeToken(token);
     const cleanHostname = sanitizeToken(hostname);
     if (!cleanToken || !cleanHostname) {
@@ -233,6 +222,5 @@ export const createTunnelService = ({
     start,
     stop,
     saveManagedRemoteToken,
-    _internals: { getActiveController: () => activeController, redactToken },
   };
 };

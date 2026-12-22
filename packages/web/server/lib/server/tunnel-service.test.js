@@ -1,78 +1,42 @@
-import { describe, expect, it, beforeEach, afterEach, vi } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { beforeEach, expect, test } from 'vitest';
 
+import { afterTest } from '../http.test-kit.js';
 import { createTunnelService } from './tunnel-service.js';
 
-const makeDataDir = async () => {
-  const dir = await mkdtemp(path.join(os.tmpdir(), 'pichamber-tunnel-test-'));
-  return dir;
-};
-
-describe('tunnel service', () => {
-  let dataDir;
-
-  beforeEach(async () => {
-    dataDir = await makeDataDir();
+let dataDir;
+let service;
+beforeEach(() => {
+  dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pichamber-tunnel-test-'));
+  afterTest(() => fs.rmSync(dataDir, { recursive: true, force: true }));
+  service = createTunnelService({
+    dataDir,
+    getPort: () => 3000,
+    tunnelAuthController: { setActiveTunnel: () => { throw new Error('must not start'); }, listTunnelSessions: () => [] },
   });
+});
 
-  afterEach(async () => {
-    await rm(dataDir, { recursive: true, force: true });
-  });
+test.each([
+  ['no mode', {}, 'validation_error'],
+  ['a blank mode', { mode: ' ' }, 'validation_error'],
+  // Older versions could store quick mode.
+  ['a removed quick tunnel', { mode: '  QUICK  ' }, 'quick_tunnel_removed'],
+  ['an unknown mode', { mode: 'unknown-mode' }, 'mode_unsupported'],
+  ['a remote tunnel without a token', { mode: 'managed-remote', hostname: 'box.example.com' }, 'validation_error'],
+  ['a remote tunnel without a hostname', { mode: 'managed-remote', token: 'made-up' }, 'validation_error'],
+])('refuses to start %s', async (_name, options, code) => {
+  await expect(service.start(options)).rejects.toMatchObject({ code });
+  await expect(service.getStatus()).resolves.toMatchObject({ active: false, url: null, mode: null, hasBootstrapToken: false });
+});
 
-  it('validates managed-remote mode requires token and hostname', async () => {
-    const service = createTunnelService({ dataDir, getPort: () => 3000, tunnelAuthController: { setActiveTunnel: () => {}, clearActiveTunnel: () => {}, issueBootstrapToken: () => ({ token: 't', expiresAt: Date.now() + 1000 }), listTunnelSessions: () => [] } });
-    await expect(service.start({ mode: 'managed-remote', token: '', hostname: '' })).rejects.toMatchObject({ code: 'validation_error' });
-    await expect(service.start({ mode: 'managed-remote', token: 'tok', hostname: '' })).rejects.toMatchObject({ code: 'validation_error' });
-  });
-
-  it('returns status with required fields and handles missing cloudflared gracefully', async () => {
-    const service = createTunnelService({ dataDir, getPort: () => 3000, tunnelAuthController: { listTunnelSessions: () => [] } });
-    const status = await service.getStatus();
-    expect(status).toHaveProperty('active');
-    expect(status).toHaveProperty('url');
-    expect(status).toHaveProperty('mode');
-    expect(typeof status.active).toBe('boolean');
-  });
-
-  it('does not expose secrets in status or logs', async () => {
-    const service = createTunnelService({ dataDir, getPort: () => 3000, tunnelAuthController: { listTunnelSessions: () => [] } });
-    await service.saveManagedRemoteToken({ token: 'secret-token-12345', hostname: 'tunnel.example.com' });
-    const status = await service.getStatus();
-    const serialized = JSON.stringify(status);
-    expect(serialized).not.toContain('secret-token-12345');
-    expect(status.hasManagedRemoteTunnelToken).toBe(true);
-    expect(status.managedRemoteTunnelHostname).toBe('tunnel.example.com');
-  });
-
-  it('redacts tokens when formatting for display', async () => {
-    const service = createTunnelService({ dataDir, getPort: () => 3000, tunnelAuthController: { listTunnelSessions: () => [] } });
-    const redacted = service._internals.redactToken('my-super-secret-token-value');
-    expect(redacted).not.toContain('super-secret');
-    expect(redacted.length).toBeGreaterThan(0);
-  });
-
-  it('handles unsupported mode with clear error', async () => {
-    const service = createTunnelService({ dataDir, getPort: () => 3000, tunnelAuthController: { setActiveTunnel: () => {}, clearActiveTunnel: () => {}, issueBootstrapToken: () => ({ token: 't', expiresAt: Date.now() + 1000 }), listTunnelSessions: () => [] } });
-    await expect(service.start({ mode: 'unknown-mode' })).rejects.toThrow('Unsupported tunnel mode');
-  });
-
-  it('rejects stored quick mode instead of starting a tunnel', async () => {
-    const service = createTunnelService({ dataDir, getPort: () => 3000, tunnelAuthController: { setActiveTunnel: () => { throw new Error('must not start'); }, clearActiveTunnel: () => {}, issueBootstrapToken: () => ({ token: 't', expiresAt: Date.now() + 1000 }), listTunnelSessions: () => [] } });
-    await expect(service.start({ mode: 'quick' })).rejects.toMatchObject({ code: 'quick_tunnel_removed' });
-    await expect(service.start({ mode: '  QUICK  ' })).rejects.toMatchObject({ code: 'quick_tunnel_removed' });
-    const status = await service.getStatus();
-    expect(status.active).toBe(false);
-    expect(status.url).toBeNull();
-  });
-
-  it('requires an explicit managed mode instead of defaulting', async () => {
-    const service = createTunnelService({ dataDir, getPort: () => 3000, tunnelAuthController: { setActiveTunnel: () => { throw new Error('must not start'); }, clearActiveTunnel: () => {}, issueBootstrapToken: () => ({ token: 't', expiresAt: Date.now() + 1000 }), listTunnelSessions: () => [] } });
-    await expect(service.start({})).rejects.toMatchObject({ code: 'validation_error' });
-    await expect(service.start({ mode: '' })).rejects.toMatchObject({ code: 'validation_error' });
-    const status = await service.getStatus();
-    expect(status.active).toBe(false);
-  });
+test('says a token is saved without showing it, and keeps it private on disk', async () => {
+  await service.saveManagedRemoteToken({ token: ' made-up-token ', hostname: 'tunnel.example.com' });
+  const status = await service.getStatus();
+  expect(status).toMatchObject({ hasManagedRemoteTunnelToken: true, managedRemoteTunnelHostname: 'tunnel.example.com', localPort: 3000 });
+  expect(JSON.stringify(status)).not.toContain('made-up-token');
+  const [file] = fs.readdirSync(dataDir);
+  if (process.platform !== 'win32') expect(fs.statSync(path.join(dataDir, file)).mode & 0o077).toBe(0);
+  await expect(service.saveManagedRemoteToken({ token: 'made-up-token' })).rejects.toMatchObject({ code: 'validation_error' });
 });

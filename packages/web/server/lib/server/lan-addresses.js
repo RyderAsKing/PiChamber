@@ -4,7 +4,7 @@ import { isNetworkExposedBindHost } from '../security/bind-host.js';
 
 const isIpv4Family = (family) => family === 'IPv4' || family === 4;
 
-export const listLanIPv4Addresses = (networkInterfaces = os.networkInterfaces()) => {
+const listLanIPv4Addresses = (networkInterfaces = os.networkInterfaces()) => {
   const addresses = [];
   for (const entries of Object.values(networkInterfaces || {})) {
     for (const entry of entries || []) {

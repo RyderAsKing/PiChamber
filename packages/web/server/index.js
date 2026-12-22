@@ -219,7 +219,6 @@ export async function startWebUiServer(options = {}) {
     dataDir: PICHAMBER_DATA_DIR,
     getPort: boundPort,
     tunnelAuthController,
-    getServerLabel: () => os.hostname() || 'PiChamber',
   });
   const hasUiPasswordConfigured = () => uiAuthCredentials.uiAuthConfigured;
   // One stable server identity: the relay signing-key serverId, shared by
