@@ -1,5 +1,4 @@
 import type { PiSessionEvent } from './protocol';
-import { applyAssistantTextDelta } from './text-delta';
 
 const STREAM_FRAME_EVENT_NAMES = new Set([
   'assistant.message.delta',
@@ -7,7 +6,7 @@ const STREAM_FRAME_EVENT_NAMES = new Set([
   'session.tool.update',
 ]);
 
-export const isStreamFrameEvent = (event: PiSessionEvent): boolean => STREAM_FRAME_EVENT_NAMES.has(event.name);
+const isStreamFrameEvent = (event: PiSessionEvent): boolean => STREAM_FRAME_EVENT_NAMES.has(event.name);
 
 type PiDeltaEvent = Extract<PiSessionEvent, { name: 'assistant.message.delta' | 'assistant.thinking.delta' }>;
 
@@ -34,7 +33,7 @@ const foldDeltas = (left: PiSessionEvent, right: PiSessionEvent): PiSessionEvent
     ...next,
     payload: {
       ...next.payload,
-      delta: applyAssistantTextDelta(previous.payload.delta, next.payload.delta),
+      delta: previous.payload.delta + next.payload.delta,
     },
   };
 };
@@ -49,7 +48,7 @@ const canFoldToolUpdates = (left: PiSessionEvent, right: PiSessionEvent): boolea
 );
 
 /** Fold adjacent same-part deltas and cumulative tool snapshots. Preserves interleaving with other sessions/parts. */
-export const foldConsecutiveStreamDeltas = (events: readonly PiSessionEvent[]): PiSessionEvent[] => {
+const foldConsecutiveStreamDeltas = (events: readonly PiSessionEvent[]): PiSessionEvent[] => {
   const folded: PiSessionEvent[] = [];
   for (const event of events) {
     const previous = folded[folded.length - 1];

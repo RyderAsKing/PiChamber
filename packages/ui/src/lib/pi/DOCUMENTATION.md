@@ -219,10 +219,12 @@ session from `getSession` so missed tool/text updates are not stuck until a
 manual refresh. Narrowing that stream would
 lose events after the next resident session switch. Pi's delta
 `contentIndex` is a stable content-block identity and may repeat for every
-chunk in that block; reducers apply those chunks with `applyAssistantTextDelta`
-(incremental suffix, cumulative snapshot, or bounded overlapping tail) and
-use event sequence for deduplication. Cadence folding uses the same merge so
-a frame of cumulative chunks cannot concatenate into stuttering markdown.
+chunk in that block. Reducers and cadence folding only append; event sequence
+is the deduplication. The daemon keeps that safe: it takes each delta from Pi's
+running message, not from the provider's chunk, so a provider that repeats a
+whole block still adds each character once, and a session read mid-reply leaves
+out text whose delta is still to come. Never guess an overlap from the text
+itself: `10` followed by `00` is `1000`.
 `assistant.message.end` writes the canonical `text`/`thinking` onto the
 rendered parts; message-level fields alone are not what the chat paints. When
 that assistant produced tool calls, the end frame carries `continuing: true`.

@@ -5,7 +5,6 @@ import type {
   PiMessageStartPayload,
   PiToolUpdatePayload,
 } from '../protocol';
-import { applyAssistantTextDelta } from '../text-delta';
 import { toClientTimestamp } from '../server-clock';
 import type { PiRetryInfo, PiSessionLifecycleState } from '../types';
 import type { PiReducerMessage, PiReducerSessionState } from './reducerTypes';
@@ -103,7 +102,7 @@ export const reduceAssistantDelta = (
     if (existing.type !== type) return false;
     const updated = {
       ...existing,
-      text: applyAssistantTextDelta(existing.text, payload.delta),
+      text: existing.text + payload.delta,
       streaming: true,
     };
     session.parts.set(existing.id, updated);

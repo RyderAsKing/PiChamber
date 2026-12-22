@@ -79,6 +79,38 @@ describe('the daemon socket', () => {
 });
 
 describe('a streamed turn', () => {
+  // Pi's running message is ahead of the chunk being published when the
+  // provider is quick. Clients only append, so what a client read plus what
+  // it is sent after must be the message, each character once.
+  it('adds up to the reply for clients that watched it and clients that opened it halfway', async () => {
+    const pi = await createPi();
+    const daemon = await pi.start();
+    const sessionId = await daemon.create({ cwd: pi.project });
+    const { session } = pi;
+    const events = await daemon.watch();
+    session.isStreaming = true;
+    session.emit('message_start', { message: { role: 'assistant', timestamp: 1 } });
+
+    const reply = ['hel', 'lo ', 'f(x)', ')', '10', '00', `see ${ATTACHMENT}`, ' map', 'ped', '\n', '\n', 'done'];
+    const opened = [];
+    for (const [index, delta] of reply.entries()) {
+      // One chunk ahead, and `mapped` written whole by a provider that repeats itself.
+      session.state = { streamingMessage: { role: 'assistant', timestamp: 1, content: [text(reply.slice(0, index + 2).join(''))] } };
+      const { messages, lastSequence } = await daemon.request('sessions.open', { sessionId, directory: pi.project });
+      opened.push({ had: messages.at(-1).parts[0].text, lastSequence });
+      session.emit('message_update', { ...textDelta(delta === 'ped' ? 'mapped' : delta), message: session.state.streamingMessage });
+    }
+    session.emit('message_end', { message: { role: 'assistant', content: [text(reply.join(''))] } });
+    await events.caughtUp();
+
+    const whole = events.all('assistant.message.end')[0].payload.text;
+    expect(whole).toBe('hello f(x))1000see [attachment] mapped\n\ndone');
+    const deltas = events.all('assistant.message.delta');
+    for (const { had, lastSequence } of [{ had: '', lastSequence: -1 }, ...opened]) {
+      expect(had + deltas.filter((frame) => frame.sequence > lastSequence).map((frame) => frame.payload.delta).join('')).toBe(whole);
+    }
+  });
+
   it('publishes messages and tools in order, and shows the same state to a client that opens the session', async () => {
     const pi = await createPi();
     const daemon = await pi.start();

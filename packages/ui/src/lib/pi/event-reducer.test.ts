@@ -60,30 +60,41 @@ describe('a turn', () => {
     });
   });
 
-  test('text and thinking grow from pieces that may repeat each other, and the end is final', () => {
+  test('text and thinking grow by every piece sent, and the end is final', () => {
     const feed = new SessionFeed();
     const think = (delta: string) => feed.send('assistant.thinking.delta', { messageId: 'a1', contentIndex: 1, delta });
     feed.start('a1');
-    think('Let me look at the tests');
-    think(' me look at the tests and documentation');
-    expect(feed.part('a1:thinking')).toMatchObject({ text: 'Let me look at the tests and documentation', streaming: true });
-    feed.text('a1', 'Let');
+    think('10');
+    think('00');
+    // A piece that repeats the end of the text is not a duplicate.
+    expect(feed.part('a1:thinking')).toMatchObject({ text: '1000', streaming: true });
+    feed.text('a1', 'Hel');
     // Thinking is over as soon as the answer starts.
     expect(feed.part('a1:thinking')?.streaming).toBe(false);
-    feed.text('a1', 'Let me look');
-    feed.text('a1', ' at it');
+    feed.text('a1', 'lo');
     expect(feed.shown[0]).toMatchObject({ id: 'a1', parentId: 'u1' });
-    expect(feed.part('a1:text')).toMatchObject({ text: 'Let me look at it', streaming: true });
+    expect(feed.part('a1:text')).toMatchObject({ text: 'Hello', streaming: true });
 
     const usage = {
       input: 100, output: 50, cacheRead: 10, cacheWrite: 5, totalTokens: 165,
       cost: { input: 1, output: 2, cacheRead: 3, cacheWrite: 4, total: 10 },
     };
-    feed.send('assistant.message.end', { messageId: 'a1', text: 'Let me look at it.', thinking: 'final', durationMs: 100, usage });
-    expect(feed.shown[0]).toMatchObject({ text: 'Let me look at it.', thinking: 'final', durationMs: 100, usage, streaming: false });
-    expect(feed.part('a1:text')?.text).toBe('Let me look at it.');
+    feed.send('assistant.message.end', { messageId: 'a1', text: 'Hello.', thinking: 'final', durationMs: 100, usage });
+    expect(feed.shown[0]).toMatchObject({ text: 'Hello.', thinking: 'final', durationMs: 100, usage, streaming: false });
+    expect(feed.part('a1:text')?.text).toBe('Hello.');
     expect(feed.part('a1:thinking')?.text).toBe('final');
     expect(feed.session.streamingMessages.size).toBe(0);
+  });
+
+  test('a reply that alternates thinking and text keeps its order when it ends', () => {
+    const feed = new SessionFeed();
+    feed.start('a1');
+    for (const [name, contentIndex, delta] of [
+      ['thinking', 0, 'plan'], ['message', 1, 'First. '], ['thinking', 2, 'check'], ['message', 3, 'Second.'],
+    ] as const) feed.send(`assistant.${name}.delta`, { messageId: 'a1', partId: `p${contentIndex}`, contentIndex, delta });
+    feed.send('assistant.message.end', { messageId: 'a1', text: 'First. Second.', thinking: 'plancheck' });
+    expect(feed.session.partOrder.get('a1')!.map((id) => [feed.part(id)!.text, feed.part(id)!.streaming]))
+      .toEqual([['plan', false], ['First. ', false], ['check', false], ['Second.', false]]);
   });
 
   test('a tool keeps what earlier updates said, even when it runs after its message ended', () => {

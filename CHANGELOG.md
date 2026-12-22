@@ -19,6 +19,7 @@ Release notes from before 0.1.0 are in [docs/legacy-changelog.md](docs/legacy-ch
 - **Long sessions open faster and scroll steadily.** Opening a session whose recent turns are short downloaded its whole transcript, dozens of requests on a long one; it now loads one page and the rest as you scroll. Load all history no longer jumps to the end of the chat.
 - **The timeline works on long sessions and phones.** Load older messages now appears in the conversation timeline and beside the prompt list, entry labels set in Pi show, and Revert and Fork wait while Pi answers. On a phone, a tap chooses a message, so you can revert to or fork from any of them.
 - **Running work stays on screen while reconnecting.** The newest rows of a reply disappeared until the connection was back. The first `!command` of a new session also shows its output and Stop button right away.
+- **Replies stream without missing letters.** While a reply was being written, text could lose a character, bracket, digit, or blank line that repeated the one before it (`1000` showed as `100`), and snapped into place only when the reply finished.
 - **Add to chat keeps the spaces** around bold, code, and linked words in the text you selected.
 - **The Git panel stays usable and current.** Its buttons no longer stay disabled when you stage something during a refresh, and the branch it shows is right immediately after a checkout, merge, or stash.
 - **"Update the server" shows again.** An app connected to a server too old for it kept reconnecting instead of saying so.

@@ -9,8 +9,8 @@
  *   ignored. This is what makes reconnect safe: a client can resume from
  *   `snapshot.lastSequence` and the reducer will discard anything it has
  *   already applied.
- * - Stream assembly: text and thinking deltas are merged per part with
- *   `applyAssistantTextDelta`. A thinking part stops streaming as soon as
+ * - Stream assembly: text and thinking deltas are appended to their part;
+ *   the daemon sends every character once. A thinking part stops streaming as soon as
  *   a later text or tool part on the same message starts, so the thinking
  *   UI can collapse at handoff rather than waiting for `assistant.message.end`.
  *   `assistant.message.end` writes canonical text/thinking onto those parts

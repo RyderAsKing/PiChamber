@@ -295,6 +295,13 @@ export const finalizeAssembledParts = (
     session.parts.set(part.id, { ...part, text: canonical, streaming: false });
     return;
   }
+  // A reply can alternate thinking and text. When the blocks already add up
+  // to the final text, each keeps its place; only a mismatch is folded into
+  // the first one.
+  if (parts.map((part) => part.text).join('') === canonical) {
+    for (const part of parts) session.parts.set(part.id, { ...part, streaming: false });
+    return;
+  }
   const [primary, ...extras] = parts;
   if (!primary) return;
   session.parts.set(primary.id, { ...primary, text: canonical, streaming: false });

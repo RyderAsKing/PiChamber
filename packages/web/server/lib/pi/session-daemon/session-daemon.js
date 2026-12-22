@@ -574,6 +574,9 @@ export function createSessionDaemon({
   const releaseRequestedBySession = new Set();
   const disposingSessionIds = new Set();
   const streamingRedactionBuffers = new Map();
+  // How much of each text and thinking block of the running reply clients
+  // have been sent, counting what the redaction buffer still holds back.
+  const streamedLengths = new Map();
   const loginAttempts = new Map();
   // Server-side normalized extension live state: statuses, widgets, panels,
   // apps, and pending dialogs are kept per session so a reconnect can
@@ -2458,6 +2461,7 @@ export function createSessionDaemon({
     const entries = [...persisted];
     let liveIndex = 0;
     const liveAssistantId = streamingMessageIds.get(session.sessionId);
+    const running = liveAssistantId ? liveMessages.findLast((message) => message?.role === 'assistant') : undefined;
     for (const message of liveMessages) {
       if (!message || (message.role !== 'user' && message.role !== 'assistant' && message.role !== 'toolResult')) continue;
       const timestamp = typeof message.timestamp === 'number' ? message.timestamp : undefined;
@@ -2472,7 +2476,7 @@ export function createSessionDaemon({
         type: 'message',
         id,
         timestamp: new Date(timestamp || Date.now()).toISOString(),
-        message,
+        message: message === running ? withoutUnsentText(session.sessionId, message) : message,
       });
     }
     return entries;
@@ -4426,10 +4430,40 @@ export function createSessionDaemon({
     return output;
   };
 
-  const clearStreamingRedactionBuffers = (sessionId) => {
+  /**
+   * What a `text_delta` or `thinking_delta` adds to its block. Pi's running
+   * message is the authority: the provider may already have written more into
+   * it than this chunk, and some send the whole block again instead of what
+   * is new. Clients append what they get, so every character goes out once.
+   */
+  const nextStreamedDelta = (sessionId, type, update, message) => {
+    const key = `${sessionId}:${type}:${update.contentIndex}`;
+    const sent = streamedLengths.get(key) ?? 0;
+    const block = message?.content?.[update.contentIndex]?.[type];
+    const added = typeof block === 'string' ? block.slice(sent) : typeof update.delta === 'string' ? update.delta : '';
+    streamedLengths.set(key, sent + added.length);
+    return redactStreamingAttachmentDelta(key, added);
+  };
+
+  /** The running reply as far as clients have it; the rest is still to come as deltas. */
+  const withoutUnsentText = (sessionId, message) => {
+    if (!Array.isArray(message.content)) return message;
+    return {
+      ...message,
+      content: message.content.map((block, index) => {
+        const type = block?.type;
+        if ((type !== 'text' && type !== 'thinking') || typeof block[type] !== 'string') return block;
+        const key = `${sessionId}:${type}:${index}`;
+        const sent = (streamedLengths.get(key) ?? 0) - (streamingRedactionBuffers.get(key)?.length ?? 0);
+        return { ...block, [type]: block[type].slice(0, sent) };
+      }),
+    };
+  };
+
+  const clearStreamingText = (sessionId) => {
     const prefix = `${sessionId}:`;
-    for (const key of streamingRedactionBuffers.keys()) {
-      if (key.startsWith(prefix)) streamingRedactionBuffers.delete(key);
+    for (const map of [streamingRedactionBuffers, streamedLengths]) {
+      for (const key of map.keys()) if (key.startsWith(prefix)) map.delete(key);
     }
   };
 
@@ -5136,7 +5170,7 @@ export function createSessionDaemon({
         } else if (event.message?.role === 'assistant') {
           const messageId = `assistant-${sessionId}-${sequence + 1}`;
           messageEntryAliases.retain({ cwd: directory, sessionId, syntheticMessageId: messageId, message: event.message });
-          clearStreamingRedactionBuffers(sessionId);
+          clearStreamingText(sessionId);
           streamingMessageIds.set(sessionId, messageId);
           latestAssistantMessageIds.set(sessionId, messageId);
           const startedAt = Number.isFinite(event.message.timestamp) ? event.message.timestamp : Date.now();
@@ -5155,10 +5189,10 @@ export function createSessionDaemon({
         const update = event.assistantMessageEvent;
         const messageId = streamingMessageIds.get(sessionId) ?? latestAssistantMessageIds.get(sessionId) ?? `assistant-${sessionId}`;
         if (update.type === 'text_delta') {
-          const delta = redactStreamingAttachmentDelta(`${sessionId}:text:${update.contentIndex}`, update.delta);
+          const delta = nextStreamedDelta(sessionId, 'text', update, event.message);
           if (delta) publish('assistant.message.delta', { messageId, partId: `${messageId}:text:${update.contentIndex}`, contentIndex: update.contentIndex, delta }, sessionId, directory);
         } else if (update.type === 'thinking_delta') {
-          const delta = redactStreamingAttachmentDelta(`${sessionId}:thinking:${update.contentIndex}`, update.delta);
+          const delta = nextStreamedDelta(sessionId, 'thinking', update, event.message);
           if (delta) publish('assistant.thinking.delta', { messageId, partId: `${messageId}:thinking:${update.contentIndex}`, contentIndex: update.contentIndex, delta }, sessionId, directory);
         }
         break;
@@ -5194,7 +5228,7 @@ export function createSessionDaemon({
             ...(usage ? { usage } : {}),
           }, sessionId, directory);
           streamingMessageIds.delete(sessionId);
-          clearStreamingRedactionBuffers(sessionId);
+          clearStreamingText(sessionId);
         } else if (event.message?.role === 'custom') {
           publishExtensionCustomMessage(sessionId, event.message, directory);
         }
