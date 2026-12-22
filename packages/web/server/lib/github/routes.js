@@ -65,7 +65,7 @@ const checkoutPull = async ({ scope, remote, number, headRef, inPlace }) => {
   }
   const headSha = (await git('rev-parse', 'FETCH_HEAD')).stdout.trim();
   if (!headSha) throw failed('Could not resolve the fetched pull request head.');
-  const { checkoutBranch, createWorktree, getWorktrees, validateWorktreeCreate } = await import('../git/service.js');
+  const { checkoutBranch, createWorktree, getWorktrees, validateWorktreeCreate } = await import('../git/index.js');
 
   const branchExists = (await git('show-ref', '--verify', '--quiet', `refs/heads/${branch}`)).success;
   const worktree = branchExists

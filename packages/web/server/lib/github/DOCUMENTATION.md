@@ -225,7 +225,7 @@ POST /api/github/invalidate                   { directory?, repo?, kind?, number
   template candidate files load with a concurrency of 4 in priority order.
 - `checkout`: fetches `refs/pull/<n>/head` with git only into
   `pr-<n>-<slug>`, then creates the worktree through
-  `lib/git/service.js` (`validateWorktreeCreate`/`createWorktree`,
+  `lib/git/worktrees.js` (`validateWorktreeCreate`/`createWorktree`,
   imported on first use). A leftover local branch is reused (the live
   worktree path when still checked out, otherwise a safe ancestor-only
   fast-forward plus a `mode: 'existing'` attach that preserves local

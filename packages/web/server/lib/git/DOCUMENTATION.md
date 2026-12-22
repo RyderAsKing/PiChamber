@@ -7,7 +7,12 @@ This module provides Git repository operations for the web server runtime, inclu
 - `packages/web/server/lib/git/`: Git module directory containing all Git-related functionality.
   - `index.js`: Public API entry point imported by `packages/web/server/index.js`.
   - `routes.js`: `/api/git/*` endpoints. One `route` helper checks the directory, answers bad input with 400 and turns a failure into the route's error answer.
-  - `service.js`: Core Git operations (repository, branch, worktree, commit, merge/rebase, status/diff, log).
+  - `command.js`: Finds Git, builds its environment, and runs it: simple-git pinned to a folder, or the command itself. Also the queue per key.
+  - `repository.js`: What a repository is: its root, the files and branches in it, its index queue, and a merge or rebase under way.
+  - `status.js`, `diff.js`, `history.js`: Status, diffs, and commits with the operations on one commit.
+  - `changes.js`: Stage, unstage, revert, commit and stash.
+  - `branches.js`: Branches, remotes, pull, push, fetch, merge and rebase.
+  - `worktrees.js`: List, validate, create and remove worktrees. `worktree-folder.js` picks their folder and name, `worktree-setup.js` fills a new one in the background.
 
 ## Invariants
 - PiChamber never writes git config for identity or credentials: no `user.name`,
@@ -56,9 +61,9 @@ The following functions are exported and used by the web server:
 
 ### Commit and Remote Operations
 - `commit(directory, message, options)`: Create a commit from the current index. `options.stageFiles` may be provided with `options.files` by older callers to stage only selected unstaged rows before committing, but the shared Git panel now stages/unstages explicitly before commit.
-- `pull(directory, options)`: Pull changes from remote.
-- `push(directory, options)`: Push changes to remote (auto-sets upstream if needed).
-- `fetch(directory, options)`: Fetch changes from remote.
+- `pull(directory, { remote, branch, rebase })`: Pull changes from remote.
+- `push(directory, { remote, branch, options })`: Push changes to remote (auto-sets upstream if needed). The only entry of `options` it takes is `--set-upstream`; Git options from a request are never passed on.
+- `fetch(directory, { remote, branch })`: Fetch changes from remote.
 
 ### Log Operations
 - `getLog(directory, options)`: Get commit history with stats (supports maxCount, from, to, file filters).
@@ -81,23 +86,6 @@ The following functions are exported and used by the web server:
 - `stashApply(directory, options)`: Apply a stash by ref without removing it.
 - `stashPop(directory, options)`: Apply a stash by ref and drop it only after a successful apply.
 - `stashDrop(directory, options)`: Drop a stash by ref.
-
-## Internal Helpers
-
-The following functions are internal helpers used by exported functions:
-- `buildGitEnv()`: Build Git environment with SSH_AUTH_SOCK resolution.
-- `createGit(directory)`: Create a simple-git instance pinned to a folder. It runs with the server's own environment.
-- `normalizeDirectoryPath(value)`: Normalize directory paths (supports ~ expansion).
-- `cleanBranchName(branch)`: Remove refs/heads/ or refs/ prefixes.
-- `parseWorktreePorcelain(raw)`: Parse `git worktree list --porcelain` output.
-- `resolveWorktreeProjectContext(directory)`: Resolve project context (projectID, primaryWorktree, worktreeRoot).
-- `resolveCandidateDirectory(...)`: Generate unique worktree directory candidates.
-- `resolveBranchForExistingMode(...)`: Resolve branch for existing-mode worktree creation.
-- `setUpstream(cwd, localBranch, upstream)`: Follow a remote branch; when Git has not fetched it, only the branch settings are written.
-- `orConflicts(git, phrases, step)`: Run a merge, rebase, cherry-pick or revert step; when it stops on conflicts, answer with the files in conflict instead of failing.
-- `createKeyedQueue()`: One queue per key, used for index changes per repository, checkouts per worktree, and worktree set-up.
-- `runPostCheckoutHook(directory)`: Invoke the worktree's `post-checkout` hook after population, because `git worktree add --no-checkout` and the bootstrap's `git reset --hard` never run git hooks. Runs with git's standard arguments and the worktree as cwd; skips missing/non-executable hooks and never throws on hook failure.
-- And various other internal helpers for Git command execution and parsing.
 
 ## Response Contracts
 
@@ -158,8 +146,8 @@ Authenticated `GET /api/git/worktrees`, `POST /api/git/worktrees/validate`, `POS
 ## Notes for Contributors
 
 ### Adding a New Git Operation
-1. Add the function to `packages/web/server/lib/git/service.js`.
-2. Export the function if it's part of the public API.
+1. Add the function to the module that owns the job.
+2. Export it from `index.js` when the routes or another module use it.
 3. Use `createRepositoryGitContext(directory)` or `createGit(directory)` to get a simple-git instance. `directory` is required (`baseDir`); never omit it so commands cannot inherit `process.cwd()`.
 4. Use `runGitCommand(cwd, args)` for direct git command execution with better error handling.
 5. Use `runGitCommandOrThrow(cwd, args, fallbackMessage)` for commands that must succeed.
