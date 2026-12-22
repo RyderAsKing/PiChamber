@@ -60,7 +60,7 @@ import { useDirtyFileNavigation, type DirtyFileNavigationIntent } from './files/
 import { useFileEditorNavigation } from './files/useFileEditorNavigation';
 import { useFileEditorSave, type FileEditorConflict } from './files/useFileEditorSave';
 import { useFileStatReconciliation } from './files/useFileStatReconciliation';
-import { shouldInvalidateLoadedRevision, type FileRevisionScope } from './files/fileRevisionCache';
+import { isSameScope, type FileRevisionScope } from './files/fileRevisionCache';
 import { FileSaveConflictDialog } from './files/FileSaveConflictDialog';
 import { useFileViewerModes } from './files/useFileViewerModes';
 import { useFilesTree, shouldEnableFilesTree } from './files/useFilesTree';
@@ -621,8 +621,8 @@ export const FilesView: React.FC<FilesViewProps> = ({ mode = 'full', chrome = 'd
     if (!selectedFile?.path || loadedFilePath !== selectedFile.path) return undefined;
     const scope = loadedRevisionScope;
     if (!scope) return undefined;
-    if (shouldInvalidateLoadedRevision(
-      { ...scope, revision: loadedFileRevision },
+    if (!isSameScope(
+      scope,
       { runtimeKey: activeRuntimeKey, root, path: selectedFile.path, generation: activeFileLoadIdRef.current },
     )) {
       // Stale scope with a known base must never degrade to an unguarded
@@ -642,6 +642,7 @@ export const FilesView: React.FC<FilesViewProps> = ({ mode = 'full', chrome = 'd
     drawioViewMode,
     handleDiagramChange,
     htmlViewMode,
+    saveHtmlViewMode,
     jsonViewMode,
     mdViewMode,
     recordDiagramContent,
@@ -672,7 +673,6 @@ export const FilesView: React.FC<FilesViewProps> = ({ mode = 'full', chrome = 'd
   const {
     autoSaveStatus,
     isSaving,
-    clearSaveConflict,
     saveDraft,
     saveNow,
   } = useFileEditorSave({
@@ -682,7 +682,6 @@ export const FilesView: React.FC<FilesViewProps> = ({ mode = 'full', chrome = 'd
     fileLoading,
     isDirty,
     draftContent,
-    fileContent,
     lineEnding: loadedFileLineEnding,
     isNonEditableBinary: Boolean(selectedFile?.path && (isBinaryFile(selectedFile.path) || contentDetectedBinary)),
     writeFile: files.writeFile,
@@ -739,7 +738,6 @@ export const FilesView: React.FC<FilesViewProps> = ({ mode = 'full', chrome = 'd
     setLoadedRevisionScope(null);
     setSaveConflictDetails(null);
     setShowConflictCompare(false);
-    clearSaveConflict();
     setContentDetectedBinary(false);
 
     if (isMobile) {
@@ -858,7 +856,7 @@ export const FilesView: React.FC<FilesViewProps> = ({ mode = 'full', chrome = 'd
           setFileLoading(false);
         }
       });
-  }, [activeRuntimeKey, clearSaveConflict, expandPaths, isDirectoryLoaded, isMobile, loadDirectory, mode, readFileEntry, readFileStat, recordDiagramContent, recordLoadedFileStat, removeOpenPathsByPrefix, root, runtime.isDesktop, searchQuery, setSelectedPath]);
+  }, [activeRuntimeKey, expandPaths, isDirectoryLoaded, isMobile, loadDirectory, mode, readFileEntry, readFileStat, recordDiagramContent, recordLoadedFileStat, removeOpenPathsByPrefix, root, runtime.isDesktop, searchQuery, setSelectedPath]);
 
   const ensurePathVisible = React.useCallback(async (targetPath: string, includeTarget: boolean) => {
     if (!root || !needsTree) {
@@ -907,11 +905,10 @@ export const FilesView: React.FC<FilesViewProps> = ({ mode = 'full', chrome = 'd
     setLoadedRevisionScope(null);
     setSaveConflictDetails(null);
     setShowConflictCompare(false);
-    clearSaveConflict();
     if (isMobile) {
       setShowMobilePageContent(true);
     }
-  }, [clearDiagramContent, clearSaveConflict, ensurePathVisible, isMobile, requestNavigation, root, setSelectedPath]);
+  }, [clearDiagramContent, ensurePathVisible, isMobile, requestNavigation, root, setSelectedPath]);
 
   const handleSelectFilePath = React.useCallback((path: string) => {
     void handleSelectFile(toFileNode(path));
@@ -953,7 +950,6 @@ export const FilesView: React.FC<FilesViewProps> = ({ mode = 'full', chrome = 'd
       clearSelectedFile();
       setSaveConflictDetails(null);
       setShowConflictCompare(false);
-      clearSaveConflict();
       return;
     }
     setDraftContent('');
@@ -962,8 +958,7 @@ export const FilesView: React.FC<FilesViewProps> = ({ mode = 'full', chrome = 'd
     setLoadedRevisionScope(null);
     setSaveConflictDetails(null);
     setShowConflictCompare(false);
-    clearSaveConflict();
-  }, [clearSaveConflict, clearSelectedFile, removeOpenPath, root, saveConflictDetails]);
+  }, [clearSelectedFile, removeOpenPath, root, saveConflictDetails]);
 
   const handleConflictOverwrite = React.useCallback(async () => {
     if (!saveConflictDetails || isResolvingConflict) return;
@@ -1507,7 +1502,8 @@ export const FilesView: React.FC<FilesViewProps> = ({ mode = 'full', chrome = 'd
     editorView: editorViewRef.current,
     canUseShikiFileView,
     isJson,
-    isHtml,
+    htmlViewMode,
+    onToggleHtmlViewMode: () => saveHtmlViewMode(htmlViewMode === 'preview' ? 'edit' : 'preview'),
     onToggleTextViewMode: () => {
       saveTextViewMode(textViewMode === 'view' ? 'edit' : 'view');
     },

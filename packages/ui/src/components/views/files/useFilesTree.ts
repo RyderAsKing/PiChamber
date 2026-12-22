@@ -74,7 +74,7 @@ export function shouldEnableFilesTree(
  * read must participate; otherwise a "no-op" preservation would hide a visible
  * change, and an omitted field would republish on every poll.
  */
-export function areFileNodesEqual(a: FileNode[], b: FileNode[]): boolean {
+function areFileNodesEqual(a: FileNode[], b: FileNode[]): boolean {
   if (a === b) return true;
   if (a.length !== b.length) return false;
   for (let index = 0; index < a.length; index += 1) {

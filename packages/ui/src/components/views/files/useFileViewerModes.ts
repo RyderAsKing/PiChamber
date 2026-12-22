@@ -5,7 +5,7 @@ import type { FileContentRevision, FilesAPI } from '@/lib/api/types';
 import { isFileRevisionConflict } from '@/lib/api/files-errors';
 import { isDrawioFile } from '@/lib/toolHelpers';
 import { useFilesViewTabsStore } from '@/stores/useFilesViewTabsStore';
-import { buildGuardedWriteOptions, isSaveScopeCurrent, type FileRevisionScope } from './fileRevisionCache';
+import { buildGuardedWriteOptions, isSameScope, type FileRevisionScope } from './fileRevisionCache';
 import type { FileEditorConflict } from './useFileEditorSave';
 
 export type TextViewMode = 'view' | 'edit';
@@ -181,7 +181,7 @@ export function useFileViewerModes({
 
   const isDiagramSaveCurrent = React.useCallback((saveScope: FileRevisionScope | null) => {
     if (!saveScope) return true; // No authority provider: legacy behavior.
-    return isSaveScopeCurrent(saveScope, currentSaveScopeRef.current?.() ?? null);
+    return isSameScope(saveScope, currentSaveScopeRef.current?.() ?? null);
   }, []);
 
   const saveDiagramXml = React.useCallback(async (path: string, xml: string, options?: { overwrite?: boolean }) => {

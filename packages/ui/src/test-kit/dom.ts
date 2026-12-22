@@ -379,6 +379,7 @@ for (const [name, value] of Object.entries({
   MouseEvent: PageMouseEvent,
   PointerEvent: PageMouseEvent,
   KeyboardEvent: PageMouseEvent,
+  DOMRect: class { static fromRect(rect: object) { return rect; } },
   ResizeObserver: NullObserver,
   MutationObserver: NullObserver,
   IntersectionObserver: NullObserver,

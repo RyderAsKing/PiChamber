@@ -14,7 +14,7 @@ export interface FolderBadge {
  * (outside-workspace paths, `root` itself, empty root edge cases) passes
  * through unchanged so lookups miss exactly as before.
  */
-export const toRootRelativePath = (path: string, root: string): string => {
+const toRootRelativePath = (path: string, root: string): string => {
   if (path === root) return path;
   const prefix = root.endsWith('/') ? root : `${root}/`;
   return path.startsWith(prefix) ? path.slice(prefix.length) : path;
@@ -66,7 +66,6 @@ export const createFileTreeStatusIndex = ({
   const openSet = new Set(openPaths);
   const statusByPath = new Map<string, GitStatusFile>();
   const ancestorCounts = new Map<string, FolderBadge>();
-  const total: FolderBadge = { modified: 0, added: 0 };
 
   for (const file of gitFiles ?? []) {
     if (!statusByPath.has(file.path)) {
@@ -78,12 +77,9 @@ export const createFileTreeStatusIndex = ({
     const modified = Number(file.index === 'M' || file.working_dir === 'M');
     const added = Number(file.index === 'A' || file.working_dir === '?');
     if (modified === 0 && added === 0) continue;
-    total.modified += modified;
-    total.added += added;
 
     // Segment-boundary ancestors of the relative git path: `a/b/c.ts`
-    // contributes to `a` and `a/b`. Files at the repo root contribute only
-    // to the total (empty-prefix) bucket.
+    // contributes to `a` and `a/b`.
     const parts = file.path.split('/');
     for (let depth = 1; depth < parts.length; depth += 1) {
       const ancestor = parts.slice(0, depth).join('/');
@@ -107,20 +103,9 @@ export const createFileTreeStatusIndex = ({
 
   const getFolderBadge = (dirPath: string): FolderBadge | null => {
     if (!gitFiles) return null;
-    const relativeDir = toRootRelativePath(dirPath, root);
-    if (!relativeDir) {
-      return total.modified + total.added > 0 ? { ...total } : null;
-    }
-    const entry = ancestorCounts.get(relativeDir);
+    const entry = ancestorCounts.get(toRootRelativePath(dirPath, root));
     return entry ? { ...entry } : null;
   };
 
   return { getFileStatus, getFolderBadge };
 };
-
-/**
- * Expansion membership as a set so `FilesTreePanel` pays O(n) once per
- * snapshot instead of O(rows x expanded) `includes` scans per render.
- */
-export const createExpansionSet = (expandedPaths: readonly string[]): Set<string> =>
-  new Set(expandedPaths);

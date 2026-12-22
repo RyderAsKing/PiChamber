@@ -138,7 +138,7 @@ export const shouldIgnorePath = (path: string): boolean => {
 export const isDirectoryReadError = (error: unknown): boolean => {
   const message = error instanceof Error ? error.message : String(error ?? '');
   const normalized = message.toLowerCase();
-  return normalized.includes('is a directory') || normalized.includes('eisdir');
+  return normalized.includes('is a directory') || normalized.includes('eisdir') || normalized.includes('is not a file');
 };
 
 export const isFileMissingError = (error: unknown): boolean => {

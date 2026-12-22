@@ -3,8 +3,7 @@ import * as React from 'react';
 import { toast } from '@/components/ui';
 import type { FilesAPI } from '@/lib/api/types';
 import { isFileRevisionConflict } from '@/lib/api/files-errors';
-import { buildGuardedWriteOptions, isSaveScopeCurrent, type FileRevisionScope } from './fileRevisionCache';
-import { shouldAllowFileDraftSave, shouldScheduleFileAutosave } from '@/lib/fileEditorAutosave';
+import { buildGuardedWriteOptions, isSameScope, type FileRevisionScope } from './fileRevisionCache';
 import { serializeEditorContent, type FileLineEnding } from './filesViewModel';
 
 export type FileEditorConflict = {
@@ -20,7 +19,6 @@ type UseFileEditorSaveOptions = {
   fileLoading: boolean;
   isDirty: boolean;
   draftContent: string;
-  fileContent: string;
   lineEnding: FileLineEnding;
   isNonEditableBinary: boolean;
   writeFile: FilesAPI['writeFile'];
@@ -45,7 +43,6 @@ export function useFileEditorSave({
   fileLoading,
   isDirty,
   draftContent,
-  fileContent,
   lineEnding,
   isNonEditableBinary,
   writeFile,
@@ -57,9 +54,11 @@ export function useFileEditorSave({
 }: UseFileEditorSaveOptions) {
   const [isSaving, setIsSaving] = React.useState(false);
   const [autoSaveStatus, setAutoSaveStatus] = React.useState<'idle' | 'saved'>('idle');
-  const [saveConflict, setSaveConflict] = React.useState<FileEditorConflict | null>(null);
   const autoSaveTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
   const savedStatusTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
+  // The draft that last failed to save. Autosave waits for another edit rather
+  // than failing on the same text every 1.5 seconds.
+  const refusedDraftRef = React.useRef<string | null>(null);
   const onConflictRef = React.useRef(onConflict);
   onConflictRef.current = onConflict;
   // Authority callbacks are read through refs so an in-flight save verifies
@@ -71,7 +70,7 @@ export function useFileEditorSave({
 
   const isSaveCompletionCurrent = React.useCallback((saveScope: FileRevisionScope | null) => {
     if (!saveScope) return true; // No authority provider: legacy behavior.
-    return isSaveScopeCurrent(saveScope, currentSaveScopeRef.current?.() ?? null);
+    return isSameScope(saveScope, currentSaveScopeRef.current?.() ?? null);
   }, []);
 
   const cancelPendingAutosave = React.useCallback(() => {
@@ -89,40 +88,24 @@ export function useFileEditorSave({
     }, SAVED_STATUS_DURATION_MS);
   }, []);
 
+  // A file still loading, or one that is not text, must never be written.
+  const isLoadedText = !fileLoading && loadedPath === selectedPath && !isNonEditableBinary;
+
   const saveDraft = React.useCallback(async (options?: { overwrite?: boolean }) => {
     if (!selectedPath || !writeFile) {
       toast.error('Saving not supported');
       return false;
     }
 
-    if (!shouldAllowFileDraftSave({
-      selectedFilePath: selectedPath,
-      loadedFilePath: loadedPath,
-      fileLoading,
-      isDirty,
-      draftContent,
-      fileContent,
-      isNonEditableBinary,
-    })) {
-      if (isNonEditableBinary) {
-        console.warn(`[saveDraft] refusing to save binary file "${selectedPath}".`);
-      } else if (draftContent === '' && fileContent !== '' && loadedPath !== selectedPath) {
-        console.warn(
-          `[saveDraft] refusing to save empty draft for "${selectedPath}" (${fileContent.length} bytes were expected). `
-          + 'The file may have been read during a concurrent write (O_TRUNC race). '
-          + 'Try again after content finishes loading if the save was intentional.',
-        );
-      }
-      return false;
-    }
-
     // A clean draft is success so guarded navigation is never stranded.
     if (!isDirty) return true;
+    if (!isLoadedText) return false;
 
     setIsSaving(true);
     // Capture the save authority before awaiting so the completion can be
     // verified against it; selection/reload/runtime switches invalidate it.
     const saveScope = captureSaveScopeRef.current?.() ?? null;
+    let refused = true;
     try {
       const contentToWrite = serializeEditorContent(draftContent, lineEnding);
       const writeOptions = buildGuardedWriteOptions(expectedRevision, options?.overwrite);
@@ -131,6 +114,7 @@ export function useFileEditorSave({
         toast.error('Failed to write file');
         return false;
       }
+      refused = false;
       if (!isSaveCompletionCurrent(saveScope)) {
         // Stale completion: the file/runtime/generation moved on while the
         // write was in flight, so this buffer no longer owns the document.
@@ -139,7 +123,6 @@ export function useFileEditorSave({
         return false;
       }
       // Dirty text is preserved until success; conflict never reaches here.
-      setSaveConflict(null);
       onSaved(selectedPath, draftContent, result?.revision, saveScope);
       return true;
     } catch (error) {
@@ -152,16 +135,16 @@ export function useFileEditorSave({
           currentRevision: error.currentRevision ?? null,
           exists: error.exists,
         };
-        setSaveConflict(conflict);
         onConflictRef.current?.(conflict);
         return false;
       }
       toast.error(error instanceof Error ? error.message : 'Save failed');
       return false;
     } finally {
+      refusedDraftRef.current = refused ? draftContent : null;
       setIsSaving(false);
     }
-  }, [draftContent, expectedRevision, fileContent, fileLoading, isDirty, isNonEditableBinary, isSaveCompletionCurrent, lineEnding, loadedPath, onSaved, selectedPath, writeFile]);
+  }, [draftContent, expectedRevision, isDirty, isLoadedText, isSaveCompletionCurrent, lineEnding, onSaved, selectedPath, writeFile]);
 
   const saveNow = React.useCallback(async (options?: { overwrite?: boolean }) => {
     cancelPendingAutosave();
@@ -179,16 +162,8 @@ export function useFileEditorSave({
   }, [autoSaveEnabled, cancelPendingAutosave]);
 
   React.useEffect(() => {
-    if (!shouldScheduleFileAutosave({
-      autoSaveEnabled,
-      isDirty,
-      canWrite: Boolean(selectedPath && writeFile),
-      isSaving,
-      fileLoading,
-      selectedFilePath: selectedPath,
-      loadedFilePath: loadedPath,
-      isNonEditableBinary,
-    })) return;
+    if (!autoSaveEnabled || !isDirty || isSaving || !isLoadedText || !selectedPath || !writeFile) return;
+    if (refusedDraftRef.current === draftContent) return;
 
     autoSaveTimerRef.current = setTimeout(() => {
       autoSaveTimerRef.current = null;
@@ -198,12 +173,12 @@ export function useFileEditorSave({
     }, AUTO_SAVE_DELAY_MS);
 
     return cancelPendingAutosave;
-  }, [autoSaveEnabled, cancelPendingAutosave, draftContent, fileLoading, isDirty, isNonEditableBinary, isSaving, loadedPath, saveDraft, selectedPath, showSavedStatus, writeFile]);
+  }, [autoSaveEnabled, cancelPendingAutosave, draftContent, isDirty, isLoadedText, isSaving, saveDraft, selectedPath, showSavedStatus, writeFile]);
 
   React.useEffect(() => {
     setAutoSaveStatus('idle');
     setIsSaving(false);
-    setSaveConflict(null);
+    refusedDraftRef.current = null;
   }, [selectedPath]);
 
   React.useEffect(() => () => {
@@ -211,5 +186,5 @@ export function useFileEditorSave({
     if (savedStatusTimerRef.current) clearTimeout(savedStatusTimerRef.current);
   }, [cancelPendingAutosave]);
 
-  return { autoSaveStatus, cancelPendingAutosave, isSaving, saveConflict, clearSaveConflict: () => setSaveConflict(null), saveDraft, saveNow };
+  return { autoSaveStatus, isSaving, saveDraft, saveNow };
 }

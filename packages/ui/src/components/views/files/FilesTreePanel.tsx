@@ -9,7 +9,6 @@ import { cn } from '@/lib/utils';
 import { FileRow, type FileStatus } from './FilesViewChrome';
 import { FileListRow } from './FileListRow';
 import { getDisplayPath, type FileNode } from './filesViewModel';
-import { createExpansionSet } from './fileTreeStatus';
 import { WorkingMark } from '@/components/ui/WorkingMark';
 
 export interface FilesTreePanelProps {
@@ -89,7 +88,7 @@ export const FilesTreePanel: React.FC<FilesTreePanelProps> = ({
   const rootLoadError = root ? loadErrorsByDir[root] : null;
   // One O(expanded) build per snapshot, then O(1) membership per row
   // instead of an `includes` scan per rendered node.
-  const expandedSet = React.useMemo(() => createExpansionSet(expandedPaths), [expandedPaths]);
+  const expandedSet = React.useMemo(() => new Set(expandedPaths), [expandedPaths]);
 
   function renderTree(dirPath: string, depth: number): React.ReactNode {
     const nodes = childrenByDir[dirPath] ?? [];

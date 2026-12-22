@@ -14,9 +14,8 @@ import { ScrollShadow } from '@/components/ui/ScrollShadow';
 import { cn } from '@/lib/utils';
 
 import {
-  canNavigateToParent,
   getNameFromPath,
-  getParentDirectory,
+  getParentWithin,
   resolveChildPath,
 } from './mobileFilesPaths';
 import { WorkingMark } from '@/components/ui/WorkingMark';
@@ -118,7 +117,7 @@ export const MobileFilesChrome: React.FC<MobileFilesChromeProps> = ({
   }
 
   const directoryLabel = directory === root ? 'Project files' : getNameFromPath(directory);
-  const parentDirectory = canNavigateToParent(directory, root) ? getParentDirectory(directory) : null;
+  const parentDirectory = getParentWithin(directory, root);
   const canGoBack = Boolean(parentDirectory) && !query.trim();
   const parentLabel = parentDirectory === root ? 'Project files' : getNameFromPath(parentDirectory ?? '');
 

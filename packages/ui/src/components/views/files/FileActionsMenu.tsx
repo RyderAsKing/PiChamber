@@ -59,8 +59,9 @@ export const FileActionsMenu: React.FC<FileActionsMenuProps> = ({
   onOpenGoToLineChange,
   canUseShikiFileView,
   isJson,
-  isHtml,
+  htmlViewMode,
   onToggleTextViewMode,
+  onToggleHtmlViewMode,
   isDrawio,
   drawioViewMode,
   onToggleDrawioViewMode,
@@ -86,12 +87,13 @@ export const FileActionsMenu: React.FC<FileActionsMenuProps> = ({
   const editing = canEdit && isEditingFile;
   const searchable = isText && textViewMode === 'edit';
 
+  const isHtml = isHtmlFile(selectedFile.path);
   // How the file is shown, named for what choosing it does.
   const viewToggle: { label: string; onSelect: () => void } | null = isDrawio
     ? { label: drawioViewMode === 'preview' ? 'Edit diagram source' : 'Show diagram', onSelect: onToggleDrawioViewMode }
-    : isHtmlFile(selectedFile.path)
-      ? { label: isHtml ? 'Show source' : 'Show page preview', onSelect: onToggleTextViewMode }
-      : canUseShikiFileView && canEdit && !isJson && !isHtml
+    : isHtml
+      ? { label: htmlViewMode === 'preview' ? 'Show source' : 'Show page preview', onSelect: onToggleHtmlViewMode }
+      : canUseShikiFileView && canEdit && !isJson
         ? { label: textViewMode === 'view' ? 'Edit file' : 'Read only', onSelect: onToggleTextViewMode }
         : null;
 

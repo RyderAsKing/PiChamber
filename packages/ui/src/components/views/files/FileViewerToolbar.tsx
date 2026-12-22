@@ -48,8 +48,9 @@ export interface FileViewerToolbarProps {
   editorView: EditorView | null;
   canUseShikiFileView: boolean;
   isJson: boolean;
-  isHtml: boolean;
+  htmlViewMode: 'edit' | 'preview';
   onToggleTextViewMode: () => void;
+  onToggleHtmlViewMode: () => void;
   isMarkdown: boolean;
   mdViewMode: 'edit' | 'preview';
   onToggleMdViewMode: () => void;
@@ -106,8 +107,9 @@ export const FileViewerToolbar: React.FC<FileViewerToolbarProps> = ({
   editorView,
   canUseShikiFileView,
   isJson,
-  isHtml,
+  htmlViewMode,
   onToggleTextViewMode,
+  onToggleHtmlViewMode,
   isMarkdown,
   mdViewMode,
   onToggleMdViewMode,
@@ -135,6 +137,8 @@ export const FileViewerToolbar: React.FC<FileViewerToolbarProps> = ({
   if (!selectedFile) {
     return null;
   }
+
+  const isHtml = isHtmlFile(selectedFile.path);
 
   const docked = layout === 'docked';
   const wrapperCls = docked
@@ -344,10 +348,10 @@ export const FileViewerToolbar: React.FC<FileViewerToolbarProps> = ({
           </Button>,
         )}
 
-      {isHtmlFile(selectedFile?.path ?? '') && (
+      {isHtml && (
         <PreviewToggleButton
-          currentMode={isHtml ? 'preview' : 'edit'}
-          onToggle={onToggleTextViewMode}
+          currentMode={htmlViewMode}
+          onToggle={onToggleHtmlViewMode}
         />
       )}
 

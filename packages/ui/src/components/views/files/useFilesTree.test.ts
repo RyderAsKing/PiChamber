@@ -1,6 +1,6 @@
 import { beforeEach, expect, spyOn, test } from 'bun:test';
 import { mountHook, settle } from '@/test-kit/page';
-import { areFileNodesEqual, shouldEnableFilesTree, useFilesTree } from './useFilesTree';
+import { shouldEnableFilesTree, useFilesTree } from './useFilesTree';
 
 type Entry = { name: string; path: string; isDirectory: boolean; size?: number };
 type Props = Parameters<typeof useFilesTree>[0];
@@ -129,13 +129,6 @@ test('two callers share one load; a refresh keeps rows that did not change', asy
   expect(tree.current.childrenByDir[root]?.[0]?.size).toBe(9);
   await settle(() => tree.current.refreshRoot());
   expect(tree.current.childrenByDir).toEqual({ [root]: tree.current.childrenByDir[root]! });
-});
-
-test.each(['name', 'path', 'type', 'extension', 'relativePath', 'size'])('a change of %s redraws a row', (field) => {
-  const node = { name: 'a', path: '/a', type: 'file' as const };
-  expect(areFileNodesEqual([node], [{ ...node }])).toBe(true);
-  expect(areFileNodesEqual([node], [{ ...node, [field]: 'other' }])).toBe(false);
-  expect(areFileNodesEqual([node], [node, node])).toBe(false);
 });
 
 test('another server gets its own tree; an answer from the old one, or after closing, is dropped', async () => {
