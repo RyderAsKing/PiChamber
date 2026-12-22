@@ -63,8 +63,10 @@ function useRailPosition(navRef: React.RefObject<HTMLElement | null>, promptCoun
   React.useEffect(() => {
     const container = navRef.current?.parentElement;
     if (!container) return;
-    const column = container.querySelector('.chat-message-column');
+    // Asked for again each time: the first column can be a loading row that goes away.
+    const findColumn = () => container.querySelector('.chat-message-column');
     const measure = () => {
+      const column = findColumn();
       const space = column
         ? container.getBoundingClientRect().right - column.getBoundingClientRect().right
         : GUTTER_RIGHT_PX + GUTTER_WIDTH_PX;
@@ -74,6 +76,7 @@ function useRailPosition(navRef: React.RefObject<HTMLElement | null>, promptCoun
     measure();
     const observer = new ResizeObserver(measure);
     observer.observe(container);
+    const column = findColumn();
     if (column) observer.observe(column);
     return () => observer.disconnect();
   }, [navRef, promptCount]);

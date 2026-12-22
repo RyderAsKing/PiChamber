@@ -3,7 +3,6 @@ import type { Terminal } from '@xterm/xterm';
 import type { FitAddon } from '@xterm/addon-fit';
 import '@xterm/xterm/css/xterm.css';
 
-import { Icon } from '@/components/icon/Icon';
 import {
   ContextMenu,
   ContextMenuContent,
@@ -208,12 +207,8 @@ export function TerminalViewport({ ref, sessionKey, chunks, theme, fontFamily, f
         )}
       />
       <ContextMenuContent className="min-w-[180px]">
-        <ContextMenuItem disabled={!menu.canCopy} onClick={copy}>
-          <Icon name="file-copy" className="mr-2 h-4 w-4" /> Copy
-        </ContextMenuItem>
-        <ContextMenuItem onClick={() => void paste()}>
-          <Icon name="clipboard" className="mr-2 h-4 w-4" /> Paste
-        </ContextMenuItem>
+        <ContextMenuItem disabled={!menu.canCopy} onClick={copy}>Copy</ContextMenuItem>
+        <ContextMenuItem onClick={() => void paste()}>Paste</ContextMenuItem>
         <ContextMenuSeparator />
         <ContextMenuItem onClick={selectAll}>Select all</ContextMenuItem>
       </ContextMenuContent>
