@@ -22,7 +22,7 @@ use `pichamber tunnel start` after the server is running.
   use it.
 - `install-help.js` provides provider and platform install guidance for missing
   dependencies.
-- `types.js` defines provider, mode, intent, and `TunnelServiceError` values.
+- `types.js` defines provider, mode and intent values.
 - `../cloudflare-tunnel.js` starts Cloudflare Managed Remote and Managed
   Local children and reports their public hostname.
 - `../server/tunnel-service.js` owns one active child, token storage, public URL
@@ -36,7 +36,7 @@ use `pichamber tunnel start` after the server is running.
   `resolveExecutableLaunchTarget`
 - `types.js` → `TUNNEL_PROVIDER_CLOUDFLARE`,
   `TUNNEL_MODE_MANAGED_REMOTE`, `TUNNEL_MODE_MANAGED_LOCAL`,
-  `TUNNEL_INTENT_PERSISTENT_PUBLIC`, `TunnelServiceError`
+  `TUNNEL_INTENT_PERSISTENT_PUBLIC`
 
 ## Consumers
 

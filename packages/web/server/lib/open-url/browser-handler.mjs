@@ -26,7 +26,7 @@ export const isHttpUrl = (value) => {
 };
 
 /** Resolves `true` only when the server confirmed a device received it. */
-export const sendToIntake = ({ socketPath, url, sessionId, timeoutMs = REQUEST_TIMEOUT_MS }) => new Promise((resolve) => {
+const sendToIntake = ({ socketPath, url, sessionId }) => new Promise((resolve) => {
   if (!socketPath) {
     resolve(false);
     return;
@@ -43,7 +43,7 @@ export const sendToIntake = ({ socketPath, url, sessionId, timeoutMs = REQUEST_T
     path: '/open',
     method: 'POST',
     headers: { 'content-type': 'application/json', 'content-length': Buffer.byteLength(body) },
-    timeout: timeoutMs,
+    timeout: REQUEST_TIMEOUT_MS,
   }, (res) => {
     let raw = '';
     res.setEncoding('utf8');
@@ -70,7 +70,7 @@ export const sendToIntake = ({ socketPath, url, sessionId, timeoutMs = REQUEST_T
  * `$BROWSER` list (colon-separated, `%s` marks the URL), then the platform
  * opener. Each entry is a shell snippet run with the target as `$1`.
  */
-export const resolveFallbackCommands = ({ originalBrowser, platform }) => {
+const resolveFallbackCommands = ({ originalBrowser, platform }) => {
   const commands = [];
   for (const entry of String(originalBrowser || '').split(':')) {
     const command = entry.trim();
@@ -85,7 +85,7 @@ export const resolveFallbackCommands = ({ originalBrowser, platform }) => {
  * The environment for the fallback opener: our own variables removed and
  * `$BROWSER` restored, so `xdg-open` in generic mode cannot loop back here.
  */
-export const buildFallbackEnv = (env) => {
+const buildFallbackEnv = (env) => {
   const next = { ...env };
   const original = typeof env[ORIGINAL_BROWSER_ENV] === 'string' ? env[ORIGINAL_BROWSER_ENV] : '';
   delete next[OPEN_URL_SOCKET_ENV];
@@ -119,10 +119,10 @@ const runShell = (command, target, env) => new Promise((resolve) => {
   });
 });
 
-export const openWithFallback = async ({ target, env, platform, run = runShell }) => {
+const openWithFallback = async ({ target, env, platform }) => {
   const childEnv = buildFallbackEnv(env);
   for (const command of resolveFallbackCommands({ originalBrowser: env[ORIGINAL_BROWSER_ENV], platform })) {
-    if (await run(command, target, childEnv)) return true;
+    if (await runShell(command, target, childEnv)) return true;
   }
   return false;
 };
@@ -131,17 +131,15 @@ export const handleBrowserArguments = async ({
   args,
   env = process.env,
   platform = process.platform,
-  send = sendToIntake,
-  fallback = openWithFallback,
 }) => {
   let failures = 0;
   for (const target of args) {
     if (typeof target !== 'string' || target.length === 0) continue;
     const delivered = isHttpUrl(target)
-      ? await send({ socketPath: env[OPEN_URL_SOCKET_ENV], url: target, sessionId: env.PI_SESSION_ID })
+      ? await sendToIntake({ socketPath: env[OPEN_URL_SOCKET_ENV], url: target, sessionId: env.PI_SESSION_ID })
       : false;
     if (delivered) continue;
-    if (!(await fallback({ target, env, platform }))) failures += 1;
+    if (!(await openWithFallback({ target, env, platform }))) failures += 1;
   }
   return failures === 0 ? 0 : 1;
 };
