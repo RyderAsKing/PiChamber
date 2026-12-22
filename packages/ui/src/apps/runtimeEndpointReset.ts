@@ -24,7 +24,7 @@ import { clearCommandCatalogForRuntimeSwitch } from '@/lib/pi/commandCatalog';
 import { resetFilesystemHomeCache } from '@/lib/fsApi';
 import { resetSttStatusCache } from '@/lib/dictation/stt-status';
 import { resetPiRuntimeHealthCache } from '@/lib/pi/transport';
-import { resetGitHttpCachesForRuntimeSwitch } from '@/lib/git/gitHttpHelpers';
+import { resetGitHttpCachesForRuntimeSwitch } from '@/lib/gitApiHttp';
 import { useSessionUIStore } from '@/sync/session-ui-store';
 import { useInputStore } from '@/sync/input-store';
 import { resetSessionOrdering } from '@/sync/session-ordering';

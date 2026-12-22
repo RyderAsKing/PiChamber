@@ -339,20 +339,6 @@ export interface CommitFileDiffResponse {
   isBinary: boolean;
 }
 
-export interface GitDeleteBranchPayload {
-  branch: string;
-  force?: boolean;
-}
-
-export interface GitDeleteRemoteBranchPayload {
-  branch: string;
-  remote?: string;
-}
-
-export interface GitRemoveRemotePayload {
-  remote: string;
-}
-
 export interface CreateGitCommitOptions {
   addAll?: boolean;
   files?: string[];
@@ -421,18 +407,12 @@ export interface GitAPI {
   stageGitFiles?(directory: string, filePaths: string[]): Promise<void>;
   unstageGitFile(directory: string, filePath: string): Promise<void>;
   unstageGitFiles?(directory: string, filePaths: string[]): Promise<void>;
-  stageGitHunk?(directory: string, filePath: string, patch: string): Promise<void>;
-  unstageGitHunk?(directory: string, filePath: string, patch: string): Promise<void>;
-  revertGitHunk?(directory: string, filePath: string, patch: string): Promise<void>;
   getGitBranches(directory: string): Promise<GitBranch>;
   listGitWorktrees?(directory: string): Promise<GitWorktree[]>;
   validateGitWorktree?(directory: string, input: GitWorktreeCreateInput): Promise<GitWorktreeValidationResult>;
   createGitWorktree?(directory: string, input: GitWorktreeCreateInput): Promise<GitWorktreeCreateResult>;
   deleteGitWorktree?(directory: string, payload: RemoveGitWorktreePayload): Promise<{ success: boolean }>;
   getGitWorktreeBootstrapStatus?(directory: string): Promise<GitWorktreeBootstrapStatus>;
-  deleteGitBranch(directory: string, payload: GitDeleteBranchPayload): Promise<{ success: boolean }>;
-  deleteRemoteBranch(directory: string, payload: GitDeleteRemoteBranchPayload): Promise<{ success: boolean }>;
-  removeRemote(directory: string, payload: GitRemoveRemotePayload): Promise<{ success: boolean }>;
   createGitCommit(directory: string, message: string, options?: CreateGitCommitOptions): Promise<GitCommitResult>;
   gitPush(directory: string, options?: { remote?: string; branch?: string; options?: string[] | Record<string, unknown> }): Promise<GitPushResult>;
   gitPull(directory: string, options?: GitPullOptions): Promise<GitPullResult>;
@@ -448,8 +428,7 @@ export interface GitAPI {
   renameBranch(directory: string, oldName: string, newName: string): Promise<{ success: boolean; branch: string }>;
   getGitLog(directory: string, options?: GitLogOptions): Promise<GitLogResponse>;
   getCommitFiles(directory: string, hash: string): Promise<GitCommitFilesResponse>;
-  getCommitFileDiff?(directory: string, hash: string, filePath: string, isBinary: boolean): Promise<CommitFileDiffResponse>;
-  getRemoteUrl?(directory: string, remote?: string): Promise<string | null>;
+  getCommitFileDiff(directory: string, hash: string, filePath: string, isBinary: boolean): Promise<CommitFileDiffResponse>;
   getRemotes(directory: string): Promise<GitRemote[]>;
   rebase(directory: string, options: { onto: string }): Promise<GitRebaseResult>;
   abortRebase(directory: string): Promise<{ success: boolean }>;
@@ -491,15 +470,6 @@ export interface FileSearchResult {
   path: string;
   score?: number;
   preview?: string[];
-}
-
-export interface CommandExecResult {
-  command: string;
-  success: boolean;
-  exitCode?: number;
-  stdout?: string;
-  stderr?: string;
-  error?: string;
 }
 
 interface ListDirectoryOptions {
@@ -576,7 +546,6 @@ export interface FilesAPI {
   delete?(path: string): Promise<{ success: boolean }>;
   rename?(oldPath: string, newPath: string): Promise<{ success: boolean; path: string }>;
   revealPath?(path: string): Promise<{ success: boolean }>;
-  execCommands?(commands: string[], cwd: string): Promise<{ success: boolean; results: CommandExecResult[] }>;
   /** `share` opens the share sheet instead of saving; it differs from a save only in the Android app. */
   downloadFile?(path: string, options?: { intent?: 'save' | 'share' }): Promise<void>;
 }
@@ -637,8 +606,6 @@ export interface SettingsPayload {
   gitChangesViewMode?: 'flat' | 'tree';
   filesViewShowGitignored?: boolean;
   openInAppId?: string;
-  gitProviderId?: string;
-  gitModelId?: string;
   pwaAppName?: string;
   mobileKeyboardMode?: 'native' | 'resize-content';
   draftStarters?: DraftStarterRef[];

@@ -21,8 +21,7 @@ export const deriveRemoteBranches = (allBranches: string[] | undefined): string[
 export const deriveEffectiveRemotes = (
   remotes: GitRemote[],
   remoteBranches: string[],
-  tracking: string | null | undefined,
-  remoteUrl: string | null | undefined
+  tracking: string | null | undefined
 ): GitRemote[] => {
   if (remotes.length > 0) {
     return remotes;
@@ -41,15 +40,7 @@ export const deriveEffectiveRemotes = (
     }
   }
 
-  if (inferredNames.size === 0 && remoteUrl) {
-    inferredNames.add('origin');
-  }
-
-  return Array.from(inferredNames).map((name) => ({
-    name,
-    fetchUrl: remoteUrl ?? '',
-    pushUrl: remoteUrl ?? '',
-  }));
+  return Array.from(inferredNames).map((name) => ({ name, fetchUrl: '', pushUrl: '' }));
 };
 
 export const deriveDefaultBranch = (
@@ -76,7 +67,6 @@ export interface UseGitBranchScopeParams {
   branches: GitBranch | null | undefined;
   status: GitStatus | null | undefined;
   remotes: GitRemote[];
-  remoteUrl: string | null | undefined;
   git: RuntimeAPIs['git'];
 }
 
@@ -84,7 +74,6 @@ export function useGitBranchScope({
   branches,
   status,
   remotes,
-  remoteUrl,
   git,
 }: UseGitBranchScopeParams) {
   const localBranches = React.useMemo(() => {
@@ -96,8 +85,8 @@ export function useGitBranchScope({
   }, [branches?.all]);
 
   const effectiveRemotes = React.useMemo<GitRemote[]>(() => {
-    return deriveEffectiveRemotes(remotes, remoteBranches, status?.tracking, remoteUrl);
-  }, [remotes, remoteBranches, remoteUrl, status?.tracking]);
+    return deriveEffectiveRemotes(remotes, remoteBranches, status?.tracking);
+  }, [remotes, remoteBranches, status?.tracking]);
 
   const currentBranch = status?.current ?? null;
 

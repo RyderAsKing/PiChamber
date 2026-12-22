@@ -1,4 +1,5 @@
 import type { RuntimeAPIs } from '@pichamber/ui/lib/api/types';
+import { gitApiHttp } from '@pichamber/ui/lib/gitApiHttp';
 import {
   createRuntimeUrlResolver,
   getRuntimeUrlResolver,
@@ -7,7 +8,6 @@ import {
 } from '@pichamber/ui/lib/runtime-url';
 import { useDirectoryStore } from '@pichamber/ui/stores/useDirectoryStore';
 import { createWebTerminalAPI } from './terminal';
-import { createWebGitAPI } from './git';
 import { createWebGitHubAPI } from './github';
 import { createWebFilesAPI } from './files';
 import { createWebSettingsAPI } from './settings';
@@ -38,7 +38,7 @@ export const createWebAPIs = (options: WebAPIsOptions = {}): RuntimeAPIs => {
   return {
     runtime: { platform: 'web', isDesktop: false, label: 'web' },
     terminal: createWebTerminalAPI(),
-    git: createWebGitAPI(),
+    git: gitApiHttp,
     github: createWebGitHubAPI(),
     files: createWebFilesAPI({ urls: activeUrls, getDirectory: () => useDirectoryStore.getState().currentDirectory }),
     settings: createWebSettingsAPI(),

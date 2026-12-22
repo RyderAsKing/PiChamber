@@ -15,7 +15,6 @@ import { getLanguageFromExtension } from '@/lib/toolHelpers';
 import type { LanedCommit } from './gitGraph';
 import { GitGraphSegment } from './GitGraphSegment';
 import { useRuntimeAPIs } from '@/hooks/useRuntimeAPIs';
-import { getCommitFileDiff as getCommitFileDiffHttp } from '@/lib/gitApiHttp';
 import { toast } from '@/components/ui/toast';
 import { formatDateTimeForPreference } from '@/lib/timeFormat';
 import { useUIStore, type TimeFormatPreference } from '@/stores/useUIStore';
@@ -316,8 +315,7 @@ export const HistoryCommitRow = React.memo(({
 
     setDiffCache(prev => trimHistoryDiffCache(new Map(prev).set(key, 'loading')));
     try {
-      const fetchCommitFileDiff = git.getCommitFileDiff ?? getCommitFileDiffHttp;
-      const fetchPromise = fetchCommitFileDiff(directory, entry.hash, file.path, false);
+      const fetchPromise = git.getCommitFileDiff(directory, entry.hash, file.path, false);
       const timeoutPromise = new Promise<never>((_, reject) => {
         setTimeout(() => reject(new Error(`Timed out after ${HISTORY_DIFF_REQUEST_TIMEOUT_MS}ms`)), HISTORY_DIFF_REQUEST_TIMEOUT_MS);
       });
@@ -326,7 +324,7 @@ export const HistoryCommitRow = React.memo(({
     } catch {
       setDiffCache(prev => new Map(prev).set(key, 'error'));
     }
-  }, [directory, entry.hash, git.getCommitFileDiff]);
+  }, [directory, entry.hash, git]);
 
   const toggleFileDiff = React.useCallback(async (file: CommitFileEntry) => {
     const key = file.path;

@@ -33,18 +33,12 @@ describe('useGitBranchScope helpers', () => {
   describe('deriveEffectiveRemotes', () => {
     test('returns remotes if non-empty', () => {
       const remotes = [{ name: 'custom', fetchUrl: '', pushUrl: '' }];
-      expect(deriveEffectiveRemotes(remotes, ['origin/main'], undefined, null)).toEqual(remotes);
+      expect(deriveEffectiveRemotes(remotes, ['origin/main'], undefined)).toEqual(remotes);
     });
 
     test('infers from tracking branch', () => {
-      expect(deriveEffectiveRemotes([], [], 'upstream/main', 'https://example.com/repo.git')).toEqual([
-        { name: 'upstream', fetchUrl: 'https://example.com/repo.git', pushUrl: 'https://example.com/repo.git' },
-      ]);
-    });
-
-    test('falls back to origin if remoteUrl is provided', () => {
-      expect(deriveEffectiveRemotes([], [], undefined, 'https://example.com/repo.git')).toEqual([
-        { name: 'origin', fetchUrl: 'https://example.com/repo.git', pushUrl: 'https://example.com/repo.git' },
+      expect(deriveEffectiveRemotes([], [], 'upstream/main')).toEqual([
+        { name: 'upstream', fetchUrl: '', pushUrl: '' },
       ]);
     });
   });

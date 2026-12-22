@@ -6,7 +6,7 @@ import { getPiSessionStore } from '@/apps/pi-session-store';
 import { piClient } from '@/lib/pi/client';
 import { getRuntimeKey } from '@/lib/runtime-switch';
 import { getRegisteredRuntimeAPIs } from '@/contexts/runtimeAPIRegistry';
-import { checkIsGitRepository as checkIsGitRepositoryHttp } from '@/lib/gitApiHttp';
+import { gitApiHttp } from '@/lib/gitApiHttp';
 import { streamDebugEnabled } from '@/stores/utils/streamDebug';
 import { copyTextToClipboard as copyPlainTextToClipboard } from '@/lib/clipboard';
 import { getSyncSessions, getAllSyncSessions, getSyncSessionDirectory } from '@/sync/sync-refs';
@@ -91,8 +91,7 @@ export const debugUtils = {
     let gitCheck: { isGitRepo: boolean | null; error?: string } = { isGitRepo: null };
     if (currentDirectory) {
       try {
-        const checkIsGitRepository = getRegisteredRuntimeAPIs()?.git.checkIsGitRepository ?? checkIsGitRepositoryHttp;
-        gitCheck.isGitRepo = await checkIsGitRepository(currentDirectory);
+        gitCheck.isGitRepo = await gitApiHttp.checkIsGitRepository(currentDirectory);
       } catch (error) {
         gitCheck = {
           isGitRepo: null,
