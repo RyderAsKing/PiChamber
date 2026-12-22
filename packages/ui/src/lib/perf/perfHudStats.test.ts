@@ -66,10 +66,6 @@ describe('buildPerfHudSnapshot', () => {
           { metric: 'ui.message_list.render', count: 4, avg: 1, max: 1, total: 4, last: 1 },
         ],
       }),
-      getSyncSnapshot: () => ({
-        pipelineRawEvents: 9,
-        pipelineCoalescedEvents: 0,
-      } as never),
       getSessionLoadEventCount: () => 3,
     });
 
@@ -77,7 +73,6 @@ describe('buildPerfHudSnapshot', () => {
     expect(serialized).not.toContain('ses_');
     expect(serialized).not.toContain('sessionId');
     expect(snapshot.stream).toEqual([{ metric: 'ui.message_list.render', value: 4 }]);
-    expect(snapshot.sync[0]).toEqual({ metric: 'sync.pipelineRawEvents', value: 9 });
     expect(snapshot.sessionLoadEvents).toBe(3);
   });
 });

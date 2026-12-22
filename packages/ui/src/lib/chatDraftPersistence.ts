@@ -1,6 +1,6 @@
 import { normalizePath } from '@/lib/pathNormalization';
 import { getDeferredSafeStorage } from '@/stores/utils/safeStorage';
-import { countSyncPersistenceSerialization } from '@/sync/performance-diagnostics';
+import { streamPerfObserve } from '@/stores/utils/streamDebug';
 
 export type ChatDraftIdentity = {
   runtimeKey: string;
@@ -80,7 +80,7 @@ const writeEnvelope = (envelope: PersistedChatDraftEnvelope): void => {
   const serialized = JSON.stringify(envelope);
   cachedRawEnvelope = serialized;
   cachedEnvelope = envelope;
-  countSyncPersistenceSerialization(serialized);
+  streamPerfObserve('persistence.chat_drafts_chars', serialized.length);
   storage.setItem(STORAGE_KEY, serialized);
 };
 

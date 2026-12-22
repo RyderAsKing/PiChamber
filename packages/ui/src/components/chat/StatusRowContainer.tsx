@@ -46,9 +46,8 @@ export const StatusRowContainer: React.FC = React.memo(() => {
             isWorking={working.isWorking}
             statusText={working.statusText}
             isGenericStatus={working.isGenericStatus}
-            isWaitingForPermission={working.isWaitingForPermission}
-            wasAborted={wasAborted || working.wasAborted}
-            abortActive={wasAborted || working.abortActive}
+            wasAborted={wasAborted}
+            abortActive={wasAborted}
             retryInfo={working.retryInfo}
             showAssistantStatus
             showTodos={false}

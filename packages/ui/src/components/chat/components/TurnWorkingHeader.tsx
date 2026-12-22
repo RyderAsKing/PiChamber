@@ -74,7 +74,6 @@ const LiveTurnStatus: React.FC<{
             isWorking={isWorking || working.isWorking}
             statusText={effectiveStatusText}
             isGenericStatus={isGeneric}
-            isWaitingForPermission={working.isWaitingForPermission}
             retryInfo={working.retryInfo}
             modelName={modelDisplayName}
             providerId={activeModel?.providerId ?? null}

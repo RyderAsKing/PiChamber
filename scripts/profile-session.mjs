@@ -411,7 +411,6 @@ const main = async () => {
     // The application's own stream counters are opt-in; enabling them before
     // the recorded reload keeps their timeline aligned with the capture.
     await evaluateValue(client, `
-      localStorage.setItem("pichamber_sync_perf", "1")
       localStorage.setItem("pichamber_stream_perf", "1")
     `)
     if (options.expandProjects) {
@@ -432,7 +431,6 @@ const main = async () => {
     }
 
     await evaluateValue(client, `globalThis[${JSON.stringify(IDLE_PROBE_GLOBAL)}]?.start()`)
-    await evaluateValue(client, `window.__pichamberSyncPerformance?.reset()`)
     await evaluateValue(client, `window.__pichamberStreamPerformance?.setEnabled(true)`)
     await evaluateValue(client, `window.__pichamberStreamPerformance?.reset()`)
     await client.send("Profiler.setSamplingInterval", { interval: options.samplingInterval })
@@ -551,7 +549,6 @@ const main = async () => {
     await evaluateValue(client, `globalThis[${JSON.stringify(IDLE_PROBE_GLOBAL)}]?.stop()`)
     const probe = await evaluateValue(client, `globalThis[${JSON.stringify(IDLE_PROBE_GLOBAL)}]?.snapshot() ?? null`)
     const streamPerformance = await evaluateValue(client, `window.__pichamberStreamPerformance?.getSnapshot() ?? null`)
-    const syncCounters = await evaluateValue(client, `window.__pichamberSyncPerformance?.getSnapshot() ?? null`)
     const dispatchResult = await dispatch.catch(() => null)
 
     const renderedCharacterGrowth = renderedAfter.characters - renderedBefore.characters
@@ -624,7 +621,6 @@ const main = async () => {
       cpuProfile: summarizeCpuProfile(profile),
       traceBreakdown,
       streamPerformance,
-      syncCounters,
       scheduledWork: probe,
       samples,
     }

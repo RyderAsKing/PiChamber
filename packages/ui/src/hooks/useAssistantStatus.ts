@@ -1,138 +1,59 @@
 import React from 'react';
 import type { Message } from '@/lib/chat/types';
 import type { PiReducerMessagePart } from '@/lib/pi/event-reducer';
-
-import type { MessageStreamPhase } from '@/stores/types/sessionTypes';
 import { useSessionUIStore } from '@/sync/session-ui-store';
 import { useSessionMessages, useSessionStatus } from '@/sync/sync-context';
 import { usePiSessionSnapshot } from '@/sync/pi-session-context';
 import { selectStreamingAssistantMessageId } from '@/sync/suspend-live-tail-records';
 import { useCurrentSessionActivity } from './useSessionActivity';
 
-type AssistantActivity = 'idle' | 'streaming' | 'tooling' | 'cooldown' | 'permission';
-
-interface WorkingSummary {
-    activity: AssistantActivity;
-    hasWorkingContext: boolean;
-    hasActiveTools: boolean;
-    isWorking: boolean;
-    isStreaming: boolean;
-    isCooldown: boolean;
-    lifecyclePhase: MessageStreamPhase | null;
-    statusText: string | null;
-    isGenericStatus: boolean;
-    isWaitingForPermission: boolean;
-    canAbort: boolean;
-    compactionDeadline: number | null;
-    activePartType?: 'text' | 'tool' | 'reasoning' | 'editing';
-    activeToolName?: string;
-    wasAborted: boolean;
-    abortActive: boolean;
-    lastCompletionId: string | null;
-    isComplete: boolean;
-    retryInfo: { attempt?: number; next?: number } | null;
-}
-
-interface FormingSummary {
-    isActive: boolean;
-    characterCount: number;
-}
-
-export interface AssistantStatusSnapshot {
-    activeModel: ActiveAssistantModel | null;
-    forming: FormingSummary;
-    working: WorkingSummary;
-}
-
 interface ActiveAssistantModel {
     providerId: string;
     modelId: string;
 }
 
-interface ActiveAssistantContext {
-    assistantId: string | null;
-    model: ActiveAssistantModel | null;
+/** What the turn is doing right now, in words. Generic text means nothing more specific is known. */
+interface ActivityStatus {
+    statusText: string;
+    isGenericStatus: boolean;
 }
 
-const DEFAULT_WORKING: WorkingSummary = {
-    activity: 'idle',
-    hasWorkingContext: false,
-    hasActiveTools: false,
-    isWorking: false,
-    isStreaming: false,
-    isCooldown: false,
-    lifecyclePhase: null,
-    statusText: null,
-    isGenericStatus: true,
-    isWaitingForPermission: false,
-    canAbort: false,
-    compactionDeadline: null,
-    activePartType: undefined,
-    activeToolName: undefined,
-    wasAborted: false,
-    abortActive: false,
-    lastCompletionId: null,
-    isComplete: false,
-    retryInfo: null,
-};
+export interface AssistantStatusSnapshot {
+    /** The model that was asked for the reply being written. */
+    activeModel: ActiveAssistantModel | null;
+    working: {
+        isWorking: boolean;
+        statusText: string | null;
+        isGenericStatus: boolean;
+        retryInfo: { attempt?: number; next?: number } | null;
+    };
+}
 
 const EMPTY_PI_PARTS = new Map<string, PiReducerMessagePart>();
-const STATUS_SIGNATURE_SEPARATOR = '\u0000';
-const EDITING_TOOLS = new Set([
-    'apply_patch',
-    'create',
-    'edit',
-    'file_write',
-    'multiedit',
-    'str_replace',
-    'str_replace_based_edit_tool',
-    'write',
-]);
-const TOOL_STATUS_PHRASES: Record<string, string> = {
-    read: 'reading files',
-    view: 'reading files',
-    file_read: 'reading files',
-    cat: 'reading files',
-    write: 'editing files',
-    create: 'editing files',
-    file_write: 'editing files',
-    edit: 'editing files',
-    multiedit: 'editing files',
-    apply_patch: 'editing files',
-    str_replace: 'editing files',
-    str_replace_based_edit_tool: 'editing files',
-    bash: 'executing commands',
-    shell: 'executing commands',
-    cmd: 'executing commands',
-    terminal: 'executing commands',
-    grep: 'searching code',
-    search: 'searching code',
-    find: 'searching files',
-    ripgrep: 'searching code',
-    glob: 'searching files',
-    list: 'listing files',
-    ls: 'listing files',
-    dir: 'listing files',
-    list_files: 'listing files',
-    task: 'delegating work',
-    subagent: 'delegating work',
-    webfetch: 'fetching a URL',
-    fetch: 'fetching a URL',
-    websearch: 'searching the web',
-    web_search: 'searching the web',
-    search_web: 'searching the web',
-    codesearch: 'searching code',
-    todowrite: 'updating tasks',
-    todoread: 'reviewing tasks',
-    skill: 'loading a skill',
-    question: 'waiting for input',
-    lsp: 'inspecting code',
-    structuredoutput: 'formatting the response',
-    structured_output: 'formatting the response',
-    pichamber: 'working in PiChamber',
-    plan_enter: 'switching to planning',
-    plan_exit: 'switching to building',
+const TOOLS_BY_STATUS_PHRASE: Record<string, string[]> = {
+    'reading files': ['read', 'view', 'file_read', 'cat'],
+    'editing files': [
+        'write', 'create', 'file_write', 'edit', 'multiedit', 'apply_patch', 'str_replace', 'str_replace_based_edit_tool',
+    ],
+    'executing commands': ['bash', 'shell', 'cmd', 'terminal'],
+    'searching code': ['grep', 'search', 'ripgrep', 'codesearch'],
+    'searching files': ['find', 'glob'],
+    'listing files': ['list', 'ls', 'dir', 'list_files'],
+    'delegating work': ['task', 'subagent'],
+    'fetching a URL': ['webfetch', 'fetch'],
+    'searching the web': ['websearch', 'web_search', 'search_web'],
+    'updating tasks': ['todowrite'],
+    'reviewing tasks': ['todoread'],
+    'loading a skill': ['skill'],
+    'waiting for input': ['question'],
+    'inspecting code': ['lsp'],
+    'formatting the response': ['structuredoutput', 'structured_output'],
+    'working in PiChamber': ['pichamber'],
+    'switching to planning': ['plan_enter'],
+    'switching to building': ['plan_exit'],
 };
+const TOOL_STATUS_PHRASES = new Map(Object.entries(TOOLS_BY_STATUS_PHRASE)
+    .flatMap(([phrase, tools]) => tools.map((tool) => [tool, phrase] as const)));
 const WORKING_PHRASES = [
     'working',
     'processing',
@@ -150,23 +71,10 @@ const WORKING_PHRASES = [
     'weighing options',
 ];
 
-type ParsedStatusResult = {
-    activePartType: 'text' | 'tool' | 'reasoning' | 'editing' | undefined;
-    activeToolName: string | undefined;
-    statusText: string;
-    isGenericStatus: boolean;
-};
-
-const normalizeStatusToolName = (toolName: string): string => {
-    const trimmed = toolName.trim().toLowerCase().replace(/:\d+$/, '');
-    if (!trimmed.includes('.')) return trimmed;
-    const segments = trimmed.split('.').filter(Boolean);
-    return segments[segments.length - 1] ?? trimmed;
-};
-
 const getToolStatusPhrase = (toolName: string): string => {
-    const normalized = normalizeStatusToolName(toolName);
-    return TOOL_STATUS_PHRASES[normalized] ?? `using ${normalized.replaceAll('_', ' ')}`;
+    const trimmed = toolName.trim().toLowerCase().replace(/:\d+$/, '');
+    const name = trimmed.split('.').filter(Boolean).at(-1) ?? trimmed;
+    return TOOL_STATUS_PHRASES.get(name) ?? `using ${name.replaceAll('_', ' ')}`;
 };
 
 const hashString = (value: string): number => {
@@ -177,257 +85,88 @@ const hashString = (value: string): number => {
     return Math.abs(hash);
 };
 
-const getStableWorkingPhrase = (key: string): string => {
-    return WORKING_PHRASES[hashString(key) % WORKING_PHRASES.length] ?? 'working';
-};
+const named = (statusText: string): ActivityStatus => ({ statusText, isGenericStatus: false });
 
 export const getPiAssistantActivityStatus = (
     parts: Pick<ReadonlyMap<string, PiReducerMessagePart>, 'get'>,
     partOrder: readonly string[],
     genericKey: string,
-): ParsedStatusResult => {
+): ActivityStatus => {
     for (let index = partOrder.length - 1; index >= 0; index -= 1) {
-        const partId = partOrder[index];
-        const part = partId ? parts.get(partId) : undefined;
-        if (!part) continue;
-
-        if (part.type === 'tool' && (part.tool?.state === 'running' || part.tool?.state === 'pending')) {
-            const activeToolName = normalizeStatusToolName(part.tool.name);
-            return {
-                activePartType: EDITING_TOOLS.has(activeToolName) ? 'editing' : 'tool',
-                activeToolName,
-                statusText: getToolStatusPhrase(activeToolName),
-                isGenericStatus: false,
-            };
+        const part = parts.get(partOrder[index]!);
+        if (part?.type === 'tool' && (part.tool?.state === 'running' || part.tool?.state === 'pending')) {
+            return named(getToolStatusPhrase(part.tool.name));
         }
-
-        if (part.type === 'thinking' && part.streaming) {
-            return {
-                activePartType: 'reasoning',
-                activeToolName: undefined,
-                statusText: 'thinking',
-                isGenericStatus: false,
-            };
-        }
-
-        if (part.type === 'text' && part.streaming && part.text.trim().length > 0) {
-            return {
-                activePartType: 'text',
-                activeToolName: undefined,
-                statusText: 'writing response',
-                isGenericStatus: false,
-            };
-        }
+        if (part?.type === 'thinking' && part.streaming) return named('thinking');
+        if (part?.type === 'text' && part.streaming && part.text.trim()) return named('writing response');
     }
+    // The same turn keeps the same phrase.
+    return { statusText: WORKING_PHRASES[hashString(genericKey) % WORKING_PHRASES.length]!, isGenericStatus: true };
+};
 
+export const getActiveAssistantContext = (
+    messages: Message[],
+): { assistantId: string | null; model: ActiveAssistantModel | null } => {
+    const newestFirst = [...messages].reverse();
+    const assistant = newestFirst.find((message) => message.role === 'assistant') as
+        (Message & { parentID?: string }) | undefined;
+    const parent = assistant && messages.find((message) => message.role === 'user' && message.id === assistant.parentID) as
+        (Message & { model?: { providerID?: string; modelID?: string } }) | undefined;
+    const providerId = parent?.model?.providerID?.trim();
+    const modelId = parent?.model?.modelID?.trim();
     return {
-        activePartType: undefined,
-        activeToolName: undefined,
-        statusText: getStableWorkingPhrase(genericKey),
-        isGenericStatus: true,
+        assistantId: assistant?.id ?? null,
+        model: providerId && modelId ? { providerId, modelId } : null,
     };
-};
-
-const encodeParsedStatus = (status: ParsedStatusResult): string => {
-    return [
-        status.activePartType ?? '',
-        status.activeToolName ?? '',
-        status.statusText,
-        status.isGenericStatus ? '1' : '0',
-    ].join(STATUS_SIGNATURE_SEPARATOR);
-};
-
-const decodeParsedStatus = (signature: string): ParsedStatusResult => {
-    const [activePartType, activeToolName, statusText = 'working', isGenericStatus] = signature.split(STATUS_SIGNATURE_SEPARATOR);
-    return {
-        activePartType: activePartType === 'text' || activePartType === 'tool' || activePartType === 'reasoning' || activePartType === 'editing'
-            ? activePartType
-            : undefined,
-        activeToolName: activeToolName || undefined,
-        statusText,
-        isGenericStatus: isGenericStatus === '1',
-    };
-};
-
-export const getActiveAssistantContext = (messages: Message[]): ActiveAssistantContext => {
-    let assistantId: string | null = null;
-    let parentId: string | null = null;
-
-    for (let index = messages.length - 1; index >= 0; index -= 1) {
-        const message = messages[index];
-        if (message?.role !== 'assistant') continue;
-
-        const candidate = message as Message & { parentID?: unknown };
-        assistantId = message.id;
-        parentId = typeof candidate.parentID === 'string' && candidate.parentID.trim().length > 0
-            ? candidate.parentID
-            : null;
-        break;
-    }
-
-    if (!assistantId || !parentId) {
-        return { assistantId, model: null };
-    }
-
-    for (let index = messages.length - 1; index >= 0; index -= 1) {
-        const message = messages[index];
-        if (message?.role !== 'user' || message.id !== parentId) continue;
-
-        const candidate = message as Message & {
-            model?: { providerID?: unknown; modelID?: unknown };
-        };
-        const providerId = typeof candidate.model?.providerID === 'string'
-            ? candidate.model.providerID.trim()
-            : '';
-        const modelId = typeof candidate.model?.modelID === 'string'
-            ? candidate.model.modelID.trim()
-            : '';
-
-        return {
-            assistantId,
-            model: providerId && modelId ? { providerId, modelId } : null,
-        };
-    }
-
-    return { assistantId, model: null };
 };
 
 export function useAssistantStatus(): AssistantStatusSnapshot {
     const currentSessionId = useSessionUIStore((state) => state.currentSessionId);
-    const currentSessionDirectory = useSessionUIStore((state) => state.currentSessionDirectory);
-
-    const rawSessionMessages = useSessionMessages(
-        currentSessionId ?? '',
-        currentSessionDirectory ?? undefined,
+    const currentSessionDirectory = useSessionUIStore((state) => state.currentSessionDirectory) ?? undefined;
+    const messages = useSessionMessages(currentSessionId ?? '', currentSessionDirectory);
+    const { assistantId: lastAssistantId, model: activeModel } = React.useMemo(
+        () => getActiveAssistantContext(messages),
+        [messages],
     );
 
-    const activeAssistant = React.useMemo(
-        () => getActiveAssistantContext(rawSessionMessages),
-        [rawSessionMessages],
-    );
-    const lastAssistantId = activeAssistant.assistantId;
-
-    const lastAssistantStatusSignature = usePiSessionSnapshot(
+    const activity = usePiSessionSnapshot(
         React.useCallback((state) => {
-            const genericKey = `${currentSessionId ?? ''}:${lastAssistantId ?? ''}`;
-            const session = currentSessionId
-                ? state.reducer.bySession.get(currentSessionId)
-                : undefined;
+            const session = currentSessionId ? state.reducer.bySession.get(currentSessionId) : undefined;
             // Transcript records intentionally freeze their live tail. Always
             // prefer the reducer's authoritative streaming assistant so a new
             // thinking/tool part does not wait for that frozen record to publish.
-            const statusAssistantId = selectStreamingAssistantMessageId(session) ?? lastAssistantId;
-            const partOrder = statusAssistantId
-                ? (session?.partOrder.get(statusAssistantId) ?? [])
-                : [];
-            const parsedStatus = session
-                ? getPiAssistantActivityStatus(session.parts, partOrder, genericKey)
-                : getPiAssistantActivityStatus(EMPTY_PI_PARTS, [], genericKey);
-            return encodeParsedStatus(parsedStatus);
+            const assistantId = selectStreamingAssistantMessageId(session) ?? lastAssistantId;
+            const partOrder = assistantId ? session?.partOrder.get(assistantId) : undefined;
+            return getPiAssistantActivityStatus(
+                session?.parts ?? EMPTY_PI_PARTS,
+                partOrder ?? [],
+                `${currentSessionId ?? ''}:${lastAssistantId ?? ''}`,
+            );
         }, [currentSessionId, lastAssistantId]),
-        undefined,
+        (a, b) => a.statusText === b.statusText && a.isGenericStatus === b.isGenericStatus,
         currentSessionId ? `session:${currentSessionId}` : 'chrome',
     );
+    const wasAborted = useSessionUIStore((state) => {
+        const record = currentSessionId ? state.sessionAbortFlags.get(currentSessionId) : undefined;
+        return record !== undefined && !record.acknowledged;
+    });
+    const { phase } = useCurrentSessionActivity();
+    const status = useSessionStatus(currentSessionId ?? '', currentSessionDirectory) as
+        { attempt?: number; next?: number } | undefined;
 
-    const sessionAbortRecord = useSessionUIStore(
-        React.useCallback((state) => {
-            if (!currentSessionId) {
-                return null;
-            }
-            return state.sessionAbortFlags?.get(currentSessionId) ?? null;
-        }, [currentSessionId])
-    );
-
-    const { phase: activityPhase, isWorking: isPhaseWorking } = useCurrentSessionActivity();
-
-    const currentSessionStatus = useSessionStatus(currentSessionId ?? '', currentSessionDirectory ?? undefined);
-
-    const sessionRetryAttempt = currentSessionStatus?.type === 'retry'
-        ? (currentSessionStatus as { type: 'retry'; attempt?: number }).attempt
-        : undefined;
-
-    const sessionRetryNext = currentSessionStatus?.type === 'retry'
-        ? (currentSessionStatus as { type: 'retry'; next?: number }).next
-        : undefined;
-
-    const parsedStatus = React.useMemo<ParsedStatusResult>(() => {
-        return decodeParsedStatus(lastAssistantStatusSignature);
-    }, [lastAssistantStatusSignature]);
-
-    const abortState = React.useMemo(() => {
-        const hasActiveAbort = Boolean(sessionAbortRecord && !sessionAbortRecord.acknowledged);
-        return { wasAborted: hasActiveAbort, abortActive: hasActiveAbort };
-    }, [sessionAbortRecord]);
-
-    const baseWorking = React.useMemo<WorkingSummary>(() => {
-
-        if (abortState.wasAborted) {
-            return {
-                ...DEFAULT_WORKING,
-                wasAborted: true,
-                abortActive: abortState.abortActive,
-                activity: 'idle',
-                hasWorkingContext: false,
-                isWorking: false,
-                isStreaming: false,
-                isCooldown: false,
-                statusText: null,
-                canAbort: false,
-                retryInfo: null,
-            };
-        }
-
-        const isWorking = isPhaseWorking;
-        const isStreaming = activityPhase === 'busy';
-        const isCooldown = false;
-        const isRetry = activityPhase === 'retry';
-
-        let activity: AssistantActivity = 'idle';
-        if (isWorking) {
-            if (parsedStatus.activePartType === 'tool' || parsedStatus.activePartType === 'editing') {
-                activity = 'tooling';
-            } else {
-                activity = isCooldown ? 'cooldown' : 'streaming';
-            }
-        }
-
-        const retryInfo = isRetry
-            ? { attempt: sessionRetryAttempt, next: sessionRetryNext }
-            : null;
-
-        return {
-            activity,
-            hasWorkingContext: isWorking,
-            hasActiveTools: parsedStatus.activePartType === 'tool' || parsedStatus.activePartType === 'editing',
-            isWorking,
-            isStreaming,
-            isCooldown,
-            lifecyclePhase: isStreaming ? 'streaming' : isCooldown ? 'cooldown' : null,
-            statusText: isWorking ? parsedStatus.statusText : null,
-            isGenericStatus: isWorking ? parsedStatus.isGenericStatus : true,
-            isWaitingForPermission: false,
-            canAbort: isWorking,
-            compactionDeadline: null,
-            activePartType: isWorking ? parsedStatus.activePartType : undefined,
-            activeToolName: isWorking ? parsedStatus.activeToolName : undefined,
-            wasAborted: false,
-            abortActive: false,
-            lastCompletionId: null,
-            isComplete: false,
-            retryInfo,
-        };
-    }, [activityPhase, isPhaseWorking, parsedStatus, abortState, sessionRetryAttempt, sessionRetryNext]);
-
-    const forming = React.useMemo<FormingSummary>(() => {
-        const isActive = isPhaseWorking && parsedStatus.activePartType === 'text';
-        return { isActive, characterCount: 0 };
-    }, [isPhaseWorking, parsedStatus.activePartType]);
-
-    const working = baseWorking;
+    const isWorking = !wasAborted && phase !== 'idle';
+    const isRetry = isWorking && phase === 'retry';
+    const attempt = isRetry ? status?.attempt : undefined;
+    const next = isRetry ? status?.next : undefined;
+    const retryInfo = React.useMemo(() => (isRetry ? { attempt, next } : null), [isRetry, attempt, next]);
 
     return {
-        activeModel: activeAssistant.model,
-        forming,
-        working,
+        activeModel,
+        working: {
+            isWorking,
+            statusText: isWorking ? activity.statusText : null,
+            isGenericStatus: !isWorking || activity.isGenericStatus,
+            retryInfo,
+        },
     };
 }

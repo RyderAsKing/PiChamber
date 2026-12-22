@@ -1,7 +1,7 @@
 import React from 'react';
 import type { Message, Part } from '@/lib/chat/types';
 import type { AnimationHandlers } from '@/hooks/useChatAutoFollow';
-import { MessageFreshnessDetector } from '@/lib/messageFreshness';
+import { shouldAnimateMessage } from '@/lib/messageFreshness';
 import type { StreamPhase } from './types';
 import { getMessageInfoProp } from './chatMessageMetadata';
 
@@ -24,10 +24,9 @@ export function useChatMessageAnimation({
   animationHandlers?: AnimationHandlers;
   messageContainerRef: React.RefObject<HTMLDivElement | null>;
 }) {
-  const shouldAnimateMessage = React.useMemo(() => {
+  const isFresh = React.useMemo(() => {
     if (isUser || !sessionId) return false;
-    const freshnessDetector = MessageFreshnessDetector.getInstance();
-    return freshnessDetector.shouldAnimateMessage(message.info, sessionId);
+    return shouldAnimateMessage(message.info, sessionId);
   }, [message.info, isUser, sessionId]);
 
   const resolvedAnimationHandlers = animationHandlers ?? null;
@@ -53,9 +52,9 @@ export function useChatMessageAnimation({
   }
 
   const allowAnimation =
-    shouldAnimateMessage && !isAnimationSettled && !isStreamingPhase && !hasEverStreamedRef.current;
+    isFresh && !isAnimationSettled && !isStreamingPhase && !hasEverStreamedRef.current;
   const shouldReserveAnimationSpace =
-    !isUser && shouldAnimateMessage && assistantTextParts.length > 0 && !shouldCoordinateRendering;
+    !isUser && isFresh && assistantTextParts.length > 0 && !shouldCoordinateRendering;
 
   React.useEffect(() => {
     if (!resolvedAnimationHandlers?.onStreamingCandidate) {

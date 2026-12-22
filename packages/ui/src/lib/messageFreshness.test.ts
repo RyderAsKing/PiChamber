@@ -1,85 +1,34 @@
-import { beforeEach, describe, expect, test } from 'bun:test';
-
-import { MessageFreshnessDetector } from './messageFreshness';
-
+import { describe, expect, test } from 'bun:test';
 import type { Message } from '@/lib/chat/types';
+import { recordSessionStart, shouldAnimateMessage } from './messageFreshness';
 
-const makeAssistantMessage = (id: string, created: number): Message =>
-    ({
-        id,
-        role: 'assistant',
-        sessionID: 'session-a',
-        time: { created },
-    }) as unknown as Message;
+let sessions = 0;
+/** A session, opened now unless told otherwise, and what it says about messages of a given age. */
+const session = ({ opened = true } = {}) => {
+    const id = `session-${(sessions += 1)}`;
+    if (opened) recordSessionStart(id);
+    return {
+        open: () => recordSessionStart(id),
+        animates: (name: string, { age = 0, role = 'assistant' } = {}) => shouldAnimateMessage(
+            { id: `${id}-${name}`, role, sessionID: id, time: { created: Date.now() - age } } as unknown as Message, id),
+    };
+};
 
-describe('MessageFreshnessDetector.shouldAnimateMessage', () => {
-    let detector: MessageFreshnessDetector;
-
-    beforeEach(() => {
-        detector = MessageFreshnessDetector.getInstance();
-        detector.clearAll();
+describe('shouldAnimateMessage', () => {
+    test('each fresh reply animates once, also when the chat is mounted again', () => {
+        const { animates } = session();
+        expect([animates('a'), animates('a'), animates('b'), animates('b')]).toEqual([true, false, true, false]);
     });
 
-    test('fresh message animates once and is recorded as seen', () => {
-        detector.recordSessionStart('session-a');
-        const message = makeAssistantMessage('msg-fresh', Date.now());
-
-        expect(detector.shouldAnimateMessage(message, 'session-a')).toBe(true);
-        expect(detector.hasBeenAnimated('msg-fresh')).toBe(true);
+    test('older replies and sent messages never animate', () => {
+        const { animates } = session();
+        expect([animates('old', { age: 60_000 }), animates('sent', { role: 'user' })]).toEqual([false, false]);
     });
 
-    test('regression #2124: fresh message does not re-animate when returning to the session', () => {
-        detector.recordSessionStart('session-a');
-        const message = makeAssistantMessage('msg-fresh', Date.now());
-
-        // First visit: the message is fresh and animates.
-        expect(detector.shouldAnimateMessage(message, 'session-a')).toBe(true);
-
-        // User switches away and back; ChatViewport remounts and re-evaluates
-        // before recordSessionStart runs again, so the old session start time
-        // is still in effect. The message must not animate a second time.
-        expect(detector.shouldAnimateMessage(message, 'session-a')).toBe(false);
-    });
-
-    test('stale history message never animates and is recorded as seen', () => {
-        detector.recordSessionStart('session-a');
-        const message = makeAssistantMessage('msg-old', Date.now() - 60_000);
-
-        expect(detector.shouldAnimateMessage(message, 'session-a')).toBe(false);
-        expect(detector.hasBeenAnimated('msg-old')).toBe(true);
-        expect(detector.shouldAnimateMessage(message, 'session-a')).toBe(false);
-    });
-
-    test('message evaluated without a recorded session start does not animate and is recorded', () => {
-        const message = makeAssistantMessage('msg-no-session', Date.now());
-
-        expect(detector.shouldAnimateMessage(message, 'session-a')).toBe(false);
-        expect(detector.hasBeenAnimated('msg-no-session')).toBe(true);
-
-        // Recording the session start afterwards must not resurrect the animation.
-        detector.recordSessionStart('session-a');
-        expect(detector.shouldAnimateMessage(message, 'session-a')).toBe(false);
-    });
-
-    test('non-assistant messages never animate', () => {
-        detector.recordSessionStart('session-a');
-        const message = {
-            id: 'msg-user',
-            role: 'user',
-            sessionID: 'session-a',
-            time: { created: Date.now() },
-        } as unknown as Message;
-
-        expect(detector.shouldAnimateMessage(message, 'session-a')).toBe(false);
-    });
-
-    test('a new fresh message still animates after older fresh messages were seen', () => {
-        detector.recordSessionStart('session-a');
-        const first = makeAssistantMessage('msg-first', Date.now());
-        const second = makeAssistantMessage('msg-second', Date.now());
-
-        expect(detector.shouldAnimateMessage(first, 'session-a')).toBe(true);
-        expect(detector.shouldAnimateMessage(second, 'session-a')).toBe(true);
-        expect(detector.shouldAnimateMessage(second, 'session-a')).toBe(false);
+    test('a reply seen before the session was opened does not animate later', () => {
+        const { open, animates } = session({ opened: false });
+        expect(animates('a')).toBe(false);
+        open();
+        expect(animates('a')).toBe(false);
     });
 });

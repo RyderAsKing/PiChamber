@@ -25,7 +25,6 @@ type PerfHudVitals = {
 export type PerfHudSnapshot = PerfHudVitals & {
   capturedAt: number;
   stream: PerfHudCounter[];
-  sync: PerfHudCounter[];
   sessionLoadEvents: number;
 };
 

@@ -1,6 +1,6 @@
 import React from 'react';
 
-import { MessageFreshnessDetector } from '@/lib/messageFreshness';
+import { recordSessionStart } from '@/lib/messageFreshness';
 import type {
   AnimationHandlers,
   AutoFollowState,
@@ -266,7 +266,7 @@ export const useChatAutoFollow = ({
       return;
     }
     lastSessionKeyRef.current = currentSessionKey;
-    MessageFreshnessDetector.getInstance().recordSessionStart(currentSessionId);
+    recordSessionStart(currentSessionId);
     autoRef.current = null;
     if (pendingInitialRestoreRef.current && pendingInitialRestoreRef.current !== currentSessionKey) {
       pendingInitialRestoreRef.current = null;

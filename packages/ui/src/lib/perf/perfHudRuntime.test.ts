@@ -3,11 +3,6 @@ import { afterEach, describe, expect, test } from 'bun:test';
 import { isPerfHudEnabled, setPerfHudEnabled } from './perfFlags';
 import { startPerfHudRuntime } from './perfHudRuntime';
 import { getStreamPerfSnapshot, resetStreamPerf, streamPerfCount } from '@/stores/utils/streamDebug';
-import {
-  countSyncPerformance,
-  getSyncPerformanceDiagnostics,
-  setSyncPerformanceDiagnosticsEnabled,
-} from '@/sync/performance-diagnostics';
 
 const buildMemoryStorage = () => {
   const map = new Map<string, string>();
@@ -39,25 +34,20 @@ const installWindow = () => {
 describe('perf HUD counter gating', () => {
   afterEach(() => {
     setPerfHudEnabled(false);
-    setSyncPerformanceDiagnosticsEnabled(false);
     resetStreamPerf();
   });
 
-  test('HUD enablement records stream and sync counters without the CLI flags', () => {
+  test('HUD enablement records counters without the CLI flag', () => {
     const env = installWindow();
     try {
       expect(isPerfHudEnabled()).toBe(false);
       streamPerfCount('ui.message_list.render');
-      countSyncPerformance('reducerEvents');
       expect(getStreamPerfSnapshot().entries).toEqual([]);
-      expect(getSyncPerformanceDiagnostics()).toBe(null);
 
       setPerfHudEnabled(true);
       streamPerfCount('ui.message_list.render');
-      countSyncPerformance('reducerEvents');
       expect(getStreamPerfSnapshot().enabled).toBe(true);
       expect(getStreamPerfSnapshot().entries[0]?.metric).toBe('ui.message_list.render');
-      expect(getSyncPerformanceDiagnostics()?.reducerEvents).toBe(1);
     } finally {
       env.restore();
     }
@@ -85,7 +75,6 @@ describe('perf HUD counter gating', () => {
         durationMs: 0,
         entries: [],
       }),
-      getSyncSnapshot: () => null,
       getSessionLoadEventCount: () => 0,
     });
     expect(frames).toBe(1);

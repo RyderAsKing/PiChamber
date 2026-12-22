@@ -1,9 +1,5 @@
 import { getStreamPerfSnapshot, resetStreamPerf } from '@/stores/utils/streamDebug';
 import {
-  getSyncPerformanceDiagnostics,
-  resetSyncPerformanceDiagnostics,
-} from '@/sync/performance-diagnostics';
-import {
   getSessionLoadPerformanceEventCount,
   resetSessionLoadPerformanceEvents,
 } from '@/sync/session-load-performance';
@@ -27,7 +23,6 @@ type PerfHudRuntimeDeps = {
   observeLongTasks?: (onLongTask: (durationMs: number) => void) => () => void;
   readHeapUsedBytes?: () => number | null;
   getStreamSnapshot?: typeof getStreamPerfSnapshot;
-  getSyncSnapshot?: typeof getSyncPerformanceDiagnostics;
   getSessionLoadEventCount?: typeof getSessionLoadPerformanceEventCount;
 };
 
@@ -61,28 +56,19 @@ const defaultObserveLongTasks = (onLongTask: (durationMs: number) => void): (() 
 };
 
 export const buildPerfHudSnapshot = (
-  vitals: Omit<PerfHudSnapshot, 'capturedAt' | 'stream' | 'sync' | 'sessionLoadEvents'>,
-  deps: Pick<PerfHudRuntimeDeps, 'getStreamSnapshot' | 'getSyncSnapshot' | 'getSessionLoadEventCount'> = {},
+  vitals: Omit<PerfHudSnapshot, 'capturedAt' | 'stream' | 'sessionLoadEvents'>,
+  deps: Pick<PerfHudRuntimeDeps, 'getStreamSnapshot' | 'getSessionLoadEventCount'> = {},
 ): PerfHudSnapshot => {
   const streamSnapshot = (deps.getStreamSnapshot ?? getStreamPerfSnapshot)();
-  const syncSnapshot = (deps.getSyncSnapshot ?? getSyncPerformanceDiagnostics)();
   const sessionLoadEvents = (deps.getSessionLoadEventCount ?? getSessionLoadPerformanceEventCount)();
 
   const stream = selectTopCounters(
     streamSnapshot.entries.map((entry) => ({ metric: entry.metric, value: entry.count })),
   );
-  const sync = selectTopCounters(
-    Object.entries(syncSnapshot ?? {}).map(([metric, value]) => ({
-      metric: `sync.${metric}`,
-      value: typeof value === 'number' ? value : 0,
-    })),
-  );
-
   return {
     ...vitals,
     capturedAt: Date.now(),
     stream,
-    sync,
     sessionLoadEvents,
   };
 };
@@ -158,6 +144,5 @@ export const startPerfHudRuntime = (
 
 const resetPerfHudCounters = (): void => {
   resetStreamPerf();
-  resetSyncPerformanceDiagnostics();
   resetSessionLoadPerformanceEvents();
 };
