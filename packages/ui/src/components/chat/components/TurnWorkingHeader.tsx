@@ -1,8 +1,6 @@
 import React from 'react';
 
-import { useAssistantStatus } from '@/hooks/useAssistantStatus';
-import { getProviderModelDisplayName } from '@/lib/modelDisplay';
-import { useConfigStore } from '@/stores/useConfigStore';
+import { useAssistantModelName, useAssistantStatus } from '@/hooks/useAssistantStatus';
 import { useSessionUIStore } from '@/sync/session-ui-store';
 import { usePiSessionSnapshot } from '@/sync/pi-session-context';
 import { useSessionActivityStartedAt } from '@/sync/session-activity-timing';
@@ -46,17 +44,10 @@ const LiveTurnStatus: React.FC<{
         (a, b) => a?.message === b?.message && a?.visible === b?.visible,
         currentSessionId ? `session:${currentSessionId}` : 'chrome',
     );
-    const { activeModel, working } = useAssistantStatus();
+    const { activeModel, ...working } = useAssistantStatus();
     const authoritativeStartedAt = useSessionActivityStartedAt(currentSessionId ?? '');
-    const providers = useConfigStore((state) => state.providers);
 
-    const modelDisplayName = React.useMemo(() => {
-        if (!activeModel) {
-            return null;
-        }
-        const provider = providers.find((candidate) => candidate.id === activeModel.providerId);
-        return getProviderModelDisplayName(provider, activeModel.modelId) || null;
-    }, [activeModel, providers]);
+    const modelDisplayName = useAssistantModelName(activeModel);
 
     if (extensionWorking?.visible === false) {
         return null;
@@ -74,7 +65,6 @@ const LiveTurnStatus: React.FC<{
             isWorking={isWorking || working.isWorking}
             statusText={effectiveStatusText}
             isGenericStatus={isGeneric}
-            isWaitingForPermission={working.isWaitingForPermission}
             retryInfo={working.retryInfo}
             modelName={modelDisplayName}
             providerId={activeModel?.providerId ?? null}

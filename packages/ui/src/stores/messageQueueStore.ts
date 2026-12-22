@@ -66,7 +66,6 @@ export interface QueuedMessage {
     sendConfig?: {
         providerID: string;
         modelID: string;
-        agent?: string;
         variant?: string;
     };
     /** Persisted uncertain-delivery marker. Set synchronously before any await

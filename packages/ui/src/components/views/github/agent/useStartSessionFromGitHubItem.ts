@@ -4,7 +4,6 @@ import { useSessionUIStore } from '@/sync/session-ui-store';
 import { toast } from '@/components/ui';
 import type { GitAPI, GitHubAPI } from '@/lib/api/types';
 import { buildIssueAgentPromptText, issueWorktreeBranchName, slugifyIssueBranchPart } from '../issues/issueLogic';
-import { buildGitHubLinkSyntheticText } from './githubLink';
 import { refreshWorktreeTopology } from './refreshWorktreeTopology';
 
 /**
@@ -19,17 +18,14 @@ import { refreshWorktreeTopology } from './refreshWorktreeTopology';
  *   item is reused (attaching via `mode: 'existing'`, or reusing the live
  *   worktree path when the branch is still checked out), never recreated.
  *
- * Both paths seed `initialPrompt` (visible, editable) plus `syntheticParts`
- * (the transcript chip link + the full quoted server `context` payload, so
- * the agent receives it on send). The draft is never sent automatically.
+ * Both paths seed `initialPrompt` (visible, editable), which quotes the full
+ * server `context` payload. The draft is never sent automatically.
  *
  * Reusable across surfaces: the PR surface calls the same
  * `startSessionFromGitHubItem` with `kind: 'pr'`.
  *
- * Session-metadata gap: `openNewSessionDraft` carries no metadata channel and
- * `createSession` metadata has no clean linked-issue key, so the link is
- * recorded in the draft title plus the synthetic chip part — not in session
- * metadata. Session rows therefore do not show a linked-issue badge.
+ * The link is recorded only in the draft's title and prompt, so session rows
+ * do not show a linked-issue badge.
  */
 
 export type StartSessionTarget = 'current' | 'worktree';
@@ -53,7 +49,6 @@ export type StartSessionDeps = {
     directoryOverride?: string | null;
     title?: string;
     initialPrompt?: string;
-    syntheticParts?: Array<{ text: string; synthetic?: boolean }>;
   }) => void;
 };
 
@@ -98,21 +93,8 @@ export const startSessionFromGitHubItem = async (
         url: input.url,
         contextText,
       });
-  const syntheticParts = [
-    {
-      text: buildGitHubLinkSyntheticText({
-        kind: input.kind,
-        number: input.number,
-        title: input.title,
-        url: input.url,
-      }),
-      synthetic: true,
-    },
-    { text: contextText, synthetic: true },
-  ];
-
   if (input.target === 'current') {
-    openDraft({ directoryOverride: input.directory, title, initialPrompt, syntheticParts });
+    openDraft({ directoryOverride: input.directory, title, initialPrompt });
     return { ok: true, directory: input.directory };
   }
 
@@ -162,7 +144,7 @@ export const startSessionFromGitHubItem = async (
   }
   // Register the new worktree in the sidebar before the draft opens there.
   await refreshWorktrees?.(input.directory);
-  openDraft({ directoryOverride: path, title, initialPrompt, syntheticParts });
+  openDraft({ directoryOverride: path, title, initialPrompt });
   return { ok: true, directory: path };
 };
 

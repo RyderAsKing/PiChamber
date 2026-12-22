@@ -126,28 +126,10 @@ const PiSessionBootstrapBridge: React.FC = () => {
       // closeNewSessionDraft(). Without this, ChatInput still sees
       // newSessionDraft.open === true and renders draft-mode UI (welcome
       // title, preset chips) even after the session has loaded.
-      const draftUpdate = ui.newSessionDraft?.open
-        ? {
-            newSessionDraft: {
-              id: null,
-              open: false as const,
-              selectedProjectId: null,
-              directoryOverride: null,
-              branchIntent: null,
-              worktreeIntent: null,
-              preserveDirectoryOverride: false,
-              parentID: null,
-              title: undefined,
-              initialPrompt: undefined,
-              syntheticParts: undefined,
-              targetFolderId: undefined,
-            },
-          }
-        : {};
+      ui.closeNewSessionDraft();
       useSessionUIStore.setState({
         currentSessionId: selectedSessionId,
         currentSessionDirectory: directory,
-        ...draftUpdate,
       });
       markSessionViewed(selectedSessionId);
     }

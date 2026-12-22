@@ -122,29 +122,17 @@ synchronous packs only for the lazy file viewer.
   focusing the view *before* setting the selection: CodeMirror reveals its
   drawn caret through a class it only writes while applying an update, so the
   selection has to be the update that follows the focus.
-- `submit/buildOutgoingMessage.ts` flattens its inputs — at most one pending
-  follow-up plus optional composer text — synthetic context, attachments, and
-  skill instructions into Pi's one-primary-plus-parts shape. Callers never
-  merge: normal and steering submits pass `queued: []` with only the composer;
-  a single Send now passes one claimed follow-up with `composerText: null` and
-  `composerAttachments: []`, preserving the unrelated draft/uploads. Each
-  pending entry is a distinct follow-up with its queue-time provider/model/
-  agent/variant used as-is (an absent variant never falls back to the mutable
-  current variant). Both submit paths claim atomically via the shared
-  `messageQueueStore` claim before any await and complete only the captured id
-  after confirmed acceptance (via `completeQueuedSend`, the only remover
-  allowed while claimed); the transient claim releases in `finally`. Send now
-  records the persisted attempt (`kind: 'steer'` + stable queue id as
-  `operationId` + current `streamEpoch`) synchronously before delivery so a reload holds instead of
-  resending, always steers (`delivery: 'steer'`, typed `SendMessageOptions`
-  with no casts) irrespective of stale client idle — the daemon decides the
-  new turn. A confirmed rejection clears the attempt and persists a fixed
-  failure label (no retry-loop; Steer may still claim it); a
-  `PiSendUnconfirmedError` or epoch change retains the attempt with no
-  cross-kind or cross-epoch resend. Recovery is Check status. The chips show Sending/Checking status, disable
-  edit/remove/send while sending, refuse claimed ids on the latest store, and
-  offer Check status (read-only receipt query, removes only on `accepted`)
-  for uncertain attempts instead of Steer.
+- `submit/buildOutgoingMessage.ts` turns the attached files into what is sent:
+  one that is on the server goes as its `file://` URL. Nothing is added to a
+  message that the user cannot see: text the app contributes is attached with
+  `attachContext`.
+- Sending a waiting follow-up now (its chip) sends that entry alone, with the
+  model and level it was queued with, and leaves the composer untouched. It
+  claims the entry in `messageQueueStore` before any await, records the attempt
+  (`kind: 'steer'`, the queue id as `operationId`, the current `streamEpoch`)
+  before delivery, and always steers. A confirmed rejection marks the entry
+  failed; an unconfirmed one keeps the attempt, is never resent, and offers
+  Check status, which removes the entry only on an `accepted` receipt.
 - `state/useComposerDraft.ts` — a draft belongs to a (runtime, directory,
   session) identity. Writes are debounced while typing but forced at every edge
   where the page may stop running, because a pending timer is not a saved

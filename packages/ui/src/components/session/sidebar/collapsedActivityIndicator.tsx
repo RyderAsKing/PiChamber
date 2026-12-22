@@ -1,7 +1,7 @@
 import React from 'react';
 import { cn } from '@/lib/utils';
 import type { CollapsedActivityState } from './collapsedActivityState';
-import { AgentThinkingLoader } from '@/components/chat/AgentThinkingLoader';
+import { WorkingMark } from '@/components/ui/WorkingMark';
 
 export function CollapsedActivityIndicator({
   state,
@@ -47,13 +47,7 @@ export function CollapsedActivityIndicator({
       aria-label={activeLabel}
       title={activeLabel}
     >
-      <AgentThinkingLoader
-        variant="inline"
-        text={null}
-        animationType="spinner"
-        speedMs={80}
-        className="text-primary text-xs shrink-0"
-      />
+      <WorkingMark size="sm" className="shrink-0 text-primary" />
     </span>
   );
 }

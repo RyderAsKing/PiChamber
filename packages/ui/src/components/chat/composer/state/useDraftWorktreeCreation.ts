@@ -12,7 +12,7 @@ import {
 import type {
   DraftWorktreeCreationReceipt,
   DraftWorktreeIntent,
-} from '@/sync/session-ui-store';
+} from '@/sync/session-ui-types';
 import type { AttachedFile } from '@/stores/types/sessionTypes';
 
 /** Tracks and requests the worktree task owned by one submitted draft. */

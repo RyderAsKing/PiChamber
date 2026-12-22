@@ -1,6 +1,6 @@
 import React from 'react';
 
-import { AgentThinkingLoader } from '@/components/chat/AgentThinkingLoader';
+import { WorkingMark } from '@/components/ui/WorkingMark';
 import { Icon } from '@/components/icon/Icon';
 import { Button } from '@/components/ui/button';
 import {
@@ -107,7 +107,7 @@ export const BackgroundTasksMenu: React.FC<{ variant?: 'desktop' | 'mobile' }> =
           }}
         >
           {activeCount > 0 ? (
-            <AgentThinkingLoader variant="inline" text={null} animationType="spinner" />
+            <WorkingMark size="sm" />
           ) : (
             <Icon name="task" className="size-[18px]" />
           )}
@@ -157,7 +157,7 @@ const BackgroundTaskRow: React.FC<{
     <div className="flex items-start gap-3 px-3 py-3">
       <div className="mt-0.5 shrink-0">
         {active || pending ? (
-          <AgentThinkingLoader variant="inline" text={null} animationType="spinner" />
+          <WorkingMark size="sm" />
         ) : failed ? (
           <Icon name="alert" className="size-4 text-[var(--status-error)]" />
         ) : (

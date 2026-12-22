@@ -7,7 +7,7 @@ import { toast } from '@/components/ui';
 import { GitHubFilterTabBar, GitHubSearchInput } from '../GitHubListPrimitives';
 import { GitHubStateGlyph } from '../GitHubDetailScaffold';
 import { parseGitHubLinkInput } from '../issues/issueLogic';
-import { createInputStoreGitHubComposerActions, insertGitHubContextIntoComposer } from './githubLink';
+import { linkGitHubItemInComposer } from './githubLink';
 import { WorkingMark } from '@/components/ui/WorkingMark';
 
 /**
@@ -18,7 +18,7 @@ import { WorkingMark } from '@/components/ui/WorkingMark';
  * a GitHub URL for a repository in scope. Out-of-scope repositories are
  * rejected with an explanation — the server allow-list can never be probed
  * with an arbitrary value. Picking inserts the transcript chip link plus the
- * full quoted context payload via `insertGitHubContextIntoComposer`, so the
+ * full quoted context payload via `linkGitHubItemInComposer`, so the
  * agent receives it on the next send. The user reviews the composer before
  * sending; nothing auto-sends.
  */
@@ -183,10 +183,7 @@ export const GitHubLinkPicker: React.FC<{
           target.kind === 'pr' ? 'pr' : 'issue',
           target.number,
         );
-        insertGitHubContextIntoComposer(
-          { kind: target.kind, number: target.number, title: target.title, url: target.url, contextText: context.text },
-          createInputStoreGitHubComposerActions(),
-        );
+        linkGitHubItemInComposer({ ...target, contextText: context.text });
         toast.success(target.kind === 'pr' ? 'Pull request linked' : 'Issue linked');
         onClose();
       } catch (error) {

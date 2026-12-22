@@ -1,36 +1,19 @@
 import { getPiSessionStore } from '@/apps/pi-session-store';
 import type { Session } from '@/lib/chat/types';
 import { piSessionToUiSession } from '@/lib/chat/pi-to-renderable';
-import type { PiThinkingLevel } from '@/lib/pi/types';
+import { resolveDraftDefaultDirectory } from '@/sync/draft-default-directory';
+import type { NewSessionFields } from '@/sync/session-ui-types';
 import { useInputStore } from '@/sync/input-store';
 import { getRevertNavigation } from '@/sync/revert-navigation-store';
 
-export type ArchiveSessionsOptions = Record<string, unknown>;
-export type DeleteSessionOptions = Record<string, unknown>;
-export type DeleteSessionsOptions = Record<string, unknown>;
-export type UnarchiveSessionsOptions = Record<string, unknown>;
-
 const store = () => getPiSessionStore();
 
-export async function createSession(
-  title?: string,
-  directoryOverride?: string | null,
-  _parentID?: string | null,
-  creationOptions?: {
-    model?: { providerId: string; modelId: string };
-    thinking?: PiThinkingLevel;
-    select?: boolean;
-    /** The draft session to adopt (see `plugins/draftRuntime.ts`). */
-    draftSessionId?: string;
-  }
-): Promise<Session | null> {
-  void _parentID;
+/** Null when the server answered for a session that is no longer listed here. */
+export async function createSession(fields: NewSessionFields = {}): Promise<Session | null> {
+  const { title, directory, ...rest } = fields;
   const newId = await store().create(title, {
-    ...(creationOptions?.draftSessionId ? { draftSessionId: creationOptions.draftSessionId } : {}),
-    ...(directoryOverride ? { directory: directoryOverride } : {}),
-    ...(creationOptions?.model ? { model: creationOptions.model } : {}),
-    ...(creationOptions?.thinking ? { thinking: creationOptions.thinking } : {}),
-    ...(creationOptions?.select === false ? { select: false } : {}),
+    ...rest,
+    directory: directory ?? resolveDraftDefaultDirectory(store().getState().directory),
   });
   // After a server switch the new session is not listed here. Falling back to
   // the selected session would send the draft's message to that one instead.
@@ -38,14 +21,12 @@ export async function createSession(
   return created ? piSessionToUiSession(created.session) : null;
 }
 
-export async function deleteSession(id: string, _options?: unknown): Promise<boolean> {
-  void _options;
+export async function deleteSession(id: string): Promise<boolean> {
   await store().remove(id);
   return true;
 }
 
-export async function deleteSessions(ids: string[], _options?: unknown): Promise<{ deletedIds: string[]; failedIds: string[] }> {
-  void _options;
+export async function deleteSessions(ids: string[]): Promise<{ deletedIds: string[]; failedIds: string[] }> {
   const deletedIds: string[] = [];
   const failedIds: string[] = [];
   for (const id of ids) {
@@ -81,8 +62,7 @@ const setArchivedMany = async (ids: string[], archived: boolean): Promise<{ done
   return { done, failed };
 };
 
-export async function archiveSessions(ids: string[], _options?: unknown): Promise<{ archivedIds: string[]; failedIds: string[] }> {
-  void _options;
+export async function archiveSessions(ids: string[]): Promise<{ archivedIds: string[]; failedIds: string[] }> {
   const { done, failed } = await setArchivedMany(ids, true);
   return { archivedIds: done, failedIds: failed };
 }
@@ -96,24 +76,13 @@ export async function unarchiveSession(id: string): Promise<boolean> {
   }
 }
 
-export async function unarchiveSessions(ids: string[], _options?: unknown): Promise<{ restoredIds: string[]; failedIds: string[] }> {
-  void _options;
+export async function unarchiveSessions(ids: string[]): Promise<{ restoredIds: string[]; failedIds: string[] }> {
   const { done, failed } = await setArchivedMany(ids, false);
   return { restoredIds: done, failedIds: failed };
 }
 
 export async function updateSessionTitle(sessionId: string, title: string): Promise<void> {
   await store().rename(sessionId, title);
-}
-
-export async function shareSession(_id?: string): Promise<null> {
-  void _id;
-  return null;
-}
-
-export async function unshareSession(_id?: string): Promise<null> {
-  void _id;
-  return null;
 }
 
 export async function revertToMessage(sessionId: string, messageId: string): Promise<void> {

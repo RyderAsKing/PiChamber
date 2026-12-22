@@ -27,7 +27,6 @@ export interface Session {
     compacting?: number;
   };
   summary?: { additions?: number; deletions?: number };
-  share?: { url?: string; [key: string]: unknown };
   [key: string]: unknown;
 }
 
@@ -37,7 +36,6 @@ export interface Message {
   role?: string;
   time?: { created?: number; completed?: number };
   error?: { name?: string; message?: string; data?: { message?: string } };
-  agent?: string;
   model?: { providerID?: string; modelID?: string } | string;
   finish?: string;
   [key: string]: unknown;

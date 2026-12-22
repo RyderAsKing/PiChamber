@@ -14,7 +14,6 @@ import { useChatSurfaceMode } from '@/components/chat/chatSurfaceContext';
 import { Icon } from '@/components/icon/Icon';
 import { useEffectiveDirectory } from '@/hooks/useEffectiveDirectory';
 import { useProviderLogo } from '@/hooks/useProviderLogo';
-import { getAgentColor } from '@/lib/agentColors';
 import { AssistantMessageActionButtons } from './AssistantMessageActionButtons';
 import type { StreamPhase } from './types';
 import type { AssistantMessageBodyProps } from './assistantMessageTypes';
@@ -51,7 +50,6 @@ export const AssistantMessageBody = React.memo(
     errorVariant = 'error',
     footerProviderID,
     footerModelName,
-    footerAgentName,
     footerVariant,
     isDarkTheme = false,
   }: AssistantMessageBodyProps) => {
@@ -299,7 +297,7 @@ export const AssistantMessageBody = React.memo(
                       <Icon
                         name="brain-ai-3"
                         className="h-3.5 w-3.5 flex-shrink-0"
-                        style={{ color: `var(${getAgentColor(footerAgentName).var})` }}
+                        style={{ color: 'var(--status-success)' }}
                       />
                     )}
                     <span className="truncate">{footerModelName}</span>
@@ -311,12 +309,6 @@ export const AssistantMessageBody = React.memo(
                     <span className="message-footer__label">
                       {footerVariant[0].toLowerCase() + footerVariant.slice(1)}
                     </span>
-                  </span>
-                ) : null}
-                {footerAgentName ? (
-                  <span className="flex items-center gap-1">
-                    <Icon name="ai-agent" className="h-3.5 w-3.5 flex-shrink-0" />
-                    <span className="message-footer__label">{footerAgentName}</span>
                   </span>
                 ) : null}
                 {footerTimestamp ? (

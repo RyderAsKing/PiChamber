@@ -80,12 +80,11 @@ const ChatMessage: React.FC<ChatMessageProps> = ({
 
   const sessionId = message.info.sessionID;
 
-  const { headerAgentName, headerProviderID, headerModelName, headerVariant } = useChatMessageModelMetadata({
+  const model = useChatMessageModelMetadata({
     message,
     previousMessage,
     isUser,
     sessionId,
-    isInActiveTurn,
     turnGroupingContext,
   });
 
@@ -373,10 +372,9 @@ const ChatMessage: React.FC<ChatMessageProps> = ({
                 turnGroupingContext={turnGroupingContext}
                 errorMessage={assistantErrorText}
                 errorVariant={assistantErrorVariant}
-                footerProviderID={headerProviderID}
-                footerModelName={headerModelName}
-                footerAgentName={headerAgentName}
-                footerVariant={headerVariant}
+                footerProviderID={model.providerId}
+                footerModelName={model.modelName}
+                footerVariant={model.variant}
                 isDarkTheme={isDarkTheme}
               />
             </div>

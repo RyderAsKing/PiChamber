@@ -1,6 +1,6 @@
 import React from 'react';
 
-import { AgentThinkingLoader } from '@/components/chat/AgentThinkingLoader';
+import { WorkingMark } from '@/components/ui/WorkingMark';
 import { usePiSessionSnapshot } from '@/sync/pi-session-context';
 import { formatSessionsNeedingInputLabel, hasPendingInput } from './sessionAttention';
 import { normalizePath } from './utils';
@@ -60,13 +60,7 @@ export const ProjectAggregateStatusIndicator: React.FC<ProjectAggregateStatusInd
         aria-label={'Session active'}
         title={'Session active'}
       >
-        <AgentThinkingLoader
-          variant="inline"
-          text={null}
-          animationType="spinner"
-          speedMs={80}
-          className="text-primary text-xs shrink-0"
-        />
+        <WorkingMark size="sm" className="shrink-0 text-primary" />
       </span>
     );
   }

@@ -18,7 +18,7 @@ import { Icon } from '@/components/icon/Icon';
 import { MiddleTruncate } from '@/components/ui/MiddleTruncate';
 import { ProjectIcon } from '@/components/ui/ProjectIcon';
 import type { GitWorktree } from '@/lib/api/types';
-import { AgentThinkingLoader } from '@/components/chat/AgentThinkingLoader';
+import { WorkingMark } from '@/components/ui/WorkingMark';
 import {
   ContextMenu,
   ContextMenuContent,
@@ -127,13 +127,7 @@ const WorktreeRow: React.FC<{
         </div>
         <div className="flex items-center gap-1 shrink-0 ml-1">
           {hasActive ? (
-            <AgentThinkingLoader
-              variant="inline"
-              text={null}
-              animationType="spinner"
-              speedMs={80}
-              className="text-primary text-xs shrink-0"
-            />
+            <WorkingMark size="sm" className="shrink-0 text-primary" />
           ) : null}
         </div>
       </ContextMenuTrigger>
@@ -255,13 +249,7 @@ const SortableFolderRow: React.FC<{
 
           <div className="flex items-center gap-1 shrink-0 ml-1">
             {hasActive ? (
-              <AgentThinkingLoader
-                variant="inline"
-                text={null}
-                animationType="spinner"
-                speedMs={80}
-                className="text-primary text-xs shrink-0"
-              />
+              <WorkingMark size="sm" className="shrink-0 text-primary" />
             ) : null}
             {worktreeError ? (
               <span title={worktreeError} aria-label="Worktree discovery failed">

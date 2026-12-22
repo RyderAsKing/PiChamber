@@ -3,7 +3,6 @@ import { resetTerminalTransport } from '@/lib/terminalApi';
 import { useConfigStore } from '@/stores/useConfigStore';
 import { useProjectsStore } from '@/stores/useProjectsStore';
 import { useUIStore } from '@/stores/useUIStore';
-import { usePermissionStore } from '@/stores/permissionStore';
 import { useFileSearchStore } from '@/stores/useFileSearchStore';
 import { useGitStore } from '@/stores/useGitStore';
 import { useWorktreeStore } from '@/stores/useWorktreeStore';
@@ -79,7 +78,6 @@ export const resetAppForRuntimeEndpointChange = (detail: RuntimeEndpointChangedD
   // Turn timings belong to the previous instance's sessions, and the reset also
   // restarts the resume window so the switch is treated as a fresh load.
   resetSessionActivityTiming();
-  usePermissionStore.getState().reset();
   useFileSearchStore.getState().resetForRuntimeSwitch();
   useGitStore.getState().resetForRuntimeSwitch(detail.runtimeKey);
   useWorktreeStore.getState().resetForRuntimeSwitch(detail.runtimeKey);

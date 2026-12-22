@@ -1,4 +1,3 @@
-/* eslint-disable */
 import React from 'react';
 import type { Session } from '@/lib/chat/types';
 import { toast } from '@/components/ui';
@@ -40,8 +39,6 @@ type Args = {
   setSessionSwitcherOpen: (open: boolean) => void;
   setCurrentSession: (sessionId: string | null, directoryHint?: string | null) => void;
   updateSessionTitle: (id: string, title: string) => Promise<void>;
-  shareSession: (id: string) => Promise<Session | null>;
-  unshareSession: (id: string) => Promise<Session | null>;
   deleteSession: (id: string) => Promise<boolean>;
   deleteSessions: (ids: string[]) => Promise<{ deletedIds: string[]; failedIds: string[] }>;
   unarchiveSession: (id: string) => Promise<boolean>;
@@ -56,17 +53,6 @@ type Args = {
 };
 
 export const useSessionActions = (args: Args) => {
-  const [copiedSessionId, setCopiedSessionId] = React.useState<string | null>(null);
-  const copyTimeout = React.useRef<number | null>(null);
-
-  React.useEffect(() => {
-    return () => {
-      if (copyTimeout.current) {
-        clearTimeout(copyTimeout.current);
-      }
-    };
-  }, []);
-
   const handleSessionSelect = React.useCallback(
     (sessionId: string, sessionDirectory?: string | null, options?: SessionSelectOptions) => {
       streamPerfMark('navigation.session_select');
@@ -124,40 +110,6 @@ export const useSessionActions = (args: Args) => {
     args.setEditTitle('');
   }, [args]);
 
-  const copyShareUrl = React.useCallback(async (url: string, sessionId: string): Promise<boolean> => {
-    try {
-      const result = await copyTextToClipboard(url);
-      if (!result.ok) return false;
-      setCopiedSessionId(sessionId);
-      if (copyTimeout.current) clearTimeout(copyTimeout.current);
-      copyTimeout.current = window.setTimeout(() => {
-        setCopiedSessionId(null);
-        copyTimeout.current = null;
-      }, 2000);
-      return true;
-    } catch {
-      return false;
-    }
-  }, []);
-
-  const handleShareSession = React.useCallback(async (session: Session) => {
-    const result = await args.shareSession(session.id);
-    if (!(result as any)?.share?.url) {
-      toast.error("Unable to share session");
-      return;
-    }
-    const copied = await copyShareUrl((result as any).share.url, session.id);
-    toast[copied ? 'success' : 'warning']("Session shared", {
-      description: (copied ? "Share link copied to clipboard." : "Failed to copy URL"),
-    });
-  }, [args, copyShareUrl]);
-
-  const handleCopyShareUrl = React.useCallback((url: string, sessionId: string) => {
-    void copyShareUrl(url, sessionId).then((copied) => {
-      if (!copied) toast.error("Failed to copy URL");
-    });
-  }, [copyShareUrl]);
-
   const handleCopySessionId = React.useCallback((sessionId: string) => {
     void copyTextToClipboard(sessionId)
       .then((result) => {
@@ -169,15 +121,6 @@ export const useSessionActions = (args: Args) => {
       })
       .catch(() => toast.error("Failed to copy session ID"));
   }, []);
-
-  const handleUnshareSession = React.useCallback(async (sessionId: string) => {
-    const result = await args.unshareSession(sessionId);
-    if (result) {
-      toast.success("Session unshared");
-    } else {
-      toast.error("Unable to unshare session");
-    }
-  }, [args]);
 
   const collectDescendants = React.useCallback((sessionId: string): Session[] => {
     const collected: Session[] = [];
@@ -283,15 +226,11 @@ export const useSessionActions = (args: Args) => {
   );
 
   return {
-    copiedSessionId,
     handleSessionSelect,
     handleSessionDoubleClick,
     handleSaveEdit,
     handleCancelEdit,
-    handleShareSession,
-    handleCopyShareUrl,
     handleCopySessionId,
-    handleUnshareSession,
     handleDeleteSession,
     handleRestoreSession,
     confirmDeleteSession,

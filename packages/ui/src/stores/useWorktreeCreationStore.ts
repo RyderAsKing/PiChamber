@@ -7,7 +7,7 @@ import { cloneAttachmentSnapshot } from '@/sync/attachment-snapshots';
 import type {
   DraftWorktreeIntent,
   DraftWorktreeCreationReceipt,
-} from '@/sync/session-ui-store';
+} from '@/sync/session-ui-types';
 import type { AttachedFile } from '@/stores/types/sessionTypes';
 import { deriveWorktreeName } from '@/components/chat/composer/state/worktreeName';
 

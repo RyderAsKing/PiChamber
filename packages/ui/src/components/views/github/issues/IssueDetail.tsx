@@ -64,10 +64,7 @@ import { StartSessionDialog } from './StartSessionDialog';
 import { useDebouncedCommentDraft, useGitHubPendingReviewStore } from '@/stores/github/useGitHubPendingReviewStore';
 import { useCommentWithFollowUp } from '../useCommentWithFollowUp';
 import { useStartSessionFromGitHubItem } from '../agent/useStartSessionFromGitHubItem';
-import {
-  createInputStoreGitHubComposerActions,
-  insertGitHubContextIntoComposer,
-} from '../agent/githubLink';
+import { linkGitHubItemInComposer } from '../agent/githubLink';
 
 /**
  * Issue detail: header (back + `#N ↗` + state pill, title, author/opened
@@ -413,10 +410,7 @@ export const IssueDetail: React.FC<{
     setSending(true);
     try {
       const context = await github.agentContext(directory, repo, 'issue', number);
-      insertGitHubContextIntoComposer(
-        { kind: 'issue', number, title: issue.title, url: issue.url, contextText: context.text },
-        createInputStoreGitHubComposerActions(),
-      );
+      linkGitHubItemInComposer({ kind: 'issue', number, title: issue.title, url: issue.url, contextText: context.text });
       toast.success('Added to composer');
     } catch (error) {
       toast.error(error instanceof Error ? error.message : 'Failed to fetch GitHub context');

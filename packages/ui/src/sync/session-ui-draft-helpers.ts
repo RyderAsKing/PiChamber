@@ -11,14 +11,16 @@ import { getRuntimeKey } from '@/lib/runtime-switch';
 import { useConfigStore } from '@/stores/useConfigStore';
 import { deriveSessionTitle } from '@/lib/chat/deriveSessionTitle';
 import { isPiThinkingLevel } from '@/lib/pi/thinking';
-import type { PiModelRef, PiThinkingLevel } from '@/lib/pi/types';
+import { useSessionFoldersStore } from '@/stores/useSessionFoldersStore';
+import { createSession } from './session-actions';
 import { useSelectionStore } from './selection-store';
 import {
   type DraftBranchCheckoutReceipt,
   type DraftBranchIntent,
-  type DraftWorktreeCreationReceipt,
   type NewSessionDraftState,
-  type SyntheticContextPart,
+  type SendMessageOptions,
+  type SendModel,
+  type SessionUIState,
 } from './session-ui-types';
 
 export const DEFAULT_DRAFT: NewSessionDraftState = {
@@ -27,7 +29,6 @@ export const DEFAULT_DRAFT: NewSessionDraftState = {
   directoryOverride: null,
   branchIntent: null,
   worktreeIntent: null,
-  parentID: null,
 };
 
 export const isNewSessionDraftSendPending = (
@@ -209,96 +210,53 @@ export const draftBranchCheckoutReceiptMatches = (
 export type MaterializedDraftSession = {
   sessionId: string;
   directory: string | null;
-  agent?: string;
-  syntheticParts?: SyntheticContextPart[];
-  /** Set when the session keeps a model its draft session's extension chose; the first prompt uses it. */
-  model?: { providerID: string; modelID: string; variant?: string };
+  /** The model the first prompt goes to: an extension's choice in the draft session wins over the composer's. */
+  model: SendModel;
 };
 
-export async function materializeOpenDraftSession(
-  selection: {
-    providerID: string;
-    modelID: string;
-    agent?: string;
-    variant?: string;
-    initialPrompt?: string;
-    branchCheckoutReceipt?: DraftBranchCheckoutReceipt;
-    worktreeCreationReceipt?: DraftWorktreeCreationReceipt;
-    draftSnapshot?: NewSessionDraftState;
-    initialInputKind?: 'extension-command';
-  },
-  sessionUIStoreApi: {
-    getState: () => {
-      newSessionDraft: NewSessionDraftState;
-      currentSessionId: string | null;
-      createSession: (
-        title?: string,
-        directoryOverride?: string | null,
-        parentID?: string | null,
-        metadata?: Record<string, unknown>,
-        options?: {
-          draftSnapshot?: NewSessionDraftState;
-          closeDraft?: boolean;
-        }
-      ) => Promise<Session | null>;
-      setCurrentSession: (id: string | null, directoryHint?: string | null) => void;
-    };
-  }
-): Promise<MaterializedDraftSession | null> {
-  const store = sessionUIStoreApi.getState();
-  const draft = selection.draftSnapshot ?? store.newSessionDraft;
-  if (!draft?.open) return null;
-  if (draft.branchIntent) {
-    const branchDirectory = normalizePath(draft.branchIntent.directory);
-    const draftDirectory = normalizePath(draft.directoryOverride);
-    if (
-      draft.branchIntent.runtimeKey !== getRuntimeKey() ||
-      branchDirectory !== draftDirectory
-    ) {
-      throw new Error(
-        'The selected branch no longer matches this draft target.'
-      );
-    }
-    if (
-      !draftBranchCheckoutReceiptMatches(
-        draft.branchIntent,
-        selection.branchCheckoutReceipt
-      )
-    ) {
-      throw new Error(
-        'Confirm the selected branch before creating this session.'
-      );
-    }
-  }
-  if (draft.worktreeIntent) {
-    const receipt = selection.worktreeCreationReceipt;
-    if (
-      !receipt ||
-      receipt.runtimeKey !== draft.worktreeIntent.runtimeKey ||
-      normalizePath(receipt.projectRoot) !==
-        normalizePath(draft.worktreeIntent.projectRoot) ||
-      normalizePath(receipt.sourceDirectory) !==
-        normalizePath(draft.worktreeIntent.sourceDirectory) ||
-      receipt.startRef !== draft.worktreeIntent.startRef ||
-      !normalizePath(receipt.path)
-    ) {
-      throw new Error(
-        'Create the selected worktree before creating this session.'
-      );
-    }
-  }
-  const draftPermissionAutoAcceptEnabled =
-    draft.permissionAutoAcceptEnabled === true;
+export type DraftSelection = SendModel & Pick<
+  SendMessageOptions,
+  'branchCheckoutReceipt' | 'worktreeCreationReceipt' | 'draftSnapshot'
+> & {
+  /** The first message, when its words may name the session. */
+  initialPrompt?: string;
+};
 
-  const trimmedAgent =
-    typeof selection.agent === 'string' && selection.agent.trim().length > 0
-      ? selection.agent.trim()
-      : undefined;
-  const draftDirectoryOverride =
-    selection.worktreeCreationReceipt?.path ??
-    draft.directoryOverride ??
-    null;
-  const draftProjectId = draft.selectedProjectId ?? null;
+const assertDraftTargetReady = (draft: NewSessionDraftState, selection: DraftSelection): void => {
+  const { branchIntent, worktreeIntent } = draft;
+  if (branchIntent) {
+    if (
+      branchIntent.runtimeKey !== getRuntimeKey() ||
+      normalizePath(branchIntent.directory) !== normalizePath(draft.directoryOverride)
+    ) {
+      throw new Error('The selected branch no longer matches this draft target.');
+    }
+    if (!draftBranchCheckoutReceiptMatches(branchIntent, selection.branchCheckoutReceipt)) {
+      throw new Error('Confirm the selected branch before creating this session.');
+    }
+  }
+  const receipt = selection.worktreeCreationReceipt;
+  if (worktreeIntent && (
+    !receipt ||
+    receipt.runtimeKey !== worktreeIntent.runtimeKey ||
+    normalizePath(receipt.projectRoot) !== normalizePath(worktreeIntent.projectRoot) ||
+    normalizePath(receipt.sourceDirectory) !== normalizePath(worktreeIntent.sourceDirectory) ||
+    receipt.startRef !== worktreeIntent.startRef ||
+    !normalizePath(receipt.path)
+  )) {
+    throw new Error('Create the selected worktree before creating this session.');
+  }
+};
+
+/** Turns the open draft into a session, ready for its first message. Null when no draft is open. */
+export async function materializeOpenDraftSession(
+  selection: DraftSelection,
+  sessionUIStoreApi: { getState: () => Pick<SessionUIState, 'newSessionDraft' | 'currentSessionId' | 'setCurrentSession'> }
+): Promise<MaterializedDraftSession | null> {
+  const draft = selection.draftSnapshot ?? sessionUIStoreApi.getState().newSessionDraft;
+  if (!draft?.open) return null;
+  assertDraftTargetReady(draft, selection);
+  const directory = selection.worktreeCreationReceipt?.path ?? draft.directoryOverride ?? null;
 
   // A slash-prefixed initial input never supplies the client-side title.
   // Extension commands must leave the session unnamed until the first real
@@ -306,7 +264,7 @@ export async function materializeOpenDraftSession(
   // are titled authoritatively by the daemon after dispatch, which resolves
   // the live registered-command catalog. Deriving here would race that
   // catalog and could name an extension-configured session "/balance".
-  const derivedTitle =
+  const title =
     draft.title ||
     (selection.initialPrompt && !selection.initialPrompt.trimStart().startsWith('/')
       ? deriveSessionTitle(selection.initialPrompt)
@@ -320,106 +278,49 @@ export async function materializeOpenDraftSession(
   // composer cannot show, the create sends the draft session's own model and
   // thinking instead of the composer's.
   let draftSessionId: string | null = null;
-  let draftSelection: { model: PiModelRef; thinking: PiThinkingLevel | null } | null = null;
-  if (draft.id && !draft.parentID) {
+  let model: SendModel = {
+    providerID: selection.providerID,
+    modelID: selection.modelID,
+    variant: selection.variant,
+  };
+  if (draft.id) {
     try {
       const { consumeDraftRuntime, defaultDraftDirectory, settleDraftPicks } = await import('@/plugins/draftRuntime');
       await settleDraftPicks(draft.id);
-      const consumed = consumeDraftRuntime(draft.id, draftDirectoryOverride ?? defaultDraftDirectory());
+      const consumed = consumeDraftRuntime(draft.id, directory ?? defaultDraftDirectory());
       draftSessionId = consumed?.sessionId ?? null;
-      draftSelection = consumed?.runtimeSelection ?? null;
+      const chosen = consumed?.runtimeSelection;
+      if (chosen) {
+        model = { providerID: chosen.model.providerId, modelID: chosen.model.modelId, variant: chosen.thinking ?? undefined };
+      }
     } catch (error) {
       console.warn('Failed to hand the draft session to the new session:', error);
     }
   }
 
-  const created = await store.createSession(
-    derivedTitle,
-    draftDirectoryOverride,
-    draft.parentID ?? null,
-    {
-      ...(draftSessionId ? { draftSessionId } : {}),
-      model: draftSelection
-        ? draftSelection.model
-        : selection.providerID && selection.modelID
-          ? {
-              providerId: selection.providerID,
-              modelId: selection.modelID,
-            }
-          : undefined,
-      thinking: draftSelection
-        ? draftSelection.thinking ?? undefined
-        : isPiThinkingLevel(selection.variant)
-          ? selection.variant
-          : undefined,
-      select: false,
-    },
-    {
-      draftSnapshot: draft,
-      closeDraft: false,
-    }
-  );
+  const created = await createSession({
+    title,
+    directory,
+    ...(draftSessionId ? { draftSessionId } : {}),
+    ...(model.providerID && model.modelID ? { model: { providerId: model.providerID, modelId: model.modelID } } : {}),
+    ...(isPiThinkingLevel(model.variant) ? { thinking: model.variant } : {}),
+    select: false,
+  });
   if (!created?.id) throw new Error('Failed to create session');
 
-  const createdDirectory = normalizePath(
-    created.directory ?? draftDirectoryOverride ?? null
-  );
-  const shouldActivateCreatedSession =
-    sessionUIStoreApi.getState().newSessionDraft === draft &&
-    sessionUIStoreApi.getState().currentSessionId === null;
-
-  if (shouldActivateCreatedSession) {
-    persistDraftTarget({
-      projectId: draftProjectId,
-      directory: createdDirectory,
-    });
+  const createdDirectory = normalizePath(created.directory ?? directory);
+  if (draft.targetFolderId && createdDirectory) {
+    useSessionFoldersStore.getState().addSessionToFolder(directory ?? createdDirectory, draft.targetFolderId, created.id);
   }
+  useSelectionStore.getState().saveSessionModelSelection(created.id, selection.providerID, selection.modelID);
 
-  const draftSyntheticParts = draft.syntheticParts;
-  if (shouldActivateCreatedSession) {
+  const current = sessionUIStoreApi.getState();
+  if (current.newSessionDraft === draft && current.currentSessionId === null) {
+    persistDraftTarget({ projectId: draft.selectedProjectId ?? null, directory: createdDirectory });
     void activateConfigForDirectory(createdDirectory).catch((error) => {
-      console.warn(
-        'Failed to activate directory after creating session:',
-        error
-      );
+      console.warn('Failed to activate directory after creating session:', error);
     });
-  }
-
-  const effectiveDraftAgent = trimmedAgent;
-
-  useSelectionStore
-    .getState()
-    .saveSessionModelSelection(
-      created.id,
-      selection.providerID,
-      selection.modelID
-    );
-
-  if (effectiveDraftAgent) {
-    useSelectionStore
-      .getState()
-      .saveSessionAgentSelection(created.id, effectiveDraftAgent);
-    useSelectionStore
-      .getState()
-      .saveAgentModelForSession(
-        created.id,
-        effectiveDraftAgent,
-        selection.providerID,
-        selection.modelID
-      );
-    useSelectionStore
-      .getState()
-      .saveAgentModelVariantForSession(
-        created.id,
-        effectiveDraftAgent,
-        selection.providerID,
-        selection.modelID,
-        selection.variant
-      );
-  }
-
-  if (shouldActivateCreatedSession) {
-    store.setCurrentSession(created.id, createdDirectory);
+    current.setCurrentSession(created.id, createdDirectory);
   }
 
   // Composer plugin switches flipped in the draft belong to this session.
@@ -443,35 +344,5 @@ export async function materializeOpenDraftSession(
     }
   }
 
-  if (draftPermissionAutoAcceptEnabled) {
-    void import('@/stores/permissionStore')
-      .then(({ usePermissionStore }) =>
-        usePermissionStore.getState().setSessionAutoAccept(created.id, true)
-      )
-      .catch((error) => {
-        console.warn(
-          'Failed to apply draft permission auto-accept to new session:',
-          error
-        );
-      });
-  }
-
-  return {
-    sessionId: created.id,
-    directory: createdDirectory,
-    agent: effectiveDraftAgent,
-    syntheticParts: draftSyntheticParts,
-    // The model an extension set in the draft session that the composer
-    // cannot show: the first prompt goes out with it, not the composer's,
-    // which would switch the session back.
-    ...(draftSelection
-      ? {
-          model: {
-            providerID: draftSelection.model.providerId,
-            modelID: draftSelection.model.modelId,
-            variant: draftSelection.thinking ?? undefined,
-          },
-        }
-      : {}),
-  };
+  return { sessionId: created.id, directory: createdDirectory, model };
 }

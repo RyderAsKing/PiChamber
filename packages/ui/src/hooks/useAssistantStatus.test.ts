@@ -55,8 +55,6 @@ describe('getPiAssistantActivityStatus', () => {
         ]);
 
         expect(getPiAssistantActivityStatus(parts, ['thinking', 'tool'], 'turn-1')).toEqual({
-            activePartType: 'tool',
-            activeToolName: 'read',
             statusText: 'reading files',
             isGenericStatus: false,
         });

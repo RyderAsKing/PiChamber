@@ -59,8 +59,9 @@ const send = (text: string, fields: {
   thinking?: string;
   options?: SendMessageOptions;
 } = {}) => ui().sendMessage(
-  text, 'p', fields.model ?? 'm', undefined, fields.files as AttachedFile[] | undefined, undefined, undefined,
-  fields.thinking, undefined, fields.options,
+  text,
+  { providerID: 'p', modelID: fields.model ?? 'm', variant: fields.thinking },
+  { ...fields.options, attachments: fields.files as AttachedFile[] | undefined },
 );
 /** The one prompt the server received. */
 const prompted = () => {

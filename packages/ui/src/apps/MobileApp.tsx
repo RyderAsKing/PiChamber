@@ -81,8 +81,6 @@ export function MobileApp({ apis }: MobileAppProps) {
   const providersCount = useConfigStore((state) => state.providers.length);
   const loadProviders = useConfigStore((state) => state.loadProviders);
   const currentDirectory = useDirectoryStore((state) => state.currentDirectory);
-  const error = useSessionUIStore((state) => state.error);
-  const clearError = useSessionUIStore((state) => state.clearError);
   const setIsMobile = useUIStore((state) => state.setIsMobile);
   const [connectionEpoch, setConnectionEpoch] = React.useState(0);
   const [runtimeEndpointEpoch, setRuntimeEndpointEpoch] = React.useState(0);
@@ -738,12 +736,6 @@ export function MobileApp({ apis }: MobileAppProps) {
   }, [connectionEpoch, isConnected, isNativeMobileApp]);
 
   useMobileFolderFocus(currentDirectory, isConnected);
-
-  React.useEffect(() => {
-    if (!error) return;
-    const timeout = window.setTimeout(() => clearError(), 5000);
-    return () => window.clearTimeout(timeout);
-  }, [clearError, error]);
 
   React.useEffect(() => {
     // Recovery owns its own banner while pacing: the generic splash/error

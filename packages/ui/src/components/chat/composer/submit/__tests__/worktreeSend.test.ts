@@ -2,7 +2,7 @@ import { beforeEach, expect, mock, test } from 'bun:test';
 
 import type { GitAPI, GitWorktreeBootstrapStatus } from '@/lib/api/types';
 import type { AttachedFile } from '@/stores/types/sessionTypes';
-import type { DraftWorktreeIntent } from '@/sync/session-ui-store';
+import type { DraftWorktreeIntent } from '@/sync/session-ui-types';
 import { switchRuntimeEndpoint } from '@/lib/runtime-switch';
 
 /** The folder of the new-session draft on screen. */

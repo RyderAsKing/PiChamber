@@ -1,6 +1,6 @@
 import React, { useRef, memo } from 'react';
 import { useInputStore } from '@/sync/input-store';
-import type { AttachedFile } from '@/sync/session-ui-store';
+import type { AttachedFile } from '@/stores/types/sessionTypes';
 import { useUIStore } from '@/stores/useUIStore';
 import { toast } from '@/components/ui';
 import { cn } from '@/lib/utils';

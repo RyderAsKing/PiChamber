@@ -8,14 +8,14 @@ import { copyTextToClipboard } from '@/lib/clipboard';
 import { useEffectiveDirectory } from '@/hooks/useEffectiveDirectory';
 import { cn } from '@/lib/utils';
 import { useSessionUIStore } from '@/sync/session-ui-store';
-import { useInputStore } from '@/sync/input-store';
+import { attachContext, useInputStore } from '@/sync/input-store';
 import { toast } from '@/components/ui';
 import { runtimeFetch } from '@/lib/runtime-fetch';
 import { getRuntimeUrlResolver } from '@/lib/runtime-url';
 import { getRuntimeApiBaseUrl } from '@/lib/runtime-switch';
 import { getPreviewTargetRecoveryAction } from '@/lib/preview/proxy-response';
 import { type PreviewElementMetadata, isPreviewElementMetadata, formatPreviewAnnotationMarkdown, renderPreviewScreenshot, getCachedProxyTarget, previewProxyTargetCache } from '@/lib/preview/screenshot-capture';
-import { PREVIEW_CONSOLE_EVENT_LIMIT, appendPendingSyntheticText, getPreviewConsoleFilterMatch, getPreviewProxyOrigin, parsePreviewProxyTargetResponse, postPreviewBridgeMessage, stripPreviewTokenFromUrl, type PreviewBridgeMessage, type PreviewConsoleEvent, type PreviewConsoleFilter, type PreviewProxyState } from './previewShared';
+import { PREVIEW_CONSOLE_EVENT_LIMIT, getPreviewConsoleFilterMatch, getPreviewProxyOrigin, parsePreviewProxyTargetResponse, postPreviewBridgeMessage, stripPreviewTokenFromUrl, type PreviewBridgeMessage, type PreviewConsoleEvent, type PreviewConsoleFilter, type PreviewProxyState } from './previewShared';
 import { usePreviewProxyAuthReadyKey } from './usePreviewProxyAuth';
 
 type PreviewPaneProps = {
@@ -172,7 +172,7 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({ rawUrl, onNavigate }) 
         attachedScreenshot = false;
       }
 
-      appendPendingSyntheticText(formatPreviewAnnotationMarkdown({
+      attachContext('page-element.md', formatPreviewAnnotationMarkdown({
         pageUrl,
         viewport,
         devicePixelRatio,
@@ -388,7 +388,7 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({ rawUrl, onNavigate }) 
       return `[${timestamp}] [${event.level}] ${event.message}${details}`;
     }).join('\n');
 
-    appendPendingSyntheticText(`These are browser console logs from the dev server running for this project.\n\n${header}${text}`);
+    attachContext('page-console.md', `These are browser console logs from the dev server running for this project.\n\n${header}${text}`);
     toast.success("Preview console attached to chat");
   }, [consoleEvents, currentSessionId, effectiveDirectory, effectiveSrc, newSessionDraftOpen, rawUrl]);
 

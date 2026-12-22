@@ -15,13 +15,11 @@ let sent: unknown[][];
 let answer: (text: string) => void | Promise<void>;
 let asked: string[];
 let detail: (sessionId: string) => unknown;
-let aborts: Map<string, { timestamp: number }>;
 let model: { currentProviderId?: string; currentModelId?: string };
 
 mock.module('@/sync/session-ui-store', () => ({
   useSessionUIStore: {
     getState: () => ({
-      sessionAbortFlags: aborts,
       sendMessage: async (...args: unknown[]) => { sent.push(args); await answer(args[0] as string); },
     }),
   },
@@ -85,7 +83,6 @@ beforeEach(() => {
   answer = () => {};
   asked = [];
   detail = (id) => ({ session: { id, directory: '/repo', createdAt: 0, updatedAt: 0 }, lastSequence: sequence, messages: [] });
-  aborts = new Map();
   model = { currentProviderId: 'cfg-provider', currentModelId: 'cfg-model' };
   sequence = 100;
   observePiStreamEpoch(getRuntimeKey(), 'epoch-1');
@@ -109,8 +106,8 @@ test('an idle session is sent its queue in order, one at a time, as it was writt
     queue('@Builder second');
   });
   const args = (text: string, sendConfig: unknown[], files: unknown[], operationId: string) => [
-    text, sendConfig[0], sendConfig[1], undefined, files, undefined, undefined, sendConfig[2], 'normal',
-    { target: at, delivery: 'followUp', operationId, streamEpoch: 'epoch-1' },
+    text, { providerID: sendConfig[0], modelID: sendConfig[1], variant: sendConfig[2] },
+    { attachments: files, target: at, delivery: 'followUp', operationId, streamEpoch: 'epoch-1' },
   ];
   expect(sent).toEqual([args('', ['p', 'm', 'high'], [file], first.id)]);
   expect(waiting()).toEqual(['', '@Builder second']);
@@ -134,7 +131,6 @@ test.each<[string, () => unknown, (() => unknown)?]>([
     [`the connection is ${connection}`, async () => { await live('s1'); patch({ connection }); }, () => patch({ connection: 'ready' })]),
   ['another folder is open', async () => { await live('s1'); useDirectoryStore.setState({ currentDirectory: '/other' }); },
     () => useDirectoryStore.setState({ currentDirectory: '/repo' })],
-  ['the session was stopped a moment ago', async () => { await live('s1'); aborts.set('s1', { timestamp: Date.now() }); }, () => pass(2000)],
   ['no model is known yet', async () => { await live('s1'); model = {}; }, () => { model = { currentProviderId: 'p', currentModelId: 'm' }; return pass(2000); }],
   ['the session is unknown', () => {}],
   ['the session is archived', () => { cold('s1'); row('s1', { archived: true }); }],
@@ -276,7 +272,7 @@ test('a session that is switching sandboxes takes the message later, with longer
   await pass(1);
   expect([sent.length, waiting()]).toEqual([3, []]);
 
-  aborts.set('s1', { timestamp: Date.now() });
+  answer = () => { throw new PiRequestError('SESSION_IN_USE', 'Session is busy', 409, 'SESSION_SWITCHING'); };
   await settle(() => queue('last'));
   expect(pendingWaits()).toBe(1);
   await page.unmount();

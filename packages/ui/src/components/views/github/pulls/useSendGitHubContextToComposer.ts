@@ -1,26 +1,14 @@
 import React from 'react';
 import { useRuntimeAPIs } from '@/hooks/useRuntimeAPIs';
-import { useInputStore } from '@/sync/input-store';
+import { attachContext, useInputStore } from '@/sync/input-store';
 import { toast } from '@/components/ui';
 import type { GitHubContextType } from '@/lib/api/types';
 import { buildAgentContextPayloadText, buildAgentContextVisibleText, type AgentContextKind } from './pullLogic';
 
 /**
- * Single well-named callback hook for every "Send to agent" entry point.
- *
- * Fetches the server `context` route (`RuntimeAPIs.github.agentContext`) and
- * inserts it into the active session composer:
- * - visible text via `useInputStore.setPendingInputText(..., 'append')` so the
- *   user reviews before sending (never auto-send);
- * - full quoted payload via `setPendingSyntheticParts` (ConflictDialog
- *   precedent), which the submit path sends alongside the visible text.
- *
- * Composer gap: there is no additive chip/attachment API for GitHub context.
- * Inserting a synthetic part keeps
- * the payload attached to the next send without composer changes. A future
- * first-class context chip would need a composer attachment kind plus
- * `submit/buildOutgoingMessage` support; this hook's `{ visibleText,
- * payloadText }` return shape is the seam for that upgrade.
+ * Every "Send to agent" on a pull request: adds a line to the composer and
+ * attaches the quoted context from the server's `context` route. The user
+ * reviews both and sends them.
  */
 export const useSendGitHubContextToComposer = () => {
   const apis = useRuntimeAPIs();
@@ -57,10 +45,8 @@ export const useSendGitHubContextToComposer = () => {
           number: input.number,
           contextText: result.text,
         });
-        const store = useInputStore.getState();
-        store.setPendingInputText(visibleText, 'append');
-        const existing = store.pendingSyntheticParts ?? [];
-        store.setPendingSyntheticParts([...existing, { text: payloadText, synthetic: true }]);
+        useInputStore.getState().setPendingInputText(visibleText, 'append');
+        attachContext(`pr-${input.number}-${input.kind}.md`, payloadText);
         toast.success('Added to composer');
         return true;
       } catch (error) {

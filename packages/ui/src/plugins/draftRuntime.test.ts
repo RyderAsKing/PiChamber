@@ -158,16 +158,15 @@ beforeEach(() => {
 });
 
 describe('draftRuntimeTargetOf', () => {
-  const draft = { open: true, id: 'draft-1', directoryOverride: null, parentID: null };
+  const draft = { open: true, id: 'draft-1', directoryOverride: null };
 
   test('starts one for an open draft in its folder or the current one', () => {
     expect(draftRuntimeTargetOf(draft, '/work')).toEqual({ draftId: 'draft-1', directory: '/work' });
     expect(draftRuntimeTargetOf({ ...draft, directoryOverride: '/other' }, '/work')).toEqual({ draftId: 'draft-1', directory: '/other' });
   });
 
-  test('none for a closed draft, a fork, or a worktree or branch still to make', () => {
+  test('none for a closed draft or a worktree or branch still to make', () => {
     expect(draftRuntimeTargetOf({ ...draft, open: false }, '/work')).toBeNull();
-    expect(draftRuntimeTargetOf({ ...draft, parentID: 'parent' }, '/work')).toBeNull();
     expect(draftRuntimeTargetOf({ ...draft, worktreeIntent: {} as never }, '/work')).toBeNull();
     expect(draftRuntimeTargetOf({ ...draft, branchIntent: {} as never }, '/work')).toBeNull();
     expect(draftRuntimeTargetOf(draft, null)).toBeNull();

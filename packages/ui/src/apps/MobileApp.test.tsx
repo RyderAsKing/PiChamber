@@ -36,8 +36,6 @@ const config = create(() => ({
 }));
 const session = create(() => ({
   currentSessionId: null as string | null,
-  error: null as string | null,
-  clearError: () => session.setState({ error: null }),
   setCurrentSession: (id: string, directory: string) => { log.push(`open ${id} in ${directory}`); },
 }));
 
@@ -136,7 +134,7 @@ beforeEach(() => {
   clearLastActiveSession('studio');
   config.setState({ isInitialized: true, lastDisconnectReason: null });
   connected(true);
-  session.setState({ currentSessionId: null, error: null });
+  session.setState({ currentSessionId: null });
 });
 
 // ---- Starting ---------------------------------------------------------------
@@ -435,11 +433,3 @@ test('the logo gives way after six seconds, for a session already open, and for 
   expect(sees()).toEqual(shell);
 });
 
-test('an error message clears after five seconds', async () => {
-  await launch();
-  await settle(() => session.setState({ error: 'no' }));
-  await pass(4999);
-  expect(session.getState().error).toBe('no');
-  await pass(1);
-  expect(session.getState().error).toBeNull();
-});

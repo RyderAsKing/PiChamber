@@ -78,7 +78,6 @@ export function useSessionNodeItemMetadata({
   const tooltipBranchLabel = branchMatchesFolder ? null : resolvedBranchLabel;
   const isGitRepo = !branchMatchesFolder && (isGitRepoStatus === true || Boolean(resolvedBranchLabel || worktree));
   const subtaskCount = node.children.length;
-  const agentName = (session as Session & { agent?: string }).agent;
 
   const prBranch = worktree?.branch?.trim() || resolvedBranchLabel?.trim() || null;
   const prDirectory = normalizePath(worktree?.path ?? sessionDirectory);
@@ -164,7 +163,6 @@ export function useSessionNodeItemMetadata({
     tooltipBranchLabel,
     isGitRepo,
     subtaskCount,
-    agentName,
     prSummary,
     prIconColor,
     prStatusLabel,

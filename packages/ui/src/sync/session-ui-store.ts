@@ -1,16 +1,10 @@
-/* eslint-disable */
 /**
  * Session UI Store — ephemeral UI state only.
  *
- * Domain data (sessions, messages, parts, permissions, questions, status)
- * lives in sync child stores. This store owns ONLY transient UI concerns:
- * current selection, draft state, viewport anchors, model/agent preferences,
- * voice state, abort prompts, attached files, worktree metadata.
+ * Domain data (sessions, messages, status) lives in the Pi session store. This
+ * store owns only what is selected, the new-session draft and the abort prompt.
  *
- * Session↔worktree attachments are the authoritative exception: they live in
- * session-worktree-store (shared sync), and session-ui-store routes through it.
- *
- * Pi API actions that need domain data read it from sync-refs.
+ * Pi API actions are in `session-actions`; the ones here also move the selection.
  */
 
 import { create } from "zustand"
@@ -18,64 +12,28 @@ import { getPiSessionStore } from "@/apps/pi-session-store"
 import { useProjectsStore } from "@/stores/useProjectsStore"
 import { buildAvailableWorktreesByProject, useWorktreeStore } from "@/stores/useWorktreeStore"
 import { useDirectoryStore } from "@/stores/useDirectoryStore"
-import { useSessionFoldersStore } from "@/stores/useSessionFoldersStore"
 import { getDeferredSafeStorage } from "@/stores/utils/safeStorage"
 import { markPendingUserSendAnimation } from "@/lib/userSendAnimation"
+import { createChatDraftIdentity, getChatDraftIdentityKey } from "@/lib/chatDraftPersistence"
 import { normalizePath } from "@/lib/pathNormalization"
-import { describeSandboxSendError } from "@/lib/pi/sandboxText"
 import { resolveProjectForSessionDirectory } from "@/lib/projectResolution"
 import { findHomeProject, isGlobalSessionDirectory } from "@/sync/global-session-directory"
-import { resolveDraftDefaultDirectory } from "@/sync/draft-default-directory"
-import {
-  getAllSyncSessions,
-} from "./sync-refs"
 import { markSessionViewed } from "./notification-store"
 import { setActiveSession } from "./sync-context"
-import {
-  createSession as createSessionAction,
-  deleteSession as deleteSessionAction,
-  deleteSessions as deleteSessionsAction,
-  archiveSession as archiveSessionAction,
-  archiveSessions as archiveSessionsAction,
-  unarchiveSession as unarchiveSessionAction,
-  unarchiveSessions as unarchiveSessionsAction,
-  updateSessionTitle as updateSessionTitleAction,
-  shareSession as shareSessionAction,
-  unshareSession as unshareSessionAction,
-  revertToMessage as revertToMessageAction,
-  restoreRevertedMessage as restoreRevertedMessageAction,
-  unrevertSession as unrevertSessionAction,
-  forkFromMessage as forkFromMessageAction,
-  type ArchiveSessionsOptions,
-  type DeleteSessionOptions,
-  type DeleteSessionsOptions,
-  type UnarchiveSessionsOptions,
-} from "./session-actions"
+import * as actions from "./session-actions"
 import { useInputStore } from "./input-store"
 import { useSelectionStore } from "./selection-store"
 import { getRuntimeKey } from "@/lib/runtime-switch"
 import { clearLastActiveSession, persistLastActiveSession } from "./last-session-cache"
-import {
-  type AttachedFile,
-  type DraftBranchCheckoutReceipt,
-  type DraftBranchIntent,
-  type DraftWorktreeIntent,
-  type DraftWorktreeCreationReceipt,
-  type SendMessageOptions,
-  type NewSessionDraftState,
-  type SessionUIState,
-} from "./session-ui-types"
+import type { NewSessionDraftState, SendMessageOptions, SessionUIState } from "./session-ui-types"
 import { routeMessage } from "./session-ui-message-routing"
 import {
   DEFAULT_DRAFT,
   readPersistedDraftTarget,
   persistDraftTarget,
-  getRememberedSessionDirectory,
   resolveSessionDirectory,
-  resolveDirectoryKey,
   getAuthoritativeSessionDirectory,
   activateConfigForDirectory,
-  draftBranchCheckoutReceiptMatches,
   runtimeMemoryKey,
   cloneDraft,
   writeRuntimeSessionMemory,
@@ -84,26 +42,10 @@ import {
   clearGuessedSelectionSessionId,
   activeSessionByRuntime,
   runtimeSessionMemory,
-  materializeOpenDraftSession as materializeOpenDraftSessionHelper,
-  type MaterializedDraftSession,
+  materializeOpenDraftSession,
 } from "./session-ui-draft-helpers"
 
-export type {
-  AttachedFile,
-  DraftBranchCheckoutReceipt,
-  DraftBranchIntent,
-  DraftWorktreeIntent,
-  DraftWorktreeCreationReceipt,
-  SendMessageOptions,
-  NewSessionDraftState,
-  SessionUIState,
-}
-
-export {
-  routeMessage,
-  getRememberedSessionDirectory,
-  draftBranchCheckoutReceiptMatches,
-}
+export type { SendMessageOptions, NewSessionDraftState, SessionUIState }
 
 let newSessionDraftSequence = 0
 const createNewSessionDraftId = (): string => {
@@ -111,31 +53,12 @@ const createNewSessionDraftId = (): string => {
   return `draft-${Date.now()}-${newSessionDraftSequence}`
 }
 
-export async function materializeOpenDraftSession(selection: {
-  providerID: string
-  modelID: string
-  agent?: string
-  variant?: string
-  initialPrompt?: string
-  branchCheckoutReceipt?: DraftBranchCheckoutReceipt
-  worktreeCreationReceipt?: DraftWorktreeCreationReceipt
-  draftSnapshot?: NewSessionDraftState
-  initialInputKind?: 'extension-command'
-}): Promise<MaterializedDraftSession | null> {
-  return materializeOpenDraftSessionHelper(selection, useSessionUIStore)
-}
-
 export const useSessionUIStore = create<SessionUIState>()((set, get) => ({
   currentSessionId: null,
   currentSessionDirectory: null,
   newSessionDraft: { ...DEFAULT_DRAFT },
   abortPromptSessionId: null,
-  abortPromptExpiresAt: null,
-  error: null,
-  webUICreatedSessions: new Set(),
-  sessionAbortFlags: new Map(),
   sendingNewSessionDraftId: null,
-  pendingChangesBarDismissed: new Map(),
 
   // ---------------------------------------------------------------------------
   // setCurrentSession
@@ -236,11 +159,7 @@ export const useSessionUIStore = create<SessionUIState>()((set, get) => ({
       currentSessionDirectory: restoredSessionId ? restoredDirectory : null,
       newSessionDraft: restoredSessionId ? { ...DEFAULT_DRAFT } : restoredDraft,
       abortPromptSessionId: null,
-      abortPromptExpiresAt: null,
-      error: null,
       sendingNewSessionDraftId: null,
-      sessionAbortFlags: new Map(),
-      pendingChangesBarDismissed: new Map(),
     })
     if (restoredSessionId) {
       setActiveSession(restoredDirectory ?? getPiSessionStore().getState().directory ?? "", restoredSessionId)
@@ -373,22 +292,15 @@ export const useSessionUIStore = create<SessionUIState>()((set, get) => ({
         && normalizePath(options.worktreeIntent.sourceDirectory) === directory
           ? options.worktreeIntent
           : null,
-      permissionAutoAcceptEnabled: options?.permissionAutoAcceptEnabled === true,
-      preserveDirectoryOverride: options?.preserveDirectoryOverride === true,
-      parentID: options?.parentID ?? null,
       title: options?.title,
       initialPrompt: options?.initialPrompt,
-      syntheticParts: options?.syntheticParts,
       targetFolderId: options?.targetFolderId,
     }
 
     set({
-      newSessionDraft: {
-        ...nextDraft,
-      },
+      newSessionDraft: nextDraft,
       currentSessionId: null,
       currentSessionDirectory: null,
-      error: null,
     })
 
     writeRuntimeSessionMemory(runtimeMemoryKey(), { sessionId: null, directory, draft: nextDraft })
@@ -411,43 +323,22 @@ export const useSessionUIStore = create<SessionUIState>()((set, get) => ({
     if (directory && directory !== useDirectoryStore.getState().currentDirectory) {
       useDirectoryStore.getState().setDirectory(directory)
     }
+
+    if (options?.files?.length) {
+      const input = useInputStore.getState()
+      const identity = createChatDraftIdentity(getRuntimeKey(), directory ?? currentDirectory, null)
+      if (identity) input.activateAttachmentsDraft(getChatDraftIdentityKey(identity))
+      for (const file of options.files) void input.addAttachedFile(file)
+    }
   },
 
   // ---------------------------------------------------------------------------
   // closeNewSessionDraft
   // ---------------------------------------------------------------------------
   closeNewSessionDraft: () => {
-    const currentDraft = get().newSessionDraft
-    if (
-      !currentDraft.open
-      && currentDraft.selectedProjectId == null
-      && currentDraft.directoryOverride == null
-      && currentDraft.branchIntent == null
-      && currentDraft.worktreeIntent == null
-      && !currentDraft.preserveDirectoryOverride
-      && currentDraft.parentID == null
-      && currentDraft.title === undefined
-      && currentDraft.initialPrompt === undefined
-      && currentDraft.syntheticParts === undefined
-      && currentDraft.targetFolderId === undefined
-      && currentDraft.permissionAutoAcceptEnabled === undefined
-    ) {
-      return
-    }
-    const nextDraft: NewSessionDraftState = {
-        id: null,
-        open: false,
-        selectedProjectId: null,
-        directoryOverride: null,
-        branchIntent: null,
-        worktreeIntent: null,
-        preserveDirectoryOverride: false,
-        parentID: null,
-        title: undefined,
-        initialPrompt: undefined,
-        syntheticParts: undefined,
-        targetFolderId: undefined,
-      }
+    const { newSessionDraft } = get()
+    if (!newSessionDraft.open && newSessionDraft.id === null) return
+    const nextDraft = { ...DEFAULT_DRAFT }
     set({
       newSessionDraft: nextDraft,
     })
@@ -503,276 +394,68 @@ export const useSessionUIStore = create<SessionUIState>()((set, get) => ({
     }
   },
 
-  setDraftPreserveDirectoryOverride: (value) =>
-    set((s) => {
-      if (!s.newSessionDraft?.open) return s
-      return { newSessionDraft: { ...s.newSessionDraft, preserveDirectoryOverride: value } }
-    }),
+  clearAbortPrompt: () => set({ abortPromptSessionId: null }),
 
-  setDraftPermissionAutoAcceptEnabled: (enabled) =>
-    set((s) => {
-      if (!s.newSessionDraft?.open) return s
-      return { newSessionDraft: { ...s.newSessionDraft, permissionAutoAcceptEnabled: enabled } }
-    }),
-
-  acknowledgeSessionAbort: (sessionId) =>
-    set((s) => {
-      const flags = new Map(s.sessionAbortFlags)
-      const existing = flags.get(sessionId)
-      if (existing) flags.set(sessionId, { ...existing, acknowledged: true })
-      return { sessionAbortFlags: flags }
-    }),
-
-  clearAbortPrompt: () => set({ abortPromptSessionId: null, abortPromptExpiresAt: null }),
-
-  armAbortPrompt: (durationMs = 5000) => {
+  armAbortPrompt: () => {
     const { currentSessionId } = get()
-    if (!currentSessionId) return null
-    const expiresAt = Date.now() + durationMs
-    set({ abortPromptSessionId: currentSessionId, abortPromptExpiresAt: expiresAt })
-    return expiresAt
+    if (currentSessionId) set({ abortPromptSessionId: currentSessionId })
   },
-
-  clearError: () => set({ error: null }),
 
   setSendingNewSessionDraftId: (draftId) => {
     if (get().sendingNewSessionDraftId !== draftId) set({ sendingNewSessionDraftId: draftId })
   },
 
-  markSessionAsPiChamberCreated: (sessionId) =>
-    set((s) => {
-      const next = new Set(s.webUICreatedSessions)
-      next.add(sessionId)
-      return { webUICreatedSessions: next }
-    }),
-
-  isPiChamberCreatedSession: (sessionId) => get().webUICreatedSessions.has(sessionId),
-
-  dismissPendingChangesBar: (sessionId, signature) => {
-    const map = new Map(get().pendingChangesBarDismissed);
-    if (signature === null) {
-      map.delete(sessionId);
-    } else {
-      map.set(sessionId, signature);
-    }
-    set({ pendingChangesBarDismissed: map });
-  },
-
   // ---------------------------------------------------------------------------
-  // sendMessage — calls the Pi API, reads domain data from sync
+  // sendMessage — a draft becomes a session first; a captured target or draft
+  // owns its destination even if another session is current by now.
   // ---------------------------------------------------------------------------
-  // Armed goal (composer target button): the sent prompt becomes the goal
-  // objective; budget comes from the global default setting. Fire-and-forget —
-  // a failed metadata patch must not fail the send.
-  sendMessage: async (
-    content: string,
-    providerID: string,
-    modelID: string,
-    agent?: string,
-    attachments?: AttachedFile[],
-    agentMentionName?: string,
-    additionalParts?: Array<{ text: string; attachments?: AttachedFile[]; synthetic?: boolean }>,
-    variant?: string,
-    inputMode?: "normal" | "shell",
-    options?: SendMessageOptions,
-  ) => {
-    const capturedTarget = options?.target
-    if (capturedTarget && capturedTarget.runtimeKey !== getRuntimeKey()) {
+  sendMessage: async (text, model, options = {}) => {
+    const { target, shell } = options
+    if (target && target.runtimeKey !== getRuntimeKey()) {
       throw new Error("Message was not sent because the runtime changed.")
     }
 
-    // Clear non-Git changed-files bar on new user message for current session.
-    // A captured draft owns its destination even if another session is current now.
-    const sid = capturedTarget?.sessionId
-      ?? options?.sessionId
-      ?? (options?.draftSnapshot ? null : get().currentSessionId);
-    if (sid) {
-      const map = new Map(get().pendingChangesBarDismissed);
-      map.delete(sid);
-      set({ pendingChangesBarDismissed: map });
-    }
+    // `!cmd` and slash commands never name the session (see the daemon).
+    const fromDraft = !target && (options.draftSnapshot?.open || get().newSessionDraft.open)
+    const created = fromDraft
+      ? await materializeOpenDraftSession({
+        ...model,
+        ...options,
+        initialPrompt: shell || options.initialInputKind === "extension-command" ? undefined : text,
+      }, useSessionUIStore)
+      : null
+    if (fromDraft && !created) throw new Error("Failed to create session")
+    const sessionId = created?.sessionId ?? target?.sessionId ?? get().currentSessionId
 
-    const draft = get().newSessionDraft
-    const trimmedAgent = typeof agent === "string" && agent.trim().length > 0 ? agent.trim() : undefined
-
-    // ---- User shell command (`!cmd` / `!!cmd`) ----
     // Runs through the session's shell endpoint, never as a prompt: no user
-    // message, no busy turn, no queue. A draft is materialized first, without
-    // a title derived from the command.
-    if (inputMode === "shell") {
-      let shellSessionId = capturedTarget?.sessionId ?? options?.sessionId ?? null
-      if (!shellSessionId && (options?.draftSnapshot?.open || draft?.open)) {
-        const createdDraftSession = await materializeOpenDraftSession({
-          providerID,
-          modelID,
-          agent: trimmedAgent,
-          variant,
-          branchCheckoutReceipt: options?.branchCheckoutReceipt,
-          worktreeCreationReceipt: options?.worktreeCreationReceipt,
-          draftSnapshot: options?.draftSnapshot,
-        })
-        if (!createdDraftSession) throw new Error("Failed to create session")
-        shellSessionId = createdDraftSession.sessionId
-      }
-      shellSessionId ??= get().currentSessionId
-      if (!shellSessionId) throw new Error("Select a session to run a shell command.")
-      await getPiSessionStore().runBash(shellSessionId, content, {
-        excludeFromContext: options?.shellExcludeFromContext === true,
-      })
+    // message, no busy turn, no queue.
+    if (shell) {
+      if (!sessionId) throw new Error("Select a session to run a shell command.")
+      await getPiSessionStore().runBash(sessionId, text, shell)
       return
     }
 
-    // ---- New session from draft ----
-    if (!capturedTarget && !options?.sessionId && (options?.draftSnapshot?.open || draft?.open)) {
-      const createdDraftSession = await materializeOpenDraftSession({
-        providerID,
-        modelID,
-        agent: trimmedAgent,
-        variant,
-        initialPrompt: content,
-        branchCheckoutReceipt: options?.branchCheckoutReceipt,
-        worktreeCreationReceipt: options?.worktreeCreationReceipt,
-        draftSnapshot: options?.draftSnapshot,
-        initialInputKind: options?.initialInputKind,
-      })
-      if (!createdDraftSession) throw new Error("Failed to create session")
-
-      const mergedAdditionalParts = createdDraftSession.syntheticParts?.length
-        ? [...(additionalParts || []), ...createdDraftSession.syntheticParts]
-        : additionalParts
-
-      markPendingUserSendAnimation(createdDraftSession.sessionId)
-
-      const files = attachments?.map((a) => ({
-        type: "file" as const,
-        mime: a.mimeType,
-        url: a.dataUrl,
-        filename: a.filename,
-        uploadState: a.uploadState,
-      }))
-
-      await routeMessage({
-        sessionId: createdDraftSession.sessionId,
-        directory: createdDraftSession.directory,
-        content,
-        providerID: createdDraftSession.model?.providerID ?? providerID,
-        modelID: createdDraftSession.model?.modelID ?? modelID,
-        agent: createdDraftSession.agent,
-        agentMentionName,
-        variant: createdDraftSession.model ? createdDraftSession.model.variant : variant,
-        inputMode,
-        files,
-        delivery: options?.delivery,
-        operationId: options?.operationId,
-        streamEpoch: options?.streamEpoch,
-        knownEmptyTranscript: true,
-        additionalParts: mergedAdditionalParts?.map((p) => ({
-          text: p.text,
-          synthetic: p.synthetic,
-          files: p.attachments?.map((a: AttachedFile) => ({
-            type: "file" as const,
-            mime: a.mimeType,
-            url: a.dataUrl,
-            filename: a.filename,
-            uploadState: a.uploadState,
-          })),
-        })),
-      })
-      return
+    if (sessionId) {
+      if (!created) useSelectionStore.getState().saveSessionModelSelection(sessionId, model.providerID, model.modelID)
+      markPendingUserSendAnimation(sessionId)
     }
-
-    // ---- Existing session ----
-    const targetSessionId = capturedTarget?.sessionId ?? options?.sessionId ?? get().currentSessionId
-    const sessionAgentSelection = targetSessionId
-      ? useSelectionStore.getState().getSessionAgentSelection(targetSessionId)
-      : null
-    const effectiveAgent = trimmedAgent || sessionAgentSelection || undefined
-
-    if (targetSessionId) {
-      useSelectionStore.getState().saveSessionModelSelection(targetSessionId, providerID, modelID)
-    }
-
-    if (targetSessionId && effectiveAgent) {
-      useSelectionStore.getState().saveSessionAgentSelection(targetSessionId, effectiveAgent)
-      useSelectionStore.getState().saveAgentModelForSession(targetSessionId, effectiveAgent, providerID, modelID)
-      useSelectionStore.getState().saveAgentModelVariantForSession(targetSessionId, effectiveAgent, providerID, modelID, variant)
-    }
-
-    const currentSessionDirectory = targetSessionId
-      ? normalizePath(capturedTarget?.directory ?? options?.directory ?? get().getDirectoryForSession(targetSessionId))
-      : null
-    if (targetSessionId) {
-      markPendingUserSendAnimation(targetSessionId)
-    }
-
-    const files = attachments?.map((a) => ({
-      type: "file" as const,
-      mime: a.mimeType,
-      url: a.dataUrl,
-      filename: a.filename,
-      uploadState: a.uploadState,
-    }))
-
     await routeMessage({
-      runtimeKey: capturedTarget?.runtimeKey,
-      sessionId: targetSessionId || "",
-      directory: currentSessionDirectory,
-      content,
-      providerID,
-      modelID,
-      agent: effectiveAgent,
-      agentMentionName,
-      variant,
-      inputMode,
-      files,
-      delivery: options?.delivery,
-      operationId: options?.operationId,
-      streamEpoch: options?.streamEpoch,
-      additionalParts: additionalParts?.map((p) => ({
-        text: p.text,
-        synthetic: p.synthetic,
-        files: p.attachments?.map((a) => ({
-          type: "file" as const,
-          mime: a.mimeType,
-          url: a.dataUrl,
-          filename: a.filename,
-          uploadState: a.uploadState,
-        })),
-      })),
+      sessionId: sessionId ?? "",
+      directory: created
+        ? created.directory
+        : normalizePath(target?.directory ?? (sessionId ? get().getDirectoryForSession(sessionId) : null)),
+      text,
+      model: created?.model ?? model,
+      knownEmptyTranscript: created !== null,
+      options,
     })
   },
 
-  // ---------------------------------------------------------------------------
-  // createSession
-  // ---------------------------------------------------------------------------
-  createSession: async (title, directoryOverride, parentID, metadata, options) => {
-    const draft = options?.draftSnapshot ?? get().newSessionDraft
-    const targetFolderId = draft.targetFolderId
-
-    try {
-      const dir = directoryOverride ?? resolveDraftDefaultDirectory(getPiSessionStore().getState().directory)
-      const session = await createSessionAction(title, dir, parentID ?? null, metadata)
-      if (!session) return null
-
-      if (options?.closeDraft !== false && get().newSessionDraft === draft) {
-        get().closeNewSessionDraft()
-      }
-
-      if (targetFolderId) {
-        const scopeKey = directoryOverride || session.directory
-        if (scopeKey) {
-          useSessionFoldersStore.getState().addSessionToFolder(scopeKey, targetFolderId, session.id)
-        }
-      }
-
-      return session
-    } catch (e) {
-      console.error("[session-ui-store] createSession failed", e)
-      // A sandboxed project that cannot start its sandbox says why; callers
-      // show that text. Every other failure stays a null result.
-      if (describeSandboxSendError(e)) throw e
-      return null
-    }
+  createSession: async (fields) => {
+    const draft = get().newSessionDraft
+    const session = await actions.createSession(fields)
+    if (session && get().newSessionDraft === draft) get().closeNewSessionDraft()
+    return session
   },
 
   // ---------------------------------------------------------------------------
@@ -782,101 +465,48 @@ export const useSessionUIStore = create<SessionUIState>()((set, get) => ({
   // cluster may still hold a sibling selection for background continuity;
   // the open draft wins the visible route via the draft guard.
   // ---------------------------------------------------------------------------
-  deleteSession: async (id, options) => {
-    const result = await deleteSessionAction(id, options as any)
-    if (result && get().currentSessionId === id) {
-      get().openNewSessionDraft()
-    }
+  deleteSession: async (id) => {
+    const result = await actions.deleteSession(id)
+    if (get().currentSessionId === id) get().openNewSessionDraft()
     return result
   },
 
-  deleteSessions: async (ids, options) => {
-    const result = await deleteSessionsAction(ids, options as any)
+  deleteSessions: async (ids) => {
+    const result = await actions.deleteSessions(ids)
     const current = get().currentSessionId
-    if (current && result.deletedIds.includes(current)) {
-      get().openNewSessionDraft()
-    }
+    if (current && result.deletedIds.includes(current)) get().openNewSessionDraft()
     return result
   },
 
-  archiveSession: (id) => archiveSessionAction(id),
-
-  archiveSessions: (ids, options) => archiveSessionsAction(ids, options as any),
-
-  unarchiveSession: (id) => unarchiveSessionAction(id),
-
-  unarchiveSessions: (ids, options) => unarchiveSessionsAction(ids, options as any),
-
-  // ---------------------------------------------------------------------------
-  // updateSessionTitle — calls the Pi API, SSE event updates child store
-  // ---------------------------------------------------------------------------
-  updateSessionTitle: async (sessionId, title) => {
-    await updateSessionTitleAction(sessionId, title)
-  },
-
-  shareSession: async (sessionId) => {
-    return shareSessionAction(sessionId)
-  },
-
-  unshareSession: async (sessionId) => {
-    return unshareSessionAction(sessionId)
-  },
-
-  // ---------------------------------------------------------------------------
-  // revertToMessage — delegates to session-actions (single implementation)
-  // ---------------------------------------------------------------------------
-  revertToMessage: async (sessionId, messageId) => {
-    await revertToMessageAction(sessionId, messageId)
-  },
-
-  // ---------------------------------------------------------------------------
-  // restoreToMessage — advances within the abandoned branch without editing
-  // ---------------------------------------------------------------------------
-  restoreToMessage: async (sessionId, messageId) => {
-    await restoreRevertedMessageAction(sessionId, messageId)
-  },
+  archiveSession: actions.archiveSession,
+  archiveSessions: actions.archiveSessions,
+  unarchiveSession: actions.unarchiveSession,
+  unarchiveSessions: actions.unarchiveSessions,
+  updateSessionTitle: actions.updateSessionTitle,
+  revertToMessage: actions.revertToMessage,
+  /** Advances within the abandoned branch without editing. */
+  restoreToMessage: actions.restoreRevertedMessage,
+  forkFromMessage: actions.forkFromMessage,
 
   // ---------------------------------------------------------------------------
   // handleSlashUndo — Pi-native: revert to previous user message
   // ---------------------------------------------------------------------------
   handleSlashUndo: async (sessionId) => {
-    const reducerState = getPiSessionStore().getState().reducer.bySession.get(sessionId);
-    const messages = reducerState ? [...reducerState.messages.values()] : [];
-    const userMessages = messages.filter((m) => m.role === "user");
-    if (userMessages.length === 0) return;
-    const targetMessage = userMessages[userMessages.length - 1];
-    if (!targetMessage) return;
-    const preview = String(targetMessage.text ?? '').slice(0, 50) + ((targetMessage.text?.length ?? 0) > 50 ? "..." : "") || "[No text]";
-    await get().revertToMessage(sessionId, targetMessage.id);
-    const { toast } = await import("sonner");
-    toast.success(`Reverted — conversation rewound. Files on disk were not changed.`);
-    void preview;
+    const messages = getPiSessionStore().getState().reducer.bySession.get(sessionId)?.messages.values() ?? []
+    const lastPrompt = [...messages].reverse().find((message) => message.role === "user")
+    if (!lastPrompt) return
+    await get().revertToMessage(sessionId, lastPrompt.id)
+    const { toast } = await import("sonner")
+    toast.success("Reverted — conversation rewound. Files on disk were not changed.")
   },
 
   // ---------------------------------------------------------------------------
   // handleSlashRedo — Pi-native: navigate to saved previous leaf
   // ---------------------------------------------------------------------------
   handleSlashRedo: async (sessionId) => {
-    await unrevertSessionAction(sessionId)
+    await actions.unrevertSession(sessionId)
     const { toast } = await import("sonner");
     toast.success("Restored all messages");
-  },
-
-  // ---------------------------------------------------------------------------
-  // forkFromMessage — delegates to session-actions; callers own presentation
-  // ---------------------------------------------------------------------------
-  forkFromMessage: async (sessionId, messageId) => {
-    await forkFromMessageAction(sessionId, messageId)
-  },
-
-  // ---------------------------------------------------------------------------
-  // Data access helpers — read from sync
-  // ---------------------------------------------------------------------------
-  getSessionsByDirectory: (directory) => {
-    const nd = normalizePath(directory)
-    if (!nd) return []
-    const sessions = getAllSyncSessions()
-    return sessions.filter((s) => resolveDirectoryKey(s) === nd)
   },
 
   getDirectoryForSession: (sessionId) => {
@@ -922,18 +552,6 @@ export const useSessionUIStore = create<SessionUIState>()((set, get) => ({
     writeRuntimeSessionMemory(runtimeMemoryKey(), { sessionId: target, directory: authoritative })
   },
 
-  setSessionDirectory: (sessionId, directory) => {
-    const normalized = normalizePath(directory)
-    // Callers set this from a confirmed destination (a completed move, a
-    // created worktree), so the selection is no longer a guess.
-    if (sessionId === getGuessedSelectionSessionId()) {
-      clearGuessedSelectionSessionId()
-    }
-    if (sessionId === get().currentSessionId) {
-      set({ currentSessionDirectory: normalized })
-      writeRuntimeSessionMemory(runtimeMemoryKey(), { sessionId, directory: normalized })
-    }
-  },
 }))
 
 // The server's settings are the authority on the last directory. When they

@@ -5,7 +5,7 @@ import { Icon } from '@/components/icon/Icon';
 import { PiChamberLogo } from '@/components/ui/PiChamberLogo';
 import { useUIStore } from '@/stores/useUIStore';
 import { useSessionUIStore } from '@/sync/session-ui-store';
-import { useInputStore } from '@/sync/input-store';
+import { attachContext, useInputStore } from '@/sync/input-store';
 import { toast } from '@/components/ui';
 import { openExternalUrl } from '@/lib/url';
 import { invokeDesktopCommand } from '@/lib/desktopNative';
@@ -16,7 +16,6 @@ import {
   renderPreviewScreenshot,
   desktopAnnotationToFile,
 } from '@/lib/preview/screenshot-capture';
-import { appendPendingSyntheticText } from './previewShared';
 import {
   DESKTOP_BROWSER_CANCEL_INSPECT_SCRIPT,
   DESKTOP_BROWSER_INSPECT_SCRIPT,
@@ -183,7 +182,7 @@ const IframeBrowserPane: React.FC<BrowserPaneProps> = ({ initialUrl, directory, 
     if (file) {
       await addAttachedFile(file);
     }
-    appendPendingSyntheticText(formatPreviewAnnotationMarkdown({
+    attachContext('page-element.md', formatPreviewAnnotationMarkdown({
       pageUrl: currentUrl,
       viewport,
       devicePixelRatio: window.devicePixelRatio || 1,
@@ -519,7 +518,7 @@ const DesktopBrowserPane: React.FC<BrowserPaneProps> = ({ initialUrl, directory,
           await addAttachedFile(file);
         }
 
-        appendPendingSyntheticText(formatPreviewAnnotationMarkdown({
+        attachContext('page-element.md', formatPreviewAnnotationMarkdown({
           pageUrl: currentUrl,
           viewport: { width: cssWidth, height: cssHeight },
           devicePixelRatio: window.devicePixelRatio || 1,

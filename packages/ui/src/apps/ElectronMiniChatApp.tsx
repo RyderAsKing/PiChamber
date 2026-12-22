@@ -180,7 +180,6 @@ const MiniChatBootstrap: React.FC<{ config: MiniChatConfig }> = ({ config }) => 
     openNewSessionDraft({
       selectedProjectId: config.projectId,
       directoryOverride: config.directory,
-      preserveDirectoryOverride: Boolean(config.directory),
     });
   }, [config, currentSessionId, draftOpen, openNewSessionDraft]);
 

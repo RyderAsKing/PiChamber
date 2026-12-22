@@ -9,7 +9,7 @@ import {
 import { Button } from '@/components/ui/button';
 
 import { useSessionUIStore } from '@/sync/session-ui-store';
-import { useInputStore } from '@/sync/input-store';
+import { attachContext, contextFile, useInputStore } from '@/sync/input-store';
 import { useUIStore } from '@/stores/useUIStore';
 import { toast } from '@/components/ui';
 import { Icon } from "@/components/icon/Icon";
@@ -40,7 +40,6 @@ export const ConflictDialog: React.FC<ConflictDialogProps> = ({
   const openNewSessionDraft = useSessionUIStore((state) => state.openNewSessionDraft);
   const currentSessionId = useSessionUIStore((state) => state.currentSessionId);
   const setPendingInputText = useInputStore((state) => state.setPendingInputText);
-  const setPendingSyntheticParts = useInputStore((state) => state.setPendingSyntheticParts);
   const setActiveMainTab = useUIStore((state) => state.setActiveMainTab);
 
   const [isLoading, setIsLoading] = React.useState(false);
@@ -68,11 +67,7 @@ export const ConflictDialog: React.FC<ConflictDialogProps> = ({
       });
   }, [directory, git, open]);
 
-  const buildConflictContext = React.useCallback(async (): Promise<{
-    visibleText: string;
-    instructionsText: string;
-    payloadText: string;
-  } | null> => {
+  const buildConflictContext = React.useCallback((): { text: string; filename: string; details: string } | null => {
     if (!conflictDetails) return null;
 
     const operationLabel = operation === 'merge' ? 'merge' : 'rebase';
@@ -101,7 +96,11 @@ Inspect each conflicted file and both sides of every conflict. Report a concise 
       2
     )}`;
 
-    return { visibleText, instructionsText, payloadText };
+    return {
+      text: visibleText,
+      filename: `${operationLabel}-conflicts.md`,
+      details: `${instructionsText}\n\n${payloadText}`,
+    };
   }, [conflictDetails, directory, operation]);
 
   const handleAbort = () => {
@@ -114,8 +113,8 @@ Inspect each conflicted file and both sides of every conflict. Report a concise 
     onOpenChange(false);
   };
 
-  const handleResolveInCurrentSession = async () => {
-    const context = await buildConflictContext();
+  const handleResolveInCurrentSession = () => {
+    const context = buildConflictContext();
     if (!context) {
       toast.error("No conflict details available");
       return;
@@ -126,33 +125,25 @@ Inspect each conflicted file and both sides of every conflict. Report a concise 
       return;
     }
 
-    // Set the visible text in the input and the synthetic parts for when user sends
-    setPendingInputText(context.visibleText, 'replace');
-    setPendingSyntheticParts([
-      { text: context.instructionsText, synthetic: true },
-      { text: context.payloadText, synthetic: true },
-    ]);
+    setPendingInputText(context.text, 'replace');
+    attachContext(context.filename, context.details);
 
     setActiveMainTab('chat');
     onClearState?.();
     onOpenChange(false);
   };
 
-  const handleResolveInNewSession = async () => {
-    const context = await buildConflictContext();
+  const handleResolveInNewSession = () => {
+    const context = buildConflictContext();
     if (!context) {
       toast.error("No conflict details available");
       return;
     }
 
-    // Open new session with the conflict context as initial prompt + synthetic parts
     openNewSessionDraft({
       directoryOverride: directory,
-      initialPrompt: context.visibleText,
-      syntheticParts: [
-        { text: context.instructionsText, synthetic: true },
-        { text: context.payloadText, synthetic: true },
-      ],
+      initialPrompt: context.text,
+      files: [contextFile(context.filename, context.details)],
     });
     // Navigate to chat tab so user sees the new session
     setActiveMainTab('chat');
@@ -226,9 +217,7 @@ Inspect each conflicted file and both sides of every conflict. Report a concise 
           <div className="flex flex-col gap-2 pt-2">
             <Button
               variant="default"
-              onClick={() => {
-                void handleResolveInNewSession();
-              }}
+              onClick={handleResolveInNewSession}
               disabled={isLoading || !conflictDetails}
               className="w-full gap-2"
             >
@@ -241,7 +230,7 @@ Inspect each conflicted file and both sides of every conflict. Report a concise 
             </Button>
             <Button
               variant="outline"
-              onClick={() => void handleResolveInCurrentSession()}
+              onClick={handleResolveInCurrentSession}
               disabled={isLoading || !conflictDetails || !currentSessionId}
               className="w-full gap-2"
             >

@@ -45,7 +45,6 @@ mock.module('@/components/ui', () => ({ toast }));
 mock.module('@/components/ui/toast', () => ({ toast }));
 for (const [module, ...names] of [
   ['./ModelControls', 'ModelControls'],
-  ['./StatusRow', 'StatusRow'],
   ['./composer/ui/RevertedMessageDock', 'RevertedMessageDock'],
   ['./composer/ui/DraftTargetSelectors', 'DraftTargetSelectors', 'MobileDraftTargetSheets', 'MobileDraftTargetTriggers'],
   ['./composer/ui/ComposerPluginToggles', 'ComposerPluginToggles'],
@@ -83,7 +82,7 @@ const { getRuntimeKey } = await import('@/lib/runtime-switch');
 const { setMobileConnectionUncertain } = await import('@/apps/mobile/mobileRecoveryStatus');
 const { createChatDraftIdentity, readChatDraft } = await import('@/lib/chatDraftPersistence');
 const { useSessionUIStore } = await import('@/sync/session-ui-store');
-const { useInputStore } = await import('@/sync/input-store');
+const { attachContext, contextFile, useInputStore } = await import('@/sync/input-store');
 const { useConfigStore } = await import('@/stores/useConfigStore');
 const { useDirectoryStore } = await import('@/stores/useDirectoryStore');
 const { useMessageQueueStore } = await import('@/stores/messageQueueStore');
@@ -234,6 +233,18 @@ test('a follow-up takes its files along, and they are sent with it', async () =>
   expect([queued(), files()]).toEqual([[], ['b.txt']]);
 });
 
+test('text for Pi is a file the user sees, beside a message or in a new chat', async () => {
+  await open();
+  await settle(() => attachContext('page-console.md', 'an error'));
+  expect(files()).toEqual(['page-console.md']);
+  await settle(() => ui().openNewSessionDraft({ directoryOverride: '/repo', files: [contextFile('pr-7-diff.md', 'a diff')] }));
+  expect(files()).toEqual(['pr-7-diff.md']);
+  await type('review');
+  await press('Enter');
+  await until(() => sent().length > 0);
+  expect([sent(), pi.inputs.get('sendPrompt')?.map(([prompt]) => (prompt as { attachments: unknown[] }).attachments.length)]).toEqual([['prompt review'], [1]]);
+});
+
 test('a first message opens its session once, and the box waits meanwhile', async () => {
   await open(null);
   await type('hello');
@@ -248,9 +259,14 @@ test('a first message opens its session once, and the box waits meanwhile', asyn
   expect([sent(), text, ui().newSessionDraft.open]).toEqual([['prompt hello'], '', false]);
 });
 
-test('Stop ends the turn', async () => {
+test('Esc says it must be pressed again; Stop ends the turn at once', async () => {
   await busy();
   await open();
+  const usual = editor.placeholder;
+  await settle(() => ui().armAbortPrompt());
+  expect(editor.placeholder).toBe('Press Esc again to stop');
+  await settle(() => ui().clearAbortPrompt());
+  expect(editor.placeholder).toBe(usual);
   await page.click('Stop generating');
   expect(sent()).toEqual(['abortsession ']);
 });

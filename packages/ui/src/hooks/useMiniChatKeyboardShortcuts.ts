@@ -42,7 +42,6 @@ export const useMiniChatKeyboardShortcuts = () => {
         openNewSessionDraft({
           selectedProjectId: activeProject?.id ?? null,
           directoryOverride: currentDirectory || activeProject?.path || null,
-          preserveDirectoryOverride: Boolean(currentDirectory || activeProject?.path),
         });
         focusChatInput();
         return;

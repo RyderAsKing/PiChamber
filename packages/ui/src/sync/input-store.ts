@@ -1,5 +1,5 @@
 /**
- * Input Store — pending input text, synthetic parts, and attached files.
+ * Input Store — pending input text and attached files.
  * Attachment preparation and upload live here so every composer ingress follows
  * the same lifecycle and runtime-generation checks.
  */
@@ -252,12 +252,6 @@ const stashedAttachmentBytes = (stashed: Record<string, AttachedFile[]>): number
   return total
 }
 
-export type SyntheticContextPart = {
-  text: string
-  attachments?: AttachedFile[]
-  synthetic?: boolean
-}
-
 export type RestoreAttachmentsForRetryResult =
   | { ok: true; restoredCount: number; totalCount: number }
   | {
@@ -319,7 +313,6 @@ export type InputState = {
   pendingInputText: string | null
   pendingInputMode: "replace" | "append" | "append-inline"
   pendingRevertText: string | null
-  pendingSyntheticParts: SyntheticContextPart[] | null
   /** Failed worktree send awaiting explicit restore into its target draft. Memory-only. */
   pendingWorktreeRestore: PendingWorktreeRestore | null
   /** Draft starter insertion (prompt `/name` or built-in literal text; never an immediate send). */
@@ -341,8 +334,6 @@ export type InputState = {
   requestStarterInsert: (name: string) => void
   requestStarterTextInsert: (text: string) => void
   consumePendingStarterInsert: () => { name: string } | { text: string } | null
-  setPendingSyntheticParts: (parts: SyntheticContextPart[] | null) => void
-  consumePendingSyntheticParts: () => SyntheticContextPart[] | null
   requestWorktreeRestore: (restore: PendingWorktreeRestore) => void
   consumePendingWorktreeRestore: () => PendingWorktreeRestore | null
   /** Runtime-switch cleanup: drop a deferred restore so stale state cannot linger. */
@@ -386,7 +377,6 @@ export const useInputStore = create<InputState>()((set, get) => ({
   pendingInputText: null,
   pendingInputMode: "replace",
   pendingRevertText: null,
-  pendingSyntheticParts: null,
   pendingStarterInsert: null,
   pendingWorktreeRestore: null,
   attachedFiles: [],
@@ -415,12 +405,6 @@ export const useInputStore = create<InputState>()((set, get) => ({
     if (pendingStarterInsert === null) return null
     set({ pendingStarterInsert: null })
     return pendingStarterInsert
-  },
-  setPendingSyntheticParts: (parts) => set({ pendingSyntheticParts: parts }),
-  consumePendingSyntheticParts: () => {
-    const { pendingSyntheticParts } = get()
-    if (pendingSyntheticParts !== null) set({ pendingSyntheticParts: null })
-    return pendingSyntheticParts
   },
   requestWorktreeRestore: (restore) => set({ pendingWorktreeRestore: restore }),
   consumePendingWorktreeRestore: () => {
@@ -749,3 +733,11 @@ subscribeRuntimeEndpointWillChange(() => {
     sentDraftClear: null,
   })
 })
+
+/** Text for the agent, such as a diff or console output, as a file. */
+export const contextFile = (filename: string, text: string): File => new File([text], filename, { type: "text/markdown" })
+
+/** Attaches text to the message being written, where the user can see and remove it. */
+export const attachContext = (filename: string, text: string): void => {
+  void useInputStore.getState().addAttachedFile(contextFile(filename, text))
+}

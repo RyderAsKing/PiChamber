@@ -26,7 +26,7 @@ mock.module('@/sync/pi-session-catalog-feeder', () => ({ PiSessionCatalogFeeder:
 const noop = async () => {};
 const config = create(() => ({ isInitialized: true, isConnected: true, providers: [{}], initializeApp: noop, loadProviders: noop, activateDirectory: noop }));
 mock.module('@/stores/useConfigStore', () => ({ useConfigStore: config }));
-const chat = create(() => ({} as { currentSessionId: string | null; currentSessionDirectory: string | null; newSessionDraft: { open: boolean } | null }));
+const chat = create(() => ({} as { currentSessionId: string | null; currentSessionDirectory: string | null; newSessionDraft: { open: boolean } | null; closeNewSessionDraft: () => void }));
 mock.module('@/sync/session-ui-store', () => ({ useSessionUIStore: chat }));
 let moves: string[];
 const folder = create<{ currentDirectory: string; setDirectory: (directory: string) => void }>((set) => ({
@@ -83,7 +83,7 @@ beforeEach(() => {
   feeders = 0;
   viewed = [];
   config.setState({ isConnected: true });
-  chat.setState({ currentSessionId: null, currentSessionDirectory: null, newSessionDraft: null });
+  chat.setState({ currentSessionId: null, currentSessionDirectory: null, newSessionDraft: null, closeNewSessionDraft: () => {} });
 });
 
 test('when the two start on different folders, both settle on Pi\'s', async () => {

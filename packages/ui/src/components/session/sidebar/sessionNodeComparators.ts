@@ -127,14 +127,6 @@ export const areSessionNodeItemPropsEqual = (prev: SessionNodeItemProps, next: S
     return false;
   }
 
-  if (
-    prev.copiedSessionId !== next.copiedSessionId &&
-    (nodeContainsSessionId(prev.node, prev.copiedSessionId) ||
-      nodeContainsSessionId(next.node, next.copiedSessionId))
-  ) {
-    return false;
-  }
-
   if (prev.openSidebarMenuKey !== next.openSidebarMenuKey) {
     const prevMenuSessionId = getRelevantMenuSessionId(prev);
     const nextMenuSessionId = getRelevantMenuSessionId(next);
@@ -160,10 +152,7 @@ export const areSessionNodeItemPropsEqual = (prev: SessionNodeItemProps, next: S
     prev.handleSessionSelect === next.handleSessionSelect &&
     prev.handleSessionDoubleClick === next.handleSessionDoubleClick &&
     prev.togglePinnedSession === next.togglePinnedSession &&
-    prev.handleShareSession === next.handleShareSession &&
-    prev.handleCopyShareUrl === next.handleCopyShareUrl &&
     prev.handleCopySessionId === next.handleCopySessionId &&
-    prev.handleUnshareSession === next.handleUnshareSession &&
     prev.setOpenSidebarMenuKey === next.setOpenSidebarMenuKey &&
     prev.getFoldersForScope === next.getFoldersForScope &&
     prev.getSessionFolderId === next.getSessionFolderId &&

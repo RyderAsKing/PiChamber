@@ -30,11 +30,10 @@ import {
 } from '@/lib/serverBrowser/protocol';
 import { openExternalUrl } from '@/lib/url';
 import { useUIStore } from '@/stores/useUIStore';
-import { useInputStore } from '@/sync/input-store';
+import { attachContext, useInputStore } from '@/sync/input-store';
 import { useSessionUIStore } from '@/sync/session-ui-store';
 import type { BrowserRoute } from '@/stores/ui/contextPanel';
 
-import { appendPendingSyntheticText } from './previewShared';
 import { normalizeBrowserUrl, pageHost } from './browserScripts';
 import { ServerBrowserDownloads } from './ServerBrowserDownloads';
 import { ConnectionOverlay, CrashedPage, FileChooserBar, PageDialog } from './ServerBrowserOverlays';
@@ -144,7 +143,7 @@ export const ServerBrowserPane: React.FC<Props> = ({ initialUrl, directory, page
     if (file) await addAttachedFile(file);
     const cssWidth = screenshot?.cssWidth ?? headerRef.current?.width ?? 0;
     const cssHeight = screenshot?.cssHeight ?? headerRef.current?.height ?? 0;
-    appendPendingSyntheticText(formatPreviewAnnotationMarkdown({
+    attachContext('page-element.md', formatPreviewAnnotationMarkdown({
       pageUrl: lastUrlRef.current,
       viewport: { width: cssWidth, height: cssHeight },
       devicePixelRatio: screenshot && screenshot.cssWidth > 0 ? screenshot.width / screenshot.cssWidth : 1,

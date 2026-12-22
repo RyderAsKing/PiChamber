@@ -295,7 +295,7 @@ export const TextSelectionMenu: React.FC<TextSelectionMenuProps> = ({ containerR
     if (!selectedText) return;
 
     try {
-      const session = await createSession(undefined, null, null);
+      const session = await createSession();
       if (session) {
         setPendingInputText(selectedText, 'replace');
       }

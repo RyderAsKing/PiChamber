@@ -113,7 +113,6 @@ type HeaderSessionSnapshot = {
   directory: string | null;
   created: number | null;
   slug: string | null;
-  shareUrl: string | null;
   parentId: string | null;
   // Carried so the header resolves the same display title as the sidebar:
   // without it an untitled session with an authoritatively empty transcript
@@ -153,7 +152,6 @@ export const Header: React.FC<HeaderProps> = ({
       directory: record.directory ?? null,
       created: currentSessionRecord.time?.created ?? null,
       slug: record.slug ?? null,
-      shareUrl: (currentSessionRecord as { share?: { url?: string } }).share?.url ?? null,
       parentId: currentSessionRecord.parentID ?? null,
       messageCount: typeof currentSessionRecord.messageCount === 'number'
         ? currentSessionRecord.messageCount

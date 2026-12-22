@@ -12,8 +12,6 @@ import { useDirectoryStore } from '@/stores/useDirectoryStore';
 import { normalizePath } from '@/lib/pathNormalization';
 import { toast } from '@/components/ui';
 
-const RECENT_ABORT_WINDOW_MS = 2000;
-
 /** Hydration-demand backoff lives in the per-target failure map under this
  *  sentinel message id, reusing the bounded backoff and retry scheduler.
  *  Failed follow-up sends share the map but hold indefinitely (no schedule)
@@ -61,112 +59,17 @@ const createQueuedAutoSendRetryScheduler = (onWake: () => void) => {
   };
 };
 
-/**
- * When the abort window is still open, returns the time it expires so the
- * caller can wake the queue then. Returns `null` once sending is allowed
- * again — a queued item must not wait for an unrelated state change to be
- * retried after the window closes.
- */
-const getAbortHoldUntil = (sessionId: string): number | null => {
-  const abortRecord = useSessionUIStore.getState().sessionAbortFlags.get(sessionId);
-  if (!abortRecord) {
-    return null;
-  }
-  const holdUntil = abortRecord.timestamp + RECENT_ABORT_WINDOW_MS;
-  return Date.now() < holdUntil ? holdUntil : null;
-};
-
-const buildQueuedAutoSendPayload = (queue: QueuedMessage[]) => {
-  const queued = queue[0];
-  if (!queued) {
-    return null;
-  }
-
-  // No generic-agent registry exists (the Pi daemon exposes no agent list
-  // endpoint), so queued content carries no agent mention to parse.
-  return {
-    queuedMessageId: queued.id,
-    primaryText: queued.content,
-    primaryAttachments: queued.attachments ?? [],
-    agentMentionName: undefined,
-    sendConfig: queued.sendConfig,
-  };
-};
-
-type QueuedAutoSendPayload = NonNullable<ReturnType<typeof buildQueuedAutoSendPayload>>;
-type ResolvedQueuedSendConfig = {
-  providerID: string;
-  modelID: string;
-  agent?: string;
-  variant?: string;
-};
-
-const sendQueuedAutoSendPayload = (
-  target: MessageQueueTarget,
-  payload: QueuedAutoSendPayload,
-  resolved: ResolvedQueuedSendConfig,
-  streamEpoch?: string,
-) => {
-  // Hands to the SDK only at the authoritative idle gate, but dispatches as
-  // delivery:'followUp' so a turn that went busy between gate and arrival
-  // follows up rather than failing SESSION_BUSY. The stable queue id travels
-  // as operationId so a receipt check can reconcile an uncertain delivery —
-  // never as an automatic retry.
-  return useSessionUIStore.getState().sendMessage(
-    payload.primaryText,
-    resolved.providerID,
-    resolved.modelID,
-    resolved.agent,
-    payload.primaryAttachments,
-    payload.agentMentionName,
-    undefined,
-    resolved.variant,
-    'normal',
-    {
-      target,
-      delivery: 'followUp',
-      operationId: payload.queuedMessageId,
-      ...(streamEpoch ? { streamEpoch } : {}),
-    },
-  );
-};
-
-export const resolveSessionSendConfig = (sessionId: string) => {
+/** The model chosen for a session, for queue entries from before a follow-up kept its own. */
+const resolveSessionSendModel = (sessionId: string): { providerID?: string; modelID?: string } => {
   const config = useConfigStore.getState();
   const selection = useSelectionStore.getState();
-
-  // Canonical per-session preferences own agent/model/variant resolution.
-  // Legacy `currentAgentContext` was folded into `sessionAgentSelections`
-  // during the one-time context-store migration, so there is no second map.
-  const selectedAgent =
-    selection.getSessionAgentSelection(sessionId)
-    ?? undefined;
-
-  const sessionModel = selection.getSessionModelSelection(sessionId);
-  const agentModel = selectedAgent
-    ? selection.getAgentModelForSession(sessionId, selectedAgent)
-    : null;
-
+  const chosen = selection.getSessionModelSelection(sessionId);
+  if (chosen) return { providerID: chosen.providerId, modelID: chosen.modelId };
   // The config store holds '' while no model is selected. The provider and
   // the model always come from the same choice.
-  const chosen = agentModel ?? sessionModel;
-  const { providerID, modelID } = chosen
-    ? { providerID: chosen.providerId, modelID: chosen.modelId }
-    : config.currentProviderId && config.currentModelId
-      ? { providerID: config.currentProviderId, modelID: config.currentModelId }
-      : selection.lastUsedProvider ?? {};
-
-  const variant =
-    selectedAgent && providerID && modelID
-      ? selection.getAgentModelVariantForSession(sessionId, selectedAgent, providerID, modelID)
-      : undefined;
-
-  return {
-    providerID,
-    modelID,
-    agent: selectedAgent,
-    variant,
-  };
+  return config.currentProviderId && config.currentModelId
+    ? { providerID: config.currentProviderId, modelID: config.currentModelId }
+    : selection.lastUsedProvider ?? {};
 };
 
 /**
@@ -340,11 +243,6 @@ export function useQueuedMessageAutoSend(enabledOrOptions?: boolean | { enabled?
       if (inFlightSessionsRef.current.has(targetKey)) {
         return;
       }
-      const abortHoldUntil = getAbortHoldUntil(sessionId);
-      if (abortHoldUntil !== null) {
-        retryScheduler.schedule(abortHoldUntil);
-        return;
-      }
       const storeState = store.getState();
       const readiness = resolveQueuedAutoSendReadiness(storeState, target);
       if (readiness === 'busy') {
@@ -386,21 +284,16 @@ export function useQueuedMessageAutoSend(enabledOrOptions?: boolean | { enabled?
       if (!claimed) {
         return;
       }
-      const payload = buildQueuedAutoSendPayload([claimed]);
-      if (!payload) {
-        useMessageQueueStore.getState().clearSending(target, claimed.id);
-        return;
-      }
 
       // Use send config captured at queue time as-is; fall back to current
       // config only for legacy queues that predate capture. A captured entry
       // without a variant stays variant-less — never falls back to the
       // mutable current variant.
-      const captured = payload.sendConfig;
-      const resolved = captured?.providerID && captured?.modelID
+      const captured = claimed.sendConfig;
+      const { providerID, modelID } = captured?.providerID && captured.modelID
         ? captured
-        : resolveSessionSendConfig(sessionId);
-      if (!resolved.providerID || !resolved.modelID) {
+        : resolveSessionSendModel(sessionId);
+      if (!providerID || !modelID) {
         // Legacy queues may predate captured send configuration. Config
         // hydration is asynchronous, so retry instead of stranding the item
         // until an unrelated status or directory update happens. This retry
@@ -425,26 +318,31 @@ export function useQueuedMessageAutoSend(enabledOrOptions?: boolean | { enabled?
       }
 
       try {
-        await sendQueuedAutoSendPayload(target, payload, {
-          providerID: resolved.providerID,
-          modelID: resolved.modelID,
-          agent: resolved.agent,
-          variant: resolved.variant,
-        }, attempt.streamEpoch);
+        // Dispatches as a follow-up, so a turn that went busy between the idle
+        // gate and arrival follows up rather than failing SESSION_BUSY. The
+        // stable queue id travels as operationId so a receipt check can
+        // reconcile an uncertain delivery, never as an automatic retry.
+        await useSessionUIStore.getState().sendMessage(claimed.content, { providerID, modelID, variant: captured?.variant }, {
+          attachments: claimed.attachments ?? [],
+          target,
+          delivery: 'followUp',
+          operationId: claimed.id,
+          streamEpoch: attempt.streamEpoch,
+        });
         // Remove ONLY the captured id after confirmed acceptance via the
         // completion path (the only remover allowed while claimed). Entries
         // queued during the await stay for their own distinct follow-up.
-        useMessageQueueStore.getState().completeQueuedSend(target, payload.queuedMessageId);
+        useMessageQueueStore.getState().completeQueuedSend(target, claimed.id);
         sendFailuresRef.current.delete(targetKey);
       } catch (error) {
         // The session is finishing its turn in the daemon it is leaving (a
         // sandbox switch or restart). The server refused before anything
         // ran, so the entry stays queued and is sent after the move.
         if (isSessionSwitchingError(error)) {
-          const priorFailures = failure?.messageId === payload.queuedMessageId ? failure.failures : 0;
+          const priorFailures = failure?.messageId === claimed.id ? failure.failures : 0;
           const nextAttemptAt = Date.now() + getQueuedAutoSendRetryDelayMs(priorFailures + 1);
-          useMessageQueueStore.getState().releaseRefusedSend(target, payload.queuedMessageId);
-          sendFailuresRef.current.set(targetKey, { messageId: payload.queuedMessageId, failures: priorFailures + 1, nextAttemptAt });
+          useMessageQueueStore.getState().releaseRefusedSend(target, claimed.id);
+          sendFailuresRef.current.set(targetKey, { messageId: claimed.id, failures: priorFailures + 1, nextAttemptAt });
           retryScheduler.schedule(nextAttemptAt);
           return;
         }
@@ -452,9 +350,9 @@ export function useQueuedMessageAutoSend(enabledOrOptions?: boolean | { enabled?
         // Ambiguous transport failures must NOT auto-retry: the send may
         // have reached the daemon despite the error, and a backoff retry
         // would duplicate the follow-up. Hold visibly instead.
-        const priorFailures = failure?.messageId === payload.queuedMessageId ? failure.failures : 0;
+        const priorFailures = failure?.messageId === claimed.id ? failure.failures : 0;
         sendFailuresRef.current.set(targetKey, {
-          messageId: payload.queuedMessageId,
+          messageId: claimed.id,
           failures: priorFailures + 1,
           nextAttemptAt: Number.POSITIVE_INFINITY,
         });
@@ -462,22 +360,22 @@ export function useQueuedMessageAutoSend(enabledOrOptions?: boolean | { enabled?
           // Uncertain delivery: retain the persisted attempt and hold the
           // queue (FIFO). No cross-kind Steer resend — the receipt key
           // includes kind. Recovery is Check status from the chips.
-          useMessageQueueStore.getState().markSendUnconfirmed(target, payload.queuedMessageId, 'followUp');
+          useMessageQueueStore.getState().markSendUnconfirmed(target, claimed.id, 'followUp');
           toast.error('Follow-up status uncertain. Check status before retrying.', {
-            id: `follow-up-unconfirmed:${targetKey}:${payload.queuedMessageId}`,
+            id: `follow-up-unconfirmed:${targetKey}:${claimed.id}`,
           });
         } else {
           // Confirmed rejection: clear the attempt, persist a fixed failure
           // label. No retry-loop; an explicit Steer may still claim it, and
           // later unrelated entries remain auto-sendable.
-          useMessageQueueStore.getState().markSendFailed(target, payload.queuedMessageId);
+          useMessageQueueStore.getState().markSendFailed(target, claimed.id);
           toast.error('Follow-up message failed to send. Use Send now to retry.', {
-            id: `follow-up-failed:${targetKey}:${payload.queuedMessageId}`,
+            id: `follow-up-failed:${targetKey}:${claimed.id}`,
           });
         }
       } finally {
         inFlightSessionsRef.current.delete(targetKey);
-        useMessageQueueStore.getState().clearSending(target, payload.queuedMessageId);
+        useMessageQueueStore.getState().clearSending(target, claimed.id);
       }
     };
 

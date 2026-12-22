@@ -5,7 +5,7 @@ import { assignImageAttachmentFilenames, buildAttachmentCitationText } from '../
 import { commandInvocationName, filterAndSortCommands, mergeCommandAutocompleteItems, type CommandAutocompleteCategory } from '../commandAutocompleteItems';
 import { commandListboxId, commandOptionId, resolveCommandActiveOptionId, sanitizeComboboxIdSegment } from '../commandComboboxAria';
 import { toProjectRelativeMentionPath } from './attachments/filePaths';
-import { buildOutgoingMessage } from './submit/buildOutgoingMessage';
+import { attachmentsForSend } from './submit/buildOutgoingMessage';
 import { isLocalSlashCommand, parseSlashCommand, tryExecuteLocalSlashCommand } from './submit/slashCommands';
 import { appendInlineText, appendWithLineBreaks, buildImagePasteInsertion, shouldWrapSelectionAsLink, withInlineInsertionBoundaries } from './text';
 
@@ -161,25 +161,13 @@ describe('the command list', () => {
   });
 });
 
-test.each<[sent: Partial<Parameters<typeof buildOutgoingMessage>[0]>, additional: string[], isEmpty: boolean]>([
-  [{}, [], true],
-  [{ text: 'hi' }, [], false],
-  [{ attachments: [{ id: 'pic', dataUrl: 'data:x' }] as AttachedFile[] }, [], false],
-  [{ syntheticTexts: ['conflict'], text: '/skill:deploy /skill:DEPLOY /skill:my_skill /code-review /skill:nope' }, ['conflict', '/skill:Deploy, /skill:my_skill.'], false],
-])('what is sent for %j', (sent, additional, isEmpty) => {
-  const message = buildOutgoingMessage({ text: '', attachments: undefined, syntheticTexts: [], skillNames: new Set(['Deploy', 'code-review', 'my_skill']), ...sent });
-  expect(message).toMatchObject({ primaryText: sent.text ?? '', primaryAttachments: sent.attachments ?? [], isEmpty });
-  expect(message.additionalParts.map(({ synthetic }) => synthetic)).toEqual(additional.map(() => true));
-  additional.forEach((text, index) => expect(message.additionalParts[index]!.text).toContain(text));
-});
-
 test.each([
   ['/repo/a b#1.ts', 'file:///repo/a%20b%231.ts'],
   ['C:\\repo\\a.ts', 'file:///C:/repo/a.ts'],
   ['file:///repo/a.ts', 'file:///repo/a.ts'],
 ])('a file of the server at %s is sent as %s', (serverPath, url) => {
   const file = { id: '1', source: 'server', serverPath } as AttachedFile;
-  expect(buildOutgoingMessage({ text: '', attachments: [file], syntheticTexts: [], skillNames: new Set() }).primaryAttachments).toMatchObject([{ dataUrl: url }]);
+  expect(attachmentsForSend([file])).toMatchObject([{ dataUrl: url }]);
 });
 
 test.each([

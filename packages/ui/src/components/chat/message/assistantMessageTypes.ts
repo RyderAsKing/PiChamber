@@ -29,9 +29,8 @@ export interface MessageBodyProps {
   errorMessage?: string;
   errorVariant?: 'error' | 'info';
   userActionsMode?: 'inline' | 'external-content' | 'external-actions';
-  footerProviderID?: string | null;
+  footerProviderID?: string;
   footerModelName?: string;
-  footerAgentName?: string;
   footerVariant?: string;
   isDarkTheme?: boolean;
 }

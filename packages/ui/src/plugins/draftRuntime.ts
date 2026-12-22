@@ -101,11 +101,11 @@ export interface DraftRuntimeTarget {
  * remembered controls only, and their clicks are applied after create.
  */
 export const draftRuntimeTargetOf = (
-  draft: Pick<NewSessionDraftState, 'open' | 'id' | 'directoryOverride' | 'worktreeIntent' | 'branchIntent' | 'parentID'> | null | undefined,
+  draft: Pick<NewSessionDraftState, 'open' | 'id' | 'directoryOverride' | 'worktreeIntent' | 'branchIntent'> | null | undefined,
   defaultDirectory: string | null | undefined,
 ): DraftRuntimeTarget | null => {
   if (!draft?.open || !draft.id) return null;
-  if (draft.worktreeIntent || draft.branchIntent || draft.parentID) return null;
+  if (draft.worktreeIntent || draft.branchIntent) return null;
   const directory = draft.directoryOverride || defaultDirectory;
   return directory ? { draftId: draft.id, directory } : null;
 };

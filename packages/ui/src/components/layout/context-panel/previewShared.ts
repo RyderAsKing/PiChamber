@@ -1,5 +1,3 @@
-import { useInputStore } from '@/sync/input-store';
-
 export type PreviewConsoleEvent = {
   id: number;
   level: 'log' | 'info' | 'warn' | 'error' | 'debug' | 'resource' | 'runtime';
@@ -38,15 +36,6 @@ export const getPreviewConsoleFilterMatch = (event: PreviewConsoleEvent, filter:
   if (filter === 'warnings') return event.level === 'warn';
   return event.level === 'log' || event.level === 'info' || event.level === 'debug';
 };
-
-export const appendPendingSyntheticText = (text: string): void => {
-  const input = useInputStore.getState();
-  input.setPendingSyntheticParts([
-    ...(input.pendingSyntheticParts ?? []),
-    { text, synthetic: true },
-  ]);
-};
-
 
 export type PreviewProxyRegistration = {
   proxyBasePath: string;

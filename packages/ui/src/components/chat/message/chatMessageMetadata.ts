@@ -1,21 +1,3 @@
-import React from 'react';
-
-export function useStickyDisplayValue<T>(
-  value: T | null | undefined
-): T | null | undefined {
-  const [stickyValue, setStickyValue] = React.useState<T | null | undefined>(
-    value
-  );
-
-  React.useEffect(() => {
-    if (value !== undefined && value !== null) {
-      setStickyValue(value);
-    }
-  }, [value]);
-
-  return value ?? stickyValue;
-}
-
 export const getMessageInfoProp = (info: unknown, key: string): unknown => {
   if (typeof info === 'object' && info !== null) {
     return (info as Record<string, unknown>)[key];

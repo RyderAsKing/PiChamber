@@ -206,7 +206,8 @@ export const useKeyboardShortcuts = () => {
       }
 
       e.preventDefault();
-      const expiresAt = armAbortPrompt(3000) ?? now + 3000;
+      armAbortPrompt();
+      const expiresAt = now + 3000;
       abortPrimedUntilRef.current = expiresAt;
 
       if (abortPrimedTimeoutRef.current) {

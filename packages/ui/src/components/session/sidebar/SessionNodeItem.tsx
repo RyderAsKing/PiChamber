@@ -7,7 +7,7 @@ import { canUseElectronDesktopIPC, invokeDesktop } from '@/lib/desktop';
 import { Icon } from '@/components/icon/Icon';
 import { MiddleTruncate } from '@/components/ui/MiddleTruncate';
 import { ProjectIcon } from '@/components/ui/ProjectIcon';
-import { AgentThinkingLoader } from '@/components/chat/AgentThinkingLoader';
+import { WorkingMark } from '@/components/ui/WorkingMark';
 import { DraggableSessionRow } from './sessionFolderDnd';
 import type { SessionNodeChildRenderExtras } from './sessionNodeItemUtils';
 import { sessionRowKey } from './sessionNodeItemUtils';
@@ -123,11 +123,7 @@ function SessionNodeItemComponent(props: SessionNodeItemProps): React.ReactNode 
     handleSessionSelect,
     handleSessionDoubleClick,
     togglePinnedSession,
-    handleShareSession,
-    copiedSessionId,
-    handleCopyShareUrl,
     handleCopySessionId,
-    handleUnshareSession,
     openSidebarMenuKey,
     setOpenSidebarMenuKey,
     renamingFolderId,
@@ -182,7 +178,6 @@ function SessionNodeItemComponent(props: SessionNodeItemProps): React.ReactNode 
     tooltipBranchLabel,
     isGitRepo,
     subtaskCount,
-    agentName,
     prSummary,
     prIconColor,
     prStatusLabel,
@@ -308,7 +303,6 @@ function SessionNodeItemComponent(props: SessionNodeItemProps): React.ReactNode 
   const showWorkingOverlay = isStreaming && !isTree && !trailingStatusHidden && editingId !== session.id;
   const showFolderLabel = Boolean(secondaryMeta?.showFolderLabel && tooltipProjectLabel);
   const hasBranchMeta = Boolean(tooltipBranchLabel) || isGitRepo;
-  const showAgentName = Boolean(agentName && agentName !== 'default');
   const hasPrBadge = Boolean(prSummary) && prNumber != null;
   // The details line leads with the folder (mixed lists) or the branch (one
   // folder); everything else is pushed to the right edge.
@@ -316,7 +310,7 @@ function SessionNodeItemComponent(props: SessionNodeItemProps): React.ReactNode 
   // starting or ending never reflows the details line beneath it.
   const showInlineActivityDuration = showActivityDuration && !showWorkingOverlay;
   const hasTrailingMeta =
-    (showFolderLabel && hasBranchMeta) || hasPrBadge || subtaskCount > 0 || showAgentName || showInlineActivityDuration;
+    (showFolderLabel && hasBranchMeta) || hasPrBadge || subtaskCount > 0 || showInlineActivityDuration;
   const branchMeta = (shrinkable: boolean) =>
     tooltipBranchLabel ? (
       <span className={cn('inline-flex min-w-0 items-center gap-1', shrinkable ? 'shrink' : 'flex-1')}>
@@ -517,13 +511,7 @@ function SessionNodeItemComponent(props: SessionNodeItemProps): React.ReactNode 
                 // the trailing edge instead.
                 <span data-session-row-gutter className="inline-flex size-4 shrink-0 items-center justify-center">
                   {isStreaming && !showNeedsInput ? (
-                    <AgentThinkingLoader
-                      variant="inline"
-                      text={null}
-                      animationType="spinner"
-                      speedMs={80}
-                      className="text-primary text-xs shrink-0"
-                    />
+                    <WorkingMark size="sm" className="shrink-0 text-primary" />
                   ) : null}
                 </span>
               ) : null}
@@ -660,10 +648,6 @@ function SessionNodeItemComponent(props: SessionNodeItemProps): React.ReactNode 
                             </span>
                           ) : null}
 
-                          {showAgentName ? (
-                            <span className="min-w-0 max-w-[80px] shrink-0 truncate">{agentName}</span>
-                          ) : null}
-
                           {showInlineActivityDuration ? (
                             <SessionActivityDuration
                               sessionId={session.id}
@@ -792,13 +776,7 @@ function SessionNodeItemComponent(props: SessionNodeItemProps): React.ReactNode 
                         <SessionNeedsInputIndicator label={needsInputLabel ?? 'Needs input'} />
                       </span>
                     ) : (
-                      <AgentThinkingLoader
-                        variant="inline"
-                        text={null}
-                        animationType="spinner"
-                        speedMs={80}
-                        className="text-primary text-xs shrink-0"
-                      />
+                      <WorkingMark size="sm" className="shrink-0 text-primary" />
                     )}
                   </span>
                   {showActivityDuration ? (

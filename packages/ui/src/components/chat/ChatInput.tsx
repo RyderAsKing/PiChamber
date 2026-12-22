@@ -68,7 +68,6 @@ import type {
 import type { SnippetAutocompleteHandle } from "./SnippetAutocomplete";
 import { cn } from "@/lib/utils";
 import { ModelControls } from "./ModelControls";
-import { StatusRow } from "./StatusRow";
 import { PendingChangesBar } from "./PendingChangesBar";
 import { useChatSurfaceMode } from "./chatSurfaceContext";
 import { useCurrentSessionActivity } from "@/hooks/useSessionActivity";
@@ -127,7 +126,6 @@ import {
 } from "./composer/attachments/filePaths";
 import {
   attachmentsForSend,
-  buildOutgoingMessage,
 } from "./composer/submit/buildOutgoingMessage";
 import {
   captureWorktreeAttachments,
@@ -208,7 +206,6 @@ type SubmitOptions = {
 };
 
 const MemoModelControls = React.memo(ModelControls);
-const MemoStatusRow = React.memo(StatusRow);
 
 interface ChatInputProps {
   onOpenSettings?: () => void;
@@ -330,14 +327,6 @@ const ChatInputComponent: React.FC<ChatInputProps> = ({
     initialDraftIdentityRef.current,
   );
 
-  // TODO: port sendMessage to session-actions (complex — creates sessions, handles attachments, etc.)
-  const sendMessage = React.useRef((...args: unknown[]) =>
-    Promise.resolve(
-      (
-        useSessionUIStore.getState().sendMessage as (...a: unknown[]) => unknown
-      )(...args),
-    ),
-  ).current;
   const currentSessionId = useSessionUIStore((s) => s.currentSessionId);
   // A capturing custom() overlay dims the pane and owns the keyboard; a
   // menu left open from before (a half-typed "/") must not float over it.
@@ -485,21 +474,16 @@ const ChatInputComponent: React.FC<ChatInputProps> = ({
     text: message,
   });
 
-  // Keep the skill catalog warm for the active runtime/directory. The store
-  // is not persisted and previously only filled on demand (autocomplete open
-  // or draft mount). On mobile the LAN/relay round-trip can still be in
-  // flight when the user hits send, so the synthetic "use the skill tool"
-  // hint was empty and the model ignored the slash invocation.
+  // Keep the skill catalog warm for the active runtime/directory, so `/skill:`
+  // completion has it when the user types. Runtime switches (mobile LAN and
+  // relay) do not remount ChatInput, so endpoint changes reload it too.
   React.useEffect(() => {
-    invalidateSkillsLoadCache();
-    void useSkillsStore.getState().loadSkills();
-    // Runtime switches (mobile LAN ↔ relay) do not remount ChatInput, so
-    // also subscribe explicitly to endpoint changes.
-    const unsubscribe = subscribeRuntimeEndpointChanged(() => {
+    const reload = () => {
       invalidateSkillsLoadCache();
       void useSkillsStore.getState().loadSkills();
-    });
-    return unsubscribe;
+    };
+    reload();
+    return subscribeRuntimeEndpointChanged(reload);
   }, [currentDirectory]);
 
   const chatDraftIdentity = React.useMemo(
@@ -545,12 +529,6 @@ const ChatInputComponent: React.FC<ChatInputProps> = ({
   const pendingRevertText = useInputStore((s) => s.pendingRevertText);
   const consumePendingRevertText = useInputStore(
     (s) => s.consumePendingRevertText,
-  );
-  const consumePendingSyntheticParts = useInputStore(
-    (s) => s.consumePendingSyntheticParts,
-  );
-  const acknowledgeSessionAbort = useSessionUIStore(
-    (s) => s.acknowledgeSessionAbort,
   );
   const abortCurrentOperation = React.useCallback(
     (sessionIdOverride?: string) =>
@@ -605,7 +583,6 @@ const ChatInputComponent: React.FC<ChatInputProps> = ({
   const ensureGitStatus = useGitStore((state) => state.ensureStatus);
   const fetchGitStatus = useGitStore((state) => state.fetchStatus);
   const clearGitDiffCache = useGitStore((state) => state.clearDiffCache);
-  const [showAbortStatus, setShowAbortStatus] = React.useState(false);
   const handleSubmitRef = React.useRef<
     (options?: SubmitOptions) => Promise<void>
   >(async () => {});
@@ -809,11 +786,6 @@ const ChatInputComponent: React.FC<ChatInputProps> = ({
       knownSnippetTriggers,
     ],
   );
-
-  const abortTimeoutRef = React.useRef<ReturnType<typeof setTimeout> | null>(
-    null,
-  );
-  const prevWasAbortedRef = React.useRef(false);
 
   // Message queue
   const messageQueueTarget = currentSessionId
@@ -1082,13 +1054,9 @@ const ChatInputComponent: React.FC<ChatInputProps> = ({
 
     const messageToQueue = inputSnapshot.message.replace(/^\n+|\n+$/g, "");
     // Capture the full send configuration with the follow-up: provider,
-    // model, agent, and variant travel with the entry and are used as-is at
+    // model and variant travel with the entry and are used as-is at
     // dispatch. A missing variant stays missing — it never falls back to the
     // mutable current variant.
-    const queuedAgent = currentSessionId
-      ? (useSelectionStore.getState().getSessionAgentSelection(currentSessionId) ?? undefined)
-      : undefined;
-
     const added = addToQueue(messageQueueTarget, {
       content: messageToQueue,
       attachments:
@@ -1098,7 +1066,6 @@ const ChatInputComponent: React.FC<ChatInputProps> = ({
           ? {
               providerID: currentProviderId,
               modelID: currentModelId,
-              agent: queuedAgent,
               variant: currentVariant ?? undefined,
             }
           : undefined,
@@ -1236,7 +1203,6 @@ const ChatInputComponent: React.FC<ChatInputProps> = ({
       const providerIdToSend =
         capturedSendConfig?.providerID ?? currentProviderId;
       const modelIdToSend = capturedSendConfig?.modelID ?? currentModelId;
-      const agentNameToSend = capturedSendConfig?.agent;
       // A captured follow-up without a variant stays variant-less: never
       // fall back to the mutable current variant.
       const variantToSend = queuedOnly
@@ -1469,29 +1435,16 @@ const ChatInputComponent: React.FC<ChatInputProps> = ({
               }
             : undefined;
 
-      const syntheticParts = consumePendingSyntheticParts();
-
-      const availableSkillNames = new Set(
-        useSkillsStore.getState().skills.map((skill) => skill.name),
-      );
-
       // A follow-up goes out alone, never merged with what is being typed;
       // a normal send carries only the composer.
-      const outgoing = buildOutgoingMessage({
-        text: queuedOnly && claimedFollowUp
-          ? claimedFollowUp.content
-          : (inputSnapshot.hasContent ? inputSnapshot.message : "").replace(/^\n+|\n+$/g, ""),
-        attachments: queuedOnly && claimedFollowUp
-          ? claimedFollowUp.attachments
-          : resolveWorktreeSendAttachments(worktreeAttachmentsAtSend, attachedFiles),
-        syntheticTexts: syntheticParts?.map((part) => part.text) ?? [],
-        skillNames: availableSkillNames,
-      });
+      let primaryText = (queuedOnly && claimedFollowUp
+        ? claimedFollowUp.content
+        : inputSnapshot.hasContent ? inputSnapshot.message.replace(/^\n+|\n+$/g, "") : "");
+      const primaryAttachments = attachmentsForSend(queuedOnly && claimedFollowUp
+        ? claimedFollowUp.attachments
+        : resolveWorktreeSendAttachments(worktreeAttachmentsAtSend, attachedFiles));
 
-      let primaryText = outgoing.primaryText;
-      const { primaryAttachments, additionalParts } = outgoing;
-
-      if (outgoing.isEmpty) {
+      if (!primaryText && primaryAttachments.length === 0) {
         // Post-receipt empty dispatch never leaves `receipt && failedSend`
         // lingering: the prompt was not consumed, so transition the same
         // entry to failed recovery with the snapshot intact for an explicit
@@ -1591,12 +1544,7 @@ const ChatInputComponent: React.FC<ChatInputProps> = ({
         capturedTarget?.directory ?? currentDirectory;
       if (inputMode !== "shell") {
         try {
-          const expandText = useSnippetsStore.getState().expandText;
-          primaryText = expandText(primaryText, currentSessionDirectory);
-          for (const part of additionalParts) {
-            if (!part.synthetic)
-              part.text = expandText(part.text, currentSessionDirectory);
-          }
+          primaryText = useSnippetsStore.getState().expandText(primaryText, currentSessionDirectory);
         } catch (error) {
           console.warn(
             "[ChatInput] Failed to expand snippets, sending original text:",
@@ -1605,11 +1553,6 @@ const ChatInputComponent: React.FC<ChatInputProps> = ({
         }
       }
 
-      // Collect all attachments for error recovery
-      const allAttachments = [
-        ...primaryAttachments,
-        ...additionalParts.flatMap((p) => p.attachments ?? []),
-      ];
       // Detach only the files this send captured: files added to a newer
       // draft while the worktree built must survive a successful dispatch.
       const composerAttachmentIds = worktreeSendAttachmentIds(
@@ -1634,24 +1577,14 @@ const ChatInputComponent: React.FC<ChatInputProps> = ({
         };
       }
 
-      if (!queuedOnly && inputMode === "shell") {
-        effectiveSendMessageOptions = {
-          ...effectiveSendMessageOptions,
-          ...(shellExcludeFromContext ? { shellExcludeFromContext: true } : {}),
-        };
-      }
-
-      const sendPromise = sendMessage(
+      const sendPromise = useSessionUIStore.getState().sendMessage(
         primaryText,
-        providerIdToSend ?? "",
-        modelIdToSend ?? "",
-        agentNameToSend,
-        primaryAttachments,
-        undefined,
-        additionalParts.length > 0 ? additionalParts : undefined,
-        variantToSend,
-        inputMode,
-        effectiveSendMessageOptions,
+        { providerID: providerIdToSend ?? "", modelID: modelIdToSend ?? "", variant: variantToSend },
+        {
+          ...effectiveSendMessageOptions,
+          attachments: primaryAttachments,
+          ...(inputMode === "shell" ? { shell: { excludeFromContext: shellExcludeFromContext } } : {}),
+        },
       );
       draftBranchCheckout.clearReceipt();
       if (typeof window === "undefined") {
@@ -1830,7 +1763,7 @@ const ChatInputComponent: React.FC<ChatInputProps> = ({
           }
 
           if (isSoftNetworkError) {
-            if (allAttachments.length > 0)
+            if (primaryAttachments.length > 0)
               toast.error(
                 "Failed to send attachments. Try fewer files or smaller images.",
               );
@@ -2034,31 +1967,10 @@ const ChatInputComponent: React.FC<ChatInputProps> = ({
     handleQueueMessage,
   });
 
-  const startAbortIndicator = React.useCallback(() => {
-    if (abortTimeoutRef.current) {
-      clearTimeout(abortTimeoutRef.current);
-      abortTimeoutRef.current = null;
-    }
-
-    setShowAbortStatus(true);
-
-    abortTimeoutRef.current = setTimeout(() => {
-      setShowAbortStatus(false);
-      abortTimeoutRef.current = null;
-    }, 1800);
-  }, []);
-
   const handleAbort = React.useCallback(() => {
     clearAbortPrompt();
-    startAbortIndicator();
-
     void abortCurrentOperation(currentSessionId || undefined);
-  }, [
-    abortCurrentOperation,
-    clearAbortPrompt,
-    currentSessionId,
-    startAbortIndicator,
-  ]);
+  }, [abortCurrentOperation, clearAbortPrompt, currentSessionId]);
 
   const insertTextAtSelection = React.useCallback(
     (
@@ -2363,7 +2275,6 @@ const ChatInputComponent: React.FC<ChatInputProps> = ({
   );
 
   const footerGapClass = "gap-x-1.5 gap-y-0";
-  const composerStatusExtrasEnabled = true;
   const showDraftTargetSelectors =
     (newSessionDraftOpen || Boolean(currentSessionId)) && !isMiniChatSurface;
 
@@ -2403,7 +2314,7 @@ const ChatInputComponent: React.FC<ChatInputProps> = ({
     );
   }, [currentDirectory, currentGitStatus, isGitRepo, isMiniChatSurface]);
   const pendingChangesBar =
-    composerStatusExtrasEnabled && hasPendingChanges ? (
+    hasPendingChanges ? (
       <PendingChangesBar align={showComposerTargetRow ? "end" : "start"} />
     ) : null;
 
@@ -2452,34 +2363,6 @@ const ChatInputComponent: React.FC<ChatInputProps> = ({
   const iconButtonBaseClass =
     "flex cursor-pointer items-center justify-center text-foreground transition-none outline-none focus:outline-none flex-shrink-0 disabled:cursor-not-allowed";
   const footerIconButtonClass = cn(iconButtonBaseClass, buttonSizeClass);
-  React.useEffect(() => {
-    const pendingAbortBanner =
-      Boolean(abortPromptSessionId) &&
-      abortPromptSessionId === currentSessionId;
-    if (!prevWasAbortedRef.current && pendingAbortBanner && !showAbortStatus) {
-      startAbortIndicator();
-      if (currentSessionId) {
-        acknowledgeSessionAbort(currentSessionId);
-      }
-    }
-    prevWasAbortedRef.current = pendingAbortBanner;
-  }, [
-    abortPromptSessionId,
-    acknowledgeSessionAbort,
-    currentSessionId,
-    showAbortStatus,
-    startAbortIndicator,
-  ]);
-
-  React.useEffect(() => {
-    return () => {
-      if (abortTimeoutRef.current) {
-        clearTimeout(abortTimeoutRef.current);
-        abortTimeoutRef.current = null;
-      }
-    };
-  }, []);
-
   return (
     <>
       <form
@@ -2513,16 +2396,14 @@ const ChatInputComponent: React.FC<ChatInputProps> = ({
             sessionId={currentSessionId}
             directory={currentSessionDirectoryForSync ?? currentDirectory}
           />
-          <MemoStatusRow
-            showAbortStatus={showAbortStatus}
-            showAssistantStatus={false}
-            showTodos={composerStatusExtrasEnabled}
-            leftAccessory={
-              showComposerTargetRow || newSessionDraftOpen || !pendingChangesBar
-                ? null
-                : pendingChangesBar
-            }
-          />
+          {pendingChangesBar && !showComposerTargetRow && !newSessionDraftOpen ? (
+            <div
+              className={cn("mb-1 flex min-h-5 items-center py-0.5 pl-2", isMobileForDraft && "mt-2")}
+              style={{ containerType: "inline-size", containerName: "status-row" }}
+            >
+              {pendingChangesBar}
+            </div>
+          ) : null}
           {!isMobileForDraft &&
           showDraftTargetSelectors &&
           selectedDraftProject &&
@@ -2836,6 +2717,8 @@ const ChatInputComponent: React.FC<ChatInputProps> = ({
                           placeholder={
                             isSessionInUse
                               ? "Session is open elsewhere"
+                              : abortPromptSessionId && abortPromptSessionId === currentSessionId
+                              ? "Press Esc again to stop"
                               : currentSessionId || newSessionDraftOpen
                               ? inputMode === "shell"
                                 ? shellExcludeFromContext

@@ -7,12 +7,9 @@ import { useGitStore } from '@/stores/useGitStore';
 import { useProjectsStore } from '@/stores/useProjectsStore';
 import { buildAvailableWorktreesByProject, useWorktreeStore } from '@/stores/useWorktreeStore';
 import { getActiveSyncSessions } from '@/sync/sync-refs';
-import {
-    draftBranchCheckoutReceiptMatches,
-    useSessionUIStore,
-    type DraftBranchCheckoutReceipt,
-    type DraftBranchIntent,
-} from '@/sync/session-ui-store';
+import { draftBranchCheckoutReceiptMatches } from '@/sync/session-ui-draft-helpers';
+import { useSessionUIStore } from '@/sync/session-ui-store';
+import type { DraftBranchCheckoutReceipt, DraftBranchIntent } from '@/sync/session-ui-types';
 import { toast } from '@/components/ui';
 import type { DraftBranchCheckoutDialogState } from '../ui/DraftBranchCheckoutDialog';
 import {

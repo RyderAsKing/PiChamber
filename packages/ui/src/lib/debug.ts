@@ -1,5 +1,6 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
-import { useSessionUIStore, getRememberedSessionDirectory } from '@/sync/session-ui-store';
+import { getRememberedSessionDirectory } from '@/sync/session-ui-draft-helpers';
+import { useSessionUIStore } from '@/sync/session-ui-store';
 import { useDirectoryStore } from '@/stores/useDirectoryStore';
 import { useProjectsStore } from '@/stores/useProjectsStore';
 import { getPiSessionStore } from '@/apps/pi-session-store';
