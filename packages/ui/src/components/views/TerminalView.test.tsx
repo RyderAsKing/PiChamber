@@ -69,7 +69,6 @@ beforeEach(() => {
   built = [];
   setGlobal('fetch', async () => Response.json({ ok: true }));
   useTerminalStore.getState().clearAll();
-  useTerminalStore.setState({ hasHydrated: true });
   useSessionUIStore.setState({ currentSessionId: 's' });
   useUIStore.setState({ showTerminalQuickKeysOnDesktop: false });
 });

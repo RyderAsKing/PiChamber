@@ -17,7 +17,6 @@ export function useTerminalSessionStream({
   terminalSessionId,
   terminalLifecycle,
   hasOpenedTerminalViewport,
-  terminalHydrated,
   terminalShell,
   terminalLoginShell,
   terminalAppearanceRef,
@@ -32,7 +31,6 @@ export function useTerminalSessionStream({
   terminalSessionId: string | null;
   terminalLifecycle: string;
   hasOpenedTerminalViewport: boolean;
-  terminalHydrated: boolean;
   terminalShell: TerminalShell;
   terminalLoginShell: boolean;
   terminalAppearanceRef: React.MutableRefObject<{ themeMode: 'light' | 'dark'; terminalBackground: string; terminalForeground: string }>;
@@ -64,11 +62,9 @@ export function useTerminalSessionStream({
   const pendingTerminalCreatesRef = React.useRef(new Set<string>());
   const previewScannersRef = React.useRef(new Map<string, TerminalPreviewScanner>());
   const tabsRef = React.useRef(tabs);
-  const hydratedRef = React.useRef(terminalHydrated);
   const viewportOpenRef = React.useRef(hasOpenedTerminalViewport);
   const terminalRef = React.useRef(terminal);
   tabsRef.current = tabs;
-  hydratedRef.current = terminalHydrated;
   viewportOpenRef.current = hasOpenedTerminalViewport;
   terminalRef.current = terminal;
 
@@ -271,7 +267,7 @@ export function useTerminalSessionStream({
   );
 
   React.useEffect(() => {
-    if (!terminalHydrated || !hasOpenedTerminalViewport || !effectiveDirectory) return;
+    if (!hasOpenedTerminalViewport || !effectiveDirectory) return;
     const directory = effectiveDirectory;
     const wanted = new Set<string>();
     for (const tab of tabs) {
@@ -290,11 +286,10 @@ export function useTerminalSessionStream({
         subscriptionsRef.current.delete(sessionId);
       }
     }
-  }, [tabsKey, tabs, effectiveDirectory, terminalHydrated, hasOpenedTerminalViewport, startStream]);
+  }, [tabsKey, tabs, effectiveDirectory, hasOpenedTerminalViewport, startStream]);
 
   React.useEffect(() => {
     return subscribeTerminalTransportGeneration(() => {
-      if (!hydratedRef.current || !viewportOpenRef.current) return;
       const directory = directoryRef.current;
       if (!directory) return;
 
@@ -335,7 +330,7 @@ export function useTerminalSessionStream({
   React.useEffect(() => {
     let cancelled = false;
 
-    if (!terminalHydrated || !hasOpenedTerminalViewport || !hasActiveContext || !effectiveDirectory) return;
+    if (!hasOpenedTerminalViewport || !hasActiveContext || !effectiveDirectory) return;
 
     const ensureSession = async () => {
       const directory = effectiveDirectory;
@@ -460,7 +455,6 @@ export function useTerminalSessionStream({
     activeTabId,
     hasOpenedTerminalViewport,
     enableTabs,
-    terminalHydrated,
     ensureDirectory,
     setConnecting,
     setTabLifecycle,

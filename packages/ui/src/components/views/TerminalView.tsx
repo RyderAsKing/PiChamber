@@ -72,7 +72,6 @@ export const TerminalView: React.FC<TerminalViewProps> = ({ visible, onCloseView
   const directoryTerminalState = useTerminalStore((s) =>
     effectiveDirectory ? s.sessions.get(effectiveDirectory) : undefined,
   );
-  const terminalHydrated = useTerminalStore((s) => s.hasHydrated);
 
   const openContextPreview = useUIStore((state) => state.openContextPreview);
 
@@ -151,7 +150,6 @@ export const TerminalView: React.FC<TerminalViewProps> = ({ visible, onCloseView
     terminalSessionId,
     terminalLifecycle,
     hasOpenedTerminalViewport,
-    terminalHydrated,
     terminalShell,
     terminalLoginShell,
     terminalAppearanceRef,

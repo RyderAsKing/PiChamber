@@ -33,7 +33,7 @@ export class TerminalPreviewScanner {
       dir: string,
       tab: string,
       url: string,
-      opts: { locked: boolean; autoOpened: boolean }
+      opts: { locked: boolean }
     ) => void
   ) {
     if (!data) return;
@@ -69,10 +69,7 @@ export class TerminalPreviewScanner {
         return;
       }
 
-      setTabPreviewUrl(directory, tabId, candidate, {
-        locked: false,
-        autoOpened: false,
-      });
+      setTabPreviewUrl(directory, tabId, candidate, { locked: false });
     });
   }
 }
