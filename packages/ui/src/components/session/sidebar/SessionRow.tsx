@@ -219,6 +219,7 @@ const SessionRowComponent: React.FC<SessionRowProps> = ({ node, project, showFol
   const hasBranchMeta = Boolean(shownBranch) || isRepo;
   const hasPrBadge = pr?.number != null && prDirectory !== null;
   const hasTrailingMeta = (showFolder && hasBranchMeta) || hasPrBadge || showInlineTurnTime;
+  const hasDetailsLine = !isTree && (showFolder || hasBranchMeta || hasTrailingMeta);
 
   const highlighted = isActive || isSelected;
   const forkColored = Boolean(getForkColor(node.forkColorId));
@@ -292,7 +293,7 @@ const SessionRowComponent: React.FC<SessionRowProps> = ({ node, project, showFol
           <div
             className={cn('flex min-w-0 flex-1 items-start', showWorkingOverlay && 'oc-session-row-working-fade')}
             data-clear-on-hover={showWorkingOverlay && hasQuickAction ? 'true' : undefined}
-            data-working-duration={showWorkingOverlay && showTurnTime ? 'true' : undefined}
+            data-working-duration={showWorkingOverlay && showTurnTime ? (hasDetailsLine ? 'stacked' : 'inline') : undefined}
           >
             <div className={cn('flex min-w-0 flex-1 items-center', isTree ? treeRowGapClassName : 'gap-1.5')}>
               {isTree ? (
@@ -333,7 +334,7 @@ const SessionRowComponent: React.FC<SessionRowProps> = ({ node, project, showFol
                     </span>
                   </div>
 
-                  {!isTree && (showFolder || hasBranchMeta || hasTrailingMeta) ? (
+                  {hasDetailsLine ? (
                     <div className={cn('flex w-full min-w-0 items-center justify-between gap-2 overflow-hidden typography-micro leading-4 font-normal', isPutAway ? 'text-subtle-foreground' : 'text-muted-foreground')}>
                       {showFolder ? (
                         <span className={cn('inline-flex min-w-0 items-center gap-1', hasTrailingMeta ? 'max-w-[60%] shrink-0' : 'flex-1')}>
@@ -404,9 +405,9 @@ const SessionRowComponent: React.FC<SessionRowProps> = ({ node, project, showFol
               {needsInput ? null : (
                 <span aria-hidden="true" className="oc-session-row-working-aura absolute inset-y-0 right-0 w-24 rounded-r-[inherit] bg-gradient-to-l from-primary/15 to-transparent" />
               )}
-              {/* On the row's two lines: the mark stands where the time is, the turn
-                  time where the details line ends, so neither moves the row. */}
-              <span className="relative flex flex-col items-end gap-1.5">
+              {/* The mark stands where the time is. The turn time stands where the details
+                  line ends, or before the mark in a row of one line, so neither moves the row. */}
+              <span className={cn('relative flex gap-1.5', hasDetailsLine ? 'flex-col items-end' : 'flex-row-reverse items-center')}>
                 <span className="flex h-5 items-center">
                   {needsInputDot
                     ? <span className="inline-flex size-3 shrink-0 items-center justify-center">{needsInputDot}</span>

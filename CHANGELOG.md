@@ -10,6 +10,7 @@ Release notes from before 0.1.0 are in [docs/legacy-changelog.md](docs/legacy-ch
 - **Switching sessions is smoother.** A status change in one session no longer re-renders the whole sidebar, a startup with many folders renders the interface about half as often, and the tool output viewer loads only when you open one.
 - **The desktop app starts faster.** The server loads the Pi SDK and other large libraries when they are first needed, so it is up in about a quarter of the time. The app keeps compiled interface code between launches, and its window opens in your theme's background color instead of dark brown.
 - **Text keeps its weight when selected.** Selecting a session, a draft folder or branch, or a pull request tab changed its font weight, which shifted the text. Selection now shows through the background and color only.
+- **A running session keeps its time on one line.** In a folder's own list, the time of the current turn was squeezed under the working mark at the bottom edge of the row.
 - **An open sidebar is there from the start.** On some launches it slid in, and a click on it at that moment went nowhere.
 - **Dialogs animate every time.** The command palette, the archive, Settings, and the issue and pull request picker skipped their opening or closing animation in some cases.
 - **Tailscale status is right after approval.** Remote access kept its waiting-for-approval error after you approved it and the address went live. A Tailscale command that could not start at all is now reported as an error instead of failing unexpectedly.

@@ -164,9 +164,13 @@ div[data-chat-input-footer="true"] {
   -webkit-mask-image: linear-gradient(to left, transparent var(--oc-working-clear), #000 calc(var(--oc-working-clear) + 1.5rem));
 }
 
-/* The indicator also carries the turn time, stacked under it. */
-.oc-session-row-working-fade[data-working-duration="true"] {
+/* The indicator also carries the turn time: under it, or before it in a row of one line. */
+.oc-session-row-working-fade[data-working-duration="stacked"] {
   --oc-working-clear: 3.5rem;
+}
+
+.oc-session-row-working-fade[data-working-duration="inline"] {
+  --oc-working-clear: 4.75rem;
 }
 
 /* Glow behind the working indicator; opacity-only so it never repaints. */
