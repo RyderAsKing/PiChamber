@@ -106,21 +106,17 @@ const resolvePath = (input, baseDir) => {
 // `item` is `{ path, enabled, metadata, resourceType }`, the shape Pi's
 // resolve() returns with the resource type added.
 
-const stripPrefix = (entry) => (entry.startsWith('!') || entry.startsWith('+') || entry.startsWith('-') ? entry.slice(1) : entry);
+const isOverrideEntry = (entry) => /^[!+-]/.test(entry);
 
-const getPatternEntryTarget = stripPrefix;
+const stripPrefix = (entry) => (isOverrideEntry(entry) ? entry.slice(1) : entry);
+
+const overrideEntry = (load, pattern) => `${load ? '+' : '-'}${pattern}`;
 
 const getItemScope = (item) => (item.metadata.scope === 'project' ? 'project' : 'user');
 
 export const getResourceItemKey = (item) => `${item.resourceType}:${getResourcePathKey(item.path)}`;
 
 const getTopLevelBaseDir = (ctx, scope) => (scope === 'project' ? join(ctx.cwd, CONFIG_DIR_NAME) : ctx.agentDir);
-
-const getResourcePattern = (ctx, item) => {
-  if (item.metadata.source === 'builtin') return item.path;
-  const baseDir = item.metadata.baseDir ?? getTopLevelBaseDir(ctx, item.metadata.scope);
-  return relative(baseDir, item.path);
-};
 
 const getPackageResourcePattern = (item) => {
   const baseDir = item.metadata.baseDir ?? dirname(item.path);
@@ -153,16 +149,13 @@ const packageSourceStringMatches = (ctx, leftSource, leftScope, rightSource, rig
   return left === right;
 };
 
-const findMatchingPackageSource = (ctx, item, targetScope) => {
-  const settings = targetScope === 'project'
-    ? ctx.settingsManager.getProjectSettings()
-    : ctx.settingsManager.getGlobalSettings();
-  return (settings.packages ?? []).find((pkg) => packageSourceStringMatches(
+const findProjectPackageIndex = (ctx, item, packages) => {
+  return packages.findIndex((pkg) => packageSourceStringMatches(
     ctx,
     item.metadata.source,
     getItemScope(item),
     typeof pkg === 'string' ? pkg : pkg.source,
-    targetScope,
+    'project',
   ));
 };
 
@@ -186,7 +179,7 @@ export const getOverrideStateFromEntries = (entries, patterns, emptyArrayIsUnloa
   if (entries.length === 0 && emptyArrayIsUnload) return 'unload';
   let state = 'inherit';
   for (const entry of entries) {
-    if (!patterns.has(getPatternEntryTarget(entry))) continue;
+    if (!patterns.has(stripPrefix(entry))) continue;
     state = entry.startsWith('!') || entry.startsWith('-') ? 'unload' : 'load';
   }
   return state;
@@ -201,58 +194,61 @@ export const getProjectOverrideState = (ctx, item) => {
       false,
     );
   }
-  const pkg = findMatchingPackageSource(ctx, item, 'project');
+  const packages = ctx.settingsManager.getProjectSettings().packages ?? [];
+  const pkg = packages[findProjectPackageIndex(ctx, item, packages)];
   if (typeof pkg !== 'object' || pkg === null) return 'inherit';
   const entries = pkg[item.resourceType];
   if (entries === undefined) return 'inherit';
   return getOverrideStateFromEntries(entries, new Set([getPackageResourcePattern(item)]), pkg.autoload !== false);
 };
 
+const PATH_SETTERS = {
+  extensions: ['setExtensionPaths', 'setProjectExtensionPaths'],
+  skills: ['setSkillPaths', 'setProjectSkillPaths'],
+  prompts: ['setPromptTemplatePaths', 'setProjectPromptTemplatePaths'],
+  themes: ['setThemePaths', 'setProjectThemePaths'],
+};
+
 const setTopLevelPaths = (settingsManager, scope, key, paths) => {
-  if (scope === 'project') {
-    if (key === 'extensions') settingsManager.setProjectExtensionPaths(paths);
-    else if (key === 'skills') settingsManager.setProjectSkillPaths(paths);
-    else if (key === 'prompts') settingsManager.setProjectPromptTemplatePaths(paths);
-    else settingsManager.setProjectThemePaths(paths);
-    return;
-  }
-  if (key === 'extensions') settingsManager.setExtensionPaths(paths);
-  else if (key === 'skills') settingsManager.setSkillPaths(paths);
-  else if (key === 'prompts') settingsManager.setPromptTemplatePaths(paths);
-  else settingsManager.setThemePaths(paths);
+  const [setGlobal, setProject] = PATH_SETTERS[key];
+  settingsManager[scope === 'project' ? setProject : setGlobal](paths);
+};
+
+const settingsForScope = (ctx, scope) => (
+  scope === 'project' ? ctx.settingsManager.getProjectSettings() : ctx.settingsManager.getGlobalSettings()
+);
+
+// A package entry's per-type filter with the pattern's old entry replaced
+// (`load` undefined only removes it). Returns whether any filter is left.
+const setPackageFilter = (packages, pkgIndex, item, load) => {
+  const pkg = typeof packages[pkgIndex] === 'string' ? { source: packages[pkgIndex] } : packages[pkgIndex];
+  packages[pkgIndex] = pkg;
+  const pattern = getPackageResourcePattern(item);
+  const updated = (pkg[item.resourceType] ?? []).filter((entry) => stripPrefix(entry) !== pattern);
+  if (load !== undefined) updated.push(overrideEntry(load, pattern));
+  pkg[item.resourceType] = updated.length > 0 ? updated : undefined;
+  return RESOURCE_TYPES.some((key) => pkg[key] !== undefined);
 };
 
 // Global mode, top-level resource: replace any `!`/`+`/`-` entry for the
 // pattern with `+pattern` or `-pattern` in the item's own scope.
 export const toggleTopLevelResource = (ctx, item, enabled) => {
   const scope = item.metadata.scope;
-  const settings = scope === 'project' ? ctx.settingsManager.getProjectSettings() : ctx.settingsManager.getGlobalSettings();
-  const current = settings[item.resourceType] ?? [];
-  const pattern = getResourcePattern(ctx, item);
+  const current = settingsForScope(ctx, scope)[item.resourceType] ?? [];
+  const pattern = getResourcePatternForScope(ctx, item, getItemScope(item));
   const updated = current.filter((entry) => stripPrefix(entry) !== pattern);
-  updated.push(`${enabled ? '+' : '-'}${pattern}`);
-  setTopLevelPaths(ctx.settingsManager, scope === 'project' ? 'project' : 'user', item.resourceType, updated);
+  updated.push(overrideEntry(enabled, pattern));
+  setTopLevelPaths(ctx.settingsManager, scope, item.resourceType, updated);
 };
 
 // Global mode, package resource: object form with a per-type filter, back to
 // the plain string when no filter is left.
 export const togglePackageResource = (ctx, item, enabled) => {
   const scope = item.metadata.scope;
-  const settings = scope === 'project' ? ctx.settingsManager.getProjectSettings() : ctx.settingsManager.getGlobalSettings();
-  const packages = [...(settings.packages ?? [])];
+  const packages = [...(settingsForScope(ctx, scope).packages ?? [])];
   const pkgIndex = packages.findIndex((pkg) => (typeof pkg === 'string' ? pkg : pkg.source) === item.metadata.source);
   if (pkgIndex === -1) return false;
-  let pkg = packages[pkgIndex];
-  if (typeof pkg === 'string') {
-    pkg = { source: pkg };
-    packages[pkgIndex] = pkg;
-  }
-  const current = pkg[item.resourceType] ?? [];
-  const pattern = getPackageResourcePattern(item);
-  const updated = current.filter((entry) => stripPrefix(entry) !== pattern);
-  updated.push(`${enabled ? '+' : '-'}${pattern}`);
-  pkg[item.resourceType] = updated.length > 0 ? updated : undefined;
-  if (!RESOURCE_TYPES.some((key) => pkg[key] !== undefined)) packages[pkgIndex] = pkg.source;
+  if (!setPackageFilter(packages, pkgIndex, item, enabled)) packages[pkgIndex] = packages[pkgIndex].source;
   if (scope === 'project') ctx.settingsManager.setProjectPackages(packages);
   else ctx.settingsManager.setPackages(packages);
   return true;
@@ -264,14 +260,14 @@ const setProjectTopLevelOverride = (ctx, item, state) => {
   const pattern = inherited ? item.path : getResourcePatternForScope(ctx, item, 'project');
   const patterns = getTopLevelOverridePatterns(ctx, item, 'project');
   const updated = current.filter((entry) => {
-    const target = getPatternEntryTarget(entry);
-    if ((entry.startsWith('!') || entry.startsWith('+') || entry.startsWith('-')) && patterns.has(target)) return false;
+    const target = stripPrefix(entry);
+    if (isOverrideEntry(entry) && patterns.has(target)) return false;
     return !(state === 'inherit' && inherited && target === pattern);
   });
   if (state !== 'inherit') {
     // Project entries name inherited files to override them. Built-in paths need no entry.
     if (inherited && item.metadata.source !== 'builtin' && !updated.includes(pattern)) updated.push(pattern);
-    updated.push(`${state === 'load' ? '+' : '-'}${pattern}`);
+    updated.push(overrideEntry(state === 'load', pattern));
   }
   setTopLevelPaths(ctx.settingsManager, 'project', item.resourceType, updated);
   return true;
@@ -279,31 +275,15 @@ const setProjectTopLevelOverride = (ctx, item, state) => {
 
 const setProjectPackageOverride = (ctx, item, state) => {
   const packages = [...(ctx.settingsManager.getProjectSettings().packages ?? [])];
-  let pkgIndex = packages.findIndex((pkg) => packageSourceStringMatches(
-    ctx,
-    item.metadata.source,
-    getItemScope(item),
-    typeof pkg === 'string' ? pkg : pkg.source,
-    'project',
-  ));
+  let pkgIndex = findProjectPackageIndex(ctx, item, packages);
   if (pkgIndex === -1) {
     if (state === 'inherit') return false;
     packages.push(createPackageOverrideSource(ctx, item));
     pkgIndex = packages.length - 1;
   }
-  let pkg = packages[pkgIndex];
-  if (pkg === undefined) return false;
-  if (typeof pkg === 'string') {
-    pkg = { source: pkg };
-    packages[pkgIndex] = pkg;
-  }
-  const pattern = getPackageResourcePattern(item);
-  const updated = (pkg[item.resourceType] ?? []).filter((entry) => getPatternEntryTarget(entry) !== pattern);
-  if (state !== 'inherit') updated.push(`${state === 'load' ? '+' : '-'}${pattern}`);
-  pkg[item.resourceType] = updated.length > 0 ? updated : undefined;
-  if (!RESOURCE_TYPES.some((key) => pkg[key] !== undefined)) {
-    if (pkg.autoload === false) packages.splice(pkgIndex, 1);
-    else packages[pkgIndex] = pkg.source;
+  if (!setPackageFilter(packages, pkgIndex, item, state === 'inherit' ? undefined : state === 'load')) {
+    if (packages[pkgIndex].autoload === false) packages.splice(pkgIndex, 1);
+    else packages[pkgIndex] = packages[pkgIndex].source;
   }
   ctx.settingsManager.setProjectPackages(packages);
   return true;
@@ -453,13 +433,10 @@ const groupOf = (metadata) => {
 // ---------------------------------------------------------------------------
 // Service.
 
-const defaultCreateSettingsManager = ({ cwd, agentDir, projectTrusted }) => SettingsManager.create(cwd, agentDir, { projectTrusted });
-const defaultCreatePackageManager = (options) => new DefaultPackageManager(options);
-
 export function createExtensionConfig({
   agentDir,
-  createSettingsManager = defaultCreateSettingsManager,
-  createPackageManager = defaultCreatePackageManager,
+  createSettingsManager = ({ cwd, projectTrusted }) => SettingsManager.create(cwd, agentDir, { projectTrusted }),
+  createPackageManager = (options) => new DefaultPackageManager(options),
   builtinExtensions = [
     ...LOADED_BUILTIN_EXTENSIONS,
     ...DEEP_LOADED_BUILTIN_EXTENSIONS,
@@ -525,13 +502,13 @@ export function createExtensionConfig({
       else if (!idByPathKey.has(getResourcePathKey(item.path))) idByPathKey.set(getResourcePathKey(item.path), id);
     }
     const winner = (by) => {
-      if (!by || typeof by.name !== 'string') return undefined;
+      if (typeof by?.name !== 'string') return undefined;
       const id = typeof by.path === 'string' ? idByPathKey.get(getResourcePathKey(by.path)) : undefined;
       return id ? { id, name: nameById.get(id) } : { name: sanitizeName(by.name) };
     };
     const detail = (entry) => ({
       ...(entry.registers ? { registers: { kind: entry.registers.kind, name: sanitizeName(entry.registers.name) } } : {}),
-      ...(winner(entry.by) ? { by: winner(entry.by) } : {}),
+      by: winner(entry.by),
     });
     const replaced = [];
     for (const plugin of replacements.plugins ?? []) {
@@ -544,18 +521,26 @@ export function createExtensionConfig({
     return replaced;
   };
 
+  const errorText = (error, globalCwd) => sanitizeErrorMessage(
+    error instanceof Error ? error.message : error,
+    [agentDir, globalCwd, homedir()],
+  );
+
+  const configuredEntries = (packageManager) => {
+    const configured = packageManager.listConfiguredPackages();
+    return (Array.isArray(configured) ? configured : [])
+      .filter((pkg) => pkg && typeof pkg.source === 'string' && (pkg.scope === 'user' || pkg.scope === 'project'));
+  };
+
   const buildResponse = (snap, { directory, trusted }, replacements) => {
     const { global, project, projectCtx, globalById, projectById, globalCwd } = snap;
     const listing = project ?? global;
-    const configured = listing.packageManager.listConfiguredPackages();
     const packages = [];
     const packageIdBySourceScope = new Map();
-    const entries = (Array.isArray(configured) ? configured : [])
-      .filter((pkg) => pkg && typeof pkg.source === 'string' && (pkg.scope === 'user' || pkg.scope === 'project'))
-      .map((pkg) => {
-        const baseDir = baseDirFor(pkg.scope, project ? directory : globalCwd);
-        return { pkg, baseDir, identity: packageIdentity(pkg.source, baseDir) };
-      });
+    const entries = configuredEntries(listing.packageManager).map((pkg) => {
+      const baseDir = baseDirFor(pkg.scope, globalCwd);
+      return { pkg, baseDir, identity: packageIdentity(pkg.source, baseDir) };
+    });
     // A project entry with `autoload: false` for a package the user already
     // has is where Pi keeps that project's overrides (see
     // `createPackageOverrideSource`). It is not a second package: its
@@ -565,9 +550,9 @@ export function createExtensionConfig({
     const isOverrideRecord = ({ pkg, identity }) => pkg.scope === 'project' && userIdentities.has(identity)
       && projectPackageSettings.some((entry) => entry && typeof entry === 'object' && entry.source === pkg.source && entry.autoload === false);
     for (const entry of entries) {
+      if (isOverrideRecord(entry)) continue;
       const { pkg, baseDir, identity } = entry;
       const id = packageId(pkg.scope, identity);
-      if (isOverrideRecord(entry)) continue;
       packageIdBySourceScope.set(`${pkg.scope}\0${pkg.source}`, id);
       packages.push({
         id,
@@ -624,11 +609,10 @@ export function createExtensionConfig({
       for (const failure of view?.resolved?.installFailures ?? []) {
         if (!failure || typeof failure.source !== 'string') continue;
         const scope = failure.scope === 'project' ? 'project' : 'user';
-        const baseDir = baseDirFor(scope, project ? directory : globalCwd);
-        const source = displayPackageSource(failure.source, baseDir);
+        const source = displayPackageSource(failure.source, baseDirFor(scope, globalCwd));
         failures.set(`${scope}\0${source}`, {
           source,
-          message: sanitizeErrorMessage(failure.message, [agentDir, directory, globalCwd, homedir()]),
+          message: errorText(failure.message, globalCwd),
         });
       }
     }
@@ -651,17 +635,33 @@ export function createExtensionConfig({
    */
   const list = async (target, replacements) => buildResponse(await snapshot(target), target, replacements);
 
-  const assertWritable = (settingsManager) => {
+  // Pi collects settings errors instead of throwing them.
+  const assertNoSettingsErrors = (settingsManager, verb) => {
     if (settingsManager.drainErrors().length > 0) {
-      throw new ExtensionConfigError('PI_SETTINGS_INVALID', 'Pi settings could not be read.');
+      throw new ExtensionConfigError('PI_SETTINGS_INVALID', `Pi settings could not be ${verb}.`);
     }
   };
+  const assertWritable = (settingsManager) => assertNoSettingsErrors(settingsManager, 'read');
 
   const commit = async (settingsManager) => {
     await settingsManager.flush();
-    if (settingsManager.drainErrors().length > 0) {
-      throw new ExtensionConfigError('PI_SETTINGS_INVALID', 'Pi settings could not be written.');
-    }
+    assertNoSettingsErrors(settingsManager, 'written');
+  };
+
+  const assertProjectWritable = (target, scope) => {
+    if (scope !== 'project') return;
+    if (!target.directory) throw invalid('Project scope requires a directory.');
+    if (!target.trusted) throw new ExtensionConfigError('PROJECT_UNTRUSTED', 'The project is not trusted.');
+  };
+
+  const requireObject = (payload) => {
+    if (!payload || typeof payload !== 'object' || Array.isArray(payload)) throw invalid();
+  };
+
+  const requireId = (payload) => {
+    requireObject(payload);
+    if (typeof payload.id !== 'string' || !ID_PATTERN.test(payload.id)) throw invalid();
+    return payload.id;
   };
 
   /**
@@ -669,20 +669,19 @@ export function createExtensionConfig({
    * `INVALID_ARGUMENT` for a malformed one.
    */
   const parseSetRequest = (payload) => {
-    if (!payload || typeof payload !== 'object' || Array.isArray(payload)) throw invalid();
-    if (typeof payload.id !== 'string' || !ID_PATTERN.test(payload.id)) throw invalid();
+    const id = requireId(payload);
     if (payload.scope === 'global') {
       if (typeof payload.enabled !== 'boolean' || payload.state !== undefined) throw invalid();
-      return { id: payload.id, scope: 'global', enabled: payload.enabled };
+      return { id, scope: 'global', enabled: payload.enabled };
     }
     if (payload.scope === 'project') {
       // Either the override itself, or just on/off: `set` then picks the
       // override against the settings it reads under the lock.
       if (payload.state === undefined && typeof payload.enabled === 'boolean') {
-        return { id: payload.id, scope: 'project', enabled: payload.enabled };
+        return { id, scope: 'project', enabled: payload.enabled };
       }
       if (!OVERRIDE_STATES.has(payload.state) || payload.enabled !== undefined) throw invalid();
-      return { id: payload.id, scope: 'project', state: payload.state };
+      return { id, scope: 'project', state: payload.state };
     }
     throw invalid();
   };
@@ -694,10 +693,7 @@ export function createExtensionConfig({
    */
   const set = async (target, payload) => {
     const request = parseSetRequest(payload);
-    if (request.scope === 'project') {
-      if (!target.directory) throw invalid('Project scope requires a directory.');
-      if (!target.trusted) throw new ExtensionConfigError('PROJECT_UNTRUSTED', 'The project is not trusted.');
-    }
+    assertProjectWritable(target, request.scope);
     const snap = await snapshot(target);
     if (request.scope === 'global') {
       const item = snap.globalById.get(request.id);
@@ -738,12 +734,6 @@ export function createExtensionConfig({
     return { projectTrusted, globalCwd, settingsManager, packageManager };
   };
 
-  const configuredEntries = (packageManager) => {
-    const configured = packageManager.listConfiguredPackages();
-    return (Array.isArray(configured) ? configured : [])
-      .filter((pkg) => pkg && typeof pkg.source === 'string' && (pkg.scope === 'user' || pkg.scope === 'project'));
-  };
-
   // The configured package a list id names. A project package needs a
   // trusted directory.
   const findConfiguredPackage = (target, id) => {
@@ -758,11 +748,6 @@ export function createExtensionConfig({
     return { ...managers, match };
   };
 
-  const errorText = (error, globalCwd) => sanitizeErrorMessage(
-    error instanceof Error ? error.message : error,
-    [agentDir, globalCwd, homedir()],
-  );
-
   // A package command that failed. npm or git missing from the server (a
   // spawn ENOENT, as in a container without npm) gets its own code so the
   // client does not blame the network; any other failure keeps `code`.
@@ -776,17 +761,11 @@ export function createExtensionConfig({
   const runDirectly = (operation) => operation();
 
   const parseInstallRequest = (payload) => {
-    if (!payload || typeof payload !== 'object' || Array.isArray(payload)) throw invalid();
+    requireObject(payload);
     // A bare npm name only: no version, and no git, URL, or local source.
     if (!isValidNpmPackageName(payload.name)) throw invalid('Only an npm package name can be installed.');
     if (payload.scope !== 'user' && payload.scope !== 'project') throw invalid();
     return { name: payload.name, scope: payload.scope };
-  };
-
-  const assertInstallTarget = (target, scope) => {
-    if (scope !== 'project') return;
-    if (!target.directory) throw invalid('Project scope requires a directory.');
-    if (!target.trusted) throw new ExtensionConfigError('PROJECT_UNTRUSTED', 'The project is not trusted.');
   };
 
   const assertNotConfigured = (packageManager, scope, identity) => {
@@ -815,15 +794,12 @@ export function createExtensionConfig({
     const source = `npm:${request.name}`;
     const identity = packageIdentity(source);
     const local = request.scope === 'project';
-    assertInstallTarget(target, request.scope);
-    {
-      const { packageManager } = managersFor(target);
-      assertNotConfigured(packageManager, request.scope, identity);
-    }
+    assertProjectWritable(target, request.scope);
+    assertNotConfigured(managersFor(target).packageManager, request.scope, identity);
     await serializeInstall(async () => {
       // Trust can change while this waits in the queue: check again first.
       const current = await resolveTarget();
-      assertInstallTarget(current, request.scope);
+      assertProjectWritable(current, request.scope);
       const { packageManager, globalCwd } = managersFor(current);
       try {
         await packageManager.install(source, { local });
@@ -833,7 +809,7 @@ export function createExtensionConfig({
     });
     await withWriteLock(async (fresh) => {
       // Trust and settings can change while npm runs: check again.
-      assertInstallTarget(fresh, request.scope);
+      assertProjectWritable(fresh, request.scope);
       const { settingsManager, packageManager } = managersFor(fresh);
       assertNotConfigured(packageManager, request.scope, identity);
       assertWritable(settingsManager);
@@ -859,20 +835,17 @@ export function createExtensionConfig({
    * runtimes afterwards.
    */
   const updatePackage = async (target, payload, { serializeInstall = runDirectly, resolveTarget = async () => target } = {}) => {
-    if (!payload || typeof payload !== 'object' || Array.isArray(payload)
-      || typeof payload.id !== 'string' || !ID_PATTERN.test(payload.id)) {
-      throw invalid();
-    }
+    const id = requireId(payload);
     const assertUpdatable = (source) => {
       if (packageKind(source) === 'local') throw invalid('A local package has nothing to update.');
       if (isPinnedSource(source)) throw new ExtensionConfigError('PACKAGE_PINNED', 'The package is pinned to a version.');
     };
-    assertUpdatable(findConfiguredPackage(target, payload.id).match.source);
+    assertUpdatable(findConfiguredPackage(target, id).match.source);
     await serializeInstall(async () => {
       // Trust and settings can change while this waits in the queue: look
       // the package up again, which leaves out an untrusted project's.
       const current = await resolveTarget();
-      const { match } = findConfiguredPackage(current, payload.id);
+      const { match } = findConfiguredPackage(current, id);
       assertUpdatable(match.source);
       const { packageManager, globalCwd } = managersFor(current);
       try {
@@ -888,11 +861,8 @@ export function createExtensionConfig({
    * locking contract as `set`. PiChamber deletes no path itself.
    */
   const removePackage = async (target, payload) => {
-    if (!payload || typeof payload !== 'object' || Array.isArray(payload)
-      || typeof payload.id !== 'string' || !ID_PATTERN.test(payload.id)) {
-      throw invalid();
-    }
-    const { projectTrusted, globalCwd, settingsManager, packageManager, match } = findConfiguredPackage(target, payload.id);
+    const id = requireId(payload);
+    const { globalCwd, settingsManager, packageManager, match } = findConfiguredPackage(target, id);
     assertWritable(settingsManager);
     // Pi matches the source as if it were typed after `pi remove`: a relative
     // local path is read against the working directory. Settings keep it

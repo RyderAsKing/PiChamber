@@ -22,16 +22,17 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { randomUUID } from 'node:crypto';
 
-import { MAX_CUSTOM_FRAME_LINES, MAX_CUSTOM_INPUT_CHARS, MAX_CUSTOM_INPUT_ITEMS, MAX_CUSTOM_LINE_CHARS } from '../extension-protocol.js';
+import {
+  MAX_CUSTOM_FRAME_LINES as MAX_FRAME_LINES,
+  MAX_CUSTOM_INPUT_CHARS as MAX_INPUT_CHARS,
+  MAX_CUSTOM_INPUT_ITEMS as MAX_INPUT_ITEMS,
+  MAX_CUSTOM_LINE_CHARS as MAX_LINE_CHARS,
+} from '../extension-protocol.js';
 
 const MAX_SURFACES_PER_SESSION = 16;
-const MAX_FRAME_LINES = MAX_CUSTOM_FRAME_LINES;
-const MAX_LINE_CHARS = MAX_CUSTOM_LINE_CHARS;
 const MAX_TITLE_CHARS = 128;
 const MAX_BLOCKED_MESSAGE_CHARS = 256;
 const MAX_CLIENTS_PER_SESSION = 16;
-const MAX_INPUT_ITEMS = MAX_CUSTOM_INPUT_ITEMS;
-const MAX_INPUT_CHARS = MAX_CUSTOM_INPUT_CHARS;
 const FRAME_INTERVAL_MS = 33;
 const SIZE_SETTLE_MS = 150;
 const CUSTOM_VIEWPORT_LIMITS = Object.freeze({
@@ -138,24 +139,23 @@ const wideCellsFor = (line, visibleWidth) => {
   return cells;
 };
 
-const sameLayout = (a, b) => (a === b) || (a && b && a.row === b.row && a.col === b.col && a.width === b.width && a.height === b.height);
-const sameCursor = (a, b) => (a === b) || (a && b && a.row === b.row && a.col === b.col);
-const sameCells = (a, b) => (a === b) || (a && b && JSON.stringify(a) === JSON.stringify(b));
+// Frames compare small plain values: a layout, a cursor, a line's wide cells.
+const same = (a, b) => a === b || JSON.stringify(a) === JSON.stringify(b);
+
+const plainText = (value, maxChars) => value.replace(/[\u0000-\u001f\u007f]/g, ' ').trim().slice(0, maxChars);
 
 /** Pi `blocked.kind` to the pending-input kind the sidebar and alerts use. */
 const pendingKindFor = (blocked) => (blocked?.kind === 'permission' ? 'approval' : 'input');
 
 const normalizeBlocked = (blocked) => {
   if (!blocked || typeof blocked !== 'object') return undefined;
-  const kind = ['permission', 'question', 'auth'].includes(blocked.kind) ? blocked.kind : undefined;
-  if (!kind) return undefined;
-  const message = typeof blocked.message === 'string'
-    ? blocked.message.replace(/[\u0000-\u001f\u007f]/g, ' ').trim().slice(0, MAX_BLOCKED_MESSAGE_CHARS)
-    : '';
-  return { kind, message };
+  if (!['permission', 'question', 'auth'].includes(blocked.kind)) return undefined;
+  return { kind: blocked.kind, message: typeof blocked.message === 'string' ? plainText(blocked.message, MAX_BLOCKED_MESSAGE_CHARS) : '' };
 };
 
-const terminalOnlyError = () => new Error('PiChamber sessions do not hand the terminal to extensions.');
+const refuseTerminal = () => {
+  throw new Error('PiChamber sessions do not hand the terminal to extensions.');
+};
 
 /**
  * Creates the per-daemon `custom()` host. Dependencies are injected so the
@@ -230,14 +230,18 @@ export const createExtensionCustomHost = ({
     return state;
   };
 
-  const dropStateIfEmpty = (state) => {
-    if (state.surfaces.length > 0) return;
+  const clearTimers = (state) => {
     if (state.renderTimer) clearTimer(state.renderTimer);
     if (state.sizeTimer) clearTimer(state.sizeTimer);
-    // The driver and client sizes outlive surfaces only while something is
-    // open; the next surface starts from the last applied viewport.
     state.renderTimer = undefined;
     state.sizeTimer = undefined;
+  };
+
+  // The driver and client sizes stay: the next surface starts from the last
+  // applied viewport.
+  const resetStateIfEmpty = (state) => {
+    if (state.surfaces.length > 0) return;
+    clearTimers(state);
     state.dirty.clear();
     state.focus = null;
     state.opener = null;
@@ -296,17 +300,9 @@ export const createExtensionCustomHost = ({
 
   /** Topmost visible capturing overlay, else the top inline surface. */
   const topFocusable = (state, except) => {
-    let best = null;
-    for (const surface of state.surfaces) {
-      if (surface === except || !surface.overlay || !surface.capturing || !isVisibleAt(state, surface)) continue;
-      if (!best || surface.z > best.z) best = surface;
-    }
-    if (best) return best;
-    for (let index = state.surfaces.length - 1; index >= 0; index -= 1) {
-      const surface = state.surfaces[index];
-      if (surface !== except && !surface.overlay) return surface;
-    }
-    return null;
+    const others = state.surfaces.filter((surface) => surface !== except);
+    const overlays = others.filter((surface) => surface.overlay && surface.capturing && isVisibleAt(state, surface));
+    return overlays.sort((a, b) => b.z - a.z)[0] ?? others.findLast((surface) => !surface.overlay) ?? null;
   };
 
   const publishMeta = (state, surface) => {
@@ -328,6 +324,13 @@ export const createExtensionCustomHost = ({
       publishMeta(state, surface);
     }
     if (surface) scheduleRender(state, surface);
+  };
+
+  /** Brings a surface to the front and gives it the keys. */
+  const raiseSurface = (state, surface) => {
+    state.z += 1;
+    surface.z = state.z;
+    focusSurface(state, surface);
   };
 
   // ---------------------------------------------------------------- frames
@@ -358,11 +361,7 @@ export const createExtensionCustomHost = ({
       onError(state.sessionId, 'render', error);
       // A component that cannot render is closed, never left half-shown.
       // Deferred so a failure during open still finds its owner.
-      queueMicrotask(() => {
-        if (!state.surfaces.includes(surface)) return;
-        if (surface.settle) surface.settle('cancelled');
-        else removeSurface(state, surface, 'cancelled');
-      });
+      queueMicrotask(() => endSurface(state, surface, 'cancelled'));
       return null;
     }
     let lines = Array.isArray(raw) ? raw : [];
@@ -385,12 +384,11 @@ export const createExtensionCustomHost = ({
       return redactLine(text);
     });
     const cells = lines.map((line) => wideCellsFor(line, visibleWidth));
-    const layout = surface.overlay
-      ? (() => {
-        const placed = resolveOverlayLayout(options, lines.length, screenColumns, rows);
-        return { row: placed.row, col: placed.col, width, height: lines.length };
-      })()
-      : null;
+    let layout = null;
+    if (surface.overlay) {
+      const { row, col } = resolveOverlayLayout(options, lines.length, screenColumns, rows);
+      layout = { row, col, width, height: lines.length };
+    }
     return {
       lines,
       cells,
@@ -403,33 +401,27 @@ export const createExtensionCustomHost = ({
     };
   };
 
+  // What every frame message carries, whether it holds all lines or a patch.
+  const frameFields = (surface) => {
+    const { version, lines, cursor, layout, visible, columns, screenColumns, rows } = surface.frame;
+    return { surfaceId: surface.id, version, length: lines.length, cursor, layout, visible, columns, screenColumns, rows };
+  };
+
   /** Full frame payload for a surface's current frame. */
   const fullFrame = (surface) => {
-    const frame = surface.frame;
-    const cells = {};
-    let hasCells = false;
-    frame.cells.forEach((value, index) => {
-      if (value) {
-        cells[index] = value;
-        hasCells = true;
-      }
-    });
+    const cells = Object.fromEntries(Object.entries(surface.frame.cells).filter(([, value]) => value));
     return {
-      surfaceId: surface.id,
-      version: frame.version,
-      length: frame.lines.length,
-      lines: [...frame.lines],
-      ...(hasCells ? { cells } : {}),
-      cursor: frame.cursor,
-      layout: frame.layout,
-      visible: frame.visible,
-      columns: frame.columns,
-      screenColumns: frame.screenColumns,
-      rows: frame.rows,
+      ...frameFields(surface),
+      lines: [...surface.frame.lines],
+      ...(Object.keys(cells).length > 0 ? { cells } : {}),
     };
   };
 
-  const flushSurface = (state, surface, { forceFull = false } = {}) => {
+  const publishFrame = (state, payload) => {
+    publishTransient('extension.custom.frame', payload, state.sessionId, directoryForSession(state.sessionId));
+  };
+
+  const flushSurface = (state, surface) => {
     const next = renderSurface(state, surface);
     if (!next) return;
     const previous = surface.frame;
@@ -440,7 +432,7 @@ export const createExtensionCustomHost = ({
     const changes = [];
     if (previous) {
       for (let index = 0; index < next.lines.length; index += 1) {
-        if (previous.lines[index] !== next.lines[index] || !sameCells(previous.cells[index], next.cells[index])) {
+        if (previous.lines[index] !== next.lines[index] || !same(previous.cells[index], next.cells[index])) {
           changes.push(index);
         }
       }
@@ -449,51 +441,31 @@ export const createExtensionCustomHost = ({
       && sameShape
       && changes.length === 0
       && previous.lines.length === next.lines.length
-      && sameCursor(previous.cursor, next.cursor)
-      && sameLayout(previous.layout, next.layout)
+      && same(previous.cursor, next.cursor)
+      && same(previous.layout, next.layout)
       && previous.visible === next.visible;
-    if (unchanged && !forceFull) return;
-    const version = (previous?.version ?? 0) + 1;
-    surface.frame = { ...next, version };
-    const directory = directoryForSession(state.sessionId);
-    if (!previous || forceFull || !sameShape || changes.length * 2 > next.lines.length) {
-      publishTransient('extension.custom.frame', fullFrame(surface), state.sessionId, directory);
+    if (unchanged) return;
+    surface.frame = { ...next, version: (previous?.version ?? 0) + 1 };
+    if (!sameShape || changes.length * 2 > next.lines.length) {
+      publishFrame(state, fullFrame(surface));
       return;
     }
-    publishTransient('extension.custom.frame', {
-      surfaceId: surface.id,
-      version,
+    publishFrame(state, {
+      ...frameFields(surface),
       base: previous.version,
-      length: next.lines.length,
       changes: changes.map((index) => ({
         index,
         line: next.lines[index],
         ...(next.cells[index] ? { cells: next.cells[index] } : {}),
       })),
-      cursor: next.cursor,
-      layout: next.layout,
-      visible: next.visible,
-      columns: next.columns,
-      screenColumns: next.screenColumns,
-      rows: next.rows,
-    }, state.sessionId, directory);
+    });
   };
 
-  /** Closes a surface that failed, as one whose render throws. */
-  const failSurface = (state, surface, stage, error) => {
-    onError(state.sessionId, stage, error);
+  /** Ends a surface that is still open: `custom()` resolves `undefined`. */
+  const endSurface = (state, surface, reason) => {
     if (!state.surfaces.includes(surface)) return;
-    if (surface.settle) surface.settle('cancelled');
-    else removeSurface(state, surface, 'cancelled');
-  };
-
-  /** Renders and publishes one surface; a failure closes it, never throws. */
-  const safeFlushSurface = (state, surface, options) => {
-    try {
-      flushSurface(state, surface, options);
-    } catch (error) {
-      failSurface(state, surface, 'render', error);
-    }
+    if (surface.settle) surface.settle(reason);
+    else removeSurface(state, surface, reason);
   };
 
   const flush = (state) => {
@@ -502,7 +474,13 @@ export const createExtensionCustomHost = ({
     const dirty = [...state.dirty];
     state.dirty.clear();
     for (const surface of dirty) {
-      if (state.surfaces.includes(surface)) safeFlushSurface(state, surface);
+      if (!state.surfaces.includes(surface)) continue;
+      try {
+        flushSurface(state, surface);
+      } catch (error) {
+        onError(state.sessionId, 'render', error);
+        endSurface(state, surface, 'cancelled');
+      }
     }
   };
 
@@ -518,29 +496,24 @@ export const createExtensionCustomHost = ({
     state.renderTimer = setTimer(() => flush(state), Math.max(0, FRAME_INTERVAL_MS - sinceLast));
   }
 
-  const scheduleAll = (state) => {
-    for (const surface of state.surfaces) scheduleRender(state, surface);
-  };
-
   // ---------------------------------------------------------------- surfaces
 
+  // Pending-input bookkeeping never blocks showing or closing a surface.
+  const closePendingInput = (state, surface) => {
+    if (!surface.pendingRegistered) return;
+    surface.pendingRegistered = false;
+    try { pendingInput?.close(state.sessionId, surface.id); } catch {}
+  };
+
   const removeSurface = (state, surface, reason) => {
-    const index = state.surfaces.indexOf(surface);
-    if (index === -1) return false;
+    if (!state.surfaces.includes(surface)) return;
     // Nested overlays a component opened go with it.
     for (const child of state.surfaces.filter((candidate) => candidate.parentId === surface.id)) {
       removeSurface(state, child, reason);
     }
     state.surfaces.splice(state.surfaces.indexOf(surface), 1);
     state.dirty.delete(surface);
-    if (surface.pendingRegistered) {
-      surface.pendingRegistered = false;
-      try {
-        pendingInput?.close(state.sessionId, surface.id);
-      } catch {
-        // Pending-input bookkeeping never blocks closing a surface.
-      }
-    }
+    closePendingInput(state, surface);
     publish('extension.custom.dismiss', { surfaceId: surface.id, reason }, state.sessionId, directoryForSession(state.sessionId));
     if (state.focus?.surface === surface) {
       setComponentFocused(state.focus.component, false);
@@ -548,8 +521,7 @@ export const createExtensionCustomHost = ({
       const next = topFocusable(state);
       if (next) focusSurface(state, next);
     }
-    dropStateIfEmpty(state);
-    return true;
+    resetStateIfEmpty(state);
   };
 
   const disposeComponent = (component) => {
@@ -597,14 +569,7 @@ export const createExtensionCustomHost = ({
     for (const surface of owner.early.splice(0)) {
       if (!state.surfaces.includes(surface)) continue;
       surface.parentId = owner.surface.id;
-      if (surface.pendingRegistered) {
-        surface.pendingRegistered = false;
-        try {
-          pendingInput?.close(state.sessionId, surface.id);
-        } catch {
-          // Pending-input bookkeeping never blocks showing a surface.
-        }
-      }
+      closePendingInput(state, surface);
       publishMeta(state, surface);
     }
   };
@@ -689,9 +654,7 @@ export const createExtensionCustomHost = ({
       surface.hidden = next;
       if (next && state.focus?.surface === surface) focusSurface(state, topFocusable(state, surface));
       if (!next && surface.capturing && isVisibleAt(state, surface)) {
-        state.z += 1;
-        surface.z = state.z;
-        focusSurface(state, surface);
+        raiseSurface(state, surface);
       }
       publishMeta(state, surface);
       scheduleRender(state, surface);
@@ -699,9 +662,7 @@ export const createExtensionCustomHost = ({
     isHidden: () => surface.hidden,
     focus: () => {
       if (!state.surfaces.includes(surface) || !isVisibleAt(state, surface)) return;
-      state.z += 1;
-      surface.z = state.z;
-      focusSurface(state, surface);
+      raiseSurface(state, surface);
       publishMeta(state, surface);
     },
     unfocus: (options) => {
@@ -729,7 +690,7 @@ export const createExtensionCustomHost = ({
       kittyProtocolActive: false,
       write: () => {},
     };
-    const stub = {
+    return {
       terminal,
       mode: 'regular',
       children: [],
@@ -792,14 +753,9 @@ export const createExtensionCustomHost = ({
       queryTerminalBackgroundColor: async () => undefined,
       queryTerminalColorScheme: async () => undefined,
       // D1: the terminal is never handed to an extension.
-      stop: () => {
-        throw terminalOnlyError();
-      },
-      start: () => {
-        throw terminalOnlyError();
-      },
+      stop: refuseTerminal,
+      start: refuseTerminal,
     };
-    return stub;
   };
 
   // ---------------------------------------------------------------- custom()
@@ -814,9 +770,7 @@ export const createExtensionCustomHost = ({
       throw new Error('Too many extension surfaces are open in this session.');
     }
     const origin = describeOrigin(sessionId);
-    const title = typeof origin === 'string' && origin.trim().length > 0
-      ? origin.replace(/[\u0000-\u001f\u007f]/g, ' ').trim().slice(0, MAX_TITLE_CHARS)
-      : 'Extension';
+    const title = typeof origin === 'string' && origin.trim().length > 0 ? plainText(origin, MAX_TITLE_CHARS) : 'Extension';
     const owner = { surface: null, early: [], settled: false };
     return new Promise((resolve, reject) => {
       let component;
@@ -928,7 +882,7 @@ export const createExtensionCustomHost = ({
       const next = topFocusable(state);
       if (next) focusSurface(state, next);
     }
-    scheduleAll(state);
+    for (const surface of state.surfaces) scheduleRender(state, surface);
   };
 
   const recordClient = (state, clientId, viewport, claim) => {
@@ -1087,9 +1041,7 @@ export const createExtensionCustomHost = ({
     // takes keys gives it focus when its component did not take it.
     if (!release && !(code & 96) && surface.overlay && !surface.capturing && typeof surface.component?.handleInput === 'function'
       && state.surfaces.includes(surface) && isVisibleAt(state, surface) && !takesKeys(state, surface)) {
-      state.z += 1;
-      surface.z = state.z;
-      focusSurface(state, surface);
+      raiseSurface(state, surface);
       publishMeta(state, surface);
       render = true;
     }
@@ -1105,7 +1057,7 @@ export const createExtensionCustomHost = ({
    * takes focus first, as a click does in Pi; mouse reports go to any shown
    * surface and move focus only when the component asks for it.
    */
-  const input = ({ sessionId, surfaceId, clientId, viewport, items } = {}) => {
+  const input = ({ sessionId, surfaceId, clientId, viewport, items }) => {
     const state = sessions.get(sessionId);
     const surface = findSurface(state, surfaceId);
     if (!surface) return { accepted: false };
@@ -1189,20 +1141,15 @@ export const createExtensionCustomHost = ({
     const useFocus = Boolean(focus?.surface && state.surfaces.includes(focus.surface) && isWithin(state, focus.surface, surface));
     const target = useFocus ? focus.component : surface.component;
     const targetSurface = useFocus ? focus.surface : surface;
-    const end = () => {
-      if (!state.surfaces.includes(surface)) return;
-      if (surface.settle) surface.settle('cancelled');
-      else removeSurface(state, surface, 'cancelled');
-    };
     if (typeof target?.handleInput !== 'function') {
-      end();
+      endSurface(state, surface, 'cancelled');
       return { closed: true };
     }
     try {
       target.handleInput('\x1b');
     } catch (error) {
       onError(state.sessionId, 'input', error);
-      end();
+      endSurface(state, surface, 'cancelled');
       return { closed: true };
     }
     // Pi's TUI renders after every key it hands to a component.
@@ -1222,9 +1169,7 @@ export const createExtensionCustomHost = ({
     const surface = findSurface(state, surfaceId);
     if (!surface || !surface.overlay || !surface.parentId || !isVisibleAt(state, surface)) return { focused: false };
     recordClient(state, clientId, viewport, true);
-    state.z += 1;
-    surface.z = state.z;
-    focusSurface(state, surface);
+    raiseSurface(state, surface);
     publishMeta(state, surface);
     // Bounded, and stops at a missing parent, so a broken chain cannot hang
     // the daemon.
@@ -1271,9 +1216,7 @@ export const createExtensionCustomHost = ({
     surface.revealed = next;
     // Focus follows what is shown, as with `setHidden`.
     if (next && surface.capturing && isVisibleAt(state, surface)) {
-      state.z += 1;
-      surface.z = state.z;
-      focusSurface(state, surface);
+      raiseSurface(state, surface);
     }
     if (!next && state.focus?.surface === surface && !isVisibleAt(state, surface)) {
       focusSurface(state, topFocusable(state, surface));
@@ -1291,7 +1234,7 @@ export const createExtensionCustomHost = ({
     for (const surface of state.surfaces) {
       if (surfaceId && surface.id !== surfaceId) continue;
       if (!surface.frame) continue;
-      publishTransient('extension.custom.frame', fullFrame(surface), sessionId, directoryForSession(sessionId));
+      publishFrame(state, fullFrame(surface));
       refreshed = true;
     }
     return { refreshed };
@@ -1302,12 +1245,9 @@ export const createExtensionCustomHost = ({
     const targets = sessionId ? [sessions.get(sessionId)].filter(Boolean) : [...sessions.values()];
     for (const state of targets) {
       for (const surface of [...state.surfaces].reverse()) {
-        if (!state.surfaces.includes(surface)) continue;
-        if (surface.settle) surface.settle(reason);
-        else removeSurface(state, surface, reason);
+        endSurface(state, surface, reason);
       }
-      if (state.renderTimer) clearTimer(state.renderTimer);
-      if (state.sizeTimer) clearTimer(state.sizeTimer);
+      clearTimers(state);
       sessions.delete(state.sessionId);
     }
   };
