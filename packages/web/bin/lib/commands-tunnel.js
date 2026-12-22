@@ -1,32 +1,28 @@
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
-import crypto from 'crypto';
 import { EXIT_CODE, TunnelCliError } from './cli-errors.js';
-import { DEFAULT_PORT, findClosestMatch, generateCompletionScript, showTunnelHelp } from './cli-args.js';
+import { findClosestMatch, generateCompletionScript, showTunnelHelp } from './cli-args.js';
 import { requestJson, fetchSystemInfoFromPort, waitForServerHealth } from './cli-http.js';
 import {
   discoverRunningInstances,
   getLatestInstance,
   inspectTunnelAttachability,
   isDesktopRuntimeForPort,
-  resolveDoctorPortStatuses,
-  resolveTunnelProviders,
+  resolveDoctorPorts,
 } from './cli-lifecycle.js';
 import {
-  normalizeProfileProvider,
-  normalizeProfileMode,
-  normalizeProfileName,
-  normalizeProfileHostname,
-  normalizeProfileToken,
-  suggestProfileNameFromHostname,
-  resolveToken,
-  redactProfileForOutput,
-  redactProfilesForOutput,
+  ensureTunnelProfilesMigrated,
+  findProfile,
   formatProfileTokenStatus,
-  writeTunnelProfilesToDisk,
-  writeManagedRemotePairsToDiskFromProfiles,
+  lowerTrimmed,
+  redactProfileForOutput,
   resolveProfileByName,
+  resolveToken,
+  saveProfile,
+  suggestProfileNameFromHostname,
+  trimmed,
+  writeTunnelProfilesToDisk,
 } from './cli-tunnel-profiles.js';
 import {
   buildTunnelProfileAddCommand,
@@ -40,6 +36,8 @@ import {
   writeLastManagedLocalConfigPath,
 } from './cli-paths.js';
 import {
+  PromptCancelled,
+  ask,
   intro as clackIntro,
   outro as clackOutro,
   log as clackLog,
@@ -49,7 +47,6 @@ import {
   text as clackText,
   password as clackPassword,
   cancel as clackCancel,
-  isCancel as clackIsCancel,
   isJsonMode,
   isQuietMode,
   shouldRenderHumanOutput,
@@ -61,7 +58,8 @@ import {
   formatProviderWithIcon as clackFormatProviderWithIcon,
 } from '../cli-output.js';
 
-const TUNNEL_PROFILES_VERSION = 1;
+const NO_RUNNING_INSTANCE = 'No running PiChamber instance found. Start one with `pichamber serve`.';
+const HEALTH_WAIT_SECONDS = 60;
 
 function getDefaultCloudflaredConfigPath() {
   return path.join(os.homedir(), '.cloudflared', 'config.yml');
@@ -123,241 +121,431 @@ function shouldDisplayTunnelQr(options) {
 }
 
 
-function isValidTunnelDoctorResponse(body) {
-  if (!body || typeof body !== 'object') {
-    return false;
-  }
-  if (body.ok !== true) {
-    return false;
-  }
-  if (!Array.isArray(body.providerChecks)) {
-    return false;
-  }
-  if (!Array.isArray(body.modes)) {
-    return false;
-  }
-  return body.modes.every((entry) => {
-    if (!entry || typeof entry.mode !== 'string') return false;
-    // Accept new shape: { ready: boolean, blockers: [] }
-    if (typeof entry.ready === 'boolean' && Array.isArray(entry.blockers)) return true;
-    // Accept server shape: { checks: [], summary: { ready: boolean } }
-    if (Array.isArray(entry.checks) && entry.summary && typeof entry.summary.ready === 'boolean') return true;
-    return false;
-  });
+/** What keeps each tunnel mode from starting with these options, as `[{ mode, ready, blockers }]`. */
+function checkTunnelModes(options, profiles) {
+  const wanted = lowerTrimmed(options.mode);
+  const hasProfile = profiles.some((entry) => entry.mode === 'managed-remote');
+  const hasHostname = trimmed(options.hostname);
+  const configPath = options.configPath || getDefaultCloudflaredConfigPath();
+  const blockers = {
+    'managed-remote': hasProfile ? [] : [
+      ...(hasHostname ? [] : ['No hostname. Pass --hostname <host> or save a tunnel profile.']),
+      ...(resolveToken(options) ? [] : ['No token. Pass --token-file <path> or save a tunnel profile.']),
+    ],
+    'managed-local': isReadableRegularFile(configPath) ? [] : [`Config file not found: ${configPath}. Pass --config <path>.`],
+  };
+  return Object.entries(blockers)
+    .filter(([mode]) => !wanted || mode === wanted)
+    .map(([mode, found]) => ({ mode, ready: found.length === 0, blockers: found }));
 }
 
-async function resolveTargetInstance({
-  options,
-  serveCommand,
-  allowAutoStart,
-  requireAll = false,
-  rejectDesktopRuntime = false,
-}) {
-  let running = await discoverRunningInstances();
+async function doctorCommand(options, { boldText }) {
+  const spinner = createSpinner(options);
+  spinner?.start('Running tunnel diagnostics...');
 
-  if (options.all && requireAll) {
-    if (running.length === 0) {
-      throw new Error('No running PiChamber instance found. Start one with `pichamber serve`.');
+  const provider = lowerTrimmed(options.provider);
+  let profiles = loadProfiles(options);
+  if (options.profile) {
+    const { profile, error } = resolveProfileByName(profiles, options.profile, provider);
+    if (!profile) throw new Error(error);
+    profiles = [profile];
+  } else if (provider) {
+    profiles = profiles.filter((entry) => entry.provider === provider);
+  }
+  const modes = checkTunnelModes(options, profiles);
+
+  const ports = await resolveDoctorPorts(options);
+  const cliPorts = ports.filter((entry) => entry.kind === 'cli');
+  let check = null;
+  let doctorError = null;
+  for (const { port } of cliPorts) {
+    try {
+      const { response, body } = await requestJson(port, '/api/pichamber/tunnel/check', { timeoutMs: 10000 });
+      if (response.ok && typeof body?.available === 'boolean') {
+        check = body;
+        break;
+      }
+      doctorError ??= `port ${port}: ${body?.error || `check ${response.status}`}`;
+    } catch (error) {
+      doctorError ??= `port ${port}: ${error instanceof Error ? error.message : String(error)}`;
     }
-    return running;
+  }
+  if (check) doctorError = null;
+  spinner?.clear();
+
+  if (isJsonMode(options)) {
+    printJson({
+      ports: ports.map(({ port, kind }) => ({ port, type: kind === 'cli' ? 'cli' : 'desktop', available: kind === 'cli' })),
+      provider: check ? {
+        id: check.provider,
+        checks: [{ id: 'dependency', label: check.dependency, status: check.available ? 'pass' : 'fail', detail: check.available ? check.version : check.message }],
+      } : null,
+      modes: check ? modes : [],
+      error: doctorError || undefined,
+    });
+    return;
   }
 
+  if (isQuietMode(options)) {
+    process.stdout.write(`cli-ports ${cliPorts.map((entry) => entry.port).join(',') || 'none'}\n`);
+    if (doctorError) {
+      process.stderr.write(`doctor-error ${doctorError}\n`);
+      return;
+    }
+    if (!check) {
+      process.stdout.write('doctor unavailable\n');
+      return;
+    }
+    process.stdout.write(`provider ${check.provider}\n`);
+    if (!check.available) process.stdout.write(`blocker ${check.provider} ${check.message}\n`);
+    for (const { mode, ready, blockers } of modes) {
+      process.stdout.write(ready ? `mode ${mode} ready\n` : `mode ${mode} not-ready ${blockers.length}\n`);
+      for (const blocker of blockers) process.stdout.write(`blocker ${mode} ${blocker}\n`);
+    }
+    return;
+  }
+
+  clackIntro(boldText('Ports'));
+  for (const { port, kind } of ports) {
+    if (kind === 'cli') logStatus('success', `port ${port} — CLI (available)`);
+    else logStatus('error', `port ${port} — ${kind === 'desktop' ? 'Desktop (tunneling not supported)' : 'No running instance'}`);
+  }
+  if (ports.some((entry) => entry.kind === 'desktop')) {
+    clackLog.message('Only CLI instances (pichamber serve) support tunneling.');
+  }
+  if (cliPorts.length === 0) {
+    logStatus('warning', ports.length === 0 ? 'No running instances found' : 'No CLI instances available for tunneling', 'Start one with `pichamber serve`.');
+    clackOutro(ports.length === 0 ? 'No ports available' : 'No CLI ports available');
+    return;
+  }
+  clackOutro(`${cliPorts.length} CLI ${cliPorts.length === 1 ? 'port' : 'ports'} available`);
+  console.log('');
+
+  if (!check) {
+    clackIntro(boldText('Provider'));
+    logStatus('error', 'Provider diagnostics failed', doctorError);
+    clackOutro('Failed');
+    return;
+  }
+  clackIntro(boldText(`Provider: ${clackFormatProviderWithIcon(check.provider)}`));
+  if (!check.available) {
+    logStatus('error', check.dependency, check.message);
+    clackOutro('1 blocker — resolve before checking modes');
+    return;
+  }
+  logStatus('success', `${check.dependency} — ${check.version}`);
+  clackOutro('1 check passed');
+  console.log('');
+
+  clackIntro(boldText('Modes'));
+  for (const { mode, ready, blockers } of modes) {
+    logStatus(ready ? 'success' : 'error', `${mode} — ${ready ? 'Ready' : 'Not ready'}`);
+    for (const blocker of blockers) clackLog.message(`  ${blocker}`);
+  }
+  const issues = modes.flatMap((entry) => entry.blockers).length;
+  clackOutro(issues > 0 ? `Done (${issues} ${issues === 1 ? 'issue' : 'issues'})` : 'All modes ready');
+}
+
+const noInstanceOnPort = (port) => new Error(`No running PiChamber instance found on port ${port}.`);
+const desktopOnPort = (port) => new Error(
+  `Port ${port} is used by PiChamber Desktop app. Tunnel attach requires a CLI instance from \`pichamber serve\`.`
+);
+
+/** The running server named by --port, or the only one there is. */
+async function findInstance(options) {
+  const running = await discoverRunningInstances();
   if (options.explicitPort) {
     const found = running.find((entry) => entry.port === options.port);
-    if (found) {
-      if (rejectDesktopRuntime) {
-        const attachability = await inspectTunnelAttachability(found.port, { requireHealthy: true });
-        if (!attachability.attachable) {
-          if (attachability.reason === 'desktop') {
-            throw new Error(
-              `Port ${options.port} is used by PiChamber Desktop app. Tunnel attach requires a CLI instance from \`pichamber serve\`.`
-            );
-          }
-          throw new Error(
-            `Port ${options.port} is not an attachable PiChamber tunnel instance. Ensure it is healthy and running PiChamber CLI runtime.`
-          );
-        }
-      }
-      return found;
-    }
-
-    if (rejectDesktopRuntime) {
-      const systemInfo = await fetchSystemInfoFromPort(options.port, globalThis.fetch, options.host);
-      if (isDesktopRuntimeForPort(systemInfo, options.port)) {
-        throw new Error(
-          `Port ${options.port} is used by PiChamber Desktop app. Tunnel attach requires a CLI instance from \`pichamber serve\`.`
-        );
-      }
-    }
-
-    if (allowAutoStart) {
-      await serveCommand({
-        port: options.port,
-        explicitPort: true,
-        host: options.host,
-        uiPassword: options.uiPassword,
-        explicitUiPassword: options.explicitUiPassword === true,
-        apiOnly: options.apiOnly,
-        foreground: false,
-        json: false,
-        quiet: true,
-        suppressUnsafePortWarning: true,
-        suppressUiPasswordWarning: true,
-        suppressStartupSummary: true,
-        suppressQuietOutput: true,
-      });
-      running = await discoverRunningInstances();
-      const started = running.find((entry) => entry.port === options.port);
-      if (started) return { ...started, autoStarted: true };
-    }
-    throw new Error(`No running PiChamber instance found on port ${options.port}.`);
+    if (!found) throw noInstanceOnPort(options.port);
+    return found;
   }
-
-  if (rejectDesktopRuntime) {
-    const attachableEntries = [];
-    let sawDesktop = false;
-    for (const entry of running) {
-      const attachability = await inspectTunnelAttachability(entry.port, { requireHealthy: true });
-      if (attachability.reason === 'desktop') {
-        sawDesktop = true;
-      }
-      if (attachability.attachable) {
-        attachableEntries.push(entry);
-      }
-    }
-
-    if (attachableEntries.length === 1) {
-      return attachableEntries[0];
-    }
-
-    if (attachableEntries.length > 1) {
-      const ports = attachableEntries.map((entry) => entry.port).join(', ');
-      throw new Error(`Multiple attachable PiChamber instances found: ${ports}. Use --port <port> or --all.`);
-    }
-
-    if (allowAutoStart) {
-      const startedPort = await serveCommand({
-        ...options,
-        explicitPort: false,
-        foreground: false,
-        json: false,
-        quiet: true,
-        suppressUnsafePortWarning: true,
-        suppressUiPasswordWarning: true,
-        suppressStartupSummary: true,
-        suppressQuietOutput: true,
-      });
-      running = await discoverRunningInstances();
-      const started = running.find((entry) => entry.port === startedPort) || getLatestInstance(running);
-      if (started) return { ...started, autoStarted: true };
-    }
-
-    if (sawDesktop) {
-      throw new Error('Only PiChamber Desktop instance(s) detected. Tunnel attach requires a CLI instance from `pichamber serve`.');
-    }
-
-    throw new Error('No attachable PiChamber instance found. Start one with `pichamber serve`.');
+  if (running.length === 0) throw new Error(NO_RUNNING_INSTANCE);
+  if (running.length > 1) {
+    const ports = running.map((entry) => entry.port).join(', ');
+    throw new Error(`Multiple PiChamber instances found: ${ports}. Use --port <port> or --all.`);
   }
-
-  if (running.length === 1) {
-    return running[0];
-  }
-
-  if (running.length === 0) {
-    if (allowAutoStart) {
-      const startedPort = await serveCommand({
-        ...options,
-        explicitPort: false,
-        foreground: false,
-        json: false,
-        quiet: true,
-        suppressUnsafePortWarning: true,
-        suppressUiPasswordWarning: true,
-        suppressStartupSummary: true,
-        suppressQuietOutput: true,
-      });
-      running = await discoverRunningInstances();
-      const started = running.find((entry) => entry.port === startedPort) || getLatestInstance(running);
-      if (started) return { ...started, autoStarted: true };
-    }
-    throw new Error('No running PiChamber instance found. Start one with `pichamber serve`.');
-  }
-
-  const ports = running.map((entry) => entry.port).join(', ');
-  throw new Error(`Multiple PiChamber instances found: ${ports}. Use --port <port> or --all.`);
+  return running[0];
 }
 
-async function resolveTunnelReadEntries(options) {
+/** Every running server, or only the one named by --port. */
+async function findInstances(options) {
+  if (options.explicitPort && !options.all) return [await findInstance(options)];
+  const running = await discoverRunningInstances();
+  if (running.length === 0) throw new Error(NO_RUNNING_INSTANCE);
+  return running;
+}
+
+/** Starts a server in the background without printing. Returns null when it cannot be found afterwards. */
+async function autoStartInstance(options, serveCommand) {
+  const startedPort = await serveCommand({
+    ...options,
+    foreground: false,
+    json: false,
+    quiet: true,
+    suppressUnsafePortWarning: true,
+    suppressUiPasswordWarning: true,
+    suppressStartupSummary: true,
+    suppressQuietOutput: true,
+  });
+  const running = await discoverRunningInstances();
+  const started = options.explicitPort
+    ? running.find((entry) => entry.port === options.port)
+    : running.find((entry) => entry.port === startedPort) ?? getLatestInstance(running);
+  return started ? { ...started, autoStarted: true } : null;
+}
+
+/** The CLI server to start a tunnel on: a running one, or a new one. The desktop app cannot hold a tunnel. */
+async function resolveStartInstance(options, serveCommand) {
   const running = await discoverRunningInstances();
 
   if (options.explicitPort) {
     const found = running.find((entry) => entry.port === options.port);
-    if (!found) {
-      throw new Error(`No running PiChamber instance found on port ${options.port}.`);
+    if (found) {
+      const { attachable, reason } = await inspectTunnelAttachability(found.port, { requireHealthy: true });
+      if (attachable) return found;
+      if (reason === 'desktop') throw desktopOnPort(options.port);
+      throw new Error(
+        `Port ${options.port} is not an attachable PiChamber tunnel instance. Ensure it is healthy and running PiChamber CLI runtime.`
+      );
     }
-    return [found];
+    const systemInfo = await fetchSystemInfoFromPort(options.port, globalThis.fetch, options.host);
+    if (isDesktopRuntimeForPort(systemInfo, options.port)) throw desktopOnPort(options.port);
+    const started = await autoStartInstance(options, serveCommand);
+    if (!started) throw noInstanceOnPort(options.port);
+    return started;
   }
 
-  if (running.length === 0) {
-    throw new Error('No running PiChamber instance found. Start one with `pichamber serve`.');
+  const attachable = [];
+  let sawDesktop = false;
+  for (const entry of running) {
+    const attachability = await inspectTunnelAttachability(entry.port, { requireHealthy: true });
+    if (attachability.reason === 'desktop') sawDesktop = true;
+    if (attachability.attachable) attachable.push(entry);
+  }
+  if (attachable.length === 1) return attachable[0];
+  if (attachable.length > 1) {
+    const ports = attachable.map((entry) => entry.port).join(', ');
+    throw new Error(`Multiple attachable PiChamber instances found: ${ports}. Use --port <port> or --all.`);
+  }
+  const started = await autoStartInstance(options, serveCommand);
+  if (started) return started;
+  throw new Error(sawDesktop
+    ? 'Only PiChamber Desktop instance(s) detected. Tunnel attach requires a CLI instance from `pichamber serve`.'
+    : 'No attachable PiChamber instance found. Start one with `pichamber serve`.');
+}
+
+/** Sends one tunnel request to a server. Returns `{ port, [key]: body }`, or `{ port, error }`. */
+async function askInstance(port, action, key, request) {
+  try {
+    const { response, body } = await requestJson(port, `/api/pichamber/tunnel/${action}`, request);
+    if (!response.ok) return { port, error: body?.error || `${action} ${response.status}` };
+    return { port, [key]: body };
+  } catch (error) {
+    return { port, error: error instanceof Error ? error.message : String(error) };
+  }
+}
+
+async function askInstances(entries, action, key) {
+  const results = [];
+  for (const entry of entries) results.push(await askInstance(entry.port, action, key));
+  return results;
+}
+
+/** Prints one line per server. `quietLine` and `showResult` get the results without an error. */
+function printInstanceResults(options, results, { title, quietLine, showResult }) {
+  if (isJsonMode(options)) {
+    printJson({ instances: results });
+    return;
+  }
+  if (isQuietMode(options)) {
+    for (const result of results) {
+      if (result.error) process.stderr.write(`port ${result.port} failed: ${result.error}\n`);
+      else process.stdout.write(`port ${result.port} ${quietLine(result)}\n`);
+    }
+    return;
+  }
+  clackIntro(title);
+  for (const result of results) {
+    if (result.error) logStatus('error', `port ${result.port} failed`, result.error);
+    else showResult(result);
+  }
+  clackOutro(`${results.length} instance(s)`);
+}
+
+function formatModeRequirements({ key, requires }) {
+  if (key === 'managed-local') return 'config-path (or default cloudflared config)';
+  return requires.join(', ') || 'none';
+}
+
+const loadProfiles = (options) => ensureTunnelProfilesMigrated({ shouldWarn: shouldRenderHumanOutput(options) });
+const profileTitle = (profile) => `${profile.name} (${profile.provider}/${profile.mode})`;
+const profileLine = (profile) => `${profile.name} ${profile.provider}/${profile.mode} ${profile.hostname}`;
+
+function requireNamedProfile(profiles, options, sub) {
+  const name = trimmed(options.name);
+  if (!name) throw new Error(`\`tunnel profile ${sub}\` requires --name <name>.`);
+  const { profile, error } = resolveProfileByName(profiles, name, options.provider);
+  if (!profile) throw new Error(error);
+  return profile;
+}
+
+function listProfiles(options, saved) {
+  const provider = lowerTrimmed(options.provider);
+  const profiles = provider ? saved.filter((entry) => entry.provider === provider) : saved;
+  if (isJsonMode(options)) {
+    printJson({ profiles: profiles.map((entry) => redactProfileForOutput(entry, options.showSecrets)) });
+    return;
+  }
+  if (isQuietMode(options)) {
+    for (const profile of profiles) process.stdout.write(`${profileLine(profile)}\n`);
+    return;
+  }
+  clackIntro('Tunnel Profiles');
+  for (const profile of profiles) {
+    logStatus('success', profileTitle(profile), `${profile.hostname} ${formatProfileTokenStatus(profile, options.showSecrets)}`);
+  }
+  clackOutro(`${profiles.length} profile(s)`);
+}
+
+function showProfile(options, profiles) {
+  const profile = requireNamedProfile(profiles, options, 'show');
+  const tokenStatus = formatProfileTokenStatus(profile, options.showSecrets);
+  if (isJsonMode(options)) {
+    printJson({ profile: redactProfileForOutput(profile, options.showSecrets) });
+    return;
+  }
+  if (isQuietMode(options)) {
+    process.stdout.write(`${profileLine(profile)} ${tokenStatus}\n`);
+    return;
+  }
+  clackIntro('Tunnel Profile');
+  logStatus('success', profileTitle(profile), `${profile.hostname} ${tokenStatus}`);
+  clackOutro('show complete');
+}
+
+function removeProfile(options, profiles) {
+  const profile = requireNamedProfile(profiles, options, 'remove');
+  writeTunnelProfilesToDisk(profiles.filter((entry) => entry.id !== profile.id));
+  if (isJsonMode(options)) {
+    printJson({ ok: true, removed: redactProfileForOutput(profile, options.showSecrets) });
+    return;
+  }
+  if (isQuietMode(options)) {
+    process.stdout.write(`removed ${profileLine(profile)}\n`);
+    return;
+  }
+  clackIntro('Tunnel Profile Removed');
+  logStatus('success', profileTitle(profile), profile.hostname);
+  clackOutro('remove complete');
+}
+
+const requiredText = (message) => (value) => (trimmed(value) ? undefined : message);
+
+async function addProfile(options, profiles, boldText) {
+  const askStep = (prompt) => ask(prompt, 'Profile add cancelled.');
+  const interactive = canPrompt(options);
+  let provider = lowerTrimmed(options.provider);
+  let mode = lowerTrimmed(options.mode);
+  let name = trimmed(options.name);
+  let hostname = trimmed(options.hostname);
+  let token = trimmed(resolveToken(options));
+
+  if (interactive) {
+    provider ||= DEFAULT_TUNNEL_PROVIDER_CAPABILITIES[0].provider;
+    mode ||= 'managed-remote';
+    name ||= trimmed(await askStep(clackText({
+      message: 'Profile name (Enter to accept/edit)',
+      placeholder: 'prod-main',
+      initialValue: 'prod-main',
+      validate: requiredText('Profile name is required.'),
+    })));
+    const saved = findProfile(profiles, provider, name);
+    hostname ||= trimmed(await askStep(clackText({
+      message: 'Tunnel hostname (Enter to accept/edit)',
+      placeholder: saved?.hostname || 'app.example.com',
+      initialValue: saved?.hostname || 'app.example.com',
+      validate: requiredText('Hostname is required.'),
+    })));
+    if (!token && saved?.token) {
+      const reuse = await askStep(clackConfirm({
+        message: `Reuse saved token for profile '${saved.name}'?`,
+        initialValue: true,
+      }));
+      if (reuse) token = saved.token;
+    }
   }
 
-  return running;
-}
-
-function formatTunnelStatusLine(statusBody, port) {
-  const active = Boolean(statusBody?.active);
-  const provider = statusBody?.provider || 'unknown';
-  const mode = statusBody?.mode || 'unknown';
-  const url = statusBody?.url || 'n/a';
-  return {
-    status: active ? 'success' : 'neutral',
-    line: `port ${port} ${active ? 'active' : 'inactive'} (${clackFormatProviderWithIcon(provider)}/${mode})`,
-    detail: url,
-  };
-}
-
-function formatModeRequirements(mode) {
-  const requires = Array.isArray(mode?.requires) ? mode.requires.filter(Boolean) : [];
-  if ((mode?.key || '') === 'managed-local') {
-    return 'config-path (or default cloudflared config)';
+  if (!provider || !mode || !name || !hostname) {
+    throw new Error('`tunnel profile add` requires --provider, --mode managed-remote, --name, and --hostname.');
   }
-  if (requires.length === 0) {
-    return 'none';
+  if (!token && interactive) {
+    token = trimmed(await askStep(clackPassword({ message: `Enter tunnel token for profile '${name}'` })));
+    if (!token) throw new PromptCancelled('Profile add cancelled.');
   }
-  return requires.join(', ');
+  if (!token) throw new Error('`tunnel profile add` requires a token (--token, --token-file, or --token-stdin).');
+  if (mode !== 'managed-remote') throw new Error('`tunnel profile add` currently supports only --mode managed-remote.');
+
+  const exists = Boolean(findProfile(profiles, provider, name));
+  if (options.dryRun) {
+    const profile = { name, provider, mode, hostname, token };
+    if (isJsonMode(options)) {
+      printJson({
+        ok: true,
+        dryRun: true,
+        action: exists ? 'overwrite' : 'create',
+        profile: redactProfileForOutput(profile, options.showSecrets),
+      });
+    } else if (!isQuietMode(options)) {
+      clackIntro('Tunnel Profile Add (dry-run)');
+      logStatus('info', `Would ${exists ? 'overwrite' : 'create'}: ${profileTitle(profile)}`, `${hostname} ${formatProfileTokenStatus(profile, options.showSecrets)}`);
+      clackOutro('dry-run complete (no changes applied)');
+    }
+    return;
+  }
+
+  if (exists && !options.force) {
+    const question = `Profile '${name}' already exists for provider '${provider}'.`;
+    if (!interactive) throw new Error(`${question} Use --force to overwrite.`);
+    const overwrite = await askStep(clackConfirm({ message: `${question} Overwrite?` }));
+    if (!overwrite) throw new PromptCancelled('Profile add cancelled.');
+  }
+
+  const added = saveProfile(profiles, { provider, name, mode, hostname, token });
+  if (isJsonMode(options)) {
+    printJson({ ok: true, profile: redactProfileForOutput(added, options.showSecrets) });
+    return;
+  }
+  if (isQuietMode(options)) {
+    process.stdout.write(`saved ${profileLine(added)}\n`);
+    return;
+  }
+  console.log('');
+  clackIntro(boldText('Tunnel Profile Saved'));
+  logStatus('success', profileTitle(added), `${added.hostname} ${formatProfileTokenStatus(added, options.showSecrets)}`);
+  clackOutro('save complete');
+  logStatus('info', '[START_PROFILE]', `pichamber tunnel start --profile ${added.name}`);
+  clackOutro('');
 }
 
-function annotateTunnelProvidersForOutput(providers) {
-  if (!Array.isArray(providers)) return providers;
-  return providers.map((provider) => {
-    const modes = Array.isArray(provider?.modes) ? provider.modes : [];
-    return {
-      ...provider,
-      modes: modes.map((mode) => ({
-        ...mode,
-        displayRequires: formatModeRequirements(mode),
-      })),
-    };
-  });
-}
+const unknownSubcommand = (kind, name, known) => {
+  const suggestion = findClosestMatch(name, known);
+  const hint = suggestion ? ` Did you mean '${suggestion}'?` : '';
+  return new TunnelCliError(`Unknown ${kind} subcommand '${name}'.${hint} Use 'pichamber tunnel help'.`, EXIT_CODE.USAGE_ERROR);
+};
 
-async function handleTunnelProfileSubcommand(options, action, { boldText, ensureTunnelProfilesMigrated }) {
-  const sub = typeof action === 'string' ? action.trim().toLowerCase() : '';
-  const store = ensureTunnelProfilesMigrated();
+const PROFILE_SUBCOMMANDS = { list: listProfiles, show: showProfile, add: addProfile, remove: removeProfile };
+
+async function handleTunnelProfileSubcommand(options, action, { boldText }) {
+  const sub = lowerTrimmed(action);
+  const profiles = loadProfiles(options);
+  const known = Object.keys(PROFILE_SUBCOMMANDS);
 
   if (!sub) {
     if (isJsonMode(options)) {
-      printJson({
-        command: 'tunnel profile',
-        subcommands: ['list', 'show', 'add', 'remove'],
-      });
-      return;
-    }
-
-    if (!isQuietMode(options)) {
+      printJson({ command: 'tunnel profile', subcommands: known });
+    } else if (!isQuietMode(options)) {
       clackIntro('Tunnel Profile');
-      logStatus('info', 'Available subcommands', 'list, show, add, remove');
+      logStatus('info', 'Available subcommands', known.join(', '));
       clackLog.step('List profiles: `pichamber tunnel profile list`');
       clackLog.step('Show one profile: `pichamber tunnel profile show --name <name>`');
       clackLog.step('Add profile: `pichamber tunnel profile add --provider cloudflare --mode managed-remote --name <name> --hostname <host> --token <token>`');
@@ -366,1457 +554,481 @@ async function handleTunnelProfileSubcommand(options, action, { boldText, ensure
     }
     return;
   }
+  if (!Object.hasOwn(PROFILE_SUBCOMMANDS, sub)) throw unknownSubcommand('tunnel profile', sub, known);
+  await PROFILE_SUBCOMMANDS[sub](options, profiles, boldText);
+}
 
-  if (sub === 'list') {
-    const providerFilter = normalizeProfileProvider(options.provider);
-    const profiles = providerFilter
-      ? store.profiles.filter((entry) => entry.provider === providerFilter)
-      : store.profiles;
-    if (isJsonMode(options)) {
-      printJson({ profiles: redactProfilesForOutput(profiles, options.showSecrets) });
-      return;
-    }
-
-    if (isQuietMode(options)) {
-      for (const profile of profiles) {
-        process.stdout.write(`${profile.name} ${profile.provider}/${profile.mode} ${profile.hostname}\n`);
-      }
-      return;
-    }
-
-    clackIntro('Tunnel Profiles');
-    for (const profile of profiles) {
-      logStatus('success', `${profile.name} (${profile.provider}/${profile.mode})`, `${profile.hostname} ${formatProfileTokenStatus(profile, options.showSecrets)}`);
-    }
-    clackOutro(`${profiles.length} profile(s)`);
+function providersCommand(options) {
+  const providers = DEFAULT_TUNNEL_PROVIDER_CAPABILITIES;
+  if (isJsonMode(options)) {
+    printJson({
+      providers: providers.map((provider) => ({
+        ...provider,
+        modes: provider.modes.map((mode) => ({ ...mode, displayRequires: formatModeRequirements(mode) })),
+      })),
+      source: 'cli',
+    });
     return;
   }
-
-  if (sub === 'show') {
-    const name = normalizeProfileName(options.name);
-    if (!name) {
-      throw new Error('`tunnel profile show` requires --name <name>.');
+  if (isQuietMode(options)) {
+    for (const { provider, modes } of providers) {
+      process.stdout.write(`provider ${provider} modes ${modes.length}\n`);
+      for (const mode of modes) {
+        process.stdout.write(`mode ${mode.key} requires ${formatModeRequirements(mode).replace(/,\s+/g, ',')}\n`);
+      }
     }
-    const { profile, error } = resolveProfileByName(store.profiles, name, options.provider);
-    if (!profile) {
-      throw new Error(error);
-    }
-    if (isJsonMode(options)) {
-      printJson({ profile: redactProfileForOutput(profile, options.showSecrets) });
-      return;
-    }
-    if (isQuietMode(options)) {
-      process.stdout.write(`${profile.name} ${profile.provider}/${profile.mode} ${profile.hostname} ${formatProfileTokenStatus(profile, options.showSecrets)}\n`);
-      return;
-    }
-    clackIntro('Tunnel Profile');
-    logStatus('success', `${profile.name} (${profile.provider}/${profile.mode})`, `${profile.hostname} ${formatProfileTokenStatus(profile, options.showSecrets)}`);
-    clackOutro('show complete');
     return;
   }
+  clackIntro('Tunnel Providers');
+  for (const { provider, modes } of providers) {
+    clackLog.success(`${clackFormatProviderWithIcon(provider)} — ${modes.length} mode(s)`);
+    for (const mode of modes) clackLog.step(`${mode.key} — ${mode.label}\n  requires: ${formatModeRequirements(mode)}`);
+  }
+  clackOutro(`${providers.length} provider(s)`);
+}
 
-  if (sub === 'add') {
-    let provider = normalizeProfileProvider(options.provider);
-    let mode = normalizeProfileMode(options.mode);
-    let name = normalizeProfileName(options.name);
-    let hostname = normalizeProfileHostname(options.hostname);
-    const resolvedTokenValue = resolveToken(options);
-    let token = normalizeProfileToken(resolvedTokenValue);
+async function readyCommand(options) {
+  const results = await askInstances(await findInstances(options), 'check', 'result');
+  const describe = ({ available, version, message }) => (available ? version || 'unknown version' : message || 'not ready');
+  printInstanceResults(options, results, {
+    title: 'Tunnel Ready',
+    quietLine: ({ result }) => `${result.available ? 'ready' : 'not-ready'} ${result.provider} ${describe(result)}`,
+    showResult: ({ port, result }) => logStatus(
+      result.available ? 'success' : 'warning',
+      `port ${port} provider ${clackFormatProviderWithIcon(result.provider)}`,
+      result.available ? `ready (${describe(result)})` : describe(result),
+    ),
+  });
+}
 
-    if (canPrompt(options)) {
-      if (!provider) {
-        const providerResult = await resolveTunnelProviders(options, {
-          readPorts: async () => (await discoverRunningInstances()).map((entry) => entry.port),
-        });
-        const providerOptions = (Array.isArray(providerResult.providers) ? providerResult.providers : [])
-          .map((entry) => normalizeProfileProvider(entry?.provider))
-          .filter(Boolean)
-          .map((providerId) => ({ value: providerId, label: clackFormatProviderWithIcon(providerId) }));
+async function statusCommand(options) {
+  const results = await askInstances(await findInstances(options), 'status', 'status');
+  printInstanceResults(options, results, {
+    title: 'Tunnel Status',
+    quietLine: ({ status }) => (
+      `${status.active ? 'active' : 'inactive'} ${status.provider || 'unknown'}/${status.mode || 'unknown'} ${status.url || 'n/a'}`
+    ),
+    showResult: ({ port, status }) => logStatus(
+      status.active ? 'success' : 'neutral',
+      `port ${port} ${status.active ? 'active' : 'inactive'} (${clackFormatProviderWithIcon(status.provider)}/${status.mode || 'unknown'})`,
+      status.url || 'n/a',
+    ),
+  });
+}
 
-        if (providerOptions.length === 1) {
-          provider = providerOptions[0].value;
-        } else if (providerOptions.length > 1) {
-          const selectedProvider = await clackSelect({
-            message: 'Select tunnel provider',
-            options: providerOptions,
-          });
-          if (clackIsCancel(selectedProvider)) {
-            clackCancel('Profile add cancelled.');
-            return;
-          }
-          provider = normalizeProfileProvider(selectedProvider);
-        }
-      }
+async function stopTunnelCommand(options) {
+  const entries = options.all ? await findInstances(options) : [await findInstance(options)];
+  if (entries.length > 1 && !options.force && canPrompt(options)) {
+    const shouldStop = await ask(clackConfirm({ message: `Stop tunnels on all ${entries.length} instances?` }), 'Tunnel stop cancelled.');
+    if (!shouldStop) throw new PromptCancelled('Tunnel stop cancelled.');
+  }
 
-      if (!mode) {
-        mode = 'managed-remote';
-      }
+  const results = [];
+  for (const { port } of entries) {
+    const spinner = createSpinner(options);
+    spinner?.start(`Stopping tunnel on port ${port}...`);
+    const result = await askInstance(port, 'stop', 'result', { method: 'POST' });
+    if (result.error) spinner?.error(`Failed to stop tunnel on port ${port}`);
+    else spinner?.stop(`Stopped tunnel on port ${port}`);
+    results.push(result);
+  }
+  printInstanceResults(options, results, {
+    title: 'Tunnel Stop',
+    quietLine: () => 'stopped',
+    showResult: ({ port, result }) => logStatus(
+      'success',
+      `port ${port} stopped`,
+      `revoked ${result.revokedBootstrapCount || 0}, invalidated ${result.invalidatedSessionCount || 0}`,
+    ),
+  });
+}
 
-      if (!name) {
-        const enteredName = await clackText({
-          message: 'Profile name (Enter to accept/edit)',
-          placeholder: 'prod-main',
-          initialValue: 'prod-main',
-          validate(value) {
-            return normalizeProfileName(value).length > 0 ? undefined : 'Profile name is required.';
-          },
-        });
-        if (clackIsCancel(enteredName)) {
-          clackCancel('Profile add cancelled.');
-          return;
-        }
-        name = normalizeProfileName(enteredName);
-      }
+const askStart = (prompt) => ask(prompt, 'Tunnel start cancelled.');
 
-      const existingProfile = provider && name
-        ? store.profiles.find((entry) => entry.provider === provider && entry.name.toLowerCase() === name.toLowerCase())
-        : null;
+/** Fills in what a start still needs from a saved profile. What the user typed wins. */
+const withProfile = (plan, profile) => ({
+  ...plan,
+  profile,
+  provider: plan.provider || profile.provider,
+  mode: plan.mode || profile.mode,
+  token: plan.token || profile.token,
+  hostname: plan.hostname || profile.hostname,
+});
 
-      if (!hostname) {
-        const enteredHostname = await clackText({
-          message: 'Tunnel hostname (Enter to accept/edit)',
-          placeholder: existingProfile?.hostname || 'app.example.com',
-          initialValue: existingProfile?.hostname || 'app.example.com',
-          validate(value) {
-            return normalizeProfileHostname(value).length > 0 ? undefined : 'Hostname is required.';
-          },
-        });
-        if (clackIsCancel(enteredHostname)) {
-          clackCancel('Profile add cancelled.');
-          return;
-        }
-        hostname = normalizeProfileHostname(enteredHostname);
-      }
+async function askSavedProfile(plan, profiles) {
+  // Stored quick profiles from older versions can no longer start, so they
+  // are hidden here instead of failing after selection.
+  const startable = profiles.filter((entry) => entry.mode !== 'quick');
+  if (startable.length === 0) return plan;
+  const choice = await askStart(clackSelect({
+    message: 'Start from a saved profile or choose a mode?',
+    options: [
+      { value: '__mode__', label: 'Choose a mode manually' },
+      ...startable.map((profile) => ({ value: profile.id, label: profileTitle(profile), hint: profile.hostname })),
+    ],
+  }));
+  const chosen = startable.find((profile) => profile.id === choice);
+  return chosen ? withProfile(plan, chosen) : plan;
+}
 
-      if (!token && existingProfile?.token) {
-        const useExistingToken = await clackConfirm({
-          message: `Reuse saved token for profile '${existingProfile.name}'?`,
-          initialValue: true,
-        });
-        if (clackIsCancel(useExistingToken)) {
-          clackCancel('Profile add cancelled.');
-          return;
-        }
-        if (useExistingToken) {
-          token = existingProfile.token;
-        }
-      }
-    }
+async function askMode(provider) {
+  const modes = DEFAULT_TUNNEL_PROVIDER_CAPABILITIES.find((entry) => entry.provider === provider)?.modes ?? [];
+  if (modes.length === 0) return '';
+  return askStart(clackSelect({
+    message: `Select tunnel mode for ${clackFormatProviderWithIcon(provider)}`,
+    options: modes.map((mode) => ({
+      value: mode.key,
+      label: `${mode.key} — ${mode.label}`,
+      hint: `requires: ${formatModeRequirements(mode)}`,
+    })),
+  }));
+}
 
-    if (!provider || !mode || !name || !hostname) {
-      throw new Error('`tunnel profile add` requires --provider, --mode managed-remote, --name, and --hostname.');
-    }
+/** Asks whether to keep the typed settings, and returns the saved profile if so. */
+async function askToSaveProfile({ provider, hostname, token }, profiles) {
+  const choice = await askStart(clackSelect({
+    message: 'Run once, or save profile and run?',
+    options: [
+      { value: 'run', label: 'Run once', hint: 'Do not save profile' },
+      { value: 'save-run', label: 'Save profile and run', hint: 'Reuse with --profile later' },
+    ],
+  }));
+  if (choice !== 'save-run') return null;
 
-    if (!token) {
-      if (canPrompt(options)) {
-        const entered = await clackPassword({
-          message: `Enter tunnel token for profile '${name}'`,
-        });
-        if (clackIsCancel(entered) || !entered || !entered.trim()) {
-          clackCancel('Profile add cancelled.');
-          return;
-        }
-        token = normalizeProfileToken(entered.trim());
-      }
-      if (!token) {
-        throw new Error('`tunnel profile add` requires a token (--token, --token-file, or --token-stdin).');
-      }
-    }
-    if (mode !== 'managed-remote') {
-      throw new Error('`tunnel profile add` currently supports only --mode managed-remote.');
-    }
+  const suggestedName = suggestProfileNameFromHostname(hostname);
+  const name = trimmed(await askStart(clackText({
+    message: 'Profile name',
+    placeholder: suggestedName,
+    initialValue: suggestedName,
+    validate: requiredText('Profile name is required.'),
+  })));
+  if (findProfile(profiles, provider, name)) {
+    const overwrite = await askStart(clackConfirm({
+      message: `Profile '${name}' already exists. Overwrite and run?`,
+      initialValue: true,
+    }));
+    if (!overwrite) throw new PromptCancelled('Tunnel start cancelled.');
+  }
+  return saveProfile(profiles, { provider, name, mode: 'managed-remote', hostname, token });
+}
 
-    const existingIndex = store.profiles.findIndex(
-      (entry) => entry.provider === provider && entry.name.toLowerCase() === name.toLowerCase()
+async function completeManagedRemotePlan(plan, options) {
+  const interactive = canPrompt(options);
+  let { hostname, token, profile } = plan;
+  if (!hostname && !interactive) throw new Error('Managed-remote mode requires --hostname <hostname>.');
+  if (!hostname) {
+    const [last] = loadProfiles(options)
+      .filter((entry) => entry.provider === plan.provider && entry.mode === 'managed-remote')
+      .sort((a, b) => b.updatedAt - a.updatedAt);
+    const suggestedHostname = last?.hostname || 'app.example.com';
+    hostname = trimmed(await askStart(clackText({
+      message: 'Enter managed-remote tunnel hostname',
+      placeholder: suggestedHostname,
+      initialValue: suggestedHostname,
+      validate: requiredText('Hostname is required.'),
+    })));
+  }
+  if (!token && !interactive) {
+    throw new Error('Managed-remote mode requires a token (--token, --token-file, or --token-stdin).');
+  }
+  if (!token) {
+    token = trimmed(await askStart(clackPassword({ message: 'Enter managed-remote tunnel token' })));
+    if (!token) throw new PromptCancelled('Tunnel start cancelled.');
+  }
+  if (!profile && interactive) {
+    profile = await askToSaveProfile({ ...plan, hostname, token }, loadProfiles(options));
+  }
+  if (typeof options.token === 'string' && !options.tokenFile && !options.tokenStdin && interactive) {
+    clackBox(
+      'Token passed via --token is visible in your shell history and process list.\n' +
+      'Consider using --token-file or --token-stdin for better security.',
+      'Security Warning',
     );
+  }
+  return { ...plan, hostname, token, profile };
+}
 
-    if (existingIndex >= 0 && !options.force && !options.dryRun) {
-      if (canPrompt(options)) {
-        const shouldOverwrite = await clackConfirm({
-          message: `Profile '${name}' already exists for provider '${provider}'. Overwrite?`,
-        });
-        if (clackIsCancel(shouldOverwrite) || !shouldOverwrite) {
-          clackCancel('Profile add cancelled.');
-          return;
-        }
-      } else {
-        throw new Error(`Profile '${name}' already exists for provider '${provider}'. Use --force to overwrite.`);
-      }
+async function askConfigPath() {
+  const defaultPath = getDefaultCloudflaredConfigPath();
+  const suggestedPath = readLastManagedLocalConfigPath() || defaultPath;
+  const foundPath = [suggestedPath, defaultPath].find(isReadableRegularFile);
+  let configPath = '';
+  if (foundPath) {
+    const choice = await askStart(clackSelect({
+      message: 'Managed-local config',
+      options: [
+        { value: 'default', label: 'Use found config', hint: foundPath },
+        { value: 'custom', label: 'Enter config path' },
+      ],
+    }));
+    if (choice === 'default') configPath = foundPath;
+  }
+  configPath ||= trimmed(await askStart(clackText({
+    message: 'Enter managed-local config path',
+    placeholder: suggestedPath,
+    initialValue: suggestedPath,
+    validate: requiredText('Config path is required.'),
+  })));
+  writeLastManagedLocalConfigPath(configPath);
+  return configPath;
+}
+
+/** Asks which server to use when several run. Returns its port, or null when there is nothing to choose. */
+async function askInstancePort() {
+  const running = await discoverRunningInstances();
+  if (running.length <= 1) return null;
+  const safe = running.filter((entry) => !isUnsafeBrowserPort(entry.port));
+  if (safe.length === 0) {
+    throw new TunnelCliError(
+      'All discovered PiChamber instance ports are browser-unsafe. Start or target a safe port (3000, 5173, 8080, or high ephemeral).',
+      EXIT_CODE.USAGE_ERROR,
+    );
+  }
+  const checks = await Promise.all(safe.map((entry) => inspectTunnelAttachability(entry.port, { requireHealthy: true })));
+  const attachable = safe.filter((_entry, index) => checks[index].attachable);
+  if (attachable.length === 0) {
+    throw new TunnelCliError(
+      'No attachable PiChamber CLI instances found on safe ports. Start one with `pichamber serve --port 3000`.',
+      EXIT_CODE.USAGE_ERROR,
+    );
+  }
+  return askStart(clackSelect({
+    message: 'Select PiChamber instance port',
+    options: attachable.map((entry) => ({ value: entry.port, label: `port ${entry.port}` })),
+  }));
+}
+
+async function waitForStartedInstance(port, options) {
+  const progress = await createProgress(options, { max: HEALTH_WAIT_SECONDS });
+  progress?.start(`Waiting for PiChamber on port ${port} to become healthy (up to ${HEALTH_WAIT_SECONDS}s)...`);
+  let shownSeconds = 0;
+  const healthy = await waitForServerHealth(port, {
+    timeoutMs: HEALTH_WAIT_SECONDS * 1000,
+    intervalMs: 250,
+    onTick({ elapsedMs, complete }) {
+      const seconds = complete ? HEALTH_WAIT_SECONDS : Math.min(HEALTH_WAIT_SECONDS, Math.floor(elapsedMs / 1000));
+      if (!progress || seconds <= shownSeconds) return;
+      progress.advance(seconds - shownSeconds);
+      shownSeconds = seconds;
+      if (!complete) progress.message(`Waiting for PiChamber health (${seconds}s / ${HEALTH_WAIT_SECONDS}s)...`);
+    },
+  });
+  if (!healthy) {
+    progress?.stop('PiChamber is still starting');
+    throw new Error(
+      `PiChamber on port ${port} is still starting after ${HEALTH_WAIT_SECONDS}s. Startup time can vary by machine performance. ` +
+      `Wait another minute, then check health with \`curl -fsS ${buildLocalUrl(port, '/health')}\`. ` +
+      `If health is OK, retry tunnel start with \`pichamber tunnel start --port ${port}\`. ` +
+      `For diagnostics run \`pichamber logs -p ${port}\`.`
+    );
+  }
+  progress?.stop(`Instance ${port} is healthy`);
+}
+
+async function requestTunnelStart(port, payload, options) {
+  const seeLogs = `Run \`pichamber logs -p ${port}\` for details.`;
+  const spinner = createSpinner(options);
+  spinner?.start(`Starting ${clackFormatProviderWithIcon(payload.provider)}/${payload.mode} tunnel...`);
+  let response;
+  let body;
+  try {
+    ({ response, body } = await requestJson(port, '/api/pichamber/tunnel/start', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+      timeoutMs: 60000,
+    }));
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    if (/\/api\/pichamber\/tunnel\/start/.test(message) && /timed out/.test(message)) {
+      spinner?.error('Tunnel start timed out');
+      throw new Error(
+        `Tunnel start timed out after 60s. cloudflared may still be starting; check with \`pichamber tunnel status --port ${port}\`. ${seeLogs}`
+      );
     }
+    spinner?.error('Tunnel start failed');
+    throw new Error(`${message} ${seeLogs}`);
+  }
+  if (!response.ok || !body?.ok) {
+    spinner?.error('Tunnel start failed');
+    const message = body?.error || `Tunnel start failed (${response.status})`;
+    const cloudflareTimedOut = /context deadline exceeded|Client\.Timeout exceeded while awaiting headers|failed to request Tunnel/i.test(message);
+    throw new Error(`${cloudflareTimedOut ? 'Cloudflare tunnel request timed out. ' : ''}${message} ${seeLogs}`);
+  }
+  // Cleared, not stopped: the success section below says that it started.
+  spinner?.clear();
+  return body;
+}
 
-    if (options.dryRun) {
-      const dryRunResult = {
+function printStartedTunnel(port, body, { plan, replayCommand, boldText }) {
+  console.log('');
+  clackIntro(boldText('Tunnel Started'));
+  logStatus('success', `port ${port} ${clackFormatProviderWithIcon(body.provider)}/${body.mode}`);
+  logStatus('success', body.connectUrl || body.url || 'n/a');
+  if (body.replacedTunnel) {
+    logStatus(
+      'warning',
+      `replaced previous ${body.replaced?.mode || 'unknown'} tunnel`,
+      `revoked ${body.revokedBootstrapCount || 0}, invalidated ${body.invalidatedSessionCount || 0}`,
+    );
+  }
+  clackOutro('');
+
+  console.log('');
+  clackIntro('Optional Tips');
+  logStatus('info', 'Check status', 'pichamber tunnel status');
+  logStatus('info', 'Stop tunnel', 'pichamber tunnel stop');
+  logStatus('info', 'If needed, repeat with same settings', replayCommand);
+  if (!plan.profile && plan.mode === 'managed-remote') {
+    logStatus('info', 'Optional: save reusable profile (stores hostname + token locally)', buildTunnelProfileAddCommand(plan));
+    logStatus('info', 'Start from saved profile', 'pichamber tunnel start --profile <name>');
+  }
+  clackOutro('');
+}
+
+async function startTunnelCommand(options, { serveCommand, stopCommand, setCancelCleanup, boldText }) {
+  const interactive = canPrompt(options);
+  const wizard = interactive && !trimmed(options.profile) && !trimmed(options.mode);
+  if (options.explicitPort) assertSafeBrowserPort(options.port, { context: 'Tunnel start' });
+
+  let plan = {
+    provider: lowerTrimmed(options.provider),
+    mode: lowerTrimmed(options.mode),
+    hostname: trimmed(options.hostname),
+    token: trimmed(resolveToken(options)),
+    profile: null,
+  };
+  if (trimmed(options.profile)) {
+    const { profile, error } = resolveProfileByName(loadProfiles(options), options.profile, plan.provider);
+    if (!profile) throw new Error(error);
+    plan = withProfile(plan, profile);
+  } else if (wizard) {
+    plan = await askSavedProfile(plan, loadProfiles(options));
+  }
+  plan.provider ||= 'cloudflare';
+
+  // Refused in every output mode, before anything else is asked.
+  if (plan.mode === 'quick') throwQuickTunnelRemoved();
+  if (!plan.mode && interactive) plan.mode = await askMode(plan.provider);
+  if (!plan.mode) throwTunnelModeRequired();
+  if (plan.mode === 'managed-remote') {
+    plan = await completeManagedRemotePlan(plan, options);
+  }
+  let configPath = trimmed(options.configPath);
+  if (plan.mode === 'managed-local' && !configPath && interactive) configPath = await askConfigPath();
+  const { provider, mode, hostname, token, profile } = plan;
+  const { connectTtlMs, sessionTtlMs } = await resolveTunnelTtlOverrides(options);
+
+  if (options.dryRun) {
+    if (isJsonMode(options)) {
+      printJson({
         ok: true,
         dryRun: true,
-        action: existingIndex >= 0 ? 'overwrite' : 'create',
-        profile: redactProfileForOutput({ name, provider, mode, hostname, token }, options.showSecrets),
-      };
-      if (isJsonMode(options)) {
-        printJson(dryRunResult);
-      } else if (!isQuietMode(options)) {
-        clackIntro('Tunnel Profile Add (dry-run)');
-        logStatus('info', `Would ${existingIndex >= 0 ? 'overwrite' : 'create'}: ${name} (${provider}/${mode})`, `${hostname} ${formatProfileTokenStatus({ token }, options.showSecrets)}`);
-        clackOutro('dry-run complete (no changes applied)');
-      }
-      return;
-    }
-
-    const next = [...store.profiles];
-    const now = Date.now();
-    if (existingIndex >= 0) {
-      const current = next[existingIndex];
-      next[existingIndex] = {
-        ...current,
-        mode,
-        hostname,
-        token,
-        updatedAt: now,
-      };
-    } else {
-      next.push({
-        id: crypto.randomUUID(),
-        name,
         provider,
         mode,
-        hostname,
-        token,
-        createdAt: now,
-        updatedAt: now,
+        hostname: hostname || null,
+        hasToken: Boolean(token),
+        profile: profile?.name ?? null,
+        configPath: configPath || null,
+        connectTtlMs: connectTtlMs ?? null,
+        sessionTtlMs: sessionTtlMs ?? null,
       });
+    } else if (!isQuietMode(options)) {
+      clackIntro('Tunnel Start (dry-run)');
+      logStatus('info', `Would start ${clackFormatProviderWithIcon(provider)}/${mode}`, hostname || '(hostname from config)');
+      clackOutro('dry-run complete (no changes applied)');
     }
-
-    const persisted = { version: TUNNEL_PROFILES_VERSION, profiles: next };
-    writeTunnelProfilesToDisk(persisted);
-    writeManagedRemotePairsToDiskFromProfiles(persisted);
-    const added = persisted.profiles.find((entry) => entry.provider === provider && entry.name.toLowerCase() === name.toLowerCase());
-
-    if (isJsonMode(options)) {
-      printJson({ ok: true, profile: redactProfileForOutput(added, options.showSecrets) });
-      return;
-    }
-
-    if (isQuietMode(options)) {
-      process.stdout.write(`saved ${added.name} ${added.provider}/${added.mode} ${added.hostname}\n`);
-      return;
-    }
-
-    console.log('');
-    clackIntro(boldText('Tunnel Profile Saved'));
-    logStatus('success', `${added.name} (${added.provider}/${added.mode})`, `${added.hostname} ${formatProfileTokenStatus(added, options.showSecrets)}`);
-    clackOutro('save complete');
-    logStatus('info', '[START_PROFILE]', `pichamber tunnel start --profile ${added.name}`);
-    clackOutro('');
     return;
   }
 
-  if (sub === 'remove') {
-    const name = normalizeProfileName(options.name);
-    if (!name) {
-      throw new Error('`tunnel profile remove` requires --name <name>.');
-    }
-    const { profile, error } = resolveProfileByName(store.profiles, name, options.provider);
-    if (!profile) {
-      throw new Error(error);
-    }
+  const chosenPort = !options.explicitPort && interactive ? await askInstancePort() : null;
+  const target = chosenPort ? { ...options, port: chosenPort, explicitPort: true } : options;
 
-    const next = store.profiles.filter((entry) => entry.id !== profile.id);
-    const persisted = { version: TUNNEL_PROFILES_VERSION, profiles: next };
-    writeTunnelProfilesToDisk(persisted);
-    writeManagedRemotePairsToDiskFromProfiles(persisted);
-
-    if (isJsonMode(options)) {
-      printJson({ ok: true, removed: redactProfileForOutput(profile, options.showSecrets) });
-      return;
-    }
-
-    if (isQuietMode(options)) {
-      process.stdout.write(`removed ${profile.name} ${profile.provider}/${profile.mode} ${profile.hostname}\n`);
-      return;
-    }
-
-    clackIntro('Tunnel Profile Removed');
-    logStatus('success', `${profile.name} (${profile.provider}/${profile.mode})`, profile.hostname);
-    clackOutro('remove complete');
-    return;
+  if (wizard) {
+    logStatus('info', 'Review tunnel', [
+      `Provider: ${provider}`,
+      `Mode: ${mode}`,
+      `Target: ${target.explicitPort ? `port ${target.port}` : 'running or auto-started server'}`,
+      `Hostname: ${hostname || 'n/a (managed-local uses its config file)'}`,
+      `Profile: ${profile?.name || 'none'}`,
+    ].join('\n'));
+    const approved = await askStart(clackConfirm({ message: 'Start this tunnel?', initialValue: true }));
+    if (!approved) throw new PromptCancelled('Tunnel start cancelled.');
   }
 
-  const knownProfileActions = ['list', 'show', 'add', 'remove'];
-  const suggestion = findClosestMatch(sub, knownProfileActions);
-  const hint = suggestion ? ` Did you mean '${suggestion}'?` : '';
-  throw new TunnelCliError(
-    `Unknown tunnel profile subcommand '${sub}'.${hint} Use 'pichamber tunnel help'.`,
-    EXIT_CODE.USAGE_ERROR
-  );
-}
-
-
-function createTunnelCommand(deps) {
-  return (options, subcommand, action) => tunnelCommand(options, subcommand, action, deps);
-}
-
-async function tunnelCommand(options, subcommand, action, deps) {
-    const { serveCommand, stopCommand, setCancelCleanup, boldText, ensureTunnelProfilesMigrated } = deps;
-    switch (subcommand) {
-      case 'help':
-        showTunnelHelp();
-        return;
-      case 'profile':
-        await handleTunnelProfileSubcommand(options, action, { boldText, ensureTunnelProfilesMigrated });
-        return;
-      case 'providers': {
-        const result = await resolveTunnelProviders(options, {
-          readPorts: async () => (await discoverRunningInstances()).map((entry) => entry.port),
-        });
-        if (isJsonMode(options)) {
-          printJson({ providers: annotateTunnelProvidersForOutput(result.providers), source: result.source });
-          return;
-        }
-        if (isQuietMode(options)) {
-          for (const provider of result.providers) {
-            const modes = Array.isArray(provider?.modes) ? provider.modes : [];
-            const providerId = provider?.provider || 'unknown';
-            process.stdout.write(`provider ${providerId} modes ${modes.length}\n`);
-            for (const mode of modes) {
-              const requires = formatModeRequirements(mode).replace(/,\s+/g, ',');
-              process.stdout.write(`mode ${mode?.key || 'unknown'} requires ${requires}\n`);
-            }
-          }
-          return;
-        }
-        clackIntro('Tunnel Providers');
-        for (const provider of result.providers) {
-          const modes = Array.isArray(provider?.modes) ? provider.modes : [];
-          clackLog.success(`${clackFormatProviderWithIcon(provider.provider)} — ${modes.length} mode(s)`);
-          for (const mode of modes) {
-            const label = mode.label || mode.key;
-            const requires = formatModeRequirements(mode);
-            clackLog.step(`${mode.key} — ${label}\n  requires: ${requires}`);
-          }
-        }
-        clackOutro(`${result.providers.length} provider(s)`);
-        return;
-      }
-      case 'ready': {
-        const entries = await resolveTunnelReadEntries(options);
-        const provider = typeof options.provider === 'string' && options.provider.trim().length > 0
-          ? options.provider.trim().toLowerCase()
-          : 'cloudflare';
-
-        const results = [];
-        for (const entry of entries) {
-          try {
-            const { response, body } = await requestJson(entry.port, `/api/pichamber/tunnel/check?provider=${encodeURIComponent(provider)}`);
-            if (!response.ok) {
-              results.push({ port: entry.port, error: body?.error || `check ${response.status}` });
-              continue;
-            }
-            results.push({ port: entry.port, result: body });
-          } catch (error) {
-            results.push({ port: entry.port, error: error instanceof Error ? error.message : String(error) });
-          }
-        }
-
-        if (isJsonMode(options)) {
-          printJson({ instances: results });
-          return;
-        }
-
-        if (isQuietMode(options)) {
-          for (const result of results) {
-            if (result.error) {
-              process.stderr.write(`port ${result.port} failed: ${result.error}\n`);
-              continue;
-            }
-            const providerId = result.result?.provider || provider;
-            if (result.result?.available) {
-              process.stdout.write(`port ${result.port} ready ${providerId} ${result.result?.version || 'unknown'}\n`);
-            } else {
-              process.stdout.write(`port ${result.port} not-ready ${providerId} ${result.result?.message || 'not ready'}\n`);
-            }
-          }
-          return;
-        }
-
-        clackIntro('Tunnel Ready');
-        for (const result of results) {
-          if (result.error) {
-            logStatus('error', `port ${result.port} failed`, result.error);
-            continue;
-          }
-
-          logStatus(
-            result.result?.available ? 'success' : 'warning',
-            `port ${result.port} provider ${clackFormatProviderWithIcon(result.result?.provider || provider)}`,
-            result.result?.available
-              ? `ready (${result.result?.version || 'unknown version'})`
-              : (result.result?.message || 'not ready'),
-          );
-        }
-        clackOutro(`${results.length} instance(s)`);
-        return;
-      }
-      case 'status': {
-        const entries = await resolveTunnelReadEntries(options);
-
-        const results = [];
-        for (const entry of entries) {
-          try {
-            const { response, body } = await requestJson(entry.port, '/api/pichamber/tunnel/status');
-            if (!response.ok) {
-              results.push({ port: entry.port, error: body?.error || `status ${response.status}` });
-              continue;
-            }
-            results.push({ port: entry.port, status: body });
-          } catch (error) {
-            results.push({ port: entry.port, error: error instanceof Error ? error.message : String(error) });
-          }
-        }
-
-        if (isJsonMode(options)) {
-          printJson({ instances: results });
-          return;
-        }
-
-        if (isQuietMode(options)) {
-          for (const result of results) {
-            if (result.error) {
-              process.stderr.write(`port ${result.port} failed: ${result.error}\n`);
-              continue;
-            }
-            const active = Boolean(result.status?.active);
-            const provider = result.status?.provider || 'unknown';
-            const mode = result.status?.mode || 'unknown';
-            const url = result.status?.url || 'n/a';
-            process.stdout.write(`port ${result.port} ${active ? 'active' : 'inactive'} ${provider}/${mode} ${url}\n`);
-          }
-          return;
-        }
-
-        clackIntro('Tunnel Status');
-        for (const result of results) {
-          if (result.error) {
-            logStatus('error', `port ${result.port} failed`, result.error);
-            continue;
-          }
-          const sl = formatTunnelStatusLine(result.status, result.port);
-          logStatus(sl.status, sl.line, sl.detail);
-        }
-        clackOutro(`${results.length} instance(s)`);
-        return;
-      }
-      case 'doctor': {
-        const doctorSpin = createSpinner(options);
-        doctorSpin?.start('Running tunnel diagnostics...');
-
-        // Phase 1: Port discovery
-        const { statuses: portStatuses, availableEntries } = await resolveDoctorPortStatuses(options);
-
-        // Phase 2: Provider diagnostics via the doctor endpoint
-        doctorSpin?.message('Checking provider...');
-        let providerOption = typeof options.provider === 'string' && options.provider.trim().length > 0
-          ? options.provider.trim().toLowerCase()
-          : '';
-
-        let doctorProfile = null;
-        let doctorHostnameOverride = typeof options.hostname === 'string' ? options.hostname.trim() : '';
-        const explicitHostnameProvided = doctorHostnameOverride.length > 0;
-        const explicitTokenProvided = Boolean(options.tokenStdin)
-          || (typeof options.token === 'string' && options.token.trim().length > 0)
-          || (typeof options.tokenFile === 'string' && options.tokenFile.trim().length > 0);
-        let doctorTokenValue = resolveToken(options);
-        let hasSavedManagedRemoteProfile = false;
-        const normalizedMode = typeof options.mode === 'string' ? options.mode.trim().toLowerCase() : '';
-
-        if (typeof options.profile === 'string' && options.profile.trim().length > 0) {
-          const store = ensureTunnelProfilesMigrated();
-          const resolved = resolveProfileByName(store.profiles, options.profile, providerOption || options.provider);
-          if (!resolved.profile) {
-            throw new Error(resolved.error);
-          }
-          doctorProfile = resolved.profile;
-        } else if (!doctorHostnameOverride && !explicitTokenProvided && (!normalizedMode || normalizedMode === 'managed-remote')) {
-          const store = ensureTunnelProfilesMigrated();
-          const remoteProfiles = store.profiles.filter((entry) => {
-            if (entry.mode !== 'managed-remote') return false;
-            if (!providerOption) return true;
-            return entry.provider === providerOption;
-          });
-          hasSavedManagedRemoteProfile = remoteProfiles.some((entry) => {
-            const savedHostname = normalizeProfileHostname(entry.hostname);
-            const savedToken = normalizeProfileToken(entry.token);
-            return Boolean(savedHostname && savedToken);
-          });
-          if (remoteProfiles.length === 1) {
-            doctorProfile = remoteProfiles[0];
-          }
-        }
-
-        if (doctorProfile) {
-          providerOption = providerOption || doctorProfile.provider;
-          if (!doctorHostnameOverride && typeof doctorProfile.hostname === 'string') {
-            doctorHostnameOverride = doctorProfile.hostname.trim();
-          }
-          if ((!doctorTokenValue || doctorTokenValue.trim().length === 0) && typeof doctorProfile.token === 'string') {
-            doctorTokenValue = doctorProfile.token.trim();
-          }
-        }
-
-        let doctorResult = null;
-        let doctorError = null;
-        const diagnosticsEntries = [...availableEntries].sort((a, b) => b.mtime - a.mtime);
-        if (diagnosticsEntries.length > 0) {
-          const query = new URLSearchParams();
-          if (providerOption) query.set('provider', providerOption);
-          if (typeof options.mode === 'string' && options.mode.trim().length > 0) {
-            query.set('mode', options.mode.trim().toLowerCase());
-          }
-          if (typeof options.configPath === 'string') query.set('configPath', options.configPath);
-          if (doctorHostnameOverride.length > 0) {
-            query.set('managedRemoteTunnelHostname', doctorHostnameOverride);
-          }
-          if (hasSavedManagedRemoteProfile) {
-            query.set('hasSavedManagedRemoteProfile', '1');
-          }
-          const doctorBody = {};
-          doctorBody.managedRemoteTunnelTokenProvided = explicitTokenProvided;
-          doctorBody.managedRemoteTunnelHostnameProvided = explicitHostnameProvided;
-          if (typeof doctorTokenValue === 'string' && doctorTokenValue.trim().length > 0) {
-            doctorBody.managedRemoteTunnelToken = doctorTokenValue;
-          }
-
-          const failedPorts = [];
-          for (const diagnosticsEntry of diagnosticsEntries) {
-            try {
-              doctorSpin?.message(`Diagnosing provider on port ${diagnosticsEntry.port}...`);
-              const doctorFetchOptions = { timeoutMs: 10000 };
-              if (Object.keys(doctorBody).length > 0) {
-                doctorFetchOptions.method = 'POST';
-                doctorFetchOptions.body = JSON.stringify(doctorBody);
-              }
-              const { response, body } = await requestJson(
-                diagnosticsEntry.port,
-                `/api/pichamber/tunnel/doctor?${query.toString()}`,
-                doctorFetchOptions,
-              );
-              if (response.ok && body?.ok && isValidTunnelDoctorResponse(body)) {
-                doctorResult = body;
-                doctorError = null;
-                break;
-              }
-
-              const looksIncompatible = response.ok && (!body || typeof body !== 'object' || !body.ok);
-              const fallbackError = looksIncompatible
-                ? `port ${diagnosticsEntry.port}: doctor endpoint unavailable or incompatible (restart this CLI instance)`
-                : `port ${diagnosticsEntry.port}: ${body?.error || `doctor ${response.status}`}`;
-              failedPorts.push(fallbackError);
-            } catch (error) {
-              const message = error instanceof Error ? error.message : String(error);
-              failedPorts.push(`port ${diagnosticsEntry.port}: ${message}`);
-            }
-          }
-
-          if (!doctorResult) {
-            doctorError = failedPorts.length > 0
-              ? failedPorts[0]
-              : 'No compatible CLI instance found for tunnel doctor.';
-          }
-        }
-
-        doctorSpin?.clear();
-
-        // JSON output
-        if (isJsonMode(options)) {
-          const cliPorts = portStatuses
-            .filter((s) => s.available)
-            .map((s) => ({ port: s.port, type: 'cli', available: true }));
-          const desktopPorts = portStatuses
-            .filter((s) => !s.available)
-            .map((s) => ({ port: s.port, type: 'desktop', available: false }));
-          printJson({
-            ports: [...cliPorts, ...desktopPorts],
-            provider: doctorResult ? {
-              id: doctorResult.provider,
-              checks: doctorResult.providerChecks || [],
-            } : null,
-            modes: doctorResult?.modes || [],
-            error: doctorError || undefined,
-          });
-          return;
-        }
-
-        if (isQuietMode(options)) {
-          const cliPorts = portStatuses.filter((s) => s.available).map((s) => s.port);
-          process.stdout.write(`cli-ports ${cliPorts.join(',') || 'none'}\n`);
-          if (doctorError) {
-            process.stderr.write(`doctor-error ${doctorError}\n`);
-            return;
-          }
-          if (!doctorResult) {
-            process.stdout.write('doctor unavailable\n');
-            return;
-          }
-
-          const providerLabel = doctorResult.provider || providerOption || 'unknown';
-          process.stdout.write(`provider ${providerLabel}\n`);
-          const modes = Array.isArray(doctorResult.modes) ? doctorResult.modes : [];
-          for (const modeEntry of modes) {
-            const ready = modeEntry.ready === true || modeEntry.summary?.ready === true;
-            if (ready) {
-              process.stdout.write(`mode ${modeEntry.mode} ready\n`);
-              continue;
-            }
-
-            const blockers = Array.isArray(modeEntry.blockers)
-              ? modeEntry.blockers
-              : (Array.isArray(modeEntry.checks)
-                ? modeEntry.checks
-                  .filter((c) => c?.status === 'fail' && c?.id !== 'startup_readiness')
-                  .map((c) => c.detail || c.label || c.id)
-                : []);
-            process.stdout.write(`mode ${modeEntry.mode} not-ready ${blockers.length || 0}\n`);
-            for (const blocker of blockers) {
-              process.stdout.write(`blocker ${modeEntry.mode} ${String(blocker)}\n`);
-            }
-          }
-          return;
-        }
-
-        // ── Section 1: Ports ──────────────────────────────────────
-        const cliPorts = portStatuses.filter((s) => s.available);
-        const unavailablePorts = portStatuses.filter((s) => !s.available);
-
-        clackIntro(boldText('Ports'));
-        for (const entry of cliPorts) {
-          logStatus('success', `port ${entry.port} — CLI (available)`);
-        }
-        const desktopUnavailablePorts = [];
-        for (const entry of unavailablePorts) {
-          const isDesktop = typeof entry?.line === 'string' && entry.line.includes('desktop runtime');
-          if (isDesktop) {
-            desktopUnavailablePorts.push(entry.port);
-            logStatus('error', `port ${entry.port} — Desktop (tunneling not supported)`);
-            continue;
-          }
-          logStatus('error', `port ${entry.port} — No running instance`);
-        }
-        if (desktopUnavailablePorts.length > 0) {
-          clackLog.message('Only CLI instances (pichamber serve) support tunneling.');
-        }
-
-        if (cliPorts.length === 0 && unavailablePorts.length === 0) {
-          logStatus('warning', 'No running instances found', 'Start one with `pichamber serve`.');
-          clackOutro('No ports available');
-          return;
-        }
-        if (cliPorts.length === 0) {
-          logStatus('warning', 'No CLI instances available for tunneling', 'Start one with `pichamber serve`.');
-          clackOutro('No CLI ports available');
-          return;
-        }
-        clackOutro(`${cliPorts.length} CLI ${cliPorts.length === 1 ? 'port' : 'ports'} available`);
-        console.log('');
-
-        if (doctorProfile) {
-          logStatus('info', 'Using saved profile for managed-remote checks', `${doctorProfile.name} (${doctorProfile.provider}/${doctorProfile.mode})`);
-          console.log('');
-        }
-
-        // ── Section 2: Provider ─────────────────────────────────
-        if (doctorError) {
-          clackIntro(boldText('Provider'));
-          logStatus('error', 'Provider diagnostics failed', doctorError);
-          clackOutro('Failed');
-          return;
-        }
-        if (!doctorResult) {
-          clackIntro(boldText('Provider'));
-          logStatus('warning', 'Could not reach a running instance for diagnostics');
-          clackOutro('Unavailable');
-          return;
-        }
-
-        const providerLabel = clackFormatProviderWithIcon(doctorResult.provider || 'unknown');
-        clackIntro(boldText(`Provider: ${providerLabel}`));
-
-        let providerPassCount = 0;
-        for (const check of (doctorResult.providerChecks || [])) {
-          const passed = check.status === 'pass';
-          if (passed) {
-            providerPassCount++;
-            logStatus('success', `${check.label}${check.detail ? ` — ${check.detail}` : ''}`);
-          } else {
-            logStatus('error', check.label, check.detail || undefined);
-          }
-        }
-
-        const depCheck = (doctorResult.providerChecks || []).find(
-          (c) => c.id === 'dependency' || c.id === 'provider_dependency',
-        );
-        if (depCheck && depCheck.status !== 'pass') {
-          clackOutro('1 blocker — resolve before checking modes');
-          return;
-        }
-        clackOutro(`${providerPassCount} ${providerPassCount === 1 ? 'check' : 'checks'} passed`);
-        console.log('');
-
-        // ── Section 3: Modes ────────────────────────────────────
-        const DOCTOR_NOISE_CHECK_IDS = new Set(['startup_readiness']);
-        const modes = doctorResult.modes || [];
-        if (modes.length === 0) {
-          return;
-        }
-
-        clackIntro(boldText('Modes'));
-        let totalBlockers = 0;
-        const troubleshootingHints = [];
-        for (const modeEntry of modes) {
-          const isReady = modeEntry.ready === true || modeEntry.summary?.ready === true;
-          if (isReady) {
-            const passDetail = Array.isArray(modeEntry.checks)
-              ? modeEntry.checks.find((c) => c?.status === 'pass' && !DOCTOR_NOISE_CHECK_IDS.has(c?.id))?.detail
-              : null;
-            logStatus('success', `${modeEntry.mode} — Ready${passDetail ? ` (${passDetail})` : ''}`);
-          } else {
-            const blockers = Array.isArray(modeEntry.blockers)
-              ? modeEntry.blockers
-              : (Array.isArray(modeEntry.checks)
-                ? modeEntry.checks
-                  .filter((c) => c?.status === 'fail' && c?.id !== 'startup_readiness')
-                  .map((c) => c.detail || c.label || c.id)
-                : []);
-            totalBlockers += blockers.length;
-            const blockerCount = blockers.length;
-            const blockerWord = blockerCount === 1 ? 'blocker' : 'blockers';
-            logStatus('error', `${modeEntry.mode} — Not ready${blockerCount > 0 ? ` (${blockerCount} ${blockerWord})` : ''}`);
-            for (const blocker of blockers) {
-              clackLog.message(`  ${blocker}`);
-            }
-
-            const normalizedBlockers = blockers.map((blocker) => String(blocker).toLowerCase());
-            const isManagedRemote = modeEntry.mode === 'managed-remote';
-            const hasTokenIssue = normalizedBlockers.some((line) => line.includes('token')
-              || line.includes('unauthorized')
-              || line.includes('forbidden')
-              || line.includes('authentication')
-              || line.includes('auth'));
-            const hasPortOrOriginIssue = normalizedBlockers.some((line) => line.includes('port')
-              || line.includes('localhost')
-              || line.includes('127.0.0.1')
-              || line.includes('connection refused')
-              || line.includes('dial tcp'));
-
-            if (isManagedRemote && (hasPortOrOriginIssue || hasTokenIssue)) {
-              troubleshootingHints.push({
-                key: 'managed-remote-port',
-                code: '[PORT_MISMATCH]',
-                lines: [
-                  'Cloudflare target must match the active PiChamber CLI port.',
-                  'Example: `http://127.0.0.1:<port>`',
-                  'If CLI picked a different port, update Cloudflare or run `pichamber serve --port <port>`.',
-                ],
-              });
-            }
-
-            if (isManagedRemote && hasTokenIssue) {
-              troubleshootingHints.push({
-                key: 'managed-remote-token',
-                code: '[QR_PREFETCH_TOKEN]',
-                lines: [
-                  'Some QR readers pre-fetch scanned URLs.',
-                  'Pre-fetch can consume one-time bootstrap tokens.',
-                  'If validation fails, generate a fresh token/QR and use it immediately in one browser/device.',
-                ],
-              });
-            }
-          }
-        }
-        clackOutro(totalBlockers > 0 ? `Done (${totalBlockers} ${totalBlockers === 1 ? 'issue' : 'issues'})` : 'All modes ready');
-
-        const dedupedHints = [];
-        const seenHintKeys = new Set();
-        for (const hint of troubleshootingHints) {
-          if (!seenHintKeys.has(hint.key)) {
-            seenHintKeys.add(hint.key);
-            dedupedHints.push(hint);
-          }
-        }
-
-        if (dedupedHints.length > 0) {
-          console.log('');
-          clackIntro(boldText('Suggestion notes'));
-          for (const hint of dedupedHints) {
-            const lines = Array.isArray(hint.lines) ? hint.lines : [];
-            const detail = lines.length > 0 ? lines.map((line) => `  ${line}`).join('\n') : undefined;
-            logStatus('info', hint.code || '[NOTE]', detail);
-          }
-          clackOutro(`${dedupedHints.length} ${dedupedHints.length === 1 ? 'suggestion' : 'suggestions'}`);
-        }
-        return;
-      }
-      case 'start': {
-        const interactiveWizard = canPrompt(options)
-          && !(typeof options.profile === 'string' && options.profile.trim().length > 0)
-          && !(typeof options.mode === 'string' && options.mode.trim().length > 0);
-        let provider = typeof options.provider === 'string' && options.provider.trim().length > 0
-          ? options.provider.trim().toLowerCase()
-          : '';
-        let mode = typeof options.mode === 'string' && options.mode.trim().length > 0
-          ? options.mode.trim().toLowerCase()
-          : '';
-        let resolvedTokenValue = resolveToken(options);
-        let token = typeof resolvedTokenValue === 'string' ? resolvedTokenValue : undefined;
-        let hostname = typeof options.hostname === 'string' ? options.hostname : undefined;
-        let selectedProfile = null;
-
-        if (options.explicitPort) {
-          assertSafeBrowserPort(options.port, { context: 'Tunnel start' });
-        }
-
-        if (typeof options.profile === 'string' && options.profile.trim().length > 0) {
-          const store = ensureTunnelProfilesMigrated();
-          const resolved = resolveProfileByName(store.profiles, options.profile, provider || options.provider);
-          if (!resolved.profile) {
-            throw new Error(resolved.error);
-          }
-          selectedProfile = resolved.profile;
-          provider = provider || selectedProfile.provider;
-          mode = mode || selectedProfile.mode;
-          token = (typeof token === 'string' && token.trim().length > 0) ? token : selectedProfile.token;
-          hostname = typeof options.hostname === 'string' && options.hostname.trim().length > 0 ? options.hostname : selectedProfile.hostname;
-        }
-
-        // Interactive profile selection when no profile/mode specified in TTY.
-        // Stored quick profiles from older versions can no longer start, so
-        // they are hidden here instead of failing after selection.
-        if (!selectedProfile && !mode && canPrompt(options)) {
-          const store = ensureTunnelProfilesMigrated();
-          const startableProfiles = store.profiles.filter((entry) => entry.mode !== 'quick');
-          if (startableProfiles.length > 0) {
-            const profileChoice = await clackSelect({
-              message: 'Start from a saved profile or choose a mode?',
-              options: [
-                { value: '__mode__', label: 'Choose a mode manually' },
-                ...startableProfiles.map((p) => ({
-                  value: p.id,
-                  label: `${p.name} (${p.provider}/${p.mode})`,
-                  hint: p.hostname,
-                })),
-              ],
-            });
-            if (clackIsCancel(profileChoice)) {
-              clackCancel('Tunnel start cancelled.');
-              return;
-            }
-            if (profileChoice !== '__mode__') {
-              selectedProfile = startableProfiles.find((p) => p.id === profileChoice);
-              if (selectedProfile) {
-                provider = provider || selectedProfile.provider;
-                mode = mode || selectedProfile.mode;
-                token = (typeof token === 'string' && token.trim().length > 0) ? token : selectedProfile.token;
-                hostname = typeof options.hostname === 'string' && options.hostname.trim().length > 0 ? options.hostname : selectedProfile.hostname;
-              }
-            }
-          }
-        }
-
-        provider = provider || 'cloudflare';
-
-        // Quick tunnels were removed: fail fast in every mode (interactive,
-        // quiet, json, non-TTY) before prompting for anything else.
-        if (mode === 'quick') {
-          throwQuickTunnelRemoved();
-        }
-
-        // Interactive mode selection when mode not yet resolved in TTY
-        if (!mode && canPrompt(options)) {
-          const providerCaps = DEFAULT_TUNNEL_PROVIDER_CAPABILITIES.find(
-            (cap) => cap.provider === provider
-          );
-          const modes = providerCaps?.modes || [];
-          if (modes.length > 1) {
-            const modeChoice = await clackSelect({
-              message: `Select tunnel mode for ${clackFormatProviderWithIcon(provider)}`,
-              options: modes.map((m) => ({
-                value: m.key,
-                label: `${m.key} — ${m.label}`,
-                hint: formatModeRequirements(m) !== 'none' ? `requires: ${formatModeRequirements(m)}` : undefined,
-              })),
-            });
-            if (clackIsCancel(modeChoice)) {
-              clackCancel('Tunnel start cancelled.');
-              return;
-            }
-            mode = modeChoice;
-          }
-        }
-
-        if (!mode) {
-          throwTunnelModeRequired();
-        }
-        if (mode === 'managed-remote') {
-          if (!(typeof hostname === 'string' && hostname.trim().length > 0)) {
-            if (canPrompt(options)) {
-              const profilesStore = ensureTunnelProfilesMigrated();
-              const lastManagedRemoteProfile = [...profilesStore.profiles]
-                .filter((entry) => entry.provider === provider && entry.mode === 'managed-remote')
-                .sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0))[0];
-              const suggestedHostname = normalizeProfileHostname(lastManagedRemoteProfile?.hostname) || 'app.example.com';
-              const enteredHostname = await clackText({
-                message: 'Enter managed-remote tunnel hostname',
-                placeholder: suggestedHostname,
-                initialValue: suggestedHostname,
-                validate(value) {
-                  if (typeof value !== 'string' || value.trim().length === 0) {
-                    return 'Hostname is required.';
-                  }
-                  return undefined;
-                },
-              });
-              if (clackIsCancel(enteredHostname)) {
-                clackCancel('Tunnel start cancelled.');
-                return;
-              }
-              hostname = enteredHostname.trim();
-            } else {
-              throw new Error('Managed-remote mode requires --hostname <hostname>.');
-            }
-          }
-
-          if (!(typeof token === 'string' && token.trim().length > 0)) {
-            if (canPrompt(options)) {
-              const entered = await clackPassword({
-                message: 'Enter managed-remote tunnel token',
-              });
-              if (clackIsCancel(entered) || !entered || !entered.trim()) {
-                clackCancel('Tunnel start cancelled.');
-                return;
-              }
-              token = entered.trim();
-            } else {
-              throw new Error('Managed-remote mode requires a token (--token, --token-file, or --token-stdin).');
-            }
-          }
-
-          if (!selectedProfile && canPrompt(options)) {
-            const runChoice = await clackSelect({
-              message: 'Run once, or save profile and run?',
-              options: [
-                { value: 'run', label: 'Run once', hint: 'Do not save profile' },
-                { value: 'save-run', label: 'Save profile and run', hint: 'Reuse with --profile later' },
-              ],
-            });
-            if (clackIsCancel(runChoice)) {
-              clackCancel('Tunnel start cancelled.');
-              return;
-            }
-
-            if (runChoice === 'save-run') {
-              const suggestedName = suggestProfileNameFromHostname(hostname);
-              const enteredProfileName = await clackText({
-                message: 'Profile name',
-                placeholder: suggestedName,
-                initialValue: suggestedName,
-                validate(value) {
-                  return normalizeProfileName(value).length > 0 ? undefined : 'Profile name is required.';
-                },
-              });
-              if (clackIsCancel(enteredProfileName)) {
-                clackCancel('Tunnel start cancelled.');
-                return;
-              }
-
-              const desiredName = normalizeProfileName(enteredProfileName);
-              const store = ensureTunnelProfilesMigrated();
-              const existingIndex = store.profiles.findIndex(
-                (entry) => entry.provider === provider && entry.name.toLowerCase() === desiredName.toLowerCase()
-              );
-
-              if (existingIndex >= 0) {
-                const shouldOverwrite = await clackConfirm({
-                  message: `Profile '${desiredName}' already exists. Overwrite and run?`,
-                  initialValue: true,
-                });
-                if (clackIsCancel(shouldOverwrite) || !shouldOverwrite) {
-                  clackCancel('Tunnel start cancelled.');
-                  return;
-                }
-              }
-
-              const now = Date.now();
-              const nextProfiles = [...store.profiles];
-              if (existingIndex >= 0) {
-                const current = nextProfiles[existingIndex];
-                nextProfiles[existingIndex] = {
-                  ...current,
-                  mode: 'managed-remote',
-                  hostname,
-                  token,
-                  updatedAt: now,
-                };
-              } else {
-                nextProfiles.push({
-                  id: crypto.randomUUID(),
-                  name: desiredName,
-                  provider,
-                  mode: 'managed-remote',
-                  hostname,
-                  token,
-                  createdAt: now,
-                  updatedAt: now,
-                });
-              }
-
-              const persisted = { version: TUNNEL_PROFILES_VERSION, profiles: nextProfiles };
-              writeTunnelProfilesToDisk(persisted);
-              writeManagedRemotePairsToDiskFromProfiles(persisted);
-
-              selectedProfile = persisted.profiles.find(
-                (entry) => entry.provider === provider && entry.name.toLowerCase() === desiredName.toLowerCase()
-              ) || null;
-            }
-          }
-
-          if (typeof options.token === 'string' && !options.tokenFile && !options.tokenStdin && canPrompt(options)) {
-            clackBox(
-              'Token passed via --token is visible in your shell history and process list.\n' +
-              'Consider using --token-file or --token-stdin for better security.',
-              'Security Warning',
-            );
-          }
-        }
-
-        if (mode === 'managed-local') {
-          const hasConfigPath = typeof options.configPath === 'string' && options.configPath.trim().length > 0;
-          if (!hasConfigPath && canPrompt(options)) {
-            const lastConfigPath = readLastManagedLocalConfigPath();
-            const defaultConfigPath = getDefaultCloudflaredConfigPath();
-            const suggestedConfigPath = lastConfigPath || defaultConfigPath;
-            const suggestedConfigFound = isReadableRegularFile(suggestedConfigPath);
-            const defaultConfigFound = isReadableRegularFile(defaultConfigPath);
-
-            if (suggestedConfigFound || defaultConfigFound) {
-              const foundPath = suggestedConfigFound ? suggestedConfigPath : defaultConfigPath;
-              const configChoice = await clackSelect({
-                message: 'Managed-local config',
-                options: [
-                  {
-                    value: 'default',
-                    label: 'Use found config',
-                    hint: foundPath,
-                  },
-                  {
-                    value: 'custom',
-                    label: 'Enter config path',
-                  },
-                ],
-              });
-              if (clackIsCancel(configChoice)) {
-                clackCancel('Tunnel start cancelled.');
-                return;
-              }
-              if (configChoice === 'default') {
-                options.configPath = foundPath;
-              }
-            }
-
-            if (!(typeof options.configPath === 'string' && options.configPath.trim().length > 0)) {
-              const enteredPath = await clackText({
-                message: 'Enter managed-local config path',
-                placeholder: suggestedConfigPath,
-                initialValue: suggestedConfigPath,
-                validate(value) {
-                  if (typeof value !== 'string' || value.trim().length === 0) {
-                    return 'Config path is required.';
-                  }
-                  return undefined;
-                },
-              });
-              if (clackIsCancel(enteredPath)) {
-                clackCancel('Tunnel start cancelled.');
-                return;
-              }
-              options.configPath = enteredPath.trim();
-            }
-
-            if (typeof options.configPath === 'string' && options.configPath.trim().length > 0) {
-              writeLastManagedLocalConfigPath(options.configPath);
-            }
-          }
-        }
-
-        const ttlOverrides = await resolveTunnelTtlOverrides(options);
-        if (ttlOverrides === null) {
-          return;
-        }
-        const { connectTtlMs, sessionTtlMs } = ttlOverrides;
-
-        if (options.dryRun) {
-          const dryRunResult = {
-            ok: true,
-            dryRun: true,
-            provider,
-            mode,
-            hostname: hostname || null,
-            hasToken: typeof token === 'string' && token.trim().length > 0,
-            profile: selectedProfile ? selectedProfile.name : null,
-            configPath: options.configPath || null,
-            connectTtlMs: connectTtlMs ?? null,
-            sessionTtlMs: sessionTtlMs ?? null,
-          };
-          if (isJsonMode(options)) {
-            printJson(dryRunResult);
-          } else if (!isQuietMode(options)) {
-            clackIntro('Tunnel Start (dry-run)');
-            logStatus('info', `Would start ${clackFormatProviderWithIcon(provider)}/${mode}`, hostname || '(hostname from config)');
-            clackOutro('dry-run complete (no changes applied)');
-          }
-          return;
-        }
-
-        if (!options.explicitPort && canPrompt(options)) {
-          const runningInstances = await discoverRunningInstances();
-          if (runningInstances.length > 1) {
-            const safeInstances = runningInstances.filter((entry) => !isUnsafeBrowserPort(entry.port));
-            if (safeInstances.length === 0) {
-              throw new TunnelCliError(
-                'All discovered PiChamber instance ports are browser-unsafe. Start or target a safe port (3000, 5173, 8080, or high ephemeral).',
-                EXIT_CODE.USAGE_ERROR,
-              );
-            }
-
-            const attachabilityResults = await Promise.all(
-              safeInstances.map(async (entry) => ({
-                entry,
-                attachability: await inspectTunnelAttachability(entry.port, { requireHealthy: true }),
-              }))
-            );
-            const attachableSafeInstances = attachabilityResults
-              .filter((item) => item.attachability.attachable)
-              .map((item) => item.entry);
-
-            if (attachableSafeInstances.length === 0) {
-              throw new TunnelCliError(
-                'No attachable PiChamber CLI instances found on safe ports. Start one with `pichamber serve --port 3000`.',
-                EXIT_CODE.USAGE_ERROR,
-              );
-            }
-
-            const selectedPort = await clackSelect({
-              message: 'Select PiChamber instance port',
-              options: attachableSafeInstances.map((entry) => ({
-                value: entry.port,
-                label: `port ${entry.port}`,
-              })),
-            });
-            if (clackIsCancel(selectedPort)) {
-              clackCancel('Tunnel start cancelled.');
-              return;
-            }
-            options.port = Number(selectedPort);
-            options.explicitPort = true;
-          }
-        }
-
-        if (interactiveWizard) {
-          logStatus('info', 'Review tunnel', [
-            `Provider: ${provider}`,
-            `Mode: ${mode}`,
-            `Target: ${options.explicitPort ? `port ${options.port}` : 'running or auto-started server'}`,
-            `Hostname: ${hostname || 'n/a (managed-local uses its config file)'}`,
-            `Profile: ${selectedProfile?.name || 'none'}`,
-          ].join('\n'));
-          const approved = await clackConfirm({
-            message: 'Start this tunnel?',
-            initialValue: true,
-          });
-          if (clackIsCancel(approved) || approved !== true) {
-            clackCancel('Tunnel start cancelled.');
-            return;
-          }
-        }
-
-        const instance = await resolveTargetInstance({ options, serveCommand, allowAutoStart: true, rejectDesktopRuntime: true });
-        if (instance?.autoStarted && shouldRenderHumanOutput(options)) {
-          logStatus(
-            'info',
-            `Using auto-started instance on port ${instance.port}`,
-            `logs: pichamber logs -p ${instance.port}`,
-          );
-        }
-
-        if (instance?.autoStarted) {
-          setCancelCleanup(async () => {
-            try {
-              await stopCommand({ explicitPort: true, port: instance.port });
-            } catch {
-            }
-          });
-        }
-
-        if (instance?.autoStarted) {
-          const healthProgress = await createProgress(options, { max: 60 });
-          healthProgress?.start(`Waiting for PiChamber on port ${instance.port} to become healthy (up to 60s)...`);
-          let progressedSeconds = 0;
-          const healthy = await waitForServerHealth(instance.port, {
-            timeoutMs: 60000,
-            intervalMs: 250,
-            onTick({ elapsedMs, complete }) {
-              if (!healthProgress) return;
-              const elapsedSeconds = Math.min(60, Math.floor(elapsedMs / 1000));
-              const delta = elapsedSeconds - progressedSeconds;
-              if (delta > 0) {
-                healthProgress.advance(delta);
-                progressedSeconds = elapsedSeconds;
-                healthProgress.message(`Waiting for PiChamber health (${progressedSeconds}s / 60s)...`);
-              }
-              if (complete && progressedSeconds < 60) {
-                const remaining = 60 - progressedSeconds;
-                if (remaining > 0) {
-                  healthProgress.advance(remaining);
-                  progressedSeconds = 60;
-                }
-              }
-            },
-          });
-          if (!healthy) {
-            healthProgress?.stop('PiChamber is still starting');
-            throw new Error(
-              `PiChamber on port ${instance.port} is still starting after 60s. Startup time can vary by machine performance. ` +
-              `Wait another minute, then check health with \`curl -fsS ${buildLocalUrl(instance.port, '/health')}\`. ` +
-              `If health is OK, retry tunnel start with \`pichamber tunnel start --port ${instance.port}\`. ` +
-              `For diagnostics run \`pichamber logs -p ${instance.port}\`.`
-            );
-          }
-          healthProgress?.stop(`Instance ${instance.port} is healthy`);
-        }
-
-        if (selectedProfile && mode === 'managed-remote') {
-          const tokenSyncPayload = {
-            presetId: selectedProfile.id,
-            presetName: selectedProfile.name,
-            managedRemoteTunnelHostname: hostname,
-            managedRemoteTunnelToken: token,
-          };
-          const { response: presetResponse, body: presetBody } = await requestJson(instance.port, '/api/pichamber/tunnel/managed-remote-token', {
-            method: 'PUT',
-            body: JSON.stringify(tokenSyncPayload),
-          });
-          if (!presetResponse.ok || !presetBody?.ok) {
-            throw new Error(presetBody?.error || `Failed to sync tunnel profile token (${presetResponse.status})`);
-          }
-        }
-
-        const payload = {
-          provider,
-          mode,
-          ...(typeof connectTtlMs === 'number' ? { connectTtlMs } : {}),
-          ...(typeof sessionTtlMs === 'number' ? { sessionTtlMs } : {}),
-          ...(options.configPath === null ? { configPath: null } : {}),
-          ...(typeof options.configPath === 'string' ? { configPath: options.configPath } : {}),
-          ...(typeof token === 'string' ? { token } : {}),
-          ...(typeof hostname === 'string' ? { hostname } : {}),
-          ...(selectedProfile ? {
-            managedRemoteTunnelPresetId: selectedProfile.id,
-            managedRemoteTunnelPresetName: selectedProfile.name,
-          } : {}),
-        };
-
-        const spin = createSpinner(options);
-        spin?.start(`Starting ${clackFormatProviderWithIcon(provider)}/${mode} tunnel...`);
-
-        let response;
-        let body;
-        try {
-          ({ response, body } = await requestJson(instance.port, '/api/pichamber/tunnel/start', {
-            method: 'POST',
-            body: JSON.stringify(payload),
-            timeoutMs: 60000,
-          }));
-        } catch (error) {
-          if (error instanceof Error && /\/api\/pichamber\/tunnel\/start/.test(error.message) && /timed out/.test(error.message)) {
-            spin?.error('Tunnel start timed out');
-            throw new Error(
-              `Tunnel start timed out after 60s. cloudflared may still be starting; check with \`pichamber tunnel status --port ${instance.port}\`. Run \`pichamber logs -p ${instance.port}\` for details.`
-            );
-          }
-          spin?.error('Tunnel start failed');
-          const message = error instanceof Error ? error.message : String(error);
-          throw new Error(`${message} Run \`pichamber logs -p ${instance.port}\` for details.`);
-        }
-
-        if (!response.ok || !body?.ok) {
-          spin?.error('Tunnel start failed');
-          const baseError = body?.error || `Tunnel start failed (${response.status})`;
-          const isCloudflareTimeout = /context deadline exceeded|Client\.Timeout exceeded while awaiting headers|failed to request Tunnel/i.test(baseError);
-          const userError = isCloudflareTimeout
-            ? `Cloudflare tunnel request timed out. ${baseError}`
-            : baseError;
-          throw new Error(`${userError} Run \`pichamber logs -p ${instance.port}\` for details.`);
-        }
-
-        // Avoid duplicate "Tunnel started" lines: spinner completion is implied by
-        // the subsequent structured success section.
-        spin?.clear();
-
-        const replayCommand = buildTunnelStartReplayCommand({
-          port: instance.port,
-          provider,
-          mode,
-          profileName: selectedProfile?.name,
-          configPath: options.configPath,
-          hostname,
-          connectTtlMs,
-          sessionTtlMs,
-          qr: options.qr === true,
-          noQr: options.noQr === true,
-          includeTokenPlaceholder: !selectedProfile && mode === 'managed-remote' && typeof token === 'string' && token.trim().length > 0,
-          tokenViaStdin: options.tokenStdin === true,
-          tokenFileProvided: typeof options.tokenFile === 'string' && options.tokenFile.trim().length > 0,
-        });
-
-        if (isJsonMode(options)) {
-          printJson({ port: instance.port, replayCommand, ...body });
-        } else if (isQuietMode(options)) {
-          const quietUrl = body.connectUrl || body.url || 'n/a';
-          process.stdout.write(`port ${instance.port} ${quietUrl}\n`);
-        } else {
-          console.log('');
-          clackIntro(boldText('Tunnel Started'));
-          logStatus('success', `port ${instance.port} ${clackFormatProviderWithIcon(body.provider)}/${body.mode}`);
-          logStatus('success', body.connectUrl || body.url || 'n/a');
-          if (body.replacedTunnel) {
-            const revokedBootstrapCount = Number.isFinite(body.revokedBootstrapCount) ? body.revokedBootstrapCount : 0;
-            const invalidatedSessionCount = Number.isFinite(body.invalidatedSessionCount) ? body.invalidatedSessionCount : 0;
-            const previousMode = typeof body?.replaced?.mode === 'string' ? body.replaced.mode : 'unknown';
-            logStatus(
-              'warning',
-              `replaced previous ${previousMode} tunnel`,
-              `revoked ${revokedBootstrapCount}, invalidated ${invalidatedSessionCount}`,
-            );
-          }
-          clackOutro('');
-
-          const optionalTips = [
-            { line: 'Check status', detail: 'pichamber tunnel status' },
-            { line: 'Stop tunnel', detail: 'pichamber tunnel stop' },
-            { line: 'If needed, repeat with same settings', detail: replayCommand },
-          ];
-
-          if (!selectedProfile && mode === 'managed-remote' && typeof hostname === 'string' && hostname.trim().length > 0) {
-            const profileSaveCommand = buildTunnelProfileAddCommand({ provider, hostname });
-            optionalTips.push({ line: 'Optional: save reusable profile (stores hostname + token locally)', detail: profileSaveCommand });
-            optionalTips.push({ line: 'Start from saved profile', detail: 'pichamber tunnel start --profile <name>' });
-          }
-
-          console.log('');
-          clackIntro('Optional Tips');
-          for (const tip of optionalTips) {
-            logStatus('info', tip.line, tip.detail);
-          }
-          clackOutro('');
-        }
-
-        setCancelCleanup(null);
-
-        if (shouldDisplayTunnelQr(options)) {
-          const url = body.connectUrl || body.url;
-          if (typeof url === 'string' && url.length > 0) {
-            await displayTunnelQrCode(url);
-          }
-        }
-        return;
-      }
-      case 'stop': {
-        let entries;
-        if (options.all) {
-          entries = await resolveTargetInstance({ options, serveCommand, allowAutoStart: false, requireAll: true });
-          if (entries.length > 1 && !options.force && canPrompt(options)) {
-            const shouldStop = await clackConfirm({
-              message: `Stop tunnels on all ${entries.length} instances?`,
-            });
-            if (clackIsCancel(shouldStop) || !shouldStop) {
-              clackCancel('Tunnel stop cancelled.');
-              return;
-            }
-          }
-        } else {
-          entries = [await resolveTargetInstance({ options, serveCommand, allowAutoStart: false })];
-        }
-
-        const results = [];
-        for (const entry of entries) {
-          const tunnelStopSpin = shouldRenderHumanOutput(options) ? createSpinner(options) : null;
-          tunnelStopSpin?.start(`Stopping tunnel on port ${entry.port}...`);
-          try {
-            const { response, body } = await requestJson(entry.port, '/api/pichamber/tunnel/stop', {
-              method: 'POST',
-            });
-            if (!response.ok) {
-              tunnelStopSpin?.error(`Failed to stop tunnel on port ${entry.port}`);
-              results.push({ port: entry.port, error: body?.error || `stop ${response.status}` });
-              continue;
-            }
-            tunnelStopSpin?.stop(`Stopped tunnel on port ${entry.port}`);
-            results.push({ port: entry.port, result: body });
-          } catch (error) {
-            tunnelStopSpin?.error(`Failed to stop tunnel on port ${entry.port}`);
-            results.push({ port: entry.port, error: error instanceof Error ? error.message : String(error) });
-          }
-        }
-
-        if (isJsonMode(options)) {
-          printJson({ instances: results });
-          return;
-        }
-
-        if (isQuietMode(options)) {
-          for (const result of results) {
-            if (result.error) {
-              process.stderr.write(`port ${result.port} failed: ${result.error}\n`);
-              continue;
-            }
-            process.stdout.write(`port ${result.port} stopped\n`);
-          }
-          return;
-        }
-
-        clackIntro('Tunnel Stop');
-        for (const result of results) {
-          if (result.error) {
-            logStatus('error', `port ${result.port} failed`, result.error);
-            continue;
-          }
-          logStatus('success', `port ${result.port} stopped`, `revoked ${result.result?.revokedBootstrapCount || 0}, invalidated ${result.result?.invalidatedSessionCount || 0}`);
-        }
-        clackOutro(`${results.length} instance(s)`);
-        return;
-      }
-      case 'completion': {
-        const shell = action || 'bash';
-        const completionScript = generateCompletionScript(shell);
-        if (!completionScript) {
-          throw new TunnelCliError(
-            `Unsupported shell '${shell}'. Supported: bash, zsh, fish.`,
-            EXIT_CODE.USAGE_ERROR
-          );
-        }
-        process.stdout.write(completionScript);
-        return;
-      }
-      default: {
-        const knownTunnelSubcommands = ['help', 'providers', 'ready', 'doctor', 'status', 'start', 'stop', 'profile', 'completion'];
-        const suggestion = findClosestMatch(subcommand, knownTunnelSubcommands);
-        const hint = suggestion ? ` Did you mean '${suggestion}'?` : '';
-        throw new TunnelCliError(
-          `Unknown tunnel subcommand '${subcommand}'.${hint} Use 'pichamber tunnel help'.`,
-          EXIT_CODE.USAGE_ERROR
-        );
-      }
+  const { port, autoStarted } = await resolveStartInstance(target, serveCommand);
+  if (autoStarted) {
+    if (shouldRenderHumanOutput(options)) {
+      logStatus('info', `Using auto-started instance on port ${port}`, `logs: pichamber logs -p ${port}`);
     }
+    setCancelCleanup(() => stopCommand({ explicitPort: true, port }));
+    await waitForStartedInstance(port, options);
+  }
+
+  const body = await requestTunnelStart(port, {
+    provider,
+    mode,
+    connectTtlMs,
+    sessionTtlMs,
+    ...(configPath ? { configPath } : {}),
+    ...(token ? { token } : {}),
+    ...(hostname ? { hostname } : {}),
+  }, options);
+
+  const replayCommand = buildTunnelStartReplayCommand({
+    port,
+    provider,
+    mode,
+    profileName: profile?.name,
+    configPath,
+    hostname,
+    connectTtlMs,
+    sessionTtlMs,
+    qr: options.qr === true,
+    noQr: options.noQr === true,
+    includeTokenPlaceholder: !profile && mode === 'managed-remote',
+    tokenViaStdin: options.tokenStdin === true,
+    tokenFileProvided: Boolean(trimmed(options.tokenFile)),
+  });
+  if (isJsonMode(options)) {
+    printJson({ port, replayCommand, ...body });
+  } else if (isQuietMode(options)) {
+    process.stdout.write(`port ${port} ${body.connectUrl || body.url || 'n/a'}\n`);
+  } else {
+    printStartedTunnel(port, body, { plan, replayCommand, boldText });
+  }
+  setCancelCleanup(null);
+
+  const url = body.connectUrl || body.url;
+  if (url && shouldDisplayTunnelQr(options)) await displayTunnelQrCode(url);
 }
 
-export {
-  createTunnelCommand,
-  isValidTunnelDoctorResponse,
-  shouldDisplayTunnelQr,
-};
+function completionCommand(shell = 'bash') {
+  const completionScript = generateCompletionScript(shell);
+  if (!completionScript) {
+    throw new TunnelCliError(`Unsupported shell '${shell}'. Supported: bash, zsh, fish.`, EXIT_CODE.USAGE_ERROR);
+  }
+  process.stdout.write(completionScript);
+}
+
+export function createTunnelCommand(deps) {
+  const subcommands = {
+    help: () => showTunnelHelp(),
+    providers: providersCommand,
+    ready: readyCommand,
+    doctor: (options) => doctorCommand(options, deps),
+    status: statusCommand,
+    start: (options) => startTunnelCommand(options, deps),
+    stop: stopTunnelCommand,
+    profile: (options, action) => handleTunnelProfileSubcommand(options, action, deps),
+    completion: (_options, action) => completionCommand(action || undefined),
+  };
+  return async (options, subcommand, action) => {
+    if (!Object.hasOwn(subcommands, subcommand)) throw unknownSubcommand('tunnel', subcommand, Object.keys(subcommands));
+    try {
+      await subcommands[subcommand](options, action);
+    } catch (error) {
+      if (!(error instanceof PromptCancelled)) throw error;
+      clackCancel(error.message);
+    }
+  };
+}

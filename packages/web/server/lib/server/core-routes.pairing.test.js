@@ -31,8 +31,6 @@ const send = (method, path, headers, overrides = {}) => {
     },
     remoteClientAuthRuntime: { listClients: async () => [] },
     clientPairingRuntime: { createPairingSession: async () => ({ pairing: { id: 'p1', secret: 's', expiresAt: null } }) },
-    readSettingsFromDiskMigrated: async () => ({}),
-    normalizeTunnelSessionTtlMs: () => 1000,
     getPairingTransports: () => ({ local: 'http://127.0.0.1:3000', lan: LAN, relayAvailable: false }),
     getDirectCandidateUrls: () => [LAN],
     getServerId: async () => 'server-1',

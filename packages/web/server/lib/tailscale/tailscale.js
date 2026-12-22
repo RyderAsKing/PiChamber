@@ -191,7 +191,7 @@ const collectServeTargets = (entry) => {
  * something else. A mapping is OURS only when every handler target points at
  * our own `http://127.0.0.1:<boundPort>` (trailing slashes ignored).
  */
-export const classifyServeMapping = ({ mapping, httpsPort, boundPort }) => {
+export const classifyServeMapping = ({ mapping, boundPort }) => {
   if (!mapping) return { kind: 'absent' };
   const expected = `http://127.0.0.1:${boundPort}`;
   const normalize = (value) => String(value ?? '').trim().replace(/\/+$/, '');

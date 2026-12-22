@@ -8,8 +8,11 @@ import {
   checkoutBranch,
   checkoutCommit,
   cherryPick,
+  continueMerge,
+  continueRebase,
   createWorktree,
   getBranches,
+  getConflictDetails,
   getDiff,
   getFileDiff,
   getRangeDiff,
@@ -19,7 +22,9 @@ import {
   getWorktrees,
   initRepository,
   isGitRepository,
+  merge,
   populateWorktreeWithLockRecovery,
+  rebase,
   removeWorktree,
   resetToCommit,
   resolveBaseRefForLog,
@@ -279,15 +284,22 @@ describe('worktrees', () => {
 
   it.skipIf(process.platform === 'win32').each([
     ['runs, with Git\'s own arguments', 0o755, 0, true],
+    ['runs from a folder the repository names', 0o755, 0, true, '.husky'],
     ['is not run when it is not executable', 0o644, 0, false],
     ['may fail without failing the worktree', 0o755, 1, true],
-  ])('post-checkout hook %s', async (_what, mode, exit, runs) => {
+  ])('post-checkout hook %s', async (_what, mode, exit, runs, hooks = '.git/hooks') => {
     const log = path.join(dataDir, 'hook.log');
-    const hook = path.join(repo.dir, '.git', 'hooks', 'post-checkout');
-    fs.writeFileSync(hook, `#!/bin/sh\nprintf '%s|%s|%s|%s' "$1" "$2" "$3" "$(pwd -P)" > ${JSON.stringify(log)}\nexit ${exit}\n`, { mode });
+    const code = `#!/bin/sh\nprintf '%s|%s|%s|%s' "$1" "$2" "$3" "$(pwd -P)" > ${JSON.stringify(log)}\nexit ${exit}\n`;
+    fs.mkdirSync(path.join(repo.dir, hooks), { recursive: true });
+    fs.writeFileSync(path.join(repo.dir, hooks, 'post-checkout'), code, { mode });
+    if (hooks !== '.git/hooks') {
+      repo.git('config', 'core.hooksPath', hooks);
+      repo.git('add', '-A');
+      repo.git('commit', '-m', 'hooks');
+    }
     const created = await create('hook');
     await settled(created);
-    expect(fs.existsSync(log) && fs.readFileSync(log, 'utf8')).toBe(runs && ['0'.repeat(40), repo.first, '1', created.path].join('|'));
+    expect(fs.existsSync(log) && fs.readFileSync(log, 'utf8')).toBe(runs && ['0'.repeat(40), repo.git('rev-parse', 'HEAD'), '1', created.path].join('|'));
   });
 
   it('are populated despite a lock an earlier Git left behind', async () => {
@@ -310,7 +322,7 @@ describe('worktrees', () => {
   it('are removed only when Git owns them and nothing would be lost', async () => {
     const stranger = folder();
     fs.writeFileSync(path.join(stranger, 'canary.txt'), 'x');
-    expect(await removeWorktree(repo.dir, { directory: stranger, deleteLocalBranch: false })).toBe(true);
+    await expect(removeWorktree(repo.dir, { directory: stranger })).rejects.toThrow('Git worktree was not found');
     expect(fs.existsSync(path.join(stranger, 'canary.txt'))).toBe(true);
 
     const linked = path.join(folder(), 'linked');
@@ -365,6 +377,27 @@ describe('commits', () => {
     expect(await resetToCommit(repo.dir, repo.first, mode)).toEqual({ success: true });
     expect([head(repo), repo.read('README.md')]).toEqual([repo.first, content]);
     expect(execFileSync('git', ['status', '--porcelain'], { cwd: repo.dir, encoding: 'utf8' }).trimEnd()).toBe(status);
+  });
+
+  it.each([
+    ['merge', (dir) => merge(dir, { branch: 'feature' }), continueMerge],
+    ['rebase', (dir) => rebase(dir, { onto: 'feature' }), continueRebase],
+  ])('stops a %s on a conflict and continues it once it is resolved', async (operation, start, resume) => {
+    const repo = repository({ 'file.txt': lines('a') });
+    repo.git('branch', 'feature');
+    repo.commit({ 'file.txt': lines('ours') });
+    repo.git('checkout', 'feature');
+    const theirs = repo.commit({ 'file.txt': lines('theirs') });
+    repo.git('checkout', 'main');
+    const stopped = { success: false, conflict: true, conflictFiles: ['file.txt'] };
+    expect(await start(repo.dir)).toEqual(stopped);
+    expect(await getConflictDetails(repo.dir)).toMatchObject({ operation, unmergedFiles: ['file.txt'], headInfo: expect.stringContaining(`${operation.toUpperCase()}_HEAD: `) });
+    expect(await resume(repo.dir)).toEqual(stopped);
+    repo.write({ 'file.txt': lines('both') });
+    repo.git('add', '-A');
+    expect(await resume(repo.dir)).toEqual({ success: true, conflict: false });
+    expect(await getStatus(repo.dir)).toMatchObject({ isClean: true, current: 'main', mergeInProgress: null, rebaseInProgress: null });
+    expect(repo.git('merge-base', 'HEAD', theirs)).toBe(theirs);
   });
 
   it('hard resets over uncommitted changes only when forced', async () => {

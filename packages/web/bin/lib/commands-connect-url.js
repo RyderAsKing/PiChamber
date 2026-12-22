@@ -180,7 +180,6 @@ function createCliPairingRuntime() {
   const dataDir = getPiChamberDataDir();
   const remoteClientAuthRuntime = createRemoteClientAuthRuntime({
     fsPromises: fs.promises,
-    path,
     crypto,
     storePath: path.join(dataDir, REMOTE_CLIENTS_FILE_NAME),
   });

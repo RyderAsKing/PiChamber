@@ -1,9 +1,10 @@
 import { createHash } from 'node:crypto';
 import { realpathSync } from 'node:fs';
 import { lstat, mkdir, readlink, rm, stat, symlink } from 'node:fs/promises';
-import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { dirname, isAbsolute, join, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+import { isPathInside } from '../../path-inside.js';
 import { getPiSessionDirectory } from '../session-daemon/session-jsonl.js';
 import { scopedLeaseDir } from '../session-daemon/session-lease.js';
 import { normalizeNetwork, SandboxLaunchError } from './launcher.js';
@@ -27,12 +28,7 @@ const exists = async (path) => {
   }
 };
 
-const isWithin = (parent, child) => {
-  const rel = relative(parent, child);
-  return rel === '' || (!rel.startsWith('..') && !isAbsolute(rel));
-};
-
-const overlaps = (a, b) => isWithin(a, b) || isWithin(b, a);
+const overlaps = (a, b) => isPathInside(a, b) || isPathInside(b, a);
 
 const sandboxProjectKey = (projectRoot) => createHash('sha256')
   .update(resolve(projectRoot))
@@ -62,7 +58,7 @@ const resolveDaemonReadRoots = ({
   const webRoot = realpathOr(WEB_PACKAGE_ROOT);
   roots.push(webRoot);
   const sdk = realpathOr(resolveSdk());
-  if (!isWithin(webRoot, sdk)) {
+  if (!isPathInside(webRoot, sdk)) {
     // Hoisted or isolated installs keep dependencies in an outer
     // node_modules; grant the outermost one that holds the SDK.
     const marker = `${sep}node_modules${sep}`;
@@ -134,8 +130,8 @@ export const prepareProjectSandbox = async ({
   // one, except as a PiChamber worktree.
   const worktreeBases = spellings(join(dataDir, 'worktree'));
   for (const root of spellings(projectRoot)) {
-    const inWorktrees = worktreeBases.some((base) => isWithin(base, root) && root !== base);
-    if (protectedDirs.some((dir) => isWithin(root, dir) || (isWithin(dir, root) && !inWorktrees))) {
+    const inWorktrees = worktreeBases.some((base) => isPathInside(base, root) && root !== base);
+    if (protectedDirs.some((dir) => isPathInside(root, dir) || (isPathInside(dir, root) && !inWorktrees))) {
       throw new SandboxLaunchError('SANDBOX_GRANT_REFUSED');
     }
   }

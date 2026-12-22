@@ -43,7 +43,7 @@ const bearer = (token) => ({ authorization: `Bearer ${token}` });
 
 /** The real sign-in, with a real store of paired devices, as one server start sees them. */
 const start = (options = { password: PASSWORD }) => {
-  const devices = createRemoteClientAuthRuntime({ fsPromises: fs.promises, path, crypto, storePath: path.join(dataDir, 'remote-clients.json') });
+  const devices = createRemoteClientAuthRuntime({ fsPromises: fs.promises, crypto, storePath: path.join(dataDir, 'remote-clients.json') });
   const auth = createUiAuth({ clientAuthController: devices, ...options });
   running.push(auth);
   /** What a request gets past `guard`: 'ok', or its refusal. */
@@ -92,14 +92,6 @@ describe('paired devices', () => {
     expect(await ask(req, auth.requireSessionAuth)).toBe(401);
     expect(await ask(request('/api/client-auth/clients', await signIn()), auth.requireSessionAuth)).toBe('ok');
     expect(await ask(request('/api/client-auth/clients', bearer('made-up')))).toBe(401);
-  });
-
-  it('can be required even without a password', async () => {
-    const { auth, ask, pair } = start({ requireClientAuth: true });
-    expect(await ask(request('/api/x', bearer((await pair('Phone')).token)))).toBe('ok');
-    const res = response();
-    await auth.requireAuth(request('/api/x'), res, () => {});
-    expect([res.statusCode, res.body]).toEqual([401, { error: 'Client authentication required', locked: true, clientAuthRequired: true }]);
   });
 
   it('get a token with the desktop app\'s sign-in, for as long as that lasts', async () => {

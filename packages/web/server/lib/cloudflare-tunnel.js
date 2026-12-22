@@ -2,7 +2,6 @@ import { spawn, spawnSync } from 'child_process';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
-import { fileURLToPath } from 'url';
 import { createRequire } from 'node:module';
 import {
   createExecutableSearchEnv,
@@ -11,8 +10,6 @@ import {
 
 const MANAGED_TUNNEL_STARTUP_TIMEOUT_MS = 20000;
 const MANAGED_TUNNEL_LIVENESS_FALLBACK_MS = 6000;
-const TUNNEL_MODE_MANAGED_REMOTE = 'managed-remote';
-const TUNNEL_MODE_MANAGED_LOCAL = 'managed-local';
 
 export async function checkCloudflaredAvailable() {
   const target = resolveExecutableLaunchTarget('cloudflared');
@@ -33,44 +30,6 @@ export async function checkCloudflaredAvailable() {
   }
   return { available: false, path: null, version: null };
 }
-
-function printCloudflareTunnelInstallHelp() {
-  const platform = process.platform;
-  let installCmd = '';
-
-  if (platform === 'darwin') {
-    installCmd = 'brew install cloudflared';
-  } else if (platform === 'win32') {
-    installCmd = 'winget install --id Cloudflare.cloudflared';
-  } else {
-    installCmd = 'Download from https://github.com/cloudflare/cloudflared/releases';
-  }
-
-  console.log(`
-╔══════════════════════════════════════════════════════════════════╗
-║  Cloudflare tunnel requires 'cloudflared' to be installed        ║
-╚══════════════════════════════════════════════════════════════════╝
-
-Install instructions for your platform:
-
-  macOS:    brew install cloudflared
-  Windows:  winget install --id Cloudflare.cloudflared
-  Linux:    Download from https://github.com/cloudflare/cloudflared/releases
-
-Or visit: https://developers.cloudflare.com/cloudflare-one/networks/connectors/cloudflared/downloads/
-`);
-}
-
-const spawnCloudflared = (args, envOverrides = {}, resolvedBinaryPath = 'cloudflared') => spawn(resolvedBinaryPath, args, {
-  stdio: ['ignore', 'pipe', 'pipe'],
-  windowsHide: true,
-  env: {
-    ...createExecutableSearchEnv(),
-    CF_TELEMETRY_DISABLE: '1',
-    ...envOverrides,
-  },
-  killSignal: 'SIGINT',
-});
 
 const normalizeHostname = (value) => {
   if (typeof value !== 'string') {
@@ -111,20 +70,6 @@ const FATAL_LOG_PATTERNS = [
   /provided tunnel credentials are invalid/i,
 ];
 
-function isCloudflaredReadyLogLine(line) {
-  if (!line) {
-    return false;
-  }
-  return READY_LOG_PATTERNS.some((pattern) => pattern.test(line));
-}
-
-function isCloudflaredFatalLogLine(line) {
-  if (!line) {
-    return false;
-  }
-  return FATAL_LOG_PATTERNS.some((pattern) => pattern.test(line));
-}
-
 function assertReadableFile(filePath, contextLabel) {
   let stats;
   try {
@@ -156,19 +101,13 @@ function assertReadableFile(filePath, contextLabel) {
   }
 }
 
-function extractHostnameFromCloudflaredConfigDetailed(configPath) {
-  if (typeof configPath !== 'string' || configPath.trim().length === 0) {
-    return { hostname: null, parseError: null };
-  }
-
+/** The first ingress hostname in a cloudflared config, or null. Throws when the file cannot be used. */
+function readConfigHostname(configPath) {
   let raw;
   try {
     raw = fs.readFileSync(configPath, 'utf8');
   } catch {
-    return {
-      hostname: null,
-      parseError: new Error('Could not read the managed local tunnel config file. Check that the file exists and is accessible.'),
-    };
+    throw new Error('Could not read the managed local tunnel config file. Check that the file exists and is accessible.');
   }
 
   let parsed;
@@ -176,21 +115,11 @@ function extractHostnameFromCloudflaredConfigDetailed(configPath) {
     // Loaded when a tunnel config is read, not at server startup.
     parsed = createRequire(import.meta.url)('yaml').parse(raw);
   } catch {
-    return {
-      hostname: null,
-      parseError: new Error('Managed local tunnel config is invalid. Use a valid cloudflared YAML/JSON config file.'),
-    };
+    throw new Error('Managed local tunnel config is invalid. Use a valid cloudflared YAML/JSON config file.');
   }
 
   const ingress = Array.isArray(parsed?.ingress) ? parsed.ingress : [];
-  for (const rule of ingress) {
-    const hostname = normalizeHostname(rule?.hostname);
-    if (hostname) {
-      return { hostname, parseError: null };
-    }
-  }
-
-  return { hostname: null, parseError: null };
+  return ingress.map((rule) => normalizeHostname(rule?.hostname)).find(Boolean) ?? null;
 }
 
 const getDefaultCloudflaredConfigPath = () => path.join(os.homedir(), '.cloudflared', 'config.yml');
@@ -207,8 +136,8 @@ async function waitForManagedTunnelReady(child, { modeLabel }) {
       settled = true;
       clearTimeout(fallbackTimer);
       clearTimeout(hardTimeout);
-      child.stdout?.off('data', onStdout);
-      child.stderr?.off('data', onStderr);
+      child.stdout.off('data', inspectChunk);
+      child.stderr.off('data', inspectChunk);
       child.off('exit', onExit);
       handler(value);
     };
@@ -220,32 +149,25 @@ async function waitForManagedTunnelReady(child, { modeLabel }) {
       }
       const lines = text.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
       for (const line of lines) {
-        if (isCloudflaredReadyLogLine(line)) {
+        if (READY_LOG_PATTERNS.some((pattern) => pattern.test(line))) {
           finish(resolve, null);
           return;
         }
-        if (isCloudflaredFatalLogLine(line)) {
+        if (FATAL_LOG_PATTERNS.some((pattern) => pattern.test(line))) {
           finish(reject, new Error(`Cloudflared failed to start ${modeLabel}: ${line}`));
           return;
         }
       }
     };
 
-    const onStdout = (chunk) => {
-      inspectChunk(chunk);
-    };
-
-    const onStderr = (chunk) => {
-      inspectChunk(chunk);
-    };
-
     const onExit = (code) => {
       finish(reject, new Error(`Cloudflared exited while starting ${modeLabel} (code ${code ?? 'unknown'})`));
     };
 
-    child.stdout?.on('data', onStdout);
-    child.stderr?.on('data', onStderr);
+    child.stdout.on('data', inspectChunk);
+    child.stderr.on('data', inspectChunk);
     child.once('exit', onExit);
+    child.once('error', (error) => finish(reject, new Error(`Cloudflared could not start: ${error.message}`)));
 
     const fallbackTimer = setTimeout(() => {
       if (sawOutput) {
@@ -259,159 +181,61 @@ async function waitForManagedTunnelReady(child, { modeLabel }) {
   });
 }
 
-export async function startCloudflareManagedRemoteTunnel({ token, hostname, tokenFilePath }) {
-  const cfCheck = await checkCloudflaredAvailable();
-
-  if (!cfCheck.available) {
-    printCloudflareTunnelInstallHelp();
-    throw new Error('cloudflared is not installed');
-  }
-
-  const normalizedToken = typeof token === 'string' ? token.trim() : '';
-  const normalizedHost = typeof hostname === 'string' ? hostname.trim().toLowerCase() : '';
-
-  if (!normalizedToken) {
-    throw new Error('Managed remote tunnel token is required');
-  }
-  if (!normalizedHost) {
-    throw new Error('Managed remote tunnel hostname is required');
-  }
-
-  let effectiveTokenFilePath = typeof tokenFilePath === 'string' ? tokenFilePath : null;
-  let tempTokenFile = null;
-
-  if (!effectiveTokenFilePath) {
-    const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pichamber-cf-token-'));
-    effectiveTokenFilePath = path.join(tempDir, 'token');
-    fs.writeFileSync(effectiveTokenFilePath, normalizedToken, { encoding: 'utf8', mode: 0o600 });
-    tempTokenFile = { dir: tempDir, path: effectiveTokenFilePath };
-  }
-
-  const child = spawnCloudflared(['tunnel', 'run', '--token-file', effectiveTokenFilePath], {}, cfCheck.path);
-  const publicUrl = `https://${normalizedHost}`;
-
-  child.stdout.on('data', () => {
-    // Keep stream drained, but avoid logging potentially sensitive output.
+/** Run cloudflared until its tunnel is up. `onEnd` runs once it is gone or could not start. */
+const runCloudflared = async ({ binaryPath, args, publicUrl, modeLabel, onEnd = () => {} }) => {
+  const child = spawn(binaryPath, args, {
+    stdio: ['ignore', 'pipe', 'pipe'],
+    windowsHide: true,
+    env: { ...createExecutableSearchEnv(), CF_TELEMETRY_DISABLE: '1' },
   });
-
-  child.stderr.on('data', (chunk) => {
-    const text = chunk.toString('utf8');
-    process.stderr.write(text);
-  });
-
-  const cleanupTempTokenFile = () => {
-    if (tempTokenFile) {
-      try {
-        if (fs.existsSync(tempTokenFile.dir)) {
-          fs.rmSync(tempTokenFile.dir, { recursive: true, force: true });
-        }
-      } catch {
-        // Ignore cleanup errors
-      }
-    }
-  };
-
+  // Drained without logging: it can hold sensitive output.
+  child.stdout.on('data', () => {});
+  child.stderr.on('data', (chunk) => process.stderr.write(chunk));
   child.on('error', (error) => {
     console.error(`Cloudflared error: ${error.message}`);
-    cleanupTempTokenFile();
+    onEnd();
   });
-
-  child.on('exit', () => {
-    cleanupTempTokenFile();
-  });
-
+  child.on('exit', onEnd);
+  const stop = () => {
+    child.kill('SIGINT');
+    onEnd();
+  };
   try {
-    await waitForManagedTunnelReady(child, { modeLabel: 'managed-remote tunnel' });
+    await waitForManagedTunnelReady(child, { modeLabel });
   } catch (error) {
-    try { child.kill('SIGINT'); } catch { /* ignore */ }
-    cleanupTempTokenFile();
+    stop();
     throw error;
   }
+  return { publicUrl, stop };
+};
 
-  return {
-    mode: TUNNEL_MODE_MANAGED_REMOTE,
-    stop: () => {
-      try {
-        child.kill('SIGINT');
-      } catch {
-        // Ignore
-      }
-      cleanupTempTokenFile();
-    },
-    process: child,
-    getPublicUrl: () => publicUrl,
-  };
+export async function startCloudflareManagedRemoteTunnel({ binaryPath, token, hostname }) {
+  // A file, because a token in the arguments shows in the process list.
+  const tokenDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pichamber-cf-token-'));
+  const tokenFile = path.join(tokenDir, 'token');
+  fs.writeFileSync(tokenFile, token, { encoding: 'utf8', mode: 0o600 });
+  return runCloudflared({
+    binaryPath,
+    args: ['tunnel', 'run', '--token-file', tokenFile],
+    publicUrl: `https://${hostname.toLowerCase()}`,
+    modeLabel: 'managed-remote tunnel',
+    onEnd: () => fs.rmSync(tokenDir, { recursive: true, force: true }),
+  });
 }
 
-export async function startCloudflareManagedLocalTunnel({ configPath, hostname }) {
-  const cfCheck = await checkCloudflaredAvailable();
-
-  if (!cfCheck.available) {
-    printCloudflareTunnelInstallHelp();
-    throw new Error('cloudflared is not installed');
-  }
-
-  const requestedPath = typeof configPath === 'string' ? configPath.trim() : '';
-  const effectiveConfigPath = requestedPath || getDefaultCloudflaredConfigPath();
-
-  if (requestedPath) {
-    assertReadableFile(effectiveConfigPath, 'Managed local tunnel config');
-  } else {
-    assertReadableFile(effectiveConfigPath, 'Managed local tunnel default config');
-  }
-
-  const configHostnameResult = extractHostnameFromCloudflaredConfigDetailed(effectiveConfigPath);
-  if (configHostnameResult.parseError) {
-    throw configHostnameResult.parseError;
-  }
-
-  const resolvedHost = normalizeHostname(hostname) || configHostnameResult.hostname;
-
+/** `configPath` '' means cloudflared's own default config. */
+export async function startCloudflareManagedLocalTunnel({ binaryPath, configPath, hostname }) {
+  const effectiveConfigPath = configPath || getDefaultCloudflaredConfigPath();
+  assertReadableFile(effectiveConfigPath, configPath ? 'Managed local tunnel config' : 'Managed local tunnel default config');
+  const configHostname = readConfigHostname(effectiveConfigPath);
+  const resolvedHost = normalizeHostname(hostname) || configHostname;
   if (!resolvedHost) {
     throw new Error('Managed local tunnel hostname is required (use --tunnel-hostname or add an ingress hostname to the cloudflared config)');
   }
-
-  const args = ['tunnel'];
-  if (requestedPath) {
-    args.push('--config', effectiveConfigPath);
-  }
-  args.push('run');
-
-  const child = spawnCloudflared(args, {}, cfCheck.path);
-  const publicUrl = `https://${resolvedHost}`;
-
-  child.stdout.on('data', () => {
-    // Keep stream drained, but avoid logging potentially sensitive output.
+  return runCloudflared({
+    binaryPath,
+    args: ['tunnel', ...(configPath ? ['--config', configPath] : []), 'run'],
+    publicUrl: `https://${resolvedHost}`,
+    modeLabel: 'managed-local tunnel',
   });
-
-  child.stderr.on('data', (chunk) => {
-    const text = chunk.toString('utf8');
-    process.stderr.write(text);
-  });
-
-  child.on('error', (error) => {
-    console.error(`Cloudflared error: ${error.message}`);
-  });
-
-  try {
-    await waitForManagedTunnelReady(child, { modeLabel: 'managed-local tunnel' });
-  } catch (error) {
-    try { child.kill('SIGINT'); } catch { /* ignore */ }
-    throw error;
-  }
-
-  return {
-    mode: TUNNEL_MODE_MANAGED_LOCAL,
-    stop: () => {
-      try {
-        child.kill('SIGINT');
-      } catch {
-        // Ignore
-      }
-    },
-    process: child,
-    getPublicUrl: () => publicUrl,
-    getResolvedHostname: () => resolvedHost,
-    getEffectiveConfigPath: () => effectiveConfigPath,
-  };
 }

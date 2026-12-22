@@ -1,6 +1,0 @@
-export const TUNNEL_PROVIDER_CLOUDFLARE = 'cloudflare';
-
-export const TUNNEL_MODE_MANAGED_REMOTE = 'managed-remote';
-export const TUNNEL_MODE_MANAGED_LOCAL = 'managed-local';
-
-export const TUNNEL_INTENT_PERSISTENT_PUBLIC = 'persistent-public';

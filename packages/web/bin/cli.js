@@ -6,31 +6,14 @@ import { fileURLToPath, pathToFileURL } from 'url';
 import { isModuleCliExecution } from './cli-entry.js';
 import { EXIT_CODE, TunnelCliError } from './lib/cli-errors.js';
 import {
-  resolveServeHost,
-  hasUiPasswordConfigured,
-  generateUiPassword,
-  resolveServeUiPassword,
-  assertAuthenticatedNetworkExposure,
-} from './lib/cli-network.js';
-import {
-  maskToken,
-  resolveToken,
-  redactProfileForOutput,
-  redactProfilesForOutput,
-  warnIfUnsafeFilePermissions,
-  ensureTunnelProfilesMigrated as ensureTunnelProfilesMigratedBase,
-} from './lib/cli-tunnel-profiles.js';
-import {
   parseArgs,
   showHelp,
   showStartupHelp,
   showConnectUrlHelp,
   showPairHelp,
   showTunnelHelp,
-  generateCompletionScript,
   findClosestMatch,
 } from './lib/cli-args.js';
-import { readDesktopLocalPortFromSettings } from './lib/cli-paths.js';
 import { startupCommand } from './lib/commands-startup.js';
 import { logsCommand } from './lib/commands-logs.js';
 import { statusCommand } from './lib/commands-status.js';
@@ -38,28 +21,7 @@ import { createUpdateCommand } from './lib/commands-update.js';
 import { createConnectUrlCommand } from './lib/commands-connect-url.js';
 import { createLifecycleCommands } from './lib/commands-lifecycle.js';
 import { createServeCommand } from './lib/commands-serve.js';
-import { createTunnelCommand, isValidTunnelDoctorResponse, shouldDisplayTunnelQr } from './lib/commands-tunnel.js';
-import {
-  resolveDoctorPortStatuses,
-  discoverRunningInstances,
-  discoverPiChamberInstanceOnPort,
-  discoverLifecycleInstances,
-  discoverUnconfirmedRegistryInstanceOnPort,
-  resolveTunnelProviders,
-} from './lib/cli-lifecycle.js';
-import {
-  fetchTunnelProvidersFromPort,
-  fetchSystemInfoFromPort,
-} from './lib/cli-http.js';
-import {
-  getPidFilePath,
-  getInstanceFilePath,
-  isProcessRunning,
-  isOpenchamberCmdline,
-  isOpenchamberProcessRunning,
-  isPiChamberCmdline,
-  getOpenchamberProcessState,
-} from './lib/cli-process.js';
+import { createTunnelCommand } from './lib/commands-tunnel.js';
 import {
   getBunBinary,
   resolveServerExecutable as sharedResolveServerExecutable,
@@ -86,15 +48,6 @@ function setCancelCleanup(handler) {
   onCancelCleanup = typeof handler === 'function' ? handler : null;
 }
 
-function shouldWarnForTunnelProfileFile() {
-  if (!activeCommandOptions) return false;
-  return !isJsonMode(activeCommandOptions) && !isQuietMode(activeCommandOptions);
-}
-
-function ensureTunnelProfilesMigrated() {
-  return ensureTunnelProfilesMigratedBase({ shouldWarn: shouldWarnForTunnelProfileFile() });
-}
-
 const HAS_PLAIN_FLAG = process.argv.includes('--plain');
 const STYLE_ENABLED = process.stdout.isTTY && process.env.NO_COLOR !== '1' && !HAS_PLAIN_FLAG;
 const ANSI = {
@@ -118,26 +71,9 @@ function resolveServerExecutable() {
 }
 
 const commands = {
-  serve: null,
-
-  pair: null,
-
-  // Hidden alias of `pair`: same handler, with a one-line deprecation
-  // notice on stderr in human mode (suppressed under --quiet, and never on
-  // --json stdout).
-  'connect-url': null,
-
-  stop: null,
-
-  restart: null,
-
   status: statusCommand,
-
   logs: logsCommand,
-
   startup: startupCommand,
-
-  update: null,
 };
 
 commands.serve = createServeCommand({
@@ -146,38 +82,29 @@ commands.serve = createServeCommand({
   setForegroundServerActive(value) { foregroundServerActive = value; },
   setForegroundShutdown(handler) { foregroundShutdown = handler; },
 });
-
-{
-  const lifecycleCommands = createLifecycleCommands({ serveCommand: commands.serve.bind(commands) });
-  commands.stop = lifecycleCommands.stop;
-  commands.restart = lifecycleCommands.restart;
-}
+Object.assign(commands, createLifecycleCommands({ serveCommand: commands.serve }));
 
 commands.tunnel = createTunnelCommand({
-  serveCommand: commands.serve.bind(commands),
-  stopCommand: commands.stop.bind(commands),
+  serveCommand: commands.serve,
+  stopCommand: commands.stop,
   setCancelCleanup,
   boldText,
-  ensureTunnelProfilesMigrated,
 });
 
-const pairHandler = createConnectUrlCommand({
-  serveCommand: commands.serve.bind(commands),
-});
+commands.pair = createConnectUrlCommand({ serveCommand: commands.serve });
 
-commands.pair = pairHandler;
-
+// Hidden alias of `pair`, with a one-line deprecation notice in human mode.
 commands['connect-url'] = async (options = {}) => {
   if (!isJsonMode(options) && !isQuietMode(options)) {
     console.error('Note: `connect-url` is deprecated, use `pichamber pair` instead.');
   }
-  return pairHandler(options);
+  return commands.pair(options);
 };
 
 commands.update = createUpdateCommand({
   importFromFilePath,
   packageManagerPath: path.join(__dirname, '..', 'server', 'lib', 'package-manager.js'),
-  serveCommand: commands.serve.bind(commands),
+  serveCommand: commands.serve,
 });
 
 async function main() {
@@ -351,40 +278,4 @@ if (isCliExecution) {
   });
 }
 
-export {
-  main,
-  commands,
-  parseArgs,
-  assertAuthenticatedNetworkExposure,
-  resolveServeHost,
-  hasUiPasswordConfigured,
-  generateUiPassword,
-  resolveServeUiPassword,
-  shouldDisplayTunnelQr,
-  isValidTunnelDoctorResponse,
-  readDesktopLocalPortFromSettings,
-  getPidFilePath,
-  getInstanceFilePath,
-  isProcessRunning,
-  isOpenchamberProcessRunning,
-  isOpenchamberCmdline,
-  isPiChamberCmdline,
-  getOpenchamberProcessState,
-  resolveTunnelProviders,
-  fetchTunnelProvidersFromPort,
-  fetchSystemInfoFromPort,
-  discoverRunningInstances,
-  discoverPiChamberInstanceOnPort,
-  discoverLifecycleInstances,
-  discoverUnconfirmedRegistryInstanceOnPort,
-  ensureTunnelProfilesMigrated,
-  resolveToken,
-  redactProfileForOutput,
-  redactProfilesForOutput,
-  maskToken,
-  findClosestMatch,
-  generateCompletionScript,
-  TunnelCliError,
-  EXIT_CODE,
-  warnIfUnsafeFilePermissions,
-};
+export { commands };

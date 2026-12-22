@@ -1,34 +1,28 @@
 import { EXIT_CODE, TunnelCliError } from './cli-errors.js';
-import { canPrompt, select as clackSelect, text as clackText, cancel as clackCancel, isCancel as clackIsCancel } from '../cli-output.js';
+import { ask, canPrompt, select as clackSelect, text as clackText } from '../cli-output.js';
 
-const TUNNEL_BOOTSTRAP_TTL_DEFAULT_MS = 30 * 60 * 1000;
-const TUNNEL_BOOTSTRAP_TTL_MIN_MS = 60 * 1000;
-const TUNNEL_BOOTSTRAP_TTL_MAX_MS = 24 * 60 * 60 * 1000;
-const TUNNEL_SESSION_TTL_DEFAULT_MS = 8 * 60 * 60 * 1000;
-const TUNNEL_SESSION_TTL_MIN_MS = 5 * 60 * 1000;
-const TUNNEL_SESSION_TTL_MAX_MS = 30 * 24 * 60 * 60 * 1000;
-const CONNECT_TTL_PICKER_OPTIONS = [
-  { value: String(3 * 60 * 1000), label: '3m' },
-  { value: String(TUNNEL_BOOTSTRAP_TTL_DEFAULT_MS), label: '30m' },
-  { value: String(2 * 60 * 60 * 1000), label: '2h' },
-  { value: String(8 * 60 * 60 * 1000), label: '8h' },
-  { value: String(24 * 60 * 60 * 1000), label: '24h' },
-  { value: '__custom__', label: 'Custom' },
-];
-const SESSION_TTL_PICKER_OPTIONS = [
-  { value: String(60 * 60 * 1000), label: '1h' },
-  { value: String(TUNNEL_SESSION_TTL_DEFAULT_MS), label: '8h' },
-  { value: String(12 * 60 * 60 * 1000), label: '12h' },
-  { value: String(24 * 60 * 60 * 1000), label: '24h' },
-  { value: String(7 * 24 * 60 * 60 * 1000), label: '1w' },
-  { value: String(30 * 24 * 60 * 60 * 1000), label: '30d' },
-  { value: '__custom__', label: 'Custom' },
-];
+const UNIT_MS = { ms: 1, s: 1000, m: 60_000, h: 3_600_000, d: 86_400_000 };
+
+const CONNECT_TTL = {
+  flagName: '--connect-ttl',
+  minMs: UNIT_MS.m,
+  maxMs: UNIT_MS.d,
+  label: 'connect-link TTL',
+  choices: ['3m', '30m', '2h', '8h', '24h'],
+  examples: '30m, 2h, 1d',
+  placeholder: '30m',
+};
+const SESSION_TTL = {
+  flagName: '--session-ttl',
+  minMs: 5 * UNIT_MS.m,
+  maxMs: 30 * UNIT_MS.d,
+  label: 'session TTL',
+  choices: ['1h', '8h', '12h', '24h', '7d', '30d'],
+  examples: '8h, 24h, 1d',
+  placeholder: '8h',
+};
 
 function parseHumanDurationToMs(value) {
-  if (typeof value === 'number' && Number.isFinite(value)) {
-    return Math.round(value);
-  }
   if (typeof value !== 'string') {
     return null;
   }
@@ -52,18 +46,7 @@ function parseHumanDurationToMs(value) {
       return null;
     }
     cursor = pattern.lastIndex;
-    const amount = Number.parseInt(match[1], 10);
-    const unit = match[2];
-    const unitMs = unit === 'ms'
-      ? 1
-      : unit === 's'
-        ? 1000
-        : unit === 'm'
-          ? 60 * 1000
-          : unit === 'h'
-            ? 60 * 60 * 1000
-            : 24 * 60 * 60 * 1000;
-    total += amount * unitMs;
+    total += Number.parseInt(match[1], 10) * UNIT_MS[match[2]];
   }
 
   if (cursor !== normalized.length) {
@@ -73,11 +56,7 @@ function parseHumanDurationToMs(value) {
   return total;
 }
 
-function parseTtlMsOrThrow(rawValue, {
-  flagName,
-  minMs,
-  maxMs,
-} = {}) {
+function parseTtlMsOrThrow(rawValue, { flagName, minMs, maxMs }) {
   const parsed = parseHumanDurationToMs(rawValue);
   if (!Number.isFinite(parsed) || parsed <= 0) {
     throw new TunnelCliError(
@@ -98,12 +77,8 @@ function formatDurationForCli(ms) {
   if (!Number.isFinite(ms) || ms <= 0) {
     return null;
   }
-  const value = Math.round(ms);
-  if (value % (24 * 60 * 60 * 1000) === 0) return `${value / (24 * 60 * 60 * 1000)}d`;
-  if (value % (60 * 60 * 1000) === 0) return `${value / (60 * 60 * 1000)}h`;
-  if (value % (60 * 1000) === 0) return `${value / (60 * 1000)}m`;
-  if (value % 1000 === 0) return `${value / 1000}s`;
-  return `${value}ms`;
+  const unit = ['d', 'h', 'm', 's'].find((name) => ms % UNIT_MS[name] === 0) ?? 'ms';
+  return `${ms / UNIT_MS[unit]}${unit}`;
 }
 
 function shellQuote(value) {
@@ -173,125 +148,43 @@ function buildTunnelStartReplayCommand({
 }
 
 function buildTunnelProfileAddCommand({ provider, hostname }) {
-  const parts = [
-    'pichamber',
-    'tunnel',
-    'profile',
-    'add',
-    '--provider',
-    shellQuote(provider || 'cloudflare'),
-    '--mode',
-    'managed-remote',
-    '--name',
-    '<name>',
-    '--hostname',
-    shellQuote(hostname || '<hostname>'),
-    '--token',
-    '<token>',
-  ];
-  return parts.join(' ');
+  return `pichamber tunnel profile add --provider ${shellQuote(provider)} --mode managed-remote --name <name> --hostname ${shellQuote(hostname)} --token <token>`;
 }
 
+async function askTtl(ttl) {
+  const askStep = (prompt) => ask(prompt, 'Tunnel start cancelled.');
+  const choice = await askStep(clackSelect({
+    message: `Select ${ttl.label}`,
+    options: [
+      ...ttl.choices.map((value) => ({ value, label: value === '7d' ? '1w' : value })),
+      { value: 'custom', label: 'Custom' },
+    ],
+  }));
+  if (choice !== 'custom') return choice;
+  return askStep(clackText({
+    message: `Enter ${ttl.label} (e.g. ${ttl.examples})`,
+    placeholder: ttl.placeholder,
+    validate(value) {
+      try {
+        parseTtlMsOrThrow(value, ttl);
+        return undefined;
+      } catch (error) {
+        return error.message;
+      }
+    },
+  }));
+}
+
+/** The TTLs given as flags, or picked when neither was. A TTL left out is undefined. */
 async function resolveTunnelTtlOverrides(options) {
-  let connectTtlRaw = typeof options.connectTtl === 'string' ? options.connectTtl : undefined;
-  let sessionTtlRaw = typeof options.sessionTtl === 'string' ? options.sessionTtl : undefined;
-
-  const shouldPrompt = !connectTtlRaw
-    && !sessionTtlRaw
-    && canPrompt(options);
-
-  if (shouldPrompt) {
-    const connectChoice = await clackSelect({
-      message: 'Select connect-link TTL',
-      options: CONNECT_TTL_PICKER_OPTIONS,
-    });
-    if (clackIsCancel(connectChoice)) {
-      clackCancel('Tunnel start cancelled.');
-      return null;
-    }
-    if (connectChoice === '__custom__') {
-      const enteredConnect = await clackText({
-        message: 'Enter connect-link TTL (e.g. 30m, 2h, 1d)',
-        placeholder: '30m',
-        validate(value) {
-          try {
-            parseTtlMsOrThrow(value, {
-              flagName: '--connect-ttl',
-              minMs: TUNNEL_BOOTSTRAP_TTL_MIN_MS,
-              maxMs: TUNNEL_BOOTSTRAP_TTL_MAX_MS,
-            });
-            return undefined;
-          } catch (error) {
-            return error instanceof Error ? error.message : 'Invalid TTL value';
-          }
-        },
-      });
-      if (clackIsCancel(enteredConnect)) {
-        clackCancel('Tunnel start cancelled.');
-        return null;
-      }
-      connectTtlRaw = enteredConnect.trim();
-    } else {
-      connectTtlRaw = connectChoice;
-    }
-
-    const sessionChoice = await clackSelect({
-      message: 'Select session TTL',
-      options: SESSION_TTL_PICKER_OPTIONS,
-    });
-    if (clackIsCancel(sessionChoice)) {
-      clackCancel('Tunnel start cancelled.');
-      return null;
-    }
-    if (sessionChoice === '__custom__') {
-      const enteredSession = await clackText({
-        message: 'Enter session TTL (e.g. 8h, 24h, 1d)',
-        placeholder: '8h',
-        validate(value) {
-          try {
-            parseTtlMsOrThrow(value, {
-              flagName: '--session-ttl',
-              minMs: TUNNEL_SESSION_TTL_MIN_MS,
-              maxMs: TUNNEL_SESSION_TTL_MAX_MS,
-            });
-            return undefined;
-          } catch (error) {
-            return error instanceof Error ? error.message : 'Invalid TTL value';
-          }
-        },
-      });
-      if (clackIsCancel(enteredSession)) {
-        clackCancel('Tunnel start cancelled.');
-        return null;
-      }
-      sessionTtlRaw = enteredSession.trim();
-    } else {
-      sessionTtlRaw = sessionChoice;
-    }
+  let { connectTtl, sessionTtl } = options;
+  if (!connectTtl && !sessionTtl && canPrompt(options)) {
+    connectTtl = await askTtl(CONNECT_TTL);
+    sessionTtl = await askTtl(SESSION_TTL);
   }
-
-  const connectTtlMs = connectTtlRaw !== undefined
-    ? parseTtlMsOrThrow(connectTtlRaw, {
-      flagName: '--connect-ttl',
-      minMs: TUNNEL_BOOTSTRAP_TTL_MIN_MS,
-      maxMs: TUNNEL_BOOTSTRAP_TTL_MAX_MS,
-    })
-    : undefined;
-
-  const sessionTtlMs = sessionTtlRaw !== undefined
-    ? parseTtlMsOrThrow(sessionTtlRaw, {
-      flagName: '--session-ttl',
-      minMs: TUNNEL_SESSION_TTL_MIN_MS,
-      maxMs: TUNNEL_SESSION_TTL_MAX_MS,
-    })
-    : undefined;
-
-  return {
-    connectTtlMs,
-    sessionTtlMs,
-  };
+  const parse = (value, ttl) => (typeof value === 'string' ? parseTtlMsOrThrow(value, ttl) : undefined);
+  return { connectTtlMs: parse(connectTtl, CONNECT_TTL), sessionTtlMs: parse(sessionTtl, SESSION_TTL) };
 }
-
 
 export {
   buildTunnelStartReplayCommand,

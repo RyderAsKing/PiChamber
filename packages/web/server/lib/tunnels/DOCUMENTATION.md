@@ -2,9 +2,8 @@
 
 ## Purpose
 
-This module contains the shared tunnel support surface for PiChamber: provider
-capability metadata, tunnel types and normalization helpers, cross-platform
-executable discovery, and dependency install-help metadata.
+This module contains the shared tunnel support surface for PiChamber:
+cross-platform executable discovery and dependency install help.
 
 The Cloudflare provider implementation lives in
 `packages/web/server/lib/cloudflare-tunnel.js`. The server-owned lifecycle is
@@ -22,21 +21,16 @@ use `pichamber tunnel start` after the server is running.
   use it.
 - `install-help.js` provides provider and platform install guidance for missing
   dependencies.
-- `types.js` defines provider, mode and intent values.
 - `../cloudflare-tunnel.js` starts Cloudflare Managed Remote and Managed
   Local children and reports their public hostname.
-- `../server/tunnel-service.js` owns one active child, token storage, public URL
-  state, and tunnel-auth registration.
+- `../server/tunnel-service.js` owns one active child, public URL state, and tunnel-auth registration.
 
 ## Public exports
 
-- `install-help.js` → `getTunnelDependencyInstallInfo(provider, platform)`
+- `install-help.js` → `getTunnelDependencyInstallInfo(platform)`
 - `executable-search.js` → `getExecutableSearchDirectories`,
   `createExecutableSearchEnv`, `findExecutableOnPath`,
   `resolveExecutableLaunchTarget`
-- `types.js` → `TUNNEL_PROVIDER_CLOUDFLARE`,
-  `TUNNEL_MODE_MANAGED_REMOTE`, `TUNNEL_MODE_MANAGED_LOCAL`,
-  `TUNNEL_INTENT_PERSISTENT_PUBLIC`
 
 ## Consumers
 
@@ -46,6 +40,4 @@ use `pichamber tunnel start` after the server is running.
   and calls the server lifecycle routes.
 - `packages/web/server/index.js` creates the tunnel service and registers the
   authenticated routes.
-- `packages/ui/src/components/sections/pichamber/tunnel/` renders status,
-  setup, profiles, and one-time connect links.
 - `packages/electron/main.mjs` reads tunnel status for native quit-risk UI.

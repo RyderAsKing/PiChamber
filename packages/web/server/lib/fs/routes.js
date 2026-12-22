@@ -1,8 +1,9 @@
-import { createRealpathCache } from '../path-realpath-cache.js';
+import { createHash, randomUUID } from 'node:crypto';
 import nodeFsPromises from 'node:fs/promises';
-import nodePath from 'node:path';
-import { createHash } from 'node:crypto';
-import { resolvePiChamberDataDir } from '../pichamber-data-dir.js';
+import path from 'node:path';
+import { isPathInside } from '../path-inside.js';
+import { createRealpathCache } from '../path-realpath-cache.js';
+import { resolvePiChamberDataDir as defaultPiChamberDataDir } from '../pichamber-data-dir.js';
 import { createFsSearchRuntime } from './search.js';
 import { pickHostDirectory } from './pick-directory.js';
 import { createProjectIconResolver } from './project-icon.js';
@@ -12,23 +13,19 @@ const OUTSIDE_FILE_GRANT_TTL_MS = 10 * 60 * 1000;
 const outsideFileGrants = new Map();
 
 const pruneOutsideFileGrants = () => {
-  const now = Date.now();
-  for (const [token, grant] of outsideFileGrants.entries()) {
-    if (!grant || grant.expiresAt <= now) {
-      outsideFileGrants.delete(token);
-    }
+  for (const [token, grant] of outsideFileGrants) {
+    if (grant.expiresAt <= Date.now()) outsideFileGrants.delete(token);
   }
 };
 
-const isOsPermissionError = (error) => (
-  error
-  && typeof error === 'object'
-  && (error.code === 'EACCES' || error.code === 'EPERM')
-);
+/** An answer other than success, thrown from a route. `extra` joins `error` in the body. */
+const refusal = (status, error, extra = {}) => Object.assign(new Error(error), { status, body: { error, ...extra } });
 
-const sendOsPermissionDenied = (res, message) => (
-  res.status(403).json({ error: message, reason: 'os-permission' })
-);
+const requirePath = (value, message = 'Path is required') => {
+  const trimmed = typeof value === 'string' ? value.trim() : '';
+  if (!trimmed) throw refusal(400, message);
+  return trimmed;
+};
 
 // File-save revision protocol (finding #8).
 //
@@ -51,45 +48,29 @@ const sendOsPermissionDenied = (res, message) => (
 // check and replace cannot be atomic against them. Last writer still wins on
 // disk; the next cooperating save observes a revision mismatch and conflicts
 // instead of silently overwriting. See DOCUMENTATION.md.
-const FILE_REVISION_PREFIX = 'v1';
-const FILE_REVISION_MISSING_LITERAL = 'missing';
 const FILE_REVISION_HASH_MAX_BYTES = 5 * 1024 * 1024;
-const FILE_REVISION_HEADER = 'x-pichamber-file-revision';
+
+/** `content` is the file's text or bytes, or null when they are unknown. */
+const fileRevision = (content, { size, mtimeMs }) => {
+  const metadata = `v1:${size}:${mtimeMs}`;
+  if (content === null || size > FILE_REVISION_HASH_MAX_BYTES) return metadata;
+  return `${metadata}:${createHash('sha256').update(content).digest('hex')}`;
+};
+
+// Cheap-path for change polling: when the client sends the exact revision it
+// already holds and size+mtime are unchanged, skip the full read+hash a fresh
+// revision would require. A same-size, same-mtime external write is already
+// undetectable to metadata polling, so this preserves the polling contract.
+// The hash-ceiling category must match too; a size that crossed the ceiling
+// means the content changed and the real revision must be computed.
+const isCurrentRevision = (known, stats) => {
+  if (typeof known !== 'string') return false;
+  const metadata = fileRevision(null, stats);
+  if (stats.size > FILE_REVISION_HASH_MAX_BYTES) return known === metadata;
+  return known.startsWith(`${metadata}:`) && /^[0-9a-f]{64}$/.test(known.slice(metadata.length + 1));
+};
 
 const fileWriteLocks = new Map();
-
-// Canonical write-lock key. Locking on the pre-realpath workspace path would
-// let symlink aliases of the same file bypass serialization, so key on the
-// realpath target instead. For a missing target (create-only writes) walk up
-// to the deepest existing ancestor so aliases of the same missing file still
-// share one key; the write body re-keys inside the lock when the target
-// appears or is re-pointed between key resolution and lock acquisition.
-const canonicalFileWriteLockKey = async (fsPromises, path, target) => {
-  try {
-    return await fsPromises.realpath(target);
-  } catch (error) {
-    if (!error || typeof error !== 'object' || error.code !== 'ENOENT') {
-      return path.resolve(target);
-    }
-    let current = target;
-    const segments = [];
-    for (;;) {
-      const parent = path.dirname(current);
-      if (parent === current) return path.resolve(target);
-      segments.unshift(path.basename(current));
-      try {
-        const realParent = await fsPromises.realpath(parent);
-        return path.join(realParent, ...segments);
-      } catch (parentError) {
-        if (parentError && typeof parentError === 'object' && parentError.code === 'ENOENT') {
-          current = parent;
-          continue;
-        }
-        return path.resolve(target);
-      }
-    }
-  }
-};
 
 const withFileWriteLock = (key, fn) => {
   const previous = fileWriteLocks.get(key) || Promise.resolve();
@@ -97,152 +78,33 @@ const withFileWriteLock = (key, fn) => {
   const tracked = next.catch(() => {});
   fileWriteLocks.set(key, tracked);
   void tracked.finally(() => {
-    if (fileWriteLocks.get(key) === tracked) {
-      fileWriteLocks.delete(key);
-    }
+    if (fileWriteLocks.get(key) === tracked) fileWriteLocks.delete(key);
   });
   return next;
 };
 
-const hashBytes = (buffer) => {
-  try {
-    return createHash('sha256').update(buffer).digest('hex');
-  } catch {
-    return null;
-  }
-};
-
-const buildFileRevision = ({ size, mtimeMs, hash }) => {
-  const safeSize = Number.isFinite(Number(size)) ? Number(size) : 0;
-  const safeMtime = Number.isFinite(Number(mtimeMs)) ? Number(mtimeMs) : 0;
-  if (typeof hash === 'string' && hash.length > 0) {
-    return `${FILE_REVISION_PREFIX}:${safeSize}:${safeMtime}:${hash}`;
-  }
-  return `${FILE_REVISION_PREFIX}:${safeSize}:${safeMtime}`;
-};
-
-const revisionForContentAndStat = (content, stats) => {
-  const size = typeof stats?.size === 'number' ? stats.size : Buffer.byteLength(typeof content === 'string' ? content : String(content ?? ''), 'utf8');
-  const mtimeMs = typeof stats?.mtimeMs === 'number' ? stats.mtimeMs : 0;
-  if (size > FILE_REVISION_HASH_MAX_BYTES) {
-    return buildFileRevision({ size, mtimeMs, hash: null });
-  }
-  const hash = hashBytes(Buffer.from(typeof content === 'string' ? content : String(content ?? ''), 'utf8'));
-  return buildFileRevision({ size, mtimeMs, hash });
-};
-
-const revisionForBufferAndStat = (buffer, stats) => {
-  const size = typeof stats?.size === 'number' ? stats.size : buffer.length;
-  const mtimeMs = typeof stats?.mtimeMs === 'number' ? stats.mtimeMs : 0;
-  if (size > FILE_REVISION_HASH_MAX_BYTES) {
-    return buildFileRevision({ size, mtimeMs, hash: null });
-  }
-  return buildFileRevision({ size, mtimeMs, hash: hashBytes(buffer) });
-};
-
-const normalizeExpectedRevision = (value) => {
-  if (value === undefined) return { mode: 'legacy' };
-  if (value === null) return { mode: 'missing' };
-  if (typeof value === 'string') {
-    if (value === FILE_REVISION_MISSING_LITERAL) return { mode: 'missing' };
-    // Opaque: retain exact, compare exact. Empty string is invalid.
-    if (value.length === 0) return { mode: 'invalid' };
-    return { mode: 'revision', revision: value };
-  }
-  return { mode: 'invalid' };
-};
-
-// Parses a client-supplied `knownRevision` for the stat cheap-path. Opaque
-// contract: a v1 revision is only ever compared for size/mtime equality, and
-// the exact client string is echoed back; anything else returns null and the
-// route computes a fresh revision the normal way.
-const parseKnownStatRevision = (value) => {
-  if (typeof value !== 'string' || !value.startsWith(`${FILE_REVISION_PREFIX}:`)) return null;
-  const parts = value.split(':');
-  if (parts.length !== 3 && parts.length !== 4) return null;
-  const size = Number(parts[1]);
-  const mtimeMs = Number(parts[2]);
-  if (!Number.isFinite(size) || !Number.isFinite(mtimeMs)) return null;
-  if (parts.length === 3) return { size, mtimeMs, hash: null };
-  const hash = parts[3];
-  if (!/^[0-9a-f]{64}$/.test(hash)) return null;
-  return { size, mtimeMs, hash };
-};
-
-const sendFileRevisionConflict = (res, { path: conflictPath, currentRevision, exists }) => (
-  res.status(409).json({
-    error: 'File has changed on disk',
-    reason: 'file-revision-conflict',
-    path: conflictPath,
-    exists: Boolean(exists),
-    currentRevision: exists ? currentRevision : null,
-  })
-);
-
-export const mintOutsideFileGrant = async (targetPath, {
-  scopes = ['stat', 'read', 'raw'],
-  fsPromises = nodeFsPromises,
-  path = nodePath,
-  crypto = globalThis.crypto,
-} = {}) => {
-  const raw = typeof targetPath === 'string' ? targetPath.trim() : '';
-  if (!raw) {
-    throw new Error('Path is required');
-  }
-  const canonicalPath = await fsPromises.realpath(raw);
-  const stats = await fsPromises.stat(canonicalPath);
-  if (!stats.isFile()) {
+export const mintOutsideFileGrant = async (targetPath, { scopes = ['stat', 'read', 'raw'] } = {}) => {
+  const canonicalPath = await nodeFsPromises.realpath(requirePath(targetPath));
+  if (!(await nodeFsPromises.stat(canonicalPath)).isFile()) {
     throw new Error('Outside file grants require a file path');
   }
   pruneOutsideFileGrants();
-  const token = typeof crypto?.randomUUID === 'function'
-    ? crypto.randomUUID()
-    : `${Date.now()}-${Math.random().toString(36).slice(2)}`;
-  const normalizedScopes = new Set(
-    (Array.isArray(scopes) ? scopes : [])
-      .filter((scope) => typeof scope === 'string' && scope.trim())
-      .map((scope) => scope.trim())
-  );
-  if (normalizedScopes.size === 0) {
-    normalizedScopes.add('read');
-  }
-  const grant = {
-    canonicalPath,
-    base: path.dirname(canonicalPath),
-    scopes: normalizedScopes,
-    expiresAt: Date.now() + OUTSIDE_FILE_GRANT_TTL_MS,
-  };
-  outsideFileGrants.set(token, grant);
-  return {
-    path: canonicalPath,
-    outsideFileGrant: token,
-    expiresAt: grant.expiresAt,
-  };
+  const token = randomUUID();
+  const expiresAt = Date.now() + OUTSIDE_FILE_GRANT_TTL_MS;
+  outsideFileGrants.set(token, { canonicalPath, scopes: new Set(scopes), expiresAt });
+  return { path: canonicalPath, outsideFileGrant: token, expiresAt };
 };
 
-const resolveOutsideFileGrant = async ({ token, targetPath, scope, fsPromises }) => {
+/** The grant's file, when the token is good for this use. The caller checks that it is the file asked for. */
+const grantedPath = (token, scope) => {
   pruneOutsideFileGrants();
   if (typeof token !== 'string' || !token.trim()) {
-    return { ok: false, error: 'Outside workspace file access requires a grant' };
+    throw refusal(400, 'Outside workspace file access requires a grant');
   }
   const grant = outsideFileGrants.get(token.trim());
-  if (!grant) {
-    return { ok: false, error: 'Outside workspace file grant is invalid or expired' };
-  }
-  if (!grant.scopes.has(scope)) {
-    return { ok: false, error: 'Outside workspace file grant does not allow this operation' };
-  }
-  const canonicalPath = await fsPromises.realpath(targetPath);
-  if (canonicalPath !== grant.canonicalPath) {
-    return { ok: false, error: 'Outside workspace file grant does not match requested path' };
-  }
-  return { ok: true, base: grant.base, resolved: canonicalPath, granted: true };
-};
-
-const createGitCheckIgnoreTimeoutMs = () => {
-  const raw = Number(process.env.PICHAMBER_GIT_CHECK_IGNORE_TIMEOUT_MS);
-  if (Number.isFinite(raw) && raw >= 0) return raw;
-  return 2500;
+  if (!grant) throw refusal(400, 'Outside workspace file grant is invalid or expired');
+  if (!grant.scopes.has(scope)) throw refusal(400, 'Outside workspace file grant does not allow this operation');
+  return grant.canonicalPath;
 };
 
 const FILE_MIME_MAP = Object.freeze({
@@ -277,1236 +139,497 @@ const FILE_MIME_MAP = Object.freeze({
 
 const MAX_SERVE_BYTES = 100 * 1024 * 1024;
 
-const isPathWithinRoot = (resolvedPath, rootPath, path, os) => {
-  const resolvedRoot = path.resolve(rootPath || os.homedir());
-  const relative = path.relative(resolvedRoot, resolvedPath);
-  if (relative.startsWith('..') || path.isAbsolute(relative)) {
-    return false;
+const mimeTypeOf = (file) => FILE_MIME_MAP[path.extname(file).toLowerCase()] ?? 'application/octet-stream';
+
+// An SVG opened as a page must not run scripts: they would have this origin's
+// access, and could read the URL token from the page's own address.
+const SCRIPTLESS_CSP = "default-src 'none'; style-src 'unsafe-inline'; sandbox";
+
+const deriveCloneDirectoryName = (remote) => {
+  const name = remote.split(/[?#]/, 1)[0].match(/([^/:]+?)(?:\.git)?\/?$/)?.[1].trim();
+  if (!name || name === '.' || name === '..') {
+    throw refusal(400, 'Could not infer repository directory name from URL');
   }
-  return true;
+  return name;
 };
 
-// A linked folder inside the workspace can lead out of it, so changes check the
-// real location too. A path that does not exist yet counts as its nearest real
-// parent. `entry` is for delete and rename, which act on a link itself.
-const changesInsideWorkspace = async ({ resolved, base }, { fsPromises, path, os, entry = false }) => {
-  if (entry && resolved === base) return true;
-  const real = entry
-    ? path.join(await canonicalFileWriteLockKey(fsPromises, path, path.dirname(resolved)), path.basename(resolved))
-    : await canonicalFileWriteLockKey(fsPromises, path, resolved);
-  const realBase = await canonicalFileWriteLockKey(fsPromises, path, base);
-  return isPathWithinRoot(real, realBase, path, os);
-};
-
-const resolveWorkspacePath = ({ targetPath, baseDirectory, path, os, normalizeDirectoryPath, pichamberUserConfigRoot }) => {
-  const normalized = normalizeDirectoryPath(targetPath);
-  if (!normalized || typeof normalized !== 'string') {
-    return { ok: false, error: 'Path is required' };
-  }
-
-  const resolved = path.resolve(normalized);
-  const resolvedBase = path.resolve(baseDirectory || os.homedir());
-
-  if (isPathWithinRoot(resolved, resolvedBase, path, os)) {
-    return { ok: true, base: resolvedBase, resolved };
-  }
-
-  if (isPathWithinRoot(resolved, pichamberUserConfigRoot, path, os)) {
-    return { ok: true, base: path.resolve(pichamberUserConfigRoot), resolved };
-  }
-
-  return { ok: false, error: 'Path is outside of active workspace' };
-};
-
-const resolveWorkspacePathFromWorktrees = async ({ targetPath, baseDirectory, path, os, normalizeDirectoryPath }) => {
-  const normalized = normalizeDirectoryPath(targetPath);
-  if (!normalized || typeof normalized !== 'string') {
-    return { ok: false, error: 'Path is required' };
-  }
-
-  const resolved = path.resolve(normalized);
-  const resolvedBase = path.resolve(baseDirectory || os.homedir());
-
-  try {
-    const { getWorktrees } = await import('../git/index.js');
-    const worktrees = await getWorktrees(resolvedBase);
-
-    for (const worktree of worktrees) {
-      const candidatePath = typeof worktree?.path === 'string'
-        ? worktree.path
-        : (typeof worktree?.worktree === 'string' ? worktree.worktree : '');
-      const candidate = normalizeDirectoryPath(candidatePath);
-      if (!candidate) {
-        continue;
-      }
-      const candidateResolved = path.resolve(candidate);
-      if (isPathWithinRoot(resolved, candidateResolved, path, os)) {
-        return { ok: true, base: candidateResolved, resolved };
-      }
-    }
-  } catch (error) {
-    console.warn('Failed to resolve worktree roots:', error);
-  }
-
-  return { ok: false, error: 'Path is outside of active workspace' };
-};
-
-const resolveWorkspacePathFromContext = async ({ req, targetPath, resolveProjectDirectory, path, os, normalizeDirectoryPath, pichamberUserConfigRoot }) => {
-  const resolvedProject = await resolveProjectDirectory(req);
-  if (!resolvedProject.directory) {
-    return { ok: false, error: resolvedProject.error || 'Active workspace is required' };
-  }
-
-  const resolved = resolveWorkspacePath({
-    targetPath,
-    baseDirectory: resolvedProject.directory,
-    path,
-    os,
-    normalizeDirectoryPath,
-    pichamberUserConfigRoot,
-  });
-  if (resolved.ok || resolved.error !== 'Path is outside of active workspace') {
-    return resolved;
-  }
-
-  return resolveWorkspacePathFromWorktrees({
-    targetPath,
-    baseDirectory: resolvedProject.directory,
-    path,
-    os,
-    normalizeDirectoryPath,
-  });
-};
-
-const deriveCloneDirectoryName = (remoteUrl) => {
-  const remote = typeof remoteUrl === 'string' ? remoteUrl.trim() : '';
-  if (!remote) return '';
-  const withoutQuery = remote.split(/[?#]/, 1)[0] || remote;
-  const match = withoutQuery.match(/([^/:]+?)(?:\.git)?\/?$/);
-  return match?.[1]?.trim() || '';
-};
-
-const resolveReadPathFromContext = async ({ req, targetPath, scope, resolveProjectDirectory, path, os, fsPromises, normalizeDirectoryPath, pichamberUserConfigRoot }) => {
-  if (req.query?.allowOutsideWorkspace === 'true') {
-    const normalized = normalizeDirectoryPath(targetPath);
-    if (!normalized || typeof normalized !== 'string') {
-      return { ok: false, error: 'Path is required' };
-    }
-    const resolved = path.resolve(normalized);
-    return resolveOutsideFileGrant({
-      token: req.query?.outsideFileGrant,
-      targetPath: resolved,
-      scope,
-      fsPromises,
-    });
-  }
-
-  return resolveWorkspacePathFromContext({
-    req,
-    targetPath,
-    resolveProjectDirectory,
-    path,
-    os,
-    normalizeDirectoryPath,
-    pichamberUserConfigRoot,
-  });
-};
-
-export const registerFsRoutes = (app, dependencies) => {
-  const {
-    os,
-    path,
-    fsPromises,
-    spawn,
-    platform = process.platform,
-    normalizeDirectoryPath,
-    resolveProjectDirectory,
-    buildAugmentedPath,
-    resolveGitBinaryForSpawn,
-    pichamberUserConfigRoot,
-    pickDirectory = pickHostDirectory,
-  } = dependencies;
+export const registerFsRoutes = (app, {
+  os,
+  fsPromises,
+  spawn,
+  platform = process.platform,
+  normalizeDirectoryPath,
+  resolveProjectDirectory,
+  buildAugmentedPath,
+  resolveGitBinaryForSpawn,
+  pichamberUserConfigRoot,
+  pickDirectory = pickHostDirectory,
+  resolvePiChamberDataDir = defaultPiChamberDataDir,
+}) => {
   const projectIcons = createProjectIconResolver({ fsPromises, path });
-  const realpathCache = createRealpathCache({
-    realpath: fsPromises.realpath.bind(fsPromises),
-  });
-
-  const spawnDetached = (command, args) => new Promise((resolve, reject) => {
-    let child;
-    try {
-      child = spawn(command, args, { windowsHide: true, stdio: 'ignore', detached: true });
-    } catch (error) {
-      reject(new Error('Failed to launch file browser', { cause: error }));
-      return;
-    }
-    const onError = (error) => {
-      child.removeListener('spawn', onSpawn);
-      reject(new Error('Failed to launch file browser', { cause: error }));
-    };
-    const onSpawn = () => {
-      child.removeListener('error', onError);
-      child.unref();
-      resolve();
-    };
-    child.once('error', onError);
-    child.once('spawn', onSpawn);
-  });
-
-  const gitCheckIgnoreTimeoutMs = createGitCheckIgnoreTimeoutMs();
-  const fsSearchRuntime = createFsSearchRuntime({
+  const realpathCache = createRealpathCache({ realpath: fsPromises.realpath.bind(fsPromises) });
+  const search = createFsSearchRuntime({
     fsPromises,
     path,
     spawn,
     resolveGitBinaryForSpawn,
-    gitCheckIgnoreTimeoutMs,
-  });
-  app.get('/api/fs/home', (_req, res) => {
-    try {
-      const home = os.homedir();
-      if (!home || typeof home !== 'string' || home.length === 0) {
-        return res.status(500).json({ error: 'Failed to resolve home directory' });
-      }
-      const pichamberDataDir = typeof dependencies?.resolvePiChamberDataDir === 'function'
-        ? dependencies.resolvePiChamberDataDir()
-        : resolvePiChamberDataDir();
-      return res.json({ home, pichamberDataDir });
-    } catch (error) {
-      console.error('Failed to resolve home directory:', error);
-      return res.status(500).json({ error: (error && error.message) || 'Failed to resolve home directory' });
-    }
+    gitCheckIgnoreTimeoutMs: Number(process.env.PICHAMBER_GIT_CHECK_IGNORE_TIMEOUT_MS),
   });
 
-  app.post('/api/fs/mkdir', async (req, res) => {
-    try {
-      const { path: dirPath, allowOutsideWorkspace } = req.body ?? {};
-      if (typeof dirPath !== 'string' || !dirPath.trim()) {
-        return res.status(400).json({ error: 'Path is required' });
-      }
-
-      let resolvedPath = '';
-      if (allowOutsideWorkspace) {
-        console.warn('Rejected outside-workspace mkdir without trusted directory grant');
-        return res.status(403).json({ error: 'Outside workspace directory creation requires a grant' });
-      } else {
-        const resolved = await resolveWorkspacePathFromContext({
-          req,
-          targetPath: dirPath,
-          resolveProjectDirectory,
-          path,
-          os,
-          normalizeDirectoryPath,
-          pichamberUserConfigRoot,
-        });
-        if (!resolved.ok) {
-          return res.status(400).json({ error: resolved.error });
-        }
-        if (!await changesInsideWorkspace(resolved, { fsPromises, path, os })) {
-          return res.status(403).json({ error: 'Access denied' });
-        }
-        resolvedPath = resolved.resolved;
-      }
-
-      await fsPromises.mkdir(resolvedPath, { recursive: true });
-      return res.json({ success: true, path: resolvedPath });
-    } catch (error) {
-      if (isOsPermissionError(error)) {
-        return sendOsPermissionDenied(res, 'Access denied');
-      }
-      console.error('Failed to create directory:', error);
-      return res.status(500).json({ error: error.message || 'Failed to create directory' });
-    }
-  });
-
-  app.post('/api/fs/clone', async (req, res) => {
-    try {
-      const { remoteUrl, destinationPath } = req.body ?? {};
-      const remote = typeof remoteUrl === 'string' ? remoteUrl.trim() : '';
-      const destination = typeof destinationPath === 'string' ? destinationPath.trim() : '';
-      if (!remote) {
-        return res.status(400).json({ error: 'Repository URL is required' });
-      }
-      if (!destination) {
-        return res.status(400).json({ error: 'Destination path is required' });
-      }
-
-      let resolvedDestination = path.resolve(normalizeDirectoryPath(destination));
-      let parentPath = path.dirname(resolvedDestination);
-      let directoryName = path.basename(resolvedDestination);
-
-      const cloneIntoDestinationDirectory = destination.endsWith('/') || destination.endsWith('\\');
-      if (cloneIntoDestinationDirectory) {
-        const inferredName = deriveCloneDirectoryName(remote);
-        if (!inferredName) {
-          return res.status(400).json({ error: 'Could not infer repository directory name from URL' });
-        }
-        parentPath = resolvedDestination;
-        directoryName = inferredName;
-        resolvedDestination = path.join(parentPath, directoryName);
-      } else {
-        try {
-          const stat = await fsPromises.stat(resolvedDestination);
-          if (stat.isDirectory()) {
-            const inferredName = deriveCloneDirectoryName(remote);
-            if (!inferredName) {
-              return res.status(400).json({ error: 'Could not infer repository directory name from URL' });
-            }
-            parentPath = resolvedDestination;
-            directoryName = inferredName;
-            resolvedDestination = path.join(parentPath, directoryName);
-          }
-        } catch (error) {
-          if (!error || error.code !== 'ENOENT') {
-            throw error;
-          }
-        }
-      }
-      if (!directoryName || directoryName === '.' || directoryName === '..') {
-        return res.status(400).json({ error: 'Destination path must include a directory name' });
-      }
-
-      const gitArgs = ['clone', '--', remote, directoryName];
-
-      await fsPromises.mkdir(parentPath, { recursive: true });
+  /**
+   * `run` returns the JSON body, or sends its own answer and returns nothing.
+   * It throws a `refusal` for any other status. `missing` answers ENOENT and
+   * `denied` answers a refusal by the operating system.
+   */
+  const route = (method, pattern, { failure, denied, missing }, run) => {
+    app[method](pattern, async (req, res) => {
       try {
-        await fsPromises.access(resolvedDestination);
-        return res.status(409).json({ error: 'Destination path already exists' });
+        const body = await run(req, res);
+        if (body !== undefined) res.json(body);
       } catch (error) {
-        if (!error || error.code !== 'ENOENT') {
-          throw error;
+        if (error?.body) return res.status(error.status).json(error.body);
+        if (missing && error?.code === 'ENOENT') return res.status(404).json(missing);
+        if (denied && (error?.code === 'EACCES' || error?.code === 'EPERM')) {
+          return res.status(403).json({ error: denied, reason: 'os-permission' });
         }
+        console.error(`${failure}:`, error);
+        return res.status(500).json({ error: error?.message || failure });
       }
+    });
+  };
 
-      const output = await new Promise((resolve, reject) => {
-        const child = spawn(resolveGitBinaryForSpawn(), gitArgs, {
-          cwd: parentPath,
-          windowsHide: true,
-          stdio: ['ignore', 'pipe', 'pipe'],
-          env: {
-            ...process.env,
-            PATH: buildAugmentedPath ? buildAugmentedPath(process.env.PATH || '') : process.env.PATH,
-            GIT_TERMINAL_PROMPT: '0',
-          },
-        });
-
-        let stdout = '';
-        let stderr = '';
-        child.stdout.on('data', (data) => { stdout += data.toString(); });
-        child.stderr.on('data', (data) => { stderr += data.toString(); });
-        child.on('error', reject);
-        child.on('close', (code) => {
-          const combined = `${stdout}\n${stderr}`.trim();
-          if (code === 0) {
-            resolve(combined);
-            return;
-          }
-          const message = combined || `git clone failed with exit code ${code}`;
-          reject(new Error(message));
-        });
-      });
-
-      return res.json({ success: true, path: resolvedDestination, output });
-    } catch (error) {
-      console.error('Failed to clone repository:', error);
-      return res.status(500).json({ error: error.message || 'Failed to clone repository' });
-    }
-  });
-
-  app.get('/api/fs/stat', async (req, res) => {
-    const filePath = typeof req.query.path === 'string' ? req.query.path.trim() : '';
-    const optional = req.query.optional === 'true';
-    if (!filePath) {
-      return res.status(400).json({ error: 'Path is required' });
-    }
-
-    try {
-      const resolved = await resolveReadPathFromContext({
-        req,
-        targetPath: filePath,
-        scope: 'stat',
-        resolveProjectDirectory,
-        path,
-        os,
-        fsPromises,
-        normalizeDirectoryPath,
-        pichamberUserConfigRoot,
-      });
-      if (!resolved.ok) {
-        if (req.query?.allowOutsideWorkspace === 'true') {
-          console.warn(`Rejected outside-workspace stat: ${resolved.error}`);
-        }
-        return res.status(400).json({ error: resolved.error });
-      }
-
-      const [canonicalPath, canonicalBase] = await Promise.all([
-        fsPromises.realpath(resolved.resolved),
-        fsPromises.realpath(resolved.base).catch(() => path.resolve(resolved.base)),
-      ]);
-
-      if (!isPathWithinRoot(canonicalPath, canonicalBase, path, os)) {
-        return res.status(403).json({ error: 'Access to file denied' });
-      }
-
-      const stats = await fsPromises.stat(canonicalPath);
-      if (!stats.isFile()) {
-        return res.status(400).json({ error: 'Specified path is not a file' });
-      }
-
-      // Cheap-path for change polling: when the client sends the exact
-      // revision it already holds and size+mtime are unchanged, skip the
-      // full read+hash a fresh revision would require. A same-size,
-      // same-mtime external write is already undetectable to metadata
-      // polling, so this preserves the polling contract while removing the
-      // per-poll read+hash of large files. The hash-ceiling category must
-      // match too; a size that crossed the ceiling means the content
-      // changed and the real revision must be computed.
-      const known = parseKnownStatRevision(req.query?.knownRevision);
-      if (known
-        && known.size === stats.size
-        && known.mtimeMs === stats.mtimeMs
-        && (known.hash !== null) === (stats.size <= FILE_REVISION_HASH_MAX_BYTES)) {
-        return res.json({
-          path: canonicalPath,
-          isFile: true,
-          size: stats.size,
-          mtimeMs: stats.mtimeMs,
-          revision: req.query.knownRevision,
-          exists: true,
-        });
-      }
-
-      let revision = null;
+  // The real path of a target that may not exist yet: its deepest existing
+  // parent resolved, so every spelling of the same missing file agrees.
+  const canonicalPath = async (target) => {
+    const missing = [];
+    for (let current = target; ; current = path.dirname(current)) {
       try {
-        const size = typeof stats.size === 'number' ? stats.size : 0;
-        if (size <= FILE_REVISION_HASH_MAX_BYTES && typeof fsPromises.readFile === 'function') {
-          const buffer = await fsPromises.readFile(canonicalPath);
-          const bytes = Buffer.isBuffer(buffer) ? buffer : Buffer.from(typeof buffer === 'string' ? buffer : String(buffer ?? ''), 'utf8');
-          revision = revisionForBufferAndStat(bytes, stats);
-        } else {
-          revision = buildFileRevision({ size, mtimeMs: stats.mtimeMs, hash: null });
-        }
-      } catch {
-        revision = buildFileRevision({ size: stats.size, mtimeMs: stats.mtimeMs, hash: null });
+        return path.join(await fsPromises.realpath(current), ...missing);
+      } catch (error) {
+        if (error?.code !== 'ENOENT' || path.dirname(current) === current) return path.resolve(target);
+        missing.unshift(path.basename(current));
       }
-
-      return res.json({ path: canonicalPath, isFile: true, size: stats.size, mtimeMs: stats.mtimeMs, revision, exists: true });
-    } catch (error) {
-      const err = error;
-      if (err && typeof err === 'object' && err.code === 'ENOENT') {
-        if (optional) {
-          return res.json({ path: filePath, exists: false });
-        }
-        return res.status(404).json({ error: 'File not found' });
-      }
-      if (isOsPermissionError(err)) {
-        return sendOsPermissionDenied(res, 'Access to file denied');
-      }
-      console.error('Failed to stat file:', error);
-      return res.status(500).json({ error: (error && error.message) || 'Failed to stat file' });
     }
+  };
+
+  const worktreeRoots = async (directory) => {
+    try {
+      const { getWorktrees } = await import('../git/index.js');
+      return (await getWorktrees(directory)).map((worktree) => path.resolve(worktree.path));
+    } catch (error) {
+      console.warn('Failed to resolve worktree roots:', error);
+      return [];
+    }
+  };
+
+  /** The path asked for and the root that allows it: the project, PiChamber's config, or a worktree. */
+  const resolveInWorkspace = async (req, targetPath) => {
+    const project = await resolveProjectDirectory(req);
+    if (!project.directory) throw refusal(400, project.error || 'Active workspace is required');
+    const resolved = path.resolve(normalizeDirectoryPath(requirePath(targetPath)));
+    const base = [path.resolve(project.directory), path.resolve(pichamberUserConfigRoot)].find((root) => isPathInside(root, resolved))
+      ?? (await worktreeRoots(project.directory)).find((root) => isPathInside(root, resolved));
+    if (!base) throw refusal(400, 'Path is outside of active workspace');
+    return { base, resolved };
+  };
+
+  // A linked folder inside the workspace can lead out of it, so changes check
+  // the real location too. `entry` is for delete and rename, which act on a
+  // link itself.
+  const resolveForChange = async (req, targetPath, { entry = false } = {}) => {
+    const { base, resolved } = await resolveInWorkspace(req, targetPath);
+    if (entry && resolved === base) return { base, resolved };
+    const real = entry
+      ? path.join(await canonicalPath(path.dirname(resolved)), path.basename(resolved))
+      : await canonicalPath(resolved);
+    if (!isPathInside(await canonicalPath(base), real)) throw refusal(403, 'Access denied');
+    return { base, resolved };
+  };
+
+  /** A file inside the workspace, or the one an `allowOutsideWorkspace` request holds a grant for. */
+  const openFile = async (req, targetPath, scope) => {
+    let file;
+    if (req.query.allowOutsideWorkspace === 'true') {
+      try {
+        const granted = grantedPath(req.query.outsideFileGrant, scope);
+        file = await fsPromises.realpath(path.resolve(normalizeDirectoryPath(targetPath)));
+        if (file !== granted) throw refusal(400, 'Outside workspace file grant does not match requested path');
+      } catch (error) {
+        if (error.body) console.warn(`Rejected outside-workspace ${scope}: ${error.message}`);
+        throw error;
+      }
+    } else {
+      const { base, resolved } = await resolveInWorkspace(req, targetPath);
+      file = await fsPromises.realpath(resolved);
+      const realBase = await fsPromises.realpath(base).catch(() => base);
+      if (!isPathInside(realBase, file)) throw refusal(403, 'Access to file denied');
+    }
+    const stats = await fsPromises.stat(file);
+    if (!stats.isFile()) throw refusal(400, 'Specified path is not a file');
+    return { file, stats };
+  };
+
+  route('get', '/api/fs/home', { failure: 'Failed to resolve home directory' }, () => {
+    const home = os.homedir();
+    if (!home) throw new Error('Failed to resolve home directory');
+    return { home, pichamberDataDir: resolvePiChamberDataDir() };
   });
 
-  app.get('/api/fs/read', async (req, res) => {
-    const filePath = typeof req.query.path === 'string' ? req.query.path.trim() : '';
-    const optional = req.query.optional === 'true';
-    if (!filePath) {
-      return res.status(400).json({ error: 'Path is required' });
+  route('post', '/api/fs/mkdir', { failure: 'Failed to create directory', denied: 'Access denied' }, async (req) => {
+    const target = requirePath(req.body?.path);
+    if (req.body.allowOutsideWorkspace) {
+      console.warn('Rejected outside-workspace mkdir without trusted directory grant');
+      throw refusal(403, 'Outside workspace directory creation requires a grant');
     }
-
-    try {
-      const resolved = await resolveReadPathFromContext({
-        req,
-        targetPath: filePath,
-        scope: 'read',
-        resolveProjectDirectory,
-        path,
-        os,
-        fsPromises,
-        normalizeDirectoryPath,
-        pichamberUserConfigRoot,
-      });
-      if (!resolved.ok) {
-        if (req.query?.allowOutsideWorkspace === 'true') {
-          console.warn(`Rejected outside-workspace read: ${resolved.error}`);
-        }
-        return res.status(400).json({ error: resolved.error });
-      }
-
-      const [canonicalPath, canonicalBase] = await Promise.all([
-        fsPromises.realpath(resolved.resolved),
-        fsPromises.realpath(resolved.base).catch(() => path.resolve(resolved.base)),
-      ]);
-
-      if (!isPathWithinRoot(canonicalPath, canonicalBase, path, os)) {
-        return res.status(403).json({ error: 'Access to file denied' });
-      }
-
-      const stats = await fsPromises.stat(canonicalPath);
-      if (!stats.isFile()) {
-        return res.status(400).json({ error: 'Specified path is not a file' });
-      }
-
-      let content = await fsPromises.readFile(canonicalPath, 'utf8');
-      // Retry empty reads — concurrent writer may have truncated the file
-      // between our stat and read (O_TRUNC window). If the file existed with
-      // content at stat time but we read nothing, the writer hasn't finished
-      // writing yet.
-      if (content.length === 0 && stats.size > 0) {
-        for (let attempt = 0; attempt < 3; attempt++) {
-          await new Promise((r) => setTimeout(r, 50 * (attempt + 1)));
-          content = await fsPromises.readFile(canonicalPath, 'utf8');
-          if (content.length > 0) break;
-        }
-        if (content.length === 0) {
-          console.warn(`Read retry exhausted for ${canonicalPath}: stat reported ${stats.size} bytes but content is empty`);
-        }
-      }
-      const revision = revisionForContentAndStat(content, stats);
-      res.setHeader(FILE_REVISION_HEADER, revision);
-      res.setHeader('Cache-Control', 'no-store');
-      return res.type('text/plain').send(content);
-    } catch (error) {
-      const err = error;
-      if (err && typeof err === 'object' && err.code === 'ENOENT') {
-        if (optional) {
-          res.setHeader('x-pichamber-file-exists', 'false');
-          res.setHeader('Cache-Control', 'no-store');
-          return res.type('text/plain').send('');
-        }
-        return res.status(404).json({ error: 'File not found' });
-      }
-      if (isOsPermissionError(err)) {
-        return sendOsPermissionDenied(res, 'Access to file denied');
-      }
-      console.error('Failed to read file:', error);
-      return res.status(500).json({ error: (error && error.message) || 'Failed to read file' });
-    }
+    const { resolved } = await resolveForChange(req, target);
+    await fsPromises.mkdir(resolved, { recursive: true });
+    return { success: true, path: resolved };
   });
 
-  app.get('/api/fs/raw', async (req, res) => {
-    const filePath = typeof req.query.path === 'string' ? req.query.path.trim() : '';
-    if (!filePath) {
-      return res.status(400).json({ error: 'Path is required' });
+  const statIfPresent = (target) => fsPromises.stat(target).catch((error) => {
+    if (error?.code === 'ENOENT') return null;
+    throw error;
+  });
+
+  const runGitClone = (remote, target) => new Promise((resolve, reject) => {
+    const child = spawn(resolveGitBinaryForSpawn(), ['clone', '--', remote, path.basename(target)], {
+      cwd: path.dirname(target),
+      windowsHide: true,
+      stdio: ['ignore', 'pipe', 'pipe'],
+      env: { ...process.env, PATH: buildAugmentedPath(process.env.PATH || ''), GIT_TERMINAL_PROMPT: '0' },
+    });
+    let stdout = '';
+    let stderr = '';
+    child.stdout.on('data', (data) => { stdout += data.toString(); });
+    child.stderr.on('data', (data) => { stderr += data.toString(); });
+    child.on('error', reject);
+    child.on('close', (code) => {
+      const output = `${stdout}\n${stderr}`.trim();
+      if (code === 0) resolve(output);
+      else reject(new Error(output || `git clone failed with exit code ${code}`));
+    });
+  });
+
+  route('post', '/api/fs/clone', { failure: 'Failed to clone repository' }, async (req) => {
+    const remote = requirePath(req.body?.remoteUrl, 'Repository URL is required');
+    const destination = requirePath(req.body?.destinationPath, 'Destination path is required');
+    let target = path.resolve(normalizeDirectoryPath(destination));
+    if (/[\\/]$/.test(destination) || (await statIfPresent(target))?.isDirectory()) {
+      target = path.join(target, deriveCloneDirectoryName(remote));
     }
+    await fsPromises.mkdir(path.dirname(target), { recursive: true });
+    if (await statIfPresent(target)) throw refusal(409, 'Destination path already exists');
+    return { success: true, path: target, output: await runGitClone(remote, target) };
+  });
 
-    try {
-      const resolved = await resolveReadPathFromContext({
-        req,
-        targetPath: filePath,
-        scope: 'raw',
-        resolveProjectDirectory,
-        path,
-        os,
-        fsPromises,
-        normalizeDirectoryPath,
-        pichamberUserConfigRoot,
-      });
-      if (!resolved.ok) {
-        if (req.query?.allowOutsideWorkspace === 'true') {
-          console.warn(`Rejected outside-workspace raw read: ${resolved.error}`);
-        }
-        return res.status(400).json({ error: resolved.error });
-      }
+  const FILE_ERRORS = { denied: 'Access to file denied', missing: { error: 'File not found' } };
 
-      const [canonicalPath, canonicalBase] = await Promise.all([
-        fsPromises.realpath(resolved.resolved),
-        fsPromises.realpath(resolved.base).catch(() => path.resolve(resolved.base)),
-      ]);
+  /** `optional=true` answers a missing file with `whenMissing()` instead of a 404. */
+  const orMissing = (req, promise, whenMissing) => promise.catch((error) => {
+    if (error?.code === 'ENOENT' && req.query.optional === 'true') return whenMissing();
+    throw error;
+  });
 
-      if (!isPathWithinRoot(canonicalPath, canonicalBase, path, os)) {
-        return res.status(403).json({ error: 'Access to file denied' });
-      }
-
-      const stats = await fsPromises.stat(canonicalPath);
-      if (!stats.isFile()) {
-        return res.status(400).json({ error: 'Specified path is not a file' });
-      }
-
-      const ext = path.extname(canonicalPath).toLowerCase();
-      const mimeMap = {
-        '.png': 'image/png',
-        '.jpg': 'image/jpeg',
-        '.jpeg': 'image/jpeg',
-        '.gif': 'image/gif',
-        '.svg': 'image/svg+xml',
-        '.webp': 'image/webp',
-        '.ico': 'image/x-icon',
-        '.bmp': 'image/bmp',
-        '.avif': 'image/avif',
-        '.pdf': 'application/pdf',
-      };
-      const mimeType = mimeMap[ext] || 'application/octet-stream';
-
-      const download = req.query.download === 'true';
-      if (download) {
-        const fileName = path.basename(canonicalPath);
-        // RFC 5987: use filename*= for non-ASCII filenames, with ASCII-only
-        // filename= as fallback for older clients.
-        const asciiOnly = fileName.replace(/[^\u0000-\u007F]/g, '');
-        const fallback = asciiOnly || 'file';
-        // Percent-encode the raw UTF-8 bytes for filename*=
-        const encoded = encodeURIComponent(fileName);
-        res.setHeader('Content-Disposition', `attachment; filename="${fallback}"; filename*=UTF-8''${encoded}`);
-      }
-
-      const content = await fsPromises.readFile(canonicalPath);
-      res.setHeader('Cache-Control', 'no-store');
-      res.setHeader('X-Content-Type-Options', 'nosniff');
-      if (mimeType === 'image/svg+xml') {
-        // This route takes the URL token. An SVG opened as a page must not run
-        // scripts that could read that token from its own address.
-        res.setHeader('Content-Security-Policy', "default-src 'none'; style-src 'unsafe-inline'; sandbox");
-      }
-      if (resolved.granted) {
-        res.setHeader('Referrer-Policy', 'no-referrer');
-      }
-      return res.type(mimeType).send(content);
-    } catch (error) {
-      const err = error;
-      if (err && typeof err === 'object' && err.code === 'ENOENT') {
-        return res.status(404).json({ error: 'File not found' });
-      }
-      if (isOsPermissionError(err)) {
-        return sendOsPermissionDenied(res, 'Access to file denied');
-      }
-      console.error('Failed to read raw file:', error);
-      return res.status(500).json({ error: (error && error.message) || 'Failed to read file' });
+  const statFile = async (req, requested) => {
+    const { file, stats } = await openFile(req, requested, 'stat');
+    const { size, mtimeMs } = stats;
+    let revision = req.query.knownRevision;
+    if (!isCurrentRevision(revision, stats)) {
+      const content = size > FILE_REVISION_HASH_MAX_BYTES ? null : await fsPromises.readFile(file).catch(() => null);
+      revision = fileRevision(content, stats);
     }
+    return { path: file, isFile: true, size, mtimeMs, revision, exists: true };
+  };
+
+  route('get', '/api/fs/stat', { failure: 'Failed to stat file', ...FILE_ERRORS }, (req) => {
+    const requested = requirePath(req.query.path);
+    return orMissing(req, statFile(req, requested), () => ({ path: requested, exists: false }));
+  });
+
+  // A concurrent writer may have truncated the file between our stat and read
+  // (O_TRUNC window), so an empty read of a file that had content is retried.
+  const readSettledText = async (file, stats) => {
+    let content = await fsPromises.readFile(file, 'utf8');
+    for (let attempt = 1; attempt <= 3 && content.length === 0 && stats.size > 0; attempt += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 50 * attempt));
+      content = await fsPromises.readFile(file, 'utf8');
+    }
+    return content;
+  };
+
+  route('get', '/api/fs/read', { failure: 'Failed to read file', ...FILE_ERRORS }, async (req, res) => {
+    const read = async () => {
+      const { file, stats } = await openFile(req, requirePath(req.query.path), 'read');
+      const content = await readSettledText(file, stats);
+      res.setHeader('x-pichamber-file-revision', fileRevision(content, stats));
+      return content;
+    };
+    const content = await orMissing(req, read(), () => {
+      res.setHeader('x-pichamber-file-exists', 'false');
+      return '';
+    });
+    res.setHeader('Cache-Control', 'no-store');
+    res.type('text/plain').send(content);
+  });
+
+  const sendBytes = async (res, file, type) => {
+    const content = await fsPromises.readFile(file);
+    res.setHeader('Cache-Control', 'no-store');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.type(type).send(content);
+  };
+
+  route('get', '/api/fs/raw', { failure: 'Failed to read file', ...FILE_ERRORS }, async (req, res) => {
+    const { file } = await openFile(req, requirePath(req.query.path), 'raw');
+    const known = mimeTypeOf(file);
+    const type = known.startsWith('image/') || known === 'application/pdf' ? known : 'application/octet-stream';
+    if (req.query.download === 'true') {
+      // RFC 5987: filename*= carries the exact name, with an ASCII-only
+      // filename= as fallback for older clients.
+      const name = path.basename(file);
+      const fallback = name.replace(/[^\u0000-\u007F]/g, '') || 'file';
+      res.setHeader('Content-Disposition', `attachment; filename="${fallback}"; filename*=UTF-8''${encodeURIComponent(name)}`);
+    }
+    if (type === 'image/svg+xml') res.setHeader('Content-Security-Policy', SCRIPTLESS_CSP);
+    if (req.query.allowOutsideWorkspace === 'true') res.setHeader('Referrer-Policy', 'no-referrer');
+    await sendBytes(res, file, type);
   });
 
   // The icon a project already ships (favicon, app icon, logo), or 204 when it
   // has none. `directory` is required: this never falls back to the server cwd.
-  app.get('/api/fs/project-icon', async (req, res) => {
-    const requested = Array.isArray(req.query?.directory) ? req.query.directory[0] : req.query?.directory;
-    if (typeof requested !== 'string' || !requested.trim()) {
-      return res.status(400).json({ error: 'Directory is required' });
-    }
-
-    const resolvedProject = await resolveProjectDirectory(req);
-    if (!resolvedProject.directory) {
-      return res.status(404).json({ error: resolvedProject.error || 'Directory not found' });
-    }
-
-    try {
-      const icon = await projectIcons.resolve(resolvedProject.directory);
+  route('get', '/api/fs/project-icon', { failure: 'Failed to read project icon', denied: 'Access to project icon denied' }, async (req, res) => {
+    requirePath([req.query.directory].flat()[0], 'Directory is required');
+    const project = await resolveProjectDirectory(req);
+    if (!project.directory) throw refusal(404, project.error || 'Directory not found');
+    const icon = await projectIcons.resolve(project.directory);
+    if (!icon) {
       res.setHeader('Cache-Control', 'no-store');
-      if (!icon) {
-        return res.status(204).send();
-      }
-      const content = await fsPromises.readFile(icon.path);
-      res.setHeader('X-Content-Type-Options', 'nosniff');
-      // An SVG opened directly must not run scripts with this origin's access.
-      res.setHeader('Content-Security-Policy', "default-src 'none'; style-src 'unsafe-inline'; sandbox");
-      return res.type(icon.mime).send(content);
-    } catch (error) {
-      if (isOsPermissionError(error)) {
-        return sendOsPermissionDenied(res, 'Access to project icon denied');
-      }
-      console.error('Failed to read project icon:', error);
-      return res.status(500).json({ error: 'Failed to read project icon' });
+      res.status(204).send();
+      return;
     }
+    res.setHeader('Content-Security-Policy', SCRIPTLESS_CSP);
+    await sendBytes(res, icon.path, icon.mime);
   });
 
-  app.get(/^\/api\/fs\/serve\/(.+)$/, async (req, res) => {
-    const rawPath = req.params[0] || '';
-    if (!rawPath) {
-      return res.status(400).json({ error: 'Path is required' });
+  route('get', /^\/api\/fs\/serve\/(.+)$/, { failure: 'Failed to serve file', ...FILE_ERRORS }, async (req, res) => {
+    if (req.query.allowOutsideWorkspace === 'true') {
+      throw refusal(403, 'allowOutsideWorkspace is not permitted for this endpoint');
     }
-
-    try {
-      if (req.query?.allowOutsideWorkspace === 'true') {
-        return res.status(403).json({ error: 'allowOutsideWorkspace is not permitted for this endpoint' });
-      }
-
-      const filePath = path.resolve('/', rawPath);
-      const resolved = await resolveReadPathFromContext({
-        req,
-        targetPath: filePath,
-        resolveProjectDirectory,
-        path,
-        os,
-        normalizeDirectoryPath,
-        pichamberUserConfigRoot,
-      });
-      if (!resolved.ok) {
-        return res.status(400).json({ error: resolved.error });
-      }
-
-      const [canonicalPath, canonicalBase] = await Promise.all([
-        fsPromises.realpath(resolved.resolved),
-        fsPromises.realpath(resolved.base).catch(() => path.resolve(resolved.base)),
-      ]);
-
-      if (!isPathWithinRoot(canonicalPath, canonicalBase, path, os)) {
-        return res.status(403).json({ error: 'Access to file denied' });
-      }
-
-      const stats = await fsPromises.stat(canonicalPath);
-      if (!stats.isFile()) {
-        return res.status(400).json({ error: 'Specified path is not a file' });
-      }
-      if (stats.size > MAX_SERVE_BYTES) {
-        return res.status(413).json({ error: 'File too large to serve' });
-      }
-
-      const ext = path.extname(canonicalPath).toLowerCase();
-      const mimeType = FILE_MIME_MAP[ext] || 'application/octet-stream';
-      const content = await fsPromises.readFile(canonicalPath);
-      res.setHeader('Cache-Control', 'no-store');
-      res.setHeader('X-Content-Type-Options', 'nosniff');
-      return res.type(mimeType).send(content);
-    } catch (error) {
-      const err = error;
-      if (err && typeof err === 'object' && err.code === 'ENOENT') {
-        return res.status(404).json({ error: 'File not found' });
-      }
-      if (isOsPermissionError(err)) {
-        return sendOsPermissionDenied(res, 'Access to file denied');
-      }
-      console.error('Failed to serve file:', error);
-      return res.status(500).json({ error: (error && error.message) || 'Failed to serve file' });
-    }
+    const { file, stats } = await openFile(req, path.resolve('/', req.params[0]));
+    if (stats.size > MAX_SERVE_BYTES) throw refusal(413, 'File too large to serve');
+    await sendBytes(res, file, mimeTypeOf(file));
   });
 
-  app.post('/api/fs/write', async (req, res) => {
-    const { path: filePath, content, expectedRevision, overwrite } = req.body || {};
-    if (!filePath || typeof filePath !== 'string') {
-      return res.status(400).json({ error: 'Path is required' });
-    }
-    if (typeof content !== 'string') {
-      return res.status(400).json({ error: 'Content is required' });
-    }
-    const expectation = normalizeExpectedRevision(expectedRevision);
-    if (expectation.mode === 'invalid') {
-      return res.status(400).json({ error: 'Invalid expectedRevision' });
-    }
-    const forceOverwrite = overwrite === true;
-
+  // Atomic: concurrent readers never see the empty file a direct write leaves
+  // while it runs. Bytes are written exactly as received; line-ending
+  // normalization stays in the editor serializer. `mode` carries the replaced
+  // file's access mode, because rename creates a new inode.
+  const replaceFile = async (file, content, mode) => {
+    const temporary = `${file}.tmp-${process.pid}-${randomUUID()}`;
     try {
-      const resolved = await resolveWorkspacePathFromContext({
-        req,
-        targetPath: filePath,
-        resolveProjectDirectory,
-        path,
-        os,
-        normalizeDirectoryPath,
-        pichamberUserConfigRoot,
+      await fsPromises.writeFile(temporary, content, 'utf8');
+      if (mode !== null) await fsPromises.chmod(temporary, mode).catch(() => {});
+      await fsPromises.rename(temporary, file);
+    } catch (error) {
+      await fsPromises.unlink(temporary).catch(() => {});
+      throw error;
+    }
+  };
+
+  /** Compares and replaces the file at `writePath`; runs under its write lock. */
+  const saveLocked = async (writePath, resolved, { content, expectedRevision, overwrite }) => {
+    // A folder at this path has no content to compare, and is left to the
+    // rename below, so the filesystem reports the real failure.
+    const stats = await statIfPresent(writePath);
+    const existing = stats?.isFile() ? await fsPromises.readFile(writePath, 'utf8').catch(() => null) : null;
+    const currentRevision = stats ? fileRevision(existing, stats) : null;
+
+    // Idempotent no-op: identical content never conflicts and never rewrites,
+    // preserving mtime/mode and avoiding spurious 409s when two writers
+    // converge on the same bytes.
+    if (existing === content) return { success: true, path: resolved, revision: currentRevision, noop: true };
+
+    if (!overwrite && expectedRevision !== undefined && expectedRevision !== currentRevision) {
+      throw refusal(409, 'File has changed on disk', {
+        reason: 'file-revision-conflict',
+        path: resolved,
+        exists: stats !== null,
+        currentRevision,
       });
-      if (!resolved.ok) {
-        return res.status(400).json({ error: resolved.error });
-      }
+    }
 
-      // Serialize cooperating writers by canonical (realpath-resolved) path
-      // so two saves with the same base revision cannot interleave
-      // check+replace, including writes that arrive through different
-      // symlink spellings of the same file.
-      let lockKey = await canonicalFileWriteLockKey(fsPromises, path, resolved.resolved);
-      let outcome = null;
-      for (let attempt = 0; attempt < 3; attempt++) {
-        outcome = await withFileWriteLock(lockKey, async () => {
-          const writePath = await fsPromises.realpath(resolved.resolved).catch((error) => {
-            if (error && typeof error === 'object' && error.code === 'ENOENT') {
-              return canonicalFileWriteLockKey(fsPromises, path, resolved.resolved);
-            }
-            throw error;
-          });
-          // The target may have been created or re-pointed between lock-key
-          // resolution and lock acquisition (delete/recreate races). Re-key
-          // onto the canonical path so the compare+replace below still runs
-          // under the lock other writers of the same file will observe.
-          if (writePath !== lockKey && attempt < 2) {
-            return { __rekey: writePath };
-          }
-          const canonicalBase = await canonicalFileWriteLockKey(fsPromises, path, resolved.base);
-        if (!isPathWithinRoot(writePath, canonicalBase, path, os)) {
-          return res.status(403).json({ error: 'Access denied' });
-        }
+    await fsPromises.mkdir(path.dirname(writePath), { recursive: true });
+    await replaceFile(writePath, content, stats ? stats.mode & 0o777 : null);
+    const saved = await fsPromises.stat(writePath)
+      .catch(() => ({ size: Buffer.byteLength(content, 'utf8'), mtimeMs: Date.now() }));
+    return { success: true, path: resolved, revision: fileRevision(content, saved) };
+  };
 
-        let existing = null;
-        let existingStats = null;
-        let exists = false;
-        try {
-          const stats = await fsPromises.stat(writePath);
-          if (!stats.isFile()) {
-            // Preserve existing behavior for directory targets: read as text
-            // fails, so treat as missing content for comparison. Stat
-            // already proved the path exists but is not a file; writing
-            // through rename would replace it, which must stay an error.
-            // Fall through to the write attempt so the filesystem reports
-            // the real failure instead of inventing a revision.
-            exists = true;
-            existingStats = stats;
-            existing = null;
-          } else {
-            exists = true;
-            existingStats = stats;
-            existing = await fsPromises.readFile(writePath, 'utf8').catch(() => null);
-          }
-        } catch (error) {
-          if (error && typeof error === 'object' && error.code === 'ENOENT') {
-            exists = false;
-          } else {
-            throw error;
-          }
-        }
+  route('post', '/api/fs/write', { failure: 'Failed to write file', denied: 'Access denied' }, async (req) => {
+    const target = requirePath(req.body?.path);
+    const { content, overwrite } = req.body;
+    if (typeof content !== 'string') throw refusal(400, 'Content is required');
+    const expectedRevision = req.body.expectedRevision === 'missing' ? null : req.body.expectedRevision;
+    if (expectedRevision === '' || !['undefined', 'string'].includes(typeof (expectedRevision ?? undefined))) {
+      throw refusal(400, 'Invalid expectedRevision');
+    }
 
-        let currentRevision = null;
-        if (exists && existing !== null && existingStats) {
-          currentRevision = revisionForContentAndStat(existing, existingStats);
-        } else if (exists && existingStats) {
-          currentRevision = buildFileRevision({ size: existingStats.size, mtimeMs: existingStats.mtimeMs, hash: null });
-        }
-
-        // Idempotent no-op: identical content never conflicts and never
-        // rewrites, preserving mtime/mode and avoiding spurious 409s when
-        // two writers converge on the same bytes.
-        if (exists && existing === content) {
-          return res.json({ success: true, path: resolved.resolved, revision: currentRevision, noop: true });
-        }
-
-        if (!forceOverwrite && expectation.mode !== 'legacy') {
-          if (expectation.mode === 'missing') {
-            if (exists) {
-              return sendFileRevisionConflict(res, { path: resolved.resolved, currentRevision, exists: true });
-            }
-          } else if (expectation.mode === 'revision') {
-            if (!exists) {
-              return sendFileRevisionConflict(res, { path: resolved.resolved, currentRevision: null, exists: false });
-            }
-            if (currentRevision !== expectation.revision) {
-              return sendFileRevisionConflict(res, { path: resolved.resolved, currentRevision, exists: true });
-            }
-          }
-        }
-
-        await fsPromises.mkdir(path.dirname(writePath), { recursive: true });
-
-        // Preserve access mode across atomic replace; rename creates a new
-        // inode with default permissions, so copy the existing mode onto the
-        // temp file first. New files keep the process default.
-        const existingMode = exists && existingStats && typeof existingStats.mode === 'number'
-          ? existingStats.mode & 0o777
-          : null;
-
-        // Atomic write: write to temp then rename to avoid concurrent readers
-        // seeing an empty file during the O_TRUNC window of direct writeFile.
-        // Bytes are written exactly as received; line-ending normalization
-        // stays in the editor serializer, symlinks stay intact because
-        // writePath is the realpath target, and binary content is never
-        // decoded here.
-        const tmp = `${writePath}.tmp-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-        try {
-          await fsPromises.writeFile(tmp, content, 'utf8');
-          if (existingMode !== null && typeof fsPromises.chmod === 'function') {
-            await fsPromises.chmod(tmp, existingMode).catch(() => {});
-          }
-          await fsPromises.rename(tmp, writePath);
-        } catch (error) {
-          await fsPromises.unlink(tmp).catch(() => {});
+    // Writers take turns per canonical path, so two saves with the same base
+    // revision cannot interleave check+replace, also when they arrive through
+    // different symlink spellings of the same file.
+    const { base, resolved } = await resolveInWorkspace(req, target);
+    let lockKey = await canonicalPath(resolved);
+    for (let attempt = 1; ; attempt += 1) {
+      const outcome = await withFileWriteLock(lockKey, async () => {
+        const writePath = await fsPromises.realpath(resolved).catch((error) => {
+          if (error?.code === 'ENOENT') return canonicalPath(resolved);
           throw error;
-        }
-        let newRevision = null;
-        try {
-          const nextStats = await fsPromises.stat(writePath);
-          newRevision = revisionForContentAndStat(content, nextStats);
-        } catch {
-          newRevision = revisionForContentAndStat(content, { size: Buffer.byteLength(content, 'utf8'), mtimeMs: Date.now() });
-        }
-        return res.json({ success: true, path: resolved.resolved, revision: newRevision });
         });
-        if (outcome && typeof outcome === 'object' && outcome.__rekey) {
-          lockKey = outcome.__rekey;
-          continue;
-        }
-        return outcome;
-      }
-      return outcome;
-    } catch (error) {
-      const err = error;
-      if (isOsPermissionError(err)) {
-        return sendOsPermissionDenied(res, 'Access denied');
-      }
-      console.error('Failed to write file:', error);
-      return res.status(500).json({ error: (error && error.message) || 'Failed to write file' });
-    }
-  });
-
-  app.post('/api/fs/delete', async (req, res) => {
-    const { path: targetPath } = req.body || {};
-    if (!targetPath || typeof targetPath !== 'string') {
-      return res.status(400).json({ error: 'Path is required' });
-    }
-
-    try {
-      const resolved = await resolveWorkspacePathFromContext({
-        req,
-        targetPath,
-        resolveProjectDirectory,
-        path,
-        os,
-        normalizeDirectoryPath,
-        pichamberUserConfigRoot,
+        // The target may have been created or re-pointed before this turn
+        // came. Take the lock other writers of that file use instead.
+        if (writePath !== lockKey && attempt < 3) return { movedTo: writePath };
+        if (!isPathInside(await canonicalPath(base), writePath)) throw refusal(403, 'Access denied');
+        return saveLocked(writePath, resolved, { content, expectedRevision, overwrite: overwrite === true });
       });
-      if (!resolved.ok) {
-        return res.status(400).json({ error: resolved.error });
-      }
-
-      if (!await changesInsideWorkspace(resolved, { fsPromises, path, os, entry: true })) {
-        return res.status(403).json({ error: 'Access denied' });
-      }
-
-      await fsPromises.rm(resolved.resolved, { recursive: true, force: true });
-      return res.json({ success: true, path: resolved.resolved });
-    } catch (error) {
-      const err = error;
-      if (err && typeof err === 'object' && err.code === 'ENOENT') {
-        return res.status(404).json({ error: 'File or directory not found' });
-      }
-      if (isOsPermissionError(err)) {
-        return sendOsPermissionDenied(res, 'Access denied');
-      }
-      console.error('Failed to delete path:', error);
-      return res.status(500).json({ error: (error && error.message) || 'Failed to delete path' });
+      if (!outcome.movedTo) return outcome;
+      lockKey = outcome.movedTo;
     }
   });
 
-  app.post('/api/fs/rename', async (req, res) => {
-    const { oldPath, newPath } = req.body || {};
-    if (!oldPath || typeof oldPath !== 'string') {
-      return res.status(400).json({ error: 'oldPath is required' });
-    }
-    if (!newPath || typeof newPath !== 'string') {
-      return res.status(400).json({ error: 'newPath is required' });
-    }
-
-    try {
-      const resolvedOld = await resolveWorkspacePathFromContext({
-        req,
-        targetPath: oldPath,
-        resolveProjectDirectory,
-        path,
-        os,
-        normalizeDirectoryPath,
-        pichamberUserConfigRoot,
-      });
-      if (!resolvedOld.ok) {
-        return res.status(400).json({ error: resolvedOld.error });
-      }
-
-      const resolvedNew = await resolveWorkspacePathFromContext({
-        req,
-        targetPath: newPath,
-        resolveProjectDirectory,
-        path,
-        os,
-        normalizeDirectoryPath,
-        pichamberUserConfigRoot,
-      });
-      if (!resolvedNew.ok) {
-        return res.status(400).json({ error: resolvedNew.error });
-      }
-
-      if (resolvedOld.base !== resolvedNew.base) {
-        return res.status(400).json({ error: 'Source and destination must share the same workspace root' });
-      }
-
-      for (const resolved of [resolvedOld, resolvedNew]) {
-        if (!await changesInsideWorkspace(resolved, { fsPromises, path, os, entry: true })) {
-          return res.status(403).json({ error: 'Access denied' });
-        }
-      }
-
-      await fsPromises.rename(resolvedOld.resolved, resolvedNew.resolved);
-      return res.json({ success: true, path: resolvedNew.resolved });
-    } catch (error) {
-      const err = error;
-      if (err && typeof err === 'object' && err.code === 'ENOENT') {
-        return res.status(404).json({ error: 'Source path not found' });
-      }
-      if (isOsPermissionError(err)) {
-        return sendOsPermissionDenied(res, 'Access denied');
-      }
-      console.error('Failed to rename path:', error);
-      return res.status(500).json({ error: (error && error.message) || 'Failed to rename path' });
-    }
+  route('post', '/api/fs/delete', {
+    failure: 'Failed to delete path',
+    denied: 'Access denied',
+    missing: { error: 'File or directory not found' },
+  }, async (req) => {
+    const { resolved } = await resolveForChange(req, requirePath(req.body?.path), { entry: true });
+    await fsPromises.rm(resolved, { recursive: true, force: true });
+    return { success: true, path: resolved };
   });
 
-  app.post('/api/fs/reveal', async (req, res) => {
-    const { path: targetPath } = req.body || {};
-    if (!targetPath || typeof targetPath !== 'string') {
-      return res.status(400).json({ error: 'Path is required' });
-    }
-
-    try {
-      const resolved = path.resolve(targetPath.trim());
-      await fsPromises.access(resolved);
-
-      if (platform === 'darwin') {
-        const stat = await fsPromises.stat(resolved);
-        if (stat.isDirectory()) {
-          await spawnDetached('open', [resolved]);
-        } else {
-          await spawnDetached('open', ['-R', resolved]);
-        }
-      } else if (platform === 'win32') {
-        const stat = await fsPromises.stat(resolved);
-        const escapedPath = resolved.replace(/'/g, "''");
-        const explorerArg = stat.isDirectory() ? escapedPath : `/select,${escapedPath}`;
-        const command = `Start-Process -FilePath explorer.exe -ArgumentList '${explorerArg}'`;
-        await new Promise((resolve, reject) => {
-          const child = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', command], {
-            windowsHide: true,
-            stdio: 'ignore',
-          });
-          child.once('error', reject);
-          child.once('exit', (code) => {
-            if (code === 0) {
-              resolve();
-              return;
-            }
-            reject(new Error(`Explorer launch failed with code ${code ?? 'unknown'}`));
-          });
-        });
-      } else {
-        const stat = await fsPromises.stat(resolved);
-        const dir = stat.isDirectory() ? resolved : path.dirname(resolved);
-        await spawnDetached('xdg-open', [dir]);
-      }
-
-      return res.json({ success: true, path: resolved });
-    } catch (error) {
-      const err = error;
-      if (err && typeof err === 'object' && err.code === 'ENOENT') {
-        return res.status(404).json({ error: 'Path not found' });
-      }
-      if (isOsPermissionError(err)) {
-        return sendOsPermissionDenied(res, 'Access to path denied');
-      }
-      console.error('Failed to reveal path:', error);
-      return res.status(500).json({ error: (error && error.message) || 'Failed to reveal path' });
-    }
+  route('post', '/api/fs/rename', {
+    failure: 'Failed to rename path',
+    denied: 'Access denied',
+    missing: { error: 'Source path not found' },
+  }, async (req) => {
+    const oldPath = requirePath(req.body?.oldPath, 'oldPath is required');
+    const newPath = requirePath(req.body?.newPath, 'newPath is required');
+    const from = await resolveForChange(req, oldPath, { entry: true });
+    const to = await resolveForChange(req, newPath, { entry: true });
+    if (from.base !== to.base) throw refusal(400, 'Source and destination must share the same workspace root');
+    await fsPromises.rename(from.resolved, to.resolved);
+    return { success: true, path: to.resolved };
   });
 
-  app.post('/api/fs/pick-directory', async (req, res) => {
-    const requestedPath = typeof req.body?.path === 'string' ? req.body.path.trim() : '';
-    try {
-      const picked = await pickDirectory({
-        platform,
-        spawn,
-        defaultPath: requestedPath,
-      });
-      if (picked?.status === 'cancelled') {
-        return res.json({ cancelled: true });
-      }
-      if (picked?.status === 'unavailable') {
-        return res.status(501).json({ error: 'Folder picker is not available on this host.' });
-      }
-      if (picked?.status !== 'ok' || typeof picked.path !== 'string' || !picked.path.trim()) {
-        return res.status(500).json({ error: picked?.error || 'Failed to pick directory' });
-      }
-      const resolved = path.resolve(picked.path.trim());
-      const stats = await fsPromises.stat(resolved);
-      if (!stats.isDirectory()) {
-        return res.status(400).json({ error: 'Selected path is not a directory' });
-      }
-      return res.json({ path: resolved });
-    } catch (error) {
-      const err = error;
-      if (err && typeof err === 'object' && err.code === 'ENOENT') {
-        return res.status(404).json({ error: 'Path not found' });
-      }
-      if (isOsPermissionError(err)) {
-        return sendOsPermissionDenied(res, 'Access to path denied');
-      }
-      console.error('Failed to pick directory:', error);
-      return res.status(500).json({ error: (error && error.message) || 'Failed to pick directory' });
-    }
+  const openInFileBrowser = (command, args) => new Promise((resolve, reject) => {
+    const child = spawn(command, args, { windowsHide: true, stdio: 'ignore', detached: true });
+    child.once('error', reject);
+    child.once('spawn', () => {
+      child.unref();
+      resolve();
+    });
+  }).catch((cause) => {
+    throw new Error('Failed to launch file browser', { cause });
   });
 
-  app.get('/api/fs/list', async (req, res) => {
-    const rawPath = typeof req.query.path === 'string' && req.query.path.trim().length > 0
-      ? req.query.path.trim()
-      : os.homedir();
-    const respectGitignore = req.query.respectGitignore === 'true';
+  const openInExplorer = (target, isDirectory) => new Promise((resolve, reject) => {
+    const escapedPath = target.replace(/'/g, "''");
+    const command = `Start-Process -FilePath explorer.exe -ArgumentList '${isDirectory ? '' : '/select,'}${escapedPath}'`;
+    const child = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', command], {
+      windowsHide: true,
+      stdio: 'ignore',
+    });
+    child.once('error', reject);
+    child.once('exit', (code) => {
+      if (code === 0) resolve();
+      else reject(new Error(`Explorer launch failed with code ${code ?? 'unknown'}`));
+    });
+  });
+
+  const HOST_PATH_ERRORS = { denied: 'Access to path denied', missing: { error: 'Path not found' } };
+
+  route('post', '/api/fs/reveal', { failure: 'Failed to reveal path', ...HOST_PATH_ERRORS }, async (req) => {
+    const target = path.resolve(requirePath(req.body?.path));
+    const isDirectory = (await fsPromises.stat(target)).isDirectory();
+    if (platform === 'darwin') await openInFileBrowser('open', isDirectory ? [target] : ['-R', target]);
+    else if (platform === 'win32') await openInExplorer(target, isDirectory);
+    else await openInFileBrowser('xdg-open', [isDirectory ? target : path.dirname(target)]);
+    return { success: true, path: target };
+  });
+
+  route('post', '/api/fs/pick-directory', { failure: 'Failed to pick directory', ...HOST_PATH_ERRORS }, async (req) => {
+    const defaultPath = typeof req.body?.path === 'string' ? req.body.path.trim() : '';
+    const picked = await pickDirectory({ platform, spawn, defaultPath });
+    if (picked.status === 'cancelled') return { cancelled: true };
+    if (picked.status === 'unavailable') throw refusal(501, 'Folder picker is not available on this host.');
+    if (!picked.path?.trim()) throw refusal(500, picked.error || 'Failed to pick directory');
+    const resolved = path.resolve(picked.path.trim());
+    if (!(await fsPromises.stat(resolved)).isDirectory()) throw refusal(400, 'Selected path is not a directory');
+    return { path: resolved };
+  });
+
+  const requireDirectory = async (target) => {
+    if (!(await fsPromises.stat(target)).isDirectory()) {
+      throw refusal(400, 'Specified path is not a directory', { reason: 'not-directory' });
+    }
+  };
+
+  const linksToDirectory = (target) => fsPromises.stat(target).then((stats) => stats.isDirectory(), () => false);
+
+  route('get', '/api/fs/list', {
+    failure: 'Failed to list directory',
+    denied: 'Access to directory denied',
+    missing: { error: 'Directory not found', reason: 'not-found' },
+  }, async (req) => {
     // Logical (requested) path stays in the caller's path space. Realpath is
     // only used to read directory contents — returning real paths for entries
     // breaks file-tree expansion when listing through a symlink, because the
     // UI rejects expanded paths that fall outside the workspace root.
-    let requestedPath = '';
-    let resolvedPath = '';
-
-    try {
-      requestedPath = path.resolve(normalizeDirectoryPath(rawPath));
-      resolvedPath = await realpathCache.resolve(requestedPath);
-
-      const stats = await fsPromises.stat(resolvedPath);
-      if (!stats.isDirectory()) {
-        return res.status(400).json({ error: 'Specified path is not a directory', reason: 'not-directory' });
-      }
-
-      const dirents = await fsPromises.readdir(resolvedPath, { withFileTypes: true });
-      let ignoredPaths = new Set();
-      if (respectGitignore) {
-        try {
-          const pathsToCheck = dirents.map((d) => d.name);
-          if (pathsToCheck.length > 0) {
-            try {
-              const result = await new Promise((resolve) => {
-                const child = spawn(resolveGitBinaryForSpawn(), ['check-ignore', '--', ...pathsToCheck], {
-                  cwd: resolvedPath,
-                  windowsHide: true,
-                  stdio: ['ignore', 'pipe', 'pipe'],
-                });
-
-                let stdout = '';
-                let settled = false;
-                let timeout = null;
-                const finish = (value) => {
-                  if (settled) return;
-                  settled = true;
-                  if (timeout) clearTimeout(timeout);
-                  resolve(value);
-                };
-
-                if (gitCheckIgnoreTimeoutMs > 0) {
-                  timeout = setTimeout(() => {
-                    try {
-                      child.kill('SIGKILL');
-                    } catch {
-                    }
-                    finish('');
-                  }, gitCheckIgnoreTimeoutMs);
-                }
-
-                child.stdout.on('data', (data) => { stdout += data.toString(); });
-                child.on('close', () => finish(stdout));
-                child.on('error', () => finish(''));
-              });
-
-              result.split('\n').filter(Boolean).forEach((name) => {
-                const fullPath = path.join(resolvedPath, name.trim());
-                ignoredPaths.add(fullPath);
-              });
-            } catch {
-            }
-          }
-        } catch {
-        }
-      }
-
-      const entries = await Promise.all(
-        dirents.map(async (dirent) => {
-          const physicalEntryPath = path.join(resolvedPath, dirent.name);
-          if (respectGitignore && ignoredPaths.has(physicalEntryPath)) {
-            return null;
-          }
-
-          let isDirectory = dirent.isDirectory();
-          const isSymbolicLink = dirent.isSymbolicLink();
-
-          if (!isDirectory && isSymbolicLink) {
-            try {
-              const linkStats = await fsPromises.stat(physicalEntryPath);
-              isDirectory = linkStats.isDirectory();
-            } catch {
-              isDirectory = false;
-            }
-          }
-
-          return {
-            name: dirent.name,
-            path: path.join(requestedPath, dirent.name),
-            isDirectory,
-            isFile: dirent.isFile(),
-            isSymbolicLink,
-          };
-        })
-      );
-
-      return res.json({
-        path: requestedPath,
-        entries: entries.filter(Boolean),
-      });
-    } catch (error) {
-      const err = error;
-      const code = err && typeof err === 'object' && 'code' in err ? err.code : undefined;
-      if (code !== 'ENOENT') {
-        console.error('Failed to list directory:', error);
-      }
-      if (code === 'ENOENT') {
-        return res.status(404).json({ error: 'Directory not found', reason: 'not-found' });
-      }
-      if (isOsPermissionError(err)) {
-        return sendOsPermissionDenied(res, 'Access to directory denied');
-      }
-      return res.status(500).json({ error: (error && error.message) || 'Failed to list directory' });
-    }
+    const rawPath = typeof req.query.path === 'string' ? req.query.path.trim() : '';
+    const requestedPath = path.resolve(normalizeDirectoryPath(rawPath || os.homedir()));
+    const realPath = await realpathCache.resolve(requestedPath);
+    await requireDirectory(realPath);
+    const dirents = await fsPromises.readdir(realPath, { withFileTypes: true });
+    // A failed Git check shows every file here; search fails instead.
+    const ignored = req.query.respectGitignore === 'true'
+      ? await search.gitIgnoredNames(realPath, dirents.map((dirent) => dirent.name)).catch(() => new Set())
+      : new Set();
+    const entries = await Promise.all(dirents
+      .filter((dirent) => !ignored.has(dirent.name))
+      .map(async (dirent) => ({
+        name: dirent.name,
+        path: path.join(requestedPath, dirent.name),
+        isDirectory: dirent.isDirectory()
+          || (dirent.isSymbolicLink() && await linksToDirectory(path.join(realPath, dirent.name))),
+        isFile: dirent.isFile(),
+        isSymbolicLink: dirent.isSymbolicLink(),
+      })));
+    return { path: requestedPath, entries };
   });
 
-  app.get('/api/fs/find', async (req, res) => {
-    const rawPath = typeof req.query.directory === 'string' ? req.query.directory : typeof req.query.path === 'string' ? req.query.path : '';
-    if (!rawPath.trim()) return res.status(400).json({ error: 'Directory path is required' });
+  route('get', '/api/fs/find', { failure: 'Failed to search files', denied: 'Access to directory denied' }, async (req) => {
+    const { directory, path: fallback, query, type, includeHidden, respectGitignore } = req.query;
+    const requested = requirePath(typeof directory === 'string' ? directory : fallback, 'Directory path is required');
+    const { base, resolved } = await resolveInWorkspace(req, requested);
+    const realPath = await realpathCache.resolve(resolved);
+    const realBase = await realpathCache.resolve(base).catch(() => base);
+    if (!isPathInside(realBase, realPath)) throw refusal(403, 'Access to directory denied');
+    await requireDirectory(realPath);
 
-    try {
-      const resolved = await resolveWorkspacePathFromContext({
-        req,
-        targetPath: rawPath,
-        resolveProjectDirectory,
-        path,
-        os,
-        normalizeDirectoryPath,
-        pichamberUserConfigRoot,
-      });
-      if (!resolved.ok) {
-        return res.status(400).json({ error: resolved.error });
-      }
-
-      const [canonicalPath, canonicalBase] = await Promise.all([
-        realpathCache.resolve(resolved.resolved),
-        realpathCache.resolve(resolved.base).catch(() => path.resolve(resolved.base)),
-      ]);
-      if (!isPathWithinRoot(canonicalPath, canonicalBase, path, os)) {
-        return res.status(403).json({ error: 'Access to directory denied' });
-      }
-
-      const stats = await fsPromises.stat(canonicalPath);
-      if (!stats.isDirectory()) {
-        return res.status(400).json({ error: 'Specified path is not a directory', reason: 'not-directory' });
-      }
-
-      const query = typeof req.query.query === 'string' ? req.query.query : '';
-      const requestedLimit = Number(req.query.limit);
-      const limit = Number.isSafeInteger(requestedLimit) ? Math.max(1, Math.min(requestedLimit, 500)) : 60;
-      const includeHidden = req.query.includeHidden === 'true';
-      const respectGitignore = req.query.respectGitignore !== 'false';
-      const type = req.query.type === 'directory' ? 'directory' : req.query.type === 'file' ? 'file' : undefined;
-
-      const rawHits = await fsSearchRuntime.searchFilesystemFiles(canonicalPath, {
-        query,
-        limit,
-        includeHidden,
-        respectGitignore,
-        type,
-      });
-
-      const logicalRoot = path.resolve(resolved.resolved);
-      const files = rawHits.map((hit) => {
-        const relativePath = hit.relativePath.replace(/\\/g, '/');
-        const hitPath = path.join(logicalRoot, hit.relativePath).replace(/\\/g, '/');
-        const name = hit.name;
-        return {
-          name,
-          path: hitPath,
-          relativePath,
-          ...(hit.extension ? { extension: hit.extension } : {}),
-        };
-      });
-
-      return res.json({ files });
-    } catch (error) {
-      if (isOsPermissionError(error)) {
-        return sendOsPermissionDenied(res, 'Access to directory denied');
-      }
-      return res.status(500).json({ error: (error && error.message) || 'Failed to search files' });
-    }
+    const requestedLimit = Number(req.query.limit);
+    const hits = await search.searchFilesystemFiles(realPath, {
+      query: typeof query === 'string' ? query : '',
+      limit: Number.isSafeInteger(requestedLimit) ? Math.max(1, Math.min(requestedLimit, 500)) : 60,
+      includeHidden: includeHidden === 'true',
+      respectGitignore: respectGitignore !== 'false',
+      type: type === 'directory' || type === 'file' ? type : undefined,
+    });
+    return {
+      files: hits.map(({ name, relativePath, extension }) => ({
+        name,
+        path: path.join(resolved, relativePath).replace(/\\/g, '/'),
+        relativePath: relativePath.replace(/\\/g, '/'),
+        extension: extension || undefined,
+      })),
+    };
   });
 };

@@ -164,7 +164,6 @@ describe('git routes index mutations', () => {
     expect(gitLibraries.removeWorktree).toHaveBeenCalledWith('/repo', {
       directory: '/repo-task',
       force: true,
-      allowOrphanCleanup: false,
     });
   });
 

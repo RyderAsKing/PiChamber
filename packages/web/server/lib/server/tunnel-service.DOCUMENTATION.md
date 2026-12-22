@@ -4,33 +4,31 @@ PiChamber can manage a Cloudflare Tunnel that lets a browser or mobile client re
 
 ## Modes
 
-- **Managed Remote** (`managed-remote`): persistent hostname backed by a Cloudflare Tunnel token. Requires `token` (from `cloudflared tunnel create` / dashboard) and `hostname` (e.g. `pichamber.example.com`). Uses `cloudflared tunnel run --token-file ...` and stores the token on disk with `0600`.
+- **Managed Remote** (`managed-remote`): persistent hostname backed by a Cloudflare Tunnel token. Requires `token` (from `cloudflared tunnel create` / dashboard) and `hostname` (e.g. `pichamber.example.com`). Uses `cloudflared tunnel run --token-file ...`; that file is temporary, `0600`, and removed when the tunnel ends.
 - **Managed Local** (`managed-local`): uses a local `config.yml` (`~/.cloudflared/config.yml` by default) whose `ingress` hostname is proxied. Uses `cloudflared tunnel --config <path> run`.
 
 Ephemeral quick tunnels (`*.trycloudflare.com`) were removed: their URL changed on every restart, which broke saved device connections. For private remote access use `pichamber pair --tailscale [--public]`; for your own domain use `managed-remote`. A stored `quick` mode (or a missing mode) is rejected by `start` instead of launching a tunnel, so older persisted state can never resurrect one.
 
 ## Server component
 
-`createTunnelService({ dataDir, getPort, tunnelAuthController })` owns the tunnel child process and its public URL. It checks `cloudflared` availability via `checkCloudflaredAvailable` (plus `getTunnelDependencyInstallInfo` for the install command), validates mode inputs before touching the binary, and redacts tokens in every response.
+`createTunnelService({ getPort, tunnelAuthController })` owns the tunnel child process and its public URL. It checks `cloudflared` availability via `checkCloudflaredAvailable` (plus `getTunnelDependencyInstallInfo` for the install command), and validates mode inputs before touching the binary. No response holds a tunnel token.
 
 - `GET /api/pichamber/tunnel/check` – availability + install help
-- `GET /api/pichamber/tunnel/status` – active, url, mode, bootstrap token presence, managed-remote token presence (boolean only), hostname, sessions, localPort
-- `POST /api/pichamber/tunnel/start` – body `{ mode, token, hostname, configPath }`. `mode` is required (`managed-remote` or `managed-local`); `quick` is rejected with code `quick_tunnel_removed` (HTTP 410) and a missing mode with `validation_error` (HTTP 422).
-- `POST /api/pichamber/tunnel/stop` – stops the child and clears `tunnelAuthController`
-- `PUT /api/pichamber/tunnel/managed-remote-token` – stores token/hostname for later starts
-- `GET /api/pichamber/tunnel/doctor` – status + check for diagnostics
+- `GET /api/pichamber/tunnel/status` – active, url, mode, provider, connect-link presence and expiry, sessions, localPort
+- `POST /api/pichamber/tunnel/start` – body `{ mode, token, hostname, configPath, connectTtlMs, sessionTtlMs }`. `mode` is required (`managed-remote` or `managed-local`); `quick` is rejected with code `quick_tunnel_removed` (HTTP 410) and a missing mode with `validation_error` (HTTP 422).
+- `POST /api/pichamber/tunnel/stop` – stops the child, clears `tunnelAuthController`, and returns how many links and sessions that ended
+
+`pichamber tunnel doctor` uses `check`; whether a mode has what it needs is worked out in the CLI, which owns the profiles.
 
 All routes are behind `uiAuthController.requireAuth`, so a bearer client or UI session is required; anonymous callers get `401`.
 
-The service sets `tunnelAuthController.setActiveTunnel` and issues a one-time bootstrap token (`/connect?t=...`) when the tunnel becomes active. Stopping clears it. The bootstrap token is `HttpOnly`, short-lived (30 min), and revoked when the tunnel is replaced or stopped.
+The service sets `tunnelAuthController.setActiveTunnel` and issues a one-time bootstrap token (`/connect?t=...`) when the tunnel becomes active. Stopping clears it. The bootstrap token is `HttpOnly`, short-lived (30 min unless `connectTtlMs` says otherwise), and revoked when the tunnel is replaced or stopped.
 
 Remote traffic is still authenticated by `tunnelAuthController` and `uiAuthController`; the tunnel only provides reachability, not authorization. `isSecureRequest` (X-Forwarded-Proto) and `isRequestOriginAllowed` continue to enforce origin and WebSocket upgrade checks even when traffic arrives via the tunnel.
 
 ## Secret handling
 
-- Tokens are written to `<dataDir>/cloudflare-tunnel-token.json` with `0600`; the hostname is stored alongside so `status` can report it without exposing the token.
-- `status` never returns the raw token, only `hasManagedRemoteTunnelToken: boolean` and the hostname.
-- Logs and error messages use `redactToken` (`abcd***wxyz`).
+- The server never stores a tunnel token: each `start` carries it. Saved tokens live in the CLI's tunnel profiles (`0600`). Releases up to 1.1.4 also wrote `<dataDir>/cloudflare-tunnel-token.json`; nothing reads that file.
 - `cloudflared` stdout/stderr is drained but not logged with token material.
 
 ## Systemd on Linux remote servers
@@ -56,11 +54,11 @@ The PiChamber `pichamber.service` itself already supports both user (`~/.config/
 
 ## Upgrade considerations
 
-`pichamber update` detects the owning package manager, upgrades the global package, and restarts the relevant systemd service (`systemctl --user restart pichamber.service` or `systemctl restart pichamber.service` when running as root). The tunnel token file and PiChamber `pi/settings.json` sidecar are preserved across upgrades because they live under `PICHAMBER_DATA_DIR` (or `~/.pichamber`), not in the package directory. A Docker deployment is not upgraded in-place; pull a newer image and recreate the container (`docker compose pull` then `docker compose up -d`) so volume-mounted config and tunnel tokens survive.
+`pichamber update` detects the owning package manager, upgrades the global package, and restarts the relevant systemd service (`systemctl --user restart pichamber.service` or `systemctl restart pichamber.service` when running as root). The tunnel profiles and PiChamber `pi/settings.json` sidecar are preserved across upgrades because they live under `PICHAMBER_DATA_DIR` (or `~/.pichamber`), not in the package directory. A Docker deployment is not upgraded in-place; pull a newer image and recreate the container (`docker compose pull` then `docker compose up -d`) so volume-mounted config and tunnel tokens survive.
 
 ## Testing
 
-- `tunnel-service.test.js` covers validation (missing token/hostname, unsupported mode), status shape, secret redaction, and that `missing_dependency` is reported when `cloudflared` is absent.
+- `tunnel-service.test.js` covers validation, and start, replace and stop against a stand-in `cloudflared`.
 - Integration smoke against a real `cloudflared` binary is manual: install `cloudflared`, run `pichamber serve`, `curl /api/pichamber/tunnel/check`, start a managed-remote tunnel, verify `status.url` appears and requests through the tunnel still require `Authorization`.
 
 ## Cloudflare credentials

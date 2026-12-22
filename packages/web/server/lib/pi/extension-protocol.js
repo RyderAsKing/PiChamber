@@ -1,3 +1,9 @@
+// npm's rules for a new package name (validate-npm-package-name): lowercase,
+// optional scope, URL-safe characters, no leading `.` or `_`.
+const NPM_PACKAGE_NAME_PATTERN = /^(?:@[a-z0-9~-][a-z0-9._~-]*\/)?[a-z0-9~-][a-z0-9._~-]*$/;
+export const isValidNpmPackageName = (name) => typeof name === 'string'
+  && name.length > 0 && name.length <= 214 && NPM_PACKAGE_NAME_PATTERN.test(name);
+
 const MAX_EXTENSION_FORM_FIELDS = 12;
 const MAX_EXTENSION_FORM_OPTIONS = 20;
 

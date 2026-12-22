@@ -9,7 +9,6 @@ const createRuntime = async () => {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'pichamber-remote-clients-test-'));
   const runtime = createRemoteClientAuthRuntime({
     fsPromises: fs,
-    path,
     crypto,
     storePath: path.join(dir, 'remote-clients.json'),
   });

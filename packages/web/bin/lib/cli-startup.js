@@ -308,10 +308,6 @@ WantedBy=${wantedBy}
 `;
 }
 
-function buildSystemdService(options = {}) {
-  return buildSystemdUserService(options);
-}
-
 function runStartupCommand(command, args, options = {}) {
   const result = spawnSync(command, args, {
     encoding: 'utf8',

@@ -1,46 +1,15 @@
-import {
-  TUNNEL_PROVIDER_CLOUDFLARE,
-} from './types.js';
-
-const PROVIDER_INSTALL_INFO = {
-  [TUNNEL_PROVIDER_CLOUDFLARE]: {
-    dependency: 'cloudflared',
-    installUrl: 'https://developers.cloudflare.com/cloudflare-one/networks/connectors/cloudflared/downloads/',
-    commands: {
-      darwin: 'brew install cloudflared',
-      win32: 'winget install --id Cloudflare.cloudflared',
-      linux: 'Download cloudflared from https://developers.cloudflare.com/cloudflare-one/networks/connectors/cloudflared/downloads/',
-    },
-  },
+const DOWNLOAD_URL = 'https://developers.cloudflare.com/cloudflare-one/networks/connectors/cloudflared/downloads/';
+const PACKAGE_COMMANDS = {
+  darwin: 'brew install cloudflared',
+  win32: 'winget install --id Cloudflare.cloudflared',
 };
 
-const normalizeInstallPlatform = (platform) => {
-  if (platform === 'darwin' || platform === 'win32' || platform === 'linux') {
-    return platform;
-  }
-  return 'linux';
-};
-
-const createMissingDependencyMessage = ({ dependency, installCommand }) => {
-  if (installCommand.startsWith('Download ')) {
-    return `${dependency} is not installed. ${installCommand}`;
-  }
-  return `${dependency} is not installed. Install it with: ${installCommand}`;
-};
-
-export function getTunnelDependencyInstallInfo(provider, platform = process.platform) {
-  const providerInfo = PROVIDER_INSTALL_INFO[provider] || PROVIDER_INSTALL_INFO[TUNNEL_PROVIDER_CLOUDFLARE];
-  const normalizedPlatform = normalizeInstallPlatform(platform);
-  const installCommand = providerInfo.commands[normalizedPlatform] || providerInfo.commands.linux;
-
+export function getTunnelDependencyInstallInfo(platform) {
+  const packageCommand = PACKAGE_COMMANDS[platform];
+  const installCommand = packageCommand ?? `Download cloudflared from ${DOWNLOAD_URL}`;
   return {
-    dependency: providerInfo.dependency,
+    dependency: 'cloudflared',
     installCommand,
-    installUrl: providerInfo.installUrl,
-    platform: normalizedPlatform,
-    message: createMissingDependencyMessage({
-      dependency: providerInfo.dependency,
-      installCommand,
-    }),
+    message: `cloudflared is not installed. ${packageCommand ? `Install it with: ${packageCommand}` : installCommand}`,
   };
 }

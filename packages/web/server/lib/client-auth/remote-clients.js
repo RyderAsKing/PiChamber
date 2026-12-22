@@ -53,7 +53,7 @@ const constantTimeEqual = (left, right, crypto) => {
   return crypto.timingSafeEqual(leftBuffer, rightBuffer);
 };
 
-export const createRemoteClientAuthRuntime = ({ fsPromises, path, crypto, storePath }) => {
+export const createRemoteClientAuthRuntime = ({ fsPromises, crypto, storePath }) => {
   const hashToken = (token) => crypto.createHash('sha256').update(token).digest('hex');
   const nowIso = () => new Date().toISOString();
   const generateId = () => crypto.randomBytes(12).toString('hex');

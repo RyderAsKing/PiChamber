@@ -12,81 +12,37 @@ const FILE_SEARCH_EXCLUDED_DIRS = new Set([
   'logs',
 ]);
 
-const normalizeRelativeSearchPath = (rootPath, targetPath, path) => {
-  const relative = path.relative(rootPath, targetPath) || path.basename(targetPath);
-  return relative.split(path.sep).join('/') || targetPath;
-};
+const WORD_SEPARATORS = new Set(['/', '_', '-', '.', ' ']);
 
-const shouldSkipSearchDirectory = (name, includeHidden) => {
-  if (!name) {
-    return false;
-  }
-  if (!includeHidden && name.startsWith('.')) {
-    return true;
-  }
-  return FILE_SEARCH_EXCLUDED_DIRS.has(name.toLowerCase());
-};
+/** How well `candidate` matches the lower-case `query`, or null when it does not. */
+const fuzzyMatchScore = (q, candidate) => {
+  if (!q) return 0;
 
-const listDirectoryEntries = async (dirPath, fsPromises) => {
-  try {
-    return await fsPromises.readdir(dirPath, { withFileTypes: true });
-  } catch {
-    return [];
-  }
-};
-
-const fuzzyMatchScoreNormalized = (normalizedQuery, candidate) => {
-  if (!normalizedQuery) return 0;
-
-  const q = normalizedQuery;
   const c = candidate.toLowerCase();
-  if (c.includes(q)) {
-    const idx = c.indexOf(q);
-    let bonus = 0;
-    if (idx === 0) {
-      bonus = 20;
-    } else {
-      const prev = c[idx - 1];
-      if (prev === '/' || prev === '_' || prev === '-' || prev === '.' || prev === ' ') {
-        bonus = 15;
-      }
-    }
-    return 100 + bonus - Math.min(idx, 20) - Math.floor(c.length / 5);
+  const direct = c.indexOf(q);
+  if (direct !== -1) {
+    const bonus = direct === 0 ? 20 : WORD_SEPARATORS.has(c[direct - 1]) ? 15 : 0;
+    return 100 + bonus - Math.min(direct, 20) - Math.floor(c.length / 5);
   }
 
   let score = 0;
   let lastIndex = -1;
   let consecutive = 0;
 
-  for (let i = 0; i < q.length; i += 1) {
-    const ch = q[i];
-    if (!ch || ch === ' ') continue;
+  for (const ch of q.split('')) {
+    if (ch === ' ') continue;
 
     const idx = c.indexOf(ch, lastIndex + 1);
-    if (idx === -1) {
-      return null;
-    }
+    if (idx === -1) return null;
 
     const gap = idx - lastIndex - 1;
-    if (gap === 0) {
-      consecutive += 1;
-    } else {
-      consecutive = 0;
-    }
+    consecutive = gap === 0 ? consecutive + 1 : 0;
 
     score += 10;
     score += Math.max(0, 18 - idx);
     score -= Math.min(gap, 10);
-
-    if (idx === 0) {
-      score += 12;
-    } else {
-      const prev = c[idx - 1];
-      if (prev === '/' || prev === '_' || prev === '-' || prev === '.' || prev === ' ') {
-        score += 10;
-      }
-    }
-
+    if (idx === 0) score += 12;
+    else if (WORD_SEPARATORS.has(c[idx - 1])) score += 10;
     score += consecutive > 0 ? 12 : 0;
     lastIndex = idx;
   }
@@ -100,184 +56,94 @@ export const createFsSearchRuntime = ({
   path,
   spawn,
   resolveGitBinaryForSpawn,
-  gitCheckIgnoreTimeoutMs = 2500,
+  gitCheckIgnoreTimeoutMs,
 }) => {
-  const effectiveGitCheckIgnoreTimeoutMs = Number.isFinite(gitCheckIgnoreTimeoutMs) && gitCheckIgnoreTimeoutMs > 0
-    ? gitCheckIgnoreTimeoutMs
-    : 2500;
-  const inFlightGitignoreChecks = new Map();
+  const timeoutMs = gitCheckIgnoreTimeoutMs > 0 && Number.isFinite(gitCheckIgnoreTimeoutMs) ? gitCheckIgnoreTimeoutMs : 2500;
+  const inFlightChecks = new Map();
 
-  const searchFilesystemFiles = async (rootPath, options) => {
-    const { limit, query, includeHidden, respectGitignore, type } = options;
-    const includeHiddenEntries = Boolean(includeHidden);
+  const checkIgnore = (directory, names) => new Promise((resolve, reject) => {
+    const child = spawn(resolveGitBinaryForSpawn(), ['check-ignore', '--', ...names], {
+      cwd: directory,
+      windowsHide: true,
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    const timeout = setTimeout(() => {
+      child.kill('SIGKILL');
+      reject(new Error('Timed out while checking gitignore rules'));
+    }, timeoutMs);
+    let stdout = '';
+    child.stdout.on('data', (data) => { stdout += data.toString(); });
+    child.on('close', () => {
+      clearTimeout(timeout);
+      resolve(new Set(stdout.split('\n').map((name) => name.trim()).filter(Boolean)));
+    });
+    child.on('error', (error) => {
+      clearTimeout(timeout);
+      reject(error);
+    });
+  });
+
+  /** The names in `directory` that Git ignores. Rejects when Git cannot say; equal checks at the same time share one. */
+  const gitIgnoredNames = async (directory, names) => {
+    if (names.length === 0) return new Set();
+    const key = [directory, ...names].join('\0');
+    if (!inFlightChecks.has(key)) {
+      inFlightChecks.set(key, checkIgnore(directory, names).finally(() => inFlightChecks.delete(key)));
+    }
+    return inFlightChecks.get(key);
+  };
+
+  /** What a search may show from one folder. An unreadable folder counts as empty. */
+  const listVisible = async (directory, { includeHidden, respectGitignore }) => {
+    const dirents = await fsPromises.readdir(directory, { withFileTypes: true }).catch(() => []);
+    let ignored = new Set();
+    if (respectGitignore) {
+      try {
+        ignored = await gitIgnoredNames(directory, dirents.map((dirent) => dirent.name));
+      } catch (cause) {
+        throw new Error(`Failed to apply gitignore rules in ${directory}`, { cause });
+      }
+    }
+    return dirents
+      .filter(({ name }) => (includeHidden || !name.startsWith('.')) && !ignored.has(name))
+      .filter((dirent) => !dirent.isDirectory() || !FILE_SEARCH_EXCLUDED_DIRS.has(dirent.name.toLowerCase()))
+      .map((dirent) => ({ dirent, fullPath: path.join(directory, dirent.name) }));
+  };
+
+  const searchFilesystemFiles = async (rootPath, { limit, query, type, ...visibility }) => {
     const normalizedQuery = query.trim().toLowerCase();
     const matchAll = normalizedQuery.length === 0;
-    const queue = [rootPath];
-    const visited = new Set([rootPath]);
-    const shouldRespectGitignore = respectGitignore !== false;
     const collectLimit = matchAll ? limit : Math.max(limit * 3, 200);
+    const queue = [rootPath];
     const candidates = [];
+
+    const consider = (name, fullPath, extension) => {
+      const relativePath = path.relative(rootPath, fullPath).split(path.sep).join('/');
+      const score = fuzzyMatchScore(normalizedQuery, relativePath);
+      if (score !== null) candidates.push({ name, path: fullPath, relativePath, extension, score });
+    };
 
     while (queue.length > 0 && candidates.length < collectLimit) {
       const batch = queue.splice(0, FILE_SEARCH_MAX_CONCURRENCY);
-
-      const dirResults = await Promise.all(
-        batch.map(async (dir) => {
-          if (!shouldRespectGitignore) {
-            return { dir, dirents: await listDirectoryEntries(dir, fsPromises), ignoredPaths: new Set() };
-          }
-
-          try {
-            const dirents = await listDirectoryEntries(dir, fsPromises);
-            const pathsToCheck = dirents.map((dirent) => dirent.name).filter(Boolean);
-            if (pathsToCheck.length === 0) {
-              return { dir, dirents, ignoredPaths: new Set() };
-            }
-
-            const checkKey = `${dir}\0${pathsToCheck.join('\0')}`;
-            let check = inFlightGitignoreChecks.get(checkKey);
-            if (!check) {
-              check = new Promise((resolve, reject) => {
-                const child = spawn(resolveGitBinaryForSpawn(), ['check-ignore', '--', ...pathsToCheck], {
-                  cwd: dir,
-                  windowsHide: true,
-                  stdio: ['ignore', 'pipe', 'pipe'],
-                });
-
-                let stdout = '';
-                let settled = false;
-                let timeout = null;
-                const finish = (callback) => {
-                  if (settled) return;
-                  settled = true;
-                  if (timeout) clearTimeout(timeout);
-                  callback();
-                };
-
-                timeout = setTimeout(() => {
-                  try {
-                    child.kill('SIGKILL');
-                  } catch {
-                  }
-                  finish(() => reject(new Error('Timed out while checking gitignore rules')));
-                }, effectiveGitCheckIgnoreTimeoutMs);
-
-                child.stdout?.on('data', (data) => { stdout += data.toString(); });
-                child.on('close', () => finish(() => resolve(stdout)));
-                child.on('error', (error) => finish(() => reject(error)));
-              });
-              inFlightGitignoreChecks.set(checkKey, check);
-              const clearCheck = () => {
-                if (inFlightGitignoreChecks.get(checkKey) === check) {
-                  inFlightGitignoreChecks.delete(checkKey);
-                }
-              };
-              check.then(clearCheck, clearCheck);
-            }
-            const result = await check;
-
-            const ignoredNames = new Set(
-              String(result)
-                .split('\n')
-                .map((name) => name.trim())
-                .filter(Boolean)
-            );
-
-            return { dir, dirents, ignoredPaths: ignoredNames };
-          } catch (error) {
-            throw new Error(`Failed to apply gitignore rules in ${dir}`, { cause: error });
-          }
-        })
-      );
-
-      for (const { dir: currentDir, dirents, ignoredPaths } of dirResults) {
-        for (const dirent of dirents) {
-          const entryName = dirent.name;
-          if (!entryName || (!includeHiddenEntries && entryName.startsWith('.'))) {
-            continue;
-          }
-
-          if (shouldRespectGitignore && ignoredPaths.has(entryName)) {
-            continue;
-          }
-
-          const entryPath = path.join(currentDir, entryName);
-
-          if (dirent.isDirectory()) {
-            if (shouldSkipSearchDirectory(entryName, includeHiddenEntries)) {
-              continue;
-            }
-
-            if (type === 'directory') {
-              const relativePath = normalizeRelativeSearchPath(rootPath, entryPath, path);
-              const score = matchAll ? 0 : fuzzyMatchScoreNormalized(normalizedQuery, relativePath);
-              if (score !== null) {
-                candidates.push({
-                  name: entryName,
-                  path: entryPath,
-                  relativePath,
-                  extension: undefined,
-                  score,
-                });
-              }
-            }
-
-            if (!visited.has(entryPath)) {
-              visited.add(entryPath);
-              queue.push(entryPath);
-            }
-            continue;
-          }
-
-          if (!dirent.isFile() || type === 'directory') {
-            continue;
-          }
-
-          const relativePath = normalizeRelativeSearchPath(rootPath, entryPath, path);
-          const extension = entryName.includes('.') ? entryName.split('.').pop()?.toLowerCase() : undefined;
-          const score = matchAll ? 0 : fuzzyMatchScoreNormalized(normalizedQuery, relativePath);
-
-          if (score !== null) {
-            candidates.push({
-              name: entryName,
-              path: entryPath,
-              relativePath,
-              extension,
-              score,
-            });
-          }
-
-          if (candidates.length >= collectLimit) {
-            queue.length = 0;
-            break;
-          }
-        }
-
-        if (candidates.length >= collectLimit) {
-          break;
+      const folders = await Promise.all(batch.map((directory) => listVisible(directory, visibility)));
+      for (const { dirent, fullPath } of folders.flat()) {
+        if (dirent.isDirectory()) {
+          queue.push(fullPath);
+          if (type === 'directory') consider(dirent.name, fullPath);
+        } else if (dirent.isFile() && type !== 'directory') {
+          consider(dirent.name, fullPath, dirent.name.includes('.') ? dirent.name.split('.').pop().toLowerCase() : undefined);
+          if (candidates.length >= collectLimit) break;
         }
       }
     }
 
     if (!matchAll) {
-      candidates.sort((a, b) => {
-        if (b.score !== a.score) return b.score - a.score;
-        if (a.relativePath.length !== b.relativePath.length) {
-          return a.relativePath.length - b.relativePath.length;
-        }
-        return a.relativePath.localeCompare(b.relativePath);
-      });
+      candidates.sort((a, b) => b.score - a.score
+        || a.relativePath.length - b.relativePath.length
+        || a.relativePath.localeCompare(b.relativePath));
     }
-
-    return candidates.slice(0, limit).map(({ name, path: filePath, relativePath, extension }) => ({
-      name,
-      path: filePath,
-      relativePath,
-      extension,
-    }));
+    return candidates.slice(0, limit);
   };
 
-  return {
-    searchFilesystemFiles,
-  };
+  return { searchFilesystemFiles, gitIgnoredNames };
 };

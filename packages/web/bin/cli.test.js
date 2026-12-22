@@ -6,27 +6,22 @@ import { pathToFileURL } from 'node:url';
 import { describe, expect, it, vi } from 'vitest';
 
 import { isModuleCliExecution } from './cli-entry.js';
-import {
-  assertAuthenticatedNetworkExposure,
-  commands,
-  discoverPiChamberInstanceOnPort,
-  discoverLifecycleInstances,
-  discoverRunningInstances,
-  discoverUnconfirmedRegistryInstanceOnPort,
-  ensureTunnelProfilesMigrated,
-  isOpenchamberProcessRunning,
-  isPiChamberCmdline,
-  parseArgs,
-  resolveServeHost,
-  resolveServeUiPassword,
-} from './cli.js';
+import { commands } from './cli.js';
 import { LOCAL, freePort, jsonFrom, recordRun, startProcess, startServer, useTempDataDir } from './cli.test-kit.js';
 import { resolveTargetPort } from './lib/cli-api-target.js';
-import { showStartupHelp } from './lib/cli-args.js';
+import { parseArgs, showStartupHelp } from './lib/cli-args.js';
 import { EXIT_CODE } from './lib/cli-errors.js';
-import { inspectTunnelAttachability } from './lib/cli-lifecycle.js';
+import {
+  discoverLifecycleInstances,
+  discoverPiChamberInstanceOnPort,
+  discoverRunningInstances,
+  discoverUnconfirmedRegistryInstanceOnPort,
+  inspectTunnelAttachability,
+} from './lib/cli-lifecycle.js';
+import { assertAuthenticatedNetworkExposure, resolveServeHost, resolveServeUiPassword } from './lib/cli-network.js';
+import { isOpenchamberProcessRunning, isPiChamberCmdline } from './lib/cli-process.js';
 import { formatStartupServeCommand } from './lib/cli-startup.js';
-import { writeTunnelProfilesToDisk } from './lib/cli-tunnel-profiles.js';
+import { ensureTunnelProfilesMigrated, writeTunnelProfilesToDisk } from './lib/cli-tunnel-profiles.js';
 import { collectInteractiveServeOptions, hasExplicitServeConfiguration } from './lib/commands-serve.js';
 import { collectInteractiveStartupOptions, hasExplicitStartupConfiguration, startupCommand } from './lib/commands-startup.js';
 
@@ -213,13 +208,40 @@ describe('talking to a running server', () => {
 
   it('starts tunnels only in a mode that is named and still exists', async () => {
     const tunnel = (options, action = 'start') => commands.tunnel({ json: true, explicitPort: true, port: 3003, provider: 'cloudflare', ...options }, action);
-    expect(ensureTunnelProfilesMigrated()).toEqual({ version: 1, profiles: [] });
-    expect(await jsonFrom(async () => tunnel({ port: await freePort() }, 'providers'))).toMatchObject({ source: 'fallback', providers: [{ provider: 'cloudflare' }] });
+    expect(ensureTunnelProfilesMigrated()).toEqual([]);
+    expect(await jsonFrom(async () => tunnel({ port: await freePort() }, 'providers'))).toMatchObject({ providers: [{ provider: 'cloudflare' }] });
     expect(await jsonFrom(() => tunnel({ dryRun: true, mode: 'managed-remote', hostname: 'tunnel.example.com', token: 'test-token' })))
       .toMatchObject({ ok: true, dryRun: true, provider: 'cloudflare', mode: 'managed-remote' });
     await expect(tunnel({})).rejects.toMatchObject({ code: 'tunnel_mode_required' });
-    writeTunnelProfilesToDisk({ version: 1, profiles: [{ id: 'old', name: 'old', provider: 'cloudflare', mode: 'quick', hostname: 'old.example.com', token: 'old-token', createdAt: 1, updatedAt: 1 }] });
+    writeTunnelProfilesToDisk([{ id: 'old', name: 'old', provider: 'cloudflare', mode: 'quick', hostname: 'old.example.com', token: 'old-token', createdAt: 1, updatedAt: 1 }]);
     await expect(tunnel({ profile: 'old' })).rejects.toMatchObject({ code: 'quick_tunnel_removed' });
+  });
+
+  it('takes over the tunnels an older version saved, and forgets a removed one for good', async () => {
+    const old = (id) => ({ id, name: 'Box', hostname: `${id}.example.com`, token: 'made-up', updatedAt: 1 });
+    fs.writeFileSync(path.join(dataDir(), 'cloudflare-managed-remote-tunnels.json'), JSON.stringify({ version: 1, tunnels: [old('one'), null, old('two')] }));
+    expect(ensureTunnelProfilesMigrated()).toMatchObject([{ id: 'one', name: 'Box', provider: 'cloudflare', mode: 'managed-remote' }, { id: 'two', name: 'Box-2' }]);
+    for (const name of ['box', 'box-2']) await commands.tunnel({ quiet: true, name }, 'profile', 'remove');
+    expect(ensureTunnelProfilesMigrated()).toEqual([]);
+  });
+
+  it('starts a saved tunnel, and says what keeps a mode from starting', async () => {
+    const { port, seen } = await startServer({ routes: {
+      'POST /api/pichamber/tunnel/start': { ok: true, url: 'https://box.example.com', mode: 'managed-remote', provider: 'cloudflare' },
+      'GET /api/pichamber/tunnel/check': { available: true, provider: 'cloudflare', version: '1', dependency: 'cloudflared' },
+    } });
+    await recordRun(port, { pid: process.pid });
+    const tunnel = (options, action) => jsonFrom(() => commands.tunnel({ json: true, explicitPort: true, port, ...options }, action));
+    const missingConfig = { configPath: path.join(dataDir(), 'none.yml') };
+    expect(await tunnel(missingConfig, 'doctor')).toMatchObject({
+      ports: [{ port, available: true }],
+      provider: { id: 'cloudflare', checks: [{ id: 'dependency', status: 'pass' }] },
+      modes: [{ mode: 'managed-remote', ready: false, blockers: [expect.stringMatching(/hostname/), expect.stringMatching(/token/)] }, { mode: 'managed-local', ready: false }],
+    });
+    writeTunnelProfilesToDisk([{ id: 'box', name: 'box', provider: 'cloudflare', mode: 'managed-remote', hostname: 'box.example.com', token: 'made-up', createdAt: 1, updatedAt: 1 }]);
+    expect((await tunnel({ ...missingConfig, profile: 'box' }, 'doctor')).modes[0]).toEqual({ mode: 'managed-remote', ready: true, blockers: [] });
+    expect(await tunnel({ profile: 'box' }, 'start')).toMatchObject({ ok: true, url: 'https://box.example.com' });
+    expect(seen).toContain('POST /api/pichamber/tunnel/start');
   });
 });
 

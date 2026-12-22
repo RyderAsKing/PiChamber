@@ -9,7 +9,7 @@ beforeEach(() => {
   vi.useFakeTimers();
   auth = createTunnelAuth({ getPublicUrl: () => 'https://pichamber.example.com' });
   auth.setActiveTunnel({ tunnelId: 't1', publicUrl: 'https://tunnel.example.net', mode: 'managed-remote' });
-  ({ token } = auth.issueBootstrapToken({ ttlMs: 60_000 }));
+  ({ token } = auth.issueBootstrapToken({ ttlMs: 60_000, sessionTtlMs: SESSION_TTL_MS }));
 });
 afterEach(() => { vi.useRealTimers(); });
 
@@ -20,7 +20,6 @@ const connect = (sentToken, { client = '203.0.113.1', socket = '198.51.100.81' }
     req: { headers: { 'x-forwarded-for': client, 'x-forwarded-proto': 'https' }, socket: { remoteAddress: socket } },
     res: { setHeader: (_name, value) => { cookie = value; } },
     token: sentToken,
-    sessionTtlMs: SESSION_TTL_MS,
   });
   return { ...outcome, cookie };
 };
@@ -36,14 +35,16 @@ test('a connect link signs one browser in, once, until the session or the tunnel
   expect(ok).toBe(true);
   for (const attribute of ['HttpOnly', 'SameSite=Lax', 'Secure', 'Max-Age=3600']) expect(cookie).toContain(attribute);
   expect(sessionFor(cookie)).toMatchObject({ tunnelId: 't1' });
-  expect(sessionFor('oc_tunnel_session=made-up')).toBeNull();
+  // A broken value is no cookie, whether it stands alone or next to the real one.
+  for (const other of ['oc_tunnel_session=made-up', 'oc_tunnel_session=%E0%A4%A', 'theme=%']) expect(sessionFor(other)).toBeNull();
+  expect(auth.getTunnelSessionFromRequest({ headers: { cookie: `theme=%; ${cookie.split(';')[0]}; oc_tunnel_session=%` } })).not.toBeNull();
   expect(connect(token)).toMatchObject({ ok: false, reason: 'expired' });
 
   vi.advanceTimersByTime(SESSION_TTL_MS);
   expect(sessionFor(cookie)).toBeNull();
   expect(auth.listTunnelSessions()).toMatchObject([{ status: 'inactive', inactiveReason: 'expired' }]);
 
-  const second = connect(auth.issueBootstrapToken({ ttlMs: 60_000 }).token);
+  const second = connect(auth.issueBootstrapToken({ ttlMs: 60_000, sessionTtlMs: SESSION_TTL_MS }).token);
   expect(sessionFor(second.cookie)).not.toBeNull();
   auth.clearActiveTunnel();
   expect(sessionFor(second.cookie)).toBeNull();
@@ -51,7 +52,7 @@ test('a connect link signs one browser in, once, until the session or the tunnel
 
 test.each([
   ['an old link', () => { vi.advanceTimersByTime(60_000); return token; }, 'expired'],
-  ['a link replaced by a newer one', () => { auth.issueBootstrapToken({ ttlMs: 60_000 }); return token; }, 'invalid-token'],
+  ['a link replaced by a newer one', () => { auth.issueBootstrapToken({ ttlMs: 60_000, sessionTtlMs: SESSION_TTL_MS }); return token; }, 'invalid-token'],
   ['a link after the tunnel stopped', () => { auth.clearActiveTunnel(); return token; }, 'inactive'],
   ['no token', () => undefined, 'missing-token'],
 ])('%s does not connect', (_name, prepare, reason) => {

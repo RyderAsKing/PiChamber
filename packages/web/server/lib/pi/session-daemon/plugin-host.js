@@ -1,6 +1,7 @@
 import { realpath } from 'node:fs/promises';
-import { isAbsolute, relative, resolve } from 'node:path';
+import { isAbsolute, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { isPathInside } from '../../path-inside.js';
 
 // Holds the PiChamber plugins the server configured through the private
 // `plugins.configure` command and turns the enabled ones into Pi extension
@@ -79,10 +80,7 @@ const parsePluginConfig = (payload) => {
 const sortedEntries = (map) => [...map.entries()].sort(([a], [b]) => a.localeCompare(b));
 const stateKey = (state) => JSON.stringify([state.global, sortedEntries(state.projects), sortedEntries(state.sessions)]);
 
-const isInside = (root, target) => {
-  const fromRoot = relative(root, target);
-  return fromRoot.length > 0 && !fromRoot.startsWith('..') && !isAbsolute(fromRoot);
-};
+const isInside = (root, target) => target !== root && isPathInside(root, target);
 
 export const createPluginHost = ({
   pluginsRoot = BUNDLED_PLUGINS_ROOT,
