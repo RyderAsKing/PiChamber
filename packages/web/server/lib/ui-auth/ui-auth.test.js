@@ -94,14 +94,6 @@ describe('paired devices', () => {
     expect(await ask(request('/api/client-auth/clients', bearer('made-up')))).toBe(401);
   });
 
-  it('can be required even without a password', async () => {
-    const { auth, ask, pair } = start({ requireClientAuth: true });
-    expect(await ask(request('/api/x', bearer((await pair('Phone')).token)))).toBe('ok');
-    const res = response();
-    await auth.requireAuth(request('/api/x'), res, () => {});
-    expect([res.statusCode, res.body]).toEqual([401, { error: 'Client authentication required', locked: true, clientAuthRequired: true }]);
-  });
-
   it('get a token with the desktop app\'s sign-in, for as long as that lasts', async () => {
     const { login, devices } = start({ password: PASSWORD, sessionTtlMs: 123_000 });
     const before = Date.now();

@@ -67,11 +67,11 @@ A server can be protected without being given the password. `createUiAuth({ pass
 - `packages/web/server/lib/client-auth/pairing.js`: short-lived Pairing v2 sessions and one-time secret redemption into trusted-device client tokens.
 
 ## Public exports (ui-auth.js)
-- `createUiAuth({ password, passwordVerifier, cliToken, cookieName, sessionTtlMs, getPublicUrl, clientAuthController, requireClientAuth, liveRevocation })`: creates UI auth controller with methods:
+- `createUiAuth({ password, passwordVerifier, cliToken, cookieName, sessionTtlMs, getPublicUrl, clientAuthController, liveRevocation })`: creates UI auth controller with methods:
   - `enabled`
   - `requireAuth(req, res, next)` — also registers authenticated `/api/pi/events` GET requests under their verified principal with `liveRevocation`
   - `requireSessionAuth(req, res, next)`
-  - `resolveAuthContext(req, res, { allowClientAuth, allowUrlToken })`
+  - `resolveAuthContext(req, res, { allowUrlToken })`
   - `handleSessionStatus(req, res)`
   - `handleSessionCreate(req, res)`
   - `handleUrlAuthToken(req, res)` — mints 60-second establishment tokens

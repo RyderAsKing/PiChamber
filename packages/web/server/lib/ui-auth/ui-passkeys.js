@@ -1,6 +1,5 @@
 import crypto from 'crypto';
 import fs from 'fs';
-import path from 'path';
 
 import { writeFileAtomicSync } from '../fs/atomic-write.js';
 import { resolvePiChamberDataPath } from '../pichamber-data-dir.js';

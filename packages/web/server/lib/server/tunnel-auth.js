@@ -1,197 +1,58 @@
-import crypto from 'crypto';
+import crypto from 'node:crypto';
+import { isIP } from 'node:net';
 
+import { createAttemptLimiter } from '../security/attempt-limiter.js';
 import { buildCookie, isSecureRequest, readCookie } from '../security/cookies.js';
 
-const BOOTSTRAP_TOKEN_COOKIE_SAFE_BYTES = 32;
 const TUNNEL_SESSION_COOKIE_NAME = 'oc_tunnel_session';
 
-const CONNECT_RATE_LIMIT_WINDOW_MS = 5 * 60 * 1000;
-const CONNECT_RATE_LIMIT_LOCK_MS = 10 * 60 * 1000;
-const CONNECT_RATE_LIMIT_MAX_ATTEMPTS = 20;
-const CONNECT_RATE_LIMIT_NO_IP_MAX_ATTEMPTS = 5;
+const CONNECT_ATTEMPT_LIMITS = { maxAttempts: 20, maxAttemptsWithoutIp: 5, lockoutMs: 10 * 60 * 1000 };
 
 const nowTs = () => Date.now();
 
 const hashToken = (token) => crypto.createHash('sha256').update(token).digest('hex');
 
-const normalizeHost = (candidate) => {
-  if (typeof candidate !== 'string') {
+/** The host name of a Host header value, without its port. */
+const hostNameOf = (value) => (typeof value === 'string' ? value.trim().toLowerCase().replace(/:\d+$/, '') || null : null);
+
+const hostNameOfUrl = (url) => {
+  try {
+    return hostNameOf(new URL(url).host);
+  } catch {
     return null;
   }
-  const trimmed = candidate.trim().toLowerCase();
-  if (!trimmed) {
-    return null;
-  }
-  return trimmed.replace(/:\d+$/, '');
 };
 
-const normalizeIpCandidate = (candidate) => {
-  if (typeof candidate !== 'string') {
-    return null;
-  }
-
-  const trimmed = candidate.trim().toLowerCase();
-  if (!trimmed) {
-    return null;
-  }
-
-  const withoutBrackets = trimmed.startsWith('[') && trimmed.endsWith(']')
-    ? trimmed.slice(1, -1)
-    : trimmed;
-
-  const withoutZone = withoutBrackets.split('%')[0];
-  if (!withoutZone) {
-    return null;
-  }
-
-  if (withoutZone.startsWith('::ffff:')) {
-    const mappedIpv4 = withoutZone.slice('::ffff:'.length);
-    if (/^\d+\.\d+\.\d+\.\d+$/.test(mappedIpv4)) {
-      return mappedIpv4;
-    }
-  }
-
-  return withoutZone;
+const isPrivateOrLoopbackIp = (value) => {
+  const ip = String(value ?? '').trim().toLowerCase().replace(/^\[(.*)\]$/, '$1').split('%')[0].replace(/^::ffff:(?=\d+\.)/, '');
+  if (ip.includes(':')) return ip === '::1' || /^(f[cd]|fe[89ab])/.test(ip);
+  if (isIP(ip) !== 4) return false;
+  const [first, second] = ip.split('.').map(Number);
+  return first === 127
+    || first === 10
+    || (first === 172 && second >= 16 && second <= 31)
+    || (first === 192 && second === 168)
+    || (first === 169 && second === 254);
 };
 
-const getSocketRemoteIp = (req) => {
-  const remoteAddress = req?.socket?.remoteAddress || req?.connection?.remoteAddress;
-  return normalizeIpCandidate(remoteAddress);
-};
+const isLocalHost = (host, req) => (
+  (host === 'localhost' || host === 'host.docker.internal' || isPrivateOrLoopbackIp(host))
+  && isPrivateOrLoopbackIp(req.socket?.remoteAddress)
+);
 
-const isPrivateOrLoopbackIpv4 = (candidate) => {
-  const octets = candidate.split('.').map((part) => Number(part));
-  if (octets.length !== 4 || octets.some((part) => !Number.isInteger(part) || part < 0 || part > 255)) {
-    return false;
-  }
-
-  const [first, second] = octets;
-  if (first === 127) {
-    return true;
-  }
-  if (first === 10) {
-    return true;
-  }
-  if (first === 172 && second >= 16 && second <= 31) {
-    return true;
-  }
-  if (first === 192 && second === 168) {
-    return true;
-  }
-  if (first === 169 && second === 254) {
-    return true;
-  }
-  return false;
-};
-
-const isPrivateOrLoopbackIpv6 = (candidate) => {
-  if (candidate === '::1') {
-    return true;
-  }
-
-  if (candidate.startsWith('fc') || candidate.startsWith('fd')) {
-    return true;
-  }
-
-  return candidate.startsWith('fe8')
-    || candidate.startsWith('fe9')
-    || candidate.startsWith('fea')
-    || candidate.startsWith('feb');
-};
-
-const isPrivateOrLoopbackIp = (candidate) => {
-  const normalized = normalizeIpCandidate(candidate);
-  if (!normalized) {
-    return false;
-  }
-
-  if (normalized.includes(':')) {
-    return isPrivateOrLoopbackIpv6(normalized);
-  }
-
-  return isPrivateOrLoopbackIpv4(normalized);
-};
-
-const isLocalHost = (host, req) => {
-  if (!host) {
-    return false;
-  }
-
-  const isLocalHostname = host === 'localhost'
-    || host === 'host.docker.internal'
-    || isPrivateOrLoopbackIp(host);
-  return isLocalHostname && isPrivateOrLoopbackIp(getSocketRemoteIp(req));
-};
-
-const getClientIp = (req) => {
-  const forwarded = req.headers['x-forwarded-for'];
-  if (typeof forwarded === 'string') {
-    const ip = forwarded.split(',')[0].trim();
-    if (ip.startsWith('::ffff:')) {
-      return ip.substring(7);
-    }
-    return ip;
-  }
-
-  const ip = req.ip || req.connection?.remoteAddress;
-  if (ip) {
-    if (ip.startsWith('::ffff:')) {
-      return ip.substring(7);
-    }
-    return ip;
-  }
-  return null;
-};
-
-const getSocketIp = (req) => {
-  const raw = req?.socket?.remoteAddress || req?.connection?.remoteAddress;
-  if (typeof raw !== 'string' || !raw.trim()) return null;
-  const trimmed = raw.trim();
-  if (trimmed.startsWith('::ffff:')) return trimmed.substring(7);
-  return trimmed;
-};
-
-const getRateLimitKey = (req) => {
-  const ip = getClientIp(req);
-  if (ip) {
-    return ip;
-  }
-  return 'connect-rate-limit:no-ip';
-};
-
-const getSocketRateLimitKey = (req) => {
-  const ip = getSocketIp(req);
-  if (ip) return `connect-rate-limit:socket:${ip}`;
-  return 'connect-rate-limit:no-socket';
-};
-
-// Socket bucket: 5x the per-client limit in the same window (see ui-auth.js
-// for the rationale). XFF rotation from one socket still hits this lockout.
-const CONNECT_RATE_LIMIT_SOCKET_MULTIPLIER = 5;
-
-const rateLimitMaxForKey = (key) => {
-  if (key === 'connect-rate-limit:no-ip' || key === 'connect-rate-limit:no-socket') {
-    return CONNECT_RATE_LIMIT_NO_IP_MAX_ATTEMPTS;
-  }
-  if (key.startsWith('connect-rate-limit:socket:')) {
-    return CONNECT_RATE_LIMIT_MAX_ATTEMPTS * CONNECT_RATE_LIMIT_SOCKET_MULTIPLIER;
-  }
-  return CONNECT_RATE_LIMIT_MAX_ATTEMPTS;
-};
+const isUsable = (link) => Boolean(link) && !link.used && nowTs() < link.expiresAt;
 
 // `getPublicUrl`: the configured public URL (PICHAMBER_PUBLIC_URL). Requests
 // to its host come through the operator's own reverse proxy, so they classify
 // like local ones (still behind the UI password) rather than as an unknown
 // public host while a managed tunnel is active.
 export const createTunnelAuth = ({ getPublicUrl = () => null } = {}) => {
-  let activeTunnelId = null;
-  let activeTunnelHost = null;
-  let activeTunnelMode = null;
-  let activeTunnelPublicUrl = null;
-  let bootstrapRecord = null;
+  let active = null; // { tunnelId, host, mode, publicUrl }
+  // The one connect link that can still sign a browser in: { tokenHash, sessionTtlMs, expiresAt, used }
+  let bootstrap = null;
 
   const tunnelSessions = new Map();
-  const connectRateLimiter = new Map();
+  const attempts = createAttemptLimiter(CONNECT_ATTEMPT_LIMITS);
 
   const setTunnelSessionCookie = (req, res, sessionId, ttlMs) => {
     res.setHeader('Set-Cookie', buildCookie({
@@ -205,26 +66,10 @@ export const createTunnelAuth = ({ getPublicUrl = () => null } = {}) => {
   const clearTunnelSessionCookie = (req, res) => setTunnelSessionCookie(req, res, '', 0);
 
   const classifyRequestScope = (req) => {
-    const hostHeader = normalizeHost(typeof req.headers.host === 'string' ? req.headers.host : '');
-    const reqHost = normalizeHost(typeof req.hostname === 'string' ? req.hostname : '') || hostHeader;
-
-    if (activeTunnelHost && reqHost === activeTunnelHost) {
-      return 'tunnel';
-    }
-
-    const publicHost = (() => {
-      try {
-        const publicUrl = getPublicUrl();
-        return typeof publicUrl === 'string' && publicUrl ? normalizeHost(new URL(publicUrl).host) : null;
-      } catch {
-        return null;
-      }
-    })();
-    if (publicHost && reqHost === publicHost) {
-      return 'local';
-    }
-
-    if (isLocalHost(reqHost, req)) {
+    const host = hostNameOf(req.hostname) || hostNameOf(req.headers.host);
+    if (active?.host && host === active.host) return 'tunnel';
+    if (host && host === hostNameOfUrl(getPublicUrl())) return 'local';
+    if (isLocalHost(host, req)) {
       // WARNING: Tailscale Serve/Funnel traffic arrives from the loopback
       // socket with a forwarded Host, so it classifies as `local` here.
       // `local` scope must never relax authentication — it is transport
@@ -232,216 +77,46 @@ export const createTunnelAuth = ({ getPublicUrl = () => null } = {}) => {
       return 'local';
     }
 
-    if (!activeTunnelId) {
-      return 'local';
-    }
-
-    return 'unknown-public';
-  };
-
-  const revokeBootstrapToken = () => {
-    if (!bootstrapRecord) {
-      return 0;
-    }
-    if (bootstrapRecord.revokedAt) {
-      return 0;
-    }
-    bootstrapRecord.revokedAt = nowTs();
-    return 1;
-  };
-
-  const invalidateTunnelSessions = (tunnelId, reason = 'tunnel-stopped') => {
-    const revokedAt = nowTs();
-    let count = 0;
-    for (const record of tunnelSessions.values()) {
-      if (record.tunnelId === tunnelId && !record.revokedAt) {
-        record.revokedAt = revokedAt;
-        record.revokedReason = reason;
-        count += 1;
-      }
-    }
-    return count;
-  };
-
-  const revokeTunnelArtifacts = (tunnelId) => {
-    const revokedBootstrapCount = bootstrapRecord && bootstrapRecord.tunnelId === tunnelId
-      ? revokeBootstrapToken()
-      : 0;
-    const invalidatedSessionCount = invalidateTunnelSessions(tunnelId, 'tunnel-revoked');
-    return { revokedBootstrapCount, invalidatedSessionCount };
+    return active ? 'unknown-public' : 'local';
   };
 
   const setActiveTunnel = ({ tunnelId, publicUrl, mode = null }) => {
-    activeTunnelId = tunnelId;
-    activeTunnelMode = mode;
-    activeTunnelPublicUrl = publicUrl || null;
-    try {
-      activeTunnelHost = normalizeHost(new URL(publicUrl).host);
-    } catch {
-      activeTunnelHost = null;
-    }
+    active = { tunnelId, host: hostNameOfUrl(publicUrl), mode, publicUrl: publicUrl || null };
   };
 
   /** Ends the tunnel's sessions and its unused connect link, and counts both. */
   const clearActiveTunnel = () => {
-    const revoked = activeTunnelId
-      ? revokeTunnelArtifacts(activeTunnelId)
-      : { revokedBootstrapCount: 0, invalidatedSessionCount: 0 };
-    activeTunnelId = null;
-    activeTunnelHost = null;
-    activeTunnelMode = null;
-    activeTunnelPublicUrl = null;
-    bootstrapRecord = null;
-    return revoked;
-  };
-
-  const isBootstrapRecordUsable = (record) => {
-    if (!record || record.revokedAt || record.usedAt) {
-      return false;
-    }
-    return nowTs() < record.expiresAt;
+    const revokedAt = nowTs();
+    const open = [...tunnelSessions.values()].filter((session) => session.tunnelId === active?.tunnelId && !session.revokedAt);
+    for (const session of open) Object.assign(session, { revokedAt, revokedReason: 'tunnel-revoked' });
+    const revokedBootstrapCount = active && bootstrap ? 1 : 0;
+    active = null;
+    bootstrap = null;
+    return { revokedBootstrapCount, invalidatedSessionCount: open.length };
   };
 
   const issueBootstrapToken = ({ ttlMs, sessionTtlMs }) => {
-    if (!activeTunnelId) {
-      throw new Error('Tunnel is not active');
-    }
-
-    revokeBootstrapToken();
-
-    const token = crypto.randomBytes(BOOTSTRAP_TOKEN_COOKIE_SAFE_BYTES).toString('base64url');
+    if (!active) throw new Error('Tunnel is not active');
+    const token = crypto.randomBytes(32).toString('base64url');
     const expiresAt = nowTs() + ttlMs;
-
-    bootstrapRecord = {
-      id: crypto.randomUUID(),
-      tunnelId: activeTunnelId,
-      tokenHash: hashToken(token),
-      sessionTtlMs,
-      expiresAt,
-      usedAt: null,
-      revokedAt: null,
-    };
-
-    return {
-      token,
-      expiresAt,
-    };
+    bootstrap = { tokenHash: hashToken(token), sessionTtlMs, expiresAt, used: false };
+    return { token, expiresAt };
   };
 
   const getBootstrapStatus = () => {
-    if (!isBootstrapRecordUsable(bootstrapRecord)) {
-      return {
-        hasBootstrapToken: false,
-        bootstrapExpiresAt: null,
-      };
-    }
-
-    return {
-      hasBootstrapToken: true,
-      bootstrapExpiresAt: bootstrapRecord.expiresAt,
-    };
-  };
-
-  const checkSingleConnectBucket = (req, key) => {
-    const now = nowTs();
-    const maxAttempts = rateLimitMaxForKey(key);
-    const record = connectRateLimiter.get(key);
-
-    if (record?.lockedUntil && now < record.lockedUntil) {
-      return {
-        allowed: false,
-        retryAfter: Math.ceil((record.lockedUntil - now) / 1000),
-      };
-    }
-
-    if (!record || now - record.lastAttempt > CONNECT_RATE_LIMIT_WINDOW_MS) {
-      return { allowed: true, retryAfter: 0 };
-    }
-
-    if (record.count >= maxAttempts) {
-      const lockedUntil = now + CONNECT_RATE_LIMIT_LOCK_MS;
-      connectRateLimiter.set(key, {
-        count: record.count + 1,
-        lastAttempt: now,
-        lockedUntil,
-      });
-      return {
-        allowed: false,
-        retryAfter: Math.ceil(CONNECT_RATE_LIMIT_LOCK_MS / 1000),
-      };
-    }
-
-    return { allowed: true, retryAfter: 0 };
-  };
-
-  // Dual-bucket gate: refuse when EITHER the per-client (XFF) bucket or the
-  // socket-address bucket is exhausted, so rotating XFF from one socket
-  // cannot bypass the /connect limiter.
-  const checkConnectRateLimit = (req) => {
-    const clientResult = checkSingleConnectBucket(req, getRateLimitKey(req));
-    if (!clientResult.allowed) return clientResult;
-    return checkSingleConnectBucket(req, getSocketRateLimitKey(req));
-  };
-
-  const recordSingleConnectFailedAttempt = (req, key) => {
-    const now = nowTs();
-    const record = connectRateLimiter.get(key);
-
-    if (!record || now - record.lastAttempt > CONNECT_RATE_LIMIT_WINDOW_MS) {
-      connectRateLimiter.set(key, { count: 1, lastAttempt: now, lockedUntil: null });
-      return;
-    }
-
-    connectRateLimiter.set(key, {
-      count: record.count + 1,
-      lastAttempt: now,
-      lockedUntil: record.lockedUntil || null,
-    });
-  };
-
-  const recordConnectFailedAttempt = (req) => {
-    recordSingleConnectFailedAttempt(req, getRateLimitKey(req));
-    recordSingleConnectFailedAttempt(req, getSocketRateLimitKey(req));
-  };
-
-  // Success clears only the per-client bucket. The socket bucket is shared
-  // (Tailscale Serve/Funnel multiplexes every client onto loopback), so
-  // clearing it here would let one legitimate login wipe out an attacker's
-  // accumulated guesses. It decays via window/lockout expiry only.
-  const clearConnectRateLimit = (req) => {
-    connectRateLimiter.delete(getRateLimitKey(req));
+    const hasBootstrapToken = isUsable(bootstrap);
+    return { hasBootstrapToken, bootstrapExpiresAt: hasBootstrapToken ? bootstrap.expiresAt : null };
   };
 
   const getTunnelSessionFromRequest = (req) => {
-    const token = readCookie(req, TUNNEL_SESSION_COOKIE_NAME);
-    if (!token) {
-      return null;
-    }
-    const session = tunnelSessions.get(token);
-    if (!session) {
-      return null;
-    }
-    if (session.revokedAt) {
-      return null;
-    }
-    if (session.expiresAt <= nowTs()) {
-      if (!session.expiredAt) {
-        session.expiredAt = nowTs();
-      }
-      return null;
-    }
-    if (session.tunnelId !== activeTunnelId) {
-      return null;
-    }
+    const session = tunnelSessions.get(readCookie(req, TUNNEL_SESSION_COOKIE_NAME));
+    if (!session || session.revokedAt || session.expiresAt <= nowTs() || session.tunnelId !== active?.tunnelId) return null;
     session.lastSeenAt = nowTs();
     return session;
   };
 
   const requireTunnelSession = (req, res, next) => {
-    const session = getTunnelSessionFromRequest(req);
-    if (session) {
-      return next();
-    }
+    if (getTunnelSessionFromRequest(req)) return next();
 
     clearTunnelSessionCookie(req, res);
     res.status(401).json({
@@ -451,103 +126,55 @@ export const createTunnelAuth = ({ getPublicUrl = () => null } = {}) => {
     });
   };
 
+  /** Why this token does not open the tunnel, or null when it does. */
+  const refusalOf = (token) => {
+    if (!active || !bootstrap) return 'inactive';
+    if (!token || typeof token !== 'string') return 'missing-token';
+    if (!isUsable(bootstrap)) return 'expired';
+    return crypto.timingSafeEqual(Buffer.from(hashToken(token)), Buffer.from(bootstrap.tokenHash)) ? null : 'invalid-token';
+  };
+
   const exchangeBootstrapToken = ({ req, res, token }) => {
-    const rateLimit = checkConnectRateLimit(req);
-    if (!rateLimit.allowed) {
-      return {
-        ok: false,
-        reason: 'rate-limited',
-        retryAfter: rateLimit.retryAfter,
-      };
+    const { allowed, retryAfter } = attempts.check(req);
+    if (!allowed) return { ok: false, reason: 'rate-limited', retryAfter };
+
+    const reason = refusalOf(token);
+    if (reason) {
+      attempts.recordFailure(req);
+      return { ok: false, reason };
     }
-
-    if (!activeTunnelId || !bootstrapRecord) {
-      recordConnectFailedAttempt(req);
-      return { ok: false, reason: 'inactive' };
-    }
-
-    if (!token || typeof token !== 'string') {
-      recordConnectFailedAttempt(req);
-      return { ok: false, reason: 'missing-token' };
-    }
-
-    if (!isBootstrapRecordUsable(bootstrapRecord)) {
-      recordConnectFailedAttempt(req);
-      return { ok: false, reason: 'expired' };
-    }
-
-    if (bootstrapRecord.tunnelId !== activeTunnelId) {
-      recordConnectFailedAttempt(req);
-      return { ok: false, reason: 'tunnel-mismatch' };
-    }
-
-    const incomingHash = hashToken(token);
-    const expected = bootstrapRecord.tokenHash;
-    const validHash = incomingHash.length === expected.length
-      && crypto.timingSafeEqual(Buffer.from(incomingHash), Buffer.from(expected));
-
-    if (!validHash) {
-      recordConnectFailedAttempt(req);
-      return { ok: false, reason: 'invalid-token' };
-    }
-
-    bootstrapRecord.usedAt = nowTs();
-    clearConnectRateLimit(req);
+    bootstrap.used = true;
+    attempts.recordSuccess(req);
 
     const sessionId = crypto.randomBytes(32).toString('base64url');
     const createdAt = nowTs();
-    const { sessionTtlMs } = bootstrapRecord;
-    const expiresAt = createdAt + sessionTtlMs;
-
     tunnelSessions.set(sessionId, {
       sessionId,
-      tunnelId: activeTunnelId,
-      mode: activeTunnelMode,
-      publicUrl: activeTunnelPublicUrl,
+      tunnelId: active.tunnelId,
+      mode: active.mode,
+      publicUrl: active.publicUrl,
       createdAt,
       lastSeenAt: createdAt,
-      expiresAt,
+      expiresAt: createdAt + bootstrap.sessionTtlMs,
       revokedAt: null,
       revokedReason: null,
-      expiredAt: null,
     });
-
-    setTunnelSessionCookie(req, res, sessionId, sessionTtlMs);
-
+    setTunnelSessionCookie(req, res, sessionId, bootstrap.sessionTtlMs);
     return { ok: true };
   };
 
-  const listTunnelSessions = () => {
-    const now = nowTs();
-
-    const sessions = [];
-    for (const record of tunnelSessions.values()) {
-      const isExpired = record.expiresAt <= now;
-      if (isExpired && !record.expiredAt) {
-        record.expiredAt = now;
-      }
-
-      const active = !record.revokedAt && !isExpired && record.tunnelId === activeTunnelId;
-      const status = active ? 'active' : 'inactive';
-      const inactiveReason = record.revokedAt ? (record.revokedReason || 'revoked') : (isExpired ? 'expired' : 'inactive');
-
-      sessions.push({
-        sessionId: record.sessionId,
-        tunnelId: record.tunnelId,
-        mode: record.mode,
-        publicUrl: record.publicUrl,
-        createdAt: record.createdAt,
-        lastSeenAt: record.lastSeenAt,
-        expiresAt: record.expiresAt,
-        revokedAt: record.revokedAt,
-        status,
-        inactiveReason: status === 'inactive' ? inactiveReason : null,
-      });
-    }
-
-    sessions.sort((a, b) => b.createdAt - a.createdAt);
-    return sessions;
-  };
+  /** Every session since the server started, newest first. */
+  const listTunnelSessions = () => [...tunnelSessions.values()]
+    .map(({ revokedReason, ...session }) => {
+      const expired = session.expiresAt <= nowTs();
+      const isActive = !session.revokedAt && !expired && session.tunnelId === active?.tunnelId;
+      return {
+        ...session,
+        status: isActive ? 'active' : 'inactive',
+        inactiveReason: isActive ? null : revokedReason ?? (expired ? 'expired' : 'inactive'),
+      };
+    })
+    .sort((a, b) => b.createdAt - a.createdAt);
 
   return {
     classifyRequestScope,

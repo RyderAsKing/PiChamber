@@ -285,7 +285,6 @@ export const registerAuthAndAccessRoutes = (app, dependencies) => {
     try {
       if (typeof uiAuthController.resolveAuthContext === 'function') {
         const context = await uiAuthController.resolveAuthContext(req, res, {
-          allowClientAuth: true,
           allowUrlToken: false,
         });
         if (context?.type === 'session' || context?.type === 'client') {
@@ -306,7 +305,6 @@ export const registerAuthAndAccessRoutes = (app, dependencies) => {
     try {
       if (typeof uiAuthController.resolveAuthContext === 'function') {
         const context = await uiAuthController.resolveAuthContext(req, res, {
-          allowClientAuth: true,
           allowUrlToken: false,
         });
         if (context?.type === 'session') {
@@ -335,7 +333,6 @@ export const registerAuthAndAccessRoutes = (app, dependencies) => {
     try {
       if (typeof uiAuthController.resolveAuthContext === 'function') {
         const context = await uiAuthController.resolveAuthContext(req, res, {
-          allowClientAuth: true,
           allowUrlToken: false,
         });
         if (context?.type === 'session') {
