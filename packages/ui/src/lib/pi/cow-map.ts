@@ -3,7 +3,7 @@
  * new overlay so a token delta does not clone every historical entry.
  * Chains flatten after `COW_MAP_MAX_DEPTH` forks so lookups stay bounded.
  */
-export const COW_MAP_MAX_DEPTH = 24;
+const COW_MAP_MAX_DEPTH = 24;
 
 export class CowMap<V> implements Iterable<[string, V]> {
   private constructor(
@@ -26,8 +26,7 @@ export class CowMap<V> implements Iterable<[string, V]> {
   }
 
   has(id: string): boolean {
-    if (this.overlay.has(id)) return true;
-    return this.parent?.has(id) ?? false;
+    return this.overlay.has(id) || (this.parent?.has(id) ?? false);
   }
 
   set(id: string, value: V): this {
@@ -41,46 +40,25 @@ export class CowMap<V> implements Iterable<[string, V]> {
     return new CowMap<V>(this, new Map(), this.depth + 1);
   }
 
-  compact(): CowMap<V> {
-    if (!this.parent) return this;
-    const overlay = new Map<string, V>();
-    this.collect(overlay);
-    return new CowMap<V>(null, overlay, 0);
+  private compact(): CowMap<V> {
+    return this.parent ? new CowMap<V>(null, this.collect(new Map()), 0) : this;
   }
 
   get size(): number {
-    if (!this.parent) return this.overlay.size;
-    return [...this.entries()].length;
+    return this.compact().overlay.size;
   }
 
-  *entries(): IterableIterator<[string, V]> {
-    const seen = new Set<string>();
-    yield* this.walk(seen);
-  }
-
-  *values(): IterableIterator<V> {
-    for (const [, value] of this.entries()) yield value;
-  }
-
-  *keys(): IterableIterator<string> {
-    for (const [id] of this.entries()) yield id;
+  values(): IterableIterator<V> {
+    return this.compact().overlay.values();
   }
 
   [Symbol.iterator](): IterableIterator<[string, V]> {
-    return this.entries();
+    return this.compact().overlay.entries();
   }
 
-  private *walk(seen: Set<string>): IterableIterator<[string, V]> {
-    for (const [id, value] of this.overlay) {
-      if (seen.has(id)) continue;
-      seen.add(id);
-      yield [id, value];
-    }
-    if (this.parent) yield* this.parent.walk(seen);
-  }
-
-  private collect(into: Map<string, V>): void {
+  private collect(into: Map<string, V>): Map<string, V> {
     this.parent?.collect(into);
     for (const [id, value] of this.overlay) into.set(id, value);
+    return into;
   }
 }

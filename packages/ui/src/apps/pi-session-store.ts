@@ -128,10 +128,13 @@ export class PiSessionStore {
     this.modules.core.subscribe(listener, topic)
   );
 
+  /** Hear what happens to sessions warmed for a new-session draft; see `DraftEvents`. */
   subscribeDraftEvents = (listener: DraftEventListener) => this.modules.drafts.subscribe(listener);
+  /** Hear when a session starts or stops waiting for the user; see `PendingInputTransition`. */
   subscribePendingInputTransitions = (listener: (transition: PendingInputTransition) => void) => (
     this.modules.pendingInput.subscribe(listener)
   );
+  /** Hear Open requests, live or replayed; listeners judge freshness from the payload. */
   subscribeOpenRequests = (listener: (event: PiEvent<'session.openUrl'>) => void) => (
     this.modules.events.subscribeOpenRequests(listener)
   );
@@ -308,21 +311,6 @@ export const getPiSessionStore = (): PiSessionStore => {
   sharedStore ??= new PiSessionStore();
   return sharedStore;
 };
-
-/** Hear what happens to sessions warmed for a new-session draft; see `DraftEvents`. */
-export const subscribeDraftEvents = (listener: DraftEventListener): (() => void) => (
-  getPiSessionStore().subscribeDraftEvents(listener)
-);
-
-/** Hear Open requests, live or replayed; listeners judge freshness from the payload. */
-export const subscribeOpenRequests = (listener: (event: PiEvent<'session.openUrl'>) => void): (() => void) => (
-  getPiSessionStore().subscribeOpenRequests(listener)
-);
-
-/** Hear when a session starts or stops waiting for the user; see `PendingInputTransition`. */
-export const subscribePendingInputTransitions = (
-  listener: (transition: PendingInputTransition) => void,
-): (() => void) => getPiSessionStore().subscribePendingInputTransitions(listener);
 
 const viteHot = (import.meta as ImportMeta & { hot?: { dispose: (cb: () => void) => void } }).hot;
 viteHot?.dispose(() => {

@@ -19,8 +19,7 @@ export type PiConnectionState = 'loading' | 'ready' | 'unavailable' | 'error';
 export type PiSessionsListStatus = 'idle' | 'loading' | 'ready' | 'failed';
 
 export interface PiSessionStoreState {
-  /** Currently focused project directory. Switching folders updates this without
-   *  disposing the live event stream or clearing the resident session cluster. */
+  /** The folder that is shown. */
   directory: string | null;
   selectedSessionId: PiSessionId | null;
   reducer: PiReducerState;
@@ -29,28 +28,16 @@ export interface PiSessionStoreState {
   /** Sessions whose transcript was read from the server and is resident in `reducer`. */
   hydratedSessionIds: ReadonlySet<PiSessionId>;
   /**
-   * Per-session hydrate failures. A missing or unreadable session must not
-   * take the cluster to `connection: 'error'` (that looks like a daemon
-   * outage) and must not leave the chat on the PiChamber logo forever.
-   * `useSessionMessageLoadState` maps this to the existing
-   * "Session could not be loaded" block.
+   * Sessions that could not be read; their chat says so. It is not a
+   * connection error, which would look like an outage in every other chat.
    */
   sessionLoadErrorById: ReadonlyMap<PiSessionId, PiRequestError>;
-  /** True while a `focusProject` is in flight (between pointer swap and
-   *  list/hydrate settle or fail). Chat uses this to keep the existing
-   *  chat visible — the PiChamber logo replaces an empty draft on a cold
-   *  transition, but the bare `ChatEmptyState` must never appear. */
+  /** Another folder is being opened: the chat shows its loader, never an empty state. */
   focusPending: boolean;
-  /** Whether the *focused folder* was listed. `ready` covers a folder that
-   *  has no sessions; `failed` shows a Try-again block in the chat instead
-   *  of an empty success. */
+  /** Whether the shown folder was listed. `ready` also covers one without
+   *  sessions; `failed` offers to try again in the chat. */
   sessionsListStatus: PiSessionsListStatus;
-  /** Runtime-scoped live catalog — metadata for every Pi session this
-   *  runtime has surfaced, kept in lockstep with the SSE event stream
-   *  and per-directory listings. Transcripts stay in `reducer.bySession`
-   *  (LRU-capped); the catalog is metadata-only. See
-   *  `pi-session-catalog.ts` for membership, lifecycle, and reference-
-   *  hygiene rules. */
+  /** Metadata of every session this runtime has named; see `pi-session-catalog.ts`. */
   catalog: PiSessionCatalogState;
 }
 

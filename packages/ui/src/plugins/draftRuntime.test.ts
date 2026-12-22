@@ -72,11 +72,11 @@ mock.module('@/apps/pi-session-store', () => ({
       directory: '/work',
       reducer: { bySession: new Map([...sessionControls].map(([id, controls]) => [id, { extensionControls: controls }])) },
     }),
+    subscribeDraftEvents: (listener: DraftListener) => {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
   }),
-  subscribeDraftEvents: (listener: DraftListener) => {
-    listeners.add(listener);
-    return () => listeners.delete(listener);
-  },
 }));
 mock.module('@/lib/runtime-switch', () => ({ getRuntimeKey: () => 'runtime-1' }));
 mock.module('@/lib/pi/tab-client-id', () => ({ getTabClientId: () => 'tab-1' }));

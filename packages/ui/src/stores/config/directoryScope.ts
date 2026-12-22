@@ -18,13 +18,9 @@ export const fromDirectoryKey = (key: string): string | null => (key === DIRECTO
 export const resolveInitialDirectoryKey = (): string =>
     toConfigDirectoryKey(useDirectoryStore.getState().currentDirectory);
 
-// Persisted worktree→project mapping. The runtime `useWorktreeStore` topology
-// is populated by async Git discovery and isn't
-// ready when initializeApp runs on startup — so without this, a worktree's first
-// config load can't resolve to its project and duplicates the project's load.
-// We cache resolved mappings to localStorage so subsequent launches resolve the
-// project synchronously at init time. worktree→project is effectively immutable,
-// so a cached entry is safe to trust.
+// Which project a worktree belongs to, kept between visits. Git finds the
+// worktrees only after the app started, and until then a worktree would load
+// its project's config a second time. The answer never changes for a path.
 const WORKTREE_PROJECT_MAP_KEY = 'oc.worktreeProjectMap.v2';
 const LEGACY_WORKTREE_PROJECT_MAP_KEY = 'oc.worktreeProjectMap';
 const MAX_WORKTREE_PROJECT_RUNTIME_MAPS = 8;
@@ -89,25 +85,18 @@ export const getFallbackProjectDirectory = (): string | null => {
 };
 
 /**
- * Map a directory to its CONFIG scope. Providers/agents/defaults are defined at
- * the PROJECT level (Pi.json), so a worktree must inherit its parent
- * project's config instead of maintaining — and re-fetching — its own
- * per-worktree snapshot. Returns the directory itself for a project, the owning project's path for a
- * known worktree, else null.
+ * The folder whose providers and defaults apply in `directory`: a project's
+ * own, or for a worktree its project's. Null when neither is known.
  */
 export const resolveConfigDirectory = (directory: string | null | undefined): string | null => {
     const dir = normalizePath(directory);
     if (!dir) return null;
     const { projects } = useProjectsStore.getState();
     if (projects.some((project) => normalizePath(project.path) === dir)) return dir;
-
-    // 1. Persisted mapping — resolves synchronously when the async worktree
-    //    discovery has not populated the runtime map yet.
     const runtimeKey = getRuntimeKey() || 'default';
     const map = getWorktreeProjectMap(runtimeKey);
     const cached = normalizePath(map[dir]);
     if (cached) return cached;
-    // 2. Live resolution via projects + discovered worktree map; cache the hit.
     const project = resolveProjectForSessionDirectory(
         projects,
         buildAvailableWorktreesByProject(projects, useWorktreeStore.getState()),

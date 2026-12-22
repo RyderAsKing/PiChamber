@@ -16,12 +16,7 @@ import { isValidPendingInputSummary } from '@/lib/pi/protocol';
 import type { PiRetryInfo, PiSession, PiSessionId, PiSessionPendingSwitch } from '@/lib/pi/types';
 import { getGlobalSessionDirectories } from './global-session-directory';
 
-/**
- * Live lifecycle mirror. The reducer's `PiReducerSessionState.lifecycle` is
- * the source of truth while a transcript is resident; the catalog row
- * carries the same value so the sidebar can still render a status dot for
- * sessions the LRU has evicted.
- */
+/** What a session is doing: the resident transcript's lifecycle, kept here for sessions without one too. */
 export type LiveSessionLifecycle = 'idle' | 'busy' | 'retry' | 'error';
 
 /** Per-directory list lifecycle. `'idle'` means the catalog has never tried. */
@@ -33,27 +28,20 @@ export type DirectoryListStatus = 'idle' | 'loading' | 'ready' | 'failed';
  * `ensureHydrated(id)` and read it from the reducer.
  */
 export interface LiveSessionRecord {
-  /** Stable session identity (server-confirmed). */
   id: PiSessionId;
   /** Normalized directory that owns this session. */
   directory: string;
-  /** Parent session id for forks / clones, or null. */
   parentId: PiSessionId | null;
-  /** Display title — the most recent title the catalog has seen. */
   title: string;
-  /** Whether the session is hidden from the active sidebar. */
   archived: boolean;
   /** When the session was archived (ms epoch), from the server's listing or
    *  this client's own archive. Absent while not archived, and when unknown
    *  (auto-delete never acts on an unknown time). */
   archivedAt?: number;
-  /** Server-confirmed creation timestamp (ms epoch). */
   createdAt: number;
-  /** Last activity timestamp the catalog has observed (ms epoch). */
+  /** When it was last prompted (ms epoch). */
   updatedAt: number;
-  /** Optional message preview from the listing API. */
   preview?: string;
-  /** Optional message count from the listing API. */
   messageCount?: number;
   /** The session's project runs Pi in a sandbox. The listing is
    *  authoritative: a row without the flag is not sandboxed. */
@@ -62,7 +50,6 @@ export interface LiveSessionRecord {
    *  project's new sandbox mode. Authoritative from the listing like
    *  `sandboxed`: a row without it has no pending switch. */
   pendingSwitch?: PiSessionPendingSwitch;
-  /** Live lifecycle mirror — see `LiveSessionLifecycle`. */
   lifecycle: LiveSessionLifecycle;
   /** Retry countdown/error context while `lifecycle` is `retry`. */
   retry?: PiRetryInfo;
@@ -84,7 +71,6 @@ export interface PiSessionCatalogState {
   byId: ReadonlyMap<PiSessionId, LiveSessionRecord>;
   /** Per-directory membership, in the order the listing API returned them. */
   byDirectory: ReadonlyMap<string, readonly PiSessionId[]>;
-  /** Per-directory list lifecycle. */
   listStatusByDirectory: ReadonlyMap<string, DirectoryListStatus>;
 }
 

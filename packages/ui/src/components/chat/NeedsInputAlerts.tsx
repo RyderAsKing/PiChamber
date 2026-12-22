@@ -1,7 +1,7 @@
 /* eslint-disable react-refresh/only-export-components */
 import React from 'react';
 
-import { getPiSessionStore, subscribePendingInputTransitions, type PendingInputTransition } from '@/apps/pi-session-store';
+import { getPiSessionStore, type PendingInputTransition } from '@/apps/pi-session-store';
 import { toast } from '@/components/ui';
 import { getRegisteredRuntimeAPIs } from '@/contexts/runtimeAPIRegistry';
 import { isDesktopShell } from '@/lib/desktop';
@@ -225,7 +225,7 @@ export const NeedsInputAlerts: React.FC = () => {
 
   // Live transitions only — the store never fires for list/snapshot/detail
   // (plus `cleared` on a verified epoch change for previously-needing rows).
-  React.useEffect(() => subscribePendingInputTransitions((transition: PendingInputTransition) => {
+  React.useEffect(() => getPiSessionStore().subscribePendingInputTransitions((transition: PendingInputTransition) => {
     if (transition.type === 'cleared' || !transition.pending) {
       dismissSessionAlert(transition.sessionId);
       return;

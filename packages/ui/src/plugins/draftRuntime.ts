@@ -1,6 +1,6 @@
 import { create } from 'zustand';
 
-import { getPiSessionStore, subscribeDraftEvents } from '@/apps/pi-session-store';
+import { getPiSessionStore } from '@/apps/pi-session-store';
 import { piClient } from '@/lib/pi/client';
 import type { PiComposerControl, PiSessionEvent } from '@/lib/pi/protocol';
 import { getTabClientId } from '@/lib/pi/tab-client-id';
@@ -647,7 +647,7 @@ let unsubscribeEvents: (() => void) | null = null;
 let unsubscribeConfig: (() => void) | null = null;
 const ensureSubscribed = () => {
   if (unsubscribeEvents) return;
-  unsubscribeEvents = subscribeDraftEvents({
+  unsubscribeEvents = getPiSessionStore().subscribeDraftEvents({
     onEvent: (event) => {
       const entry = get().entry;
       if (entry?.status === 'starting') {

@@ -14,16 +14,10 @@ const MAX_DIRECTORY_LENGTH = 8_192;
 const MAX_TITLE_LENGTH = 4_096;
 const MAX_PREVIEW_LENGTH = 16_384;
 
-type CachedSession = {
-  id: PiSessionId;
-  parentId: PiSessionId | null;
-  title: string;
-  archived: boolean;
-  createdAt: number;
-  updatedAt: number;
-  preview?: string;
-  messageCount?: number;
-};
+type CachedSession = Pick<
+  LiveSessionRecord,
+  'id' | 'parentId' | 'title' | 'archived' | 'createdAt' | 'updatedAt' | 'preview' | 'messageCount'
+>;
 
 type CachedDirectory = {
   directory: string;
@@ -91,16 +85,7 @@ const decodeSnapshot = (value: unknown): PiSessionCatalogState | null => {
       if (!isCachedSession(session) || byId.has(session.id)) return null;
       const { id, parentId, title, archived, createdAt, updatedAt, preview, messageCount } = session;
       byId.set(id, {
-        id,
-        directory,
-        parentId,
-        title,
-        archived,
-        createdAt,
-        updatedAt,
-        ...(preview !== undefined ? { preview } : {}),
-        ...(messageCount !== undefined ? { messageCount } : {}),
-        lifecycle: 'idle',
+        id, directory, parentId, title, archived, createdAt, updatedAt, preview, messageCount, lifecycle: 'idle',
       });
     }
     byDirectory.set(directory, candidate.sessions.map((session) => session.id));
@@ -137,16 +122,8 @@ const serializeCatalog = (catalog: PiSessionCatalogState, updatedAt: number): Ca
       if (sessionCount >= MAX_SESSIONS) break;
       const record = catalog.byId.get(id);
       if (!record || normalizePath(record.directory) !== directory) continue;
-      sessions.push({
-        id: record.id,
-        parentId: record.parentId,
-        title: record.title,
-        archived: record.archived,
-        createdAt: record.createdAt,
-        updatedAt: record.updatedAt,
-        ...(record.preview !== undefined ? { preview: record.preview } : {}),
-        ...(record.messageCount !== undefined ? { messageCount: record.messageCount } : {}),
-      });
+      const { parentId, title, archived, createdAt, updatedAt, preview, messageCount } = record;
+      sessions.push({ id, parentId, title, archived, createdAt, updatedAt, preview, messageCount });
       sessionCount += 1;
     }
     directories.push({ directory, sessions });
