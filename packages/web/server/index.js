@@ -14,6 +14,7 @@ import { createServerAddresses } from './lib/client-auth/server-addresses.js';
 import { createRemoteClientAuthRuntime } from './lib/client-auth/remote-clients.js';
 import { createRevocationCoordinator } from './lib/client-auth/principal-tracker.js';
 import { resolvePiChamberDataDir } from './lib/pichamber-data-dir.js';
+import { onShutdownSignal } from './lib/server/shutdown-signals.js';
 import { createTunnelService } from './lib/server/tunnel-service.js';
 import { createTailscaleService } from './lib/tailscale/service.js';
 import { createServerIdResolver } from './lib/relay/server-id.js';
@@ -526,7 +527,7 @@ export async function startWebUiServer(options = {}) {
   activeController = controller;
   if (options.attachSignals !== false && !signalsAttached) {
     signalsAttached = true;
-    for (const signal of ['SIGINT', 'SIGTERM']) process.once(signal, () => { void controller.stop({ exitProcess: options.exitOnShutdown === true }); });
+    onShutdownSignal(() => { void controller.stop({ exitProcess: options.exitOnShutdown === true }); });
   }
   console.log(`PiChamber listening on http://${host}:${controller.getPort()}`);
   if (publicUrl) console.log(`Public URL for pairing: ${publicUrl}`);
