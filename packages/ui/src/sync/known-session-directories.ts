@@ -16,9 +16,6 @@
 
 import { normalizePath } from '@/lib/pathNormalization';
 
-export const knownSessionDirectoryKey = (value?: string | null): string | null =>
-  normalizePath(value)?.toLowerCase() ?? null;
-
 const addKnownDirectory = (directories: Map<string, string>, path?: string | null): void => {
   const normalized = normalizePath(path ?? null);
   if (!normalized) return;

@@ -13,7 +13,6 @@ export interface UseFireworksResult {
   isActive: boolean;
   burstKey: number;
   triggerFireworks: () => void;
-  dismissFireworks: () => void;
 }
 
 export const useFireworks = ({ durationMs = 3400 }: FireworksOptions = {}): UseFireworksResult => {
@@ -26,11 +25,6 @@ export const useFireworks = ({ durationMs = 3400 }: FireworksOptions = {}): UseF
       timeoutRef.current = null;
     }
   }, []);
-
-  const dismissFireworks = React.useCallback(() => {
-    clearTimer();
-    setState((prev) => (prev.isActive ? { ...prev, isActive: false } : prev));
-  }, [clearTimer]);
 
   const triggerFireworks = React.useCallback(() => {
     clearTimer();
@@ -48,6 +42,5 @@ export const useFireworks = ({ durationMs = 3400 }: FireworksOptions = {}): UseF
     isActive: state.isActive,
     burstKey: state.cycle,
     triggerFireworks,
-    dismissFireworks,
   };
 };

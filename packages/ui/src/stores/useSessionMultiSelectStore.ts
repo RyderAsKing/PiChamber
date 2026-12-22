@@ -8,14 +8,12 @@ interface SessionMultiSelectState {
 }
 
 interface SessionMultiSelectActions {
-  enable: () => void;
   disable: () => void;
   toggleMode: () => void;
   toggleSelected: (id: string, scope: string | null, descendants?: string[]) => void;
   setRange: (fromId: string | null, toId: string, orderedIds: string[], scope: string | null, descendantsById?: Map<string, string[]>) => void;
   replaceAll: (ids: string[], scope: string | null) => void;
   clear: () => void;
-  removeMany: (ids: string[]) => void;
 }
 
 type SessionMultiSelectStore = SessionMultiSelectState & SessionMultiSelectActions;
@@ -48,11 +46,6 @@ export const useSessionMultiSelectStore = create<SessionMultiSelectStore>()((set
   selectedIds: new Set<string>(),
   scopeKey: null,
   anchorId: null,
-
-  enable: () => {
-    if (get().enabled) return;
-    set({ enabled: true });
-  },
 
   disable: () => {
     set({ enabled: false, selectedIds: new Set(), scopeKey: null, anchorId: null });
@@ -138,20 +131,5 @@ export const useSessionMultiSelectStore = create<SessionMultiSelectStore>()((set
 
   clear: () => {
     set({ selectedIds: new Set(), scopeKey: null, anchorId: null });
-  },
-
-  removeMany: (ids) => {
-    const state = get();
-    if (state.selectedIds.size === 0 || ids.length === 0) return;
-    const next = new Set(state.selectedIds);
-    for (const id of ids) {
-      next.delete(id);
-    }
-    if (next.size === state.selectedIds.size) return;
-    if (next.size === 0) {
-      set({ selectedIds: next, scopeKey: null, anchorId: null });
-    } else {
-      set({ selectedIds: next });
-    }
   },
 }));

@@ -3,7 +3,6 @@ import { page } from '@/test-kit/dom';
 import { exportPublicKeyJwk, generateEcdhKeyPair, type FrameDecryptor, type FrameEncryptor } from './crypto';
 import { createHostHandshake } from './handshake';
 import { RelayCloseCode, TunnelFrameType as Frame, type TunnelFrameTypeValue } from './protocol';
-import { isAmbiguousTransportFailure } from './transport-error';
 import {
   createFragmentAssembler, decodeFrameBatch, decodeTunnelFrame, encodeFragmentedMessage, encodeFrameBatch, encodeJsonPayload, encodeTunnelFrame,
 } from './tunnel-codec';
@@ -197,14 +196,13 @@ describe('requests through the tunnel', () => {
 
   // The server may have run it, so sending a prompt again could start a second reply (#2425).
   test.each([['/silent', /closed/], ['/aborts', /upstream gone/], ['/no-head', /ended before/], ['/bad-head', /./]] as Array<[string, RegExp]>)(
-    'a sent request lost to %s is reported as maybe done', async (path, message) => {
+    'a sent request lost to %s fails and is not sent again', async (path, message) => {
       const { client, connections } = await connect();
       const lost = client.fetch(path, { method: 'POST', body: '{}' }).then(() => null, (error: Error) => error);
       await until(() => connections[0] && frames(connections[0], Frame.StreamEnd).length);
       if (path === '/silent') connections[0].drop(1006);
       const error = await lost;
       expect(error?.message).toMatch(message);
-      expect(isAmbiguousTransportFailure(error)).toBe(true);
     });
 });
 

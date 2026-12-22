@@ -125,21 +125,6 @@ function staticTerms(x: number, y: number, width: number, height: number) {
   return { noise, phase: (x * 0.6 + y) / 140 + noise * 5, reveal };
 }
 
-const combine = (noise: number, phase: number, reveal: number, shift: number): number => {
-  const bands = 0.5 + 0.5 * Math.sin(phase - shift);
-  return Math.min(1, Math.max(0, (noise * 0.55 + bands * 0.45 - 0.35) * 1.5)) * reveal;
-};
-
-/**
- * Density in [0, 1] at a point in CSS pixels from the centre of the screen:
- * soft bands over noise, emptied around the middle where the title and
- * composer sit. Deterministic; `seconds` moves the bands along.
- */
-export function wallpaperDensity(x: number, y: number, width: number, height: number, seconds = 0): number {
-  const { noise, phase, reveal } = staticTerms(x, y, width, height);
-  return combine(noise, phase, reveal, seconds * DRIFT_RADIANS_PER_SECOND);
-}
-
 /**
  * A screen's cells with everything that does not move worked out once, so a
  * frame costs one sine per cell that can ever show ink. Cells in the cleared
@@ -269,26 +254,6 @@ export function fillPictureWallpaper(field: WallpaperField, tones: Float32Array,
   }
 }
 
-export type WallpaperGrid = {
-  cols: number;
-  rows: number;
-  /** One value per cell, row-major. */
-  values: Float32Array;
-};
-
-/** Samples the density at each cell centre of a `width` x `height` screen. */
-export function sampleWallpaper(width: number, height: number, cellWidth: number, cellHeight: number, seconds = 0): WallpaperGrid {
-  const field = createWallpaperField(width, height, cellWidth, cellHeight);
-  const densities = new Float32Array(field.cells.length);
-  fillWallpaper(field, seconds, densities);
-  const values = new Float32Array(field.cols * field.rows);
-  for (let i = 0; i < field.cells.length; i += 1) values[field.cells[i]] = densities[i];
-  return { cols: field.cols, rows: field.rows, values };
-}
-
 /** Index into `ASCII_RAMP` for a density; 0 is an empty cell. */
 export const asciiIndex = (density: number): number =>
   Math.min(ASCII_RAMP.length - 1, Math.floor(density * ASCII_RAMP.length));
-
-/** The ASCII character for a density. */
-export const asciiFor = (density: number): string => ASCII_RAMP[asciiIndex(density)];

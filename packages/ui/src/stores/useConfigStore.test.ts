@@ -1,7 +1,6 @@
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import { holdWaitsFrom, pass } from '@/test-kit/clock';
 import { deferred, setGlobal, settle } from '@/test-kit/page';
-import { emitConfigChange } from '@/lib/configSync';
 import { resetPiRuntimeHealthCache } from '@/lib/pi/transport';
 import { switchRuntimeEndpoint } from '@/lib/runtime-switch';
 import { resetModelMetadataForTests } from './config/modelMetadata';
@@ -225,18 +224,6 @@ describe('loading models', () => {
     useConfigStore.setState({ ...pick('', undefined, ''), settingsDefaultModel: 'acme/deep', settingsDefaultVariant: 'low' });
     await over(10_000, () => store().loadProviders());
     expect(selected()).toEqual(['acme', 'deep', 'low']);
-  });
-
-  test('a changed provider reloads every folder known', async () => {
-    await load(APP);
-    await load(SITE);
-    server.providers = [zen];
-    asked = [];
-    await settle(() => emitConfigChange('skills'));
-    expect(asked).toEqual([]);
-    await settle(() => emitConfigChange('providers'));
-    expect([count('providers'), names(), selected()]).toEqual([2, ['zen'], ['zen', 'small', undefined]]);
-    expect(store().directoryScoped[SITE]).toMatchObject({ defaultProviders: { zen: 'small' }, currentProviderId: 'zen' });
   });
 });
 

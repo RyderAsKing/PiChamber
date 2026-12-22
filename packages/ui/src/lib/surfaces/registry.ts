@@ -1,6 +1,6 @@
 import type { IconName } from '@/components/icon/icons';
 import type { ContextPanelMode } from '@/stores/useUIStore';
-import { EXTENSION_PANEL_MODE, type RailPanelEntry, type RailPanelId } from './panels';
+import type { RailPanelEntry, RailPanelId } from './panels';
 
 export type ContextSurfaceId =
   | 'editor'
@@ -123,10 +123,6 @@ export const CONTEXT_SURFACES: readonly ContextSurfaceDescriptor[] = [
 export type ContextRailItem =
   | { kind: 'surface'; id: ContextSurfaceId; surface: ContextSurfaceDescriptor }
   | { kind: 'panel'; id: RailPanelId; panel: RailPanelEntry };
-
-export const railItemMode = (item: ContextRailItem): ContextPanelMode => (
-  item.kind === 'surface' ? item.surface.mode : EXTENSION_PANEL_MODE
-);
 
 const SURFACE_BY_ID = new Map(CONTEXT_SURFACES.map((surface) => [surface.id, surface]));
 

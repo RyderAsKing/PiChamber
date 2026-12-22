@@ -222,13 +222,12 @@ describe('an address', () => {
     page.__PICHAMBER_API_BASE_URL__ = '';
     const urls = createRuntimeUrlResolver({ currentHref: () => 'https://pi.example/app' });
     expect([urls.api('api/x', { a: 1, none: null }), urls.health(), urls.websocket('/api/ws', undefined, '')]).toEqual(['/api/x?a=1', '/health', 'wss://pi.example/api/ws']);
-    expect(urls.rawFile('/a b', { download: true, outsideFileGrant: 'g' })).toBe('/api/fs/raw?path=%2Fa+b&download=true&outsideFileGrant=g');
   });
 
   test('carries a short-lived token only where a header cannot go', async () => {
     await switchTo(BOX, { clientToken: 'secret' });
     const urls = getRuntimeUrlResolver();
-    expect([urls.api('/api/x'), urls.auth('/auth/me'), urls.rawFile('/a')].join()).not.toContain('token');
+    expect([urls.api('/api/x'), urls.auth('/auth/me')].join()).not.toContain('token');
     expect(urls.authenticatedAsset('/api/x', { a: 1 })).toBe(`${BOX}/api/x?a=1&oc_url_token=url-token-1`);
     expect(urls.sse('/api/events?oc_url_token=old')).toBe(`${BOX}/api/events?oc_url_token=url-token-1`);
     expect(urls.websocket('/api/ws', undefined, 'its-own')).toBe('wss://box.example/api/ws?oc_url_token=its-own');

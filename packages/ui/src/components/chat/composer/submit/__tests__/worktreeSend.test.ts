@@ -155,7 +155,7 @@ test.each([
   while (setup.length > 0 && task()?.state?.phase !== 'setting-up') await Promise.resolve();
   git.gate = new Promise((resolve) => { open = resolve; });
   await soon();
-  expect(tasks().getActiveEntries()).toHaveLength(1);
+  expect([tasks().entries.size, task()?.state?.phase === 'failed']).toEqual([1, false]);
   switchRuntime('runtime-b');
   tasks().resetForRuntimeSwitch('runtime-b');
   open();

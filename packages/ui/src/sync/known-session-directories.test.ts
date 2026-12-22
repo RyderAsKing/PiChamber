@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 
-import { buildKnownSessionDirectories, knownSessionDirectoryKey } from './known-session-directories';
+import { buildKnownSessionDirectories } from './known-session-directories';
 
 describe('buildKnownSessionDirectories', () => {
   test('keeps filesystem casing for list RPC paths', () => {
@@ -19,13 +19,5 @@ describe('buildKnownSessionDirectories', () => {
       { includeWorktrees: true },
     );
     expect([...directories]).toEqual(['/home/ryder/Development/PiChamber']);
-  });
-});
-
-describe('knownSessionDirectoryKey', () => {
-  test('lowercases for membership comparison', () => {
-    expect(knownSessionDirectoryKey('/home/ryder/Development/PiChamber')).toBe(
-      '/home/ryder/development/pichamber',
-    );
   });
 });

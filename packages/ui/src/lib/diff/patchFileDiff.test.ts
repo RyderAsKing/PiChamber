@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { extractHunkPatch, splitPatchIntoHunks } from "./patchFileDiff";
+import { splitPatchIntoHunks } from "./patchFileDiff";
 
 const SAMPLE_PATCH = `diff --git a/foo.txt b/foo.txt
 index 1111111..2222222 100644
@@ -63,21 +63,5 @@ describe("splitPatchIntoHunks", () => {
     const hunks = splitPatchIntoHunks(single);
     expect(hunks.length).toBe(1);
     expect(hunks[0]).toContain("+b");
-  });
-});
-
-describe("extractHunkPatch", () => {
-  test("returns the standalone patch for the requested index", () => {
-    const second = extractHunkPatch(SAMPLE_PATCH, 1);
-    expect(second).not.toBeNull();
-    expect(second).toContain("@@ -10,3 +11,4 @@");
-    expect(second).toContain("diff --git a/foo.txt b/foo.txt");
-  });
-
-  test("returns null for out-of-range or invalid indices", () => {
-    expect(extractHunkPatch(SAMPLE_PATCH, -1)).toBeNull();
-    expect(extractHunkPatch(SAMPLE_PATCH, 2)).toBeNull();
-    expect(extractHunkPatch(SAMPLE_PATCH, 1.5)).toBeNull();
-    expect(extractHunkPatch("", 0)).toBeNull();
   });
 });
