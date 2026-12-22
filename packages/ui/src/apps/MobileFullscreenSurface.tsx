@@ -6,9 +6,10 @@ import { cn } from '@/lib/utils';
 import { mobileSurfaceRoot } from './surfaceRoot';
 
 const ENTER_DELAY_MS = 16;
-// Enter-slide duration. Heavy content is revealed when this transition actually
-// ends (transitionend); this also feeds the fallback timer.
 const ENTER_DURATION_MS = 200;
+const FOCUSABLE = ['button', '[href]', 'input', 'select', 'textarea', '[tabindex]:not([tabindex="-1"])']
+  .map((selector) => `${selector}:not([disabled], [aria-hidden="true"])`)
+  .join(', ');
 
 type MobileFullscreenSurfaceProps = {
   onClose: () => void;
@@ -17,9 +18,7 @@ type MobileFullscreenSurfaceProps = {
   headerless?: boolean;
   /**
    * `dialog` packs the same surface into a centered card over a scrim instead
-   * of covering the app. Tablets use it: a settings or instances page stretched
-   * across a 13" screen is mostly empty space, and losing the chat entirely for
-   * an app-level page is a heavier context switch than the content deserves.
+   * of covering the app, for tablets, where a stretched page is mostly empty.
    */
   variant?: 'fullscreen' | 'dialog';
   children: React.ReactNode;
@@ -36,80 +35,44 @@ export const MobileFullscreenSurface: React.FC<MobileFullscreenSurfaceProps> = (
   children,
 }) => {
   const [entered, setEntered] = React.useState(false);
+  // Its content mounts when the slide has ended, so that drawing it does not
+  // disturb the slide. The timer is for a slide that never reports its end.
   const [contentReady, setContentReady] = React.useState(false);
   const surfaceRef = React.useRef<HTMLElement | null>(null);
-  const previousFocusRef = React.useRef<HTMLElement | null>(null);
-  // Keep onClose in a ref so the focus/keydown effect below runs once.
-  // The parent passes a fresh inline onClose on every render; if the effect depended
-  // on it, each parent re-render (e.g. an SSE store update) would re-run it and
-  // refocus the first element — stealing focus from whatever input the user is in
-  // and collapsing the keyboard mid-edit.
+  // Focus is taken once, on opening: were `onClose` a dependency below, every
+  // render of the parent would take it from the field the user is typing in.
   const onCloseRef = React.useRef(onClose);
-  React.useEffect(() => {
-    onCloseRef.current = onClose;
-  }, [onClose]);
-
-  React.useEffect(() => {
-    const id = window.setTimeout(() => setEntered(true), ENTER_DELAY_MS);
-    return () => window.clearTimeout(id);
-  }, []);
-
-  // Defer mounting heavy children until the enter slide finishes, so the
-  // animation stays smooth instead of competing with a large content render.
-  // Primary trigger is the slide's transitionend (below); this is just a
-  // fallback in case it never fires (reduced motion / interrupted transition).
-  React.useEffect(() => {
-    const id = window.setTimeout(() => setContentReady(true), ENTER_DELAY_MS + ENTER_DURATION_MS + 80);
-    return () => window.clearTimeout(id);
-  }, []);
+  onCloseRef.current = onClose;
 
   React.useEffect(() => {
     const previousOverflow = document.body.style.overflow;
-    previousFocusRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    const previousFocus = document.activeElement as HTMLElement | null;
     document.body.style.overflow = 'hidden';
-    const focusFirstElement = () => {
-      const surface = surfaceRef.current;
-      if (!surface) return;
-      const focusable = surface.querySelector<HTMLElement>(
-        'button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])',
-      );
-      (focusable ?? surface).focus({ preventScroll: true });
-    };
-    const focusTimer = window.setTimeout(focusFirstElement, ENTER_DELAY_MS);
+    const getFocusable = () => Array.from(surfaceRef.current!.querySelectorAll<HTMLElement>(FOCUSABLE));
+    const focus = (element: HTMLElement | undefined) => (element ?? surfaceRef.current!).focus({ preventScroll: true });
+
+    const enterTimer = window.setTimeout(() => {
+      setEntered(true);
+      focus(getFocusable()[0]);
+    }, ENTER_DELAY_MS);
+    const contentTimer = window.setTimeout(() => setContentReady(true), ENTER_DELAY_MS + ENTER_DURATION_MS + 80);
+
     const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') {
-        onCloseRef.current();
-        return;
-      }
+      if (event.key === 'Escape') onCloseRef.current();
       if (event.key !== 'Tab') return;
-      const surface = surfaceRef.current;
-      if (!surface) return;
-      const focusable = Array.from(surface.querySelectorAll<HTMLElement>(
-        'button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])',
-      )).filter((element) => !element.hasAttribute('disabled') && element.getAttribute('aria-hidden') !== 'true');
-      if (focusable.length === 0) {
-        event.preventDefault();
-        surface.focus({ preventScroll: true });
-        return;
-      }
-      const first = focusable[0];
-      const last = focusable[focusable.length - 1];
-      const active = document.activeElement;
-      if (event.shiftKey && active === first) {
-        event.preventDefault();
-        last.focus({ preventScroll: true });
-      } else if (!event.shiftKey && active === last) {
-        event.preventDefault();
-        first.focus({ preventScroll: true });
-      }
+      const focusable = getFocusable();
+      const [leaving, entering] = event.shiftKey ? [focusable[0], focusable.at(-1)] : [focusable.at(-1), focusable[0]];
+      if (leaving && document.activeElement !== leaving) return;
+      event.preventDefault();
+      focus(entering);
     };
     document.addEventListener('keydown', handleKeyDown);
     return () => {
-      window.clearTimeout(focusTimer);
+      window.clearTimeout(enterTimer);
+      window.clearTimeout(contentTimer);
       document.body.style.overflow = previousOverflow;
       document.removeEventListener('keydown', handleKeyDown);
-      previousFocusRef.current?.focus?.({ preventScroll: true });
-      previousFocusRef.current = null;
+      previousFocus?.focus({ preventScroll: true });
     };
   }, []);
 
@@ -144,7 +107,6 @@ export const MobileFullscreenSurface: React.FC<MobileFullscreenSurfaceProps> = (
         transition: `transform ${ENTER_DURATION_MS}ms cubic-bezier(0.32, 0.72, 0, 1)`,
       }}
       onTransitionEnd={(event) => {
-        // Reveal content exactly when the enter transition ends — not on a fixed timer.
         if (entered && event.target === event.currentTarget && event.propertyName === 'transform') {
           setContentReady(true);
         }

@@ -40,14 +40,13 @@ import {
   getAutoConnectTargetLabel,
   isActiveRuntimeConnection,
   learnedServerId,
-  logConnect,
   pairingCandidatesToMobile,
-  postJson,
   probeConnectionCandidates,
   reprobeActiveConnection,
   restoreColdLaunchCredential,
   switchToTransport,
 } from './mobile/mobileConnectionTransport';
+import { logConnect, postJson } from './mobile/mobileServerRequests';
 
 // Re-export public API
 export {

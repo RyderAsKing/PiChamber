@@ -403,7 +403,7 @@ test('both screens scan a code, take a pasted link, and ask for a password in pl
   const studio = server(home, { id: 'srv', password: 'pw', issues: 'issued' });
   const link = encodePairingConnectionPayload(buildPairingConnectionPayload({ pairingId: 'pair_1', secret: 'one-time', candidates: [{ type: 'lan', url: home }] }));
   let seen: string | undefined;
-  setGlobal('Capacitor', { getPlatform: () => 'ios', Plugins: { BarcodeScanner: { scan: async () => ({ barcodes: seen ? [{ rawValue: seen }] : [] }) } } });
+  setGlobal('Capacitor', { getPlatform: () => 'ios', Plugins: { BarcodeScanner: { requestPermissions: async () => ({ camera: 'granted' }), scan: async () => ({ barcodes: seen ? [{ rawValue: seen }] : [] }) } } });
   try {
     for (const screen of ['welcome', 'manager'] as const) {
       leave();
