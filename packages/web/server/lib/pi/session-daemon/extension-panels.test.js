@@ -209,6 +209,18 @@ describe('a session\'s panels', () => {
       expect(vi.getTimerCount()).toBe(0);
     });
 
+    it('wait for the latest start when extensions start again meanwhile', () => {
+      panels.sessionStarted('s1');
+      settle(2_000);
+      panels.markStale('s1');
+      expect(settle(2_000)).toEqual([]);
+      panels.sessionStarted('s1');
+      settle(2_000);
+      panels.sessionStarted('s1');
+      expect(settle(2_999)).toEqual([]);
+      expect(settle(1)).toHaveLength(2);
+    });
+
     it('count as declared when nothing about them changed', () => {
       panels.sessionStarted('s1');
       settle(1_000);

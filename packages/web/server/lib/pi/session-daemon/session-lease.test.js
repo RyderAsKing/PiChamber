@@ -152,9 +152,10 @@ describe('a sandbox daemon\'s lease', () => {
     // Pid 1 answers forever, but no sandbox daemon runs as another user.
     ['names a process this user cannot signal', { daemonPid: 1 }],
     ['is not one', { daemonId: '' }],
+    ['holds nothing', null],
   ])('does not count when it %s', async (_name, forged) => {
     const { session, plant, acquire } = await setup();
-    await plant({ ...daemon(), sessionId: session.sessionId, acquiredAt: new Date().toISOString(), ...forged }, 'proj-a');
+    await plant(forged && { ...daemon(), sessionId: session.sessionId, acquiredAt: new Date().toISOString(), ...forged }, 'proj-a');
     const processLike = {
       pid: process.pid,
       kill: (pid) => {
