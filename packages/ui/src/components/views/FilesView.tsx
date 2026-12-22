@@ -1119,7 +1119,7 @@ export const FilesView: React.FC<FilesViewProps> = ({ mode = 'full', chrome = 'd
   const canCopyPath = Boolean(selectedFile && displaySelectedPath.length > 0);
   // Keep image/SVG on the preview path: `isBinaryFile` excludes `.svg`, so binary
   // alone would flip canEdit/isTextFile true and show a dead edit toggle + no-op Save.
-  const canEdit = Boolean(selectedFile && !selectedFileIsOutsideWorkspace && !isSelectedBinary && !isSelectedImage && files.writeFile && fileContent.length <= MAX_VIEW_CHARS);
+  const canEdit = Boolean(selectedFile && !selectedFileIsOutsideWorkspace && !isSelectedBinary && !isSelectedImage && fileContent.length <= MAX_VIEW_CHARS);
   const isMarkdown = Boolean(selectedFile?.path && isMarkdownFile(selectedFile.path));
   const isJson = Boolean(selectedFile?.path && isJsonFile(selectedFile.path));
   const isHtml = Boolean(selectedFile?.path && isHtmlFile(selectedFile.path));
@@ -1545,8 +1545,8 @@ export const FilesView: React.FC<FilesViewProps> = ({ mode = 'full', chrome = 'd
         toast.error("Copy failed");
       }
     },
-    onDownloadFile: files.downloadFile && selectedFile ? handleDownloadSelectedFile : undefined,
-    onShareFile: canShareFile && files.downloadFile && selectedFile ? handleShareSelectedFile : undefined,
+    onDownloadFile: selectedFile ? handleDownloadSelectedFile : undefined,
+    onShareFile: canShareFile && selectedFile ? handleShareSelectedFile : undefined,
     isMobile,
     mode,
     isFullscreen,
@@ -1596,8 +1596,8 @@ export const FilesView: React.FC<FilesViewProps> = ({ mode = 'full', chrome = 'd
     pdfSrc,
     pdfPreviewNonce,
     isUnsupportedBinary,
-    onDownload: files.downloadFile && selectedFile ? handleDownloadSelectedFile : undefined,
-    onShare: canShareFile && files.downloadFile && selectedFile ? handleShareSelectedFile : undefined,
+    onDownload: selectedFile ? handleDownloadSelectedFile : undefined,
+    onShare: canShareFile && selectedFile ? handleShareSelectedFile : undefined,
     drawioViewMode,
     drawioRemountNonce,
     diagramEditorRef,

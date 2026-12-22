@@ -163,20 +163,6 @@ export const requestExistingFileAccess = async (
   }
 };
 
-export const startAccessingDirectory = async (
-  directoryPath: string
-): Promise<{ success: boolean; error?: string }> => {
-  void directoryPath;
-  return { success: true };
-};
-
-export const stopAccessingDirectory = async (
-  directoryPath: string
-): Promise<{ success: boolean; error?: string }> => {
-  void directoryPath;
-  return { success: true };
-};
-
 export const getDesktopUpdateChannel = async (): Promise<'stable' | 'rc'> => {
   if (!hasDesktopInvoke()) return 'stable';
   const channel = await invokeDesktop<unknown>('desktop_get_update_channel');

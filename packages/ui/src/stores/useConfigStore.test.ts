@@ -2,7 +2,6 @@ import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import { holdWaitsFrom, pass } from '@/test-kit/clock';
 import { deferred, setGlobal, settle } from '@/test-kit/page';
 import { emitConfigChange } from '@/lib/configSync';
-import { invalidateSettingsCache } from '@/lib/persistence';
 import { resetPiRuntimeHealthCache } from '@/lib/pi/transport';
 import { switchRuntimeEndpoint } from '@/lib/runtime-switch';
 import { resetModelMetadataForTests } from './config/modelMetadata';
@@ -76,13 +75,13 @@ const over = async <T,>(ms: number, work: () => Promise<T>) => {
   return running;
 };
 
+let visits = 0;
 const { warn, error } = console;
 beforeEach(() => {
   console.warn = console.error = () => undefined;
   server = { health: 'ready', providers: [acme], settings: { draftStartersScheduleTaskAdded: true }, modelsDev: null };
   asked = [];
   localStorage.clear();
-  invalidateSettingsCache();
   resetPiRuntimeHealthCache();
   resetModelMetadataForTests();
   useProjectsStore.setState({ projects: [{ id: 'app', path: APP }, { id: 'site', path: SITE }], activeProjectId: 'app' });
@@ -92,6 +91,8 @@ beforeEach(() => {
 afterEach(async () => {
   useConfigStore.setState({ isConnected: false });
   await pass(60_000);
+  // The next test meets a server it has not read yet.
+  await settle(() => switchRuntimeEndpoint({ apiBaseUrl: 'https://pi.test', runtimeKey: `pi-${(visits += 1)}` }));
   Object.assign(console, { warn, error });
 });
 

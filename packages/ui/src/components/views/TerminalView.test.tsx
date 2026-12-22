@@ -28,6 +28,9 @@ class FakeShells implements TerminalAPI {
   };
   sendInput = async (sessionId: string, data: string) => { this.log.push(`${sessionId} < ${JSON.stringify(data)}`); };
   resize = async ({ sessionId, cols, rows }: { sessionId: string; cols: number; rows: number }) => { this.log.push(`${sessionId} ${cols}x${rows}`); };
+  listShells = async () => [];
+  updateAppearance = async () => undefined;
+  forceKill = async () => undefined;
   close = async (sessionId: string) => { this.open = this.open.filter((open) => open !== sessionId); };
 
   send = (sessionId: string, event: TerminalStreamEvent) => settle(() => this.listeners.get(sessionId)!.onEvent(event));

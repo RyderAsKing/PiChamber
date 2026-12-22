@@ -1,7 +1,6 @@
 import React from 'react';
 import { toast } from '@/components/ui';
 import { useDirectoryStore } from '@/stores/useDirectoryStore';
-import { useFileSystemAccess } from '@/hooks/useFileSystemAccess';
 import { listLocalDirectory, pickLocalDirectory } from '@/lib/fsApi';
 import { canRequestNativeDirectoryAccess, requestDirectoryAccess } from '@/lib/desktop';
 import { isFilesystemError, type FilesystemErrorReason } from '@/lib/api/files-errors';
@@ -65,7 +64,7 @@ export function useDirectoryBrowser({
   addedProjectPaths: Set<string>;
 }) {
   const homeDirectory = useDirectoryStore((s) => s.homeDirectory);
-  const { canRequestAccess, startAccessing } = useFileSystemAccess();
+  const canRequestAccess = canRequestNativeDirectoryAccess();
   const [dialogHomeDirectory, setDialogHomeDirectory] = React.useState('');
   const [query, setQuery] = React.useState('~/');
   const [listing, setListing] = React.useState<Listing | null>(null);
@@ -234,20 +233,13 @@ export function useDirectoryBrowser({
 
   const applyPickedLocation = React.useCallback(
     async (pickedPath: string) => {
-      const accessResult = await startAccessing(pickedPath);
-      if (!accessResult.success) {
-        toast.error('Failed to open directory', {
-          description: accessResult.error || 'Desktop could not grant file access.',
-        });
-        return false;
-      }
       const displayPath = explorerRootDirectory
         ? absolutePathToDisplayPath(pickedPath, explorerRootDirectory)
         : ensureBrowseDirectoryPath(normalizeSeparators(pickedPath));
       await navigate(displayPath);
       return true;
     },
-    [explorerRootDirectory, navigate, startAccessing],
+    [explorerRootDirectory, navigate],
   );
 
   const handleBrowseLocation = React.useCallback(async () => {

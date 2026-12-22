@@ -78,7 +78,7 @@ export class FakeFiles implements FilesAPI {
     const entry = this.entries.get(path);
     const current = entry ? `${path}@${entry.version}` : null;
     if (!options.overwrite && options.expectedRevision !== undefined && options.expectedRevision !== current) {
-      throw new FileRevisionConflictError('File has changed on disk', { currentRevision: current, path });
+      throw new FileRevisionConflictError('File has changed on disk', { currentRevision: current });
     }
     return this.put(path, content);
   };

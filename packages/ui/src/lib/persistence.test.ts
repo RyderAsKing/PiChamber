@@ -1,18 +1,13 @@
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import { holdWaitsFrom, pass } from '@/test-kit/clock';
 import { deferred, setGlobal, settle } from '@/test-kit/page';
-import type { RuntimeAPIs } from '@/lib/api/types';
-import { registerRuntimeAPIs } from '@/contexts/runtimeAPIRegistry';
 import { fetchPiChamberDefaults } from '@/stores/config/defaults';
 import { useMessageQueueStore } from '@/stores/messageQueueStore';
 import { useUIStore } from '@/stores/useUIStore';
 import type { DesktopSettings } from './desktop';
 import {
   applyPersistedHomeDirectoryToWindow,
-  buildDraftStarterMigrationPatch,
-  getRuntimeSettingsMirrorStorageKey,
   getSettingsSaveState,
-  invalidateSettingsCache,
   loadSharedSettingsDocument,
   refreshDesktopSettings,
   subscribeToSettingsSaveState,
@@ -85,7 +80,6 @@ const change = (changes: Doc, options?: { immediate?: boolean }) => {
   void updateDesktopSettings(changes as Partial<DesktopSettings>, options).then(() => { it.done = true; });
   return it;
 };
-const mirror = (key: string) => JSON.parse(localStorage.getItem(getRuntimeSettingsMirrorStorageKey(key)) ?? 'null');
 const model = (modelID: string, providerID = 'acme') => ({ providerID, modelID });
 
 /** A server whose settings this client has read. */
@@ -100,7 +94,6 @@ const warn = console.warn;
 beforeEach(() => {
   console.warn = () => undefined;
   localStorage.clear();
-  registerRuntimeAPIs(null);
   useUIStore.setState(useUIStore.getInitialState());
   useMessageQueueStore.setState({ followUpBehavior: 'queue' });
 });
@@ -195,16 +188,15 @@ describe('each setting', () => {
     expect(useMessageQueueStore.getState().followUpBehavior).toBe('steer');
   });
 
-  test('retired settings reach neither the store nor the copy kept for the next start', async () => {
+  test('retired settings do not reach the store', async () => {
     const retired = {
       showReasoningTraces: false, collapsibleThinkingBlocks: false, persistChatDraft: false, wideChatLayoutEnabled: true,
       codeBlockLineWrap: false, showExpandedEditTools: true, mermaidRenderingMode: 'ascii', stickyUserHeader: true,
       directoryShowHidden: false, sessionRecapEnabled: false, sessionSuggestionEnabled: false,
     };
-    const host = await read({ ...retired, diffLayoutPreference: 'side-by-side' });
+    await read({ ...retired, diffLayoutPreference: 'side-by-side' });
     expect(ui().diffLayoutPreference).toBe('side-by-side');
     expect(Object.keys(retired).filter((key) => key in ui())).toEqual([]);
-    expect(mirror(host.key)).toEqual({});
   });
 
   test.each<[name: string, kept: unknown[], dropped: unknown[]]>([
@@ -275,27 +267,20 @@ describe('reading', () => {
     expect(ui().terminalShell).toBe('bash');
   });
 
-  test('each server keeps its own copy for the next start, for the last five', async () => {
-    const first = await read({
+  test('what the next start needs is kept, and follows the server', async () => {
+    await read({
       themeId: 'dusk', useSystemTheme: false, projects: [{ path: '/work/a', sidebarCollapsed: true }], activeProjectId: 'a',
-      pinnedDirectories: ['/pin', '/pin'], filesViewShowGitignored: true, openInAppId: 'zed', pwaAppName: 'Mine',
+      filesViewShowGitignored: true, openInAppId: 'zed', pwaAppName: 'Mine',
     });
     const id = createProjectIdFromPath('/work/a')!;
     const projects = [{ id, path: '/work/a', sidebarCollapsed: true }];
-    const kept = { themeId: 'dusk', useSystemTheme: false, projects, activeProjectId: 'a', pinnedDirectories: ['/pin'], filesViewShowGitignored: true, openInAppId: 'zed', pwaAppName: 'Mine' };
-    expect(mirror(first.key)).toEqual(kept);
-    const shared = () => ['selectedThemeId', 'useSystemTheme', 'projects', 'activeProjectId', 'pinnedDirectories',
+    const shared = () => ['selectedThemeId', 'useSystemTheme', 'projects', 'activeProjectId',
       'oc.sessions.projectCollapse', 'filesViewShowGitignored', 'openInAppId'].map((key) => localStorage.getItem(key));
-    expect(shared()).toEqual(['dusk', 'false', JSON.stringify(projects), 'a', '["/pin"]', JSON.stringify([id]), 'true', 'zed']);
+    expect(shared()).toEqual(['dusk', 'false', JSON.stringify(projects), 'a', JSON.stringify([id]), 'true', 'zed']);
 
-    const second = await read({ themeId: 'dawn' });
-    expect(mirror(first.key)).toEqual(kept);
-    expect(mirror(second.key)).toEqual({ themeId: 'dawn' });
+    await read({ themeId: 'dawn' });
     // What the second server left out goes back to its default.
-    expect(shared()).toEqual(['dawn', null, null, null, null, null, 'false', null]);
-
-    for (let more = 0; more < 4; more += 1) await read();
-    expect([mirror(first.key), mirror(second.key)]).toEqual([null, { themeId: 'dawn' }]);
+    expect(shared()).toEqual(['dawn', null, null, null, null, 'false', null]);
   });
 
   test('model defaults come from the same request, with fields the UI does not keep', async () => {
@@ -356,7 +341,6 @@ describe('settings an older version saved', () => {
     useUIStore.setState({ globalDraftStarters: [{ type: 'prompt', name: 'mine' }] });
     await read();
     expect(ui().globalDraftStarters).toBeNull();
-    expect(buildDraftStarterMigrationPatch({})).toEqual({ draftStartersScheduleTaskAdded: true });
   });
 });
 
@@ -469,13 +453,6 @@ describe('a save the server already has', () => {
     expect(host.saved.themeId).toBe('dusk');
   });
 
-  test('a forced reread sends the next change whatever it is', async () => {
-    const host = await read({ themeId: 'dusk' });
-    invalidateSettingsCache();
-    change({ themeId: 'dusk' });
-    await pass(200);
-    expect([host.gets, host.puts]).toEqual([0, [{ themeId: 'dusk' }]]);
-  });
 });
 
 describe('a save before the first read', () => {
@@ -563,47 +540,6 @@ describe('switching servers', () => {
   });
 });
 
-describe('the app’s own settings access', () => {
-  const useAccess = (fail: unknown) => registerRuntimeAPIs({
-    settings: { load: async () => { throw fail; }, save: async () => { throw fail; } },
-  } as unknown as RuntimeAPIs);
-
-  test.each([new Error('UI authentication required'), { status: 401 }, { response: { status: 401 } }])(
-    'a refused sign-in is not tried again another way (%p)', async (refusal) => {
-      const host = server({ terminalShell: 'fish' });
-      useAccess(refusal);
-      await sync();
-      change({ themeId: 'dusk' });
-      await pass(200);
-      expect([host.gets, host.puts, getSettingsSaveState()]).toEqual([0, [], 'error']);
-    });
-
-  test('any other failure goes to the server directly', async () => {
-    const host = server({ terminalShell: 'fish' });
-    useAccess(new Error('bridge closed'));
-    await sync();
-    change({ themeId: 'dusk' });
-    await pass(200);
-    expect([ui().terminalShell, host.puts]).toEqual(['fish', [{ themeId: 'dusk' }]]);
-  });
-
-  test('is used for both when it works', async () => {
-    const host = server();
-    const saves: unknown[] = [];
-    registerRuntimeAPIs({
-      settings: {
-        load: async () => ({ settings: { ...host.saved, terminalShell: 'zsh' }, source: 'web' }),
-        save: async (changes: Doc) => { saves.push(changes); return { ...host.saved, terminalShell: 'fish' }; },
-      },
-    } as unknown as RuntimeAPIs);
-    await sync();
-    expect(ui().terminalShell).toBe('zsh');
-    change({ themeId: 'dusk' });
-    await pass(200);
-    expect([ui().terminalShell, saves, host.gets, host.puts]).toEqual(['fish', [{ themeId: 'dusk' }], 0, []]);
-  });
-});
-
 describe('reading again later', () => {
   test('a burst of reasons to look costs one request', async () => {
     const host = await read();
@@ -627,7 +563,7 @@ describe('reading again later', () => {
     window.removeEventListener('pichamber:settings-synced', listen);
     const listed = (path: string) => [{ id: createProjectIdFromPath(path)!, path }];
     expect(heard.map(({ projects, activeProjectId }) => [projects, activeProjectId])).toEqual([[listed('/work/a'), 'a'], [listed('/work/b'), undefined]]);
-    expect([mirror(host.key).activeProjectId, localStorage.getItem('activeProjectId')]).toEqual(['a', 'a']);
+    expect(localStorage.getItem('activeProjectId')).toBe('a');
   });
 
   test('a failed look changes nothing', async () => {

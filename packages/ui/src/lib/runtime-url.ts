@@ -132,8 +132,7 @@ export const createRuntimeUrlResolver = (config: RuntimeUrlConfig = {}): Runtime
       outsideFileGrant: options?.outsideFileGrant,
     }),
     sse: (path, query) => {
-      const target = withUrlAuth(realtime(path, query));
-      return target;
+      return withUrlAuth(realtime(path, query));
     },
     websocket: (path, query, urlAuthToken) => {
       const target = toWebSocketUrl(withUrlAuth(realtime(path, query), urlAuthToken), config);
@@ -145,10 +144,6 @@ export const createRuntimeUrlResolver = (config: RuntimeUrlConfig = {}): Runtime
 let activeRuntimeUrlResolver = createRuntimeUrlResolver();
 
 export const getRuntimeUrlResolver = (): RuntimeUrlResolver => activeRuntimeUrlResolver;
-
-export const setRuntimeUrlResolver = (resolver: RuntimeUrlResolver): void => {
-  activeRuntimeUrlResolver = resolver;
-};
 
 export const configureRuntimeUrlResolver = (config: RuntimeUrlConfig): RuntimeUrlResolver => {
   activeRuntimeUrlResolver = createRuntimeUrlResolver(config);

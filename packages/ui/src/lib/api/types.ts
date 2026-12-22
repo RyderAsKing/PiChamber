@@ -1,17 +1,11 @@
-import type { DesktopSettings } from '@/lib/desktopTypes';
-
 type RuntimePlatform = 'web' | 'desktop';
 
 interface RuntimeDescriptor {
   platform: RuntimePlatform;
-
   isDesktop: boolean;
-
-  label?: string;
 }
 
 interface Subscription {
-
   close: () => void;
 }
 
@@ -78,15 +72,15 @@ export interface ForceKillOptions {
 }
 
 export interface TerminalAPI {
-  listShells?(): Promise<TerminalShellOption[]>;
+  listShells(): Promise<TerminalShellOption[]>;
   createSession(options: CreateTerminalOptions): Promise<TerminalSession>;
   connect(sessionId: string, handlers: TerminalHandlers): Subscription;
   sendInput(sessionId: string, input: string): Promise<void>;
   resize(payload: ResizeTerminalPayload): Promise<void>;
-  updateAppearance?(sessionId: string, appearance: Pick<CreateTerminalOptions, 'themeMode' | 'terminalBackground' | 'terminalForeground'>): Promise<void>;
+  updateAppearance(sessionId: string, appearance: Pick<CreateTerminalOptions, 'themeMode' | 'terminalBackground' | 'terminalForeground'>): Promise<void>;
   close(sessionId: string): Promise<void>;
-  restartSession?(currentSessionId: string, options: CreateTerminalOptions): Promise<TerminalSession>;
-  forceKill?(options: ForceKillOptions): Promise<void>;
+  restartSession(currentSessionId: string, options: CreateTerminalOptions): Promise<TerminalSession>;
+  forceKill(options: ForceKillOptions): Promise<void>;
 }
 
 interface GitStatusFile {
@@ -400,18 +394,18 @@ export interface GitAPI {
   getGitStatus(directory: string, options?: { mode?: 'light' }): Promise<GitStatus>;
   getGitDiff(directory: string, options: GetGitDiffOptions): Promise<GitDiffResponse>;
   getGitFileDiff(directory: string, options: GetGitFileDiffOptions): Promise<GitFileDiffResponse>;
-  getGitRangeDiff?(directory: string, options: GetGitRangeDiffOptions): Promise<GitDiffResponse>;
+  getGitRangeDiff(directory: string, options: GetGitRangeDiffOptions): Promise<GitDiffResponse>;
   revertGitFile(directory: string, filePath: string, options?: { scope?: 'all' | 'working' }): Promise<void>;
   stageGitFile(directory: string, filePath: string): Promise<void>;
-  stageGitFiles?(directory: string, filePaths: string[]): Promise<void>;
+  stageGitFiles(directory: string, filePaths: string[]): Promise<void>;
   unstageGitFile(directory: string, filePath: string): Promise<void>;
-  unstageGitFiles?(directory: string, filePaths: string[]): Promise<void>;
+  unstageGitFiles(directory: string, filePaths: string[]): Promise<void>;
   getGitBranches(directory: string): Promise<GitBranch>;
-  listGitWorktrees?(directory: string): Promise<GitWorktree[]>;
-  validateGitWorktree?(directory: string, input: GitWorktreeCreateInput): Promise<GitWorktreeValidationResult>;
-  createGitWorktree?(directory: string, input: GitWorktreeCreateInput): Promise<GitWorktreeCreateResult>;
-  deleteGitWorktree?(directory: string, payload: RemoveGitWorktreePayload): Promise<{ success: boolean }>;
-  getGitWorktreeBootstrapStatus?(directory: string): Promise<GitWorktreeBootstrapStatus>;
+  listGitWorktrees(directory: string): Promise<GitWorktree[]>;
+  validateGitWorktree(directory: string, input: GitWorktreeCreateInput): Promise<GitWorktreeValidationResult>;
+  createGitWorktree(directory: string, input: GitWorktreeCreateInput): Promise<GitWorktreeCreateResult>;
+  deleteGitWorktree(directory: string, payload: RemoveGitWorktreePayload): Promise<{ success: boolean }>;
+  getGitWorktreeBootstrapStatus(directory: string): Promise<GitWorktreeBootstrapStatus>;
   createGitCommit(directory: string, message: string, options?: CreateGitCommitOptions): Promise<GitCommitResult>;
   gitPush(directory: string, options?: { remote?: string; branch?: string; options?: string[] | Record<string, unknown> }): Promise<GitPushResult>;
   gitPull(directory: string, options?: GitPullOptions): Promise<GitPullResult>;
@@ -449,7 +443,6 @@ export interface FileListEntry {
   path: string;
   isDirectory: boolean;
   size?: number;
-  modifiedTime?: number;
 }
 
 export interface DirectoryListResult {
@@ -461,14 +454,10 @@ export interface FileSearchQuery {
   directory: string;
   query: string;
   maxResults?: number;
-  includeHidden?: boolean;
-  respectGitignore?: boolean;
 }
 
 export interface FileSearchResult {
   path: string;
-  score?: number;
-  preview?: string[];
 }
 
 interface ListDirectoryOptions {
@@ -531,22 +520,21 @@ export interface FileWriteResult {
   path: string;
   /** New current revision after write (or the existing revision for no-ops). */
   revision?: string | null;
-  noop?: boolean;
 }
 
 export interface FilesAPI {
   listDirectory(path: string, options?: ListDirectoryOptions): Promise<DirectoryListResult>;
   search(payload: FileSearchQuery): Promise<FileSearchResult[]>;
   createDirectory(path: string): Promise<{ success: boolean; path: string }>;
-  statFile?(path: string, options?: FileReadOptions): Promise<FileStatResult>;
-  readFile?(path: string, options?: FileReadOptions): Promise<FileReadResult>;
+  statFile(path: string, options?: FileReadOptions): Promise<FileStatResult>;
+  readFile(path: string, options?: FileReadOptions): Promise<FileReadResult>;
   readFileBinary?(path: string, options?: FileReadOptions): Promise<{ dataUrl: string; path: string }>;
-  writeFile?(path: string, content: string, options?: FileWriteOptions): Promise<FileWriteResult>;
-  delete?(path: string): Promise<{ success: boolean }>;
-  rename?(oldPath: string, newPath: string): Promise<{ success: boolean; path: string }>;
-  revealPath?(path: string): Promise<{ success: boolean }>;
+  writeFile(path: string, content: string, options?: FileWriteOptions): Promise<FileWriteResult>;
+  delete(path: string): Promise<{ success: boolean }>;
+  rename(oldPath: string, newPath: string): Promise<{ success: boolean; path: string }>;
+  revealPath(path: string): Promise<{ success: boolean }>;
   /** `share` opens the share sheet instead of saving; it differs from a save only in the Android app. */
-  downloadFile?(path: string, options?: { intent?: 'save' | 'share' }): Promise<void>;
+  downloadFile(path: string, options?: { intent?: 'save' | 'share' }): Promise<void>;
 }
 
 export interface ProjectEntry {
@@ -567,40 +555,6 @@ export interface ProjectEntry {
   sidebarCollapsed?: boolean;
 }
 
-/** The settings document as saved; it can hold fields this version does not know. */
-export type SettingsPayload = DesktopSettings & Record<string, unknown>;
-
-export interface SettingsLoadResult {
-  settings: SettingsPayload;
-  source: 'desktop' | 'web';
-}
-
-export interface SettingsAPI {
-  load(): Promise<SettingsLoadResult>;
-  save(changes: Partial<SettingsPayload>): Promise<SettingsPayload>;
-}
-
-export interface DirectoryPermissionRequest {
-  path: string;
-}
-
-interface DirectoryPermissionResult {
-  success: boolean;
-  path?: string;
-  error?: string;
-}
-
-export interface StartAccessingResult {
-  success: boolean;
-  error?: string;
-}
-
-export interface PermissionsAPI {
-  requestDirectoryAccess(request: DirectoryPermissionRequest): Promise<DirectoryPermissionResult>;
-  startAccessingDirectory(path: string): Promise<StartAccessingResult>;
-  stopAccessingDirectory(path: string): Promise<StartAccessingResult>;
-}
-
 export interface NotificationPayload {
   title?: string;
   body?: string;
@@ -614,20 +568,10 @@ export interface NotificationPayload {
 
 export interface NotificationsAPI {
   notify(payload?: NotificationPayload): Promise<boolean>;
-  canNotify?: () => boolean | Promise<boolean>;
   /** Close a previously raised OS notification by its tag. Absent = no-op. */
   close?: (tag: string) => Promise<void>;
   /** Reflect the count of sessions needing attention (badge). Absent = no-op. */
   setAttentionCount?: (count: number) => void;
-}
-
-interface DiagnosticsAPI {
-  downloadLogs(): Promise<{ fileName: string; content: string }>;
-}
-
-export interface ToolsAPI {
-
-  getAvailableTools(): Promise<string[]>;
 }
 
 /**
@@ -1194,20 +1138,6 @@ export interface PendingPairingRecord {
   usesRelay?: boolean;
 }
 
-export interface RemoteClientCreateResult {
-  client: RemoteClientRecord;
-  token: string;
-}
-
-export interface RemoteClientRevokeResult {
-  revoked: boolean;
-  client?: RemoteClientRecord;
-}
-
-export interface RemoteClientPurgeRevokedResult {
-  purged: number;
-}
-
 export interface PairingSessionCreateResult {
   pairing: {
     id: string;
@@ -1227,7 +1157,6 @@ export interface PairingSessionCreateResult {
 
 export interface ClientAuthAPI {
   listClients(): Promise<RemoteClientRecord[]>;
-  createClient(input?: { label?: string }): Promise<RemoteClientCreateResult>;
   // Creates a one-time pairing session (pairing v2). `serverUrl` is the
   // externally reachable URL to advertise as the direct candidate (the desktop
   // UI talks to its server over loopback, so it must supply the LAN URL); the
@@ -1243,11 +1172,11 @@ export interface ClientAuthAPI {
     includeRelay?: boolean;
     includeDirect?: boolean;
   }): Promise<PairingSessionCreateResult>;
-  purgeRevokedClients(): Promise<RemoteClientPurgeRevokedResult>;
-  revokeClient(id: string): Promise<RemoteClientRevokeResult>;
+  purgeRevokedClients(): Promise<void>;
+  revokeClient(id: string): Promise<void>;
   // Pairing links created but not yet redeemed (the "pending devices" list).
   listPendingPairings(): Promise<PendingPairingRecord[]>;
-  cancelPairing(id: string): Promise<{ cancelled: boolean }>;
+  cancelPairing(id: string): Promise<void>;
   // Direct transports the server can be reached on, for the create-device dialog.
   // LAN reflects the server's actual bind, independent of the UI origin.
   // `tailscale` is present when the server's Tailscale mapping is active.
@@ -1259,11 +1188,7 @@ export interface RuntimeAPIs {
   terminal: TerminalAPI;
   git: GitAPI;
   files: FilesAPI;
-  settings: SettingsAPI;
-  permissions: PermissionsAPI;
   notifications: NotificationsAPI;
-  github?: GitHubAPI;
-  diagnostics?: DiagnosticsAPI;
-  clientAuth?: ClientAuthAPI;
-  tools: ToolsAPI;
+  github: GitHubAPI;
+  clientAuth: ClientAuthAPI;
 }
