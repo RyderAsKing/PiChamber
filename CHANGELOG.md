@@ -19,6 +19,7 @@ Release notes from before 0.1.0 are in [docs/legacy-changelog.md](docs/legacy-ch
 - **Queued messages always find a model.** With no model selected, a queued message waited without a word. It is now sent with the model you used last.
 - **Your open folder stays yours.** After you opened a folder on one device, saving any setting on another switched that one to it, and a new session could start in the wrong folder.
 - **Quick changes in Settings all stick.** A setting changed while the one before it was still being saved could jump back to its old value and stay there.
+- **Stop works while an extension asks.** Stop did nothing while a tool waited for your answer to a question. It now takes the question back and ends the turn.
 - **Each folder offers its own models.** A model that a project's own extension adds was also offered in other folders, where sending with it failed, or was missing in the project itself. A folder you open for the first time no longer starts without a model now and then.
 - **Add folder takes a whole path.** Pasting `~/code/app` or `/srv/app` after the `~/` in the path field now replaces it instead of adding to it.
 - **Background sessions leave the retry state.** A session you had not opened kept showing a retry after its reply had already started. A new session created while the Pi daemon restarted could also miss everything the new daemon sent.

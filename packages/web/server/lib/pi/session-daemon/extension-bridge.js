@@ -281,8 +281,8 @@ export const createExtensionBridge = ({
       const signal = opts?.signal;
       // An already-aborted signal never fires `abort`, so the dialog would
       // never settle. Cancel up front like Pi's TUI: nothing is shown and no
-      // pending input is recorded.
-      if (signal?.aborted) return Promise.resolve(read({}));
+      // pending input is recorded. The same goes for a turn being stopped.
+      if (signal?.aborted || session.agent?.signal?.aborted) return Promise.resolve(read({}));
       const requestId = randomUUID();
       return new Promise((resolve) => {
         const settle = (response, reason = 'answered') => {
@@ -637,6 +637,7 @@ export const createExtensionBridge = ({
   return {
     buildExtensionBindings,
     clearExtensionState,
+    cancelDialogs,
     getSnapshotState,
     publishExtensionCustomMessage,
     reloadSession,

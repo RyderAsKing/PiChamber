@@ -336,7 +336,10 @@ export const createSessionInput = ({
     async abort({ sessionId }, directory) {
       const { session, cwd } = await residency.open(sessionId, directory);
       const { isStreaming } = session;
-      await session.abort();
+      const stopped = session.abort();
+      // A tool that waits for an answer would keep the turn from ending.
+      extensions.cancelDialogs(sessionId, 'aborted');
+      await stopped;
       if (isStreaming) publish('session.interrupted', { reason: 'user-abort', streaming: true }, sessionId, cwd);
     },
 

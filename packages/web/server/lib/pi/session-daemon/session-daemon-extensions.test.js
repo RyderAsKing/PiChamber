@@ -117,6 +117,18 @@ describe('dialogs', () => {
     await vi.waitFor(() => expect(pi.runtimes[0].disposed).toBe(1));
   });
 
+  it('takes back what a stopped turn was asking, and lets it ask nothing more', async () => {
+    const { ui, session, daemon, target, dialog, dismissal } = await startSession();
+    // Pi's own abort ends when the turn does, which here waits for both answers.
+    const run = new AbortController();
+    const turn = (async () => [await ui.input('Name?'), await ui.input('And its colour?')])();
+    Object.assign(session, { agent: { signal: run.signal }, abort: () => { run.abort(); return turn; } });
+    const { requestId } = await dialog('Name?');
+    await daemon.request('sessions.abort', target);
+    await expect(turn).resolves.toEqual([undefined, undefined]);
+    expect(await dismissal(requestId)).toBe('aborted');
+  });
+
   it('cancels what a deleted session was asking and forgets its draft', async () => {
     const { ui, daemon, target, dialog, dismissal } = await startSession();
     ui.getEditorText();
