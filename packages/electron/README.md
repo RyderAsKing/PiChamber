@@ -8,7 +8,23 @@ Electron is PiChamber's native desktop shell for macOS, Windows, and Linux.
 
 Launch speed: the `pichamber-ui://` scheme allows V8 code caching (`codeCache` on its privileges) and windows use `v8CacheOptions: 'bypassHeatCheck'`, so Chromium keeps compiled UI code from the first launch on. A window opens in the splash background of the saved theme (`windowBackgroundColor()`), so no other color shows before the page paints. The embedded server loads the Pi SDK, `openai`, `playwright-core`, and `yaml` on first use; `packages/web/server/startup-imports.test.js` fails when a static import brings one back.
 
-The preload bridge exposes only desktop-owned capabilities. Main-process handlers enforce every privileged action; remote pages do not receive local filesystem, shell, token, or host privileges. Native application-menu commands that change renderer state are delivered through preload events and handled by the full UI app; Electron roles such as minimize and quit remain main-process actions. Shell settings such as launch at login, tray behavior, keep awake, and process performance recording remain available when the local Electron window uses a remote PiChamber runtime. Electron persists install identity, host connections, local credentials, port, window state, and Windows/Linux minimize and close behavior in the PiChamber data root's `runtime-state.json`. On a new install, minimizing leaves the window in the taskbar and closing hides it in the system tray. Settings in General can configure each action separately. Existing installs with an explicit value for the old combined tray setting keep that close behavior until it is changed. It reads the old flat `settings.json` only until the server completes the one-time settings split.
+## Main process modules
+
+`main.mjs` holds process-wide Electron setup and the startup order. Everything else has one owner:
+
+- `desktop-context.mjs`: app identity and shared state. Import it first; it names and versions the app before `electron-updater` reads them.
+- `startup.mjs`, `splash.mjs`, `local-server.mjs`, `shell-env.mjs`: choosing what to open, the page shown meanwhile, and the in-process server with its environment.
+- `windows.mjs`, `window-utils.mjs`, `packaged-ui.mjs`: every window, its navigation limits and injected runtime, and the `pichamber-ui://` files.
+- `desktop-hosts.mjs`, `host-records.mjs`: saved hosts, their credentials and identity checks. A credential only goes to the host it was saved for.
+- `deep-link-url.mjs` parses `pichamber://` links; `deep-links.mjs` runs them, holding those that arrive before the main window is ready (`ready-queue.mjs`).
+- `ipc.mjs`: every desktop command, the sender checks and `COMMANDS_SAFE_FOR_REMOTE`.
+- `desktop-preferences.mjs`, `settings-store.mjs`: desktop switches and the state file.
+- `app-menu.mjs`, `tray.mjs`, `quit.mjs`, `desktop-notifications.mjs`, `desktop-updates.mjs`: the native surfaces they name.
+- `open-in-app.mjs`: "Open in…", with `mac-apps.mjs`, `windows-apps.mjs` and `linux-app-discovery.mjs` per platform and `process-launch.mjs` for spawning.
+
+Most modules without an `electron` import have a `node --test` file or smoke script; keep those free of it so they stay testable.
+
+The preload bridge exposes only desktop-owned capabilities. Main-process handlers enforce every privileged action; remote pages do not receive local filesystem, shell, token, or host privileges. Native application-menu commands that change renderer state are delivered through preload events and handled by the full UI app; Electron roles such as minimize and quit remain main-process actions. Shell settings such as launch at login, tray behavior, keep awake, and process performance recording remain available when the local Electron window uses a remote PiChamber runtime. Electron persists install identity, host connections, local credentials, port, window state, and Windows/Linux minimize and close behavior in the PiChamber data root's `runtime-state.json`. On a new install, minimizing leaves the window in the taskbar and closing hides it in the system tray. Settings in General can configure each action separately. Only the main window goes to the tray; an additional window minimizes and closes normally. Existing installs with an explicit value for the old combined tray setting keep that close behavior until it is changed. It reads the old flat `settings.json` only until the server completes the one-time settings split.
 
 ## Process performance recording
 

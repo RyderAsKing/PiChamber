@@ -304,7 +304,7 @@ priority: 20 }` via `getPairingCandidate()`. Server routes append it to
 Pairing v2 payloads and `GET /api/client-auth/connection/candidates` after
 LAN candidates (priority 10) and before the relay candidate (priority 30).
 `tailscale` is a distinct candidate type: old parsers drop unknown types
-(verified in `connectionPayload.ts` and Electron `main.mjs`), so old clients
+(verified in `connectionPayload.ts` and Electron `deep-link-url.mjs`), so old clients
 ignore it and use the rest; new desktop/mobile clients redeem over its `url`
 like any direct URL. There is no per-transport "connected via" label surface
 today, so no label change was needed.

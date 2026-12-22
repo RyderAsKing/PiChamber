@@ -27,7 +27,7 @@ const trayEnabled = process.platform !== 'darwin' || readArgValue('--pichamber-t
 //    window renders with desktop affordances (DesktopHostSwitcher,
 //    title bar offsets, etc.). Expose unconditionally.
 //  - __PICHAMBER_DESKTOP__ is the IPC channel to the main process. It is
-//    exposed broadly, but privileged commands are gated in main.mjs.
+//    exposed broadly, but privileged commands are gated in ipc.mjs.
 //    Local-only globals below stay limited to packaged UI / exact localOrigin.
 // Everything driven by localOrigin (home dir, macOS hints) also stays
 // local-only since it leaks info about the Electron host machine.
@@ -161,7 +161,7 @@ ipcRenderer.on('pichamber:emit', (_evt, payload) => {
 // The desktop bridge is exposed on all pages; the main-process gate in
 // ipcMain.handle('pichamber:invoke') decides per-command what is safe
 // for non-local callers (window/host-switcher ops yes, file/shell ops
-// no). See COMMANDS_SAFE_FOR_REMOTE in main.mjs.
+// no). See COMMANDS_SAFE_FOR_REMOTE in ipc.mjs.
 contextBridge.exposeInMainWorld('__PICHAMBER_DESKTOP__', {
   invoke: (cmd, args) => ipcRenderer.invoke('pichamber:invoke', cmd, args || {}),
   openDialog: (options) => ipcRenderer.invoke('pichamber:dialog:open', options || {}),
