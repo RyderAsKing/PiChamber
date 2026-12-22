@@ -240,11 +240,17 @@ describe('an address', () => {
 describe('the token in addresses, while something on the page needs it', () => {
   let release = () => {};
   let changes = 0;
-  const stop = auth.subscribeRuntimeUrlAuthToken(() => { changes += 1; });
+  auth.subscribeRuntimeUrlAuthToken(() => { changes += 1; });
   const need = async () => { changes = 0; await act(async () => { release = auth.acquireRuntimeUrlAuthToken(BOX); }); await settle(5); };
   afterEach(() => release());
 
-  test('is renewed 15 s before it ends, and not after nothing needs it', async () => {
+  // The last two clocks are the server's: hours behind and ahead of this one.
+  test.each([
+    ['', () => ({ expiresAt: Date.now() + 60_000 })],
+    [', by a server whose clock runs behind', () => ({ expiresAt: Date.now() - 3_600_000, expiresInMs: 60_000 })],
+    [', by a server whose clock runs ahead', () => ({ expiresAt: Date.now() + 3_600_000, expiresInMs: 60_000 })],
+  ])('is renewed 15 s before it ends%s, and not after nothing needs it', async (_, lifetime) => {
+    serve = () => Response.json({ token: `url-token-${mints().length}`, ...lifetime() });
     await switchTo(BOX);
     await need();
     await pass(44_000);
@@ -254,13 +260,12 @@ describe('the token in addresses, while something on the page needs it', () => {
     release();
     await pass(300_000);
     expect(mints()).toHaveLength(2);
-    stop();
   });
 
   test.each<[string, () => Response | Promise<Response>]>([
     ['cannot be reached', () => { throw new Error('offline'); }],
     ['refuses', () => new Response('', { status: 401 })],
-    ['has a clock that runs behind', () => Response.json({ token: 'old', expiresAt: Date.now() - 1 })],
+    ['is an older one with a clock that runs behind', () => Response.json({ token: 'old', expiresAt: Date.now() - 1 })],
   ])('is asked for at growing intervals when the server %s', async (_, answer) => {
     serve = answer;
     await switchTo(BOX);

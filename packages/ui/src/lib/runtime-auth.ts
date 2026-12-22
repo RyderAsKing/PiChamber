@@ -170,9 +170,13 @@ const mintRuntimeUrlAuthToken = (apiBaseUrl?: string | null): Promise<string> =>
       }
       throw new Error(`Failed to mint runtime URL auth token (${response.status})`);
     }
-    const payload = await response.json().catch(() => null) as { token?: unknown; expiresAt?: unknown } | null;
+    const payload = await response.json().catch(() => null) as { token?: unknown; expiresAt?: unknown; expiresInMs?: unknown } | null;
     const token = typeof payload?.token === 'string' ? payload.token.trim() : '';
-    const expiresAt = typeof payload?.expiresAt === 'number' ? payload.expiresAt : 0;
+    // `expiresAt` is on the server's clock, which may be off from this one, so
+    // count the lifetime from now. Older servers send only `expiresAt`.
+    const expiresAt = typeof payload?.expiresInMs === 'number'
+      ? Date.now() + payload.expiresInMs
+      : typeof payload?.expiresAt === 'number' ? payload.expiresAt : 0;
     if (generation !== runtimeAuthGeneration) {
       throw new Error('Runtime URL auth token response is stale');
     }
@@ -250,7 +254,7 @@ const scheduleUrlAuthRefresh = (failures = 0): void => {
     urlAuthRefreshTimer = null;
     if (urlAuthConsumerCount <= 0) return;
     void mintRuntimeUrlAuthToken(urlAuthApiBaseUrl).then(
-      // A token that is already due, as with a server whose clock runs behind,
+      // A token that is already due, as with an older server whose clock runs behind,
       // counts as a failure, or it would be replaced at once, for ever.
       () => scheduleUrlAuthRefresh(msUntilUrlAuthRefresh() > 0 ? 0 : failures + 1),
       () => {
