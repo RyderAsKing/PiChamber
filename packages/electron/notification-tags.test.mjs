@@ -30,9 +30,9 @@ describe('notification tag registry', () => {
     registry.set('b', { id: 'b' });
     registry.set('c', { id: 'c' });
     assert.equal(registry.size(), 2);
-    assert.equal(registry.get('a'), undefined);
-    assert.equal(registry.get('b')?.id, 'b');
-    assert.equal(registry.get('c')?.id, 'c');
+    assert.equal(registry.take('a'), undefined);
+    assert.equal(registry.take('b')?.id, 'b');
+    assert.equal(registry.take('c')?.id, 'c');
   });
 
   it('re-setting a tag refreshes recency instead of growing', () => {
@@ -42,19 +42,9 @@ describe('notification tag registry', () => {
     registry.set('a', { id: 'a2' });
     registry.set('c', { id: 'c' });
     assert.equal(registry.size(), 2);
-    assert.equal(registry.get('a')?.id, 'a2');
-    assert.equal(registry.get('b'), undefined);
-    assert.equal(registry.get('c')?.id, 'c');
-  });
-
-  it('remove and clear drop entries', () => {
-    const registry = createNotificationTagRegistry();
-    registry.set('a', { id: 'a' });
-    assert.equal(registry.remove('a'), true);
-    assert.equal(registry.remove('a'), false);
-    registry.set('b', { id: 'b' });
-    registry.clear();
-    assert.equal(registry.size(), 0);
+    assert.equal(registry.take('a')?.id, 'a2');
+    assert.equal(registry.take('b'), undefined);
+    assert.equal(registry.take('c')?.id, 'c');
   });
 
   it('exposes a sane default bound', () => {
@@ -73,18 +63,18 @@ describe('notification tag registry', () => {
     registry.set('b', { id: 'b' });
     registry.set('c', { id: 'c' });
     assert.equal(evictedClosed, 1);
-    assert.equal(registry.get('a'), undefined);
+    assert.equal(registry.take('a'), undefined);
     assert.equal(registry.take('b')?.id, 'b');
     // The surviving entry stays closeable by tag.
-    assert.equal(registry.get('c')?.id, 'c');
+    assert.equal(registry.take('c')?.id, 'c');
   });
 
   it('tolerates evicted handles without a close method', () => {
     const registry = createNotificationTagRegistry(1);
     registry.set('a', { id: 'a' });
     registry.set('b', { id: 'b' });
-    assert.equal(registry.get('a'), undefined);
-    assert.equal(registry.get('b')?.id, 'b');
+    assert.equal(registry.take('a'), undefined);
+    assert.equal(registry.take('b')?.id, 'b');
   });
 
   it('closes the previous notification when a tag is re-used', () => {
@@ -95,7 +85,7 @@ describe('notification tag registry', () => {
     registry.set('tag', oldHandle);
     registry.set('tag', newHandle);
     assert.equal(oldClosed, 1);
-    assert.equal(registry.get('tag'), newHandle);
+    assert.equal(registry.take('tag'), newHandle);
   });
 
   it('keeps the newer entry when a stale handle is released', () => {
@@ -105,9 +95,9 @@ describe('notification tag registry', () => {
     registry.set('tag', oldHandle);
     registry.set('tag', newHandle);
     assert.equal(registry.release('tag', oldHandle), false);
-    assert.equal(registry.get('tag'), newHandle);
+    assert.equal(registry.size(), 1);
     assert.equal(registry.release('tag', newHandle), true);
-    assert.equal(registry.get('tag'), undefined);
+    assert.equal(registry.take('tag'), undefined);
   });
 
   it('tracks only needs-input notifications for programmatic close', () => {

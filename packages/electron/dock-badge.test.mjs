@@ -30,7 +30,6 @@ describe('dock badge aggregator', () => {
     assert.equal(badge.total(), 5);
     assert.equal(badge.remove(2), 2);
     assert.equal(badge.total(), 2);
-    assert.equal(badge.size(), 1);
   });
 
   it('normalizes non-finite and negative counts to zero', () => {

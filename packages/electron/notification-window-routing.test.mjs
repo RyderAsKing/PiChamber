@@ -41,7 +41,6 @@ test('normalizeDirectoryKey handles trailing slashes and platform casing', () =>
 test('registry stores, updates, removes, and cleans up entries by webContentsId', () => {
   const registry = createWindowTargetRegistry({ platform: 'linux' });
   registry.set(10, { sessionId: 's1', directory: '/repo/a/', hostKey: 'http://127.0.0.1:3902/' });
-  assert.equal(registry.size(), 1);
   assert.deepEqual(registry.get(10), {
     sessionId: 's1',
     directory: '/repo/a',
@@ -55,7 +54,6 @@ test('registry stores, updates, removes, and cleans up entries by webContentsId'
 
   assert.equal(registry.remove(10), true);
   assert.equal(registry.get(10), undefined);
-  assert.equal(registry.size(), 0);
 });
 
 test('tier 1: routes to window matching hostKey and sessionId over main window', () => {

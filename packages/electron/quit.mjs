@@ -16,7 +16,7 @@ const stopBackgroundServices = () => {
   if (!state.installingUpdate) void stopServerForQuit();
 };
 
-export const prepareForQuit = () => {
+const prepareForQuit = () => {
   state.quitRequested = true;
   state.quitConfirmed = true;
   state.installingUpdate = false;
@@ -33,7 +33,7 @@ export const relaunch = () => {
   app.exit(0);
 };
 
-export const performConfirmedQuit = () => {
+const performConfirmedQuit = () => {
   if (state.quitInProgress) return;
   state.quitInProgress = true;
   prepareForQuit();
