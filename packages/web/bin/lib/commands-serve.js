@@ -146,7 +146,7 @@ function createServeCommand({
         logStatus('success', 'UI password', password);
         logStatus('warning', 'save this password', 'it is not shown again');
       }
-      logStatus('info', `visit: ${buildLocalUrl(startedPort, '/')}`);
+      logStatus('info', `visit: ${buildLocalUrl(startedPort, '/', host)}`);
       if (publicUrl) logStatus('info', `public: ${publicUrl}/`);
       logStatus('info', `logs: pichamber logs -p ${startedPort}`);
       outro(ending);
@@ -176,13 +176,17 @@ function createServeCommand({
       throw error;
     });
     step.clear();
-    if (options.silent) return started.port;
+    if (options.silent) {
+      // `pair` and `tunnel start` print their own result; the password is shown nowhere else.
+      if (generated) process.stderr.write(`Generated UI password: ${password}\nSave this password. It is not shown again.\n`);
+      return started.port;
+    }
 
     printResult(options, {
       json: {
         port: started.port,
         pid: started.pid,
-        url: buildLocalUrl(started.port, '/'),
+        url: buildLocalUrl(started.port, '/', host),
         logs: `pichamber logs -p ${started.port}`,
         launchMode: 'daemon',
         ...(publicUrl ? { publicUrl } : {}),

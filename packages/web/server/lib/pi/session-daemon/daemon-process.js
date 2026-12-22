@@ -9,6 +9,7 @@ import { ensureOpenUrlBrowser, watchOpenUrlBrowser } from '../../open-url/browse
 import { SESSION_DAEMON_PROTOCOL_VERSION } from './ipc-protocol.js';
 import { sessionEngineFactories } from './engines/index.js';
 import { readProcessStart } from '../../server/process-identity.js';
+import { onShutdownSignal } from '../../server/shutdown-signals.js';
 
 const DAEMON_ENTRYPOINT = fileURLToPath(import.meta.url);
 
@@ -138,9 +139,5 @@ if (!endpoint || !credentialFile || !stateFile || !cwd || !profileKey || !server
     process.exitCode = 1;
   }
 
-  for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) {
-    process.once(signal, () => {
-      void stop().finally(() => process.exit(0));
-    });
-  }
+  onShutdownSignal(() => { void stop().finally(() => process.exit(0)); }, { signals: ['SIGINT', 'SIGTERM', 'SIGHUP'] });
 }

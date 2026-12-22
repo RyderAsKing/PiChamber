@@ -1,8 +1,8 @@
 import { interrupt } from '../cli-interrupt.js';
 import { EXIT_CODE, TunnelCliError } from './cli-errors.js';
-import { fetchSystemInfoFromPort, requestJson, waitForServerHealth } from './cli-http.js';
+import { fetchSystemInfoFromPort, requestJson, serverUrl, waitForServerHealth } from './cli-http.js';
 import { checkTunnelTarget, discoverRunningInstances, getLatestInstance, isDesktopRuntimeForPort } from './cli-lifecycle.js';
-import { assertSafeBrowserPort, buildLocalUrl, isUnsafeBrowserPort } from './cli-network.js';
+import { assertSafeBrowserPort, isUnsafeBrowserPort } from './cli-network.js';
 import { readLastManagedLocalConfigPath, writeLastManagedLocalConfigPath } from './cli-paths.js';
 import { DEFAULT_TUNNEL_PROVIDER_CAPABILITIES, formatModeRequirements } from './cli-tunnel-capabilities.js';
 import {
@@ -248,7 +248,7 @@ async function waitForStartedInstance(port, options) {
     progress?.stop('PiChamber is still starting');
     throw new Error(
       `PiChamber on port ${port} is still starting after ${HEALTH_WAIT_SECONDS}s. Startup time can vary by machine performance. ` +
-      `Wait another minute, then check health with \`curl -fsS ${buildLocalUrl(port, '/health')}\`. ` +
+      `Wait another minute, then check health with \`curl -fsS ${serverUrl(port, '/health')}\`. ` +
       `If health is OK, retry tunnel start with \`pichamber tunnel start --port ${port}\`. ` +
       `For diagnostics run \`pichamber logs -p ${port}\`.`
     );

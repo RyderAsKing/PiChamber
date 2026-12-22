@@ -5,6 +5,9 @@ import { readStoredCliAuth } from './cli-instance-auth.js';
 
 const SESSION_COOKIE_PREFIX = 'oc_ui_session=';
 
+/** Where the server on `port` answers: at the address it was started on, unless another is asked for. */
+const serverUrl = (port, endpoint, host) => buildLocalUrl(port, endpoint, host ?? readRunSettings(port)?.host);
+
 // How the CLI logs in to the instance on `port`: an explicit
 // `--ui-password` wins; otherwise the run file's local CLI token, then a
 // legacy run file's plain-text password, then PICHAMBER_UI_PASSWORD.
@@ -18,7 +21,7 @@ function resolveCliAuth(port, { uiPassword, explicitUiPassword }) {
 /** Signs in with a password. Returns the session cookie, or null when the server refuses. */
 async function signIn(port, password, timeoutMs) {
   try {
-    const response = await fetch(buildLocalUrl(port, '/auth/session'), {
+    const response = await fetch(serverUrl(port, '/auth/session'), {
       method: 'POST',
       headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
       body: JSON.stringify({ password }),
@@ -41,7 +44,7 @@ function getDesktopAuthHeader(port) {
 // has to stop the process by signal.
 async function requestServerShutdown(port, host) {
   const signal = AbortSignal.timeout(1500);
-  const post = (headers) => fetch(buildLocalUrl(port, '/api/system/shutdown', host), { method: 'POST', headers, signal });
+  const post = (headers) => fetch(serverUrl(port, '/api/system/shutdown', host), { method: 'POST', headers, signal });
   try {
     const response = await post();
     if (response.status !== 401) return response.ok;
@@ -56,7 +59,7 @@ async function requestServerShutdown(port, host) {
 async function requestJson(port, endpoint, { method, body, timeoutMs = 4000, ...credentials } = {}) {
   const signal = AbortSignal.timeout(timeoutMs);
   const send = async (authHeaders) => {
-    const response = await fetch(buildLocalUrl(port, endpoint), {
+    const response = await fetch(serverUrl(port, endpoint), {
       method,
       body,
       headers: { Accept: 'application/json', ...(body ? { 'Content-Type': 'application/json' } : {}), ...authHeaders },
@@ -83,7 +86,7 @@ async function requestJson(port, endpoint, { method, body, timeoutMs = 4000, ...
 
 async function isServerHealthReady(port, timeoutMs) {
   try {
-    const { ok } = await fetch(buildLocalUrl(port, '/health'), { headers: { Accept: 'text/plain' }, signal: AbortSignal.timeout(timeoutMs) });
+    const { ok } = await fetch(serverUrl(port, '/health'), { headers: { Accept: 'text/plain' }, signal: AbortSignal.timeout(timeoutMs) });
     return ok;
   } catch {
     return false;
@@ -101,7 +104,7 @@ async function waitForServerHealth(port, { timeoutMs, onWait }) {
   return false;
 }
 
-/** What a PiChamber server says it is, as `{ runtime, pid }`, or null when none answers there. */
+/** What a PiChamber server says it is, as `{ runtime, pid }`, or null when none answers at exactly that address. */
 async function fetchSystemInfoFromPort(port, host) {
   try {
     const response = await fetch(buildLocalUrl(port, '/api/system/info', host), {
@@ -117,6 +120,7 @@ async function fetchSystemInfoFromPort(port, host) {
 }
 
 export {
+  serverUrl,
   requestServerShutdown,
   requestJson,
   isServerHealthReady,

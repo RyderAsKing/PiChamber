@@ -69,6 +69,12 @@ test('passes the password to the server only, and stores a verifier and a CLI to
   }
 });
 
+test('a password it made up is shown, also when another command starts the server', async () => {
+  const { spawned: [{ env }], output } = await serve({ explicitUiPassword: true, json: false, quiet: true, silent: true });
+  expect(env.PICHAMBER_UI_PASSWORD).toMatch(/^\S{12,}$/);
+  expect(output).toContain(`Generated UI password: ${env.PICHAMBER_UI_PASSWORD}\n`);
+});
+
 test('starts again from the stored verifier, whatever password the shell has', async () => {
   const first = await serve({ uiPassword: PASSWORD });
   vi.stubEnv('PICHAMBER_UI_PASSWORD', 'inherited-shell-password');

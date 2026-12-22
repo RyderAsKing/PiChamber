@@ -295,9 +295,8 @@ export async function startWebUiServer(options = {}) {
     gracefulShutdown,
     requireApiAuth,
   });
-  // Every route below gets JSON bodies; each still enforces its own narrower limit.
-  app.use(express.json({ limit: '50mb' }));
-  app.use(express.urlencoded({ extended: true, limit: '50mb' }));
+  // These answer callers who are not signed in, so they read small bodies only.
+  app.use(['/auth', '/connect', '/api/auth', '/api/passkeys', '/api/client-auth'], express.json({ limit: '64kb' }));
   if (isEnvFlagEnabled(process.env.PICHAMBER_VERBOSE_REQUEST_LOGS)) {
     app.use((req, _res, next) => {
       console.log(`${new Date().toISOString()} - ${req.method} ${req.path}`);
@@ -314,7 +313,8 @@ export async function startWebUiServer(options = {}) {
     getServerId: serverIdResolver.getServerId,
     serverLabel: os.hostname() || 'PiChamber',
   });
-  app.use('/api', requireApiAuth);
+  // Each route below still enforces its own narrower limit.
+  app.use('/api', requireApiAuth, express.json({ limit: '50mb' }), express.urlencoded({ extended: true, limit: '50mb' }));
   registerSystemRoutes(app, {
     publicUrl,
     getDiagnostics: () => collectServerDiagnostics({

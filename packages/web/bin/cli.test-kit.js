@@ -59,8 +59,8 @@ export const jsonFrom = async (run) => {
   return JSON.parse(stdout);
 };
 
-const listen = async (server) => {
-  await new Promise((resolve) => server.listen(0, LOCAL, resolve));
+const listen = async (server, host = LOCAL) => {
+  await new Promise((resolve) => server.listen(0, host, resolve));
   return server.address().port;
 };
 
@@ -76,7 +76,7 @@ export const freePort = async () => {
  * routes. `routes` maps `METHOD /path` to a JSON answer; any other request is
  * answered `{ ok: true }`. `seen` lists the requests, with the token each sent.
  */
-export const startServer = async ({ runtime = 'web', pid = null, password, cliToken, routes = {} } = {}) => {
+export const startServer = async ({ runtime = 'web', pid = null, password, cliToken, routes = {}, host } = {}) => {
   const seen = [];
   let stopped = false;
   const signedIn = ({ cookie, authorization }) => (!password && !cliToken)
@@ -105,7 +105,7 @@ export const startServer = async ({ runtime = 'web', pid = null, password, cliTo
       }
     });
   });
-  const port = await listen(server);
+  const port = await listen(server, host);
   afterTest(() => new Promise((resolve) => (server.listening ? server.close(resolve) : resolve())));
   return { port, seen, stopped: () => stopped };
 };

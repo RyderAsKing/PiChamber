@@ -6,7 +6,7 @@ it('shuts down before a signal-exit style listener can kill the process, and let
   const target = new EventEmitter();
   const shutDown = vi.fn();
   const kill = vi.fn();
-  onShutdownSignal(shutDown, target);
+  onShutdownSignal(shutDown, { target });
   // signal-exit re-raises a signal when nobody else listens for it.
   target.on('SIGTERM', () => { if (target.listenerCount('SIGTERM') === 1) kill(); });
 

@@ -142,7 +142,7 @@ async function discoverDesktopInstance() {
 
 /** Whether a tunnel can use the server on a port: `ok`, `unreachable`, `desktop`, or `unhealthy`. */
 async function checkTunnelTarget(port) {
-  const info = await fetchSystemInfoFromPort(port);
+  const info = await fetchSystemInfoFromPort(port, readRunSettings(port)?.host);
   if (!info) return 'unreachable';
   if (isDesktopRuntimeForPort(info, port)) return 'desktop';
   return await isServerHealthReady(port, 1200) ? 'ok' : 'unhealthy';

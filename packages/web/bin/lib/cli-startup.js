@@ -272,6 +272,7 @@ function enableStartupService(options, { assertCurrentRuntime = assertCurrentRun
 
 function disableStartupService() {
   const { platform, servicePath } = getSupportedServicePaths();
+  fs.rmSync(getEnvFilePath(), { force: true });
   if (platform === 'windows') {
     schtasks(['/End', '/TN', SERVICE_ID], MAY_FAIL);
     schtasks(['/Delete', '/TN', SERVICE_ID, '/F'], MAY_FAIL);

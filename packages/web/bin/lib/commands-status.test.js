@@ -39,6 +39,16 @@ test('says when an instance has no password', async () => {
   expect(await status({})).toContain('password: no');
 });
 
+// Only Linux answers on every 127.x address without setting it up.
+test.skipIf(process.platform !== 'linux')('asks a server where it listens', async () => {
+  const host = '127.0.0.9';
+  const { port } = await startServer({
+    pid: process.pid, host, cliToken: 'oc_cli_test', routes: { 'GET /api/pichamber/tailscale/status': { state: 'active', url: URL } },
+  });
+  await recordRun(port, { pid: process.pid, host, hasUiPassword: true, cliToken: 'oc_cli_test' });
+  expect((await capture(() => statusCommand({ quiet: true }))).stdout).toContain(` tailscale-url:${URL}`);
+});
+
 test('says when nothing runs', async () => {
   expect((await capture(() => statusCommand({ quiet: true }))).stdout).toBe('stopped\n');
 });

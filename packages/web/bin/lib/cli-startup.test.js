@@ -4,7 +4,7 @@ import { beforeEach, describe, expect, test, vi } from 'vitest';
 
 import { afterTest } from '../../server/lib/http.test-kit.js';
 import { capture, useTempDataDir } from '../cli.test-kit.js';
-import { enableStartupService, getStartupServicePaths, getStartupStatus, isUserStartupServiceActive } from './cli-startup.js';
+import { disableStartupService, enableStartupService, getStartupServicePaths, getStartupStatus, isUserStartupServiceActive } from './cli-startup.js';
 
 const dataDir = useTempDataDir();
 
@@ -57,7 +57,7 @@ describe.skipIf(process.platform === 'win32')('starting with the machine, as a u
     if (servicePath !== path.join(dataDir(), '.config/systemd/user/pichamber.service')) throw new Error(`Unsafe path ${servicePath}`);
   });
 
-  test('writes the service with the password in a private file, then restarts it so new settings apply', () => {
+  test('writes the service with the password in a private file, then restarts it so new settings apply; neither outlives it', () => {
     const uiPassword = 'startup-test-pass-7Q';
     expect(enableStartupService({ port: 3002, uiPassword }, { assertCurrentRuntime() {} })).toMatchObject({ enabled: true, scope: 'user' });
     expect(calls()).toEqual(['--user daemon-reload', '--user enable pichamber.service', '--user restart pichamber.service']);
@@ -68,6 +68,8 @@ describe.skipIf(process.platform === 'win32')('starting with the machine, as a u
     const [, envFile] = /EnvironmentFile=-(.+)/.exec(service);
     expect(fs.readFileSync(envFile, 'utf8')).toContain(uiPassword);
     expect(fs.statSync(envFile).mode & 0o777).toBe(0o600);
+    disableStartupService();
+    expect([servicePath, envFile].filter((file) => fs.existsSync(file))).toEqual([]);
   });
 
   test.each([
