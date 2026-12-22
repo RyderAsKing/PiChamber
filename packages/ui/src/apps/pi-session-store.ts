@@ -3847,6 +3847,14 @@ export class PiSessionStore {
         throw bootstrap.errors.at(-1)?.error
           ?? new PiRequestError('DAEMON_PROTOCOL_MISMATCH', 'The Pi runtime returned an incompatible bootstrap response.');
       }
+      const ownRead = bootstrap.reducerState.bySession.get(sessionId);
+      if (ownRead && known && bootstrap.streamEpoch) {
+        // The answer handed in can come from a daemon that restarted before
+        // this stream opened. The bootstrap read the session from the
+        // running one, whose lifetime decides which answer is used.
+        this.handleVerifiedEpochChange(bootstrap.streamEpoch);
+        if (!this.isResponseEpochCurrent(known)) known = undefined;
+      }
       const bootstrapTiming = bootstrap.selectedSessionTiming;
       if (
         bootstrapTiming
@@ -3862,7 +3870,7 @@ export class PiSessionStore {
       }
       let hydratedSession = known
         ? this.sessionFromDetail(known)
-        : bootstrap.reducerState.bySession.get(sessionId);
+        : ownRead;
       // A detail-sourced hydrate carries its `inputState` observation,
       // ordered by the detail's `lastSequence`. A bootstrap reducer snapshot
       // has no detail behind it and contributes no observation.

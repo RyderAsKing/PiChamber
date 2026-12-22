@@ -133,6 +133,21 @@ describe('a restarted daemon', () => {
     });
   }
 
+  test('is asked again for a chat the old one had just created in an empty folder', async () => {
+    const store = await pi.attach('/repo');
+    pi.created = { lastSequence: 9_000 };
+    const answer = pi.hold('createSession');
+    const creating = store.create('New chat', { model: { providerId: 'p', modelId: 'm' } });
+    await settle();
+    await pi.restart();
+    await answer.release();
+    const id = await creating;
+    // At the old position, everything the new daemon says would be ignored.
+    await pi.emit('assistant.message.start', id, { messageId: 'a1', role: 'assistant', startedAt: 5 });
+    expect(chat(store, id)?.lastSequence).toBe(1);
+    expect(shown(store, id)).toEqual(['a1']);
+  });
+
   test('makes answers of the old one unusable', async () => {
     const store = await attach();
     pi.add('stale');
