@@ -195,14 +195,6 @@ const TYPOGRAPHY_VARIABLES: Variables = {
   'markdown-body-line-height': '1.5rem',
   'markdown-body-letter-spacing': '0',
   'markdown-body-font-weight': 'var(--ui-regular-font-weight, 400)',
-  'markdown-h1-line-height': '1.25rem',
-  'markdown-h2-line-height': '1.25rem',
-  'markdown-h3-line-height': '1.5rem',
-  'markdown-h4-line-height': '1.5rem',
-  'markdown-h5-line-height': '1.5rem',
-  'markdown-h6-line-height': '1.5rem',
-  'markdown-list-line-height': '1.375rem',
-  'markdown-code-block-line-height': '1rem',
   // Tool and Markdown code output can stream. Keep its used line height on
   // the pixel grid so incremental content growth cannot accumulate remainders.
   'code-block-line-height': 'round(1.4rem, 1px)',

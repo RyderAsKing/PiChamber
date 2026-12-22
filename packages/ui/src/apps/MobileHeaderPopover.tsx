@@ -59,7 +59,7 @@ export const MobileHeaderPopover: React.FC<{
           if (event.target === event.currentTarget && !open) setPresent(false);
         }}
       >
-        <div className="oc-hide-scrollbar min-h-0 flex-1 overflow-y-auto overscroll-contain">{children}</div>
+        <div className="scrollbar-none min-h-0 flex-1 overflow-y-auto overscroll-contain">{children}</div>
       </div>
     </div>
   );

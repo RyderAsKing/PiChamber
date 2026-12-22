@@ -95,7 +95,7 @@ export const ExtensionStatusStrip: React.FC<{ sessionId?: string | null }> = ({ 
             <Icon name="plug-2" className="size-3" />
           </span>
           {statuses.length > 0 && (
-            <div className={cn('flex min-w-0 flex-1 flex-nowrap items-center gap-1.5 overflow-x-auto overflow-y-hidden overscroll-x-contain scrollbar-hidden touch-pan-x', textClass)} data-no-drawer-swipe="true">
+            <div className={cn('flex min-w-0 flex-1 flex-nowrap items-center gap-1.5 overflow-x-auto overflow-y-hidden overscroll-x-contain scrollbar-none touch-pan-x', textClass)} data-no-drawer-swipe="true">
               {statuses.map(([key, text]) => (
                 <span
                   key={key}

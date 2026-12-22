@@ -129,7 +129,6 @@ export const SnippetMarkdownEditor: React.FC<SnippetMarkdownEditorProps> = ({
             onChange={(event) => onChange(event.target.value)}
             placeholder={placeholder}
             simple
-            fillContainer={false}
             outerClassName="border-0 ring-0 rounded-none bg-transparent"
             className={cn(
               'min-h-[220px] w-full bg-transparent px-3 py-3 font-mono typography-meta leading-6',

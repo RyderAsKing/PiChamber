@@ -162,10 +162,8 @@ export const ChatViewport = React.memo(
             // Shallow, so a half-scrolled command header or exit badge under
             // the session header still reads as live text, not disabled.
             size={24}
-            hideTopShadow={false}
             tabIndex={0}
             onClick={focusScrollContainer}
-            data-scroll-shadow="true"
             data-scrollbar="chat"
           >
             <div className="relative z-0 min-h-full">

@@ -5,10 +5,6 @@ import { ScrollableOverlay } from "./ScrollableOverlay"
 
 type TextareaProps = React.ComponentProps<"textarea"> & {
   outerClassName?: string;
-  scrollbarClassName?: string;
-  fillContainer?: boolean;
-  useScrollShadow?: boolean;
-  scrollShadowSize?: number;
   hasError?: boolean;
   /**
    * AlignUI "simple" mode: render a bare textarea (no compound wrapper).
@@ -51,10 +47,6 @@ const Textarea = React.forwardRef<HTMLTextAreaElement, TextareaProps>(
     {
       className,
       outerClassName,
-      scrollbarClassName,
-      fillContainer = false,
-      useScrollShadow = false,
-      scrollShadowSize,
       hasError,
       disabled,
       simple,
@@ -112,16 +104,13 @@ const Textarea = React.forwardRef<HTMLTextAreaElement, TextareaProps>(
           as="textarea"
           ref={ref as React.Ref<HTMLTextAreaElement>}
           disableHorizontal
-          fillContainer={fillContainer}
-          useScrollShadow={useScrollShadow}
-          scrollShadowSize={scrollShadowSize}
+          fillContainer={false}
           outerClassName={outerClassName}
-          scrollbarClassName={scrollbarClassName}
           className={cn(
             "block w-full appearance-none resize-none bg-transparent text-foreground typography-markdown outline-none",
             "px-3 py-2 md:typography-ui-label",
             "placeholder:text-muted-foreground focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-50",
-            fillContainer ? "[field-sizing:fixed]" : "field-sizing-content",
+            "field-sizing-content",
             className,
           )}
           spellCheck={false}

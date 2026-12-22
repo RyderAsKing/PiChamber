@@ -38,16 +38,8 @@
     margin-block-start: 0;
   }
 
-  :root:is(.mobile-pointer, .device-mobile):not(.desktop-runtime) [data-chat-task-entries-list] > :not(:first-child) {
-    margin-block-start: 0.0625rem;
-  }
-
   :root:is(.mobile-pointer, .device-mobile):not(.desktop-runtime) [data-turn-activity-rail] {
     padding-left: 0.75rem;
-  }
-
-  :root:is(.mobile-pointer, .device-mobile):not(.desktop-runtime) [data-turn-activity-panel] > span[aria-hidden="true"] {
-    left: -0.75rem;
   }
 
   :root:is(.mobile-pointer, .device-mobile):not(.desktop-runtime) [data-chat-activity-row] {

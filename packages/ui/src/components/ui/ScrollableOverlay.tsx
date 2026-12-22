@@ -4,11 +4,8 @@ import { OverlayScrollbar } from "./OverlayScrollbar";
 import { ScrollShadow } from "./ScrollShadow";
 
 type ScrollableOverlayProps = React.HTMLAttributes<HTMLElement> & {
-  minThumbSize?: number;
-  hideDelayMs?: number;
   as?: React.ElementType;
   outerClassName?: string;
-  scrollbarClassName?: string;
   disableHorizontal?: boolean;
   observeMutations?: boolean;
   fillContainer?: boolean;
@@ -27,12 +24,7 @@ export const ScrollableOverlay = React.forwardRef<HTMLElement, ScrollableOverlay
   ({
     className,
     outerClassName,
-    children,
-    style,
-    minThumbSize,
-    hideDelayMs,
     as: Component = "div",
-    scrollbarClassName,
     disableHorizontal = false,
     observeMutations = true,
     fillContainer = true,
@@ -44,8 +36,19 @@ export const ScrollableOverlay = React.forwardRef<HTMLElement, ScrollableOverlay
     ...rest
   }, ref) => {
     const containerRef = React.useRef<HTMLElement | null>(null);
-
     React.useImperativeHandle(ref, () => containerRef.current as HTMLElement, []);
+
+    const scroller = {
+      ...rest,
+      ref: containerRef,
+      className: cn(
+        "overlay-scrollbar-target overlay-scrollbar-container",
+        preventOverscroll && "overscroll-none",
+        fillContainer ? "flex-1 min-h-0 w-full" : "flex-none w-full h-auto",
+        disableHorizontal ? "overflow-y-auto overflow-x-hidden" : "overflow-auto",
+        className
+      ),
+    };
 
     return (
       <div
@@ -55,46 +58,11 @@ export const ScrollableOverlay = React.forwardRef<HTMLElement, ScrollableOverlay
           outerClassName
         )}
       >
-        {useScrollShadow ? (
-          <ScrollShadow
-            as={Component}
-            ref={containerRef as React.Ref<HTMLElement>}
-            size={scrollShadowSize}
-            hideTopShadow={hideTopScrollShadow}
-            className={cn(
-              "overlay-scrollbar-target overlay-scrollbar-container",
-              preventOverscroll && "overscroll-none",
-              fillContainer ? "flex-1 min-h-0 w-full" : "flex-none w-full h-auto",
-              disableHorizontal ? "overflow-y-auto overflow-x-hidden" : "overflow-auto",
-              className
-            )}
-            style={style as React.CSSProperties}
-            observeMutations={observeMutations}
-            {...rest}
-          >
-            {children}
-          </ScrollShadow>
-        ) : (
-          <Component
-            ref={containerRef as React.Ref<HTMLElement>}
-            className={cn(
-              "overlay-scrollbar-target overlay-scrollbar-container",
-              preventOverscroll && "overscroll-none",
-              fillContainer ? "flex-1 min-h-0 w-full" : "flex-none w-full h-auto",
-              disableHorizontal ? "overflow-y-auto overflow-x-hidden" : "overflow-auto",
-              className
-            )}
-            style={style}
-            {...rest}
-          >
-            {children}
-          </Component>
-        )}
+        {useScrollShadow
+          ? <ScrollShadow as={Component} size={scrollShadowSize} hideTopShadow={hideTopScrollShadow} observeMutations={observeMutations} {...scroller} />
+          : <Component {...scroller} />}
         <OverlayScrollbar
           containerRef={containerRef}
-          minThumbSize={minThumbSize}
-          hideDelayMs={hideDelayMs}
-          className={scrollbarClassName}
           disableHorizontal={disableHorizontal}
           observeMutations={observeMutations}
           userIntentOnly={userIntentOnly}

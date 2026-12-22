@@ -3,32 +3,43 @@ import { cn } from "@/lib/utils";
 
 type OverlayScrollbarProps = {
   containerRef: React.RefObject<HTMLElement | null>;
-  minThumbSize?: number;
-  hideDelayMs?: number;
   className?: string;
   disableHorizontal?: boolean;
+  /** Follow added and removed children. Off for lists that size a stable child. */
   observeMutations?: boolean;
+  /** Stay hidden, e.g. while the app itself scrolls. */
   suppressVisibility?: boolean;
+  /** Show only for scrolling the user started. */
   userIntentOnly?: boolean;
 };
 
-type ThumbMetrics = {
-  length: number;
-  offset: number;
+type Axis = "vertical" | "horizontal";
+type Thumb = { length: number; offset: number };
+
+const TRACK_INSET = 8;
+const MIN_THUMB = 32;
+const HIDE_DELAY_MS = 1000;
+const USER_INTENT_WINDOW_MS = 1000;
+const NO_THUMB: Thumb = { length: 0, offset: 0 };
+const SCROLL_KEYS = new Set(["ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home", "End", " "]);
+const USER_EVENTS = ["wheel", "touchstart", "touchmove", "keydown"];
+
+const readAxis = (element: HTMLElement, axis: Axis) => (axis === "vertical"
+  ? { view: element.clientHeight, content: element.scrollHeight, position: element.scrollTop }
+  : { view: element.clientWidth, content: element.scrollWidth, position: element.scrollLeft });
+
+const measureThumb = (element: HTMLElement, axis: Axis): Thumb => {
+  const { view, content, position } = readAxis(element, axis);
+  if (content <= view) return NO_THUMB;
+  const track = Math.max(view - TRACK_INSET * 2, 0);
+  const length = Math.max(MIN_THUMB, Math.min(track, (view / content) * track));
+  return { length, offset: (position / (content - view)) * Math.max(track - length, 0) };
 };
 
-const USER_SCROLL_INTENT_WINDOW_MS = 1000;
-const METRIC_EPSILON = 0.5;
-const EMPTY_THUMB: ThumbMetrics = { length: 0, offset: 0 };
+const isSameThumb = (a: Thumb, b: Thumb) => Math.abs(a.length - b.length) < 0.5 && Math.abs(a.offset - b.offset) < 0.5;
 
-const isSameThumbMetrics = (a: ThumbMetrics, b: ThumbMetrics): boolean => {
-  return Math.abs(a.length - b.length) < METRIC_EPSILON && Math.abs(a.offset - b.offset) < METRIC_EPSILON;
-};
-
-const OverlayScrollbarComponent: React.FC<OverlayScrollbarProps> = ({
+export const OverlayScrollbar: React.FC<OverlayScrollbarProps> = ({
   containerRef,
-  minThumbSize = 32,
-  hideDelayMs = 1000,
   className,
   disableHorizontal = false,
   observeMutations = true,
@@ -36,327 +47,151 @@ const OverlayScrollbarComponent: React.FC<OverlayScrollbarProps> = ({
   userIntentOnly = false,
 }) => {
   const [visible, setVisible] = React.useState(false);
-  const [vertical, setVertical] = React.useState<ThumbMetrics>({ length: 0, offset: 0 });
-  const [horizontal, setHorizontal] = React.useState<ThumbMetrics>({ length: 0, offset: 0 });
-  const hideTimeoutRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
-  const frameRef = React.useRef<number | null>(null);
-  const metricsFrameRef = React.useRef<number | null>(null);
-  const isDraggingRef = React.useRef(false);
+  const [thumbs, setThumbs] = React.useState<Record<Axis, Thumb>>({ vertical: NO_THUMB, horizontal: NO_THUMB });
+  const hideTimeoutRef = React.useRef<ReturnType<typeof setTimeout>>(undefined);
   const isHoveringRef = React.useRef(false);
-  const lastUserIntentAtRef = React.useRef(0);
-  const dragStartRef = React.useRef<{
-    pointerX: number;
-    pointerY: number;
-    scrollTop: number;
-    scrollLeft: number;
-  }>({ pointerX: 0, pointerY: 0, scrollTop: 0, scrollLeft: 0 });
-  const dragAxisRef = React.useRef<"vertical" | "horizontal" | null>(null);
-  const observedElementsRef = React.useRef<Set<Element>>(new Set());
+  const suppressRef = React.useRef(suppressVisibility);
+  const dragRef = React.useRef<{ axis: Axis; pointer: number; position: number } | null>(null);
 
-  const updateMetrics = React.useCallback(() => {
-    const container = containerRef.current;
-    if (!container) return;
-
-    const { scrollHeight, clientHeight, scrollTop, scrollWidth, clientWidth, scrollLeft } = container;
-    const trackInset = 8;
-
-    let nextVertical: ThumbMetrics = EMPTY_THUMB;
-    if (scrollHeight > clientHeight) {
-      const trackLength = Math.max(clientHeight - trackInset * 2, 0);
-      const rawThumb = (clientHeight / scrollHeight) * trackLength;
-      const length = Math.max(minThumbSize, Math.min(trackLength, rawThumb));
-      const maxOffset = Math.max(trackLength - length, 0);
-      const maxScroll = Math.max(scrollHeight - clientHeight, 1);
-      const offset = (scrollTop / maxScroll) * maxOffset;
-      nextVertical = { length, offset };
-    }
-    setVertical((prev) => (isSameThumbMetrics(prev, nextVertical) ? prev : nextVertical));
-
-    let nextHorizontal: ThumbMetrics = EMPTY_THUMB;
-    if (!disableHorizontal && scrollWidth > clientWidth) {
-      const trackLength = Math.max(clientWidth - trackInset * 2, 0);
-      const rawThumb = (clientWidth / scrollWidth) * trackLength;
-      const length = Math.max(minThumbSize, Math.min(trackLength, rawThumb));
-      const maxOffset = Math.max(trackLength - length, 0);
-      const maxScroll = Math.max(scrollWidth - clientWidth, 1);
-      const offset = (scrollLeft / maxScroll) * maxOffset;
-      nextHorizontal = { length, offset };
-    }
-    setHorizontal((prev) => (isSameThumbMetrics(prev, nextHorizontal) ? prev : nextHorizontal));
-  }, [containerRef, minThumbSize, disableHorizontal]);
-
-  const scheduleMetricsUpdate = React.useCallback(() => {
-    if (metricsFrameRef.current !== null) return;
-    metricsFrameRef.current = requestAnimationFrame(() => {
-      metricsFrameRef.current = null;
-      updateMetrics();
-    });
-  }, [updateMetrics]);
-
-  const syncObservedElements = React.useCallback((container: HTMLElement, resizeObserver: ResizeObserver | null) => {
-    if (!resizeObserver) {
-      observedElementsRef.current.clear();
-      return;
-    }
-
-    const nextObserved = new Set<Element>();
-    nextObserved.add(container);
-    Array.from(container.children).forEach((child) => {
-      nextObserved.add(child);
-    });
-
-    observedElementsRef.current.forEach((element) => {
-      if (!nextObserved.has(element)) {
-        resizeObserver.unobserve(element);
-      }
-    });
-
-    nextObserved.forEach((element) => {
-      if (!observedElementsRef.current.has(element)) {
-        resizeObserver.observe(element);
-      }
-    });
-
-    observedElementsRef.current = nextObserved;
+  const hideSoon = React.useCallback(() => {
+    clearTimeout(hideTimeoutRef.current);
+    if (isHoveringRef.current) return;
+    hideTimeoutRef.current = setTimeout(() => setVisible(false), HIDE_DELAY_MS);
   }, []);
 
-  const scheduleHide = React.useCallback(() => {
-    if (hideTimeoutRef.current) {
-      clearTimeout(hideTimeoutRef.current);
-    }
-    // Don't schedule hide if hovering over the thumb
-    if (isHoveringRef.current) {
-      return;
-    }
-    hideTimeoutRef.current = setTimeout(() => setVisible(false), hideDelayMs);
-  }, [hideDelayMs]);
-
-  const markUserIntent = React.useCallback(() => {
-    lastUserIntentAtRef.current = Date.now();
-  }, []);
-
-  const handleScroll = React.useCallback(() => {
-    if (frameRef.current) {
-      cancelAnimationFrame(frameRef.current);
-    }
-    frameRef.current = requestAnimationFrame(() => {
-      updateMetrics();
-      if (suppressVisibility && !isDraggingRef.current) {
-        setVisible(false);
-        return;
-      }
-      if (userIntentOnly && !isDraggingRef.current) {
-        const hasRecentUserIntent = Date.now() - lastUserIntentAtRef.current <= USER_SCROLL_INTENT_WINDOW_MS;
-        if (!hasRecentUserIntent) {
-          setVisible(false);
-          return;
-        }
-      }
-      setVisible(true);
-      scheduleHide();
-    });
-  }, [scheduleHide, suppressVisibility, updateMetrics, userIntentOnly]);
+  React.useEffect(() => {
+    suppressRef.current = suppressVisibility;
+    if (!suppressVisibility || dragRef.current) return;
+    clearTimeout(hideTimeoutRef.current);
+    setVisible(false);
+  }, [suppressVisibility]);
 
   React.useEffect(() => {
     const container = containerRef.current;
     if (!container) return;
 
-    updateMetrics();
-    setVisible(false);
+    let userScrolledAt = 0;
+    let measureFrame = 0;
+    let scrollFrame = 0;
 
-    const onScroll = () => handleScroll();
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (
-        event.key === 'ArrowUp'
-        || event.key === 'ArrowDown'
-        || event.key === 'PageUp'
-        || event.key === 'PageDown'
-        || event.key === 'Home'
-        || event.key === 'End'
-        || event.key === ' '
-      ) {
-        markUserIntent();
-      }
+    const measure = () => {
+      const vertical = measureThumb(container, "vertical");
+      const horizontal = disableHorizontal ? NO_THUMB : measureThumb(container, "horizontal");
+      setThumbs((previous) => (isSameThumb(previous.vertical, vertical) && isSameThumb(previous.horizontal, horizontal)
+        ? previous
+        : { vertical, horizontal }));
+    };
+    const measureSoon = () => {
+      measureFrame ||= requestAnimationFrame(() => {
+        measureFrame = 0;
+        measure();
+      });
+    };
+    const onUserEvent = (event: Event) => {
+      if (event.type !== "keydown" || SCROLL_KEYS.has((event as KeyboardEvent).key)) userScrolledAt = Date.now();
+    };
+    const onScroll = () => {
+      cancelAnimationFrame(scrollFrame);
+      scrollFrame = requestAnimationFrame(() => {
+        measure();
+        const isShown = dragRef.current !== null
+          || (!suppressRef.current && (!userIntentOnly || Date.now() - userScrolledAt <= USER_INTENT_WINDOW_MS));
+        setVisible(isShown);
+        if (isShown) hideSoon();
+      });
     };
 
+    measure();
     container.addEventListener("scroll", onScroll, { passive: true });
-    if (userIntentOnly) {
-      container.addEventListener("wheel", markUserIntent, { passive: true });
-      container.addEventListener("touchstart", markUserIntent, { passive: true });
-      container.addEventListener("touchmove", markUserIntent, { passive: true });
-      container.addEventListener("keydown", onKeyDown);
-    }
+    container.addEventListener("input", measureSoon, true);
+    container.addEventListener("load", measureSoon, true);
+    if (userIntentOnly) USER_EVENTS.forEach((type) => container.addEventListener(type, onUserEvent, { passive: true }));
 
-    const resizeObserver =
-      typeof ResizeObserver !== "undefined"
-        ? new ResizeObserver(() => {
-            scheduleMetricsUpdate();
-          })
-        : null;
-    syncObservedElements(container, resizeObserver);
-
-    const mutationObserver =
-      observeMutations && typeof MutationObserver !== "undefined"
-        ? new MutationObserver(() => {
-            syncObservedElements(container, resizeObserver);
-            scheduleMetricsUpdate();
-          })
-        : null;
+    const resizeObserver = new ResizeObserver(measureSoon);
+    // Observing an element twice does nothing, and removed ones are let go with it.
+    const observeSizes = () => [container, ...container.children].forEach((element) => resizeObserver.observe(element));
+    observeSizes();
+    const mutationObserver = observeMutations
+      ? new MutationObserver(() => {
+          observeSizes();
+          measureSoon();
+        })
+      : null;
     mutationObserver?.observe(container, { childList: true });
-
-    const onInput = () => scheduleMetricsUpdate();
-    const onLoad = () => scheduleMetricsUpdate();
-    container.addEventListener("input", onInput, true);
-    container.addEventListener("load", onLoad, true);
 
     return () => {
       container.removeEventListener("scroll", onScroll);
-      container.removeEventListener("input", onInput, true);
-      container.removeEventListener("load", onLoad, true);
-      if (userIntentOnly) {
-        container.removeEventListener("wheel", markUserIntent);
-        container.removeEventListener("touchstart", markUserIntent);
-        container.removeEventListener("touchmove", markUserIntent);
-        container.removeEventListener("keydown", onKeyDown);
-      }
-      resizeObserver?.disconnect();
+      container.removeEventListener("input", measureSoon, true);
+      container.removeEventListener("load", measureSoon, true);
+      USER_EVENTS.forEach((type) => container.removeEventListener(type, onUserEvent));
+      resizeObserver.disconnect();
       mutationObserver?.disconnect();
-      observedElementsRef.current.clear();
-      if (hideTimeoutRef.current) clearTimeout(hideTimeoutRef.current);
-      if (frameRef.current) cancelAnimationFrame(frameRef.current);
-      if (metricsFrameRef.current) cancelAnimationFrame(metricsFrameRef.current);
-    };
-  }, [containerRef, handleScroll, markUserIntent, observeMutations, scheduleMetricsUpdate, syncObservedElements, updateMetrics, userIntentOnly]);
-
-  React.useEffect(() => {
-    if (!suppressVisibility) {
-      return;
-    }
-    if (isDraggingRef.current) {
-      return;
-    }
-    setVisible(false);
-    if (hideTimeoutRef.current) {
       clearTimeout(hideTimeoutRef.current);
-      hideTimeoutRef.current = null;
-    }
-  }, [suppressVisibility]);
+      cancelAnimationFrame(scrollFrame);
+      cancelAnimationFrame(measureFrame);
+    };
+  }, [containerRef, disableHorizontal, hideSoon, observeMutations, userIntentOnly]);
 
-  const handlePointerDown = (event: React.PointerEvent<HTMLDivElement>, axis: "vertical" | "horizontal") => {
+  const startDrag = (event: React.PointerEvent<HTMLDivElement>, axis: Axis) => {
     const container = containerRef.current;
     if (!container) return;
-
-    isDraggingRef.current = true;
-    dragStartRef.current = {
-      pointerX: event.clientX,
-      pointerY: event.clientY,
-      scrollTop: container.scrollTop,
-      scrollLeft: container.scrollLeft,
+    dragRef.current = {
+      axis,
+      pointer: axis === "vertical" ? event.clientY : event.clientX,
+      position: readAxis(container, axis).position,
     };
-    dragAxisRef.current = axis;
-    markUserIntent();
     setVisible(true);
-    if (hideTimeoutRef.current) clearTimeout(hideTimeoutRef.current);
+    clearTimeout(hideTimeoutRef.current);
     event.currentTarget.setPointerCapture(event.pointerId);
   };
 
-  const handlePointerMove = (event: React.PointerEvent<HTMLDivElement>) => {
-    if (!isDraggingRef.current) return;
+  const drag = (event: React.PointerEvent<HTMLDivElement>) => {
     const container = containerRef.current;
-    if (!container) return;
-
-    const axis = dragAxisRef.current;
-    if (axis === "vertical") {
-      const { pointerY, scrollTop } = dragStartRef.current;
-      const delta = event.clientY - pointerY;
-      const trackLength = container.clientHeight;
-      const thumbTravel = Math.max(trackLength - vertical.length, 1);
-      const maxScroll = Math.max(container.scrollHeight - container.clientHeight, 1);
-      const scrollDelta = (delta / thumbTravel) * maxScroll;
-      container.scrollTop = scrollTop + scrollDelta;
-    } else if (axis === "horizontal") {
-      const { pointerX, scrollLeft } = dragStartRef.current;
-      const delta = event.clientX - pointerX;
-      const trackLength = container.clientWidth;
-      const thumbTravel = Math.max(trackLength - horizontal.length, 1);
-      const maxScroll = Math.max(container.scrollWidth - container.clientWidth, 1);
-      const scrollDelta = (delta / thumbTravel) * maxScroll;
-      container.scrollLeft = scrollLeft + scrollDelta;
-    }
+    const start = dragRef.current;
+    if (!start || !container) return;
+    const { view, content } = readAxis(container, start.axis);
+    const isVertical = start.axis === "vertical";
+    const travel = Math.max(view - TRACK_INSET * 2 - thumbs[start.axis].length, 1);
+    const moved = (isVertical ? event.clientY : event.clientX) - start.pointer;
+    container[isVertical ? "scrollTop" : "scrollLeft"] = start.position + (moved / travel) * (content - view);
   };
 
-  const handlePointerUp = (event: React.PointerEvent<HTMLDivElement>) => {
-    if (!isDraggingRef.current) return;
-    isDraggingRef.current = false;
-    event.currentTarget.releasePointerCapture(event.pointerId);
-    scheduleHide();
+  const endDrag = () => {
+    if (!dragRef.current) return;
+    dragRef.current = null;
+    hideSoon();
   };
 
-  const handleThumbMouseEnter = React.useCallback(() => {
-    isHoveringRef.current = true;
-    // Cancel any pending hide when hovering
-    if (hideTimeoutRef.current) {
-      clearTimeout(hideTimeoutRef.current);
-      hideTimeoutRef.current = null;
-    }
-  }, []);
-
-  const handleThumbMouseLeave = React.useCallback(() => {
-    isHoveringRef.current = false;
-    // Schedule hide when leaving the thumb
-    scheduleHide();
-  }, [scheduleHide]);
-
-  const showVertical = vertical.length > 0;
-  const showHorizontal = horizontal.length > 0;
-  if (!showVertical && !showHorizontal) return null;
-
-  const trackInset = 8;
+  const shownAxes = (["vertical", "horizontal"] as const).filter((axis) => thumbs[axis].length > 0);
+  if (shownAxes.length === 0) return null;
 
   return (
-    <div
-      className={cn("overlay-scrollbar", className)}
-      aria-hidden="true"
-      style={{ opacity: visible ? 1 : 0 }}
-    >
-      {showVertical && (
-        <div
-          className="overlay-scrollbar__thumb overlay-scrollbar__thumb--vertical"
-          data-overlay-scrollbar-thumb="vertical"
-          style={{
-            height: `${vertical.length}px`,
-            top: `${trackInset + vertical.offset}px`,
-            right: `${trackInset / 2}px`,
-          }}
-          onPointerDown={(e) => handlePointerDown(e, "vertical")}
-          onPointerMove={handlePointerMove}
-          onPointerUp={handlePointerUp}
-          onPointerCancel={handlePointerUp}
-          onMouseEnter={handleThumbMouseEnter}
-          onMouseLeave={handleThumbMouseLeave}
-        />
-      )}
-      {showHorizontal && (
-        <div
-          className="overlay-scrollbar__thumb overlay-scrollbar__thumb--horizontal"
-          data-overlay-scrollbar-thumb="horizontal"
-          style={{
-            width: `${horizontal.length}px`,
-            left: `${trackInset + horizontal.offset}px`,
-            bottom: `${trackInset / 2}px`,
-          }}
-          onPointerDown={(e) => handlePointerDown(e, "horizontal")}
-          onPointerMove={handlePointerMove}
-          onPointerUp={handlePointerUp}
-          onPointerCancel={handlePointerUp}
-          onMouseEnter={handleThumbMouseEnter}
-          onMouseLeave={handleThumbMouseLeave}
-        />
-      )}
+    <div className={cn("overlay-scrollbar", className)} aria-hidden="true" style={{ opacity: visible ? 1 : 0 }}>
+      {shownAxes.map((axis) => {
+        const { length, offset } = thumbs[axis];
+        return (
+          <div
+            key={axis}
+            className="overlay-scrollbar__thumb"
+            data-overlay-scrollbar-thumb={axis}
+            style={axis === "vertical"
+              ? { height: length, top: TRACK_INSET + offset, right: TRACK_INSET / 2 }
+              : { width: length, height: 6, left: TRACK_INSET + offset, bottom: TRACK_INSET / 2 }}
+            onPointerDown={(event) => startDrag(event, axis)}
+            onPointerMove={drag}
+            onPointerUp={endDrag}
+            onPointerCancel={endDrag}
+            onMouseEnter={() => {
+              isHoveringRef.current = true;
+              clearTimeout(hideTimeoutRef.current);
+            }}
+            onMouseLeave={() => {
+              isHoveringRef.current = false;
+              hideSoon();
+            }}
+          />
+        );
+      })}
     </div>
   );
 };
-
-OverlayScrollbarComponent.displayName = "OverlayScrollbar";
-
-export const OverlayScrollbar = OverlayScrollbarComponent;
