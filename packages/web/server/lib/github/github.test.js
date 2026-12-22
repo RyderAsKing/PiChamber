@@ -253,7 +253,7 @@ describe('lists', () => {
     ['issues', {}, [issue(1), issue(2, { pull_request: {} }), issue(3)], [1, 3], '2', list()],
     ['issues', { cursor: 2, state: 'closed', labels: 'bug, ui', sort: 'created' }, [issue(1)], [1], null, list({ state: 'closed', labels: 'bug,ui', sort: 'created', page: '2' })],
     ['issues', { filter: 'mentioned' }, [issue(1)], [1], null, search('type:issue state:open mentions:octocat')],
-    ['issues', { filter: 'assigned', q: 'crash' }, [issue(1)], [1], null, search('type:issue state:open assignee:octocat crash')],
+    ['issues', { filter: 'assigned', q: 'crash', labels: 'bug,help wanted' }, [issue(1)], [1], null, search('type:issue state:open assignee:octocat label:"bug" label:"help wanted" crash')],
     ['pulls', { state: 'all' }, [pull(1), pull(2)], [1, 2], null, list({ state: 'all' })],
     ['pulls', { state: 'merged' }, [pull(1, merged), pull(2, { state: 'closed' }), pull(3, merged)], [1, 3], '2', list({ state: 'closed' })],
     ['pulls', { state: 'merged' }, [1, 2, 3].map((number) => pull(number, { state: 'closed' })), [], '2', list({ state: 'closed' })],
@@ -264,6 +264,12 @@ describe('lists', () => {
     const { body } = await get(address, { perPage: 3, ...values });
     expect({ numbers: body.items.map(({ number }) => number), nextCursor: body.nextCursor }).toEqual({ numbers, nextCursor });
     expect(sent.at(-1).query).toEqual(query);
+  });
+
+  it('asks for the signed-in user\'s own items even when GitHub does not name them', async () => {
+    const { get, sent } = await start({ 'GET /search/issues': { items: [] }, 'GET /user': new Answer(500) });
+    await get('pulls', { filter: 'mine', perPage: 3 });
+    expect(sent.at(-1).query).toEqual(search('type:pr state:open author:@me'));
   });
 
   it('show what a row needs, without the text', async () => {

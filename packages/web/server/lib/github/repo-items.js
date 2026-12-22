@@ -165,12 +165,14 @@ export const createItemList = ({ client, resolveViewer, path, noun, type, states
     const paging = { sort, per_page: perPage, page };
 
     const search = async () => {
-      const viewer = filter === 'all' ? null : await resolveViewer(credential);
+      // GitHub knows who asks even when it does not tell us the login.
+      const viewer = filter === 'all' ? null : await resolveViewer(credential) ?? '@me';
       const terms = [
         `repo:${repo.owner}/${repo.repo}`,
         `type:${type}`,
         state === 'merged' ? 'is:merged' : (state !== 'all' && `state:${state}`),
         viewer && `${filters[filter]}:${viewer}`,
+        ...labels.map((label) => `label:"${label.replaceAll('"', '')}"`),
         text,
       ];
       const found = await client.request({

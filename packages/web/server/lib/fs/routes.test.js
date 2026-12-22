@@ -3,6 +3,7 @@ import { EventEmitter } from 'node:events';
 import fsPromises from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { PassThrough } from 'node:stream';
 import express from 'express';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -37,12 +38,12 @@ const read = (name) => fsPromises.readFile(at(name), 'utf8').catch(() => null);
 
 /** A child process the test drives: `run(child, options)` decides what it does. */
 const fakeSpawn = (run) => vi.fn((_command, _args, options) => {
-  const child = Object.assign(new EventEmitter(), { stdout: new EventEmitter(), stderr: new EventEmitter(), kill: vi.fn(), unref: vi.fn() });
+  const child = Object.assign(new EventEmitter(), { stdin: new PassThrough(), stdout: new PassThrough(), stderr: new EventEmitter(), kill: vi.fn(), unref: vi.fn() });
   queueMicrotask(() => run(child, options));
   return child;
 });
 const exits = (stdout = '', code = 0) => (child) => {
-  if (stdout) child.stdout.emit('data', Buffer.from(stdout));
+  if (stdout) child.stdout.write(stdout);
   child.emit('close', code, null);
 };
 
@@ -308,11 +309,11 @@ describe('listing and finding files', () => {
   });
 
   it('leaves out what Git ignores, when asked', async () => {
-    await write({ 'ignored.ts': '', 'visible.ts': '', '.gitignore': 'ignored.ts\n' });
+    await write({ 'ignored.ts': '', 'ignoré.ts': '', 'visible.ts': '', '.gitignore': 'ignor*.ts\n' });
     const api = await start();
     execFileSync('git', ['init', '-q'], { cwd: root });
     const found = async (respectGitignore) => (await api.get('find', { directory: root, query: 'i', type: 'file', respectGitignore })).body.files.map((file) => file.name).sort();
-    expect([await found('true'), await found('false')]).toEqual([['visible.ts'], ['ignored.ts', 'visible.ts']]);
+    expect([await found('true'), await found('false')]).toEqual([['visible.ts'], ['ignored.ts', 'ignoré.ts', 'visible.ts']]);
     const listed = async (query) => (await api.get('list', { path: root, ...query })).body.entries.map((entry) => entry.name).includes('ignored.ts');
     expect([await listed({}), await listed({ respectGitignore: 'true' })]).toEqual([true, false]);
   });

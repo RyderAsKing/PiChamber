@@ -62,25 +62,29 @@ export const createFsSearchRuntime = ({
   const inFlightChecks = new Map();
 
   const checkIgnore = (directory, names) => new Promise((resolve, reject) => {
-    const child = spawn(resolveGitBinaryForSpawn(), ['check-ignore', '--', ...names], {
+    const child = spawn(resolveGitBinaryForSpawn(), ['check-ignore', '-z', '--stdin'], {
       cwd: directory,
       windowsHide: true,
-      stdio: ['ignore', 'pipe', 'pipe'],
+      stdio: ['pipe', 'pipe', 'ignore'],
     });
     const timeout = setTimeout(() => {
       child.kill('SIGKILL');
       reject(new Error('Timed out while checking gitignore rules'));
     }, timeoutMs);
     let stdout = '';
-    child.stdout.on('data', (data) => { stdout += data.toString(); });
+    child.stdout.setEncoding('utf8');
+    child.stdout.on('data', (data) => { stdout += data; });
     child.on('close', () => {
       clearTimeout(timeout);
-      resolve(new Set(stdout.split('\n').map((name) => name.trim()).filter(Boolean)));
+      resolve(new Set(stdout.split('\0').filter(Boolean)));
     });
     child.on('error', (error) => {
       clearTimeout(timeout);
       reject(error);
     });
+    // Git may leave before reading every name, which "close" already reports.
+    child.stdin.on('error', () => {});
+    child.stdin.end(names.join('\0'));
   });
 
   /** The names in `directory` that Git ignores. Rejects when Git cannot say; equal checks at the same time share one. */

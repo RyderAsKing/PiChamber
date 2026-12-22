@@ -167,9 +167,9 @@ const findNestedRepos = async (root, { isRepoRoot }) => {
   const submodules = await readSubmodulePaths(root);
   // One git spawn for all of them; when it fails, none count as ignored.
   const ignored = isRepoRoot
-    ? (await runGit(root, ['check-ignore', '--stdin'], { input: nested.map((repoPath) => `${path.relative(root, repoPath)}\n`).join('') })).stdout
+    ? (await runGit(root, ['check-ignore', '-z', '--stdin'], { input: nested.map((repoPath) => path.relative(root, repoPath)).join('\0') })).stdout
     : '';
-  const ignoredPaths = new Set(ignored.split('\n').filter(Boolean).map((line) => path.resolve(root, line)));
+  const ignoredPaths = new Set(ignored.split('\0').filter(Boolean).map((line) => path.resolve(root, line)));
   return {
     repos: nested.filter((repoPath) => !ignoredPaths.has(repoPath)).map((repoPath) => ({ path: repoPath, submodule: submodules.has(repoPath) })),
     truncated,

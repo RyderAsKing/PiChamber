@@ -1992,9 +1992,8 @@ export async function continueRebase(directory) {
     return await orConflicts(git, UNRESOLVED_CONFLICTS, () => step('--continue'));
   } catch (error) {
     if (!mentions(error, ['nothing to commit', 'no changes'])) throw error;
-    // The resolution left this commit empty. If skipping it fails too, the rebase may be complete.
-    await step('--skip').catch(() => undefined);
-    return { success: true, conflict: false };
+    // The resolution left this commit empty. The commit after it may conflict too.
+    return await orConflicts(git, UNRESOLVED_CONFLICTS, () => step('--skip'));
   }
 }
 
