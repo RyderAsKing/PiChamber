@@ -55,6 +55,12 @@ describe('accepting a prompt', () => {
     expect(session.sent).toHaveLength(2);
   });
 
+  it('accepts a prompt that Pi finished without saying whether it took it', async () => {
+    const { session, send } = await start();
+    session.prompt = async () => {};
+    expect(await send('prompt', { text: 'hello' })).toMatchObject({ accepted: true });
+  });
+
   it('answers simultaneous duplicates together once Pi accepts, without waiting for the turn', async () => {
     const { session, send, events } = await start();
     const [accepted, turn] = [deferred(), deferred()];
