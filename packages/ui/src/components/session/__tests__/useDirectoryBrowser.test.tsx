@@ -221,6 +221,8 @@ describe('useDirectoryBrowser folder moves', () => {
     expect(result().isSettled).toBe(true);
     expect(result().browseErrorReason).toBe('not-found');
     expect(result().shouldCreateTarget).toBe(true);
+    expect(result().createLocation).toBe('/opt');
+    expect(rowNames()).toEqual(['..']);
 
     await act(async () => {
       root.render(<Probe defaultProjectsDir="/opt/denied" />);
@@ -232,6 +234,17 @@ describe('useDirectoryBrowser folder moves', () => {
 
     expect(result().browseErrorReason).toBe('os-permission');
     expect(result().shouldCreateTarget).toBe(false);
+    expect(rowNames()).toEqual(['..']);
+  });
+
+  test('keeps browseDirectoryAbsolutePath as createLocation for typed leaf creation', async () => {
+    await renderAtHome();
+    await act(async () => result().setQuery('~/new-project'));
+
+    expect(result().isSettled).toBe(true);
+    expect(result().shouldCreateTarget).toBe(true);
+    expect(result().targetPath).toBe('/home/u/new-project');
+    expect(result().createLocation).toBe('/home/u/');
   });
 
   test('keeps the drive-root separator in targetPath for Windows drive roots', async () => {

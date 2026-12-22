@@ -3,7 +3,7 @@ import { runtimeFetch } from '@/lib/runtime-fetch';
 import { useProjectsStore } from '@/stores/useProjectsStore';
 import { useUIStore } from '@/stores/useUIStore';
 import { useSessionUIStore } from '@/sync/session-ui-store';
-import { trimTrailingSeparators } from './directoryExplorerPaths';
+import { getAbsoluteParentPath, trimTrailingSeparators } from './directoryExplorerPaths';
 
 export type AddFolderPending = 'add' | 'clone' | 'create';
 
@@ -95,8 +95,27 @@ export function useAddFolderSubmit({
     (target: string, options: { create: boolean; location: string }) =>
       run('add', async () => {
         if (options.create) {
-          const response = await postJson('/api/fs/mkdir', { path: target }, { directory: options.location });
-          if (!response.ok) throw new Error(await readError(response, 'Couldn’t create the folder.'));
+          let workspace: string | null = options.location;
+          let lastError = 'Couldn’t create the folder.';
+          let created = false;
+          for (let depth = 0; depth < 32 && workspace; depth += 1) {
+            const response = await postJson('/api/fs/mkdir', { path: target }, { directory: workspace });
+            if (response.ok) {
+              created = true;
+              break;
+            }
+            const message = await readError(response, 'Couldn’t create the folder.');
+            lastError = message;
+            // When creating nested missing directories (e.g. a configured default folder
+            // whose parent does not exist yet), step up to the nearest existing ancestor
+            // workspace so `/api/fs/mkdir` can create the target recursively inside it.
+            if (response.status === 400 && message === 'Directory not found') {
+              workspace = getAbsoluteParentPath(workspace);
+              continue;
+            }
+            throw new Error(message);
+          }
+          if (!created) throw new Error(lastError);
         }
         addAndOpen(target);
       }),

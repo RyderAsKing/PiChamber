@@ -118,6 +118,7 @@ export const CommandPalette: React.FC = () => {
   ));
   const currentDirectory = useDirectoryStore((s) => s.currentDirectory);
   const homeDirectory = useDirectoryStore((s) => s.homeDirectory);
+  const isHomeReady = useDirectoryStore((s) => s.isHomeReady);
   const activeProject = useProjectsStore((s) => s.getActiveProject());
   const projects = useProjectsStore((s) => s.projects);
   const [runtimeKey, setRuntimeKey] = React.useState(() => getRuntimeKey().trim() || 'default');
@@ -147,13 +148,14 @@ export const CommandPalette: React.FC = () => {
   const liveTrimmed = query.trim();
 
   const defaultProjectsRoot = React.useMemo(
-    () => resolveDefaultProjectsAbsolutePath(defaultProjectsDir, homeDirectory),
-    [defaultProjectsDir, homeDirectory],
+    () => resolveDefaultProjectsAbsolutePath(defaultProjectsDir, isHomeReady ? homeDirectory : ''),
+    [defaultProjectsDir, homeDirectory, isHomeReady],
   );
 
   // List direct subfolders of the configured default projects directory once
   // per palette open so typing filters instantaneously without background scans.
   React.useEffect(() => {
+    setProjectFoldersState(null);
     if (!isCommandPaletteOpen || !defaultProjectsRoot) {
       return;
     }

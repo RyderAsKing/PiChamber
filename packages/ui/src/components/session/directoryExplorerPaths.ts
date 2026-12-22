@@ -92,7 +92,9 @@ export const normalizeProjectComparisonPath = (path: string | null | undefined):
 export const displayPathToAbsolutePath = (value: string, homeDirectory: string): string => {
   const trimmed = value.trim();
   if (trimmed === '~') return homeDirectory;
-  if (trimmed.startsWith('~/')) return `${homeDirectory}${trimmed.slice(1)}`;
+  if (trimmed.startsWith('~/')) {
+    return homeDirectory === '/' ? trimmed.slice(1) : `${homeDirectory}${trimmed.slice(1)}`;
+  }
   return trimmed;
 };
 
@@ -137,6 +139,20 @@ export const resolveInitialBrowseQuery = (
 export const preserveRootSeparator = (value: string): string => {
   const trimmed = trimTrailingSeparators(value);
   return /^[a-zA-Z]:$/.test(trimmed) ? `${trimmed}/` : trimmed;
+};
+
+export const getAbsoluteParentPath = (value: string): string | null => {
+  const normalized = preserveRootSeparator(normalizeSeparators(value.trim()));
+  if (
+    !normalized
+    || normalized === '/'
+    || /^[a-zA-Z]:\/$/.test(normalized)
+    || /^\/\/[^/]+\/[^/]+$/.test(normalized)
+  ) return null;
+  const lastSeparator = getLastPathSeparatorIndex(normalized);
+  if (lastSeparator < 0) return null;
+  if (lastSeparator === 0) return '/';
+  return preserveRootSeparator(normalized.slice(0, lastSeparator));
 };
 
 export const resolveDefaultProjectsAbsolutePath = (

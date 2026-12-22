@@ -10,6 +10,7 @@ import {
   canNavigateUp,
   displayPathToAbsolutePath,
   ensureBrowseDirectoryPath,
+  getAbsoluteParentPath,
   getBrowseDirectoryPath,
   getBrowseLeafPathSegment,
   getBrowseParentPath,
@@ -193,7 +194,7 @@ export function useDirectoryBrowser({
   }, [listedFilter, listing, showHidden]);
 
   const rows = React.useMemo<BrowseRow[]>(() => {
-    if (!listing || listing.error) return [];
+    if (!listing) return [];
     const nextRows: BrowseRow[] = [];
     const parentPath = canNavigateUp(listing.displayDir) ? getBrowseParentPath(listing.displayDir) : null;
     if (parentPath) {
@@ -207,6 +208,7 @@ export function useDirectoryBrowser({
         alreadyAdded: Boolean(current && addedProjectPaths.has(current)),
       });
     }
+    if (listing.error) return nextRows;
     for (const entry of filteredEntries) {
       const normalized = normalizeDirectoryPath(entry.path);
       nextRows.push({
@@ -228,6 +230,14 @@ export function useDirectoryBrowser({
     if (!explorerRootDirectory) return '';
     return preserveRootSeparator(displayPathToAbsolutePath(query, explorerRootDirectory));
   }, [explorerRootDirectory, query]);
+
+  const createLocation = React.useMemo(() => {
+    if (!browseDirectoryAbsolutePath) return '';
+    if (browseErrorReason === 'not-found') {
+      return getAbsoluteParentPath(browseDirectoryAbsolutePath) ?? browseDirectoryAbsolutePath;
+    }
+    return browseDirectoryAbsolutePath;
+  }, [browseDirectoryAbsolutePath, browseErrorReason]);
 
   const normalizedTargetPath = normalizeDirectoryPath(targetPath);
   const isAlreadyAdded = Boolean(normalizedTargetPath && addedProjectPaths.has(normalizedTargetPath));
@@ -319,6 +329,7 @@ export function useDirectoryBrowser({
     entries,
     rows,
     targetPath,
+    createLocation,
     isAlreadyAdded,
     shouldCreateTarget,
     canRequestAccess,

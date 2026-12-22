@@ -5,6 +5,7 @@ import {
   canNavigateUp,
   collapsePathSeparators,
   displayPathToAbsolutePath,
+  getAbsoluteParentPath,
   getBrowseCurrentFolderName,
   getBrowseParentPath,
   normalizeDirectoryPath,
@@ -100,5 +101,19 @@ describe('directoryExplorerPaths', () => {
     expect(collapsePathSeparators('//server//share///repo//')).toBe('//server/share/repo/');
     expect(collapsePathSeparators('\\\\server\\share\\\\repo')).toBe('//server/share/repo');
     expect(collapsePathSeparators('/opt//source///repo')).toBe('/opt/source/repo');
+  });
+
+  test('resolves absolute parent paths and handles root home directory expansion', () => {
+    expect(displayPathToAbsolutePath('~/code', '/')).toBe('/code');
+    expect(resolveDefaultProjectsAbsolutePath('~/code', '/')).toBe('/code');
+
+    expect(getAbsoluteParentPath('/home/dev/new/')).toBe('/home/dev');
+    expect(getAbsoluteParentPath('/home')).toBe('/');
+    expect(getAbsoluteParentPath('/')).toBeNull();
+    expect(getAbsoluteParentPath('C:/source/new/')).toBe('C:/source');
+    expect(getAbsoluteParentPath('C:/source')).toBe('C:/');
+    expect(getAbsoluteParentPath('C:/')).toBeNull();
+    expect(getAbsoluteParentPath('//server/share/new/')).toBe('//server/share');
+    expect(getAbsoluteParentPath('//server/share')).toBeNull();
   });
 });

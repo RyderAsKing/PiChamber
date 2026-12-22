@@ -270,7 +270,7 @@ export const DirectoryExplorerDialog: React.FC<DirectoryExplorerDialogProps> = (
     if (step === 'folder') {
       void addFolder(browser.targetPath, {
         create: browser.shouldCreateTarget,
-        location: browser.browseDirectoryAbsolutePath,
+        location: browser.createLocation,
       });
     } else if (step === 'clone-location') {
       void cloneRepository(remoteUrl, browser.browseDirectoryAbsolutePath);
