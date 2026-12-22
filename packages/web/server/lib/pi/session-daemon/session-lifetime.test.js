@@ -107,6 +107,18 @@ describe('a session without an answer yet', () => {
     expect(events.all('session.deleted')).toHaveLength(deleted ? 1 : 0);
   });
 
+  it('gives up the lease of the session it was forked from, which other daemons can open again', async () => {
+    const { pi, daemon, create, record, leaseOf } = await start();
+    const sessionId = await create();
+    await pi.save(record());
+    const { session: { id: forked } } = await daemon.request('sessions.fork', { sessionId, messageId: 'fake-entry', directory: pi.project });
+    await vi.waitFor(async () => expect(await exists(leaseOf(sessionId))).toBe(false), { interval: 5 });
+    expect(await exists(leaseOf(forked))).toBe(true);
+    const other = await pi.start({ ...OWNER, name: 'other', profileKey: 'profile-b', daemonId: 'daemon-b' });
+    const { session } = await other.request('sessions.open', { sessionId, directory: pi.project });
+    expect(session.id).toBe(sessionId);
+  });
+
   it('is gone after a restart', async () => {
     const { pi, daemon, create } = await start();
     const sessionId = await create();
