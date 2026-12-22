@@ -46,6 +46,37 @@ Release notes from before 0.1.0 are in [docs/legacy-changelog.md](docs/legacy-ch
 - **A settings change waits for background subagent runs.** A session whose extension reported background work through the session liveness registry was still reloaded or recreated after a settings, extension, or resource change, which ran `session_shutdown` and stopped the run. Resource reloads and runtime recreation now wait while that work is active and apply at the next lifecycle edge, as idle unloading already did.
 - **You see everything Pi is told.** Text the app added for Pi (a pull request's diff or comments, merge conflicts, an element or console output from the preview) was not reaching it since the move to Pi. It is now attached to your message as a file you can read or remove before sending.
 - **Esc says what it does.** The first Esc while Pi works only prepares to stop. The message box now says Press Esc again to stop.
+- **Sending goes to your new message.** After you jumped to an earlier prompt, with the prompt list, the arrow keys, or the timeline, sending a message left the chat at the old place, and a session could open there instead of at its end. Loading older messages and scrolling up a long session also keep your place now.
+- **File paths in replies open the file.** Pointing at a path in an answer underlines it, and a click opens it in the Files panel. On a phone, changed files open their diff.
+- **Copy keeps the paragraphs** of an answer, and Save as image covers the whole answer.
+- **Unsaved file edits are kept.** Clicking another file, closing a tab, or following a link dropped what you had typed. Edits now stay with their file until you save or discard them, and the header says Unsaved. A file that was renamed or deleted says so instead of showing another file, and the tree follows changes on disk.
+- **Send now sends what you queued.** A queued follow-up could run as a shell command, keep its `#snippets` unwritten, or, for `/compact`, clear what you were typing and stay in the queue. `/undo`, `/redo`, and `/timeline` act at once while Pi works.
+- **The first Send works with a branch that is already checked out**, and a worktree session made in the background no longer takes the focus.
+- **The message box picks what you meant.** A message ending in `#123` sends on Enter instead of opening snippet settings, picking a command keeps the text after it, dropped links and paths land in the message, and `@` suggests files of the open chat's folder. A search that failed says so.
+- **Thinking levels can go down again.** In a new chat, the shortcut could not reach a level below the default. Clicks just under a section title of the model list work, and a long press on a phone opens only the details.
+- **Extension questions leave your typing alone.** A question no longer takes the focus from a message you are writing, starts with the text typed for the one before, or is answered by a shortcut such as Ctrl+1. After an answer, the keys go to the next waiting question.
+- **Plugin switches and controls apply reliably.** A click right before Send was lost, two quick changes could undo each other, and a very long sub-agent answer could stall the session.
+- **A stopped answer says Stopped.** Pressing Stop could report a failed message, and a reply cut off by a crash showed an error code.
+- **Session links and the app open when your last folder is gone.** Deleting the folder used last showed "Unable to reach server" with no sessions.
+- **Forked and cloned sessions release the original**, which stayed "in use" until the daemon restarted, and turning a sandbox off no longer blocks a busy session.
+- **The sidebar does what you click.** A click right after closing a row's menu was ignored, Export Markdown always said there was nothing to export, closing a folder cleared the drafts of its sessions, and closing the search left the list filtered. A selection can cover several folders, and search finds sessions by folder or branch too.
+- **Narrow windows show the chat.** In a small browser window the sidebar lies over the chat instead of squeezing it, and the right-hand panel no longer cuts off its Close button.
+- **The Git panel answers.** Lists that failed to load say so and offer Retry, dropping a stash asks first, old conflict dialogs no longer come back, and changes show right after staging. Continue merge, Continue rebase, and hooks set with a relative path work.
+- **GitHub pages work as labelled.** Request changes, replies to newer review comments, label filters, and Check again work, and a comment or a re-run that failed says why. Pull request diffs show the file's real line numbers.
+- **Last turn shows Pi's real edits**, and a diff never keeps highlighted text from before a change.
+- **Project actions and starters are safe.** Saving them after a failed read could wipe the project's other settings, and they were never read with a custom data folder. A URL that an action prints opens once and whole.
+- **The terminal comes back complete.** After a reconnect the screen stayed blank until the next output. One tab's error no longer shows on the others, and on a phone, holding a finger on text selects it.
+- **Previews show your dev server's address** instead of PiChamber's own, can be retried, and keep the page until the next one is ready. Opening the same address again no longer stays on Loading, and screenshots show the part of the page you see.
+- **Closed browser pages stop.** A Server browser page closed or left while it was opening kept Chrome running on the server.
+- **Saved servers stay as you saved them.** Another window could overwrite a change, pairing again could add a server twice, and a server that refuses an old pairing now asks to pair again instead of showing Offline.
+- **Phones reconnect and follow your finger.** "Reconnecting" could stay after another route worked, old notices came back, and the panels of a tablet moved only once you let go.
+- **The desktop app keeps its windows and links apart.** Links opened during launch were lost, the tray opened nothing and always said no active sessions, and a second host could get the first one's token. Pages of remote servers can no longer read the tokens of your other servers.
+- **Mini Chat shows context usage**, and keeps trying when its first connection fails. The Context panel counts tool calls at their full size.
+- **The command line reaches a server bound to one address.** A password it generated is shown, `startup disable` removes the stored one, `restart --ui-password` without a value is refused, and stopping leaves no session process behind.
+- **Damaged credential files are kept.** A file of paired devices, passkeys, or tunnel settings that could not be read counted as empty and was then overwritten. Sign-in and pairing now fail with an error instead. Requests before sign-in are limited to 64 KB.
+- **Terminal and preview connections are sturdier.** Terminals were pinged about a thousand times a second, and a client that dropped its connection during sign-in could stop the server.
+- **Add folder says what is wrong.** A folder that does not exist or cannot be read looked empty. It now says so, and offers to create a missing one.
+- **Update dialogs can be closed** after you switch servers during an update.
 
 ## [1.1.3] - 2026-12-11
 
