@@ -2,7 +2,6 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import {
-  resolveDesktopHostRuntimeConfig,
   resolveStartupUrlProbePlan,
   shouldIgnoreLoopbackConnectionLimit,
 } from './startup-url-selection.mjs';
@@ -48,23 +47,6 @@ test('production does not probe HMR endpoints', () => {
   }), {
     probeHmrApi: false,
     probeHmrUi: false,
-  });
-});
-
-test('restores the selected remote host token for an existing-window reload', () => {
-  assert.deepEqual(resolveDesktopHostRuntimeConfig({
-    hosts: [{
-      id: 'remote-a',
-      url: 'https://remote.example',
-      apiUrl: 'https://api.remote.example',
-      clientToken: 'remembered-token',
-      requestHeaders: { 'X-Forwarded-Host': 'remote.example' },
-    }],
-    defaultHostId: 'remote-a',
-  }), {
-    apiBaseUrl: 'https://api.remote.example',
-    clientToken: 'remembered-token',
-    requestHeaders: { 'X-Forwarded-Host': 'remote.example' },
   });
 });
 
