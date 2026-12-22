@@ -421,7 +421,7 @@ export const createPullsService = ({
     const num = Number(number);
     if (action === 'merge' || action === 'squash' || action === 'rebase') {
       const response = await client.request({
-        credential, host: repo.host, method: 'POST',
+        credential, host: repo.host, method: 'PUT',
         path: `/repos/${repo.owner}/${repo.repo}/pulls/${num}/merge`,
         body: { merge_method: MERGE_METHODS[action] },
         operation: `${action} pull request`,
@@ -429,23 +429,17 @@ export const createPullsService = ({
       invalidate(credential, repo, num);
       return { ok: response.body?.merged === true, action, message: response.body?.message || null, pr: null, fetchedAt: now() };
     }
-    if (action === 'ready') {
-      await client.request({
-        credential, host: repo.host, method: 'POST',
-        path: `/repos/${repo.owner}/${repo.repo}/pulls/${num}/ready_for_review`,
-        operation: 'mark pull request ready',
-      });
-      invalidate(credential, repo, num);
-      return { ok: true, action, pr: null, fetchedAt: now() };
-    }
-    if (action === 'draft') {
+    // GitHub offers both only through GraphQL.
+    if (action === 'ready' || action === 'draft') {
       const detail = await getPull(credential, repo, num);
-      if (!detail.nodeId) throw inputError('Could not resolve the pull request for draft conversion.');
+      if (!detail.nodeId) throw inputError('Could not resolve the pull request to change its draft state.');
       await client.graphql({
         credential, host: repo.host,
-        query: 'mutation ConvertToDraft($id: ID!) { convertPullRequestToDraft(input: { pullRequestId: $id }) { pullRequest { id isDraft } } }',
+        query: action === 'ready'
+          ? 'mutation MarkReady($id: ID!) { markPullRequestReadyForReview(input: { pullRequestId: $id }) { pullRequest { id isDraft } } }'
+          : 'mutation ConvertToDraft($id: ID!) { convertPullRequestToDraft(input: { pullRequestId: $id }) { pullRequest { id isDraft } } }',
         variables: { id: detail.nodeId },
-        operation: 'convert pull request to draft',
+        operation: action === 'ready' ? 'mark pull request ready' : 'convert pull request to draft',
       });
       invalidate(credential, repo, num);
       return { ok: true, action, pr: null, fetchedAt: now() };
