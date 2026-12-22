@@ -22,15 +22,12 @@ export const LOADED_BUILTIN_EXTENSIONS = Object.freeze([
   Object.freeze({ name: 'mcp', create: 'createMcpExtension', options: mcpOptions }),
 ]);
 
-// Built-ins the Pi CLI loads that PiChamber leaves out on purpose. The SDK
-// upgrade test fails when Pi ships a built-in that is in neither list.
-export const SKIPPED_BUILTIN_EXTENSIONS = Object.freeze({});
-
 // Built-ins whose factory the SDK does not export at its root but ships as a
 // dist module: the CLI's own list (`dist/extensions/index.js`) gives them
 // `builtin: true` without a replaceable flag, which these entries mirror.
 // They are resolved through the pinned install like read-only-auth.js,
-// and sdk-upgrade.test.js fails if one moves or stops exporting its factory.
+// and sdk-upgrade.test.js fails if one moves or stops exporting its factory,
+// or if Pi ships a built-in that is in neither list.
 export const DEEP_LOADED_BUILTIN_EXTENSIONS = Object.freeze([
   Object.freeze({ name: 'llama.cpp', file: join('extensions', 'llama', 'index.js'), builtin: true, replaceable: false }),
 ]);

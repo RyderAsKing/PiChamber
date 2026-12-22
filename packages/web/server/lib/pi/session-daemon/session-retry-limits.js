@@ -1,7 +1,6 @@
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
-export const PI_FALLBACK_RETRY_LIMIT = 3;
 const PI_MIN_RETRY_LIMIT = 0;
 const PI_MAX_RETRY_LIMIT = 10;
 
