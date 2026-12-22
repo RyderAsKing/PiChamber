@@ -232,8 +232,11 @@ const save = async (target: Owner, changes: Partial<DesktopSettings>): Promise<v
     }
     keepDocument(target, saved);
     target.synced = structuredClone(saved);
-    applyDesktopUiPreferences(saved);
-    dispatchSettingsSynced(saved);
+    // What was changed here meanwhile is newer than the answer, and is still to be saved.
+    const newer = target.patchesInFlight.slice(target.patchesInFlight.indexOf(changes) + 1);
+    const document = Object.assign({}, saved, ...newer, pending?.owner === target ? pending.changes : null);
+    applyDesktopUiPreferences(document);
+    dispatchSettingsSynced(document);
     reportSettingsSaveState('saved');
   } catch (error) {
     if (!isCurrent(target)) return;

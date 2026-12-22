@@ -647,6 +647,20 @@ describe('changes that save themselves', () => {
     stop();
   });
 
+  test('a change made while an earlier save is on its way is neither undone nor lost', async () => {
+    const host = await read({ terminalFontSize: 17 });
+    const stop = startSettingsSync();
+    const release = host.hold('PUT');
+    store().setTerminalShell('fish');
+    await pass(200);
+    store().setTerminalFontSize(14);
+    await release();
+    expect(ui()).toMatchObject({ terminalShell: 'fish', terminalFontSize: 14 });
+    await pass(200);
+    expect(host.saved).toMatchObject({ terminalShell: 'fish', terminalFontSize: 14 });
+    stop();
+  });
+
   test('each change is saved once however often it is started, and it can start again', async () => {
     const host = await read();
     const stop = startSettingsSync();
