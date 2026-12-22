@@ -2,7 +2,7 @@ import * as React from 'react';
 
 import { isRelayModeActive, subscribeRelayMode } from '@/lib/relay/runtime-tunnel';
 import { serverListItem, sortServerListItems, type ServerStatus } from '@/lib/servers/serverViewModel';
-import { shareInFlight } from '@/lib/servers/shareInFlight';
+import { shareInFlight } from '@/lib/shareInFlight';
 import { useMobileConnection } from '../mobileConnections';
 import { readConnections } from './mobileConnectionStorage';
 import { isActiveRuntimeConnection } from './mobileConnectionTransport';

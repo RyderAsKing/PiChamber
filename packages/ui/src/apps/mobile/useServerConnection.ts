@@ -4,7 +4,7 @@ import { recordMobileDiagnostic } from '@/lib/mobile-error-log';
 import { refreshDesktopSettings, syncDesktopSettings } from '@/lib/persistence';
 import { subscribeRuntimeAuthExpired } from '@/lib/runtime-auth';
 import { getRuntimeApiBaseUrl, subscribeRuntimeEndpointChanged, switchRuntimeEndpoint } from '@/lib/runtime-switch';
-import { shareInFlight } from '@/lib/servers/shareInFlight';
+import { shareInFlight } from '@/lib/shareInFlight';
 import { useConfigStore } from '@/stores/useConfigStore';
 import type { MobileConnectionNotice } from '../MobileConnectionWelcome';
 import {

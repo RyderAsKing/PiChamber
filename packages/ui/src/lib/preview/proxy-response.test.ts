@@ -1,10 +1,22 @@
 import { describe, expect, test } from 'bun:test';
 
+import { isPreviewElementMetadata } from './previewTypes';
 import {
   getPreviewTargetErrorCode,
   getPreviewTargetRecoveryAction,
   PREVIEW_TARGET_ERROR_HEADER,
 } from './proxy-response';
+
+test('a picked element is refused unless every part that is read later is there', () => {
+  const element = {
+    tag: 'a', text: '', selector: 'a', path: 'a', bounds: { x: 0, y: 0, width: 1, height: 1 }, center: { x: 0, y: 0 },
+    attributes: {}, computedStyle: {}, ancestry: [{ tag: 'a', selectorPart: 'a' }],
+  };
+  expect(isPreviewElementMetadata(element)).toBe(true);
+  for (const wrong of [{ text: 1 }, { bounds: { x: 0 } }, { center: null }, { attributes: { href: 1 } }, { computedStyle: null }, { ancestry: [null] }]) {
+    expect(isPreviewElementMetadata({ ...element, ...wrong })).toBe(false);
+  }
+});
 
 describe('preview proxy response classification', () => {
   test('recognizes proxy-owned target failures', () => {

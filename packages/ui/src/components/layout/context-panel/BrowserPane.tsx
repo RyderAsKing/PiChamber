@@ -512,7 +512,7 @@ const DesktopBrowserPane: React.FC<BrowserPaneProps> = ({ initialUrl, directory,
         const cssWidth = Number.isFinite(cssViewport?.width) ? (cssViewport as { width: number }).width : capture.width;
         const cssHeight = Number.isFinite(cssViewport?.height) ? (cssViewport as { height: number }).height : capture.height;
 
-        const file = await desktopAnnotationToFile(capture.base64, capture.width, capture.height, cssWidth, cssHeight, target);
+        const file = await desktopAnnotationToFile(capture.base64, cssWidth, cssHeight, target);
         const screenshotAttached = Boolean(file);
         if (file) {
           await addAttachedFile(file);

@@ -139,7 +139,7 @@ export const ServerBrowserPane: React.FC<Props> = ({ initialUrl, directory, page
       return;
     }
     const file = screenshot
-      ? await desktopAnnotationToFile(screenshot.base64, screenshot.width, screenshot.height, screenshot.cssWidth, screenshot.cssHeight, target)
+      ? await desktopAnnotationToFile(screenshot.base64, screenshot.cssWidth, screenshot.cssHeight, target)
       : null;
     if (file) await addAttachedFile(file);
     const cssWidth = screenshot?.cssWidth ?? headerRef.current?.width ?? 0;

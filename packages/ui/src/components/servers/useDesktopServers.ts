@@ -29,7 +29,7 @@ import {
 import { errorMessage } from '@/lib/errorMessage';
 import { getRuntimeEndpointGeneration, subscribeRuntimeEndpointChanged } from '@/lib/runtime-switch';
 import { serverListItem, sortServerListItems, type ServerStatus } from '@/lib/servers/serverViewModel';
-import { shareInFlight } from '@/lib/servers/shareInFlight';
+import { shareInFlight } from '@/lib/shareInFlight';
 import { createBrowserUuid } from '@/lib/uuid';
 import { toast } from '@/components/ui';
 import { buildRequestHeaders, type HeaderDraft } from './serverHeaderDrafts';
