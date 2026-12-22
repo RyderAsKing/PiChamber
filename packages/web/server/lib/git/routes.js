@@ -348,33 +348,6 @@ export function registerGitRoutes(app) {
     }
   });
 
-  app.post('/api/git/apply-hunk', async (req, res) => {
-    const { applyHunk } = await getGitLibraries();
-    try {
-      const directory = req.query.directory;
-      if (!directory) {
-        return res.status(400).json({ error: 'directory parameter is required' });
-      }
-
-      const { path: filePath, patch, action } = req.body || {};
-      if (!filePath || typeof filePath !== 'string') {
-        return res.status(400).json({ error: 'path parameter is required' });
-      }
-      if (typeof patch !== 'string' || !patch.trim()) {
-        return res.status(400).json({ error: 'patch is required' });
-      }
-      if (action !== 'stage' && action !== 'unstage' && action !== 'discard') {
-        return res.status(400).json({ error: 'action must be stage, unstage, or discard' });
-      }
-
-      await applyHunk(directory, filePath, { patch, action });
-      res.json({ success: true });
-    } catch (error) {
-      console.error('Failed to apply git hunk:', error);
-      res.status(500).json({ error: error.message || 'Failed to apply git hunk' });
-    }
-  });
-
   app.post('/api/git/pull', async (req, res) => {
     const { pull } = await getGitLibraries();
     try {
@@ -508,27 +481,6 @@ export function registerGitRoutes(app) {
     } catch (error) {
       console.error('Failed to get remotes:', error);
       res.status(500).json({ error: error.message || 'Failed to get remotes' });
-    }
-  });
-
-  app.delete('/api/git/remotes', async (req, res) => {
-    const { removeRemote } = await getGitLibraries();
-    try {
-      const directory = req.query.directory;
-      if (!directory) {
-        return res.status(400).json({ error: 'directory parameter is required' });
-      }
-
-      const remote = String(req.body?.remote || '').trim();
-      if (!remote) {
-        return res.status(400).json({ error: 'remote is required' });
-      }
-
-      const result = await removeRemote(directory, { remote });
-      res.json(result);
-    } catch (error) {
-      console.error('Failed to remove remote:', error);
-      res.status(500).json({ error: error.message || 'Failed to remove remote' });
     }
   });
 
@@ -706,27 +658,6 @@ export function registerGitRoutes(app) {
     }
   });
 
-  app.delete('/api/git/branches', async (req, res) => {
-    const { deleteBranch } = await getGitLibraries();
-    try {
-      const directory = req.query.directory;
-      if (!directory) {
-        return res.status(400).json({ error: 'directory parameter is required' });
-      }
-
-      const { branch, force } = req.body;
-      if (!branch) {
-        return res.status(400).json({ error: 'branch is required' });
-      }
-
-      const result = await deleteBranch(directory, branch, { force });
-      res.json(result);
-    } catch (error) {
-      console.error('Failed to delete branch:', error);
-      res.status(500).json({ error: error.message || 'Failed to delete branch' });
-    }
-  });
-
 
   app.put('/api/git/branches/rename', async (req, res) => {
     const { renameBranch } = await getGitLibraries();
@@ -751,27 +682,6 @@ export function registerGitRoutes(app) {
       res.status(500).json({ error: error.message || 'Failed to rename branch' });
     }
   });
-  app.delete('/api/git/remote-branches', async (req, res) => {
-    const { deleteRemoteBranch } = await getGitLibraries();
-    try {
-      const directory = req.query.directory;
-      if (!directory) {
-        return res.status(400).json({ error: 'directory parameter is required' });
-      }
-
-      const { branch, remote } = req.body;
-      if (!branch) {
-        return res.status(400).json({ error: 'branch is required' });
-      }
-
-      const result = await deleteRemoteBranch(directory, { branch, remote });
-      res.json(result);
-    } catch (error) {
-      console.error('Failed to delete remote branch:', error);
-      res.status(500).json({ error: error.message || 'Failed to delete remote branch' });
-    }
-  });
-
   app.post('/api/git/checkout', async (req, res) => {
     const { checkoutBranch } = await getGitLibraries();
     try {

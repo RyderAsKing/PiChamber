@@ -5,7 +5,6 @@ import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
-  applyHunk,
   checkoutBranch,
   checkoutCommit,
   cherryPick,
@@ -76,41 +75,9 @@ describe('resolveBaseRefForLog', () => {
 });
 
 describe('diffs and the index', () => {
-  // Line 1 and line 20 are far enough apart to stay in separate hunks.
   const file = (first, last) => [first, ...Array.from({ length: 18 }, (_, index) => `line${index + 2}`), last, ''].join('\n');
   const original = file('line1', 'line20');
   const edited = file('TOP', 'BOTTOM');
-  const hunks = (patch) => {
-    const [header, ...rest] = patch.split(/^(?=@@ )/m);
-    return rest.map((hunk) => header + (hunk.endsWith('\n') ? hunk : `${hunk}\n`));
-  };
-  const staged = (repo, name) => `${repo.git('show', `:${name}`)}\n`;
-
-  it.each(['file.txt', 'file name.txt'])('stages, unstages, and discards one hunk of %s', async (name) => {
-    const repo = repository({ [name]: original });
-    repo.write({ [name]: edited });
-    const changes = hunks(await getDiff(repo.dir, { path: name }));
-    expect(changes).toHaveLength(2);
-    await applyHunk(repo.dir, name, { patch: changes[0], action: 'stage' });
-    expect([staged(repo, name), repo.read(name)]).toEqual([file('TOP', 'line20'), edited]);
-    repo.git('add', '-A');
-    await applyHunk(repo.dir, name, { patch: hunks(await getDiff(repo.dir, { path: name, staged: true }))[0], action: 'unstage' });
-    expect([staged(repo, name), repo.read(name)]).toEqual([file('line1', 'BOTTOM'), edited]);
-    repo.git('reset');
-    await applyHunk(repo.dir, name, { patch: changes[1], action: 'discard' });
-    expect(repo.read(name)).toBe(file('TOP', 'line20'));
-  });
-
-  it('refuses a hunk for another file, an unknown action, or no hunk at all', async () => {
-    const repo = repository({ 'file.txt': original });
-    repo.write({ 'file.txt': edited });
-    const [patch] = hunks(await getDiff(repo.dir, { path: 'file.txt' }));
-    const apply = (change) => applyHunk(repo.dir, 'file.txt', { patch, action: 'stage', ...change });
-    await expect(apply({ patch: patch.replaceAll('file.txt', 'other.txt') })).rejects.toThrow('patch target path does not match');
-    await expect(apply({ action: 'bogus' })).rejects.toThrow('Invalid hunk action');
-    await expect(apply({ patch: 'no hunk here' })).rejects.toThrow('hunk header');
-    expect(staged(repo, 'file.txt')).toBe(original);
-  });
 
   it('refuses to stage or unstage a path outside the repository', async () => {
     for (const run of [stageFiles, unstageFiles]) await expect(run('/repo', ['../secret.txt'])).rejects.toThrow('Path is outside repository: ../secret.txt');

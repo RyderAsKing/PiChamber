@@ -41,13 +41,11 @@ The following functions are exported and used by the web server:
 - `revertFile(directory, filePath, options)`: Revert a file. Default scope `all` discards staged and working-tree changes; scope `working` discards only unstaged/working-tree changes.
 - `stageFiles(directory, paths)`: Add file paths to the index.
 - `unstageFiles(directory, paths)`: Remove file paths from the index while preserving working-tree content.
-- `applyHunk(directory, filePath, options)`: Apply a single-hunk patch via `git apply`. `options.action` is `stage` (`git apply --cached`), `unstage` (`git apply --cached --reverse`), or `discard` (`git apply --reverse` in the working tree). The patch is written to a temp file; a `--check` runs first so a stale hunk fails with a clear "refresh and try again" error instead of a partial mutation. The patch target path must match the requested file.
 
 ### Branch Operations
 - `getBranches(directory)`: Get list of local and remote branches (filtered to active remote branches).
 - `createBranch(directory, branchName, options)`: Create and checkout a new branch.
 - `checkoutBranch(directory, branchName, options)`: Checkout an existing branch. Composer sends may provide `expectedCurrent` plus `localOnly: true`; the operation serializes PiChamber checkouts for that worktree, rejects a stale current branch with `BRANCH_CHANGED`, verifies the exact local ref before mutation, and returns the observed `previousBranch` and `currentBranch`.
-- `deleteBranch(directory, branch, options)`: Delete a branch (supports force flag).
 - `renameBranch(directory, oldName, newName)`: Rename a branch and preserve upstream tracking.
 - `getRemotes(directory)`: Get list of configured remotes. Non-repository directories return an empty list without logging an operational failure.
 
@@ -62,8 +60,6 @@ The following functions are exported and used by the web server:
 - `pull(directory, options)`: Pull changes from remote.
 - `push(directory, options)`: Push changes to remote (auto-sets upstream if needed).
 - `fetch(directory, options)`: Fetch changes from remote.
-- `removeRemote(directory, options)`: Remove a configured remote (except `origin`).
-- `deleteRemoteBranch(directory, options)`: Delete a remote branch.
 
 ### Log Operations
 - `getLog(directory, options)`: Get commit history with stats (supports maxCount, from, to, file filters).
