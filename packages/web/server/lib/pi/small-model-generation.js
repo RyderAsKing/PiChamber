@@ -32,11 +32,15 @@ const readAssistantText = (messages) => {
     .trim();
 };
 
+/**
+ * `sessionModels` is an open session's Pi `ModelRuntime`. This run loads no
+ * extensions, so it takes a model only an extension provides from there.
+ */
 export const createSmallModelGenerator = ({
   agentDir,
   timeoutMs = DEFAULT_TIMEOUT_MS,
   createServices = async (options) => (await loadPiSdk()).createAgentSessionServices(options),
-} = {}) => async ({ directory, prompt, model, thinkingLevel }) => {
+} = {}) => async ({ directory, prompt, model, thinkingLevel, sessionModels }) => {
   if (typeof directory !== 'string' || directory.length === 0) throw new Error('Small-model directory is required');
   if (typeof prompt !== 'string' || prompt.trim().length === 0) throw new Error('Small-model prompt is required');
   if (!model || typeof model.providerId !== 'string' || typeof model.modelId !== 'string') {
@@ -47,7 +51,7 @@ export const createSmallModelGenerator = ({
 
   const { SessionManager, createAgentSessionFromServices, createAgentSessionRuntime } = await loadPiSdk();
   const runtimeFactory = async ({ cwd, agentDir: runtimeAgentDir, sessionManager, sessionStartEvent }) => {
-    const services = await createServices({
+    const cleanServices = await createServices({
       cwd,
       agentDir: runtimeAgentDir,
       resourceLoaderOptions: {
@@ -58,7 +62,11 @@ export const createSmallModelGenerator = ({
         systemPromptOverride: () => SMALL_MODEL_SYSTEM_PROMPT,
       },
     });
-    const selectedModel = services.modelRuntime.getModel(model.providerId, model.modelId);
+    const find = (runtime) => runtime?.getModel(model.providerId, model.modelId);
+    const services = !find(cleanServices.modelRuntime) && find(sessionModels)
+      ? { ...cleanServices, modelRuntime: sessionModels }
+      : cleanServices;
+    const selectedModel = find(services.modelRuntime);
     if (!selectedModel) {
       const error = new Error('The configured small model is unavailable');
       error.code = 'SMALL_MODEL_UNAVAILABLE';

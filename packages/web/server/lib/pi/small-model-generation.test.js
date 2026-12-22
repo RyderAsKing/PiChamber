@@ -4,6 +4,7 @@ import { mkdir, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { ModelRuntime } from '@earendil-works/pi-coding-agent';
 
 import { createSmallModelGenerator } from './small-model-generation.js';
 
@@ -71,6 +72,20 @@ it('asks for text only: no tools, extensions, project instructions or stored ses
   expect(['none', undefined]).toContain(withoutThinking.reasoning_effort);
   expect(await readdir(root)).not.toContain('extension-ran');
   expect(await readdir(join(agentDir, 'sessions')).catch(() => [])).toEqual([]);
+});
+
+it('takes a model that an extension provides from the open session', async () => {
+  answer = 'fix-auth-timeout';
+  const model = { providerId: 'extension', modelId: 'added' };
+  await expect(generate({ model })).rejects.toMatchObject({ code: 'SMALL_MODEL_UNAVAILABLE' });
+  const sessionModels = await ModelRuntime.create({ authPath: join(agentDir, 'auth.json'), modelsPath: join(agentDir, 'models.json') });
+  sessionModels.registerProvider('extension', {
+    baseUrl: `http://127.0.0.1:${server.address().port}/v1`, api: 'openai-completions', apiKey: 'made-up-key',
+    models: [{ id: 'added', name: 'Added', reasoning: false, input: ['text'], cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, contextWindow: 16_384, maxTokens: 512 }],
+  });
+  expect(await generate({ model, sessionModels })).toEqual({ text: 'fix-auth-timeout' });
+  expect(asked.map((request) => request.model)).toEqual(['added']);
+  expect(await readdir(root)).not.toContain('extension-ran');
 });
 
 it('stops asking a model that takes too long', async () => {

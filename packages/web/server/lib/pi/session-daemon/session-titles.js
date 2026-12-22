@@ -10,8 +10,8 @@ import { deriveSessionTitle } from './session-catalog.js';
 import { modelRefOf } from './session-transcript.js';
 
 /**
- * `generate({ directory, conversation, currentTitle, model })` asks the small
- * model, `readUnpushedSettings()` stands in until the server has sent the
+ * `generate({ directory, conversation, currentTitle, model, sessionModels })`
+ * asks the small model, `readUnpushedSettings()` stands in until the server has sent the
  * title settings, and `isStopping()` tells when another daemon may own the
  * sessions by the time a title arrives.
  */
@@ -61,6 +61,7 @@ export const createSessionTitles = ({
         conversation: titleConversation({ messages: resident.messages }),
         currentTitle: chosenName(sessionId, resident.sessionManager.getSessionName()),
         sessionModel: modelRefOf(resident.model),
+        sessionModels: resident.modelRuntime,
       };
     }
     const stored = await findStored(sessionId, directory, { readOnly: true });
@@ -100,14 +101,14 @@ export const createSessionTitles = ({
     }
   };
 
-  const writeAutomatic = async ({ sessionId, directory, prompt, sessionModel }) => {
+  const writeAutomatic = async ({ sessionId, directory, prompt, ...models }) => {
     const settings = await readSettings();
     if (!settings.autoGenerateTitles) return;
     // Asked again when the title is there: a name the user gave meanwhile wins.
     const isUnnamed = async () => !(await readSource(sessionId, directory)).currentTitle;
     if (!await isUnnamed() || automatic.has(sessionId)) return;
     automatic.add(sessionId);
-    await write({ sessionId, directory, settings, sessionModel, conversation: [{ role: 'user', text: prompt }], isWanted: isUnnamed });
+    await write({ sessionId, directory, settings, ...models, conversation: [{ role: 'user', text: prompt }], isWanted: isUnnamed });
   };
 
   return {
@@ -135,7 +136,7 @@ export const createSessionTitles = ({
       if (derived) publishTitle(sessionId, derived, directory);
       // A slash command is no conversation, unless it reaches the model as text.
       if (chosenName(sessionId, name) || prompt.startsWith('/')) return;
-      void writeAutomatic({ sessionId, directory, prompt, sessionModel: modelRefOf(session.model) }).catch((error) => {
+      void writeAutomatic({ sessionId, directory, prompt, sessionModel: modelRefOf(session.model), sessionModels: session.modelRuntime }).catch((error) => {
         console.warn('[pi] session title generation failed', error?.code ?? 'UNKNOWN');
       });
     },

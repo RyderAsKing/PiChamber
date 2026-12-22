@@ -214,7 +214,8 @@ export const parseTitleSettingsPayload = (payload) => {
  * needs a real folder. `conversation` is `titleConversation` rows (a first
  * title passes just the first message); `currentTitle` is the session's name
  * when it has one, which turns the run into a regeneration (see
- * `buildTitlePrompt`). `model` is what `resolveTitleModel` chose.
+ * `buildTitlePrompt`). `model` is what `resolveTitleModel` chose, and
+ * `sessionModels` the open session's models, for one an extension provides.
  *
  * Thinking is off (Pi clamps it to the lowest level a model allows), so a
  * reasoning model does not spend hidden tokens on a six-word label.
@@ -227,7 +228,7 @@ export const parseTitleSettingsPayload = (payload) => {
 export const createSessionTitleGenerator = ({
   generate = generateWithSmallModel,
   redact,
-} = {}) => async ({ directory, conversation, currentTitle, model }) => {
+} = {}) => async ({ directory, conversation, currentTitle, model, sessionModels }) => {
   if (!normalizeModelRef(model)) throw noCode('SMALL_MODEL_UNCONFIGURED', 'No model to write the title with');
   const prompt = buildTitlePrompt({ conversation, currentTitle });
   if (!prompt) throw noCode('INVALID_SESSION', 'The session has no user prompt to title');
@@ -236,6 +237,7 @@ export const createSessionTitleGenerator = ({
     prompt,
     model: normalizeModelRef(model),
     thinkingLevel: 'off',
+    sessionModels,
   });
   const title = sanitizeSessionTitle(result?.text, redact);
   if (!title) throw noCode('SMALL_MODEL_FAILED', 'The small model returned no usable title');

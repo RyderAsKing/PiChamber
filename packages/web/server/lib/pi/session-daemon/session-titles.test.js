@@ -46,12 +46,13 @@ describe('automatic titles', () => {
     ['the picked small model', { model: SMALL_MODEL }, SMALL_MODEL],
     ['the session\'s model when none is picked', { model: null }, { providerId: 'test', modelId: 'model' }],
   ])('are written from the first prompt by %s', async (_name, options, model) => {
-    const { prompt, generating, told, calls, names } = await start(options);
+    const { pi, prompt, generating, told, calls, names } = await start(options);
     await prompt();
     await generating(false);
     // The model hears the prompt alone, with no current title to differ from.
     expect(calls).toMatchObject([{ model, conversation: [{ role: 'user', text: PROMPT }] }]);
     expect(calls[0].currentTitle).toBeUndefined();
+    expect(calls[0].sessionModels).toBe(pi.session.modelRuntime);
     // Clients show the run from its start, and never past the write.
     expect(await told()).toEqual([PROMPT, true, TITLE, false]);
     expect(names).toEqual([TITLE]);
@@ -177,6 +178,7 @@ describe('regenerating a title', () => {
       currentTitle: 'Old name',
       conversation: [{ role: 'user', text: 'The oldest ask' }, { role: 'assistant', text: 'An answer' }, { role: 'user', text: 'The newest ask' }],
     }]);
+    expect(calls[0].sessionModels).toBe(pi.session.modelRuntime);
     expect(names).toEqual(['Old name', TITLE]);
     expect(await told()).toEqual(['Old name', true, TITLE, false]);
   });
