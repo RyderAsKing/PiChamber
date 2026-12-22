@@ -22,6 +22,12 @@ const normalizeWindowsShellPath = (filePath) => {
   return `${match[1].toUpperCase()}:\\${suffix ?? ''}`;
 };
 
+/** Where Pi keeps the transcripts of a folder. */
+export const getPiSessionDirectory = ({ cwd, agentDir, platform = process.platform, resolvePath = resolve }) => {
+  const nativeCwd = platform === 'win32' ? normalizeWindowsShellPath(cwd) : cwd;
+  return join(resolvePath(agentDir), 'sessions', encodePiSessionCwd(resolvePath(nativeCwd)));
+};
+
 class SessionJsonlError extends Error {
   constructor(code) {
     super('A Pi session JSONL file could not be read.');
@@ -31,6 +37,12 @@ class SessionJsonlError extends Error {
 
 const malformed = () => new SessionJsonlError('MALFORMED_SESSION_JSONL');
 const unreadable = () => new SessionJsonlError('SESSION_JSONL_UNREADABLE');
+/** File system errors carry paths, so callers only learn that the file could not be read. */
+const asJsonlError = (error) => (error instanceof SessionJsonlError ? error : unreadable());
+
+const isEntry = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
+const isSessionHeader = (entry) => isEntry(entry) && entry.type === 'session'
+  && typeof entry.id === 'string' && entry.id.length > 0 && typeof entry.cwd === 'string';
 
 // Session folders of a sandboxed project are writable by code in the sandbox,
 // and the server and main daemon read them. A FIFO planted under a transcript
@@ -71,442 +83,230 @@ async function* readTranscriptLines(input) {
   if (parts.length > 0) yield parts.join('');
 }
 
-const LIST_PREVIEW_CHARS = 500;
-/** Bound in-directory JSONL listing so a large folder is not one file at a time. */
-const LIST_FILE_CONCURRENCY = 8;
-
-const mapWithConcurrency = async (values, concurrency, mapper) => {
-  if (values.length === 0) return [];
-  const safeConcurrency = Math.max(1, Math.min(concurrency, values.length));
-  const results = new Array(values.length);
-  let cursor = 0;
-  const worker = async () => {
-    while (true) {
-      const nextIndex = cursor;
-      cursor += 1;
-      if (nextIndex >= values.length) return;
-      results[nextIndex] = await mapper(values[nextIndex]);
+/** Every entry of a transcript, header first. Throws at the first line that is not one. */
+async function* readEntries(filePath) {
+  let input;
+  let hasHeader = false;
+  try {
+    input = (await openTranscript(filePath)).createReadStream({ encoding: 'utf8' });
+    for await (const line of readTranscriptLines(input)) {
+      if (!line.trim()) continue;
+      let entry;
+      try {
+        entry = JSON.parse(line);
+      } catch {
+        throw malformed();
+      }
+      if (!(hasHeader ? isEntry(entry) : isSessionHeader(entry))) throw malformed();
+      hasHeader = true;
+      yield entry;
     }
-  };
-  await Promise.all(Array.from({ length: safeConcurrency }, () => worker()));
-  return results;
-};
+    if (!hasHeader) throw malformed();
+  } catch (error) {
+    throw asJsonlError(error);
+  } finally {
+    input?.destroy();
+  }
+}
 
-const isSessionHeader = (entry) => (
-  Boolean(entry)
-  && !Array.isArray(entry)
-  && typeof entry === 'object'
-  && entry.type === 'session'
-  && typeof entry.id === 'string'
-  && entry.id.length > 0
-  && typeof entry.cwd === 'string'
-);
-
-const extractUserPreview = (message) => {
-  const content = message?.content;
-  if (typeof content === 'string') return content.trim();
-  if (!Array.isArray(content)) return '';
-  return content
-    .filter((block) => block && block.type === 'text' && typeof block.text === 'string')
-    .map((block) => block.text)
-    .join(' ')
-    .trim();
-};
-
-const trimPreview = (text) => {
-  if (!text) return undefined;
-  return text.length > LIST_PREVIEW_CHARS ? text.slice(0, LIST_PREVIEW_CHARS) : text;
-};
-
-const sessionInfoName = (entry) => {
-  if (!entry || entry.type !== 'session_info') return undefined;
-  if (typeof entry.name !== 'string') return undefined;
-  const name = entry.name.trim();
-  return name.length > 0 ? name : undefined;
-};
-
-/**
- * Validates the JSONL files Pi discovers for a cwd before granting that
- * discovery result authority. Pi's discovery intentionally skips malformed
- * files; the daemon must instead surface them as an explicit failure.
- * List/startup/create only require a valid session header. Full-file
- * validation stays on open of a chosen transcript so a 16MB log cannot
- * block every `sessions.list`.
- */
-const matchesPiSessionJsonlName = (fileName, sessionId) => (
-  typeof fileName === 'string'
-  && typeof sessionId === 'string'
-  && sessionId.length > 0
-  && fileName.endsWith('.jsonl')
-  && (fileName === `${sessionId}.jsonl` || fileName.endsWith(`_${sessionId}.jsonl`))
-);
-
-/**
- * Read only the session header. Callers that are looking up an id must
- * not scan the rest of a multi-megabyte transcript.
- */
+/** The session header, without reading the rest of a transcript that can be many megabytes. */
 export async function readPiSessionJsonlHeader(filePath) {
-  let handle;
-  try {
-    handle = await openTranscript(filePath);
-  } catch {
-    throw unreadable();
-  }
-  const input = handle.createReadStream({ encoding: 'utf8' });
-  try {
-    for await (const line of readTranscriptLines(input)) {
-      if (!line.trim()) continue;
-      let entry;
-      try {
-        entry = JSON.parse(line);
-      } catch {
-        throw malformed();
-      }
-      if (!isSessionHeader(entry)) throw malformed();
-      return entry;
-    }
-    throw malformed();
-  } catch (error) {
-    if (error instanceof SessionJsonlError) throw error;
-    throw unreadable();
-  } finally {
-    input.destroy();
-  }
+  const { value } = await readFirst(readEntries(filePath));
+  return value;
 }
 
-/**
- * Locate a persisted Pi session by the SDK filename (`<timestamp>_<id>.jsonl`
- * or `<id>.jsonl`) without listing or fully reading every transcript. A miss
- * is `null`, not an empty success.
- */
-/**
- * Every transcript under `agentDir` whose header holds `sessionId`. Session
- * ids are unique, so more than one match means some file was written by
- * something other than Pi; callers that route by transcript choose among
- * them (see the project sandbox manager).
- */
-export async function findPiSessionJsonlsById({ sessionId, agentDir, resolvePath = resolve, limit = Infinity }) {
-  if (typeof sessionId !== 'string' || sessionId.length === 0 || typeof agentDir !== 'string') {
-    return [];
-  }
-  const sessionsRoot = join(resolvePath(agentDir), 'sessions');
-  let dirEntries;
-  try {
-    dirEntries = await readdir(sessionsRoot, { withFileTypes: true });
-  } catch {
-    return [];
-  }
-  const matches = [];
-  for (const dirEntry of dirEntries) {
-    if (!dirEntry.isDirectory()) continue;
-    const dirPath = join(sessionsRoot, dirEntry.name);
-    let files;
-    try {
-      files = await readdir(dirPath, { withFileTypes: true });
-    } catch {
-      continue;
-    }
-    for (const file of files) {
-      if (file.isDirectory()) continue;
-      if (!matchesPiSessionJsonlName(file.name, sessionId)) continue;
-      const fullPath = join(dirPath, file.name);
-      try {
-        const header = await readPiSessionJsonlHeader(fullPath);
-        if (header.id === sessionId) {
-          matches.push({ id: sessionId, path: fullPath, cwd: header.cwd });
-          if (matches.length >= limit) return matches;
-        }
-      } catch {
-        continue;
-      }
-    }
-  }
-  return matches;
-}
-
-export async function findPiSessionJsonlById({ sessionId, agentDir, resolvePath = resolve }) {
-  const [found] = await findPiSessionJsonlsById({ sessionId, agentDir, resolvePath, limit: 1 });
-  return found ?? null;
-}
-
+/** Check a whole transcript, as opening it needs. Lists, startup and create check only headers. */
 export async function validatePiSessionJsonlFile(filePath) {
-  let sawHeader = false;
-  let handle;
-  try {
-    handle = await openTranscript(filePath);
-    const input = handle.createReadStream({ encoding: 'utf8' });
-    for await (const line of readTranscriptLines(input)) {
-      if (!line.trim()) continue;
-      let entry;
-      try {
-        entry = JSON.parse(line);
-      } catch {
-        throw malformed();
-      }
-      if (!entry || Array.isArray(entry) || typeof entry !== 'object') throw malformed();
-      if (!sawHeader) {
-        if (!isSessionHeader(entry)) throw malformed();
-        sawHeader = true;
-      }
-    }
-  } catch (error) {
-    if (error instanceof SessionJsonlError) throw error;
-    throw unreadable();
-  } finally {
-    await handle?.close().catch(() => {});
-  }
-  if (!sawHeader) throw malformed();
+  for await (const _entry of readEntries(filePath)) { /* Reading it is the check. */ }
 }
 
-/** Chunk size for streaming list scans; bounds memory on cold scans. */
+const readFirst = async (generator) => {
+  const first = await generator.next();
+  await generator.return();
+  return first;
+};
+
+/**
+ * The transcripts under `agentDir` whose name (`<timestamp>_<id>.jsonl` or
+ * `<id>.jsonl`) and header both hold `sessionId`. Files that cannot be read
+ * are passed over.
+ */
+async function* searchTranscripts({ sessionId, agentDir }) {
+  if (typeof sessionId !== 'string' || sessionId.length === 0) return;
+  const sessionsRoot = join(resolve(agentDir), 'sessions');
+  const readFolder = (folder) => readdir(folder, { withFileTypes: true }).catch(() => []);
+  for (const folder of await readFolder(sessionsRoot)) {
+    if (!folder.isDirectory()) continue;
+    for (const file of await readFolder(join(sessionsRoot, folder.name))) {
+      if (file.isDirectory() || !(file.name === `${sessionId}.jsonl` || file.name.endsWith(`_${sessionId}.jsonl`))) continue;
+      const path = join(sessionsRoot, folder.name, file.name);
+      const header = await readPiSessionJsonlHeader(path).catch(() => null);
+      if (header?.id === sessionId) yield { id: sessionId, path, cwd: header.cwd };
+    }
+  }
+}
+
+/**
+ * Every transcript of a session. Ids are unique, so more than one means
+ * something other than Pi wrote a file; callers that route by transcript
+ * choose among them (see the project sandbox manager).
+ */
+export const findPiSessionJsonlsById = (query) => Array.fromAsync(searchTranscripts(query));
+
+/** The first transcript of a session, or null. */
+export const findPiSessionJsonlById = async (query) => (await readFirst(searchTranscripts(query))).value ?? null;
+
+/** The transcripts in a folder's session directory, which is created when missing. */
+const openSessionDirectory = async ({ cwd, agentDir }) => {
+  const directory = getPiSessionDirectory({ cwd, agentDir });
+  try {
+    await mkdir(directory, { recursive: true, mode: 0o700 });
+    const entries = await readdir(directory, { withFileTypes: true });
+    return {
+      directory,
+      files: entries.filter((entry) => entry.name.endsWith('.jsonl') && !entry.isDirectory()).map(({ name }) => join(directory, name)),
+    };
+  } catch {
+    throw unreadable();
+  }
+};
+
+/** Pi skips transcripts it cannot read; the daemon reports the first one instead. */
+export async function validatePiSessionJsonlDirectory(target) {
+  for (const filePath of (await openSessionDirectory(target)).files) await readPiSessionJsonlHeader(filePath);
+}
+
+// Listing: header, first user prompt and latest name of each transcript.
+
+const LIST_PREVIEW_CHARS = 500;
+const LIST_FILE_CONCURRENCY = 8;
+/** Bounds the memory a scan takes, however long the transcript is. */
 const LIST_SCAN_CHUNK_BYTES = 256 * 1024;
 const NEWLINE = 0x0a;
 const SESSION_INFO_TOKEN = Buffer.from('"session_info"');
 const USER_TOKEN = Buffer.from('"user"');
 
-/**
- * Per-file list metadata cache. Entries are keyed by absolute path and
- * validated by dev/ino + size + mtimeMs.
- */
+/** What a list needs of each file by path, valid while its dev, ino, size and mtime are the same. */
 export const createPiSessionJsonlListCache = () => ({ entries: new Map() });
 
-const defaultListCache = createPiSessionJsonlListCache();
-
-const isBlankLine = (buffer, start, end) => {
-  for (let index = start; index < end; index += 1) {
-    const byte = buffer[index];
-    if (byte !== 0x20 && byte !== 0x09 && byte !== 0x0d && byte !== 0x0a) return false;
-  }
-  return true;
-};
-
-const parseLine = (buffer, start, end) => {
-  try {
-    return { entry: JSON.parse(buffer.toString('utf8', start, end)) };
-  } catch {
-    return null;
-  }
-};
-
-const includesToken = (buffer, start, end, token) => {
-  const at = buffer.indexOf(token, start);
-  return at !== -1 && at + token.length <= end;
+const readPreview = ({ content }) => {
+  const text = Array.isArray(content)
+    ? content.filter((block) => block?.type === 'text' && typeof block.text === 'string').map((block) => block.text).join(' ')
+    : content;
+  return typeof text === 'string' ? text.trim().slice(0, LIST_PREVIEW_CHARS) || undefined : undefined;
 };
 
 /**
- * Apply complete lines in `buffer[0, end)` to `state`. Before the first user
- * prompt is known every line carrying a `"user"` token is parsed; afterwards
- * only lines containing the raw `"session_info"` token are parsed. Latest
- * `session_info` wins, including an explicit clear (empty name).
+ * Apply the lines in `buffer` to `state`. Only lines that can matter are
+ * parsed: the first, those with a `"user"` token until a prompt is found, and
+ * those with a `"session_info"` token. The last `session_info` wins, also
+ * when it clears the name.
  */
-const applyCompleteLines = (state, buffer, end) => {
-  let lineStart = 0;
-  while (lineStart < end) {
-    if (state.header && state.firstMessageFound) {
-      // Jump straight to the next rename candidate.
-      const tokenAt = buffer.indexOf(SESSION_INFO_TOKEN, lineStart);
-      if (tokenAt === -1 || tokenAt >= end) return;
-      const previousNewline = buffer.lastIndexOf(NEWLINE, tokenAt);
-      lineStart = previousNewline === -1 ? 0 : previousNewline + 1;
+const applyLines = (state, buffer) => {
+  let start = 0;
+  while (start < buffer.length) {
+    if (state.header && state.firstMessage) {
+      // Jump straight to the next rename.
+      const token = buffer.indexOf(SESSION_INFO_TOKEN, start);
+      if (token === -1) return;
+      start = buffer.lastIndexOf(NEWLINE, token) + 1;
     }
-    let lineEnd = buffer.indexOf(NEWLINE, lineStart);
-    if (lineEnd === -1 || lineEnd > end) lineEnd = end;
-    if (!isBlankLine(buffer, lineStart, lineEnd)) {
-      if (!state.header) {
-        const parsed = parseLine(buffer, lineStart, lineEnd);
-        if (!parsed || !isSessionHeader(parsed.entry)) throw malformed();
-        state.header = parsed.entry;
-      } else {
-        const maybeInfo = includesToken(buffer, lineStart, lineEnd, SESSION_INFO_TOKEN);
-        const maybeUser = !state.firstMessageFound && includesToken(buffer, lineStart, lineEnd, USER_TOKEN);
-        if (maybeInfo || maybeUser) {
-          const entry = parseLine(buffer, lineStart, lineEnd)?.entry;
-          if (entry?.type === 'session_info') {
-            state.name = sessionInfoName(entry);
-          } else if (!state.firstMessageFound && entry?.type === 'message' && entry.message?.role === 'user') {
-            const preview = extractUserPreview(entry.message);
-            if (preview) {
-              state.firstMessage = trimPreview(preview);
-              state.firstMessageFound = true;
-            }
-          }
-        }
-      }
+    const newline = buffer.indexOf(NEWLINE, start);
+    const line = buffer.subarray(start, newline === -1 ? buffer.length : newline);
+    start += line.length + 1;
+    const canMatter = !state.header || line.includes(SESSION_INFO_TOKEN) || (!state.firstMessage && line.includes(USER_TOKEN));
+    if (!canMatter) continue;
+    const text = line.toString('utf8');
+    if (!text.trim()) continue;
+    let entry;
+    try {
+      entry = JSON.parse(text);
+    } catch { /* Not an entry: only the header has to be one here. */ }
+    if (!state.header) {
+      if (!isSessionHeader(entry)) throw malformed();
+      state.header = entry;
+    } else if (entry?.type === 'session_info') {
+      state.name = typeof entry.name === 'string' ? entry.name.trim() || undefined : undefined;
+    } else if (!state.firstMessage && entry?.type === 'message' && entry.message?.role === 'user') {
+      state.firstMessage = readPreview(entry.message);
     }
-    lineStart = lineEnd + 1;
   }
 };
 
 /**
- * Stream `[state.offset, size)` in chunks, applying complete lines and
- * advancing `state.offset` to just after the last complete newline. A
- * trailing partial line is left for the next scan; when no header exists
- * yet it is parsed transiently so a header-only file without a newline
- * still lists, as before.
+ * Read `[state.offset, size)` in chunks and move `state.offset` past the last
+ * complete line. A line still being written is left for the next scan, except
+ * that a file with nothing but a header may lack its newline.
  */
-async function scanPiSessionJsonlRange(filePath, state, size) {
-  let handle;
+const scan = async (filePath, state, size) => {
+  const handle = await openTranscript(filePath);
   try {
-    handle = await openTranscript(filePath);
     let position = state.offset;
-    let carry = [];
-    let carryBytes = 0;
+    let rest = [];
     while (position < size) {
-      const length = Math.min(LIST_SCAN_CHUNK_BYTES, size - position);
-      const chunk = Buffer.allocUnsafe(length);
-      const { bytesRead } = await handle.read(chunk, 0, length, position);
-      if (bytesRead <= 0) break;
+      const chunk = Buffer.allocUnsafe(Math.min(LIST_SCAN_CHUNK_BYTES, size - position));
+      const { bytesRead } = await handle.read(chunk, 0, chunk.length, position);
+      if (bytesRead === 0) break;
       position += bytesRead;
       const data = chunk.subarray(0, bytesRead);
-      const lastNewline = data.lastIndexOf(NEWLINE);
-      if (lastNewline === -1) {
-        carry.push(data);
-        carryBytes += data.length;
+      const end = data.lastIndexOf(NEWLINE) + 1;
+      if (end === 0) {
+        rest.push(data);
         continue;
       }
-      const complete = carry.length > 0
-        ? Buffer.concat([...carry, data.subarray(0, lastNewline + 1)])
-        : data.subarray(0, lastNewline + 1);
-      applyCompleteLines(state, complete, complete.length);
-      state.offset += complete.length;
-      carry = lastNewline + 1 < data.length ? [data.subarray(lastNewline + 1)] : [];
-      carryBytes = carry.length > 0 ? carry[0].length : 0;
+      const lines = Buffer.concat([...rest, data.subarray(0, end)]);
+      applyLines(state, lines);
+      state.offset += lines.length;
+      rest = [data.subarray(end)];
     }
-    if (!state.header && carryBytes > 0) {
-      const tail = Buffer.concat(carry);
-      if (!isBlankLine(tail, 0, tail.length)) {
-        const parsed = parseLine(tail, 0, tail.length);
-        if (!parsed || !isSessionHeader(parsed.entry)) throw malformed();
-        state.header = parsed.entry;
-      }
-    }
-  } catch (error) {
-    if (error instanceof SessionJsonlError) throw error;
-    throw unreadable();
+    if (!state.header) applyLines(state, Buffer.concat(rest));
   } finally {
-    await handle?.close().catch(() => {});
+    await handle.close().catch(() => {});
   }
   if (!state.header) throw malformed();
-}
-
-const sameFileIdentity = (left, right) => left.dev === right.dev && left.ino === right.ino;
-
-/**
- * Return list fields for one file, reusing the cache when the file is
- * unchanged (stat only) and scanning only appended bytes when it grew in
- * place. Shrunk, replaced, or rewritten files are rescanned from zero.
- */
-async function readPiSessionJsonlListFieldsCached(filePath, fileStat, cache) {
-  const cached = cache.entries.get(filePath);
-  if (cached && sameFileIdentity(cached, fileStat)
-    && cached.size === fileStat.size && cached.mtimeMs === fileStat.mtimeMs) {
-    return cached.state;
-  }
-  const incremental = Boolean(cached && sameFileIdentity(cached, fileStat)
-    && fileStat.size > cached.size && cached.state.offset <= fileStat.size);
-  const state = incremental
-    ? { ...cached.state }
-    : { offset: 0, header: undefined, name: undefined, firstMessage: undefined, firstMessageFound: false };
-  try {
-    await scanPiSessionJsonlRange(filePath, state, fileStat.size);
-  } catch (error) {
-    cache.entries.delete(filePath);
-    throw error;
-  }
-  cache.entries.set(filePath, {
-    dev: fileStat.dev,
-    ino: fileStat.ino,
-    size: fileStat.size,
-    mtimeMs: fileStat.mtimeMs,
-    state,
-  });
-  return state;
-}
-
-/**
- * Sidebar/list metadata for one cwd. Each file's header, first user prompt,
- * and latest `session_info` come from an in-memory cache validated by
- * dev/ino + size + mtime: unchanged files cost one `stat`, appended files
- * scan only the new bytes, and cold scans stream in fixed-size chunks.
- * Cache entries for files no longer in the directory are pruned. Files are
- * processed with bounded concurrency; one unreadable or header-malformed
- * file still fails the whole directory list.
- */
-export async function listPiSessionJsonlDirectory({
-  cwd,
-  agentDir,
-  platform = process.platform,
-  resolvePath = resolve,
-  cache = defaultListCache,
-} = {}) {
-  let sessionDirectory;
-  let entries;
-  try {
-    sessionDirectory = getPiSessionDirectory({ cwd, agentDir, platform, resolvePath });
-    await mkdir(sessionDirectory, { recursive: true, mode: 0o700 });
-    entries = await readdir(sessionDirectory, { withFileTypes: true });
-  } catch {
-    throw unreadable();
-  }
-
-  const files = entries.filter((entry) => entry.name.endsWith('.jsonl') && !entry.isDirectory());
-  const livePaths = new Set(files.map((entry) => join(sessionDirectory, entry.name)));
-  for (const cachedPath of cache.entries.keys()) {
-    if (dirname(cachedPath) === sessionDirectory && !livePaths.has(cachedPath)) cache.entries.delete(cachedPath);
-  }
-  const sessions = await mapWithConcurrency(files, LIST_FILE_CONCURRENCY, async (entry) => {
-    const filePath = join(sessionDirectory, entry.name);
-    let fileStat;
-    try {
-      fileStat = await stat(filePath);
-    } catch {
-      cache.entries.delete(filePath);
-      throw unreadable();
-    }
-    const fields = await readPiSessionJsonlListFieldsCached(filePath, fileStat, cache);
-    const name = fields.name;
-    const headerTime = typeof fields.header.timestamp === 'string'
-      ? Date.parse(fields.header.timestamp)
-      : NaN;
-    const created = Number.isFinite(headerTime) ? new Date(headerTime) : fileStat.mtime;
-    return {
-      path: filePath,
-      id: fields.header.id,
-      cwd: fields.header.cwd,
-      ...(name ? { name } : {}),
-      ...(typeof fields.header.parentSession === 'string' ? { parentSessionPath: fields.header.parentSession } : {}),
-      created,
-      modified: fileStat.mtime,
-      ...(fields.firstMessage ? { firstMessage: fields.firstMessage } : {}),
-    };
-  });
-  sessions.sort((left, right) => right.modified.getTime() - left.modified.getTime());
-  return sessions;
-}
-
-export const getPiSessionDirectory = ({
-  cwd,
-  agentDir,
-  platform = process.platform,
-  resolvePath = resolve,
-} = {}) => {
-  const normalizedCwd = platform === 'win32' ? normalizeWindowsShellPath(cwd) : cwd;
-  return join(resolvePath(agentDir), 'sessions', encodePiSessionCwd(resolvePath(normalizedCwd)));
 };
 
-export async function validatePiSessionJsonlDirectory({ cwd, agentDir }) {
-  let sessionDirectory;
-  let entries;
-  try {
-    sessionDirectory = getPiSessionDirectory({ cwd, agentDir });
-    await mkdir(sessionDirectory, { recursive: true, mode: 0o700 });
-    entries = await readdir(sessionDirectory, { withFileTypes: true });
-  } catch {
-    throw unreadable();
-  }
+/** The list fields of one file: from the cache when it is unchanged, reading only what was added when it grew, and from the start otherwise. */
+const readListState = async (filePath, { dev, ino, size, mtimeMs }, cache) => {
+  const cached = cache.entries.get(filePath);
+  const isSameFile = cached?.dev === dev && cached.ino === ino;
+  if (isSameFile && cached.size === size && cached.mtimeMs === mtimeMs) return cached.state;
+  const state = isSameFile && size > cached.size ? { ...cached.state } : { offset: 0 };
+  await scan(filePath, state, size);
+  cache.entries.set(filePath, { dev, ino, size, mtimeMs, state });
+  return state;
+};
 
-  for (const entry of entries) {
-    if (!entry.name.endsWith('.jsonl') || entry.isDirectory()) continue;
-    await readPiSessionJsonlHeader(join(sessionDirectory, entry.name));
+const readListRow = async (filePath, cache) => {
+  try {
+    const fileStat = await stat(filePath);
+    const { header, name, firstMessage } = await readListState(filePath, fileStat, cache);
+    const createdAt = Date.parse(header.timestamp);
+    return {
+      path: filePath,
+      id: header.id,
+      cwd: header.cwd,
+      ...(name ? { name } : {}),
+      ...(typeof header.parentSession === 'string' ? { parentSessionPath: header.parentSession } : {}),
+      created: Number.isFinite(createdAt) ? new Date(createdAt) : fileStat.mtime,
+      modified: fileStat.mtime,
+      ...(firstMessage ? { firstMessage } : {}),
+    };
+  } catch (error) {
+    cache.entries.delete(filePath);
+    throw asJsonlError(error);
   }
+};
+
+/** The sessions of a folder, most recent first. One that cannot be read fails the whole list. */
+export async function listPiSessionJsonlDirectory({ cwd, agentDir, cache }) {
+  const { directory, files } = await openSessionDirectory({ cwd, agentDir });
+  const present = new Set(files);
+  for (const path of cache.entries.keys()) if (dirname(path) === directory && !present.has(path)) cache.entries.delete(path);
+  const sessions = [];
+  const queue = files.entries();
+  await Promise.all(Array.from({ length: LIST_FILE_CONCURRENCY }, async () => {
+    for (const [index, filePath] of queue) sessions[index] = await readListRow(filePath, cache);
+  }));
+  return sessions.sort((left, right) => right.modified - left.modified);
 }

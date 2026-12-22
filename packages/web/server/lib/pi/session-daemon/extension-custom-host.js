@@ -17,17 +17,13 @@
 // clients' sizes are kept but ignored, so idle screens never make the layout
 // flap between sizes.
 
-import { createRequire } from 'node:module';
-import { dirname, join } from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
 import { randomUUID } from 'node:crypto';
 
 import {
   MAX_CUSTOM_FRAME_LINES as MAX_FRAME_LINES,
-  MAX_CUSTOM_INPUT_CHARS as MAX_INPUT_CHARS,
-  MAX_CUSTOM_INPUT_ITEMS as MAX_INPUT_ITEMS,
   MAX_CUSTOM_LINE_CHARS as MAX_LINE_CHARS,
 } from '../extension-protocol.js';
+import { importPiDistModule, importPiTuiModule } from './pi-dist-module.js';
 
 const MAX_SURFACES_PER_SESSION = 16;
 const MAX_TITLE_CHARS = 128;
@@ -35,62 +31,44 @@ const MAX_BLOCKED_MESSAGE_CHARS = 256;
 const MAX_CLIENTS_PER_SESSION = 16;
 const FRAME_INTERVAL_MS = 33;
 const SIZE_SETTLE_MS = 150;
-const CUSTOM_VIEWPORT_LIMITS = Object.freeze({
-  columns: [20, 200],
-  screenColumns: [20, 400],
-  rows: [10, 80],
-});
-const DEFAULT_CUSTOM_VIEWPORT = Object.freeze({ columns: 100, screenColumns: 140, rows: 30 });
 
-const clampInt = (value, [min, max]) => Math.max(min, Math.min(max, Math.floor(value)));
+const clampInt = (value, min, max) => Math.max(min, Math.min(max, Math.floor(value)));
 
 /** Clamped viewport, or `undefined` when the value is not a viewport. */
 export const normalizeCustomViewport = (value) => {
-  if (!value || typeof value !== 'object') return undefined;
-  const { columns, rows } = value;
+  const { columns, rows, screenColumns } = value ?? {};
   if (!Number.isFinite(columns) || !Number.isFinite(rows)) return undefined;
-  const screenColumns = Number.isFinite(value.screenColumns) ? value.screenColumns : columns;
   return {
-    columns: clampInt(columns, CUSTOM_VIEWPORT_LIMITS.columns),
-    screenColumns: clampInt(screenColumns, CUSTOM_VIEWPORT_LIMITS.screenColumns),
-    rows: clampInt(rows, CUSTOM_VIEWPORT_LIMITS.rows),
+    columns: clampInt(columns, 20, 200),
+    screenColumns: clampInt(Number.isFinite(screenColumns) ? screenColumns : columns, 20, 400),
+    rows: clampInt(rows, 10, 80),
   };
 };
 
 // Pi's TUI classes are not all exported from the package index: the overlay
 // layout lives on `TuiBase` and the app keybindings in the SDK's
-// `core/keybindings.js`. Both are loaded from the installed SDK so they are
-// the same module instances the SDK and extensions use.
-let piTuiPromise;
-const loadPiTui = () => {
-  piTuiPromise ??= (async () => {
-    const sdkEntry = fileURLToPath(import.meta.resolve('@earendil-works/pi-coding-agent'));
-    const sdkDist = dirname(sdkEntry);
-    const requireFromSdk = createRequire(join(dirname(sdkDist), 'package.json'));
-    const tuiEntry = requireFromSdk.resolve('@earendil-works/pi-tui');
-    const [tuiIndex, tuiModule, keybindingsModule] = await Promise.all([
-      import(pathToFileURL(tuiEntry).href),
-      import(pathToFileURL(join(dirname(tuiEntry), 'tui.js')).href),
-      import(pathToFileURL(join(sdkDist, 'core', 'keybindings.js')).href),
-    ]);
-    return {
-      visibleWidth: tuiIndex.visibleWidth,
-      sliceByColumn: tuiIndex.sliceByColumn,
-      setKeybindings: tuiIndex.setKeybindings,
-      cursorMarker: tuiModule.CURSOR_MARKER,
-      fakeCursorStart: tuiModule.FAKE_CURSOR_START,
-      fakeCursorEnd: tuiModule.FAKE_CURSOR_END,
-      resolveOverlayLayout: (options, height, columns, rows) => tuiModule.TuiBase.prototype.resolveOverlayLayout
-        .call(tuiModule.TuiBase.prototype, options, height, columns, rows),
-      dispatchMouseEvent: tuiModule.dispatchMouseEvent,
-      retargetMouseEvent: tuiModule.retargetMouseEvent,
-      KeybindingsManager: keybindingsModule.KeybindingsManager,
-    };
-  })();
-  piTuiPromise.catch(() => {
-    piTuiPromise = undefined;
-  });
-  return piTuiPromise;
+// `core/keybindings.js`.
+const loadPiTui = async (agentDir) => {
+  const [index, tui, { KeybindingsManager }] = await Promise.all([
+    importPiTuiModule(),
+    importPiTuiModule('tui.js'),
+    importPiDistModule('core', 'keybindings.js'),
+  ]);
+  const keybindings = agentDir ? KeybindingsManager.create(agentDir) : new KeybindingsManager();
+  // pi-tui components (SelectList, Input, Editor) read the process-wide
+  // keybindings, as they do under Pi's interactive mode.
+  index.setKeybindings(keybindings);
+  return {
+    keybindings,
+    visibleWidth: index.visibleWidth,
+    sliceByColumn: index.sliceByColumn,
+    cursorMarker: tui.CURSOR_MARKER,
+    fakeCursorStart: tui.FAKE_CURSOR_START,
+    fakeCursorEnd: tui.FAKE_CURSOR_END,
+    resolveOverlayLayout: (...args) => tui.TuiBase.prototype.resolveOverlayLayout(...args),
+    dispatchMouseEvent: tui.dispatchMouseEvent,
+    retargetMouseEvent: tui.retargetMouseEvent,
+  };
 };
 
 const OTHER_APC = /\x1b_[^\x07\x1b]*(?:\x07|\x1b\\)/g;
@@ -110,12 +88,15 @@ const capLine = (text) => {
   const last = cut.charCodeAt(cut.length - 1);
   return last >= 0xd800 && last <= 0xdbff ? cut.slice(0, -1) : cut;
 };
+
 // SGR mouse report, as a terminal sends it in mouse mode: ESC [ < button ;
 // column ; row, then M (press or motion) or m (release); cells are 1-based.
 const SGR_MOUSE = /^\x1b\[<(\d{1,3});(\d{1,4});(\d{1,4})([Mm])$/;
-const MOUSE_BUTTONS = Object.freeze(['left', 'middle', 'right', 'none']);
+const MOUSE_BUTTONS = ['left', 'middle', 'right', 'none'];
 // Pi's double-click window (pi-tui `DOUBLE_CLICK_INTERVAL_MS`).
 const DOUBLE_CLICK_MS = 500;
+const isMouseReport = (item) => item.startsWith('\x1b[<');
+
 // The same escapes the browser's `parseAnsiSegments` drops (CSI, OSC, APC,
 // DCS/SOS/PM strings, and two-character escapes), so grapheme indices in
 // `cells` match the text the browser draws.
@@ -144,65 +125,63 @@ const same = (a, b) => a === b || JSON.stringify(a) === JSON.stringify(b);
 
 const plainText = (value, maxChars) => value.replace(/[\u0000-\u001f\u007f]/g, ' ').trim().slice(0, maxChars);
 
-/** Pi `blocked.kind` to the pending-input kind the sidebar and alerts use. */
-const pendingKindFor = (blocked) => (blocked?.kind === 'permission' ? 'approval' : 'input');
-
 const normalizeBlocked = (blocked) => {
-  if (!blocked || typeof blocked !== 'object') return undefined;
-  if (!['permission', 'question', 'auth'].includes(blocked.kind)) return undefined;
+  if (!['permission', 'question', 'auth'].includes(blocked?.kind)) return undefined;
   return { kind: blocked.kind, message: typeof blocked.message === 'string' ? plainText(blocked.message, MAX_BLOCKED_MESSAGE_CHARS) : '' };
 };
+
+/** Pi ignores errors from `dispose()`, and so does the daemon. */
+export const disposeComponent = (component) => {
+  try {
+    component?.dispose?.();
+  } catch {}
+};
+
+const nothing = () => {};
+/** The parts of Pi's TUI that mean nothing without a terminal: extensions may still call them. */
+export const TUI_WITHOUT_TERMINAL = Object.freeze({
+  mode: 'regular',
+  fullRedraws: 0,
+  addChild: nothing,
+  removeChild: nothing,
+  clear: nothing,
+  invalidate: nothing,
+  getShowHardwareCursor: () => false,
+  setShowHardwareCursor: nothing,
+  getClearOnShrink: () => false,
+  setClearOnShrink: nothing,
+  addInputListener: () => nothing,
+  removeInputListener: nothing,
+  onTerminalColorSchemeChange: () => nothing,
+  setTerminalColorSchemeNotifications: nothing,
+  queryTerminalBackgroundColor: async () => undefined,
+  queryTerminalColorScheme: async () => undefined,
+});
 
 const refuseTerminal = () => {
   throw new Error('PiChamber sessions do not hand the terminal to extensions.');
 };
 
 /**
- * Creates the per-daemon `custom()` host. Dependencies are injected so the
- * session daemon keeps thin call sites and tests can drive it directly.
+ * Creates the per-daemon `custom()` host. `openerClientFor(sessionId)` names
+ * the client that sent the session's latest prompt, which opened the surface.
  */
 export const createExtensionCustomHost = ({
   publish,
-  publishTransient = publish,
+  publishTransient,
   pendingInput,
   directoryForSession,
   redactLine = (line) => line,
   theme,
   agentDir,
-  describeOrigin = () => undefined,
-  /** The client that sent the session's latest prompt, which opened the surface. */
+  describeOrigin,
   openerClientFor = () => undefined,
-  onSettled = () => {},
-  onError = () => {},
-  loadTui = loadPiTui,
-  setTimer = setTimeout,
-  clearTimer = clearTimeout,
-} = {}) => {
+  onSettled,
+  onError,
+}) => {
   /** sessionId -> session state */
   const sessions = new Map();
-  let keybindings;
   let tui;
-
-  const ensureTui = async () => {
-    if (tui) return tui;
-    const loaded = await loadTui();
-    if (!keybindings && loaded.KeybindingsManager) {
-      try {
-        keybindings = agentDir ? loaded.KeybindingsManager.create(agentDir) : new loaded.KeybindingsManager();
-      } catch {
-        keybindings = new loaded.KeybindingsManager();
-      }
-      // pi-tui components (SelectList, Input, Editor) read the process-wide
-      // keybindings, as they do under Pi's interactive mode.
-      try {
-        loaded.setKeybindings?.(keybindings);
-      } catch {
-        // A missing global setter only loses user remaps.
-      }
-    }
-    tui = loaded;
-    return tui;
-  };
 
   const stateFor = (sessionId) => {
     let state = sessions.get(sessionId);
@@ -211,7 +190,7 @@ export const createExtensionCustomHost = ({
         sessionId,
         surfaces: [],
         focus: null,
-        viewport: { ...DEFAULT_CUSTOM_VIEWPORT },
+        viewport: { columns: 100, screenColumns: 140, rows: 30 },
         clients: new Map(),
         driver: null,
         opener: null,
@@ -231,47 +210,48 @@ export const createExtensionCustomHost = ({
   };
 
   const clearTimers = (state) => {
-    if (state.renderTimer) clearTimer(state.renderTimer);
-    if (state.sizeTimer) clearTimer(state.sizeTimer);
+    clearTimeout(state.renderTimer);
+    clearTimeout(state.sizeTimer);
     state.renderTimer = undefined;
     state.sizeTimer = undefined;
   };
 
-  // The driver and client sizes stay: the next surface starts from the last
-  // applied viewport.
-  const resetStateIfEmpty = (state) => {
-    if (state.surfaces.length > 0) return;
-    clearTimers(state);
-    state.dirty.clear();
-    state.focus = null;
-    state.opener = null;
+  /** False once `clear()` dropped this state (the session closed or reloaded). */
+  const isLive = (state) => sessions.get(state.sessionId) === state;
+  const isOpen = (state, surface) => state.surfaces.includes(surface);
+  const find = (sessionId, surfaceId) => {
+    const state = sessions.get(sessionId);
+    return { state, surface: state?.surfaces.find((surface) => surface.id === surfaceId) };
   };
 
-  const findSurface = (state, surfaceId) => state?.surfaces.find((surface) => surface.id === surfaceId);
+  const send = (state, event, payload) => publish(event, payload, state.sessionId, directoryForSession(state.sessionId));
+  const sendFrame = (state, payload) => {
+    publishTransient('extension.custom.frame', payload, state.sessionId, directoryForSession(state.sessionId));
+  };
 
   /**
    * The overlay options, called fresh like Pi does. An options function
    * that throws keeps the last options it returned: the extension's error
    * must never escape into a render timer, where it would end the daemon.
    */
-  const resolveOptions = (surface) => {
-    if (typeof surface.options !== 'function') {
-      return surface.options && typeof surface.options === 'object' ? surface.options : undefined;
+  const resolveOptions = (state, surface) => {
+    let { options } = surface;
+    if (typeof options === 'function') {
+      try {
+        options = surface.lastOptions = options();
+      } catch (error) {
+        if (!surface.optionsFailed) onError(state.sessionId, 'overlayOptions', error);
+        surface.optionsFailed = true;
+        options = surface.lastOptions;
+      }
     }
-    try {
-      const value = surface.options();
-      surface.lastOptions = value && typeof value === 'object' ? value : undefined;
-    } catch (error) {
-      if (!surface.optionsFailed) onError(surface.sessionId, 'overlayOptions', error);
-      surface.optionsFailed = true;
-    }
-    return surface.lastOptions;
+    return options && typeof options === 'object' ? options : undefined;
   };
 
   /** Whether an overlay's own `visible()` rule shows it at the driver's size. */
   const fitsScreen = (state, surface) => {
     if (!surface.overlay) return true;
-    const visible = resolveOptions(surface)?.visible;
+    const visible = resolveOptions(state, surface)?.visible;
     if (typeof visible !== 'function') return true;
     try {
       return visible(state.viewport.screenColumns, state.viewport.rows) !== false;
@@ -285,7 +265,7 @@ export const createExtensionCustomHost = ({
    * `setHidden(true)` always hides; the size rule yields to the user's Show
    * (`reveal`).
    */
-  const isVisibleAt = (state, surface) => !surface.hidden && (surface.revealed === true || fitsScreen(state, surface));
+  const isVisible = (state, surface) => !surface.hidden && (surface.revealed || fitsScreen(state, surface));
 
   // ---------------------------------------------------------------- focus
 
@@ -298,32 +278,43 @@ export const createExtensionCustomHost = ({
     }
   };
 
-  /** Topmost visible capturing overlay, else the top inline surface. */
-  const topFocusable = (state, except) => {
-    const others = state.surfaces.filter((surface) => surface !== except);
-    const overlays = others.filter((surface) => surface.overlay && surface.capturing && isVisibleAt(state, surface));
-    return overlays.sort((a, b) => b.z - a.z)[0] ?? others.findLast((surface) => !surface.overlay) ?? null;
-  };
+  const projectMeta = (state, surface) => ({
+    surfaceId: surface.id,
+    ...(surface.parentId ? { parentId: surface.parentId } : {}),
+    title: surface.title,
+    mode: surface.overlay ? 'overlay' : 'inline',
+    capturing: surface.capturing,
+    hidden: surface.hidden,
+    ...(surface.revealed ? { revealed: true } : {}),
+    focused: state.focus?.surface === surface,
+    z: surface.z,
+    ...(surface.blocked ? { blocked: surface.blocked } : {}),
+  });
+  const publishMeta = (state, surface) => send(state, 'extension.custom', projectMeta(state, surface));
 
-  const publishMeta = (state, surface) => {
-    publish('extension.custom', projectMeta(state, surface), state.sessionId, directoryForSession(state.sessionId));
-  };
-
+  /** Gives a surface, or a component inside it, the keys. `null` takes them from all. */
   const focusSurface = (state, surface, component = surface?.component) => {
     const previous = state.focus;
+    if (surface && !isOpen(state, surface)) return;
     if (previous?.surface === surface && previous?.component === component) return;
-    if (previous) setComponentFocused(previous.component, false);
+    setComponentFocused(previous?.component, false);
     state.focus = surface ? { surface, component } : null;
-    if (surface) setComponentFocused(component, true);
+    setComponentFocused(component, true);
     // Focus moves the cursor, so both surfaces render again.
-    if (previous?.surface && previous.surface !== surface && state.surfaces.includes(previous.surface)) {
-      publishMeta(state, previous.surface);
-      scheduleRender(state, previous.surface);
+    for (const changed of new Set([previous?.surface, surface])) {
+      if (!changed || !isOpen(state, changed)) continue;
+      if (previous?.surface !== surface) publishMeta(state, changed);
+      scheduleRender(state, changed);
     }
-    if (surface && previous?.surface !== surface) {
-      publishMeta(state, surface);
-    }
-    if (surface) scheduleRender(state, surface);
+  };
+
+  /** Focuses the topmost visible capturing overlay, else the top inline surface. */
+  const focusTop = (state, except) => {
+    const others = state.surfaces.filter((surface) => surface !== except);
+    const [overlay] = others
+      .filter((surface) => surface.overlay && surface.capturing && isVisible(state, surface))
+      .sort((a, b) => b.z - a.z);
+    focusSurface(state, overlay ?? others.findLast((surface) => !surface.overlay) ?? null);
   };
 
   /** Brings a surface to the front and gives it the keys. */
@@ -335,137 +326,81 @@ export const createExtensionCustomHost = ({
 
   // ---------------------------------------------------------------- frames
 
-  const projectMeta = (state, surface) => ({
-    surfaceId: surface.id,
-    ...(surface.parentId ? { parentId: surface.parentId } : {}),
-    title: surface.title,
-    mode: surface.overlay ? 'overlay' : 'inline',
-    capturing: surface.capturing,
-    hidden: surface.hidden,
-    ...(surface.revealed ? { revealed: true } : {}),
-    focused: state.focus?.surface === surface,
-    z: surface.z,
-    ...(surface.blocked ? { blocked: { ...surface.blocked } } : {}),
-  });
-
   const renderSurface = (state, surface) => {
     const { visibleWidth, sliceByColumn, cursorMarker, fakeCursorStart, fakeCursorEnd, resolveOverlayLayout } = tui;
     const { columns, screenColumns, rows } = state.viewport;
-    const options = surface.overlay ? (resolveOptions(surface) ?? (Number.isFinite(surface.component?.width) ? { width: surface.component.width } : undefined)) : undefined;
-    const sizing = surface.overlay ? resolveOverlayLayout(options, 0, screenColumns, rows) : undefined;
-    const width = surface.overlay ? Math.max(1, sizing.width) : columns;
-    let raw;
-    try {
-      raw = surface.component.render(width);
-    } catch (error) {
-      onError(state.sessionId, 'render', error);
-      // A component that cannot render is closed, never left half-shown.
-      // Deferred so a failure during open still finds its owner.
-      queueMicrotask(() => endSurface(state, surface, 'cancelled'));
-      return null;
-    }
-    let lines = Array.isArray(raw) ? raw : [];
-    if (sizing?.maxHeight !== undefined && lines.length > sizing.maxHeight) lines = lines.slice(0, sizing.maxHeight);
-    lines = lines.slice(0, MAX_FRAME_LINES);
+    const { overlay, component } = surface;
+    // Pi falls back to the component's own width without options.
+    const options = overlay
+      ? resolveOptions(state, surface) ?? (Number.isFinite(component.width) ? { width: component.width } : undefined)
+      : undefined;
+    const sizing = overlay ? resolveOverlayLayout(options, 0, screenColumns, rows) : { width: columns };
+    const width = Math.max(1, sizing.width);
+    const raw = component.render(width);
     let cursor = null;
-    const focusedHere = state.focus?.surface === surface;
-    lines = lines.map((line, row) => {
+    const lines = (Array.isArray(raw) ? raw : []).slice(0, Math.min(MAX_FRAME_LINES, sizing.maxHeight ?? Infinity)).map((line, row) => {
       let text = capLine(String(line ?? ''));
       const marker = text.indexOf(cursorMarker);
       if (marker !== -1) {
-        if (focusedHere && !cursor) cursor = { row, col: visibleWidth(text.slice(0, marker)) };
-        text = text.split(cursorMarker).join('');
+        if (state.focus?.surface === surface) cursor ??= { row, col: visibleWidth(text.slice(0, marker)) };
+        text = text.replaceAll(cursorMarker, '');
       }
       // Fake cursors (unfocused editors) become reverse video, as Pi draws
       // them; every other private APC marker is dropped.
-      text = text.split(fakeCursorStart).join('\x1b[7m').split(fakeCursorEnd).join('\x1b[27m').replace(OTHER_APC, '');
+      text = text.replaceAll(fakeCursorStart, '\x1b[7m').replaceAll(fakeCursorEnd, '\x1b[27m').replace(OTHER_APC, '');
       // Pi cuts overlay lines to the declared width before compositing.
-      if (surface.overlay && visibleWidth(text) > width) text = sliceByColumn(text, 0, width, true);
+      if (overlay && visibleWidth(text) > width) text = sliceByColumn(text, 0, width, true);
       return redactLine(text);
     });
-    const cells = lines.map((line) => wideCellsFor(line, visibleWidth));
     let layout = null;
-    if (surface.overlay) {
+    if (overlay) {
       const { row, col } = resolveOverlayLayout(options, lines.length, screenColumns, rows);
       layout = { row, col, width, height: lines.length };
     }
     return {
       lines,
-      cells,
-      cursor,
-      layout,
-      visible: isVisibleAt(state, surface),
-      columns: width,
-      screenColumns,
-      rows,
+      cells: lines.map((line) => wideCellsFor(line, visibleWidth)),
+      // What every frame message carries, whether it holds all lines or a patch.
+      shape: { length: lines.length, cursor, layout, visible: isVisible(state, surface), columns: width, screenColumns, rows },
     };
   };
 
-  // What every frame message carries, whether it holds all lines or a patch.
-  const frameFields = (surface) => {
-    const { version, lines, cursor, layout, visible, columns, screenColumns, rows } = surface.frame;
-    return { surfaceId: surface.id, version, length: lines.length, cursor, layout, visible, columns, screenColumns, rows };
-  };
-
   /** Full frame payload for a surface's current frame. */
-  const fullFrame = (surface) => {
-    const cells = Object.fromEntries(Object.entries(surface.frame.cells).filter(([, value]) => value));
+  const fullFrame = ({ id, frame }) => {
+    const cells = Object.fromEntries(Object.entries(frame.cells).filter(([, value]) => value));
     return {
-      ...frameFields(surface),
-      lines: [...surface.frame.lines],
+      surfaceId: id,
+      version: frame.version,
+      ...frame.shape,
+      lines: frame.lines,
       ...(Object.keys(cells).length > 0 ? { cells } : {}),
     };
   };
 
-  const publishFrame = (state, payload) => {
-    publishTransient('extension.custom.frame', payload, state.sessionId, directoryForSession(state.sessionId));
-  };
-
   const flushSurface = (state, surface) => {
-    const next = renderSurface(state, surface);
-    if (!next) return;
-    const previous = surface.frame;
-    const sameShape = previous
-      && previous.columns === next.columns
-      && previous.screenColumns === next.screenColumns
-      && previous.rows === next.rows;
-    const changes = [];
-    if (previous) {
-      for (let index = 0; index < next.lines.length; index += 1) {
-        if (previous.lines[index] !== next.lines[index] || !same(previous.cells[index], next.cells[index])) {
-          changes.push(index);
-        }
-      }
-    }
-    const unchanged = previous
-      && sameShape
-      && changes.length === 0
-      && previous.lines.length === next.lines.length
-      && same(previous.cursor, next.cursor)
-      && same(previous.layout, next.layout)
-      && previous.visible === next.visible;
-    if (unchanged) return;
-    surface.frame = { ...next, version: (previous?.version ?? 0) + 1 };
-    if (!sameShape || changes.length * 2 > next.lines.length) {
-      publishFrame(state, fullFrame(surface));
+    let next;
+    try {
+      next = renderSurface(state, surface);
+    } catch (error) {
+      onError(state.sessionId, 'render', error);
+      // A component that cannot render is closed, never left half-shown.
+      // Deferred so a failure during open still finds its owner.
+      queueMicrotask(() => endSurface(state, surface, 'cancelled'));
       return;
     }
-    publishFrame(state, {
-      ...frameFields(surface),
-      base: previous.version,
-      changes: changes.map((index) => ({
-        index,
-        line: next.lines[index],
-        ...(next.cells[index] ? { cells: next.cells[index] } : {}),
-      })),
-    });
-  };
-
-  /** Ends a surface that is still open: `custom()` resolves `undefined`. */
-  const endSurface = (state, surface, reason) => {
-    if (!state.surfaces.includes(surface)) return;
-    if (surface.settle) surface.settle(reason);
-    else removeSurface(state, surface, reason);
+    const { lines, cells, shape } = next;
+    const previous = surface.frame;
+    const changes = previous ? lines.flatMap((line, index) => (
+      previous.lines[index] === line && same(previous.cells[index], cells[index])
+        ? []
+        : [{ index, line, ...(cells[index] ? { cells: cells[index] } : {}) }]
+    )) : [];
+    if (previous && changes.length === 0 && same(previous.shape, shape)) return;
+    surface.frame = { ...next, version: (previous?.version ?? 0) + 1 };
+    const isSameSize = previous && ['columns', 'screenColumns', 'rows'].every((key) => previous.shape[key] === shape[key]);
+    sendFrame(state, isSameSize && changes.length * 2 <= lines.length
+      ? { surfaceId: surface.id, version: surface.frame.version, ...shape, base: previous.version, changes }
+      : fullFrame(surface));
   };
 
   const flush = (state) => {
@@ -473,40 +408,36 @@ export const createExtensionCustomHost = ({
     state.lastFlushAt = Date.now();
     const dirty = [...state.dirty];
     state.dirty.clear();
-    for (const surface of dirty) {
-      if (!state.surfaces.includes(surface)) continue;
-      try {
-        flushSurface(state, surface);
-      } catch (error) {
-        onError(state.sessionId, 'render', error);
-        endSurface(state, surface, 'cancelled');
-      }
-    }
+    for (const surface of dirty) if (isOpen(state, surface)) flushSurface(state, surface);
   };
 
   function scheduleRender(state, surface) {
-    if (!state.surfaces.includes(surface)) return;
+    if (!isOpen(state, surface)) return;
     state.dirty.add(surface);
-    if (state.renderTimer) return;
     // The first change after a quiet spell draws on the next tick, so a key
     // shows at once; changes within 33 ms of the last draw wait out the rest
     // of it, so an animating component still sends about 30 frames a second.
     // Changes made in one turn (a batch of keys) still share one draw.
-    const sinceLast = Date.now() - (state.lastFlushAt ?? 0);
-    state.renderTimer = setTimer(() => flush(state), Math.max(0, FRAME_INTERVAL_MS - sinceLast));
+    state.renderTimer ??= setTimeout(() => flush(state), Math.max(0, FRAME_INTERVAL_MS - (Date.now() - state.lastFlushAt)));
   }
 
   // ---------------------------------------------------------------- surfaces
 
-  // Pending-input bookkeeping never blocks showing or closing a surface.
+  /** Ends a surface that is still open: `custom()` resolves `undefined`. */
+  const endSurface = (state, surface, reason) => {
+    if (!isOpen(state, surface)) return;
+    if (surface.settle) surface.settle(reason);
+    else removeSurface(state, surface, reason);
+  };
+
   const closePendingInput = (state, surface) => {
-    if (!surface.pendingRegistered) return;
-    surface.pendingRegistered = false;
-    try { pendingInput?.close(state.sessionId, surface.id); } catch {}
+    if (!surface.waitsForUser) return;
+    surface.waitsForUser = false;
+    pendingInput.close(state.sessionId, surface.id);
   };
 
   const removeSurface = (state, surface, reason) => {
-    if (!state.surfaces.includes(surface)) return;
+    if (!isOpen(state, surface)) return;
     // Nested overlays a component opened go with it.
     for (const child of state.surfaces.filter((candidate) => candidate.parentId === surface.id)) {
       removeSurface(state, child, reason);
@@ -514,32 +445,22 @@ export const createExtensionCustomHost = ({
     state.surfaces.splice(state.surfaces.indexOf(surface), 1);
     state.dirty.delete(surface);
     closePendingInput(state, surface);
-    publish('extension.custom.dismiss', { surfaceId: surface.id, reason }, state.sessionId, directoryForSession(state.sessionId));
+    send(state, 'extension.custom.dismiss', { surfaceId: surface.id, reason });
     if (state.focus?.surface === surface) {
       setComponentFocused(state.focus.component, false);
       state.focus = null;
-      const next = topFocusable(state);
-      if (next) focusSurface(state, next);
+      focusTop(state);
     }
-    resetStateIfEmpty(state);
-  };
-
-  const disposeComponent = (component) => {
-    try {
-      component?.dispose?.();
-    } catch {
-      // Pi ignores dispose errors too.
+    // The driver and client sizes stay: the next surface starts from the last
+    // applied viewport.
+    if (state.surfaces.length === 0) {
+      clearTimers(state);
+      state.opener = null;
     }
   };
 
-  /** True when `candidate` is `root` or an overlay nested under it. */
-  const isWithin = (state, candidate, root) => {
-    for (let current = candidate, depth = 0; current && depth <= state.surfaces.length; depth += 1) {
-      if (current === root) return true;
-      current = current.parentId ? state.surfaces.find((surface) => surface.id === current.parentId) : undefined;
-    }
-    return false;
-  };
+  /** True for `root` and the overlays it opened; those never open others of their own. */
+  const isWithin = (surface, root) => surface === root || surface.parentId === root.id;
 
   /**
    * Keys reach a capturing surface, or a non-capturing one while it or an
@@ -547,9 +468,8 @@ export const createExtensionCustomHost = ({
    * overlay from taking focus when shown, and `handle.focus()` (or a click
    * the component answers with `focus`) gives it the keys.
    */
-  const takesKeys = (state, surface) => (
-    surface.capturing || (state.focus?.surface != null && isWithin(state, state.focus.surface, surface))
-  );
+  const holdsFocus = (state, surface) => Boolean(state.focus && isWithin(state.focus.surface, surface));
+  const takesKeys = (state, surface) => surface.capturing || holdsFocus(state, surface);
 
   /**
    * Overlays one `custom()` call opened through `tui.showOverlay`: children
@@ -560,68 +480,38 @@ export const createExtensionCustomHost = ({
     owner.surface ? surface.parentId === owner.surface.id : owner.early.includes(surface)
   ));
 
-  /**
-   * A factory may show overlays from its constructor, before its own surface
-   * exists (Pi's overlay focus demo does). They belong to that surface: its
-   * Close and its end take them along, and keys sent to it reach them.
-   */
-  const adoptEarlyOverlays = (state, owner) => {
-    for (const surface of owner.early.splice(0)) {
-      if (!state.surfaces.includes(surface)) continue;
-      surface.parentId = owner.surface.id;
-      closePendingInput(state, surface);
-      publishMeta(state, surface);
-    }
-  };
-
-  /** Removes overlays a factory showed when its own surface never opens. */
-  const dropEarlyOverlays = (state, owner, reason) => {
-    for (const surface of owner.early.splice(0)) removeSurface(state, surface, reason);
-  };
-
-  /** False once `clear()` dropped this state (the session closed or reloaded). */
-  const isLive = (state) => sessions.get(state.sessionId) === state;
-
-  const addSurface = (state, fields) => {
+  const addSurface = (state, { component, overlay, options, title, parentId, blocked, settle }) => {
     if (!isLive(state)) throw new Error('The session closed before the extension surface opened.');
     state.z += 1;
     const surface = {
-      sessionId: state.sessionId,
       id: `custom-${randomUUID()}`,
-      parentId: fields.parentId ?? null,
-      component: fields.component,
-      overlay: fields.overlay,
-      options: fields.options,
-      title: fields.title,
-      blocked: fields.blocked,
-      capturing: true,
+      parentId,
+      component,
+      overlay,
+      options,
+      title,
+      blocked,
+      settle,
       hidden: false,
       revealed: false,
       z: state.z,
       frame: null,
-      settle: fields.settle ?? null,
-      pendingRegistered: false,
+      waitsForUser: false,
     };
-    // Through resolveOptions, so these options are the fallback if a later
-    // call throws.
-    surface.capturing = !(surface.overlay && resolveOptions(surface)?.nonCapturing === true);
+    surface.capturing = !(overlay && resolveOptions(state, surface)?.nonCapturing === true);
     state.surfaces.push(surface);
-    if (surface.capturing && !surface.parentId) {
-      try {
-        pendingInput?.open({
+    try {
+      if (surface.capturing && !parentId) {
+        surface.waitsForUser = true;
+        pendingInput.open({
           sessionId: state.sessionId,
           directory: directoryForSession(state.sessionId),
           requestId: surface.id,
-          kind: pendingKindFor(surface.blocked),
+          kind: blocked?.kind === 'permission' ? 'approval' : 'input',
         });
-        surface.pendingRegistered = true;
-      } catch {
-        // Pending-input bookkeeping never blocks showing a surface.
       }
-    }
-    try {
       // Focusing publishes the surface; otherwise publish it here.
-      if (surface.capturing && isVisibleAt(state, surface)) focusSurface(state, surface);
+      if (surface.capturing && isVisible(state, surface)) focusSurface(state, surface);
       else publishMeta(state, surface);
       flushSurface(state, surface);
     } catch (error) {
@@ -633,236 +523,173 @@ export const createExtensionCustomHost = ({
     return surface;
   };
 
+  const setHidden = (state, surface, hidden) => {
+    if (surface.hidden === hidden || !isOpen(state, surface)) return;
+    surface.hidden = hidden;
+    if (hidden && state.focus?.surface === surface) focusTop(state, surface);
+    if (!hidden && surface.capturing && isVisible(state, surface)) raiseSurface(state, surface);
+    publishMeta(state, surface);
+    scheduleRender(state, surface);
+  };
+
   const makeHandle = (state, surface) => ({
-    hide: () => {
-      if (!state.surfaces.includes(surface)) return;
-      if (surface.settle) {
-        // Pi removes a hidden custom() overlay but leaves its promise to
-        // `done()`. Keep the record so `done()` still settles it, and let
-        // the user close it from the pending strip.
-        surface.hidden = true;
-        if (state.focus?.surface === surface) focusSurface(state, topFocusable(state, surface));
-        publishMeta(state, surface);
-        scheduleRender(state, surface);
-        return;
-      }
-      removeSurface(state, surface, 'done');
-    },
-    setHidden: (hidden) => {
-      const next = Boolean(hidden);
-      if (surface.hidden === next || !state.surfaces.includes(surface)) return;
-      surface.hidden = next;
-      if (next && state.focus?.surface === surface) focusSurface(state, topFocusable(state, surface));
-      if (!next && surface.capturing && isVisibleAt(state, surface)) {
-        raiseSurface(state, surface);
-      }
-      publishMeta(state, surface);
-      scheduleRender(state, surface);
-    },
+    // Pi removes a hidden custom() overlay but leaves its promise to
+    // `done()`. Keep the record so `done()` still settles it, and let
+    // the user close it from the pending strip.
+    hide: () => (surface.settle ? setHidden(state, surface, true) : removeSurface(state, surface, 'done')),
+    setHidden: (hidden) => setHidden(state, surface, Boolean(hidden)),
     isHidden: () => surface.hidden,
     focus: () => {
-      if (!state.surfaces.includes(surface) || !isVisibleAt(state, surface)) return;
+      if (!isOpen(state, surface) || !isVisible(state, surface)) return;
       raiseSurface(state, surface);
       publishMeta(state, surface);
     },
     unfocus: (options) => {
       if (state.focus?.surface !== surface) return;
-      const target = options?.target;
-      const owner = target ? state.surfaces.find((candidate) => candidate.component === target) : undefined;
-      focusSurface(state, owner ?? topFocusable(state, surface));
+      const target = options?.target && state.surfaces.find((candidate) => candidate.component === options.target);
+      if (target) focusSurface(state, target);
+      else focusTop(state, surface);
     },
     isFocused: () => state.focus?.surface === surface,
     getBounds: () => {
-      const layout = surface.frame?.layout;
+      const layout = surface.frame?.shape.layout;
       return layout ? { ...layout } : undefined;
     },
   });
 
-  /** The TUI handed to factories. `owner` is filled once the surface exists. */
-  const createTui = (state, owner, title) => {
-    const terminal = {
-      get columns() {
-        return state.viewport.screenColumns;
-      },
-      get rows() {
-        return state.viewport.rows;
-      },
+  /**
+   * The TUI handed to one `custom()` call's factory. `owner` holds what that
+   * call has opened: its surface, once it exists, and before that `early`,
+   * the overlays its factory showed.
+   */
+  const createTui = (state, owner, title) => ({
+    ...TUI_WITHOUT_TERMINAL,
+    terminal: {
+      get columns() { return state.viewport.screenColumns; },
+      get rows() { return state.viewport.rows; },
       kittyProtocolActive: false,
-      write: () => {},
-    };
-    return {
-      terminal,
-      mode: 'regular',
-      children: [],
-      fullRedraws: 0,
-      requestRender: () => {
-        if (owner.surface) scheduleRender(state, owner.surface);
-        for (const surface of ownedOverlays(state, owner)) scheduleRender(state, surface);
-      },
-      setFocus: (component) => {
-        if (!component) {
-          focusSurface(state, null);
-          return;
-        }
-        const target = state.surfaces.find((surface) => surface.component === component);
-        if (target) {
-          focusSurface(state, target);
-          return;
-        }
-        // A child component of this surface, such as an Input inside a
-        // Container: keys go to it directly, as in Pi.
-        if (owner.surface) focusSurface(state, owner.surface, component);
-      },
-      getFocusedComponent: () => state.focus?.component ?? null,
-      showOverlay: (component, options) => {
-        // After the session closed, or after this command ended (an
-        // extension may keep its tui and call this from a timer), a late
-        // overlay is never shown: its parent is gone. The handle stays
-        // callable as one for a removed overlay.
-        if (!isLive(state) || owner.settled) return makeHandle(state, { hidden: false, frame: null });
-        const surface = addSurface(state, {
-          component,
-          overlay: true,
-          options,
-          title,
-          parentId: owner.surface?.id ?? null,
-        });
-        // Shown by the factory before its own surface exists; adopted by
-        // that surface once it opens (see adoptEarlyOverlays).
-        if (!owner.surface) owner.early.push(surface);
-        return makeHandle(state, surface);
-      },
-      hideOverlay: () => {
-        const nested = ownedOverlays(state, owner).sort((a, b) => b.z - a.z)[0];
-        if (nested) removeSurface(state, nested, 'done');
-      },
-      hasOverlay: () => state.surfaces.some((surface) => surface.overlay && isVisibleAt(state, surface)),
-      addChild: () => {},
-      removeChild: () => {},
-      clear: () => {},
-      invalidate: () => {},
-      render: () => [],
-      getShowHardwareCursor: () => false,
-      setShowHardwareCursor: () => {},
-      getClearOnShrink: () => false,
-      setClearOnShrink: () => {},
-      addInputListener: () => () => {},
-      removeInputListener: () => {},
-      onTerminalColorSchemeChange: () => () => {},
-      setTerminalColorSchemeNotifications: () => {},
-      queryTerminalBackgroundColor: async () => undefined,
-      queryTerminalColorScheme: async () => undefined,
-      // D1: the terminal is never handed to an extension.
-      stop: refuseTerminal,
-      start: refuseTerminal,
-    };
-  };
+      write: nothing,
+    },
+    children: [],
+    render: () => [],
+    requestRender: () => {
+      if (owner.surface) scheduleRender(state, owner.surface);
+      for (const surface of ownedOverlays(state, owner)) scheduleRender(state, surface);
+    },
+    setFocus: (component) => {
+      if (!component) {
+        focusSurface(state, null);
+        return;
+      }
+      // A component that is no surface is a child of this one, such as an
+      // Input inside a Container: keys go to it directly, as in Pi.
+      const target = state.surfaces.find((surface) => surface.component === component) ?? owner.surface;
+      if (target) focusSurface(state, target, component);
+    },
+    getFocusedComponent: () => state.focus?.component ?? null,
+    showOverlay: (component, options) => {
+      // After the session closed, or after this command ended (an
+      // extension may keep its tui and call this from a timer), a late
+      // overlay is never shown: its parent is gone. The handle stays
+      // callable as one for a removed overlay.
+      if (!isLive(state) || owner.settled) return makeHandle(state, { hidden: false, frame: null });
+      const surface = addSurface(state, { component, overlay: true, options, title, parentId: owner.surface?.id });
+      if (!owner.surface) owner.early.push(surface);
+      return makeHandle(state, surface);
+    },
+    hideOverlay: () => {
+      const [nested] = ownedOverlays(state, owner).sort((a, b) => b.z - a.z);
+      if (nested) removeSurface(state, nested, 'done');
+    },
+    hasOverlay: () => state.surfaces.some((surface) => surface.overlay && isVisible(state, surface)),
+    // The terminal is never handed to an extension.
+    stop: refuseTerminal,
+    start: refuseTerminal,
+  });
 
   // ---------------------------------------------------------------- custom()
 
   /** `ctx.ui.custom()` for one session. */
   const open = async (sessionId, factory, options) => {
     if (typeof factory !== 'function') return undefined;
-    await ensureTui();
+    tui ??= await loadPiTui(agentDir);
     const state = stateFor(sessionId);
-    const topLevel = state.surfaces.filter((surface) => surface.settle).length;
-    if (topLevel >= MAX_SURFACES_PER_SESSION) {
+    if (state.surfaces.filter((surface) => surface.settle).length >= MAX_SURFACES_PER_SESSION) {
       throw new Error('Too many extension surfaces are open in this session.');
     }
-    const origin = describeOrigin(sessionId);
-    const title = typeof origin === 'string' && origin.trim().length > 0 ? plainText(origin, MAX_TITLE_CHARS) : 'Extension';
-    const owner = { surface: null, early: [], settled: false };
-    return new Promise((resolve, reject) => {
-      let component;
-      const finish = (result, reason) => {
-        if (owner.settled) return;
-        owner.settled = true;
-        const surface = owner.surface;
-        if (surface) removeSurface(state, surface, reason);
-        else dropEarlyOverlays(state, owner, reason);
+    const title = plainText(describeOrigin(sessionId) ?? '', MAX_TITLE_CHARS) || 'Extension';
+    const owner = { surface: undefined, early: [], settled: false };
+    const outcome = Promise.withResolvers();
+    let component;
+    const end = (reason, settle) => {
+      if (owner.settled) return;
+      owner.settled = true;
+      for (const surface of owner.surface ? [owner.surface] : owner.early) removeSurface(state, surface, reason);
+      disposeComponent(component);
+      settle();
+      onSettled(sessionId);
+    };
+    const finish = (result, reason) => end(reason, () => outcome.resolve(result));
+    const show = async () => {
+      component = await factory(createTui(state, owner, title), theme, tui.keybindings, (result) => finish(result, 'done'));
+      // done() called during construction: Pi never shows the component.
+      if (owner.settled) {
         disposeComponent(component);
-        resolve(result);
-        onSettled(sessionId);
-      };
-      const done = (result) => finish(result, 'done');
-      const stub = createTui(state, owner, title);
-      Promise.resolve()
-        .then(() => factory(stub, theme, keybindings, done))
-        .then((created) => {
-          component = created;
-          // done() called during construction: Pi never shows the component.
-          if (owner.settled) {
-            disposeComponent(component);
-            return;
-          }
-          // The session closed or reloaded while an async factory ran: its
-          // state is gone, so the surface would be unreachable. Resolve as
-          // the session closing would have.
-          if (!component || typeof component.render !== 'function' || !isLive(state)) {
-            owner.settled = true;
-            if (isLive(state)) dropEarlyOverlays(state, owner, 'cancelled');
-            if (component && !isLive(state)) disposeComponent(component);
-            resolve(undefined);
-            onSettled(sessionId);
-            return;
-          }
-          const overlay = options?.overlay === true;
-          const overlayOptions = overlay ? options?.overlayOptions : undefined;
-          preferOpener(state);
-          owner.surface = addSurface(state, {
-            component,
-            overlay,
-            // Pi falls back to the component's own width without options.
-            options: overlayOptions ?? (overlay && Number.isFinite(component.width) ? { width: component.width } : undefined),
-            title,
-            blocked: normalizeBlocked(options?.blocked),
-            settle: (reason) => finish(undefined, reason),
-          });
-          adoptEarlyOverlays(state, owner);
-          if (overlay && typeof options?.onHandle === 'function') {
-            try {
-              options.onHandle(makeHandle(state, owner.surface));
-            } catch (error) {
-              onError(sessionId, 'onHandle', error);
-            }
-          }
-        })
-        .catch((error) => {
-          if (owner.settled) return;
-          owner.settled = true;
-          if (owner.surface) removeSurface(state, owner.surface, 'cancelled');
-          else dropEarlyOverlays(state, owner, 'cancelled');
-          onError(sessionId, 'factory', error);
-          reject(error);
-          onSettled(sessionId);
-        });
-    });
+        return;
+      }
+      // Nothing to draw, or the session closed or reloaded while an async
+      // factory ran: resolve as the session closing would have.
+      if (typeof component?.render !== 'function' || !isLive(state)) {
+        finish(undefined, 'cancelled');
+        return;
+      }
+      preferOpener(state);
+      owner.surface = addSurface(state, {
+        component,
+        overlay: options?.overlay === true,
+        options: options?.overlayOptions,
+        title,
+        blocked: normalizeBlocked(options?.blocked),
+        settle: (reason) => finish(undefined, reason),
+      });
+      // A factory may show overlays before its own surface exists (Pi's
+      // overlay focus demo does). They belong to that surface: its Close and
+      // its end take them along, and keys sent to it reach them.
+      for (const surface of owner.early.filter((early) => isOpen(state, early))) {
+        surface.parentId = owner.surface.id;
+        closePendingInput(state, surface);
+        publishMeta(state, surface);
+      }
+      if (owner.surface.overlay && typeof options.onHandle === 'function') {
+        try {
+          options.onHandle(makeHandle(state, owner.surface));
+        } catch (error) {
+          onError(sessionId, 'onHandle', error);
+        }
+      }
+    };
+    show().catch((error) => end('cancelled', () => {
+      onError(sessionId, 'factory', error);
+      outcome.reject(error);
+    }));
+    return outcome.promise;
   };
 
   // ---------------------------------------------------------------- size
 
+  /** Applies the driver's viewport once it settled. */
   const applyViewport = (state) => {
-    if (state.sizeTimer) clearTimer(state.sizeTimer);
-    state.sizeTimer = setTimer(() => {
-      state.sizeTimer = undefined;
-      try {
-        resizeTo(state);
-      } catch (error) {
-        // Unreachable in practice (extension calls are guarded); a timer
-        // callback must still never throw into the daemon process.
-        onError(state.sessionId, 'resize', error);
-      }
-    }, SIZE_SETTLE_MS);
+    clearTimeout(state.sizeTimer);
+    state.sizeTimer = setTimeout(() => resizeTo(state), SIZE_SETTLE_MS);
   };
 
-  /** Applies the driver's viewport once it settled. */
   const resizeTo = (state) => {
-    const next = state.driver ? state.clients.get(state.driver) : undefined;
-    if (!next) return;
-    const current = state.viewport;
-    if (next.columns === current.columns && next.screenColumns === current.screenColumns && next.rows === current.rows) return;
-    state.viewport = { ...next };
-    for (const surface of state.surfaces) {
+    clearTimeout(state.sizeTimer);
+    state.sizeTimer = undefined;
+    const next = state.clients.get(state.driver);
+    if (!next || same(next, state.viewport)) return;
+    state.viewport = next;
+    for (const surface of [...state.surfaces]) {
       try {
         surface.component.invalidate?.();
       } catch {
@@ -877,34 +704,30 @@ export const createExtensionCustomHost = ({
       publishMeta(state, surface);
     }
     // `visible()` can change with the size; focus follows what is shown.
-    if (state.focus?.surface && !isVisibleAt(state, state.focus.surface)) focusSurface(state, topFocusable(state));
-    else if (!state.focus) {
-      const next = topFocusable(state);
-      if (next) focusSurface(state, next);
-    }
+    if (!state.focus || !isVisible(state, state.focus.surface)) focusTop(state);
     for (const surface of state.surfaces) scheduleRender(state, surface);
   };
 
+  const setDriver = (state, clientId) => {
+    state.driver = clientId;
+    state.opener = null;
+  };
+
   const recordClient = (state, clientId, viewport, claim) => {
-    if (typeof clientId !== 'string' || clientId.length === 0 || clientId.length > 128) return;
+    if (!clientId) return;
     const normalized = normalizeCustomViewport(viewport);
     if (normalized) {
       state.clients.delete(clientId);
       state.clients.set(clientId, normalized);
-      while (state.clients.size > MAX_CLIENTS_PER_SESSION) {
-        const oldest = state.clients.keys().next().value;
+      if (state.clients.size > MAX_CLIENTS_PER_SESSION) {
+        const [oldest] = state.clients.keys();
         state.clients.delete(oldest);
         if (state.driver === oldest) state.driver = null;
       }
     }
     // The client whose prompt opened the surface drives once it reports
     // its size, unless another client acted first.
-    if (claim || !state.driver || state.opener === clientId) {
-      if (state.clients.has(clientId)) {
-        state.driver = clientId;
-        state.opener = null;
-      }
-    }
+    if ((claim || !state.driver || state.opener === clientId) && state.clients.has(clientId)) setDriver(state, clientId);
     if (state.driver === clientId) applyViewport(state);
   };
 
@@ -915,40 +738,16 @@ export const createExtensionCustomHost = ({
    */
   const preferOpener = (state) => {
     const opener = openerClientFor(state.sessionId);
-    if (typeof opener !== 'string' || opener.length === 0 || opener.length > 128) return;
-    if (state.clients.has(opener)) {
-      state.opener = null;
-      if (state.driver !== opener) {
-        state.driver = opener;
-        applyViewport(state);
-      }
-      return;
+    if (!opener) return;
+    if (!state.clients.has(opener)) state.opener = opener;
+    else {
+      const isNew = state.driver !== opener;
+      setDriver(state, opener);
+      if (isNew) applyViewport(state);
     }
-    state.opener = opener;
   };
 
   // ------------------------------------------------------------------ mouse
-
-  /**
-   * A pi-tui mouse event for a surface. Coordinates are cells local to the
-   * surface's frame, which is also its "screen": the browser reports them
-   * per surface. The width is the one the component last rendered at, which
-   * containers compare against their recorded child layout.
-   */
-  const mouseEvent = (surface, type, code, x, y, extra = {}) => ({
-    type,
-    button: type === 'wheel' ? 'none' : MOUSE_BUTTONS[code & 3],
-    x,
-    y,
-    screenX: x,
-    screenY: y,
-    width: Math.max(1, surface.frame?.columns ?? 1),
-    height: Math.max(1, surface.frame?.lines.length ?? 1),
-    shift: (code & 4) !== 0,
-    alt: (code & 8) !== 0,
-    ctrl: (code & 16) !== 0,
-    ...extra,
-  });
 
   const clickCount = (state, component, x, y) => {
     const now = Date.now();
@@ -962,24 +761,6 @@ export const createExtensionCustomHost = ({
   };
 
   /**
-   * Applies a component's answer as pi-tui does: `focus` gives it the keys
-   * (an overlay's own component, as Pi keeps overlays as focus owners),
-   * `capture` routes the rest of the gesture to it. Returns whether to
-   * render.
-   */
-  const applyMouseResult = (state, surface, event, result) => {
-    let focusChanged = false;
-    if (result.focus) {
-      const component = surface.overlay ? surface.component : (result.focusTarget ?? result.target?.component ?? surface.component);
-      focusChanged = state.focus?.surface !== surface || state.focus?.component !== component;
-      focusSurface(state, surface, component);
-    }
-    if (result.capture && state.mouse?.surface === surface) state.mouse.capture = result.target;
-    return result.render ?? (focusChanged || event.type === 'press' || event.type === 'click'
-      || event.type === 'drag' || event.type === 'wheel');
-  };
-
-  /**
    * One SGR mouse report for a surface, routed the way pi-tui's
    * alternate-screen TUI routes it: a press goes to the component under the
    * pointer, which keeps the rest of the gesture; a release on the press
@@ -990,65 +771,100 @@ export const createExtensionCustomHost = ({
     const x = Math.max(0, Number(match[2]) - 1);
     const y = Math.max(0, Number(match[3]) - 1);
     const release = match[4] === 'm';
-    const dispatch = (event, target) => {
+    const wheel = (code & 64) !== 0;
+    if (wheel && release) return;
+
+    let render = false;
+    /**
+     * Hands an event to the surface, or to the component that holds the
+     * gesture, and applies the answer as pi-tui does: `focus` gives it the
+     * keys (an overlay's own component, as Pi keeps overlays as focus
+     * owners), `capture` routes the rest of the gesture to it.
+     */
+    const dispatch = (type, target, extra) => {
+      // Coordinates are cells local to the surface's frame, which is also its
+      // "screen": the browser reports them per surface. The width is the one
+      // the component last rendered at, which containers compare against
+      // their recorded child layout.
+      const event = {
+        type,
+        button: wheel ? 'none' : MOUSE_BUTTONS[code & 3],
+        x,
+        y,
+        screenX: x,
+        screenY: y,
+        width: Math.max(1, surface.frame?.shape.columns ?? 1),
+        height: Math.max(1, surface.frame?.lines.length ?? 1),
+        shift: (code & 4) !== 0,
+        alt: (code & 8) !== 0,
+        ctrl: (code & 16) !== 0,
+        ...extra,
+      };
+      let result;
       try {
-        return target
+        result = target
           ? tui.dispatchMouseEvent(target.component, tui.retargetMouseEvent(event, target))
           : tui.dispatchMouseEvent(surface.component, event);
       } catch (error) {
         onError(state.sessionId, 'mouse', error);
-        return undefined;
       }
+      if (!result) return undefined;
+      if (type === 'press' && !target) state.mouse = { surface, target: result.target, x, y, moved: false };
+      const focusBefore = state.focus;
+      if (result.focus) {
+        focusSurface(state, surface, surface.overlay ? undefined : (result.focusTarget ?? result.target?.component));
+      }
+      if (result.capture && state.mouse?.surface === surface) state.mouse.target = result.target ?? state.mouse.target;
+      render ||= result.render ?? (state.focus !== focusBefore || ['press', 'click', 'drag', 'wheel'].includes(type));
+      return result;
     };
-    if (state.mouse && (state.mouse.surface !== surface || !state.surfaces.includes(state.mouse.surface))) state.mouse = null;
-    let render = false;
-    if (code & 64) {
-      if (release) return;
-      const event = mouseEvent(surface, 'wheel', code, x, y, { wheelDelta: code & 1 ? 1 : -1 });
-      const result = dispatch(event);
-      if (result) render = applyMouseResult(state, surface, event, result);
-    } else {
-      const motion = (code & 32) !== 0;
-      const type = release ? 'release' : motion ? (MOUSE_BUTTONS[code & 3] === 'none' ? 'move' : 'drag') : 'press';
-      const event = mouseEvent(surface, type, code, x, y);
-      const gesture = state.mouse;
-      const target = gesture ? (gesture.capture ?? gesture.pressTarget) : undefined;
-      if (gesture && target) {
-        if (x !== gesture.x || y !== gesture.y) {
-          gesture.moved = true;
-          state.lastClick = null;
+
+    if (state.mouse?.surface !== surface) state.mouse = null;
+    const gesture = state.mouse;
+    const isMotion = (code & 32) !== 0;
+    if (wheel) dispatch('wheel', undefined, { wheelDelta: code & 1 ? 1 : -1 });
+    else {
+      const motion = MOUSE_BUTTONS[code & 3] === 'none' ? 'move' : 'drag';
+      const type = release ? 'release' : isMotion ? motion : 'press';
+      const target = gesture?.target;
+      if (target && (x !== gesture.x || y !== gesture.y)) {
+        gesture.moved = true;
+        state.lastClick = null;
+      }
+      dispatch(type, target);
+      if (target && release) {
+        if (!gesture.moved && isOpen(state, surface)) {
+          dispatch('click', target, { clickCount: clickCount(state, target.component, x, y) });
         }
-        const result = dispatch(event, target);
-        if (result) render = applyMouseResult(state, surface, event, result);
-        if (release) {
-          if (!gesture.moved && state.surfaces.includes(surface)) {
-            const click = mouseEvent(surface, 'click', code, x, y, { clickCount: clickCount(state, target.component, x, y) });
-            const clickResult = dispatch(click, target);
-            if (clickResult) render = applyMouseResult(state, surface, click, clickResult) || render;
-          }
-          state.mouse = null;
-        }
-      } else {
-        const result = dispatch(event);
-        if (result) {
-          if (type === 'press') state.mouse = { surface, pressTarget: result.target, capture: undefined, x, y, moved: false };
-          render = applyMouseResult(state, surface, event, result);
-        }
+        state.mouse = null;
       }
     }
     // PiChamber sends no extension shortcuts (Pi's way back into a side
     // panel such as pi-btw's), so a press on a non-capturing overlay that
     // takes keys gives it focus when its component did not take it.
-    if (!release && !(code & 96) && surface.overlay && !surface.capturing && typeof surface.component?.handleInput === 'function'
-      && state.surfaces.includes(surface) && isVisibleAt(state, surface) && !takesKeys(state, surface)) {
+    if (!release && !wheel && !isMotion && typeof surface.component.handleInput === 'function'
+      && isOpen(state, surface) && isVisible(state, surface) && !takesKeys(state, surface)) {
       raiseSurface(state, surface);
       publishMeta(state, surface);
       render = true;
     }
-    if (render && state.surfaces.includes(surface)) scheduleRender(state, surface);
+    if (render) scheduleRender(state, surface);
   };
 
   // ---------------------------------------------------------------- commands
+
+  /** Pi's TUI renders after every key it hands to a component. False when the component threw. */
+  const pressKey = (state, { surface, component }, key) => {
+    try {
+      component.handleInput?.(key);
+      return true;
+    } catch (error) {
+      onError(state.sessionId, 'input', error);
+      return false;
+    } finally {
+      scheduleRender(state, surface);
+    }
+  };
 
   /**
    * Keys and mouse reports from a client. Items are terminal byte sequences,
@@ -1058,25 +874,20 @@ export const createExtensionCustomHost = ({
    * surface and move focus only when the component asks for it.
    */
   const input = ({ sessionId, surfaceId, clientId, viewport, items }) => {
-    const state = sessions.get(sessionId);
-    const surface = findSurface(state, surfaceId);
+    const { state, surface } = find(sessionId, surfaceId);
     if (!surface) return { accepted: false };
     recordClient(state, clientId, viewport, true);
-    if (!Array.isArray(items) || items.length === 0) return { accepted: true };
-    const hasMouse = items.some((item) => typeof item === 'string' && item.startsWith('\x1b[<'));
     // The surface is open but takes no input right now (hidden at the
     // driver's size, or non-capturing without focus and this is not the
     // mouse): drop it, as Pi's TUI would. It is still open, so this is not
     // the "not open" answer that makes a client drop the surface.
-    if (!isVisibleAt(state, surface) || (!takesKeys(state, surface) && !hasMouse)) return { accepted: true, delivered: false };
-    let total = 0;
+    if (!isVisible(state, surface) || (!takesKeys(state, surface) && !items.some(isMouseReport))) {
+      return { accepted: true, delivered: false };
+    }
     let focused = false;
-    for (const item of items.slice(0, MAX_INPUT_ITEMS)) {
-      if (typeof item !== 'string' || item.length === 0) continue;
-      total += item.length;
-      if (total > MAX_INPUT_CHARS) break;
-      if (!state.surfaces.includes(surface)) break;
-      if (item.startsWith('\x1b[<')) {
+    for (const item of items) {
+      if (!isOpen(state, surface)) break;
+      if (isMouseReport(item)) {
         // Pi's TUI never hands a mouse report to handleInput, even one it
         // cannot parse.
         const match = SGR_MOUSE.exec(item);
@@ -1088,32 +899,22 @@ export const createExtensionCustomHost = ({
       // focus go there; any other surface takes focus first.
       if (!focused) {
         focused = true;
-        const focusedSurface = state.focus?.surface;
-        if (focusedSurface !== surface && focusedSurface?.parentId !== surface.id) focusSurface(state, surface);
+        if (!holdsFocus(state, surface)) focusSurface(state, surface);
       }
-      const target = state.focus?.component;
-      const owner = state.focus?.surface;
-      if (!target || !owner || !state.surfaces.includes(owner)) break;
       // Keys typed at this surface stay with it and the overlays it opened.
       // Once a key closed it (Enter on a confirm), the rest of the batch is
       // dropped rather than landing in whatever surface took focus next.
-      if (!isWithin(state, owner, surface)) break;
-      try {
-        target.handleInput?.(item);
-      } catch (error) {
-        onError(sessionId, 'input', error);
-      }
-      // Pi's TUI renders after every key it hands to a component.
-      if (state.surfaces.includes(owner)) scheduleRender(state, owner);
+      if (!holdsFocus(state, surface)) break;
+      pressKey(state, state.focus, item);
     }
     return { accepted: true };
   };
 
   /** A client's viewport. `claim` makes it the driver (open or focus). */
-  const reportViewport = ({ sessionId, clientId, viewport, claim } = {}) => {
+  const reportViewport = ({ sessionId, clientId, viewport, claim }) => {
     const state = sessions.get(sessionId);
-    if (!state || state.surfaces.length === 0) return { accepted: false };
-    recordClient(state, clientId, viewport, claim === true);
+    if (!state?.surfaces.length) return { accepted: false };
+    recordClient(state, clientId, viewport, claim);
     return { accepted: true };
   };
 
@@ -1132,28 +933,14 @@ export const createExtensionCustomHost = ({
    * surface ends at once: `custom()` resolves `undefined`, nested overlays
    * go with it, and the dismissal is `cancelled`.
    */
-  const close = ({ sessionId, surfaceId, clientId, viewport } = {}) => {
-    const state = sessions.get(sessionId);
-    const surface = findSurface(state, surfaceId);
+  const close = ({ sessionId, surfaceId, clientId, viewport }) => {
+    const { state, surface } = find(sessionId, surfaceId);
     if (!surface) return { closed: false };
     recordClient(state, clientId, viewport, true);
-    const focus = state.focus;
-    const useFocus = Boolean(focus?.surface && state.surfaces.includes(focus.surface) && isWithin(state, focus.surface, surface));
-    const target = useFocus ? focus.component : surface.component;
-    const targetSurface = useFocus ? focus.surface : surface;
-    if (typeof target?.handleInput !== 'function') {
+    const target = holdsFocus(state, surface) ? state.focus : { surface, component: surface.component };
+    if (typeof target.component?.handleInput !== 'function' || !pressKey(state, target, '\x1b')) {
       endSurface(state, surface, 'cancelled');
-      return { closed: true };
     }
-    try {
-      target.handleInput('\x1b');
-    } catch (error) {
-      onError(state.sessionId, 'input', error);
-      endSurface(state, surface, 'cancelled');
-      return { closed: true };
-    }
-    // Pi's TUI renders after every key it hands to a component.
-    if (state.surfaces.includes(targetSurface)) scheduleRender(state, targetSurface);
     return { closed: true };
   };
 
@@ -1164,23 +951,14 @@ export const createExtensionCustomHost = ({
    * as tabs, so only they are accepted. The panel's family redraws, since
    * extensions read `isFocused()` while rendering.
    */
-  const focus = ({ sessionId, surfaceId, clientId, viewport } = {}) => {
-    const state = sessions.get(sessionId);
-    const surface = findSurface(state, surfaceId);
-    if (!surface || !surface.overlay || !surface.parentId || !isVisibleAt(state, surface)) return { focused: false };
+  const focus = ({ sessionId, surfaceId, clientId, viewport }) => {
+    const { state, surface } = find(sessionId, surfaceId);
+    if (!surface?.parentId || !isVisible(state, surface)) return { focused: false };
     recordClient(state, clientId, viewport, true);
     raiseSurface(state, surface);
     publishMeta(state, surface);
-    // Bounded, and stops at a missing parent, so a broken chain cannot hang
-    // the daemon.
-    let root = surface;
-    for (let depth = 0; root.parentId && depth <= state.surfaces.length; depth += 1) {
-      const parent = state.surfaces.find((candidate) => candidate.id === root.parentId);
-      if (!parent) break;
-      root = parent;
-    }
     for (const candidate of state.surfaces) {
-      if (candidate === root || isWithin(state, candidate, root)) scheduleRender(state, candidate);
+      if (candidate.id === surface.parentId || candidate.parentId === surface.parentId) scheduleRender(state, candidate);
     }
     return { focused: true };
   };
@@ -1197,96 +975,62 @@ export const createExtensionCustomHost = ({
    * as only it has a row in the browser, and `setHidden(true)` still hides
    * it: that is the extension's choice, not a size rule.
    */
-  const reveal = ({ sessionId, surfaceId, clientId, viewport, revealed } = {}) => {
-    const state = sessions.get(sessionId);
-    const surface = findSurface(state, surfaceId);
+  const reveal = ({ sessionId, surfaceId, clientId, viewport, revealed }) => {
+    const { state, surface } = find(sessionId, surfaceId);
     if (!surface) return { accepted: false };
     recordClient(state, clientId, viewport, true);
     // A press, not a drag: a size waiting to settle applies now, so the rule
     // is judged at the screen the user is looking at, not the one it replaces.
-    if (state.sizeTimer) {
-      clearTimer(state.sizeTimer);
-      state.sizeTimer = undefined;
-      resizeTo(state);
-      // `invalidate()` is extension code and may have ended the surface.
-      if (!state.surfaces.includes(surface)) return { accepted: false };
-    }
-    const next = revealed === true && Boolean(surface.overlay) && !surface.parentId && !fitsScreen(state, surface);
+    if (state.sizeTimer) resizeTo(state);
+    // `invalidate()` is extension code and may have ended the surface.
+    if (!isOpen(state, surface)) return { accepted: false };
+    const next = revealed && surface.overlay && !surface.parentId && !fitsScreen(state, surface);
     if (surface.revealed === next) return { accepted: true };
     surface.revealed = next;
     // Focus follows what is shown, as with `setHidden`.
-    if (next && surface.capturing && isVisibleAt(state, surface)) {
-      raiseSurface(state, surface);
-    }
-    if (!next && state.focus?.surface === surface && !isVisibleAt(state, surface)) {
-      focusSurface(state, topFocusable(state, surface));
-    }
+    const visible = isVisible(state, surface);
+    if (visible && surface.capturing) raiseSurface(state, surface);
+    if (!visible && state.focus?.surface === surface) focusTop(state, surface);
     publishMeta(state, surface);
     scheduleRender(state, surface);
     return { accepted: true };
   };
 
+  /** Current full frames of a session, or of all of them, for a client that attached by replay. */
+  const keyframes = (sessionId) => [...sessions.values()]
+    .filter((state) => !sessionId || state.sessionId === sessionId)
+    .flatMap((state) => state.surfaces
+      .filter((surface) => surface.frame)
+      .map((surface) => ({ sessionId: state.sessionId, payload: fullFrame(surface) })));
+
   /** Publishes full frames again, for a client that missed a patch. */
-  const refresh = ({ sessionId, surfaceId } = {}) => {
-    const state = sessions.get(sessionId);
-    if (!state) return { refreshed: false };
-    let refreshed = false;
-    for (const surface of state.surfaces) {
-      if (surfaceId && surface.id !== surfaceId) continue;
-      if (!surface.frame) continue;
-      publishFrame(state, fullFrame(surface));
-      refreshed = true;
-    }
-    return { refreshed };
+  const refresh = ({ sessionId, surfaceId }) => {
+    const missed = keyframes(sessionId).filter(({ payload }) => !surfaceId || payload.surfaceId === surfaceId);
+    for (const { payload } of missed) sendFrame(sessions.get(sessionId), payload);
+    return { refreshed: missed.length > 0 };
   };
 
   /** Ends every surface of a session (or all sessions) with `reason`. */
   const clear = (sessionId, reason = 'session-closed') => {
-    const targets = sessionId ? [sessions.get(sessionId)].filter(Boolean) : [...sessions.values()];
-    for (const state of targets) {
-      for (const surface of [...state.surfaces].reverse()) {
-        endSurface(state, surface, reason);
-      }
+    for (const state of [...sessions.values()]) {
+      if (sessionId && state.sessionId !== sessionId) continue;
+      for (const surface of [...state.surfaces].reverse()) endSurface(state, surface, reason);
       clearTimers(state);
       sessions.delete(state.sessionId);
     }
   };
 
+  const hasOpenSurfaces = (sessionId) => Boolean(sessions.get(sessionId)?.surfaces.length);
+
   /** Surface stack with full frames, for snapshots and `sessions.open`. */
   const snapshot = (sessionId) => {
+    if (!hasOpenSurfaces(sessionId)) return undefined;
     const state = sessions.get(sessionId);
-    if (!state || state.surfaces.length === 0) return undefined;
     return state.surfaces.map((surface) => ({
       ...projectMeta(state, surface),
       ...(surface.frame ? { frame: fullFrame(surface) } : {}),
     }));
   };
 
-  /** Current full frames, written to a client that attached by replay. */
-  const keyframes = (sessionId) => {
-    const out = [];
-    for (const state of sessions.values()) {
-      if (sessionId && state.sessionId !== sessionId) continue;
-      for (const surface of state.surfaces) {
-        if (surface.frame) out.push({ sessionId: state.sessionId, payload: fullFrame(surface) });
-      }
-    }
-    return out;
-  };
-
-  const hasOpenSurfaces = (sessionId) => (sessions.get(sessionId)?.surfaces.length ?? 0) > 0;
-
-  return {
-    open,
-    input,
-    reportViewport,
-    close,
-    focus,
-    reveal,
-    refresh,
-    clear,
-    snapshot,
-    keyframes,
-    hasOpenSurfaces,
-  };
+  return { open, input, reportViewport, close, focus, reveal, refresh, clear, snapshot, keyframes, hasOpenSurfaces };
 };

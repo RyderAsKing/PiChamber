@@ -139,7 +139,6 @@ describe('dialogs', () => {
         findRuntimeBySessionId: () => undefined,
         getDefaultDirectory: () => '/work',
         getSequence: () => 1,
-        protocolError: (code, message) => Object.assign(new Error(message), { code }),
         pendingInput,
       });
       const { uiContext } = bridge.buildExtensionBindings({ sessionId: 's1', sessionManager: {} });

@@ -161,6 +161,29 @@ export function readProjectSandbox(project) {
   try {
     return { setting: normalizeProjectSandboxSetting(project.sandbox) };
   } catch {
-    return { setting: null, invalid: true }
+    return { setting: null, invalid: true };
   }
+}
+
+/**
+ * What a project runs with, or null when it is not sandboxed: its own choice,
+ * or the host default when it has none or chose `default`. A sandboxed project
+ * reaches the default's hosts on top of its own. An unreadable project
+ * setting, or an unreadable default a project follows, keeps the project
+ * sandboxed and `invalid`, so it is unavailable (fail closed); only an
+ * explicit `off` stays off whatever the default says.
+ */
+export const resolveProjectSandbox = (project, settings) => {
+  const { setting, invalid } = readProjectSandbox(project);
+  const { defaults, invalid: defaultsInvalid } = readSandboxDefaults(settings);
+  const mode = invalid ? 'nono' : setting?.mode ?? 'default';
+  if (mode === 'off' || (mode === 'default' && !defaultsInvalid && defaults.mode === 'off')) return null;
+  return {
+    setting: {
+      allowHosts: [...new Set([...defaults.allowHosts, ...(setting?.allowHosts ?? [])])],
+      allowLocalPorts: setting?.allowLocalPorts ?? [],
+      extraFolders: setting?.extraFolders ?? [],
+    },
+    invalid: Boolean(invalid || defaultsInvalid),
+  };
 };

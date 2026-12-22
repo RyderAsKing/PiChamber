@@ -5,7 +5,7 @@ import { generateWithSmallModel } from './small-model-generation.js';
  *
  * This module owns the whole title decision: what part of the conversation a
  * title is written from, the prompt the model receives, and how its answer is cleaned
- * before it becomes a session name. Callers (`session-daemon.js`, and the
+ * before it becomes a session name. Callers (`session-titles.js`, and the
  * manual route behind it) only resolve a directory and persist the result, so
  * neither grows its own idea of what a title looks like.
  *

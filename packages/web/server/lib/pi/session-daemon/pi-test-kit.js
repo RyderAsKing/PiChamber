@@ -46,12 +46,15 @@ class FakeSession {
       getProvider: (id) => (id === 'test' ? { name: 'Test provider' } : undefined),
       getProviders: () => [],
       getProviderAuthStatus: () => ({ configured: true }),
+      refresh: async () => {},
     };
+    this.extensionRunner = { getExtensionPaths: () => [], getRegisteredCommands: () => [] };
     this.sessionManager = {
       getSessionFile: () => record.path,
       getHeader: () => ({ timestamp: CREATED }),
       getCwd: () => record.cwd,
       getEntries: () => record.entries,
+      getBranch: () => record.entries,
       getEntry: (id) => record.entries.find((candidate) => candidate.id === id),
       getLeafId: () => 'fake-entry',
       getTree: () => [{ entry: { id: 'fake-entry', timestamp: CREATED }, label: 'checkpoint', labelTimestamp: CREATED, children: [] }],

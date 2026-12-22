@@ -686,13 +686,27 @@ describe('switching a project between daemons', () => {
     await inMain.tick(1_000);
     expect(inMain.main.sent('sessions.release')).toHaveLength(releases);
 
+    // Also while the main daemon is still answering what it holds.
+    let answer;
+    const late = await setup({ main: midTurn('busy', 'epoch-main').answers });
+    await late.sandbox();
+    const held = await late.main.answers['sessions.release']({ directories: [late.a] });
+    late.main.answers['sessions.release'] = () => new Promise((resolve) => { answer = () => resolve(held); });
+    const check = late.tick(1_000);
+    await vi.waitFor(() => expect(answer).toBeTypeOf('function'));
+    await late.turnOff();
+    answer();
+    await check;
+    expect((await late.prompt('busy')).body).not.toMatchObject({ error: { reason: 'SESSION_SWITCHING' } });
+    expect(late.main.commands()).toContain('sessions.prompt');
+
     const inBox = await setup({ box: midTurn('s1', 'epoch-box').answers });
     await inBox.sandbox();
     await inBox.open();
     await inBox.turnOff();
     await inBox.sandbox();
-    const { session: held, stream } = (await inBox.open()).body;
-    expect([held, stream]).toEqual([{ ...session('s1', inBox.a), sandboxed: true }, BOX]);
+    const { session: inBoxSession, stream } = (await inBox.open()).body;
+    expect([inBoxSession, stream]).toEqual([{ ...session('s1', inBox.a), sandboxed: true }, BOX]);
   });
 
   it('two overlapping saves end on the last one stored', async () => {

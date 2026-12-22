@@ -33,7 +33,6 @@ describe('the index of sessions that wait for the user', () => {
     const index = createPendingInputIndex({
       now: () => { time += 1; return time; },
       publish: (event, { pending }, sessionId, directory) => log.push([event, sessionId, directory, pending]),
-      onHostedRequestOpened: (sessionId) => log.push(['opened', sessionId]),
       onHostedSessionSettled: (sessionId) => log.push(['settled', sessionId]),
       ...options,
     });
@@ -46,11 +45,11 @@ describe('the index of sessions that wait for the user', () => {
     const { index, ask, taken } = setup();
     ask('chat', 'first', { kind: 'approval' });
     const one = { count: 1, kind: 'approval', since: 1 };
-    expect(taken()).toEqual([['session.input', 'chat', '/repo', one], ['opened', 'chat']]);
+    expect(taken()).toEqual([['session.input', 'chat', '/repo', one]]);
     ask('chat', 'first');
     expect(taken()).toEqual([]);
     ask('chat', 'second');
-    expect(taken()).toEqual([['session.input', 'chat', '/repo', { ...one, count: 2 }], ['opened', 'chat']]);
+    expect(taken()).toEqual([['session.input', 'chat', '/repo', { ...one, count: 2 }]]);
 
     index.close('chat', 'first');
     const [[, , , left]] = taken();
@@ -99,11 +98,22 @@ describe('the index of sessions that wait for the user', () => {
     expect(index.list()).toEqual([]);
   });
 
-  it('survives listeners that fail', () => {
-    const fail = () => { throw new Error('listener failed'); };
-    const { index, ask, taken } = setup({ onHostedRequestOpened: fail, onHostedSessionSettled: fail });
+  it('tells whoever waits for a session\'s next request, unless they stopped waiting', async () => {
+    const { index, ask } = setup();
+    const heard = [];
+    const wait = (name) => {
+      const question = index.nextHostedRequest('chat');
+      void question.asked.then(() => heard.push(name));
+      return question;
+    };
+    wait('waiting');
+    wait('stopped').cancel();
+    ask('other', 'request');
+    await Promise.resolve();
+    expect(heard).toEqual([]);
     ask('chat', 'request');
-    index.close('chat', 'request');
-    expect(taken().map((entry) => entry[3])).toEqual([expect.objectContaining({ count: 1 }), null]);
+    wait('late');
+    await Promise.resolve();
+    expect(heard).toEqual(['waiting', 'late']);
   });
 });

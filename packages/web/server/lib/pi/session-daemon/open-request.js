@@ -1,60 +1,55 @@
 // Open requests: a URL something on the server machine asked PiChamber to
-// show (see the `openUrl.publish` command). The daemon owns attribution
-// because it owns sessions and their busy state; the PiChamber server owns
-// intake and device delivery (lib/open-url).
+// show. The daemon decides which session it belongs to, since it knows which
+// are busy; the server takes the request in and hands it to devices
+// (lib/open-url).
+import { randomUUID } from 'node:crypto';
 
-const OPEN_REQUEST_MAX_URL_LENGTH = 4096;
+import { invalidArgument } from './ipc-protocol.js';
+
+const MAX_URL_LENGTH = 4096;
 
 /** Returns the normalized http(s) URL, or null when the value is not one. */
 export const normalizeOpenRequestUrl = (value) => {
-  if (typeof value !== 'string') return null;
-  const trimmed = value.trim();
-  if (trimmed.length === 0 || trimmed.length > OPEN_REQUEST_MAX_URL_LENGTH) return null;
-  let parsed;
-  try {
-    parsed = new URL(trimmed);
-  } catch {
-    return null;
-  }
-  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
-  const normalized = parsed.toString();
-  return normalized.length > OPEN_REQUEST_MAX_URL_LENGTH ? null : normalized;
+  const text = typeof value === 'string' ? value.trim() : '';
+  if (text.length > MAX_URL_LENGTH || !URL.canParse(text)) return null;
+  const url = new URL(text);
+  return ['http:', 'https:'].includes(url.protocol) && url.href.length <= MAX_URL_LENGTH ? url.href : null;
 };
 
 /**
- * Decide which session an Open request belongs to.
- *
- * 1. `requestedSessionId`: the caller said which session (a bash command
- *    carries Pi's `PI_SESSION_ID`). Exact; used only when that session is
- *    resident in this daemon.
- * 2. Otherwise, when exactly one resident session is busy, the request came
- *    from it: an in-process extension opening a page runs inside a turn,
- *    tool call, or slash command. This is the one deliberate fallback.
- * 3. Otherwise nobody can tell. The request still needs a session to travel
- *    on the event stream, so it rides on the most recently active session
- *    with `attributed: false`.
- *
- * `residents` are `{ sessionId, directory, busy }` rows. Returns
- * `{ sessionId, directory, attributed }` or null when no session exists.
+ * The session a request belongs to, of `residents` (`{ sessionId, directory,
+ * busy }`), or null without any. That is the one it names (a bash command
+ * carries `PI_SESSION_ID`), else the only busy one, where an extension opened
+ * the page. When nobody can tell, the request still needs a session to travel
+ * on: the `recent` one carries it, not `attributed`.
  */
-export const resolveOpenRequestSession = ({ requestedSessionId, residents, recent }) => {
-  const rows = Array.isArray(residents) ? residents.filter((row) => (
-    row && typeof row.sessionId === 'string' && row.sessionId.length > 0
-      && typeof row.directory === 'string' && row.directory.length > 0
-  )) : [];
-
-  if (typeof requestedSessionId === 'string' && requestedSessionId.length > 0) {
-    const match = rows.find((row) => row.sessionId === requestedSessionId);
-    if (match) return { sessionId: match.sessionId, directory: match.directory, attributed: true };
-  }
-
-  const busy = rows.filter((row) => row.busy === true);
-  if (busy.length === 1) {
-    return { sessionId: busy[0].sessionId, directory: busy[0].directory, attributed: true };
-  }
-
-  const carrier = (recent && rows.find((row) => row.sessionId === recent.sessionId))
-    ?? rows[0];
-  if (carrier) return { sessionId: carrier.sessionId, directory: carrier.directory, attributed: false };
-  return null;
+export const resolveOpenRequestSession = ({ requestedSessionId, residents = [], recent }) => {
+  const byId = (id) => residents.find(({ sessionId }) => sessionId === id);
+  const busy = residents.filter((resident) => resident.busy);
+  const owner = byId(requestedSessionId) ?? (busy.length === 1 ? busy[0] : undefined);
+  const target = owner ?? byId(recent?.sessionId) ?? residents[0];
+  return target ? { sessionId: target.sessionId, directory: target.directory, attributed: Boolean(owner) } : null;
 };
+
+/**
+ * Publish a request as `session.openUrl`. It is not saved; a replay may send
+ * it again, and devices ignore an old one. No client shows a draft, so a
+ * draft is never the target.
+ */
+export const createOpenRequests = ({ residency, stream }) => ({
+  publish({ url: requestedUrl, sessionId: requestedSessionId }) {
+    const url = normalizeOpenRequestUrl(requestedUrl);
+    if (!url) throw invalidArgument('An http(s) URL is required.');
+    const target = resolveOpenRequestSession({
+      requestedSessionId,
+      residents: residency.list()
+        .filter(({ session }) => !residency.drafts.has(session.sessionId))
+        .map((runtime) => ({ sessionId: runtime.session.sessionId, directory: runtime.cwd, busy: residency.isWorking(runtime) })),
+      recent: stream.lastPublishedSession,
+    });
+    if (!target) return { published: false };
+    const { sessionId, directory, attributed } = target;
+    stream.publish('session.openUrl', { id: `open-${randomUUID()}`, url, attributed, createdAt: Date.now() }, sessionId, directory);
+    return { published: true, sessionId, attributed };
+  },
+});

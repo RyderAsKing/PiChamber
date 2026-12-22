@@ -239,6 +239,29 @@ describe('the open session after a change', () => {
     expect(pi.runtimes[0].disposed).toBe(0);
   });
 
+  it('reloads again for a change that lands while it reloads', async () => {
+    const { pi, list, create } = await start();
+    await list();
+    const { session } = pi;
+    session.isStreaming = true;
+    await create('first');
+    const [reading, finish] = [deferred(), deferred()];
+    const { reload } = session;
+    session.reload = async () => {
+      await reload();
+      reading.resolve();
+      await finish.promise;
+    };
+    session.isStreaming = false;
+    session.emit('agent_settled');
+    await reading.promise;
+    const second = create('second');
+    await expect.poll(() => readFile(join(pi.agentDir, 'prompts', 'second.md'), 'utf8').catch(() => '')).toContain('Body of second');
+    finish.resolve();
+    await second;
+    await expect.poll(() => session.reloads).toBe(2);
+  });
+
   it('is let go with its folder while its reload still waits', async () => {
     const { pi, daemon, list, create } = await start();
     await list();
