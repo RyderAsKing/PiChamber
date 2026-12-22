@@ -5,7 +5,7 @@ import { dirname, join, resolve } from 'node:path';
 import { readSmallRegularFile, withCrossProcessLock } from '../../server/cross-process-lock.js';
 import { isRecordedProcess, processWideSet, readProcessStart } from '../../server/process-identity.js';
 
-export class SessionLeaseError extends Error {
+class SessionLeaseError extends Error {
   constructor(code, message = 'The Pi session lease is unavailable.') {
     super(message);
     this.code = code;

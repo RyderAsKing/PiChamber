@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 /** The mode extensions see by default: PiChamber hosts `ctx.ui.custom()`. */
-export const DEFAULT_EXTENSION_MODE = 'tui';
+const DEFAULT_EXTENSION_MODE = 'tui';
 
 /**
  * The `ctx.mode` a session's extensions are bound with, from the PiChamber
