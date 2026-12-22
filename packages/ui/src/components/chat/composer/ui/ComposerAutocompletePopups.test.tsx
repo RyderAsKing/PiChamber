@@ -22,7 +22,6 @@ mock.module('@/lib/fsApi', () => ({
 const { ComposerAutocompletePopups } = await import('./ComposerAutocompletePopups');
 const { useDirectoryStore } = await import('@/stores/useDirectoryStore');
 const { invalidateCommandCatalog } = await import('@/stores/useCommandCatalogStore');
-const { useFileSearchStore } = await import('@/stores/useFileSearchStore');
 const { useFilesViewTabsStore } = await import('@/stores/useFilesViewTabsStore');
 const { useSnippetsStore, invalidateSnippetsLoadCache } = await import('@/stores/useSnippetsStore');
 const { useUIStore } = await import('@/stores/useUIStore');
@@ -72,7 +71,6 @@ beforeEach(() => {
   ] })) as never;
   invalidateCommandCatalog();
   invalidateSnippetsLoadCache();
-  useFileSearchStore.getState().invalidateDirectory();
   useDirectoryStore.setState({ currentDirectory: '/repo' });
   useSessionUIStore.setState({ currentSessionId: 's1', newSessionDraft: null } as never);
   useUIStore.setState({ isMobile: false, isSettingsDialogOpen: false });

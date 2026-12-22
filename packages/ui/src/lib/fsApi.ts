@@ -1,15 +1,5 @@
 import { runtimeFetch } from './runtime-fetch';
 import { getRuntimeKey } from './runtime-switch';
-import { getRuntimeUrlResolver } from './runtime-url';
-import { errorMessage } from '@/lib/errorMessage';
-
-export interface FilesystemEntry {
-  name: string;
-  path: string;
-  isDirectory: boolean;
-  isFile: boolean;
-  isSymbolicLink?: boolean;
-}
 
 export interface ProjectFileSearchHit {
   name: string;
@@ -18,182 +8,86 @@ export interface ProjectFileSearchHit {
   extension?: string;
 }
 
-export async function getFilesystemHome(options?: { fresh?: boolean }): Promise<string | null> {
-  return (await getFilesystemHomeState(options)).home;
-}
-
-/**
- * Server-reported home plus the PiChamber data directory in one request.
- *
- * Boot issues several sequential home reads (the directory store plus the
- * project config readers). They share one runtime-scoped result so cold
- * start performs a single `GET /api/fs/home` per runtime:
- *
- * - Concurrent callers share the in-flight promise.
- * - Settled successes memoize by `getRuntimeKey()`; home does not change
- *   during a runtime's lifetime, so no TTL is needed beyond runtime scope.
- * - Failure or a null/empty home never populates the memo, so the next
- *   caller retries against the network instead of caching the outage.
- * - `resetFilesystemHomeCache()` (wired through the central runtime-endpoint
- *   reset) clears both entries on a runtime switch.
- * - `{ fresh: true }` bypasses both entries and always hits the network.
- *   The directory explorer's explicit fresh resolver uses it.
- */
+/** The server's home folder, and where PiChamber keeps its own files there. */
 export interface FilesystemHomeState {
   home: string | null;
   pichamberDataDir: string | null;
 }
 
-let cachedFilesystemHome: { key: string; state: FilesystemHomeState } | null = null;
-let inflightFilesystemHome: { key: string; promise: Promise<FilesystemHomeState> } | null = null;
+const nonEmpty = (value: unknown): string | null => (typeof value === 'string' && value.trim() ? value.trim() : null);
 
-export const resetFilesystemHomeCache = (): void => {
-  cachedFilesystemHome = null;
-  inflightFilesystemHome = null;
+/**
+ * Answers by server. Startup asks for the home several times; those share one
+ * request. A failure, or an answer without a home, is asked for again.
+ */
+const homes = new Map<string, Promise<FilesystemHomeState>>();
+
+/** Forgets the server being left. */
+export const resetFilesystemCaches = (): void => {
+  homes.clear();
+  searches.clear();
 };
 
-const fetchFilesystemHomeState = async (): Promise<FilesystemHomeState> => {
-  let home: string | null = null;
-  let pichamberDataDir: string | null = null;
-  try {
-    const response = await runtimeFetch('/api/fs/home', {
-      method: 'GET',
-      headers: { Accept: 'application/json' },
-      // Avoid conditional requests (304 + empty body).
-      cache: 'no-store',
-    });
-    if (response.ok) {
-      const data = (await response.json().catch(() => null)) as {
-        home?: unknown;
-        pichamberDataDir?: unknown;
-      } | null;
-      if (typeof data?.home === 'string' && data.home.trim().length > 0) {
-        home = data.home.trim();
-      }
-      if (typeof data?.pichamberDataDir === 'string' && data.pichamberDataDir.trim().length > 0) {
-        pichamberDataDir = data.pichamberDataDir.trim();
-      }
-    }
-  } catch {
-    // Return nulls on error
-  }
-  return { home, pichamberDataDir };
+const readHome = async (): Promise<FilesystemHomeState> => {
+  // `no-store`: a conditional request would be answered 304 with an empty body.
+  const response = await runtimeFetch('/api/fs/home', { cache: 'no-store' }).catch(() => null);
+  const answer = response?.ok ? await response.json().catch(() => null) as Record<string, unknown> | null : null;
+  return { home: nonEmpty(answer?.home), pichamberDataDir: nonEmpty(answer?.pichamberDataDir) };
 };
 
-export const getFilesystemHomeState = async (options?: {
-  fresh?: boolean;
-}): Promise<FilesystemHomeState> => {
-  const key = getRuntimeKey();
-  if (!options?.fresh) {
-    const cached = cachedFilesystemHome;
-    if (cached && cached.key === key) return cached.state;
-    const inflight = inflightFilesystemHome;
-    if (inflight && inflight.key === key) return inflight.promise;
-  }
-  const promise = (async (): Promise<FilesystemHomeState> => {
-    const state = await fetchFilesystemHomeState();
-    // Explicit fresh reads observe the server without replacing the shared
-    // snapshot, so an explorer refresh cannot skew boot consumers.
-    if (!options?.fresh && state.home && getRuntimeKey() === key) {
-      cachedFilesystemHome = { key, state };
-    }
-    return state;
-  })();
-  if (!options?.fresh) inflightFilesystemHome = { key, promise };
-  try {
-    return await promise;
-  } finally {
-    if (inflightFilesystemHome?.promise === promise) inflightFilesystemHome = null;
-  }
+export const getFilesystemHomeState = (): Promise<FilesystemHomeState> => {
+  const server = getRuntimeKey();
+  const known = homes.get(server);
+  if (known) return known;
+  const reading = readHome();
+  homes.set(server, reading);
+  void reading.then(({ home }) => { if (!home && homes.get(server) === reading) homes.delete(server); });
+  return reading;
 };
 
-export async function listLocalDirectory(
-  directoryPath: string | null | undefined,
-  options?: { respectGitignore?: boolean }
-): Promise<FilesystemEntry[]> {
-  if (!directoryPath || directoryPath.trim().length === 0) return [];
-  const query: Record<string, string | boolean> = { path: directoryPath };
-  if (options?.respectGitignore) {
-    query.respectGitignore = true;
-  }
-  const url = getRuntimeUrlResolver().api('/api/fs/list', query);
-  const response = await runtimeFetch(url);
-  if (!response.ok) {
-    return [];
-  }
-  const data = (await response.json()) as { entries?: FilesystemEntry[] };
-  return Array.isArray(data.entries) ? data.entries : [];
-}
+/** `fresh` asks the server now, and leaves the shared answer as it is. */
+export const getFilesystemHome = async ({ fresh = false } = {}): Promise<string | null> =>
+  (await (fresh ? readHome() : getFilesystemHomeState())).home;
 
-export async function searchFiles(
-  query: string,
-  options?: {
-    directory?: string | null;
-    limit?: number;
-    includeHidden?: boolean;
-    respectGitignore?: boolean;
-    type?: 'file' | 'directory';
-  }
-): Promise<ProjectFileSearchHit[]> {
-  const directory = options?.directory || '';
-  if (!directory) return [];
-  const params: Record<string, string | number | boolean> = {
-    directory,
-    query,
-  };
-  if (options?.limit) params.limit = options.limit;
-  if (options?.includeHidden) params.includeHidden = true;
-  if (options?.respectGitignore !== undefined) params.respectGitignore = options.respectGitignore;
-  if (options?.type) params.type = options.type;
+const SEARCH_KEPT_MS = 30_000;
+const SEARCHES_KEPT = 40;
+const searches = new Map<string, { at: number; hits: Promise<ProjectFileSearchHit[]> }>();
 
-  const url = getRuntimeUrlResolver().api('/api/fs/find', params);
-  const response = await runtimeFetch(url);
-  if (!response.ok) throw new Error('File search failed');
-  const data = (await response.json()) as { files?: ProjectFileSearchHit[] };
-  return Array.isArray(data.files) ? data.files : [];
-}
+/** The files or folders of a folder that match, remembered for half a minute. */
+export const searchFiles = (text: string, options: {
+  directory: string;
+  limit: number;
+  includeHidden: boolean;
+  respectGitignore: boolean;
+  type: 'file' | 'directory';
+}): Promise<ProjectFileSearchHit[]> => {
+  const query = { ...options, query: text.trim() };
+  const key = JSON.stringify([getRuntimeKey(), query]);
+  const known = searches.get(key);
+  if (known && Date.now() - known.at < SEARCH_KEPT_MS) return known.hits;
 
-export type DirectoryPickResult =
-  | { status: 'picked'; path: string }
-  | { status: 'cancelled' }
-  | { status: 'unavailable'; error: string }
-  | { status: 'failed'; error: string };
+  const hits = runtimeFetch('/api/fs/find', { query }).then(async (response) => {
+    if (!response.ok) throw new Error('File search failed');
+    const { files } = await response.json() as { files?: ProjectFileSearchHit[] };
+    return Array.isArray(files) ? files : [];
+  });
+  searches.delete(key);
+  searches.set(key, { at: Date.now(), hits });
+  if (searches.size > SEARCHES_KEPT) searches.delete(searches.keys().next().value!);
+  hits.catch(() => { if (searches.get(key)?.hits === hits) searches.delete(key); });
+  return hits;
+};
 
-export async function pickLocalDirectory(defaultPath = ''): Promise<DirectoryPickResult> {
-  try {
-    const response = await runtimeFetch('/api/fs/pick-directory', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-      body: JSON.stringify({ path: defaultPath || undefined }),
-    });
-    const data = (await response.json().catch(() => null)) as {
-      path?: unknown;
-      cancelled?: unknown;
-      error?: unknown;
-    } | null;
-    if (data?.cancelled === true) {
-      return { status: 'cancelled' };
-    }
-    if (response.status === 501) {
-      return {
-        status: 'unavailable',
-        error: typeof data?.error === 'string' ? data.error : 'Folder picker is not available.',
-      };
-    }
-    if (!response.ok) {
-      return {
-        status: 'failed',
-        error: typeof data?.error === 'string' ? data.error : 'Failed to select directory.',
-      };
-    }
-    if (typeof data?.path === 'string' && data.path.trim()) {
-      return { status: 'picked', path: data.path.trim() };
-    }
-    return { status: 'failed', error: 'Failed to select directory.' };
-  } catch (error) {
-    return {
-      status: 'failed',
-      error: errorMessage(error, 'Failed to select directory.'),
-    };
-  }
-}
+/** Asks with the folder dialog of the server's own screen. Null when it is cancelled. */
+export const pickLocalDirectory = async (from: string): Promise<string | null> => {
+  const response = await runtimeFetch('/api/fs/pick-directory', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ path: from || undefined }),
+  });
+  const answer = await response.json().catch(() => null) as Record<string, unknown> | null;
+  if (answer?.cancelled === true) return null;
+  const path = response.ok ? nonEmpty(answer?.path) : null;
+  if (path) return path;
+  throw new Error(nonEmpty(answer?.error) ?? 'Failed to select directory.');
+};

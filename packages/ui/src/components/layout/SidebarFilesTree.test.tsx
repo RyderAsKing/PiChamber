@@ -4,7 +4,6 @@ import React from 'react';
 import * as fsApi from '@/lib/fsApi';
 import { FakeFiles } from '@/components/views/files/__tests__/fake-files';
 import { useDirectoryStore } from '@/stores/useDirectoryStore';
-import { useFileSearchStore } from '@/stores/useFileSearchStore';
 import { useFilesViewTabsStore } from '@/stores/useFilesViewTabsStore';
 import { useGitStore } from '@/stores/useGitStore';
 import { useUIStore } from '@/stores/useUIStore';
@@ -33,7 +32,6 @@ beforeEach(() => {
   toasts = [];
   localStorage.clear();
   useFilesViewTabsStore.setState({ byRoot: {} });
-  useFileSearchStore.setState({ cache: {}, cacheKeys: [], inFlight: {} });
   useDirectoryStore.setState({ currentDirectory: '/repo' });
   useGitStore.setState({ directories: new Map() });
   useUIStore.setState({ contextPanelByDirectory: {}, fileTreeReveal: null });

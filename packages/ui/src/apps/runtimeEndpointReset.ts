@@ -3,7 +3,6 @@ import { resetTerminalTransport } from '@/lib/terminalApi';
 import { useConfigStore } from '@/stores/useConfigStore';
 import { useProjectsStore } from '@/stores/useProjectsStore';
 import { useUIStore } from '@/stores/useUIStore';
-import { useFileSearchStore } from '@/stores/useFileSearchStore';
 import { useGitStore } from '@/stores/useGitStore';
 import { useWorktreeStore } from '@/stores/useWorktreeStore';
 import { useWorktreeCreationStore } from '@/stores/useWorktreeCreationStore';
@@ -19,7 +18,7 @@ import { useMarketplaceStore } from '@/plugins/marketplaceStore';
 import { usePluginsStore } from '@/plugins/store';
 import { usePluginSessionStore } from '@/plugins/sessionStore';
 import { resetCommandCatalogForRuntimeSwitch } from '@/stores/useCommandCatalogStore';
-import { resetFilesystemHomeCache } from '@/lib/fsApi';
+import { resetFilesystemCaches } from '@/lib/fsApi';
 import { resetSttStatusCache } from '@/lib/dictation/stt-status';
 import { resetPiRuntimeHealthCache } from '@/lib/pi/transport';
 import { resetGitHttpCachesForRuntimeSwitch } from '@/lib/gitApiHttp';
@@ -49,7 +48,7 @@ export const resetAppForRuntimeEndpointChange = (detail: RuntimeEndpointChangedD
   resetCommandCatalogForRuntimeSwitch();
   // Boot-read memos are runtime-scoped: the previous host's home directory,
   // daemon health, and dictation status must never serve the new runtime.
-  resetFilesystemHomeCache();
+  resetFilesystemCaches();
   resetPiRuntimeHealthCache();
   resetSttStatusCache();
   useSkillsStore.getState().resetForRuntimeSwitch();
@@ -73,7 +72,6 @@ export const resetAppForRuntimeEndpointChange = (detail: RuntimeEndpointChangedD
   // Turn timings belong to the previous instance's sessions, and the reset also
   // restarts the resume window so the switch is treated as a fresh load.
   resetSessionActivityTiming();
-  useFileSearchStore.getState().resetForRuntimeSwitch();
   useGitStore.getState().resetForRuntimeSwitch(detail.runtimeKey);
   useWorktreeStore.getState().resetForRuntimeSwitch(detail.runtimeKey);
   resetGitHttpCachesForRuntimeSwitch();

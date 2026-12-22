@@ -1,25 +1,17 @@
 import React from 'react';
-import { Dialog, DialogContent, DialogDescription, DialogTitle } from '@/components/ui/dialog';
-import { Button } from '@/components/ui/button';
-import { Checkbox } from '@/components/ui/checkbox';
-import { MiddleTruncate } from '@/components/ui/MiddleTruncate';
 import { Icon } from '@/components/icon/Icon';
 import type { IconName } from '@/components/icon/icons';
-import { useProjectsStore } from '@/stores/useProjectsStore';
+import { Button } from '@/components/ui/button';
+import { Checkbox } from '@/components/ui/checkbox';
+import { Dialog, DialogContent, DialogDescription, DialogTitle } from '@/components/ui/dialog';
+import { Kbd, KeyHints, type KeyHint } from '@/components/ui/KeyHints';
+import { MiddleTruncate } from '@/components/ui/MiddleTruncate';
 import { useDeviceInfo } from '@/lib/device';
+import { errorMessage } from '@/lib/errorMessage';
 import { cn } from '@/lib/utils';
-import { childDisplayPath, folderNameProblem, repositoryFolderName } from './addFolderNames';
-import { type KeyHint, Kbd, KeyHints } from '@/components/ui/KeyHints';
-import { PaletteRow } from './AddFolderPaletteParts';
-import { normalizeDirectoryPath, normalizeSeparators, trimTrailingSeparators } from './directoryExplorerPaths';
-import {
-  type BrowseRow,
-  type DirectoryExplorerDialogProps,
-  focusPathInput,
-  isPrimaryModifierPressed,
-  primaryModifierLabel,
-} from './directoryExplorerTypes';
-import { useAddFolderSubmit } from './useAddFolderSubmit';
+import { useProjectsStore } from '@/stores/useProjectsStore';
+import { asFolder, folderKey, nameProblem, repositoryName, withoutEnd, withSlashes } from './addFolderPaths';
+import { addFolder, cloneRepository, createProject } from './addFolderRequests';
 import { useDirectoryBrowser } from './useDirectoryBrowser';
 
 /**
@@ -28,267 +20,181 @@ import { useDirectoryBrowser } from './useDirectoryBrowser';
  * New project ask their question first, then pick the location.
  */
 type Step = 'source' | 'folder' | 'clone-url' | 'clone-location' | 'new-name' | 'new-location';
-type BrowseStep = Extract<Step, 'folder' | 'clone-location' | 'new-location'>;
 
-const PREVIOUS_STEP: Record<Exclude<Step, 'source'>, Step> = {
-  folder: 'source',
-  'clone-url': 'source',
-  'clone-location': 'clone-url',
-  'new-name': 'source',
-  'new-location': 'new-name',
+const STEPS: Record<Step, {
+  back?: Step;
+  /** Kept in the header, so each step says what it is for. */
+  task?: string;
+  picksFolder?: boolean;
+  description: string;
+  label: string;
+  placeholder: string;
+}> = {
+  source: {
+    description: 'Choose where the project comes from, type a folder path, or paste a Git URL.',
+    label: 'Filter sources, type a folder path, or paste a Git URL',
+    placeholder: 'Choose a source, type a path, or paste a Git URL',
+  },
+  folder: {
+    back: 'source', task: 'Open folder', picksFolder: true, label: 'Folder path', placeholder: '~/',
+    description: 'Pick a folder on this server or type its path.',
+  },
+  'clone-url': {
+    back: 'source', task: 'Clone', label: 'Repository URL', placeholder: 'https://github.com/owner/repo.git',
+    description: 'Paste the URL of the repository to clone.',
+  },
+  'clone-location': {
+    back: 'clone-url', task: 'Clone', picksFolder: true, label: 'Location', placeholder: '~/',
+    description: 'Pick the folder the repository is cloned into.',
+  },
+  'new-name': {
+    back: 'source', task: 'New project', label: 'Project name', placeholder: 'Project name',
+    description: 'Name the new project.',
+  },
+  'new-location': {
+    back: 'new-name', task: 'New project', picksFolder: true, label: 'Location', placeholder: '~/',
+    description: 'Pick the folder the new project goes in.',
+  },
 };
-
-const isBrowseStep = (step: Step): step is BrowseStep =>
-  step === 'folder' || step === 'clone-location' || step === 'new-location';
 
 const SOURCES: ReadonlyArray<{ step: Step; icon: IconName; title: string; description: string }> = [
-  {
-    step: 'folder',
-    icon: 'folder-6',
-    title: 'Folder on this server',
-    description: 'Pick a folder that’s already here.',
-  },
-  {
-    step: 'clone-url',
-    icon: 'download-cloud',
-    title: 'Clone a repository',
-    description: 'Copy a Git repository from a URL.',
-  },
-  {
-    step: 'new-name',
-    icon: 'folder-add',
-    title: 'New project',
-    description: 'Start an empty folder, with Git if you want it.',
-  },
+  { step: 'folder', icon: 'folder-6', title: 'Folder on this server', description: 'Pick a folder that’s already here.' },
+  { step: 'clone-url', icon: 'download-cloud', title: 'Clone a repository', description: 'Copy a Git repository from a URL.' },
+  { step: 'new-name', icon: 'folder-add', title: 'New project', description: 'Start an empty folder, with Git if you want it.' },
 ];
 
-/** The task a step belongs to, kept in the header so each step says what it is for. */
-const STEP_TASK: Record<Exclude<Step, 'source'>, string> = {
-  folder: 'Open folder',
-  'clone-url': 'Clone',
-  'clone-location': 'Clone',
-  'new-name': 'New project',
-  'new-location': 'New project',
-};
-
-const STEP_DESCRIPTION: Record<Step, string> = {
-  source: 'Choose where the project comes from, type a folder path, or paste a Git URL.',
-  folder: 'Pick a folder on this server or type its path.',
-  'clone-url': 'Paste the URL of the repository to clone.',
-  'clone-location': 'Pick the folder the repository is cloned into.',
-  'new-name': 'Name the new project.',
-  'new-location': 'Pick the folder the new project goes in.',
-};
-
-const INPUT_LABEL: Record<Step, string> = {
-  source: 'Filter sources, type a folder path, or paste a Git URL',
-  folder: 'Folder path',
-  'clone-url': 'Repository URL',
-  'clone-location': 'Location',
-  'new-name': 'Project name',
-  'new-location': 'Location',
-};
-
-const INPUT_PLACEHOLDER: Record<Step, string> = {
-  source: 'Choose a source, type a path, or paste a Git URL',
-  folder: '~/',
-  'clone-url': 'https://github.com/owner/repo.git',
-  'clone-location': '~/',
-  'new-name': 'Project name',
-  'new-location': '~/',
-};
-
 /** Typing one of these into the first step skips straight to that source. */
-const looksLikePath = (value: string) => /^(~|\/|[a-zA-Z]:[\\/])/.test(value);
-const looksLikeGitUrl = (value: string) =>
-  /^(https?:\/\/|ssh:\/\/|git:\/\/|git@)/i.test(value) || /^[\w.-]+@[\w.-]+:/.test(value);
+const PATH = /^(~|\/|[a-zA-Z]:[\\/])/;
+const GIT_URL = /^((https?|ssh|git):\/\/|[\w.-]+@[\w.-]+:|git@)/i;
+
+/** The key that, with Enter, finishes the dialog. */
+const isApple = /Mac|iPhone|iPad/.test(navigator.platform);
+const FINISH_KEYS = [isApple ? '⌘' : 'Ctrl', '↵'];
+const isFinishKey = (event: React.KeyboardEvent) =>
+  (isApple ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey);
+
+/** A tap on these leaves focus, and a phone's keyboard, where it is. */
+const keepFocus = (event: React.MouseEvent) => event.preventDefault();
 
 type Item = {
   key: string;
-  kind: 'source' | 'toggle' | 'parent' | 'directory';
+  kind: 'source' | 'toggle' | 'parent' | 'folder';
   select: () => void;
   content: React.ReactNode;
-  ariaLabel?: string;
-  ariaChecked?: boolean;
+  label?: string;
+  checked?: boolean;
 };
+type Message = { text: React.ReactNode; isProblem?: boolean; path?: string; actions?: React.ReactNode };
 
-const folderNameOf = (path: string) => trimTrailingSeparators(normalizeSeparators(path)).split('/').pop() ?? '';
+const mono = (text: string) => <span className="font-mono text-foreground">{text}</span>;
 
-export const DirectoryExplorerDialog: React.FC<DirectoryExplorerDialogProps> = ({ open, onOpenChange }) => {
-  const projects = useProjectsStore((s) => s.projects);
+const AddFolder: React.FC<{ inputRef: React.RefObject<HTMLInputElement | null>; onClose: () => void }> = ({ inputRef, onClose }) => {
+  const projects = useProjectsStore((state) => state.projects);
   const { isMobile, isTablet } = useDeviceInfo();
-  const isTouchLayout = isMobile || isTablet;
+  const browser = useDirectoryBrowser(new Set(projects.map((project) => folderKey(project.path))));
 
   const [step, setStep] = React.useState<Step>('source');
-  const [sourceFilter, setSourceFilter] = React.useState('');
-  const [remoteUrl, setRemoteUrl] = React.useState('');
-  const [projectName, setProjectName] = React.useState('');
-  const [initGit, setInitGit] = React.useState(true);
-  const [highlightKey, setHighlightKey] = React.useState<string | null>(null);
-  const inputRef = React.useRef<HTMLInputElement>(null);
-  const rowRefs = React.useRef(new Map<string, HTMLDivElement>());
+  const [filter, setFilter] = React.useState('');
+  const [url, setUrl] = React.useState('');
+  const [name, setName] = React.useState('');
+  const [withGit, setWithGit] = React.useState(true);
+  const [highlighted, highlight] = React.useState<string | null>(null);
+  const [isPending, setPending] = React.useState(false);
+  const [failure, setFailure] = React.useState<string | null>(null);
+  const activeRow = React.useRef<HTMLDivElement>(null);
   const listId = React.useId();
 
-  const addedProjectPaths = React.useMemo(
-    () =>
-      new Set(
-        projects
-          .map((project) => normalizeDirectoryPath(project.path))
-          .filter((path): path is string => Boolean(path)),
-      ),
-    [projects],
-  );
-
-  const handleClose = React.useCallback(() => onOpenChange(false), [onOpenChange]);
-
-  const browser = useDirectoryBrowser({ open, addedProjectPaths });
-  const { pending, error, clearError, addFolder, cloneRepository, createProject } = useAddFolderSubmit({
-    open,
-    onClose: handleClose,
-  });
-
-  React.useEffect(() => {
-    if (!open) return;
-    setStep('source');
-    setSourceFilter('');
-    setRemoteUrl('');
-    setProjectName('');
-    setInitGit(true);
-    setHighlightKey(null);
-  }, [open]);
+  const { back, task, picksFolder = false, description, label, placeholder } = STEPS[step];
+  const repository = repositoryName(url);
+  const newName = name.trim();
+  const newNameProblem = nameProblem(newName);
 
   // An error answers the input that caused it; editing anything retires it.
-  React.useEffect(() => {
-    clearError();
-  }, [browser.query, clearError, projectName, remoteUrl, step]);
+  React.useEffect(() => setFailure(null), [browser.query, name, step, url]);
 
-  // The field stays put across steps; each step hands it focus again. On a
-  // touch screen only the steps that need typing raise the keyboard.
+  // Each step hands the field focus again. On a touch screen only the steps
+  // that need typing raise the keyboard.
+  const opensKeyboard = !(isMobile || isTablet) || step === 'clone-url' || step === 'new-name';
   React.useLayoutEffect(() => {
-    if (!open) return;
-    if (isTouchLayout && step !== 'clone-url' && step !== 'new-name') return;
-    focusPathInput(inputRef.current);
-  }, [isTouchLayout, open, step]);
+    const input = inputRef.current;
+    if (!input || !opensKeyboard) return;
+    input.focus({ preventScroll: true });
+    input.setSelectionRange(input.value.length, input.value.length);
+    input.scrollLeft = input.scrollWidth;
+  }, [inputRef, opensKeyboard, step]);
 
-  const goTo = React.useCallback((next: Step) => {
+  const goTo = (next: Step) => {
     setStep(next);
-    setHighlightKey(null);
-  }, []);
+    highlight(null);
+  };
+  const goBack = () => { if (back && !isPending) goTo(back); };
 
-  const goBack = React.useCallback(() => {
-    if (pending || step === 'source') return;
-    goTo(PREVIOUS_STEP[step]);
-  }, [goTo, pending, step]);
+  const finish = async (work: () => Promise<void>) => {
+    setPending(true);
+    setFailure(null);
+    try {
+      await work();
+      onClose();
+    } catch (error) {
+      setFailure(errorMessage(error, 'Something went wrong. Try again.'));
+    } finally {
+      setPending(false);
+    }
+  };
 
-  const { navigate } = browser;
-  const openRow = React.useCallback(
-    (row: BrowseRow) => {
-      // Going up lands on the folder just left, so Enter goes back into it.
-      const landOn = row.type === 'parent' ? `dir:${folderNameOf(row.path)}` : null;
-      void navigate(row.target).then((committed) => {
-        if (committed) setHighlightKey(landOn);
-      });
-    },
-    [navigate],
-  );
+  // What the step's button does, whether it can, and what that comes to.
+  let action: { verb: string; pendingVerb?: string; can: boolean; run: () => void } | undefined;
+  let outcome: Message | undefined;
+  const isReady = browser.isSettled && !browser.isPicking;
+  const isUnreadable = browser.error !== null && browser.error !== 'not-found';
 
-  // What the step would do, and whether it can.
-  const existingNames = React.useMemo(() => new Set(browser.entries.map((entry) => entry.name)), [browser.entries]);
-  const location = browser.browseDirectoryDisplayPath;
-  const locationProblem: string | null = browser.browseErrorReason === 'not-found'
-    ? 'This folder doesn’t exist. Pick a location that does.'
-    : browser.browseErrorReason
-      ? 'PiChamber can’t read this location.'
-      : null;
-  const browsing = !browser.isSettled || browser.isPickingLocation;
-
-  const cloneName = repositoryFolderName(remoteUrl);
-  const newName = projectName.trim();
-  const newNameProblem = folderNameProblem(newName);
-
-  let canSubmit = false;
-  let submitVerb = '';
-  let pendingLabel = '';
-  /** Location steps: what finishing does, or why it can't. */
-  let summary: { tone: 'outcome' | 'problem'; text: string; path?: string } | null = null;
+  /** For the two steps that put a new folder in the one being looked at. */
+  const putHere = (folderName: string, says: string): Message => {
+    const path = `${asFolder(browser.folder)}${folderName}`;
+    if (browser.error === 'not-found') return { isProblem: true, text: 'This folder doesn’t exist. Pick a location that does.' };
+    if (browser.error) return { isProblem: true, text: 'PiChamber can’t read this location.' };
+    if (step === 'new-location' && newNameProblem) return { isProblem: true, text: newNameProblem, path };
+    return browser.names.includes(folderName) ? { isProblem: true, text: 'Already exists:', path } : { text: says, path };
+  };
 
   if (step === 'folder') {
-    pendingLabel = 'Adding…';
     // Named like the other location steps, so the highlighted folder in the
     // list never reads as the one being added.
-    const target = trimTrailingSeparators(browser.query.trim()) || browser.query.trim();
-    if (browser.isAlreadyAdded) {
-      submitVerb = 'Added';
-      if (target) summary = { tone: 'outcome', text: 'Already added:', path: target };
-    } else {
-      submitVerb = browser.shouldCreateTarget ? 'Create and add' : 'Add';
-      const unreadable = browser.browseErrorReason && browser.browseErrorReason !== 'not-found';
-      canSubmit = Boolean(browser.targetPath) && !unreadable && !browsing;
-      if (target && !unreadable) {
-        summary = { tone: 'outcome', text: browser.shouldCreateTarget ? 'Creates and adds' : 'Adds', path: target };
-      }
-    }
+    const path = withoutEnd(browser.query.trim());
+    const says = browser.isAdded ? 'Already added:' : browser.isNew ? 'Creates and adds' : 'Adds';
+    if (path && (browser.isAdded || !isUnreadable)) outcome = { text: says, path };
+    action = {
+      verb: browser.isAdded ? 'Added' : browser.isNew ? 'Create and add' : 'Add',
+      pendingVerb: 'Adding…',
+      can: Boolean(browser.target) && !browser.isAdded && !isUnreadable && isReady,
+      run: () => void finish(() => addFolder(browser.target, browser.isNew ? browser.createIn : undefined)),
+    };
   } else if (step === 'clone-location') {
-    submitVerb = 'Clone';
-    pendingLabel = 'Cloning…';
-    const target = childDisplayPath(location, cloneName);
-    if (locationProblem) {
-      summary = { tone: 'problem', text: locationProblem };
-    } else if (existingNames.has(cloneName)) {
-      summary = { tone: 'problem', text: 'Already exists:', path: target };
-    } else {
-      summary = { tone: 'outcome', text: 'Clones into', path: target };
-      canSubmit = Boolean(cloneName) && !browsing;
-    }
+    outcome = putHere(repository, 'Clones into');
+    action = {
+      verb: 'Clone', pendingVerb: 'Cloning…', can: !outcome.isProblem && isReady,
+      run: () => void finish(() => cloneRepository(url, browser.location)),
+    };
   } else if (step === 'new-location') {
-    submitVerb = 'Create';
-    pendingLabel = 'Creating…';
-    const target = childDisplayPath(location, newName);
-    if (locationProblem) {
-      summary = { tone: 'problem', text: locationProblem };
-    } else if (newNameProblem) {
-      summary = { tone: 'problem', text: newNameProblem, path: target };
-    } else if (existingNames.has(newName)) {
-      summary = { tone: 'problem', text: 'Already exists:', path: target };
-    } else {
-      summary = { tone: 'outcome', text: 'Creates', path: target };
-      canSubmit = !browsing;
-    }
+    outcome = putHere(newName, 'Creates');
+    action = {
+      verb: 'Create', pendingVerb: 'Creating…', can: !outcome.isProblem && isReady,
+      run: () => void finish(() => createProject(browser.location, newName, withGit)),
+    };
+  } else if (step === 'clone-url') {
+    action = { verb: 'Continue', can: Boolean(repository), run: () => goTo('clone-location') };
+  } else if (step === 'new-name') {
+    action = { verb: 'Continue', can: !newNameProblem, run: () => goTo('new-location') };
   }
-  canSubmit = canSubmit && pending === null;
+  const canAct = Boolean(action?.can) && !isPending;
+  const act = () => { if (canAct) action?.run(); };
 
-  const submit = () => {
-    if (!canSubmit) return;
-    if (step === 'folder') {
-      void addFolder(browser.targetPath, {
-        create: browser.shouldCreateTarget,
-        location: browser.browseDirectoryAbsolutePath,
-      });
-    } else if (step === 'clone-location') {
-      void cloneRepository(remoteUrl, browser.browseDirectoryAbsolutePath);
-    } else if (step === 'new-location') {
-      void createProject(browser.browseDirectoryAbsolutePath, newName, initGit);
-    }
-  };
-
-  const canContinue = step === 'clone-url'
-    ? Boolean(cloneName)
-    : step === 'new-name'
-      ? Boolean(newName) && !newNameProblem
-      : false;
-  const continueToLocation = () => {
-    if (!canContinue) return;
-    goTo(step === 'clone-url' ? 'clone-location' : 'new-location');
-  };
-
-  // The list: sources, or the folders under the path field.
   const items: Item[] = [];
   if (step === 'source') {
-    const filter = sourceFilter.trim().toLowerCase();
     for (const source of SOURCES) {
-      if (filter && !`${source.title} ${source.description}`.toLowerCase().includes(filter)) continue;
+      if (!`${source.title} ${source.description}`.toLowerCase().includes(filter.trim().toLowerCase())) continue;
       items.push({
-        key: `source:${source.step}`,
+        key: source.step,
         kind: 'source',
         select: () => goTo(source.step),
         content: (
@@ -302,475 +208,341 @@ export const DirectoryExplorerDialog: React.FC<DirectoryExplorerDialogProps> = (
         ),
       });
     }
-  } else if (isBrowseStep(step)) {
-    if (step === 'new-location') {
-      items.push({
-        key: 'toggle:git',
-        kind: 'toggle',
-        select: () => setInitGit((value) => !value),
-        ariaChecked: initGit,
-        ariaLabel: 'Initialize a Git repository',
-        content: (
-          <>
-            <span className="pointer-events-none flex size-4 shrink-0 items-center justify-center">
-              <Checkbox checked={initGit} onChange={setInitGit} />
+  }
+  if (step === 'new-location') {
+    items.push({
+      key: 'git',
+      kind: 'toggle',
+      select: () => setWithGit(!withGit),
+      checked: withGit,
+      label: 'Initialize a Git repository',
+      content: (
+        <>
+          <span className="pointer-events-none flex size-4 shrink-0 items-center justify-center">
+            <Checkbox checked={withGit} onChange={setWithGit} />
+          </span>
+          <span className="flex-1 truncate">{'Initialize a Git repository'}</span>
+        </>
+      ),
+    });
+  }
+  for (const row of picksFolder ? browser.rows : []) {
+    items.push({
+      key: row.isParent ? 'up' : `folder:${row.name}`,
+      kind: row.isParent ? 'parent' : 'folder',
+      // Going up lands on the folder just left, so Enter goes back into it.
+      select: () => void browser.moveTo(row.target)
+        .then((isThere) => { if (isThere) highlight(row.isParent ? `folder:${row.name}` : null); }),
+      label: row.isParent ? `Up to ${row.target}` : `${row.name}${row.isAdded ? ', already added' : ''}`,
+      content: (
+        <>
+          <Icon name={row.isParent ? 'arrow-up-s' : 'folder-6'} className="size-4 shrink-0 text-muted-foreground" />
+          {row.isParent ? (
+            <span className="flex min-w-0 flex-1 items-baseline gap-2">
+              <span className="shrink-0">{'Up to'}</span>
+              <MiddleTruncate value={row.target} className="min-w-0 font-mono typography-meta text-muted-foreground" />
             </span>
-            <span className="flex-1 truncate">{'Initialize a Git repository'}</span>
-          </>
-        ),
-      });
-    }
-    for (const row of browser.rows) {
-      const isParent = row.type === 'parent';
-      items.push({
-        key: isParent ? 'browse:up' : `dir:${row.name}`,
-        kind: isParent ? 'parent' : 'directory',
-        select: () => openRow(row),
-        ariaLabel: isParent
-          ? `Up to ${row.target}`
-          : `${row.name}${row.alreadyAdded ? ', already added' : ''}`,
-        content: (
-          <>
-            <Icon
-              name={isParent ? 'arrow-up-s' : 'folder-6'}
-              className="size-4 shrink-0 text-muted-foreground"
-            />
-            {isParent ? (
-              <span className="flex min-w-0 flex-1 items-baseline gap-2">
-                <span className="shrink-0">{'Up to'}</span>
-                <MiddleTruncate value={row.target} className="min-w-0 font-mono typography-meta text-muted-foreground" />
-              </span>
-            ) : (
-              <span className="min-w-0 flex-1 truncate">{row.name}</span>
-            )}
-            {!isParent && row.alreadyAdded ? (
-              <span className="shrink-0 typography-micro text-muted-foreground">{'Added'}</span>
-            ) : null}
-          </>
-        ),
-      });
-    }
+          ) : <span className="min-w-0 flex-1 truncate">{row.name}</span>}
+          {row.isAdded ? <span className="shrink-0 typography-micro text-muted-foreground">{'Added'}</span> : null}
+        </>
+      ),
+    });
   }
 
-  const defaultIndex = isBrowseStep(step)
-    ? items.findIndex((item) => item.kind === 'directory')
-    : items.length > 0 ? 0 : -1;
-  const explicitIndex = highlightKey ? items.findIndex((item) => item.key === highlightKey) : -1;
-  const activeIndex = explicitIndex >= 0 ? explicitIndex : defaultIndex;
-  const activeItem = activeIndex >= 0 ? items[activeIndex] : undefined;
-  const activeKey = activeItem?.key;
-  const optionId = (index: number) => `${listId}-option-${index}`;
+  const chosen = items.findIndex((item) => item.key === highlighted);
+  const activeIndex = chosen >= 0 ? chosen : items.findIndex((item) => !picksFolder || item.kind === 'folder');
+  const active: Item | undefined = items[activeIndex];
+  React.useLayoutEffect(() => { activeRow.current?.scrollIntoView({ block: 'nearest' }); }, [active?.key]);
 
-  React.useLayoutEffect(() => {
-    if (!activeKey) return;
-    rowRefs.current.get(activeKey)?.scrollIntoView({ block: 'nearest' });
-  }, [activeKey]);
+  // What the list area says without rows, or after the last folder.
+  let notice: Message | undefined;
+  const hasFolders = items.some((item) => item.kind === 'folder');
+  if (step === 'source') {
+    if (items.length === 0) notice = { text: 'Nothing matches. Type a folder path, or paste a Git URL.' };
+  } else if (step === 'clone-url') {
+    notice = !url.trim()
+      ? { text: 'Paste the repository’s HTTPS or SSH URL, then press Enter to choose where it goes.' }
+      : !repository
+        ? { isProblem: true, text: 'This URL doesn’t name a repository.' }
+        : { text: <>{'Clones as '}{mono(repository)}{'. Press Enter to choose where it goes.'}</> };
+  } else if (step === 'new-name') {
+    notice = !newName
+      ? { text: 'Name the project, then press Enter to choose where it goes.' }
+      : newNameProblem
+        ? { isProblem: true, text: newNameProblem }
+        : { text: <>{'Press Enter to choose where '}{mono(newName)}{' goes.'}</> };
+  } else if (browser.error === 'not-found') {
+    // The other steps say so above the list.
+    if (step === 'folder') notice = { text: 'This folder doesn’t exist yet. Adding it creates it.' };
+  } else if (browser.error) {
+    const needsAccess = browser.error === 'os-permission';
+    notice = {
+      isProblem: true,
+      text: needsAccess ? 'PiChamber needs access to this folder.' : 'Couldn’t read this folder.',
+      actions: (
+        <>
+          {needsAccess && browser.canGrantAccess ? (
+            <Button size="xs" onClick={() => void browser.browse()} disabled={browser.isPicking}>{'Grant access'}</Button>
+          ) : null}
+          <Button variant="outline" size="xs" onClick={() => void browser.retry()}>{'Try again'}</Button>
+        </>
+      ),
+    };
+  } else if (!hasFolders && browser.isSettled) {
+    notice = {
+      text: !browser.typedName
+        ? 'No folders in here.'
+        : step === 'folder'
+          ? <>{'No folder named '}{mono(browser.typedName)}{' here. Adding it creates it.'}</>
+          : 'No folders match.',
+    };
+  } else if (!hasFolders && browser.isSlow) {
+    notice = { text: 'Loading folders…' };
+  }
 
-  const moveHighlight = (delta: number) => {
-    if (items.length === 0) return;
-    const from = activeIndex >= 0 ? activeIndex : delta > 0 ? -1 : items.length;
-    const next = Math.min(items.length - 1, Math.max(0, from + delta));
-    setHighlightKey(items[next]?.key ?? null);
+  const value = { source: filter, 'clone-url': url, 'new-name': name }[step as string] ?? browser.query;
+  const change = (next: string) => {
+    highlight(null);
+    if (step === 'clone-url') return setUrl(next);
+    if (step === 'new-name') return setName(next);
+    if (picksFolder) return browser.type(withSlashes(next).replace(/\/{2,}/g, '/'));
+    const typed = next.trimStart();
+    const isUrl = GIT_URL.test(typed);
+    if (!isUrl && !PATH.test(typed)) return setFilter(next);
+    setFilter('');
+    if (isUrl) setUrl(typed);
+    else browser.type(typed === '~' ? '~/' : withSlashes(typed));
+    goTo(isUrl ? 'clone-url' : 'folder');
   };
 
-  const inputValue = step === 'source'
-    ? sourceFilter
-    : step === 'clone-url'
-      ? remoteUrl
-      : step === 'new-name'
-        ? projectName
-        : browser.query;
-
-  const handleChange = (value: string) => {
-    setHighlightKey(null);
-    if (step === 'source') {
-      const typed = value.trimStart();
-      if (looksLikeGitUrl(typed)) {
-        setSourceFilter('');
-        setRemoteUrl(typed);
-        goTo('clone-url');
-        return;
-      }
-      if (looksLikePath(typed)) {
-        setSourceFilter('');
-        browser.setQuery(typed === '~' ? '~/' : normalizeSeparators(typed));
-        goTo('folder');
-        return;
-      }
-      setSourceFilter(value);
-      return;
-    }
-    if (step === 'clone-url') {
-      setRemoteUrl(value);
-      return;
-    }
-    if (step === 'new-name') {
-      setProjectName(value);
-      return;
-    }
-    browser.setQuery(normalizeSeparators(value).replace(/\/{2,}/g, '/'));
-  };
-
-  const handleKeyDown = (event: React.KeyboardEvent<HTMLInputElement>) => {
+  const handleKeyDown = (event: React.KeyboardEvent) => {
     if (event.nativeEvent.isComposing) return;
-    if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
-      if (items.length === 0) return;
-      event.preventDefault();
-      moveHighlight(event.key === 'ArrowDown' ? 1 : -1);
-      return;
-    }
-    if (event.key === 'Enter') {
-      event.preventDefault();
-      if (pending) return;
-      if (isBrowseStep(step) && isPrimaryModifierPressed(event)) {
-        submit();
-        return;
-      }
-      if (step === 'clone-url' || step === 'new-name') {
-        continueToLocation();
-        return;
-      }
-      if (activeItem) activeItem.select();
-      else if (isBrowseStep(step)) submit();
-      return;
-    }
-    if (event.key === 'Tab' && !event.shiftKey && activeItem?.kind === 'directory') {
-      // Tab completes the path to the highlighted folder.
-      event.preventDefault();
-      activeItem.select();
-      return;
-    }
-    if (event.key === 'Backspace' && inputValue === '' && step !== 'source') {
-      event.preventDefault();
+    const move = { ArrowDown: 1, ArrowUp: -1 }[event.key];
+    if (move && items.length > 0) {
+      highlight(items[Math.min(items.length - 1, Math.max(0, activeIndex + move))].key);
+    } else if (event.key === 'Enter') {
+      if (active && !isPending && !(picksFolder && isFinishKey(event))) active.select();
+      else act();
+    } else if (event.key === 'Tab' && !event.shiftKey && active?.kind === 'folder') {
+      active.select();
+    } else if (event.key === 'Backspace' && value === '' && back) {
       goBack();
+    } else {
+      return;
     }
+    event.preventDefault();
   };
 
-  // Key hints say what the keys do right now.
-  const mod = primaryModifierLabel();
+  // Key hints say what the keys do right now. A finishing button carries its
+  // own shortcut, so beside it they only explain the list.
   const hints: KeyHint[] = [];
   if (items.length > 1) hints.push({ keys: ['↑', '↓'], label: 'Navigate' });
-  if (step === 'source') {
-    if (activeItem) hints.push({ keys: ['↵'], label: 'Select' });
-  } else if (step === 'clone-url' || step === 'new-name') {
-    hints.push({ keys: ['↵'], label: 'Continue' });
-  } else if (activeItem) {
-    // The finishing button carries its own shortcut, so the footer only
-    // explains the list keys.
-    hints.push({ keys: ['↵'], label: activeItem.kind === 'toggle' ? 'Toggle' : 'Open' });
-  } else {
-    hints.push({ keys: ['↵'], label: submitVerb });
-  }
-  if (step !== 'source' && inputValue === '') hints.push({ keys: ['⌫'], label: 'Back' });
-  hints.push({ keys: ['Esc'], label: 'Close', onSelect: () => onOpenChange(false) });
-
-  const submitKeys = isBrowseStep(step) && activeItem ? [mod, '↵'] : ['↵'];
-
-  let actionButton: React.ReactNode = null;
-  if (isBrowseStep(step)) {
-    // The step that finishes the flow gets the primary button.
-    actionButton = (
-      <Button
-        variant="solid"
-        size="sm"
-        className="shrink-0 gap-1.5"
-        disabled={!canSubmit}
-        onMouseDown={(event) => event.preventDefault()}
-        onClick={submit}
-      >
-        {pending ? pendingLabel : submitVerb}
-        {!isMobile && !pending && canSubmit ? (
-          <span className="flex items-center gap-0.5">
-            {submitKeys.map((key) => (
-              <Kbd key={key} className="border-current/30 bg-transparent text-current">{key}</Kbd>
-            ))}
-          </span>
-        ) : null}
-      </Button>
-    );
-  } else if (step === 'clone-url' || step === 'new-name') {
-    // The only way forward from this step, so it is primary as well.
-    actionButton = (
-      <Button
-        variant="solid"
-        size="sm"
-        className="shrink-0 gap-1.5"
-        disabled={!canContinue}
-        onMouseDown={(event) => event.preventDefault()}
-        onClick={continueToLocation}
-      >
-        {'Continue'}
-        {!isMobile && canContinue ? <Kbd className="border-current/30 bg-transparent text-current">{'↵'}</Kbd> : null}
-      </Button>
-    );
-  }
-
-  // What the list area says when it has no rows, or after the last folder.
-  let notice: { tone: 'quiet' | 'problem'; text: React.ReactNode; actions?: React.ReactNode } | null = null;
-  const directoryCount = items.filter((item) => item.kind === 'directory').length;
-  if (step === 'source' && items.length === 0) {
-    notice = { tone: 'quiet', text: 'Nothing matches. Type a folder path, or paste a Git URL.' };
-  } else if (step === 'clone-url') {
-    if (!remoteUrl.trim()) {
-      notice = { tone: 'quiet', text: 'Paste the repository’s HTTPS or SSH URL, then press Enter to choose where it goes.' };
-    } else if (!cloneName) {
-      notice = { tone: 'problem', text: 'This URL doesn’t name a repository.' };
-    } else {
-      notice = { tone: 'quiet', text: <>{'Clones as '}<span className="font-mono text-foreground">{cloneName}</span>{'. Press Enter to choose where it goes.'}</> };
-    }
-  } else if (step === 'new-name') {
-    if (!newName) {
-      notice = { tone: 'quiet', text: 'Name the project, then press Enter to choose where it goes.' };
-    } else if (newNameProblem) {
-      notice = { tone: 'problem', text: newNameProblem };
-    } else {
-      notice = { tone: 'quiet', text: <>{'Press Enter to choose where '}<span className="font-mono text-foreground">{newName}</span>{' goes.'}</> };
-    }
-  } else if (isBrowseStep(step)) {
-    if (browser.browseErrorReason === 'not-found') {
-      notice = step === 'folder'
-        ? { tone: 'quiet', text: 'This folder doesn’t exist yet. Adding it creates it.' }
-        : { tone: 'problem', text: 'This folder doesn’t exist. Pick a location that does.' };
-    } else if (browser.browseErrorReason) {
-      notice = {
-        tone: 'problem',
-        text: browser.browseErrorReason === 'os-permission'
-          ? 'PiChamber needs access to this folder.'
-          : 'Couldn’t read this folder.',
-        actions: (
-          <>
-            {browser.browseErrorReason === 'os-permission' && browser.canRequestAccess ? (
-              <Button size="xs" onClick={() => void browser.handleBrowseLocation()} disabled={browser.isPickingLocation}>
-                {'Grant access'}
-              </Button>
-            ) : null}
-            <Button variant="outline" size="xs" onClick={browser.reload}>
-              {'Try again'}
-            </Button>
-          </>
-        ),
-      };
-    } else if (browser.showLoading && directoryCount === 0) {
-      notice = { tone: 'quiet', text: 'Loading folders…' };
-    } else if (browser.isSettled && directoryCount === 0) {
-      notice = {
-        tone: 'quiet',
-        text: browser.browseFilterQuery
-          ? step === 'folder'
-            ? <>{'No folder named '}<span className="font-mono text-foreground">{browser.browseFilterQuery}</span>{' here. Adding it creates it.'}</>
-            : 'No folders match.'
-          : 'No folders in here.',
-      };
-    }
-  }
-
-  const status = error ? (
-    <p role="alert" className="border-b border-border/60 px-4 py-2 typography-meta text-[var(--status-error)] text-pretty">
-      {error}
-    </p>
-  ) : null;
-
-  // The answer from the step before stays editable from here: its line ends
-  // in a button that goes back to it.
-  const editEarlierAnswer = (label: string, ariaLabel: string) => (
-    <button
-      type="button"
-      onClick={goBack}
-      disabled={pending !== null}
-      aria-label={ariaLabel}
-      className="ml-auto shrink-0 rounded px-1 typography-ui-label text-muted-foreground underline-offset-2 hover:text-foreground hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/50 disabled:pointer-events-none disabled:opacity-50"
-    >
-      {label}
-    </button>
-  );
-
-  const summaryStrip = summary ? (
-    <div className="flex flex-col gap-1 border-b border-border/60 px-4 py-2">
-      {/* The new folder's name stays a field here, labeled, above where it ends up. */}
-      {step === 'new-location' ? (
-        <div className="flex min-w-0 items-center gap-2 typography-ui-label">
-          <label htmlFor="new-project-name" className="shrink-0 text-muted-foreground">{'Name'}</label>
-          <input
-            value={projectName}
-            onChange={(event) => setProjectName(event.target.value)}
-            onKeyDown={(event) => {
-              if (event.nativeEvent.isComposing) return;
-              if (event.key === 'Enter') {
-                event.preventDefault();
-                submit();
-              }
-            }}
-            id="new-project-name"
-            spellCheck={false}
-            autoComplete="off"
-            disabled={pending !== null}
-            className="h-7 min-w-0 flex-1 rounded-md border border-[var(--interactive-border)] bg-[var(--surface-elevated)] px-1.5 font-mono text-foreground outline-none focus-visible:border-[var(--interactive-focus)] focus-visible:ring-2 focus-visible:ring-primary/30"
-          />
-        </div>
-      ) : null}
-      <p
-        className={cn(
-          'flex min-w-0 items-baseline gap-1.5 typography-ui-label',
-          summary.tone === 'problem' ? 'text-[var(--status-error)]' : 'text-muted-foreground',
-        )}
-      >
-        <span className="shrink-0">{summary.text}</span>
-        {summary.path ? <MiddleTruncate value={summary.path} className="min-w-0 font-mono text-foreground" /> : null}
-      </p>
-      {/* The repository reads like the destination above it: a label, then the value. */}
-      {step === 'clone-location' ? (
-        <p className="flex min-w-0 items-baseline gap-1.5 typography-ui-label text-muted-foreground">
-          <span className="shrink-0">{'From'}</span>
-          <MiddleTruncate value={remoteUrl.trim()} className="min-w-0 font-mono text-foreground" />
-          {editEarlierAnswer('Change', 'Change the repository URL')}
-        </p>
-      ) : null}
-    </div>
-  ) : null;
-
-  const usesMono = step !== 'source' && step !== 'new-name';
+  if (active) hints.push({ keys: ['↵'], label: step === 'source' ? 'Select' : active.kind === 'toggle' ? 'Toggle' : 'Open' });
+  else if (action) hints.push({ keys: ['↵'], label: action.verb });
+  if (back && value === '') hints.push({ keys: ['⌫'], label: 'Back' });
+  hints.push({ keys: ['Esc'], label: 'Close', onSelect: onClose });
 
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent
-        showCloseButton={false}
-        initialFocus={isTouchLayout ? false : inputRef}
-        className={cn(
-          'group/palette w-full max-w-xl gap-0 self-start overflow-hidden rounded-2xl p-0',
-          // Anchored near the top: when the list grows, only the bottom edge moves.
-          'mt-[max(env(safe-area-inset-top),0.25rem)] max-h-[calc(100%-0.5rem)] sm:mt-[10vh] sm:max-h-[80vh]',
-        )}
-      >
-        <DialogTitle className="sr-only">{'Add folder'}</DialogTitle>
-        <DialogDescription className="sr-only">{STEP_DESCRIPTION[step]}</DialogDescription>
-
-        <div className="flex h-12 shrink-0 items-center gap-2 border-b border-border/60 pl-2.5 pr-2">
-          {step === 'source' ? (
-            <span className="flex size-7 shrink-0 items-center justify-center text-muted-foreground">
-              <Icon name="folder-add" className="size-4" />
-            </span>
-          ) : (
+    <>
+      <DialogDescription className="sr-only">{description}</DialogDescription>
+      <div className="flex h-12 shrink-0 items-center gap-2 border-b border-border/60 pl-2.5 pr-2">
+        {back ? (
+          <>
             <Button
               variant="ghost"
               size="icon"
               className="size-7 shrink-0"
-              onMouseDown={(event) => event.preventDefault()}
+              onMouseDown={keepFocus}
               onClick={goBack}
-              disabled={pending !== null}
-              aria-label={'Back'}
-              title={'Back'}
+              disabled={isPending}
+              aria-label="Back"
+              title="Back"
             >
               <Icon name="arrow-left-s" className="size-4" />
             </Button>
-          )}
-          {step !== 'source' ? (
             <span className="flex shrink-0 items-center gap-2 typography-ui-label font-medium text-foreground" aria-hidden="true">
-              {STEP_TASK[step]}
+              {task}
               <span className="h-4 w-px bg-border" />
             </span>
-          ) : null}
-          <input
-            ref={inputRef}
-            value={inputValue}
-            onChange={(event) => handleChange(event.target.value)}
-            onKeyDown={handleKeyDown}
-            readOnly={pending !== null}
-            aria-busy={pending !== null || undefined}
-            aria-label={INPUT_LABEL[step]}
-            placeholder={INPUT_PLACEHOLDER[step]}
-            role="combobox"
-            aria-expanded={items.length > 0}
-            aria-controls={listId}
-            aria-autocomplete="list"
-            aria-activedescendant={activeIndex >= 0 ? optionId(activeIndex) : undefined}
-            aria-invalid={notice?.tone === 'problem' && !isBrowseStep(step) ? true : undefined}
-            spellCheck={false}
-            autoComplete="off"
-            autoCorrect="off"
-            autoCapitalize="off"
-            className={cn(
-              'min-w-0 flex-1 text-foreground outline-none placeholder:text-muted-foreground',
-              // Past the source list the field is something you type into, so it
-              // looks like a field rather than a breadcrumb.
-              step === 'source'
-                ? 'h-full bg-transparent'
-                : 'h-8 rounded-md border border-[var(--interactive-border)] bg-[var(--surface-muted)] px-2',
-              'typography-markdown md:typography-ui-label',
-              usesMono && 'font-mono',
-            )}
-          />
-          {actionButton}
-        </div>
-
-        {summaryStrip}
-        {status}
-
-        <div className="min-h-0 overflow-y-auto overscroll-contain sm:max-h-[min(24rem,52vh)]">
-          {items.length > 0 ? (
-            <div id={listId} role="listbox" aria-label={step === 'source' ? 'Sources' : 'Folders'} className="flex flex-col gap-px p-1.5">
-              {items.map((item, index) => (
-                <React.Fragment key={item.key}>
-                  {index > 0 && items[index - 1]?.kind === 'toggle' ? (
-                    <div role="presentation" className="mx-2.5 my-1 h-px bg-border/60" />
-                  ) : null}
-                  <PaletteRow
-                    ref={(node) => {
-                      if (node) rowRefs.current.set(item.key, node);
-                      else rowRefs.current.delete(item.key);
-                    }}
-                    id={optionId(index)}
-                    active={index === activeIndex}
-                    onSelect={item.select}
-                    onHover={() => setHighlightKey(item.key)}
-                    ariaLabel={item.ariaLabel}
-                    ariaChecked={item.ariaChecked}
-                    className={item.kind === 'source' ? 'py-2' : undefined}
-                    quiet={isBrowseStep(step)}
-                  >
-                    {item.content}
-                  </PaletteRow>
-                </React.Fragment>
-              ))}
-            </div>
-          ) : null}
-          {notice ? (
-            <div className={cn('flex flex-col items-center gap-3 px-6 text-center', items.length > 0 ? 'pb-6 pt-3' : 'py-8')}>
-              <p
-                className={cn(
-                  'typography-meta text-balance',
-                  notice.tone === 'problem' ? 'text-[var(--status-error)]' : 'text-muted-foreground',
-                )}
-              >
-                {notice.text}
-              </p>
-              {notice.actions ? <div className="flex items-center gap-2">{notice.actions}</div> : null}
-            </div>
-          ) : null}
-        </div>
-
-        {!isMobile || isBrowseStep(step) ? (
-          <div className="flex min-h-10 shrink-0 items-center justify-between gap-3 border-t border-border/60 bg-[var(--surface-muted)]/40 px-3 py-2 typography-micro text-muted-foreground">
-            {!isMobile ? <KeyHints hints={hints} /> : <span />}
-            {isBrowseStep(step) ? (
-              <span className="flex shrink-0 items-center gap-3">
-                <label className="flex cursor-pointer items-center gap-1.5">
-                  <Checkbox checked={browser.showHidden} onChange={browser.setShowHidden} ariaLabel={'Show hidden folders'} />
-                  {'Hidden'}
-                </label>
-                <Button
-                  variant="ghost"
-                  size="xs"
-                  disabled={pending !== null || browser.isPickingLocation}
-                  onMouseDown={(event) => event.preventDefault()}
-                  onClick={() => void browser.handleBrowseLocation()}
-                  title={'Pick a folder with the system dialog'}
-                >
-                  {browser.isPickingLocation ? 'Opening…' : 'Browse…'}
-                </Button>
+          </>
+        ) : (
+          <span className="flex size-7 shrink-0 items-center justify-center text-muted-foreground">
+            <Icon name="folder-add" className="size-4" />
+          </span>
+        )}
+        <input
+          ref={inputRef}
+          value={value}
+          onChange={(event) => change(event.target.value)}
+          onKeyDown={handleKeyDown}
+          readOnly={isPending}
+          aria-busy={isPending || undefined}
+          aria-label={label}
+          placeholder={placeholder}
+          role="combobox"
+          aria-expanded={items.length > 0}
+          aria-controls={listId}
+          aria-autocomplete="list"
+          aria-activedescendant={active ? `${listId}-${activeIndex}` : undefined}
+          aria-invalid={(notice?.isProblem && !picksFolder) || undefined}
+          spellCheck={false}
+          autoComplete="off"
+          autoCorrect="off"
+          autoCapitalize="off"
+          className={cn(
+            'min-w-0 flex-1 text-foreground outline-none placeholder:text-muted-foreground typography-markdown md:typography-ui-label',
+            // Past the source list the field is something you type into, so it
+            // looks like a field rather than a breadcrumb.
+            back ? 'h-8 rounded-md border border-[var(--interactive-border)] bg-[var(--surface-muted)] px-2' : 'h-full bg-transparent',
+            (picksFolder || step === 'clone-url') && 'font-mono',
+          )}
+        />
+        {action ? (
+          <Button variant="solid" size="sm" className="shrink-0 gap-1.5" disabled={!canAct} onMouseDown={keepFocus} onClick={act}>
+            {isPending ? action.pendingVerb : action.verb}
+            {canAct && !isMobile ? (
+              <span className="flex items-center gap-0.5">
+                {(active ? FINISH_KEYS : ['↵']).map((key) => (
+                  <Kbd key={key} className="border-current/30 bg-transparent text-current">{key}</Kbd>
+                ))}
               </span>
             ) : null}
+          </Button>
+        ) : null}
+      </div>
+
+      {outcome ? (
+        <div className="flex flex-col gap-1 border-b border-border/60 px-4 py-2 typography-ui-label text-muted-foreground">
+          {/* The answer from the step before stays editable, beside where it ends up. */}
+          {step === 'new-location' ? (
+            <label className="flex min-w-0 items-center gap-2">
+              <span className="shrink-0">{'Name'}</span>
+              <input
+                aria-label="Name"
+                value={name}
+                onChange={(event) => setName(event.target.value)}
+                onKeyDown={(event) => { if (event.key === 'Enter' && !event.nativeEvent.isComposing) act(); }}
+                spellCheck={false}
+                autoComplete="off"
+                disabled={isPending}
+                className="h-7 min-w-0 flex-1 rounded-md border border-[var(--interactive-border)] bg-[var(--surface-elevated)] px-1.5 font-mono text-foreground outline-none focus-visible:border-[var(--interactive-focus)] focus-visible:ring-2 focus-visible:ring-primary/30"
+              />
+            </label>
+          ) : null}
+          <p className={cn('flex min-w-0 items-baseline gap-1.5', outcome.isProblem && 'text-[var(--status-error)]')}>
+            <span className="shrink-0">{outcome.text}</span>
+            {outcome.path ? <MiddleTruncate value={outcome.path} className="min-w-0 font-mono text-foreground" /> : null}
+          </p>
+          {step === 'clone-location' ? (
+            <p className="flex min-w-0 items-baseline gap-1.5">
+              <span className="shrink-0">{'From'}</span>
+              <MiddleTruncate value={url.trim()} className="min-w-0 font-mono text-foreground" />
+              <button
+                type="button"
+                onClick={goBack}
+                disabled={isPending}
+                aria-label="Change the repository URL"
+                className="ml-auto shrink-0 rounded px-1 underline-offset-2 hover:text-foreground hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/50 disabled:pointer-events-none disabled:opacity-50"
+              >
+                {'Change'}
+              </button>
+            </p>
+          ) : null}
+        </div>
+      ) : null}
+      {failure ? (
+        <p role="alert" className="border-b border-border/60 px-4 py-2 typography-meta text-[var(--status-error)] text-pretty">{failure}</p>
+      ) : null}
+
+      <div className="min-h-0 overflow-y-auto overscroll-contain sm:max-h-[min(24rem,52vh)]">
+        {items.length > 0 ? (
+          <div id={listId} role="listbox" aria-label={picksFolder ? 'Folders' : 'Sources'} className="flex flex-col gap-px p-1.5">
+            {items.map((item, index) => {
+              const isActive = index === activeIndex;
+              return (
+                <React.Fragment key={item.key}>
+                  {/* The field keeps focus while the arrow keys pick, so a row is an option it
+                      points at, not a focus stop. The highlight shows only while focus is in the
+                      dialog: on a touch screen with the keyboard down it would read as a choice.
+                      In a folder list it is a light fill, so it never outranks the outcome above. */}
+                  <div
+                    ref={isActive ? activeRow : undefined}
+                    id={`${listId}-${index}`}
+                    role="option"
+                    aria-selected={isActive}
+                    aria-checked={item.checked}
+                    aria-label={item.label}
+                    onMouseMove={isActive ? undefined : () => highlight(item.key)}
+                    onMouseDown={keepFocus}
+                    onClick={item.select}
+                    className={cn(
+                      'flex w-full cursor-pointer select-none items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left typography-ui-label text-foreground',
+                      item.kind === 'source' && 'py-2',
+                      !isActive
+                        ? 'hover:bg-interactive-hover/60'
+                        : picksFolder
+                          ? 'group-focus-within/palette:bg-interactive-hover'
+                          : 'group-focus-within/palette:bg-interactive-selection group-focus-within/palette:text-interactive-selection-foreground',
+                    )}
+                  >
+                    {item.content}
+                  </div>
+                  {item.kind === 'toggle' && items.length > 1 ? <div role="presentation" className="mx-2.5 my-1 h-px bg-border/60" /> : null}
+                </React.Fragment>
+              );
+            })}
           </div>
         ) : null}
+        {notice ? (
+          <div className={cn('flex flex-col items-center gap-3 px-6 text-center', items.length > 0 ? 'pb-6 pt-3' : 'py-8')}>
+            <p className={cn('typography-meta text-balance', notice.isProblem ? 'text-[var(--status-error)]' : 'text-muted-foreground')}>
+              {notice.text}
+            </p>
+            {notice.actions ? <div className="flex items-center gap-2">{notice.actions}</div> : null}
+          </div>
+        ) : null}
+      </div>
+
+      {!isMobile || picksFolder ? (
+        <div className="flex min-h-10 shrink-0 items-center justify-between gap-3 border-t border-border/60 bg-[var(--surface-muted)]/40 px-3 py-2 typography-micro text-muted-foreground">
+          {isMobile ? <span /> : <KeyHints hints={hints} />}
+          {picksFolder ? (
+            <span className="flex shrink-0 items-center gap-3">
+              <label className="flex cursor-pointer items-center gap-1.5">
+                <Checkbox checked={browser.showHidden} onChange={browser.setShowHidden} ariaLabel="Show hidden folders" />
+                {'Hidden'}
+              </label>
+              <Button
+                variant="ghost"
+                size="xs"
+                disabled={isPending || browser.isPicking}
+                onMouseDown={keepFocus}
+                onClick={() => void browser.browse()}
+                title="Pick a folder with the system dialog"
+              >
+                {browser.isPicking ? 'Opening…' : 'Browse…'}
+              </Button>
+            </span>
+          ) : null}
+        </div>
+      ) : null}
+    </>
+  );
+};
+
+export const DirectoryExplorerDialog: React.FC<{ open: boolean; onOpenChange: (open: boolean) => void }> = ({ open, onOpenChange }) => {
+  const { isMobile, isTablet } = useDeviceInfo();
+  const inputRef = React.useRef<HTMLInputElement>(null);
+  return (
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent
+        showCloseButton={false}
+        initialFocus={isMobile || isTablet ? false : inputRef}
+        // Anchored near the top: when the list grows, only the bottom edge moves.
+        className="group/palette mt-[max(env(safe-area-inset-top),0.25rem)] max-h-[calc(100%-0.5rem)] w-full max-w-xl gap-0 self-start overflow-hidden rounded-2xl p-0 sm:mt-[10vh] sm:max-h-[80vh]"
+      >
+        <DialogTitle className="sr-only">{'Add folder'}</DialogTitle>
+        <AddFolder inputRef={inputRef} onClose={() => onOpenChange(false)} />
       </DialogContent>
     </Dialog>
   );

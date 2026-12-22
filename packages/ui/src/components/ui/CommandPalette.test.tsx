@@ -18,7 +18,6 @@ const { SessionSwitcherDropdown } = await import('@/components/session/SessionSw
 const { RuntimeAPIContext } = await import('@/contexts/runtimeAPIContext');
 const { getPiSessionStore } = await import('@/apps/pi-session-store');
 const { useDirectoryStore } = await import('@/stores/useDirectoryStore');
-const { useFileSearchStore } = await import('@/stores/useFileSearchStore');
 const { useFilesViewTabsStore } = await import('@/stores/useFilesViewTabsStore');
 const { useGitStore } = await import('@/stores/useGitStore');
 const { useProjectsStore } = await import('@/stores/useProjectsStore');
@@ -43,7 +42,6 @@ beforeEach(async () => {
   statusReads = [];
   localStorage.clear();
   getPiSessionStore().clear();
-  useFileSearchStore.getState().invalidateDirectory();
   useFilesViewTabsStore.setState({ byRoot: {} });
   useGitStore.setState({ directories: new Map() });
   useDirectoryStore.setState({ currentDirectory: '/work/alpha', homeDirectory: '/home/me' });

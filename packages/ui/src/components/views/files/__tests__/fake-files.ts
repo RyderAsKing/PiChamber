@@ -46,9 +46,10 @@ export class FakeFiles implements FilesAPI {
     throw new FilesystemError('File not found', { reason: 'not-found' });
   }
 
-  listDirectory = async (directory: string) => {
+  listDirectory = async (path: string) => {
+    const directory = path.replace(/(?!^)\/$/, '');
     await this.answer('listDirectory', directory);
-    if (!this.isFolder(directory)) throw new Error('Directory not found');
+    if (!this.isFolder(directory)) throw new FilesystemError('Directory not found', { reason: 'not-found' });
     const inside = [...this.entries.keys()].filter((key) => key.startsWith(`${directory}/`)).map((key) => key.slice(directory.length + 1));
     const names = [...new Set(inside.map((key) => key.split('/')[0]))].filter(Boolean);
     return {

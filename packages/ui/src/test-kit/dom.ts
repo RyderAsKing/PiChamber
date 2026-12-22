@@ -272,7 +272,8 @@ export class PageElement extends PageNode {
   scrollTo(position: { top?: number } | number, top?: number) {
     this.scrollTop = typeof position === 'number' ? top ?? 0 : position.top ?? this.scrollTop;
   }
-  scrollIntoView() {}
+  /** Newer Chrome answers with a promise, which an effect must not return. */
+  scrollIntoView(): unknown { return Promise.resolve(); }
   insertAdjacentHTML() {} // Nothing here parses HTML.
   setPointerCapture() {}
   releasePointerCapture() {}

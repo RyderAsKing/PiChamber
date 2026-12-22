@@ -6,7 +6,6 @@ import { isDesktopLocalOriginActive } from '@/lib/desktop';
 import { expandTilde } from '@/lib/directoryPathKey';
 import { subscribeRuntimeEndpointChanged } from '@/lib/runtime-switch';
 import { updateDesktopSettings } from '@/lib/persistence';
-import { useFileSearchStore } from '@/stores/useFileSearchStore';
 import { getDeferredSafeStorage } from './utils/safeStorage';
 
 interface DirectoryStore {
@@ -72,11 +71,6 @@ piClient.setDirectory(initialCurrentDirectory);
 // settings arrive.
 let unconfirmedBootDirectory = cachedDirectory || null;
 
-const pointRequestsAt = (directory: string): void => {
-  piClient.setDirectory(directory);
-  useFileSearchStore.getState().invalidateDirectory();
-};
-
 const saveLastDirectory = (directory: string): void => {
   safeStorage.setItem('lastDirectory', directory);
   void updateDesktopSettings({ lastDirectory: directory });
@@ -91,7 +85,7 @@ export const useDirectoryStore = create<DirectoryStore>()(
 
       setDirectory: (path) => {
         const directory = resolveDirectoryPath(path, get().homeDirectory || safeStorage.getItem('homeDirectory'));
-        pointRequestsAt(directory);
+        piClient.setDirectory(directory);
         saveLastDirectory(directory);
         set({ currentDirectory: directory, isHomeReady: true });
       },
@@ -111,7 +105,7 @@ export const useDirectoryStore = create<DirectoryStore>()(
         // the '/' placeholder.
         const home = isHomeReady && homeDirectory !== '/' ? homeDirectory : '';
         safeStorage.removeItem('lastDirectory');
-        pointRequestsAt(home);
+        piClient.setDirectory(home);
         set({ currentDirectory: home });
         return stale;
       },
@@ -129,7 +123,7 @@ export const useDirectoryStore = create<DirectoryStore>()(
         homeResolveGeneration += 1;
         safeStorage.removeItem('lastDirectory');
         safeStorage.removeItem('homeDirectory');
-        pointRequestsAt('');
+        piClient.setDirectory('');
         set({ currentDirectory: '', homeDirectory: '', isHomeReady: false });
       },
 
@@ -154,7 +148,7 @@ export const useDirectoryStore = create<DirectoryStore>()(
         safeStorage.setItem('homeDirectory', home);
         void updateDesktopSettings({ homeDirectory: home });
         if (followsHome || next !== currentDirectory) {
-          pointRequestsAt(next);
+          piClient.setDirectory(next);
           saveLastDirectory(next);
         }
       },

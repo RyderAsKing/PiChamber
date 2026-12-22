@@ -1,7 +1,6 @@
 import React from 'react';
 
-import type { ProjectFileSearchHit } from '@/lib/fsApi';
-import { useFileSearchStore } from '@/stores/useFileSearchStore';
+import { searchFiles, type ProjectFileSearchHit } from '@/lib/fsApi';
 import { useDebouncedValue } from './useDebouncedValue';
 
 interface FileSearch {
@@ -32,7 +31,7 @@ export function useFileSearch({ directory, query, files, folders = 0, includeHid
     }
     let current = true;
     const find = (type: 'file' | 'directory', limit: number) => (limit === 0 ? []
-      : useFileSearchStore.getState().searchFiles(directory, asked, limit, { includeHidden, respectGitignore, type }));
+      : searchFiles(asked, { directory, limit, includeHidden, respectGitignore, type }));
     void Promise.all([find('file', files), find('directory', folders)])
       .then(([foundFiles, foundFolders]) => ({ ...NOTHING, files: foundFiles, folders: foundFolders }), () => ({ ...NOTHING, failed: true }))
       .then((found) => { if (current) setAnswer({ ...found, query: asked, directory }); });

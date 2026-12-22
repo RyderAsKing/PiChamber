@@ -1,307 +1,159 @@
 import React from 'react';
 import { toast } from '@/components/ui';
-import { useDirectoryStore } from '@/stores/useDirectoryStore';
-import { listLocalDirectory, pickLocalDirectory } from '@/lib/fsApi';
-import { canRequestNativeDirectoryAccess, requestDirectoryAccess } from '@/lib/desktop';
+import { useRuntimeAPIs } from '@/hooks/useRuntimeAPIs';
 import { isFilesystemError, type FilesystemErrorReason } from '@/lib/api/files-errors';
-import {
-  absolutePathToDisplayPath,
-  canNavigateUp,
-  displayPathToAbsolutePath,
-  ensureBrowseDirectoryPath,
-  getBrowseDirectoryPath,
-  getBrowseLeafPathSegment,
-  getBrowseParentPath,
-  hasTrailingPathSeparator,
-  normalizeDirectoryPath,
-  normalizeSeparators,
-  trimTrailingSeparators,
-} from './directoryExplorerPaths';
-import {
-  type BrowseEntry,
-  type BrowseRow,
-  resolveFreshFilesystemHome,
-} from './directoryExplorerTypes';
+import { canRequestNativeDirectoryAccess, requestDirectoryAccess } from '@/lib/desktop';
 import { errorMessage } from '@/lib/errorMessage';
+import { getFilesystemHome, pickLocalDirectory } from '@/lib/fsApi';
+import { useDirectoryStore } from '@/stores/useDirectoryStore';
+import { asFolder, folderKey, folderOf, nameOf, parentOf, toAbsolute, toShown, withoutEnd } from './addFolderPaths';
 
-/** One folder's listing, tagged with the path it was read for. */
-type Listing = {
-  displayDir: string;
-  absoluteDir: string;
-  entries: BrowseEntry[];
-  error: FilesystemErrorReason | null;
-};
+/** One folder's subfolders, with the path as shown and as the server knows it. */
+type Listing = { shown: string; absolute: string; names: string[]; error: FilesystemErrorReason | null };
 
-const readListing = async (displayDir: string, absoluteDir: string): Promise<Listing> => {
-  try {
-    const result = await listLocalDirectory(absoluteDir);
-    const entries = result
-      .filter((entry) => entry.isDirectory)
-      .map((entry) => ({ name: entry.name, path: normalizeSeparators(entry.path) }))
-      .sort((left, right) => left.name.localeCompare(right.name));
-    return { displayDir, absoluteDir, entries, error: null };
-  } catch (error) {
-    return { displayDir, absoluteDir, entries: [], error: isFilesystemError(error) ? error.reason : 'unknown' };
-  }
-};
+/** `target` is the path field's value once the row is opened. */
+export type BrowseRow = { name: string; isParent: boolean; target: string; isAdded: boolean };
 
 /** How long a folder may take to list before the list says it's loading. */
 const LOADING_NOTICE_DELAY_MS = 250;
+
+/** The system's own dialog: the desktop app's, or one opened on the server's screen. Null when it is cancelled. */
+const pickWithSystemDialog = async (from: string): Promise<string | null> => {
+  if (!canRequestNativeDirectoryAccess()) return pickLocalDirectory(from);
+  const { path, error } = await requestDirectoryAccess(from);
+  if (error && error !== 'Directory selection cancelled') throw new Error(error);
+  return path ?? null;
+};
 
 /**
  * The folder listing behind the Add folder dialog's path field.
  *
  * Moving between folders reads the next folder first and switches the path and
- * the list together, so the list never empties or flashes a loading state on
- * the way. A newer move or a typed path supersedes one still loading. While a
- * typed path is still being read, the list keeps showing the last folder read;
- * its rows carry their own targets, so they stay correct to click.
+ * the list together, so the list never empties on the way. A newer move or
+ * anything typed supersedes it. While a typed path is still being read, the
+ * list keeps showing the last folder read; its rows carry their own targets, so
+ * they stay correct to click.
  */
-export function useDirectoryBrowser({
-  open,
-  addedProjectPaths,
-}: {
-  open: boolean;
-  addedProjectPaths: Set<string>;
-}) {
-  const homeDirectory = useDirectoryStore((s) => s.homeDirectory);
-  const canRequestAccess = canRequestNativeDirectoryAccess();
-  const [dialogHomeDirectory, setDialogHomeDirectory] = React.useState('');
+export function useDirectoryBrowser(addedFolders: Set<string>) {
+  const { files } = useRuntimeAPIs();
+  const storedHome = useDirectoryStore((state) => state.homeDirectory);
+  const [freshHome, setFreshHome] = React.useState('');
+  const home = freshHome || storedHome;
   const [query, setQuery] = React.useState('~/');
   const [listing, setListing] = React.useState<Listing | null>(null);
-  const [showLoading, setShowLoading] = React.useState(false);
-  const [isPickingLocation, setIsPickingLocation] = React.useState(false);
+  const [isSlow, setSlow] = React.useState(false);
+  const [isPicking, setPicking] = React.useState(false);
   const [showHidden, setShowHidden] = React.useState(false);
-  const generationRef = React.useRef(0);
-
-  const explorerRootDirectory = dialogHomeDirectory || homeDirectory;
+  const lastMove = React.useRef(0);
 
   React.useEffect(() => {
-    if (!open) return;
-    generationRef.current += 1;
-    setQuery('~/');
-    setListing(null);
-    setIsPickingLocation(false);
-    setShowHidden(false);
+    void getFilesystemHome({ fresh: true }).then((path) => setFreshHome(path ?? ''));
+  }, []);
 
-    let cancelled = false;
-    const resolveHome = async () => {
-      const resolved = await resolveFreshFilesystemHome();
-      if (cancelled) return;
-      setDialogHomeDirectory(resolved || homeDirectory || '');
-    };
-    void resolveHome();
-    return () => {
-      cancelled = true;
-    };
-  }, [homeDirectory, open]);
+  const folder = folderOf(query);
+  const location = home ? toAbsolute(folder, home) : '';
+  const isSettled = listing?.shown === folder && listing.absolute === location;
 
-  const browseDirectoryDisplayPath = React.useMemo(() => getBrowseDirectoryPath(query), [query]);
-  const browseFilterQuery = React.useMemo(
-    () => (hasTrailingPathSeparator(query) ? '' : getBrowseLeafPathSegment(query)),
-    [query],
-  );
-  const browseDirectoryAbsolutePath = React.useMemo(
-    () => (explorerRootDirectory ? displayPathToAbsolutePath(browseDirectoryDisplayPath, explorerRootDirectory) : ''),
-    [browseDirectoryDisplayPath, explorerRootDirectory],
-  );
-
-  const isSettled = Boolean(
-    listing &&
-      listing.displayDir === browseDirectoryDisplayPath &&
-      listing.absoluteDir === browseDirectoryAbsolutePath,
-  );
-
-  // A typed path (or the first open) reads its folder here; moves made through
-  // `navigate` arrive with their listing already read and skip this.
-  React.useEffect(() => {
-    if (!open || !browseDirectoryAbsolutePath || isSettled) return;
-    const generation = ++generationRef.current;
-    void readListing(browseDirectoryDisplayPath, browseDirectoryAbsolutePath).then((next) => {
-      if (generation === generationRef.current) setListing(next);
-    });
-  }, [browseDirectoryAbsolutePath, browseDirectoryDisplayPath, isSettled, open]);
-
-  React.useEffect(() => {
-    if (isSettled || !browseDirectoryAbsolutePath) {
-      setShowLoading(false);
-      return;
-    }
-    const timer = window.setTimeout(() => setShowLoading(true), LOADING_NOTICE_DELAY_MS);
-    return () => window.clearTimeout(timer);
-  }, [browseDirectoryAbsolutePath, isSettled]);
-
-  /**
-   * Reads `displayPath`, then shows it: path and list change together.
-   * Resolves false when a newer move or typed path superseded this one.
-   */
-  const navigate = React.useCallback(
-    async (displayPath: string): Promise<boolean> => {
-      const nextQuery = ensureBrowseDirectoryPath(displayPath);
-      if (!explorerRootDirectory) {
-        setQuery(nextQuery);
-        return true;
-      }
-      const generation = ++generationRef.current;
-      const next = await readListing(nextQuery, displayPathToAbsolutePath(nextQuery, explorerRootDirectory));
-      if (generation !== generationRef.current) return false;
-      setListing(next);
-      setQuery(nextQuery);
-      return true;
-    },
-    [explorerRootDirectory],
-  );
-
-  const reload = React.useCallback(() => {
-    if (!browseDirectoryAbsolutePath) return;
-    const generation = ++generationRef.current;
-    void readListing(browseDirectoryDisplayPath, browseDirectoryAbsolutePath).then((next) => {
-      if (generation === generationRef.current) setListing(next);
-    });
-  }, [browseDirectoryAbsolutePath, browseDirectoryDisplayPath]);
-
-  // Until a typed folder is read, filter the folder still shown by the part of
-  // the path typed into it, so the list doesn't jump while the read finishes.
-  const listedFilter = React.useMemo(() => {
-    if (isSettled) return browseFilterQuery;
-    if (!listing || !query.startsWith(listing.displayDir)) return '';
-    return query.slice(listing.displayDir.length).split('/')[0] ?? '';
-  }, [browseFilterQuery, isSettled, listing, query]);
-
-  const filteredEntries = React.useMemo(() => {
-    if (!listing) return [];
-    const lowerFilter = listedFilter.toLowerCase();
-    const includeHidden = showHidden || listedFilter.startsWith('.');
-    return listing.entries.filter(
-      (entry) =>
-        entry.name.toLowerCase().startsWith(lowerFilter) && (includeHidden || !entry.name.startsWith('.')),
-    );
-  }, [listedFilter, listing, showHidden]);
-
-  const rows = React.useMemo<BrowseRow[]>(() => {
-    if (!listing || listing.error) return [];
-    const nextRows: BrowseRow[] = [];
-    const parentPath = canNavigateUp(listing.displayDir) ? getBrowseParentPath(listing.displayDir) : null;
-    if (parentPath) {
-      const current = normalizeDirectoryPath(listing.absoluteDir);
-      nextRows.push({
-        type: 'parent',
-        value: 'browse:up',
-        name: '..',
-        path: listing.absoluteDir,
-        target: parentPath,
-        alreadyAdded: Boolean(current && addedProjectPaths.has(current)),
-      });
-    }
-    for (const entry of filteredEntries) {
-      const normalized = normalizeDirectoryPath(entry.path);
-      nextRows.push({
-        type: 'directory',
-        value: `browse:${entry.path}`,
-        name: entry.name,
-        path: entry.path,
-        target: `${ensureBrowseDirectoryPath(listing.displayDir)}${entry.name}/`,
-        alreadyAdded: Boolean(normalized && addedProjectPaths.has(normalized)),
-      });
-    }
-    return nextRows;
-  }, [addedProjectPaths, filteredEntries, listing]);
-
-  const browseErrorReason = isSettled ? (listing?.error ?? null) : null;
-  const entries = React.useMemo(() => (isSettled && listing ? listing.entries : []), [isSettled, listing]);
-
-  const targetPath = React.useMemo(() => {
-    if (!explorerRootDirectory) return '';
-    return trimTrailingSeparators(displayPathToAbsolutePath(query, explorerRootDirectory));
-  }, [explorerRootDirectory, query]);
-
-  const normalizedTargetPath = normalizeDirectoryPath(targetPath);
-  const isAlreadyAdded = Boolean(normalizedTargetPath && addedProjectPaths.has(normalizedTargetPath));
-
-  const exactEntry = React.useMemo(() => {
-    if (!browseFilterQuery) return null;
-    return entries.find((entry) => entry.name === browseFilterQuery) ?? null;
-  }, [browseFilterQuery, entries]);
-
-  const shouldCreateTarget = Boolean(
-    isSettled &&
-      targetPath &&
-      !isAlreadyAdded &&
-      (browseErrorReason === null || browseErrorReason === 'not-found') &&
-      ((hasTrailingPathSeparator(query) && browseErrorReason === 'not-found') ||
-        (!hasTrailingPathSeparator(query) && browseFilterQuery.trim().length > 0 && exactEntry === null)),
-  );
-
-  const applyPickedLocation = React.useCallback(
-    async (pickedPath: string) => {
-      const displayPath = explorerRootDirectory
-        ? absolutePathToDisplayPath(pickedPath, explorerRootDirectory)
-        : ensureBrowseDirectoryPath(normalizeSeparators(pickedPath));
-      await navigate(displayPath);
-      return true;
-    },
-    [explorerRootDirectory, navigate],
-  );
-
-  const handleBrowseLocation = React.useCallback(async () => {
-    if (isPickingLocation) return;
-    setIsPickingLocation(true);
+  const read = React.useCallback(async (shown: string, absolute: string): Promise<Listing> => {
     try {
-      if (canRequestNativeDirectoryAccess()) {
-        const result = await requestDirectoryAccess(targetPath);
-        if (!result.success || !result.path) {
-          if (result.error && result.error !== 'Directory selection cancelled') {
-            toast.error('Failed to select directory', {
-              description: result.error,
-            });
-          }
-          return;
-        }
-        await applyPickedLocation(result.path);
-        return;
-      }
-
-      const picked = await pickLocalDirectory(targetPath);
-      if (picked.status === 'cancelled') return;
-      if (picked.status !== 'picked') {
-        toast.error("Couldn't open a folder picker", {
-          description: picked.error,
-        });
-        return;
-      }
-      await applyPickedLocation(picked.path);
+      const { entries } = await files.listDirectory(absolute);
+      const names = entries.filter((entry) => entry.isDirectory).map((entry) => entry.name);
+      return { shown, absolute, names: names.sort((left, right) => left.localeCompare(right)), error: null };
     } catch (error) {
-      toast.error('Failed to select directory', {
-        description: errorMessage(error, 'Unknown error occurred.'),
-      });
-    } finally {
-      setIsPickingLocation(false);
+      return { shown, absolute, names: [], error: isFilesystemError(error) ? error.reason : 'unknown' };
     }
-  }, [applyPickedLocation, isPickingLocation, targetPath]);
+  }, [files]);
+
+  // The first folder and typed ones; a move arrives with its listing.
+  React.useEffect(() => {
+    if (!location || isSettled) return;
+    let isCurrent = true;
+    const timer = window.setTimeout(() => setSlow(true), LOADING_NOTICE_DELAY_MS);
+    void read(folder, location).then((next) => { if (isCurrent) setListing(next); });
+    return () => {
+      isCurrent = false;
+      window.clearTimeout(timer);
+      setSlow(false);
+    };
+  }, [folder, isSettled, location, read]);
+
+  /** Shows this folder once it is read. False when something newer took its place. */
+  const moveTo = async (path: string, nextQuery = path): Promise<boolean> => {
+    const move = ++lastMove.current;
+    const next = await read(path, toAbsolute(path, home));
+    if (move !== lastMove.current) return false;
+    setListing(next);
+    setQuery(nextQuery);
+    return true;
+  };
+
+  const browse = async () => {
+    if (isPicking) return;
+    setPicking(true);
+    try {
+      const path = await pickWithSystemDialog(target);
+      if (path) await moveTo(toShown(path, home));
+    } catch (error) {
+      toast.error('Couldn’t pick a folder', { description: errorMessage(error, 'Unknown error occurred.') });
+    } finally {
+      setPicking(false);
+    }
+  };
+
+  const typedName = nameOf(query);
+  const error = isSettled ? listing.error : null;
+  const names = isSettled ? listing.names : [];
+  const target = home ? withoutEnd(toAbsolute(query, home)) : '';
+  const isAdded = addedFolders.has(folderKey(target));
+
+  const rows: BrowseRow[] = [];
+  if (listing && !listing.error) {
+    const { shown, absolute } = listing;
+    // Until a typed folder is read, the part of the path typed into the one
+    // still shown filters it, so the list doesn't jump when the read finishes.
+    const filter = isSettled ? typedName : query.startsWith(shown) ? query.slice(shown.length).split('/')[0] : '';
+    const parent = parentOf(shown);
+    if (parent) rows.push({ name: nameOf(withoutEnd(shown)), isParent: true, target: parent, isAdded: false });
+    for (const name of listing.names) {
+      if (!name.toLowerCase().startsWith(filter.toLowerCase())) continue;
+      if (name.startsWith('.') && !showHidden && !filter.startsWith('.')) continue;
+      const isAdded = addedFolders.has(folderKey(`${asFolder(absolute)}${name}`));
+      rows.push({ name, isParent: false, target: `${asFolder(shown)}${name}/`, isAdded });
+    }
+  }
 
   return {
     query,
-    setQuery,
+    type: (value: string) => {
+      lastMove.current += 1;
+      setQuery(value);
+    },
+    /** The folder being looked at, as shown and as the server knows it. */
+    folder,
+    location,
+    /** What is typed after it: a filter, or a folder still to be made. */
+    typedName,
+    rows,
+    names,
+    /** Why the folder can't be listed. */
+    error,
     /** False while the folder the path points at is still being read. */
     isSettled,
-    /** True once a read has taken long enough to say so. */
-    showLoading,
-    browseErrorReason,
-    reload,
-    isPickingLocation,
+    /** True once that has taken long enough to say so. */
+    isSlow,
+    target,
+    isAdded,
+    /** The deepest folder known to exist that a new one goes in: the server only creates inside one that does. */
+    createIn: error === null ? location : query.startsWith('~') ? home : (/^([a-z]:)?\//i.exec(query)?.[0] ?? location),
+    isNew: isSettled && Boolean(target) && !isAdded && (error === null || error === 'not-found')
+      && (typedName ? !names.includes(typedName) : error === 'not-found'),
+    moveTo,
+    retry: () => moveTo(folder, query),
+    browse,
+    isPicking,
+    /** The desktop app's dialog also grants the app access to what is picked. */
+    canGrantAccess: canRequestNativeDirectoryAccess(),
     showHidden,
     setShowHidden,
-    explorerRootDirectory,
-    browseDirectoryDisplayPath,
-    browseDirectoryAbsolutePath,
-    browseFilterQuery,
-    entries,
-    rows,
-    targetPath,
-    isAlreadyAdded,
-    shouldCreateTarget,
-    canRequestAccess,
-    navigate,
-    handleBrowseLocation,
   };
 }
