@@ -87,6 +87,9 @@ export const findHostByUrl = (config, url) => (
   config.hosts.find((host) => url === host.url || url === host.apiUrl)
 );
 
+/** What a page that is not the local UI may know about a saved host: never its credentials. */
+export const withoutCredentials = ({ clientToken: _token, requestHeaders: _headers, ...host }) => host;
+
 /** Direct HTTP runtime of a saved host; its API base is '' for a relay-only host. */
 export const hostRuntime = (host) => ({
   apiBaseUrl: host.apiUrl || '',

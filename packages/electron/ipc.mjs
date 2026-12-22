@@ -41,6 +41,7 @@ import {
   normalizeHostUrl,
   sameOrigin,
   text,
+  withoutCredentials,
 } from './host-records.mjs';
 import { detectLanAddress } from './local-server.mjs';
 import { getInstalledApps, openInApp } from './open-in-app.mjs';
@@ -147,11 +148,23 @@ const COMMANDS = {
     return { focused: true };
   },
 
-  desktop_hosts_get: () => ({ ...readHostsConfig(), localOrigin: state.localUrl }),
+  desktop_hosts_get: (_args, { isLocal }) => {
+    const config = readHostsConfig();
+    return {
+      ...config,
+      hosts: isLocal ? config.hosts : config.hosts.map(withoutCredentials),
+      localOrigin: state.localUrl,
+    };
+  },
   desktop_hosts_set: ({ input }) => saveHosts(input),
-  desktop_host_probe: ({ url, clientToken, requestHeaders, expectedServerId }) => (
-    probeHost({ url, clientToken, requestHeaders, expectedServerId })
-  ),
+  desktop_host_probe: ({ url, clientToken, requestHeaders, expectedServerId }, { isLocal }) => {
+    // A remote page was not given the credentials, so they are added here.
+    const saved = isLocal ? null : findHostByUrl(readHostsConfig(), url);
+    return probeHost({ url, clientToken, requestHeaders, expectedServerId, ...saved && {
+      ...hostRuntime(saved),
+      expectedServerId: saved.serverId || saved.relay?.serverId,
+    } });
+  },
   desktop_remote_password_login: loginAndIssueClientToken,
   desktop_local_client_token_get: readLocalClientToken,
   desktop_install_id_get: getOrCreateInstallId,
@@ -222,7 +235,8 @@ for (const [name, { get, set }] of Object.entries(desktopSwitches)) {
 
 // The preload is injected into every page a window shows, including remote
 // hosts the user switches to. Commands fall into two buckets by capability:
-// window and host-switcher operations are safe for any page, while files,
+// window and host-switcher operations are safe for any page (which then sees
+// hosts without their credentials), while files,
 // shell.openPath, app scans, relaunch and dialogs are for local pages only —
 // even the user's own remote UI doesn't need them, and a compromised remote
 // must not reach them.

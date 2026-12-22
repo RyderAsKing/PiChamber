@@ -141,13 +141,6 @@ const trayIdle2x = await png(traySvg, 36);
 const trayDir = path.join(electronIcons, 'tray');
 write(path.join(trayDir, 'trayTemplate-idle.png'), trayIdle);
 write(path.join(trayDir, 'trayTemplate-idle@2x.png'), trayIdle2x);
-write(path.join(trayDir, 'trayTemplate-unseen.png'), trayIdle);
-write(path.join(trayDir, 'trayTemplate-unseen@2x.png'), trayIdle2x);
-for (let frame = 0; frame <= 15; frame += 1) {
-  const padded = String(frame).padStart(2, '0');
-  write(path.join(trayDir, `trayTemplate-breath-${padded}.png`), trayIdle);
-  write(path.join(trayDir, `trayTemplate-breath-${padded}@2x.png`), trayIdle2x);
-}
 
 write(path.join(webPublic, 'favicon-16.png'), await png(faviconSvg, 16));
 write(path.join(webPublic, 'favicon-32.png'), await png(faviconSvg, 32));

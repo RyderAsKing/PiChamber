@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { defaultRemoteHost, hostRuntime, hostWindowRuntime, normalizeHostUrl, sameOrigin, sanitizeHosts } from './host-records.mjs';
+import { defaultRemoteHost, hostRuntime, hostWindowRuntime, normalizeHostUrl, sameOrigin, sanitizeHosts, withoutCredentials } from './host-records.mjs';
 
 const relay = { relayUrl: 'wss://relay.example', serverId: 'server-1', hostEncPubJwk: { kty: 'EC', crv: 'P-256', x: 'x' } };
 
@@ -25,6 +25,12 @@ test('keeps usable hosts and their credentials', () => {
     apiBaseUrl: 'https://api.remote.example/',
     clientToken: 'token',
     requestHeaders: { 'X-Test': 'ok' },
+  });
+  assert.deepEqual(withoutCredentials(direct), {
+    id: 'direct',
+    label: 'https://remote.example/',
+    url: 'https://remote.example/',
+    apiUrl: 'https://api.remote.example/',
   });
   assert.equal(hostRuntime(away).apiBaseUrl, '');
   // A relay leg leaves the transport to the renderer even when a direct one exists.
