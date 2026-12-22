@@ -11,7 +11,6 @@ import {
 import { cn } from '@/lib/utils';
 import { toast } from '@/components/ui';
 import {
-  canOfferCompletedWorktreeActions,
   describeWorktreeRestoreFailure,
   isWorktreePromptPending,
   isWorktreeTaskCompleted,
@@ -67,7 +66,7 @@ export const BackgroundTasksMenu: React.FC<{ variant?: 'desktop' | 'mobile' }> =
   const openWorktree = (entry: WorktreeCreationEntry): void => {
     // Completed-only: never open prompt-dispatch-pending entries. Opening
     // would clear the retained recovery snapshot while dispatch is unsettled.
-    if (!canOfferCompletedWorktreeActions(entry)) return;
+    if (!isWorktreeTaskCompleted(entry)) return;
     const receipt = entry.receipt;
     if (!receipt) return;
     const sessionState = useSessionUIStore.getState();

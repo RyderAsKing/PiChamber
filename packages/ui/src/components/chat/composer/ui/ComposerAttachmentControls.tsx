@@ -2,132 +2,56 @@ import React from 'react';
 
 import { Icon } from '@/components/icon/Icon';
 import {
-    DropdownMenu,
-    DropdownMenuContent,
-    DropdownMenuItem,
-    DropdownMenuTrigger,
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
-import { cn } from '@/lib/utils';
+import { COMPOSER_ICON_CLASS, composerControlClass } from './footerControls';
 
-type ComposerAttachmentControlsProps = {
-    footerIconButtonClass: string;
-    iconSizeClass: string;
-    handlePickLocalFiles: () => void;
-    onOpenSettings?: () => void;
-    onMenuOpenChange?: (open: boolean) => void;
-    /**
-     * Mobile: invoke the attach action directly (opens the shared native
-     * picker) instead of the desktop dropdown menu. The caller owns what
-     * the action does; this control only owns placement and chrome.
-     */
-    onOpenMobileSheet?: () => void;
-    /**
-     * Disable the attach trigger (mobile direct button and desktop menu
-     * trigger) when the composer cannot accept input. Computed once in
-     * `ChatInput` and passed through `ComposerFooter` so all entry points
-     * share one gate.
-     */
-    isAttachmentDisabled: boolean;
-    /** Disable the settings control while a send is in flight. */
-    disabled?: boolean;
-    /**
-     * Open the GitHub link picker. When present, the desktop attach menu
-     * gains a "Link issue / pull request" entry; mobile keeps its direct
-     * native picker and does not offer linking (documented gap).
-     */
-    onLinkGitHub?: () => void;
-};
+interface ComposerAttachmentControlsProps {
+  isMobile: boolean;
+  disabled: boolean;
+  /** Opens the file picker of the operating system. */
+  onPickFiles: () => void;
+  onLinkGitHub: () => void;
+}
 
-/**
- * Attachment and settings controls in the composer footer.
- *
- * Memoized with an explicit comparator so a re-render of the whole composer
- * does not tear down the dropdown while it is open.
- */
-export const ComposerAttachmentControls = React.memo(function ComposerAttachmentControls(props: ComposerAttachmentControlsProps) {
-    
-    const {
-        footerIconButtonClass,
-        iconSizeClass,
-        handlePickLocalFiles,
-        onOpenSettings,
-        isAttachmentDisabled,
-        disabled = false,
-        onLinkGitHub,
-    } = props;
-
-    return (
-        <div className="flex items-center gap-x-1.5">
-            <div className="relative inline-flex">
-                {props.onOpenMobileSheet ? (
-                    <button
-                        type="button"
-                        className={footerIconButtonClass}
-                        onClick={props.onOpenMobileSheet}
-                        disabled={isAttachmentDisabled}
-                        // Keep the tap from dismissing the keyboard. On Android's
-                        // resizes-content viewport the keyboard-close relayout
-                        // moves this button mid-tap and the click never lands.
-                        onMouseDown={(event) => event.preventDefault()}
-                        onPointerDownCapture={(event) => {
-                            if (event.pointerType === 'touch') {
-                                event.preventDefault();
-                            }
-                        }}
-                        title={"Add attachment"}
-                        aria-label={"Add attachment"}
-                    >
-                        <Icon name="add-circle" className={cn(iconSizeClass, 'text-current')} />
-                    </button>
-                ) : (
-                    <DropdownMenu onOpenChange={props.onMenuOpenChange}>
-                        <DropdownMenuTrigger asChild>
-                            <button
-                                type="button"
-                                className={footerIconButtonClass}
-                                title={"Add attachment"}
-                                aria-label={"Add attachment"}
-                                disabled={isAttachmentDisabled}
-                            >
-                                <Icon name="add-circle" className={cn(iconSizeClass, 'text-current')} />
-                            </button>
-                        </DropdownMenuTrigger>
-                        <DropdownMenuContent align="start">
-                            <DropdownMenuItem
-                                onSelect={() => {
-                                    requestAnimationFrame(handlePickLocalFiles);
-                                }}
-                            >
-                                <Icon name="attachment-2"/>
-                                {"Attach files"}
-                            </DropdownMenuItem>
-                            {onLinkGitHub ? (
-                                <DropdownMenuItem
-                                    onSelect={() => {
-                                        requestAnimationFrame(onLinkGitHub);
-                                    }}
-                                >
-                                    <Icon name="github"/>
-                                    {"Link issue / pull request"}
-                                </DropdownMenuItem>
-                            ) : null}
-                        </DropdownMenuContent>
-                    </DropdownMenu>
-                )}
-            </div>
-
-            {onOpenSettings ? (
-                <button
-                    type="button"
-                    onClick={onOpenSettings}
-                    className={footerIconButtonClass}
-                    title={"Model and agent settings"}
-                    aria-label={"Model and agent settings"}
-                    disabled={disabled}
-                >
-                    <Icon name="ai-agent" className={cn(iconSizeClass, 'text-current')} />
-                </button>
-            ) : null}
-        </div>
-    );
+/** The attach button: a menu on desktop, straight to the file picker on phones. Memoized so typing does not close the menu. */
+export const ComposerAttachmentControls = React.memo(function ComposerAttachmentControls({ isMobile, disabled, onPickFiles, onLinkGitHub }: ComposerAttachmentControlsProps) {
+  const button = (
+    <button
+      type="button"
+      className={composerControlClass(isMobile)}
+      disabled={disabled}
+      title="Add attachment"
+      aria-label="Add attachment"
+      {...(isMobile ? {
+        onClick: onPickFiles,
+        // Keep the tap from dismissing the keyboard. On Android's
+        // resizes-content viewport the keyboard-close relayout moves this
+        // button mid-tap and the click never lands.
+        onMouseDown: (event: React.MouseEvent) => event.preventDefault(),
+        onPointerDownCapture: (event: React.PointerEvent) => { if (event.pointerType === 'touch') event.preventDefault(); },
+      } : {})}
+    >
+      <Icon name="add-circle" className={COMPOSER_ICON_CLASS} />
+    </button>
+  );
+  if (isMobile) return button;
+  return (
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild>{button}</DropdownMenuTrigger>
+      <DropdownMenuContent align="start">
+        <DropdownMenuItem onSelect={() => requestAnimationFrame(onPickFiles)}>
+          <Icon name="attachment-2" />
+          Attach files
+        </DropdownMenuItem>
+        <DropdownMenuItem onSelect={() => requestAnimationFrame(onLinkGitHub)}>
+          <Icon name="github" />
+          Link issue / pull request
+        </DropdownMenuItem>
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
 });

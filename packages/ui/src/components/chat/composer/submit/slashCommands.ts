@@ -1,88 +1,45 @@
 /**
- * The composer's local slash commands.
- *
- * These commands stay with the composer because they manipulate session state
- * or open UI rather than producing a message. Other slash commands pass
- * through to Pi's skill and extension registries.
+ * The slash commands PiChamber runs itself: they change the session or open
+ * something instead of producing a message. Every other command goes to Pi.
  */
 
 import { toast } from '@/components/ui/toast';
+import { errorMessage } from '@/lib/errorMessage';
+import { useUIStore } from '@/stores/useUIStore';
+import { compactSession, waitForConnectionOrThrow } from '@/sync/session-actions';
+import { useSessionUIStore } from '@/sync/session-ui-store';
 
-interface ParsedSlashCommand {
-    name: string;
-    /** Everything typed after the command name, trimmed. */
-    argument: string;
-}
+const LOCAL_COMMANDS = {
+    undo: (sessionId: string) => useSessionUIStore.getState().handleSlashUndo(sessionId),
+    redo: (sessionId: string) => useSessionUIStore.getState().handleSlashRedo(sessionId),
+    timeline: () => useUIStore.getState().setTimelineDialogOpen(true),
+    compact: async (sessionId: string, argument: string) => {
+        await waitForConnectionOrThrow();
+        await compactSession(sessionId, argument || undefined);
+    },
+};
 
-/**
- * Read the leading slash command out of a message, if there is one. Only the
- * first word counts as the command; the rest is its argument.
- */
-export function parseSlashCommand(text: string): ParsedSlashCommand | null {
-    const trimmed = text.trimStart();
-    if (!trimmed.startsWith('/')) return null;
+export type LocalCommandName = keyof typeof LOCAL_COMMANDS;
 
-    const withoutSlash = trimmed.slice(1);
-    const name = withoutSlash.trim().split(/\s+/)[0]?.toLowerCase() ?? '';
-    if (!name) return null;
+/** The leading command of a message, in lower case, or null. Only the first word counts. */
+export const slashCommandName = (text: string): string | null =>
+    /^\s*\/(\S+)/.exec(text)?.[1].toLowerCase() ?? null;
 
-    return {
-        name,
-        argument: withoutSlash.slice(name.length).trim(),
-    };
-}
+/** The command of a message that PiChamber runs itself, or null when the message goes to Pi. */
+export const localCommandName = (text: string): LocalCommandName | null => {
+    const name = slashCommandName(text);
+    return name !== null && Object.hasOwn(LOCAL_COMMANDS, name) ? name as LocalCommandName : null;
+};
 
-const LOCAL_SLASH_COMMANDS = ['undo', 'redo', 'timeline', 'compact'] as const;
-type LocalSlashCommandName = typeof LOCAL_SLASH_COMMANDS[number];
-
-export function isLocalSlashCommand(name: string): name is LocalSlashCommandName {
-    return (LOCAL_SLASH_COMMANDS as readonly string[]).includes(name);
-}
-
-interface ExecuteLocalSlashCommandOptions {
-    command: ParsedSlashCommand;
-    currentSessionId: string | null;
-    scrollToBottom?: () => void;
-    setTimelineDialogOpen: (open: boolean) => void;
-    onCompactSession: (sessionId: string, argument?: string) => Promise<void>;
-    onUndoSession: (sessionId: string) => Promise<void>;
-    onRedoSession: (sessionId: string) => Promise<void>;
-}
-
-export async function tryExecuteLocalSlashCommand({
-    command,
-    currentSessionId,
-    scrollToBottom,
-    setTimelineDialogOpen,
-    onCompactSession,
-    onUndoSession,
-    onRedoSession,
-}: ExecuteLocalSlashCommandOptions): Promise<boolean> {
-    const { name, argument } = command;
-    if (!isLocalSlashCommand(name)) return false;
-
-    if (name === 'undo' && currentSessionId) {
-        await onUndoSession(currentSessionId);
-        scrollToBottom?.();
-        return true;
+/** Runs the local command a message holds, and says so when it fails. A new session has nothing to act on yet. */
+export async function runLocalCommand(name: LocalCommandName, text: string, sessionId: string | null): Promise<void> {
+    if (!sessionId) {
+        toast.error(`Open a session to use /${name}.`);
+        return;
     }
-    if (name === 'redo' && currentSessionId) {
-        await onRedoSession(currentSessionId);
-        scrollToBottom?.();
-        return true;
+    try {
+        await LOCAL_COMMANDS[name](sessionId, text.replace(/^\s*\/\S+/, '').trim());
+    } catch (error) {
+        toast.error(errorMessage(error, `/${name} failed.`));
     }
-    if (name === 'timeline' && currentSessionId) {
-        setTimelineDialogOpen(true);
-        return true;
-    }
-    if (name === 'compact') {
-        if (!currentSessionId) {
-            toast.error('Open a session before compacting.');
-            return true;
-        }
-        await onCompactSession(currentSessionId, argument.trim() || undefined);
-        return true;
-    }
-
-    return false;
 }

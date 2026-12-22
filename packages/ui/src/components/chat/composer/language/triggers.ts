@@ -11,26 +11,12 @@
  * (a leading `/`) outranks snippets, which outrank mentions.
  */
 
-import {
-    getFileMentionAutocompleteQuery,
-    type FileMentionAutocompleteInputSource,
-} from '../../fileMentionAutocompleteState';
-
 export type AutocompleteKind = 'command' | 'snippet' | 'mention';
 
 export interface AutocompleteTrigger {
     kind: AutocompleteKind;
     /** Text typed after the sigil, used to filter the picker. */
     query: string;
-}
-
-export interface TriggerContext {
-    /** Shell mode (`!cmd`) disables every picker. */
-    inputMode: 'normal' | 'shell';
-    /** Whether the change that moved the caret came from a paste. */
-    inputSource?: FileMentionAutocompleteInputSource;
-    /** The text that change inserted, when known. */
-    insertedText?: string;
 }
 
 /**
@@ -61,14 +47,13 @@ function matchCommandPalette(value: string, cursorPosition: number): Autocomplet
 }
 
 /**
- * An inline `#snippet` still being typed: the nearest `#` before the
- * caret, at a word boundary, with no separator between it and the caret.
- * Slash has no inline trigger: only a leading `/` opens the command palette.
+ * An inline `#snippet` or `@file` still being typed: the nearest sigil before
+ * the caret, at a word boundary, with no separator between it and the caret.
  */
 function matchInlineToken(
     value: string,
     cursorPosition: number,
-    sigil: '#',
+    sigil: '#' | '@',
     kind: AutocompleteKind,
 ): AutocompleteTrigger | null {
     const textBeforeCursor = value.substring(0, cursorPosition);
@@ -82,35 +67,9 @@ function matchInlineToken(
     return { kind, query };
 }
 
-/**
- * Resolve the single autocomplete that the caret asks for, or null when none
- * applies. Pure: the caller supplies the text and caret, and decides what to
- * do with the answer.
- */
-export function resolveAutocompleteTrigger(
-    value: string,
-    cursorPosition: number,
-    context: TriggerContext,
-): AutocompleteTrigger | null {
-    if (context.inputMode === 'shell') return null;
-
+/** The single autocomplete that the caret asks for, or null when none applies. */
+export function resolveAutocompleteTrigger(value: string, cursorPosition: number): AutocompleteTrigger | null {
     return matchCommandPalette(value, cursorPosition)
         ?? matchInlineToken(value, cursorPosition, '#', 'snippet')
-        ?? matchMention(value, cursorPosition, context);
+        ?? matchInlineToken(value, cursorPosition, '@', 'mention');
 }
-
-function matchMention(
-    value: string,
-    cursorPosition: number,
-    context: TriggerContext,
-): AutocompleteTrigger | null {
-    const query = getFileMentionAutocompleteQuery({
-        value,
-        cursorPosition,
-        inputSource: context.inputSource,
-        insertedText: context.insertedText,
-    });
-    return query === null ? null : { kind: 'mention', query };
-}
-
-export type { FileMentionAutocompleteInputSource };

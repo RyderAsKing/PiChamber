@@ -24,7 +24,7 @@ const { useWorktreeCreationStore } = await import('@/stores/useWorktreeCreationS
 const { useInputStore } = await import('@/sync/input-store');
 const { createChatDraftIdentity, readChatDraft, writeChatDraft } = await import('@/lib/chatDraftPersistence');
 const { getDeferredSafeStorage } = await import('@/stores/utils/safeStorage');
-const { captureWorktreeAttachments, resolveWorktreeSendAttachments, worktreeSendAttachmentIds } = await import('../worktreeAttachments');
+const { captureWorktreeAttachments } = await import('../worktreeAttachments');
 const recovery = await import('../worktreeFailedSend');
 
 const tasks = () => useWorktreeCreationStore.getState();
@@ -184,9 +184,7 @@ test.each(['under way', 'failed', 'done'])('an earlier attempt cannot touch a ne
     tasks().consumeFailedSend('task', old),
     tasks().markWorktreePromptSucceeded('task', old),
     tasks().markWorktreePromptFailed('task', old, 'late'),
-    recovery.settleWorktreePromptForEmptyDispatch('task', old, 'late'),
-    recovery.settleWorktreePromptForConsumedLocalCommand('task', old, [attached('old')], []),
-  ]).toEqual([false, false, false, false, false]);
+  ]).toEqual([false, false, false]);
   expect(recovery.applyPendingWorktreeRestore(oldRestore, '')).toEqual({ ok: false, reason: 'dismissed' });
   expect(task()).toBe(newer);
   expect(ids(input().attachedFiles)).toEqual(['old']);
@@ -199,13 +197,12 @@ test.each(['under way', 'failed', 'done'])('an earlier attempt cannot touch a ne
   expect([tasks().consumeFailedSend('task', { ...done }), tasks().markWorktreePromptSucceeded('task', { ...done })]).toEqual([false, false]);
 });
 
-test('once the prompt is sent the task is gone; if nothing was sent it can be restored', async () => {
+test('once the prompt is sent the task is gone; if Pi refused it, it can be restored', async () => {
   await send('fix it', [attached('a')]);
-  expect(recovery.settleWorktreePromptForEmptyDispatch('task', null, 'Nothing to send.')).toBe(false);
   const sent = task()!.failedSend!;
   expect(tasks().consumeFailedSend('task', sent)).toBe(false);
-  expect(recovery.settleWorktreePromptForEmptyDispatch('task', sent, 'Nothing to send.')).toBe(true);
-  expect(task()).toMatchObject({ state: { phase: 'failed', error: 'Nothing to send.' }, receipt: { path: '/worktrees/tree-1' } });
+  expect(tasks().markWorktreePromptFailed('task', sent, 'Pi said no.')).toBe(true);
+  expect(task()).toMatchObject({ state: { phase: 'failed', error: 'Pi said no.' }, receipt: { path: '/worktrees/tree-1' } });
   expect(recovery.restoreWorktreeFailedSend('task')).toEqual({ ok: true });
   expect(ids(input().attachedFiles)).toEqual(['a']);
 
@@ -214,18 +211,6 @@ test('once the prompt is sent the task is gone; if nothing was sent it can be re
   expect(tasks().markWorktreePromptSucceeded('task', again)).toBe(true);
   expect(task()).toBeNull();
   expect(tasks().markWorktreePromptSucceeded('task', again)).toBe(false);
-});
-
-test.each([
-  ['the files it was sent with', [attached('a'), attached('b')], ['new']],
-  ['no files when it was sent with none', null, ['new', 'b']],
-])('a prompt that ran as a local command drops %s', async (_, captured, left) => {
-  await send('/compact');
-  useInputStore.setState({ attachedFiles: [attached('new'), attached('b')], stashedAttachmentsByDraft: { before: [attached('a')] } });
-  expect(recovery.settleWorktreePromptForConsumedLocalCommand('task', task()!.failedSend, captured, input().attachedFiles)).toBe(true);
-  expect(task()).toBeNull();
-  expect(ids(input().attachedFiles)).toEqual(left);
-  expect(ids(input().stashedAttachmentsByDraft.before)).toEqual(captured ? [] : ['a']);
 });
 
 test('Restore opens the folder the prompt was written for and puts everything back, once', async () => {
@@ -327,7 +312,7 @@ test.each<[string, object | null, boolean[]]>([
   ['nothing', null, [false, false, false]],
 ])('%s: prompt pending, can be opened, is announced', (_, entry, expected) => {
   const value = entry && { receipt: null, failedSend: null, state: null, notificationSent: false, ...entry } as never;
-  expect([recovery.isWorktreePromptPending(value), recovery.canOfferCompletedWorktreeActions(value), recovery.shouldNotifyWorktreeReady(value)])
+  expect([recovery.isWorktreePromptPending(value), recovery.isWorktreeTaskCompleted(value), recovery.shouldNotifyWorktreeReady(value)])
     .toEqual(expected);
 });
 
@@ -339,7 +324,7 @@ test('a finished worktree is announced once', async () => {
   expect(task()?.receipt?.path).toBe('/worktrees/tree-1');
 });
 
-test('a send takes its own copy of the files, with their bytes, and leaves later ones alone', async () => {
+test('a send takes its own copy of the files, with their bytes', async () => {
   globalThis.FileReader = class {
     result = '';
     onload = () => {};
@@ -357,10 +342,6 @@ test('a send takes its own copy of the files, with their bytes, and leaves later
 
   expect(captured).toEqual(['a', 'b'].map((id, index) => ({ ...attached(id), file: live[index]!.file, previewUrl: undefined })));
   expect(live[0]!.dataUrl).toBe('');
-  expect(resolveWorktreeSendAttachments(captured, [attached('new')])).toBe(captured);
-  expect(worktreeSendAttachmentIds(captured, [attached('new')])).toEqual(['a', 'b']);
-  expect(resolveWorktreeSendAttachments(null, live)).toBe(live);
-  expect(worktreeSendAttachmentIds(null, live)).toEqual(['a', 'b']);
 
   await expect(captureWorktreeAttachments([attached('gone', { dataUrl: '', file: {} as File })])).rejects.toThrow('Attachment data is unavailable');
 });

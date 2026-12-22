@@ -6,7 +6,6 @@ import { PromptNavigatorRail } from './components/PromptNavigatorRail';
 import { ScrollShadow } from '@/components/ui/ScrollShadow';
 import type { ContentChangeReason } from '@/hooks/useChatAutoFollow';
 import { OverlayScrollbar } from '@/components/ui/OverlayScrollbar';
-import { cn } from '@/lib/utils';
 import { ContentChangeContext } from './contentChangeContext';
 import type { SessionActivity } from './lib/turns/types';
 import type { PiCompactionInfo } from '@/lib/pi/types';
@@ -19,7 +18,6 @@ import {
 export type ChatViewportProps = {
   currentSessionId: string;
   currentSessionKey: string;
-  isDesktopExpandedInput: boolean;
   isMobile: boolean;
   directory?: string;
   scrollRef: React.RefObject<HTMLDivElement | null>;
@@ -72,7 +70,6 @@ export const ChatViewport = React.memo(
   ({
     currentSessionId,
     currentSessionKey,
-    isDesktopExpandedInput,
     isMobile,
     directory,
     scrollRef,
@@ -152,13 +149,7 @@ export const ChatViewport = React.memo(
 
     return (
       <div
-        className={cn(
-          'relative min-h-0',
-          isDesktopExpandedInput
-            ? 'absolute inset-0 opacity-0 pointer-events-none'
-            : 'flex-1'
-        )}
-        aria-hidden={isDesktopExpandedInput}
+        className="relative min-h-0 flex-1"
       >
         <div
           className="absolute inset-0 transition-opacity duration-200 ease-out motion-reduce:transition-none"

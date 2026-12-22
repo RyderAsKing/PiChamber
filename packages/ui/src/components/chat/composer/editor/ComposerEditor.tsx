@@ -66,8 +66,6 @@ export interface ComposerEditorHandle {
     insertText(text: string): void;
     /** Replace an explicit range; the caret lands at `caret` or after the text. */
     replaceRange(from: number, to: number, text: string, caret?: number): void;
-    /** Viewport coordinates of the caret, for positioning popups. */
-    caretCoords(position?: number): { top: number; bottom: number; left: number } | null;
     /** The scrollable element, for measuring and scroll compensation. */
     getScrollDOM(): HTMLElement | null;
 }
@@ -75,8 +73,6 @@ export interface ComposerEditorHandle {
 export interface ComposerEditorProps {
     value: string;
     onChange: (change: ComposerChange) => void;
-    /** Caret or selection moved without the document changing. */
-    onSelectionChange?: (selection: ComposerSelection) => void;
     /**
      * Key press before CodeMirror handles it. Return true to consume the
      * event — this is where the composer routes autocomplete navigation,
@@ -93,8 +89,6 @@ export interface ComposerEditorProps {
     /** Mobile keyboards; ignored on desktop. */
     autoCorrect?: boolean;
     autoCapitalize?: 'none' | 'sentences';
-    /** Fill the available height instead of growing with the content. */
-    fillContainer?: boolean;
     /** Lines of text shown before the editor starts scrolling. */
     maxLines?: number;
     /** Visual wrapped-line count, including wrapping (not only hard newlines). */
@@ -108,14 +102,12 @@ export interface ComposerEditorProps {
     /** Breathing room kept between the grown composer and the bound's edge. */
     boundGapPx?: number;
     className?: string;
-    contentClassName?: string;
     /**
      * Keeps the underlying view alive across unmounts. Supply one from a parent
      * that outlives the swap; without it the view is built and destroyed with
      * the component, which is correct but expensive on an interaction path.
      */
     viewStore?: ComposerEditorViewStore;
-    'aria-label'?: string;
     'data-testid'?: string;
     /** The open picker's list and selected row, which the focused editor announces as its combobox. */
     listbox?: PickerListbox | null;
@@ -164,12 +156,10 @@ export const ComposerEditor = React.forwardRef<ComposerEditorHandle, ComposerEdi
             spellCheck = false,
             autoCorrect = false,
             autoCapitalize = 'none',
-            fillContainer = false,
             maxLines = 8,
             boundSelector,
             boundGapPx = 0,
             className,
-            contentClassName,
             listbox,
         } = props;
 
@@ -296,8 +286,6 @@ export const ComposerEditor = React.forwardRef<ComposerEditorHandle, ComposerEdi
                                     fromPaste,
                                     insertedText,
                                 });
-                            } else if (update.selectionSet) {
-                                handlers.onSelectionChange?.(selection);
                             }
 
                             if (update.docChanged || update.heightChanged || update.geometryChanged) {
@@ -313,9 +301,6 @@ export const ComposerEditor = React.forwardRef<ComposerEditorHandle, ComposerEdi
                             spellcheck: String(handlersRef.current.spellCheck ?? false),
                             autocorrect: handlersRef.current.autoCorrect ? 'on' : 'off',
                             autocapitalize: handlersRef.current.autoCapitalize ?? 'none',
-                            ...(handlersRef.current['aria-label']
-                                ? { 'aria-label': handlersRef.current['aria-label'] }
-                                : {}),
                             // Command-combobox linkage is owned solely by the
                             // layout effect below so the original content role
                             // stays capturable and updates stay pre-paint.
@@ -422,15 +407,6 @@ export const ComposerEditor = React.forwardRef<ComposerEditorHandle, ComposerEdi
             const host = hostRef.current;
             if (!view || !host) return;
 
-            // Filling the container means there is no line limit — and the
-            // limit from the collapsed composer has to be released, or the
-            // expanded editor keeps scrolling inside an invisible eight-line
-            // window while the rest of the surface sits empty.
-            if (fillContainer) {
-                view.scrollDOM.style.maxHeight = '';
-                return;
-            }
-
             const boundEl = boundSelector ? host.closest(boundSelector) : null;
             // The bound's direct child our editor lives in: its height minus
             // the scroller's is exactly the chrome around the editor — form
@@ -473,7 +449,7 @@ export const ComposerEditor = React.forwardRef<ComposerEditorHandle, ComposerEdi
             return () => observer.disconnect();
         // handlersRef is a stable ref that always points to latest props; no need to re-subscribe.
         // eslint-disable-next-line react-hooks/exhaustive-deps
-        }, [boundGapPx, boundSelector, fillContainer, maxLines]);
+        }, [boundGapPx, boundSelector, maxLines]);
 
         React.useEffect(() => {
             const view = viewRef.current;
@@ -506,8 +482,8 @@ export const ComposerEditor = React.forwardRef<ComposerEditorHandle, ComposerEdi
         }, [activeOptionId]);
 
         /**
-         * The composer box is bigger than its text: it carries padding, and in
-         * focus mode it fills the surface. Clicking that empty space has always
+         * The composer box is bigger than its text: it carries padding.
+         * Clicking that empty space has always
          * put the caret in the text — with a textarea the element itself filled
          * the box, so the browser did it. CodeMirror's content element does not
          * extend into the padding, so the click has to be forwarded.
@@ -572,15 +548,6 @@ export const ComposerEditor = React.forwardRef<ComposerEditorHandle, ComposerEdi
                     userEvent: 'input.type',
                 });
             },
-            caretCoords(position) {
-                const view = viewRef.current;
-                if (!view) return null;
-                const pos = position ?? view.state.selection.main.head;
-                const coords = view.coordsAtPos(pos);
-                return coords
-                    ? { top: coords.top, bottom: coords.bottom, left: coords.left }
-                    : null;
-            },
             getScrollDOM() {
                 return viewRef.current?.scrollDOM ?? null;
             },
@@ -597,9 +564,7 @@ export const ComposerEditor = React.forwardRef<ComposerEditorHandle, ComposerEdi
                     // The editor fills the host so its content box can cover
                     // the whole clickable area rather than just the text.
                     '[&_.cm-editor]:h-full',
-                    fillContainer && 'flex min-h-0 flex-1 flex-col',
                     className,
-                    contentClassName,
                 )}
             />
         );

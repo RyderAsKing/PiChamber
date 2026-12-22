@@ -1,29 +1,20 @@
 import { Icon } from '@/components/icon/Icon';
 import { Button } from '@/components/ui/button';
-import { cn } from '@/lib/utils';
+import { COMPOSER_ICON_CLASS, composerControlClass } from './footerControls';
 
-interface ComposerVoiceButtonProps {
-  available: boolean;
-  disabled?: boolean;
-  className?: string;
-  iconClassName?: string;
-  onStart(): void;
-}
-
-export function ComposerVoiceButton({ available, disabled, className, iconClassName, onStart }: ComposerVoiceButtonProps) {
-  if (!available) return null;
+export function ComposerVoiceButton({ isMobile, disabled, onStart }: { isMobile: boolean; disabled: boolean; onStart: () => void }) {
   return (
     <Button
       type="button"
       variant="ghost"
       size="icon"
-      className={className}
+      className={composerControlClass(isMobile)}
       disabled={disabled}
       onClick={onStart}
       title="Start dictation"
       aria-label="Start dictation"
     >
-      <Icon name="mic" className={cn('size-4', iconClassName)} />
+      <Icon name="mic" className={COMPOSER_ICON_CLASS} />
     </Button>
   );
 }

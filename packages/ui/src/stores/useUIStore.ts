@@ -102,7 +102,6 @@ interface UIValues {
   isSettingsDialogOpen: boolean;
   isModelSelectorOpen: boolean;
   isTimelineDialogOpen: boolean;
-  isExpandedInput: boolean;
 
   settingsPage: string;
   settingsProjectsSelectedId: string | null;
@@ -198,7 +197,6 @@ const createInitialValues = (): UIValues => ({
   isSettingsDialogOpen: false,
   isModelSelectorOpen: false,
   isTimelineDialogOpen: false,
-  isExpandedInput: false,
 
   settingsPage: 'home',
   settingsProjectsSelectedId: null,
@@ -326,7 +324,6 @@ const PLAIN_VALUES = [
   'isSettingsDialogOpen',
   'isModelSelectorOpen',
   'isTimelineDialogOpen',
-  'isExpandedInput',
   'settingsPage',
   'settingsProjectsSelectedId',
   'showDeletionDialog',

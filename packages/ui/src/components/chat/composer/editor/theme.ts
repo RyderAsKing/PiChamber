@@ -11,7 +11,7 @@ import { EditorView } from '@codemirror/view';
  * Exported for the regression test, which asserts the caret is styled where it
  * is actually drawn.
  */
-export const COMPOSER_EDITOR_THEME_SPEC = {
+const COMPOSER_EDITOR_THEME_SPEC = {
     '&': {
         backgroundColor: 'transparent',
         color: 'var(--surface-foreground)',
@@ -125,7 +125,7 @@ export const composerEditorTheme = EditorView.theme(COMPOSER_EDITOR_THEME_SPEC);
  * mount order. The painted selection layer is hidden rather than removed —
  * two highlights would otherwise stack.
  */
-export const NATIVE_SELECTION_THEME_SPEC = {
+const NATIVE_SELECTION_THEME_SPEC = {
     // Built from `--primary`, not `--interactive-selection`: themes define the
     // selection token with its own alpha (often under 10%), so mixing it with
     // transparent again leaves the highlight barely perceptible. `--primary`
@@ -161,7 +161,7 @@ export const NATIVE_SELECTION_THEME_SPEC = {
     },
 };
 
-export const composerNativeSelectionTheme = EditorView.theme(NATIVE_SELECTION_THEME_SPEC);
+const composerNativeSelectionTheme = EditorView.theme(NATIVE_SELECTION_THEME_SPEC);
 
 /**
  * The native-selection arrangement, installed on every device: the theme

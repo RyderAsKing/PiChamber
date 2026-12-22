@@ -1,4 +1,5 @@
 import { event, id, open, page, pi, said, says, settle, toasts, tool, turn, wholePage } from './__tests__/chat-page';
+import { until } from '@/test-kit/page';
 import { afterEach, describe, expect, test } from 'bun:test';
 import { useSessionUIStore } from '@/sync/session-ui-store';
 import { useUIStore } from '@/stores/useUIStore';
@@ -17,7 +18,7 @@ describe('under a message', () => {
     await open(turn([says('Looking'), tool('read'), says('First.\n\nSecond.')], {}, 'Why?\n\nReally?'));
     const [own, answer] = page.all('Copy message text');
     await page.click(answer!);
-    await settle(50);
+    await until(() => copied !== '');
     expect(copied).toBe('First.\n\nSecond.');
     await page.click(own!);
     expect(copied).toBe('Why?\n\nReally?');

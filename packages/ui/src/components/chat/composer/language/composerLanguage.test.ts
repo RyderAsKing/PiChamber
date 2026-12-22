@@ -96,19 +96,10 @@ describe('the picker that opens at the caret', () => {
     ['|', null],
   ])('%j is %j', (text, expected) => {
     const caret = text.indexOf('|');
-    const open = (inputMode: 'normal' | 'shell') => resolveAutocompleteTrigger(text.replace('|', ''), caret, { inputMode });
-    const trigger = open('normal');
+    const trigger = resolveAutocompleteTrigger(text.replace('|', ''), caret);
     expect(trigger && `${trigger.kind}:${trigger.query}`).toBe(expected);
-    expect(open('shell')).toBeNull();
   });
 
-  test.each([
-    ['Use @main.ts', null],
-    ['main.ts', 'main.ts'],
-    [undefined, 'main.ts'],
-  ])('stays shut for a mention that arrived in the paste %j', (insertedText, expected) => {
-    expect(resolveAutocompleteTrigger('Use @main.ts', 12, { inputMode: 'normal', inputSource: 'paste', insertedText })?.query ?? null).toBe(expected);
-  });
 });
 
 describe('the editor', () => {

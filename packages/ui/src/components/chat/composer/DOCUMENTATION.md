@@ -1,13 +1,11 @@
 # Composer
 
-The chat composer: the prompt language, the editor that renders it, and
-everything between typing and sending.
+The message box: the prompt language, the editor that draws it, and everything
+between typing and sending.
 
-`ChatInput.tsx` (one directory up) is the orchestrator. It holds the composer's
-own state and wires these modules together; it should not grow logic that
-belongs to one of them. `ChatContainer` pins that chrome with `shrink-0` at the
-bottom of the overflow-hidden chat column so the transcript scroller cannot
-collapse the editor or the in-card footer.
+`ChatInput.tsx` (one directory up) only puts these modules together. Logic
+belongs in the module that owns it. `ChatContainer` keeps the box from
+shrinking at the bottom of the chat column.
 
 `../ModelControls.tsx` draws the model and thinking controls: dropdowns, or sheets on phones. `../controls/useComposerModel.ts` owns the selection and keeps it in step with the open chat. The lists come from `components/model-picker`, shared with the settings: `useModelGroups` searches and groups the models, `modelFacts.ts` words what is known about one.
 
@@ -15,14 +13,14 @@ collapse the editor or the in-card footer.
 
 | Directory | Owns |
 |---|---|
-| `language/` | What the text *means*: `@` references, `/` and `#` tokens, markdown, and which picker a caret asks for |
-| `editor/` | The CodeMirror view that renders the language and owns the caret |
-| `state/` | Composer state with a lifecycle: drafts, mobile shell, history, popup placement, draft targeting, key navigation (`useComposerKeyNavigation`), and autocomplete item selection (`useComposerAutocompleteHandlers`) |
-| `submit/` | Turning what the user has into what gets sent |
-| `attachments/` | Files: paths, drop payloads (`useComposerDrop`), and clipboard paste handling (`useComposerPaste`). `../../input-store.ts` owns preparation and upload state. |
-| `ui/` | Presentation. Dedicated subcomponents isolate visual concerns: `ComposerDragOverlay` renders the drag-over state, the shared Background tasks menu displays asynchronous worktree creation progress and dismissable failure alerts, and `ComposerAttachmentControls` renders the attach button (desktop dropdown, mobile direct picker) immediately to the left of the model picker with the same chrome. Desktop (except mini-chat) uses a stacked card with `1.5rem` corners, a `6rem` resting height, no border, and the input-area fill and a soft shadow (`--surface-elevated`, as on mobile and the extension prompt that takes its place): editor on top, in-card toolbar with attachments + model picker (name kept visible) + thinking slider after the model name (when the model has levels besides `off`) + send. Dedicated mobile keeps that same stacked composer up at rest (no collapsed pill and no tap-to-grow), and its footer pads the send side and bottom (`pr-3 pb-3`) so the send button sits as far in from the card's edges as the text and attach button do, not in the rounded corner; the attach button sits immediately to the left of the model and variant controls in the footer with their names always visible and opens the shared native picker (`ATTACHMENT_PICKER_INPUT_PROPS`: `multiple` + `ATTACHMENT_ACCEPT`) directly, reusing the runtime-agnostic preparation/upload pipeline in `input-store.ts`. On desktop, new-session drafts show folder and local-branch pickers plus a `New worktree` toggle on a row above the card (`data-composer-target-row`). Draft starter chips come below the card (prompt chips insert `/name ` and built-in text chips insert literal text, never send immediately). On dedicated mobile, new-session drafts right-align a borderless worktree toggle above the branch, keep the folder at the left of the target row, and omit the changed-file summary. Existing sessions keep their changed-file summary below the read-only branch row on dedicated mobile. Its tooltip explains that worktrees start from the selected branch's latest commit without copying uncommitted changes. The folder picker includes linked worktrees beneath their owning project. Selecting one targets that directory without registering another project. Selecting a different branch records a draft intent; it never mutates Git from the picker. The first send confirms and completes checkout before creating the session. `New worktree` is an on-demand mode that treats the selected branch as `Start from`, derives a task name with the configured small model (with a local slug fallback), creates a new branch/worktree without changing the source checkout, waits for `setup-ready`, then creates the session and sends against its server-confirmed directory. Existing sessions never load or display the branch list. On desktop the header already names the branch, so an existing session's row above the composer holds only the git workspace status, on the right (`justify-between`); the header's session menu has Copy branch name. Dedicated mobile shows a read-only current-branch label with a copy button and places git status below it, and omits git status from new-session drafts. If there is no branch label, git status stays on the row above the composer. Extension statuses (`ExtensionStatusStrip`, rendered by `ChatInput` when `showExtensionStatus` is set) sit between that row and the card, so the changes summary stays above them; they hide with the composer while an inline extension surface takes its place. In shell mode the send button becomes Run (a play icon), and an existing session can run a command with no model selected; a new-session draft still needs a model to create the session. Mini-chat keeps a one-line pill with the model picker under the composer. Folder icons in the picker use the sidebar muted grey. Composer thinking is Pi `thinkingLevels`, not a provider-specific `model.variants` field. Opening an existing session locks the composer to that Pi session's last used model and thinking variant so prompt cache identity stays with the transcript; the user can still change them manually. The chrome-less control after the model name opens a compact slider popover above the thinking trigger (centered on it, not flipped below the composer). The card contains the large discrete slider and a min/max legend; the current level stays on the trigger below. The trigger and hover tooltip reserve width for the longest level label so the popover does not drift when the current label changes. Choosing a level writes the composer override and, for an open session, live `sessions.setThinking`. Model picks remain local until send, so a thinking echo for the previous authoritative model must not overwrite the newer manual composer model. An extension command's own choice is newer than any unsent pick: a `session.model` with `source: 'extension'` (the reducer keeps its sequence as `extensionModelSequence`) replaces the composer's model and thinking once, even when only the thinking changed (a session detail or snapshot after a reconnect carries the same sequence, so a missed choice still applies), so a mode command shows in the composer and the next send does not switch the session back. Unset/Default does not invent a level. Keyboard `mod+shift+t` and picker `←→` cycle Default plus the model's levels. |
+| `language/` | What the text *means*: `@` references, `/` and `#` tokens, markdown, which menu a caret asks for (`triggers.ts`), and the names to highlight (`useComposerLanguage`) |
+| `editor/` | The CodeMirror view that draws the language and owns the caret |
+| `state/` | `useComposerBox` (text, picked mentions, saved draft), `useComposerMenu` (the open menu and what a choice inserts), `handleComposerKey` (keys, in order of who gets them), `useMessageHistory`, `useDraftTarget` (folder, branch, and worktree of a new session), `useDraftBranchCheckout`, `useComposerRequests` (text other parts of the app put in the box), `useExtensionEditor` (extensions that read or write it), `useBoxDictation`, and the phone corrections |
+| `submit/` | `useComposerSubmit` decides where a message goes: to Pi, into the running turn, into the follow-ups, to a new worktree, or to PiChamber's own commands |
+| `attachments/` | Files: paths, drops, pastes, and whether the model can read them. `sync/input-store.ts` prepares and uploads them |
+| `ui/` | Presentation only |
 | `text.ts` | How inserted text meets the text already there |
-| `../../../../lib/dictation/` | Microphone capture, 16 kHz PCM streaming, reconnect/replay, and the final-only dictation state machine |
+| `lib/dictation/` | Microphone capture, streaming, reconnect, and the dictation states |
 
 ## The prompt language
 
@@ -112,82 +110,123 @@ markdown, which the composer editor never uses as a base language — is in the
 eager startup graph; `lib/codemirror/languageByExtension.ts` keeps its
 synchronous packs only for the lazy file viewer.
 
-## Ordering rules worth knowing
+## Sending
 
-- A live standard-RPC `ctx.ui.setEditorText()` or `pasteToEditor()` event replaces the owning session's draft only while that session is the visible composer. The event is sequence-gated and applied once; reconnect snapshots never replay editor text over a newer local draft.
-- `editor/ComposerEditor.tsx` forwards a click on the composer's padding by
-  focusing the view *before* setting the selection: CodeMirror reveals its
-  drawn caret through a class it only writes while applying an update, so the
-  selection has to be the update that follows the focus.
-- `submit/buildOutgoingMessage.ts` turns the attached files into what is sent:
-  one that is on the server goes as its `file://` URL. Nothing is added to a
-  message that the user cannot see: text the app contributes is attached with
-  `attachContext`.
-- Sending a waiting follow-up now (its chip) sends that entry alone, with the
-  model and level it was queued with, and leaves the composer untouched. It
-  claims the entry in `messageQueueStore` before any await, records the attempt
-  (`kind: 'steer'`, the queue id as `operationId`, the current `streamEpoch`)
-  before delivery, and always steers. A confirmed rejection marks the entry
-  failed; an unconfirmed one keeps the attempt, is never resent, and offers
-  Check status, which removes the entry only on an `accepted` receipt.
-- `state/useComposerDraft.ts` — a draft belongs to a (runtime, directory,
-  session) identity. Writes are debounced while typing but forced at every edge
-  where the page may stop running, because a pending timer is not a saved
-  draft. Two orderings are load-bearing: the debounced write is skipped once
-  while a draft is being restored, and a deleted draft's empty signature is
-  recorded before a queued write could resurrect it.
-- `state/useDraftTarget.ts` keeps directory selection separate from branch
-  intent. `state/draftTargetProjects.ts` builds the target list with the
-  identity-based "Don't work in a folder" target at literal `~` first, unless a
-  project is registered at the home directory itself: that project owns home
-  sessions, so the list drops the global target. `openNewSessionDraft` opens a
-  global request on the home project and makes it active, so the sidebar's
-  active project does not pull the draft away; an open draft still set to the
-  global target (restored, or opened before home was registered) moves to it
-  and makes it the active project. Mini chat does not run that move; its draft
-  still sends at home, which the home project owns. A project above or inside
-  home keeps the global target. While a new-session
-  draft is open, it paints cached local branches for that exact directory and
-  then revalidates them on every draft entry. The cache must not hide refs
-  created by agents or terminals. The sidebar's active project remains
-  authoritative unless the user explicitly selected the global target, which
-  must not snap back to that active project. The draft welcome heading omits
-  a folder name for that global target. A project or directory change clears
-  the old branch intent. Existing sessions subscribe only to the current branch from
-  lightweight Git status; they do not load a branch list and render no branch
-  picker.
-- A pending worktree intent is separate from branch-checkout intent and is scoped to runtime, owning project, source directory, and start ref. Each submitted draft receives a unique task identity, so separate drafts can create worktrees from the same source and branch concurrently. The first send captures the draft, derives a safe name, creates the worktree, and polls the server bootstrap phases. Only that submitted draft is read-only while checkout/setup runs; existing sessions and newer drafts remain interactive. The send toasts that the worktree is queued and opens a fresh new-session draft, so the captured prompt materializes into the worktree session on `setup-ready` without stealing the current view. Progress and failures live in the desktop header Background tasks menu and, on dedicated mobile, in the sidebar control above New session. It never materializes the session before `setup-ready` and never falls back to the source checkout. The creation receipt carries the returned path into materialization; the session's returned directory is authoritative afterward. Creating from a linked worktree creates a peer worktree under the same project, and uncommitted source changes are not copied.
-- A pending branch intent is scoped to runtime and normalized directory and is
-  never written to the persisted last-draft target. Send preflights it against
-  authoritative Git status and branches before displaying confirmation. Cancel
-  consumes nothing. Checkout must finish and return the requested current
-  branch before session materialization can proceed. The same confirmation
-  lists every known working session in the selected project, including its
-  worktrees, and warns that checkout may disrupt or conflict with their work.
-  If another session starts while the dialog is open, the dialog updates and
-  requires a fresh confirmation instead of opening a second dialog. Checkout
-  failure preserves the draft, prompt, and attachments.
-  PiChamber never auto-stashes, force-checks out, or rolls back a later branch
-  change.
+- **The text and files stay in the box until Pi has them**, so a failed send
+  needs no restoring. `box.sent(identity, text)` then empties the draft that was
+  sent, and only if it still holds exactly that text.
+- **A send belongs to the draft it left**, wherever the user is by then. It
+  never touches the text, mentions, focus, or scroll of another session.
+- The box that sent a message can be gone when Pi accepts it: the transcript
+  replaces the empty chat. `sentDraftClear` in `input-store.ts` tells the box
+  that is there now. It is used once, applies to its own draft key only, and
+  does not survive a runtime switch.
+- `/undo`, `/redo`, `/timeline`, and `/compact` (`slashCommands.ts`) are run by
+  PiChamber and never reach the model as text, typed or queued. Only `/compact`
+  waits for a running turn. In a new session they are refused and the text stays.
+- A shell command never waits for a turn and needs no model, except in a new
+  session, which needs one to be created.
+- Nothing is added to a message that the user cannot see: text the app
+  contributes is attached with `attachContext`.
+- Every way to send checks the files again, since keys bypass a disabled button.
+- **A follow-up sent now** (`sendFollowUpNow.ts`) goes alone, with the model and
+  level it was queued with; the box has no part in it. It is claimed in
+  `messageQueueStore` before any await, its attempt is written down before
+  delivery (`kind: 'steer'`, the queue id as `operationId`, the current
+  `streamEpoch`), and it always steers. A refusal marks it failed. An unconfirmed
+  one is never sent again; Check status removes it on an `accepted` receipt.
+  `hooks/useQueuedMessageAutoSend.ts` sends the others by the same rules.
+- One send per new-session draft. Its id is recorded before the first await, so
+  only that box locks; other sessions and newer drafts stay free.
 
-## Draft attachments
+## Drafts
 
-Picker, drop, and paste add cards before preparation completes. The composer renders one attachment strip inside the card as a grid that fills the composer width with up to three columns (two on narrow layouts); a lone card takes a single column. Each card reads its own `preparing`, `uploading`, `ready`, or `failed` state from `input-store.ts`. Upload progress is determinate when the runtime transport reports a byte count. Failed and expired uploads stay visible with Retry and Remove actions.
+A draft belongs to a (runtime, directory, session) identity. Writes wait while
+typing but are made at every point where the page may stop running, because a
+pending timer is not a saved draft. A draft still waiting when its session is
+deleted must not be written again.
 
-Oversized plain-text paste (`attachments/useComposerPaste.ts`) becomes a `text/plain` `.txt` attachment instead of inline editor text. The explicit threshold is 16,000 UTF-16 code units (`OVERSIZED_PASTE_TEXT_THRESHOLD`): pastes at or below it keep native semantics, pastes above it are intercepted. The handler prevents default synchronously (before any await) so native insertion never runs, creates one `pasted-text.txt` `File` with the exact clipboard bytes (Unicode and newlines preserved), and enqueues it once through the existing `input-store.addAttachedFile` pipeline (20-file and 100 MB limits still apply). No huge text and no unsolicited citation is inserted; at-or-below-threshold URL-over-selection wrapping, image paste, `@` mention suppression, and disabled/read-only composers keep their existing behavior. Oversized URLs never wrap as markdown links and take the same `.txt` attachment path. Mixed image-plus-oversized-text keeps the image citation (without the huge text) and enqueues the `.txt` plus the images. Enqueue rejection or throw toasts `Failed to attach pasted text as file`, preserves the draft text and clipboard, and never falls back to inline truncation.
+Names picked from the `@` menu are kept with the draft (`box.mentions`), so a
+name that does not look like a path stays a mention. The set is one object for
+the life of the box.
 
-Send and Queue require every draft attachment to be ready. The handlers repeat that check so keyboard submission cannot bypass it. A new-session send synchronously records the submitting draft ID before its first await, so only that composer locks (send, voice, model, attach, and draft-target controls disable with a pending shimmer) until materialization and the first prompt settle. Existing sessions and newer drafts remain interactive, and runtime switching clears a stale owner. A submitted worktree prompt clears from the generic draft slot as soon as the background task owns it, preventing navigation from restoring it as a new prompt; the snapshot survives receipt while materialization/prompt dispatch is pending, prompt acceptance consumes the exact generation so Background tasks does not linger with a misleading Open action, and post-receipt prompt failure transitions the same entry to failed with the snapshot intact and Restore draft available without relying on the submitted draft still being current (both guarded so a late result never clears a newer generation). Prompt-dispatch-pending entries (`receipt && failedSend && !state`) render as non-destructive `Sending prompt...` with no Open or dismiss/clear actions, and only completed entries announce Worktree ready. Post-receipt empty dispatch settles as failed recovery with the snapshot intact for explicit Restore, while a successfully consumed local command settles as success and detaches only its captured attachments so newer-draft files survive (never a retry that would re-execute it). Pre-receipt creation failure retains the prompt, confirmed mentions, and immutable attachment snapshot in task-owned memory (`failedSend` in `useWorktreeCreationStore`) until an explicit Restore draft action or dismiss, never merging into a newer draft automatically. Re-entering naming/in-flight clears a prior `failedSend` so stale payloads cannot linger. The Background tasks menu offers Restore draft for failed entries: it reopens a new-session draft targeting the original source directory and worktree intent (runtime-guarded; a mismatch, occupied target, or attachment-limit overflow keeps the record with a clear failure and actionable copy), restores confirmed mentions with the prompt, and restores attachments via transactional missing-ID append (all-or-none against the 20-attachment limit; exact limit succeeds) so newer files survive and expired upload ids fall back to the retained data URL. Each Restore draft button keeps the visible copy but carries a task-identifying accessible name (source directory, start ref, and concise task identifier). Different-directory restores open the target draft first and then write the target slot before the identity-switch effect loads it; same-directory restores defer through memory-only `pendingWorktreeRestore` (cleared on runtime reset/switch). Both consume only the same failed payload they read via a guarded store operation, so a newer in-flight/completed/re-failed generation is never cleared. Dismiss and runtime reset release the retained snapshot. A worktree send captures its files before that await (`submit/worktreeAttachments.ts`): the snapshot clones every entry including `uploadState`, strips ephemeral preview object URLs (dispatch previews fall back to the retained `dataUrl`), and retains local bytes so an upload ID that expires during setup can still be refreshed at dispatch. Queueing transfers ownership to the task and immediately detaches only the captured cards without deleting their server uploads. Dispatch after setup-ready uses the snapshot, never live draft state; later cleanup remains scoped to the captured ids, so newer draft files survive. Failure recovery restores only missing captured ids on explicit Restore draft, never overwriting newer draft files. Normal prompt dispatch keeps cards in place until Pi accepts the prompt; failure leaves them available for another attempt. Normal sent text follows the same rule: it stays visible until dispatch settles, then clears on success (only if the composer still shows exactly what was sent and still belongs to that draft) and stays for editing on failure. The success clear is remount-safe: `prompt()` flips the session busy synchronously, so the transcript branch can unmount the sending `ChatInput` mid-send (its unmount flush persists the still-unsent text and the remount initialises from that draft, while the dead instance's `setMessage("")` is a no-op). After persisting the cleared draft the sender therefore publishes a one-shot `sentDraftClear` signal in `input-store.ts` keyed by the chat-draft identity key with the exact sent text and a monotonic nonce. The mounted instance owning that key consumes the signal (on change and on mount, so a remount that initialised from the stale draft still clears) and clears only on strict text equality — edited or retyped-different text is never wiped, and clearing through `setMessage` cancels the pending debounced write for the sent text so it cannot re-persist. Consumption is nonce-guarded and one-shot, so repeated identical sends each publish a distinct signal while a second mount never refires. Signals for other draft keys are ignored, never consumed; the signal is memory-only and is dropped on runtime switch. Failure paths publish nothing, so text and attachments stay for retry. Sent-message attachments use `MessageFilesDisplay` and do not share the draft-card lifecycle.
+`ctx.ui.setEditorText()` and `pasteToEditor()` from an extension apply once, and
+only while their session is on screen. A reconnect never replays them over newer
+text.
+
+## Where a new session starts
+
+- The folder list (`draftTargetProjects.ts`) begins with "Don't work in a
+  folder", the literal `~`. If a project is registered at the home directory
+  it owns home sessions, and that entry is dropped: `openNewSessionDraft` then
+  opens on that project and makes it active. A project above or inside home
+  keeps the entry. Otherwise the target follows the sidebar's active project,
+  unless the user chose `~`, which must not snap back.
+- Branches are painted from the cache and read again on every entry, so ones
+  made by agents or terminals show. Existing sessions never load the list.
+- **Choosing a branch only records it.** The first send checks it against Git,
+  asks when a checkout is needed, naming the sessions at work in the project
+  (asking again if another starts), and creates the session only after Git
+  confirms the branch. A failure keeps the draft. PiChamber never stashes,
+  forces, or rolls back a later change. A folder or project change drops the
+  choice, and it is never saved with the last target.
+- **New worktree** takes the branch as its start. `worktreeSend.ts` copies the
+  prompt, mentions, and files into a background task, frees the box, waits for
+  `setup-ready`, then creates the session in the directory the server confirmed.
+  It never falls back to the source checkout, and uncommitted changes are not
+  copied. A linked worktree gives a peer under the same project. Each draft is
+  its own task, so several can run from one branch.
+- A task that fails, before or after the session exists, keeps its prompt until
+  Restore draft or Dismiss in the Background tasks menu. Restoring
+  (`worktreeFailedSend.ts`) puts back only the attempt it read, never writes over
+  newer text, and adds all missing files or none (20 at most).
+
+## Files
+
+Picker, drop, and paste show cards before they are ready. Each card reads its own
+state (`preparing`, `uploading`, `ready`, `failed`) from `input-store.ts`; failed
+ones keep Retry and Remove.
+
+- Only real files, and the file tree's own drag type, make the box a drop
+  target. Links and text are left to the editor.
+- Pasted text over 16,000 characters becomes `pasted-text.txt`, exactly as
+  copied. The paste is stopped before any await, so the browser never inserts it.
+  If it cannot be attached the user is told, and it is not shortened instead.
+- Pasted pictures are cited in the text by name. A link pasted over words wraps
+  them.
+
+## Layout
+
+- Desktop: a card with 1.5rem corners and a 6rem resting height, on
+  `--surface-elevated` with a soft shadow and no border. The extension prompt that
+  takes its place looks the same. Mini Chat keeps a one-line pill with the model
+  below it.
+- Above the card, in order: the target row (folder, branch, New worktree for a new
+  session; git status for an open one, plus the branch on phones), then
+  extension statuses. Starters are below the card and insert text, never send.
+- Phones keep the same card at rest. The send button sits as far from the corner as
+  the text does (`pr-3 pb-3`), and attach opens the system picker directly.
+- `data-composer-card` marks the card for the Performance overlay, which reads its
+  bounds only.
+
+## Model and thinking
+
+Opening a session sets the box to the model and level it last used, so its prompt
+cache stays valid; the user can still change them. A picked model stays local until
+it is sent, so an echo for the previous one must not replace it. An extension's own
+choice (`session.model` with `source: 'extension'`) is newer than an unsent pick and
+applies once per `extensionModelSequence`, also after a reconnect. An unset level
+is never invented. The thinking popover reserves the width of the longest level so
+it does not move while the level changes.
 
 ## Dictation
 
-`ChatInput.tsx` captures the editor selection before recording and replaces only the editor area with the full-width recording controls. The footer stays mounted: icon-only Cancel and Done controls replace the microphone and send actions in the trailing action slot while dictation is active, with elapsed time beside them. The recorder area has one fixed height across permission, recording, reconnecting, and transcribing states, so status text cannot resize the composer. Audio levels stay outside React state. `ComposerVoiceVisualizer` coalesces them through `requestAnimationFrame` on a single canvas. Each frame shifts the existing bitmap left and paints one new level at the right edge, so older history moves left without rewriting a row of DOM nodes. Canvas dimensions update only through `ResizeObserver`, device-pixel ratio is capped at 2, and the resize history is bounded to 512 levels.
+The selection is captured before recording. The words are padded by
+`withInlineInsertionBoundaries`, put there in one step, and never sent. Cancelling or
+any failure leaves text and files alone. The recorder has one height in every state.
+`ComposerVoiceVisualizer` draws levels on one canvas, outside React state.
 
-The server returns one authoritative transcript after Done. `ChatInput` pads it through `withInlineInsertionBoundaries`, inserts it at the captured range in one CodeMirror transaction, restores focus, and leaves sending to the user. Cancel, permission denial, disconnect, empty audio, model download, and transcription failure leave the draft and attachments unchanged.
-
-## Mobile
-
-The composer card exposes `data-composer-card` for opt-in Performance overlay
-layout measurements. The collector reads its bounds, not editor text or state.
+## Phones
 
 `state/useMobileComposerShell.ts` and `state/useMobileViewportPin.ts` are
 mostly not state machines but corrections for specific platform behaviors:
@@ -214,19 +253,8 @@ hardware.
 
 ## Testing
 
-The package has no DOM test environment, so most coverage stays at the state
-and logic layers: the language, the submit assembly, path and drop handling,
-text splicing, message history, and the CodeMirror language extension at the
-`EditorState` level.
-
-Static `renderToStaticMarkup` assertions plus a minimal fake-DOM harness extend
-that to composer attachment chrome and interaction wiring: attach-button
-placement/chrome, writable-state gating, and that activating the mobile button
-invokes the shared picker callback, plus the shared picker input props. That
-harness does not exercise real browser/WebView focus, keyboard behavior, IME and
-WKWebView, or OS picker behavior, which remain unverified and require browser
-or device validation. Do not report a change to them as validated on the
-strength of type-check and unit tests.
-
-Run tests per file (`bun test <path>`): `mock.module` is process-global, so
-suites that install module mocks are order-dependent.
+`../ChatInput.test.tsx` runs the whole box against `FakePi`, with a stand-in for
+the editor, since CodeMirror needs a real browser. Add a row there first. The
+language, text splicing, and menus have their own small tables. Focus, keyboards,
+input methods, and system pickers need a browser or a device; do not report them
+as checked on the strength of these tests.

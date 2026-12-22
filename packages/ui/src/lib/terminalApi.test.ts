@@ -1,4 +1,4 @@
-import { settle } from '@/test-kit/page';
+import { settle, until } from '@/test-kit/page';
 import { pass, pendingWaits } from '@/test-kit/clock';
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import type { RelayTunnelWebSocket } from './relay/tunnel-client';
@@ -222,7 +222,7 @@ describe('a lost connection', () => {
     expect(seen.filter((line) => line.startsWith('reconnecting'))).toEqual(['reconnecting 1']);
     expect(server.forgotten).toEqual(network === 'broken' ? [] : ['token-1']);
     server.network = 'up';
-    await settle(520);
+    await until(() => server.heard.length >= 2);
     expect([server.heard, server.signIns]).toEqual([['hello', 'attach one'], 2]);
   });
 

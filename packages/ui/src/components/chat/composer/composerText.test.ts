@@ -4,7 +4,10 @@ import type { AttachedFile } from '@/stores/types/sessionTypes';
 import { assignImageAttachmentFilenames, buildAttachmentCitationText } from '../attachmentCitations';
 import { toProjectRelativeMentionPath } from './attachments/filePaths';
 import { attachmentsForSend } from './submit/buildOutgoingMessage';
-import { isLocalSlashCommand, parseSlashCommand, tryExecuteLocalSlashCommand } from './submit/slashCommands';
+import { getPiSessionStore, type PiSessionStoreState } from '@/apps/pi-session-store';
+import { useUIStore } from '@/stores/useUIStore';
+import { useSessionUIStore } from '@/sync/session-ui-store';
+import { localCommandName, runLocalCommand } from './submit/slashCommands';
 import { appendInlineText, appendWithLineBreaks, buildImagePasteInsertion, shouldWrapSelectionAsLink, withInlineInsertionBoundaries } from './text';
 
 describe('text put into the message', () => {
@@ -67,43 +70,36 @@ test.each([
   expect(buildAttachmentCitationText(expected)).toBe(expected.map((name) => `[${name}]`).join(' '));
 });
 
-describe('slash commands', () => {
-  test.each([
-    ['/review', { name: 'review', argument: '' }],
-    ['  /Compact Rate Limiting ', { name: 'compact', argument: 'Rate Limiting' }],
-    ['/  ', null],
-    ['see src/a.ts', null],
-    ['', null],
-  ])('%j', (text, expected) => {
-    expect(parseSlashCommand(text)).toEqual(expected);
-  });
-
-  test.each([
-    ['/undo', 's', ['undo s', 'scroll']],
-    ['/redo', 's', ['redo s', 'scroll']],
-    ['/timeline', 's', ['timeline true']],
-    ['/compact', 's', ['compact s undefined']],
-    ['/compact the tests', 's', ['compact s the tests']],
-    ['/compact', null, ['toast']],
-    ['/undo', null, null],
-    ['/custom', 's', null],
-  ])('%s in session %j does %j', async (text, currentSessionId, expected) => {
-    const done: string[] = [];
-    const command = parseSlashCommand(text)!;
-    const shown = spyOn(toast, 'error').mockImplementation(() => { done.push('toast'); return ''; });
-    const handled = await tryExecuteLocalSlashCommand({
-      command,
-      currentSessionId,
-      scrollToBottom: () => { done.push('scroll'); },
-      setTimelineDialogOpen: (open) => { done.push(`timeline ${open}`); },
-      onUndoSession: async (id) => { done.push(`undo ${id}`); },
-      onRedoSession: async (id) => { done.push(`redo ${id}`); },
-      onCompactSession: async (id, argument) => { done.push(`compact ${id} ${argument}`); },
-    });
-    shown.mockRestore();
-    expect(handled ? done : null).toEqual(expected);
-    expect(isLocalSlashCommand(command.name)).toBe(command.name !== 'custom');
-  });
+test.each([
+  ['/undo', 's', ['undo s']],
+  ['/redo', 's', ['redo s']],
+  ['/timeline', 's', ['timeline']],
+  ['/compact', 's', ['compact s undefined']],
+  ['  /Compact Rate Limiting ', 's', ['compact s Rate Limiting']],
+  ['/compact broken', 's', ['compact s broken', 'Pi is away']],
+  ['/compact', null, ['Open a session to use /compact.']],
+  ['/undo', null, ['Open a session to use /undo.']],
+  ['/custom', 's', null],
+  ['/constructor', 's', null],
+  ['/  ', 's', null],
+  ['see /undo', 's', null],
+])('the command %j in session %j does %j', async (text, sessionId, expected) => {
+  const done: string[] = [];
+  const spies = [
+    spyOn(toast, 'error').mockImplementation((message) => { done.push(String(message)); return ''; }),
+    spyOn(useSessionUIStore.getState(), 'handleSlashUndo').mockImplementation(async (id) => { done.push(`undo ${id}`); }),
+    spyOn(useSessionUIStore.getState(), 'handleSlashRedo').mockImplementation(async (id) => { done.push(`redo ${id}`); }),
+    spyOn(useUIStore.getState(), 'setTimelineDialogOpen').mockImplementation(() => { done.push('timeline'); }),
+    spyOn(getPiSessionStore(), 'getState').mockImplementation(() => ({ connection: 'ready' }) as PiSessionStoreState),
+    spyOn(getPiSessionStore(), 'compact').mockImplementation(async (id, argument) => {
+      done.push(`compact ${id} ${argument}`);
+      if (argument === 'broken') throw new Error('Pi is away');
+    }),
+  ];
+  const name = localCommandName(text);
+  if (name) await runLocalCommand(name, text, sessionId);
+  spies.forEach((spy) => spy.mockRestore());
+  expect(name && done).toEqual(expected);
 });
 
 test.each([

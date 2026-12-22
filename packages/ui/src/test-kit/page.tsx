@@ -29,6 +29,11 @@ export const settle = async <T,>(work: number | (() => T | Promise<T>) = 0): Pro
   return result as T;
 };
 
+/** Waits for work of several steps, however slow the machine. Gives up quietly: the test's own check says what is missing. */
+export const until = async (done: () => boolean) => {
+  for (let tries = 0; tries < 300 && !done(); tries += 1) await settle(5);
+};
+
 const named = (element: PageElement, name: string) =>
   [element.getAttribute('aria-label'), element.getAttribute('title'), element.getAttribute('placeholder'), element.getAttribute('data-testid')]
     .includes(name);

@@ -42,6 +42,7 @@ import { useDraftComposerControls } from '@/plugins/useDraftRuntime';
 import { usePlugins } from '@/plugins/usePlugins';
 import { useUIStore } from '@/stores/useUIStore';
 import { usePiSessionSnapshot } from '@/sync/pi-session-context';
+import { COMPOSER_ICON_CLASS, composerControlClass } from './footerControls';
 
 interface ComposerPluginTogglesProps {
     directory?: string | null;
@@ -49,9 +50,6 @@ interface ComposerPluginTogglesProps {
     target: ComposerTarget;
     isMobile: boolean;
     className?: string;
-    /** Phones: the footer's icon button and icon classes, so the button matches Attach. */
-    iconButtonClassName?: string;
-    iconClassName?: string;
 }
 
 interface ComposerToggle extends ComposerToggleItem {
@@ -582,8 +580,6 @@ function MobileToggles({
     directory,
     target,
     className,
-    iconButtonClassName,
-    iconClassName,
 }: Omit<ComposerPluginTogglesProps, 'isMobile'>) {
     const { toggles, flip } = useComposerToggles(directory, target);
     const { controls, run } = useExtensionControls(target, directory);
@@ -621,10 +617,10 @@ function MobileToggles({
                 onPointerDownCapture={(event) => {
                     if (event.pointerType === 'touch') event.preventDefault();
                 }}
-                className={cn(iconButtonClassName, 'relative', className)}
+                className={cn(composerControlClass(true), 'relative', className)}
                 data-composer-plugin-toggles="true"
             >
-                <Icon name="equalizer" className={cn(iconClassName ?? 'size-4', 'text-current')} />
+                <Icon name="equalizer" className={COMPOSER_ICON_CLASS} />
                 {changed ? (
                     <span aria-hidden="true" className="absolute right-1 top-1 size-1.5 rounded-full bg-[var(--primary-base)]" />
                 ) : null}

@@ -1,4 +1,4 @@
-import { act, deferred, mount, settle } from '@/test-kit/page';
+import { act, deferred, mount, settle, until } from '@/test-kit/page';
 import { holdWaitsFrom, pass } from '@/test-kit/clock';
 import { FakePi } from '@/sync/__tests__/fake-pi';
 import { afterEach, beforeEach, expect, mock, test } from 'bun:test';
@@ -12,6 +12,7 @@ import type { ComposerChange, ComposerEditorHandle, ComposerEditorProps } from '
 let editor: ComposerEditorProps;
 let text = '';
 let selection = { start: 0, end: 0 };
+let focused = 0;
 const edit = (from: number, to: number, inserted: string, caret = from + inserted.length, fromPaste = false) => {
   text = text.slice(0, from) + inserted + text.slice(to);
   selection = { start: caret, end: caret };
@@ -21,7 +22,7 @@ mock.module('./composer/editor/ComposerEditor', () => ({
   ComposerEditor: ({ ref, ...props }: ComposerEditorProps & { ref: React.Ref<ComposerEditorHandle> }) => {
     editor = props;
     React.useImperativeHandle(ref, () => ({
-      focus: () => {}, blur: () => {}, isFocused: () => true, caretCoords: () => null, getScrollDOM: () => null,
+      focus: () => { focused += 1; }, blur: () => {}, isFocused: () => true, getScrollDOM: () => null,
       getValue: () => text,
       getSelection: () => selection,
       setSelection: (start, end = start) => { selection = { start, end }; },
@@ -46,9 +47,8 @@ mock.module('@/components/ui/toast', () => ({ toast }));
 for (const [module, ...names] of [
   ['./ModelControls', 'ModelControls'],
   ['./composer/ui/RevertedMessageDock', 'RevertedMessageDock'],
-  ['./composer/ui/DraftTargetSelectors', 'DraftTargetSelectors', 'MobileDraftTargetSheets', 'MobileDraftTargetTriggers'],
+  ['./composer/ui/ComposerTargetRow', 'ComposerTargetRow'],
   ['./composer/ui/ComposerPluginToggles', 'ComposerPluginToggles'],
-  ['./PendingChangesBar', 'PendingChangesBar'],
   ['./composer/ui/ComposerVoiceVisualizer', 'ComposerVoiceVisualizer'],
 ] as string[][]) mock.module(module!, () => Object.fromEntries(names.map((name) => [name, () => null])));
 mock.module('@/contexts/useThemeSystem', () => ({ useThemeSystem: () => ({ currentTheme: null }), useOptionalThemeSystem: () => null }));
@@ -133,8 +133,6 @@ const press = async (combo: string, extra: object = {}) => {
   });
   await settle();
 };
-/** Waits for work of several steps, however slow the machine. */
-const until = async (done: () => boolean) => { for (let tries = 0; tries < 300 && !done(); tries += 1) await settle(5); };
 /** The text, with | around the selection or at the caret. */
 const shown = () => selection.start === selection.end
   ? `${text.slice(0, selection.start)}|${text.slice(selection.start)}`
@@ -297,6 +295,48 @@ test('a waiting follow-up is sent now on its own, once, and leaves what is being
   expect(toasts).toEqual(['Pi said no.', 'Follow-up status uncertain. Check status before retrying.']);
 });
 
+test('a waiting follow-up sent now goes out as it was written, whatever the box holds', async () => {
+  await busy();
+  await open();
+  await settle(() => useSnippetsStore.setState({ snippets: snippet, activeCacheKey: `${getRuntimeKey()}\n/repo` }));
+  for (const waiting of ['bye #sig ', '/compact ']) { await type(waiting); await press('Enter'); }
+  await type('!ls');
+  for (const button of page.all('Send now with steering').reverse()) { await settle(() => button.click()); await settle(); }
+  expect([sent().sort(), queued(), text, page.has('Run command')]).toEqual([['compactsession ', 'steer bye Best, R '], [], 'ls', true]);
+});
+
+test('a new chat on the branch that is checked out already is sent at the first press', async () => {
+  git = {
+    checkIsGitRepository: async () => false,
+    getGitBranches: async () => ({ all: ['main'], current: 'main' }),
+    getGitStatus: async () => ({ current: 'main', files: [] }),
+  };
+  ui().openNewSessionDraft({ directoryOverride: '/repo', branchIntent: { runtimeKey: getRuntimeKey(), directory: '/repo', branch: 'main' } as never });
+  page = await mount(<ChatInput />);
+  await settle();
+  await type('hello');
+  await press('Enter');
+  await until(() => sent().length > 0);
+  expect(sent()).toEqual(['prompt hello']);
+});
+
+test('a send that ends in one session leaves the box of the session on screen alone', async () => {
+  const answer = pi.hold('sendPrompt');
+  await open();
+  await type('hello');
+  await press('Enter');
+  await settle(() => ui().setCurrentSession('s2', '/repo'));
+  await type('@READ');
+  await settle(() => menu.onFileSelect({ name: 'README', path: '/repo/README' } as never));
+  const confirmed = () => [...editor.languageContext.confirmedMentions];
+  await settle(() => answer.release());
+  expect([shown(), confirmed(), savedDraft('s1')]).toEqual(['@README |', ['README'], '']);
+  await settle(() => ui().setCurrentSession('s1', '/repo'));
+  await settle(() => ui().setCurrentSession('s2', '/repo'));
+  await settle();
+  expect(confirmed()).toEqual(['README']);
+});
+
 test.each<[error: Error, says: string[]]>([
   [new PiRequestError('PI_ERROR', 'Pi said no.', 400), ['Pi said no.']],
   [new Error('413 Payload Too Large'), ['Attachments are too large to send. Please try reducing the number or size of images.']],
@@ -390,16 +430,23 @@ test('a shell command runs without a model, even during a turn, but not with fil
   expect(text).toBe('');
 });
 
-test.each<[typed: string, reached: string[], says: string[]]>([
-  ['/compact keep names', ['compactsession keep names'], []],
-  ['/review main', ['prompt /review main'], []],
-  ['/timeline ', [], []],
-])('%s is run here or by Pi', async (typed, reached, says) => {
-  await open();
+test.each<[typed: string, where: 'idle' | 'busy' | 'new', reached: string[], left: string, says: string[]]>([
+  ['/compact keep names', 'idle', ['compactsession keep names'], '', []],
+  ['/compact ', 'busy', ['later: /compact '], '', []],
+  ['/review main', 'idle', ['prompt /review main'], '', []],
+  ['/timeline ', 'idle', [], '', []],
+  ['/timeline ', 'busy', [], '', []],
+  ['/undo ', 'new', [], '/undo ', ['Open a session to use /undo.']],
+  ['!ls', 'busy', ['runbash ls'], '', []],
+])('%s in a session that is %s goes where it can run', async (typed, where, reached, left, says) => {
+  if (where === 'busy') await busy();
+  if (typed !== '/review main') useConfigStore.setState({ currentModelId: '' });
+  await open(where === 'new' ? null : 's1');
   await type(typed);
-  await press('Enter');
-  expect([sent(), text, toasts]).toEqual([reached, '', says]);
-  expect(useUIStore.getState().isTimelineDialogOpen).toBe(typed === '/timeline ');
+  if (typed === '!ls') await page.click('Run command');
+  else await press('Enter');
+  expect([[...sent(), ...queued().map(({ content }) => `later: ${content}`)], text, toasts]).toEqual([reached, left, says]);
+  expect(useUIStore.getState().isTimelineDialogOpen).toBe(typed.startsWith('/timeline'));
   useUIStore.setState({ isTimelineDialogOpen: false });
 });
 
@@ -437,6 +484,12 @@ test('Up recalls earlier messages and Down comes back to what was being typed', 
   await write('draft', 2);
   await press('ArrowUp');
   expect(shown()).toBe('dr|aft');
+
+  await write('draft', 0);
+  await press('ArrowUp');
+  await settle(() => ui().setCurrentSession('s2', '/repo'));
+  await press('ArrowDown');
+  expect(shown()).toBe('|');
 });
 
 test('a menu opens for what is typed, takes the keys, and puts the choice in', async () => {
@@ -463,6 +516,10 @@ test('a menu opens for what is typed, takes the keys, and puts the choice in', a
   await settle(() => menu.onCommandSelect({ name: 'review', invocationName: 'skill:review' } as never));
   await settle(80);
   expect([shown(), menu.open, menuKeys.length]).toEqual(['/skill:review |', null, 6]);
+  await write('/re the tests', 3);
+  await settle(() => menu.onCommandSelect({ name: 'review', invocationName: 'review' } as never));
+  await settle(80);
+  expect(shown()).toBe('/review |the tests');
 
   menuTakesKeys = false;
   await write('fix #123');
@@ -471,9 +528,10 @@ test('a menu opens for what is typed, takes the keys, and puts the choice in', a
   expect(sent()).toEqual(['prompt fix #123']);
 });
 
+const snippet = [{ name: 'sig', aliases: [], content: 'Best, R', source: 'global' }] as never;
 test('a snippet is written out in the message that is sent', async () => {
   await open();
-  await settle(() => useSnippetsStore.setState({ snippets: [{ name: 'sig', aliases: [], content: 'Best, R', source: 'global' }] as never, activeCacheKey: `${getRuntimeKey()}\n/repo` }));
+  await settle(() => useSnippetsStore.setState({ snippets: snippet, activeCacheKey: `${getRuntimeKey()}\n/repo` }));
   await type('bye #sig ');
   await press('Enter');
   expect(sent()).toEqual(['prompt bye Best, R ']);
@@ -509,9 +567,10 @@ test.each<[how: string, prepare: () => void, reached: string[], kept: string[], 
   expect([text, files(), sent()]).toEqual(['', [], []]);
   expect(ui().newSessionDraft).toMatchObject({ open: true, worktreeIntent: null });
   await type('next');
+  const focusedBefore = focused;
   await settle(() => made.resolve());
   await until(() => toasts.length === said.length && (reached.length === 0 || sent().length > 0));
-  expect([sent(), text, toasts]).toEqual([reached, 'next', said]);
+  expect([sent(), text, toasts, focused]).toEqual([reached, 'next', said, focusedBefore]);
   const left = useWorktreeCreationStore.getState().getEntryByKey(task)?.failedSend;
   expect(left ? [left.prompt, ...left.attachments.map(({ filename }) => filename)] : []).toEqual(kept);
 });
@@ -556,6 +615,15 @@ test.each<[name: string, before: [string, number, number], pasted: Parameters<ty
 });
 
 test.each([
+  ['!/usr/bin/env', 'Output sent to the model', '/usr/bin/env|'],
+  ['!!ls', 'Output not sent to the model', 'ls|'],
+])('pasting %s is a shell command, without a menu', async (pasted, mode, after) => {
+  await open();
+  await paste(pasted);
+  expect([shown(), menu.open, page.lines().filter((line) => line.startsWith('Output'))]).toEqual([after, null, [mode]]);
+});
+
+test.each([
   ['is refused', async () => false],
   ['cannot be read', async () => { throw new Error('no'); }],
 ])('very long text that %s as a file is said, and not pasted either', async (_, addAttachedFile) => {
@@ -591,10 +659,10 @@ test.each<[name: string, dragged: Parameters<typeof drag>[1], target: string[], 
   ['files', { files: [textFile('a.txt'), textFile('b.txt')] }, ['Drop files here to attach'], 'see| it', ['a.txt', 'b.txt']],
   ['files only listed as items', { types: ['Files'], items: [null, textFile('a.txt')] }, ['Drop files here to attach'], 'see| it', ['a.txt']],
   ['a file of the tree', { data: { [internal]: 'src/a.ts' } }, ['Drop to insert as mention'], 'see @src/a.ts| it', []],
-  ['a file of an editor', { types: ['application/vnd.code.tree.x'] }, ['Drop files here to attach'], 'see| it', []],
-  ['a list of links', { types: ['text/uri-list'] }, ['Drop files here to attach'], 'see| it', []],
-  ['a path as text', { data: { 'text/plain': '"/repo/a.ts"' } }, ['Drop files here to attach'], 'see| it', []],
-  ['paths in JSON', { data: { 'text/plain': '{"a":[{"b":"file:///repo/a.ts"}]}' } }, ['Drop files here to attach'], 'see| it', []],
+  ['a file of an editor', { types: ['application/vnd.code.tree.x'] }, [], 'see| it', []],
+  ['a list of links', { types: ['text/uri-list'] }, [], 'see| it', []],
+  ['a path as text', { data: { 'text/plain': '"/repo/a.ts"' } }, [], 'see| it', []],
+  ['paths in JSON', { data: { 'text/plain': '{"a":[{"b":"file:///repo/a.ts"}]}' } }, [], 'see| it', []],
   ['words', { data: { 'text/plain': 'a/b c' } }, [], 'see| it', []],
 ])('dragging in %s', async (_, dragged, target, after, attached) => {
   await open();
@@ -698,13 +766,20 @@ test('an extension that watches the draft is told of it, after a pause, while th
   await settle(() => window.dispatchEvent(new Event('focus')));
   expect(drafts()).toEqual(['a', 'abcd', 'abcde', 'abcde']);
 
-  await settle(() => ui().setCurrentSession('s2', '/repo'));
+  await say('s2', 'extension.editor.track', { enabled: true });
+  await settle(() => {
+    ui().setCurrentSession('s2', '/repo');
+    pi.emit('extension.editor', 's2', { text: 'theirs', mode: 'paste' });
+  });
+  await pass(250);
+  expect([shown(), drafts().slice(4)]).toEqual(['theirs|', ['', 'theirs']]);
+  await say('s2', 'extension.editor.track', { enabled: false });
   await watch(false);
   await watch(true);
-  expect(drafts()).toHaveLength(4);
+  expect(drafts()).toHaveLength(6);
   await settle(() => ui().setCurrentSession('s1', '/repo'));
   await settle();
-  expect(drafts()).toHaveLength(5);
+  expect(drafts()).toHaveLength(7);
   const revisions = pi.inputs.get('updateExtensionDraft')!.map(([draft]) => (draft as { revision: number }).revision);
   expect(revisions).toEqual([...new Set(revisions)].sort((a, b) => a - b));
 });

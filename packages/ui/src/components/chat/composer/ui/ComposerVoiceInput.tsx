@@ -5,6 +5,7 @@ import { Button } from '@/components/ui/button';
 import type { DictationState } from '@/lib/dictation/dictation-state';
 import { cn } from '@/lib/utils';
 import { ComposerVoiceVisualizer } from './ComposerVoiceVisualizer';
+import { COMPOSER_ICON_CLASS, composerControlClass } from './footerControls';
 
 interface ComposerVoiceInputProps {
   state: DictationState;
@@ -14,16 +15,14 @@ interface ComposerVoiceInputProps {
 interface ComposerVoiceActionsProps {
   state: DictationState;
   elapsedSeconds: number;
-  buttonClassName?: string;
-  iconClassName?: string;
-  isMobile?: boolean;
+  isMobile: boolean;
   onCancel(): void;
   onDone(): void;
 }
 
 const elapsed = (seconds: number): string => `${Math.floor(seconds / 60).toString().padStart(2, '0')}:${(seconds % 60).toString().padStart(2, '0')}`;
 
-export function ComposerVoiceActions({ state, elapsedSeconds, buttonClassName, iconClassName, isMobile, onCancel, onDone }: ComposerVoiceActionsProps) {
+export function ComposerVoiceActions({ state, elapsedSeconds, isMobile, onCancel, onDone }: ComposerVoiceActionsProps) {
   const recording = state === 'recording' || state === 'reconnecting';
 
   return (
@@ -38,24 +37,24 @@ export function ComposerVoiceActions({ state, elapsedSeconds, buttonClassName, i
         type="button"
         variant="ghost"
         size="icon"
-        className={buttonClassName}
+        className={composerControlClass(isMobile)}
         onClick={onCancel}
         title="Cancel dictation"
         aria-label="Cancel dictation"
       >
-        <Icon name="close" className={cn('size-4', iconClassName)} />
+        <Icon name="close" className={COMPOSER_ICON_CLASS} />
       </Button>
       <Button
         type="button"
         variant="ghost"
         size="icon"
-        className={cn(buttonClassName, 'text-primary hover:text-primary')}
+        className={cn(composerControlClass(isMobile), 'text-primary hover:text-primary')}
         onClick={onDone}
         disabled={!recording}
         title="Finish dictation"
         aria-label="Finish dictation"
       >
-        <Icon name="check" className={cn('size-4', iconClassName)} />
+        <Icon name="check" className={COMPOSER_ICON_CLASS} />
       </Button>
     </div>
   );

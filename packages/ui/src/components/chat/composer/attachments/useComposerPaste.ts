@@ -1,222 +1,75 @@
 import React from 'react';
 
 import { toast } from '@/components/ui';
-import type { AttachedFile } from '@/stores/types/sessionTypes';
+import { errorMessage } from '@/lib/errorMessage';
+import { useInputStore } from '@/sync/input-store';
 import {
   assignImageAttachmentFilenames,
   buildAttachmentCitationText,
   renameFileForAttachmentCitation,
 } from '../../attachmentCitations';
-import {
-  getFileMentionInputSourceForInsertedText,
-  type FileMentionAutocompleteInputSource,
-} from '../../fileMentionAutocompleteState';
-import type { ComposerEditorHandle } from '../editor/ComposerEditor';
-import {
-  buildImagePasteInsertion,
-  shouldWrapSelectionAsLink,
-  withInlineInsertionBoundaries,
-} from '../text';
-import { errorMessage } from '@/lib/errorMessage';
+import type { ComposerBox } from '../state/useComposerBox';
+import { buildImagePasteInsertion, shouldWrapSelectionAsLink, withInlineInsertionBoundaries } from '../text';
+import { attachFiles } from './attachFiles';
 
-export interface UseComposerPasteOptions {
-  inputMode: 'normal' | 'shell';
-  enabled: boolean;
-  composerRef: React.RefObject<ComposerEditorHandle | null>;
-  message: string;
-  insertTextAtSelection: (text: string, inputSource: FileMentionAutocompleteInputSource) => void;
-  markFileMentionPasteSuppression: () => void;
-  attachedFiles: AttachedFile[];
-  addAttachedFile: (file: File) => Promise<boolean>;
+/** Text longer than this is attached as a file instead of filling the box. */
+const MAX_PASTED_TEXT = 16_000;
+
+/** The pictures on the clipboard. Browsers list the same one as a file, an item or both. */
+function pastedImages({ files, items }: DataTransfer): File[] {
+  const images = new Map<string, File>();
+  const listed = Array.from(items ?? []).flatMap((item) => (item.kind === 'file' ? item.getAsFile() : null) ?? []);
+  for (const file of [...Array.from(files ?? []), ...listed]) {
+    if (file.type.startsWith('image/')) images.set(`${file.name}-${file.size}`, file);
+  }
+  return [...images.values()];
 }
 
-/**
- * Oversized plain-text paste becomes a `.txt` attachment instead of inline text.
- *
- * Explicit documented threshold: 16,000 UTF-16 code units (`String.length`).
- * Ordinary pastes at or below the threshold keep existing native semantics.
- * No root cause for any downstream truncation is established here; this is a
- * deliberate product boundary, not a diagnosis.
- *
- * The oversized text itself never reaches the editor; the file is enqueued
- * once, beside any images of the same paste.
- */
-const OVERSIZED_PASTE_TEXT_THRESHOLD = 16_000;
-const OVERSIZED_PASTE_FILENAME = 'pasted-text.txt';
+/** What pasting does beyond inserting text: a link over the selected words, pictures and very long text as attachments. */
+export function useComposerPaste(box: ComposerBox, enabled: boolean, isShell: boolean): (event: ClipboardEvent) => void {
+  /** Names given to pictures that are still being attached. */
+  const pendingNamesRef = React.useRef(new Set<string>());
 
-function isOversizedPastedText(text: string): boolean {
-  return text.length > OVERSIZED_PASTE_TEXT_THRESHOLD;
-}
+  return (event) => {
+    const editor = box.editorRef.current;
+    if (!enabled || !event.clipboardData || !editor) return;
+    const pasted = event.clipboardData.getData('text');
+    const tooLong = pasted.length > MAX_PASTED_TEXT;
+    const text = editor.getValue();
+    const { start, end } = editor.getSelection();
 
-function createOversizedPastedTextFile(text: string): File {
-  return new File([text], OVERSIZED_PASTE_FILENAME, { type: 'text/plain' });
-}
+    const url = pasted.trim();
+    if (!isShell && !tooLong && end > start && shouldWrapSelectionAsLink(url, text.slice(start, end))) {
+      event.preventDefault();
+      box.insert(`[${text.slice(start, end)}](${url})`);
+      return;
+    }
 
-export function useComposerPaste({
-  inputMode,
-  enabled,
-  composerRef,
-  message,
-  insertTextAtSelection,
-  markFileMentionPasteSuppression,
-  attachedFiles,
-  addAttachedFile,
-}: UseComposerPasteOptions): (event: ClipboardEvent) => Promise<void> {
-  const pendingPastedAttachmentFilenamesRef = React.useRef<Set<string>>(new Set());
+    const images = pastedImages(event.clipboardData);
+    if (!tooLong && images.length === 0) return;
+    event.preventDefault();
+    if (tooLong) void attachFiles([new File([pasted], 'pasted-text.txt', { type: 'text/plain' })], 'Failed to attach pasted text as file');
+    if (images.length === 0) return;
 
-  return React.useCallback(
-    async (event: ClipboardEvent) => {
-      const clipboardData = event.clipboardData;
-      if (!clipboardData) return;
-      const e = { ...event, clipboardData, preventDefault: () => event.preventDefault() };
-      // Read clipboard text once: URL wrapping and the oversized threshold
-      // share this value so an oversized URL cannot bypass the attachment path.
-      const pastedText = e.clipboardData.getData('text');
-      const oversizedPastedText = isOversizedPastedText(pastedText);
-
-      // Pasting a URL over a selection wraps it as a markdown link:
-      // [selected text](pasted url). Oversized text is excluded here and
-      // falls through to the .txt attachment path below.
-      if (inputMode === 'normal' && enabled && !oversizedPastedText) {
-        const ta = composerRef.current;
-        const selStart = ta?.getSelection().start ?? -1;
-        const selEnd = ta?.getSelection().end ?? -1;
-        if (ta && selEnd > selStart) {
-          const url = pastedText.trim();
-          const selected = message.slice(selStart, selEnd);
-          if (shouldWrapSelectionAsLink(url, selected)) {
-            e.preventDefault();
-            insertTextAtSelection(`[${selected}](${url})`, getFileMentionInputSourceForInsertedText(url));
-            return;
-          }
-        }
-      }
-
-      const fileMap = new Map<string, File>();
-
-      Array.from(e.clipboardData.files || []).forEach((file) => {
-        if (file.type.startsWith('image/')) {
-          fileMap.set(`${file.name}-${file.size}`, file);
-        }
-      });
-
-      Array.from(e.clipboardData.items || []).forEach((item) => {
-        if (item.kind === 'file' && item.type.startsWith('image/')) {
-          const file = item.getAsFile();
-          if (file) {
-            fileMap.set(`${file.name}-${file.size}`, file);
-          }
-        }
-      });
-
-      const imageFiles = Array.from(fileMap.values());
-
-      // Oversized plain-text paste -> .txt attachment. Prevent default
-      // synchronously (before any await) so the native insertion never runs.
-      // Ordinary pastes at or below the threshold fall through unchanged.
-      // Read-only/disabled composers keep existing behavior: no interception.
-      // Oversized URLs are excluded from link wrapping above and take this
-      // same attachment path. Mixed image plus oversized text falls through
-      // to the shared image flow below with empty inline text.
-      if (oversizedPastedText) {
-        if (!enabled) {
-          if (pastedText.includes('@')) {
-            markFileMentionPasteSuppression();
-          }
-          return;
-        }
-
-        e.preventDefault();
-
-        if (imageFiles.length === 0) {
-          const file = createOversizedPastedTextFile(pastedText);
-          try {
-            const attached = await addAttachedFile(file);
-            if (!attached) {
-              toast.error('Failed to attach pasted text as file');
-            }
-          } catch {
-            toast.error('Failed to attach pasted text as file');
-          }
-          return;
-        }
-      } else {
-        if (imageFiles.length === 0) {
-          if (pastedText.includes('@')) {
-            markFileMentionPasteSuppression();
-          }
-          return;
-        }
-
-        if (!enabled) {
-          if (pastedText.includes('@')) {
-            markFileMentionPasteSuppression();
-          }
-          return;
-        }
-
-        e.preventDefault();
-      }
-
-      const assignedFilenames = assignImageAttachmentFilenames(imageFiles, [
-        ...attachedFiles.map((file) => file.filename),
-        ...pendingPastedAttachmentFilenamesRef.current,
-      ]);
-      const citationText = buildAttachmentCitationText(assignedFilenames);
-      const textarea = composerRef.current;
-      const selectionStart = textarea?.getSelection().start ?? message.length;
-      const selectionEnd = textarea?.getSelection().end ?? message.length;
-      const insertionText = withInlineInsertionBoundaries(
-        buildImagePasteInsertion(oversizedPastedText ? '' : pastedText, citationText),
-        message.slice(0, selectionStart),
-        message.slice(selectionEnd)
-      );
-
-      insertTextAtSelection(insertionText, getFileMentionInputSourceForInsertedText(insertionText));
-
-      const attachOversizedText = oversizedPastedText
-        ? (async () => {
-            try {
-              const attached = await addAttachedFile(
-                createOversizedPastedTextFile(pastedText)
-              );
-              if (!attached) {
-                toast.error('Failed to attach pasted text as file');
-              }
-            } catch {
-              toast.error('Failed to attach pasted text as file');
-            }
-          })()
-        : null;
-
-      const attachImages = imageFiles.map(async (imageFile, index) => {
-        const filename = assignedFilenames[index];
-        const file = renameFileForAttachmentCitation(imageFile, filename);
-        pendingPastedAttachmentFilenamesRef.current.add(filename);
-        try {
-          await addAttachedFile(file);
-        } catch (error) {
+    const pendingNames = pendingNamesRef.current;
+    const names = assignImageAttachmentFilenames(images, [
+      ...useInputStore.getState().attachedFiles.map((file) => file.filename),
+      ...pendingNames,
+    ]);
+    box.insert(withInlineInsertionBoundaries(
+      buildImagePasteInsertion(tooLong ? '' : pasted, buildAttachmentCitationText(names)),
+      text.slice(0, start),
+      text.slice(end),
+    ));
+    images.forEach((image, index) => {
+      const name = names[index];
+      pendingNames.add(name);
+      useInputStore.getState().addAttachedFile(renameFileForAttachmentCitation(image, name))
+        .catch((error: unknown) => {
           console.error('Clipboard image attach failed', error);
-          toast.error(
-            errorMessage(error, 'Failed to attach image from clipboard')
-          );
-        } finally {
-          pendingPastedAttachmentFilenamesRef.current.delete(filename);
-        }
-      });
-      await Promise.all(
-        attachOversizedText ? [attachOversizedText, ...attachImages] : attachImages
-      );
-    },
-    [
-      addAttachedFile,
-      attachedFiles,
-      composerRef,
-      enabled,
-      inputMode,
-      insertTextAtSelection,
-      markFileMentionPasteSuppression,
-      message,
-    ]
-  );
+          toast.error(errorMessage(error, 'Failed to attach image from clipboard'));
+        })
+        .finally(() => pendingNames.delete(name));
+    });
+  };
 }

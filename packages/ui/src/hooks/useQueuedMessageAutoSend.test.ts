@@ -1,4 +1,4 @@
-import { beforeEach, expect, mock, test } from 'bun:test';
+import { beforeEach, expect, mock, spyOn, test } from 'bun:test';
 import { mountHook, settle } from '@/test-kit/page';
 import { pass, pendingWaits } from '@/test-kit/clock';
 
@@ -9,6 +9,7 @@ import { observePiStreamEpoch } from '@/lib/pi/transport';
 import { getRuntimeKey } from '@/lib/runtime-switch';
 import { getMessageQueueKey, useMessageQueueStore, type MessageQueueTarget, type QueuedMessage } from '@/stores/messageQueueStore';
 import { useDirectoryStore } from '@/stores/useDirectoryStore';
+import { useSnippetsStore } from '@/stores/useSnippetsStore';
 
 // Pi's side: what it was sent, how it answers, and the session details it was asked for.
 let sent: unknown[][];
@@ -119,6 +120,18 @@ test('an idle session is sent its queue in order, one at a time, as it was writt
   await settle(() => release());
   expect(waiting()).toEqual([]);
   expect(queues().sendingIds).toEqual({});
+});
+
+test('snippets are written out, and /compact is run here instead of reaching the model', async () => {
+  await live('s1');
+  useSnippetsStore.setState({ snippets: [{ name: 'sig', aliases: [], content: 'Best, R', source: 'global' }] as never, activeCacheKey: `${getRuntimeKey()}\n/repo` });
+  const compacted: unknown[][] = [];
+  const compact = spyOn(store, 'compact').mockImplementation(async (...args) => { compacted.push(args); });
+  await start();
+  await settle(() => { queue('/compact keep names'); queue('bye #sig'); });
+  await settle();
+  compact.mockRestore();
+  expect([compacted, texts(), waiting()]).toEqual([[['s1', 'keep names']], ['bye Best, R'], []]);
 });
 
 /** What the next message's row says about its last try. */

@@ -11,6 +11,8 @@ import { getRuntimeKey } from '@/lib/runtime-switch';
 import { useDirectoryStore } from '@/stores/useDirectoryStore';
 import { normalizePath } from '@/lib/pathNormalization';
 import { toast } from '@/components/ui';
+import { expandSnippets } from '@/components/chat/composer/submit/buildOutgoingMessage';
+import { localCommandName, runLocalCommand } from '@/components/chat/composer/submit/slashCommands';
 
 /** Hydration-demand backoff lives in the per-target failure map under this
  *  sentinel message id, reusing the bounded backoff and retry scheduler.
@@ -285,6 +287,19 @@ export function useQueuedMessageAutoSend(enabledOrOptions?: boolean | { enabled?
         return;
       }
 
+      // A command PiChamber runs itself (`/compact`) never goes to the model.
+      const localCommand = localCommandName(claimed.content);
+      if (localCommand) {
+        inFlightSessionsRef.current.add(targetKey);
+        try {
+          await runLocalCommand(localCommand, claimed.content, sessionId);
+        } finally {
+          inFlightSessionsRef.current.delete(targetKey);
+          useMessageQueueStore.getState().completeQueuedSend(target, claimed.id);
+        }
+        return;
+      }
+
       // Use send config captured at queue time as-is; fall back to current
       // config only for legacy queues that predate capture. A captured entry
       // without a variant stays variant-less — never falls back to the
@@ -322,7 +337,7 @@ export function useQueuedMessageAutoSend(enabledOrOptions?: boolean | { enabled?
         // gate and arrival follows up rather than failing SESSION_BUSY. The
         // stable queue id travels as operationId so a receipt check can
         // reconcile an uncertain delivery, never as an automatic retry.
-        await useSessionUIStore.getState().sendMessage(claimed.content, { providerID, modelID, variant: captured?.variant }, {
+        await useSessionUIStore.getState().sendMessage(expandSnippets(claimed.content, target.directory), { providerID, modelID, variant: captured?.variant }, {
           attachments: claimed.attachments ?? [],
           target,
           delivery: 'followUp',

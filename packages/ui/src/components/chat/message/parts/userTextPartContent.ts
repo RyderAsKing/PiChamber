@@ -4,7 +4,7 @@ import { buildSkillHref } from '@/lib/messages/inlineMessageLinks';
 // skill (it may be a prompt template or extension command), so it must not
 // link to skill settings. Names allow dashes and underscores; matching stays
 // case-sensitive against the authoritative registry via the caller-provided set.
-export const SKILL_TOKEN_PATTERN = /(^|\s)\/skill:([A-Za-z0-9][A-Za-z0-9_-]*)/g;
+const SKILL_TOKEN_PATTERN = /(^|\s)\/skill:([A-Za-z0-9][A-Za-z0-9_-]*)/g;
 
 const FENCED_CODE_SEGMENT_PATTERN = /(```[\s\S]*?```|~~~[\s\S]*?~~~)/g;
 

@@ -21,12 +21,8 @@ export const CHAT_SCROLL_STYLE = {
  */
 export const composerLayerClassName = (overlayDims: boolean) => (overlayDims ? 'relative' : 'relative z-10');
 
-export const composerBarClassName = (expanded: boolean, overlayDims = false) =>
-  cn(
-    composerLayerClassName(overlayDims),
-    'flex flex-col gap-2 bg-background',
-    expanded ? 'flex-1 min-h-0' : 'shrink-0'
-  );
+export const composerBarClassName = (overlayDims = false) =>
+  cn(composerLayerClassName(overlayDims), 'flex shrink-0 flex-col gap-2 bg-background');
 
 export const CHAT_NAVIGATION_IGNORED_TARGET_SELECTOR = [
   'a[href]',
@@ -48,7 +44,7 @@ export const CHAT_NAVIGATION_IGNORED_TARGET_SELECTOR = [
 
 export type SessionMessageRecord = { info: Message; parts: Part[] };
 
-export const isHTMLElement = (target: EventTarget | null): target is HTMLElement => {
+const isHTMLElement = (target: EventTarget | null): target is HTMLElement => {
   return target instanceof HTMLElement;
 };
 

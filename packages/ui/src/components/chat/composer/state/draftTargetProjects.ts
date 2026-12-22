@@ -1,7 +1,7 @@
 import type { ProjectEntry } from '@/lib/api/types';
 import { getProjectDisplayLabel } from '@/lib/projectDisplayLabel';
 import { findHomeProject } from '@/sync/global-session-directory';
-import { normalizePath } from '../attachments/filePaths';
+import { normalizePath } from '@/lib/pathNormalization';
 
 export const GLOBAL_PROJECT_ID = '__home__';
 const GLOBAL_PROJECT_LABEL = "Don't work in a folder";
@@ -13,13 +13,7 @@ export interface DraftTargetProject {
   path: string;
   branch?: string | null;
   label?: string;
-  icon?: string | null;
-  color?: string | null;
-  iconImage?: { mime: string; updatedAt: number; source: 'custom' | 'auto' } | null;
-  iconBackground?: string | null;
 }
-
-const getGlobalProjectPath = (): string => '~';
 
 export const shouldSyncDraftTargetToActiveProject = (input: {
   enabled: boolean;
@@ -77,12 +71,11 @@ export function buildDraftTargetProjects(
   // A project registered at home owns the sessions started there, so
   // "Don't work in a folder" would only start sessions in that project.
   if (findHomeProject(registeredProjects, homeDirectory)) return base;
-  const globalPath = getGlobalProjectPath();
   const globalEntry: DraftTargetProject = {
     id: GLOBAL_PROJECT_ID,
     ownerProjectId: GLOBAL_PROJECT_ID,
     kind: 'project',
-    path: globalPath,
+    path: '~',
     label: GLOBAL_PROJECT_LABEL,
   };
   return [globalEntry, ...base];

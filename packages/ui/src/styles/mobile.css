@@ -635,13 +635,6 @@
    list in useNativeMobileChrome. No CSS rules needed here; the class only
    marks the element for the mover query. */
 
-/* Mobile-browser fullscreen composer (visual-viewport pinned form in
-   ChatInput): the header would otherwise paint above it — the form can't
-   out-stack it from inside the composer wrapper's z-10 context. */
-:root.oc-browser-kb-fullscreen .oc-mobile-header {
-  visibility: hidden;
-}
-
 /* Installed PWA (standalone) safe areas. In the in-browser page Safari's own
    chrome covers the home indicator and status bar, and the Capacitor shell has
    its own choreography (--oc-app-bottom-safe + keyboard FLIP) — neither matches
@@ -666,14 +659,6 @@
 
   :root:not(.oc-capacitor-app):not(.oc-browser-keyboard-open) .oc-mobile-composer {
     padding-bottom: max(16px, var(--oc-safe-area-bottom, env(safe-area-inset-bottom, 0px))) !important;
-  }
-
-  /* Fullscreen composer: ChatInput pins the form to the visual viewport from
-     y = visualViewport.offsetTop, which is 0 in standalone (no URL bar), so the
-     form's first row lands under the status bar / Dynamic Island. Pad the
-     content down into the safe region instead. */
-  :root.oc-browser-kb-fullscreen:not(.oc-capacitor-app) .oc-mobile-composer {
-    padding-top: calc(var(--oc-safe-area-top, env(safe-area-inset-top, 0px)) + 0.5rem) !important;
   }
 
   /* iOS standalone can leave dvh keyboard-shrunk after dismissal, while

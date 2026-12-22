@@ -106,7 +106,6 @@ const ChatPane: React.FC<ChatContainerProps> = ({ active = true, autoOpenDraft =
     );
 
     // UI store
-    const isExpandedInput = useUIStore((state) => state.isExpandedInput);
     const isTimelineDialogOpen = useUIStore((s) => s.isTimelineDialogOpen);
     const setTimelineDialogOpen = useUIStore((s) => s.setTimelineDialogOpen);
 
@@ -234,9 +233,6 @@ const ChatPane: React.FC<ChatContainerProps> = ({ active = true, autoOpenDraft =
 
     const { isMobile } = useDeviceInfo();
     const draftOpen = Boolean(newSessionDraft?.open);
-    // Despite the historical name, this now covers mobile fullscreen composer
-    // (drag-handle swipe-up). Desktop focus mode is gone.
-    const isDesktopExpandedInput = isMobile && isExpandedInput;
     const isMiniChat = useIsMiniChat();
     const useCompactDraftLayout = isMobile || isMiniChat;
 
@@ -309,7 +305,6 @@ const ChatPane: React.FC<ChatContainerProps> = ({ active = true, autoOpenDraft =
         void navigation.scrollToTurnId(turnId, { behavior: 'smooth' });
     }, [navigation]);
     const showPromptNavigator = !isMobile
-        && !isDesktopExpandedInput
         && timelineController.turnIds.length >= 2;
 
     React.useEffect(() => {
@@ -328,7 +323,7 @@ const ChatPane: React.FC<ChatContainerProps> = ({ active = true, autoOpenDraft =
     }, [currentSessionId, goToBottom]);
 
     React.useEffect(() => {
-        if (typeof window === 'undefined' || !currentSessionId || isDesktopExpandedInput) {
+        if (typeof window === 'undefined' || !currentSessionId) {
             return;
         }
 
@@ -367,7 +362,7 @@ const ChatPane: React.FC<ChatContainerProps> = ({ active = true, autoOpenDraft =
         return () => {
             window.removeEventListener('keydown', handleChatTurnKeyDown);
         };
-    }, [currentSessionId, isDesktopExpandedInput, navigation, scrollRef]);
+    }, [currentSessionId, navigation, scrollRef]);
 
     React.useLayoutEffect(() => {
         const container = scrollRef.current;
@@ -403,7 +398,7 @@ const ChatPane: React.FC<ChatContainerProps> = ({ active = true, autoOpenDraft =
             if (rafId) cancelAnimationFrame(rafId);
             resizeObserver.disconnect();
         };
-    }, [currentSessionId, isDesktopExpandedInput, scrollRef]);
+    }, [currentSessionId, scrollRef]);
 
     const lastScrolledSessionKeyRef = React.useRef<string | null>(null);
 
@@ -470,22 +465,18 @@ const ChatPane: React.FC<ChatContainerProps> = ({ active = true, autoOpenDraft =
 	if (!currentSessionId && draftOpen) {
 		return (
 			// No transform on this root: it would become the containing block for
-			// the fullscreen composer's position:fixed visual-viewport pinning in
+			// the composer's position:fixed visual-viewport pinning in
 			// mobile browsers (see ChatInput's composerFormRef effect). `isolate`
 			// keeps the wallpaper under the title without moving that block.
 			<div data-composer-bound className="relative isolate flex h-full flex-col bg-background animate-in fade-in-0 duration-200 motion-reduce:animate-none">
-				{isDesktopExpandedInput ? null : (
-					// On phones the composer is an opaque bar along the bottom, so the
-					// wallpaper fades out above it rather than stopping on a hard line.
-					<DraftWallpaper fade={useCompactDraftLayout ? 'bottom' : 'none'} />
-				)}
-				{useCompactDraftLayout && !isDesktopExpandedInput ? <DraftWelcome /> : null}
+				{/* On phones the composer is an opaque bar along the bottom, so the
+				    wallpaper fades out above it rather than stopping on a hard line. */}
+				<DraftWallpaper fade={useCompactDraftLayout ? 'bottom' : 'none'} />
+				{useCompactDraftLayout ? <DraftWelcome /> : null}
 				<div
 					className={cn(
 						'relative z-10 flex min-h-0',
-						isDesktopExpandedInput
-							? 'flex-1 bg-background'
-							: useCompactDraftLayout
+						useCompactDraftLayout
 								? 'shrink-0 bg-background px-0'
 								// The root paints the page; this layer stays clear so
 								// the wallpaper shows around the composer.
@@ -536,7 +527,7 @@ const ChatPane: React.FC<ChatContainerProps> = ({ active = true, autoOpenDraft =
 							</Button>
 						</div>
 					</div>
-					<div className={composerBarClassName(false)}>
+					<div className={composerBarClassName()}>
 						<ChatInput scrollToBottom={scrollToBottomOnSend} />
 					</div>
 				</div>
@@ -547,13 +538,7 @@ const ChatPane: React.FC<ChatContainerProps> = ({ active = true, autoOpenDraft =
 			// too, so it stays put while the session loads.
 			<div data-composer-bound className="relative flex flex-col h-full bg-background">
 				<div
-					className={cn(
-						'relative min-h-0 flex items-center justify-center',
-                        isDesktopExpandedInput
-                            ? 'absolute inset-0 opacity-0 pointer-events-none'
-                            : 'flex-1'
-                    )}
-                    aria-hidden={isDesktopExpandedInput}
+					className="relative flex min-h-0 flex-1 items-center justify-center"
                 >
                     <div
                         // Most sessions load well within the delay, so the logo
@@ -567,7 +552,7 @@ const ChatPane: React.FC<ChatContainerProps> = ({ active = true, autoOpenDraft =
                         ) : null}
                     </div>
                 </div>
-                <div className={composerBarClassName(isDesktopExpandedInput)}>
+                <div className={composerBarClassName()}>
                     <ChatInput scrollToBottom={scrollToBottomOnSend} />
 				</div>
             </div>
@@ -580,14 +565,12 @@ const ChatPane: React.FC<ChatContainerProps> = ({ active = true, autoOpenDraft =
 			// not started the conversation. Keep the materialized session selected
 			// while presenting the same composer-first surface as a new draft.
 			<div data-composer-bound className="relative flex h-full flex-col bg-background animate-in fade-in-0 duration-200 motion-reduce:animate-none">
-				{useCompactDraftLayout && !isDesktopExpandedInput ? <DraftWelcome /> : null}
+				{useCompactDraftLayout ? <DraftWelcome /> : null}
 				<div
 					className={cn(
 						composerLayerClassName(overlayDims),
 						'flex min-h-0',
-						isDesktopExpandedInput
-							? 'flex-1 bg-background'
-							: useCompactDraftLayout
+						useCompactDraftLayout
 								? 'shrink-0 bg-background px-0'
 								: 'flex-1 items-center justify-center bg-background px-0 pb-[6vh]'
 					)}
@@ -614,11 +597,10 @@ const ChatPane: React.FC<ChatContainerProps> = ({ active = true, autoOpenDraft =
 		// The transcript fades in on its own once drawn (ChatViewport); the
 		// root does not, so the composer never blanks out on the way in.
 		<div data-composer-bound className="relative isolate flex min-w-0 flex-1 flex-col h-full bg-background">
-			{isDesktopExpandedInput ? null : <SessionWallpaper />}
+			<SessionWallpaper />
 			<ChatViewport
 				currentSessionId={currentSessionId}
                 currentSessionKey={currentSessionKey ?? currentSessionId}
-                isDesktopExpandedInput={isDesktopExpandedInput}
                 isMobile={isMobile}
                 directory={effectiveSessionDirectory}
                 scrollRef={scrollRef}
@@ -638,8 +620,8 @@ const ChatPane: React.FC<ChatContainerProps> = ({ active = true, autoOpenDraft =
                 onLoadEarlierPrompts={olderHistory.load}
             />
 
-            <div className={composerBarClassName(isDesktopExpandedInput, overlayDims)}>
-                {!isDesktopExpandedInput && sessionMessages.length > 0 && (
+            <div className={composerBarClassName(overlayDims)}>
+                {sessionMessages.length > 0 && (
                     <ScrollToBottomButton
                         visible={timelineController.showScrollToBottom}
                         onClick={navigation.resumeToLatest}
