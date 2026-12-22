@@ -1,17 +1,9 @@
 import { execFile } from 'node:child_process';
 
-
 // Chrome's first start on a fresh machine has taken 13 to 30 seconds.
 const LAUNCH_TIMEOUT_MS = 30_000;
 const VERSION_TIMEOUT_MS = 10_000;
 
-/**
- * Flags added to Playwright's own. Pages keep running while nobody watches
- * them (Playwright already turns off background throttling), because a viewer
- * can attach at any time and expects a live page. Screencasts ignore the
- * emulated device scale, so Chrome draws at 2x and each viewer's stream is
- * scaled down to its own pixel ratio.
- */
 /**
  * The device scale factor Chrome draws at. Its screencast ignores an emulated
  * scale, so Chrome starts at this one and pages are emulated at it too: while
@@ -21,7 +13,9 @@ const VERSION_TIMEOUT_MS = 10_000;
  */
 export const CHROME_SCALE_FACTOR = 2;
 
-const chromeArgs = (extraArgs = []) => [
+// Flags added to Playwright's own, which already keep pages running while
+// nobody watches them.
+const chromeArgs = (extraArgs) => [
   '--disable-gpu',
   `--force-device-scale-factor=${CHROME_SCALE_FACTOR}`,
   '--hide-crash-restore-bubble',
@@ -37,12 +31,12 @@ const IGNORED_DEFAULT_ARGS = ['--enable-automation', '--disable-popup-blocking',
 
 /**
  * Turns a failed launch into something the setup message can explain.
- * `text` is Chrome's stderr, or Playwright's launch error, which quotes it.
+ * `text` is Playwright's launch error, which quotes Chrome's stderr.
  * @returns {{ kind: 'missing-library' | 'sandbox-root' | 'sandbox-namespaces' | 'unknown', library?: string, detail: string }}
  */
-const classifyLaunchFailure = (text, { isRoot = false } = {}) => {
+const classifyLaunchFailure = (text, isRoot) => {
   // The command line Playwright quotes names flags such as `--no-sandbox`.
-  const raw = String(text || '').split('\n').filter((line) => !line.includes('<launching>')).join('\n');
+  const raw = text.split('\n').filter((line) => !line.includes('<launching>')).join('\n');
   // Playwright prefixes each stderr line with `[pid=N][err]`.
   const stderr = [...raw.matchAll(/\[pid=\d+\]\[err\] ?(.*)/g)].map((match) => match[1]);
   const lines = stderr.length > 0 ? [...new Set(stderr)] : raw.trim().split('\n');
@@ -74,7 +68,7 @@ const UA_PLATFORMS = {
  * the `HeadlessChrome` marker many sites refuse. Like Chrome itself, it
  * reports only the major version. `null` when the version is unknown.
  */
-export const pageUserAgent = (version, platform = process.platform) => {
+export const pageUserAgent = (version, platform) => {
   const major = /(\d+)\.\d+\.\d+\.\d+/.exec(String(version || ''))?.[1];
   if (!major) return null;
   return `Mozilla/5.0 (${UA_PLATFORMS[platform] || UA_PLATFORMS.linux}) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${major}.0.0.0 Safari/537.36`;
@@ -86,7 +80,7 @@ export const pageUserAgent = (version, platform = process.platform) => {
  * would hold up the launch until the probe times out. The launch then
  * learns the version from the running browser.
  */
-export const chromeVersion = (executable, { env = process.env, platform = process.platform } = {}) => new Promise((resolve) => {
+export const chromeVersion = (executable, { env, platform }) => new Promise((resolve) => {
   if (platform === 'win32') {
     resolve(null);
     return;
@@ -103,12 +97,11 @@ export const chromeVersion = (executable, { env = process.env, platform = proces
 export const launchChrome = async ({
   executable,
   userDataDir,
-  noSandbox = false,
-  extraArgs = [],
-  isRoot = false,
-  env = process.env,
-  userAgent = null,
-  launchTimeoutMs = LAUNCH_TIMEOUT_MS,
+  noSandbox,
+  extraArgs,
+  isRoot,
+  env,
+  userAgent,
 }) => {
   try {
     // Loaded with the first Server browser page, not at server startup.
@@ -124,7 +117,7 @@ export const launchChrome = async ({
       args: chromeArgs(extraArgs),
       ignoreDefaultArgs: IGNORED_DEFAULT_ARGS,
       env,
-      timeout: launchTimeoutMs,
+      timeout: LAUNCH_TIMEOUT_MS,
       // PiChamber stops Chrome on its own shutdown.
       handleSIGINT: false,
       handleSIGTERM: false,
@@ -132,8 +125,8 @@ export const launchChrome = async ({
     });
   } catch (error) {
     if (error?.name === 'TimeoutError') {
-      throw new ChromeLaunchError({ kind: 'unknown', detail: `Chrome did not answer within ${Math.round(launchTimeoutMs / 1000)}s.` });
+      throw new ChromeLaunchError({ kind: 'unknown', detail: `Chrome did not answer within ${LAUNCH_TIMEOUT_MS / 1000}s.` });
     }
-    throw new ChromeLaunchError(classifyLaunchFailure(error?.message || String(error), { isRoot }));
+    throw new ChromeLaunchError(classifyLaunchFailure(error?.message || String(error), isRoot));
   }
 };

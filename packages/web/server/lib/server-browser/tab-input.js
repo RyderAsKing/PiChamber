@@ -7,35 +7,26 @@ const MAX_WHEEL_DELTA = 10_000;
 const MODIFIER_BITS = { alt: 1, ctrl: 2, meta: 4, shift: 8 };
 const BUTTON_BITS = { left: 1, right: 2, middle: 4 };
 
-const modifierMask = (modifiers) => {
-  if (!modifiers || typeof modifiers !== 'object') return 0;
-  let mask = 0;
-  for (const [name, bit] of Object.entries(MODIFIER_BITS)) {
-    if (modifiers[name] === true) mask |= bit;
-  }
-  return mask;
-};
+const modifierMask = (modifiers) => Object.entries(MODIFIER_BITS)
+  .reduce((mask, [name, bit]) => (modifiers?.[name] === true ? mask | bit : mask), 0);
 
 const clampWheel = (value) => Math.max(-MAX_WHEEL_DELTA, Math.min(MAX_WHEEL_DELTA, value));
 
 /**
- * Editing commands for keyboard shortcuts. Headless Chrome on Linux does not
+ * The editing command for a keyboard shortcut. Headless Chrome on Linux does not
  * map Cmd shortcuts (a Mac client) or copy/cut to editing commands, so they
  * are sent explicitly. Ctrl+Z and Ctrl+A already work there; adding commands
  * for them too would apply undo twice.
  */
-const editingCommandsForKey = ({ key, modifiers }) => {
-  if (typeof key !== 'string' || key.length !== 1) return [];
-  const lower = key.toLowerCase();
+const editingCommandForKey = ({ key, modifiers }) => {
   const meta = modifiers?.meta === true;
-  const ctrl = modifiers?.ctrl === true;
-  if (!meta && !ctrl) return [];
-  if (lower === 'c') return ['copy'];
-  if (lower === 'x') return ['cut'];
-  if (!meta) return [];
-  if (lower === 'a') return ['selectAll'];
-  if (lower === 'z') return [modifiers?.shift === true ? 'redo' : 'undo'];
-  return [];
+  if (!meta && modifiers?.ctrl !== true) return undefined;
+  const lower = key.toLowerCase();
+  if (lower === 'c') return 'copy';
+  if (lower === 'x') return 'cut';
+  if (meta && lower === 'a') return 'selectAll';
+  if (meta && lower === 'z') return modifiers.shift === true ? 'redo' : 'undo';
+  return undefined;
 };
 
 /**
@@ -47,7 +38,7 @@ const editingCommandsForKey = ({ key, modifiers }) => {
  * Each viewer's pressed buttons and keys are remembered, so a viewer that
  * disconnects mid-drag or mid-shortcut does not leave them held down.
  */
-export const createTabInput = ({ onInput, onScroll = () => {}, cursorAt, onCursor, takeCopy, onCopied }) => {
+export const createTabInput = ({ onInput, onScroll, cursorAt, onCursor, takeCopy, onCopied }) => {
   let send = null;
   let closed = false;
   let pendingMove = null;
@@ -86,10 +77,9 @@ export const createTabInput = ({ onInput, onScroll = () => {}, cursorAt, onCurso
   };
 
   const flushMove = async () => {
-    if (!pendingMove) return;
     const move = pendingMove;
     pendingMove = null;
-    await dispatch('Input.dispatchMouseEvent', move);
+    if (move) await dispatch('Input.dispatchMouseEvent', move);
   };
 
   const deliverWheel = async () => {
@@ -100,7 +90,7 @@ export const createTabInput = ({ onInput, onScroll = () => {}, cursorAt, onCurso
   const queueWheel = (event) => {
     const last = pendingWheels.at(-1);
     // Different modifiers (a pinch is ctrl+wheel) start a new event.
-    if (last && last.modifiers === event.modifiers) {
+    if (last?.modifiers === event.modifiers) {
       pendingWheels[pendingWheels.length - 1] = {
         ...event,
         deltaX: clampWheel(last.deltaX + event.deltaX),
@@ -154,7 +144,7 @@ export const createTabInput = ({ onInput, onScroll = () => {}, cursorAt, onCurso
       y,
       modifiers,
       button,
-      buttons: buttons || (down ? BUTTON_BITS[button] || 0 : 0),
+      buttons: buttons || (down && BUTTON_BITS[button]) || 0,
       clickCount: Math.max(1, Math.min(3, Number(message.clickCount) || 1)),
     });
   };
@@ -188,18 +178,18 @@ export const createTabInput = ({ onInput, onScroll = () => {}, cursorAt, onCurso
       params.text = text;
       params.unmodifiedText = text;
     }
-    const commands = down ? editingCommandsForKey({ key, modifiers: message.modifiers }) : [];
-    if (commands.length > 0) params.commands = commands;
+    const command = down ? editingCommandForKey({ key, modifiers: message.modifiers }) : undefined;
+    if (command) params.commands = [command];
     if (down) pressedOf(viewer).keys.set(code || key, { key, code, keyCode });
     else pressedOf(viewer).keys.delete(code || key);
     await flushMove();
-    const copies = commands.includes('copy') || commands.includes('cut');
+    const copies = command === 'copy' || command === 'cut';
     // Drop anything recorded earlier, so only this key's copy is reported.
     if (copies) await takeCopy().catch(() => '');
     await dispatch('Input.dispatchKeyEvent', params);
     if (!copies) return;
     const copied = await takeCopy().catch(() => '');
-    if (typeof copied === 'string' && copied) onCopied(copied);
+    if (copied) onCopied(copied);
   };
 
   return {
@@ -223,7 +213,7 @@ export const createTabInput = ({ onInput, onScroll = () => {}, cursorAt, onCurso
     async releaseViewer(viewer) {
       const pressed = viewer.pressed;
       if (!pressed) return;
-      viewer.pressed = null;
+      viewer.pressed = undefined;
       for (const { key, code, keyCode } of pressed.keys.values()) {
         await dispatch('Input.dispatchKeyEvent', { type: 'keyUp', key, code, windowsVirtualKeyCode: keyCode, nativeVirtualKeyCode: keyCode });
       }

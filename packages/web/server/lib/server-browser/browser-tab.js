@@ -1,8 +1,9 @@
 import { CHROME_SCALE_FACTOR } from './chrome-launch.js';
-import { createPageWorld, CURSOR_FUNCTION, ELEMENT_METADATA_FUNCTION, TITLE_BINDING } from './page-scripts.js';
+import { createPageWorld, CURSOR_FUNCTION, ELEMENT_METADATA_FUNCTION, framesIn, TITLE_BINDING } from './page-scripts.js';
 import { createTabInput } from './tab-input.js';
 import { createTabPrompts } from './tab-prompts.js';
 import { createTabStream } from './tab-stream.js';
+import { within } from './within.js';
 
 const MIN_VIEWPORT = 100;
 const MAX_VIEWPORT = 4096;
@@ -64,7 +65,7 @@ const navigationError = (error) => {
  *
  * Viewers are `{ sendJson(message), sendFrame(buffer), close(reason) }`.
  */
-export const createServerBrowserTab = ({ key, openPage, guard, onEmpty, onClosed, onPopup = () => {}, onDownload = () => {}, onDownloadProgress = () => {}, log = () => {} }) => {
+export const createServerBrowserTab = ({ key, openPage, guard, onEmpty, onClosed, onPopup, onDownload, onDownloadProgress, log }) => {
   const viewers = new Set();
   const state = {
     url: 'about:blank',
@@ -79,6 +80,7 @@ export const createServerBrowserTab = ({ key, openPage, guard, onEmpty, onClosed
   let session = null;
   let targetId = null;
   let lastCursor = 'default';
+  // An address the person asked for that has not been requested yet.
   let userLoadPending = null;
   // The address of the document on screen, for when a load is cancelled.
   let committedUrl = 'about:blank';
@@ -115,12 +117,7 @@ export const createServerBrowserTab = ({ key, openPage, guard, onEmpty, onClosed
   const openFreshPage = async () => {
     for (let attempt = 1; ; attempt += 1) {
       const opening = openPage();
-      let timer;
-      const timedOut = new Promise((resolve) => {
-        timer = setTimeout(() => resolve(null), OPEN_PAGE_TIMEOUT_MS);
-        timer.unref?.();
-      });
-      const opened = await Promise.race([opening, timedOut]).finally(() => clearTimeout(timer));
+      const opened = await within(opening, OPEN_PAGE_TIMEOUT_MS, null);
       if (opened) return opened;
       // A page that turns up after all is not used.
       void opening.then((late) => late.close()).catch(() => {});
@@ -140,6 +137,17 @@ export const createServerBrowserTab = ({ key, openPage, guard, onEmpty, onClosed
     if (!url || url === state.url) return false;
     state.url = url;
     return true;
+  };
+  const setLoading = (loading) => {
+    if (loading === state.loading) return;
+    state.loading = loading;
+    emitState();
+  };
+  const updateTitle = (title) => {
+    const next = String(title ?? '').slice(0, 500);
+    if (next === state.title) return;
+    state.title = next;
+    emitState();
   };
 
   const world = createPageWorld(send);
@@ -181,7 +189,7 @@ export const createServerBrowserTab = ({ key, openPage, guard, onEmpty, onClosed
   const refreshTitle = async () => {
     try {
       const { targetInfo } = await send('Target.getTargetInfo');
-      tab.updateTitle(targetInfo?.title);
+      updateTitle(targetInfo.title);
     } catch {
       // The next load or title change updates it.
     }
@@ -202,7 +210,7 @@ export const createServerBrowserTab = ({ key, openPage, guard, onEmpty, onClosed
     // The page showing, not a typed address that has not loaded yet.
     sourceUrl: () => committedUrl,
     consumeUserLoad(url) {
-      if (!userLoadPending || !sameDocument(userLoadPending.url, url)) return false;
+      if (!sameDocument(userLoadPending, url)) return false;
       userLoadPending = null;
       return true;
     },
@@ -215,12 +223,12 @@ export const createServerBrowserTab = ({ key, openPage, guard, onEmpty, onClosed
   const onFrameNavigated = ({ frame }) => {
     if (frame.parentId) return;
     world.frameNavigated(frame.id);
-    prompts.documentChanged();
+    prompts.reset();
     // Error pages report an internal address; show the one that failed.
     committedUrl = frame.unreachableUrl || `${frame.url}${frame.urlFragment || ''}`;
     // A history load restored from the back/forward cache sends no
     // document request; once the person's load lands, forget it.
-    if (userLoadPending && sameDocument(userLoadPending.url, committedUrl)) userLoadPending = null;
+    owner.consumeUserLoad(committedUrl);
     const recovered = state.crashed;
     state.crashed = false;
     if (setUrl(committedUrl) || recovered) emitState();
@@ -248,13 +256,7 @@ export const createServerBrowserTab = ({ key, openPage, guard, onEmpty, onClosed
     try {
       await frameSession.send('Page.enable');
       const { frameTree } = await frameSession.send('Page.getFrameTree');
-      const walk = (node) => {
-        for (const child of node.childFrames || []) {
-          guard.frameAttached(child.frame.id, node.frame.id);
-          walk(child);
-        }
-      };
-      walk(frameTree);
+      for (const { id, parentId } of framesIn(frameTree)) guard.frameAttached(id, parentId);
     } catch {
       // The frame went away.
     }
@@ -268,36 +270,30 @@ export const createServerBrowserTab = ({ key, openPage, guard, onEmpty, onClosed
     session = nextSession;
     pageCrashed = false;
     targetId = targetInfo.targetId;
-    nextSession.on('Page.screencastFrame', (params) => { if (current()) stream.onFrame(params); });
-    nextSession.on('Page.frameNavigated', (params) => { if (current()) onFrameNavigated(params); });
+    // Events of the page's session while it is this tab's page.
+    const on = (event, handle) => nextSession.on(event, (params) => { if (current()) handle(params); });
+    // The same for events of its main frame alone.
+    const onMainFrame = (event, handle) => on(event, (params) => { if (params.frameId === targetId) handle(params); });
+    on('Page.screencastFrame', stream.onFrame);
+    on('Page.frameNavigated', onFrameNavigated);
     nextSession.on('Page.frameAttached', ({ frameId, parentFrameId }) => guard.frameAttached(frameId, parentFrameId));
-    nextSession.on('Page.navigatedWithinDocument', ({ frameId, url }) => {
-      if (!current() || frameId !== targetId) return;
-      if (userLoadPending && sameDocument(userLoadPending.url, url)) userLoadPending = null;
+    onMainFrame('Page.navigatedWithinDocument', ({ url }) => {
+      owner.consumeUserLoad(url);
       committedUrl = url;
       if (setUrl(url)) emitState();
       void refreshHistory();
       void refreshTitle();
     });
-    nextSession.on('Page.frameStartedLoading', ({ frameId }) => {
-      if (!current() || frameId !== targetId || state.loading) return;
-      state.loading = true;
-      emitState();
-    });
-    nextSession.on('Page.frameStoppedLoading', ({ frameId }) => {
-      if (!current() || frameId !== targetId) return;
+    onMainFrame('Page.frameStartedLoading', () => setLoading(true));
+    onMainFrame('Page.frameStoppedLoading', () => {
       void refreshTitle();
       // Reading history fails while Chrome swaps the page's process.
       void refreshHistory();
       void stream.retry();
-      if (!state.loading) return;
-      state.loading = false;
-      emitState();
+      setLoading(false);
     });
     // Title changes after a load, from the page's title watcher.
-    nextSession.on('Runtime.bindingCalled', ({ name, payload }) => {
-      if (current() && name === TITLE_BINDING) tab.updateTitle(payload);
-    });
+    on('Runtime.bindingCalled', ({ name, payload }) => { if (name === TITLE_BINDING) updateTitle(payload); });
     nextPage.on('crash', () => {
       if (!current()) return;
       pageCrashed = true;
@@ -309,12 +305,11 @@ export const createServerBrowserTab = ({ key, openPage, guard, onEmpty, onClosed
     });
     nextPage.on('close', () => {
       // A replaced page closes on purpose; this one closed itself.
-      if (current()) onClosed?.(tab);
+      if (current()) onClosed(tab);
     });
     nextPage.on('download', (download) => onDownload(tab, download));
     // Chrome reports progress on the page's session; Playwright does not.
-    nextSession.on('Page.downloadWillBegin', ({ guid, url }) => onDownloadProgress(tab, { guid, url }));
-    nextSession.on('Page.downloadProgress', ({ guid, receivedBytes, totalBytes, state }) => onDownloadProgress(tab, { guid, receivedBytes, totalBytes, state }));
+    for (const event of ['Page.downloadWillBegin', 'Page.downloadProgress']) nextSession.on(event, (update) => onDownloadProgress(tab, update));
     nextPage.on('popup', (popup) => {
       if (current()) onPopup(tab, popup);
       else void popup.close().catch(() => {});
@@ -344,8 +339,8 @@ export const createServerBrowserTab = ({ key, openPage, guard, onEmpty, onClosed
     await previous?.close().catch(() => {});
   };
 
-  const load = (navigation, url) => {
-    void navigation.catch((error) => {
+  const reportFailure = (navigation, url) => {
+    navigation.catch((error) => {
       const code = navigationError(error);
       if (code && !closed) broadcast({ type: 'notice', kind: 'navigation-failed', url, message: code });
     });
@@ -356,8 +351,8 @@ export const createServerBrowserTab = ({ key, openPage, guard, onEmpty, onClosed
     const index = history ? history.currentIndex + offset : -1;
     const entry = history?.entries?.[index];
     if (!entry || !page || index < firstEntryIndex(history)) return;
-    userLoadPending = { url: entry.url };
-    load(offset < 0 ? page.goBack(NAVIGATION) : page.goForward(NAVIGATION), entry.url);
+    userLoadPending = entry.url;
+    reportFailure(offset < 0 ? page.goBack(NAVIGATION) : page.goForward(NAVIGATION), entry.url);
   };
 
   const tab = {
@@ -389,11 +384,16 @@ export const createServerBrowserTab = ({ key, openPage, guard, onEmpty, onClosed
         setUrl(shown);
       }
       const readyState = await send('Runtime.evaluate', { expression: 'document.readyState', returnByValue: true }).catch(() => null);
-      if (readyState?.result?.value && readyState.result.value !== 'complete') state.loading = true;
+      if (readyState && readyState.result.value !== 'complete') state.loading = true;
       await Promise.all([refreshTitle(), refreshHistory()]);
     },
 
     attachViewer(viewer) {
+      // Closed while the viewer waited for it to open.
+      if (closed) {
+        viewer.close('closed');
+        return () => {};
+      }
       viewers.add(viewer);
       tab.lastViewedAt = Date.now();
       viewer.sendJson(publicState());
@@ -412,13 +412,9 @@ export const createServerBrowserTab = ({ key, openPage, guard, onEmpty, onClosed
         tab.lastViewedAt = Date.now();
         if (viewers.size === 0) {
           void prompts.viewersLeft();
-          onEmpty?.(tab);
+          onEmpty(tab);
         }
       };
-    },
-
-    ackFrame(viewer) {
-      stream.ack(viewer);
     },
 
     async setViewport({ width, height, dpr }) {
@@ -439,59 +435,48 @@ export const createServerBrowserTab = ({ key, openPage, guard, onEmpty, onClosed
         return;
       }
       if (!page) return;
-      userLoadPending = { url };
+      userLoadPending = url;
       if (setUrl(url)) emitState();
-      load(page.goto(url, NAVIGATION), url);
-    },
-
-    updateTitle(title) {
-      const next = typeof title === 'string' ? title.slice(0, 500) : '';
-      if (next === state.title) return;
-      state.title = next;
-      emitState();
+      reportFailure(page.goto(url, NAVIGATION), url);
     },
 
     goBack: () => goToHistoryOffset(-1),
     goForward: () => goToHistoryOffset(1),
 
     async reload() {
-      userLoadPending = { url: state.url };
-      if (state.crashed) {
-        await quietly(replacePage());
-        if (page && state.url !== 'about:blank') load(page.goto(state.url, NAVIGATION), state.url);
+      userLoadPending = state.url;
+      if (!state.crashed) {
+        if (page) reportFailure(page.reload(NAVIGATION), state.url);
         return;
       }
-      if (page) load(page.reload(NAVIGATION), state.url);
+      await quietly(replacePage());
+      if (page && state.url !== 'about:blank') reportFailure(page.goto(state.url, NAVIGATION), state.url);
     },
 
-    async stop() {
-      await quietly(send('Page.stopLoading'));
-    },
+    stop: () => quietly(send('Page.stopLoading')),
 
     handleMouse(message, viewer) {
-      if (viewer) lastInputViewer = viewer;
+      lastInputViewer = viewer;
       return input.handleMouse(message, viewer);
     },
     handleKey(message, viewer) {
-      if (viewer) lastInputViewer = viewer;
+      lastInputViewer = viewer;
       return input.handleKey(message, viewer);
     },
     insertText(text, viewer) {
-      if (viewer) lastInputViewer = viewer;
+      lastInputViewer = viewer;
       return input.insertText(text);
     },
 
     /** The viewer a popup from this page opens for, or null with none watching. */
     popupViewer() {
-      if (lastInputViewer && viewers.has(lastInputViewer)) return lastInputViewer;
-      return viewers.values().next().value ?? null;
+      return viewers.has(lastInputViewer) ? lastInputViewer : viewers.values().next().value ?? null;
     },
-    respondDialog: (answer) => prompts.respondDialog(answer),
-    respondFileChooser: (answer) => prompts.respondFileChooser(answer),
+    respondDialog: prompts.respondDialog,
+    respondFileChooser: prompts.respondFileChooser,
+    ackFrame: stream.ack,
 
-    async inspectAt(x, y) {
-      return await world.call(ELEMENT_METADATA_FUNCTION, [Number(x) || 0, Number(y) || 0]).catch(() => null);
-    },
+    inspectAt: (x, y) => world.call(ELEMENT_METADATA_FUNCTION, [Number(x) || 0, Number(y) || 0]).catch(() => null),
 
     /** The page as viewers see it now, from the stream's newest frame. */
     captureViewport() {
@@ -510,7 +495,7 @@ export const createServerBrowserTab = ({ key, openPage, guard, onEmpty, onClosed
       if (targetId) guard.removePage(targetId, owner);
       stream.close();
       input.close();
-      for (const viewer of viewers) viewer.close?.(reason);
+      for (const viewer of viewers) viewer.close(reason);
       viewers.clear();
     },
 

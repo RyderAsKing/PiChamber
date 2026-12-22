@@ -23,6 +23,17 @@ const parseMessage = (raw) => {
   }
 };
 
+const queryText = (value) => (typeof value === 'string' ? value : '');
+
+/** A route whose failure is answered with what went wrong, or `fallback`. */
+const answering = (fallback, handle) => async (req, res) => {
+  try {
+    await handle(req, res);
+  } catch (error) {
+    if (!res.headersSent) res.status(error?.code === 'TOO_LARGE' ? 413 : 500).json({ error: error?.message || fallback });
+  }
+};
+
 /**
  * Routes and the viewer WebSocket for the server browser.
  *
@@ -46,42 +57,27 @@ export const createServerBrowserRuntime = ({
     res.json(browser.status());
   });
 
-  app.get('/api/server-browser/dev-servers', async (req, res) => {
-    const directory = typeof req.query?.directory === 'string' && req.query.directory ? req.query.directory : null;
-    try {
-      res.setHeader('Cache-Control', 'no-store');
-      // PiChamber's own port is not a dev server.
-      res.json(await devServers.find({ directory, excludePorts: [req.socket?.localPort].filter(Boolean) }));
-    } catch (error) {
-      res.status(500).json({ error: error?.message || 'Failed to find dev servers' });
-    }
-  });
+  app.get('/api/server-browser/dev-servers', answering('Failed to find dev servers', async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    // PiChamber's own port is not a dev server.
+    res.json(await devServers.find({ directory: queryText(req.query.directory), excludePorts: [req.socket.localPort] }));
+  }));
 
   // Whether a public page refuses to be shown in an iframe on `origin` (the
   // "This device" browser). Answers `refused`, `allowed`, or `unknown`.
   app.get('/api/server-browser/frame-policy', async (req, res) => {
-    const url = typeof req.query?.url === 'string' ? req.query.url : '';
-    const origin = typeof req.query?.origin === 'string' ? req.query.origin : '';
     res.setHeader('Cache-Control', 'no-store');
-    res.json(await framePolicy.check(url, origin));
+    res.json(await framePolicy.check(queryText(req.query.url), queryText(req.query.origin)));
   });
 
-  app.put('/api/server-browser/settings', express.json({ limit: '4kb' }), async (req, res) => {
-    try {
-      res.json(await browser.saveSettings({ allowNoSandbox: req.body?.allowNoSandbox === true }));
-    } catch (error) {
-      res.status(500).json({ error: error?.message || 'Failed to save server browser settings' });
-    }
-  });
+  app.put('/api/server-browser/settings', express.json({ limit: '4kb' }), answering('Failed to save server browser settings', async (req, res) => {
+    res.json(await browser.saveSettings({ allowNoSandbox: req.body?.allowNoSandbox === true }));
+  }));
 
-  app.post('/api/server-browser/clear-data', async (_req, res) => {
-    try {
-      await browser.clearData();
-      res.json({ ok: true });
-    } catch (error) {
-      res.status(500).json({ error: error?.message || 'Failed to clear browsing data' });
-    }
-  });
+  app.post('/api/server-browser/clear-data', answering('Failed to clear browsing data', async (_req, res) => {
+    await browser.clearData();
+    res.json({ ok: true });
+  }));
 
   app.delete('/api/server-browser/tabs/:key', async (req, res) => {
     if (!isValidTabKey(req.params.key)) return res.status(400).json({ error: 'Invalid tab' });
@@ -89,18 +85,11 @@ export const createServerBrowserRuntime = ({
     res.json({ ok: true });
   });
 
-  app.post('/api/server-browser/uploads', async (req, res) => {
-    const name = typeof req.query?.name === 'string' ? req.query.name : 'file';
-    const mimeType = typeof req.query?.type === 'string' ? req.query.type : undefined;
-    const lastModified = Number(req.query?.lastModified);
+  app.post('/api/server-browser/uploads', answering('Upload failed', async (req, res) => {
     if (Number(req.headers['content-length'] || 0) > MAX_CHOOSER_BYTES) return res.status(413).json({ error: 'Files for one upload must be under 50 MB together' });
-    try {
-      res.json(await browser.saveUpload({ name, mimeType, lastModified, stream: req }));
-    } catch (error) {
-      if (res.headersSent) return;
-      res.status(error?.code === 'TOO_LARGE' ? 413 : 500).json({ error: error?.message || 'Upload failed' });
-    }
-  });
+    const { name, type, lastModified } = req.query;
+    res.json(await browser.saveUpload({ name: queryText(name), mimeType: queryText(type), lastModified: Number(lastModified), stream: req }));
+  }));
 
   app.get('/api/server-browser/downloads/:id', (req, res) => {
     const download = browser.getDownload(req.params.id);
@@ -115,15 +104,11 @@ export const createServerBrowserRuntime = ({
   });
 
   // Copies a finished download into the server's Downloads folder.
-  app.post('/api/server-browser/downloads/:id/save-to-server', async (req, res) => {
-    try {
-      const saved = await browser.saveDownloadToServer(req.params.id);
-      if (!saved) return res.status(404).json({ error: 'Download not found' });
-      res.json(saved);
-    } catch (error) {
-      res.status(500).json({ error: error?.message || 'Could not save the download on the server' });
-    }
-  });
+  app.post('/api/server-browser/downloads/:id/save-to-server', answering('Could not save the download on the server', async (req, res) => {
+    const saved = await browser.saveDownloadToServer(req.params.id);
+    if (!saved) return res.status(404).json({ error: 'Download not found' });
+    res.json(saved);
+  }));
 
   const onConnection = (socket, req) => {
     const { searchParams } = new URL(req.url, 'http://localhost');
@@ -134,21 +119,18 @@ export const createServerBrowserRuntime = ({
     let tab = null;
     let closed = false;
 
-    const write = (data, options) => {
+    const write = (data) => {
       if (socket.readyState !== 1) return;
-      const bytes = typeof data === 'string' ? Buffer.byteLength(data) : data.byteLength;
-      if (socket.bufferedAmount + bytes > MAX_SOCKET_BUFFER_BYTES) {
+      if (socket.bufferedAmount + Buffer.byteLength(data) > MAX_SOCKET_BUFFER_BYTES) {
         socket.terminate();
         return;
       }
-      socket.send(data, options);
+      socket.send(data);
     };
     const sendJson = (message) => write(JSON.stringify(message));
     const viewer = {
       sendJson,
-      sendFrame(frame) {
-        write(frame, { binary: true });
-      },
+      sendFrame: write,
       close(reason) {
         if (socket.readyState <= 1) socket.close(CLOSE_CODES[reason] ?? CLOSE_CODES.closed, reason);
       },
@@ -165,7 +147,6 @@ export const createServerBrowserRuntime = ({
     }
 
     const handle = async (message) => {
-      if (!tab) return;
       switch (message.type) {
         case 'viewport': await tab.setViewport(message); return;
         case 'mouse': await tab.handleMouse(message, viewer); return;
@@ -187,8 +168,7 @@ export const createServerBrowserRuntime = ({
             sendJson({ type: 'inspect-hover', requestId: message.requestId, target });
             return;
           }
-          const screenshot = target ? tab.captureViewport() : null;
-          sendJson({ type: 'inspect-pick', requestId: message.requestId, target, screenshot });
+          sendJson({ type: 'inspect-pick', requestId: message.requestId, target, screenshot: target && tab.captureViewport() });
           return;
         }
         default:
@@ -242,7 +222,6 @@ export const createServerBrowserRuntime = ({
   });
 
   return {
-    browser,
     shutdown: async () => {
       await endpoint.close();
       await browser.shutdown();

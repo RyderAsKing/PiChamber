@@ -1,6 +1,5 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 
 const MAX_DOWNLOADS = 50;
@@ -38,11 +37,11 @@ const numberedName = (filename, n) => {
  * `serverDownloadsDir()` is where Save to server copies files.
  */
 export const createDownloadStore = ({
-  broadcast = () => {},
-  tmpRoot = os.tmpdir(),
-  serverDownloadsDir = () => path.join(os.homedir(), 'Downloads'),
+  broadcast,
+  tmpRoot,
+  serverDownloadsDir,
   log = () => {},
-} = {}) => {
+}) => {
   const downloads = new Map();
   // Chrome downloads not yet paired with an entry, by Chrome's guid.
   const unpaired = new Map();
@@ -83,14 +82,8 @@ export const createDownloadStore = ({
   const sendProgress = (entry) => {
     if (entry.progressTimer) return;
     const wait = PROGRESS_INTERVAL_MS - (Date.now() - entry.sentAt);
-    if (wait <= 0) {
-      send(entry);
-      return;
-    }
-    entry.progressTimer = setTimeout(() => {
-      entry.progressTimer = null;
-      if (downloads.get(entry.id) === entry && entry.state === 'inProgress') send(entry);
-    }, wait);
+    if (wait <= 0) return send(entry);
+    entry.progressTimer = setTimeout(send, wait, entry);
     entry.progressTimer.unref?.();
   };
 
@@ -100,40 +93,30 @@ export const createDownloadStore = ({
   };
 
   const evict = () => {
-    while (downloads.size > MAX_DOWNLOADS) {
-      const [oldest] = downloads.values();
-      downloads.delete(oldest.id);
-      clearTimeout(oldest.progressTimer);
-      // Its viewers drop the row: nothing can be saved from it any more.
-      broadcast(oldest.tabKey, { type: 'download-removed', id: oldest.id });
-      if (oldest.state === 'inProgress') void oldest.download?.cancel().catch(() => {});
-      removeFiles(oldest);
-    }
+    if (downloads.size <= MAX_DOWNLOADS) return;
+    const [oldest] = downloads.values();
+    downloads.delete(oldest.id);
+    clearTimeout(oldest.progressTimer);
+    // Its viewers drop the row: nothing can be saved from it any more.
+    broadcast(oldest.tabKey, { type: 'download-removed', id: oldest.id });
+    void oldest.download?.cancel().catch(() => {});
+    removeFiles(oldest);
   };
 
   const applyProgress = (entry, update) => {
     if (entry.state !== 'inProgress') return;
-    if (Number.isFinite(update.receivedBytes)) entry.receivedBytes = Math.max(0, update.receivedBytes);
-    if (Number.isFinite(update.totalBytes) && update.totalBytes > 0) entry.totalBytes = update.totalBytes;
+    entry.receivedBytes = update.receivedBytes ?? entry.receivedBytes;
+    entry.totalBytes = update.totalBytes || entry.totalBytes;
     sendProgress(entry);
   };
 
-  const pairWithChrome = (entry) => {
-    for (const [guid, pending] of unpaired) {
-      if (pending.tabKey !== entry.tabKey || pending.url !== entry.url) continue;
-      unpaired.delete(guid);
-      entry.guid = guid;
-      applyProgress(entry, pending);
-      return;
-    }
+  const pair = (entry, pending) => {
+    if (!entry || !pending) return;
+    unpaired.delete(pending.guid);
+    entry.guid = pending.guid;
+    applyProgress(entry, pending);
   };
-
-  const entryForGuid = (guid) => {
-    for (const entry of downloads.values()) {
-      if (entry.guid === guid) return entry;
-    }
-    return null;
-  };
+  const isSame = (a, b) => a.tabKey === b.tabKey && a.url === b.url;
 
   const finish = async (entry) => {
     const { download } = entry;
@@ -152,7 +135,7 @@ export const createDownloadStore = ({
       entry.totalBytes = size;
       entry.state = 'completed';
       // Evicted or disposed while it downloaded: nothing can ask for it.
-      if (downloads.get(entry.id) !== entry || disposed) removeFiles(entry);
+      if (!downloads.has(entry.id)) removeFiles(entry);
     } catch (error) {
       entry.state = entry.cancelRequested ? 'canceled' : 'failed';
       if (!entry.cancelRequested) log(`[server-browser] download failed: ${error?.message || error}`);
@@ -164,12 +147,12 @@ export const createDownloadStore = ({
       // saveAs copied it; Playwright's own copy is not needed.
       await download.delete().catch(() => {});
     }
-    if (downloads.get(entry.id) === entry) send(entry);
+    if (downloads.has(entry.id)) send(entry);
   };
 
   const saveCopy = async (id) => {
     const entry = downloads.get(id);
-    if (!entry || entry.state !== 'completed' || !entry.path) return null;
+    if (entry?.state !== 'completed') return null;
     if (entry.savedPath && fs.existsSync(entry.savedPath)) return { path: entry.savedPath };
     const dir = serverDownloadsDir();
     await fs.promises.mkdir(dir, { recursive: true });
@@ -182,7 +165,7 @@ export const createDownloadStore = ({
         throw error;
       }
       entry.savedPath = target;
-      if (downloads.get(id) === entry) send(entry);
+      if (downloads.has(id)) send(entry);
       return { path: target };
     }
     throw new Error(`${entry.filename} and its numbered names are all taken in ${dir}`);
@@ -193,7 +176,7 @@ export const createDownloadStore = ({
     add(tabKey, download) {
       if (disposed) {
         void download.cancel().catch(() => {});
-        return Promise.resolve();
+        return undefined;
       }
       const id = crypto.randomUUID();
       const entry = {
@@ -201,7 +184,7 @@ export const createDownloadStore = ({
         tabKey,
         guid: null,
         download,
-        url: typeof download.url === 'function' ? download.url() : '',
+        url: download.url(),
         filename: safeFileName(download.suggestedFilename()),
         state: 'inProgress',
         receivedBytes: 0,
@@ -216,7 +199,7 @@ export const createDownloadStore = ({
       };
       downloads.set(id, entry);
       evict();
-      pairWithChrome(entry);
+      pair(entry, [...unpaired.values()].find((pending) => isSame(pending, entry)));
       send(entry);
       return finish(entry);
     },
@@ -226,37 +209,23 @@ export const createDownloadStore = ({
      * begins, then `{ guid, receivedBytes, totalBytes }` as it runs.
      */
     progress(tabKey, update) {
-      const guid = update?.guid;
-      if (typeof guid !== 'string' || !guid) return;
-      const paired = entryForGuid(guid);
-      if (paired) {
-        applyProgress(paired, update);
-        return;
-      }
-      const pending = unpaired.get(guid) ?? { tabKey, url: '', receivedBytes: 0, totalBytes: 0 };
-      if (typeof update.url === 'string' && update.url) pending.url = update.url;
-      if (Number.isFinite(update.receivedBytes)) pending.receivedBytes = update.receivedBytes;
-      if (Number.isFinite(update.totalBytes)) pending.totalBytes = update.totalBytes;
+      const { guid } = update;
+      const entries = [...downloads.values()];
+      const paired = entries.find((entry) => entry.guid === guid);
+      if (paired) return applyProgress(paired, update);
+      const pending = { ...unpaired.get(guid), ...update, tabKey };
       // Playwright may have reported the download first.
-      for (const entry of downloads.values()) {
-        if (entry.guid || entry.state !== 'inProgress' || entry.tabKey !== tabKey || entry.url !== pending.url || !pending.url) continue;
-        unpaired.delete(guid);
-        entry.guid = guid;
-        applyProgress(entry, pending);
-        return;
-      }
-      if (update.state === 'completed' || update.state === 'canceled') {
-        unpaired.delete(guid);
-        return;
-      }
+      const entry = entries.find((each) => !each.guid && each.state === 'inProgress' && isSame(each, pending));
+      if (entry) return pair(entry, pending);
+      if (update.state === 'completed' || update.state === 'canceled') return void unpaired.delete(guid);
       unpaired.set(guid, pending);
-      while (unpaired.size > MAX_UNPAIRED) unpaired.delete(unpaired.keys().next().value);
+      if (unpaired.size > MAX_UNPAIRED) unpaired.delete(unpaired.keys().next().value);
     },
 
     /** Stops a download in progress. */
     async cancel(id) {
       const entry = downloads.get(id);
-      if (!entry || entry.state !== 'inProgress' || !entry.download) return false;
+      if (entry?.state !== 'inProgress') return false;
       entry.cancelRequested = true;
       await entry.download.cancel().catch(() => {});
       return true;
@@ -264,8 +233,7 @@ export const createDownloadStore = ({
 
     get(id) {
       const entry = downloads.get(id);
-      if (!entry || entry.state !== 'completed' || !entry.path) return null;
-      return { path: entry.path, filename: entry.filename };
+      return entry?.state === 'completed' ? { path: entry.path, filename: entry.filename } : null;
     },
 
     /**
@@ -291,7 +259,7 @@ export const createDownloadStore = ({
       disposed = true;
       for (const entry of downloads.values()) {
         clearTimeout(entry.progressTimer);
-        if (entry.state === 'inProgress') void entry.download?.cancel().catch(() => {});
+        void entry.download?.cancel().catch(() => {});
       }
       downloads.clear();
       unpaired.clear();

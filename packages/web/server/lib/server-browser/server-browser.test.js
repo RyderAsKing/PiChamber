@@ -157,6 +157,30 @@ describe('Chrome', () => {
     expect(chrome.pages[1].url()).toBe(PUBLIC);
   });
 
+  it('closes a page whose device left before it was open', async () => {
+    const { browser, chrome } = start();
+    fakeClock();
+    await browser.openTab('tab', { url: PUBLIC });
+    await pass(15 * 60_000);
+    expect([chrome.pages[0].closed, chrome.closed]).toEqual([true, true]);
+  });
+
+  it('starts again only once the last one has let go of its profile', async () => {
+    const launched = [];
+    const { browser, leave } = await openTab(PUBLIC, { launchChrome: async () => { launched.push(createFakeChrome()); return launched.at(-1).context; } });
+    let exited;
+    launched[0].context.close = () => new Promise((resolve) => { exited = resolve; });
+    fakeClock();
+    leave();
+    await pass(15 * 60_000);
+    const reopened = browser.openTab('tab');
+    await settle();
+    expect(launched).toHaveLength(1);
+    exited();
+    await reopened;
+    expect(launched).toHaveLength(2);
+  });
+
   it('keeps 16 pages, and only 6 nobody watches', async () => {
     const { browser, chrome } = start();
     const watched = [];
@@ -374,6 +398,21 @@ describe('popups', () => {
 });
 
 describe('a page', () => {
+  it('closed while it opens does not stay open, and its address is forgotten', async () => {
+    const { browser, chrome } = start();
+    const opened = browser.openTab('tab', { url: PUBLIC });
+    await browser.closeTab('tab');
+    const waited = createViewer();
+    (await opened).attachViewer(waited);
+    expect([waited.closedWith, chrome.pages.map(({ closed }) => closed)]).toEqual([['closed'], [true]]);
+    (await browser.openTab('tab', { url: PUBLIC })).attachViewer(createViewer());
+    await settle();
+    await browser.closeTab('tab');
+    (await browser.openTab('tab')).attachViewer(createViewer());
+    await settle();
+    expect(chrome.pages.at(-1).url()).toBe('about:blank');
+  });
+
   it.each(['file:///etc/passwd', 'chrome://settings', 'javascript:alert(1)', 'not a url'])('refuses the address %s', async (address) => {
     const { tab, viewer } = await openTab();
     tab.navigate(address);
@@ -629,12 +668,14 @@ describe('dialogs', () => {
     expect(unseen).toEqual(['dismiss']);
   });
 
-  it('wait for a viewer that comes later', async () => {
-    const { tab, page } = await openTab();
+  it('wait for a viewer that comes later, until the page shows another document', async () => {
+    const { tab, page, viewer } = await openTab();
     dialog(page, 'alert');
     const late = createViewer();
     tab.attachViewer(late);
     expect(late.last('dialog')).toMatchObject({ kind: 'alert' });
+    await page.follow(`${PUBLIC}next`);
+    expect(viewer.all('dialog-closed')).toHaveLength(1);
   });
 });
 

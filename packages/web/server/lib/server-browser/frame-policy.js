@@ -57,13 +57,8 @@ const sourceMatches = (source, ancestor, target) => {
   const [, scheme, wildcard, host, port] = match;
   if (!schemeAllows(scheme || target.protocol, ancestor)) return false;
   const ancestorHost = ancestor.hostname.toLowerCase();
-  if (host === '*') {
-    if (wildcard) return false;
-  } else if (wildcard) {
-    if (!ancestorHost.endsWith(`.${host}`)) return false;
-  } else if (ancestorHost !== host) {
-    return false;
-  }
+  const isHost = wildcard ? ancestorHost.endsWith(`.${host}`) : host === '*' || host === ancestorHost;
+  if (!isHost) return false;
   if (port === '*') return true;
   const expected = port || DEFAULT_PORTS[scheme || target.protocol] || '';
   return portOf(ancestor) === expected;
@@ -71,29 +66,21 @@ const sourceMatches = (source, ancestor, target) => {
 
 /**
  * Whether a response with these headers may be shown in an iframe on
- * `ancestorOrigin`, following Chrome: frame-ancestors wins over
+ * `ancestor`, following Chrome: frame-ancestors wins over
  * X-Frame-Options. Returns `refused` only for an unambiguous refusal.
  */
-const frameVerdict = ({ headers, targetUrl, ancestorOrigin }) => {
-  const target = new URL(targetUrl);
-  const ancestor = new URL(ancestorOrigin);
+const frameVerdict = ({ headers, target, ancestor }) => {
   const lists = parseFrameAncestors(headers['content-security-policy']);
   if (lists.length > 0) {
     const allowed = lists.every((list) => list.some((source) => sourceMatches(source, ancestor, target)));
     return allowed ? { framing: 'allowed' } : { framing: 'refused', reason: 'frame-ancestors' };
   }
   const values = new Set(headerValues(headers['x-frame-options']).map((value) => value.trim().toLowerCase()).filter(Boolean));
-  if (values.size === 0) return { framing: 'allowed' };
-  const known = ['deny', 'sameorigin', 'allowall'];
-  if (values.size > 1) {
-    return [...values].some((value) => known.includes(value)) ? { framing: 'refused', reason: 'x-frame-options' } : { framing: 'allowed' };
-  }
-  const [value] = values;
-  if (value === 'deny') return { framing: 'refused', reason: 'x-frame-options' };
-  if (value === 'sameorigin') {
-    return ancestor.origin === target.origin ? { framing: 'allowed' } : { framing: 'refused', reason: 'x-frame-options' };
-  }
-  return { framing: 'allowed' };
+  // Different values together refuse, as soon as one of them is known.
+  const refused = values.size > 1
+    ? ['deny', 'sameorigin', 'allowall'].some((value) => values.has(value))
+    : values.has('deny') || (values.has('sameorigin') && ancestor.origin !== target.origin);
+  return refused ? { framing: 'refused', reason: 'x-frame-options' } : { framing: 'allowed' };
 };
 
 const isPublicUrl = (url) => (url.protocol === 'http:' || url.protocol === 'https:') && !isServerNetworkHost(url.hostname);
@@ -103,17 +90,13 @@ const isPublicUrl = (url) => (url.protocol === 'http:' || url.protocol === 'http
  * a public-looking name cannot reach it (also on the connection itself).
  */
 export const createPublicLookup = (lookup = dns.lookup) => (hostname, options, callback) => {
-  const opts = typeof options === 'object' && options ? options : { family: options };
-  lookup(hostname, { ...opts, all: true }, (error, addresses) => {
+  lookup(hostname, { ...options, all: true }, (error, addresses) => {
     if (error) return callback(error);
-    const list = Array.isArray(addresses) ? addresses : [];
-    if (list.length === 0 || list.some((entry) => isServerNetworkHost(entry.address))) {
-      const blocked = new Error(`${hostname} resolves to the server's network`);
-      blocked.code = 'ESERVERNETWORK';
-      return callback(blocked);
+    if (addresses.length === 0 || addresses.some((entry) => isServerNetworkHost(entry.address))) {
+      return callback(Object.assign(new Error(`${hostname} resolves to the server's network`), { code: 'ESERVERNETWORK' }));
     }
-    if (opts.all) return callback(null, list);
-    return callback(null, list[0].address, list[0].family);
+    if (options.all) return callback(null, addresses);
+    return callback(null, addresses[0].address, addresses[0].family);
   });
 };
 
@@ -150,12 +133,8 @@ export const createFramePolicyChecker = ({
     for (let hop = 0; hop <= MAX_REDIRECTS; hop += 1) {
       if (!isPublicUrl(url)) return { framing: 'unknown' };
       const { status, headers } = await fetchHeaders(url);
-      const location = typeof headers.location === 'string' ? headers.location : null;
-      if (REDIRECTS.has(status) && location) {
-        url = new URL(location, url);
-        continue;
-      }
-      return frameVerdict({ headers, targetUrl: url.toString(), ancestorOrigin });
+      if (!REDIRECTS.has(status) || !headers.location) return frameVerdict({ headers, target: url, ancestor: new URL(ancestorOrigin) });
+      url = new URL(headers.location, url);
     }
     return { framing: 'unknown' };
   };
