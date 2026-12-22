@@ -59,7 +59,7 @@ export const jsonFrom = async (run) => {
   return JSON.parse(stdout);
 };
 
-export const listen = async (server) => {
+const listen = async (server) => {
   await new Promise((resolve) => server.listen(0, LOCAL, resolve));
   return server.address().port;
 };

@@ -8,8 +8,8 @@ import { fileURLToPath } from 'node:url';
 // PiChamber instead of opening a browser on the server. Every bash command and
 // extension the daemon runs inherits this environment.
 
-export const OPEN_URL_SOCKET_ENV = 'PICHAMBER_OPEN_URL_SOCKET';
-export const ORIGINAL_BROWSER_ENV = 'PICHAMBER_ORIGINAL_BROWSER';
+const OPEN_URL_SOCKET_ENV = 'PICHAMBER_OPEN_URL_SOCKET';
+const ORIGINAL_BROWSER_ENV = 'PICHAMBER_ORIGINAL_BROWSER';
 const OPEN_URL_LAUNCHER_NAME = 'pichamber-open-url';
 
 const BROWSER_HANDLER_ENTRYPOINT = join(dirname(fileURLToPath(import.meta.url)), 'browser-handler.mjs');
