@@ -276,6 +276,7 @@ const SHORTCUT_ACTIONS: ReadonlyArray<ShortcutAction> = [
     defaultCombo: 'mod+shift+t',
     label: 'Cycle thinking',
     description: 'Cycle thinking while in chat',
+    customizable: true,
   },
   {
     id: 'cycle_favorite_model_forward',

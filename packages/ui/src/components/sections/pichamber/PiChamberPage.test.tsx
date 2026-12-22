@@ -468,17 +468,17 @@ describe('Shortcuts', () => {
 
   test('a recorded combination counts once it is saved, and Reset takes it back', async () => {
     await open('shortcuts');
-    const usual = field('Focus input').value;
-    await wholePage.fire(field('Focus input'), 'focusin');
-    expect(field('Focus input').value).toBe('Press keys...');
-    await wholePage.press(field('Focus input'), 'Escape');
-    expect(field('Focus input').value).toBe(usual);
-    await record('Focus input', 'j', { ctrlKey: true, altKey: true });
+    const usual = field('Cycle thinking').value;
+    await wholePage.fire(field('Cycle thinking'), 'focusin');
+    expect(field('Cycle thinking').value).toBe('Press keys...');
+    await wholePage.press(field('Cycle thinking'), 'Escape');
+    expect(field('Cycle thinking').value).toBe(usual);
+    await record('Cycle thinking', 'j', { ctrlKey: true, altKey: true });
     expect(overrides()).toEqual({});
-    await inRow('Focus input', 'Save changes');
-    expect(overrides()).toEqual({ focus_input: 'mod+alt+j' });
-    await inRow('Focus input', 'Reset');
-    expect([overrides(), field('Focus input').value]).toEqual([{}, usual]);
+    await inRow('Cycle thinking', 'Save changes');
+    expect(overrides()).toEqual({ cycle_thinking_variant: 'mod+alt+j' });
+    await inRow('Cycle thinking', 'Reset');
+    expect([overrides(), field('Cycle thinking').value]).toEqual([{}, usual]);
   });
 
   test('Tab, and a modifier alone, record nothing', async () => {

@@ -20,30 +20,7 @@ import {
   type ShortcutCombo,
 } from '@/lib/shortcuts';
 
-const SHORTCUT_ACTION_LABELS: Record<string, string> = {
-  "add_selection_to_chat": "Add selection to chat",
-  "cycle_agent": "Cycle agent",
-  "cycle_draft_folder": "Cycle draft folder",
-  "cycle_favorite_model_backward": "Cycle favorite model backward",
-  "cycle_favorite_model_forward": "Cycle favorite model forward",
-  "cycle_session_folder": "Cycle session folder",
-  "cycle_theme": "Cycle theme",
-  "focus_input": "Focus input",
-  "new_chat": "New session",
-  "new_mini_chat": "New Mini Chat window",
-  "open_command_palette": "Open command palette",
-  "open_help": "Open keyboard shortcuts",
-  "open_model_selector": "Open model selector",
-  "open_right_sidebar": "Open right sidebar",
-  "open_settings": "Open settings",
-  "open_timeline_dialog": "Open conversation timeline",
-  "switch_context_surface": "Switch context panel surface",
-  "toggle_services_menu": "Toggle services menu",
-  "toggle_sidebar": "Toggle sidebar",
-  "toggle_terminal": "Toggle terminal dock",
-};
-
-const labelOf = (id: string): string => SHORTCUT_ACTION_LABELS[id] ?? getShortcutAction(id)?.label ?? id;
+const labelOf = (id: string): string => getShortcutAction(id)?.label ?? id;
 
 const without = (combos: Record<string, ShortcutCombo>, id: string) =>
   Object.fromEntries(Object.entries(combos).filter(([other]) => other !== id));
