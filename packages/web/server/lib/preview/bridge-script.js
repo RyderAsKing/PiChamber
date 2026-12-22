@@ -404,7 +404,8 @@ const BRIDGE_SCRIPT = String.raw`((targetOrigin) => {
 /** The page with the bridge as its first script. `nonce` lets it run under the page's CSP. */
 export const injectPreviewBridge = (html, { targetOrigin, nonce }) => {
   const script = `<script nonce="${nonce}">${BRIDGE_SCRIPT}(${JSON.stringify(targetOrigin)});</script>`;
-  if (/<head(\s[^>]*)?>/i.test(html)) return html.replace(/<head(\s[^>]*)?>/i, (head) => `${head}${script}`);
-  if (html.includes('</body>')) return html.replace('</body>', () => `${script}</body>`);
-  return `${html}${script}`;
+  const head = /<head(?:\s[^>]*)?>/i;
+  // A page can leave its <head> out; the script then follows what may come before one.
+  const start = head.test(html) ? head : /^(?:\s|<!--[\s\S]*?-->|<!doctype[^>]*>|<html(?:\s[^>]*)?>)*/i;
+  return html.replace(start, (before) => `${before}${script}`);
 };

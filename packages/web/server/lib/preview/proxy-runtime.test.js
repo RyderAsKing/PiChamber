@@ -214,6 +214,18 @@ describe('a proxied answer', () => {
     expect(text).toMatch(/^<head><script.*<title>Hi<\/title><\/head>$/s);
   });
 
+  it.each([
+    ['<!doctype html><html lang="en"><head><script>one()</script></head>', '<!doctype html><html lang="en"><head>|<script>one()</script></head>'],
+    ['<!-- hi -->\n<!doctype html><title>Hi</title><script>one()</script></body>', '<!-- hi -->\n<!doctype html>|<title>Hi</title><script>one()</script></body>'],
+    ['<h1>Hi</h1>', '|<h1>Hi</h1>'],
+  ])('puts its script before the ones of %j', async (body, expected) => {
+    const { open, answers } = await setup();
+    const { get } = await open();
+    answers['/'] = { body };
+    const { text } = await get('/');
+    expect(text.replace(/<script nonce=.*?<\/script>/s, '|')).toBe(expected);
+  });
+
   it('keeps redirects inside the proxy unless they leave the dev server', async () => {
     const { open, answers, devPort } = await setup();
     const { base, token, get } = await open();
