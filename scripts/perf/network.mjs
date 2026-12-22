@@ -1,58 +1,19 @@
 /**
- * Network-request volume measurement for the idle profiler.
+ * Request volume for `profile:idle`: which requests keep a tab busy.
  *
- * `profile:idle` historically reported CPU, style/layout, DOM, and heap work
- * while nobody interacts with the app, but not the repeating fetches that keep
- * the tab busy (`/api/git/worktrees`, `/api/git/check`, ...). This module owns the CDP `Network.requestWillBeSent` plumbing behind
- * that gap so `profile-idle.mjs` stays a thin orchestrator.
- *
- * Privacy rule: query string VALUES are never stored or printed because they
- * contain local paths and pairing tokens. Only the pathname and the sorted
- * unique query parameter NAMES are kept (e.g. `/api/git/check{?directory}`).
+ * Query string values are never printed or written, because they hold local
+ * paths and pairing tokens. Reports keep the pathname and the sorted parameter
+ * names, e.g. `/api/git/check{?directory}`.
  */
 
-export const API_PATH_PREFIX = "/api/"
+import { wait } from "./cdp.mjs"
+import { round } from "./metrics.mjs"
 
 /**
- * Canonical context-panel modes the `--cycle-panels` switcher understands.
- * `files` is accepted as an alias for the `file` tab mode; `diff` resolves to
- * the git rail surface, matching `openContextSurface` in useUIStore.
+ * The right-rail buttons `--cycle-panels` can press, by panel mode. Git reads
+ * "Changes" outside a repository, and a dirty one adds ", N changed files".
  */
-const CYCLE_MODE_ALIASES = {
-  files: "file",
-  file: "file",
-  git: "git",
-  diff: "git",
-  terminal: "terminal",
-  context: "context",
-  browser: "browser",
-  preview: "preview",
-  "pull-requests": "pull-requests",
-  pr: "pull-requests",
-  issues: "issues",
-}
-
-export const KNOWN_CYCLE_MODES = [...new Set(Object.values(CYCLE_MODE_ALIASES))]
-
-export const normalizeCycleMode = (raw) => {
-  const key = String(raw ?? "").trim().toLowerCase()
-  const canonical = CYCLE_MODE_ALIASES[key]
-  if (!canonical) {
-    throw new Error(
-      `--cycle-panels mode ${JSON.stringify(String(raw))} is unknown.`
-      + ` Expected one of: ${[...Object.keys(CYCLE_MODE_ALIASES)].sort().join(", ")}`,
-    )
-  }
-  return canonical
-}
-
-/**
- * Accessible rail labels for each canonical cycle mode. The git surface reads
- * "Changes" outside a repository and its aria-label gains a
- * ", N changed files" suffix when dirty, so matching is prefix-based in the
- * page script rather than exact.
- */
-export const RAIL_LABELS_FOR_MODE = {
+const RAIL_LABELS = {
   git: ["Git", "Changes"],
   terminal: ["Terminal"],
   file: ["Files"],
@@ -63,155 +24,149 @@ export const RAIL_LABELS_FOR_MODE = {
   issues: ["Issues"],
 }
 
-/**
- * Splits a raw request URL into a report-safe pathname plus sorted unique
- * query parameter names. Values are dropped unconditionally. Non-hierarchical
- * URLs (data:, blob:, about:) have no pathname and report as-is without a
- * query section.
- */
-export const sanitizeRequestUrl = (rawUrl) => {
-  const text = String(rawUrl ?? "")
-  try {
-    const parsed = new URL(text, "http://localhost")
-    const pathname = parsed.pathname || "/"
-    const names = new Set()
-    for (const name of parsed.searchParams.keys()) names.add(name)
-    return { pathname, queryParamNames: [...names].sort(), search: parsed.search }
-  } catch {
-    const bare = text.split("?")[0] || "(unknown)"
-    return { pathname: bare.slice(0, 200) || "(unknown)", queryParamNames: [], search: "" }
+const MODE_ALIASES = { files: "file", diff: "git", pr: "pull-requests" }
+
+export const parseCycleModes = (list) => list.split(",").map((entry) => entry.trim().toLowerCase()).filter(Boolean).map((name) => {
+  const mode = MODE_ALIASES[name] ?? name
+  if (!Object.hasOwn(RAIL_LABELS, mode)) {
+    throw new Error(`--cycle-panels mode "${name}" is unknown. Expected one of: ${[...Object.keys(RAIL_LABELS), ...Object.keys(MODE_ALIASES)].sort().join(", ")}`)
   }
-}
+  return mode
+})
 
-export const isApiPathname = (pathname) => String(pathname ?? "").startsWith(API_PATH_PREFIX)
-
-/**
- * Builds the stored network event for one CDP `requestWillBeSent`. Runs on
- * every request, so it stays allocation-light and never throws: an
- * unparseable dispatch still counts toward the liveness proof.
- */
-export const toNetworkEvent = (params, receivedAt) => {
-  const { pathname, queryParamNames, search } = sanitizeRequestUrl(params?.request?.url)
-  const method = String(params?.request?.method ?? "GET").toUpperCase()
-  const type = String(params?.type ?? "")
-  return {
-    receivedAt,
-    method,
-    pathname,
-    queryParamNames,
-    // In-memory only: used to count distinct URLs per endpoint so repeated
-    // identical requests are distinguishable from per-directory fan-out.
-    // Never serialized or printed (values contain local paths).
-    search,
-    isApi: isApiPathname(pathname),
-    isSse: type === "EventSource",
-    type,
-  }
-}
-
-const groupKey = (method, pathname) => `${method} ${pathname}`
-
-const perMinute = (count, durationSeconds) =>
-  durationSeconds > 0 ? Number(((count / durationSeconds) * 60).toFixed(1)) : 0
-
-/**
- * Summarizes one attribution window [startMs, endMs). Pure over the recorded
- * event lists so the settle, idle, and per-switch windows share one code path.
- */
-export const summarizeNetworkWindow = (events, wsOpenedAt, startMs, endMs) => {
-  const durationSeconds = Math.max(0, (endMs - startMs) / 1000)
-  const inWindow = events.filter((event) => event.receivedAt >= startMs && event.receivedAt < endMs)
-  const api = inWindow.filter((event) => event.isApi)
-  const groups = new Map()
-  for (const event of api) {
-    const key = groupKey(event.method, event.pathname)
-    const entry = groups.get(key) ?? {
-      key,
-      method: event.method,
-      pathname: event.pathname,
-      queryParamNames: new Set(),
-      searches: new Set(),
-      count: 0,
-    }
-    entry.count += 1
-    entry.searches.add(event.search ?? "")
-    for (const name of event.queryParamNames) entry.queryParamNames.add(name)
-    groups.set(key, entry)
-  }
-  const grouped = [...groups.values()]
-    .sort((left, right) => right.count - left.count || (left.key < right.key ? -1 : 1))
-    .map((entry) => ({
-      key: entry.key,
-      method: entry.method,
-      pathname: entry.pathname,
-      queryParamNames: [...entry.queryParamNames].sort(),
-      count: entry.count,
-      distinct: entry.searches.size,
-      perMinute: perMinute(entry.count, durationSeconds),
-    }))
-  return {
-    durationSeconds: Number(durationSeconds.toFixed(2)),
-    totalApi: api.length,
-    apiPerMinute: perMinute(api.length, durationSeconds),
-    totalStatic: inWindow.length - api.length,
-    totalRequests: inWindow.length,
-    wsOpened: wsOpenedAt.filter((at) => at >= startMs && at < endMs).length,
-    sseOpened: inWindow.filter((event) => event.isSse).length,
-    grouped,
-  }
-}
-
-/**
- * Page-side rail switch: clicks the right-rail button for `mode` unless it is
- * already active (the rail toggles the panel closed when the active surface is
- * re-selected, so clicking unconditionally would close the panel on repeats).
- * Returns a JSON string because `Runtime.evaluate` with `returnByValue`
- * transports plain values most reliably.
- */
-export const buildRailSwitchExpression = (mode) => `(() => {
-  const labels = ${JSON.stringify(RAIL_LABELS_FOR_MODE[mode] ?? [mode])}.map((label) => label.toLowerCase())
-  const nav = document.querySelector('nav[aria-label="Panel surfaces"]')
-  if (!nav) return JSON.stringify({ ok: false, reason: "rail-missing" })
-  const buttons = [...nav.querySelectorAll("button")]
-  const match = buttons.find((button) => {
-    const label = (button.getAttribute("aria-label") ?? "").toLowerCase()
-    return labels.some((want) => label === want || label.startsWith(want + ",") || label.startsWith(want + " "))
-  })
-  if (!match) {
-    return JSON.stringify({
-      ok: false,
-      reason: "button-missing",
-      available: buttons.map((button) => button.getAttribute("aria-label") ?? ""),
+/** Records every request and WebSocket from now on. */
+export const recordNetwork = (client) => {
+  const requests = []
+  const sockets = []
+  client.on("Network.requestWillBeSent", ({ request, type }) => {
+    // data: and blob: URLs parse too; their whole body would be the pathname.
+    const { pathname, search, searchParams } = new URL(request.url)
+    requests.push({
+      at: Date.now(),
+      method: request.method,
+      pathname: pathname.slice(0, 200),
+      names: [...searchParams.keys()],
+      // In memory only: tells a repeated request from one per directory.
+      search,
+      isApi: pathname.startsWith("/api/"),
+      isSse: type === "EventSource",
     })
+  })
+  client.on("Network.webSocketCreated", () => sockets.push(Date.now()))
+
+  /** What happened from `startMs` up to `endMs`. */
+  const summarize = (startMs, endMs) => {
+    const seconds = Math.max(0, (endMs - startMs) / 1000)
+    const perMinute = (count) => (seconds > 0 ? round((count / seconds) * 60, 1) : 0)
+    const during = (at) => at >= startMs && at < endMs
+    const inWindow = requests.filter((request) => during(request.at))
+    const api = inWindow.filter((request) => request.isApi)
+    const groups = Map.groupBy(api, (request) => `${request.method} ${request.pathname}`)
+    return {
+      durationSeconds: round(seconds),
+      totalApi: api.length,
+      apiPerMinute: perMinute(api.length),
+      totalStatic: inWindow.length - api.length,
+      totalRequests: inWindow.length,
+      wsOpened: sockets.filter(during).length,
+      sseOpened: inWindow.filter((request) => request.isSse).length,
+      grouped: [...groups]
+        .map(([key, group]) => ({
+          key,
+          method: group[0].method,
+          pathname: group[0].pathname,
+          queryParamNames: [...new Set(group.flatMap((request) => request.names))].sort(),
+          count: group.length,
+          distinct: new Set(group.map((request) => request.search)).size,
+          perMinute: perMinute(group.length),
+        }))
+        .sort((left, right) => right.count - left.count || (left.key < right.key ? -1 : 1)),
+    }
   }
-  const alreadyActive = match.getAttribute("aria-pressed") === "true"
-  if (!alreadyActive) match.click()
-  return JSON.stringify({ ok: true, clicked: !alreadyActive, label: match.getAttribute("aria-label") ?? "" })
-})()`
+  return { summarize, isEmpty: () => requests.length === 0 && sockets.length === 0 }
+}
 
 /**
- * Independent DOM verification that the switch landed: the rail button reports
- * pressed AND the context panel is laid out open. The header slot for some
- * surfaces (terminal, git) is portal-driven, so the header text is reported
- * for diagnostics but is not part of the pass/fail signal.
+ * Presses a right-rail button the way a user does, then checks that the panel
+ * opened, so a click that missed cannot pass as a quiet measurement. A pressed
+ * button is left alone: pressing it again would close the panel.
  */
-export const buildRailVerifyExpression = (mode) => `(() => {
-  const labels = ${JSON.stringify(RAIL_LABELS_FOR_MODE[mode] ?? [mode])}.map((label) => label.toLowerCase())
-  const nav = document.querySelector('nav[aria-label="Panel surfaces"]')
-  const buttons = nav ? [...nav.querySelectorAll("button")] : []
-  const match = buttons.find((button) => {
-    const label = (button.getAttribute("aria-label") ?? "").toLowerCase()
-    return labels.some((want) => label === want || label.startsWith(want + ",") || label.startsWith(want + " "))
+const switchPanel = async (client, mode) => {
+  const findButton = `
+    const buttons = [...document.querySelectorAll('nav[aria-label="Panel surfaces"] button')]
+    const nameOf = (button) => button.getAttribute("aria-label") ?? ""
+    const button = buttons.find((entry) => ${JSON.stringify(RAIL_LABELS[mode])}
+      .some((label) => new RegExp("^" + label + "([, ]|$)", "i").test(nameOf(entry))))
+  `
+  const pressed = await client.evaluate(`(() => {
+    ${findButton}
+    if (!button) return { missing: buttons.map(nameOf).join(", ") }
+    const clicked = button.getAttribute("aria-pressed") !== "true"
+    if (clicked) button.click()
+    return { clicked, railLabel: nameOf(button) }
+  })()`)
+  if (pressed.missing !== undefined) {
+    throw new Error(`No rail button opens the ${mode} panel. The rail offers: ${pressed.missing || "nothing"}`)
+  }
+  await wait(600)
+  const opened = await client.evaluate(`(() => {
+    ${findButton}
+    const panel = document.querySelector('aside[data-context-panel="true"]')
+    return button?.getAttribute("aria-pressed") === "true"
+      && Boolean(panel) && !panel.hasAttribute("inert") && panel.getBoundingClientRect().width > 10
+  })()`)
+  if (!opened) throw new Error(`The ${mode} panel did not open, so the panel cycle measured nothing.`)
+  return pressed
+}
+
+/** Switches through the panels and counts the requests each switch caused. */
+export const cyclePanels = async (client, network, { modes, rounds, dwellMs }) => {
+  console.log(`Cycling context-panel modes ${modes.join(", ")} x${rounds} with ${dwellMs}ms dwell per switch.`)
+  const marks = []
+  for (let current = 1; current <= rounds; current += 1) {
+    for (const mode of modes) {
+      // Taken before the click, so the requests it fires belong to this switch.
+      const startedAt = Date.now()
+      const { clicked } = await switchPanel(client, mode)
+      marks.push({ round: current, mode, clicked, startedAt })
+      console.log(`  round ${current}/${rounds}: ${mode}${clicked ? "" : " (already active)"}`)
+      await wait(dwellMs)
+    }
+  }
+  const endedAt = Date.now()
+
+  const switches = marks.map(({ startedAt, ...mark }, index) => {
+    const during = network.summarize(startedAt, marks[index + 1]?.startedAt ?? endedAt)
+    return {
+      index,
+      ...mark,
+      startedAt: new Date(startedAt).toISOString(),
+      apiRequests: during.totalApi,
+      totalRequests: during.totalRequests,
+      wsOpened: during.wsOpened,
+    }
   })
-  const pressed = match ? match.getAttribute("aria-pressed") === "true" : false
-  const panel = document.querySelector('aside[data-context-panel="true"]')
-  const rectWidth = panel ? panel.getBoundingClientRect().width : 0
-  const panelOpen = Boolean(panel) && !panel.hasAttribute("inert") && rectWidth > 10
-  return JSON.stringify({
-    pressed,
-    panelOpen,
-    panelWidth: Math.round(rectWidth),
-    railLabel: match ? (match.getAttribute("aria-label") ?? "") : null,
-    headerText: (panel ? panel.querySelector("header")?.innerText ?? "" : "").slice(0, 120),
-  })
-})()`
+  const requestsIn = (entries) => entries.reduce((total, entry) => total + entry.apiRequests, 0)
+  const roundNumbers = Array.from({ length: rounds }, (_, index) => index + 1)
+  const perMode = Object.fromEntries(modes.map((mode) => {
+    const own = switches.filter((entry) => entry.mode === mode)
+    return [mode, {
+      switches: own.length,
+      totalApi: requestsIn(own),
+      meanPerSwitch: round(requestsIn(own) / own.length, 1),
+      perRound: roundNumbers.map((number) => requestsIn(own.filter((entry) => entry.round === number))),
+    }]
+  }))
+  return {
+    modes,
+    rounds,
+    dwellMs,
+    switches,
+    perMode,
+    perModePerRound: [
+      ["Round", ...modes],
+      ...roundNumbers.map((number) => [number, ...modes.map((mode) => perMode[mode].perRound[number - 1])]),
+    ],
+    total: network.summarize(marks[0].startedAt, endedAt),
+  }
+}

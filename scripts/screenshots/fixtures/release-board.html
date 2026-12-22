@@ -1,0 +1,57 @@
+<style>
+.top{display:flex;align-items:baseline;gap:8px;margin-bottom:10px}
+.top strong{font-size:14px;font-weight:600}.top span{color:var(--pc-muted);font-size:12px}
+.bar{display:flex;gap:2px;height:6px;margin-bottom:14px}.bar i{flex:1;border-radius:3px}
+/* One row height whether or not a row has a button, so the gaps stay even. */
+.rows{display:grid;grid-template-columns:8px minmax(0,1fr) auto 72px 40px auto;grid-auto-rows:30px;gap:0 12px;align-items:center;font-size:13px}
+.dot{width:8px;height:8px;border-radius:50%}
+.name{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.name a{color:inherit;text-decoration:none}.name a:hover{text-decoration:underline}
+.area{color:var(--pc-muted);font-size:12px}
+.time{height:4px;border-radius:2px;background:var(--pc-border)}.time i{display:block;height:100%;border-radius:2px;background:var(--pc-muted)}
+.secs{color:var(--pc-muted);font-size:12px;font-variant-numeric:tabular-nums;text-align:right}
+button{padding:0 8px;height:24px;font-size:12px}
+.back{background:none;border:0;padding:0;color:var(--pc-muted);font-size:12px;margin-bottom:8px}
+pre{margin:8px 0 12px}
+</style>
+<div id="board"></div>
+<script>
+const tone = { pass: 'var(--pc-good)', fail: 'var(--pc-bad)', running: 'var(--pc-c1)' };
+const el = (tag, props, ...children) => {
+  const node = Object.assign(document.createElement(tag), props);
+  node.append(...children);
+  return node;
+};
+const clock = (seconds) => Math.floor(seconds / 60) + ':' + String(seconds % 60).padStart(2, '0');
+const rerun = (check) => el('button', { onclick: () => pichamber.run('board-recheck', check.id).catch(() => {}) }, 'Run again');
+const render = () => {
+  const data = pichamber.data;
+  if (!data) return;
+  const board = document.getElementById('board');
+  const open = data.checks.find((check) => check.id === pichamber.item);
+  if (open) {
+    board.replaceChildren(
+      el('button', { className: 'back', onclick: () => pichamber.open('board') }, '‹ All checks'),
+      el('div', { className: 'top' }, el('strong', {}, open.name), el('span', {}, open.area + ' · ' + clock(open.seconds))),
+      el('pre', {}, (open.log || ['No output']).join('\n')),
+      rerun(open),
+    );
+    return;
+  }
+  // The tool view and the panel header name the release; the page starts at the checks.
+  const longest = Math.max(...data.checks.map((check) => check.seconds));
+  board.replaceChildren(
+    el('div', { className: 'bar' }, ...data.checks.map((check) => el('i', { style: 'background:' + tone[check.status], title: check.name }))),
+    el('div', { className: 'rows' }, ...data.checks.flatMap((check) => [
+      el('span', { className: 'dot', style: 'background:' + tone[check.status] }),
+      el('span', { className: 'name' }, el('a', { href: '#', onclick: (event) => { event.preventDefault(); pichamber.open('board', check.id); } }, check.name)),
+      el('span', { className: 'area' }, check.area),
+      el('span', { className: 'time' }, el('i', { style: 'width:' + Math.round((check.seconds / longest) * 100) + '%' })),
+      el('span', { className: 'secs' }, clock(check.seconds)),
+      check.status === 'fail' ? rerun(check) : el('span'),
+    ])),
+  );
+};
+pichamber.onData(render);
+pichamber.onItem(render);
+</script>

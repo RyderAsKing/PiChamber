@@ -1,36 +1,21 @@
 #!/usr/bin/env node
 /**
- * Measures what a CSS animation costs, in isolation.
+ * Measures what a CSS animation costs, on an isolated fixture page: which
+ * properties are cheap to animate, and whether the cost grows with the number
+ * of animated elements (`--count`).
  *
- * A continuously running animation is one of the few things an idle interface
- * keeps paying for, and the price depends entirely on whether the compositor
- * can drive the animated property. Compositor-driven properties cost a small
- * constant; everything else recalculates style on every frame, roughly an order
- * of magnitude more.
- *
- * Rather than rebuilding the application and streaming a response to answer
- * that question, this command serves a fixture page and measures each variant
- * directly, so a whole comparison takes seconds. Add a variant to
- * `perf/animation-fixture.html` to measure a property or technique that is not
- * listed yet.
- *
- * The output answers two questions the fixture is designed for:
- * - which properties are cheap to animate;
- * - whether cost scales with the number of animated elements (`--count`).
+ * The price of an animation an idle interface keeps running depends on whether
+ * the compositor can drive the property. If it can, the cost is a small
+ * constant; if not, style is recalculated on every frame.
  */
 
-import { createReadStream } from "node:fs"
+import { readFile } from "node:fs/promises"
 import { createServer } from "node:http"
-import { homedir } from "node:os"
-import { dirname, join, resolve } from "node:path"
-import { fileURLToPath } from "node:url"
-import process from "node:process"
 
-import { CdpClient, createPageTarget, launchChrome, reservePort, resolveChrome, wait } from "./perf/cdp.mjs"
-import { metricMap, round } from "./perf/metrics.mjs"
-
-const scriptDirectory = dirname(fileURLToPath(import.meta.url))
-const fixturePath = join(scriptDirectory, "perf", "animation-fixture.html")
+import { readMetrics } from "./perf/capture.mjs"
+import { openBrowser, wait } from "./perf/cdp.mjs"
+import { DEFAULT_PROFILE_DIR, readOptions, run } from "./perf/cli.mjs"
+import { round } from "./perf/metrics.mjs"
 
 const DEFAULT_VARIANTS = [
   "none",
@@ -77,143 +62,83 @@ Options:
 Variants live in scripts/perf/animation-fixture.html. Add one there to measure
 a property or technique that is not covered.`
 
-const parseArgs = (argv) => {
-  const options = {
-    variants: [],
-    count: 2,
-    duration: 10,
-    settle: 3,
-    filler: 0,
-    chrome: null,
-    profileDir: join(homedir(), ".pichamber", "browser-profile-google-chrome"),
-    headless: true,
-    json: false,
-  }
-  for (let index = 0; index < argv.length; index += 1) {
-    const value = argv[index]
-    if (value === "--help") return { ...options, help: true }
-    else if (value === "--headed") options.headless = false
-    else if (value === "--json") options.json = true
-    else if (value === "--variant") options.variants.push(argv[++index])
-    else if (value === "--count") options.count = Number(argv[++index])
-    else if (value === "--duration") options.duration = Number(argv[++index])
-    else if (value === "--settle") options.settle = Number(argv[++index])
-    else if (value === "--filler") options.filler = Number(argv[++index])
-    else if (value === "--chrome") options.chrome = argv[++index]
-    else if (value === "--profile-dir") options.profileDir = argv[++index]
-    else throw new Error(`Unknown option: ${value}`)
-  }
-  if (!Number.isFinite(options.duration) || options.duration <= 0) throw new Error("--duration must be a positive number")
-  if (!Number.isFinite(options.count) || options.count < 1) throw new Error("--count must be at least 1")
-  if (options.variants.length === 0) options.variants = DEFAULT_VARIANTS
-  return options
+const DEFAULTS = {
+  variant: [],
+  count: 2,
+  duration: 10,
+  settle: 3,
+  filler: 0,
+  chrome: null,
+  profileDir: DEFAULT_PROFILE_DIR,
+  headed: false,
+  json: false,
 }
 
 /** Serves only the fixture, on an ephemeral loopback port. */
-const startFixtureServer = () => new Promise((resolvePromise, reject) => {
+const startFixtureServer = async () => {
+  const fixture = await readFile(new URL("./perf/animation-fixture.html", import.meta.url))
   const server = createServer((_request, response) => {
-    response.writeHead(200, { "content-type": "text/html; charset=utf-8" })
-    createReadStream(fixturePath).pipe(response)
+    response.writeHead(200, { "content-type": "text/html; charset=utf-8" }).end(fixture)
   })
-  server.on("error", reject)
-  server.listen(0, "127.0.0.1", () => {
-    const address = server.address()
-    if (!address || typeof address === "string") {
-      server.close()
-      reject(new Error("Could not bind the fixture server"))
-      return
-    }
-    resolvePromise({ server, port: address.port })
-  })
-})
+  await new Promise((done, fail) => server.on("error", fail).listen(0, "127.0.0.1", done))
+  return server
+}
 
 const measureVariant = async (client, url, options) => {
-  const loaded = client.once("Page.loadEventFired", 30_000)
-  await client.send("Page.navigate", { url })
-  await loaded
+  await client.navigate(url)
   await wait(options.settle * 1000)
 
-  const before = metricMap((await client.send("Performance.getMetrics")).metrics)
+  const before = await readMetrics(client)
   const startedAt = Date.now()
   await wait(options.duration * 1000)
   const elapsedSeconds = (Date.now() - startedAt) / 1000
-  const after = metricMap((await client.send("Performance.getMetrics")).metrics)
+  const after = await readMetrics(client)
 
-  const delta = (name) => Number(after[name] ?? 0) - Number(before[name] ?? 0)
+  const perSecond = (name) => (after[name] - before[name]) / elapsedSeconds
   return {
-    recalcStylePerSecond: round(delta("RecalcStyleCount") / elapsedSeconds),
-    layoutsPerSecond: round(delta("LayoutCount") / elapsedSeconds),
-    mainThreadBusyPercent: round((delta("TaskDuration") / elapsedSeconds) * 100),
-    recalcStyleMsPerSecond: round((delta("RecalcStyleDuration") / elapsedSeconds) * 1000),
+    recalcStylePerSecond: round(perSecond("RecalcStyleCount")),
+    layoutsPerSecond: round(perSecond("LayoutCount")),
+    mainThreadBusyPercent: round(perSecond("TaskDuration") * 100),
+    recalcStyleMsPerSecond: round(perSecond("RecalcStyleDuration") * 1000),
   }
 }
 
-const main = async () => {
-  const options = parseArgs(process.argv.slice(2))
-  if (options.help) {
-    console.log(HELP)
-    return
-  }
-
-  const chrome = resolveChrome(options.chrome)
-  const { server, port: fixturePort } = await startFixtureServer()
-  const debuggingPort = await reservePort()
-  const chromeProcess = launchChrome({
-    chrome,
-    profileDir: resolve(options.profileDir),
-    port: debuggingPort,
-    headless: options.headless,
-  })
-
-  let client
-  const results = []
+run("Animation profiling", async () => {
+  const options = readOptions(HELP, DEFAULTS, { positive: ["duration", "count"] })
+  const variants = options.variant.length > 0 ? options.variant : DEFAULT_VARIANTS
+  const { client, close } = await openBrowser({ ...options, headless: !options.headed })
+  const server = await startFixtureServer()
   try {
-    const target = await createPageTarget(debuggingPort)
-    client = new CdpClient(target.webSocketDebuggerUrl)
-    await client.connect()
-    await Promise.all([
-      client.send("Page.enable"),
-      client.send("Runtime.enable"),
-      client.send("Performance.enable"),
-    ])
-    await client.send("Emulation.setDeviceMetricsOverride", {
-      width: 1200, height: 800, deviceScaleFactor: 1, mobile: false,
-    })
-
-    console.log(`Measuring ${options.variants.length} variants, ${options.count} element(s) each, ${options.duration}s per variant.\n`)
-    for (const variant of options.variants) {
-      const url = `http://127.0.0.1:${fixturePort}/?variant=${encodeURIComponent(variant)}&count=${options.count}&filler=${options.filler}`
-      const measured = await measureVariant(client, url, options)
+    await client.send("Emulation.setDeviceMetricsOverride", { width: 1200, height: 800, deviceScaleFactor: 1, mobile: false })
+    // With --json, standard output is only the JSON.
+    if (!options.json) console.log(`Measuring ${variants.length} variants, ${options.count} element(s) each, ${options.duration}s per variant.\n`)
+    const results = []
+    for (const variant of variants) {
+      const query = new URLSearchParams({ variant, count: options.count, filler: options.filler })
+      const measured = await measureVariant(client, `http://127.0.0.1:${server.address().port}/?${query}`, options)
       results.push({ variant, ...measured })
-      if (!options.json) {
-        console.log(
-          `${variant.padEnd(30)} recalc/s ${String(measured.recalcStylePerSecond).padStart(8)}`
-          + `   layout/s ${String(measured.layoutsPerSecond).padStart(6)}`
-          + `   busy% ${String(measured.mainThreadBusyPercent).padStart(6)}`,
-        )
-      }
+      if (options.json) continue
+      console.log(
+        `${variant.padEnd(30)} recalc/s ${String(measured.recalcStylePerSecond).padStart(8)}`
+        + `   layout/s ${String(measured.layoutsPerSecond).padStart(6)}`
+        + `   busy% ${String(measured.mainThreadBusyPercent).padStart(6)}`,
+      )
     }
 
     if (options.json) {
       console.log(JSON.stringify({ count: options.count, durationSeconds: options.duration, results }, null, 2))
       return
     }
-
-    const baseline = results.find((entry) => entry.variant === "none")
-    if (baseline) {
+    const still = results.find((entry) => entry.variant === "none")
+    if (still) {
       console.log(
-        `\nA still page costs ${baseline.recalcStylePerSecond} style recalculations per second.`
+        `\nA still page costs ${still.recalcStylePerSecond} style recalculations per second.`
         + " Compositor-driven properties add a small constant; anything far above that recalculates every frame.",
       )
     }
   } finally {
-    client?.close()
-    if (!chromeProcess.killed) chromeProcess.kill("SIGTERM")
     server.close()
+    server.closeAllConnections()
+    await close()
   }
-}
-
-main().catch((error) => {
-  console.error(`Animation profiling failed: ${error.message}`)
-  process.exitCode = 1
 })

@@ -1,71 +1,51 @@
 /**
- * Aggregation helpers for `Profiler.stop()` CPU profiles.
- *
- * The sampling profiler answers "which functions burned the main thread while
- * nobody touched the app", which is the question the idle report exists to
- * answer. Self time is derived from the sample stream rather than from
- * `hitCount`, because sample deltas carry the actual elapsed time.
+ * Sums a `Profiler.stop()` CPU profile into self time per function: which
+ * functions burned the main thread. It adds up the sample intervals rather
+ * than `hitCount`, because the intervals carry the time that really passed.
  */
 
-const frameLabel = (callFrame) => {
-  const name = callFrame.functionName || "(anonymous)"
-  const url = callFrame.url || "(native)"
-  const shortUrl = url.replace(/^https?:\/\/[^/]+/, "")
-  return `${name} @ ${shortUrl}:${callFrame.lineNumber + 1}`
-}
+import { round } from "./metrics.mjs"
 
-/**
- * @param {{nodes: Array, samples: Array<number>, timeDeltas: Array<number>}} profile
- * @param {number} topCount
- */
-export const summarizeCpuProfile = (profile, topCount = 25) => {
-  const nodes = new Map()
-  for (const node of profile?.nodes ?? []) nodes.set(node.id, node)
+const frameLabel = ({ functionName, url, lineNumber }) =>
+  `${functionName || "(anonymous)"} @ ${(url || "(native)").replace(/^https?:\/\/[^/]+/, "")}:${lineNumber + 1}`
 
-  const samples = profile?.samples ?? []
-  const timeDeltas = profile?.timeDeltas ?? []
-
+export const summarizeCpuProfile = ({ nodes, samples, timeDeltas }, topCount = 25) => {
+  const frames = new Map(nodes.map((node) => [node.id, node.callFrame]))
   const selfMicros = new Map()
   let totalMicros = 0
   let idleMicros = 0
   let gcMicros = 0
   let programMicros = 0
 
-  for (let index = 0; index < samples.length; index += 1) {
-    // `timeDeltas[i]` is the interval preceding sample `i`.
-    const delta = Math.max(0, Number(timeDeltas[index] ?? 0))
+  samples.forEach((id, index) => {
+    // `timeDeltas[i]` is the interval before sample `i`.
+    const delta = Math.max(0, timeDeltas[index])
     totalMicros += delta
-    const node = nodes.get(samples[index])
-    if (!node) continue
-    const name = node.callFrame?.functionName
-    if (name === "(idle)") {
+    const frame = frames.get(id)
+    if (frame.functionName === "(idle)") {
       idleMicros += delta
-      continue
+      return
     }
-    if (name === "(garbage collector)") gcMicros += delta
-    if (name === "(program)") programMicros += delta
-    const label = frameLabel(node.callFrame ?? {})
+    if (frame.functionName === "(garbage collector)") gcMicros += delta
+    if (frame.functionName === "(program)") programMicros += delta
+    const label = frameLabel(frame)
     selfMicros.set(label, (selfMicros.get(label) ?? 0) + delta)
-  }
+  })
 
   const busyMicros = totalMicros - idleMicros
-  const toMs = (micros) => Number((micros / 1000).toFixed(2))
-
+  const toMs = (micros) => round(micros / 1000)
+  const percent = (part, whole) => (whole > 0 ? round((part / whole) * 100) : 0)
   return {
     sampleCount: samples.length,
     totalMs: toMs(totalMicros),
     idleMs: toMs(idleMicros),
     busyMs: toMs(busyMicros),
-    busyPercent: totalMicros > 0 ? Number(((busyMicros / totalMicros) * 100).toFixed(2)) : 0,
+    busyPercent: percent(busyMicros, totalMicros),
     garbageCollectorMs: toMs(gcMicros),
     programMs: toMs(programMicros),
-    topSelfTime: [...selfMicros.entries()]
+    topSelfTime: [...selfMicros]
       .sort((left, right) => right[1] - left[1])
       .slice(0, topCount)
-      .map(([label, micros]) => ({
-        function: label,
-        selfMs: toMs(micros),
-        percentOfBusy: busyMicros > 0 ? Number(((micros / busyMicros) * 100).toFixed(2)) : 0,
-      })),
+      .map(([label, micros]) => ({ function: label, selfMs: toMs(micros), percentOfBusy: percent(micros, busyMicros) })),
   }
 }
