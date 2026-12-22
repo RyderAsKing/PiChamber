@@ -36,7 +36,9 @@ test('a connect link signs one browser in, once, until the session or the tunnel
   expect(ok).toBe(true);
   for (const attribute of ['HttpOnly', 'SameSite=Lax', 'Secure', 'Max-Age=3600']) expect(cookie).toContain(attribute);
   expect(sessionFor(cookie)).toMatchObject({ tunnelId: 't1' });
-  expect(sessionFor('oc_tunnel_session=made-up')).toBeNull();
+  // A broken value is no cookie, whether it stands alone or next to the real one.
+  for (const other of ['oc_tunnel_session=made-up', 'oc_tunnel_session=%E0%A4%A', 'theme=%']) expect(sessionFor(other)).toBeNull();
+  expect(auth.getTunnelSessionFromRequest({ headers: { cookie: `theme=%; ${cookie.split(';')[0]}; oc_tunnel_session=%` } })).not.toBeNull();
   expect(connect(token)).toMatchObject({ ok: false, reason: 'expired' });
 
   vi.advanceTimersByTime(SESSION_TTL_MS);

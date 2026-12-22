@@ -13,27 +13,6 @@ export const createRequestSecurityRuntime = (deps = {}) => {
   const { getPublicUrl = () => null } = deps;
   const packagedClientOrigins = PACKAGED_CLIENT_ORIGINS;
 
-  const getUiSessionTokenFromRequest = (req) => {
-    const cookieHeader = req?.headers?.cookie;
-    if (!cookieHeader || typeof cookieHeader !== 'string') {
-      return null;
-    }
-    const segments = cookieHeader.split(';');
-    for (const segment of segments) {
-      const [rawName, ...rest] = segment.split('=');
-      const name = rawName?.trim();
-      if (!name) continue;
-      if (name !== 'oc_ui_session') continue;
-      const value = rest.join('=').trim();
-      try {
-        return decodeURIComponent(value || '');
-      } catch {
-        return value || null;
-      }
-    }
-    return null;
-  };
-
   const rejectWebSocketUpgrade = (socket, statusCode, reason) => {
     if (!socket || socket.destroyed) {
       return;
@@ -153,7 +132,6 @@ export const createRequestSecurityRuntime = (deps = {}) => {
   };
 
   return {
-    getUiSessionTokenFromRequest,
     rejectWebSocketUpgrade,
     isRequestOriginAllowed,
     isCrossSiteRequest,

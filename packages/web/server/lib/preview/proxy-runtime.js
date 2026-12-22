@@ -1,3 +1,4 @@
+import { buildCookie, readCookie } from '../security/cookies.js';
 import { isServerNetworkHost as isBlockedExternalHost } from '../security/server-network-host.js';
 
 const DEFAULT_TARGET_TTL_MS = 30 * 60 * 1000;
@@ -798,46 +799,6 @@ const PREVIEW_BRIDGE_SCRIPT = String.raw`(() => {
   post({ type: 'ready', url: window.location.href, title: document.title || '' });
 })();`;
 
-const parseCookieHeader = (cookieHeader) => {
-  const result = new Map();
-  if (typeof cookieHeader !== 'string' || cookieHeader.length === 0) {
-    return result;
-  }
-
-  const parts = cookieHeader.split(';');
-  for (const part of parts) {
-    const idx = part.indexOf('=');
-    if (idx <= 0) {
-      continue;
-    }
-    const key = part.slice(0, idx).trim();
-    const value = part.slice(idx + 1).trim();
-    if (!key) {
-      continue;
-    }
-    result.set(key, value);
-  }
-  return result;
-};
-
-const buildCookie = ({
-  name,
-  value,
-  path,
-  maxAgeSeconds,
-  secure,
-}) => {
-  const chunks = [`${name}=${value}`];
-  if (path) chunks.push(`Path=${path}`);
-  if (typeof maxAgeSeconds === 'number' && Number.isFinite(maxAgeSeconds)) {
-    chunks.push(`Max-Age=${Math.max(0, Math.trunc(maxAgeSeconds))}`);
-  }
-  chunks.push('HttpOnly');
-  chunks.push('SameSite=Lax');
-  if (secure) chunks.push('Secure');
-  return chunks.join('; ');
-};
-
 // SSRF guard for the `allowExternal` path: refuse to proxy private, loopback and
 // reserved addresses (incl. cloud-metadata 169.254.169.254). Operates on the
 // WHATWG-normalized hostname, so decimal/hex/octal IPv4 forms are already canonical
@@ -1141,8 +1102,7 @@ export const createPreviewProxyRuntime = ({
       return { ok: false, status: 404, code: 'expired', error: 'Preview target expired' };
     }
 
-    const cookies = parseCookieHeader(req.headers?.cookie);
-    const token = parsed.searchParams.get(TOKEN_QUERY_PARAM) || cookies.get(TOKEN_COOKIE_NAME) || '';
+    const token = parsed.searchParams.get(TOKEN_QUERY_PARAM) || readCookie(req, TOKEN_COOKIE_NAME);
     if (!token || !tokensMatch(token, entry.token)) {
       return { ok: false, status: 403, code: 'invalid-token', error: 'Preview token missing' };
     }
@@ -1159,14 +1119,12 @@ export const createPreviewProxyRuntime = ({
     return rest.length === 0 ? '/' : rest;
   };
 
-  const removeRawQueryParam = (search, paramName) => {
-    if (typeof search !== 'string' || search.length <= 1) {
-      return '';
-    }
-    const query = search.startsWith('?') ? search.slice(1) : search;
-    const parts = query.split('&').filter((part) => {
-      const name = part.split('=', 1)[0] || '';
-      return decodeURIComponent(name.replace(/\+/g, ' ')) !== paramName;
+  // Splits the raw query instead of rebuilding it, so the dev server gets
+  // its own parameters exactly as they were sent.
+  const withoutPiChamberParams = (search) => {
+    const parts = search.slice(1).split('&').filter((part) => {
+      const [name] = new URLSearchParams(part).keys();
+      return !PREVIEW_PROXY_QUERY_PARAMS.includes(name);
     });
     return parts.length > 0 ? `?${parts.join('&')}` : '';
   };
@@ -1334,7 +1292,7 @@ export const createPreviewProxyRuntime = ({
           name: TOKEN_COOKIE_NAME,
           value: target.token,
           path: cookiePath,
-          maxAgeSeconds: Math.round((target.expiresAt - now()) / 1000),
+          maxAge: Math.round((target.expiresAt - now()) / 1000),
           secure,
         }));
 
@@ -1381,11 +1339,7 @@ export const createPreviewProxyRuntime = ({
         const parsed = new URL(req.originalUrl || req.url || '', 'http://localhost');
         // Never forward our auth cookie token to the dev server.
         const strippedPath = stripProxyPrefix(parsed.pathname, resolved.id);
-        const withoutReloadParam = removeRawQueryParam(parsed.search, 'ocPreview');
-        const withoutPreviewToken = removeRawQueryParam(withoutReloadParam, TOKEN_QUERY_PARAM);
-        const withoutClientToken = removeRawQueryParam(withoutPreviewToken, CLIENT_TOKEN_QUERY_PARAM);
-        const withoutUrlAuthToken = removeRawQueryParam(withoutClientToken, URL_AUTH_TOKEN_QUERY_PARAM);
-        return `${strippedPath}${withoutUrlAuthToken}`;
+        return `${strippedPath}${withoutPiChamberParams(parsed.search)}`;
       },
       on: {
         proxyReq: (proxyReq, req) => {

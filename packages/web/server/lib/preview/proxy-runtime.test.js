@@ -149,7 +149,10 @@ describe('the dev server', () => {
     expect((await get('/feedback?q=a+b', headers, extra)).status).toBe(200);
     expect((await get('/socket?room=1', { ...headers, ...upgrade }, extra)).status).toBe(101);
 
-    expect(seen.map(({ url }) => url)).toEqual(['/feedback?q=a+b', '/socket?room=1']);
+    // Broken percent-encoding is the dev server's to judge.
+    expect((await get('/bad?%zz=%', headers, extra)).status).toBe(200);
+
+    expect(seen.map(({ url }) => url)).toEqual(['/feedback?q=a+b', '/socket?room=1', '/bad?%zz=%']);
     for (const request of seen) {
       expect(request.headers).toMatchObject({ origin: devOrigin, referer: `${devOrigin}//other.example/x?x=1`, 'x-inertia': 'true', 'x-inertia-version': 'v1' });
       expect(JSON.stringify(request)).not.toMatch(/secret|oc_/);

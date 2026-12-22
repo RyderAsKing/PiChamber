@@ -1,6 +1,7 @@
 import crypto from 'crypto';
 import { promisify } from 'util';
 import { EncryptJWT, jwtDecrypt, SignJWT, jwtVerify } from 'jose';
+import { buildCookie, isSecureRequest, readCookie } from '../security/cookies.js';
 import { createUiPasskeys } from './ui-passkeys.js';
 import { getOrCreateJwtSecret, persistJwtSecret } from './jwt-secret.js';
 import { createLocalCliAuth } from './local-cli-auth.js';
@@ -272,42 +273,6 @@ const stopRateLimitCleanup = () => {
   }
 };
 
-const isSecureRequest = (req) => {
-  if (req.secure) {
-    return true;
-  }
-  const forwardedProto = req.headers['x-forwarded-proto'];
-  if (typeof forwardedProto === 'string') {
-    const firstProto = forwardedProto.split(',')[0]?.trim().toLowerCase();
-    return firstProto === 'https';
-  }
-  return false;
-};
-
-const parseCookies = (cookieHeader) => {
-  if (!cookieHeader || typeof cookieHeader !== 'string') {
-    return {};
-  }
-
-  return cookieHeader.split(';').reduce((acc, segment) => {
-    const [name, ...rest] = segment.split('=');
-    if (!name) {
-      return acc;
-    }
-    const key = name.trim();
-    if (!key) {
-      return acc;
-    }
-    const value = rest.join('=').trim();
-    try {
-      acc[key] = decodeURIComponent(value || '');
-    } catch {
-      acc[key] = value || '';
-    }
-    return acc;
-  }, {});
-};
-
 const getBearerTokenFromRequest = (req) => {
   const header = req?.headers?.authorization;
   const value = Array.isArray(header) ? header[0] : header;
@@ -386,36 +351,6 @@ const canUseUrlAuthTokenForRequest = (req) => {
     return isUrlAuthWebSocketPath(pathname);
   }
   return method === 'GET' && isUrlAuthReadableHttpPath(pathname);
-};
-
-const buildCookie = ({
-  name,
-  value,
-  maxAge,
-  secure,
-}) => {
-  const attributes = [
-    `${name}=${value}`,
-    'Path=/',
-    'HttpOnly',
-    'SameSite=Strict',
-  ];
-
-  if (typeof maxAge === 'number') {
-    attributes.push(`Max-Age=${Math.max(0, Math.floor(maxAge))}`);
-  }
-
-  const expires = maxAge === 0
-    ? 'Thu, 01 Jan 1970 00:00:00 GMT'
-    : new Date(Date.now() + maxAge * 1000).toUTCString();
-
-  attributes.push(`Expires=${expires}`);
-
-  if (secure) {
-    attributes.push('Secure');
-  }
-
-  return attributes.join('; ');
 };
 
 const normalizePassword = normalizeUiPassword;
@@ -593,24 +528,20 @@ export const createUiAuth = ({
     return undefined;
   };
 
-  if (!normalizedPassword && !verifier) {
-    const setSessionCookie = (req, res, token, ttlMs = sessionTtlMs) => {
-      const secure = isSecureRequest(req);
-      const maxAgeSeconds = Math.floor(ttlMs / 1000);
-      const header = buildCookie({
-        name: cookieName,
-        value: encodeURIComponent(token),
-        maxAge: maxAgeSeconds,
-        secure,
-      });
-      res.setHeader('Set-Cookie', header);
-    };
+  const setSessionCookie = (req, res, token, ttlMs) => {
+    res.setHeader('Set-Cookie', buildCookie({
+      name: cookieName,
+      value: token,
+      maxAge: ttlMs / 1000,
+      sameSite: 'Strict',
+      secure: isSecureRequest(req),
+    }));
+  };
 
+  if (!normalizedPassword && !verifier) {
     const ensureSessionToken = async (req, res) => {
-      const cookies = parseCookies(req.headers.cookie);
-      if (cookies[cookieName]) {
-        return cookies[cookieName];
-      }
+      const existing = readCookie(req, cookieName);
+      if (existing) return existing;
       const token = crypto.randomBytes(32).toString('base64url');
       setSessionCookie(req, res, token, sessionTtlMs);
       return token;
@@ -643,10 +574,8 @@ export const createUiAuth = ({
     };
 
     const resolveAuthContext = async (req, res, { allowClientAuth = true, allowUrlToken = true } = {}) => {
-      const cookies = parseCookies(req.headers.cookie);
-      if (cookies[cookieName]) {
-        return { type: 'session', token: cookies[cookieName] };
-      }
+      const sessionToken = readCookie(req, cookieName);
+      if (sessionToken) return { type: 'session', token: sessionToken };
       if (allowClientAuth) {
         const clientAuth = await authenticateClientRequest(req, { allowUrlToken });
         if (clientAuth) return clientAuthContext(clientAuth);
@@ -757,36 +686,9 @@ export const createUiAuth = ({
     rebuildPasskeyController();
   };
 
-  const getTokenFromRequest = (req) => {
-    const cookies = parseCookies(req.headers.cookie);
-    if (cookies[cookieName]) {
-      return cookies[cookieName];
-    }
-    return null;
-  };
+  const getTokenFromRequest = (req) => readCookie(req, cookieName) || null;
 
-  const setSessionCookie = (req, res, token, ttlMs) => {
-    const secure = isSecureRequest(req);
-    const maxAgeSeconds = Math.floor(ttlMs / 1000);
-    const header = buildCookie({
-      name: cookieName,
-      value: encodeURIComponent(token),
-      maxAge: maxAgeSeconds,
-      secure,
-    });
-    res.setHeader('Set-Cookie', header);
-  };
-
-  const clearSessionCookie = (req, res) => {
-    const secure = isSecureRequest(req);
-    const header = buildCookie({
-      name: cookieName,
-      value: '',
-      maxAge: 0,
-      secure,
-    });
-    res.setHeader('Set-Cookie', header);
-  };
+  const clearSessionCookie = (req, res) => setSessionCookie(req, res, '', 0);
 
   // Async scrypt keeps the N=16384 key derivation off the event loop; a login
   // attempt must not stall SSE frames and API traffic for its full duration.

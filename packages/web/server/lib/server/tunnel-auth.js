@@ -1,5 +1,7 @@
 import crypto from 'crypto';
 
+import { buildCookie, isSecureRequest, readCookie } from '../security/cookies.js';
+
 const BOOTSTRAP_TOKEN_COOKIE_SAFE_BYTES = 32;
 const TUNNEL_SESSION_COOKIE_NAME = 'oc_tunnel_session';
 
@@ -7,63 +9,6 @@ const CONNECT_RATE_LIMIT_WINDOW_MS = 5 * 60 * 1000;
 const CONNECT_RATE_LIMIT_LOCK_MS = 10 * 60 * 1000;
 const CONNECT_RATE_LIMIT_MAX_ATTEMPTS = 20;
 const CONNECT_RATE_LIMIT_NO_IP_MAX_ATTEMPTS = 5;
-
-const parseCookies = (cookieHeader) => {
-  if (!cookieHeader || typeof cookieHeader !== 'string') {
-    return {};
-  }
-
-  return cookieHeader.split(';').reduce((acc, segment) => {
-    const [name, ...rest] = segment.split('=');
-    if (!name) {
-      return acc;
-    }
-    const key = name.trim();
-    if (!key) {
-      return acc;
-    }
-    const value = rest.join('=').trim();
-    acc[key] = decodeURIComponent(value || '');
-    return acc;
-  }, {});
-};
-
-const isSecureRequest = (req) => {
-  if (req.secure) {
-    return true;
-  }
-  const forwardedProto = req.headers['x-forwarded-proto'];
-  if (typeof forwardedProto === 'string') {
-    const firstProto = forwardedProto.split(',')[0]?.trim().toLowerCase();
-    return firstProto === 'https';
-  }
-  return false;
-};
-
-const buildCookie = ({ name, value, maxAge, secure }) => {
-  const attributes = [
-    `${name}=${value}`,
-    'Path=/',
-    'HttpOnly',
-    'SameSite=Lax',
-  ];
-
-  if (typeof maxAge === 'number') {
-    attributes.push(`Max-Age=${Math.max(0, Math.floor(maxAge))}`);
-  }
-
-  const expires = maxAge === 0
-    ? 'Thu, 01 Jan 1970 00:00:00 GMT'
-    : new Date(Date.now() + maxAge * 1000).toUTCString();
-
-  attributes.push(`Expires=${expires}`);
-
-  if (secure) {
-    attributes.push('Secure');
-  }
-
-  return attributes.join('; ');
-};
 
 const nowTs = () => Date.now();
 
@@ -248,28 +193,16 @@ export const createTunnelAuth = ({ getPublicUrl = () => null } = {}) => {
   const tunnelSessions = new Map();
   const connectRateLimiter = new Map();
 
-  const clearTunnelSessionCookie = (req, res) => {
-    const secure = isSecureRequest(req);
-    const header = buildCookie({
+  const setTunnelSessionCookie = (req, res, sessionId, ttlMs) => {
+    res.setHeader('Set-Cookie', buildCookie({
       name: TUNNEL_SESSION_COOKIE_NAME,
-      value: '',
-      maxAge: 0,
-      secure,
-    });
-    res.setHeader('Set-Cookie', header);
+      value: sessionId,
+      maxAge: ttlMs / 1000,
+      secure: isSecureRequest(req),
+    }));
   };
 
-  const setTunnelSessionCookie = (req, res, sessionId, ttlMs) => {
-    const secure = isSecureRequest(req);
-    const maxAge = Math.max(0, Math.floor(ttlMs / 1000));
-    const header = buildCookie({
-      name: TUNNEL_SESSION_COOKIE_NAME,
-      value: encodeURIComponent(sessionId),
-      maxAge,
-      secure,
-    });
-    res.setHeader('Set-Cookie', header);
-  };
+  const clearTunnelSessionCookie = (req, res) => setTunnelSessionCookie(req, res, '', 0);
 
   const classifyRequestScope = (req) => {
     const hostHeader = normalizeHost(typeof req.headers.host === 'string' ? req.headers.host : '');
@@ -484,8 +417,7 @@ export const createTunnelAuth = ({ getPublicUrl = () => null } = {}) => {
   };
 
   const getTunnelSessionFromRequest = (req) => {
-    const cookies = parseCookies(req.headers.cookie);
-    const token = cookies[TUNNEL_SESSION_COOKIE_NAME];
+    const token = readCookie(req, TUNNEL_SESSION_COOKIE_NAME);
     if (!token) {
       return null;
     }

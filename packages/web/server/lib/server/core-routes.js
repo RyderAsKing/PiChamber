@@ -1,3 +1,5 @@
+import { readCookie } from '../security/cookies.js';
+
 const parseLoopbackUrl = (rawUrl) => {
   if (typeof rawUrl !== 'string') {
     return null;
@@ -42,20 +44,9 @@ const getQueryParam = (req, name) => {
   }
 };
 
-const getCookieValue = (req, name) => {
-  const cookieHeader = req?.headers?.cookie;
-  if (typeof cookieHeader !== 'string' || cookieHeader.length === 0) return '';
-  for (const segment of cookieHeader.split(';')) {
-    const [rawName, ...rawValueParts] = segment.split('=');
-    if (rawName?.trim() !== name) continue;
-    return rawValueParts.join('=').trim();
-  }
-  return '';
-};
-
 const hasPreviewProxyCredential = (req) => {
   if (!getRequestPathname(req).startsWith('/api/preview/proxy/')) return false;
-  return Boolean(getQueryParam(req, 'oc_preview_token') || getCookieValue(req, 'oc_preview_token'));
+  return Boolean(getQueryParam(req, 'oc_preview_token') || readCookie(req, 'oc_preview_token'));
 };
 
 export const registerServerStatusRoutes = (app, dependencies) => {
