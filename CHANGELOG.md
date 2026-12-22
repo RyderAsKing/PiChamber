@@ -14,6 +14,11 @@ Release notes from before 0.1.0 are in [docs/legacy-changelog.md](docs/legacy-ch
 - **Tailscale status is right after approval.** Remote access kept its waiting-for-approval error after you approved it and the address went live. A Tailscale command that could not start at all is now reported as an error instead of failing unexpectedly.
 - **Up recalls your last message first.** The arrow keys in the message box started from the oldest message of the session instead of the newest.
 - **The caret stays where you edit.** Wrapping a selected word in backticks, quotes, or brackets, starting a code fence, and pasting a link over selected words no longer send the caret to the end of the message.
+- **Queued messages always find a model.** With no model selected, a queued message waited without a word. It is now sent with the model you used last.
+- **Background sessions leave the retry state.** A session you had not opened kept showing a retry after its reply had already started. A new session created while the Pi daemon restarted could also miss everything the new daemon sent.
+- **The Git panel stays usable and current.** Its buttons no longer stay disabled when you stage something during a refresh, and the branch it shows is right immediately after a checkout, merge, or stash.
+- **"Update the server" shows again.** An app connected to a server too old for it kept reconnecting instead of saying so.
+- **Linked folders cannot lead outside the workspace.** File requests now follow links before they check the folder, so a link inside a project no longer opens files elsewhere. A previewed dev server no longer receives PiChamber's sign-in cookie over WebSockets, and a server endpoint that ran shell commands, which nothing used, is gone.
 - **A smaller install.** Three unused libraries no longer ship with the `@pi-chamber/web` package.
 - **A settings change waits for background subagent runs.** A session whose extension reported background work through the session liveness registry was still reloaded or recreated after a settings, extension, or resource change, which ran `session_shutdown` and stopped the run. Resource reloads and runtime recreation now wait while that work is active and apply at the next lifecycle edge, as idle unloading already did.
 
