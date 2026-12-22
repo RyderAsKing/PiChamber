@@ -387,6 +387,7 @@ for (const [name, value] of Object.entries({
   matchMedia: (media: string) => ({ media, matches: false, addEventListener() {}, removeEventListener() {} }),
   getComputedStyle: (element: PageElement) =>
     new Proxy(element.style, { get: (style, name) => Reflect.get(style, name) ?? '' }),
+  CSS: { escape: (name: string) => name },
   getSelection: () => null,
   scrollTo: () => {},
   requestAnimationFrame: (callback: FrameRequestCallback) => setTimeout(() => callback(performance.now()), 0),
