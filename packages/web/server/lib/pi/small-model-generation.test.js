@@ -1,90 +1,88 @@
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { once } from 'node:events';
+import { mkdir, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
+import { createServer } from 'node:http';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 
 import { createSmallModelGenerator } from './small-model-generation.js';
 
-const createHarness = ({ waitForIdle = async () => undefined, timeoutMs = 100 } = {}) => {
-  const abort = vi.fn(async () => undefined);
-  const dispose = vi.fn(async () => undefined);
-  const session = {
-    sendUserMessage: vi.fn(async () => undefined),
-    waitForIdle,
-    abort,
-    isStreaming: false,
-    messages: [{ role: 'assistant', content: [{ type: 'text', text: 'fix-auth-timeout' }] }],
-  };
-  const selectedModel = { provider: 'provider', id: 'small' };
-  const createSession = vi.fn(async () => ({ session }));
-  const createServices = vi.fn(async () => ({
-    modelRuntime: { getModel: () => selectedModel },
-    diagnostics: [],
-  }));
-  const generate = createSmallModelGenerator({
-    agentDir: '/agent',
-    timeoutMs,
-    inMemorySession: () => ({ kind: 'memory' }),
-    createServices,
-    createSession,
-    createRuntime: async (factory, options) => ({
-      ...(await factory({
-        cwd: options.cwd,
-        agentDir: options.agentDir,
-        sessionManager: options.sessionManager,
-      })),
-      dispose,
-    }),
+// The real Pi, asking a model server that this file plays.
+let root;
+let agentDir;
+let directory;
+let server;
+let asked;
+let answer;
+
+beforeEach(async () => {
+  root = await mkdtemp(join(tmpdir(), 'pichamber-small-model-'));
+  agentDir = join(root, 'agent');
+  directory = join(root, 'project');
+  vi.stubEnv('HOME', root);
+  vi.stubEnv('PI_CODING_AGENT_DIR', agentDir);
+  vi.stubEnv('PI_OFFLINE', '1');
+  asked = [];
+  server = createServer(async (req, res) => {
+    let body = '';
+    for await (const chunk of req) body += chunk;
+    asked.push({ ...JSON.parse(body), closed: once(res, 'close') });
+    if (answer === undefined) return;
+    res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+    const chunk = (delta, reason = null) => `data: ${JSON.stringify({ id: 'c', object: 'chat.completion.chunk', choices: [{ index: 0, delta, finish_reason: reason }] })}\n\n`;
+    res.end(`${chunk({ role: 'assistant', content: answer })}${chunk({}, 'stop')}data: [DONE]\n\n`);
   });
-  return { abort, createServices, createSession, dispose, generate, selectedModel, session };
-};
+  await once(server.listen(0, '127.0.0.1'), 'listening');
+  await mkdir(agentDir);
+  await mkdir(directory);
+  // What a session here would normally be given.
+  await writeFile(join(directory, 'AGENTS.md'), 'Follow the project rules.');
+  await writeFile(join(agentDir, 'models.json'), JSON.stringify({ providers: { local: {
+    baseUrl: `http://127.0.0.1:${server.address().port}/v1`, api: 'openai-completions', apiKey: 'made-up-key',
+    models: [{ id: 'small', reasoning: true, contextWindow: 16_384, maxTokens: 512 }],
+  } } }));
+});
+afterEach(async () => {
+  vi.unstubAllEnvs();
+  server.closeAllConnections();
+  server.close();
+  await rm(root, { recursive: true, force: true });
+});
 
-describe('small-model generation', () => {
-  it('uses an in-memory no-tools session and returns only assistant text', async () => {
-    const harness = createHarness();
-    await expect(harness.generate({
-      directory: '/repo',
-      prompt: 'Name this task',
-      model: { providerId: 'provider', modelId: 'small' },
-    })).resolves.toEqual({ text: 'fix-auth-timeout' });
+const generate = (options, setup) => createSmallModelGenerator({ agentDir, ...setup })({
+  directory, prompt: ' Name /this task ', model: { providerId: 'local', modelId: 'small' }, ...options,
+});
 
-    expect(harness.createServices).toHaveBeenCalledWith(expect.objectContaining({
-      cwd: '/repo',
-      resourceLoaderOptions: expect.objectContaining({
-        noExtensions: true,
-        noSkills: true,
-        noPromptTemplates: true,
-        noContextFiles: true,
-        systemPromptOverride: expect.any(Function),
-      }),
-    }));
-    const systemPrompt = harness.createServices.mock.calls[0][0].resourceLoaderOptions.systemPromptOverride();
-    expect(systemPrompt).toContain('stateless text transformation service');
-    expect(systemPrompt).toContain('Never perform the task');
+it('asks for text only: no tools, no project instructions, no stored session', async () => {
+  answer = ' fix-auth-timeout ';
+  expect(await generate()).toEqual({ text: 'fix-auth-timeout' });
+  expect(await generate({ thinkingLevel: 'off' })).toEqual({ text: 'fix-auth-timeout' });
+  const [request, withoutThinking] = asked;
+  expect(request.model).toBe('small');
+  expect(request.tools ?? []).toEqual([]);
+  const [system, ...rest] = request.messages.map(({ content }) => (typeof content === 'string' ? content : content.map((part) => part.text).join('')));
+  expect(system).toContain('stateless text transformation service');
+  expect(system).toContain('Never perform the task');
+  expect(system).not.toContain('Follow the project rules.');
+  expect(rest).toEqual(['Name /this task']);
+  expect(request.reasoning_effort).toEqual(expect.any(String));
+  expect(['none', undefined]).toContain(withoutThinking.reasoning_effort);
+  expect(await readdir(join(agentDir, 'sessions')).catch(() => [])).toEqual([]);
+});
 
-    expect(harness.createSession).toHaveBeenCalledWith(expect.objectContaining({
-      model: harness.selectedModel,
-      noTools: 'all',
-      sessionManager: { kind: 'memory' },
-    }));
-    expect(harness.session.sendUserMessage).toHaveBeenCalledWith('Name this task', { expandPromptTemplates: false });
-    expect(harness.dispose).toHaveBeenCalledOnce();
-  });
+it('stops asking a model that takes too long', async () => {
+  answer = undefined;
+  await expect(generate({}, { timeoutMs: 300 })).rejects.toMatchObject({ code: 'SMALL_MODEL_TIMEOUT' });
+  await vi.waitFor(() => expect(asked).toHaveLength(1));
+  await asked[0].closed;
+});
 
-  it('passes a requested thinking level and leaves it unset otherwise', async () => {
-    const harness = createHarness();
-    const model = { providerId: 'provider', modelId: 'small' };
-    await harness.generate({ directory: '/repo', prompt: 'Title this', model, thinkingLevel: 'off' });
-    await harness.generate({ directory: '/repo', prompt: 'Name this task', model });
-    expect(harness.createSession.mock.calls[0][0].thinkingLevel).toBe('off');
-    expect('thinkingLevel' in harness.createSession.mock.calls[1][0]).toBe(false);
-  });
-
-  it('aborts and disposes a timed-out generation', async () => {
-    const harness = createHarness({ waitForIdle: () => new Promise(() => {}), timeoutMs: 5 });
-    await expect(harness.generate({
-      directory: '/repo',
-      prompt: 'Name this task',
-      model: { providerId: 'provider', modelId: 'small' },
-    })).rejects.toThrow('timed out');
-    expect(harness.abort).toHaveBeenCalledOnce();
-    expect(harness.dispose).toHaveBeenCalledOnce();
-  });
+it('fails without a usable model, folder, prompt or answer', async () => {
+  answer = ' ';
+  await expect(generate()).rejects.toThrow('empty response');
+  await expect(generate({ model: null })).rejects.toMatchObject({ code: 'SMALL_MODEL_UNCONFIGURED' });
+  await expect(generate({ model: { providerId: 'local', modelId: 'gone' } })).rejects.toMatchObject({ code: 'SMALL_MODEL_UNAVAILABLE' });
+  await expect(generate({ directory: '' })).rejects.toThrow('directory is required');
+  await expect(generate({ prompt: ' ' })).rejects.toThrow('prompt is required');
+  expect(asked).toHaveLength(1);
 });

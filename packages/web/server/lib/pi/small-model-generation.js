@@ -36,9 +36,6 @@ export const createSmallModelGenerator = ({
   agentDir,
   timeoutMs = DEFAULT_TIMEOUT_MS,
   createServices = async (options) => (await loadPiSdk()).createAgentSessionServices(options),
-  createSession = async (options) => (await loadPiSdk()).createAgentSessionFromServices(options),
-  createRuntime = async (factory, options) => (await loadPiSdk()).createAgentSessionRuntime(factory, options),
-  inMemorySession = async (cwd) => (await loadPiSdk()).SessionManager.inMemory(cwd),
 } = {}) => async ({ directory, prompt, model, thinkingLevel }) => {
   if (typeof directory !== 'string' || directory.length === 0) throw new Error('Small-model directory is required');
   if (typeof prompt !== 'string' || prompt.trim().length === 0) throw new Error('Small-model prompt is required');
@@ -48,6 +45,7 @@ export const createSmallModelGenerator = ({
     throw error;
   }
 
+  const { SessionManager, createAgentSessionFromServices, createAgentSessionRuntime } = await loadPiSdk();
   const runtimeFactory = async ({ cwd, agentDir: runtimeAgentDir, sessionManager, sessionStartEvent }) => {
     const services = await createServices({
       cwd,
@@ -67,7 +65,7 @@ export const createSmallModelGenerator = ({
       throw error;
     }
     return {
-      ...(await createSession({
+      ...(await createAgentSessionFromServices({
         services,
         sessionManager,
         sessionStartEvent,
@@ -81,17 +79,18 @@ export const createSmallModelGenerator = ({
     };
   };
 
-  const runtime = await createRuntime(runtimeFactory, {
+  const runtime = await createAgentSessionRuntime(runtimeFactory, {
     cwd: directory,
     agentDir: agentDir ?? await resolveAgentDir(),
-    sessionManager: await inMemorySession(directory),
+    sessionManager: SessionManager.inMemory(directory),
   });
 
   let timer;
   try {
-    await runtime.session.sendUserMessage(prompt.trim(), { expandPromptTemplates: false });
     await Promise.race([
-      runtime.session.waitForIdle(),
+      // Pi settles this only when the turn ends, so the clock starts with it.
+      runtime.session.sendUserMessage(prompt.trim(), { expandPromptTemplates: false })
+        .then(() => runtime.session.waitForIdle()),
       new Promise((_, reject) => {
         timer = setTimeout(() => {
           void runtime.session.abort().catch(() => undefined);
