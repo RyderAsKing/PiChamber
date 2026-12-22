@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { mkdir, readFile, stat, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { basename, join } from 'node:path';
 
 import { assistantEntry, cleanUpPi, createPi, deferred, entry, userEntry } from './pi-test-kit.js';
@@ -186,6 +186,28 @@ describe('a folder\'s commands, skills, and models', () => {
   it('answers simultaneous provider refreshes of two folders with their own models', async () => {
     const { alpha, beta, read } = await start();
     expect(await Promise.all([read('providers.refresh', alpha), read('providers.refresh', beta)])).toEqual([['alpha-model'], ['beta-model']]);
+  });
+
+  // Pi checks the sign-in of an extension's provider only after registering it.
+  it('call a provider signed in from the first answer on', async () => {
+    const pi = await createPi({
+      prepare: ({ modelRuntime }) => {
+        let isChecked = false;
+        Object.assign(modelRuntime, {
+          getProviderAuthStatus: () => ({ configured: isChecked }),
+          refresh: async () => { isChecked = true; },
+        });
+      },
+    });
+    const daemon = await pi.start();
+    expect(await daemon.request('providers.list')).toMatchObject({ providers: [{ id: 'test', authenticated: true }] });
+  });
+
+  it('come from the daemon\'s own folder when that one was deleted', async () => {
+    const { alpha, read, started } = await start();
+    await rm(alpha, { recursive: true });
+    expect(await read('providers.list', alpha)).toEqual(['beta-model']);
+    expect(started()).toEqual(['beta']);
   });
 
   it('do not keep the runtime of a folder that was only read', async () => {

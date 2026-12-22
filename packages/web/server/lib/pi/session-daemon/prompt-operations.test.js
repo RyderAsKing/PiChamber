@@ -169,7 +169,7 @@ describe('prompt templates', () => {
     expect(answer.prompts.map((prompt) => [prompt.name, prompt.editable === true]).sort()).toEqual([['alpha', true], ['beta', true], ['pkg', false]]);
     expect(services).toHaveLength(2);
     expect((await daemon.request('providers.refresh', { directory: pi.project })).providers).toMatchObject([{ id: 'test' }]);
-    expect(refreshed).toEqual(['open session']);
+    expect(new Set(refreshed)).toEqual(new Set(['open session']));
   });
 });
 

@@ -23,10 +23,23 @@ const publicHostOf = ({ baseUrl }) => {
 
 /** `modelConfig` is models.json (model-config-store.js). */
 export const createPiProviders = ({ agentDir, directories, residency, refresh, modelConfig }) => {
+  /**
+   * Pi checks sign-ins behind the registration of an extension's provider, so
+   * a runtime that just started can call one signed out that is not. Its first
+   * answer waits for a check that began after those.
+   */
+  const checked = new WeakMap();
+  const signInsChecked = (modelRuntime) => {
+    if (!checked.has(modelRuntime)) checked.set(modelRuntime, modelRuntime.refresh({ allowNetwork: false }).catch(() => {}));
+    return checked.get(modelRuntime);
+  };
+
   const list = async (requestedDirectory) => {
     await refresh.applyPending();
-    const directory = directories.outsideSandbox(await directories.resolveDirectory(requestedDirectory));
-    const { session: { modelRuntime } } = await residency.runtimeFor(directory);
+    // A folder that was deleted has no models of its own left.
+    const requested = await directories.resolveDirectory(requestedDirectory).catch(() => directories.defaultDirectory());
+    const { session: { modelRuntime } } = await residency.runtimeFor(directories.outsideSandbox(requested));
+    await signInsChecked(modelRuntime);
     const providers = new Map();
     for (const { id, provider: providerId, name, contextWindow, ...model } of modelRuntime.getModels()) {
       if (!providers.has(providerId)) {
