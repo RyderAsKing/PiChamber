@@ -10,8 +10,6 @@ export interface PiChamberDefaults {
     defaultVariant?: string;
     defaultThinking?: string;
     defaultThinkingByModel?: Record<string, string>;
-    autoCreateWorktree?: boolean;
-    zenModel?: string;
 }
 
 const parseSidecarThinkingByModel = (value: unknown): Record<string, string> | undefined => {
@@ -65,12 +63,9 @@ const loadSidecarDefaults = async (): Promise<{
 const parseSettingsDefaults = (data: Record<string, unknown>): PiChamberDefaults => {
     const defaultModel = typeof data.defaultModel === 'string' ? data.defaultModel.trim() : '';
     const defaultVariant = typeof data.defaultVariant === 'string' ? data.defaultVariant.trim() : '';
-    const zenModel = typeof data.zenModel === 'string' ? data.zenModel.trim() : '';
     return {
         defaultModel: defaultModel.length > 0 ? defaultModel : undefined,
         defaultVariant: defaultVariant.length > 0 ? defaultVariant : undefined,
-        autoCreateWorktree: typeof data.autoCreateWorktree === 'boolean' ? data.autoCreateWorktree : undefined,
-        zenModel: zenModel.length > 0 ? zenModel : undefined,
     };
 };
 

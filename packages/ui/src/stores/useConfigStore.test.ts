@@ -1,736 +1,378 @@
-/* eslint-disable */
-import { beforeEach, describe, expect, mock, test } from 'bun:test';
+import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
+import { holdWaitsFrom, pass } from '@/test-kit/clock';
+import { deferred, setGlobal, settle } from '@/test-kit/page';
+import { emitConfigChange } from '@/lib/configSync';
+import { invalidateSettingsCache } from '@/lib/persistence';
+import { resetPiRuntimeHealthCache } from '@/lib/pi/transport';
+import { switchRuntimeEndpoint } from '@/lib/runtime-switch';
+import { resetModelMetadataForTests } from './config/modelMetadata';
+import { useConfigStore } from './useConfigStore';
+import { useDirectoryStore } from './useDirectoryStore';
+import { useProjectsStore } from './useProjectsStore';
 
-const DIRECTORY = '/workspace/project';
-const OTHER_DIRECTORY = '/workspace/other';
-const STORAGE_KEY = 'config-store';
+holdWaitsFrom(100);
+switchRuntimeEndpoint({ apiBaseUrl: 'https://pi.test', runtimeKey: 'pi' });
 
-let storage = new Map<string, string>();
-let liveProviderId = 'live';
-let liveProviderIdsByDirectory = new Map<string, string>();
-let liveProviderVariants: Record<string, Record<string, unknown>> | undefined;
-let getProvidersCalls = 0;
-let getConfigCalls = 0;
-let withDirectoryCalls: Array<string | null> = [];
-let currentFetchDirectory: string | null = DIRECTORY;
-let projects = [
-  { id: 'project', path: DIRECTORY, label: 'Project' },
-  { id: 'other', path: OTHER_DIRECTORY, label: 'Other' },
-];
-let configListener: ((event: { scopes: string[]; source?: string; timestamp: number }) => void | Promise<void>) | null = null;
+const APP = '/work/app';
+const SITE = '/work/site';
+type Model = { id: string; levels?: string[] };
+type Provider = { id: string; models: Model[]; authenticated?: boolean };
 
-const makeStorage = (): Storage => ({
-  getItem: (key: string) => storage.get(key) ?? null,
-  setItem: (key: string, value: string) => {
-    storage.set(key, value);
-  },
-  removeItem: (key: string) => {
-    storage.delete(key);
-  },
-  clear: () => {
-    storage.clear();
-  },
-  key: (index: number) => Array.from(storage.keys())[index] ?? null,
-  get length() {
-    return storage.size;
-  },
-}) as Storage;
+/** The server, as far as models and settings go. */
+let server: {
+  health: 'ready' | 'starting' | 'down';
+  providers: Provider[] | 'down';
+  settings: Record<string, unknown>;
+  pi?: Record<string, unknown>;
+  modelsDev: unknown;
+  hold?: Promise<void>;
+};
+let asked: string[];
+const count = (path: string) => asked.filter((entry) => entry === path).length;
 
-const provider = (id: string, modelId = `${id}-model`, variants?: Record<string, Record<string, unknown>>) => ({
-  id,
-  name: id,
-  source: 'config' as const,
-  env: [],
-  options: {},
-  models: [
-    {
-      id: modelId,
-      name: modelId,
-      providerID: id,
-      api: { id: 'chat', url: '', npm: '' },
-      capabilities: {
-        temperature: true,
-        reasoning: false,
-        attachment: false,
-        toolcall: true,
-        input: { text: true, audio: false, image: false, video: false, pdf: false },
-        output: { text: true, audio: false, image: false, video: false, pdf: false },
-        interleaved: false,
-      },
-      cost: { input: 0, output: 0, cache: { read: 0, write: 0 } },
-      limit: { context: 0, output: 0 },
-      options: {},
-      release_date: '',
-      status: 'active' as const,
-      headers: {},
-      attachment: false,
-      reasoning: Boolean(variants),
-      temperature: true,
-      tool_call: true,
-      ...(variants ? { thinkingLevels: Object.keys(variants) } : {}),
-    },
-  ],
+setGlobal('fetch', async (input: string | URL) => {
+  const url = new URL(String(input));
+  const path = url.host === 'pi.test' ? url.pathname.replace('/api/pi/', '') : url.host;
+  asked.push(path);
+  if (path === 'runtime') {
+    if (server.health === 'ready') return Response.json({ state: 'ready', protocolVersion: 1, capabilities: [] });
+    return Response.json({ error: { code: server.health === 'starting' ? 'DAEMON_STARTING' : 'DAEMON_UNAVAILABLE' } }, { status: 503 });
+  }
+  if (path === 'providers') {
+    await server.hold;
+    if (server.providers === 'down') return Response.json({ error: { code: 'DAEMON_UNAVAILABLE' } }, { status: 503 });
+    const [first] = server.providers;
+    return Response.json({
+      default: first && { providerId: first.id, modelId: first.models[0]?.id },
+      providers: server.providers.map(({ id, models, authenticated = true }) => ({
+        id, label: id.toUpperCase(), authenticated,
+        models: models.map((model) => ({ id: model.id, providerId: id, supportsThinking: Boolean(model.levels), thinkingLevels: model.levels ?? [], contextWindow: 1000 })),
+      })),
+    });
+  }
+  if (path === 'settings') return Response.json({ pichamber: server.pi });
+  if (path === 'ui-settings') return Response.json(server.settings);
+  if (path === 'models.dev') return server.modelsDev ? Response.json(server.modelsDev) : new Response(null, { status: 500 });
+  return Response.json({});
 });
 
-const providerResponse = (id: string, modelId = `${id}-model`, variants?: Record<string, Record<string, unknown>>) => ({
-  id,
-  name: id,
-  source: 'config' as const,
-  env: [],
-  options: {},
-  models: {
-    [modelId]: {
-      id: modelId,
-      name: modelId,
-      providerID: id,
-      api: { id: 'chat', url: '', npm: '' },
-      capabilities: {
-        temperature: true,
-        reasoning: false,
-        attachment: false,
-        toolcall: true,
-        input: { text: true, audio: false, image: false, video: false, pdf: false },
-        output: { text: true, audio: false, image: false, video: false, pdf: false },
-        interleaved: false,
-      },
-      cost: { input: 0, output: 0, cache: { read: 0, write: 0 } },
-      limit: { context: 0, output: 0 },
-      options: {},
-      release_date: '',
-      status: 'active' as const,
-      headers: {},
-      attachment: false,
-      reasoning: Boolean(variants),
-      temperature: true,
-      tool_call: true,
-      ...(variants ? { thinkingLevels: Object.keys(variants) } : {}),
-    },
-  },
-});
-
-
-const deferred = <T,>() => {
-  let resolve!: (value: T) => void;
-  let reject!: (error: unknown) => void;
-  const promise = new Promise<T>((res, rej) => {
-    resolve = res;
-    reject = rej;
-  });
-  return { promise, resolve, reject };
+const acme: Provider = { id: 'acme', models: [{ id: 'fast' }, { id: 'deep', levels: ['off', 'low', 'high'] }] };
+const zen: Provider = { id: 'zen', models: [{ id: 'small' }, { id: 'big-pickle' }] };
+const store = () => useConfigStore.getState();
+const selected = () => [store().currentProviderId, store().currentModelId, store().currentVariant];
+const names = (providers = store().providers) => providers.map(({ id }) => id);
+const saved = () => JSON.parse(localStorage.getItem('config-store')!).state;
+const blank = {
+  activeDirectoryKey: APP, directoryScoped: {}, providers: [], defaultProviders: {}, currentProviderId: '', currentModelId: '', currentVariant: undefined,
+  selectedProviderId: '', selectionSource: 'auto' as const, isConnected: true, hasEverConnected: false, isInitialized: false, lastDisconnectReason: null,
+  modelsMetadata: new Map(), settingsDefaultModel: undefined, settingsDefaultVariant: undefined,
+};
+const load = (directory?: string) => settle(() => store().loadProviders({ directory, source: 'test' }));
+/** Starts work that waits on the clock, then moves it on. */
+const over = async <T,>(ms: number, work: () => Promise<T>) => {
+  const running = work();
+  await settle();
+  await pass(ms);
+  return running;
 };
 
-mock.module('@/stores/utils/safeStorage', () => ({
-  getDeferredSafeStorage: () => makeStorage(),
-  getSafeStorage: () => makeStorage(),
-  createDeferredSafeJSONStorage: () => {
-    const testStorage = makeStorage();
-    return {
-      getItem: (name: string) => {
-        const value = testStorage.getItem(name);
-        return value === null ? null : JSON.parse(value);
-      },
-      setItem: (name: string, value: unknown) => {
-        testStorage.setItem(name, JSON.stringify(value));
-      },
-      removeItem: (name: string) => {
-        testStorage.removeItem(name);
-      },
-    };
-  },
-}));
+const { warn, error } = console;
+beforeEach(() => {
+  console.warn = console.error = () => undefined;
+  server = { health: 'ready', providers: [acme], settings: { draftStartersScheduleTaskAdded: true }, modelsDev: null };
+  asked = [];
+  localStorage.clear();
+  invalidateSettingsCache();
+  resetPiRuntimeHealthCache();
+  resetModelMetadataForTests();
+  useProjectsStore.setState({ projects: [{ id: 'app', path: APP }, { id: 'site', path: SITE }], activeProjectId: 'app' });
+  useDirectoryStore.setState({ currentDirectory: APP });
+  useConfigStore.setState(blank);
+});
+afterEach(async () => {
+  useConfigStore.setState({ isConnected: false });
+  await pass(60_000);
+  Object.assign(console, { warn, error });
+});
 
-mock.module('@/stores/useProjectsStore', () => ({
-  useProjectsStore: {
-    getState: () => ({
-      activeProjectId: projects[0]?.id ?? null,
-      projects,
-    }),
-  },
-}));
+describe('starting', () => {
+  test('without a folder, models are still there', async () => {
+    useProjectsStore.setState({ projects: [], activeProjectId: null });
+    useDirectoryStore.setState({ currentDirectory: '' });
+    await settle(() => store().initializeApp());
+    expect([store().isInitialized, names(), selected()]).toEqual([true, ['acme'], ['acme', 'fast', undefined]]);
+    expect(names(store().directoryScoped.__global__.providers)).toEqual(['acme']);
+  });
 
-mock.module('@/lib/pi/client', () => ({
-  PiRequestError: class PiRequestError extends Error {
-    code: string;
-    constructor(code: string, message?: string) {
-      super(message ?? code);
-      this.code = code;
+  test('twice at once starts once, then looks ahead at the other folders', async () => {
+    await settle(() => Promise.all([store().initializeApp(), store().initializeApp()]));
+    expect(count('providers')).toBe(1);
+    await pass(1_000);
+    expect(count('providers')).toBe(2);
+    expect(names(store().directoryScoped[SITE].providers)).toEqual(['acme']);
+    await pass(5_000);
+    expect(count('providers')).toBe(2);
+  });
+
+  test('in a folder that is no project opens the active project’s models', async () => {
+    useDirectoryStore.setState({ currentDirectory: '/elsewhere' });
+    await settle(() => store().initializeApp());
+    expect([store().activeDirectoryKey, useDirectoryStore.getState().currentDirectory]).toEqual([APP, APP]);
+  });
+
+  test('reads the defaults for new sessions', async () => {
+    server.settings.defaultVariant = 'high';
+    server.pi = { defaultModel: { providerId: 'acme', modelId: 'deep' }, defaultThinking: 'low', defaultThinkingByModel: { 'acme/deep': 'high' } };
+    await settle(() => store().initializeApp());
+    expect(store()).toMatchObject({ settingsDefaultModel: 'acme/deep', settingsDefaultVariant: 'high', settingsDefaultThinking: 'low', settingsDefaultThinkingByModel: { 'acme/deep': 'high' } });
+  });
+});
+
+describe('waiting for Pi', () => {
+  test('on its first start it is waited for, without using up the attempts', async () => {
+    server.health = 'starting';
+    const connecting = over(30_000, () => store().checkConnection());
+    await settle();
+    await pass(20_000);
+    expect(store()).toMatchObject({ isConnected: false, connectionPhase: 'connecting', lastDisconnectReason: 'daemon_starting' });
+    server.health = 'ready';
+    expect(await connecting).toBe(true);
+    expect(store()).toMatchObject({ isConnected: true, hasEverConnected: true, connectionPhase: 'connected' });
+  });
+
+  test('a start that never ends is given up after two minutes', async () => {
+    server.health = 'starting';
+    expect(await over(130_000, () => store().checkConnection())).toBe(false);
+  });
+
+  test('a daemon that is down gets five attempts, spaced out', async () => {
+    server.health = 'down';
+    useConfigStore.setState({ hasEverConnected: true });
+    const connecting = store().checkConnection();
+    await settle();
+    const attempts = [asked.length];
+    for (const wait of [400, 800, 1_200, 1_600, 60_000]) {
+      await pass(wait);
+      attempts.push(asked.length);
     }
-  },
-  piClient: {
-    setDirectory: mock(() => undefined),
-    health: mock(async () => ({ state: 'ready', protocolVersion: 1, capabilities: [] })),
-    listProviders: mock(async () => {
-      getProvidersCalls += 1;
-      const id = liveProviderId;
-      return {
-        providers: [{
-          id,
-          label: id,
-          authenticated: true,
-          models: [{
-            id: `${id}-model`,
-            label: `${id}-model`,
-            providerId: id,
-            supportsThinking: true,
-            thinkingLevels: liveProviderVariants ? Object.keys(liveProviderVariants) : [],
-          }],
-        }],
-        default: { providerId: id, modelId: `${id}-model` },
-      };
-    }),
-  },
-}));
-
-mock.module('@/contexts/runtimeAPIRegistry', () => ({
-  getRegisteredRuntimeAPIs: mock(() => null),
-}));
-
-mock.module('@/lib/runtime-fetch', () => ({
-  runtimeFetch: mock(async () => new Response(JSON.stringify({}), {
-    headers: { 'Content-Type': 'application/json' },
-  })),
-}));
-
-mock.module('@/lib/persistence', () => ({
-  updateDesktopSettings: mock(async () => undefined),
-  // No shared document: config defaults take their own request paths.
-  loadSharedSettingsDocument: mock(async () => null),
-}));
-
-mock.module('@/lib/startupTrace', () => ({
-  markStartupTrace: mock(() => undefined),
-  measureStartupTrace: mock(async (_name: string, callback: () => Promise<unknown>) => callback()),
-}));
-
-mock.module('@/lib/configSync', () => ({
-  emitConfigChange: mock(() => undefined),
-  scopeMatches: mock((event: { scopes: string[] }, scope: string) => event.scopes.includes('all') || event.scopes.includes(scope)),
-  subscribeToConfigChanges: mock((listener: typeof configListener) => {
-    configListener = listener;
-    return () => {
-      if (configListener === listener) {
-        configListener = null;
-      }
-    };
-  }),
-}));
-
-// Sync-refs stub for config-store tests. The remaining exports mirror the real
-// module's surface so unrelated importers keep working.
-
-mock.module('@/sync/sync-refs', () => ({
-  getSyncSessions: () => [],
-  getAllSyncSessions: () => [],
-  getSyncSessionDirectory: () => null,
-  getActiveSyncSessions: () => [],
-}));
-
-const { useConfigStore } = await import('./useConfigStore');
-const { useSelectionStore } = await import('@/sync/selection-store');
-const { useSessionUIStore } = await import('@/sync/session-ui-store');
-const { getRuntimeKey } = await import('@/lib/runtime-switch');
-const { piClient: piClientMock } = await import('@/lib/pi/client') as unknown as { piClient: { health: { mockImplementation: (impl: () => Promise<unknown>) => void } } };
-
-// Write the current v2 worktree-project envelope (the legacy key is consumed
-// once and then removed by the store's migration path).
-const setWorktreeProjectMap = (entries: Record<string, string>): void => {
-  storage.set('oc.worktreeProjectMap.v2', JSON.stringify({
-    version: 2,
-    legacyClaimed: true,
-    runtimes: { [getRuntimeKey() || 'default']: { updatedAt: Date.now(), entries } },
-  }));
-};
-
-describe('useConfigStore provider persistence', () => {
-  beforeEach(() => {
-    storage = new Map<string, string>();
-    Object.defineProperty(globalThis, 'localStorage', {
-      configurable: true,
-      value: makeStorage(),
-    });
-    liveProviderId = 'live';
-    liveProviderIdsByDirectory = new Map<string, string>();
-    liveProviderVariants = undefined;
-    getProvidersCalls = 0;
-    getConfigCalls = 0;
-    withDirectoryCalls = [];
-    currentFetchDirectory = DIRECTORY;
-    projects = [
-      { id: 'project', path: DIRECTORY, label: 'Project' },
-      { id: 'other', path: OTHER_DIRECTORY, label: 'Other' },
-    ];
-    useSelectionStore.setState({
-      sessionModelSelections: new Map(),
-      sessionAgentSelections: new Map(),
-      sessionAgentModelSelections: new Map(),
-      lastUsedProvider: null,
-    });
-    useSessionUIStore.setState({ currentSessionId: null });
-    useConfigStore.setState({
-      activeDirectoryKey: DIRECTORY,
-      directoryScoped: {},
-      providers: [],
-      defaultProviders: {},
-      currentProviderId: '',
-      currentModelId: '',
-      currentVariant: undefined,
-      selectedProviderId: '',
-      selectionSource: 'auto',
-      isConnected: true,
-      isInitialized: false,
-    });
+    expect(await connecting).toBe(false);
+    expect(attempts).toEqual([1, 2, 3, 4, 5, 5]);
+    expect(store()).toMatchObject({ isConnected: false, connectionPhase: 'reconnecting', lastDisconnectReason: 'health_check_unhealthy' });
   });
 
-  test('loads providers into the global scope before the first project is added', async () => {
-    projects = [];
-    useConfigStore.setState({
-      activeDirectoryKey: '__global__',
-      isConnected: false,
-      hasEverConnected: false,
-      isInitialized: false,
-    });
-
-    await useConfigStore.getState().initializeApp();
-
-    const state = useConfigStore.getState();
-    expect(getProvidersCalls).toBe(1);
-    expect(state.isInitialized).toBe(true);
-    expect(state.providers.map((entry) => entry.id)).toEqual(['live']);
-    expect(state.currentProviderId).toBe('live');
-    expect(state.currentModelId).toBe('live-model');
-    expect(state.directoryScoped.__global__?.providers.map((entry) => entry.id)).toEqual(['live']);
-  });
-
-  test('hydrates persisted provider snapshots for instant paint, then refreshes to live data', async () => {
-    storage.set(STORAGE_KEY, JSON.stringify({
-      state: {
-        activeDirectoryKey: DIRECTORY,
-        directoryScoped: {
-          [DIRECTORY]: {
-            providers: [provider('stale')],
-            agents: [{ name: 'build', mode: 'primary' }],
-            currentProviderId: 'stale',
-            currentModelId: 'stale-model',
-            currentAgentName: 'build',
-            selectedProviderId: 'stale',
-            defaultProviders: { default: 'stale' },
-          },
-          [OTHER_DIRECTORY]: {
-            providers: [provider('other-stale')],
-            agents: [{ name: 'review', mode: 'primary' }],
-            currentProviderId: 'other-stale',
-            currentModelId: 'other-stale-model',
-            currentAgentName: 'review',
-            selectedProviderId: 'other-stale',
-            defaultProviders: { default: 'other-stale' },
-          },
-        },
-        currentProviderId: 'stale',
-        currentModelId: 'stale-model',
-        selectedProviderId: 'stale',
-        defaultProviders: { default: 'stale' },
-      },
-      version: 0,
-    }));
-
-    await useConfigStore.persist.rehydrate();
-
-    // Stale-while-revalidate: the persisted snapshot is hydrated as-is so the
-    // pickers can paint instantly on cold start, instead of being stripped to empty.
-    // Legacy generic-agent fields in the fixture above are stripped and never restored:
-    // the config-level agent registry is retired (the daemon exposes no agent list
-    // endpoint), so those values are discarded even when older blobs hold non-empty data.
-    const hydrated = useConfigStore.getState();
-    expect(hydrated.providers.map((entry) => entry.id)).toEqual(['stale']);
-    expect(hydrated.defaultProviders).toEqual({ default: 'stale' });
-    expect(hydrated.directoryScoped[DIRECTORY]?.providers.map((entry) => entry.id)).toEqual(['stale']);
-    expect(hydrated.directoryScoped[DIRECTORY]?.defaultProviders).toEqual({ default: 'stale' });
-    expect((hydrated.directoryScoped[DIRECTORY] as unknown as Record<string, unknown>)?.agents).toBe(undefined);
-    expect((hydrated.directoryScoped[DIRECTORY] as unknown as Record<string, unknown>)?.currentAgentName).toBe(undefined);
-    expect(hydrated.directoryScoped[OTHER_DIRECTORY]?.providers.map((entry) => entry.id)).toEqual(['other-stale']);
-
-    liveProviderId = 'fresh';
-    await hydrated.initializeApp();
-
-    const reloaded = useConfigStore.getState();
-    expect(getProvidersCalls).toBe(1);
-    expect(reloaded.providers.map((entry) => entry.id)).toEqual(['fresh']);
-    expect(reloaded.directoryScoped[DIRECTORY]?.providers.map((entry) => entry.id)).toEqual(['fresh']);
-    expect(reloaded.currentProviderId).toBe('fresh');
-    expect(reloaded.currentModelId).toBe('fresh-model');
-  });
-
-  test('provider config events refresh all known directory provider caches immediately', async () => {
-    useConfigStore.setState({
-      activeDirectoryKey: DIRECTORY,
-      providers: [provider('active-stale')],
-      defaultProviders: { default: 'active-stale' },
-      currentProviderId: 'active-stale',
-      currentModelId: 'active-stale-model',
-      selectedProviderId: 'active-stale',
-      directoryScoped: {
-        [DIRECTORY]: {
-          providers: [provider('active-stale')],
-          currentProviderId: 'active-stale',
-          currentModelId: 'active-stale-model',
-          selectedProviderId: 'active-stale',
-          defaultProviders: { default: 'active-stale' },
-        },
-        [OTHER_DIRECTORY]: {
-          providers: [provider('inactive-cached')],
-          currentProviderId: 'inactive-cached',
-          currentModelId: 'inactive-cached-model',
-          selectedProviderId: 'inactive-cached',
-          defaultProviders: { default: 'inactive-cached' },
-        },
-      },
-    });
-
-    liveProviderIdsByDirectory = new Map([
-      [DIRECTORY, 'active-live'],
-      [OTHER_DIRECTORY, 'inactive-live'],
-    ]);
-    expect(configListener).not.toBeNull();
-    await configListener?.({ scopes: ['providers'], timestamp: Date.now() });
-
-    const state = useConfigStore.getState();
-    expect(getProvidersCalls).toBe(2);
-    expect(state.directoryScoped[DIRECTORY]?.providers.map((entry) => entry.id)).toEqual(['live']);
-    expect(state.directoryScoped[OTHER_DIRECTORY]?.providers.map((entry) => entry.id)).toEqual(['live']);
-    expect(state.directoryScoped[OTHER_DIRECTORY]?.defaultProviders).toEqual({ live: 'live-model' });
-  });
-
-  test('provider reload preserves a valid current variant', async () => {
-    useConfigStore.setState({
-      activeDirectoryKey: DIRECTORY,
-      currentProviderId: 'live',
-      currentModelId: 'live-model',
-      currentVariant: 'low',
-      selectedProviderId: 'live',
-      settingsDefaultVariant: 'high',
-      directoryScoped: {},
-    });
-
-    liveProviderId = 'live';
-    liveProviderVariants = { low: {}, high: {} };
-    await useConfigStore.getState().loadProviders({ source: 'test:variant' });
-
-    const state = useConfigStore.getState();
-    expect(state.currentProviderId).toBe('live');
-    expect(state.currentModelId).toBe('live-model');
-    expect(state.currentVariant).toBe('low');
-  });
-
-  test('provider reload preserves the add-provider sentinel selection', async () => {
-    // The user has opened the "Add provider" form, which sets selectedProviderId
-    // to the sentinel. A background provider refresh must not navigate them away
-    // (and discard their unsaved input) just because the sentinel is not a real
-    // provider id. See issue #1765.
-    useConfigStore.setState({
-      activeDirectoryKey: DIRECTORY,
-      currentProviderId: 'live',
-      currentModelId: 'live-model',
-      selectedProviderId: '__add_provider__',
-      directoryScoped: {},
-    });
-
-    liveProviderId = 'live';
-    await useConfigStore.getState().loadProviders({ source: 'test:add-provider' });
-
-    expect(useConfigStore.getState().selectedProviderId).toBe('__add_provider__');
-  });
-
-  test('add-provider sentinel is not persisted as a stable provider selection', async () => {
-    useConfigStore.setState({
-      activeDirectoryKey: DIRECTORY,
-      currentProviderId: 'live',
-      currentModelId: 'live-model',
-      selectedProviderId: '__add_provider__',
-      directoryScoped: {
-        [DIRECTORY]: {
-          providers: [provider('live')],
-          currentProviderId: 'live',
-          currentModelId: 'live-model',
-          selectedProviderId: '__add_provider__',
-          defaultProviders: { default: 'live' },
-        },
-      },
-    });
-
-    const persisted = JSON.parse(storage.get(STORAGE_KEY) ?? '{}');
-    expect(persisted.state.selectedProviderId).toBe('');
-    expect(persisted.state.directoryScoped[DIRECTORY].selectedProviderId).toBe('');
-  });
-
-  test('manual provider/model/thinking prefs survive hydrate, directory switch, and cache reset', async () => {
-    // Regression for the legacy generic-agent removal: stripping `agents` /
-    // `currentAgentName` / `agentModelSelections` / `runtimeDefault*` must never
-    // erase live provider/model/thinking selections, and per-session preference
-    // maps in the selection store must stay untouched by config lifecycle ops.
-    const sessionId = 'ses-regression-prefs';
-    useSelectionStore.getState().saveSessionModelSelection(sessionId, 'live', 'live-model');
-
-    storage.set(STORAGE_KEY, JSON.stringify({
-      state: {
-        activeDirectoryKey: DIRECTORY,
-        directoryScoped: {
-          [DIRECTORY]: {
-            providers: [provider('live', 'live-model', { low: {}, high: {} })],
-            agents: [{ name: 'build', mode: 'primary' }],
-            currentProviderId: 'live',
-            currentModelId: 'live-model',
-            currentVariant: 'low',
-            currentAgentName: 'build',
-            selectedProviderId: 'live',
-            agentModelSelections: { build: { providerId: 'live', modelId: 'live-model' } },
-            defaultProviders: { live: 'live-model' },
-            runtimeDefaultAgent: 'build',
-            runtimeDefaultModel: 'live/live-model',
-            selectionSource: 'manual',
-          },
-          [OTHER_DIRECTORY]: {
-            providers: [provider('other', 'other-model')],
-            currentProviderId: 'other',
-            currentModelId: 'other-model',
-            selectedProviderId: 'other',
-            defaultProviders: { other: 'other-model' },
-            selectionSource: 'manual',
-          },
-        },
-        providers: [provider('live', 'live-model', { low: {}, high: {} })],
-        currentProviderId: 'live',
-        currentModelId: 'live-model',
-        currentVariant: 'low',
-        selectedProviderId: 'live',
-        selectionSource: 'manual',
-        defaultProviders: { live: 'live-model' },
-      },
-      version: 0,
-    }));
-
-    await useConfigStore.persist.rehydrate();
-
-    // Hydrate keeps live selections and drops only legacy agent keys.
-    const hydrated = useConfigStore.getState();
-    expect(hydrated.currentProviderId).toBe('live');
-    expect(hydrated.currentModelId).toBe('live-model');
-    expect(hydrated.currentVariant).toBe('low');
-    expect(hydrated.selectedProviderId).toBe('live');
-    expect(hydrated.selectionSource).toBe('manual');
-    expect(hydrated.directoryScoped[DIRECTORY]?.currentProviderId).toBe('live');
-    expect(hydrated.directoryScoped[DIRECTORY]?.currentModelId).toBe('live-model');
-    expect(hydrated.directoryScoped[DIRECTORY]?.currentVariant).toBe('low');
-    expect((hydrated.directoryScoped[DIRECTORY] as unknown as Record<string, unknown>)?.agents).toBe(undefined);
-    expect((hydrated.directoryScoped[DIRECTORY] as unknown as Record<string, unknown>)?.currentAgentName).toBe(undefined);
-    expect((hydrated.directoryScoped[DIRECTORY] as unknown as Record<string, unknown>)?.agentModelSelections).toBe(undefined);
-    expect(useSelectionStore.getState().getSessionModelSelection(sessionId)).toEqual({ providerId: 'live', modelId: 'live-model' });
-
-    // Directory switch restores the other scope without erasing either scope.
+  test('a quick look that fails does not disconnect', async () => {
+    server.health = 'down';
+    expect(await settle(() => store().probeConnection())).toBe(true);
     useConfigStore.setState({ isConnected: false });
-    await useConfigStore.getState().activateDirectory(OTHER_DIRECTORY);
-    const otherActive = useConfigStore.getState();
-    expect(otherActive.activeDirectoryKey).toBe(OTHER_DIRECTORY);
-    expect(otherActive.currentProviderId).toBe('other');
-    expect(otherActive.currentModelId).toBe('other-model');
-    expect(otherActive.selectedProviderId).toBe('other');
-
-    await useConfigStore.getState().activateDirectory(DIRECTORY);
-    const backActive = useConfigStore.getState();
-    expect(backActive.activeDirectoryKey).toBe(DIRECTORY);
-    expect(backActive.currentProviderId).toBe('live');
-    expect(backActive.currentModelId).toBe('live-model');
-    expect(backActive.currentVariant).toBe('low');
-    expect(backActive.selectedProviderId).toBe('live');
-    expect(useSelectionStore.getState().getSessionModelSelection(sessionId)).toEqual({ providerId: 'live', modelId: 'live-model' });
-
-    // Cache reset clears provider payloads but preserves live selections.
-    useConfigStore.getState().invalidateProviderCache();
-    const afterReset = useConfigStore.getState();
-    expect(afterReset.providers).toEqual([]);
-    expect(afterReset.currentProviderId).toBe('live');
-    expect(afterReset.currentModelId).toBe('live-model');
-    expect(afterReset.currentVariant).toBe('low');
-    expect(afterReset.selectedProviderId).toBe('live');
-    expect(afterReset.directoryScoped[DIRECTORY]?.providers).toEqual([]);
-    expect(afterReset.directoryScoped[DIRECTORY]?.currentProviderId).toBe('live');
-    expect(afterReset.directoryScoped[DIRECTORY]?.currentModelId).toBe('live-model');
-    expect(afterReset.directoryScoped[DIRECTORY]?.currentVariant).toBe('low');
-    expect(useSelectionStore.getState().getSessionModelSelection(sessionId)).toEqual({ providerId: 'live', modelId: 'live-model' });
-
-    // Loader refresh with matching live data preserves the manual triple.
-    useConfigStore.setState({ isConnected: true });
-    liveProviderId = 'live';
-    liveProviderVariants = { low: {}, high: {} };
-    await useConfigStore.getState().loadProviders({ directory: DIRECTORY, source: 'test:regression-prefs' });
-    const afterReload = useConfigStore.getState();
-    expect(afterReload.currentProviderId).toBe('live');
-    expect(afterReload.currentModelId).toBe('live-model');
-    expect(afterReload.currentVariant).toBe('low');
-    expect(useSelectionStore.getState().getSessionModelSelection(sessionId)).toEqual({ providerId: 'live', modelId: 'live-model' });
+    expect(await settle(() => store().probeConnection())).toBe(false);
+    expect(store()).toMatchObject({ connectionPhase: 'connecting', lastDisconnectReason: 'health_probe_unhealthy' });
+    server.health = 'ready';
+    expect(await settle(() => store().probeConnection())).toBe(true);
+    expect(store().isConnected).toBe(true);
   });
-
-  test('strips root-level legacy agent fields from a persisted blob without an active snapshot', async () => {
-    // Regression for the merge-spread path: `{ ...currentState, ...persistedState }`
-    // keeps top-level legacy keys even when the directory snapshot path
-    // early-returns, so root stripping must happen before that return.
-    storage.set(STORAGE_KEY, JSON.stringify({
-      state: {
-        activeDirectoryKey: DIRECTORY,
-        directoryScoped: {},
-        providers: [provider('live', 'live-model', { low: {}, high: {} })],
-        currentProviderId: 'live',
-        currentModelId: 'live-model',
-        currentVariant: 'low',
-        selectedProviderId: 'live',
-        selectionSource: 'manual',
-        defaultProviders: { live: 'live-model' },
-        agents: [{ name: 'build', mode: 'primary' }],
-        currentAgentName: 'build',
-        agentModelSelections: { build: { providerId: 'live', modelId: 'live-model' } },
-        runtimeDefaultAgent: 'build',
-        runtimeDefaultModel: 'live/live-model',
-      },
-      version: 0,
-    }));
-
-    await useConfigStore.persist.rehydrate();
-
-    const hydrated = useConfigStore.getState() as unknown as Record<string, unknown>;
-    expect(hydrated.currentProviderId).toBe('live');
-    expect(hydrated.currentModelId).toBe('live-model');
-    expect(hydrated.currentVariant).toBe('low');
-    expect(hydrated.selectedProviderId).toBe('live');
-    expect(hydrated.selectionSource).toBe('manual');
-    expect(hydrated.defaultProviders).toEqual({ live: 'live-model' });
-    expect(hydrated.agents).toBe(undefined);
-    expect(hydrated.currentAgentName).toBe(undefined);
-    expect(hydrated.agentModelSelections).toBe(undefined);
-    expect(hydrated.runtimeDefaultAgent).toBe(undefined);
-    expect(hydrated.runtimeDefaultModel).toBe(undefined);
-  });
-
-  test('strips directory-scoped legacy fields while preserving selections without mutating inputs', async () => {
-    const { hydrateActiveDirectorySnapshot } = await import('./config/configTypes');
-    const directorySnapshot = {
-      providers: [provider('live', 'live-model', { low: {}, high: {} })],
-      currentProviderId: 'live',
-      currentModelId: 'live-model',
-      currentVariant: 'low',
-      selectedProviderId: 'live',
-      defaultProviders: { live: 'live-model' },
-      selectionSource: 'manual' as const,
-      agents: [{ name: 'build', mode: 'primary' }],
-      currentAgentName: 'build',
-      agentModelSelections: { build: { providerId: 'live', modelId: 'live-model' } },
-      runtimeDefaultAgent: 'build',
-      runtimeDefaultModel: 'live/live-model',
-    };
-    const merged = {
-      activeDirectoryKey: DIRECTORY,
-      directoryScoped: { [DIRECTORY]: directorySnapshot },
-      providers: [] as ReturnType<typeof provider>[],
-      defaultProviders: {} as Record<string, string>,
-      agents: [{ name: 'build', mode: 'primary' }],
-      currentAgentName: 'build',
-      agentModelSelections: { build: { providerId: 'live', modelId: 'live-model' } },
-      runtimeDefaultAgent: 'build',
-      runtimeDefaultModel: 'live/live-model',
-    };
-
-    const result = hydrateActiveDirectorySnapshot(merged as unknown as Parameters<typeof hydrateActiveDirectorySnapshot>[0]);
-    const resultRecord = result as unknown as Record<string, unknown>;
-    const resultScoped = (resultRecord.directoryScoped as Record<string, Record<string, unknown>>)[DIRECTORY];
-
-    // Valid provider/model/thinking selections survive on the cleaned snapshot.
-    expect(resultScoped.currentProviderId).toBe('live');
-    expect(resultScoped.currentModelId).toBe('live-model');
-    expect(resultScoped.currentVariant).toBe('low');
-    expect(resultScoped.selectedProviderId).toBe('live');
-    expect(resultScoped.selectionSource).toBe('manual');
-    expect(resultScoped.defaultProviders).toEqual({ live: 'live-model' });
-    expect((resultScoped.providers as unknown[]).length).toBe(1);
-    expect(resultRecord.agents).toBe(undefined);
-    expect(resultRecord.currentAgentName).toBe(undefined);
-    expect(resultRecord.agentModelSelections).toBe(undefined);
-    expect(resultRecord.runtimeDefaultAgent).toBe(undefined);
-    expect(resultRecord.runtimeDefaultModel).toBe(undefined);
-    expect(resultScoped.agents).toBe(undefined);
-    expect(resultScoped.currentAgentName).toBe(undefined);
-    expect(resultScoped.agentModelSelections).toBe(undefined);
-    expect(resultScoped.runtimeDefaultAgent).toBe(undefined);
-    expect(resultScoped.runtimeDefaultModel).toBe(undefined);
-
-    // Caller-owned inputs are left untouched and never reused by reference.
-    expect((directorySnapshot as unknown as Record<string, unknown>).agents).toEqual([{ name: 'build', mode: 'primary' }]);
-    expect((directorySnapshot as unknown as Record<string, unknown>).currentAgentName).toBe('build');
-    expect((merged as unknown as Record<string, unknown>).agents).toEqual([{ name: 'build', mode: 'primary' }]);
-    expect(resultScoped).not.toBe(directorySnapshot);
-
-    // Early return without an active key still strips root legacy keys.
-    const noKeyInput = {
-      providers: [provider('live', 'live-model', { low: {}, high: {} })],
-      currentProviderId: 'live',
-      currentModelId: 'live-model',
-      currentVariant: 'low',
-      selectedProviderId: 'live',
-      defaultProviders: { live: 'live-model' },
-      agents: [{ name: 'build', mode: 'primary' }],
-      currentAgentName: 'build',
-      agentModelSelections: { build: { providerId: 'live', modelId: 'live-model' } },
-      runtimeDefaultAgent: 'build',
-      runtimeDefaultModel: 'live/live-model',
-    };
-    const noKeyResult = hydrateActiveDirectorySnapshot(noKeyInput as unknown as Parameters<typeof hydrateActiveDirectorySnapshot>[0]) as unknown as Record<string, unknown>;
-    expect(noKeyResult.currentProviderId).toBe('live');
-    expect(noKeyResult.currentModelId).toBe('live-model');
-    expect(noKeyResult.currentVariant).toBe('low');
-    expect(noKeyResult.agents).toBe(undefined);
-    expect(noKeyResult.currentAgentName).toBe(undefined);
-    expect(noKeyResult.agentModelSelections).toBe(undefined);
-    expect(noKeyResult.runtimeDefaultAgent).toBe(undefined);
-    expect(noKeyResult.runtimeDefaultModel).toBe(undefined);
-    expect((noKeyInput as unknown as Record<string, unknown>).agents).toEqual([{ name: 'build', mode: 'primary' }]);
-  });
-
 });
 
-describe('useConfigStore checkConnection', () => {
-  const healthAnswers = (answers: Array<'ready' | 'starting' | 'down'>) => {
-    let index = 0;
-    const calls = { count: 0 };
-    piClientMock.health.mockImplementation(async () => {
-      calls.count += 1;
-      const answer = answers[Math.min(index, answers.length - 1)];
-      index += 1;
-      if (answer === 'ready') return { state: 'ready', protocolVersion: 1, capabilities: [] };
-      return {
-        state: 'unavailable',
-        protocolVersion: 1,
-        capabilities: [],
-        error: { code: answer === 'starting' ? 'DAEMON_STARTING' : 'DAEMON_UNAVAILABLE' },
-      };
-    });
-    return calls;
+describe('loading models', () => {
+  const pick = (currentModelId: string, currentVariant?: string, currentProviderId = 'acme') => ({ currentProviderId, currentModelId, currentVariant });
+
+  test.each<[what: string, before: Partial<typeof blank> | object, after: unknown[]]>([
+    ['keeps the chosen model and thinking level', pick('deep', 'low'), ['acme', 'deep', 'low']],
+    ['drops a level the model does not have', pick('deep', 'xhigh'), ['acme', 'deep', undefined]],
+    ['drops a level when the model has none', pick('fast', 'low'), ['acme', 'fast', undefined]],
+    ['takes the default model when the chosen one is gone', { ...pick('gone'), settingsDefaultModel: 'acme/deep', settingsDefaultVariant: 'high' }, ['acme', 'deep', 'high']],
+    ['takes the first model when the default is gone too', { ...pick('gone'), settingsDefaultModel: 'acme/lost' }, ['acme', 'fast', undefined]],
+  ])('%s', async (_, before, after) => {
+    server.providers = [{ id: 'locked', models: [{ id: 'x' }], authenticated: false }, { id: 'empty', models: [] }, acme];
+    useConfigStore.setState(before);
+    await load();
+    expect([names(), selected()]).toEqual([['acme'], after]);
+    expect(store().getCurrentModel()).toMatchObject({ id: after[1], providerID: 'acme', limit: { context: 1000 } });
+  });
+
+  test('the provider open in Settings stays open, also the form for a new one', async () => {
+    server.providers = [acme, zen];
+    for (const [open, after] of [['zen', 'zen'], ['__add_provider__', '__add_provider__'], ['gone', 'acme']]) {
+      store().setSelectedProvider(open);
+      await load();
+      expect(store().selectedProviderId).toBe(after);
+    }
+    // The form itself is not something to come back to after a restart.
+    store().setSelectedProvider('__add_provider__');
+    await settle();
+    expect([saved().selectedProviderId, saved().directoryScoped[APP].selectedProviderId]).toEqual(['', '']);
+  });
+
+  test('one request per folder at a time, and nothing for a folder that is no project', async () => {
+    const gate = deferred();
+    server.hold = gate.promise;
+    const both = Promise.all([store().loadProviders(), store().loadProviders()]);
+    await store().loadProviders({ directory: '/elsewhere' });
+    await store().activateDirectory('/elsewhere');
+    await settle(() => gate.resolve());
+    await both;
+    expect([count('providers'), store().activeDirectoryKey]).toEqual([1, APP]);
+  });
+
+  test('a request that keeps failing is given up, and the models known before stay', async () => {
+    await load();
+    store().setModel('deep');
+    server.providers = 'down';
+    await over(10_000, () => store().loadProviders());
+    expect([count('providers'), names(), selected()]).toEqual([1 + 3 * 2, ['acme'], ['acme', 'deep', undefined]]);
+    expect(names(store().directoryScoped[APP].providers)).toEqual(['acme']);
+    // Without a chosen model, the default is taken from the ones known before.
+    useConfigStore.setState({ ...pick('', undefined, ''), settingsDefaultModel: 'acme/deep', settingsDefaultVariant: 'low' });
+    await over(10_000, () => store().loadProviders());
+    expect(selected()).toEqual(['acme', 'deep', 'low']);
+  });
+
+  test('a changed provider reloads every folder known', async () => {
+    await load(APP);
+    await load(SITE);
+    server.providers = [zen];
+    asked = [];
+    await settle(() => emitConfigChange('skills'));
+    expect(asked).toEqual([]);
+    await settle(() => emitConfigChange('providers'));
+    expect([count('providers'), names(), selected()]).toEqual([2, ['zen'], ['zen', 'small', undefined]]);
+    expect(store().directoryScoped[SITE]).toMatchObject({ defaultProviders: { zen: 'small' }, currentProviderId: 'zen' });
+  });
+});
+
+describe('choosing', () => {
+  test('a provider, model and thinking level', async () => {
+    server.providers = [acme, zen];
+    await load();
+    store().setProvider('gone');
+    expect(store().selectionSource).toBe('auto');
+    store().setProvider('zen');
+    expect(selected()).toEqual(['zen', 'small', undefined]);
+    store().setProvider('acme');
+    expect(store().getCurrentModelVariants()).toEqual([]);
+    store().setModel('deep');
+    expect(store().getCurrentModelVariants()).toEqual(['off', 'low', 'high']);
+    const cycled = Array.from({ length: 4 }, () => { store().cycleCurrentVariant(); return store().currentVariant; });
+    expect(cycled).toEqual(['off', 'low', 'high', undefined]);
+    store().setCurrentVariant('low');
+    expect(store().selectionSource).toBe('manual');
+    expect(store().directoryScoped[APP]).toMatchObject({ currentProviderId: 'acme', currentModelId: 'deep', currentVariant: 'low', selectionSource: 'manual' });
+  });
+
+  test('each folder keeps its own choice, through a cleared cache and a reload', async () => {
+    server.providers = [acme, zen];
+    await load();
+    store().setModel('deep');
+    store().setCurrentVariant('low');
+    await settle(() => useDirectoryStore.setState({ currentDirectory: SITE }));
+    expect([store().activeDirectoryKey, store().selectionSource, selected()]).toEqual([SITE, 'auto', ['acme', 'fast', undefined]]);
+    store().setProvider('zen');
+
+    asked = [];
+    await settle(() => store().activateDirectory(APP));
+    expect([selected(), store().selectionSource, count('providers')]).toEqual([['acme', 'deep', 'low'], 'manual', 0]);
+    // Half a minute later the models are looked up again, behind the ones shown.
+    await pass(30_000);
+    await settle(() => store().activateDirectory(SITE));
+    expect([selected(), count('providers')]).toEqual([['zen', 'small', undefined], 1]);
+
+    store().invalidateProviderCache(APP);
+    expect([names(), names(store().directoryScoped[APP].providers)]).toEqual([['acme', 'zen'], []]);
+    store().invalidateProviderCache();
+    expect([names(), store().defaultProviders, selected()]).toEqual([[], {}, ['zen', 'small', undefined]]);
+    await settle(() => store().activateDirectory(APP));
+    expect([names(), selected()]).toEqual([['acme', 'zen'], ['acme', 'deep', 'low']]);
+  });
+
+  test('offline, a folder shows what it had', async () => {
+    await load();
+    useConfigStore.setState({ isConnected: false });
+    await store().activateDirectory(SITE);
+    expect([names(), count('providers')]).toEqual([[], 1]);
+    await store().activateDirectory(APP);
+    expect([names(), count('providers')]).toEqual([['acme'], 1]);
+  });
+});
+
+describe('after a restart', () => {
+  const stored = (id: string) => ({ providers: [{ id, models: [{ id: `${id}-1` }] }], defaultProviders: { [id]: `${id}-1` }, currentProviderId: id, currentModelId: `${id}-1`, currentVariant: 'low', selectedProviderId: id, selectionSource: 'manual' });
+  // What older versions kept for agents, and other retired settings.
+  const retired = { agents: [{ name: 'build' }], currentAgentName: 'build', agentModelSelections: {}, runtimeDefaultAgent: 'build', runtimeDefaultModel: 'a/b', defaultFileViewerPreview: true };
+  const restart = async (state: object) => {
+    await settle();
+    localStorage.setItem('config-store', JSON.stringify({ state, version: 0 }));
+    return settle(() => useConfigStore.persist.rehydrate());
   };
 
-  beforeEach(() => {
-    useConfigStore.setState({ isConnected: false, hasEverConnected: false, lastDisconnectReason: null });
+  test('the last models show at once, then the current ones', async () => {
+    const { currentProviderId, currentModelId, currentVariant, selectedProviderId } = stored('old');
+    await restart({ activeDirectoryKey: APP, currentProviderId, currentModelId, currentVariant, selectedProviderId, ...retired, directoryScoped: { [APP]: { ...stored('old'), ...retired }, [SITE]: { ...stored('other'), ...retired } } });
+    expect([names(), store().defaultProviders, selected(), store().selectionSource]).toEqual([['old'], { old: 'old-1' }, ['old', 'old-1', 'low'], 'manual']);
+    expect(names(store().directoryScoped[SITE].providers)).toEqual(['other']);
+    for (const part of [store(), store().directoryScoped[APP], store().directoryScoped[SITE]]) {
+      expect(Object.keys(retired).filter((key) => key in part)).toEqual([]);
+    }
+    await settle(() => store().initializeApp());
+    expect([names(), selected()]).toEqual([['acme'], ['acme', 'fast', undefined]]);
   });
 
-  test('keeps waiting while the daemon is on its first start instead of spending its retries', async () => {
-    // Seven fast DAEMON_STARTING answers would exhaust the five retries.
-    const calls = healthAnswers(['starting', 'starting', 'starting', 'starting', 'starting', 'starting', 'starting', 'ready']);
-    const connected = await useConfigStore.getState().checkConnection();
-    expect(connected).toBe(true);
-    expect(calls.count).toBe(8);
-    expect(useConfigStore.getState().isConnected).toBe(true);
-  }, 15_000);
+  test('a state saved without folders loads too', async () => {
+    await restart({ ...stored('old'), ...retired, activeDirectoryKey: APP, directoryScoped: {} });
+    expect([names(), selected(), 'agents' in store()]).toEqual([['old'], ['old', 'old-1', 'low'], false]);
+  });
+});
 
-  test('still gives up after its retries when the daemon is down', async () => {
-    const calls = healthAnswers(['down']);
-    const connected = await useConfigStore.getState().checkConnection();
-    expect(connected).toBe(false);
-    expect(calls.count).toBe(5);
-    expect(useConfigStore.getState().lastDisconnectReason).toBe('health_check_unhealthy');
-  }, 15_000);
+describe('model details from models.dev', () => {
+  const details = {
+    ACME: { models: { fast: { name: 'Fast', reasoning: true, modalities: { input: ['text'] }, limit: { context: 5 } }, odd: { modalities: { input: 'text' } } } },
+    broken: 3,
+  };
+
+  test('are not part of the start: they wait for a quiet moment', async () => {
+    server.modelsDev = details;
+    await settle(() => store().initializeApp());
+    expect(count('models.dev')).toBe(0);
+    await pass(1_500);
+    expect([count('models.dev'), [...store().modelsMetadata.keys()]]).toEqual([1, ['acme/fast']]);
+    expect(store().getModelMetadata('Acme', 'fast')).toMatchObject({ id: 'fast', name: 'Fast', reasoning: true, limit: { context: 5 } });
+  });
+
+  test('load once when a model is looked at first; until then Pi’s own details show', async () => {
+    server.modelsDev = details;
+    await settle(() => store().initializeApp());
+    expect(store().getModelMetadata('acme', 'fast')).toMatchObject({ id: 'fast', providerId: 'acme', limit: { context: 1000 } });
+    expect(store().getModelMetadata('acme', 'gone')).toBeUndefined();
+    await settle();
+    expect(store().getModelMetadata('acme', 'fast')?.name).toBe('Fast');
+    await pass(10_000);
+    expect(count('models.dev')).toBe(1);
+    store().invalidateModelMetadataCache();
+    expect(store().modelsMetadata.size).toBe(0);
+    await settle(() => store().ensureModelMetadata());
+    expect(count('models.dev')).toBe(2);
+  });
+
+  test.each([['a failure', null], ['an empty answer', {}]])('are asked for again half a minute after %s, not before', async (_, answer) => {
+    server.modelsDev = answer;
+    const look = () => settle(() => { store().ensureModelMetadata(); });
+    await look();
+    await pass(29_999);
+    await look();
+    expect([count('models.dev'), store().modelsMetadata.size]).toEqual([1, 0]);
+    server.modelsDev = details;
+    await pass(1);
+    await look();
+    expect([count('models.dev'), store().modelsMetadata.size]).toEqual([2, 1]);
+  });
+
+  test('use the browser’s own quiet moment where there is one', async () => {
+    let quiet = () => undefined as void;
+    setGlobal('requestIdleCallback', (run: () => void) => { quiet = run; return 1; });
+    server.modelsDev = details;
+    await settle(() => store().initializeApp());
+    await pass(10_000);
+    expect(count('models.dev')).toBe(0);
+    await settle(() => quiet());
+    expect(count('models.dev')).toBe(1);
+    setGlobal('requestIdleCallback', undefined);
+  });
 });

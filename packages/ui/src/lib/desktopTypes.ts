@@ -89,9 +89,6 @@ export type DesktopSettings = {
   openInAppId?: string;
   followUpBehavior?: 'steer' | 'queue';
   queueModeEnabled?: boolean;
-  zenModel?: string;
-  gitProviderId?: string;
-  gitModelId?: string;
   pwaAppName?: string;
   pwaOrientation?: 'system' | 'portrait' | 'landscape';
   mobileKeyboardMode?: MobileKeyboardMode;

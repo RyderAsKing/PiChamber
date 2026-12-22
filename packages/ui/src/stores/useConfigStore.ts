@@ -2,7 +2,6 @@ import { create } from "zustand";
 import { devtools, persist } from "zustand/middleware";
 import type { ModelMetadata } from "@/types";
 import { createDeferredSafeJSONStorage } from "./utils/safeStorage";
-import { updateDesktopSettings } from "@/lib/persistence";
 import { useDirectoryStore } from "@/stores/useDirectoryStore";
 import { useProjectsStore } from "@/stores/useProjectsStore";
 import { resolveProjectForSessionDirectory } from "@/lib/projectResolution";
@@ -20,9 +19,7 @@ import {
 } from "./config/directoryScope";
 import {
     ADD_PROVIDER_SENTINEL,
-    normalizeOptionalString,
     parseModelString,
-    resolveGitGenerationModelSelection,
     resolveProviderModelSelection,
     resolveThinkingVariant,
     sanitizePersistedSelectedProviderId,
@@ -77,8 +74,6 @@ export const useConfigStore = create<ConfigStore>()(
                 settingsDefaultVariant: undefined,
                 settingsDefaultThinking: undefined,
                 settingsDefaultThinkingByModel: {},
-                settingsAutoCreateWorktree: false,
-                settingsZenModel: undefined,
 
                 activateDirectory: async (directory) => {
                     const configDirectory = resolveConfigDirectory(directory);
@@ -531,10 +526,6 @@ export const useConfigStore = create<ConfigStore>()(
                      set({ settingsDefaultModel: model });
                  },
 
-                 setSettingsDefaultVariant: (variant: string | undefined) => {
-                     set({ settingsDefaultVariant: variant });
-                 },
-
                  setSettingsDefaultThinking: (thinking: string | undefined) => {
                      set({ settingsDefaultThinking: thinking });
                  },
@@ -542,22 +533,6 @@ export const useConfigStore = create<ConfigStore>()(
                  setSettingsDefaultThinkingByModel: (map: Record<string, string>) => {
                      set({ settingsDefaultThinkingByModel: map });
                  },
-
-                setSettingsAutoCreateWorktree: (enabled: boolean) => {
-                    set({ settingsAutoCreateWorktree: enabled });
-                },
-
-                setSettingsZenModel: (model: string | undefined) => {
-                    set({ settingsZenModel: model });
-                },
-
-                getResolvedGitGenerationModel: () => {
-                    const state = get();
-                    return resolveGitGenerationModelSelection({
-                        providers: state.providers,
-                        settingsZenModel: state.settingsZenModel,
-                    });
-                },
 
                 probeConnection: async (options?: { timeoutMs?: number }) => {
                     const isHealthy = await probePiHealth(options?.timeoutMs);
@@ -712,32 +687,12 @@ export const useConfigStore = create<ConfigStore>()(
                             // provider/model preferences, not agent state: apply them here
                             // once providers are known so model selection is unchanged.
                             const openChamberDefaults = await fetchPiChamberDefaults();
-                            const providers = get().providers;
-                            const existingZenModel = normalizeOptionalString(get().settingsZenModel);
-                            const defaultZenModel = normalizeOptionalString(openChamberDefaults.zenModel);
-                            const resolvedGitSelection = resolveGitGenerationModelSelection({
-                                providers,
-                                settingsZenModel: existingZenModel,
-                            }) ?? resolveGitGenerationModelSelection({
-                                providers,
-                                settingsZenModel: defaultZenModel,
-                            });
-                            const resolvedZenModel = resolvedGitSelection?.modelId || defaultZenModel || existingZenModel;
                             set({
                                 settingsDefaultModel: openChamberDefaults.defaultModel,
                                 settingsDefaultVariant: openChamberDefaults.defaultVariant,
                                 settingsDefaultThinking: openChamberDefaults.defaultThinking,
                                 settingsDefaultThinkingByModel: openChamberDefaults.defaultThinkingByModel ?? {},
-                                settingsAutoCreateWorktree: openChamberDefaults.autoCreateWorktree ?? false,
-                                settingsZenModel: resolvedZenModel,
                             });
-                            if (resolvedZenModel && resolvedZenModel !== defaultZenModel) {
-                                updateDesktopSettings({
-                                    zenModel: resolvedZenModel,
-                                    gitProviderId: '',
-                                    gitModelId: '',
-                                }).catch(() => {});
-                            }
 
                             set({ isInitialized: true, isConnected: true, hasEverConnected: true, connectionPhase: "connected" });
                             // Model metadata (~424 KB) starts after first paint via
@@ -882,8 +837,6 @@ export const useConfigStore = create<ConfigStore>()(
                     settingsDefaultVariant: state.settingsDefaultVariant,
                     settingsDefaultThinking: state.settingsDefaultThinking,
                     settingsDefaultThinkingByModel: state.settingsDefaultThinkingByModel,
-                    settingsAutoCreateWorktree: state.settingsAutoCreateWorktree,
-                    settingsZenModel: state.settingsZenModel,
                 }),
              },
          ),

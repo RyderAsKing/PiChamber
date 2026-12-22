@@ -2,8 +2,6 @@ import { parseModelIdentifier } from '@/lib/modelIdentifier';
 import { configurableThinkingLevels, parsePiThinkingLevel } from '@/lib/pi/thinking';
 
 export const ADD_PROVIDER_SENTINEL = "__add_provider__";
-const GIT_UTILITY_PROVIDER_ID = "zen";
-const GIT_UTILITY_PREFERRED_MODEL_ID = "big-pickle";
 
 export const parseModelString = (modelString: string): { providerId: string; modelId: string } | null => {
     return parseModelIdentifier(modelString);
@@ -55,20 +53,11 @@ export const resolveThinkingVariant = (model: ProviderModel | undefined, variant
     return parsed && configurableThinkingLevels(model).includes(parsed) ? parsed : undefined;
 };
 
-type GitModelSelection = { providerId: string; modelId: string };
 type ProviderModelSelection = { providerId: string; modelId: string; variant?: string } | null;
 
 export const sanitizePersistedSelectedProviderId = (providerId: string | undefined): string => (
     providerId === ADD_PROVIDER_SENTINEL ? "" : (providerId ?? "")
 );
-
-export const normalizeOptionalString = (value: unknown): string | undefined => {
-    if (typeof value !== "string") {
-        return undefined;
-    }
-    const trimmed = value.trim();
-    return trimmed.length > 0 ? trimmed : undefined;
-};
 
 const hasProviderModel = (
     providers: ProviderWithModelList[],
@@ -132,42 +121,6 @@ export const resolveProviderModelSelection = ({
     const firstModel = firstProvider?.models[0];
     if (firstProvider && firstModel) {
         return { providerId: firstProvider.id, modelId: firstModel.id };
-    }
-
-    return null;
-};
-
-export const resolveGitGenerationModelSelection = ({
-    providers,
-    settingsZenModel,
-}: {
-    providers: ProviderWithModelList[];
-    settingsZenModel?: string;
-}): GitModelSelection | null => {
-    const zenModel = normalizeOptionalString(settingsZenModel);
-
-    if (!Array.isArray(providers) || providers.length === 0) {
-        if (zenModel) {
-            return { providerId: GIT_UTILITY_PROVIDER_ID, modelId: zenModel };
-        }
-        return null;
-    }
-
-    if (zenModel && hasProviderModel(providers, GIT_UTILITY_PROVIDER_ID, zenModel)) {
-        return { providerId: GIT_UTILITY_PROVIDER_ID, modelId: zenModel };
-    }
-
-    if (hasProviderModel(providers, GIT_UTILITY_PROVIDER_ID, GIT_UTILITY_PREFERRED_MODEL_ID)) {
-        return { providerId: GIT_UTILITY_PROVIDER_ID, modelId: GIT_UTILITY_PREFERRED_MODEL_ID };
-    }
-
-    const zenProvider = providers.find((provider) => provider.id === GIT_UTILITY_PROVIDER_ID);
-    if (zenProvider?.models.length) {
-        const randomIndex = Math.floor(Math.random() * zenProvider.models.length);
-        const randomModelId = normalizeOptionalString(zenProvider.models[randomIndex]?.id);
-        if (randomModelId) {
-            return { providerId: GIT_UTILITY_PROVIDER_ID, modelId: randomModelId };
-        }
     }
 
     return null;

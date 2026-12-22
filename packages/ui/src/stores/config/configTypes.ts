@@ -39,8 +39,6 @@ export interface ConfigStore {
   settingsDefaultVariant: string | undefined;
   settingsDefaultThinking: string | undefined;
   settingsDefaultThinkingByModel: Record<string, string>;
-  settingsAutoCreateWorktree: boolean;
-  settingsZenModel: string | undefined;
 
   activateDirectory: (directory: string | null | undefined) => Promise<void>;
 
@@ -59,15 +57,8 @@ export interface ConfigStore {
   getCurrentModelVariants: () => string[];
   setSelectedProvider: (providerId: string) => void;
   setSettingsDefaultModel: (model: string | undefined) => void;
-  setSettingsDefaultVariant: (variant: string | undefined) => void;
   setSettingsDefaultThinking: (thinking: string | undefined) => void;
   setSettingsDefaultThinkingByModel: (map: Record<string, string>) => void;
-  setSettingsAutoCreateWorktree: (enabled: boolean) => void;
-  setSettingsZenModel: (model: string | undefined) => void;
-  getResolvedGitGenerationModel: () => {
-    providerId: string;
-    modelId: string;
-  } | null;
   probeConnection: (options?: { timeoutMs?: number }) => Promise<boolean>;
   checkConnection: () => Promise<boolean>;
   initializeApp: () => Promise<void>;
