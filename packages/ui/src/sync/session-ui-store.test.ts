@@ -396,6 +396,17 @@ describe('forking and undoing', () => {
   });
 });
 
+test('a session opened by its link while the app starts does not open the folder the page guessed', async () => {
+  pi.add('linked', { directory: '/srv/lib' });
+  getPiSessionStore().dispose();
+  useProjectsStore.setState({ projects: [APP], activeProjectId: 'app' });
+  ui().setCurrentSession('linked');
+  await getPiSessionStore().start({ sessionId: 'linked' });
+  expect(getPiSessionStore().getState()).toMatchObject({ directory: '/srv/lib', selectedSessionId: 'linked' });
+  expect(pi.requests.filter((request) => /^(getSession|selectProject)/.test(request)))
+    .toEqual(['getSession:linked', 'selectProject:/srv/lib']);
+});
+
 test('the folder of a session comes from the list when it is not the open one', async () => {
   pi.add('elsewhere', { directory: '/srv/lib' });
   await getPiSessionStore().refreshDirectoryCatalog('/srv/lib');

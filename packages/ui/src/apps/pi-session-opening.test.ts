@@ -36,11 +36,21 @@ describe('opening a session as the app starts', () => {
     });
   }
 
-  test('from the wrong folder moves to the one it is in', async () => {
+  test('from the wrong folder moves to the one it is in, with the same read', async () => {
     pi.add('other');
     pi.add('s1', { directory: '/moved', messages: [user('u1')] });
     const store = pi.newStore();
     await store.open('/repo', 's1');
+    expect(store.getState()).toMatchObject({ directory: '/moved', selectedSessionId: 's1' });
+    expect(shown(store, 's1')).toEqual(['u1']);
+    expect(reads('s1')).toBe(1);
+  });
+
+  test('with no folder open yet opens the one it is in', async () => {
+    pi.add('s1', { directory: '/moved', messages: [user('u1')] });
+    const store = pi.newStore();
+    await store.connectWithoutProject();
+    await store.select('s1');
     expect(store.getState()).toMatchObject({ directory: '/moved', selectedSessionId: 's1' });
     expect(shown(store, 's1')).toEqual(['u1']);
   });
@@ -114,6 +124,7 @@ describe('opening a session in the middle of a reply', () => {
       const store = pi.newStore();
       await store.start({ sessionId: 'live' });
       expect(pi.requests).not.toContain('listSessions:/alpha');
+      expect(reads('live')).toBe(1);
       return store;
     }],
     ['from a link while another folder is active', () => pi.attach('/alpha', 'live')],

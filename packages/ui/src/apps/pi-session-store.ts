@@ -2033,7 +2033,7 @@ export class PiSessionStore {
             runtimeKey: getRuntimeKey(),
           });
           if (detail?.session?.directory) {
-            await this.open(detail.session.directory, options.sessionId);
+            await this.open(detail.session.directory, options.sessionId, detail);
             return;
           }
         } catch {
@@ -2487,7 +2487,14 @@ export class PiSessionStore {
     }
   }
 
-  async open(directory: string, preferredSessionId?: PiSessionId | null): Promise<void> {
+  /** `preferredDetail` is the read that told the caller which folder the
+   *  preferred session is in; it is used in place of the prefetch, and
+   *  validated against the stream epoch like one. */
+  async open(
+    directory: string,
+    preferredSessionId?: PiSessionId | null,
+    preferredDetail?: Awaited<ReturnType<typeof piClient.getSession>>,
+  ): Promise<void> {
     // First-attach / runtime-switch bootstrap path. If the cluster already
     // covers the connected runtime (stream up OR `connection: 'ready'`
     // between health probe and stream assignment), a directory change is a
@@ -2576,7 +2583,15 @@ export class PiSessionStore {
     // or the list when the preferred session id is already known: start
     // it now so it flies while the serial bootstrap below resolves. The
     // existence lookup and hydrate consume this same in-flight response.
-    if (this.pendingPreferredSessionId) {
+    if (preferredDetail && preferredDetail.session.id === this.pendingPreferredSessionId) {
+      this.transcriptPrefetch = {
+        sessionId: preferredDetail.session.id,
+        directory,
+        runtimeKey,
+        generation: expected,
+        promise: Promise.resolve(preferredDetail),
+      };
+    } else if (this.pendingPreferredSessionId) {
       this.startTranscriptPrefetch(this.pendingPreferredSessionId, directory, runtimeKey, expected);
     }
     try {
@@ -2632,7 +2647,7 @@ export class PiSessionStore {
           if (detail?.session?.directory && detail.session.directory !== directory) {
             if (expected !== this.runtimeGeneration) return;
             if (!this.newerSelection(selectionAtStart, selected.directory)) {
-              await this.open(detail.session.directory, desiredSessionId);
+              await this.open(detail.session.directory, desiredSessionId, detail);
               return;
             }
           } else if (detail?.session?.id) {
@@ -2741,10 +2756,16 @@ export class PiSessionStore {
       return;
     }
     if (!this.state.directory) {
-      // No focused project yet — let `start` figure out which one owns
-      // this session rather than triggering a bootstrap from here.
-      await this.focusProject(null, sessionId);
-      return;
+      // No focused folder: ask which one the session is in. When that
+      // fails, hydrate below reads it again and records the load error.
+      const [generation, revision] = [this.runtimeGeneration, this.selectionRevision];
+      const directory = await piClient.getSession(sessionId, { runtimeKey: getRuntimeKey() })
+        .then((detail) => detail.session.directory, () => null);
+      if (generation !== this.runtimeGeneration || revision !== this.selectionRevision || this.isDeleted(sessionId)) return;
+      if (directory) {
+        await this.focusProject(directory, sessionId);
+        return;
+      }
     }
     if (sessionId === this.state.selectedSessionId) {
       this.touchLastAccess(sessionId);
