@@ -13,21 +13,13 @@ class SessionLeaseError extends Error {
   }
 }
 
-const isPidAlive = (processLike, pid) => {
+/** Whether a pid answers a signal; one owned by another user (EPERM) counts only for `foreign`. */
+const pidAnswers = (processLike, pid, { foreign }) => {
   try {
     processLike.kill(pid, 0);
     return true;
   } catch (error) {
-    return error?.code === 'EPERM';
-  }
-};
-
-const isSignallablePid = (processLike, pid) => {
-  try {
-    processLike.kill(pid, 0);
-    return true;
-  } catch {
-    return false;
+    return foreign && error?.code === 'EPERM';
   }
 };
 
@@ -36,19 +28,19 @@ const isSignallablePid = (processLike, pid) => {
 // left by an earlier process that had the same pid.
 const leasingDaemonIds = processWideSet('sessionLease.daemonIds');
 
-// The daemon a lease names is still running: its pid answers (`pidAnswers`)
-// and still belongs to that daemon, not to a later process given the same
+// The daemon a lease names is still running: its pid answers and
+// still belongs to that daemon, not to a later process given the same
 // pid. A container restart does that routinely, often to the new daemon
 // itself, and a lease left by the old daemon must not lock it out.
-const isLeaseHolderRunning = async (lease, { processLike, readStart, pidAnswers }) => {
+const isLeaseHolderRunning = async (lease, { processLike, readStart, foreign }) => {
   if (lease.daemonPid === processLike.pid) return leasingDaemonIds.has(lease.daemonId);
-  return pidAnswers(processLike, lease.daemonPid)
+  return pidAnswers(processLike, lease.daemonPid, { foreign })
     && await isRecordedProcess({ pid: lease.daemonPid, startId: lease.daemonStartTime, recordedAt: lease.acquiredAt }, { readStart });
 };
 
-const canonicalizeLeaseDir = (value, platform = process.platform) => {
+const canonicalizeLeaseDir = (value) => {
   const resolved = resolve(String(value ?? ''));
-  if (platform === 'win32') {
+  if (process.platform === 'win32') {
     return resolved.replace(/\\/g, '/').replace(/^([a-z]):/i, (match) => match.toLowerCase());
   }
   return resolved;
@@ -62,14 +54,14 @@ const leaseHash = ({ agentDir, cwd, sessionId }) => createHash('sha256')
 const LEASE_SCOPE = /^[A-Za-z0-9_-]{1,64}$/;
 
 /** The folder holding every sandbox's own lease folder, one per scope. */
-const scopedLeaseRoot = (agentDir, platform = process.platform) => (
-  join(canonicalizeLeaseDir(agentDir, platform), '.pichamber', 'locks', 'sandbox-sessions')
+const scopedLeaseRoot = (agentDir) => (
+  join(canonicalizeLeaseDir(agentDir), '.pichamber', 'locks', 'sandbox-sessions')
 );
 
 /** The lease folder of one scope: all a sandbox daemon is granted. */
-export const scopedLeaseDir = (agentDir, scope, platform = process.platform) => {
+export const scopedLeaseDir = (agentDir, scope) => {
   if (typeof scope !== 'string' || !LEASE_SCOPE.test(scope)) throw new SessionLeaseError('INVALID_LEASE_SCOPE');
-  return join(scopedLeaseRoot(agentDir, platform), scope);
+  return join(scopedLeaseRoot(agentDir), scope);
 };
 
 /**
@@ -78,22 +70,32 @@ export const scopedLeaseDir = (agentDir, scope, platform = process.platform) => 
  * every other daemon uses the shared one. The file name is the same in
  * both, so a daemon outside a sandbox can look a session up in each scope.
  */
-export const resolveSessionLeaseFile = ({ agentDir, cwd, sessionId, scope, platform = process.platform } = {}) => {
+export const resolveSessionLeaseFile = ({ agentDir, cwd, sessionId, scope }) => {
   if (typeof sessionId !== 'string' || sessionId.length === 0) {
     throw new SessionLeaseError('INVALID_SESSION_ID');
   }
-  const canonicalAgentDir = canonicalizeLeaseDir(agentDir, platform);
-  const canonicalCwd = canonicalizeLeaseDir(cwd, platform);
+  const canonicalAgentDir = canonicalizeLeaseDir(agentDir);
+  const canonicalCwd = canonicalizeLeaseDir(cwd);
   const name = `${leaseHash({ agentDir: canonicalAgentDir, cwd: canonicalCwd, sessionId })}.json`;
   const directory = scope === undefined
     ? join(canonicalAgentDir, '.pichamber', 'locks', 'sessions')
-    : scopedLeaseDir(canonicalAgentDir, scope, platform);
+    : scopedLeaseDir(canonicalAgentDir, scope);
   return {
     file: join(directory, name),
     name,
     canonicalAgentDir,
     canonicalCwd,
   };
+};
+
+/** The lease stored at `file`, or null when there is none. */
+const readLease = async (file) => {
+  try {
+    return JSON.parse(await readSmallRegularFile(file));
+  } catch (error) {
+    if (error?.code === 'ENOENT') return null;
+    throw new SessionLeaseError('LEASE_UNREADABLE');
+  }
 };
 
 const isValidLease = (value) => (
@@ -120,8 +122,8 @@ const isOwnLease = (lease, owner) => (
 // folders. Those folders are written by sandboxed code: a file there is read
 // as a small regular file or not at all, and only a lease for this very
 // session counts.
-const scopedLeaseHolder = async ({ canonicalAgentDir, name, sessionId, owner, platform, processLike, readStart }) => {
-  const root = scopedLeaseRoot(canonicalAgentDir, platform);
+const scopedLeaseHolder = async ({ canonicalAgentDir, name, sessionId, owner, processLike, readStart }) => {
+  const root = scopedLeaseRoot(canonicalAgentDir);
   let scopes;
   try {
     scopes = await readdir(root, { withFileTypes: true });
@@ -140,7 +142,7 @@ const scopedLeaseHolder = async ({ canonicalAgentDir, name, sessionId, owner, pl
     // A sandbox daemon runs as this user, so its pid can be signalled. A
     // pid that answers EPERM (pid 1, another user's process) was written by
     // sandboxed code to hold the session forever; it is not a holder.
-    if (await isLeaseHolderRunning(lease, { processLike, readStart, pidAnswers: isSignallablePid })) return lease;
+    if (await isLeaseHolderRunning(lease, { processLike, readStart, foreign: false })) return lease;
   }
   return null;
 };
@@ -158,31 +160,25 @@ export const acquireSessionLease = async ({
   cwd,
   sessionId,
   owner,
-  platform = process.platform,
   processLike = process,
   readStart = readProcessStart,
   timeoutMs = 5_000,
   scope,
-} = {}) => {
+}) => {
   if (!owner || typeof owner !== 'object') throw new SessionLeaseError('INVALID_OWNER');
-  const { file, name, canonicalAgentDir, canonicalCwd } = resolveSessionLeaseFile({ agentDir, cwd, sessionId, scope, platform });
+  const { file, name, canonicalAgentDir, canonicalCwd } = resolveSessionLeaseFile({ agentDir, cwd, sessionId, scope });
   await mkdir(dirname(file), { recursive: true, mode: 0o700 });
   return withCrossProcessLock(`${file}.lock`, async () => {
-    let current = null;
-    try {
-      current = JSON.parse(await readSmallRegularFile(file));
-    } catch (error) {
-      if (error?.code !== 'ENOENT') throw new SessionLeaseError('LEASE_UNREADABLE');
-    }
+    const current = await readLease(file);
     if (isValidLease(current) && !isOwnLease(current, owner)) {
-      if (await isLeaseHolderRunning(current, { processLike, readStart, pidAnswers: isPidAlive })) {
+      if (await isLeaseHolderRunning(current, { processLike, readStart, foreign: true })) {
         return { acquired: false, owner: current };
       }
     }
     // A sandbox daemon may be running the session. It cannot see this
     // daemon's leases, so the check is made from this side only.
     if (scope === undefined) {
-      const holder = await scopedLeaseHolder({ canonicalAgentDir, name, sessionId, owner, platform, processLike, readStart });
+      const holder = await scopedLeaseHolder({ canonicalAgentDir, name, sessionId, owner, processLike, readStart });
       if (holder) return { acquired: false, owner: holder };
     }
     const daemonStartTime = (await readStart(owner.daemonPid))?.id;
@@ -219,22 +215,15 @@ export const releaseSessionLease = async ({
   cwd,
   sessionId,
   owner,
-  platform = process.platform,
   processLike = process,
   readStart = readProcessStart,
   timeoutMs = 5_000,
   scope,
-} = {}) => {
-  const { file } = resolveSessionLeaseFile({ agentDir, cwd, sessionId, scope, platform });
+}) => {
+  const { file } = resolveSessionLeaseFile({ agentDir, cwd, sessionId, scope });
   return withCrossProcessLock(`${file}.lock`, async () => {
-    let current = null;
-    try {
-      current = JSON.parse(await readSmallRegularFile(file));
-    } catch (error) {
-      if (error?.code === 'ENOENT') return { released: false };
-      throw new SessionLeaseError('LEASE_UNREADABLE');
-    }
-    if (!isOwnLease(current, owner)) return { released: false };
+    const current = await readLease(file);
+    if (!current || !isOwnLease(current, owner)) return { released: false };
     await rm(file, { force: true });
     return { released: true };
   }, { timeoutMs, processLike, readStart });
