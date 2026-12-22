@@ -14,7 +14,7 @@ import { SessionActivityDuration } from '@/components/session/SessionActivityDur
 import { cn } from '@/lib/utils';
 
 export default function SwitcherContent({ onSelect }: { onSelect: () => void }): React.ReactElement {
-  const items = useSwitcherItems(true);
+  const items = useSwitcherItems();
   const openNewSessionDraft = useSessionUIStore((state) => state.openNewSessionDraft);
 
   const handleNewSession = React.useCallback(() => {

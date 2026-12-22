@@ -56,7 +56,7 @@ const SwitcherRow: React.FC<{ item: SwitcherItem; onSelect: () => void }> = ({ i
 
 /** The newest sessions, listed under the phone header when its title is tapped. */
 export const MobileSessionSwitcher: React.FC<{ onSelect: () => void }> = ({ onSelect }) => {
-  const items = useSwitcherItems(true, RECENT_SESSIONS_LIMIT);
+  const items = useSwitcherItems(RECENT_SESSIONS_LIMIT);
   if (items.length === 0) {
     return <p className="px-3 py-6 text-center typography-small text-muted-foreground">No recent sessions</p>;
   }

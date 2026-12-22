@@ -135,6 +135,10 @@ const matchesSimple = (element: PageElement, selector: string) =>
     return value === undefined ? element.hasAttribute(name) : element.getAttribute(name) === value;
   });
 
+class PageText extends PageNode {
+  constructor(text: string) { super(3, '#text'); this.nodeValue = text; }
+}
+
 export class PageElement extends PageNode {
   namespaceURI = 'http://www.w3.org/1999/xhtml';
   attributes = new Map<string, string>();
@@ -335,7 +339,7 @@ class PageDocument extends PageNode {
     element.namespaceURI = namespace;
     return element;
   }
-  createTextNode(text: string) { return Object.assign(new PageNode(3, '#text'), { nodeValue: text }); }
+  createTextNode(text: string) { return new PageText(text); }
   createComment(text: string) { return Object.assign(new PageNode(8, '#comment'), { nodeValue: text }); }
   createDocumentFragment() { return new PageNode(11, '#document-fragment'); }
   getElementById(id: string) { return this.descendants().find((element) => element.id === id) ?? null; }
@@ -384,6 +388,7 @@ for (const [name, value] of Object.entries({
   localStorage: new PageStorage(),
   sessionStorage: new PageStorage(),
   Node: PageNode,
+  Text: PageText,
   Document: PageDocument,
   Element: PageElement,
   HTMLElement: PageElement,

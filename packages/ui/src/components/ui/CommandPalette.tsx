@@ -1,88 +1,143 @@
 import React from 'react';
-import {
-  Command,
-  CommandEmpty,
-  CommandGroup,
-  CommandInput,
-  CommandItem,
-  CommandList,
-  CommandShortcut,
-} from '@/components/ui/command';
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogHeader,
-  DialogTitle,
-} from '@/components/ui/dialog';
+
+import { Icon } from '@/components/icon/Icon';
+import type { IconName } from '@/components/icon/icons';
+import { FileTypeIcon } from '@/components/icons/FileTypeIcon';
+import { useOpenContextEditorFile } from '@/components/layout/context-panel/useOpenContextEditorFile';
+import { openDraftMiniChat } from '@/components/session/openMiniChat';
+import { useSessionPlaces } from '@/components/session/sidebar/hooks/useSessionPlaces';
+import { useOrderedSessions } from '@/components/session/sidebar/hooks/useSwitcherItems';
+import { Command, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList, CommandShortcut } from '@/components/ui/command';
+import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog';
+import { KeyHints } from '@/components/ui/KeyHints';
+import { MiddleTruncate } from '@/components/ui/MiddleTruncate';
+import { ProjectIcon } from '@/components/ui/ProjectIcon';
+import { buildRuntimeContext, isPageAvailable } from '@/components/views/settings/settingsViewHelpers';
+import { useDialogPresence } from '@/hooks/useDialogPresence';
+import { useEffectiveDirectory } from '@/hooks/useEffectiveDirectory';
+import { useFileSearch } from '@/hooks/useFileSearch';
+import { useRuntimeAPIs } from '@/hooks/useRuntimeAPIs';
+import { resolveGlobalSessionDirectory } from '@/lib/chat/sessionDirectory';
+import { getSessionDisplayTitle } from '@/lib/chat/sessionTitle';
+import { canUseElectronDesktopIPC, isDesktopShell } from '@/lib/desktop';
+import { useDeviceInfo } from '@/lib/device';
+import { getProjectDisplayLabel } from '@/lib/projectDisplayLabel';
+import { scoreByFuzzyQuery } from '@/lib/search/fuzzySearch';
+import { sessionEvents } from '@/lib/sessionEvents';
+import { getSettingsNavIcon, SETTINGS_PAGE_METADATA } from '@/lib/settings/metadata';
+import { formatShortcutForDisplay, getEffectiveShortcutCombo } from '@/lib/shortcuts';
+import { cn } from '@/lib/utils';
+import { useGitStore } from '@/stores/useGitStore';
+import { useProjectsStore } from '@/stores/useProjectsStore';
 import { useUIStore } from '@/stores/useUIStore';
 import { useSessionUIStore } from '@/sync/session-ui-store';
-import { useCatalogUiSessions } from '@/sync/sync-context';
-import { resolveGlobalSessionDirectory } from '@/lib/chat/sessionDirectory';
-import { findHomeProject, isGlobalSessionDirectory } from '@/sync/global-session-directory';
-import { useSessionPinnedStore } from '@/stores/useSessionPinnedStore';
-import {
-  EMPTY_SESSION_ORDER_RANKS,
-  orderSessionsByLifecycleScopes,
-  useSessionOrderingStore,
-} from '@/sync/session-ordering';
-import { useDirectoryStore } from '@/stores/useDirectoryStore';
-import { useGitAllBranches, useGitStore } from '@/stores/useGitStore';
-import { useFileSearchStore } from '@/stores/useFileSearchStore';
-import { useDialogPresence } from '@/hooks/useDialogPresence';
-import { useDeviceInfo } from '@/lib/device';
-import { useDebouncedValue } from '@/hooks/useDebouncedValue';
-import { useEffectiveDirectory } from '@/hooks/useEffectiveDirectory';
-import { useRuntimeAPIs } from '@/hooks/useRuntimeAPIs';
-import { getContextFileOpenFailureMessage, validateContextFileOpen } from '@/lib/contextFileOpenGuard';
-import { toast } from '@/components/ui';
-import { getSessionDisplayTitle } from '@/lib/chat/sessionTitle';
-import { FileTypeIcon } from '@/components/icons/FileTypeIcon';
-import type { Session } from '@/lib/chat/types';
-import { formatShortcutForDisplay, getEffectiveShortcutCombo } from '@/lib/shortcuts';
-import { openDraftMiniChat } from '@/components/session/openMiniChat';
-import { canUseElectronDesktopIPC, isDesktopShell, isWebRuntime } from '@/lib/desktop';
-import { SETTINGS_PAGE_METADATA, type SettingsRuntimeContext } from '@/lib/settings/metadata';
 
-const EMPTY_PINNED_SESSION_IDS = new Set<string>();
-const PALETTE_KEY_HINTS: KeyHint[] = [
-  { keys: ['↑', '↓'], label: 'Navigate' },
-  { keys: ['↵'], label: 'Open' },
-  { keys: ['Esc'], label: 'Close' },
-];
-import { getSettingsNavIcon } from '@/lib/settings/metadata';
-import { Icon } from "@/components/icon/Icon";
-import { ProjectIcon } from "@/components/ui/ProjectIcon";
-import { scoreByFuzzyQuery } from '@/lib/search/fuzzySearch';
-import { cn, truncatePathMiddle } from '@/lib/utils';
-import { KeyHints, type KeyHint } from '@/components/ui/KeyHints';
-import { MiddleTruncate } from '@/components/ui/MiddleTruncate';
-import { sessionEvents } from '@/lib/sessionEvents';
-import { useProjectsStore } from '@/stores/useProjectsStore';
-import { getProjectDisplayLabel } from '@/lib/projectDisplayLabel';
-import { buildCommandPaletteFileSearchKey, scoreCommandPaletteFiles } from './commandPaletteFilesState';
-
-type CommandEntry = {
+interface PaletteRow {
   id: string;
   title: string;
   icon: React.ReactNode;
+  /** What the typed text is looked for in, when that is more than the title. */
+  searchText?: string;
   shortcutId?: string;
-  searchText: string;
-  onSelect: () => void;
+  /** Quiet text at the end of the row. */
+  detail?: string | null;
+  branch?: string | null;
+  run: () => void;
+}
+
+interface PaletteGroup {
+  heading: string;
+  rows: PaletteRow[];
+  /** How well its best row matches; the smallest comes first. */
+  score: number;
+}
+
+/** The rows that match the typed text. Commands and settings match by word, names also by a near miss. */
+const search = (heading: string, rows: PaletteRow[], query: string, options: { threshold?: number; noFuzzy?: boolean }): PaletteGroup => {
+  const matches = scoreByFuzzyQuery(rows, query, (row) => row.searchText ?? row.title, { limit: 7, ...options });
+  return { heading, rows: matches.map((match) => match.item), score: matches[0]?.score ?? Infinity };
 };
 
-type FileHit = { path: string; name: string; relativePath: string };
+/** The server already searched the files, so every hit stays; the best names lead. */
+const rankFiles = (rows: PaletteRow[], query: string): PaletteGroup => {
+  const matches = scoreByFuzzyQuery(rows, query, (row) => row.searchText ?? row.title, { threshold: 0.4 });
+  return { heading: 'Files', rows: [...new Set([...matches.map((match) => match.item), ...rows])], score: matches[0]?.score ?? 1 };
+};
 
-const normalizePath = (value: string): string => {
-  if (!value) return '';
-  const raw = value.replace(/\\/g, '/');
-  const hadUncPrefix = raw.startsWith('//');
-  let normalized = raw.replace(/\/+/g, '/');
-  if (hadUncPrefix && !normalized.startsWith('//')) normalized = `/${normalized}`;
-  const isUnixRoot = normalized === '/';
-  const isWindowsDriveRoot = /^[A-Za-z]:\/$/.test(normalized);
-  if (!isUnixRoot && !isWindowsDriveRoot) normalized = normalized.replace(/\/+$/, '');
-  return normalized;
+const useCommandRows = (directory: string): PaletteRow[] => React.useMemo(() => {
+  const ui = useUIStore.getState();
+  const command = (id: string, title: string, icon: IconName, run: () => void, shortcutId?: string): PaletteRow => ({ id, title, icon: <Icon name={icon} />, run, shortcutId });
+  return [
+    command('new-session', 'New session', 'chat-new', () => useSessionUIStore.getState().openNewSessionDraft(), 'new_chat'),
+    ...(canUseElectronDesktopIPC() ? [command('new-mini-chat', 'New Mini Chat window', 'window', openDraftMiniChat, 'new_mini_chat')] : []),
+    command('add-project', 'Add folder', 'folder-add', () => sessionEvents.requestDirectoryDialog()),
+    command('toggle-sidebar', 'Toggle sidebar', 'layout-left', ui.toggleSidebar, 'toggle_sidebar'),
+    ...(directory ? [
+      command('toggle-terminal', 'Toggle terminal', 'terminal-box', () => ui.openContextSurface(directory, 'terminal'), 'toggle_terminal'),
+      command('context-usage', 'Show context usage', 'pie-chart', () => ui.openContextOverview(directory)),
+    ] : []),
+    command('open-settings', 'Open settings…', 'settings-3', () => ui.setSettingsDialogOpen(true), 'open_settings'),
+  ];
+}, [directory]);
+
+const useSettingsRows = (isMobile: boolean): PaletteRow[] => React.useMemo(() => {
+  const context = buildRuntimeContext(isDesktopShell(), isMobile);
+  return SETTINGS_PAGE_METADATA.filter((page) => page.slug !== 'home' && isPageAvailable(page, context)).map((page) => ({
+    id: `settings:${page.slug}`,
+    title: page.title,
+    icon: <Icon name={getSettingsNavIcon(page.slug) ?? 'settings-3'} />,
+    searchText: `${page.title} ${page.group} ${(page.keywords ?? []).join(' ')}`,
+    run: () => {
+      const { setSettingsPage, setSettingsDialogOpen } = useUIStore.getState();
+      setSettingsPage(page.slug);
+      setSettingsDialogOpen(true);
+    },
+  }));
+}, [isMobile]);
+
+const useSessionRows = (): PaletteRow[] => {
+  const sessions = useOrderedSessions();
+  const placeOf = useSessionPlaces();
+  return React.useMemo(() => sessions.map((session) => {
+    const { projectLabel, branchLabel } = placeOf(session);
+    return {
+      id: `session:${session.id}`,
+      title: getSessionDisplayTitle(session),
+      icon: <Icon name="chat-ai-3" />,
+      detail: projectLabel,
+      branch: branchLabel,
+      run: () => useSessionUIStore.getState().setCurrentSession(session.id, resolveGlobalSessionDirectory(session)),
+    };
+  }), [placeOf, sessions]);
+};
+
+const useFolderRows = (): PaletteRow[] => {
+  const projects = useProjectsStore((state) => state.projects);
+  return React.useMemo(() => projects.map((project) => {
+    const title = getProjectDisplayLabel(project);
+    return {
+      id: `project:${project.id}`,
+      title,
+      icon: <ProjectIcon directory={project.path} label={title} />,
+      searchText: `${title} ${project.path}`,
+      detail: project.path,
+      run: () => useSessionUIStore.getState().openNewSessionDraft({ selectedProjectId: project.id, directoryOverride: project.path }),
+    };
+  }), [projects]);
+};
+
+/** Branch names show once a folder's git state is known, so it is read for the sessions on screen. */
+const useBranchesOf = (rows: readonly PaletteRow[]) => {
+  const { git } = useRuntimeAPIs();
+  const shown = rows.map((row) => row.id.replace('session:', '')).join('\0');
+  React.useEffect(() => {
+    if (!git || !shown) return;
+    const { getDirectoryForSession } = useSessionUIStore.getState();
+    const directories = new Set(shown.split('\0').map((id) => getDirectoryForSession(id)));
+    for (const directory of directories) {
+      if (directory) void useGitStore.getState().ensureStatus(directory, git);
+    }
+  }, [git, shown]);
 };
 
 /**
@@ -91,395 +146,58 @@ const normalizePath = (value: string): string => {
  * nothing on screen.
  */
 export const CommandPalette: React.FC = () => {
-  const { isPresent, onOpenChangeComplete } = useDialogPresence(useUIStore((s) => s.isCommandPaletteOpen));
+  const { isPresent, onOpenChangeComplete } = useDialogPresence(useUIStore((state) => state.isCommandPaletteOpen));
   return isPresent ? <CommandPaletteDialog onOpenChangeComplete={onOpenChangeComplete} /> : null;
 };
 
 const CommandPaletteDialog: React.FC<{ onOpenChangeComplete: (open: boolean) => void }> = ({ onOpenChangeComplete }) => {
-  const isCommandPaletteOpen = useUIStore((s) => s.isCommandPaletteOpen);
-  const setCommandPaletteOpen = useUIStore((s) => s.setCommandPaletteOpen);
-  const setSettingsDialogOpen = useUIStore((s) => s.setSettingsDialogOpen);
-  const setSettingsPage = useUIStore((s) => s.setSettingsPage);
-  const toggleSidebar = useUIStore((s) => s.toggleSidebar);
-  const openContextOverview = useUIStore((s) => s.openContextOverview);
-  const openContextSurface = useUIStore((s) => s.openContextSurface);
-  const openContextFile = useUIStore((s) => s.openContextFile);
-  const shortcutOverrides = useUIStore((s) => s.shortcutOverrides);
-
-  const openNewSessionDraft = useSessionUIStore((s) => s.openNewSessionDraft);
-  const setCurrentSession = useSessionUIStore((s) => s.setCurrentSession);
-
-  const activeSessions = useCatalogUiSessions({ archived: false });
-  const pinnedSessionIds = useSessionPinnedStore(React.useCallback(
-    (state) => isCommandPaletteOpen ? state.ids : EMPTY_PINNED_SESSION_IDS,
-    [isCommandPaletteOpen],
-  ));
-  const sessionOrderRanks = useSessionOrderingStore(React.useCallback(
-    (state) => isCommandPaletteOpen ? state.rankById : EMPTY_SESSION_ORDER_RANKS,
-    [isCommandPaletteOpen],
-  ));
-  const currentDirectory = useDirectoryStore((s) => s.currentDirectory);
-  const homeDirectory = useDirectoryStore((s) => s.homeDirectory);
-  const projects = useProjectsStore((s) => s.projects);
-  const effectiveDirectory = useEffectiveDirectory();
-  const searchFiles = useFileSearchStore((s) => s.searchFiles);
-  const { files: filesApi, git: gitApi } = useRuntimeAPIs();
-  const ensureGitStatus = useGitStore((s) => s.ensureStatus);
+  const isOpen = useUIStore((state) => state.isCommandPaletteOpen);
+  const setOpen = useUIStore((state) => state.setCommandPaletteOpen);
+  const shortcutOverrides = useUIStore((state) => state.shortcutOverrides);
   const { isMobile } = useDeviceInfo();
+  const directory = useEffectiveDirectory() ?? '';
+  const openFile = useOpenContextEditorFile(directory);
 
-  const currentRoot = React.useMemo(
-    () => (effectiveDirectory ? normalizePath(effectiveDirectory) : null),
-    [effectiveDirectory],
-  );
-
+  // Cleared on open, not on close, so the rows stay through the closing animation.
   const [query, setQuery] = React.useState('');
-  const debouncedQuery = useDebouncedValue(query, 200);
-  const trimmedQuery = debouncedQuery.trim();
-  const liveTrimmed = query.trim();
-
-  // Clear query on open (not close) so content stays visible through the
-  // close animation instead of emptying mid-flight.
   React.useEffect(() => {
-    if (isCommandPaletteOpen) setQuery('');
-  }, [isCommandPaletteOpen]);
+    if (isOpen) setQuery('');
+  }, [isOpen]);
+  const typed = query.trim();
 
-  // Lazy-load git status for every session directory we plan to display so that
-  // branch labels become available across all projects, not only the active one.
-  // Deferred to idle to keep the first render (and the file-search effect) free
-  // from a flood of git store updates.
-  React.useEffect(() => {
-    if (!isCommandPaletteOpen || !gitApi) return;
-    const handle = setTimeout(() => {
-      const seen = new Set<string>();
-      for (const session of activeSessions) {
-        const dir = resolveGlobalSessionDirectory(session);
-        if (!dir || seen.has(dir)) continue;
-        seen.add(dir);
-        void ensureGitStatus(dir, gitApi);
-      }
-    }, 0);
-    return () => clearTimeout(handle);
-  }, [isCommandPaletteOpen, activeSessions, gitApi, ensureGitStatus]);
+  const commands = useCommandRows(directory);
+  const settings = useSettingsRows(isMobile);
+  const sessions = useSessionRows();
+  const folders = useFolderRows();
+  const { files, searching } = useFileSearch({ directory, query, files: 10, includeHidden: false });
 
-  const close = React.useCallback(() => setCommandPaletteOpen(false), [setCommandPaletteOpen]);
-  const run = React.useCallback(
-    (fn: () => void | Promise<void>) => () => {
-      close();
-      void fn();
-    },
-    [close],
-  );
-
-  // ---------------------------------------------------------------------------
-  // Commands
-  // ---------------------------------------------------------------------------
-  const commands = React.useMemo<CommandEntry[]>(() => {
-    const list: CommandEntry[] = [
-      {
-        id: 'new-session',
-        title: "New session",
-        icon: <Icon name="chat-new" className="mr-2 h-4 w-4" />,
-        shortcutId: 'new_chat',
-        searchText: "New session",
-        onSelect: run(() => {
-          openNewSessionDraft();
-        }),
-      },
-      {
-        id: 'add-project',
-        title: "Add folder",
-        icon: <Icon name="folder-add" className="mr-2 h-4 w-4" />,
-        searchText: "Add folder",
-        onSelect: run(() => {
-          sessionEvents.requestDirectoryDialog();
-        }),
-      },
-      {
-        id: 'toggle-sidebar',
-        title: "Toggle sidebar",
-        icon: <Icon name="layout-left" className="mr-2 h-4 w-4" />,
-        shortcutId: 'toggle_sidebar',
-        searchText: "Toggle sidebar",
-        onSelect: run(toggleSidebar),
-      },
-      {
-        id: 'toggle-terminal',
-        title: "Toggle terminal",
-        icon: <Icon name="terminal-box" className="mr-2 h-4 w-4" />,
-        shortcutId: 'toggle_terminal',
-        searchText: "Toggle terminal",
-        onSelect: run(() => {
-          if (currentDirectory) openContextSurface(currentDirectory, 'terminal');
-        }),
-      },
-      {
-        id: 'context-usage',
-        title: "Show context usage",
-        icon: <Icon name="pie-chart" className="mr-2 h-4 w-4" />,
-        searchText: "Show context usage",
-        onSelect: run(() => {
-          if (currentDirectory) openContextOverview(currentDirectory);
-        }),
-      },
-      {
-        id: 'open-settings',
-        title: "Open settings…",
-        icon: <Icon name="settings-3" className="mr-2 h-4 w-4" />,
-        shortcutId: 'open_settings',
-        searchText: "Open settings…",
-        onSelect: run(() => setSettingsDialogOpen(true)),
-      },
-    ];
-    if (canUseElectronDesktopIPC()) {
-      list.splice(1, 0, {
-        id: 'new-mini-chat',
-        title: "New Mini Chat window",
-        icon: <Icon name="window" className="mr-2 h-4 w-4" />,
-        shortcutId: 'new_mini_chat',
-        searchText: "New Mini Chat window",
-        onSelect: run(openDraftMiniChat),
-      });
+  const groups = React.useMemo<PaletteGroup[]>(() => {
+    if (!typed) {
+      return [{ heading: 'Commands', rows: commands, score: 0 }, { heading: 'Sessions', rows: sessions.slice(0, 5), score: 0 }];
     }
-    return list;
-  }, [
-    run,
-    openNewSessionDraft,
-    toggleSidebar,
-    openContextSurface,
-    currentDirectory,
-    openContextOverview,
-    setSettingsDialogOpen,
-  ]);
-
-  // ---------------------------------------------------------------------------
-  // Settings sub-pages (only show when there's a query)
-  // ---------------------------------------------------------------------------
-  const settingsRuntimeCtx = React.useMemo<SettingsRuntimeContext>(() => {
-    const isDesktop = isDesktopShell();
-    return { isWeb: !isDesktop && isWebRuntime(), isDesktop, isMobile };
-  }, [isMobile]);
-
-  const settingsEntries = React.useMemo<CommandEntry[]>(() => {
-    return SETTINGS_PAGE_METADATA
-      .filter((p) => p.slug !== 'home')
-      .filter((p) => (p.isAvailable ? p.isAvailable(settingsRuntimeCtx) : true))
-      .map((page) => {
-        const iconName = getSettingsNavIcon(page.slug) ?? 'settings-3';
-        const keywords = (page.keywords ?? []).join(' ');
-        return {
-          id: `settings:${page.slug}`,
-          title: page.title,
-          icon: <Icon name={iconName} className="mr-2 h-4 w-4" />,
-          searchText: `${page.title} ${page.group} ${keywords}`,
-          onSelect: run(() => {
-            setSettingsPage(page.slug);
-            setSettingsDialogOpen(true);
-          }),
-        } satisfies CommandEntry;
-      });
-  }, [settingsRuntimeCtx, run, setSettingsPage, setSettingsDialogOpen]);
-
-  // ---------------------------------------------------------------------------
-  // Sessions
-  // ---------------------------------------------------------------------------
-  const orderedActiveSessions = React.useMemo(() => {
-    return orderSessionsByLifecycleScopes(activeSessions, pinnedSessionIds, sessionOrderRanks);
-  }, [activeSessions, pinnedSessionIds, sessionOrderRanks]);
-
-  const allBranches = useGitAllBranches();
-
-  // The project a session's folder belongs to: the longest project path that
-  // is the folder or contains it. Tells apart sessions with the same title.
-  const projectForDirectory = React.useCallback(
-    (dir: string | null): (typeof projects)[number] | null => {
-      if (!dir) return null;
-      let match: (typeof projects)[number] | null = null;
-      for (const project of projects) {
-        const root = project.path.replace(/\/+$/, '');
-        if ((dir === root || dir.startsWith(`${root}/`)) && (!match || root.length > match.path.length)) {
-          match = project;
-        }
-      }
-      return match;
-    },
-    [projects],
-  );
-
-  // Like a sidebar card, a row names a branch only when the session runs outside
-  // its folder (a worktree) on a branch other than the folder's own.
-  const branchForSession = React.useCallback(
-    (dir: string | null, project: (typeof projects)[number] | null): string | null => {
-      if (!dir) return null;
-      const branch = allBranches.get(dir)?.trim() || null;
-      if (!branch || branch === 'HEAD' || !project) return branch;
-      const root = project.path.replace(/\/+$/, '');
-      if (dir === root || branch === allBranches.get(root)?.trim()) return null;
-      return branch;
-    },
-    [allBranches],
-  );
-
-  // ---------------------------------------------------------------------------
-  // File search
-  // ---------------------------------------------------------------------------
-  const [fileResults, setFileResults] = React.useState<FileHit[]>([]);
-  const [fileResultsKey, setFileResultsKey] = React.useState('');
-
-  const fileSearchKey = buildCommandPaletteFileSearchKey(currentRoot, trimmedQuery);
-
-  React.useEffect(() => {
-    if (!isCommandPaletteOpen) {
-      setFileResults([]);
-      setFileResultsKey('');
-      return;
-    }
-    if (!fileSearchKey) {
-      setFileResults([]);
-      setFileResultsKey('');
-      return;
-    }
-    if (!currentRoot) {
-      setFileResults([]);
-      setFileResultsKey('');
-      return;
-    }
-    let cancelled = false;
-    void searchFiles(currentRoot, trimmedQuery, 10, { type: 'file' })
-      .then((results) => {
-        if (cancelled) return;
-        setFileResults(
-          results.map((file) => ({
-            path: normalizePath(file.path),
-            name: file.name,
-            relativePath: file.relativePath,
-          })),
-        );
-        setFileResultsKey(fileSearchKey);
-      })
-      .catch(() => {
-        if (!cancelled) {
-          setFileResults([]);
-          setFileResultsKey(fileSearchKey);
-        }
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [isCommandPaletteOpen, currentRoot, trimmedQuery, fileSearchKey, searchFiles]);
-
-  // ---------------------------------------------------------------------------
-  // Filter visible items
-  // ---------------------------------------------------------------------------
-  const hasQuery = liveTrimmed.length > 0;
-
-  const scoredCommands = React.useMemo(() => {
-    if (!hasQuery) return commands.map((item) => ({ item, score: 0 }));
-    return scoreByFuzzyQuery(commands, liveTrimmed, (c) => c.searchText, {
-      limit: 7,
-      noFuzzy: true,
-    });
-  }, [commands, liveTrimmed, hasQuery]);
-
-  const scoredSettings = React.useMemo(() => {
-    if (!hasQuery) return [];
-    return scoreByFuzzyQuery(settingsEntries, liveTrimmed, (c) => c.searchText, {
-      limit: 7,
-      noFuzzy: true,
-    });
-  }, [settingsEntries, liveTrimmed, hasQuery]);
-
-  const scoredSessions = React.useMemo(() => {
-    if (!hasQuery) return orderedActiveSessions.slice(0, 5).map((item) => ({ item, score: 0 }));
-    return scoreByFuzzyQuery(orderedActiveSessions, liveTrimmed, (s) => s.title || '', {
-      limit: 7,
-      threshold: 0.2,
-    });
-  }, [orderedActiveSessions, liveTrimmed, hasQuery]);
-
-  const scoredFiles = React.useMemo(() => {
-    if (!isCommandPaletteOpen) return [];
-    return scoreCommandPaletteFiles(fileResults, trimmedQuery, fileSearchKey, fileResultsKey);
-  }, [isCommandPaletteOpen, fileResults, fileResultsKey, fileSearchKey, trimmedQuery]);
-
-  const isFileSearchStale = isCommandPaletteOpen && fileSearchKey.length > 0 && fileResultsKey !== fileSearchKey;
-
-  // ---------------------------------------------------------------------------
-  // Projects
-  // ---------------------------------------------------------------------------
-  const scoredProjects = React.useMemo(() => {
-    if (!hasQuery) return [];
-    const projectEntries = projects.map((project) => ({
-      ...project,
-      displayName: project.label || project.path.split('/').pop() || project.path,
-      searchText: `${project.label || ''} ${project.path}`,
+    const fileRows = files.map((file): PaletteRow => ({
+      id: `file:${file.path}`,
+      title: file.name,
+      icon: <FileTypeIcon filePath={file.path} />,
+      searchText: `${file.name} ${file.relativePath}`,
+      detail: file.relativePath.slice(0, -file.name.length).replace(/\/$/, ''),
+      run: () => void openFile(file.path),
     }));
-    return scoreByFuzzyQuery(projectEntries, liveTrimmed, (p) => p.searchText, {
-      limit: 7,
-      threshold: 0.4,
-    });
-  }, [projects, liveTrimmed, hasQuery]);
-
-  const visibleCommands = scoredCommands.map((x) => x.item);
-  const visibleSettings = scoredSettings.map((x) => x.item);
-  const visibleSessions = scoredSessions.map((x) => x.item);
-  const visibleFiles = hasQuery ? scoredFiles.map((x) => x.item) : [];
-  const visibleProjects = hasQuery ? scoredProjects.map((x) => x.item) : [];
-
-  const groupOrder = React.useMemo<('commands' | 'settings' | 'sessions' | 'files' | 'projects')[]>(() => {
-    if (!hasQuery) return ['commands', 'sessions'];
-    const best = (arr: { score: number }[]): number => (arr.length ? arr[0].score : Infinity);
-    const groups: { key: 'commands' | 'settings' | 'sessions' | 'files' | 'projects'; score: number }[] = [
-      { key: 'commands', score: best(scoredCommands) },
-      { key: 'settings', score: best(scoredSettings) },
-      { key: 'sessions', score: best(scoredSessions) },
-      { key: 'files', score: best(scoredFiles) },
-      { key: 'projects', score: best(scoredProjects) },
-    ];
-    groups.sort((a, b) => a.score - b.score);
-    return groups.map((g) => g.key);
-  }, [hasQuery, scoredCommands, scoredSettings, scoredSessions, scoredFiles, scoredProjects]);
-
-  const handleOpenSession = React.useCallback(
-    (session: Session) => {
-      close();
-      setCurrentSession(session.id, resolveGlobalSessionDirectory(session));
-    },
-    [close, setCurrentSession],
-  );
-
-  const handleOpenFile = React.useCallback(
-    async (filePath: string) => {
-      if (!currentRoot) return;
-      const validation = await validateContextFileOpen(filesApi, filePath, { directory: currentRoot });
-      if (!validation.ok) {
-        toast.error(getContextFileOpenFailureMessage(validation.reason));
-        return;
-      }
-      openContextFile(currentRoot, filePath);
-      close();
-    },
-    [currentRoot, filesApi, openContextFile, close],
-  );
-
-  const handleOpenProject = React.useCallback(
-    (projectId: string, projectPath: string) => {
-      close();
-      openNewSessionDraft({ selectedProjectId: projectId, directoryOverride: projectPath });
-    },
-    [close, openNewSessionDraft],
-  );
-
-  const shortcut = React.useCallback(
-    (actionId: string) =>
-      formatShortcutForDisplay(getEffectiveShortcutCombo(actionId, shortcutOverrides)),
-    [shortcutOverrides],
-  );
+    return [
+      search('Commands', commands, typed, { noFuzzy: true }),
+      search('Settings', settings, typed, { noFuzzy: true }),
+      search('Sessions', sessions, typed, { threshold: 0.2 }),
+      rankFiles(fileRows, typed),
+      search('Projects', folders, typed, { threshold: 0.4 }),
+    ].filter((group) => group.rows.length > 0).sort((a, b) => a.score - b.score);
+  }, [commands, files, folders, openFile, sessions, settings, typed]);
+  useBranchesOf(groups.find((group) => group.heading === 'Sessions')?.rows ?? []);
 
   return (
-    <Dialog open={isCommandPaletteOpen} onOpenChange={setCommandPaletteOpen} onOpenChangeComplete={onOpenChangeComplete}>
+    <Dialog open={isOpen} onOpenChange={setOpen} onOpenChangeComplete={onOpenChangeComplete}>
       <DialogHeader className="sr-only">
-        <DialogTitle>{"Command palette"}</DialogTitle>
-        <DialogDescription>{"Search files, sessions, and commands."}</DialogDescription>
+        <DialogTitle>Command palette</DialogTitle>
+        <DialogDescription>Search files, sessions, and commands.</DialogDescription>
       </DialogHeader>
       <DialogContent
         showCloseButton={false}
@@ -503,149 +221,46 @@ const CommandPaletteDialog: React.FC<{ onOpenChangeComplete: (open: boolean) => 
             '[&_[cmdk-item]]:gap-2.5 [&_[cmdk-item]]:px-2.5 [&_[cmdk-item]]:py-1.5 [&_[cmdk-item]]:text-[length:var(--text-ui-label)]',
           )}
         >
-          <CommandInput
-            value={query}
-            onValueChange={setQuery}
-            placeholder={"Search files, sessions, commands..."}
-          />
+          <CommandInput value={query} onValueChange={setQuery} placeholder="Search files, sessions, commands..." />
           <CommandList>
-            <CommandEmpty>{"No results found."}</CommandEmpty>
-
-            {groupOrder.map((groupKey) => {
-              if (groupKey === 'commands' && visibleCommands.length > 0) {
-                return (
-                  <CommandGroup key="commands" heading={"Commands"}>
-                    {visibleCommands.map((cmd) => (
-                      <CommandItem key={cmd.id} value={cmd.id} onSelect={cmd.onSelect}>
-                        {cmd.icon}
-                        <span>{cmd.title}</span>
-                        {cmd.shortcutId ? (
-                          <CommandShortcut>{shortcut(cmd.shortcutId)}</CommandShortcut>
+            {searching ? null : <CommandEmpty>No results found.</CommandEmpty>}
+            {groups.map(({ heading, rows }) => (
+              <CommandGroup key={heading} heading={heading}>
+                {rows.map((row) => (
+                  <CommandItem key={row.id} value={row.id} onSelect={() => { setOpen(false); row.run(); }}>
+                    {row.icon}
+                    <span className="min-w-0 truncate">{row.title}</span>
+                    {row.shortcutId ? (
+                      <CommandShortcut>{formatShortcutForDisplay(getEffectiveShortcutCombo(row.shortcutId, shortcutOverrides))}</CommandShortcut>
+                    ) : null}
+                    {/* Folder and branch give way before the title does. */}
+                    {row.detail || row.branch ? (
+                      <span className="ml-auto inline-flex min-w-0 max-w-[45%] shrink items-center gap-1.5 text-muted-foreground typography-meta">
+                        {row.detail ? <MiddleTruncate value={row.detail} /> : null}
+                        {row.branch ? (
+                          <span className="inline-flex min-w-0 items-center gap-1">
+                            <Icon name="git-branch" className="size-3 shrink-0" />
+                            <MiddleTruncate value={row.branch} />
+                          </span>
                         ) : null}
-                      </CommandItem>
-                    ))}
-                  </CommandGroup>
-                );
-              }
-              if (groupKey === 'settings' && visibleSettings.length > 0) {
-                return (
-                  <CommandGroup key="settings" heading={"Settings"}>
-                    {visibleSettings.map((cmd) => (
-                      <CommandItem key={cmd.id} value={cmd.id} onSelect={cmd.onSelect}>
-                        {cmd.icon}
-                        <span>{cmd.title}</span>
-                      </CommandItem>
-                    ))}
-                  </CommandGroup>
-                );
-              }
-              if (groupKey === 'sessions' && visibleSessions.length > 0) {
-                return (
-                  <CommandGroup key="sessions" heading={"Sessions"}>
-                    {visibleSessions.map((session) => {
-                      const title = getSessionDisplayTitle(session);
-                      const dir = resolveGlobalSessionDirectory(session);
-                      // A project registered at home owns home sessions, including literal `~`.
-                      const project = isGlobalSessionDirectory(dir, homeDirectory)
-                        ? findHomeProject(projects, homeDirectory)
-                        : projectForDirectory(dir);
-                      const branch = branchForSession(dir, project);
-                      // Sessions started without a folder say so, as in the sidebar.
-                      const projectName = project
-                        ? getProjectDisplayLabel(project)
-                        : isGlobalSessionDirectory(dir, homeDirectory) ? 'No folder' : null;
-                      return (
-                        <CommandItem
-                          key={session.id}
-                          value={`session:${session.id}`}
-                          onSelect={() => handleOpenSession(session)}
-                        >
-                          <Icon name="chat-ai-3" className="mr-2 h-4 w-4" />
-                          <span className="min-w-0 flex-1 truncate">{title}</span>
-                          {/* Folder and branch give way before the title does. */}
-                          {projectName || branch ? (
-                            <span className="ml-auto inline-flex min-w-0 max-w-[45%] shrink items-center gap-1.5 text-muted-foreground typography-meta">
-                              {projectName ? <span className="min-w-0 max-w-[140px] shrink-0 truncate">{projectName}</span> : null}
-                              {branch ? (
-                                <span className="inline-flex min-w-0 items-center gap-1">
-                                  <Icon name="git-branch" className="h-3 w-3 shrink-0" />
-                                  <MiddleTruncate value={branch} className="min-w-0 max-w-[120px]" />
-                                </span>
-                              ) : null}
-                            </span>
-                          ) : null}
-                        </CommandItem>
-                      );
-                    })}
-                  </CommandGroup>
-                );
-              }
-              if (groupKey === 'files' && visibleFiles.length > 0) {
-                return (
-                  <CommandGroup key="files" heading={"Files"}>
-                    {visibleFiles.map((file) => {
-                      const display = truncatePathMiddle(file.relativePath || file.name, {
-                        maxLength: 80,
-                      });
-                      return (
-                        <CommandItem
-                          key={`file:${file.path}`}
-                          value={`file:${file.path}`}
-                          onSelect={() => {
-                            void handleOpenFile(file.path);
-                          }}
-                        >
-                          <FileTypeIcon filePath={file.path} className="mr-2 size-4 shrink-0" />
-                          <span className="truncate" aria-label={file.relativePath}>
-                            {display}
-                          </span>
-                        </CommandItem>
-                      );
-                    })}
-                  </CommandGroup>
-                );
-              }
-              if (groupKey === 'projects' && visibleProjects.length > 0) {
-                return (
-                  <CommandGroup key="projects" heading={"Projects"}>
-                    {visibleProjects.map((project) => {
-                      const displayName = project.displayName;
-                      return (
-                        <CommandItem
-                          key={`project:${project.id}`}
-                          value={`project:${project.id}`}
-                          onSelect={() => handleOpenProject(project.id, project.path)}
-                        >
-                          <ProjectIcon directory={project.path} label={displayName} className="mr-2 size-4" />
-                          <span className="truncate">{displayName}</span>
-                          <span className="ml-auto inline-flex items-center text-muted-foreground typography-meta truncate max-w-[160px]">
-                            {project.path}
-                          </span>
-                        </CommandItem>
-                      );
-                    })}
-                  </CommandGroup>
-                );
-              }
-              return null;
-            })}
-
-            {isFileSearchStale ? (
-              <div className="px-3 py-2 typography-meta text-muted-foreground">
-                {"Searching files..."}
-              </div>
-            ) : null}
+                      </span>
+                    ) : null}
+                  </CommandItem>
+                ))}
+              </CommandGroup>
+            ))}
+            {searching ? <div className="px-3 py-2 typography-meta text-muted-foreground">Searching files...</div> : null}
           </CommandList>
         </Command>
-        {!isMobile ? (
+        {isMobile ? null : (
           <div className="flex min-h-10 shrink-0 items-center border-t border-border/60 bg-[var(--surface-muted)]/40 px-3 py-2 typography-micro text-muted-foreground">
-            <KeyHints
-              hints={PALETTE_KEY_HINTS.map((hint) =>
-                hint.label === 'Close' ? { ...hint, onSelect: () => setCommandPaletteOpen(false) } : hint,
-              )}
-            />
+            <KeyHints hints={[
+              { keys: ['↑', '↓'], label: 'Navigate' },
+              { keys: ['↵'], label: 'Open' },
+              { keys: ['Esc'], label: 'Close', onSelect: () => setOpen(false) },
+            ]} />
           </div>
-        ) : null}
+        )}
       </DialogContent>
     </Dialog>
   );

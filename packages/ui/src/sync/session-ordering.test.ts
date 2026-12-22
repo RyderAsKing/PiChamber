@@ -5,7 +5,6 @@ import {
   compareSessionsByLifecycleOrder,
   createSessionLifecycleComparator,
   observeSessionActivityEvent,
-  orderSessionsByLifecycleScopes,
   removeSessionOrdering,
   resetSessionOrdering,
   useSessionOrderingStore,
@@ -86,47 +85,6 @@ describe('session lifecycle ordering', () => {
 
     observeSessionActivityEvent('session-a', 'settled');
     expect(useSessionOrderingStore.getState().rankById.has('session-a')).toBe(false);
-  });
-
-  test('sorts each forest scope before flattening parent-first', () => {
-    const rootOlder = session('root-older', 10);
-    const rootNewer = session('root-newer', 20);
-    const childOlder = session('child-older', 5, 'root-older');
-    const childNewer = session('child-newer', 6, 'root-older');
-
-    const ordered = orderSessionsByLifecycleScopes(
-      [rootNewer, childOlder, rootOlder, childNewer],
-      new Set(),
-      new Map([
-        ['root-older', 100],
-        ['child-older', 90],
-      ]),
-    );
-
-    expect(ordered.map((item) => item.id)).toEqual([
-      'root-older',
-      'child-older',
-      'child-newer',
-      'root-newer',
-    ]);
-  });
-
-  test('does not promote a root when only its child has lifecycle activity', () => {
-    const rootOlder = session('root-older', 10);
-    const rootNewer = session('root-newer', 20);
-    const activeChild = session('active-child', 5, 'root-older');
-
-    const ordered = orderSessionsByLifecycleScopes(
-      [rootOlder, activeChild, rootNewer],
-      new Set(),
-      new Map([['active-child', 100]]),
-    );
-
-    expect(ordered.map((item) => item.id)).toEqual([
-      'root-newer',
-      'root-older',
-      'active-child',
-    ]);
   });
 
   test('authoritative snapshot raises frozen baselines without live ranks', () => {

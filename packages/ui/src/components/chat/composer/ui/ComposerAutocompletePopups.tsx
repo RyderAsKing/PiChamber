@@ -3,14 +3,13 @@ import React from 'react';
 import { FileTypeIcon } from '@/components/icons/FileTypeIcon';
 import { Icon } from '@/components/icon/Icon';
 import { Button } from '@/components/ui/button';
-import { useDebouncedValue } from '@/hooks/useDebouncedValue';
 import { useEffectiveDirectory } from '@/hooks/useEffectiveDirectory';
+import { useFileSearch } from '@/hooks/useFileSearch';
 import { useFilesViewShowGitignored } from '@/lib/filesViewShowGitignored';
 import type { ProjectFileSearchHit } from '@/lib/fsApi';
 import { normalizeFilePath } from '@/lib/path-utils';
 import { fuzzyMatch } from '@/lib/utils';
 import { useCommandCatalog, type CatalogCommand } from '@/stores/useCommandCatalogStore';
-import { useFileSearchStore } from '@/stores/useFileSearchStore';
 import { useFilesViewTabsStore } from '@/stores/useFilesViewTabsStore';
 import { useSnippetsStore } from '@/stores/useSnippetsStore';
 import { useUIStore } from '@/stores/useUIStore';
@@ -134,31 +133,14 @@ function SnippetPicker({ query, onSelect, ...picker }: PickerProps & { onSelect:
 }
 
 const MAX_RECENT = 6;
-const NO_HITS = { query: '', failed: false, folders: [] as MentionFile[], files: [] as MentionFile[] };
 
 function FilePicker({ query, onSelect, ...picker }: PickerProps & { onSelect: (file: MentionFile) => void }) {
   const directory = useEffectiveDirectory() ?? '';
   const root = normalizeFilePath(directory);
   const tabs = useFilesViewTabsStore((state) => state.byRoot[root]);
-  const searchFiles = useFileSearchStore((state) => state.searchFiles);
   const respectGitignore = !useFilesViewShowGitignored();
   const typed = query.trim().replace(/^\.?\/+/, '').toLowerCase();
-  const search = useDebouncedValue(typed, 180);
-  const [hits, setHits] = React.useState(NO_HITS);
-
-  React.useEffect(() => {
-    if (!directory || !search) {
-      setHits(NO_HITS);
-      return;
-    }
-    let current = true;
-    const find = (type: 'file' | 'directory', limit: number) =>
-      searchFiles(directory, search, limit, { includeHidden: true, respectGitignore, type });
-    void Promise.all([find('directory', 20), find('file', 80)])
-      .then(([folders, files]) => ({ query: search, failed: false, folders, files }), () => ({ ...NO_HITS, query: search, failed: true }))
-      .then((found) => { if (current) setHits(found); });
-    return () => { current = false; };
-  }, [directory, respectGitignore, search, searchFiles]);
+  const { files: foundFiles, folders: foundFolders, searching, failed } = useFileSearch({ directory, query: typed, files: 80, folders: 20, respectGitignore });
 
   const options = React.useMemo(() => {
     const recent = [...new Set([tabs?.selectedPath, ...[...(tabs?.openPaths ?? [])].reverse()])]
@@ -171,8 +153,8 @@ function FilePicker({ query, onSelect, ...picker }: PickerProps & { onSelect: (f
       .filter((file) => file.relativePath.toLowerCase().includes(typed))
       .slice(0, MAX_RECENT);
     const recentPaths = new Set(recent.map((file) => file.path));
-    const files = hits.files.filter((file) => !recentPaths.has(file.path)).slice(0, 15);
-    const folders = hits.folders.slice(0, 10);
+    const files = foundFiles.filter((file) => !recentPaths.has(file.path)).slice(0, 15);
+    const folders = foundFolders.slice(0, 10);
     const row = (group: MentionFile[], icon: (file: MentionFile) => React.ReactNode) => (file: MentionFile, index: number): PickerOption => ({
       key: file.path,
       title: file.name,
@@ -187,7 +169,7 @@ function FilePicker({ query, onSelect, ...picker }: PickerProps & { onSelect: (f
       ...recent.map(row(recent, fileIcon)),
       ...files.map(row(files, fileIcon)),
     ];
-  }, [hits, onSelect, root, tabs, typed]);
+  }, [foundFiles, foundFolders, onSelect, root, tabs, typed]);
 
   return (
     <ComposerPicker
@@ -195,8 +177,8 @@ function FilePicker({ query, onSelect, ...picker }: PickerProps & { onSelect: (f
       label="Files"
       className="max-w-[640px]"
       options={options}
-      loading={Boolean(directory) && hits.query !== typed}
-      emptyText={hits.failed ? 'Files could not be searched' : typed ? 'No matches found' : 'Type to search files'}
+      loading={searching}
+      emptyText={failed ? 'Files could not be searched' : typed ? 'No matches found' : 'Type to search files'}
     />
   );
 }
