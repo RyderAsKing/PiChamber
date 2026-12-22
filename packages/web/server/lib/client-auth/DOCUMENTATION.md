@@ -56,11 +56,8 @@ deterministic barriers cover mint, auth, track, and upgrade:
 3. **Close established connections.** The coordinator closes the tracked
    connections of the revoked principal. Applies to SSE event streams
    (`/api/pi/events`) and the terminal (`/api/terminal/ws`) and dictation
-   (`/api/stt/ws`) WebSocket upgrades over direct connections. Relayed traffic
-   reaches the same server-side gates (the tunnel host dials loopback and
-   presents the loopback origin); the `x-pichamber-relay-connection` header is
-   transport classification only. A header-marked direct request is NOT a true
-   tunnel — see Verification below.
+   (`/api/stt/ws`) WebSocket upgrades. The `x-pichamber-relay-connection`
+   header only classifies the transport.
 4. **Reject late registration (verify-registration race, track/upgrade).**
    Bearer/URL validation awaits the store and the WebSocket path additionally
    awaits the origin gate, so a revocation can commit+close between
@@ -234,12 +231,7 @@ cd packages/web && npx vitest run server/lib/client-auth server/lib/ui-auth
 
 `live-revocation.test.js` exercises the real auth and origin gates (no
 stubbed upgrades) with synthetic credentials over direct and
-relay-classified SSE (header only — NOT a true tunnel), terminal and
+relay-classified SSE (by header), terminal and
 dictation WebSocket upgrades with trusted/untrusted origins, another-device
 isolation, the race between a revocation and the sign-in check, the
-cross-process second-runtime revocation, and shutdown cleanup. A disposable
-true-tunnel integration dispatches authenticated HTTP through
-`createTunnelHost` to loopback, proving bearer auth and loopback-origin
-overwrite with the real gate. Gap: tunneled WebSocket upgrades and long-lived
-SSE streaming through the tunnel reuse the same server-side gates but have no
-disposable integration here.
+cross-process second-runtime revocation, and shutdown cleanup.

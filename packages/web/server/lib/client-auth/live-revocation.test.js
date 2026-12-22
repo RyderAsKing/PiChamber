@@ -21,8 +21,6 @@ const loadModules = async () => ({
   createRequestSecurityRuntime: (await import('../security/request-security.js')).createRequestSecurityRuntime,
   createTerminalRuntime: (await import('../terminal/runtime.js')).createTerminalRuntime,
   createSttRuntime: (await import('../stt/runtime.js')).createSttRuntime,
-  createTunnelHost: (await import('../relay/tunnel-host.js')).createTunnelHost,
-  tunnelCodec: await import('../relay/tunnel-codec.js'),
 });
 
 const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -197,11 +195,8 @@ describe('live credential revocation across transports', () => {
       };
       const urlTokenA = await mintToken(deviceA.token);
 
-      // Device A: direct SSE, relay-classified SSE (header only — NOT a true
-      // relay tunnel; it exercises transport classification/usesRelay healing
-      // through the same server-side auth gate), terminal WS, dictation WS.
-      // True tunnel dispatch (loopback fetch with overwritten origin) is
-      // covered by the disposable tunnel-host integration below.
+      // Device A: direct SSE, SSE with a relay's header (transport
+      // classification and usesRelay), terminal WS, dictation WS.
       const sseDirect = await fetch(`${base}/api/pi/events`, { headers: { authorization: `Bearer ${deviceA.token}` } });
       expect(sseDirect.status).toBe(200);
       const sseRelayClassified = await fetch(`${base}/api/pi/events`, {
@@ -433,104 +428,5 @@ describe('live credential revocation across transports', () => {
       await new Promise((resolve) => realServer.close(resolve));
       await fs.promises.rm(storePath, { force: true }).catch(() => {});
     }
-  }, 20_000);
-
-  it('dispatches authenticated HTTP through the true tunnel host with loopback origin (disposable)', async () => {
-    const {
-      createUiAuth,
-      createRemoteClientAuthRuntime,
-      createRevocationCoordinator,
-      createTunnelHost,
-      tunnelCodec,
-    } = await loadModules();
-    const { TunnelFrameType, encodeTunnelFrame, decodeTunnelFrame, encodeJsonPayload } = tunnelCodec;
-    const storePath = path.join(dataDir, `remote-clients-tunnel-${Date.now()}-${Math.random().toString(36).slice(2)}.json`);
-    const remoteClientAuthRuntime = createRemoteClientAuthRuntime({ storePath });
-    const liveRevocation = createRevocationCoordinator({
-      listRevokedClientIds: () => remoteClientAuthRuntime.listRevokedClientIds(),
-      pollIntervalMs: 60_000,
-    });
-    const uiAuthController = createUiAuth({
-      password: 'secret',
-      clientAuthController: remoteClientAuthRuntime,
-      liveRevocation,
-    });
-    const app = express();
-    // Echo route behind the real auth gate: proves the tunneled bearer was
-    // authenticated and shows which origin/relay headers the host presented.
-    app.get('/api/echo-tunnel', (req, res) => {
-      void uiAuthController.requireAuth(req, res, () => {
-        res.json({
-          origin: req.headers.origin ?? null,
-          relay: req.headers['x-pichamber-relay-connection'] ?? null,
-        });
-      });
-    });
-    const realServer = http.createServer(app);
-    await new Promise((resolve) => realServer.listen(0, '127.0.0.1', resolve));
-    const port = realServer.address().port;
-    const loopbackOrigin = `http://127.0.0.1:${port}`;
-    const outbound = [];
-    const host = createTunnelHost({
-      connectionId: 'tunnel-conn-true',
-      getLocalPort: () => port,
-      sendFrame: (frame) => { outbound.push(frame); },
-      getBufferedAmount: () => 0,
-    });
-    const waitForFrames = async (predicate, ms = 3000) => {
-      const start = Date.now();
-      for (;;) {
-        if (predicate()) return;
-        if (Date.now() - start > ms) throw new Error('timed out waiting for tunnel frames');
-        await wait(10);
-      }
-    };
-    try {
-      const device = await remoteClientAuthRuntime.createClient({ label: 'Tunnel device' });
-      const decodeOutbound = () => outbound.map((frame) => decodeTunnelFrame(frame));
-      // Authenticated request through the true host: client-supplied origin
-      // must be overwritten with the loopback origin being dialed.
-      outbound.length = 0;
-      await host.handleFrame(encodeTunnelFrame(TunnelFrameType.HttpRequest, 1, encodeJsonPayload({
-        method: 'GET',
-        path: '/api/echo-tunnel',
-        query: '',
-        headers: { authorization: `Bearer ${device.token}`, origin: 'https://evil.example' },
-      })));
-      await waitForFrames(() => decodeOutbound().some((f) => f.frameType === TunnelFrameType.StreamEnd));
-      const frames = decodeOutbound();
-      const response = frames.find((f) => f.frameType === TunnelFrameType.HttpResponse);
-      expect(response).toBeTruthy();
-      const responsePayload = JSON.parse(Buffer.from(response.payload).toString('utf8'));
-      expect(responsePayload.status).toBe(200);
-      const bodyFrame = frames.find((f) => f.frameType === TunnelFrameType.HttpBody);
-      expect(bodyFrame).toBeTruthy();
-      const body = JSON.parse(Buffer.from(bodyFrame.payload).toString('utf8'));
-      expect(body.origin).toBe(loopbackOrigin);
-      expect(body.relay).toBe('tunnel-conn-true');
-      // Unauthenticated request through the same host is denied by the same
-      // server-side gate (no credentials injected by the host).
-      outbound.length = 0;
-      await host.handleFrame(encodeTunnelFrame(TunnelFrameType.HttpRequest, 3, encodeJsonPayload({
-        method: 'GET',
-        path: '/api/echo-tunnel',
-        query: '',
-        headers: { origin: 'https://evil.example' },
-      })));
-      await waitForFrames(() => decodeOutbound().some((f) => f.frameType === TunnelFrameType.StreamEnd));
-      const denied = decodeOutbound().find((f) => f.frameType === TunnelFrameType.HttpResponse);
-      expect(JSON.parse(Buffer.from(denied.payload).toString('utf8')).status).toBe(401);
-    } finally {
-      host.close();
-      liveRevocation.dispose();
-      uiAuthController.dispose?.();
-      realServer.closeAllConnections?.();
-      await new Promise((resolve) => realServer.close(resolve));
-      await fs.promises.rm(storePath, { force: true }).catch(() => {});
-    }
-    // Gap label: this proves true-tunnel HTTP auth + origin overwrite. It
-    // does not prove tunneled WebSocket upgrades or long-lived SSE streaming
-    // through the tunnel — those paths reuse the same server-side
-    // ensureSessionToken/origin gates but have no disposable integration here.
   }, 20_000);
 });

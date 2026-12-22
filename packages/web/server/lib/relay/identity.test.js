@@ -57,22 +57,4 @@ describe('relay identity', () => {
       .digest('base64url');
     expect(identity.serverId).toBe(expected);
   });
-
-  it('produces a verifiable relay auth signature', async () => {
-    const store = makeSettingsStore();
-    const runtime = createRelayIdentityRuntime({ crypto, ...store });
-    const identity = await runtime.getRelayIdentity();
-    const { ts, sig, pk } = identity.signRelayAuth('host-control', null);
-
-    const canonical = Buffer.from(pk, 'base64url').toString('utf8');
-    const publicJwk = JSON.parse(canonical);
-    const key = crypto.createPublicKey({ key: publicJwk, format: 'jwk' });
-    const ok = crypto.verify(
-      'SHA256',
-      Buffer.from(`${ts}.${identity.serverId}.host-control.`),
-      { key, dsaEncoding: 'ieee-p1363' },
-      Buffer.from(sig, 'base64url'),
-    );
-    expect(ok).toBe(true);
-  });
 });

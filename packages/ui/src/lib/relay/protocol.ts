@@ -1,5 +1,5 @@
-// Constants and message shapes of the private relay protocol. They must match
-// packages/web/server/lib/relay (e2ee.js and tunnel-codec.js).
+// Constants and message shapes of the private relay protocol, client side.
+// PiChamber's server does not run the other end.
 
 export const RELAY_PROTOCOL_VERSION = 1;
 

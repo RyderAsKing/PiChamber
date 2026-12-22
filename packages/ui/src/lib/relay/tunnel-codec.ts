@@ -1,4 +1,4 @@
-// Tunnel frames, mirrored by packages/web/server/lib/relay/tunnel-codec.js.
+// Tunnel frames.
 // Frame layout: [1 byte frameType (high bit = fragment-continues)][4 byte BE streamId][payload].
 
 import {

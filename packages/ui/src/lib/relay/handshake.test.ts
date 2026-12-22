@@ -1,12 +1,8 @@
 import { describe, expect, test } from 'bun:test';
 
-// @ts-expect-error The real host is plain JavaScript.
-import { createHostHandshake as createJsHostHandshake } from '../../../../web/server/lib/relay/e2ee.js';
+import { createRelayHost } from '@/test-kit/relayHost';
 import { exportPublicKeyJwk, generateEcdhKeyPair } from './crypto';
 import { createClientHandshake, type EstablishedChannelCrypto } from './handshake';
-
-type HostAction = { type: string; channel: EstablishedChannelCrypto; batch: boolean; replyText: string; reason: string };
-const createHostHandshake: (key: CryptoKey, options?: { batch?: boolean }) => { handleText(raw: string): Promise<HostAction> } = createJsHostHandshake;
 
 const createHost = async () => {
   const { privateKey, publicKey } = await generateEcdhKeyPair();
@@ -16,13 +12,13 @@ const createHost = async () => {
 const connect = async ({ clientBatch, hostBatch }: { clientBatch?: boolean; hostBatch?: boolean } = {}) => {
   const host = await createHost();
   const client = await createClientHandshake(host.publicJwk, { batch: clientBatch });
-  const hostAction = await createHostHandshake(host.privateKey, { batch: hostBatch }).handleText(client.helloText);
-  const clientAction = await client.handleText(hostAction.replyText);
+  const hostAction = await createRelayHost(host.privateKey, { batch: hostBatch })(client.helloText);
+  const clientAction = await client.handleText(hostAction.ready);
   if (clientAction.type !== 'established') throw new Error(`the client answered ${clientAction.type}`);
   return { client, host: hostAction, established: clientAction };
 };
 
-describe('the relay handshake with the real host', () => {
+describe('the relay handshake', () => {
   test('opens a channel that works both ways', async () => {
     const { host, established } = await connect();
     const send = async (from: EstablishedChannelCrypto, to: EstablishedChannelCrypto, text: string) => (
@@ -58,8 +54,8 @@ describe('the relay handshake with the real host', () => {
     const paired = await createHost();
     const impostor = await createHost();
     const client = await createClientHandshake(paired.publicJwk);
-    const answer = await createHostHandshake(impostor.privateKey).handleText(client.helloText);
-    const action = await client.handleText(answer.replyText);
+    const answer = await createRelayHost(impostor.privateKey)(client.helloText);
+    const action = await client.handleText(answer.ready);
     if (action.type !== 'established') throw new Error('the client did not finish');
     await expect(action.channel.decryptor.decrypt(await answer.channel.encryptor.encrypt(new Uint8Array([1])))).rejects.toThrow();
   });

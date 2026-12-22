@@ -1,6 +1,5 @@
 // Encryption for the private relay. WebCrypto only.
 // Key agreement: ECDH P-256 -> HKDF-SHA-256 -> two AES-256-GCM keys, one per direction.
-// The host's half is packages/web/server/lib/relay/e2ee.js; the two must agree byte for byte.
 
 import {
   ENCRYPTED_FRAME_HEADER_BYTES,

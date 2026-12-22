@@ -1,7 +1,6 @@
 import { afterEach, describe, expect, test } from 'bun:test';
-// @ts-expect-error The real host is plain JavaScript.
-import { createHostHandshake } from '../../../../web/server/lib/relay/e2ee.js';
 import { page } from '@/test-kit/dom';
+import { createRelayHost } from '@/test-kit/relayHost';
 import { exportPublicKeyJwk, generateEcdhKeyPair, type FrameDecryptor, type FrameEncryptor } from './crypto';
 import { TunnelFrameType as Frame, type TunnelFrameTypeValue } from './protocol';
 import {
@@ -46,7 +45,7 @@ const connect = async (host: HostOptions = {}, options: Partial<RelayTunnelClien
   const connections: Connection[] = [];
 
   const dial = (url: string): RelayTunnelWebSocket => {
-    const handshake = createHostHandshake(keys.privateKey, { batch: host.batch });
+    const handshake = createRelayHost(keys.privateKey, { batch: host.batch });
     const assembler = createFragmentAssembler();
     let encryptor: FrameEncryptor | undefined;
     let decryptor: FrameDecryptor | undefined;
@@ -114,12 +113,10 @@ const connect = async (host: HostOptions = {}, options: Partial<RelayTunnelClien
             return (batched ? decodeFrameBatch(plain) : [plain]).forEach(read);
           }
           await (answered ??= wait(host.answerHelloAfter ?? 0));
-          const action = await handshake.handleText(copy);
-          if (action.type === 'established') {
-            ({ encryptor, decryptor } = action.channel);
-            batched = action.batch;
-            if (action.replyText) deliver(action.replyText);
-          } else if (action.type === 'send-text' && action.text) deliver(action.text);
+          const answer = await handshake(copy);
+          ({ encryptor, decryptor } = answer.channel);
+          batched = answer.batch;
+          deliver(answer.ready);
         });
       },
     };

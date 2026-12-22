@@ -46,5 +46,5 @@ The WebSocket is served by `../security/authenticated-websocket.js`, which check
 Run:
 
 ```sh
-cd packages/web && npx vitest run server/lib/terminal server/lib/ui-auth server/lib/relay/cross-compat.test.js
+cd packages/web && npx vitest run server/lib/terminal server/lib/ui-auth
 ```

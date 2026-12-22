@@ -17,7 +17,7 @@
 
 import fs from 'node:fs';
 
-import { deriveServerId, getOrCreateRelaySigningKeypair } from './signing-key.js';
+import { deriveServerId, getOrCreateSigningPublicJwk } from './signing-key.js';
 import { createRelayIdentityStore } from './identity-store.js';
 
 /**
@@ -42,7 +42,7 @@ export const createServerIdResolver = ({ dataDir, crypto, fsPromises = fs.promis
     if (inflightServerId) return inflightServerId;
     inflightServerId = (async () => {
       try {
-        const { publicJwk } = await getOrCreateRelaySigningKeypair({
+        const publicJwk = await getOrCreateSigningPublicJwk({
           crypto,
           readSettingsFromDiskMigrated,
           writeSettingsToDisk,

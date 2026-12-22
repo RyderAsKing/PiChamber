@@ -15,17 +15,13 @@
  *   writeSettingsToDisk: (settings: object) => Promise<void>,
  *   readSettingsStrict?: () => Promise<object>,
  * }} deps
- * @returns {Promise<{ privateKey: import('node:crypto').KeyObject, publicJwk: JsonWebKey }>}
+ * @returns {Promise<JsonWebKey>} the public half; the id only needs that
  */
-export const getOrCreateRelaySigningKeypair = async ({ crypto, readSettingsFromDiskMigrated, writeSettingsToDisk, readSettingsStrict }) => {
-  const toKeypair = (stored) => ({
-    privateKey: crypto.createPrivateKey({ key: stored.privateJwk, format: 'jwk' }),
-    publicJwk: stored.publicJwk,
-  });
+export const getOrCreateSigningPublicJwk = async ({ crypto, readSettingsFromDiskMigrated, writeSettingsToDisk, readSettingsStrict }) => {
   const settings = await readSettingsFromDiskMigrated();
   const existing = settings?.relaySigningKey;
   if (existing && existing.privateJwk && existing.publicJwk) {
-    return toKeypair(existing);
+    return existing.publicJwk;
   }
   // Regeneration gate: the lenient settings reader maps read failures to `{}`,
   // indistinguishable from "first run". Minting a new keypair changes serverId,
@@ -38,7 +34,7 @@ export const getOrCreateRelaySigningKeypair = async ({ crypto, readSettingsFromD
     verifiedSettings = await readSettingsStrict();
     const verified = verifiedSettings?.relaySigningKey;
     if (verified && verified.privateJwk && verified.publicJwk) {
-      return toKeypair(verified);
+      return verified.publicJwk;
     }
   }
   // Loud on purpose: a new signing key means a new serverId — every previously
@@ -48,7 +44,7 @@ export const getOrCreateRelaySigningKeypair = async ({ crypto, readSettingsFromD
   const privateJwk = privateKey.export({ format: 'jwk' });
   const publicJwk = publicKey.export({ format: 'jwk' });
   await writeSettingsToDisk({ ...settings, ...(verifiedSettings || {}), relaySigningKey: { privateJwk, publicJwk } });
-  return { privateKey, publicJwk };
+  return publicJwk;
 };
 
 // Fixed key order so the hash is stable regardless of stored JSON field order.
@@ -65,12 +61,3 @@ export const canonicalPublicJwkString = (jwk) =>
  */
 export const deriveServerId = ({ crypto }, publicJwk) =>
   crypto.createHash('sha256').update(canonicalPublicJwkString(publicJwk)).digest('base64url');
-
-/**
- * ECDSA-SHA256, IEEE P1363 (raw r||s) signature — the form WebCrypto verifies.
- * @param {{ crypto: typeof import('node:crypto') }} deps
- * @param {import('node:crypto').KeyObject} privateKey
- * @param {string} message
- */
-export const signRelayMessage = ({ crypto }, privateKey, message) =>
-  crypto.sign('SHA256', Buffer.from(message), { key: privateKey, dsaEncoding: 'ieee-p1363' }).toString('base64url');

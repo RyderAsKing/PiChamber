@@ -9,7 +9,7 @@ compatibility: pichamber
 
 PiChamber has a private relay: a client (mobile app, browser, or another desktop) reaches a user's instance through a PiChamber-hosted relay over an **end-to-end encrypted tunnel**. All of the app's traffic — many HTTP requests, the event stream (SSE), and WebSockets (terminal, dictation) — is multiplexed and encrypted through **one** connection per client.
 
-Architecture overview: `packages/web/server/lib/relay/DOCUMENTATION.md`. Code: `packages/ui/src/lib/relay/` (client + shared, TS) and `packages/web/server/lib/relay/` (host, JS).
+Architecture overview: `packages/web/server/lib/relay/DOCUMENTATION.md`. Code: `packages/ui/src/lib/relay/` (the client). `packages/web/server/lib/relay/` holds only the server's identity: PiChamber runs no relay host, so only the client can be tested.
 
 **Why this skill exists:** relay bugs do not show up in normal testing. The event stream is SSE (which behaves differently from WebSockets), so a new WebSocket feature is often the *first* real WebSocket to cross the tunnel on mobile — and it fails there while working everywhere else. We have fixed the same class of bug across several iterations. The rules below are those lessons.
 
@@ -25,24 +25,21 @@ Architecture overview: `packages/web/server/lib/relay/DOCUMENTATION.md`. Code: `
 Adding a new WS endpoint or changing an existing one requires ALL of these, or it breaks over the relay:
 
 1. **Open it via `openRuntimeWebSocket`** (`packages/ui/src/lib/relay/runtime-socket.ts`), never `new WebSocket(...)` directly. A raw `new WebSocket` against a runtime URL fails in relay mode (the resolver yields a tunnel-virtual/custom-scheme URL the platform rejects — surfaced as "The string did not match the expected pattern").
-2. **Add the path to BOTH allowlists** (they are separate and both required):
-   - Host tunnel dispatcher: `ALLOWED_WS_PATHS` in `packages/web/server/lib/relay/tunnel-host.js`.
-   - URL-token auth gate: `isUrlAuthWebSocketPath` in `packages/web/server/lib/ui-auth/ui-auth.js` (otherwise the `oc_url_token` is refused for that path → 401).
+2. **Add the path to the URL-token auth gate**, `isUrlAuthWebSocketPath` in `packages/web/server/lib/ui-auth/ui-auth.js` (otherwise the `oc_url_token` is refused for that path → 401).
 3. **Mint the URL token before connecting.** Call `refreshRuntimeUrlAuthToken()` and build the URL through the resolver's `websocket(...)` so `oc_url_token` is appended. SSE/HTTP do not need this; WS does.
 4. **Do not touch origin handling.** The server rejects WS upgrades whose `Origin` it does not trust. Over the tunnel the host dials loopback and presents the loopback origin (`http://127.0.0.1:<port>`), which the server trusts as same-origin — this already covers every allowlisted WS path. **Never reintroduce reliance on `window.location.origin`**: in the iOS WKWebView it is `"null"`/empty for the custom scheme, so forwarding it produces a 403.
-5. **Test over the relay, not just direct/desktop.** A new WS may be the first WebSocket the mobile client runs through the tunnel (events are SSE-locked on Capacitor). Passing on desktop or a direct connection proves nothing about the relay path.
+5. **Test over the relay when a host is available, not just direct/desktop.** A new WS may be the first WebSocket the mobile client runs through the tunnel (events are SSE-locked on Capacitor). Passing on desktop or a direct connection proves nothing about the relay path.
 
 ## Rules for the tunnel/crypto/codec internals
 
-- **Two implementations must stay byte-compatible.** The E2EE and framing exist as TS (`packages/ui/src/lib/relay/{crypto,handshake,tunnel-codec}.ts`, normative) and a JS host mirror (`packages/web/server/lib/relay/{e2ee,tunnel-codec}.js`). Any wire-format, frame-type, handshake, or batching change must update **both** and keep `packages/web/server/lib/relay/cross-compat.test.js` green.
-- **Frame types live in `protocol.ts`** and must match across `protocol.ts`, `tunnel-codec.ts`, and `tunnel-codec.js`. Adding a frame type without mirroring it corrupts the stream on one side.
+- **Frame types live in `protocol.ts`**; `tunnel-codec.ts` reads and writes them. A wire change must be negotiated in the handshake, since a host may be older than the client.
 - **Frame batching is capability-negotiated** in the handshake with a legacy fallback, so mixed client/host app versions still interoperate. Preserve the negotiation and the single-frame fallback; do not make batching unconditional.
 - **The encrypted-frame counter/IV is per-direction and strictly increasing.** One encrypted WS message = one encrypt call = one counter tick. Keep encrypt+send serialized per direction; do not reorder or parallelize it.
 
 ## Rules for the runtime transport layer
 
 - Relay mode routes through `runtime-switch` (activates the tunnel singleton), `runtime-fetch` (routes runtime requests through it), `runtime-url`/`runtime-socket` (tunnel-backed URLs/sockets), and `runtime-auth` (mints the URL token through the tunnel). When refactoring any of these, preserve the relay branch and the direct-URL/Electron-realtime-proxy branches — they must remain byte-identical in behavior for non-relay runtimes.
-- **The host dispatcher never injects credentials.** Tunneled requests carry the client's own token; the server authenticates them. Do not add host-side auth shortcuts, and do not trust loopback source address as authentication (relay traffic arrives at loopback but represents remote clients).
+- **Tunneled requests carry the client's own token**; the server authenticates them. Do not trust loopback source address as authentication (relay traffic arrives at loopback but represents remote clients).
 
 ## Reconnect pacing
 
@@ -60,13 +57,13 @@ Blind short retries on hidden, offline, unauthorized, or stale-path clients wast
 
 - Exercise the real auth and origin gates. An end-to-end test whose stub server accepts any WS upgrade will pass while the real server rejects it — this is precisely how the origin-check bug shipped. When writing a relay integration test, mirror the real gates (`ensureSessionToken` via `oc_url_token`, `isRequestOriginAllowed`) or run against the real server pieces.
 - Run relay tests per file (`bun test <file>`); the suite has order sensitivity.
-- Validate both sides: `packages/ui` `type-check`/`lint`, and `node --check` on changed JS host files.
+- Validate with `packages/ui` `type-check` and `lint`. The tests' host is `packages/ui/src/test-kit/relayHost.ts`.
 
 ## Quick checklist before finishing relay-adjacent work
 
-- [ ] New WS endpoint added to `ALLOWED_WS_PATHS` AND `isUrlAuthWebSocketPath`?
+- [ ] New WS endpoint added to `isUrlAuthWebSocketPath`?
 - [ ] UI opens it via `openRuntimeWebSocket`, not `new WebSocket`?
 - [ ] URL token minted before the WS connects?
 - [ ] No new dependence on `window.location.origin`?
-- [ ] Wire/codec/handshake change mirrored in TS and JS, cross-compat test green?
+- [ ] Wire, codec or handshake change negotiated, and the relay tests green?
 - [ ] Direct and relay paths both still work; verified over the relay on the transport that actually uses it?

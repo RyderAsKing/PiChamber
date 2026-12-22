@@ -1,6 +1,5 @@
 // The client's half of the encrypted handshake: it sends `hello` with a
-// one-time public key and a nonce, and the host answers `ready`. The host's
-// half is packages/web/server/lib/relay/e2ee.js.
+// one-time public key and a nonce, and the host answers `ready`.
 
 import {
   bytesToBase64Url,
