@@ -27,41 +27,24 @@ const ACTIVITY_TEXT_CAP = 400;
 const UPDATE_INTERVAL_MS = 250;
 const KILL_DELAY_MS = 5_000;
 const BUNDLED_AGENTS_DIR = fileURLToPath(new URL('./agents/', import.meta.url));
-const DEFAULT_STATE = Object.freeze({ on: true });
 
-// The id PiChamber keys a session's own plugin values by.
-const sessionIdOf = (ctx) => {
-  try {
-    const id = ctx?.sessionManager?.getSessionId?.();
-    return typeof id === 'string' && id.length > 0 ? id : undefined;
-  } catch {
-    return undefined;
-  }
-};
+const taskList = (description) => ({
+  type: 'array',
+  description,
+  items: {
+    type: 'object',
+    properties: { agent: { type: 'string' }, task: { type: 'string' }, cwd: { type: 'string' } },
+    required: ['agent', 'task'],
+  },
+});
 
 const PARAMETERS = {
   type: 'object',
   properties: {
     agent: { type: 'string', description: 'Agent name (single mode)' },
     task: { type: 'string', description: 'Task (single mode)' },
-    tasks: {
-      type: 'array',
-      description: 'Parallel mode: [{agent, task}]',
-      items: {
-        type: 'object',
-        properties: { agent: { type: 'string' }, task: { type: 'string' }, cwd: { type: 'string' } },
-        required: ['agent', 'task'],
-      },
-    },
-    chain: {
-      type: 'array',
-      description: 'Chain mode: [{agent, task}] run in order; {previous} is the prior output',
-      items: {
-        type: 'object',
-        properties: { agent: { type: 'string' }, task: { type: 'string' }, cwd: { type: 'string' } },
-        required: ['agent', 'task'],
-      },
-    },
+    tasks: taskList('Parallel mode: [{agent, task}]'),
+    chain: taskList('Chain mode: [{agent, task}] run in order; {previous} is the prior output'),
     agentScope: { type: 'string', enum: ['user', 'project', 'both'], description: 'Default "user". "both" adds project agents.' },
     confirmProjectAgents: { type: 'boolean', description: 'Ask before running project agents. Default true.' },
     cwd: { type: 'string', description: 'Working directory (single mode)' },
@@ -80,18 +63,16 @@ const parseToolList = (value) => {
 const loadAgentsFromDir = (dir, source) => {
   let entries;
   try {
-    entries = fs.readdirSync(dir, { withFileTypes: true });
+    entries = fs.readdirSync(dir);
   } catch {
     return [];
   }
   const agents = [];
   for (const entry of entries) {
-    if (!entry.name.endsWith('.md')) continue;
-    if (!entry.isFile() && !entry.isSymbolicLink()) continue;
-    const filePath = path.join(dir, entry.name);
+    if (!entry.endsWith('.md')) continue;
     let parsed;
     try {
-      parsed = parseFrontmatter(fs.readFileSync(filePath, 'utf-8'));
+      parsed = parseFrontmatter(fs.readFileSync(path.join(dir, entry), 'utf-8'));
     } catch {
       continue;
     }
@@ -102,9 +83,8 @@ const loadAgentsFromDir = (dir, source) => {
       description: frontmatter.description,
       tools: parseToolList(frontmatter.tools),
       model: typeof frontmatter.model === 'string' ? frontmatter.model : undefined,
-      systemPrompt: body ?? '',
+      systemPrompt: body,
       source,
-      filePath,
     });
   }
   return agents;
@@ -119,7 +99,6 @@ const isDirectory = (p) => {
 };
 
 const findNearestProjectAgentsDir = (cwd) => {
-  if (typeof cwd !== 'string' || cwd.length === 0) return null;
   let current = cwd;
   while (true) {
     const candidate = path.join(current, CONFIG_DIR_NAME, 'agents');
@@ -134,16 +113,14 @@ const findNearestProjectAgentsDir = (cwd) => {
  * Bundled agents are the base layer; user agents override them by name, and
  * project agents (scope project/both) override both.
  */
-const discoverAgents = (cwd, scope, { userAgentsDir, bundledAgentsDir = BUNDLED_AGENTS_DIR } = {}) => {
-  const userDir = userAgentsDir ?? path.join(getAgentDir(), 'agents');
+const discoverAgents = (cwd, scope, { userAgentsDir, bundledAgentsDir }) => {
   const projectAgentsDir = findNearestProjectAgentsDir(cwd);
-  const map = new Map();
-  for (const agent of loadAgentsFromDir(bundledAgentsDir, 'bundled')) map.set(agent.name, agent);
-  if (scope !== 'project') for (const agent of loadAgentsFromDir(userDir, 'user')) map.set(agent.name, agent);
-  if (scope !== 'user' && projectAgentsDir) {
-    for (const agent of loadAgentsFromDir(projectAgentsDir, 'project')) map.set(agent.name, agent);
-  }
-  return { agents: [...map.values()], projectAgentsDir };
+  const layers = [
+    ...loadAgentsFromDir(bundledAgentsDir, 'bundled'),
+    ...(scope !== 'project' ? loadAgentsFromDir(userAgentsDir, 'user') : []),
+    ...(scope !== 'user' && projectAgentsDir ? loadAgentsFromDir(projectAgentsDir, 'project') : []),
+  ];
+  return { agents: [...new Map(layers.map((agent) => [agent.name, agent])).values()], projectAgentsDir };
 };
 
 // ---------------------------------------------------------------- formatting
@@ -151,11 +128,12 @@ const discoverAgents = (cwd, scope, { userAgentsDir, bundledAgentsDir = BUNDLED_
 const clip = (text, max) => (text.length > max ? `${text.slice(0, max)}...` : text);
 
 const clipBytes = (text, cap) => {
-  const bytes = Buffer.byteLength(text, 'utf8');
-  if (bytes <= cap) return { text, omitted: 0 };
-  let cut = text.slice(0, cap);
-  while (Buffer.byteLength(cut, 'utf8') > cap) cut = cut.slice(0, -1);
-  return { text: cut, omitted: bytes - Buffer.byteLength(cut, 'utf8') };
+  const bytes = Buffer.from(text);
+  if (bytes.length <= cap) return { text, omitted: 0 };
+  // Cut before a character, not inside one: its later bytes are 10xxxxxx.
+  let end = cap;
+  while ((bytes[end] & 0xc0) === 0x80) end -= 1;
+  return { text: bytes.toString('utf8', 0, end), omitted: bytes.length - end };
 };
 
 const shortenPath = (p) => {
@@ -170,40 +148,33 @@ const readRange = (offset, limit) => {
 };
 
 /** One-line summary of a child's tool call. */
-export const summarizeToolCall = (name, args = {}) => {
-  const a = args && typeof args === 'object' ? args : {};
+const summarizeToolCall = (name, args) => {
+  const a = args ?? {};
   const str = (v, fallback) => (typeof v === 'string' && v.length > 0 ? v : fallback);
+  const file = shortenPath(str(a.file_path ?? a.path, '...'));
   switch (name) {
     case 'bash': return `$ ${clip(str(a.command, '...'), 60)}`;
-    case 'read': return `read ${shortenPath(str(a.file_path ?? a.path, '...'))}${readRange(a.offset, a.limit)}`;
+    case 'read': return `read ${file}${readRange(a.offset, a.limit)}`;
     case 'write': {
       const lines = str(a.content, '').split('\n').length;
-      return `write ${shortenPath(str(a.file_path ?? a.path, '...'))}${lines > 1 ? ` (${lines} lines)` : ''}`;
+      return `write ${file}${lines > 1 ? ` (${lines} lines)` : ''}`;
     }
-    case 'edit': return `edit ${shortenPath(str(a.file_path ?? a.path, '...'))}`;
+    case 'edit': return `edit ${file}`;
     case 'ls': return `ls ${shortenPath(str(a.path, '.'))}`;
     case 'find': return `find ${str(a.pattern, '*')} in ${shortenPath(str(a.path, '.'))}`;
     case 'grep': return `grep /${str(a.pattern, '')}/ in ${shortenPath(str(a.path, '.'))}`;
-    default: {
-      let json;
-      try {
-        json = JSON.stringify(a) ?? '';
-      } catch {
-        json = '';
-      }
-      return `${name} ${clip(json, 80)}`;
-    }
+    default: return `${name} ${clip(JSON.stringify(a), 80)}`;
   }
 };
 
 // ---------------------------------------------------------------- runs
 
-const emptyUsage = () => ({ input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cost: 0, contextTokens: 0, turns: 0 });
-
 /** A run keeps private process state beside the public, compact fields. */
-const createRun = ({ agent, agentSource = 'unknown', task, step, status = 'queued', model }) => ({
-  agent, agentSource, task, step, status, model,
-  usage: emptyUsage(),
+const createRun = ({ agent, agentSource, task, step }) => ({
+  agent, agentSource, task, step,
+  status: 'queued',
+  model: undefined,
+  usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cost: 0, contextTokens: 0, turns: 0 },
   activity: [],
   lastText: '',
   stderr: '',
@@ -213,11 +184,10 @@ const createRun = ({ agent, agentSource = 'unknown', task, step, status = 'queue
 
 const isFailed = (run) => run.status === 'failed' || run.status === 'aborted';
 
-const runError = (run) => clip(run.errorMessage || run.stderr.trim() || '', ERROR_CAP) || undefined;
-
 /** The compact, public shape the UI parses. */
 const publicRun = (run) => {
-  const result = {
+  const error = isFailed(run) && clip(run.errorMessage || run.stderr.trim(), ERROR_CAP);
+  return {
     agent: run.agent,
     agentSource: run.agentSource,
     task: run.task,
@@ -227,19 +197,12 @@ const publicRun = (run) => {
     usage: { ...run.usage },
     activity: run.activity.slice(),
     output: clipBytes(run.lastText, OUTPUT_CAP).text,
+    ...(error ? { error } : {}),
   };
-  if (isFailed(run)) {
-    const error = runError(run);
-    if (error) result.error = error;
-  }
-  return result;
 };
 
 /** What the model reads for one run (same order as the example). */
-const runOutputForModel = (run) => {
-  if (isFailed(run)) return run.errorMessage || run.stderr || run.lastText || '(no output)';
-  return run.lastText || '(no output)';
-};
+const runOutputForModel = (run) => (isFailed(run) && (run.errorMessage || run.stderr)) || run.lastText || '(no output)';
 
 const truncateForModel = (output) => {
   const { text, omitted } = clipBytes(output, OUTPUT_CAP);
@@ -248,14 +211,13 @@ const truncateForModel = (output) => {
 
 const pushActivity = (run, item) => {
   run.activity.push(item);
-  if (run.activity.length > ACTIVITY_LIMIT) run.activity.splice(0, run.activity.length - ACTIVITY_LIMIT);
+  if (run.activity.length > ACTIVITY_LIMIT) run.activity.shift();
 };
 
-/** Apply one JSON-mode event line from the child. */
+/** Apply one JSON-mode event from the child; false when it changes nothing. */
 const applyChildEvent = (run, event) => {
-  if (event?.type !== 'message_end' || !event.message) return false;
-  const msg = event.message;
-  if (msg.role !== 'assistant') return true;
+  const msg = event?.message;
+  if (event?.type !== 'message_end' || msg?.role !== 'assistant') return false;
   run.usage.turns++;
   const usage = msg.usage;
   if (usage) {
@@ -275,8 +237,7 @@ const applyChildEvent = (run, event) => {
       if (!text) text = part.text;
       pushActivity(run, { kind: 'text', text: clip(part.text, ACTIVITY_TEXT_CAP) });
     } else if (part?.type === 'toolCall') {
-      const name = typeof part.name === 'string' ? part.name : 'tool';
-      pushActivity(run, { kind: 'tool', name, text: summarizeToolCall(name, part.arguments) });
+      pushActivity(run, { kind: 'tool', name: part.name, text: summarizeToolCall(part.name, part.arguments) });
     }
   }
   if (text) run.lastText = text;
@@ -302,48 +263,31 @@ const writePromptToTempFile = async (tmpRoot, agentName, prompt) => {
   return { dir, filePath };
 };
 
-/** Coalesce updates to one per interval; `flush` sends the latest at once. */
+/** Calls `send` at most once per interval; `flush` calls it at once. */
 const createThrottle = (send, intervalMs) => {
   let last = 0;
   let timer = null;
-  let pending = null;
-  const fire = () => {
+  const flush = () => {
+    clearTimeout(timer);
     timer = null;
-    if (!pending) return;
-    const value = pending();
-    pending = null;
     last = Date.now();
-    send(value);
+    send();
   };
   return {
-    push(build) {
-      pending = build;
-      if (timer) return;
+    push() {
       const wait = intervalMs - (Date.now() - last);
-      if (wait <= 0) fire();
-      else timer = setTimeout(fire, wait);
+      if (wait <= 0) flush();
+      else timer ??= setTimeout(flush, wait);
     },
-    flush(build) {
-      if (timer) clearTimeout(timer);
-      timer = null;
-      pending = build ?? pending;
-      fire();
-    },
+    flush,
   };
 };
 
-const mapWithConcurrencyLimit = async (items, concurrency, fn) => {
-  const results = new Array(items.length);
-  let next = 0;
-  const limit = Math.max(1, Math.min(concurrency, items.length));
-  await Promise.all(Array.from({ length: limit }, async () => {
-    while (true) {
-      const current = next++;
-      if (current >= items.length) return;
-      results[current] = await fn(items[current], current);
-    }
+const eachWithConcurrencyLimit = async (items, concurrency, fn) => {
+  const waiting = [...items];
+  await Promise.all(Array.from({ length: concurrency }, async () => {
+    while (waiting.length > 0) await fn(waiting.shift());
   }));
-  return results;
 };
 
 /**
@@ -353,13 +297,13 @@ const mapWithConcurrencyLimit = async (items, concurrency, fn) => {
 export const createSubagentsExtension = ({
   invocation = getPiInvocation,
   bundledAgentsDir = BUNDLED_AGENTS_DIR,
-  userAgentsDir,
+  userAgentsDir: givenUserAgentsDir,
   tmpRoot = os.tmpdir(),
   updateIntervalMs = UPDATE_INTERVAL_MS,
   killDelayMs = KILL_DELAY_MS,
 } = {}) => {
-  const runAgent = async ({ run, agent, defaultCwd, cwd, dispatch, signal, changed }) => {
-    if (!agent) return run;
+  const runAgent = async ({ run, agent, cwd, dispatch, signal, changed }) => {
+    if (!agent) return;
     const args = ['--mode', 'json', '-p', '--no-session'];
     const model = agent.model ?? dispatch.model;
     if (model) args.push('--model', model);
@@ -384,7 +328,7 @@ export const createSubagentsExtension = ({
         const { command, args: fullArgs } = invocation(args);
         let proc;
         try {
-          proc = spawn(command, fullArgs, { cwd: cwd ?? defaultCwd, shell: false, stdio: ['ignore', 'pipe', 'pipe'] });
+          proc = spawn(command, fullArgs, { cwd, shell: false, stdio: ['ignore', 'pipe', 'pipe'] });
         } catch (error) {
           run.stderr += error instanceof Error ? error.message : String(error);
           resolveExit(1);
@@ -408,11 +352,11 @@ export const createSubagentsExtension = ({
         proc.stdout.on('data', (data) => {
           buffer += data;
           const lines = buffer.split('\n');
-          buffer = lines.pop() || '';
+          buffer = lines.pop();
           for (const line of lines) processLine(line);
         });
         proc.stderr.on('data', (data) => {
-          // Keep a bounded tail; only the first ERROR_CAP chars are reported.
+          // Only the first ERROR_CAP characters are shown.
           if (run.stderr.length < ERROR_CAP * 4) run.stderr += data;
         });
         let killTimer = null;
@@ -422,51 +366,48 @@ export const createSubagentsExtension = ({
           killTimer = setTimeout(() => {
             if (proc.exitCode === null && proc.signalCode === null) proc.kill('SIGKILL');
           }, killDelayMs);
-          killTimer.unref?.();
+          killTimer.unref();
         };
         const settle = (code) => {
-          if (killTimer) clearTimeout(killTimer);
-          signal?.removeEventListener?.('abort', onAbort);
+          clearTimeout(killTimer);
+          signal?.removeEventListener('abort', onAbort);
           resolveExit(code);
         };
         proc.on('close', (code, killedBy) => {
-          if (buffer.trim()) processLine(buffer);
+          processLine(buffer);
           // No exit code means a signal ended it, for example when memory ran out.
           if (code === null && !aborted) run.errorMessage ??= `The sub-agent was stopped by ${killedBy}.`;
           settle(code ?? 1);
         });
         proc.on('error', (error) => {
-          run.stderr += error?.message ?? '';
+          run.stderr += error.message;
           settle(1);
         });
-        signal?.addEventListener?.('abort', onAbort, { once: true });
+        signal?.addEventListener('abort', onAbort, { once: true });
       });
       if (aborted || run.stopReason === 'aborted') run.status = 'aborted';
       else if (exitCode !== 0 || run.stopReason === 'error') run.status = 'failed';
       else run.status = 'done';
-      return run;
     } finally {
       if (tmp) await fs.promises.rm(tmp.dir, { recursive: true, force: true }).catch(() => {});
     }
   };
 
   return function subagents(pi, plugin) {
+    const userAgentsDir = givenUserAgentsDir ?? path.join(getAgentDir(), 'agents');
     let sessionCwd;
     // A composer switch can turn a plugin off for one session only.
     let sessionId;
-    const isOn = () => {
-      const state = plugin ? { ...DEFAULT_STATE, ...plugin.state(sessionCwd, sessionId) } : DEFAULT_STATE;
-      return state.on !== false;
-    };
+    const isOn = () => plugin?.state(sessionCwd, sessionId)?.on !== false;
 
     // Keep the rest of the active tools as they are; only add or remove ours,
     // and only when the session starts or our switch flips, so a tool list the
     // user changed survives unrelated plugin changes.
     let appliedOn;
-    const applyActive = ({ force = false } = {}) => {
+    const applyActive = () => {
       try {
         const on = isOn();
-        if (!force && on === appliedOn) return;
+        if (on === appliedOn) return;
         appliedOn = on;
         const active = pi.getActiveTools();
         const listed = active.includes(TOOL_NAME);
@@ -481,7 +422,7 @@ export const createSubagentsExtension = ({
     const description = [
       'Hand tasks to sub-agents that work in their own context.',
       'Modes: single (agent + task), parallel (tasks, max 8), chain (in order; {previous} is the prior output).',
-      bundledNames.length ? `Agents: ${bundledNames.join(', ')}, plus any in ${shortenPath(userAgentsDir ?? path.join(getAgentDir(), 'agents'))}.` : '',
+      bundledNames.length ? `Agents: ${bundledNames.join(', ')}, plus any in ${shortenPath(userAgentsDir)}.` : '',
       `agentScope "both" adds project agents from ${CONFIG_DIR_NAME}/agents.`,
     ].filter(Boolean).join(' ');
 
@@ -490,17 +431,15 @@ export const createSubagentsExtension = ({
       label: 'Sub-agents',
       description,
       parameters: PARAMETERS,
-      async execute(_toolCallId, params = {}, signal, onUpdate, ctx = {}) {
+      async execute(_toolCallId, params, signal, onUpdate, ctx) {
         if (!isOn()) throw new Error('Sub-agents are off.');
-        const defaultCwd = ctx.cwd ?? sessionCwd ?? process.cwd();
         const agentScope = ['user', 'project', 'both'].includes(params.agentScope) ? params.agentScope : 'user';
         const dispatch = {
           model: ctx.model ? `${ctx.model.provider}/${ctx.model.id}` : undefined,
           thinkingLevel: ctx.thinkingLevel,
         };
-        const { agents, projectAgentsDir } = discoverAgents(defaultCwd, agentScope, { userAgentsDir, bundledAgentsDir });
+        const { agents, projectAgentsDir } = discoverAgents(ctx.cwd, agentScope, { userAgentsDir, bundledAgentsDir });
         const findAgent = (name) => agents.find((a) => a.name === name);
-        const available = agents.map((a) => `${a.name} (${a.source})`).join(', ') || 'none';
 
         const hasChain = (params.chain?.length ?? 0) > 0;
         const hasTasks = (params.tasks?.length ?? 0) > 0;
@@ -513,10 +452,8 @@ export const createSubagentsExtension = ({
         const answer = (text) => ({ content: [{ type: 'text', text }], details: details() });
 
         if (Number(hasChain) + Number(hasTasks) + Number(hasSingle) !== 1) {
-          return {
-            ...answer(`Invalid parameters. Provide exactly one mode.\nAvailable agents: ${available}`),
-            details: { ...details(), mode: 'single' },
-          };
+          const available = agents.map((a) => `${a.name} (${a.source})`).join(', ') || 'none';
+          return answer(`Invalid parameters. Provide exactly one mode.\nAvailable agents: ${available}`);
         }
 
         const requested = hasChain ? params.chain : hasTasks ? params.tasks : [{ agent: params.agent, task: params.task, cwd: params.cwd }];
@@ -546,44 +483,40 @@ export const createSubagentsExtension = ({
           }
           return runs[runs.length - 1]?.lastText || '(running...)';
         };
-        const snapshot = () => answer(progressText());
-        const throttle = onUpdate ? createThrottle(onUpdate, updateIntervalMs) : null;
-        const changed = () => throttle?.push(snapshot);
+        const updates = createThrottle(() => onUpdate?.(answer(progressText())), updateIntervalMs);
+        const changed = updates.push;
 
         const newRun = (item, step) => {
           const agent = findAgent(item.agent);
           const run = createRun({ agent: item.agent, agentSource: agent?.source ?? 'unknown', task: item.task, step });
+          runs.push(run);
           if (!agent) {
             run.status = 'failed';
             run.errorMessage = `Unknown agent: "${item.agent}". Available agents: ${agents.map((a) => `"${a.name}"`).join(', ') || 'none'}.`;
           }
-          return { run, agent };
+          return { run, agent, cwd: item.cwd ?? ctx.cwd, dispatch, signal, changed };
         };
-        const start = ({ run, agent }, item) => runAgent({ run, agent, defaultCwd, cwd: item.cwd, dispatch, signal, changed });
 
         try {
           if (mode === 'chain') {
             let previous = '';
-            for (let i = 0; i < params.chain.length; i++) {
-              const step = params.chain[i];
-              const entry = newRun({ ...step, task: step.task.replace(/\{previous\}/g, () => previous) }, i + 1);
-              runs.push(entry.run);
+            for (const [index, step] of requested.entries()) {
+              const entry = newRun({ ...step, task: step.task.replace(/\{previous\}/g, () => previous) }, index + 1);
               changed();
-              await start(entry, step);
+              await runAgent(entry);
               if (isFailed(entry.run)) {
-                return { ...answer(`Chain stopped at step ${i + 1} (${step.agent}): ${runOutputForModel(entry.run)}`), isError: true };
+                return { ...answer(`Chain stopped at step ${index + 1} (${step.agent}): ${runOutputForModel(entry.run)}`), isError: true };
               }
               previous = entry.run.lastText;
             }
-            return answer(runs[runs.length - 1].lastText || '(no output)');
+            return answer(previous || '(no output)');
           }
 
           if (mode === 'parallel') {
-            const entries = params.tasks.map((t) => newRun(t));
-            runs.push(...entries.map((e) => e.run));
+            const entries = requested.map((item) => newRun(item));
             changed();
-            await mapWithConcurrencyLimit(entries, MAX_CONCURRENCY, async (entry, index) => {
-              await start(entry, params.tasks[index]);
+            await eachWithConcurrencyLimit(entries, MAX_CONCURRENCY, async (entry) => {
+              await runAgent(entry);
               changed();
             });
             const ok = runs.filter((r) => !isFailed(r)).length;
@@ -595,8 +528,7 @@ export const createSubagentsExtension = ({
           }
 
           const entry = newRun(requested[0]);
-          runs.push(entry.run);
-          await start(entry, requested[0]);
+          await runAgent(entry);
           if (isFailed(entry.run)) {
             const reason = entry.run.status === 'aborted' ? 'aborted' : entry.run.stopReason || 'failed';
             return { ...answer(`Agent ${reason}: ${runOutputForModel(entry.run)}`), isError: true };
@@ -604,17 +536,18 @@ export const createSubagentsExtension = ({
           return answer(entry.run.lastText || '(no output)');
         } finally {
           // Always send the final state, even if the last change was throttled.
-          if (runs.length > 0) throttle?.flush(snapshot);
+          updates.flush();
         }
       },
     });
 
     pi.on('session_start', (_event, ctx) => {
-      sessionCwd = ctx?.cwd;
-      sessionId = sessionIdOf(ctx);
-      applyActive({ force: true });
+      sessionCwd = ctx.cwd;
+      sessionId = ctx.sessionManager.getSessionId();
+      appliedOn = undefined;
+      applyActive();
     });
-    plugin?.onStateChange(() => applyActive());
+    plugin?.onStateChange(applyActive);
   };
 };
 
