@@ -187,35 +187,25 @@ export interface GitBranch {
   defaultBranches?: Record<string, string>;
 }
 
-interface GitCommitSummary {
-  changes: number;
-  insertions: number;
-  deletions: number;
+interface GitSuccess {
+  success: boolean;
 }
 
-export interface GitCommitResult {
-  success: boolean;
-  commit: string;
-  branch: string;
-  summary: GitCommitSummary;
+/** A git operation that may stop on conflicts, which the server reports instead of failing. */
+export interface GitConflictableResult extends GitSuccess {
+  conflict?: boolean;
+  conflictFiles?: string[];
 }
 
-export interface GitPushResult {
-  success: boolean;
+export interface GitPushResult extends GitSuccess {
   pushed: Array<{
     local: string;
     remote: string;
   }>;
-  repo: string;
-  ref: unknown;
 }
 
-export interface GitPullResult {
-  success: boolean;
-  summary: GitCommitSummary;
+export interface GitPullResult extends GitSuccess {
   files: string[];
-  insertions: number;
-  deletions: number;
 }
 
 export interface GitPullOptions {
@@ -228,7 +218,6 @@ export interface GitStashEntry {
   ref: string;
   message: string;
   relativeTime: string;
-  hash: string;
 }
 
 export interface GitRemote {
@@ -237,48 +226,13 @@ export interface GitRemote {
   pushUrl: string;
 }
 
-export interface GitMergeResult {
-  success: boolean;
-  conflict?: boolean;
-  conflictFiles?: string[];
-}
-
 export interface CheckoutBranchOptions {
   expectedCurrent?: string | null;
   localOnly?: boolean;
 }
 
-export interface CheckoutBranchResponse {
-  success: boolean;
-  branch: string;
-  previousBranch: string | null;
+export interface CheckoutBranchResponse extends GitSuccess {
   currentBranch: string | null;
-}
-
-export interface CheckoutCommitResponse {
-  success: boolean;
-}
-
-export interface CherryPickResponse {
-  success: boolean;
-  conflict?: boolean;
-  conflictFiles?: string[];
-}
-
-export interface RevertCommitResponse {
-  success: boolean;
-  conflict?: boolean;
-  conflictFiles?: string[];
-}
-
-export interface ResetToCommitResponse {
-  success: boolean;
-}
-
-export interface GitRebaseResult {
-  success: boolean;
-  conflict?: boolean;
-  conflictFiles?: string[];
 }
 
 export interface MergeConflictDetails {
@@ -301,16 +255,11 @@ export interface GitLogEntry {
   refs: string;
   body: string;
   author_name: string;
-  author_email: string;
-  filesChanged: number;
-  insertions: number;
-  deletions: number;
   parents: string[];
 }
 
 export interface GitLogResponse {
   all: GitLogEntry[];
-  latest: GitLogEntry | null;
   total: number;
 }
 
@@ -404,37 +353,37 @@ export interface GitAPI {
   listGitWorktrees(directory: string): Promise<GitWorktree[]>;
   validateGitWorktree(directory: string, input: GitWorktreeCreateInput): Promise<GitWorktreeValidationResult>;
   createGitWorktree(directory: string, input: GitWorktreeCreateInput): Promise<GitWorktreeCreateResult>;
-  deleteGitWorktree(directory: string, payload: RemoveGitWorktreePayload): Promise<{ success: boolean }>;
+  deleteGitWorktree(directory: string, payload: RemoveGitWorktreePayload): Promise<GitSuccess>;
   getGitWorktreeBootstrapStatus(directory: string): Promise<GitWorktreeBootstrapStatus>;
-  createGitCommit(directory: string, message: string, options?: CreateGitCommitOptions): Promise<GitCommitResult>;
+  createGitCommit(directory: string, message: string, options?: CreateGitCommitOptions): Promise<GitSuccess>;
   gitPush(directory: string, options?: { remote?: string; branch?: string; options?: string[] | Record<string, unknown> }): Promise<GitPushResult>;
   gitPull(directory: string, options?: GitPullOptions): Promise<GitPullResult>;
-  gitFetch(directory: string, options?: { remote?: string; branch?: string }): Promise<{ success: boolean }>;
+  gitFetch(directory: string, options?: { remote?: string; branch?: string }): Promise<GitSuccess>;
   listGitStashes(directory: string): Promise<{ stashes: GitStashEntry[] }>;
   countGitStashFiles(directory: string, refs: string[]): Promise<{ counts: Record<string, number> }>;
-  stashGitChanges(directory: string, options?: { message?: string }): Promise<{ success: boolean; created: boolean; message: string; output: string }>;
-  applyGitStash(directory: string, options: { ref: string }): Promise<{ success: boolean; ref: string }>;
-  popGitStash(directory: string, options: { ref: string }): Promise<{ success: boolean; ref: string }>;
-  dropGitStash(directory: string, options: { ref: string }): Promise<{ success: boolean; ref: string }>;
+  stashGitChanges(directory: string, options?: { message?: string }): Promise<GitSuccess & { created: boolean }>;
+  applyGitStash(directory: string, options: { ref: string }): Promise<GitSuccess>;
+  popGitStash(directory: string, options: { ref: string }): Promise<GitSuccess>;
+  dropGitStash(directory: string, options: { ref: string }): Promise<GitSuccess>;
   checkoutBranch(directory: string, branch: string, options?: CheckoutBranchOptions): Promise<CheckoutBranchResponse>;
-  createBranch(directory: string, name: string, startPoint?: string): Promise<{ success: boolean; branch: string }>;
-  renameBranch(directory: string, oldName: string, newName: string): Promise<{ success: boolean; branch: string }>;
+  createBranch(directory: string, name: string, startPoint?: string): Promise<GitSuccess>;
+  renameBranch(directory: string, oldName: string, newName: string): Promise<GitSuccess>;
   getGitLog(directory: string, options?: GitLogOptions): Promise<GitLogResponse>;
   getCommitFiles(directory: string, hash: string): Promise<GitCommitFilesResponse>;
   getCommitFileDiff(directory: string, hash: string, filePath: string, isBinary: boolean): Promise<CommitFileDiffResponse>;
   getRemotes(directory: string): Promise<GitRemote[]>;
-  rebase(directory: string, options: { onto: string }): Promise<GitRebaseResult>;
-  abortRebase(directory: string): Promise<{ success: boolean }>;
-  continueRebase(directory: string): Promise<{ success: boolean; conflict: boolean; conflictFiles?: string[] }>;
-  merge(directory: string, options: { branch: string }): Promise<GitMergeResult>;
-  abortMerge(directory: string): Promise<{ success: boolean }>;
-  continueMerge(directory: string): Promise<{ success: boolean; conflict: boolean; conflictFiles?: string[] }>;
-  checkoutCommit(directory: string, hash: string): Promise<CheckoutCommitResponse>;
-  cherryPick(directory: string, hash: string): Promise<CherryPickResponse>;
-  revertCommit(directory: string, hash: string): Promise<RevertCommitResponse>;
-  resetToCommit(directory: string, hash: string, mode: 'soft' | 'mixed' | 'hard', force?: boolean): Promise<ResetToCommitResponse>;
-  stash(directory: string, options?: { message?: string; includeUntracked?: boolean }): Promise<{ success: boolean }>;
-  stashPop(directory: string): Promise<{ success: boolean }>;
+  rebase(directory: string, options: { onto: string }): Promise<GitConflictableResult>;
+  abortRebase(directory: string): Promise<GitSuccess>;
+  continueRebase(directory: string): Promise<GitConflictableResult>;
+  merge(directory: string, options: { branch: string }): Promise<GitConflictableResult>;
+  abortMerge(directory: string): Promise<GitSuccess>;
+  continueMerge(directory: string): Promise<GitConflictableResult>;
+  checkoutCommit(directory: string, hash: string): Promise<GitSuccess>;
+  cherryPick(directory: string, hash: string): Promise<GitConflictableResult>;
+  revertCommit(directory: string, hash: string): Promise<GitConflictableResult>;
+  resetToCommit(directory: string, hash: string, mode: 'soft' | 'mixed' | 'hard', force?: boolean): Promise<GitSuccess>;
+  stash(directory: string, options?: { message?: string; includeUntracked?: boolean }): Promise<GitSuccess>;
+  stashPop(directory: string): Promise<GitSuccess>;
   getConflictDetails(directory: string): Promise<MergeConflictDetails>;
 }
 
@@ -712,7 +661,6 @@ export type GitHubCheckStatus = {
 };
 
 export type GitHubChecksResult = {
-  repo: GitHubRepoRef;
   ref: string;
   summary: GitHubChecksSummary;
   runs: GitHubCheckRun[];
@@ -724,7 +672,6 @@ export type GitHubChecksResult = {
     statuses?: GitHubErrorBody;
   };
   fetchedAt: number;
-  stale?: boolean;
 };
 
 export type GitHubPullRequest = {
@@ -813,11 +760,9 @@ export type GitHubPullRequestFile = {
 };
 
 export type GitHubPullRequestsListResult = {
-  repo: GitHubRepoRef;
   items: GitHubPullRequestSummary[];
   nextCursor: string | null;
   fetchedAt: number;
-  stale?: boolean;
 };
 
 /** Viewer repository permission for the authenticated (`gh`) user. */
@@ -853,7 +798,6 @@ export type GitHubLinkedPullRequest = {
 };
 
 export type GitHubPullRequestDetailResult = {
-  repo: GitHubRepoRef;
   pr: GitHubPullRequestDetail | null;
   reviews: GitHubReview[];
   threads: GitHubReviewThread[];
@@ -869,11 +813,9 @@ export type GitHubPullRequestDetailResult = {
     threads?: GitHubErrorBody;
   };
   fetchedAt: number;
-  stale?: boolean;
 };
 
 export type GitHubPullRequestFilesResult = {
-  repo: GitHubRepoRef;
   number: number;
   files: GitHubPullRequestFile[];
   nextCursor: string | null;
@@ -885,7 +827,6 @@ export type GitHubPullRequestStatus = {
   branch?: string | null;
   pr?: GitHubPullRequestSummary | null;
   checks?: GitHubChecksSummary | null;
-  checksStale?: boolean;
   defaultBranch?: string | null;
   skippedDefaultBranch?: boolean;
   fetchedAt: number;
@@ -970,15 +911,12 @@ export type GitHubIssueComment = {
 };
 
 export type GitHubIssuesListResult = {
-  repo: GitHubRepoRef;
   items: GitHubIssueSummary[];
   nextCursor: string | null;
   fetchedAt: number;
-  stale?: boolean;
 };
 
 export type GitHubIssueGetResult = {
-  repo: GitHubRepoRef;
   issue: GitHubIssue | null;
   linkedPullRequests?: GitHubLinkedPullRequest[];
   viewerPermission?: GitHubViewerPermission | null;
@@ -994,11 +932,9 @@ export type GitHubIssueGetResult = {
     linkedPullRequests?: GitHubErrorBody;
   };
   fetchedAt: number;
-  stale?: boolean;
 };
 
 export type GitHubIssueCommentsResult = {
-  repo: GitHubRepoRef;
   number: number;
   comments: GitHubIssueComment[];
   nextCursor: string | null;
@@ -1012,10 +948,8 @@ export type GitHubIssueTemplate = {
 };
 
 export type GitHubIssueTemplatesResult = {
-  repo: GitHubRepoRef;
   templates: GitHubIssueTemplate[];
   fetchedAt: number;
-  stale?: boolean;
 };
 
 export type GitHubPullsQuery = {
@@ -1039,7 +973,6 @@ export type GitHubContextType = 'issue' | 'pr' | 'checks' | 'threads';
 export type GitHubContextResult = {
   kind: string;
   text: string;
-  repo: GitHubRepoRef;
   number: number;
   fetchedAt: number;
 };
