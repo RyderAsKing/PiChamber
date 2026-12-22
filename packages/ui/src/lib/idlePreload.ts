@@ -21,7 +21,8 @@ export const preloadWhenIdle = (
     };
     // Safari and WKWebView have no requestIdleCallback.
     if (typeof window.requestIdleCallback === 'function') {
-      const handle = window.requestIdleCallback(run);
+      // Chrome can go long without calling a window idle.
+      const handle = window.requestIdleCallback(run, { timeout: 1000 });
       cancelPending = () => window.cancelIdleCallback(handle);
     } else {
       const timer = window.setTimeout(run, 200);
