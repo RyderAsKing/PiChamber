@@ -44,6 +44,8 @@ export interface GitStore {
 
   fetchStatus: (directory: string, git: GitAPI, options?: { silent?: boolean }) => Promise<void>;
   fetchBranches: (directory: string, git: GitAPI) => Promise<void>;
+  /** Reads the status after files changed. A status already on its way may miss the change, so another one follows it. */
+  rereadStatus: (directory: string, git: GitAPI, changedPaths?: string[]) => Promise<void>;
   /** Reads the status unless a recent one is here. */
   ensureStatus: (directory: string, git: GitAPI) => Promise<void>;
   /** Reads everything the Git panel shows that is missing or old. */

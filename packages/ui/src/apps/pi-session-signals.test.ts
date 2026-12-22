@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import type { PiSessionStore } from '@/apps/pi-session-store';
 import { AWAITING_FIRST_PROMPT_LABEL, getSessionDisplayTitle } from '@/lib/chat/sessionTitle';
 import { PiRequestError } from '@/lib/pi/client';
+import { sessionEvents } from '@/lib/sessionEvents';
 import { liveSessionRecordToUiSession } from '@/sync/pi-session-catalog';
 import { FakePi, settle, type FakeMessage } from '@/sync/__tests__/fake-pi';
 
@@ -265,4 +266,26 @@ test('a closed extension screen is reported once, as it was, and only if it was 
   expect(seen).toEqual([expect.objectContaining({
     sessionId: 's1', reason: 'cancelled', surface: expect.objectContaining({ surfaceId: 'custom-1', title: '/pick' }),
   })]);
+});
+
+test('a command or tool that may have changed files asks for fresh Git state, in a session not on screen too', async () => {
+  pi.add('s1');
+  pi.add('s2');
+  await pi.attach('/repo', 's1');
+  const asked: unknown[] = [];
+  const stop = sessionEvents.onGitRefreshHint((hint) => asked.push(hint));
+  const tool = (name: string, input: unknown) => pi.emit('session.tool.end', 's2', {
+    partId: name, messageId: 'a1', toolCallId: name, name, state: 'completed', input,
+  });
+  await tool('read', { path: 'a.ts' });
+  await tool('write', { path: '/repo/new.ts' });
+  await tool('crew', { task: 'fix it' });
+  await tool('bash', { command: 'make' });
+  for (const phase of ['running', 'completed']) {
+    await pi.emit('session.bash', 's2', { bash: { id: 'c1', command: 'touch c', phase, startedAt: 1 } });
+  }
+  stop();
+  expect(asked).toEqual([
+    { directory: '/repo', paths: ['new.ts'] }, { directory: '/repo' }, { directory: '/repo' }, { directory: '/repo' },
+  ]);
 });

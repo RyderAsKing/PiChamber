@@ -1,6 +1,6 @@
 import { getRuntimeKey } from '@/lib/runtime-switch';
 
-type Kind = 'status' | 'branches' | 'remotes' | 'ensure' | 'diffs' | 'prefetch';
+type Kind = 'status' | 'change' | 'branches' | 'remotes' | 'ensure' | 'diffs' | 'prefetch';
 
 /** Bookkeeping that lets the store share running requests and drop answers that came too late. */
 const newest = new Map<string, number>();
@@ -30,6 +30,9 @@ export const supersedeRequests = (directory: string, kind: Kind): void => {
   newest.set(key, (newest.get(key) ?? 0) + 1);
   running.delete(key);
 };
+
+/** The running request of this kind, if there is one. */
+export const runningRequest = (directory: string, kind: Kind) => running.get(keyOf(directory, kind));
 
 /** Joins the running request of this kind, or starts one. */
 export const shareRequest = <T>(

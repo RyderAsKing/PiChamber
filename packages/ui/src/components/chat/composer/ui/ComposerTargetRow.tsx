@@ -278,9 +278,7 @@ function usePendingChanges(): boolean {
     void useGitStore.getState().ensureStatus(directory, git);
     return sessionEvents.onGitRefreshHint((hint) => {
       if (normalizePath(hint.directory) !== normalizePath(directory)) return;
-      const { clearDiffCache, fetchStatus } = useGitStore.getState();
-      if (hint.paths?.length) clearDiffCache(directory, hint.paths);
-      void fetchStatus(directory, git, { silent: true });
+      void useGitStore.getState().rereadStatus(directory, git, hint.paths);
     });
   }, [directory, git]);
   return changed && isGitRepo === true;

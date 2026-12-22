@@ -7,8 +7,6 @@ import {
     describeToolCall,
     getToolInput,
     getToolPatch,
-    isFileEditTool,
-    isShellTool,
     normalizeToolName,
 } from '@/lib/chat/tools';
 import { AnsiText } from '@/components/chat/AnsiText';
@@ -18,7 +16,6 @@ import type { ToolPart as ToolPartType } from '@/lib/chat/types';
 import { useEffectiveDirectory } from '@/hooks/useEffectiveDirectory';
 import { useSessionUIStore } from '@/sync/session-ui-store';
 import { useSessionReducerPart } from '@/sync/sync-context';
-import { sessionEvents } from '@/lib/sessionEvents';
 import { Icon } from '@/components/icon/Icon';
 import { Text } from '@/components/ui/text';
 import { MinDurationShineText } from './MinDurationShineText';
@@ -54,19 +51,6 @@ const ExtensionLines: React.FC<{ lines: string[] }> = ({ lines }) => (
         ))}
     </div>
 );
-
-/** Asks for fresh Git state when a call this row saw running has changed files, or may have. */
-const useGitRefreshAfterTool = (part: ToolPartType, toolName: string, directory: string) => {
-    const isRunning = part.state?.status === 'running';
-    const wasRunning = React.useRef(isRunning);
-    React.useEffect(() => {
-        const finished = wasRunning.current && part.state?.status === 'completed';
-        wasRunning.current = isRunning;
-        if (!finished || !directory || !(isShellTool(toolName) || isFileEditTool(toolName))) return;
-        const { path } = describeToolCall(part, directory);
-        sessionEvents.requestGitRefresh({ directory, ...(path ? { paths: [path] } : {}) });
-    }, [directory, isRunning, part, toolName]);
-};
 
 const ToolCallDetails: React.FC<{ part: ToolPartType; toolName: string; directory: string; animate: boolean }> = ({
     part, toolName, directory, animate,
@@ -110,7 +94,6 @@ const ToolRow: React.FC<ToolPartProps & { toolName: string }> = ({ part, toolNam
     const drawnByExtension = extensionLines.length > 0;
     const showBody = useDeferredExpandedContent(isExpanded && !drawnByExtension);
     const { title, icon } = describeTool(toolName);
-    useGitRefreshAfterTool(part, toolName, directory);
 
     const contentChanged = useContentChange();
     const wasExpanded = React.useRef(false);

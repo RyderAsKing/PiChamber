@@ -78,6 +78,7 @@ The Pi cluster belongs to the connected runtime, not the focused project:
 | `pi-session/pending-input.ts` | Which sessions wait for the user, and the opened/cleared transitions | The cluster |
 | `pi-session/daemon-resets.ts`, `sync-recovery.ts` | Dropping what a daemon reported once it no longer runs the sessions, and reading again what a gap made stale | The cluster |
 | `pi-session/session-activity.ts`, `extension-catalogs.ts`, `draft-events.ts` | Turn clocks and notifications; provider/resource refreshes extensions ask for; events of draft sessions | The cluster |
+| `pi-session/file-changes.ts` | Asks for fresh Git state after each command or tool that may have changed files | None; `useGitStore.rereadStatus` shares the reads |
 | `PiSessionStore` transcript paging | Bounded initial hydration, older-page deduplication, stale-result rejection, and prepend reconciliation | One runtime, directory, and session ID |
 | `pi-session-catalog.ts` | Live runtime-scoped metadata catalog (`byId`, `byDirectory`, `listStatusByDirectory`); field-sensitive in-flight list reconciliation with runtime-scoped deletion tombstones; the at-most-2-in-flight directory refresh scheduler | All known directories in the active runtime |
 | `pi-session-catalog-cache.ts` | Best-effort runtime-scoped browser snapshot of stable catalog metadata for warm first paint; never persists lifecycle/retry/hydration authority | Up to four recently used runtimes and 2,000 session rows |

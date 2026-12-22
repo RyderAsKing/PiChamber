@@ -6,7 +6,7 @@ import { type DirectoryGitState, type GitStore, createEmptyDirectoryState } from
 import { seedDirectoriesFromBranchCache, writeCachedBranches } from './git/gitBranchCache';
 import { evictOldDiffs, isDiffTooLargeToCache } from './git/gitDiffCache';
 import { changedPaths, moveFiles } from './git/gitStatusFiles';
-import { resetGitRequests, shareRequest, supersedeRequests, watchRequests } from './git/gitRequests';
+import { resetGitRequests, runningRequest, shareRequest, supersedeRequests, watchRequests } from './git/gitRequests';
 
 const REPO_CHECK_STALE_MS = 60_000;
 const STATUS_STALE_MS = 5_000;
@@ -81,6 +81,15 @@ export const useGitStore = create<GitStore>()(
             if (isCurrent() && stateOf(directory).isLoadingStatus) update(directory, { isLoadingStatus: false });
           }
         }),
+
+        rereadStatus: async (directory, git, changedPaths = []) => {
+          if (changedPaths.length > 0) get().clearDiffCache(directory, changedPaths);
+          const isWanted = await shareRequest(directory, 'change', async (isCurrent) => {
+            await runningRequest(directory, 'status');
+            return isCurrent();
+          });
+          if (isWanted) await get().fetchStatus(directory, git, { silent: true });
+        },
 
         dropRunningStatus: (directory) => {
           supersedeRequests(directory, 'status');

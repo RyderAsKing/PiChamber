@@ -28,8 +28,7 @@ export function useGitRepository(directory: string, isActive: boolean) {
     void store.ensureAll(directory, git);
     return sessionEvents.onGitRefreshHint(({ directory: changed, paths }) => {
       if (normalizePath(changed) !== normalizePath(directory)) return;
-      if (paths?.length) store.clearDiffCache(directory, paths);
-      void store.fetchStatus(directory, git, { silent: true });
+      void store.rereadStatus(directory, git, paths);
     });
   }, [directory, git, isActive]);
 

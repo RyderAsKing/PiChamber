@@ -141,6 +141,18 @@ describe('a refresh', () => {
     expect(at()).toMatchObject({ isLoadingStatus: false });
   });
 
+  test('after a change reads once for all who ask, and again when the answer on its way may miss it', async () => {
+    await load();
+    await settle(() => { for (let i = 0; i < 3; i += 1) void store().rereadStatus('/repo', git.api); });
+    expect(git.asked()).toEqual(['status']);
+    const answer = git.hold('status');
+    await settle(() => { void store().rereadStatus('/repo', git.api); });
+    git.status = withFiles(file('late.ts'));
+    await settle(() => { for (let i = 0; i < 2; i += 1) void store().rereadStatus('/repo', git.api); });
+    await answer();
+    expect([git.asked(), at()?.status?.files.map(({ path }) => path)]).toEqual([['status', 'status'], ['late.ts']]);
+  });
+
   test('that finds nothing new leaves the status object alone', async () => {
     await load(withFiles(file('a.ts')));
     const before = at()?.status;

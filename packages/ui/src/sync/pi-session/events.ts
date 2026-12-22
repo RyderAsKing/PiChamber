@@ -12,6 +12,7 @@ import { selectAwaitingPromptEcho } from '@/sync/suspend-live-tail-records';
 import { withoutSession, withSession } from './core';
 import { affectsCatalogLifecycle, mirrorIntoCatalog } from './event-catalog';
 import { ExtensionCatalogs } from './extension-catalogs';
+import { announceFileChange } from './file-changes';
 import { createListeners } from './listeners';
 import type { SessionStoreModules } from './modules';
 import { isRunning } from './session-activity';
@@ -244,6 +245,7 @@ export class Events {
       ...(restartResidents ? [TOPIC_CHROME, TOPIC_CATALOG] : []),
     ]);
     pendingInput.notify(transitions);
+    for (const event of accepted) announceFileChange(event, core.state.reducer);
     for (const dismissal of dismissals) this.surfaceDismissals.notify(dismissal);
     pendingInput.readMissingMetadata(inputEvents.map((event) => event.sessionId));
   }

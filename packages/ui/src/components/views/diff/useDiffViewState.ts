@@ -40,8 +40,7 @@ export function useDiffViewState({ diffScope, branchBase, branchHead }: {
   const isLoadingStatus = useGitLoadingStatus(effectiveDirectory ?? null);
   const setActiveDirectory = useGitStore((state) => state.setActiveDirectory);
   const ensureStatus = useGitStore((state) => state.ensureStatus);
-  const fetchStatus = useGitStore((state) => state.fetchStatus);
-  const clearDiffCache = useGitStore((state) => state.clearDiffCache);
+  const rereadStatus = useGitStore((state) => state.rereadStatus);
   const setDiff = useGitStore((state) => state.setDiff);
   const [displayFile, setDisplayFile] = React.useState<string | null>(null);
   const [displayFileStaged, setDisplayFileStaged] = React.useState(false);
@@ -267,7 +266,6 @@ export function useDiffViewState({ diffScope, branchBase, branchHead }: {
       }
       if (hint.paths?.length) {
         pendingScrollAnchorRestoreRef.current = captureScrollAnchor() ?? lastScrollAnchorRef.current;
-        clearDiffCache(effectiveDirectory, hint.paths);
         setFileDiffRefreshNonce((previous) => {
           const next = new Map(previous);
           for (const path of hint.paths ?? []) {
@@ -276,16 +274,15 @@ export function useDiffViewState({ diffScope, branchBase, branchHead }: {
           return next;
         });
       }
-      void fetchStatus(effectiveDirectory, git, { silent: true });
+      void rereadStatus(effectiveDirectory, git, hint.paths);
     });
   }, [
     captureScrollAnchor,
-    clearDiffCache,
     effectiveDirectory,
-    fetchStatus,
     git,
     lastScrollAnchorRef,
     pendingScrollAnchorRestoreRef,
+    rereadStatus,
   ]);
 
   React.useEffect(() => {
