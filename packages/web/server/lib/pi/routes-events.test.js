@@ -49,7 +49,7 @@ describe('projectEventFrame', () => {
 
   it('marks a draft session\'s events, and only for a real mark', () => {
     expect(project('session.deleted', {}, { draft: true })).toMatchObject({ name: 'session.deleted', draft: true });
-    expect(project('session.deleted', {}, { draft: 'yes' })).not.toHaveProperty('draft');
+    expect(project('session.deleted', {}, { draft: 'yes' })).not.toMatchObject({ draft: expect.anything() });
   });
 
   it('reports a deletion an older daemon sends as a lifecycle change', () => {

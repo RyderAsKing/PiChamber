@@ -65,7 +65,7 @@ describe('Pi routes', () => {
       { global: { defaultThinking: 'high' }, project: { trusted: false }, deferred: true }, 200,
       { pi: { global: { defaultThinking: 'high' }, project: { trusted: false } }, deferred: true }],
 
-    [['GET', '/resources'], ['resources.list', undefined],
+    [['GET', '/resources'], ['resources.list', {}],
       {
         skills: [{ id: 's', kind: 'skill', name: 'review', description: 'd', location: 'global', filePath: '/private/SKILL.md' }],
         prompts: [{ id: 'p', kind: 'prompt', name: 'review', location: 'project', content: 'c', editable: true, filePath: '/private/review.md' }],
@@ -662,7 +662,7 @@ describe('archive and snooze', () => {
   // s1 lives in /work. `archive` and `shelf` are the stores' content.
   const start = async ({ archive = {}, shelf = {}, answers, stores } = {}) => {
     const daemon = fakeDaemon({
-      'sessions.list': (payload) => ({ sessions: !payload || payload.directory === '/work' ? [row('s1', '/work')] : [] }),
+      'sessions.list': (payload) => ({ sessions: !payload.directory || payload.directory === '/work' ? [row('s1', '/work')] : [] }),
       ...Object.fromEntries(['prompt', 'steer', 'followUp', 'bash'].map((name) => [`sessions.${name}`, { accepted: true, id: 'b1', messageId: 'e1' }])),
       ...answers,
     });

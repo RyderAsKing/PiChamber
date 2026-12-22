@@ -21,6 +21,7 @@ import {
   SettingsManager,
 } from '@earendil-works/pi-coding-agent';
 
+import { isValidNpmPackageName } from '../extension-protocol.js';
 import {
   DEEP_LOADED_BUILTIN_EXTENSIONS,
   LOADED_BUILTIN_EXTENSIONS,
@@ -39,19 +40,12 @@ const GROUP_ORDER = { package: 0, auto: 1, settings: 2, builtin: 3 };
 const MAX_ERROR_MESSAGE_LENGTH = 300;
 const MAX_NAME_LENGTH = 256;
 const ID_PATTERN = /^[A-Za-z0-9_-]{43}$/;
-// npm's rules for a new package name (validate-npm-package-name): lowercase,
-// optional scope, URL-safe characters, no leading `.` or `_`.
-const NPM_PACKAGE_NAME_PATTERN = /^(?:@[a-z0-9~-][a-z0-9._~-]*\/)?[a-z0-9~-][a-z0-9._~-]*$/;
-const MAX_NPM_NAME_LENGTH = 214;
 const MAX_VERSION_LENGTH = 64;
 const VERSION_PATTERN = /^[0-9A-Za-z.+-]+$/;
 // The exact versions semver's `valid()` takes, which is what Pi calls pinned
 // (`isExactNpmVersion` in core/package-manager.js).
 const EXACT_VERSION_PATTERN = /^=?v?\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/;
 const MAX_PACKAGE_JSON_BYTES = 256 * 1024;
-
-const isValidNpmPackageName = (name) => typeof name === 'string'
-  && name.length > 0 && name.length <= MAX_NPM_NAME_LENGTH && NPM_PACKAGE_NAME_PATTERN.test(name);
 
 class ExtensionConfigError extends Error {
   constructor(code, message) {
