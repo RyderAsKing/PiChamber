@@ -451,7 +451,6 @@ export const AddProviderModelDialog: React.FC<AddProviderModelDialogProps> = ({
                       clearError("thinkingLevelMap");
                     }}
                     label="Supports thinking"
-                    ariaLabel="Supports thinking"
                     disabled={saving}
                     info="Pi defaults to off. Checked sends true; unchecked omits the field."
                   />

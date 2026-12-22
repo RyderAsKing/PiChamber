@@ -4,7 +4,7 @@ import { ModelPickerList } from '@/components/model-picker/ModelPickerList';
 import { ProviderLogo } from '@/components/ui/ProviderLogo';
 import { dropdownTriggerVariants } from '@/components/ui/dropdown-trigger';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
-import { SETTINGS_SELECT_ROW_TRIGGER_CLASS } from '@/components/sections/shared/SettingsSection';
+import { SETTINGS_SELECT_TRIGGER_CLASS } from '@/components/sections/shared/SettingsSection';
 import { getModelDisplayName } from '@/lib/modelDisplay';
 import { cn } from '@/lib/utils';
 import { useConfigStore } from '@/stores/useConfigStore';
@@ -40,7 +40,7 @@ export const SettingsModelPicker: React.FC<SettingsModelPickerProps> = ({
           aria-label={ariaLabel}
           className={cn(
             dropdownTriggerVariants({ size: 'default' }),
-            SETTINGS_SELECT_ROW_TRIGGER_CLASS,
+            SETTINGS_SELECT_TRIGGER_CLASS,
             'min-w-0',
             className,
           )}

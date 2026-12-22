@@ -1,698 +1,246 @@
 import React from 'react';
-import { ContextPanelBrowserPane } from './context-panel/BrowserPane';
-import { closeServerBrowserTab } from '@/lib/serverBrowser/api';
-import { EditorTreeColumn } from './context-panel/EditorTreeColumn';
-import { FilesEmptyState } from './context-panel/FilesEmptyState';
-import { PreviewPane } from './context-panel/PreviewPane';
-
+import { ExtensionsSurface } from '@/components/chat/extension/ExtensionsSurface';
+import { RailPanelTab, RailPanelTabIcon, RailPanelTabTitle } from '@/components/extensions/RailPanelTab';
+import { Icon } from '@/components/icon/Icon';
+import type { IconName } from '@/components/icon/icons';
 import { FileTypeIcon } from '@/components/icons/FileTypeIcon';
 import { Button } from '@/components/ui/button';
 import { SortableTabsStrip } from '@/components/ui/sortable-tabs-strip';
 import { TerminalView } from '@/components/views/TerminalView';
-import { FilesView, GitView, IssuesSurface, PullRequestsSurface } from '@/lib/lazyViews';
-
+import { getDisplayPath, getFileName } from '@/components/views/files/filesViewModel';
 import { useEffectiveDirectory } from '@/hooks/useEffectiveDirectory';
+import { FilesView, GitView, IssuesSurface, PullRequestsSurface } from '@/lib/lazyViews';
+import { CONTEXT_SURFACE_DEFAULT_WIDTH_FRACTION, CONTEXT_SURFACES, getGitRailPresentation } from '@/lib/surfaces/registry';
+import { keepsEscape } from '@/lib/terminalFocus';
 import { cn } from '@/lib/utils';
 import { useFilesViewTabsStore } from '@/stores/useFilesViewTabsStore';
-import { useUIStore, type ContextPanelMode } from '@/stores/useUIStore';
-import { getGitRailPresentation } from '@/lib/surfaces/registry';
 import { useIsGitRepo } from '@/stores/useGitStore';
-import { ContextPanelContent } from './ContextSidebarTab';
-import { ExtensionsSurface } from '@/components/chat/extension/ExtensionsSurface';
-import { RailPanelTab, RailPanelTabIcon, RailPanelTabTitle } from '@/components/extensions/RailPanelTab';
+import { clampContextPanelWidth, type ContextPanelTab } from '@/stores/ui/contextPanel';
+import { normalizeContextPanelDirectoryKey, useUIStore } from '@/stores/useUIStore';
 import { useSessionUIStore } from '@/sync/session-ui-store';
-import { Icon } from "@/components/icon/Icon";
-import { CONTEXT_SURFACE_DEFAULT_WIDTH_FRACTION } from '@/lib/surfaces/registry';
-import { keepsEscape } from '@/lib/terminalFocus';
-import { normalizeDirectoryPathKey } from '@/lib/directoryPathKey';
+import { ContextPanelBrowserPane } from './context-panel/BrowserPane';
+import { EditorTreeColumn } from './context-panel/EditorTreeColumn';
+import { FilesEmptyState } from './context-panel/FilesEmptyState';
+import { PreviewPane } from './context-panel/PreviewPane';
+import { useEditorTree } from './context-panel/useEditorTree';
+import { ContextPanelContent } from './ContextSidebarTab';
+import { ResizeHandle } from './ResizeHandle';
 
-const CONTEXT_PANEL_MIN_WIDTH = 380;
-const CONTEXT_PANEL_MAX_WIDTH = 1400;
-const CONTEXT_PANEL_DEFAULT_WIDTH = 600;
+/** How often the panel catches up with its edge while that is dragged. */
 const RESIZE_FOLLOW_INTERVAL_MS = 100;
-const CONTEXT_TAB_LABEL_MAX_CHARS = 24;
-/**
- * Below this panel width an open file and the file tree don't both fit
- * readably, so the tree folds away while a file is open. The tree toggle
- * still brings it back until another file opens.
- */
-const EDITOR_WITH_TREE_MIN_WIDTH = 720;
+const MAX_TAB_LABEL_CHARS = 24;
 
-const clampWidth = (width: number): number => {
-  if (!Number.isFinite(width)) {
-    return CONTEXT_PANEL_DEFAULT_WIDTH;
+const tabLabel = (tab: ContextPanelTab): string => {
+  if (tab.label) return tab.label;
+  if (tab.mode === 'file') return tab.targetPath ? getFileName(tab.targetPath) : 'Files';
+  try {
+    return new URL(tab.targetPath ?? '').host || 'Preview';
+  } catch {
+    return 'Preview';
   }
-
-  return Math.min(CONTEXT_PANEL_MAX_WIDTH, Math.max(CONTEXT_PANEL_MIN_WIDTH, Math.round(width)));
 };
 
-const getAvailablePanelWidth = (panel: HTMLElement | null): number | null => {
-  const parentWidth = panel?.parentElement?.clientWidth;
-  if (!parentWidth || parentWidth <= 0) {
-    return null;
-  }
+const HeaderButton: React.FC<{ icon: IconName; label: string; title?: string; pressed?: boolean; onClick: () => void }> = ({
+  icon, label, title = label, pressed, onClick,
+}) => (
+  <Button
+    type="button"
+    variant="ghost"
+    size="sm"
+    onClick={onClick}
+    className={cn('h-8 w-8 p-0', pressed && 'bg-interactive-selection text-foreground')}
+    title={title}
+    aria-label={label}
+    aria-pressed={pressed}
+  >
+    <Icon name={icon} className="size-4" />
+  </Button>
+);
 
-  return parentWidth;
+/** Leads from the Git panel back to the file whose Changes button opened it. */
+const GitReturnBar: React.FC<{ file: ContextPanelTab; onBack: () => void }> = ({ file, onBack }) => {
+  const showsOneFile = useUIStore((state) => Boolean(state.gitReturnToFile?.focusPath));
+  const showAll = useUIStore((state) => state.showAllGitChanges);
+  return (
+    <div className="flex h-9 shrink-0 items-center border-b border-border/60 pl-1.5 pr-1">
+      <Button variant="ghost" size="xs" onClick={onBack} className="min-w-0 text-muted-foreground hover:text-foreground">
+        <Icon name="arrow-left" className="size-3.5 shrink-0" />
+        <span className="truncate">{`Back to ${getFileName(file.targetPath ?? '')}`}</span>
+      </Button>
+      {showsOneFile ? (
+        <Button variant="ghost" size="xs" onClick={showAll} className="ml-auto shrink-0 text-muted-foreground hover:text-foreground">
+          Show all changes
+        </Button>
+      ) : null}
+    </div>
+  );
 };
 
-const getRelativePathLabel = (filePath: string | null, directory: string): string => {
-  if (!filePath) {
-    return '';
-  }
-  const normalizedFile = filePath.replace(/\\/g, '/');
-  const normalizedDir = directory.replace(/\\/g, '/').replace(/\/+$/, '');
-  if (normalizedDir && normalizedFile.startsWith(normalizedDir + '/')) {
-    return normalizedFile.slice(normalizedDir.length + 1);
-  }
-  return normalizedFile;
+/** The width of the area the panel shares with the chat, kept current. */
+const useAreaWidth = (panelRef: React.RefObject<HTMLElement | null>): number | null => {
+  const [areaWidth, setAreaWidth] = React.useState<number | null>(null);
+  React.useLayoutEffect(() => {
+    const area = panelRef.current?.parentElement;
+    if (!area) return;
+    const measure = () => setAreaWidth(area.clientWidth || null);
+    const observer = new ResizeObserver(measure);
+    observer.observe(area);
+    measure();
+    return () => observer.disconnect();
+  }, [panelRef]);
+  return areaWidth;
 };
 
-const getModeLabel = (mode: ContextPanelMode, isGitRepo: boolean | null = null): string => {
-  if (mode === 'file') return "Files";
-  if (mode === 'preview') return "Preview";
-  if (mode === 'browser') return "Browser";
-  if (mode === 'git') return getGitRailPresentation(isGitRepo).label;
-  if (mode === 'terminal') return "Terminal";
-  if (mode === 'pull-requests') return "Pull requests";
-  if (mode === 'issues') return "Issues";
-  if (mode === 'extensions') return "Extensions";
-  if (mode === 'extension-panel') return "Panel";
-  return "Context";
-};
-
-const getFileNameFromPath = (path: string | null): string | null => {
-  if (!path) {
-    return null;
-  }
-
-  const normalized = path.replace(/\\/g, '/').trim();
-  if (!normalized) {
-    return null;
-  }
-
-  const segments = normalized.split('/').filter(Boolean);
-  if (segments.length === 0) {
-    return normalized;
-  }
-
-  return segments[segments.length - 1] || null;
-};
-
-const getTabLabel = (
-  tab: { mode: ContextPanelMode; label: string | null; targetPath: string | null },
-  isGitRepo: boolean | null = null,
-): string => {
-
-  if (tab.label) {
-    return tab.label;
-  }
-
-  if (tab.mode === 'file') {
-    return getFileNameFromPath(tab.targetPath) || "Files";
-  }
-
-  if (tab.mode === 'preview') {
-    const url = tab.targetPath;
-    if (url) {
-      try {
-        const parsed = new URL(url);
-        return parsed.host || parsed.hostname || "Preview";
-      } catch {
-        // ignore invalid URL
-      }
-    }
-    return "Preview";
-  }
-
-  return getModeLabel(tab.mode, isGitRepo);
-};
-
-const getTabIcon = (
-  tab: { mode: ContextPanelMode; targetPath: string | null },
-  isGitRepo: boolean | null = null,
-  sessionId: string | null = null,
-): React.ReactNode | undefined => {
-  if (tab.mode === 'file') {
-    return tab.targetPath
-      ? <FileTypeIcon filePath={tab.targetPath} className="h-3.5 w-3.5" />
-      : undefined;
-  }
-
-  if (tab.mode === 'git') {
-    return <Icon name={getGitRailPresentation(isGitRepo).icon} className="h-3.5 w-3.5" />;
-  }
-
-
-  if (tab.mode === 'terminal') {
-    return <Icon name="terminal-box" className="h-3.5 w-3.5" />;
-  }
-
-  if (tab.mode === 'context') {
-    return <Icon name="pie-chart" className="h-3.5 w-3.5" />;
-  }
-
-  if (tab.mode === 'preview') {
-    return <Icon name="global" className="h-3.5 w-3.5 text-[var(--status-info)]" />;
-  }
-
-  if (tab.mode === 'browser') {
-    return <Icon name="global" className="h-3.5 w-3.5" />;
-  }
-
-  if (tab.mode === 'pull-requests') {
-    return <Icon name="git-pull-request" className="h-3.5 w-3.5" />;
-  }
-
-  if (tab.mode === 'issues') {
-    return <Icon name="task" className="h-3.5 w-3.5" />;
-  }
-
-  if (tab.mode === 'extensions') {
-    return <Icon name="plug-2" className="h-3.5 w-3.5" />;
-  }
-
-  if (tab.mode === 'extension-panel') {
-    return <RailPanelTabIcon railId={tab.targetPath} sessionId={sessionId} />;
-  }
-
-  return undefined;
-};
-
-const truncateTabLabel = (value: string, maxChars: number): string => {
-  if (value.length <= maxChars) {
-    return value;
-  }
-
-  return `${value.slice(0, maxChars - 3)}...`;
-};
-
+/** The panel beside the chat. `ContextPanelRail` switches what it shows; its own tabs are open files and previews. */
 export const ContextPanel: React.FC = () => {
-  const effectiveDirectory = useEffectiveDirectory() ?? '';
-  const directoryKey = React.useMemo(() => normalizeDirectoryPathKey(effectiveDirectory), [effectiveDirectory]);
-
-  const panelState = useUIStore((state) => (directoryKey ? state.contextPanelByDirectory[directoryKey] : undefined));
-  const closeContextPanel = useUIStore((state) => state.closeContextPanel);
-  const closeContextPanelTab = useUIStore((state) => state.closeContextPanelTab);
-  const toggleContextPanelExpanded = useUIStore((state) => state.toggleContextPanelExpanded);
-  const setContextPanelWidth = useUIStore((state) => state.setContextPanelWidth);
-  const setActiveContextPanelTab = useUIStore((state) => state.setActiveContextPanelTab);
-  const reorderContextPanelTabs = useUIStore((state) => state.reorderContextPanelTabs);
-  const setSelectedFilePath = useFilesViewTabsStore((state) => state.setSelectedPath);
-  const openContextPreview = useUIStore((state) => state.openContextPreview);
-  const contextEditorTreeVisible = useUIStore((state) => state.contextEditorTreeVisible);
-  const toggleContextEditorTree = useUIStore((state) => state.toggleContextEditorTree);
-  const currentSessionId = useSessionUIStore((s) => s.currentSessionId);
-
-  const tabs = React.useMemo(() => panelState?.tabs ?? [], [panelState?.tabs]);
-  const activeTab = tabs.find((tab) => tab.id === panelState?.activeTabId) ?? tabs[tabs.length - 1] ?? null;
-  const isOpen = Boolean(panelState?.isOpen && activeTab);
-  const isExpanded = Boolean(isOpen && panelState?.expanded);
-  const [availablePanelAreaWidth, setAvailablePanelAreaWidth] = React.useState<number | null>(null);
-  const manualWidth = panelState?.width;
-  const widthFraction = CONTEXT_SURFACE_DEFAULT_WIDTH_FRACTION;
-  const widthFallbackBase = availablePanelAreaWidth
-    ?? (typeof window !== 'undefined' ? window.innerWidth : CONTEXT_PANEL_DEFAULT_WIDTH * 2);
-  const width = clampWidth(manualWidth ?? Math.round(widthFraction * widthFallbackBase));
+  const directory = useEffectiveDirectory() ?? '';
+  const directoryKey = normalizeContextPanelDirectoryKey(directory);
+  const sessionId = useSessionUIStore((state) => state.currentSessionId);
   const isGitRepo = useIsGitRepo(directoryKey || null);
+  const panel = useUIStore((state) => state.contextPanelByDirectory[directoryKey]);
+  const gitReturn = useUIStore((state) => (state.gitReturnToFile?.directory === directoryKey ? state.gitReturnToFile : null));
+  const {
+    clearGitReturnToFile, closeContextPanel, closeContextPanelTab, openContextPreview, reorderContextPanelTabs,
+    setActiveContextPanelTab, setContextPanelWidth, toggleContextPanelExpanded,
+  } = useUIStore.getState();
+
+  const tabs = panel?.tabs ?? [];
+  const activeTab = tabs.find((tab) => tab.id === panel?.activeTabId) ?? tabs.at(-1) ?? null;
+  const mode = activeTab?.mode;
+  const isOpen = Boolean(panel?.isOpen && activeTab);
+  const isExpanded = Boolean(isOpen && panel?.expanded);
+
+  const panelRef = React.useRef<HTMLElement | null>(null);
+  const areaWidth = useAreaWidth(panelRef);
+  // A width the user set stays; the default follows the window.
+  const fitWidth = (width: number) => Math.min(clampContextPanelWidth(width), areaWidth ?? Infinity);
+  const dockedWidth = fitWidth(panel?.width ?? CONTEXT_SURFACE_DEFAULT_WIDTH_FRACTION * (areaWidth ?? window.innerWidth));
+  const width = isExpanded ? areaWidth ?? window.innerWidth : dockedWidth;
 
   const [isResizing, setIsResizing] = React.useState(false);
-  // Slot that hosts the terminal tab controls (dropdown + actions) in this
-  // header when the terminal surface is active. TerminalView owns the tab
-  // state and portals its controls here so the panel keeps a single header.
-  const [terminalHeaderSlot, setTerminalHeaderSlot] = React.useState<HTMLDivElement | null>(null);
-  // Slot that hosts the unified git header (branch, identity, scope, sync,
-  // views) when the git surface is active. GitView owns the git state and
-  // portals its single header row here so the panel keeps a single header.
-  const [gitHeaderSlot, setGitHeaderSlot] = React.useState<HTMLDivElement | null>(null);
-  // Slot that hosts the pull-requests/issues list actions (Refresh + the
-  // primary action such as New issue) when those singleton surfaces show
-  // their list route. The lists own the action state and portal it here so
-  // the panel keeps a single header; detail routes unmount the list, which
-  // unmounts the portal and empties the slot.
-  const [githubHeaderSlot, setGithubHeaderSlot] = React.useState<HTMLDivElement | null>(null);
-  const startXRef = React.useRef(0);
-  const startWidthRef = React.useRef(width);
-  const resizingWidthRef = React.useRef<number | null>(null);
-  const activeResizePointerIDRef = React.useRef<number | null>(null);
-  const panelRef = React.useRef<HTMLElement | null>(null);
-  const wasOpenRef = React.useRef(false);
-
-  // Tracks the panel area width so fraction-based surface defaults stay
-  // proportional as the window resizes; manual widths remain fixed px.
-  React.useLayoutEffect(() => {
-    const parent = panelRef.current?.parentElement;
-    if (!parent || typeof ResizeObserver === 'undefined') {
-      return;
-    }
-
-    const observer = new ResizeObserver(() => {
-      setAvailablePanelAreaWidth(parent.clientWidth || null);
-    });
-    observer.observe(parent);
-    setAvailablePanelAreaWidth(parent.clientWidth || null);
-
-    return () => observer.disconnect();
+  const follow = React.useRef<{ width: number; timer?: number }>({ width });
+  const drawWidth = () => {
+    window.clearTimeout(follow.current.timer);
+    follow.current.timer = undefined;
+    panelRef.current?.style.setProperty('--oc-context-panel-width', `${follow.current.width}px`);
+  };
+  React.useEffect(() => {
+    const { current } = follow;
+    return () => window.clearTimeout(current.timer);
   }, []);
 
   React.useEffect(() => {
-    if (!isOpen || wasOpenRef.current) {
-      wasOpenRef.current = isOpen;
-      return;
-    }
-
-    const frame = window.requestAnimationFrame(() => {
-      panelRef.current?.focus({ preventScroll: true });
-    });
-
-    wasOpenRef.current = true;
+    if (!isOpen) return;
+    const frame = window.requestAnimationFrame(() => panelRef.current?.focus({ preventScroll: true }));
     return () => window.cancelAnimationFrame(frame);
   }, [isOpen]);
 
-  // Deferred resize: reflowing the chat column and the active surface on every
-  // drag frame is unavoidably janky,
-  // so during the drag only a ghost guide line follows the pointer and the
-  // real width is applied once on release (riding the width transition).
-  const resizeAvailableWidthRef = React.useRef<number | null>(null);
-  // The panel content follows the guide line lazily: the real width is
-  // re-applied at most every RESIZE_FOLLOW_INTERVAL_MS and the standing
-  // 200ms width transition smooths each step, VS Code-style.
-  const resizeFollowTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
-
-  const applyFollowWidth = React.useCallback(() => {
-    resizeFollowTimerRef.current = null;
-    const panel = panelRef.current;
-    const next = resizingWidthRef.current;
-    if (!panel || next === null) {
-      return;
-    }
-    panel.style.setProperty('--oc-context-panel-width', `${next}px`);
-  }, []);
-
-  React.useEffect(() => () => {
-    if (resizeFollowTimerRef.current !== null) {
-      clearTimeout(resizeFollowTimerRef.current);
-    }
-  }, []);
-
-  const clampWidthForDrag = React.useCallback((nextWidth: number) => {
-    const clamped = clampWidth(nextWidth);
-    const available = resizeAvailableWidthRef.current;
-    return available === null ? clamped : Math.min(clamped, Math.max(1, available));
-  }, []);
-
-  const handleResizeStart = React.useCallback((event: React.PointerEvent) => {
-    if (!isOpen || isExpanded || !directoryKey) {
-      return;
-    }
-
-    activeResizePointerIDRef.current = event.pointerId;
-    setIsResizing(true);
-    startXRef.current = event.clientX;
-    startWidthRef.current = width;
-    resizingWidthRef.current = width;
-    // Measure once per drag; no layout reads happen during pointermove.
-    resizeAvailableWidthRef.current = getAvailablePanelWidth(panelRef.current);
-    document.documentElement.style.cursor = 'col-resize';
-    event.preventDefault();
-  }, [directoryKey, isExpanded, isOpen, width]);
-
-  const finishResize = React.useCallback(() => {
-    // Apply the final width once, letting the regular 200ms width transition
-    // carry the panel to the release position.
-    const finalWidth = clampWidthForDrag(resizingWidthRef.current ?? width);
-    resizingWidthRef.current = null;
-    resizeAvailableWidthRef.current = null;
-    if (resizeFollowTimerRef.current !== null) {
-      clearTimeout(resizeFollowTimerRef.current);
-      resizeFollowTimerRef.current = null;
-    }
-    document.documentElement.style.cursor = '';
-    if (directoryKey) {
-      setContextPanelWidth(directoryKey, finalWidth);
-    }
-    setIsResizing(false);
-    activeResizePointerIDRef.current = null;
-  }, [clampWidthForDrag, directoryKey, setContextPanelWidth, width]);
-
-  // Window-level drag listeners: tracking the pointer via the 3px handle and
-  // pointer capture is unreliable (capture can fail over iframes and a missed
-  // pointerup leaves the drag stuck), so while resizing the whole window
-  // tracks the pointer and any release/cancel/blur ends the drag.
+  const openFile = mode === 'file' ? activeTab?.targetPath ?? null : null;
+  const hasOpenFile = tabs.some((tab) => tab.mode === 'file' && tab.targetPath);
+  const tree = useEditorTree(openFile, hasOpenFile, width);
   React.useEffect(() => {
-    if (!isResizing) {
-      return;
-    }
+    if (openFile) useFilesViewTabsStore.getState().setSelectedPath(directoryKey, openFile, { allowOutsideRoot: true });
+  }, [directoryKey, openFile]);
 
-    const handleMove = (event: PointerEvent) => {
-      if (activeResizePointerIDRef.current !== event.pointerId) {
-        return;
-      }
-      const delta = startXRef.current - event.clientX;
-      const nextWidth = clampWidthForDrag(startWidthRef.current + delta);
-      if (resizingWidthRef.current === nextWidth) {
-        return;
-      }
-      resizingWidthRef.current = nextWidth;
-      if (resizeFollowTimerRef.current === null) {
-        resizeFollowTimerRef.current = setTimeout(applyFollowWidth, RESIZE_FOLLOW_INTERVAL_MS);
-      }
-    };
-
-    const handleUp = (event: PointerEvent) => {
-      if (activeResizePointerIDRef.current !== event.pointerId) {
-        return;
-      }
-      finishResize();
-    };
-
-    const handleWindowBlur = () => {
-      finishResize();
-    };
-
-    window.addEventListener('pointermove', handleMove);
-    window.addEventListener('pointerup', handleUp);
-    window.addEventListener('pointercancel', handleUp);
-    window.addEventListener('blur', handleWindowBlur);
-    return () => {
-      window.removeEventListener('pointermove', handleMove);
-      window.removeEventListener('pointerup', handleUp);
-      window.removeEventListener('pointercancel', handleUp);
-      window.removeEventListener('blur', handleWindowBlur);
-    };
-  }, [applyFollowWidth, clampWidthForDrag, finishResize, isResizing]);
-
+  const isGitShown = isOpen && mode === 'git';
+  const returnFile = gitReturn && isGitShown ? tabs.find((tab) => tab.id === gitReturn.tabId && tab.targetPath) : undefined;
+  const hasGitReturn = useUIStore((state) => state.gitReturnToFile !== null);
   React.useEffect(() => {
-    if (!isResizing) {
-      resizingWidthRef.current = null;
-      document.documentElement.style.cursor = '';
-    }
-  }, [isResizing]);
+    if (hasGitReturn && !(gitReturn && isGitShown)) clearGitReturnToFile();
+  }, [clearGitReturnToFile, gitReturn, hasGitReturn, isGitShown]);
 
-  const handleClose = React.useCallback(() => {
-    if (!directoryKey) {
-      return;
-    }
-    closeContextPanel(directoryKey);
-  }, [closeContextPanel, directoryKey]);
+  // The terminal, Git and GitHub views draw their own controls in this header.
+  const [headerSlot, setHeaderSlot] = React.useState<HTMLDivElement | null>(null);
 
-  const handleToggleExpanded = React.useCallback(() => {
-    if (!directoryKey) {
-      return;
-    }
-    toggleContextPanelExpanded(directoryKey);
-  }, [directoryKey, toggleContextPanelExpanded]);
-
-  const fileEditorKeymap = useUIStore((state) => state.fileEditorKeymap);
-
-  const handlePanelKeyDownCapture = React.useCallback((event: React.KeyboardEvent<HTMLElement>) => {
-    if (event.key !== 'Escape') {
-      return;
-    }
-
-    // xterm.js and CodeMirror listen in the bubble phase, so stopping capture
-    // here would swallow a key that belongs to them.
-    if (keepsEscape(event.target, fileEditorKeymap)) {
-      return;
-    }
-
-    event.preventDefault();
-    event.stopPropagation();
-    handleClose();
-  }, [fileEditorKeymap, handleClose]);
-
-  React.useEffect(() => {
-    if (!directoryKey || !activeTab) {
-      return;
-    }
-
-    if (activeTab.mode === 'file' && activeTab.targetPath) {
-      setSelectedFilePath(directoryKey, activeTab.targetPath, { allowOutsideRoot: true });
-      return;
-    }
-
-  }, [activeTab, directoryKey, setSelectedFilePath]);
-
-  // The rail switches between surfaces. The in-panel strip lists instances of
-  // the active multi-instance surface, such as open files and preview targets.
-  const isMultiInstanceMode = activeTab?.mode === 'file' || activeTab?.mode === 'preview';
-  const activeModeTabs = React.useMemo(
-    () => (activeTab ? tabs.filter((tab) => tab.mode === activeTab.mode) : []),
-    [activeTab, tabs],
-  );
-
-  const tabItems = React.useMemo(() => activeModeTabs.map((tab) => {
-    const rawLabel = getTabLabel(tab, isGitRepo);
-    const label = truncateTabLabel(rawLabel, CONTEXT_TAB_LABEL_MAX_CHARS);
-    // A panel tab's target is its rail id, not a path.
-    const tabPathLabel = tab.mode === 'extension-panel' ? '' : getRelativePathLabel(tab.targetPath, effectiveDirectory);
-    return {
-      id: tab.id,
-      label,
-      icon: getTabIcon(tab, isGitRepo, currentSessionId),
-      title: tabPathLabel ? `${rawLabel}: ${tabPathLabel}` : rawLabel,
-      closeLabel: `Close ${label} tab`,
-    };
-  }), [activeModeTabs, effectiveDirectory, isGitRepo, currentSessionId]);
-
-  const isPullRequestsPanelActive = activeTab?.mode === 'pull-requests';
-  const isIssuesPanelActive = activeTab?.mode === 'issues';
-
-  // Opened from a file's Changes button, the Git panel shows just that file.
-  const gitFocusPath = useUIStore((state) => (
-    state.gitReturnToFile?.directory === directoryKey ? state.gitReturnToFile.focusPath : null
-  ));
-  const activeContent = activeTab?.mode === 'context'
-        ? <ContextPanelContent />
-        : activeTab?.mode === 'extensions'
-            ? <ExtensionsSurface sessionId={currentSessionId} />
-            : activeTab?.mode === 'extension-panel'
-                ? (
-                  <RailPanelTab
-                    key={activeTab.id}
-                    railId={activeTab.targetPath}
-                    sessionId={currentSessionId}
-                    directory={directoryKey}
-                    onClose={() => closeContextPanelTab(directoryKey, activeTab.id)}
-                  />
-                )
-            : activeTab?.mode === 'git'
-                ? <React.Suspense fallback={null}><GitView isActive={isOpen} gitHeaderSlot={activeTab?.mode === 'git' ? gitHeaderSlot : null} onlyFilePath={gitFocusPath} /></React.Suspense>
-            : activeTab?.mode === 'pull-requests'
-                ? <React.Suspense fallback={null}><PullRequestsSurface key={`pull-requests:${directoryKey}`} headerActionsSlot={isPullRequestsPanelActive ? githubHeaderSlot : null} headerActionsPresentation="desktop" /></React.Suspense>
-                : activeTab?.mode === 'issues'
-                    ? <React.Suspense fallback={null}><IssuesSurface key={`issues:${directoryKey}`} headerActionsSlot={isIssuesPanelActive ? githubHeaderSlot : null} headerActionsPresentation="desktop" /></React.Suspense>
-                    : activeTab?.mode === 'preview'
-                ? <PreviewPane rawUrl={activeTab.targetPath ?? ''} onNavigate={(url) => openContextPreview(effectiveDirectory, url)} />
-                : (
-                  <div className="flex h-full flex-col items-center justify-center gap-3 p-6 text-center">
-                    <Icon name="global" className="h-12 w-12 text-subtle-foreground" />
-                    <div className="typography-ui-header text-foreground">{"Preview"}</div>
-                    <div className="max-w-sm typography-micro text-muted-foreground">{"Use Project Actions or a terminal Preview button to open a preview."}</div>
-                  </div>
-                );
-
-  const browserTabs = React.useMemo(
-    () => tabs.filter((tab) => tab.mode === 'browser'),
-    [tabs],
-  );
-  const hasTerminalTab = React.useMemo(
-    () => tabs.some((tab) => tab.mode === 'terminal'),
-    [tabs],
-  );
-  const hasFileTabs = React.useMemo(
-    () => tabs.some((tab) => tab.mode === 'file'),
-    [tabs],
-  );
-  const hasOpenEditorFile = React.useMemo(
-    () => tabs.some((tab) => tab.mode === 'file' && tab.targetPath),
-    [tabs],
-  );
-  const openEditorFilePath = activeTab?.mode === 'file' ? (activeTab.targetPath ?? null) : null;
-  const panelContentWidth = isExpanded ? availablePanelAreaWidth : width;
-  const treeCrowdsFile = Boolean(
-    hasOpenEditorFile && panelContentWidth !== null && panelContentWidth < EDITOR_WITH_TREE_MIN_WIDTH,
-  );
-  // While crowded, the tree shows only when asked for, laid over the whole
-  // file rather than beside it, and folds again when the next file opens.
-  const [crowdedTreeShown, setCrowdedTreeShown] = React.useState(false);
-  React.useEffect(() => {
-    setCrowdedTreeShown(false);
-  }, [openEditorFilePath]);
-  // With no file open, a narrow panel is all tree: an empty-state column beside
-  // it would only repeat the changed files the tree already marks.
-  const treeFillsPanel = Boolean(
-    !hasOpenEditorFile && panelContentWidth !== null && panelContentWidth < EDITOR_WITH_TREE_MIN_WIDTH,
-  );
-  const editorTreeShown = treeFillsPanel ? true : treeCrowdsFile ? crowdedTreeShown : contextEditorTreeVisible;
-  // A folder picked in the open file's path bar needs the tree on screen; the
-  // tree itself opens to the folder and clears the request.
-  const fileTreeReveal = useUIStore((state) => state.fileTreeReveal);
-  React.useEffect(() => {
-    if (!fileTreeReveal) return;
-    if (treeCrowdsFile) {
-      setCrowdedTreeShown(true);
-    } else if (!useUIStore.getState().contextEditorTreeVisible) {
-      toggleContextEditorTree();
-    }
-  }, [fileTreeReveal, toggleContextEditorTree, treeCrowdsFile]);
-  const handleToggleEditorTree = React.useCallback(() => {
-    if (treeCrowdsFile) {
-      setCrowdedTreeShown((shown) => !shown);
-      return;
-    }
-    toggleContextEditorTree();
-  }, [toggleContextEditorTree, treeCrowdsFile]);
-
-  const isFileTabActive = activeTab?.mode === 'file';
-  // The Git panel reached from an open file's Changes button leads back to it.
-  const gitReturnToFile = useUIStore((state) => state.gitReturnToFile);
-  const clearGitReturnToFile = useUIStore((state) => state.clearGitReturnToFile);
-  const showAllGitChanges = useUIStore((state) => state.showAllGitChanges);
-  const returnFileTab = gitReturnToFile && gitReturnToFile.directory === directoryKey && activeTab?.mode === 'git'
-    ? tabs.find((tab) => tab.id === gitReturnToFile.tabId && tab.mode === 'file' && tab.targetPath) ?? null
-    : null;
-  React.useEffect(() => {
-    if (gitReturnToFile && (!isOpen || activeTab?.mode !== 'git' || gitReturnToFile.directory !== directoryKey)) {
-      clearGitReturnToFile();
-    }
-  }, [activeTab?.mode, clearGitReturnToFile, directoryKey, gitReturnToFile, isOpen]);
-  const isTerminalPanelActive = activeTab?.mode === 'terminal';
-  const isGitPanelActive = activeTab?.mode === 'git';
-
-  const header = (
-    <header className="flex h-10 items-stretch border-b border-border">
-      {isMultiInstanceMode ? (
-        <SortableTabsStrip
-          items={tabItems}
-          activeId={activeTab?.id ?? null}
-          onSelect={(tabID) => {
-            if (!directoryKey) {
-              return;
-            }
-            setActiveContextPanelTab(directoryKey, tabID);
-          }}
-          onClose={(tabID) => {
-            if (!directoryKey) {
-              return;
-            }
-            // A browser tab's pages may be running on the server; close them
-            // there too instead of leaving them until they idle out.
-            for (const page of tabs.find((tab) => tab.id === tabID)?.browser?.pages ?? []) {
-              closeServerBrowserTab(directoryKey, page.id);
-            }
-            closeContextPanelTab(directoryKey, tabID);
-          }}
-          onReorder={(activeTabID, overTabID) => {
-            if (!directoryKey) {
-              return;
-            }
-            reorderContextPanelTabs(directoryKey, activeTabID, overTabID);
-          }}
-        />
-      ) : isTerminalPanelActive ? (
-        <div
-          ref={(node) => {
-            setTerminalHeaderSlot(node);
-          }}
-          className="flex min-w-0 flex-1 items-center px-1"
-        />
-      ) : isGitPanelActive ? (
-        <div
-          ref={(node) => {
-            setGitHeaderSlot(node);
-          }}
-          className="flex min-w-0 flex-1 items-center overflow-hidden px-1"
-        />
-      ) : isPullRequestsPanelActive || isIssuesPanelActive ? (
-        <div className="flex min-w-0 flex-1 items-center gap-1.5 px-3">
-          {activeTab ? getTabIcon(activeTab, isGitRepo) : null}
-          <span className="truncate typography-ui-label font-medium text-foreground">
-            {activeTab ? getModeLabel(activeTab.mode, isGitRepo) : null}
-          </span>
-          <span className="min-w-0 flex-1" />
-          <div
-            ref={(node) => {
-              setGithubHeaderSlot(node);
-            }}
-            className="flex shrink-0 items-center gap-1"
-          />
-        </div>
-      ) : (
-        <div className="flex min-w-0 flex-1 items-center gap-1.5 px-3">
-          {activeTab ? getTabIcon(activeTab, isGitRepo, currentSessionId) : null}
-          <span className="truncate typography-ui-label font-medium text-foreground">
-            {activeTab?.mode === 'extension-panel'
-              ? <RailPanelTabTitle railId={activeTab.targetPath} sessionId={currentSessionId} fallback={getTabLabel(activeTab, isGitRepo)} />
-              : activeTab ? getModeLabel(activeTab.mode, isGitRepo) : null}
-          </span>
-        </div>
-      )}
-      <div className="flex items-center gap-1 px-1.5">
-        {isFileTabActive && !treeFillsPanel ? (
-          <Button
-            type="button"
-            variant="ghost"
-            size="sm"
-            onClick={handleToggleEditorTree}
-            // A tree icon that stays filled while the tree is on screen.
-            className={cn('h-8 w-8 p-0', editorTreeShown && 'bg-interactive-selection text-foreground')}
-            title={editorTreeShown ? "Hide file tree" : "Show file tree"}
-            aria-label={"Toggle file tree"}
-            aria-pressed={editorTreeShown}
-          >
-            <Icon name="node-tree" className="size-4" />
-          </Button>
-        ) : null}
-        <Button
-          type="button"
-          variant="ghost"
-          size="sm"
-          onClick={handleToggleExpanded}
-          className="h-8 w-8 p-0"
-          title={isExpanded ? "Collapse panel" : "Expand panel"}
-          aria-label={isExpanded ? "Collapse panel" : "Expand panel"}
-        >
-          {isExpanded ? <Icon name="fullscreen-exit" className="size-4" /> : <Icon name="fullscreen" className="size-4" />}
-        </Button>
-        <Button
-          type="button"
-          variant="ghost"
-          size="sm"
-          onClick={handleClose}
-          className="h-8 w-8 p-0"
-          title={"Close panel"}
-          aria-label={"Close panel"}
-        >
-          <Icon name="close" className="size-4" />
-        </Button>
+  const surface = CONTEXT_SURFACES.find((candidate) => candidate.mode === mode);
+  const { icon, label } = mode === 'git' ? getGitRailPresentation(isGitRepo) : { icon: surface?.icon, label: surface?.label };
+  let header: React.ReactNode;
+  if (mode === 'file' || mode === 'preview') {
+    header = (
+      <SortableTabsStrip
+        items={tabs.filter((tab) => tab.mode === mode).map((tab) => {
+          const name = tabLabel(tab);
+          const short = name.length > MAX_TAB_LABEL_CHARS ? `${name.slice(0, MAX_TAB_LABEL_CHARS - 3)}...` : name;
+          return {
+            id: tab.id,
+            label: short,
+            icon: mode === 'preview' ? <Icon name="global" className="h-3.5 w-3.5 text-[var(--status-info)]" />
+              : tab.targetPath ? <FileTypeIcon filePath={tab.targetPath} className="h-3.5 w-3.5" /> : undefined,
+            title: tab.targetPath ? `${name}: ${mode === 'file' ? getDisplayPath(directory, tab.targetPath) : tab.targetPath}` : name,
+            closeLabel: `Close ${short} tab`,
+          };
+        })}
+        activeId={activeTab?.id ?? null}
+        onSelect={(id) => setActiveContextPanelTab(directoryKey, id)}
+        onClose={(id) => closeContextPanelTab(directoryKey, id)}
+        onReorder={(id, overId) => reorderContextPanelTabs(directoryKey, id, overId)}
+      />
+    );
+  } else if (mode === 'terminal' || mode === 'git') {
+    header = <div key={mode} ref={setHeaderSlot} className="flex min-w-0 flex-1 items-center overflow-hidden px-1" />;
+  } else {
+    header = (
+      <div key={mode} className="flex min-w-0 flex-1 items-center gap-1.5 px-3">
+        {mode === 'extension-panel'
+          ? <RailPanelTabIcon railId={activeTab?.targetPath ?? null} sessionId={sessionId} />
+          : icon ? <Icon name={icon} className="h-3.5 w-3.5" /> : null}
+        <span className="truncate typography-ui-label font-medium text-foreground">
+          {mode === 'extension-panel'
+            ? <RailPanelTabTitle railId={activeTab?.targetPath ?? null} sessionId={sessionId} fallback={activeTab?.label || 'Panel'} />
+            : label}
+        </span>
+        {mode === 'pull-requests' || mode === 'issues' ? <div ref={setHeaderSlot} className="ml-auto flex shrink-0 items-center gap-1" /> : null}
       </div>
-    </header>
-  );
+    );
+  }
 
-  // width/min/max stay interpolable across open/close (no instant min/max
-  // jumps) so the 200ms width transition matches the sidebars.
-  const panelStyle: React.CSSProperties = !isOpen
-    ? {
-        ['--oc-context-panel-width' as string]: `${width}px`,
-        width: 0,
-        maxWidth: '100%',
-        overflowX: 'clip',
-      }
-    : isExpanded
-      ? {
-          // px, not '100%': px↔% width changes do not interpolate, which
-          // would make the expand/collapse width snap instead of animating.
-          ['--oc-context-panel-width' as string]: availablePanelAreaWidth !== null ? `${availablePanelAreaWidth}px` : '100%',
-          width: availablePanelAreaWidth !== null ? `${availablePanelAreaWidth}px` : '100%',
-          maxWidth: '100%',
-        }
-      : {
-          width: 'min(var(--oc-context-panel-width), 100%)',
-          maxWidth: '100%',
-          overflowX: 'clip',
-          ['--oc-context-panel-width' as string]: `${width}px`,
-        };
+  /** What is mounted only while it shows. Files, browser pages and terminals keep running behind the others. */
+  const renderSurface = (): React.ReactNode => {
+    switch (mode) {
+      case 'context':
+        return <ContextPanelContent />;
+      case 'extensions':
+        return <ExtensionsSurface sessionId={sessionId} />;
+      case 'extension-panel':
+        return (
+          <RailPanelTab
+            key={activeTab?.id}
+            railId={activeTab?.targetPath ?? null}
+            sessionId={sessionId}
+            directory={directoryKey}
+            onClose={() => closeContextPanelTab(directoryKey, activeTab?.id ?? '')}
+          />
+        );
+      case 'git':
+        return (
+          <div className="flex h-full min-h-0 flex-col">
+            {returnFile ? (
+              <GitReturnBar
+                file={returnFile}
+                onBack={() => {
+                  clearGitReturnToFile();
+                  setActiveContextPanelTab(directoryKey, returnFile.id);
+                }}
+              />
+            ) : null}
+            <div className="relative min-h-0 flex-1">
+              <GitView isActive gitHeaderSlot={headerSlot} onlyFilePath={gitReturn?.focusPath ?? null} />
+            </div>
+          </div>
+        );
+      case 'pull-requests':
+        return <PullRequestsSurface key={directoryKey} headerActionsSlot={headerSlot} headerActionsPresentation="desktop" />;
+      case 'issues':
+        return <IssuesSurface key={directoryKey} headerActionsSlot={headerSlot} headerActionsPresentation="desktop" />;
+      case 'preview':
+        return <PreviewPane rawUrl={activeTab?.targetPath ?? ''} onNavigate={(url) => openContextPreview(directory, url)} />;
+      default:
+        return null;
+    }
+  };
 
+  const layer = (shown: boolean) => cn('absolute inset-0', !shown && 'hidden');
+  const slideClass = 'duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none';
   return (
     <aside
       ref={panelRef}
@@ -700,131 +248,96 @@ export const ContextPanel: React.FC = () => {
       tabIndex={-1}
       inert={!isOpen || undefined}
       className={cn(
-        'flex min-h-0 flex-col overflow-hidden bg-background',
-        // Right-anchored while expanded: `inset-0` would teleport the left
-        // edge instantly (position does not transition), so only the width
-        // animates and the panel grows leftwards from its docked position.
-        isExpanded
-          ? 'absolute inset-y-0 right-0 z-20 min-w-0'
-          : 'relative h-full flex-shrink-0',
+        'flex min-h-0 flex-col overflow-hidden bg-background transition-[width] will-change-[width]',
+        slideClass,
+        // Expanded it is held at the right, so it grows leftwards from where it was docked.
+        isExpanded ? 'absolute inset-y-0 right-0 z-20 min-w-0' : 'relative h-full flex-shrink-0',
         !isOpen && 'pointer-events-none',
-        'will-change-[width] motion-reduce:transition-none',
-        'transition-[width] duration-200 ease-[cubic-bezier(0.22,1,0.36,1)]'
       )}
-      onKeyDownCapture={handlePanelKeyDownCapture}
-      style={panelStyle}
+      // Widths are always px: a change between px and % would snap instead of animating.
+      style={{
+        ['--oc-context-panel-width' as string]: `${width}px`,
+        width: isOpen ? 'min(var(--oc-context-panel-width), 100%)' : 0,
+        maxWidth: '100%',
+        overflowX: 'clip',
+      }}
+      onKeyDownCapture={(event) => {
+        // The terminal and the editor listen while the key bubbles: leave them an Escape of theirs.
+        if (event.key !== 'Escape' || keepsEscape(event.target, useUIStore.getState().fileEditorKeymap)) return;
+        event.preventDefault();
+        event.stopPropagation();
+        closeContextPanel(directoryKey);
+      }}
     >
-      {/* Painted divider instead of border-l: a real border eats 1px of the
-          content box only while collapsed, shifting the header controls by
-          1px between the collapsed and expanded states. */}
-      {isOpen && !isExpanded && (
-        <div aria-hidden="true" className="absolute left-0 top-0 z-40 h-full w-px bg-border" />
-      )}
-      {/* Divider between the panel and the icon rail on its right. */}
-      {isOpen && (
-        <div aria-hidden="true" className="absolute right-0 top-0 z-40 h-full w-px bg-border" />
-      )}
-      {!isExpanded && (
-        <div
-          className={cn(
-            'absolute left-0 top-0 z-50 h-full w-[3px] cursor-col-resize transition-colors hover:bg-[var(--interactive-border)]/80',
-            isResizing && 'bg-[var(--interactive-border)]'
-          )}
-          onPointerDown={handleResizeStart}
-          role="separator"
-          aria-orientation="vertical"
-          aria-label={"Resize context panel"}
+      {/* Painted dividers: a border would take a pixel from the content only while docked. */}
+      {isOpen && !isExpanded ? <div aria-hidden="true" className="absolute left-0 top-0 z-40 h-full w-px bg-border" /> : null}
+      {isOpen ? <div aria-hidden="true" className="absolute right-0 top-0 z-40 h-full w-px bg-border" /> : null}
+      {isOpen && !isExpanded ? (
+        <ResizeHandle
+          edge="left"
+          label="Resize context panel"
+          width={dockedWidth}
+          clamp={fitWidth}
+          onDrag={(next) => {
+            follow.current.width = next;
+            follow.current.timer ??= window.setTimeout(drawWidth, RESIZE_FOLLOW_INTERVAL_MS);
+          }}
+          onActive={setIsResizing}
+          onEnd={(next) => {
+            follow.current.width = next;
+            drawWidth();
+            setContextPanelWidth(directoryKey, next);
+          }}
         />
-      )}
+      ) : null}
       <div
-        className={cn(
-          'relative z-10 flex h-full min-h-0 shrink-0 flex-col duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none',
-          // Width animates in sync with the panel (surface switches, resize
-          // release); during the drag itself nothing resizes — only the ghost
-          // guide line moves.
-          'transition-[width,opacity]',
-          !isOpen && 'pointer-events-none select-none opacity-0'
-        )}
-        // px in the expanded state too: px↔% width changes cannot interpolate,
-        // so the header controls would snap instead of riding the animation.
-        style={{
-          width: isExpanded
-            ? (availablePanelAreaWidth !== null ? `${availablePanelAreaWidth}px` : '100%')
-            : 'var(--oc-context-panel-width)',
-        }}
+        className={cn('relative z-10 flex h-full min-h-0 shrink-0 flex-col transition-[width,opacity]', slideClass, !isOpen && 'select-none opacity-0')}
+        style={{ width: 'var(--oc-context-panel-width)' }}
         aria-hidden={!isOpen}
       >
-      {header}
-      <div className={cn('relative min-h-0 flex-1 overflow-hidden', isResizing && 'pointer-events-none')}>
-        {hasFileTabs ? (
-          <div className={cn('absolute inset-0 flex', isFileTabActive ? 'flex' : 'hidden')}>
-            <div className="relative h-full min-w-0 flex-1">
-              {hasOpenEditorFile ? (
-                <React.Suspense fallback={null}><FilesView isVisible={isOpen && isFileTabActive} /></React.Suspense>
-              ) : treeFillsPanel ? null : (
-                <FilesEmptyState directory={effectiveDirectory} />
-              )}
-            </div>
-            <EditorTreeColumn
-              visible={editorTreeShown}
-              overlay={treeCrowdsFile || treeFillsPanel}
-              onDismissOverlay={treeCrowdsFile ? () => setCrowdedTreeShown(false) : undefined}
-            />
-          </div>
-        ) : null}
-        {browserTabs.map((tab) => (
-          <div
-            key={tab.id}
-            className={cn(
-              'absolute inset-0',
-              activeTab?.id !== tab.id && 'hidden'
-            )}
-          >
-            <ContextPanelBrowserPane directory={directoryKey} browser={tab.browser} onScreen={isOpen && activeTab?.id === tab.id} />
-          </div>
-        ))}
-        {hasTerminalTab ? (
-          <div className={cn('absolute inset-0', activeTab?.mode === 'terminal' ? 'block' : 'hidden')}>
-            <TerminalView
-              visible={isOpen && activeTab?.mode === 'terminal'}
-              terminalHeaderSlot={isTerminalPanelActive ? terminalHeaderSlot : null}
-            />
-          </div>
-        ) : null}
-        {isOpen && activeTab?.mode === 'git' ? (
-          <div className="flex h-full min-h-0 flex-col">
-            {returnFileTab ? (
-              <div className="flex h-9 shrink-0 items-center border-b border-border/60 pl-1.5 pr-1">
-                {/* Named for the file: the panel replaced it, so say what is behind it. */}
-                <Button
-                  variant="ghost"
-                  size="xs"
-                  onClick={() => {
-                    clearGitReturnToFile();
-                    setActiveContextPanelTab(directoryKey, returnFileTab.id);
-                  }}
-                  className="min-w-0 text-muted-foreground hover:text-foreground"
-                >
-                  <Icon name="arrow-left" className="size-3.5 shrink-0" />
-                  <span className="truncate">{`Back to ${getFileNameFromPath(returnFileTab.targetPath) ?? 'file'}`}</span>
-                </Button>
-                {/* The panel opens on just that file; the rest of the changes are one click away. */}
-                {gitReturnToFile?.focusPath ? (
-                  <Button
-                    variant="ghost"
-                    size="xs"
-                    onClick={showAllGitChanges}
-                    className="ml-auto shrink-0 text-muted-foreground hover:text-foreground"
-                  >
-                    {'Show all changes'}
-                  </Button>
-                ) : null}
-              </div>
+        <header className="flex h-10 items-stretch border-b border-border">
+          {header}
+          <div className="flex items-center gap-1 px-1.5">
+            {mode === 'file' && !tree.fillsPanel ? (
+              <HeaderButton
+                icon="node-tree"
+                label="Toggle file tree"
+                title={tree.shown ? 'Hide file tree' : 'Show file tree'}
+                pressed={tree.shown}
+                onClick={tree.toggle}
+              />
             ) : null}
-            <div className="relative min-h-0 flex-1">{activeContent}</div>
+            <HeaderButton
+              icon={isExpanded ? 'fullscreen-exit' : 'fullscreen'}
+              label={isExpanded ? 'Collapse panel' : 'Expand panel'}
+              onClick={() => toggleContextPanelExpanded(directoryKey)}
+            />
+            <HeaderButton icon="close" label="Close panel" onClick={() => closeContextPanel(directoryKey)} />
           </div>
-        ) : isOpen && !isFileTabActive && activeTab?.mode !== 'browser' && activeTab?.mode !== 'terminal' ? activeContent : null}
-      </div>
+        </header>
+        <div className={cn('relative min-h-0 flex-1 overflow-hidden', isResizing && 'pointer-events-none')}>
+          {tabs.some((tab) => tab.mode === 'file') ? (
+            <div className={cn(layer(mode === 'file'), mode === 'file' && 'flex')}>
+              <div className="relative h-full min-w-0 flex-1">
+                {hasOpenFile
+                  ? <React.Suspense fallback={null}><FilesView isVisible={isOpen && mode === 'file'} /></React.Suspense>
+                  : tree.fillsPanel ? null : <FilesEmptyState directory={directory} />}
+              </div>
+              <EditorTreeColumn tree={tree} />
+            </div>
+          ) : null}
+          {tabs.filter((tab) => tab.mode === 'browser').map((tab) => (
+            <div key={tab.id} className={layer(tab === activeTab)}>
+              <ContextPanelBrowserPane directory={directoryKey} browser={tab.browser} onScreen={isOpen && tab === activeTab} />
+            </div>
+          ))}
+          {tabs.some((tab) => tab.mode === 'terminal') ? (
+            <div className={layer(mode === 'terminal')}>
+              <TerminalView visible={isOpen && mode === 'terminal'} terminalHeaderSlot={mode === 'terminal' ? headerSlot : null} />
+            </div>
+          ) : null}
+          {isOpen ? <React.Suspense fallback={null}>{renderSurface()}</React.Suspense> : null}
+        </div>
       </div>
     </aside>
   );

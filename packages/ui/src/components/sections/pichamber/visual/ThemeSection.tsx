@@ -164,7 +164,6 @@ export const ThemeSection: React.FC = () => {
             onChange={setDockBadge}
             label={'Dock badge'}
             info={'Show a count of chats with unseen activity on the macOS dock icon.'}
-            ariaLabel={'Dock badge'}
           />
         </SettingsInset>
       )}

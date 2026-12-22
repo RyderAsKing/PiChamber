@@ -132,6 +132,13 @@ export const useDeviceInfo = createWindowHook<DeviceInfo>(getDeviceInfo, {
   hasTouchOnlyPointer: false,
 }, { events: ['resize'], queries: ['(pointer: coarse)', '(hover: none)'] });
 
+/** Whether the window has no room for a panel beside the chat, so panels lie over it. */
+export const useNarrowWindow = createWindowHook<boolean>(
+  () => window.innerWidth < MOBILE_MAX_WIDTH_PX,
+  false,
+  { events: ['resize'], queries: [] },
+);
+
 const isStandalone = (): boolean => (
   (navigator as Navigator & { standalone?: boolean }).standalone === true
   || matchesMedia('(display-mode: standalone)')

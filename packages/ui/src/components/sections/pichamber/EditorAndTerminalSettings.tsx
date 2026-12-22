@@ -77,7 +77,6 @@ export const EditorAndTerminalSettings: React.FC<{ divider?: boolean }> = ({ div
           checked={autoSave}
           onChange={setAutoSave}
           label={'Auto-save files'}
-          ariaLabel={'Auto-save files'}
           info={'Automatically save file edits after you stop typing. Disable to require manual save.'}
           settingsItem="appearance.auto-save-enabled"
         />
@@ -92,7 +91,6 @@ export const EditorAndTerminalSettings: React.FC<{ divider?: boolean }> = ({ div
           checked={quickKeys}
           onChange={setQuickKeys}
           label={'Terminal quick keys'}
-          ariaLabel={'Terminal quick keys'}
           settingsItem="appearance.terminal-quick-keys"
           info={'Show Esc, Ctrl, Arrows in terminal view'}
         />
@@ -112,7 +110,6 @@ export const EditorAndTerminalSettings: React.FC<{ divider?: boolean }> = ({ div
               setLoginShells(on ? [...others, shell] : others);
             }}
             label={'Start as login shell'}
-            ariaLabel={'Start as login shell'}
             settingsItem="appearance.terminal-login-shell"
           />
         ) : null}

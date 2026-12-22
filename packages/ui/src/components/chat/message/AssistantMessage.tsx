@@ -187,7 +187,7 @@ export const AssistantMessage = React.memo<AssistantMessageProps>(({
               </div>
             ))}
             {error?.variant === 'plain' ? (
-              <p className="typography-meta text-muted-foreground">{error.text}</p>
+              <p className="mt-2 typography-meta text-muted-foreground">{error.text}</p>
             ) : error ? (
               <div
                 className={cn(

@@ -1,14 +1,20 @@
 import { createBrowserUuid } from '@/lib/uuid';
+import { getSafeSessionStorage } from '@/stores/utils/safeStorage';
 
+const STORAGE_KEY = 'pichamber.tab-client-id';
 let clientId: string | null = null;
 
 /**
  * Identifies this tab to the daemon for `ctx.ui.custom()` sizing: it goes
  * with prompts (a surface the prompt opens is drawn at this tab's size) and
  * with surface input, Close, and viewport reports (the last client that
- * acted sets the size).
+ * acted sets the size). A reload keeps it, so a tab that comes back at another
+ * width still sets the size of the surface it opened.
  */
 export const getTabClientId = (): string => {
-  clientId ??= createBrowserUuid();
+  if (clientId) return clientId;
+  const storage = getSafeSessionStorage();
+  clientId = storage.getItem(STORAGE_KEY) || createBrowserUuid();
+  storage.setItem(STORAGE_KEY, clientId);
   return clientId;
 };

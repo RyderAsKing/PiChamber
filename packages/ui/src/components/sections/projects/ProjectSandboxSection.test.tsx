@@ -176,7 +176,7 @@ describe('SandboxingSection', () => {
         onSaveDefaults={async () => {}}
       />,
     );
-    expect(/aria-pressed="true"[^>]*>(?:(?!<\/div>).)*Sandbox projects by default/s.test(html)).toBe(true);
+    expect(/role="checkbox"[^>]*aria-checked="true"[^>]*aria-label="Sandbox projects by default"|aria-checked="true"[^>]*role="checkbox"[^>]*aria-label="Sandbox projects by default"/.test(html)).toBe(true);
     expect(html).toContain('Allowed hosts for all projects');
     expect(html).toContain('github.com');
     expect(html).toContain('Add GitHub');
@@ -247,7 +247,7 @@ describe('SandboxingSection', () => {
         onSaveDefaults={async () => {}}
       />,
     );
-    const limitsBox = (html: string) => html.slice(html.indexOf('Use sandboxing with this limit') - 600, html.indexOf('Use sandboxing with this limit'));
+    const limitsBox = (html: string) => html.slice(html.lastIndexOf('Use sandboxing with this limit') - 600, html.lastIndexOf('Use sandboxing with this limit'));
     expect(/\sdisabled(?:=""|\s|\/?>)/.test(limitsBox(render({ mode: 'off', allowHosts: [], invalid: true })))).toBe(true);
     expect(/\sdisabled(?:=""|\s|\/?>)/.test(limitsBox(render({ mode: 'off', allowHosts: [] })))).toBe(false);
   });

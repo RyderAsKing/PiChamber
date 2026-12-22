@@ -245,7 +245,6 @@ export const WallpaperSettings: React.FC = () => {
             disabled={!wallpaperCanMove(wallpaper)}
             label={'Moving wallpaper'}
             info={'Patterns drift slowly, over your picture too. Grain and the picture itself stay still, and so does everything when your system asks for reduced motion.'}
-            ariaLabel={'Moving wallpaper'}
           />
         </SettingsInset>
       </div>

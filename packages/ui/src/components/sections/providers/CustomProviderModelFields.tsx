@@ -202,7 +202,6 @@ export const CustomProviderModelFields: React.FC<Props> = ({
                 onChange("supportsThinking", value, "thinkingLevelMap")
               }
               label="Supports thinking"
-              ariaLabel="Supports thinking"
               disabled={busy}
               info="Pi defaults to off. Unchecked omits this setting."
             />

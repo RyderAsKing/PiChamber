@@ -6,7 +6,7 @@ import {
   SettingsFieldRow,
   SettingsCheckboxRow,
   SettingsInset,
-  SETTINGS_SELECT_ROW_TRIGGER_CLASS,
+  SETTINGS_SELECT_TRIGGER_CLASS,
   SETTINGS_SELECT_SIZE,
   SETTINGS_OPTION_STACK_CLASS,
   SETTINGS_FIELDS_STACK_CLASS,
@@ -192,7 +192,7 @@ export const DefaultsSettings: React.FC = () => {
                 );
               }}
             >
-              <SelectTrigger size={SETTINGS_SELECT_SIZE} className={SETTINGS_SELECT_ROW_TRIGGER_CLASS} aria-label="Default thinking">
+              <SelectTrigger size={SETTINGS_SELECT_SIZE} className={SETTINGS_SELECT_TRIGGER_CLASS} aria-label="Default thinking">
                 <SelectValue>
                   {(value) => {
                     if (value === FALLBACK_THINKING) return "Default";
@@ -257,7 +257,7 @@ export const DefaultsSettings: React.FC = () => {
             value={pichamber?.extensionUi ?? 'terminal'}
             onValueChange={(value) => { void persist({ extensionUi: value as PiExtensionUiMode }); }}
           >
-            <SelectTrigger size={SETTINGS_SELECT_SIZE} className={SETTINGS_SELECT_ROW_TRIGGER_CLASS} aria-label="Extension interface">
+            <SelectTrigger size={SETTINGS_SELECT_SIZE} className={SETTINGS_SELECT_TRIGGER_CLASS} aria-label="Extension interface">
               <SelectValue>
                 {(value) => EXTENSION_UI_LABELS[value as PiExtensionUiMode] ?? ''}
               </SelectValue>
@@ -274,7 +274,6 @@ export const DefaultsSettings: React.FC = () => {
           checked={pichamber?.autoGenerateTitles !== false}
           onChange={(checked) => { void persist({ autoGenerateTitles: checked }); }}
           label="Generate session titles"
-          ariaLabel="Generate session titles"
           info="A new session first shows the start of your first message, then a model replaces it with a short name: the small model if you picked one, otherwise the model the session uses. If that fails, the start of your message stays. Turn this off to keep it every time. Either way you can rename a session, and the button beside the title writes a new name from your first request and the recent conversation."
         />
 
@@ -284,7 +283,6 @@ export const DefaultsSettings: React.FC = () => {
             checked={showDeletionDialog}
             onChange={setShowDeletionDialog}
             label="Show deletion dialog"
-            ariaLabel="Show deletion dialog"
           />
         </SettingsInset>
       </div>

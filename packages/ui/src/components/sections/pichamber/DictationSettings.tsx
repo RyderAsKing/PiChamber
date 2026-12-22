@@ -9,7 +9,7 @@ import {
   SettingsStackedField,
   SETTINGS_CONTROL_CLUSTER_CLASS,
   SETTINGS_ICON_BUTTON_CLASS,
-  SETTINGS_SELECT_ROW_TRIGGER_CLASS,
+  SETTINGS_SELECT_TRIGGER_CLASS,
   SETTINGS_SELECT_SIZE,
 } from '@/components/sections/shared/SettingsSection';
 import { Button } from '@/components/ui/button';
@@ -213,12 +213,11 @@ export function DictationSettings() {
           checked={status.config.enabled}
           onChange={(enabled) => void update({ enabled }).catch((error) => setLoadError(error.message))}
           label="Enable dictation"
-          ariaLabel="Enable dictation"
           info="Audio streams to the active PiChamber server. PiChamber inserts text only after you choose Done and never sends it automatically."
         />
         <SettingsFieldRow label="Transcription provider" settingsItem="dictation.provider">
           <Select value={status.config.providerConfigId} onValueChange={(providerConfigId) => void update({ providerConfigId }).catch((error) => setLoadError(error.message))}>
-            <SelectTrigger size={SETTINGS_SELECT_SIZE} className={SETTINGS_SELECT_ROW_TRIGGER_CLASS} aria-label="Transcription provider">
+            <SelectTrigger size={SETTINGS_SELECT_SIZE} className={SETTINGS_SELECT_TRIGGER_CLASS} aria-label="Transcription provider">
               <SelectValue />
             </SelectTrigger>
             <SelectContent>

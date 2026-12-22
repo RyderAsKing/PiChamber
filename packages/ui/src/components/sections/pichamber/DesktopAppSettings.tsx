@@ -115,7 +115,6 @@ const MenuBarSwitch: React.FC = () => {
         onChange={setDraft}
         disabled={saved === null || saving}
         label={'Show PiChamber in the menu bar'}
-        ariaLabel={'Show PiChamber in the menu bar'}
         info={'Requires an app restart. When off, PiChamber does not create the menu bar item or run its session, approval, and usage updates.'}
         description={problem ? <span role="status" className="text-[var(--status-error)]">{problem}</span> : undefined}
       />

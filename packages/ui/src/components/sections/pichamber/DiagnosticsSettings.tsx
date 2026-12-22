@@ -26,7 +26,6 @@ export const DiagnosticsSettings: React.FC = () => {
         onChange={setPerfHudEnabled}
         label={'Performance overlay'}
         info={'Shows live frame time, long tasks, and render counters. Adds overhead. Stays on this device only, and is not a substitute for profile:idle or profile:session.'}
-        ariaLabel={'Performance overlay'}
         settingsItem="general.performance-overlay"
       />
       {recording ? <DesktopSwitch option={RECORDING[0]} initial={recording} /> : null}

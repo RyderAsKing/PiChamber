@@ -122,7 +122,6 @@ export const NotificationSettings: React.FC = () => {
                   ? "Your browser may ask for permission the first time."
                   : undefined
               }
-              ariaLabel={"Enable notifications"}
             />
 
             {/* The native Capacitor app never notifies while focused (hard rule) and uses
@@ -134,7 +133,6 @@ export const NotificationSettings: React.FC = () => {
                   checked={notificationMode === 'always'}
                   onChange={(checked) => setNotificationMode(checked ? 'always' : 'hidden-only')}
                   label={"Notify while app is focused"}
-                  ariaLabel={"Notify while app is focused"}
                 />
 
                 <div className="py-2">

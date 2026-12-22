@@ -6,365 +6,180 @@ import { Radio } from '@/components/ui/radio';
 import { cn } from '@/lib/utils';
 import { SettingsInfoHint } from './SettingsInfoHint';
 
-/** Settings select trigger: full column width in stacked cells; capped in field rows via parent. */
-export const SETTINGS_SELECT_TRIGGER_CLASS = 'w-full min-w-40 max-w-48';
-export const SETTINGS_SELECT_SIZE = 'settings' as const;
+type Node = React.ReactNode;
 
-/** Fixed-width select used inside full-width SettingsFieldRow control columns. */
-export const SETTINGS_SELECT_ROW_TRIGGER_CLASS = 'w-full min-w-40 max-w-48';
-
-/** Compact reset / icon action next to a settings control (matches h-8 controls). */
-export const SETTINGS_ICON_BUTTON_CLASS =
-  'h-8 w-8 px-0 text-muted-foreground hover:text-foreground';
-
-/** Custom dropdown triggers (ModelSelector / AgentSelector) in settings field rows. */
-
-/** Shared width for stacked control clusters (select/input + reset). */
-export const SETTINGS_CONTROL_CLUSTER_CLASS = 'w-full max-w-[24rem]';
-
-/** Fill a control cluster the same way as a full-width select. */
-export const SETTINGS_CLUSTER_CONTROL_CLASS = 'min-w-0 flex-1';
-
-/**
- * Row wrapping a NumberInput + unit label + reset.
- * Keep the stepper intrinsic — never flex-grow it or +/- buttons stretch unevenly.
- */
-export const SETTINGS_NUMBER_STEPPER_ROW_CLASS = 'flex w-full min-w-0 items-center gap-2';
-
-/** Unit suffix next to a settings number stepper (%, px, …). */
-export const SETTINGS_NUMBER_UNIT_CLASS =
-  'typography-meta shrink-0 text-muted-foreground tabular-nums';
-
-/** Vertical stack spacing for fields inside a column. */
-export const SETTINGS_FIELDS_STACK_CLASS = 'space-y-3.5';
-
-/** Compact checkbox / radio list stack. */
-export const SETTINGS_OPTION_STACK_CLASS = 'space-y-1.5';
-
-/**
- * Settings heading classes by context (size + default color).
- * Prefer these over ad-hoc typography-* + color combinations.
- */
-/** L1 — page / detail-pane title (larger, quieter than section titles). */
-export const SETTINGS_PAGE_TITLE_CLASS =
-  'typography-settings-page-title text-foreground';
-/** L2 — section title inside a settings page. */
-export const SETTINGS_SECTION_TITLE_CLASS =
-  'typography-settings-section-title text-foreground';
-/** L3 — control-group heading inside a section. */
-export const SETTINGS_GROUP_TITLE_CLASS =
-  'typography-settings-group-title text-foreground';
-/** L4 — field / control labels. */
-export const SETTINGS_FIELD_LABEL_CLASS =
-  'typography-settings-field-label text-foreground';
-/** Supporting copy under page or section titles. */
-export const SETTINGS_DESCRIPTION_CLASS =
-  'typography-settings-description text-muted-foreground';
-/** Supporting copy under group titles and fields. */
+// Headings, by level. Use these instead of picking a size and colour again.
+/** The page or detail pane: larger and quieter than a section's title. */
+export const SETTINGS_PAGE_TITLE_CLASS = 'typography-settings-page-title text-foreground';
+export const SETTINGS_SECTION_TITLE_CLASS = 'typography-settings-section-title text-foreground';
+/** A group of controls inside a section. */
+export const SETTINGS_GROUP_TITLE_CLASS = 'typography-settings-group-title text-foreground';
+/** One field or control. */
+export const SETTINGS_FIELD_LABEL_CLASS = 'typography-settings-field-label text-foreground';
+/** Text under a page's or section's title. */
+export const SETTINGS_DESCRIPTION_CLASS = 'typography-settings-description text-muted-foreground';
+/** Text under a group's title or a field. */
 export const SETTINGS_HELPER_CLASS = 'typography-meta text-muted-foreground';
-/** Callout / alert headline inside a section (not a control-group title). */
-const SETTINGS_CALLOUT_TITLE_CLASS = 'typography-meta font-medium text-foreground';
-
-interface SettingsSectionProps {
-  /** Section title. Strings render as the shared h2 style. */
-  title?: React.ReactNode;
-  /** Optional supporting text under the title. */
-  description?: React.ReactNode;
-  /** Optional icon/badge next to the title. */
-  titleAccessory?: React.ReactNode;
-  /** Helper text hidden behind an info icon next to the title. */
-  info?: React.ReactNode;
-  /** Optional action aligned to the right of the header. */
-  headerAction?: React.ReactNode;
-  children: React.ReactNode;
-  /**
-   * Show a top border divider.
-   * Use `false` for the first section under the page header.
-   * @default true
-   */
-  divider?: boolean;
-  className?: string;
-  contentClassName?: string;
-  settingsItem?: string;
-}
-
-/**
- * Shared settings section chrome: single-style header + optional divider.
- */
-export const SettingsSection: React.FC<SettingsSectionProps> = ({
-  title,
-  description,
-  titleAccessory,
-  info,
-  headerAction,
-  children,
-  divider = true,
-  className,
-  contentClassName,
-  settingsItem,
-}) => {
-  const hasHeader = title != null || description != null || headerAction != null || info != null;
-
-  return (
-    <section
-      data-settings-item={settingsItem}
-      className={cn(
-        'space-y-4',
-        divider ? 'border-t border-border/60 py-6' : 'pb-6',
-        className,
-      )}
-    >
-      {hasHeader ? (
-        <div className="flex items-start justify-between gap-3">
-          <div className="min-w-0 space-y-1">
-            {title != null ? (
-              <div className="flex items-center gap-2">
-                {typeof title === 'string' || typeof title === 'number' ? (
-                  <h2 className={SETTINGS_SECTION_TITLE_CLASS}>{title}</h2>
-                ) : (
-                  title
-                )}
-                {titleAccessory}
-                {info != null ? <SettingsInfoHint>{info}</SettingsInfoHint> : null}
-              </div>
-            ) : null}
-            {description != null ? (
-              <div className={SETTINGS_DESCRIPTION_CLASS}>{description}</div>
-            ) : null}
-          </div>
-          {headerAction ? <div className="shrink-0">{headerAction}</div> : null}
-        </div>
-      ) : null}
-      <div className={cn(contentClassName)}>{children}</div>
-    </section>
-  );
-};
-
-interface SettingsTwoColumnProps {
-  children: React.ReactNode;
-  className?: string;
-}
-
-/** Responsive two-column settings grid used when space allows. */
-export const SettingsTwoColumn: React.FC<SettingsTwoColumnProps> = ({
-  children,
-  className,
-}) => {
-  return (
-    <div className={cn('grid grid-cols-1 gap-6 @3xl:grid-cols-2 @3xl:gap-10', className)}>
-      {children}
-    </div>
-  );
-};
-
-interface SettingsGroupTitleProps {
-  children: React.ReactNode;
-  className?: string;
-  as?: 'h2' | 'h3' | 'div';
-}
-
-/** In-section control-group heading (quieter than SettingsSection title). */
-export const SettingsGroupTitle: React.FC<SettingsGroupTitleProps> = ({
-  children,
-  className,
-  as: Tag = 'h3',
-}) => {
-  return (
-    <Tag className={cn(SETTINGS_GROUP_TITLE_CLASS, className)}>
-      {children}
-    </Tag>
-  );
-};
-
-interface SettingsControlGroupProps {
-  title?: React.ReactNode;
-  description?: React.ReactNode;
-  /** Helper text hidden behind an info icon next to the group title. */
-  info?: React.ReactNode;
-  children: React.ReactNode;
-  className?: string;
-  contentClassName?: string;
-  settingsItem?: string;
-}
-
-/** Labeled control cluster inside a section (radios, chips, stacked fields). */
-export const SettingsControlGroup: React.FC<SettingsControlGroupProps> = ({
-  title,
-  description,
-  info,
-  children,
-  className,
-  contentClassName,
-  settingsItem,
-}) => {
-  return (
-    <div data-settings-item={settingsItem} className={cn('space-y-2', className)}>
-      {title != null || description != null || info != null ? (
-        <div className="space-y-0.5">
-          {title != null ? (
-            <div className="flex items-center gap-1.5">
-              <SettingsGroupTitle>{title}</SettingsGroupTitle>
-              {info != null ? <SettingsInfoHint>{info}</SettingsInfoHint> : null}
-            </div>
-          ) : null}
-          {description != null ? (
-            <p className={SETTINGS_HELPER_CLASS}>{description}</p>
-          ) : null}
-        </div>
-      ) : null}
-      <div className={cn(contentClassName)}>{children}</div>
-    </div>
-  );
-};
-
-interface SettingsStackedFieldProps {
-  label: React.ReactNode;
-  description?: React.ReactNode;
-  /** Helper text hidden behind an info icon next to the label. */
-  info?: React.ReactNode;
-  /** Where helper text sits relative to the control. @default 'before' */
-  descriptionPlacement?: 'before' | 'after';
-  children: React.ReactNode;
-  settingsItem?: string;
-  className?: string;
-  controlClassName?: string;
-}
-
-/**
- * Label (+ optional description) above a control — for two-column cells.
- * Prefer this over SettingsFieldRow inside SettingsTwoColumn (FieldRow overflows half-width columns).
- */
-export const SettingsStackedField: React.FC<SettingsStackedFieldProps> = ({
-  label,
-  description,
-  info,
-  descriptionPlacement = 'before',
-  children,
-  settingsItem,
-  className,
-  controlClassName,
-}) => {
-  const descriptionNode =
-    description != null ? (
-      <p className={SETTINGS_HELPER_CLASS}>{description}</p>
-    ) : null;
-
-  return (
-    <div data-settings-item={settingsItem} className={cn('space-y-2', className)}>
-      <div className="space-y-0.5">
-        <div className="flex items-center gap-1.5">
-          <div className={SETTINGS_FIELD_LABEL_CLASS}>{label}</div>
-          {info != null ? <SettingsInfoHint>{info}</SettingsInfoHint> : null}
-        </div>
-        {descriptionPlacement === 'before' ? descriptionNode : null}
-      </div>
-      <div className={cn('flex min-w-0 max-w-[24rem] items-center gap-2', controlClassName)}>{children}</div>
-      {descriptionPlacement === 'after' ? descriptionNode : null}
-    </div>
-  );
-};
-
-interface SettingsFieldRowProps {
-  label: React.ReactNode;
-  description?: React.ReactNode;
-  /** Helper text hidden behind an info icon next to the label. */
-  info?: React.ReactNode;
-  children: React.ReactNode;
-  settingsItem?: string;
-  className?: string;
-  labelClassName?: string;
-  controlClassName?: string;
-  /** Align control to the trailing edge on desktop. @default true */
-  alignEnd?: boolean;
-}
-
-/**
- * Side-by-side form row: fixed label column + control cluster.
- * Use inside full-width sections or single columns.
- */
-export const SettingsFieldRow: React.FC<SettingsFieldRowProps> = ({
-  label,
-  description,
-  info,
-  children,
-  settingsItem,
-  className,
-  labelClassName,
-  controlClassName,
-  alignEnd = true,
-}) => {
-  return (
-    <div
-      data-settings-item={settingsItem}
-      className={cn(
-        'flex flex-col gap-2 py-0.5 @xl:flex-row @xl:items-center @xl:gap-8',
-        className,
-      )}
-    >
-      <div className={cn('min-w-0 @xl:w-56 @xl:shrink-0', labelClassName)}>
-        <div className="flex items-center gap-1.5">
-          <div className={SETTINGS_FIELD_LABEL_CLASS}>{label}</div>
-          {info != null ? <SettingsInfoHint>{info}</SettingsInfoHint> : null}
-        </div>
-        {description != null ? (
-          <p className={cn(SETTINGS_HELPER_CLASS, 'mt-0.5')}>{description}</p>
-        ) : null}
-      </div>
-      <div
-        className={cn(
-          'flex min-w-0 flex-1 items-center gap-2 @xl:w-fit @xl:flex-none',
-          alignEnd && '@xl:justify-end',
-          controlClassName,
-        )}
-      >
-        {children}
-      </div>
-    </div>
-  );
-};
-
 /** Second line of a `SettingsListRow`, and text values at its end. */
 export const SETTINGS_LIST_DETAIL_CLASS = 'typography-meta text-muted-foreground';
 
-interface SettingsListProps {
-  children: React.ReactNode;
+export const SETTINGS_SELECT_SIZE = 'settings' as const;
+export const SETTINGS_SELECT_TRIGGER_CLASS = 'w-full min-w-40 max-w-48';
+/** A reset or other icon button beside a control, as high as the control. */
+export const SETTINGS_ICON_BUTTON_CLASS = 'h-8 w-8 px-0 text-muted-foreground hover:text-foreground';
+/** A control and its reset button, and the control in it. */
+export const SETTINGS_CONTROL_CLUSTER_CLASS = 'w-full max-w-[24rem]';
+export const SETTINGS_CLUSTER_CONTROL_CLASS = 'min-w-0 flex-1';
+/** A number stepper, its unit and its reset. The stepper must not grow, or its buttons stretch unevenly. */
+export const SETTINGS_NUMBER_STEPPER_ROW_CLASS = 'flex w-full min-w-0 items-center gap-2';
+export const SETTINGS_NUMBER_UNIT_CLASS = 'typography-meta shrink-0 text-muted-foreground tabular-nums';
+export const SETTINGS_FIELDS_STACK_CLASS = 'space-y-3.5';
+/** Checkboxes or radios under each other. */
+export const SETTINGS_OPTION_STACK_CLASS = 'space-y-1.5';
+
+const isText = (node: Node): node is string | number => typeof node === 'string' || typeof node === 'number';
+
+/** Helper text behind an info icon. */
+const Info: React.FC<{ children: Node }> = ({ children }) => (children != null ? <SettingsInfoHint>{children}</SettingsInfoHint> : null);
+
+const Helper: React.FC<{ children: Node; className?: string }> = ({ children, className }) => (
+  children != null ? <p className={cn(SETTINGS_HELPER_CLASS, className)}>{children}</p> : null
+);
+
+const FieldLabel: React.FC<{ info: Node; children: Node }> = ({ info, children }) => (
+  <div className="flex items-center gap-1.5">
+    <div className={SETTINGS_FIELD_LABEL_CLASS}>{children}</div>
+    <Info>{info}</Info>
+  </div>
+);
+
+/** What every titled block takes. `settingsItem` is its name in the settings search. */
+interface BlockProps {
+  children: Node;
   className?: string;
-  'aria-label'?: string;
+  settingsItem?: string;
 }
+
+/** A section of a settings page: its header, and a line above unless it comes first. */
+export const SettingsSection: React.FC<BlockProps & {
+  title?: Node;
+  description?: Node;
+  /** A badge beside the title. */
+  titleAccessory?: Node;
+  info?: Node;
+  /** At the right of the header. */
+  headerAction?: Node;
+  /** `false` for the first section under the page's header. */
+  divider?: boolean;
+  contentClassName?: string;
+}> = ({ title, description, titleAccessory, info, headerAction, children, divider = true, className, contentClassName, settingsItem }) => (
+  <section data-settings-item={settingsItem} className={cn('space-y-4', divider ? 'border-t border-border/60 py-6' : 'pb-6', className)}>
+    {title != null || description != null || headerAction != null ? (
+      <div className="flex items-start justify-between gap-3">
+        <div className="min-w-0 space-y-1">
+          {title != null ? (
+            <div className="flex items-center gap-2">
+              {isText(title) ? <h2 className={SETTINGS_SECTION_TITLE_CLASS}>{title}</h2> : title}
+              {titleAccessory}
+              <Info>{info}</Info>
+            </div>
+          ) : null}
+          {description != null ? <div className={SETTINGS_DESCRIPTION_CLASS}>{description}</div> : null}
+        </div>
+        {headerAction ? <div className="shrink-0">{headerAction}</div> : null}
+      </div>
+    ) : null}
+    <div className={contentClassName}>{children}</div>
+  </section>
+);
+
+/** Two columns where there is room. */
+export const SettingsTwoColumn: React.FC<{ children: Node; className?: string }> = ({ children, className }) => (
+  <div className={cn('grid grid-cols-1 gap-6 @3xl:grid-cols-2 @3xl:gap-10', className)}>{children}</div>
+);
+
+/** A titled group of controls inside a section. */
+export const SettingsControlGroup: React.FC<BlockProps & { title: Node; description?: Node; info?: Node; contentClassName?: string }> = ({
+  title, description, info, children, className, contentClassName, settingsItem,
+}) => (
+  <div data-settings-item={settingsItem} className={cn('space-y-2', className)}>
+    <div className="space-y-0.5">
+      <div className="flex items-center gap-1.5">
+        <h3 className={SETTINGS_GROUP_TITLE_CLASS}>{title}</h3>
+        <Info>{info}</Info>
+      </div>
+      <Helper>{description}</Helper>
+    </div>
+    <div className={contentClassName}>{children}</div>
+  </div>
+);
+
+interface FieldProps extends BlockProps {
+  label: Node;
+  description?: Node;
+  info?: Node;
+  controlClassName?: string;
+}
+
+/** A label above its control. In a `SettingsTwoColumn` use this: `SettingsFieldRow` is too wide for half a page. */
+export const SettingsStackedField: React.FC<FieldProps & { descriptionPlacement?: 'before' | 'after' }> = ({
+  label, description, info, descriptionPlacement = 'before', children, settingsItem, className, controlClassName,
+}) => (
+  <div data-settings-item={settingsItem} className={cn('space-y-2', className)}>
+    <div className="space-y-0.5">
+      <FieldLabel info={info}>{label}</FieldLabel>
+      {descriptionPlacement === 'before' ? <Helper>{description}</Helper> : null}
+    </div>
+    <div className={cn('flex min-w-0 max-w-[24rem] items-center gap-2', controlClassName)}>{children}</div>
+    {descriptionPlacement === 'after' ? <Helper>{description}</Helper> : null}
+  </div>
+);
+
+/** A label beside its control, for a full-width section. */
+export const SettingsFieldRow: React.FC<FieldProps & {
+  /** Put the control at the right end where there is room. */
+  alignEnd?: boolean;
+}> = ({ label, description, info, children, settingsItem, className, controlClassName, alignEnd = true }) => (
+  <div data-settings-item={settingsItem} className={cn('flex flex-col gap-2 py-0.5 @xl:flex-row @xl:items-center @xl:gap-8', className)}>
+    <div className="min-w-0 @xl:w-56 @xl:shrink-0">
+      <FieldLabel info={info}>{label}</FieldLabel>
+      <Helper className="mt-0.5">{description}</Helper>
+    </div>
+    <div className={cn('flex min-w-0 flex-1 items-center gap-2 @xl:w-fit @xl:flex-none', alignEnd && '@xl:justify-end', controlClassName)}>
+      {children}
+    </div>
+  </div>
+);
 
 /**
  * A bordered group of rows for things the user has rather than values they
  * set: plugins, extensions, packages, the facts about one of them. Use
  * `SettingsFieldRow` for a setting; use this when the row is the thing.
  */
-export const SettingsList: React.FC<SettingsListProps> = ({ children, className, 'aria-label': ariaLabel }) => (
+export const SettingsList: React.FC<{ children: Node; className?: string; 'aria-label'?: string }> = ({ children, className, 'aria-label': ariaLabel }) => (
   <ul
     aria-label={ariaLabel}
-    className={cn(
-      'divide-y divide-border/60 overflow-hidden rounded-xl border border-border/60 bg-[var(--surface-elevated)]',
-      className,
-    )}
+    className={cn('divide-y divide-border/60 overflow-hidden rounded-xl border border-border/60 bg-[var(--surface-elevated)]', className)}
   >
     {children}
   </ul>
 );
 
 interface SettingsListRowProps {
-  /** A string gets the row title style; pass a node for a title that is a button. */
-  title: React.ReactNode;
+  /** Text gets the row title style; pass a node for a title that is a button. */
+  title: Node;
   /** Badge or count beside the title. */
-  titleAccessory?: React.ReactNode;
-  /** Before the title: an icon tile. */
-  leading?: React.ReactNode;
-  /** Under the title. A string gets `SETTINGS_LIST_DETAIL_CLASS` on up to two lines. */
-  detail?: React.ReactNode;
+  titleAccessory?: Node;
+  leading?: Node;
+  /** Under the title. Text gets `SETTINGS_LIST_DETAIL_CLASS` on up to two lines. */
+  detail?: Node;
   /** At the end of the row: a switch, a choice, a value, an action. */
-  trailing?: React.ReactNode;
-  /** Draw a string title as code: a tool, command, or file name. */
+  trailing?: Node;
+  /** Draw a text title as code: a tool, command, or file name. */
   mono?: boolean;
-  /** Quiet a string title: the thing is off. */
+  /** Quiet a text title: the thing is off. */
   dimmed?: boolean;
-  /** Let a string title wrap instead of truncating: a sentence, not a name. */
+  /** Let a text title wrap instead of truncating: a sentence, not a name. */
   wrap?: boolean;
   /** The first row of a list that names what the rows under it belong to. */
   heading?: boolean;
@@ -381,19 +196,7 @@ interface SettingsListRowProps {
  * detail goes under both below `@xl`, so a narrow pane does not cut it short.
  */
 export const SettingsListRow: React.FC<SettingsListRowProps> = ({
-  title,
-  titleAccessory,
-  leading,
-  detail,
-  trailing,
-  mono = false,
-  dimmed = false,
-  wrap = false,
-  heading = false,
-  interactive = false,
-  stackTrailing = false,
-  className,
-  settingsItem,
+  title, titleAccessory, leading, detail, trailing, mono, dimmed, wrap, heading, interactive, stackTrailing, className, settingsItem,
 }) => {
   const hasDetail = detail != null && detail !== false;
   const hasTrailing = trailing != null && trailing !== false;
@@ -416,7 +219,7 @@ export const SettingsListRow: React.FC<SettingsListRowProps> = ({
         )}
       >
         <div className="flex min-w-0 items-center gap-2">
-          {typeof title === 'string' || typeof title === 'number' ? (
+          {isText(title) ? (
             <span
               className={cn(
                 'min-w-0',
@@ -428,18 +231,14 @@ export const SettingsListRow: React.FC<SettingsListRowProps> = ({
             >
               {title}
             </span>
-          ) : (
-            title
-          )}
+          ) : title}
           {titleAccessory}
         </div>
         {hasTrailing ? (
           <div
             className={cn(
               'flex min-w-0 items-center gap-2',
-              stackTrailing
-                ? 'order-last mt-1 @xl:order-none @xl:mt-0 @xl:justify-self-end'
-                : 'justify-self-end',
+              stackTrailing ? 'order-last mt-1 @xl:order-none @xl:mt-0 @xl:justify-self-end' : 'justify-self-end',
               hasDetail && '@xl:row-span-2',
             )}
           >
@@ -448,11 +247,7 @@ export const SettingsListRow: React.FC<SettingsListRowProps> = ({
         ) : null}
         {hasDetail ? (
           <div className={cn('min-w-0 space-y-0.5', hasTrailing && !stackTrailing && 'col-span-2 @xl:col-span-1')}>
-            {typeof detail === 'string' || typeof detail === 'number' ? (
-              <p className={cn(SETTINGS_LIST_DETAIL_CLASS, 'line-clamp-2 text-pretty')}>{detail}</p>
-            ) : (
-              detail
-            )}
+            {isText(detail) ? <p className={cn(SETTINGS_LIST_DETAIL_CLASS, 'line-clamp-2 text-pretty')}>{detail}</p> : detail}
           </div>
         ) : null}
       </div>
@@ -460,20 +255,18 @@ export const SettingsListRow: React.FC<SettingsListRowProps> = ({
   );
 };
 
-interface SettingsCalloutProps {
-  /** What is wrong, in a few words. */
-  title?: React.ReactNode;
-  children?: React.ReactNode;
-  /** A button that fixes it, at the end on wide panes and below on narrow ones. */
-  action?: React.ReactNode;
-  className?: string;
-}
-
 /**
  * A warning that must stay visible: something is not as its switch says, or
  * a list is incomplete. Tinted, so it reads as status and not as a section.
  */
-export const SettingsCallout: React.FC<SettingsCalloutProps> = ({ title, children, action, className }) => (
+export const SettingsCallout: React.FC<{
+  /** What is wrong, in a few words. */
+  title: Node;
+  children?: Node;
+  /** A button that fixes it, at the end on wide panes and below on narrow ones. */
+  action?: Node;
+  className?: string;
+}> = ({ title, children, action, className }) => (
   <div
     role="status"
     className={cn(
@@ -483,256 +276,129 @@ export const SettingsCallout: React.FC<SettingsCalloutProps> = ({ title, childre
     )}
   >
     <div className="min-w-0 space-y-0.5">
-      {title != null ? <p className={SETTINGS_CALLOUT_TITLE_CLASS}>{title}</p> : null}
+      <p className="typography-meta font-medium text-foreground">{title}</p>
       {children != null ? <p className="typography-meta text-pretty text-foreground">{children}</p> : null}
     </div>
     {action != null ? <div className="shrink-0">{action}</div> : null}
   </div>
 );
 
-interface SettingsInsetProps {
-  children: React.ReactNode;
-  className?: string;
-  settingsItem?: string;
-}
-
-/** Optional inset block under a section (spacing only; section dividers own borders). */
-export const SettingsInset: React.FC<SettingsInsetProps> = ({
-  children,
-  className,
-  settingsItem,
-}) => {
-  return (
-    <div
-      data-settings-item={settingsItem}
-      className={cn('pt-4', className)}
-    >
-      {children}
-    </div>
-  );
-};
-
-interface SettingsDisclosureProps {
-  /** Text of the toggle, e.g. "Show legacy options". */
-  label: React.ReactNode;
-  children: React.ReactNode;
-  /** Show a top border divider like a section. @default true */
-  divider?: boolean;
-  className?: string;
-  contentClassName?: string;
-  /** Start open, e.g. when the current value lives inside. Toggling still works. */
-  defaultOpen?: boolean;
-}
+/** Space above a block under a section. */
+export const SettingsInset: React.FC<BlockProps> = ({ children, className, settingsItem }) => (
+  <div data-settings-item={settingsItem} className={cn('pt-4', className)}>{children}</div>
+);
 
 /**
  * Collapsed-by-default block for rarely needed settings. A native <details>, so
  * its content stays mounted while closed and settings search can open it to
  * reveal a target inside.
  */
-export const SettingsDisclosure: React.FC<SettingsDisclosureProps> = ({ label, children, divider = true, className, contentClassName, defaultOpen = false }) => {
+export const SettingsDisclosure: React.FC<{
+  /** Text of the toggle, e.g. "Show legacy options". */
+  label: Node;
+  children: Node;
+  divider?: boolean;
+  className?: string;
+  /** Start open, e.g. when the current value lives inside. Toggling still works. */
+  defaultOpen?: boolean;
+}> = ({ label, children, divider = true, className, defaultOpen = false }) => {
   // Applied once on mount: native <details> owns its open state afterwards,
   // so a re-render never closes what the user opened.
   const [initiallyOpen] = React.useState(defaultOpen);
   return (
-  <details open={initiallyOpen || undefined} className={cn('group/disclosure', divider ? 'border-t border-border/60 py-6' : 'pb-6', className)}>
-    <summary className="flex w-fit cursor-pointer list-none items-center gap-1.5 rounded-md typography-ui-label text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--interactive-focus-ring)] [&::-webkit-details-marker]:hidden">
-      <Icon name="arrow-right-s" className="size-4 transition-transform group-open/disclosure:rotate-90" />
-      {label}
-    </summary>
-    <div className={cn('pt-4', contentClassName)}>{children}</div>
-  </details>
+    <details open={initiallyOpen || undefined} className={cn('group/disclosure', divider ? 'border-t border-border/60 py-6' : 'pb-6', className)}>
+      <summary className="flex w-fit cursor-pointer list-none items-center gap-1.5 rounded-md typography-ui-label text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--interactive-focus-ring)] [&::-webkit-details-marker]:hidden">
+        <Icon name="arrow-right-s" className="size-4 transition-transform group-open/disclosure:rotate-90" />
+        {label}
+      </summary>
+      <div className="pt-4">{children}</div>
+    </details>
   );
 };
 
-interface SettingsCheckboxRowProps {
+const optionRowClass = (hasDescription: boolean, disabled: boolean) => cn(
+  'flex cursor-pointer gap-2 py-0.5',
+  hasDescription ? 'items-start' : 'items-center',
+  disabled && 'cursor-not-allowed opacity-60',
+);
+
+/** The row presses its checkbox or radio, which is the one control in it: a press on that is its own. */
+const pressRow = (press: () => void, disabled: boolean) => (event: React.MouseEvent) => {
+  const onControl = event.target instanceof Element && event.target.closest('[role=checkbox],[role=radio],input');
+  if (!disabled && !onControl) press();
+};
+
+const labelName = (ariaLabel: string | undefined, label: Node) => ariaLabel ?? (typeof label === 'string' ? label : undefined);
+
+/** A setting that is on or off. A click anywhere on the row changes it. */
+export const SettingsCheckboxRow: React.FC<{
   checked: boolean;
   onChange: (checked: boolean) => void;
-  label: React.ReactNode;
-  description?: React.ReactNode;
+  label: Node;
+  description?: Node;
   disabled?: boolean;
   ariaLabel?: string;
   settingsItem?: string;
-  className?: string;
-  labelAccessory?: React.ReactNode;
-  /** Helper text hidden behind an info icon next to the label. */
-  info?: React.ReactNode;
-}
-
-/** Shared checkbox setting row with keyboard support. */
-export const SettingsCheckboxRow: React.FC<SettingsCheckboxRowProps> = ({
-  checked,
-  onChange,
-  label,
-  description,
-  disabled = false,
-  ariaLabel,
-  settingsItem,
-  className,
-  labelAccessory,
-  info,
-}) => {
-  const toggle = () => {
-    if (!disabled) onChange(!checked);
-  };
-
-  const hasDescription = description != null;
-
-  return (
-    <div
-      data-settings-item={settingsItem}
-      className={cn(
-        'group flex cursor-pointer gap-2 py-0.5',
-        hasDescription ? 'items-start' : 'items-center',
-        disabled && 'cursor-not-allowed opacity-60',
-        className,
-      )}
-      role="button"
-      tabIndex={disabled ? -1 : 0}
-      aria-pressed={checked}
-      aria-disabled={disabled || undefined}
-      onClick={toggle}
-      onKeyDown={(event) => {
-        if (event.key === ' ' || event.key === 'Enter') {
-          event.preventDefault();
-          toggle();
-        }
-      }}
-    >
-      <Checkbox
-        checked={checked}
-        onChange={onChange}
-        disabled={disabled}
-        ariaLabel={ariaLabel}
-      />
-      <div className="flex min-w-0 flex-col">
-        <div className="flex min-w-0 items-center gap-1.5">
-          <span className={SETTINGS_FIELD_LABEL_CLASS}>{label}</span>
-          {labelAccessory}
-          {info != null ? <SettingsInfoHint>{info}</SettingsInfoHint> : null}
-        </div>
-        {hasDescription ? (
-          <span className={SETTINGS_HELPER_CLASS}>{description}</span>
-        ) : null}
+  info?: Node;
+}> = ({ checked, onChange, label, description, disabled = false, ariaLabel, settingsItem, info }) => (
+  <div
+    data-settings-item={settingsItem}
+    className={cn('group', optionRowClass(description != null, disabled))}
+    onClick={pressRow(() => onChange(!checked), disabled)}
+  >
+    <Checkbox checked={checked} onChange={onChange} disabled={disabled} ariaLabel={labelName(ariaLabel, label)} />
+    <div className="flex min-w-0 flex-col">
+      <div className="flex min-w-0 items-center gap-1.5">
+        <span className={SETTINGS_FIELD_LABEL_CLASS}>{label}</span>
+        <Info>{info}</Info>
       </div>
+      {description != null ? <span className={SETTINGS_HELPER_CLASS}>{description}</span> : null}
     </div>
-  );
-};
+  </div>
+);
 
-interface SettingsRadioOptionProps {
+interface RadioOptionProps {
   selected: boolean;
   onSelect: () => void;
-  label: React.ReactNode;
-  description?: React.ReactNode;
+  label: Node;
+  description?: Node;
   ariaLabel?: string;
-  disabled?: boolean;
-  className?: string;
 }
 
-/** Single radio option row used inside SettingsRadioGroup. */
-export const SettingsRadioOption: React.FC<SettingsRadioOptionProps> = ({
-  selected,
-  onSelect,
-  label,
-  description,
-  ariaLabel,
-  disabled = false,
-  className,
-}) => {
-  return (
-    <div
-      className={cn(
-        'flex cursor-pointer gap-2 py-0.5',
-        description != null ? 'items-start' : 'items-center',
-        disabled && 'cursor-not-allowed opacity-60',
-        className,
-      )}
-      role="button"
-      tabIndex={disabled ? -1 : 0}
-      aria-pressed={selected}
-      aria-disabled={disabled || undefined}
-      onClick={() => {
-        if (!disabled) onSelect();
-      }}
-      onKeyDown={(event) => {
-        if (event.key === ' ' || event.key === 'Enter') {
-          event.preventDefault();
-          if (!disabled) onSelect();
-        }
-      }}
-    >
-      <Radio
-        checked={selected}
-        onChange={onSelect}
-        disabled={disabled}
-        ariaLabel={ariaLabel}
-        className={description != null ? 'mt-0.5' : undefined}
-      />
-      <div className="flex min-w-0 flex-col">
-        <span
-          className={cn(
-            'typography-settings-field-label font-normal',
-            'text-foreground',
-          )}
-        >
-          {label}
-        </span>
-        {description != null ? (
-          <span className={SETTINGS_HELPER_CLASS}>{description}</span>
-        ) : null}
-      </div>
+/** One row of a `SettingsRadioGroup`. */
+export const SettingsRadioOption: React.FC<RadioOptionProps & { disabled?: boolean }> = ({
+  selected, onSelect, label, description, ariaLabel, disabled = false,
+}) => (
+  <div className={optionRowClass(description != null, disabled)} onClick={pressRow(onSelect, disabled)}>
+    <Radio checked={selected} onChange={onSelect} disabled={disabled} ariaLabel={labelName(ariaLabel, label)} className={description != null ? 'mt-0.5' : undefined} />
+    <div className="flex min-w-0 flex-col">
+      <span className="typography-settings-field-label font-normal text-foreground">{label}</span>
+      {description != null ? <span className={SETTINGS_HELPER_CLASS}>{description}</span> : null}
     </div>
-  );
-};
+  </div>
+);
 
-interface SettingsPreviewOptionProps {
-  selected: boolean;
-  onSelect: () => void;
-  label: React.ReactNode;
-  /** Illustration of the option, drawn inside the tile. Decorative: the label names the option. */
-  preview: React.ReactNode;
-  /** One short line under the label saying what the option does, for previews too small to explain it. */
-  description?: React.ReactNode;
-  ariaLabel?: string;
-  disabled?: boolean;
-  className?: string;
-  /** Shape of the tile; 4:3 unless the illustration reads better wider. */
+/** One option of a `SettingsRadioGroup` drawn as a picture, its radio and label under it. */
+export const SettingsPreviewOption: React.FC<RadioOptionProps & {
+  /** The picture. Only decoration: the label names the option. */
+  preview: Node;
+  /** Shape of the picture; 4:3 unless it reads better wider. */
   previewClassName?: string;
-}
-
-/** Radio option shown as an illustrated tile with its radio and label beneath; used inside SettingsRadioGroup. */
-export const SettingsPreviewOption: React.FC<SettingsPreviewOptionProps> = ({
-  selected,
-  onSelect,
-  label,
-  preview,
-  description,
-  ariaLabel,
-  disabled = false,
-  className,
-  previewClassName = 'aspect-[4/3]',
-}) => {
+}> = ({ selected, onSelect, label, preview, description, ariaLabel, previewClassName = 'aspect-[4/3]' }) => {
   const descriptionId = React.useId();
   return (
     <div
-      className={cn(
-        'group/preview flex min-w-0 cursor-pointer flex-col gap-2',
-        disabled && 'cursor-not-allowed opacity-60',
-        className,
-      )}
+      className="group/preview flex min-w-0 cursor-pointer flex-col gap-2"
       role="radio"
-      tabIndex={disabled ? -1 : 0}
       aria-checked={selected}
       aria-label={ariaLabel}
       aria-describedby={description ? descriptionId : undefined}
-      aria-disabled={disabled || undefined}
-      onClick={() => {
-        if (!disabled) onSelect();
-      }}
+      tabIndex={0}
+      onClick={onSelect}
       onKeyDown={(event) => {
-        if (event.key === ' ' || event.key === 'Enter') {
-          event.preventDefault();
-          if (!disabled) onSelect();
-        }
+        if (event.key !== ' ' && event.key !== 'Enter') return;
+        event.preventDefault();
+        onSelect();
       }}
     >
       <div
@@ -749,78 +415,33 @@ export const SettingsPreviewOption: React.FC<SettingsPreviewOptionProps> = ({
         {preview}
       </div>
       <div className="flex min-w-0 items-center gap-1.5">
-        <Radio
-          checked={selected}
-          onChange={onSelect}
-          disabled={disabled}
-          decorative
-        />
-        <span
-          className={cn(
-            'min-w-0 truncate typography-settings-field-label font-normal',
-            'text-foreground',
-          )}
-        >
-          {label}
-        </span>
+        <Radio checked={selected} onChange={onSelect} decorative />
+        <span className="min-w-0 truncate typography-settings-field-label font-normal text-foreground">{label}</span>
       </div>
       {description ? (
         // Indented to the label, past the radio.
-        <p id={descriptionId} className="-mt-1 pl-[20px] typography-meta text-muted-foreground text-pretty">
-          {description}
-        </p>
+        <p id={descriptionId} className="-mt-1 pl-[20px] typography-meta text-muted-foreground text-pretty">{description}</p>
       ) : null}
     </div>
   );
 };
 
-interface SettingsRadioGroupProps {
-  'aria-label': string;
-  children: React.ReactNode;
-  className?: string;
-}
+export const SettingsRadioGroup: React.FC<{ 'aria-label': string; children: Node; className?: string }> = ({
+  'aria-label': ariaLabel, children, className,
+}) => (
+  <div role="radiogroup" aria-label={ariaLabel} className={cn(SETTINGS_OPTION_STACK_CLASS, className)}>{children}</div>
+);
 
-/** Accessible radio group wrapper with compact vertical spacing. */
-export const SettingsRadioGroup: React.FC<SettingsRadioGroupProps> = ({
-  'aria-label': ariaLabel,
-  children,
-  className,
-}) => {
-  return (
-    <div role="radiogroup" aria-label={ariaLabel} className={cn(SETTINGS_OPTION_STACK_CLASS, className)}>
-      {children}
-    </div>
-  );
-};
-
-interface SettingsChipOption<T extends string> {
+/** A choice between a few short names, side by side. */
+export function SettingsChipGroup<T extends string>({ value, options, onChange, className, 'aria-label': ariaLabel }: {
   value: T;
-  label: React.ReactNode;
-  disabled?: boolean;
-}
-
-interface SettingsChipGroupProps<T extends string> {
-  value: T;
-  options: Array<SettingsChipOption<T>>;
+  options: Array<{ value: T; label: Node; disabled?: boolean }>;
   onChange: (value: T) => void;
   className?: string;
   'aria-label'?: string;
-}
-
-/** Compact chip / segmented enum picker. */
-export function SettingsChipGroup<T extends string>({
-  value,
-  options,
-  onChange,
-  className,
-  'aria-label': ariaLabel,
-}: SettingsChipGroupProps<T>) {
+}) {
   return (
-    <div
-      role="group"
-      aria-label={ariaLabel}
-      className={cn('flex flex-wrap items-center gap-1', className)}
-    >
+    <div role="group" aria-label={ariaLabel} className={cn('flex flex-wrap items-center gap-1', className)}>
       {options.map((option) => (
         <Button
           key={option.value}

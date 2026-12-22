@@ -7,7 +7,7 @@ import {
   SETTINGS_HELPER_CLASS,
   SETTINGS_LIST_DETAIL_CLASS,
   SETTINGS_OPTION_STACK_CLASS,
-  SETTINGS_SELECT_ROW_TRIGGER_CLASS,
+  SETTINGS_SELECT_TRIGGER_CLASS,
   SETTINGS_SELECT_SIZE,
   SettingsCallout,
   SettingsCheckboxRow,
@@ -162,7 +162,7 @@ function PluginStateFields({
         return (
           <SettingsFieldRow key={key} label={label} info={field.description} settingsItem={settingsItem}>
             <Select value={String(value)} onValueChange={(next) => write(key, next)} disabled={busy}>
-              <SelectTrigger size={SETTINGS_SELECT_SIZE} className={SETTINGS_SELECT_ROW_TRIGGER_CLASS} aria-label={field.label}>
+              <SelectTrigger size={SETTINGS_SELECT_SIZE} className={SETTINGS_SELECT_TRIGGER_CLASS} aria-label={field.label}>
                 <SelectValue>
                   {(field.options ?? []).find((option) => option.value === String(value))?.label ?? String(value)}
                 </SelectValue>

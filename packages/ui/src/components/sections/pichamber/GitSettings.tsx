@@ -54,7 +54,6 @@ export const GitSettings: React.FC = () => {
             checked={showGitignored}
             onChange={setFilesViewShowGitignored}
             label={"Display gitignored files"}
-            ariaLabel={"Display gitignored files"}
           />
         </div>
       </SettingsSection>

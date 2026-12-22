@@ -59,7 +59,6 @@ export const ChatSettings: React.FC = () => {
           </SettingsControlGroup>
           <SettingsCheckboxRow
             label={'Show all agent responses'}
-            ariaLabel={'Show all agent responses'}
             checked={allResponses}
             onChange={setAllResponses}
             info={'Show the agent\'s mid-turn responses above its final reply, in a quieter color. They stay in the activity list too. On long turns, earlier responses load on request.'}

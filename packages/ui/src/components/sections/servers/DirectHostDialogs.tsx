@@ -8,7 +8,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog';
-import { SettingsGroupTitle } from '@/components/sections/shared/SettingsSection';
+import { SETTINGS_GROUP_TITLE_CLASS } from '@/components/sections/shared/SettingsSection';
 import { SettingsInfoHint } from '@/components/sections/shared/SettingsInfoHint';
 import { Icon } from "@/components/icon/Icon";
 import type { HeaderDraft } from '@/components/servers/serverHeaderDrafts';
@@ -86,7 +86,7 @@ export const EditDirectHostDialog: React.FC<EditDirectHostDialogProps> = ({
           />
           <div className="space-y-2">
             <div className="flex items-center gap-1.5">
-              <SettingsGroupTitle>{"Additional headers"}</SettingsGroupTitle>
+              <h3 className={SETTINGS_GROUP_TITLE_CLASS}>Additional headers</h3>
               <SettingsInfoHint>
                 {"Optional HTTP headers for desktop API requests. Authorization is reserved for the connection token."}
               </SettingsInfoHint>

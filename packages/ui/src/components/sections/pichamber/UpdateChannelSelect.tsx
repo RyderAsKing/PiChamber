@@ -1,7 +1,7 @@
 import React from 'react';
 
 import {
-  SETTINGS_SELECT_ROW_TRIGGER_CLASS,
+  SETTINGS_SELECT_TRIGGER_CLASS,
   SETTINGS_SELECT_SIZE,
 } from '@/components/sections/shared/SettingsSection';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
@@ -23,7 +23,7 @@ export const UpdateChannelSelect: React.FC<{
   <Select value={channel} onValueChange={onChange} disabled={disabled}>
     <SelectTrigger
       size={SETTINGS_SELECT_SIZE}
-      className={cn(SETTINGS_SELECT_ROW_TRIGGER_CLASS, className)}
+      className={cn(SETTINGS_SELECT_TRIGGER_CLASS, className)}
       aria-label={label}
     >
       <SelectValue>{(value) => UPDATE_CHANNEL_LABELS[parseUpdateChannel(value)]}</SelectValue>

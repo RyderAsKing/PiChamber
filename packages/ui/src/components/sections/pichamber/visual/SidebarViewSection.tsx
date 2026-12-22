@@ -75,7 +75,6 @@ export const SidebarViewSection: React.FC = () => {
         checked={wrapLines}
         onChange={setWrapLines}
         label={'Wrap long lines in files and diffs'}
-        ariaLabel={'Wrap long lines in files and diffs'}
         info={'Applies to the file viewer and diffs. The wrap toggle in each view overrides it until reload.'}
         settingsItem="appearance.wrap-lines-by-default"
       />
