@@ -5,7 +5,7 @@ import { toast } from '@/components/ui';
 import { useRuntimeAPIs } from '@/hooks/useRuntimeAPIs';
 import type { GitHubAPI, GitHubPullRequestAction, GitHubPullRequestDetail, GitHubReviewThread } from '@/lib/api/types';
 import { openExternalUrl } from '@/lib/url';
-import { usePendingReviewCount } from '@/stores/github/useGitHubPendingReviewStore';
+import { usePendingReview } from '@/stores/github/useGitHubPendingReviewStore';
 import {
   findPullSeed,
   readMergeMethod,
@@ -33,32 +33,18 @@ import {
   gitHubErrorText,
 } from '../GitHubDetailParts';
 import { refreshWorktreeTopology } from '../agent/refreshWorktreeTopology';
-import { viewerAccess } from '../githubPermissions';
+import { gate, gateComment, needsPushOrAuthor, viewerAccess } from '../githubPermissions';
 import { PullChecksTab } from './PullChecksTab';
 import { PullReviewControl } from './PullComposer';
 import { PullFilesTab } from './PullFilesTab';
 import {
+  PULL_ACTION_COPY,
   PULL_MERGE_METHODS,
-  describeBranchStatus,
   gatePullAction,
-  gatePullComment,
-  gatePullEdit,
-  pullActionConfirmCopy,
 } from './pullLogic';
 import { useSendGitHubContextToComposer } from './useSendGitHubContextToComposer';
 
 const NO_THREADS: GitHubReviewThread[] = [];
-
-const DONE: Record<GitHubPullRequestAction, string> = {
-  merge: 'Pull request merged',
-  squash: 'Pull request merged',
-  rebase: 'Pull request merged',
-  ready: 'Marked as ready for review',
-  draft: 'Converted to draft',
-  close: 'Pull request closed',
-  reopen: 'Pull request reopened',
-  'update-branch': 'Branch update requested',
-};
 
 const CHECKOUT_HERE = {
   title: 'Check out this branch here?',
@@ -67,23 +53,39 @@ const CHECKOUT_HERE = {
   progress: 'Checking out…',
 };
 
+/** What GitHub says about an open pull request's branch that the reader should know. */
+const BRANCH_PROBLEMS = {
+  behind: {
+    tone: 'warning',
+    icon: 'error-warning',
+    title: 'This branch is out of date with',
+    detail: 'Merge the latest changes from the base branch into this branch.',
+  },
+  dirty: {
+    tone: 'error',
+    icon: 'alert',
+    title: 'This branch has conflicts with',
+    detail: 'Resolve conflicts locally or on GitHub before merging.',
+  },
+} as const;
+
 /** What stops the branch from merging, with the way out. The colour marks only the icon. */
 const BranchStatusStrip: React.FC<{ pr: GitHubPullRequestDetail; updateButton: React.ReactNode }> = ({ pr, updateButton }) => {
-  const status = describeBranchStatus(pr);
-  if (!status) return null;
-  const { tone } = status;
+  const state = pr.mergeableState;
+  if (pr.state !== 'open' || (state !== 'behind' && state !== 'dirty')) return null;
+  const { tone, icon, title, detail } = BRANCH_PROBLEMS[state];
   return (
     <div
       className="mx-3 mb-2 flex flex-wrap items-center gap-x-2 gap-y-1.5 rounded-md border px-2.5 py-2 text-foreground"
       style={{ borderColor: `var(--status-${tone}-border)`, backgroundColor: `var(--status-${tone}-background)` }}
       role="status"
     >
-      <Icon name={status.icon} className="size-4 shrink-0" style={{ color: `var(--status-${tone})` }} aria-hidden="true" />
+      <Icon name={icon} className="size-4 shrink-0" style={{ color: `var(--status-${tone})` }} aria-hidden="true" />
       <p className="min-w-0 flex-1 basis-48">
-        <span className="typography-ui-label font-medium">{status.title} <code className="font-mono">{pr.base}</code></span>
-        <span className="block typography-micro text-muted-foreground">{status.detail}</span>
+        <span className="typography-ui-label font-medium">{title} <code className="font-mono">{pr.base}</code></span>
+        <span className="block typography-micro text-muted-foreground">{detail}</span>
       </p>
-      {status.canUpdate ? updateButton : (
+      {state === 'behind' ? updateButton : (
         <GitHubActionButton icon="external-link" label="Resolve on GitHub" onClick={() => void openExternalUrl(pr.url)} />
       )}
     </div>
@@ -109,9 +111,9 @@ export const PullDetail: React.FC<{
   const files = usePullFilesEntry(repo, number);
   const checks = usePullChecksEntry(repo, number)?.data?.summary ?? null;
   const acting = useGitHubPullRequestsStore((state) => state.actingActions[`${repo}#${number}`] ?? false);
-  const pendingReviewCount = usePendingReviewCount(repo, number);
+  const pendingReviewCount = usePendingReview(repo, number, 'comments').length;
   const gitApi = useRuntimeAPIs().git;
-  const { send, sendingKey } = useSendGitHubContextToComposer();
+  const { send, isSending } = useSendGitHubContextToComposer({ directory, repo, number, github });
   const [tab, setTab] = React.useState('summary');
   const [mergeChoice, setMergeChoice] = React.useState(() => readMergeMethod(repo) ?? 'merge');
   const [editingTitle, setEditingTitle] = React.useState(false);
@@ -129,7 +131,7 @@ export const PullDetail: React.FC<{
   const pr = detail?.pr ?? null;
   const item = pr ?? findPullSeed(repo, number);
   const access = React.useMemo(() => viewerAccess(detail, detail?.pr?.author?.login), [detail]);
-  const editGate = gatePullEdit(pr, access);
+  const editGate = gate(needsPushOrAuthor(access, 'edit'));
   const filesCount = files?.data?.files.length ?? item?.changedFiles ?? null;
 
   const refresh = () => void store().refreshDetail(directory, repo, number, github);
@@ -145,13 +147,13 @@ export const PullDetail: React.FC<{
     <GitHubConfirmButton
       icon={icon}
       label={label}
-      copy={pullActionConfirmCopy(action, item?.base ?? '', item?.head ?? '')}
+      copy={{ ...PULL_ACTION_COPY[action], detail: PULL_ACTION_COPY[action].detail(item?.head ?? '', item?.base ?? '') }}
       busy={acting}
       gate={gatePullAction(action, pr, access)}
       {...look}
       onConfirm={async () => {
         const result = await perform(action);
-        if (result.ok) toast.success(DONE[action]);
+        if (result.ok) toast.success(PULL_ACTION_COPY[action].done);
         else toast.error(gitHubErrorText(result, 'Action failed'));
       }}
     />
@@ -238,10 +240,10 @@ export const PullDetail: React.FC<{
             <GitHubConfirmButton icon="git-branch" label="Check out here" copy={CHECKOUT_HERE} busy={checkingOut} onConfirm={() => checkout('current')} />
             <GitHubActionButton
               icon="send-plane-2"
-              label={sendingKey ? 'Asking…' : 'Ask agent'}
+              label={isSending ? 'Asking…' : 'Ask agent'}
               title="Add this pull request to the composer"
-              disabled={sendingKey !== null}
-              onClick={() => void send({ key: 'ask', kind: 'pr', directory, repo, number, contextType: 'pr' })}
+              disabled={isSending}
+              onClick={() => void send('pr')}
             />
             <GitHubActionButton icon="external-link" label="Review on GitHub" variant="ghost" onClick={() => void openExternalUrl(pr.url)} />
             <GitHubMoreMenu kind="pr" url={pr.url} editGate={editGate} onEditTitle={() => setEditingTitle(true)} />
@@ -319,7 +321,7 @@ export const PullDetail: React.FC<{
               kind="pr"
               repo={repo}
               number={number}
-              gate={gatePullComment(access)}
+              gate={gateComment(access)}
               followUp={pr.state === 'merged' ? null : {
                 kind: pr.state === 'open' ? 'close' : 'reopen',
                 gate: gatePullAction(pr.state === 'open' ? 'close' : 'reopen', pr, access),

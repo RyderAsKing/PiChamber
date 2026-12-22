@@ -1,9 +1,7 @@
-import React, { useMemo, useRef, useCallback, useEffect } from 'react';
+import React from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import {
-  areFilesEqual,
   areOptionsEqual,
-  FileDiff as PierreFileDiff,
   VirtualizedFileDiff,
   Virtualizer,
   type DiffLineAnnotation,
@@ -11,54 +9,41 @@ import {
   type FileDiffMetadata,
   type FileDiffOptions,
   type SelectedLineRange,
-  type VirtualFileMetrics,
 } from '@pierre/diffs';
 
-import { useOptionalThemeSystem } from '@/contexts/useThemeSystem';
-import { PIERRE_STICKY_SCROLLBAR_HIDE_CSS } from './pierreScrollSync';
-import { StickyHorizontalScrollbar } from './StickyHorizontalScrollbar';
 import { useWorkerPool } from '@/contexts/DiffWorkerProvider';
+import { useOptionalThemeSystem } from '@/contexts/useThemeSystem';
 import { ensurePierreThemeRegistered, getResolvedShikiTheme } from '@/lib/shiki/appThemeRegistry';
 import { getDefaultTheme } from '@/lib/theme/themes';
+import { PIERRE_STICKY_SCROLLBAR_HIDE_CSS } from './pierreScrollSync';
+import { StickyHorizontalScrollbar } from './StickyHorizontalScrollbar';
 
+/** Above this many characters a side, lines are no longer highlighted. */
+const LARGE_CONTENT_LENGTH = 500_000;
+const VIRTUAL_METRICS = { lineHeight: 24, hunkSeparatorHeight: 24, spacing: 0 };
 
-// Threshold (bytes) above which syntax highlighting is degraded for performance
-const LARGE_CONTENT_BYTES = 500_000;
-
-interface PierreDiffViewerProps {
-  original: string;
-  modified: string;
+interface PierreDiffViewerProps<T> {
+  original?: string;
+  modified?: string;
+  /** A parsed patch, drawn instead of `original` and `modified`. */
   fileDiff?: FileDiffMetadata;
   language: string;
   fileName?: string;
   renderSideBySide: boolean;
   wrapLines?: boolean;
-  /**
-   * Opt-in line interaction for review surfaces (default off so every other
-   * call site is unaffected). When enabled, hovering a line shows Pierre's
-   * gutter utility and lines become selectable; callbacks must be stable
-   * (`useCallback`) so the diff instance is not rebuilt per render.
-   */
+  /** For reviews: a button beside the hovered line, and lines that can be selected. Keep the callbacks stable. */
   enableGutterUtility?: boolean;
   enableLineSelection?: boolean;
   onGutterUtilityClick?: (range: SelectedLineRange) => void;
   onLineSelectionEnd?: (range: SelectedLineRange | null) => void;
   /**
-   * Line annotations rendered under their diff line. React content is
-   * bridged into Pierre's imperative `renderAnnotation` (which returns an
-   * `HTMLElement`) via one `createRoot` per `side:lineNumber` key; roots
-   * unmount with the viewer and evict keys absent from `lineAnnotations`.
-   * Annotation components must own their interactive state (draft text,
-   * reply text, collapsed) so typing never re-renders the parent diff.
-   *
-   * Separate roots (not portals) are deliberate: the diff lives in Pierre's
-   * shadow DOM, and a portal from the app root would receive events
-   * retargeted to the shadow host. The cost is that annotation content has
-   * no React context — pass context-derived values/callbacks in as props
-   * (no `useRuntimeAPIs`, Tooltip, or other provider-backed hooks inside).
+   * Content under diff lines. Pierre wants an element for each, so each has its
+   * own React root: a portal from the app's root would get events retargeted to
+   * the shadow host. So this content has no React context, and must hold its
+   * own state (a half-typed reply), or typing would render the whole diff.
    */
-  lineAnnotations?: DiffLineAnnotation<React.ReactNode>[];
-  renderAnnotation?: (annotation: DiffLineAnnotation<React.ReactNode>) => React.ReactNode;
+  lineAnnotations?: DiffLineAnnotation<T>[];
+  renderAnnotation?: (annotation: DiffLineAnnotation<T>) => React.ReactNode;
 }
 
 /**
@@ -69,11 +54,10 @@ interface PierreDiffViewerProps {
  */
 const DIFF_CSS = `
   :host {
-    font-family: var(--font-mono);
-    font-size: var(--text-code);
+    --diffs-bg-separator-override: var(--surface-elevated);
   }
 
-  pre, [data-code] {
+  :host, pre, [data-code] {
     font-family: var(--font-mono);
     font-size: var(--text-code);
   }
@@ -83,11 +67,6 @@ const DIFF_CSS = `
     touch-action: manipulation;
     -webkit-tap-highlight-color: transparent;
     cursor: pointer;
-  }
-
-  /* Ensure interactive line numbers work on touch */
-  pre[data-interactive-line-numbers] [data-line-number] {
-    touch-action: manipulation;
   }
 
   /* With wrapping on, a line's later rows hang 4ch in from its first row, so a
@@ -100,17 +79,6 @@ const DIFF_CSS = `
   }
   [data-overflow="wrap"] [data-line]:before {
     text-indent: 0;
-  }
-
-  :host {
-    --diffs-bg-separator-override: var(--surface-elevated);
-  }
-
-  [data-diff-header],
-  [data-diff] {
-    [data-separator] {
-      height: 24px !important;
-    }
   }
 
   [data-separator="line-info-basic"] {
@@ -213,609 +181,289 @@ const DIFF_CSS = `
   ${PIERRE_STICKY_SCROLLBAR_HIDE_CSS}
 `;
 
-// Fast cache key - use length + samples instead of full hash
-function fnv1a32(input: string): string {
-  // Fast + stable across runtimes; good enough for cache keys.
+/** Names a file's contents for Pierre's caches of parsed and highlighted text. */
+const contentKey = (contents: string): string => {
   let hash = 0x811c9dc5;
-  for (let i = 0; i < input.length; i += 1) {
-    hash ^= input.charCodeAt(i);
-    // hash *= 16777619 (but keep 32-bit)
-    hash = (hash + ((hash << 1) + (hash << 4) + (hash << 7) + (hash << 8) + (hash << 24))) >>> 0;
-  }
-  return hash.toString(16);
-}
+  for (let i = 0; i < contents.length; i += 1) hash = Math.imul(hash ^ contents.charCodeAt(i), 0x01000193);
+  return `${contents.length}:${(hash >>> 0).toString(16)}`;
+};
 
-function makeContentCacheKey(contents: string): string {
-  // Avoid hashing full file; sample head+tail.
-  const sample = contents.length > 400
-    ? `${contents.slice(0, 200)}${contents.slice(-200)}`
-    : contents;
-  return `${contents.length}:${fnv1a32(sample)}`;
-}
-
-const isScrollable = (value: string): boolean =>
-  value === 'auto' || value === 'scroll' || value === 'overlay';
-
-const findScrollParent = (node: HTMLElement | null): HTMLElement | null => {
-  let current = node?.parentElement ?? null;
-  while (current) {
-    const style = window.getComputedStyle(current);
-    if (isScrollable(style.overflowY)) return current;
-    current = current.parentElement;
+const scrollParentOf = (node: HTMLElement): HTMLElement | null => {
+  for (let parent = node.parentElement; parent; parent = parent.parentElement) {
+    if (/auto|scroll|overlay/.test(window.getComputedStyle(parent).overflowY)) return parent;
   }
   return null;
 };
 
-const preserveScrollPosition = (wrapper: HTMLElement | null, container: HTMLElement | null): (() => void) => {
-  if (!wrapper || !container || typeof window === 'undefined') return () => {};
-
-  const scrollParent = findScrollParent(wrapper);
-  if (!scrollParent) return () => {};
-
-  const height = container.getBoundingClientRect().height;
-  if (!height) return () => {};
-
-  const top = wrapper.getBoundingClientRect().top - scrollParent.getBoundingClientRect().top;
-  const previousMinHeight = container.style.minHeight;
+/** Holds the diff's height and place in its pane while it is drawn again. Returns what lets go of it. */
+const holdPlace = (container: HTMLElement): (() => void) => {
+  const pane = scrollParentOf(container);
+  const { height } = container.getBoundingClientRect();
+  if (!pane || !height) return () => {};
+  const offset = () => container.getBoundingClientRect().top - pane.getBoundingClientRect().top;
+  const before = offset();
   container.style.minHeight = `${Math.ceil(height)}px`;
-
-  let done = false;
+  let isHeld = true;
   return () => {
-    if (done) return;
-    done = true;
-    container.style.minHeight = previousMinHeight;
-
-    const nextTop = wrapper.getBoundingClientRect().top - scrollParent.getBoundingClientRect().top;
-    const delta = nextTop - top;
-    if (delta) {
-      scrollParent.scrollTop += delta;
-    }
+    if (!isHeld) return;
+    isHeld = false;
+    container.style.minHeight = '';
+    const moved = offset() - before;
+    if (moved) pane.scrollTop += moved;
   };
 };
 
-const waitForDiffReady = (
-  container: HTMLElement,
-  onReady: () => void,
-): (() => void) => {
-  if (typeof window === 'undefined') return () => {};
-
-  let frameId: number | null = null;
-  let observer: MutationObserver | null = null;
-  let cancelled = false;
-
-  const finish = () => {
-    if (cancelled) return;
-    observer?.disconnect();
-    observer = null;
-    frameId = window.requestAnimationFrame(() => {
-      frameId = window.requestAnimationFrame(() => {
-        if (!cancelled) onReady();
+/** Calls back two frames after the first line is in the diff's shadow root. */
+const whenDrawn = (container: HTMLElement, onDrawn: () => void): (() => void) => {
+  let frame = 0;
+  let watched: ShadowRoot | null = null;
+  const check = () => {
+    const root = container.querySelector('diffs-container')?.shadowRoot ?? null;
+    if (root?.querySelector('[data-line]')) {
+      observer.disconnect();
+      frame = requestAnimationFrame(() => {
+        frame = requestAnimationFrame(onDrawn);
       });
-    });
-  };
-
-  const getRoot = (): ShadowRoot | undefined => {
-    const host = container.querySelector('diffs-container');
-    return host?.shadowRoot ?? undefined;
-  };
-
-  const isReady = (root = getRoot()) => {
-    return Boolean(root?.querySelector('[data-line]'));
-  };
-
-  if (isReady()) {
-    finish();
-  } else if (typeof MutationObserver !== 'undefined') {
-    observer = new MutationObserver(() => {
-      const root = getRoot();
-      if (!root) return;
-      if (isReady(root)) {
-        finish();
-        return;
-      }
-      observer?.disconnect();
-      observer = new MutationObserver(() => {
-        if (isReady(root)) {
-          finish();
-        }
-      });
+    } else if (root && root !== watched) {
+      watched = root;
       observer.observe(root, { childList: true, subtree: true });
-    });
-    observer.observe(container, { childList: true, subtree: true });
-  } else {
-    frameId = window.requestAnimationFrame(finish);
-  }
-
-  return () => {
-    cancelled = true;
-    observer?.disconnect();
-    if (frameId !== null) {
-      window.cancelAnimationFrame(frameId);
     }
   };
-};
-
-type SharedVirtualizer = {
-  virtualizer: Virtualizer;
-  root: Document | HTMLElement;
-  release: () => void;
-};
-
-type VirtualizerTarget = {
-  key: Document | HTMLElement;
-  root: Document | HTMLElement;
-  content: HTMLElement | undefined;
-};
-
-type VirtualizerEntry = {
-  virtualizer: Virtualizer;
-  refs: number;
-};
-
-const virtualizerCache = new WeakMap<Document | HTMLElement, VirtualizerEntry>();
-
-const VIRTUAL_METRICS: Partial<VirtualFileMetrics> = {
-  lineHeight: 24,
-  hunkSeparatorHeight: 24,
-  spacing: 0,
-};
-
-function resolveVirtualizerTarget(container: HTMLElement): VirtualizerTarget {
-  const root = container.closest('[data-diff-virtual-root]');
-  if (root instanceof HTMLElement) {
-    const content = root.querySelector('[data-diff-virtual-content]');
-    return {
-      key: root,
-      root,
-      content: content instanceof HTMLElement ? content : undefined,
-    };
-  }
-
-  return {
-    key: document,
-    root: document,
-    content: undefined,
+  const observer = new MutationObserver(check);
+  observer.observe(container, { childList: true, subtree: true });
+  check();
+  return () => {
+    observer.disconnect();
+    cancelAnimationFrame(frame);
   };
-}
+};
 
-function acquireSharedVirtualizer(container: HTMLElement): SharedVirtualizer | null {
-  if (typeof document === 'undefined') return null;
+/** One virtualizer per scrolling pane, shared by the diffs in it. */
+const virtualizers = new WeakMap<Document | Element, { virtualizer: Virtualizer; users: number }>();
 
-  const target = resolveVirtualizerTarget(container);
-  let entry = virtualizerCache.get(target.key);
-
+const joinVirtualizer = (container: HTMLElement) => {
+  const pane = container.closest<HTMLElement>('[data-diff-virtual-root]') ?? document;
+  let entry = virtualizers.get(pane);
   if (!entry) {
-    const virtualizer = new Virtualizer();
-    virtualizer.setup(target.root, target.content);
-    entry = { virtualizer, refs: 0 };
-    virtualizerCache.set(target.key, entry);
+    entry = { virtualizer: new Virtualizer(), users: 0 };
+    const content = pane === document ? null : pane.querySelector<HTMLElement>('[data-diff-virtual-content]');
+    entry.virtualizer.setup(pane as Document | HTMLElement, content ?? undefined);
+    virtualizers.set(pane, entry);
   }
-
-  entry.refs += 1;
-  let released = false;
-
+  const { virtualizer } = entry;
+  entry.users += 1;
   return {
-    virtualizer: entry.virtualizer,
-    root: target.root,
-    release: () => {
-      if (released) return;
-      released = true;
-
-      const current = virtualizerCache.get(target.key);
-      if (!current) return;
-
-      current.refs -= 1;
-      if (current.refs > 0) return;
-
-      current.virtualizer.cleanUp();
-      virtualizerCache.delete(target.key);
+    virtualizer,
+    /** Has the lines in view worked out again, now that the heights are real. */
+    wake: () => {
+      pane.dispatchEvent(new Event('scroll'));
+      window.dispatchEvent(new Event('resize'));
+    },
+    leave: () => {
+      entry.users -= 1;
+      if (entry.users > 0) return;
+      virtualizer.cleanUp();
+      virtualizers.delete(pane);
     },
   };
-}
-
-const wakeVirtualizer = (
-  instance: PierreFileDiff<unknown>,
-  sharedVirtualizer: SharedVirtualizer | null,
-  forceUpdate: () => void,
-): (() => void) => {
-  if (typeof window === 'undefined') return () => {};
-
-  const frameIds: number[] = [];
-  const run = () => {
-    try {
-      instance.rerender();
-    } catch {
-      // ignored
-    }
-
-    const root = sharedVirtualizer?.root;
-    if (root instanceof HTMLElement) {
-      root.dispatchEvent(new Event('scroll', { bubbles: false }));
-    } else {
-      document.dispatchEvent(new Event('scroll', { bubbles: false }));
-    }
-
-    window.dispatchEvent(new Event('resize'));
-    forceUpdate();
-  };
-
-  frameIds.push(window.requestAnimationFrame(run));
-  frameIds.push(window.requestAnimationFrame(() => {
-    frameIds.push(window.requestAnimationFrame(run));
-  }));
-
-  return () => {
-    for (const frameId of frameIds) {
-      window.cancelAnimationFrame(frameId);
-    }
-  };
 };
 
-export const PierreDiffViewer: React.FC<PierreDiffViewerProps> = ({
-  original,
-  modified,
+const annotationKey = ({ side, lineNumber }: Pick<DiffLineAnnotation, 'side' | 'lineNumber'>): string => `${side}:${lineNumber}`;
+
+/**
+ * Pierre's `renderAnnotation`, made from ours. A line keeps its React root, and
+ * so what was typed in it, for as long as it has an annotation.
+ */
+function useAnnotationElements<T>(
+  annotations: DiffLineAnnotation<T>[] | undefined,
+  render: ((annotation: DiffLineAnnotation<T>) => React.ReactNode) | undefined,
+) {
+  const [roots] = React.useState(() => new Map<string, { root: Root; element: HTMLElement }>());
+  const latestRender = React.useRef(render);
+  latestRender.current = render;
+
+  // Pierre keeps an element without asking for it again, so changes are drawn
+  // here too, and the roots of removed annotations let go.
+  React.useEffect(() => {
+    const live = new Map(annotations?.map((annotation) => [annotationKey(annotation), annotation]));
+    for (const [key, { root }] of roots) {
+      const annotation = live.get(key);
+      if (annotation) {
+        root.render(render?.(annotation));
+      } else {
+        root.unmount();
+        roots.delete(key);
+      }
+    }
+  }, [annotations, render, roots]);
+  React.useEffect(() => () => {
+    for (const { root } of roots.values()) root.unmount();
+    roots.clear();
+  }, [roots]);
+
+  return React.useCallback((annotation: DiffLineAnnotation<T>): HTMLElement => {
+    const key = annotationKey(annotation);
+    let entry = roots.get(key);
+    if (!entry) {
+      const element = document.createElement('div');
+      entry = { root: createRoot(element), element };
+      roots.set(key, entry);
+    }
+    entry.root.render(latestRender.current?.(annotation));
+    return entry.element;
+  }, [roots]);
+}
+
+const lengthOf = (lines: string[]): number => lines.reduce((total, line) => total + line.length, 0);
+
+export function PierreDiffViewer<T = unknown>({
+  original = '',
+  modified = '',
   fileDiff,
   language,
-  fileName,
+  fileName = '',
   renderSideBySide,
-  wrapLines,
+  wrapLines = false,
   enableGutterUtility = false,
   enableLineSelection = false,
   onGutterUtilityClick,
   onLineSelectionEnd,
   lineAnnotations,
   renderAnnotation,
-}) => {
-  const themeContext = useOptionalThemeSystem();
-
-  const isDark = themeContext?.currentTheme.metadata.variant === 'dark';
-  const lightTheme = themeContext?.availableThemes.find(t => t.metadata.id === themeContext.lightThemeId) ?? getDefaultTheme(false);
-  const darkTheme = themeContext?.availableThemes.find(t => t.metadata.id === themeContext.darkThemeId) ?? getDefaultTheme(true);
-
+}: PierreDiffViewerProps<T>) {
+  const themes = useOptionalThemeSystem();
+  const isDark = themes?.currentTheme.metadata.variant === 'dark';
+  const lightTheme = themes?.availableThemes.find(({ metadata }) => metadata.id === themes.lightThemeId) ?? getDefaultTheme(false);
+  const darkTheme = themes?.availableThemes.find(({ metadata }) => metadata.id === themes.darkThemeId) ?? getDefaultTheme(true);
+  const light = lightTheme.metadata.id;
+  const dark = darkTheme.metadata.id;
   ensurePierreThemeRegistered(lightTheme);
   ensurePierreThemeRegistered(darkTheme);
 
-  const diffThemeKey = `${lightTheme.metadata.id}:${darkTheme.metadata.id}:${isDark ? 'dark' : 'light'}`;
+  const isLarge = React.useMemo(() => LARGE_CONTENT_LENGTH < (fileDiff
+    ? Math.max(lengthOf(fileDiff.deletionLines), lengthOf(fileDiff.additionLines))
+    : Math.max(original.length, modified.length)), [fileDiff, modified, original]);
+  const workerPool = useWorkerPool(renderSideBySide && !isLarge ? 'split' : 'unified');
+  const containerRef = React.useRef<HTMLDivElement | null>(null);
+  const annotationElement = useAnnotationElements(lineAnnotations, renderAnnotation);
 
-  const isLargeContent = useMemo(() => {
-    if (fileDiff) {
-      const deletionLength = fileDiff.deletionLines.reduce((total, line) => total + line.length, 0);
-      const additionLength = fileDiff.additionLines.reduce((total, line) => total + line.length, 0);
-      return Math.max(deletionLength, additionLength) > LARGE_CONTENT_BYTES;
-    }
-
-    return Math.max(original.length, modified.length) > LARGE_CONTENT_BYTES;
-  }, [fileDiff, modified.length, original.length]);
-
-  const diffRootRef = useRef<HTMLDivElement | null>(null);
-  const diffContainerRef = useRef<HTMLDivElement | null>(null);
-  const diffInstanceRef = useRef<PierreFileDiff<unknown> | null>(null);
-  const sharedVirtualizerRef = useRef<SharedVirtualizer | null>(null);
-  const instanceVirtualizerRef = useRef<Virtualizer | null>(null);
-  const instanceWorkerPoolRef = useRef<unknown>(null);
-  const instanceVirtualHunkSeparatorsRef = useRef<FileDiffOptions<unknown>['hunkSeparators'] | undefined>(undefined);
-  const instanceFileDiffRef = useRef<FileDiffMetadata | undefined>(undefined);
-  const instanceOldFileRef = useRef<FileContents | undefined>(undefined);
-  const instanceNewFileRef = useRef<FileContents | undefined>(undefined);
-  const [, forceUpdate] = React.useReducer((x) => x + 1, 0);
-  const workerPool = useWorkerPool(isLargeContent ? 'unified' : (renderSideBySide ? 'split' : 'unified'));
-
-  // Bridge React annotation content into Pierre's imperative renderAnnotation.
-  // The bridged callback is stable so `areOptionsEqual` does not see a new
-  // option per render; latest content flows through the ref. One root per
-  // `side:lineNumber` key preserves annotation-local state (draft/reply text,
-  // collapsed) across parent re-renders.
-  const annotationRootsRef = useRef(new Map<string, { root: Root; element: HTMLElement }>());
-  const renderAnnotationRef = useRef(renderAnnotation);
-  renderAnnotationRef.current = renderAnnotation;
-  const annotationKeyOf = (annotation: DiffLineAnnotation<React.ReactNode>): string =>
-    `${annotation.side}:${annotation.lineNumber}`;
-  const bridgedRenderAnnotation = useCallback((annotation: DiffLineAnnotation<unknown>): HTMLElement | undefined => {
-    if (typeof document === 'undefined') return undefined;
-    const key = `${(annotation as DiffLineAnnotation<React.ReactNode>).side}:${(annotation as DiffLineAnnotation<React.ReactNode>).lineNumber}`;
-    let entry = annotationRootsRef.current.get(key);
-    if (!entry) {
-      const element = document.createElement('div');
-      element.setAttribute('data-pichamber-line-annotation', key);
-      const root = createRoot(element);
-      entry = { root, element };
-      annotationRootsRef.current.set(key, entry);
-    }
-    entry.root.render(
-      (renderAnnotationRef.current?.(annotation as DiffLineAnnotation<React.ReactNode>) ?? null) as React.ReactNode,
-    );
-    return entry.element;
-  }, []);
-
-  // Pierre may reuse a cached annotation element without re-invoking
-  // renderAnnotation; re-render known roots when the annotation list changes
-  // so updated content (new pending comment, resolved thread) always lands.
-  // Roots whose line no longer carries an annotation are unmounted so
-  // discarded cards do not leak React trees.
-  useEffect(() => {
-    // No annotations: unmount/clear stale roots too, or discarded cards
-    // leak React trees once the list is cleared.
-    if (!lineAnnotations) {
-      for (const [, entry] of annotationRootsRef.current) entry.root.unmount();
-      annotationRootsRef.current.clear();
-      return;
-    }
-    const live = new Set(lineAnnotations.map(annotationKeyOf));
-    for (const [key, entry] of annotationRootsRef.current) {
-      if (!live.has(key)) {
-        entry.root.unmount();
-        annotationRootsRef.current.delete(key);
-      }
-    }
-    const render = renderAnnotationRef.current;
-    if (!render) return;
-    for (const annotation of lineAnnotations) {
-      const entry = annotationRootsRef.current.get(annotationKeyOf(annotation));
-      if (entry) entry.root.render(render(annotation));
-    }
-  }, [lineAnnotations]);
-
-  useEffect(() => {
-    const roots = annotationRootsRef.current;
-    return () => {
-      for (const entry of roots.values()) entry.root.unmount();
-      roots.clear();
-    };
-  }, []);
-
-  const lightResolvedTheme = useMemo(() => getResolvedShikiTheme(lightTheme), [lightTheme]);
-  const darkResolvedTheme = useMemo(() => getResolvedShikiTheme(darkTheme), [darkTheme]);
-
-  // Fast-path: update base diff theme vars immediately.
-  // Without this, already-mounted diffs can keep old bg/bars until async highlight completes.
+  // An open diff takes the new theme's colors at once; highlighting follows.
   React.useLayoutEffect(() => {
-    const root = diffRootRef.current;
-    if (!root) return;
-
-    const container = root.querySelector('diffs-container') as HTMLElement | null;
-    if (!container) return;
-
-    const colorVars = (scheme: 'light' | 'dark', { colors, fg, bg }: typeof lightResolvedTheme) => {
+    const host = containerRef.current?.querySelector<HTMLElement>('diffs-container');
+    if (!host) return;
+    const colorsOf = (theme: typeof lightTheme) => {
+      const { bg, fg, colors } = getResolvedShikiTheme(theme);
       const ansi = (name: string) => (colors as Record<string, string> | undefined)?.[`terminal.ansi${name}`];
-      return {
-        [`--shiki-${scheme}`]: fg,
-        [`--shiki-${scheme}-bg`]: bg,
-        [`--shiki-${scheme}-addition-color`]: ansi('Green'),
-        [`--shiki-${scheme}-deletion-color`]: ansi('Red'),
-        [`--shiki-${scheme}-modified-color`]: ansi('Blue'),
-      };
+      return { bg, fg, addition: ansi('Green'), deletion: ansi('Red'), modified: ansi('Blue') };
     };
-    const light = colorVars('light', lightResolvedTheme);
-    const dark = colorVars('dark', darkResolvedTheme);
-    const scheme = isDark ? 'dark' : 'light';
-    const current = isDark ? dark : light;
-    const vars = {
-      ...light,
-      ...dark,
-      '--diffs-bg': current[`--shiki-${scheme}-bg`],
-      '--diffs-fg': current[`--shiki-${scheme}`],
-      '--diffs-addition-color-override': current[`--shiki-${scheme}-addition-color`],
-      '--diffs-deletion-color-override': current[`--shiki-${scheme}-deletion-color`],
-      '--diffs-modified-color-override': current[`--shiki-${scheme}-modified-color`],
-    };
-
-    // On the host the variables inherit into the shadow root. Pierre also
-    // inlines them on its <pre>, so already-open diffs need both to switch at once.
-    for (const element of [container, container.shadowRoot?.querySelector('pre')]) {
-      for (const [name, value] of Object.entries(vars)) {
-        if (value) element?.style.setProperty(name, value);
+    const vars: Record<string, string | undefined> = {};
+    for (const [scheme, theme] of [['light', lightTheme], ['dark', darkTheme]] as const) {
+      const { bg, fg, ...changes } = colorsOf(theme);
+      vars[`--shiki-${scheme}`] = fg;
+      vars[`--shiki-${scheme}-bg`] = bg;
+      const isShown = isDark === (scheme === 'dark');
+      if (isShown) Object.assign(vars, { '--diffs-bg': bg, '--diffs-fg': fg });
+      for (const [change, color] of Object.entries(changes)) {
+        vars[`--shiki-${scheme}-${change}-color`] = color;
+        if (isShown) vars[`--diffs-${change}-color-override`] = color;
       }
     }
-  }, [darkResolvedTheme, diffThemeKey, isDark, lightResolvedTheme]);
+    // Pierre also writes them on its <pre>, which hides the host's.
+    for (const element of [host, host.shadowRoot?.querySelector('pre')]) {
+      for (const [name, value] of Object.entries(vars)) if (value) element?.style.setProperty(name, value);
+    }
+  }, [darkTheme, isDark, lightTheme]);
 
-
-  const options = useMemo(() => ({
-    theme: {
-      dark: darkTheme.metadata.id,
-      light: lightTheme.metadata.id,
-    },
-    themeType: isDark ? ('dark' as const) : ('light' as const),
-    diffStyle: renderSideBySide ? ('split' as const) : ('unified' as const),
-    diffIndicators: 'classic' as const,
-    hunkSeparators: 'line-info-basic' as const,
-    // Perf: disable intra-line diff (word-level) globally.
-    lineDiffType: 'none' as const,
-    // Perf: degrade tokenization/highlighting for large files (>500KB)
-    maxLineDiffLength: isLargeContent ? 0 : 1000,
-    maxLineLengthForHighlighting: isLargeContent ? 1 : 1000,
-    tokenizeMaxLineLength: isLargeContent ? 1 : 1000,
+  const options = React.useMemo((): FileDiffOptions<T> => ({
+    theme: { dark, light },
+    themeType: isDark ? 'dark' : 'light',
+    diffStyle: renderSideBySide ? 'split' : 'unified',
+    diffIndicators: 'classic',
+    hunkSeparators: 'line-info-basic',
+    // Word-level changes cost too much on long lines.
+    lineDiffType: 'none',
+    maxLineDiffLength: isLarge ? 0 : 1000,
+    tokenizeMaxLineLength: isLarge ? 1 : 1000,
     collapsedContextThreshold: 0,
     expansionLineCount: 20,
-    overflow: wrapLines ? ('wrap' as const) : ('scroll' as const),
+    overflow: wrapLines ? 'wrap' : 'scroll',
     disableFileHeader: true,
     enableLineSelection,
     enableGutterUtility,
-    enableHoverUtility: false,
-    ...(onGutterUtilityClick ? { onGutterUtilityClick } : {}),
-    ...(onLineSelectionEnd ? { onLineSelectionEnd } : {}),
-    renderAnnotation: bridgedRenderAnnotation,
+    ...(onGutterUtilityClick && { onGutterUtilityClick }),
+    ...(onLineSelectionEnd && { onLineSelectionEnd }),
+    renderAnnotation: annotationElement,
     unsafeCSS: DIFF_CSS,
-  }), [bridgedRenderAnnotation, darkTheme.metadata.id, enableGutterUtility, enableLineSelection, isDark, isLargeContent, lightTheme.metadata.id, onGutterUtilityClick, onLineSelectionEnd, renderSideBySide, wrapLines]);
+  }), [annotationElement, dark, enableGutterUtility, enableLineSelection, isDark, isLarge, light, onGutterUtilityClick, onLineSelectionEnd, renderSideBySide, wrapLines]);
 
-  useEffect(() => {
-    const container = diffContainerRef.current;
+  const files = React.useMemo(() => {
+    if (fileDiff) return { fileDiff };
+    const file = (side: string, contents: string): FileContents => ({
+      name: fileName,
+      contents,
+      lang: language as FileContents['lang'],
+      cacheKey: [side, light, dark, isDark, fileName, contentKey(contents)].join(':'),
+    });
+    return { oldFile: file('old', original), newFile: file('new', modified) };
+  }, [dark, fileDiff, fileName, isDark, language, light, modified, original]);
+
+  const paneRef = React.useRef<ReturnType<typeof joinVirtualizer> | null>(null);
+  /** What is drawn, with what it was made for: another file or worker pool needs a new instance. */
+  const drawnRef = React.useRef<{ diff: VirtualizedFileDiff<T>; target: object; workerPool: object } | null>(null);
+  const discard = (container: HTMLElement) => {
+    drawnRef.current?.diff.cleanUp();
+    drawnRef.current = null;
+    container.innerHTML = '';
+  };
+  React.useEffect(() => {
+    const container = containerRef.current;
     return () => {
-      diffInstanceRef.current?.cleanUp();
-      diffInstanceRef.current = null;
-      sharedVirtualizerRef.current?.release();
-      sharedVirtualizerRef.current = null;
-      instanceVirtualizerRef.current = null;
-      instanceWorkerPoolRef.current = null;
-      instanceVirtualHunkSeparatorsRef.current = undefined;
-      instanceFileDiffRef.current = undefined;
-      instanceOldFileRef.current = undefined;
-      instanceNewFileRef.current = undefined;
-      if (container) {
-        container.innerHTML = '';
-      }
+      if (container) discard(container);
+      paneRef.current?.leave();
+      paneRef.current = null;
     };
   }, []);
 
-  useEffect(() => {
-    if (typeof window === 'undefined') return;
+  React.useEffect(() => {
+    const container = containerRef.current;
+    if (!container || !workerPool) return;
+    const letGo = holdPlace(container);
+    const pane = paneRef.current ??= joinVirtualizer(container);
+    const drawn = drawnRef.current;
+    const target = files.fileDiff ?? files;
+    if (drawn && (drawn.target !== target || drawn.workerPool !== workerPool)) discard(container);
+    const kept = drawnRef.current?.diff;
+    const forceRender = kept !== undefined && !areOptionsEqual(kept.options, options);
+    const diff = kept ?? new VirtualizedFileDiff<T>(options, pane.virtualizer, VIRTUAL_METRICS, workerPool);
+    kept?.setOptions(options);
+    drawnRef.current = { diff, target, workerPool };
+    diff.render({ ...files, forceRender, containerWrapper: container, ...(lineAnnotations && { lineAnnotations }) });
 
-    const container = diffContainerRef.current;
-    const wrapper = diffRootRef.current;
-    if (!container) return;
-    if (!workerPool) return;
-
-    const preserveDone = preserveScrollPosition(wrapper, container);
-    let sharedVirtualizer = sharedVirtualizerRef.current;
-    if (!sharedVirtualizer) {
-      sharedVirtualizer = acquireSharedVirtualizer(container);
-      sharedVirtualizerRef.current = sharedVirtualizer;
-    }
-    sharedVirtualizerRef.current = sharedVirtualizer;
-    const virtualizer = sharedVirtualizer?.virtualizer ?? null;
-
-    const oldFile: FileContents | undefined = fileDiff ? undefined : {
-      name: fileName || '',
-      contents: original,
-      lang: language as FileContents['lang'],
-      cacheKey: `old:${diffThemeKey}:${fileName}:${makeContentCacheKey(original)}`,
-    };
-    const newFile: FileContents | undefined = fileDiff ? undefined : {
-      name: fileName || '',
-      contents: modified,
-      lang: language as FileContents['lang'],
-      cacheKey: `new:${diffThemeKey}:${fileName}:${makeContentCacheKey(modified)}`,
-    };
-
-    const targetChanged = fileDiff
-      ? instanceFileDiffRef.current !== fileDiff
-      : instanceFileDiffRef.current !== undefined
-        || !oldFile
-        || !newFile
-        || !instanceOldFileRef.current
-        || !instanceNewFileRef.current
-        || !areFilesEqual(instanceOldFileRef.current, oldFile)
-        || !areFilesEqual(instanceNewFileRef.current, newFile);
-
-    const currentInstance = diffInstanceRef.current;
-    const shouldReset = Boolean(
-      currentInstance
-      && (
-        instanceVirtualizerRef.current !== virtualizer
-        || instanceWorkerPoolRef.current !== workerPool
-        || (virtualizer && (instanceVirtualHunkSeparatorsRef.current !== options.hunkSeparators || targetChanged))
-      )
-    );
-
-    if (shouldReset) {
-      currentInstance?.cleanUp();
-      diffInstanceRef.current = null;
-      container.innerHTML = '';
-    }
-
-    let instance = diffInstanceRef.current;
-    const forceRender = !shouldReset && currentInstance
-      ? !areOptionsEqual(currentInstance.options, options)
-      : false;
-    if (!instance) {
-      instance = sharedVirtualizer
-        ? new VirtualizedFileDiff<unknown>(
-            options as FileDiffOptions<unknown>,
-            sharedVirtualizer.virtualizer,
-            VIRTUAL_METRICS,
-            workerPool,
-          )
-        : new PierreFileDiff(options as FileDiffOptions<unknown>, workerPool);
-      diffInstanceRef.current = instance;
-    } else {
-      instance.setOptions(options as FileDiffOptions<unknown>);
-    }
-
-    instanceVirtualizerRef.current = virtualizer;
-    instanceWorkerPoolRef.current = workerPool;
-    instanceVirtualHunkSeparatorsRef.current = virtualizer ? options.hunkSeparators : undefined;
-    instanceFileDiffRef.current = fileDiff;
-    instanceOldFileRef.current = oldFile;
-    instanceNewFileRef.current = newFile;
-
-    if (fileDiff) {
-      instance.render({
-        fileDiff,
-        forceRender,
-        containerWrapper: container,
-        ...(lineAnnotations ? { lineAnnotations: lineAnnotations as DiffLineAnnotation<unknown>[] } : {}),
+    let frame = 0;
+    const stopWaiting = whenDrawn(container, () => {
+      letGo();
+      const wake = () => {
+        diff.rerender();
+        pane.wake();
+      };
+      // Once more, because the first can change what is in view.
+      frame = requestAnimationFrame(() => {
+        wake();
+        frame = requestAnimationFrame(wake);
       });
-    } else {
-      if (!oldFile || !newFile) return;
-
-      instance.render({
-        oldFile,
-        newFile,
-        forceRender,
-        containerWrapper: container,
-        ...(lineAnnotations ? { lineAnnotations: lineAnnotations as DiffLineAnnotation<unknown>[] } : {}),
-      });
-    }
-
-    const cancelReady = waitForDiffReady(container, () => {
-      preserveDone();
-      wakeVirtualizer(instance, sharedVirtualizer, forceUpdate);
     });
-
     return () => {
-      cancelReady();
-      preserveDone();
+      stopWaiting();
+      cancelAnimationFrame(frame);
+      letGo();
     };
-  }, [diffThemeKey, fileDiff, fileName, language, lineAnnotations, modified, options, original, workerPool]);
+  }, [files, lineAnnotations, options, workerPool]);
 
-  // MutationObserver keeps the wrapper in sync with Pierre DOM updates
-  useEffect(() => {
-    const container = diffContainerRef.current;
-    if (!container) return;
-
-    let observer: MutationObserver | null = null;
-    let rafId: number | null = null;
-
-    const setupObserver = () => {
-      const diffsContainer = container.querySelector('diffs-container');
-      if (!(diffsContainer instanceof HTMLElement)) return;
-
-      const shadowRoot = diffsContainer.shadowRoot;
-
-      observer = new MutationObserver(() => {
-        if (rafId) cancelAnimationFrame(rafId);
-        rafId = requestAnimationFrame(() => {
-          forceUpdate();
-          rafId = null;
-        });
-      });
-
-      observer.observe(diffsContainer, { childList: true, subtree: true });
-      if (shadowRoot) {
-        observer.observe(shadowRoot, { childList: true, subtree: true });
-      }
-    };
-
-    const timeoutId = setTimeout(setupObserver, 100);
-
-    return () => {
-      clearTimeout(timeoutId);
-      if (rafId) cancelAnimationFrame(rafId);
-      observer?.disconnect();
-    };
-  }, [diffThemeKey, fileName]);
-
-  if (typeof window === 'undefined') {
-    return null;
-  }
-
-  // The wrapper intentionally creates no scroll container (no auto/scroll/
-  // hidden overflow on either axis): horizontal overflow lives inside
-  // Pierre's shadow `[data-code]` scroller, and keeping this box out of the
-  // sticky chain lets the proxy bar below stick to the outer vertical pane.
+  // This box must not scroll or clip: the bar sticks to the pane around it.
   return (
-    <div ref={diffRootRef} className="pierre-diff-wrapper w-full relative" data-no-drawer-swipe="true">
-      <div ref={diffContainerRef} className="w-full" />
-      <StickyHorizontalScrollbar hostRef={diffContainerRef} enabled={!wrapLines} />
+    <div className="pierre-diff-wrapper relative w-full" data-no-drawer-swipe="true">
+      <div ref={containerRef} className="w-full" />
+      <StickyHorizontalScrollbar hostRef={containerRef} enabled={!wrapLines} />
     </div>
   );
-};
+}

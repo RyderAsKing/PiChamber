@@ -44,7 +44,7 @@ Issues and pull requests look the same and share almost everything here.
   `{ allowed, reason }`, and a refused action is disabled with that reason.
   When permissions could not be read nothing is disabled and GitHub's answer
   is shown.
-- `agent/`: `useStartSessionFromGitHubItem` (a draft in this checkout or a new
+- `agent/`: `useStartIssueSession` (a draft in this checkout or a new
   worktree, never sent), `GitHubLinkPicker` (the composer's link dialog; only
   this project's repositories can be named), `githubLink.ts`.
 
@@ -104,39 +104,24 @@ showing literal `<img>` tags.
 
 ## Code tab
 
-The PR Files tab (`pulls/PullFilesTab.tsx`, pure helpers in
-`pulls/pullFilesLogic.ts`, cards in `pulls/PullFileReview.tsx`) renders the
-changed-file list as a summary bar plus one `FileCard` per file.
+`pulls/PullFilesTab.tsx` draws a sticky line of totals over one `FileCard`
+(`pulls/PullFileReview.tsx`) per file; `pulls/pullFilesLogic.ts` holds the
+pure rules (status marks, grouping by folder, which files start open).
 
-- Summary bar (sticky `h-8`): file count, `GitHubDiffStat` totals, a
-  `viewed/total viewed` counter, a "Files" jump control (base-ui `Popover`
-  with a filter input and folder-grouped rows: status icon/letter tinted by
-  `statusTintForFile`, muted directory + emphasized basename, diff stat,
-  thread/pending counts, viewed check), and ghost icon buttons for Expand
-  all / Collapse all (`aria-label`led). At the `@4xl` container width the
-  grouped list also renders as a sticky left sidebar and the jump control
-  hides; narrow widths keep only the jump control.
-- `FileCard` headers are sticky below the summary bar and show a collapse
-  chevron, a tinted status icon, the split path (full path in `title`), a
-  status letter, the diff stat, open-thread/pending counts, and a Viewed
-  checkbox (checking collapses the card; unchecking expands it). All
-  existing annotation behavior (gutter draft, pending cards, inline
-  threads, Other conversations, Send to agent) is unchanged, and
-  `PierreDiffViewer`'s shadow-DOM annotation roots are untouched.
-- Viewed state lives in `stores/github/useGitHubViewedFilesStore.ts`,
-  keyed `${repo}#${number}` with the `headSha` the marks were viewed at; a
-  head change clears the marks. Persisted to localStorage (viewed marks are
-  durable reading progress, unlike in-memory pending-review drafts) and
-  bounded to the 50 most recently written heads.
-- Defaults: the first 3 small files start expanded; files with more than
-  800 changed lines (`LARGE_FILE_CHANGED_LINES`) start collapsed behind a
-  "Large diff — Load diff" button; files with no patch show a "Diff not
-  available" row with an "Open on GitHub" blob link when a head SHA is
-  known. Loading shows `GitHubListSkeleton`; paging keeps both "Show more
-  files" (client window) and "Load more files" (server cursor).
-- Performance: grouping/totals are memoized, `FileCard` and jump rows are
-  memoized with stable per-file callbacks, and the jump list owns its
-  filter text so typing never re-renders the diff cards.
+- The file list sits beside the diffs from the `@4xl` container width, as tall
+  as the scroll area (`100cqh`), and behind the "Files" button below it. It
+  owns its filter text, so typing draws no diff.
+- A card's diff comes from GitHub's patch through `fileDiffFromPatch`, so its
+  line numbers are the file's own. Conversations and unsent comments are
+  annotations under their line; a conversation whose line left the diff is
+  listed under Other conversations.
+- A card uses `overflow-clip`: `overflow-hidden` would make it the scroll
+  container and its sticky header would leave its place.
+- The first files start open. A file with more than 800 changed lines waits
+  behind "Load diff"; one without a patch links to GitHub.
+- Viewed marks (`stores/github/useGitHubViewedFilesStore.ts`) are kept on this
+  device for the 50 pull requests marked last, and hold only for the commit
+  they were made at.
 
 ## Git-surface create pull request
 

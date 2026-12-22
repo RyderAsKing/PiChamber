@@ -8,7 +8,7 @@ import { toast } from '@/components/ui';
 import { useGitHubIssuesStore } from '@/stores/useGitHubIssuesStore';
 import { GitHubDetailScaffold } from '../GitHubDetailScaffold';
 import { GitHubAssigneePicker, GitHubLabelPicker, useRepoMeta } from '../GitHubMetaPickers';
-import { applyIssueTemplateBody, validateCreateIssue } from './issueLogic';
+import { titleError } from '../githubPermissions';
 
 /**
  * New issue form: title, body, labels, assignees.
@@ -59,13 +59,14 @@ export const NewIssueForm: React.FC<{
     if (!filename) return;
     const template = templates.find((entry) => entry.filename === filename);
     if (!template) return;
-    setBody((prev) => applyIssueTemplateBody(prev, template.body));
+    // A template never replaces what was typed.
+    setBody((typed) => [typed.trimEnd(), template.body].filter((part) => part.trim()).join('\n\n'));
   };
 
   const submit = async () => {
-    const validation = validateCreateIssue({ title, body });
-    setErrors(validation.errors);
-    if (!validation.ok) return;
+    const problems = { title: titleError(title, 300), body: body.length > 200_000 ? 'Body is too long' : undefined };
+    setErrors(problems);
+    if (problems.title || problems.body) return;
     setSaving(true);
     try {
       const result = await createIssue(

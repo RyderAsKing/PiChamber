@@ -1,6 +1,7 @@
 // PR action gates: state impossibility outranks permissions; author exception; read gate for comments.
 import { describe, expect, test } from 'bun:test';
-import { gatePullAction, gatePullComment, gatePullEdit } from '@/components/views/github/pulls/pullLogic';
+import { gateComment } from '../githubPermissions';
+import { gatePullAction } from './pullLogic';
 
 describe('pull permission gates', () => {
   test('state impossibility wins, then push access, with an author exception', () => {
@@ -25,12 +26,10 @@ describe('pull permission gates', () => {
       expect(result.allowed).toBe(allowed);
       if (reason) expect(result).toMatchObject({ reason });
     }
-    // The author may close/reopen and edit without push access; commenting needs read access.
+    // The author may close/reopen without push access; commenting needs read access.
     expect(gatePullAction('close', open, { ...noPush, isAuthor: true } as never).allowed).toBe(true);
     expect(gatePullAction('reopen', { ...open, state: 'closed' } as never, { ...noPush, isAuthor: true } as never).allowed).toBe(true);
-    expect(gatePullEdit(open as never, { ...noPush, isAuthor: true } as never).allowed).toBe(true);
-    expect(gatePullEdit(open as never, noPush as never)).toMatchObject({ allowed: false });
-    expect(gatePullComment({ capabilities: { canPush: false, canTriage: false, canPull: false, canComment: false } })).toMatchObject({ allowed: false });
-    expect(gatePullComment(undefined).allowed).toBe(true);
+    expect(gateComment({ capabilities: { canPush: false, canTriage: false, canPull: false, canComment: false } })).toMatchObject({ allowed: false });
+    expect(gateComment(undefined).allowed).toBe(true);
   });
 });

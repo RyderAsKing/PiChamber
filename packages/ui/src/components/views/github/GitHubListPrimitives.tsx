@@ -5,7 +5,6 @@ import type { IconName } from '@/components/icon/icons';
 import type { GitHubErrorBody } from '@/lib/api/types';
 import { Input } from '@/components/ui/input';
 import { cn } from '@/lib/utils';
-import { describeSectionError } from './pulls/pullLogic';
 
 /**
  * Reusable list primitives shared by the PR and Issues surfaces.
@@ -90,6 +89,11 @@ export const GitHubCenteredState: React.FC<{
       {action}
     </div>
   );
+};
+
+const describeSectionError = (error: GitHubErrorBody): string => {
+  if (error.kind === 'rate-limited') return 'Rate limited';
+  return error.kind === 'failed' ? error.message || 'Request failed' : 'Unavailable';
 };
 
 /** Per-section failure row: a failed section never renders as an empty one. */

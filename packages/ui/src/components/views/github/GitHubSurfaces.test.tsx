@@ -1,7 +1,8 @@
 import { mount, settle, wholePage } from '@/test-kit/page';
 import { beforeEach, expect, mock, test } from 'bun:test';
-import React from 'react';
-import { GitHubAPIError, type GitHubAPI, type GitHubIssue, type GitHubIssueComment, type GitHubPullRequestDetail } from '@/lib/api/types';
+import React, { type ComponentProps } from 'react';
+import type { PierreDiffViewer } from '../PierreDiffViewer';
+import { GitHubAPIError, type GitHubAPI, type GitHubIssue, type GitHubIssueComment, type GitHubPullRequestDetail, type GitHubReviewThread } from '@/lib/api/types';
 import { getDefaultTheme } from '@/lib/theme/themes';
 import { useDirectoryStore } from '@/stores/useDirectoryStore';
 import { useGitHubPendingReviewStore } from '@/stores/github/useGitHubPendingReviewStore';
@@ -10,13 +11,22 @@ import { useGitHubPullRequestsStore } from '@/stores/useGitHubPullRequestsStore'
 import { useGitHubScopeStore } from '@/stores/useGitHubScopeStore';
 import { useGitHubStatusStore } from '@/stores/useGitHubStatusStore';
 import { useInputStore } from '@/sync/input-store';
+import { useSessionUIStore } from '@/sync/session-ui-store';
 
 let toasts: string[] = [];
 const say = (title: string) => { toasts.push(title); };
 mock.module('@/components/ui', () => ({ toast: { success: say, error: say, info: say, warning: say } }));
 const theme = { currentTheme: getDefaultTheme(false), availableThemes: [], lightThemeId: '', darkThemeId: '' };
 mock.module('@/contexts/useThemeSystem', () => ({ useThemeSystem: () => theme, useOptionalThemeSystem: () => null }));
-mock.module('../PierreDiffViewer', () => ({ PierreDiffViewer: () => null }));
+/** The diff as its new lines, what hangs under them, and a button beside line 11. */
+const Diff = ({ fileDiff, lineAnnotations, renderAnnotation, enableGutterUtility, onGutterUtilityClick }: ComponentProps<typeof PierreDiffViewer>) => (
+  <div>
+    <pre>{fileDiff?.additionLines.join('')}</pre>
+    {lineAnnotations?.map((annotation) => <div key={`${annotation.side}${annotation.lineNumber}`}>{renderAnnotation?.(annotation)}</div>)}
+    {enableGutterUtility ? <button onClick={() => onGutterUtilityClick?.({ start: 10, end: 11, side: 'additions' })}>Comment on 11</button> : null}
+  </div>
+);
+mock.module('../PierreDiffViewer', () => ({ PierreDiffViewer: Diff }));
 const Words = ({ content }: { content: string }) => <p>{content}</p>;
 mock.module('@/components/chat/MarkdownRenderer', () => ({ MarkdownRenderer: Words, SimpleMarkdownRenderer: Words }));
 
@@ -45,10 +55,15 @@ class FakeGitHub {
     reviewSummary: { approvals: 1, changesRequested: 0, commented: 0, decision: 'approved' },
   }];
   comments: GitHubIssueComment[] = [];
+  threads: GitHubReviewThread[] = [];
+  reviews: unknown[] = [];
 
   issue(number: number, title: string): GitHubIssue {
     return { number, title, url: `https://github.com/acme/web/issues/${number}`, state: 'open', author: { login: 'sam' }, body: `About ${title}`, createdAt: DATE, updatedAt: DATE };
   }
+
+  private nextRemark = 1;
+  remark = (body: string) => ({ id: this.nextRemark++, body, url: '', author: { login: 'ana' }, createdAt: DATE });
 
   private detail = () => ({ capabilities: this.capabilities, viewerLogin: 'kim', viewerPermission: { level: 'push', fallback: false } });
   private page = (items: unknown[], more = false) => ({ items, nextCursor: more ? 'next' : null });
@@ -70,9 +85,22 @@ class FakeGitHub {
       return { ok: true, issue: this.issues.find((issue) => issue.number === number) };
     },
     pullsList: (_dir: string, _repo: string, { state }: { state: string }) => this.page(this.pulls.filter((pr) => pr.state === state)),
-    pullGet: (_dir: string, _repo: string, number: number) => ({ pr: this.pulls.find((pr) => pr.number === number) ?? null, reviews: [], threads: [], ...this.detail() }),
+    pullGet: (_dir: string, _repo: string, number: number) => ({ pr: this.pulls.find((pr) => pr.number === number) ?? null, reviews: [], threads: this.threads, ...this.detail() }),
     pullComments: () => ({ comments: this.comments, nextCursor: null }),
-    pullFiles: () => ({ files: [], nextCursor: null }),
+    pullFiles: () => ({
+      files: [
+        { filename: 'src/login.ts', status: 'modified', additions: 1, deletions: 1, patch: '@@ -10,2 +10,2 @@ login\n keep\n-slow\n+quick' },
+        { filename: 'logo.png', status: 'added' },
+      ],
+      nextCursor: null,
+    }),
+    pullReview: (_dir: string, _repo: string, _number: number, review: unknown) => { this.reviews.push(review); return { ok: true }; },
+    pullThread: (_dir: string, _repo: string, _number: number, id: string, action: { action: string; body?: string }) => {
+      this.threads = this.threads.map((thread) => (thread.id !== id ? thread
+        : action.body ? { ...thread, comments: [...thread.comments, this.remark(action.body)] }
+        : { ...thread, resolved: action.action === 'resolve' }));
+      return { ok: true };
+    },
     pullChecks: () => ({
       ref: 'faster', statuses: [], summary: { state: 'failure', total: 1, success: 0, failure: 1, pending: 0 },
       runs: [{ id: 7, name: 'unit tests', status: 'completed', conclusion: 'failure', runId: 70 }],
@@ -100,24 +128,44 @@ class FakeGitHub {
   }])) as unknown as GitHubAPI;
 }
 
+/** The checkout at /web. */
+class FakeGit {
+  branches = ['main'];
+  worktrees: Array<{ path: string; branch: string }> = [];
+  api = {
+    getGitBranches: async () => ({ current: 'main', all: this.branches, branches: {} }),
+    listGitWorktrees: async () => this.worktrees,
+    createGitWorktree: async (_dir: string, { branchName, existingBranch, mode }: { branchName?: string; existingBranch?: string; mode: string }) => {
+      const branch = branchName ?? existingBranch!;
+      if (this.branches.includes(branch) !== (mode === 'existing')) throw new Error(`wrong mode for ${branch}`);
+      if (mode === 'new') this.branches.push(branch);
+      this.worktrees.push({ path: `/trees/${branch}`, branch });
+      return { path: `/trees/${branch}`, branch };
+    },
+  };
+}
+
 let github: FakeGitHub;
+let git: FakeGit;
 let page: Awaited<ReturnType<typeof mount>>;
 const open = async (what: 'issues' | 'pulls' | 'picker') => {
   const header = { headerActionsSlot: null, headerActionsPresentation: 'desktop' as const };
   page = await mount(
-    <RuntimeAPIContext value={{ github: github.api, runtime: { platform: 'web', isDesktop: false } } as never}>
+    <RuntimeAPIContext value={{ github: github.api, git: git.api, runtime: { platform: 'web', isDesktop: false } } as never}>
       {what === 'issues' ? <IssuesSurface {...header} /> : what === 'pulls' ? <PullRequestsSurface {...header} />
         : <GitHubLinkPicker directory="/web/" open onClose={() => {}} />}
     </RuntimeAPIContext>,
   );
   await settle(30);
 };
-const click = async (name: string) => { await wholePage.click(name); await settle(30); };
+const click = async (name: Parameters<typeof wholePage.click>[0]) => { await wholePage.click(name); await settle(30); };
 const openIssue = async () => { await open('issues'); await click('Open issue #1 Login is slow'); };
+const openTab = (name: string) => click(page.select('[role=tab]').find((tab) => tab.textContent.startsWith(name))!);
 const openPull = async () => { await open('pulls'); await click('Open pull request #5 Faster login'); };
 
 beforeEach(() => {
   github = new FakeGitHub();
+  git = new FakeGit();
   toasts = [];
   localStorage.clear();
   useDirectoryStore.setState({ currentDirectory: '/web' });
@@ -228,7 +276,7 @@ test('merging uses the method chosen last time in this repository', async () => 
 
 test('a failed check opens to its steps, or says they could not be read', async () => {
   await openPull();
-  await page.click(page.select('[role=tab]').find((tab) => tab.textContent.startsWith('Checks'))!);
+  await openTab('Checks');
   github.down.add('checkJobs').add('checksRerun');
   await click('Expand unit tests');
   expect(page.text()).toContain('The steps failed to load');
@@ -255,4 +303,86 @@ test('an issue is linked into the composer by number or from a search', async ()
   await click('Link issue #1 Login is slow');
   expect(toasts.at(-1)).toBe('Issue linked');
   expect(linked()).toEqual(['issue-1.md']);
+});
+
+test('a line comment waits for the review, and stays when the review is refused', async () => {
+  await openPull();
+  await openTab('Code');
+  expect(page.text()).toContain('quick');
+  await click('Comment on 11');
+  await page.type('Comment on src/login.ts:11', 'Quicker how?');
+  await click('Add to review');
+  expect(page.text()).toContain('Pending');
+  github.down.add('pullReview');
+  await click('Review pull request, 1 line comment pending');
+  await wholePage.type('Review summary', 'One question');
+  await click('Submit review');
+  expect(toasts.at(-1)).toBe('pullReview is down');
+  expect(page.text()).toContain('Quicker how?');
+  github.down.clear();
+  await click('Submit review');
+  expect(github.reviews).toEqual([{ event: 'comment', body: 'One question', comments: [{ path: 'src/login.ts', body: 'Quicker how?', line: 11, side: 'RIGHT' }] }]);
+  expect(page.text()).not.toContain('Quicker how?');
+  expect(page.has('Review pull request')).toBe(true);
+});
+
+test('conversations sit at their line, or above the diff once the line has gone', async () => {
+  const at = (id: string, line: number | null, body: string): GitHubReviewThread =>
+    ({ id, resolved: false, path: 'src/login.ts', line, diffSide: 'LEFT', comments: [github.remark(body)] });
+  github.threads = [at('a', 11, 'Why slow?'), at('b', 400, 'An old one')];
+  await openPull();
+  await openTab('Code');
+  expect(page.text()).toContain('Other conversations (1)');
+  // The first is the lost one, above the diff.
+  const reply = async () => { await click(page.all('Reply').at(-1)!); };
+  await reply();
+  await page.type('Reply to this conversation', 'It waits');
+  github.down.add('pullThread');
+  await reply();
+  expect(toasts).toEqual(['Failed to post reply']);
+  expect((page.find('Reply to this conversation') as unknown as HTMLTextAreaElement).value).toBe('It waits');
+  github.down.clear();
+  await reply();
+  expect(github.threads[0].comments.map(({ body }) => body)).toEqual(['Why slow?', 'It waits']);
+  await click(page.all('Resolve conversation').at(-1)!);
+  expect(github.threads[0].resolved).toBe(true);
+});
+
+test('a file marked as viewed closes, and opens again when the pull request has a new commit', async () => {
+  github.pulls = [{ ...github.pulls[0], headSha: 'one' }];
+  await openPull();
+  await openTab('Code');
+  await click('Mark src/login.ts as viewed');
+  expect(page.text()).toContain('1/2 viewed');
+  expect(page.has('Expand src/login.ts')).toBe(true);
+  await page.unmount();
+  github.pulls = [{ ...github.pulls[0], headSha: 'two' }];
+  useGitHubPullRequestsStore.getState().resetForRuntimeSwitch();
+  await openPull();
+  await openTab('Code');
+  expect(page.text()).toContain('0/2 viewed');
+  expect(page.has('Collapse src/login.ts')).toBe(true);
+});
+
+test("an issue's session gets a worktree, and the same one next time", async () => {
+  const start = async (where: string) => {
+    // The last draft took the app to its folder.
+    useSessionUIStore.setState(useSessionUIStore.getInitialState());
+    useDirectoryStore.setState({ currentDirectory: '/web' });
+    await settle(30);
+    await click('Start session from issue');
+    if (where === 'here') await click('Current checkout');
+    await click(where === 'here' ? 'Open draft' : 'Create worktree');
+    return useSessionUIStore.getState().newSessionDraft;
+  };
+  await openIssue();
+  expect(await start('worktree')).toMatchObject({ directoryOverride: '/trees/issue-1-login-is-slow' });
+  expect(await start('worktree')).toMatchObject({ directoryOverride: '/trees/issue-1-login-is-slow' });
+  git.worktrees = [];
+  await start('worktree');
+  expect(git.worktrees).toHaveLength(1);
+  const here = await start('here');
+  expect(here.directoryOverride).toBe('/web');
+  expect(here.initialPrompt).toContain('everything about issue 1');
+  expect(new Set(toasts)).toEqual(new Set(['Worktree ready — session draft opened', 'Session draft opened']));
 });

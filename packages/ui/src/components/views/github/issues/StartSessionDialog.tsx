@@ -2,8 +2,8 @@ import React from 'react';
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { Icon } from '@/components/icon/Icon';
-import { issueWorktreeBranchName } from './issueLogic';
-import type { StartSessionTarget } from '../agent/useStartSessionFromGitHubItem';
+import { issueBranchName } from './issueLogic';
+import type { StartSessionTarget } from '../agent/useStartIssueSession';
 
 /**
  * Asks where a session about an issue should work. Either way the composer
@@ -17,7 +17,7 @@ export const StartSessionDialog: React.FC<{
   onChoose: (target: StartSessionTarget) => void;
 }> = ({ open, onOpenChange, issueNumber, issueTitle, onChoose }) => {
   const [target, setTarget] = React.useState<StartSessionTarget>('worktree');
-  const branch = issueWorktreeBranchName(issueNumber, issueTitle);
+  const branch = issueBranchName(issueNumber, issueTitle);
   const choice = (id: StartSessionTarget, label: string, detail: React.ReactNode) => (
     <button
       type="button"

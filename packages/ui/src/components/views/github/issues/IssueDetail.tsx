@@ -29,11 +29,11 @@ import {
 import { GitHubAssigneePicker, GitHubLabelPicker, useRepoMeta } from '../GitHubMetaPickers';
 import { GitHubRow } from '../GitHubRow';
 import { linkGitHubItemInComposer } from '../agent/githubLink';
-import { useStartSessionFromGitHubItem } from '../agent/useStartSessionFromGitHubItem';
+import { useStartIssueSession } from '../agent/useStartIssueSession';
 import { shortRepoRef } from '../githubBody';
-import { viewerAccess } from '../githubPermissions';
+import { gate, gateComment, needsPush, needsPushOrAuthor, viewerAccess } from '../githubPermissions';
 import { openPullRequestInSurface } from '../openPullRequestInSurface';
-import { CLOSE_OPTIONS, buildIssueStatePatch, gateIssueAction, issueStateConfirmCopy, type IssueStateAction } from './issueLogic';
+import { CLOSE_OPTIONS, ISSUE_STATE_ACTIONS, type IssueStateAction } from './issueLogic';
 import { StartSessionDialog } from './StartSessionDialog';
 import { errorMessage } from '@/lib/errorMessage';
 
@@ -99,7 +99,7 @@ export const IssueDetail: React.FC<{ directory: string; repo: string; number: nu
   const entry = useIssueDetailEntry(repo, number);
   const comments = useIssueCommentsEntry(repo, number);
   const acting = useGitHubIssuesStore((state) => state.actingActions[`${repo}#${number}`] ?? false);
-  const { start: startSession, startingKey } = useStartSessionFromGitHubItem();
+  const { start: startSession, isStarting } = useStartIssueSession(github);
   const [closeAs, setCloseAs] = React.useState<Exclude<IssueStateAction, 'reopen'>>('close-completed');
   const [editing, setEditing] = React.useState<'title' | 'meta' | null>(null);
   const [startOpen, setStartOpen] = React.useState(false);
@@ -114,9 +114,9 @@ export const IssueDetail: React.FC<{ directory: string; repo: string; number: nu
   const issue = detail?.issue ?? null;
   const access = viewerAccess(detail, issue?.author?.login);
   const closed = issue?.state === 'closed';
-  const stateGate = gateIssueAction(closed ? 'reopen' : 'close', issue, access);
-  const editGate = gateIssueAction('edit', issue, access);
-  const labelsGate = gateIssueAction('labels', issue, access);
+  const stateGate = gate(needsPushOrAuthor(access, closed ? 'reopen' : 'close'));
+  const editGate = gate(needsPushOrAuthor(access, 'edit'));
+  const labelsGate = gate(needsPush(access, 'change labels and assignees'));
 
   const refresh = () => void store().refreshDetail(directory, repo, number, github);
   const update = (patch: Parameters<ReturnType<typeof store>['updateIssue']>[3]) => store().updateIssue(directory, repo, number, patch, github);
@@ -129,11 +129,11 @@ export const IssueDetail: React.FC<{ directory: string; repo: string; number: nu
     <GitHubConfirmButton
       icon={action === 'reopen' ? 'history' : 'close'}
       label={action === 'reopen' ? 'Reopen issue' : 'Close issue'}
-      copy={issueStateConfirmCopy(action, number)}
+      copy={ISSUE_STATE_ACTIONS[action].copy(number)}
       busy={acting}
       gate={stateGate}
       destructive={action !== 'reopen'}
-      onConfirm={() => saveOrSay(buildIssueStatePatch(action))}
+      onConfirm={() => saveOrSay(ISSUE_STATE_ACTIONS[action].patch)}
     />
   );
 
@@ -165,7 +165,7 @@ export const IssueDetail: React.FC<{ directory: string; repo: string; number: nu
       onRetry={refresh}
       onBack={() => store().selectIssue(directory, null, null)}
       primary={issue ? (
-        <Button type="button" size="xs" onClick={() => setStartOpen(true)} disabled={startingKey !== null} aria-label="Start session from issue">
+        <Button type="button" size="xs" onClick={() => setStartOpen(true)} disabled={isStarting} aria-label="Start session from issue">
           <Icon name="add-circle" className="size-3.5" />
           Start session
         </Button>
@@ -259,8 +259,8 @@ export const IssueDetail: React.FC<{ directory: string; repo: string; number: nu
               kind="issue"
               repo={repo}
               number={number}
-              gate={gateIssueAction('comment', issue, access)}
-              followUp={{ kind: closed ? 'reopen' : 'close', gate: stateGate, run: () => update(buildIssueStatePatch(closed ? 'reopen' : closeAs)) }}
+              gate={gateComment(access)}
+              followUp={{ kind: closed ? 'reopen' : 'close', gate: stateGate, run: () => update(ISSUE_STATE_ACTIONS[closed ? 'reopen' : closeAs].patch) }}
               onPost={(body) => store().addComment(directory, repo, number, body, github)}
             />
           </GitHubComments>
@@ -271,7 +271,7 @@ export const IssueDetail: React.FC<{ directory: string; repo: string; number: nu
             issueTitle={issue.title}
             onChoose={(target) => {
               setStartOpen(false);
-              void startSession({ directory, repo, number, kind: 'issue', title: issue.title, url: issue.url, target });
+              void startSession({ directory, repo, number, title: issue.title, url: issue.url }, target);
             }}
           />
         </>

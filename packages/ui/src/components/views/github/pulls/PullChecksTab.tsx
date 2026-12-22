@@ -10,7 +10,7 @@ import { useUIStore } from '@/stores/useUIStore';
 import { GitHubChecksGlyph } from '../GitHubDetailScaffold';
 import { gitHubErrorText } from '../GitHubDetailParts';
 import { SectionError } from '../GitHubListPrimitives';
-import { describeChecksRollup, isFailedCheckRun } from './pullLogic';
+import { countChecks, isFailedCheckRun } from './pullLogic';
 import { useSendGitHubContextToComposer } from './useSendGitHubContextToComposer';
 
 type PullTarget = { directory: string; repo: string; number: number; github: GitHubAPI };
@@ -27,7 +27,7 @@ const Note: React.FC<{ children: React.ReactNode }> = ({ children }) => (
 const CheckRunRow: React.FC<PullTarget & { run: GitHubCheckRun }> = ({ directory, repo, number, github, run }) => {
   const [open, setOpen] = React.useState(false);
   const [details, setDetails] = React.useState<RunDetails | 'loading' | 'failed' | null>(null);
-  const { send, sendingKey } = useSendGitHubContextToComposer();
+  const { send, isSending } = useSendGitHubContextToComposer({ directory, repo, number, github });
   const failed = isFailedCheckRun(run);
 
   const toggle = async () => {
@@ -69,8 +69,8 @@ const CheckRunRow: React.FC<PullTarget & { run: GitHubCheckRun }> = ({ directory
             type="button"
             variant="ghost"
             size="xs"
-            onClick={() => void send({ key: run.name, kind: 'check', directory, repo, number, contextType: 'checks', detail: run.name })}
-            disabled={sendingKey !== null}
+            onClick={() => void send('check', run.name)}
+            disabled={isSending}
             aria-label={`Send ${run.name} to agent`}
           >
             Send to agent
@@ -118,25 +118,25 @@ const CheckRunRow: React.FC<PullTarget & { run: GitHubCheckRun }> = ({ directory
 export const PullChecksTab: React.FC<PullTarget> = (target) => {
   const { directory, repo, number, github } = target;
   const entry = usePullChecksEntry(repo, number);
-  const { send, sendingKey } = useSendGitHubContextToComposer();
+  const { send, isSending } = useSendGitHubContextToComposer({ directory, repo, number, github });
   const checks = entry?.data ?? null;
   const loading = entry?.isLoading ?? false;
-  const rollup = describeChecksRollup(checks);
+  const count = checks && countChecks(checks);
   const refresh = () => void useGitHubPullRequestsStore.getState().refreshChecks(directory, repo, number, github);
 
   return (
     <div className="flex flex-col gap-1 px-3 py-2">
       <div className="flex flex-wrap items-center gap-1.5 px-1 py-1">
         <p className="min-w-0 flex-1 typography-micro text-muted-foreground" aria-live="polite">
-          {rollup?.total ? rollup.text : loading ? 'Loading checks…' : checks ? 'No checks reported for this pull request.' : null}
+          {count && checks.runs.length + checks.statuses.length > 0 ? count.text : loading ? 'Loading checks…' : checks ? 'No checks reported for this pull request.' : null}
         </p>
-        {rollup?.failed ? (
+        {count?.failed ? (
           <Button
             type="button"
             variant="ghost"
             size="xs"
-            onClick={() => void send({ key: 'failed', kind: 'checks', directory, repo, number, contextType: 'checks' })}
-            disabled={sendingKey !== null}
+            onClick={() => void send('checks')}
+            disabled={isSending}
           >
             <Icon name="send-plane-2" className="size-3.5" />
             Send failures to agent

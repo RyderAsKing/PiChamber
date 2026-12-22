@@ -19,7 +19,7 @@ import type { GitHubErrorBody, GitHubIssueComment, GitHubIssueLabel, GitHubUserS
 import { copyTextToClipboard } from '@/lib/clipboard';
 import { useDeviceInfo } from '@/lib/device';
 import { cn } from '@/lib/utils';
-import { useDebouncedCommentDraft, useGitHubPendingReviewStore } from '@/stores/github/useGitHubPendingReviewStore';
+import { updatePendingReview, usePendingReview } from '@/stores/github/useGitHubPendingReviewStore';
 import { useGitHubScope } from '@/stores/useGitHubScopeStore';
 import { GitHubCommentForm } from './GitHubCommentForm';
 import {
@@ -502,7 +502,8 @@ export const GitHubCommentComposer: React.FC<{
   onPost: (body: string) => Promise<GitHubActionResult>;
 }> = ({ kind, repo, number, gate, followUp, onPost }) => {
   // What was typed survives leaving the page, until it is posted.
-  const { draft, onDraftChange, flushDraft } = useDebouncedCommentDraft(repo, number);
+  const draft = usePendingReview(repo, number, 'commentDraft');
+  const setDraft = (commentDraft: string) => updatePendingReview(repo, number, { commentDraft });
   const [busy, setBusy] = React.useState<'comment' | 'follow-up' | null>(null);
   const [error, setError] = React.useState<string | null>(null);
 
@@ -521,8 +522,7 @@ export const GitHubCommentComposer: React.FC<{
       const posted = await onPost(body);
       if (!posted.ok) return fail(gitHubErrorText(posted, 'Failed to post comment'));
       // The comment is on GitHub now, whatever happens next.
-      onDraftChange('');
-      useGitHubPendingReviewStore.getState().clearCommentDraft(repo, number);
+      setDraft('');
       if (!alsoFollowUp || !followUp) return void toast.success('Comment posted');
       const done = await followUp.run();
       if (!done.ok) return fail(gitHubErrorText(done, `Failed to ${followUp.kind}`));
@@ -536,8 +536,7 @@ export const GitHubCommentComposer: React.FC<{
     <GitHubCommentForm
       label={`Leave a comment on this ${NAMES[kind]}`}
       draft={draft}
-      onDraftChange={onDraftChange}
-      onDraftBlur={flushDraft}
+      onDraftChange={setDraft}
       busy={busy}
       error={error}
       followUp={followUp?.gate.allowed ? {

@@ -7,6 +7,7 @@ import { Kbd } from '@/components/ui/KeyHints';
 import { Radio } from '@/components/ui/radio';
 import { stripAnsi } from '@/lib/pi/ansi';
 import type { PiExtensionDialogPayload } from '@/lib/pi/protocol';
+import { onSubmitChord } from '@/lib/submitChord';
 import { cn } from '@/lib/utils';
 
 /** One row of a `select` or `choose` dialog, with the value its answer carries. */
@@ -115,11 +116,7 @@ export const TextBody: React.FC<BodyProps & { name: string }> = ({ request, onRe
           {...field}
           rows={4}
           className={cn(CONTROL_CLASS, 'resize-y p-2')}
-          onKeyDown={(event) => {
-            if (event.key !== 'Enter' || !(event.metaKey || event.ctrlKey)) return;
-            event.preventDefault();
-            onRespond({ value });
-          }}
+          onKeyDown={(event) => onSubmitChord(event, () => onRespond({ value }))}
         />
       ) : <input {...field} type="text" className={cn(CONTROL_CLASS, 'px-2.5 py-1.5')} />}
       <SubmitRow onCancel={() => onRespond({ cancelled: true })} disabled={!isEditor && value.trim() === ''} />

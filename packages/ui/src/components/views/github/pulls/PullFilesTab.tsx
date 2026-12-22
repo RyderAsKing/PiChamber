@@ -3,184 +3,97 @@ import { Popover } from '@base-ui/react/popover';
 import { Button } from '@/components/ui/button';
 import { Icon } from '@/components/icon/Icon';
 import { Input } from '@/components/ui/input';
-import type {
-  GitHubAPI,
-  GitHubErrorBody,
-  GitHubPullRequestFile,
-  GitHubReviewThread,
-} from '@/lib/api/types';
+import type { GitHubAPI, GitHubErrorBody, GitHubPullRequestFile, GitHubReviewThread } from '@/lib/api/types';
 import { cn } from '@/lib/utils';
-import { GitHubDiffStat } from '../GitHubDetailScaffold';
-import { GitHubListSkeleton } from '../GitHubListPrimitives';
-import { FileCard } from './PullFileReview';
-import { PullReviewControl } from './PullComposer';
-import { SectionError } from '../GitHubListPrimitives';
-import type { ViewerAccess } from './pullLogic';
-import {
-  defaultCollapsedForFiles,
-  fileTotals,
-  githubBlobUrlForFile,
-  groupFilesByFolder,
-  splitFilePath,
-  statusIconForFile,
-  statusKindForFile,
-  statusTintForFile,
-} from './pullFilesLogic';
+import { usePendingReview } from '@/stores/github/useGitHubPendingReviewStore';
+import { setFileViewed, useViewedFiles } from '@/stores/github/useGitHubViewedFilesStore';
 import { useGitHubPullRequestsStore, usePullFilesEntry } from '@/stores/useGitHubPullRequestsStore';
-import { usePendingReviewComments } from '@/stores/github/useGitHubPendingReviewStore';
-import { useGitHubViewedFilesStore, useViewedFileCount, useViewedFilePaths } from '@/stores/github/useGitHubViewedFilesStore';
+import { GitHubDiffStat } from '../GitHubDetailScaffold';
+import { GitHubListSkeleton, SectionError } from '../GitHubListPrimitives';
+import type { ViewerAccess } from '../githubPermissions';
+import { PullReviewControl } from './PullComposer';
+import { FileCard } from './PullFileReview';
+import { fileStatus, githubFileUrl, groupFilesByFolder, splitFilePath, startsCollapsed } from './pullFilesLogic';
 
-/** Client-side file window; the server cursor pages through `onLoadMoreFiles`. */
+/** Files drawn at a time. GitHub's own pages come on top, through "Load more files". */
 const FILE_WINDOW = 20;
 
-const EMPTY_FILES: GitHubPullRequestFile[] = [];
-const EMPTY_THREADS: GitHubReviewThread[] = [];
+const NO_FILES: GitHubPullRequestFile[] = [];
+const NO_THREADS: GitHubReviewThread[] = [];
 
-const fileAnchorId = (filename: string): string => `pr-file-${encodeURIComponent(filename)}`;
+const anchorOf = (filename: string): string => `pr-file-${encodeURIComponent(filename)}`;
 
-/** One row of the jump list / sidebar: status, names, stat, counts, viewed. */
-const FileJumpRow: React.FC<{
-  file: GitHubPullRequestFile;
-  viewed: boolean;
-  threadCount: number;
-  pendingCount: number;
-  /** False under a folder heading, which already names the directory. */
-  showDir: boolean;
-  onSelectFile: (filename: string) => void;
-}> = React.memo(({ file, viewed, threadCount, pendingCount, showDir, onSelectFile }) => {
-  const kind = statusKindForFile(file.status);
-  const { dir, base } = splitFilePath(file.filename);
-  return (
-    <button
-      type="button"
-      onClick={() => onSelectFile(file.filename)}
-      title={file.filename}
-      aria-label={`Go to ${file.filename}`}
-      className="flex w-full items-center gap-1.5 rounded px-1.5 py-1 text-left hover:bg-interactive-hover"
-    >
-      <Icon name={statusIconForFile(kind)} className={cn('size-3.5 shrink-0', statusTintForFile(kind))} aria-hidden="true" />
-      <span className="min-w-0 flex-1 truncate font-mono typography-micro">
-        {showDir && dir ? <span className="text-muted-foreground">{dir}/</span> : null}
-        <span className="text-foreground">{base}</span>
-      </span>
-      <GitHubDiffStat additions={file.additions} deletions={file.deletions} className="typography-micro" />
-      {threadCount > 0 ? (
-        <span
-          className="inline-flex shrink-0 items-center gap-0.5 typography-micro text-muted-foreground"
-          title={`${threadCount} ${threadCount === 1 ? 'conversation' : 'conversations'}`}
-        >
-          <Icon name="chat-1" className="size-3" aria-hidden="true" />
-          <span className="tabular-nums">{threadCount}</span>
-        </span>
-      ) : null}
-      {pendingCount > 0 ? (
-        <span className="shrink-0 tabular-nums typography-micro text-muted-foreground" title={`${pendingCount} pending`}>
-          +{pendingCount}
-        </span>
-      ) : null}
-      {viewed ? (
-        <Icon name="check" className="size-3.5 shrink-0 text-[var(--status-success)]" aria-label="Viewed" />
-      ) : null}
-    </button>
-  );
-});
-FileJumpRow.displayName = 'FileJumpRow';
-
-/** Filterable file list grouped by folder; owns its filter text so typing never re-renders the diff cards. */
-const FileJumpList: React.FC<{
+interface JumpListProps {
   files: GitHubPullRequestFile[];
-  viewedPaths: readonly string[];
-  threadCounts: ReadonlyMap<string, number>;
-  pendingCounts: ReadonlyMap<string, number>;
-  onSelectFile: (filename: string) => void;
-}> = ({ files, viewedPaths, threadCounts, pendingCounts, onSelectFile }) => {
+  viewed: readonly string[];
+  threadsByPath: ReadonlyMap<string, GitHubReviewThread[]>;
+  pendingPaths: readonly string[];
+  onPick: (filename: string) => void;
+}
+
+/** The changed files by folder, with a filter. Holds the filter itself, so typing draws no diff. */
+const FileJumpList: React.FC<JumpListProps> = ({ files, viewed, threadsByPath, pendingPaths, onPick }) => {
   const [filter, setFilter] = React.useState('');
-  const groups = React.useMemo(() => groupFilesByFolder(files), [files]);
-  const viewedSet = React.useMemo(() => new Set(viewedPaths), [viewedPaths]);
   const query = filter.trim().toLowerCase();
-  const visibleGroups = React.useMemo(() => {
-    if (!query) return groups;
-    return groups
-      .map((group) => ({
-        ...group,
-        files: group.files.filter((file) => file.filename.toLowerCase().includes(query)),
-      }))
-      .filter((group) => group.files.length > 0);
-  }, [groups, query]);
+  const groups = React.useMemo(() => groupFilesByFolder(files.filter(({ filename }) => filename.toLowerCase().includes(query))), [files, query]);
+  const hasFolders = React.useMemo(() => new Set(files.map(({ filename }) => splitFilePath(filename).dir)).size > 1, [files]);
+
+  const row = (file: GitHubPullRequestFile) => {
+    const { filename } = file;
+    const { icon, tint } = fileStatus(file);
+    const { dir, base } = splitFilePath(filename);
+    const threadCount = threadsByPath.get(filename)?.length ?? 0;
+    const pendingCount = pendingPaths.filter((path) => path === filename).length;
+    return (
+      <button
+        key={filename}
+        type="button"
+        onClick={() => onPick(filename)}
+        title={filename}
+        aria-label={`Go to ${filename}`}
+        className="flex w-full items-center gap-1.5 rounded px-1.5 py-1 text-left typography-micro text-muted-foreground hover:bg-interactive-hover"
+      >
+        <Icon name={icon} className={cn('size-3.5 shrink-0', tint)} />
+        <span className="min-w-0 flex-1 truncate font-mono">
+          {dir && !hasFolders ? `${dir}/` : null}
+          <span className="text-foreground">{base}</span>
+        </span>
+        <GitHubDiffStat additions={file.additions} deletions={file.deletions} />
+        {threadCount > 0 ? (
+          <span className="inline-flex shrink-0 items-center gap-0.5 tabular-nums" title={`${threadCount} ${threadCount === 1 ? 'conversation' : 'conversations'}`}>
+            <Icon name="chat-1" className="size-3" />
+            {threadCount}
+          </span>
+        ) : null}
+        {pendingCount > 0 ? <span className="shrink-0 tabular-nums" title={`${pendingCount} pending`}>+{pendingCount}</span> : null}
+        {viewed.includes(filename) ? <Icon name="check" className="size-3.5 shrink-0 text-[var(--status-success)]" aria-label="Viewed" /> : null}
+      </button>
+    );
+  };
 
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-1">
-      <Input
-        value={filter}
-        onChange={(event) => setFilter(event.target.value)}
-        placeholder="Filter files"
-        aria-label="Filter files"
-        className="h-7 shrink-0 typography-micro"
-      />
+      <Input value={filter} onChange={(event) => setFilter(event.target.value)} placeholder="Filter files" aria-label="Filter files" className="h-7 shrink-0 typography-micro" />
       <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain" role="list" aria-label="Changed files">
-        {visibleGroups.length === 0 ? (
-          <p className="px-1.5 py-2 typography-micro text-muted-foreground">
-            {files.length === 0 ? 'No changed files' : 'No files match'}
-          </p>
-        ) : (
-          visibleGroups.map((group) => (
-            <div key={group.folder} role="group" aria-label={group.folder || 'Repository root'}>
-              {groups.length > 1 ? (
-                <p className="truncate px-1.5 pt-1.5 pb-0.5 typography-micro text-muted-foreground" title={group.folder || '/'}>
-                  {group.folder || '/'}
-                </p>
-              ) : null}
-              {group.files.map((file) => (
-                <FileJumpRow
-                  key={file.filename}
-                  file={file}
-                  viewed={viewedSet.has(file.filename)}
-                  threadCount={threadCounts.get(file.filename) ?? 0}
-                  pendingCount={pendingCounts.get(file.filename) ?? 0}
-                  showDir={groups.length <= 1}
-                  onSelectFile={onSelectFile}
-                />
-              ))}
-            </div>
-          ))
-        )}
+        {groups.length === 0 ? <p className="px-1.5 py-2 typography-micro text-muted-foreground">No files match</p> : null}
+        {groups.map(({ folder, files: inFolder }) => (
+          <div key={folder} role="group" aria-label={folder || 'Repository root'}>
+            {hasFolders ? <p className="truncate px-1.5 pt-1.5 pb-0.5 typography-micro text-muted-foreground" title={folder || '/'}>{folder || '/'}</p> : null}
+            {inFolder.map(row)}
+          </div>
+        ))}
       </div>
     </div>
   );
 };
 
-/** "Files" jump control for narrow widths; the wide layout renders `FileJumpList` as a sidebar instead. */
-const FilesJumpControl: React.FC<{
-  files: GitHubPullRequestFile[];
-  viewedPaths: readonly string[];
-  threadCounts: ReadonlyMap<string, number>;
-  pendingCounts: ReadonlyMap<string, number>;
-  onSelectFile: (filename: string) => void;
-}> = (props) => {
-  const [open, setOpen] = React.useState(false);
-  const { onSelectFile } = props;
-  const handleSelect = React.useCallback(
-    (filename: string) => {
-      setOpen(false);
-      onSelectFile(filename);
-    },
-    [onSelectFile],
-  );
+/** The same list behind a button, where there is no room for it beside the diffs. */
+const FileJumpButton: React.FC<JumpListProps> = ({ onPick, ...props }) => {
+  const [isOpen, setIsOpen] = React.useState(false);
   return (
-    <Popover.Root open={open} onOpenChange={setOpen}>
-      <Popover.Trigger
-        render={
-          <Button
-            type="button"
-            variant="ghost"
-            size="xs"
-            className="shrink-0"
-            aria-label={`Jump to file, ${props.files.length} ${props.files.length === 1 ? 'file' : 'files'}`}
-            title="Jump to file"
-          />
-        }
-      >
-        <Icon name="file" className="size-3.5" aria-hidden="true" />
+    <Popover.Root open={isOpen} onOpenChange={setIsOpen}>
+      <Popover.Trigger render={<Button type="button" variant="ghost" size="xs" className="shrink-0" aria-label="Jump to file" title="Jump to file" />}>
+        <Icon name="file" className="size-3.5" />
         Files
       </Popover.Trigger>
       <Popover.Portal>
@@ -189,7 +102,7 @@ const FilesJumpControl: React.FC<{
             aria-label="Jump to file"
             className="flex max-h-[min(28rem,calc(100dvh-4rem))] w-[min(22rem,calc(100vw-2rem))] flex-col rounded-lg border border-border/60 bg-[var(--surface-elevated)] p-1.5 shadow-lg"
           >
-            <FileJumpList {...props} onSelectFile={handleSelect} />
+            <FileJumpList {...props} onPick={(filename) => { setIsOpen(false); onPick(filename); }} />
           </Popover.Popup>
         </Popover.Positioner>
       </Popover.Portal>
@@ -197,38 +110,7 @@ const FilesJumpControl: React.FC<{
   );
 };
 
-// Summary bar (h-8) plus the sticky offset gap (top-10) and bottom breathing room.
-const SIDEBAR_STICKY_OFFSET = 48;
-
-/**
- * Height of the wide-layout file column: the detail's scroll viewport minus
- * the sticky offset, so the column scrolls on its own instead of riding along
- * with the diffs. Tracks panel resizes; null until measured (the CSS
- * max-height fallback applies meanwhile).
- */
-const useStickySidebarHeight = (
-  ref: React.RefObject<HTMLElement | null>,
-  active: boolean,
-): number | null => {
-  const [height, setHeight] = React.useState<number | null>(null);
-  React.useLayoutEffect(() => {
-    if (!active) return;
-    const root = ref.current?.closest('[data-diff-virtual-root]');
-    if (!(root instanceof HTMLElement)) return;
-    const measure = () => {
-      const next = Math.max(160, Math.floor(root.clientHeight - SIDEBAR_STICKY_OFFSET));
-      setHeight((prev) => (prev === next ? prev : next));
-    };
-    measure();
-    if (typeof ResizeObserver === 'undefined') return;
-    const observer = new ResizeObserver(measure);
-    observer.observe(root);
-    return () => observer.disconnect();
-  }, [ref, active]);
-  return height;
-};
-
-/** Files ("Code") tab of the PR detail: summary bar plus one review-capable diff card per file. */
+/** The pull request's "Code" tab: a line of totals over one diff for each file, with the file list beside them. */
 export const PullFilesTab: React.FC<{
   threads: GitHubReviewThread[];
   threadsError: GitHubErrorBody | null;
@@ -240,176 +122,76 @@ export const PullFilesTab: React.FC<{
   access: ViewerAccess;
   headSha: string | null;
 }> = ({ threads, threadsError, onRetryDetail, directory, repo, number, github, access, headSha }) => {
+  const store = useGitHubPullRequestsStore.getState;
   const entry = usePullFilesEntry(repo, number);
-  const files = entry?.data?.files ?? EMPTY_FILES;
-  const loading = entry?.isLoading ?? false;
-  const viewedPaths = useViewedFilePaths(repo, number);
-  const viewedCount = useViewedFileCount(repo, number);
-  const pendingComments = usePendingReviewComments(repo, number);
+  const files = entry?.data?.files ?? NO_FILES;
+  const isLoading = entry?.isLoading ?? false;
+  const viewed = useViewedFiles(repo, number, headSha);
+  const pendingComments = usePendingReview(repo, number, 'comments');
+  /** Files opened or closed by hand; the others follow `startsCollapsed`. */
+  const [collapsed, setCollapsed] = React.useState<Record<string, boolean>>({});
+  const [shownCount, setShownCount] = React.useState(FILE_WINDOW);
 
-  // Viewed marks belong to a head SHA; a moved head clears them.
-  React.useEffect(() => {
-    useGitHubViewedFilesStore.getState().syncHeadSha(repo, number, headSha);
-  }, [repo, number, headSha]);
-
-  // Collapse defaults (first 3 small files open) merge with user overrides,
-  // so paging in more files never collapses what the reader already arranged.
-  const defaults = React.useMemo(() => defaultCollapsedForFiles(files), [files]);
-  const defaultsRef = React.useRef(defaults);
-  defaultsRef.current = defaults;
-  const filesRef = React.useRef(files);
-  filesRef.current = files;
-  const [overrides, setOverrides] = React.useState<Record<string, boolean>>({});
-  const [visibleFileCount, setVisibleFileCount] = React.useState(FILE_WINDOW);
-
-  const totals = React.useMemo(() => fileTotals(files), [files]);
   const threadsByPath = React.useMemo(() => {
-    const map = new Map<string, GitHubReviewThread[]>();
-    for (const thread of threads) {
-      if (!thread.path) continue;
-      const list = map.get(thread.path) ?? [];
-      list.push(thread);
-      map.set(thread.path, list);
-    }
-    return map;
+    const byPath = new Map<string, GitHubReviewThread[]>();
+    for (const thread of threads) if (thread.path) byPath.set(thread.path, [...(byPath.get(thread.path) ?? []), thread]);
+    return byPath;
   }, [threads]);
-  const threadCounts = React.useMemo(() => {
-    const counts = new Map<string, number>();
-    for (const [path, list] of threadsByPath) counts.set(path, list.length);
-    return counts;
-  }, [threadsByPath]);
-  const pendingCounts = React.useMemo(() => {
-    const counts = new Map<string, number>();
-    for (const comment of pendingComments) {
-      counts.set(comment.path, (counts.get(comment.path) ?? 0) + 1);
-    }
-    return counts;
-  }, [pendingComments]);
 
-  // Stable per-file callbacks so one card's toggle never re-renders the rest.
-  const toggleCollapse = React.useCallback((filename: string) => {
-    setOverrides((prev) => ({ ...prev, [filename]: !(prev[filename] ?? defaultsRef.current[filename] ?? false) }));
+  // Stable, so that one file's change draws only its own card.
+  const collapse = React.useCallback((filename: string, isCollapsed: boolean) => {
+    setCollapsed((now) => ({ ...now, [filename]: isCollapsed }));
   }, []);
-  const expandAll = React.useCallback(() => {
-    setOverrides(Object.fromEntries(filesRef.current.map((file) => [file.filename, false])));
-  }, []);
-  const collapseAll = React.useCallback(() => {
-    setOverrides(Object.fromEntries(filesRef.current.map((file) => [file.filename, true])));
-  }, []);
-  const toggleViewed = React.useCallback(
-    (filename: string, next: boolean) => {
-      useGitHubViewedFilesStore.getState().setViewed(repo, number, filename, next);
-      // Checking a file as viewed collapses its card; unchecking reopens it.
-      setOverrides((prev) => ({ ...prev, [filename]: next }));
-    },
-    [repo, number],
-  );
-  const focusFile = React.useCallback((filename: string) => {
-    setOverrides((prev) => {
-      if (!(prev[filename] ?? defaultsRef.current[filename] ?? false)) return prev;
-      return { ...prev, [filename]: false };
-    });
-    const index = filesRef.current.findIndex((file) => file.filename === filename);
-    if (index >= 0) setVisibleFileCount((count) => (index < count ? count : index + 1));
-    requestAnimationFrame(() => {
-      document.getElementById(fileAnchorId(filename))?.scrollIntoView({ block: 'start' });
-    });
-  }, []);
+  const markViewed = React.useCallback((filename: string, isViewed: boolean) => {
+    setFileViewed(repo, number, headSha, filename, isViewed);
+    collapse(filename, isViewed);
+  }, [repo, number, headSha, collapse]);
+  const collapseAll = (isCollapsed: boolean) => setCollapsed(Object.fromEntries(files.map(({ filename }) => [filename, isCollapsed])));
+  const goTo = (filename: string) => {
+    collapse(filename, false);
+    setShownCount(Math.max(shownCount, files.findIndex((file) => file.filename === filename) + 1));
+    requestAnimationFrame(() => document.getElementById(anchorOf(filename))?.scrollIntoView({ block: 'start' }));
+  };
 
-  const visibleFiles = React.useMemo(() => files.slice(0, visibleFileCount), [files, visibleFileCount]);
-  const sidebarRef = React.useRef<HTMLElement | null>(null);
-  const sidebarHeight = useStickySidebarHeight(sidebarRef, visibleFiles.length > 0);
-  const viewedSet = React.useMemo(() => new Set(viewedPaths), [viewedPaths]);
-  const fileCountLabel = files.length === 1 ? '1 file' : `${files.length} files`;
-  const viewedLabel =
-    files.length === 0
-      ? 'Nothing viewed yet'
-      : `${viewedCount}/${files.length} viewed`;
+  const jumpList: JumpListProps = { files, viewed, threadsByPath, pendingPaths: pendingComments.map(({ path }) => path), onPick: goTo };
+  const total = (count: 'additions' | 'deletions') => files.reduce((sum, file) => sum + (file[count] ?? 0), 0);
 
   return (
     <section aria-label="Changed files" className="@container flex flex-col gap-2" data-diff-virtual-content>
-      <SectionError error={entry?.error} onRetry={() => void useGitHubPullRequestsStore.getState().ensureFiles(directory, repo, number, github)} label="Changed files" />
+      <SectionError error={entry?.error} onRetry={() => void store().ensureFiles(directory, repo, number, github)} label="Changed files" />
       <SectionError error={threadsError} onRetry={onRetryDetail} label="Review threads" />
       <div className="sticky top-0 z-10 flex h-8 shrink-0 items-center gap-2 border-b border-border/60 bg-[var(--surface-background)] px-1 text-[12px]">
-        <span className="shrink-0 text-muted-foreground">{fileCountLabel}</span>
-        <GitHubDiffStat additions={totals.additions} deletions={totals.deletions} />
-        <span className="shrink-0 tabular-nums text-muted-foreground" aria-label={viewedLabel}>
-          {viewedCount}/{files.length} viewed
-        </span>
+        <span className="shrink-0 text-muted-foreground">{files.length === 1 ? '1 file' : `${files.length} files`}</span>
+        <GitHubDiffStat additions={total('additions')} deletions={total('deletions')} />
+        <span className="shrink-0 tabular-nums text-muted-foreground">{viewed.length}/{files.length} viewed</span>
         <span className="ml-auto flex shrink-0 items-center gap-0.5">
-          <PullReviewControl
-            directory={directory}
-            repo={repo}
-            number={number}
-            github={github}
-            access={access}
-          />
-          <span className="@4xl:hidden">
-            <FilesJumpControl
-              files={files}
-              viewedPaths={viewedPaths}
-              threadCounts={threadCounts}
-              pendingCounts={pendingCounts}
-              onSelectFile={focusFile}
-            />
-          </span>
-          <Button
-            type="button"
-            variant="ghost"
-            size="icon"
-            onClick={expandAll}
-            aria-label="Expand all files"
-            title="Expand all files"
-            className="size-7"
-          >
+          <PullReviewControl directory={directory} repo={repo} number={number} github={github} access={access} />
+          <span className="@4xl:hidden"><FileJumpButton {...jumpList} /></span>
+          <Button type="button" variant="ghost" size="icon" onClick={() => collapseAll(false)} aria-label="Expand all files" title="Expand all files" className="size-7">
             <Icon name="expand-up-down" className="size-3.5" />
           </Button>
-          <Button
-            type="button"
-            variant="ghost"
-            size="icon"
-            onClick={collapseAll}
-            aria-label="Collapse all files"
-            title="Collapse all files"
-            className="size-7"
-          >
+          <Button type="button" variant="ghost" size="icon" onClick={() => collapseAll(true)} aria-label="Collapse all files" title="Collapse all files" className="size-7">
             <Icon name="collapse-vertical" className="size-3.5" />
           </Button>
         </span>
       </div>
-      {loading && visibleFiles.length === 0 ? (
-        <GitHubListSkeleton rows={5} label="Loading changed files" />
-      ) : null}
-      {!loading && !entry?.error && visibleFiles.length === 0 ? (
-        <p className="px-1 py-4 typography-micro text-muted-foreground">No changed files</p>
-      ) : null}
-      {visibleFiles.length > 0 ? (
+      {files.length > 0 ? (
         <div className="flex min-h-0 items-start gap-3">
-          <aside
-            ref={sidebarRef}
-            aria-label="Changed files"
-            style={sidebarHeight != null ? { height: sidebarHeight } : undefined}
-            className="sticky top-10 hidden max-h-[calc(100dvh-10rem)] w-60 shrink-0 flex-col @4xl:flex"
-          >
-            <FileJumpList
-              files={files}
-              viewedPaths={viewedPaths}
-              threadCounts={threadCounts}
-              pendingCounts={pendingCounts}
-              onSelectFile={focusFile}
-            />
+          {/* As tall as the page around it, less the line of totals, so it scrolls on its own. */}
+          <aside aria-label="Changed files" className="sticky top-10 hidden h-[max(10rem,calc(100cqh-3rem))] w-60 shrink-0 flex-col @4xl:flex">
+            <FileJumpList {...jumpList} />
           </aside>
           <div className="flex min-w-0 flex-1 flex-col gap-2">
-            {visibleFiles.map((file) => (
-              <div key={file.filename} id={fileAnchorId(file.filename)} className="scroll-mt-12">
+            {files.slice(0, shownCount).map((file, index) => (
+              <div key={file.filename} id={anchorOf(file.filename)} className="scroll-mt-12">
                 <FileCard
                   file={file}
-                  collapsed={overrides[file.filename] ?? defaults[file.filename] ?? false}
-                  onToggleCollapse={toggleCollapse}
-                  viewed={viewedSet.has(file.filename)}
-                  onToggleViewed={toggleViewed}
-                  blobUrl={githubBlobUrlForFile(repo, headSha, file.filename)}
-                  threads={threadsByPath.get(file.filename) ?? EMPTY_THREADS}
+                  isCollapsed={collapsed[file.filename] ?? startsCollapsed(file, index)}
+                  onCollapse={collapse}
+                  isViewed={viewed.includes(file.filename)}
+                  onViewed={markViewed}
+                  url={headSha && githubFileUrl(repo, headSha, file.filename)}
+                  threads={threadsByPath.get(file.filename) ?? NO_THREADS}
                   directory={directory}
                   repo={repo}
                   number={number}
@@ -420,20 +202,16 @@ export const PullFilesTab: React.FC<{
             ))}
           </div>
         </div>
-      ) : null}
-      {files.length > visibleFileCount ? (
-        <div>
-          <Button type="button" variant="outline" size="sm" onClick={() => setVisibleFileCount(visibleFileCount + FILE_WINDOW)}>
-            Show more files
-          </Button>
-        </div>
+      ) : isLoading ? <GitHubListSkeleton rows={5} label="Loading changed files" />
+        : !entry?.error ? <p className="px-1 py-4 typography-micro text-muted-foreground">No changed files</p>
+        : null}
+      {files.length > shownCount ? (
+        <Button type="button" variant="outline" size="sm" className="self-start" onClick={() => setShownCount(shownCount + FILE_WINDOW)}>Show more files</Button>
       ) : null}
       {entry?.data?.nextCursor != null ? (
-        <div>
-          <Button type="button" variant="outline" size="sm" onClick={() => void useGitHubPullRequestsStore.getState().loadMoreFiles(directory, repo, number, github)} disabled={loading}>
-            {loading ? 'Loading…' : 'Load more files'}
-          </Button>
-        </div>
+        <Button type="button" variant="outline" size="sm" className="self-start" onClick={() => void store().loadMoreFiles(directory, repo, number, github)} disabled={isLoading}>
+          {isLoading ? 'Loading…' : 'Load more files'}
+        </Button>
       ) : null}
     </section>
   );

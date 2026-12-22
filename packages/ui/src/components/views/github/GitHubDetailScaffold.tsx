@@ -220,7 +220,7 @@ export const GitHubDetailScaffold: React.FC<{
       {/* Scroll root for virtualized diffs (PR Code tab): without it Pierre's
           virtualizer watches the document, which never scrolls here, and rows
           past the first viewport stay blank. */}
-      <div className="min-h-0 flex-1 overflow-y-auto [overflow-anchor:none]" data-diff-virtual-root>
+      <div className="min-h-0 flex-1 overflow-y-auto [container-type:size] [overflow-anchor:none]" data-diff-virtual-root>
         {children}
       </div>
     </div>
