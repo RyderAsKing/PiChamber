@@ -63,6 +63,8 @@ export class PageNode {
     if (at < 0) throw new Error(`${child.nodeName} is not a child of ${this.nodeName}`);
     this.childNodes.splice(at, 1);
     child.parentNode = null;
+    // What held the focus is gone, so nothing does.
+    if (child.contains(page.activeElement)) page.activeElement = page.body;
     return child;
   }
   replaceChildren(...children: PageNode[]) {

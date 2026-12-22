@@ -1,4 +1,4 @@
-import { mount, settle } from '@/test-kit/page';
+import { mount, settle, until } from '@/test-kit/page';
 import { FakePi } from '@/sync/__tests__/fake-pi';
 import { afterEach, beforeEach, describe, expect, mock, test } from 'bun:test';
 
@@ -13,7 +13,9 @@ const { getPiSessionStore } = await import('@/apps/pi-session-store');
 const { PiRequestError } = await import('@/lib/pi/client');
 const { getTabClientId } = await import('@/lib/pi/tab-client-id');
 const { blockRunStyle, splitBlockRuns } = await import('./blockGlyphs');
-const { ExtensionSurfaceComposer, ExtensionSurfaceOverlays } = await import('./ExtensionSurfaces');
+const { ExtensionPromptDock } = await import('../../ExtensionPromptDock');
+const { ExtensionSurfaceOverlays } = await import('./ExtensionOverlays');
+const { ExtensionSurfaceComposer } = await import('./ExtensionSurfaces');
 const { paletteStyle, textPaletteStyle } = await import('./extensionPalette');
 const { titleTabSpot } = await import('./overlayStacks');
 const { claimSurfaceSize, reportSurfaceViewport, resetSurfaceViewport } = await import('./surfaceTransport');
@@ -33,6 +35,7 @@ beforeEach(async () => {
   await getPiSessionStore().start({ directory: '/repo', sessionId: 's1' });
   page = await mount(
     <div data-composer-bound>
+      <ExtensionPromptDock sessionId="s1" />
       <ExtensionSurfaceComposer sessionId="s1"><textarea placeholder="Draft" /></ExtensionSurfaceComposer>
       <ExtensionSurfaceOverlays sessionId="s1" />
     </div>,
@@ -140,6 +143,17 @@ describe('an inline surface', () => {
       await closes(surfaceId, reason);
     }
     expect(toasts).toEqual(['/other was closed on another device.']);
+  });
+
+  test.each(['inline', 'overlay'])('%s gets the keys back once a question of its own is answered', async (mode) => {
+    await (mode === 'inline' ? show('a') : overlay('a'));
+    await settle(20);
+    expect(document.activeElement === screen() as unknown).toBe(true);
+    await settle(() => pi.emit('extension.dialog', 's1', { requestId: 'r1', method: 'input', title: 'Sure?' }));
+    expect(document.activeElement?.getAttribute('aria-label')).toBe('Sure?');
+    await page.press('Sure?', 'Escape');
+    await until(() => document.activeElement === screen() as unknown);
+    expect(document.activeElement === screen() as unknown).toBe(true);
   });
 
   test('asks once for a whole frame after it missed one', async () => {

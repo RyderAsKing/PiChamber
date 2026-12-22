@@ -116,6 +116,30 @@ describe('answering an extension', () => {
     expect(highlighted()).toEqual(['Red']);
   });
 
+  test('a second line of text starts empty, with the keys already on it', async () => {
+    await ask({ method: 'input', title: 'Branch?' });
+    await ask({ requestId: 'r2', method: 'input', title: 'Tag?' });
+    await page.type('Branch?', 'main');
+    await page.click('Submit');
+    await settle(20);
+    expect(page.find('Tag?').value).toBe('');
+    expect(document.activeElement?.getAttribute('aria-label')).toBe('Tag?');
+  });
+
+  test('a request does not take the keys from someone who is writing, nor shortcuts of the browser', async () => {
+    const draft = document.body.appendChild(document.createElement('textarea'));
+    draft.value = 'half a thought';
+    draft.focus();
+    await ask({ method: 'input', title: 'Branch?' });
+    expect(document.activeElement === draft).toBe(true);
+    draft.remove();
+    await ask({ requestId: 'r2', options: ['Fast'] });
+    await page.press('Branch?', 'Escape');
+    await settle();
+    await page.press(dialog()!, '1', { ctrlKey: true });
+    expect(answers()).toEqual([{ r1: { cancelled: true } }]);
+  });
+
   test('a request with a time limit counts down', async () => {
     await ask({ options: ['Fast'], timeoutMs: 5_000 });
     expect(page.text()).toContain('5s');
