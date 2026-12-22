@@ -519,7 +519,7 @@ const runReprobeActiveConnection = async (): Promise<ReprobeOutcome> => {
   const saved = await readSavedToken(active);
   // Secure read resolved after a disconnect/switch: never use the old
   // credential and never commit — the selection is gone.
-  if (isStale()) return 'no-connection';
+  if (isStale()) return 'superseded';
   // Read failure/timeout is temporary: let the recovery controller retry. An
   // authoritatively absent token on a row that saved one can never recover by
   // retrying — enter the re-pair flow.
@@ -539,7 +539,7 @@ const runReprobeActiveConnection = async (): Promise<ReprobeOutcome> => {
     });
     if (isStale()) {
       closeProbeResultTunnel(result);
-      return 'no-connection';
+      return 'superseded';
     }
     if (result.status !== 'ok') return result.status;
     adoptTransport(active, result.transport, token);
@@ -550,7 +550,7 @@ const runReprobeActiveConnection = async (): Promise<ReprobeOutcome> => {
   if (currentIndex < 0) return moveToFirstOf(active.candidates);
 
   const better = await moveToFirstOf(active.candidates.slice(0, currentIndex));
-  if (better === 'switched' || better === 'no-connection') return better;
+  if (better === 'switched' || better === 'superseded') return better;
 
   // A preferred address that wants a login doesn't mean the current one does:
   // a password login's session cookie belongs to the address it was made on.
@@ -560,7 +560,7 @@ const runReprobeActiveConnection = async (): Promise<ReprobeOutcome> => {
   // the current URL: after a host switch the current URL is a different host
   // and the old credential must not be sent there.
   const check = await checkActiveRuntimeSession(apiBaseUrl, token);
-  if (isStale()) return 'no-connection';
+  if (isStale()) return 'superseded';
   if (check === 'valid') {
     // A cold launch restores the persisted endpoint but not the bearer,
     // which lives only in memory. `restoreColdLaunchCredential` normally

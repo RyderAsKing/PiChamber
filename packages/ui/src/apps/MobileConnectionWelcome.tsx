@@ -19,11 +19,10 @@ export type MobileConnectionNotice = {
 };
 
 export const MobileConnectionWelcome: React.FC<{
-  onConnected: () => void;
-  /** Why the user landed here (failed cold-launch auto-connect) — shown as a banner. */
+  /** Why this shows instead of the server that was open. */
   notice?: MobileConnectionNotice | null;
-}> = ({ onConnected, notice = null }) => {
-  const { conn, items, connectingId, connectServer } = useMobileServers({ onConnected });
+}> = ({ notice = null }) => {
+  const { conn, items, connectingId, connectServer } = useMobileServers();
   const { isBusy, error, pendingConnection } = conn;
   const [serverUrl, setServerUrl] = React.useState('');
   const [connectionName, setConnectionName] = React.useState('');

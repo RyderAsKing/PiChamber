@@ -9,7 +9,7 @@ import { isActiveRuntimeConnection } from './mobileConnectionTransport';
 import { useMobileConnectionUncertain } from './mobileRecoveryStatus';
 
 type UseMobileServersOptions = {
-  onConnected: () => void;
+  onConnected?: () => void;
   /** The server in use, or the last one, was removed: back to the connect screen. */
   onActiveConnectionDeleted?: () => void;
 };
@@ -18,7 +18,7 @@ type UseMobileServersOptions = {
  * The phone's saved servers as list rows, and the connection behind them. Phones
  * never ask a server how it is until it is tapped, so the others are `unknown`.
  */
-export function useMobileServers({ onConnected, onActiveConnectionDeleted }: UseMobileServersOptions) {
+export function useMobileServers({ onConnected, onActiveConnectionDeleted }: UseMobileServersOptions = {}) {
   const conn = useMobileConnection(onConnected);
   const { connections, connect, removeConnection, pendingConnection } = conn;
   const uncertain = useMobileConnectionUncertain();

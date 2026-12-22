@@ -388,7 +388,7 @@ test('the screen names each server and how it is reached, never the relay\'s own
   const plugins = { getPlatform: () => 'ios', isNativePlatform: () => true, Plugins: { BarcodeScanner: { scan: async () => undefined } } };
   native = true;
   setGlobal('Capacitor', plugins);
-  const welcome = await mount(<MobileConnectionWelcome onConnected={() => {}} />);
+  const welcome = await mount(<MobileConnectionWelcome />);
   setGlobal('Capacitor', undefined);
   native = false;
   expect([welcome.has('Connect to Studio'), welcome.has('Scan QR code'), welcome.lines().includes('Saved servers')]).toEqual([true, true, true]);
@@ -409,7 +409,7 @@ test('both screens scan a code, take a pasted link, and ask for a password in pl
       leave();
       store();
       const page = await mount(screen === 'welcome'
-        ? <MobileConnectionWelcome onConnected={() => {}} />
+        ? <MobileConnectionWelcome />
         : <MobileServersManager onConnect={() => {}} onActiveConnectionDeleted={() => {}} />);
       const scan = async (code?: string) => {
         seen = code;
@@ -547,7 +547,7 @@ test('a check left behind by a switch ends, so the next one can run', async () =
   openOn(attic, elsewhere);
   const after = reprobeActiveConnection();
   gate.resolve();
-  expect([await before, await after]).toEqual(['no-connection', 'unchanged']);
+  expect([await before, await after]).toEqual(['superseded', 'unchanged']);
 });
 
 test.each<[string, () => void]>([
@@ -568,7 +568,7 @@ test.each<[string, () => void]>([
     move();
     const [place, rows] = [on(), stored()];
     gate.resolve();
-    expect(await check).toBe('no-connection');
+    expect(await check).toBe('superseded');
     expect([on(), stored()]).toEqual([place, rows]);
     expect(sent.filter(({ to, token }) => token && !to.startsWith(url))).toEqual([]);
     expect(tunnels.closed).toBe(path === 'relay' ? 1 : 0);
@@ -585,7 +585,7 @@ test('checks at the same time share one; a changed address list gets its own', a
   store({ ...saved, candidates: [direct(home), direct('https://new.example')] });
   checks.push(reprobeActiveConnection());
   gate.resolve();
-  expect(await Promise.all(checks)).toEqual(['no-connection', 'no-connection', 'switched']);
+  expect(await Promise.all(checks)).toEqual(['superseded', 'superseded', 'switched']);
   expect(sent.filter(({ to }) => to === `${home}/health`)).toHaveLength(2);
 });
 

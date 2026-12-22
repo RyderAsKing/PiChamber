@@ -139,7 +139,10 @@ export type ReprobeOutcome =
   | 'unchanged'
   | 'unreachable'
   | 'needs-login'
-  | 'no-connection';
+  /** No saved server belongs to the open one. */
+  | 'no-connection'
+  /** The open server or its saved addresses changed before the answer came, so it says nothing. */
+  | 'superseded';
 
 export type CandidateRefreshResult = 'updated' | 'unchanged' | 'skipped';
 
