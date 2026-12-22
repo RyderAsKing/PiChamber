@@ -43,7 +43,9 @@ import { useSelectionStore } from '@/sync/selection-store';
 import { clearAllRevertNavigations, clearRevertNavigation, getRevertNavigation, setRevertNavigation } from '@/sync/revert-navigation-store';
 import {
   applyArchiveChange,
-  applyDirectoryListWithReconciliation,
+  applyDirectoryListToCatalog,
+  applyDetailMessageCount,
+  recordFromSession,
   applyHydratedChange,
   applyLifecycleChange,
   applyPendingInputListToCatalog,
@@ -54,7 +56,6 @@ import {
   liveSessionRecordToUiSession,
   markDirectoryFailed,
   markDirectoryLoading,
-  DIRECTORY_REFRESH_CONCURRENCY,
   pendingInputEqual,
   removeRecord,
   resetCatalogPendingInput,
@@ -77,7 +78,7 @@ import {
   type PiSyncReadiness,
   type Listener,
   PI_TRANSCRIPT_EVICTION_SOFT_CAP,
-  PI_SYNC_RECOVERY_CONCURRENCY,
+  BACKGROUND_REQUEST_CONCURRENCY,
   PI_SYNC_RECOVERY_MAX_ATTEMPTS,
   RECOVERABLE_CONNECTION_CODES,
 } from '@/sync/pi-session-store-types';
@@ -91,8 +92,6 @@ import {
   isSessionScopedRefusal,
   delayBeforeRetry,
   initialSessionStoreState,
-  applyDetailMessageCount,
-  createRecordFromPiSession,
   mergeHydratedSession,
 } from '@/sync/pi-session-store-helpers';
 
@@ -770,12 +769,14 @@ export class PiSessionStore {
     options: { patch?: Partial<PiSessionStoreState>; topics?: readonly string[]; streamAttaching?: boolean } = {},
   ): void {
     const gates = this.createDirectoryListGates(response, options.streamAttaching === true);
-    const catalog = applyDirectoryListWithReconciliation(baseline, this.state.catalog, directory, sessions, Date.now(), this.deletedSessionIds, gates.options);
+    const catalog = applyDirectoryListToCatalog(this.state.catalog, directory, sessions, Date.now(), {
+      ...gates.options, baseline, tombstones: this.deletedSessionIds,
+    });
     const catalogChanged = catalog !== this.state.catalog;
     this.state = { ...this.state, ...options.patch, catalog };
     gates.commit(sessions);
     this.emit([...(options.topics ?? []), ...(catalogChanged ? [TOPIC_CATALOG] : [])]);
-    if (catalogChanged) this.raiseOrderingBaselinesForDirectory(directory);
+    this.raiseOrderingBaselinesForDirectory(directory);
   }
   /**
    * Adopt a health-verified stream epoch. On a change from an established
@@ -1008,7 +1009,7 @@ export class PiSessionStore {
   private async recoverResidents(passIsCurrent: () => boolean): Promise<void> {
     const selected = this.state.selectedSessionId;
     const ordered = [...this.recoveryResidents].sort((a, b) => Number(b === selected) - Number(a === selected));
-    await mapWithConcurrency(ordered, PI_SYNC_RECOVERY_CONCURRENCY, async (sessionId) => {
+    await mapWithConcurrency(ordered, BACKGROUND_REQUEST_CONCURRENCY, async (sessionId) => {
       if (!passIsCurrent() || !this.recoveryResidents.has(sessionId)) return;
       const directory = this.resolveSessionDirectory(sessionId) ?? this.state.directory ?? undefined;
       if (directory && !this.isDeleted(sessionId)) {
@@ -1039,7 +1040,7 @@ export class PiSessionStore {
   private async recoverDirectories(passIsCurrent: () => boolean): Promise<void> {
     const focused = normalizePath(this.state.directory);
     const ordered = [...this.recoveryDirectories].sort((a, b) => Number(b === focused) - Number(a === focused));
-    await mapWithConcurrency(ordered, PI_SYNC_RECOVERY_CONCURRENCY, async (directory) => {
+    await mapWithConcurrency(ordered, BACKGROUND_REQUEST_CONCURRENCY, async (directory) => {
       if (!passIsCurrent() || !this.recoveryDirectories.has(directory)) return;
       const result = await this.refreshDirectoryCatalog(directory);
       if (result.ok && passIsCurrent()) this.recoveryDirectories.delete(directory);
@@ -1693,7 +1694,7 @@ export class PiSessionStore {
       passes.push(promise);
     }
     try {
-      await mapWithConcurrency(owned, DIRECTORY_REFRESH_CONCURRENCY, async ({ directory, finish }) => {
+      await mapWithConcurrency(owned, BACKGROUND_REQUEST_CONCURRENCY, async ({ directory, finish }) => {
         await this.refreshDirectoryCatalog(directory).finally(finish);
       });
       await Promise.all(passes);
@@ -2286,7 +2287,7 @@ export class PiSessionStore {
     this.commit({
       sessions: [{ session, updatedAt: session.updatedAt }, ...this.state.sessions.filter((item) => item.session.id !== session.id)],
       selectedSessionId: select ? session.id : this.state.selectedSessionId,
-      catalog: upsertRecord(this.state.catalog, createRecordFromPiSession(session, this.state.catalog)),
+      catalog: upsertRecord(this.state.catalog, recordFromSession(session, this.state.catalog.byId.get(session.id))),
     });
     await this.hydrate(session.id, this.runtimeGeneration, { known: detail });
   }
@@ -2902,7 +2903,7 @@ export class PiSessionStore {
     let { catalog } = this.state;
     // Absent `inputState` means unknown (older server): keep the current value.
     if (detail.inputState && this.acceptPendingInputSequence(sessionId, detail.lastSequence)) {
-      catalog = applyPendingInputObservation(catalog, sessionId, session.directory, detail.inputState.pending, detail.lastSequence);
+      catalog = applyPendingInputObservation(catalog, sessionId, session.directory, detail.inputState.pending);
     }
     if (!catalog.byId.has(sessionId)) catalog = upsertStubRecord(catalog, sessionId, session.directory, lifecycle);
     catalog = applyHydratedChange(catalog, sessionId, true);
@@ -3787,7 +3788,7 @@ export class PiSessionStore {
         ? event.payload
         : event.name === 'session.snapshot' ? event.payload.snapshot.inputState : undefined;
       if (inputState && this.acceptPendingInputSequence(sessionId, event.sequence)) {
-        catalog = applyPendingInputObservation(catalog, sessionId, directory, inputState.pending, event.sequence);
+        catalog = applyPendingInputObservation(catalog, sessionId, directory, inputState.pending);
       }
       const existing = catalog.byId.get(sessionId);
       if (event.name === 'session.snapshot') {

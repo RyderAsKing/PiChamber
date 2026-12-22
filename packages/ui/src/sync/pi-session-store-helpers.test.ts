@@ -3,12 +3,9 @@ import { describe, expect, test } from 'bun:test';
 import { PiRequestError } from '@/lib/pi/client';
 import { hydrateSessionFromDetail } from '@/lib/pi/event-reducer';
 
-import { initialCatalog, upsertRecord, upsertStubRecord } from './pi-session-catalog';
 import {
-  applyDetailMessageCount,
   asError,
   catalogLifecycleFromReducer,
-  createRecordFromPiSession,
   lifecycleFromEvent,
   mergeHydratedSession,
 } from './pi-session-store-helpers';
@@ -36,22 +33,6 @@ test('an error keeps the code it came with', () => {
   // A platform error's own code means nothing here.
   expect(asError(Object.assign(new Error('refused'), { code: 'ECONNREFUSED' }))).toMatchObject({ code: 'DAEMON_REQUEST_FAILED', message: 'refused' });
   expect(asError(undefined).code).toBe('DAEMON_REQUEST_FAILED');
-});
-
-test('a missing or unusable message count is unknown and never clears a known one', () => {
-  const row = (messageCount?: number) => createRecordFromPiSession(
-    { id: 's1', directory: '/repo', createdAt: 1, updatedAt: 1, ...(messageCount === undefined ? {} : { messageCount }) },
-    catalog,
-  );
-  let catalog = upsertStubRecord(initialCatalog(), 's1', '/repo', 'idle');
-  const count = (value: unknown) => applyDetailMessageCount(catalog, 's1', '/repo', value);
-  for (const unusable of [undefined, 'zero', -1]) expect(count(unusable)).toBe(catalog);
-  catalog = count(0);
-  expect(catalog.byId.get('s1')?.messageCount).toBe(0);
-  for (const same of [undefined, 0]) expect(count(same)).toBe(catalog);
-  catalog = upsertRecord(catalog, row());
-  expect(catalog.byId.get('s1')?.messageCount).toBe(0);
-  expect(row(2).messageCount).toBe(2);
 });
 
 describe('a session read from the server while it is already here', () => {

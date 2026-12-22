@@ -5,13 +5,10 @@ import {
   type PiReducerSessionState,
 } from '@/lib/pi/event-reducer';
 import { PiRequestError } from '@/lib/pi/client';
-import type { PiSession, PiSessionId, PiSessionLifecycleState } from '@/lib/pi/types';
-import { normalizePath } from '@/lib/pathNormalization';
+import type { PiSessionLifecycleState } from '@/lib/pi/types';
 import {
   initialCatalog,
-  upsertStubRecord,
   type LiveSessionLifecycle,
-  type LiveSessionRecord,
   type PiSessionCatalogState,
 } from '@/sync/pi-session-catalog';
 import {
@@ -123,80 +120,6 @@ export const initialSessionStoreState = (
   syncReadiness: 'ready',
   syncRecovery: { directories: [], residents: [] },
 });
-
-/**
- * Build a `LiveSessionRecord` from a server-confirmed `PiSession` for
- * catalog seeding. Preserves an existing row's `lifecycle` and
- * `hydrated` flag so the event-driven mirrors win over the listing's
- * snapshot of the moment. An omitted `messageCount` is unknown and
- * preserves the existing count instead of clearing it.
- */
-export const createRecordFromPiSession = (
-  session: PiSession,
-  catalog: PiSessionCatalogState,
-  options?: { now?: number }
-): LiveSessionRecord => {
-  const now = options?.now ?? Date.now();
-  const existing = catalog.byId.get(session.id);
-  const directory = normalizePath(session.directory) ?? session.directory;
-  const isArchived =
-    typeof session.timeArchived === 'number'
-      ? session.timeArchived > 0
-      : Boolean(session.archived);
-  return {
-    id: session.id,
-    directory,
-    parentId: session.parentId ?? null,
-    title: session.title ?? '',
-    archived: isArchived,
-    createdAt: session.createdAt,
-    updatedAt:
-      typeof session.updatedAt === 'number' && Number.isFinite(session.updatedAt)
-        ? session.updatedAt
-        : now,
-    ...(typeof session.messageCount === 'number'
-      ? { messageCount: session.messageCount }
-      : existing?.messageCount !== undefined ? { messageCount: existing.messageCount } : {}),
-    lifecycle: existing?.lifecycle ?? 'idle',
-    hydrated: existing?.hydrated ?? false,
-    // Pending input is event-driven like lifecycle: a locally observed
-    // summary newer than this seed wins over unknown.
-    ...(existing?.pendingInput !== undefined ? { pendingInput: existing.pendingInput } : {}),
-  };
-};
-
-/**
- * Adopt a session detail's authoritative `messageCount` into the catalog.
- * The daemon always reports the total transcript length on details, so
- * hydration is the backfill path for rows first learned from
- * pending-input stubs or lighter listings that omit the count. An absent
- * or non-numeric value is unknown: it keeps the current value, never
- * infers emptiness and never clears a known count. Reference-stable when
- * nothing changes.
- */
-export const applyDetailMessageCount = (
-  state: PiSessionCatalogState,
-  sessionId: PiSessionId,
-  directory: string,
-  messageCount: unknown,
-): PiSessionCatalogState => {
-  if (typeof messageCount !== 'number' || !Number.isSafeInteger(messageCount) || messageCount < 0) {
-    return state;
-  }
-  const existing = state.byId.get(sessionId);
-  if (existing) {
-    if (existing.messageCount === messageCount) return state;
-    const nextById = new Map(state.byId);
-    nextById.set(sessionId, { ...existing, messageCount });
-    return { ...state, byId: nextById };
-  }
-  const stubbed = upsertStubRecord(state, sessionId, directory, 'idle');
-  const stub = stubbed.byId.get(sessionId);
-  if (!stub || stub.messageCount === messageCount) return stubbed;
-  const nextById = new Map(stubbed.byId);
-  nextById.set(sessionId, { ...stub, messageCount });
-  return { ...stubbed, byId: nextById };
-};
 
 export const mergeHydratedSession = (
   fetched: PiReducerSessionState,

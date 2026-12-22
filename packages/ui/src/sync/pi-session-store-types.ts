@@ -85,9 +85,8 @@ export type Listener = () => void;
  *  reconnect/rehydrate resumes without rewinding past accepted events. */
 export const PI_TRANSCRIPT_EVICTION_SOFT_CAP = 16;
 
-/** Bounded concurrency for reconnect-recovery residents (matches the
- *  catalog refresh scheduler). */
-export const PI_SYNC_RECOVERY_CONCURRENCY = 2;
+/** How many folders are listed, or open sessions reread, at the same time. */
+export const BACKGROUND_REQUEST_CONCURRENCY = 2;
 
 /** Bounded automatic retry passes per recovery cycle. A scope that keeps
  *  failing stays recorded as an obligation and is retried on the next

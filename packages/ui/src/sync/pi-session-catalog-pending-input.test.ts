@@ -167,7 +167,7 @@ describe('the global list', () => {
     expect(pendingOf(store, 'open')).toEqual(asks(60));
   });
 
-  const listed = applyPendingInputObservation(initialCatalog(), 's1', '/repo', asks(50), 5);
+  const listed = applyPendingInputObservation(initialCatalog(), 's1', '/repo', asks(50));
   for (const [situation, response] of [
     ['incomplete, because one daemon did not answer', { sessions: [], sequence: 10, streamEpoch: 'epoch-1', incomplete: true }],
     ['from another epoch', { sessions: [], sequence: 10, streamEpoch: 'epoch-2' }],
@@ -191,15 +191,15 @@ describe('the global list', () => {
 
 test('sessions needing input come oldest question first, and compare by value', () => {
   let state = initialCatalog();
-  for (const since of [60, 50]) state = applyPendingInputObservation(state, `s${since}`, '/repo', asks(since), 1);
-  state = applyPendingInputObservation(state, 's60', '/repo', asks(60), 2);
+  for (const since of [60, 50]) state = applyPendingInputObservation(state, `s${since}`, '/repo', asks(since));
+  state = applyPendingInputObservation(state, 's60', '/repo', asks(60));
   const selected = selectSessionsNeedingInput(state);
   expect(selected).toEqual([
     { sessionId: 's50', directory: '/repo', pending: asks(50) },
     { sessionId: 's60', directory: '/repo', pending: asks(60) },
   ]);
   // Repeating what a row already says keeps it, so nothing renders again.
-  expect(applyPendingInputObservation(state, 's50', '/repo', asks(50), 3)).toBe(state);
+  expect(applyPendingInputObservation(state, 's50', '/repo', asks(50))).toBe(state);
   expect(sessionsNeedingInputEqual(selected, structuredClone(selected))).toBe(true);
   expect(sessionsNeedingInputEqual(selected, [selected[0], { ...selected[1], pending: asks(61) }])).toBe(false);
   expect(sessionsNeedingInputEqual(selected, [selected[0]])).toBe(false);
