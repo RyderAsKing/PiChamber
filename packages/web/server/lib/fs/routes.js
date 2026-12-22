@@ -1,8 +1,9 @@
+import { spawn as nodeSpawn } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import nodeFsPromises from 'node:fs/promises';
+import os from 'node:os';
 import path from 'node:path';
 import { isPathInside } from '../path-inside.js';
-import { createRealpathCache } from '../path-realpath-cache.js';
 import { resolvePiChamberDataDir as defaultPiChamberDataDir } from '../pichamber-data-dir.js';
 import { createFsSearchRuntime } from './search.js';
 import { pickHostDirectory } from './pick-directory.js';
@@ -154,9 +155,8 @@ const deriveCloneDirectoryName = (remote) => {
 };
 
 export const registerFsRoutes = (app, {
-  os,
-  fsPromises,
-  spawn,
+  fsPromises = nodeFsPromises,
+  spawn = nodeSpawn,
   platform = process.platform,
   normalizeDirectoryPath,
   resolveProjectDirectory,
@@ -166,8 +166,7 @@ export const registerFsRoutes = (app, {
   pickDirectory = pickHostDirectory,
   resolvePiChamberDataDir = defaultPiChamberDataDir,
 }) => {
-  const projectIcons = createProjectIconResolver({ fsPromises, path });
-  const realpathCache = createRealpathCache({ realpath: fsPromises.realpath.bind(fsPromises) });
+  const projectIcons = createProjectIconResolver();
   const search = createFsSearchRuntime({
     fsPromises,
     path,
@@ -586,7 +585,7 @@ export const registerFsRoutes = (app, {
     // UI rejects expanded paths that fall outside the workspace root.
     const rawPath = typeof req.query.path === 'string' ? req.query.path.trim() : '';
     const requestedPath = path.resolve(normalizeDirectoryPath(rawPath || os.homedir()));
-    const realPath = await realpathCache.resolve(requestedPath);
+    const realPath = await fsPromises.realpath(requestedPath);
     await requireDirectory(realPath);
     const dirents = await fsPromises.readdir(realPath, { withFileTypes: true });
     // A failed Git check shows every file here; search fails instead.
@@ -610,8 +609,8 @@ export const registerFsRoutes = (app, {
     const { directory, path: fallback, query, type, includeHidden, respectGitignore } = req.query;
     const requested = requirePath(typeof directory === 'string' ? directory : fallback, 'Directory path is required');
     const { base, resolved } = await resolveInWorkspace(req, requested);
-    const realPath = await realpathCache.resolve(resolved);
-    const realBase = await realpathCache.resolve(base).catch(() => base);
+    const realPath = await fsPromises.realpath(resolved);
+    const realBase = await fsPromises.realpath(base).catch(() => base);
     if (!isPathInside(realBase, realPath)) throw refusal(403, 'Access to directory denied');
     await requireDirectory(realPath);
 

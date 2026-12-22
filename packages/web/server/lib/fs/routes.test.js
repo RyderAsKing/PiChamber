@@ -1,4 +1,4 @@
-import { execFileSync, spawn as realSpawn } from 'node:child_process';
+import { execFileSync } from 'node:child_process';
 import { EventEmitter } from 'node:events';
 import fsPromises from 'node:fs/promises';
 import os from 'node:os';
@@ -18,6 +18,7 @@ beforeEach(async () => {
   const temp = await fsPromises.realpath(await fsPromises.mkdtemp(path.join(os.tmpdir(), 'fs-routes-')));
   [root, outside] = [path.join(temp, 'project'), path.join(temp, 'outside')];
   for (const dir of [root, outside]) await fsPromises.mkdir(dir);
+  vi.spyOn(os, 'homedir').mockReturnValue(outside);
   // Refusals and failures are logged; keep them out of the test output.
   for (const level of ['warn', 'error']) vi.spyOn(console, level).mockImplementation(() => {});
   afterTest(() => fsPromises.rm(temp, { recursive: true, force: true }));
@@ -52,11 +53,6 @@ const start = async (overrides = {}) => {
   const app = express();
   app.use(express.json());
   registerFsRoutes(app, {
-    os: { homedir: () => outside },
-    path,
-    fsPromises,
-    spawn: realSpawn,
-    crypto: globalThis.crypto,
     normalizeDirectoryPath: (value) => value,
     resolveProjectDirectory: async () => ({ directory: root }),
     buildAugmentedPath: (value) => value,
@@ -300,7 +296,21 @@ describe('listing and finding files', () => {
     expect((await api.get('list', { path: root })).body.entries).toContainEqual({ name: 'link', path: at('link'), isDirectory: true, isFile: false, isSymbolicLink: true });
     expect((await api.get('find', { directory: at('link'), query: 'app', type: 'file' })).body.files).toEqual([{ name: 'app.ts', path: at('link/src/app.ts'), relativePath: 'src/app.ts', extension: 'ts' }]);
     expect((await api.get('find', { directory: at('link'), query: 'src', type: 'directory' })).body.files).toEqual([{ name: 'src', path: at('link/src'), relativePath: 'src' }]);
-    expect((await api.get('list', { path: at('gone') })).status).toBe(404);
+  });
+
+  it('sees a folder made after it was missing, and a link that was moved', async () => {
+    await write({ 'a/one': '', 'b/two': '' });
+    const api = await start();
+    const names = async (name) => (await api.get('list', { path: at(name) })).body.entries?.map((entry) => entry.name);
+    expect(await names('late')).toBeUndefined();
+    await write({ 'late/file': '' });
+    expect(await names('late')).toEqual(['file']);
+    if (process.platform === 'win32') return;
+    await fsPromises.symlink(at('a'), at('link'));
+    expect(await names('link')).toEqual(['one']);
+    await fsPromises.rm(at('link'));
+    await fsPromises.symlink(at('b'), at('link'));
+    expect(await names('link')).toEqual(['two']);
   });
 
   it.each(['EACCES', 'EPERM'])('says when the system refuses (%s)', async (code) => {

@@ -1,5 +1,3 @@
-import crypto from 'node:crypto';
-import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -43,11 +41,6 @@ export const registerWorkspaceIntegrations = ({
   registerGitRoutes(app);
   registerGitHubRoutes(app);
   registerFsRoutes(app, {
-    os,
-    path,
-    fsPromises: fs.promises,
-    spawn,
-    crypto,
     normalizeDirectoryPath,
     resolveProjectDirectory,
     buildAugmentedPath,

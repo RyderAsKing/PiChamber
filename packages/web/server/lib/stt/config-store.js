@@ -1,4 +1,4 @@
-import { chmod, mkdir, readFile, readlink, realpath, rename, rm, writeFile } from 'node:fs/promises';
+import { readFile } from 'node:fs/promises';
 
 import { writeFileAtomic } from '../fs/atomic-write.js';
 import { withCrossProcessLock } from '../server/cross-process-lock.js';
@@ -44,29 +44,24 @@ const publicConfig = (config) => ({
   providers: config.providers.map(({ apiKey, ...provider }) => ({ ...provider, apiKeyConfigured: Boolean(apiKey) })),
 });
 
-export function createSttConfigStore({ file, fs = { chmod, mkdir, readFile, readlink, realpath, rename, rm, writeFile } }) {
-  let mutation = Promise.resolve();
+export function createSttConfigStore({ file }) {
   const read = async () => {
-    try { return normalizeConfig(JSON.parse(await fs.readFile(file, 'utf8'))); }
+    try { return normalizeConfig(JSON.parse(await readFile(file, 'utf8'))); }
     catch (error) { if (error?.code === 'ENOENT') return { ...DEFAULT_CONFIG, providers: [] }; throw new Error('STT configuration is invalid'); }
   };
-  const write = async (changes) => {
-    const operation = mutation.then(() => withCrossProcessLock(`${file}.lock`, async () => {
-      const current = await read();
-      let providers = current.providers;
-      if (changes?.remoteProvider) {
-        const id = cleanString(changes.remoteProvider.id, 64);
-        const previous = providers.find((entry) => entry.id === id);
-        const updated = normalizeProvider(changes.remoteProvider, previous);
-        providers = [...providers.filter((entry) => entry.id !== id), updated].slice(-8);
-      }
-      if (typeof changes?.deleteProviderId === 'string') providers = providers.filter((entry) => entry.id !== changes.deleteProviderId);
-      const next = normalizeConfig({ ...current, ...changes, providers });
-      await writeFileAtomic(file, `${JSON.stringify(next, null, 2)}\n`, { fs });
-      return next;
-    }));
-    mutation = operation.catch(() => {});
-    return operation;
-  };
+  const write = (changes) => withCrossProcessLock(`${file}.lock`, async () => {
+    const current = await read();
+    let providers = current.providers;
+    if (changes?.remoteProvider) {
+      const id = cleanString(changes.remoteProvider.id, 64);
+      const previous = providers.find((entry) => entry.id === id);
+      const updated = normalizeProvider(changes.remoteProvider, previous);
+      providers = [...providers.filter((entry) => entry.id !== id), updated].slice(-8);
+    }
+    if (typeof changes?.deleteProviderId === 'string') providers = providers.filter((entry) => entry.id !== changes.deleteProviderId);
+    const next = normalizeConfig({ ...current, ...changes, providers });
+    await writeFileAtomic(file, `${JSON.stringify(next, null, 2)}\n`);
+    return next;
+  });
   return { read, write, readPublic: async () => publicConfig(await read()), publicConfig };
 }
