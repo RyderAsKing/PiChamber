@@ -1,113 +1,60 @@
 import React from 'react';
 
 import { Button } from '@/components/ui/button';
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from '@/components/ui/dialog';
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
+import type { FileDocument, FileState } from './fileDocument';
+import { getDisplayPath } from './filesViewModel';
 
-export type FileSaveConflictDetails = {
-  path: string;
-  displayPath: string;
-  exists: boolean;
-  currentRevision: string | null;
-  currentContent: string | null;
-  dirtyContent: string;
-};
+const MAX_SHOWN = 4000;
 
-type FileSaveConflictDialogProps = {
-  open: boolean;
-  conflict: FileSaveConflictDetails | null;
-  isResolving: boolean;
-  showCompare: boolean;
-  onToggleCompare: () => void;
-  onReload: () => void;
-  onOverwrite: () => void;
-  onClose: () => void;
-};
-
-const truncatePreview = (value: string, maxChars = 4000): string => (
-  value.length > maxChars ? `${value.slice(0, maxChars)}\n\n… truncated …` : value
+const Version: React.FC<{ title: string; text: string }> = ({ title, text }) => (
+  <div>
+    <div className="typography-meta text-muted-foreground">{title}</div>
+    <pre className="mt-1 max-h-28 overflow-auto rounded-md bg-[var(--surface-subtle)] p-2 text-xs whitespace-pre-wrap break-words">
+      {text.length > MAX_SHOWN ? `${text.slice(0, MAX_SHOWN)}\n\n… truncated …` : text}
+    </pre>
+  </div>
 );
 
 /**
- * Explicit reload / overwrite / compare workflow for file-save revision
- * conflicts. Dirty text is never cleared by this dialog; Reload discards it
- * only on explicit user action, Overwrite forces the preserved dirty text,
- * and Compare previews both versions before choosing.
+ * The file changed on disk under the user's edits: keep one version or the
+ * other, or look at both first. Closing it decides nothing and keeps the edits.
  */
-export const FileSaveConflictDialog: React.FC<FileSaveConflictDialogProps> = ({
-  open,
-  conflict,
-  isResolving,
-  showCompare,
-  onToggleCompare,
-  onReload,
-  onOverwrite,
-  onClose,
-}) => {
+export const FileSaveConflictDialog: React.FC<{ document: FileDocument; file: FileState }> = ({ document, file }) => {
+  const [comparing, setComparing] = React.useState(false);
+  const { conflict, saving } = file;
   if (!conflict) return null;
-  const deleted = !conflict.exists;
+  const { deleted, onDisk } = conflict;
+  const name = getDisplayPath(document.root, document.path);
+
   return (
-    <Dialog open={open} onOpenChange={(nextOpen) => { if (!nextOpen) onClose(); }}>
+    <Dialog open onOpenChange={(open) => { if (!open) document.closeConflict(); }}>
       <DialogContent showCloseButton={false} className="max-w-lg">
         <DialogHeader>
           <DialogTitle>{deleted ? 'File deleted on disk' : 'File changed on disk'}</DialogTitle>
           <DialogDescription>
             {deleted
-              ? `“${conflict.displayPath}” was deleted since you opened it. Your edits are preserved. Reload to discard them, or overwrite to recreate the file.`
-              : `“${conflict.displayPath}” changed since you opened it. Your edits are preserved. Reload to discard them and load the current version, or overwrite to keep your edits.`}
+              ? `“${name}” was deleted since you opened it. Your edits are preserved. Discard them, or overwrite to recreate the file.`
+              : `“${name}” changed since you opened it. Your edits are preserved. Reload to discard them and load the current version, or overwrite to keep your edits.`}
           </DialogDescription>
         </DialogHeader>
-        {showCompare && !deleted ? (
+        {comparing && onDisk !== null ? (
           <div className="grid max-h-64 grid-cols-1 gap-2 overflow-auto py-2">
-            <div>
-              <div className="typography-meta text-muted-foreground">Current version on disk</div>
-              <pre className="mt-1 max-h-28 overflow-auto rounded-md bg-[var(--surface-subtle)] p-2 text-xs whitespace-pre-wrap break-words">
-                {truncatePreview(conflict.currentContent ?? '')}
-              </pre>
-            </div>
-            <div>
-              <div className="typography-meta text-muted-foreground">Your edits</div>
-              <pre className="mt-1 max-h-28 overflow-auto rounded-md bg-[var(--surface-subtle)] p-2 text-xs whitespace-pre-wrap break-words">
-                {truncatePreview(conflict.dirtyContent)}
-              </pre>
-            </div>
+            <Version title="Current version on disk" text={onDisk} />
+            <Version title="Your edits" text={file.draft} />
           </div>
         ) : null}
         <DialogFooter className="flex flex-wrap gap-2">
-          {!deleted ? (
-            <Button
-              variant="outline"
-              onClick={onToggleCompare}
-              disabled={isResolving}
-              aria-label={showCompare ? 'Hide version comparison' : 'Compare versions'}
-              title={showCompare ? 'Hide version comparison' : 'Compare versions'}
-            >
-              {showCompare ? 'Hide compare' : 'Compare'}
+          {!deleted && onDisk !== null ? (
+            <Button variant="outline" onClick={() => setComparing(!comparing)} disabled={saving}>
+              {comparing ? 'Hide compare' : 'Compare'}
             </Button>
           ) : null}
-          <Button
-            variant="outline"
-            onClick={onReload}
-            disabled={isResolving}
-            aria-label={deleted ? 'Discard edits and close' : 'Reload current version'}
-            title={deleted ? 'Discard edits and close' : 'Reload current version'}
-          >
+          <Button variant="outline" onClick={() => void document.discard()} disabled={saving}>
             {deleted ? 'Discard edits' : 'Reload'}
           </Button>
-          <Button
-            variant="destructive"
-            onClick={onOverwrite}
-            disabled={isResolving}
-            aria-label={deleted ? 'Recreate file with my edits' : 'Overwrite with my edits'}
-            title={deleted ? 'Recreate file with my edits' : 'Overwrite with my edits'}
-          >
-            {isResolving ? 'Working…' : 'Overwrite'}
+          <Button variant="destructive" onClick={() => void document.save({ overwrite: true })} disabled={saving}>
+            {saving ? 'Working…' : 'Overwrite'}
           </Button>
         </DialogFooter>
       </DialogContent>

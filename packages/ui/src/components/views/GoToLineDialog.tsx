@@ -1,250 +1,82 @@
 import React from 'react';
-
-import { EditorSelection } from '@codemirror/state';
 import { EditorView } from '@codemirror/view';
 
 import { Input } from '@/components/ui/input';
-import { Button } from '@/components/ui/button';
-import { cn } from '@/lib/utils';
 
-type GoToLineDialogProps = {
-  open: boolean;
-  onOpenChange: (open: boolean) => void;
-  view: EditorView | null;
-  variant?: 'overlay' | 'inline';
-};
+/**
+ * Asks for a line over the open file and moves there while it is typed. Enter
+ * stays; Escape or a click elsewhere goes back to where the caret was.
+ */
+export function GoToLineDialog({ view, onClose }: { view: EditorView; onClose: () => void }) {
+  const [value, setValue] = React.useState('');
+  const [start] = React.useState(() => view.state.selection);
+  const panelRef = React.useRef<HTMLDivElement>(null);
+  const inputRef = React.useRef<HTMLInputElement>(null);
+  const startLine = view.state.doc.lineAt(Math.min(start.main.head, view.state.doc.length));
+  const typed = Number.parseInt(value, 10);
+  const line = typed >= 1 ? Math.min(typed, view.state.doc.lines) : null;
 
-type CursorSnapshot = {
-  character: number;
-  lineNumber: number;
-  selection: EditorSelection;
-};
+  const goBack = React.useCallback(() => {
+    view.dispatch({ selection: start, effects: EditorView.scrollIntoView(start.main.from, { y: 'center' }) });
+  }, [start, view]);
 
-const resolveLineNumber = (rawValue: string, view: EditorView | null): number | null => {
-  if (!view) {
-    return null;
-  }
-
-  const parsed = Number.parseInt(rawValue.trim(), 10);
-  if (!Number.isFinite(parsed) || parsed < 1) {
-    return null;
-  }
-
-  return Math.min(parsed, view.state.doc.lines);
-};
-
-const getCursorSnapshot = (view: EditorView, selection: EditorSelection): CursorSnapshot => {
-  const line = view.state.doc.lineAt(selection.main.head);
-  return {
-    lineNumber: line.number,
-    character: selection.main.head - line.from + 1,
-    selection,
+  const type = (next: string) => {
+    setValue(next);
+    const asked = Number.parseInt(next, 10);
+    if (!(asked >= 1)) return goBack();
+    const target = view.state.doc.line(Math.min(asked, view.state.doc.lines));
+    const position = Math.min(target.to, target.from + start.main.head - startLine.from);
+    view.dispatch({ selection: { anchor: position }, effects: EditorView.scrollIntoView(position, { y: 'center' }) });
   };
-};
 
-const moveSelectionToLine = (view: EditorView, lineNumber: number, preferredCharacter: number) => {
-  const line = view.state.doc.line(lineNumber);
-  const nextCharacter = Math.max(1, Math.min(preferredCharacter, line.length + 1));
-  const position = line.from + nextCharacter - 1;
-
-  view.dispatch({
-    selection: EditorSelection.cursor(position),
-    effects: EditorView.scrollIntoView(position, { y: 'center' }),
-  });
-};
-
-export function GoToLineDialog({ open, onOpenChange, view, variant = 'overlay' }: GoToLineDialogProps) {
-  const [inputValue, setInputValue] = React.useState('');
-  const initialCursorRef = React.useRef<CursorSnapshot | null>(null);
-  const committedRef = React.useRef(false);
-  const panelRef = React.useRef<HTMLDivElement | null>(null);
-  const inputRef = React.useRef<HTMLInputElement | null>(null);
-
-  const lineNumber = React.useMemo(
-    () => resolveLineNumber(inputValue, view),
-    [inputValue, view],
-  );
+  // The menu this opens from takes the focus back as it closes.
+  React.useEffect(() => { requestAnimationFrame(() => inputRef.current?.focus()); }, []);
 
   React.useEffect(() => {
-    if (!open || !view) {
-      return;
-    }
-
-    committedRef.current = false;
-    initialCursorRef.current = getCursorSnapshot(view, view.state.selection);
-    setInputValue('');
-  }, [open, view]);
-
-  React.useEffect(() => {
-    if (!open) {
-      return;
-    }
-
-    window.requestAnimationFrame(() => {
-      inputRef.current?.focus();
-      inputRef.current?.select();
-    });
-  }, [open]);
-
-  React.useEffect(() => {
-    if (!open || !view || !initialCursorRef.current) {
-      return;
-    }
-
-    if (lineNumber === null) {
-      const { selection } = initialCursorRef.current;
-      view.dispatch({
-        selection,
-        effects: EditorView.scrollIntoView(selection.main.from, { y: 'center' }),
-      });
-      return;
-    }
-
-    moveSelectionToLine(view, lineNumber, initialCursorRef.current.character);
-  }, [lineNumber, open, view]);
-
-  const restoreInitialSelection = React.useCallback(() => {
-    if (!view || committedRef.current || !initialCursorRef.current) {
-      return;
-    }
-
-    const { selection } = initialCursorRef.current;
-    view.dispatch({
-      selection,
-      effects: EditorView.scrollIntoView(selection.main.from, { y: 'center' }),
-    });
-  }, [view]);
-
-  const handleOpenChange = React.useCallback((nextOpen: boolean) => {
-    if (!nextOpen) {
-      restoreInitialSelection();
-    }
-    onOpenChange(nextOpen);
-  }, [onOpenChange, restoreInitialSelection]);
-
-  const handleSubmit = React.useCallback(() => {
-    if (!view || lineNumber === null || !initialCursorRef.current) {
-      return;
-    }
-
-    committedRef.current = true;
-    moveSelectionToLine(view, lineNumber, initialCursorRef.current.character);
-    onOpenChange(false);
-    view.focus();
-  }, [lineNumber, onOpenChange, view]);
-
-  React.useEffect(() => {
-    if (!open) {
-      return;
-    }
-
-    const handlePointerDown = (event: PointerEvent) => {
-      const panel = panelRef.current;
-      const target = event.target;
-      if (!panel || !(target instanceof Node) || panel.contains(target)) {
-        return;
-      }
-      handleOpenChange(false);
+    const cancel = () => { goBack(); onClose(); };
+    const onPointerDown = (event: PointerEvent) => {
+      if (event.target instanceof Node && !panelRef.current?.contains(event.target)) cancel();
     };
-
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape') {
-        return;
-      }
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape') return;
       event.preventDefault();
-      handleOpenChange(false);
+      event.stopPropagation();
+      cancel();
     };
-
-    document.addEventListener('pointerdown', handlePointerDown, true);
-    document.addEventListener('keydown', handleKeyDown, true);
+    document.addEventListener('pointerdown', onPointerDown, true);
+    document.addEventListener('keydown', onKeyDown, true);
     return () => {
-      document.removeEventListener('pointerdown', handlePointerDown, true);
-      document.removeEventListener('keydown', handleKeyDown, true);
+      document.removeEventListener('pointerdown', onPointerDown, true);
+      document.removeEventListener('keydown', onKeyDown, true);
     };
-  }, [handleOpenChange, open, variant]);
-
-  const helperText = React.useMemo(() => {
-    if (!view) {
-      return "Editor unavailable.";
-    }
-
-    if (lineNumber === null) {
-      const snapshot = initialCursorRef.current ?? getCursorSnapshot(view, view.state.selection);
-      return `Current Line: ${snapshot.lineNumber}. Type a line number between 1 and ${view.state.doc.lines} to navigate to.`;
-    }
-
-    return `Go to line ${lineNumber}`;
-  }, [lineNumber, view]);
-
-  if (variant === 'inline') {
-    if (!open) {
-      return null;
-    }
-
-    return (
-      <div
-        ref={panelRef}
-        className="ml-1 flex h-6 items-center gap-1"
-      >
-        <Input
-          ref={inputRef}
-          type="number"
-          min={1}
-          step={1}
-          inputMode="numeric"
-          value={inputValue}
-          onChange={(event) => setInputValue(event.target.value)}
-          onKeyDown={(event) => {
-            if (event.key === 'Enter') {
-              event.preventDefault();
-              handleSubmit();
-            }
-          }}
-          placeholder={"Line"}
-          className="h-6 w-20 rounded-md border-border/70 bg-transparent px-2 typography-meta"
-        />
-        <Button
-          variant="outline"
-          size="xs"
-          onClick={handleSubmit}
-          disabled={!view || lineNumber === null}
-          className="h-6 px-2"
-        >
-          {"Go"}
-        </Button>
-      </div>
-    );
-  }
+  }, [goBack, onClose]);
 
   return (
     <div
       ref={panelRef}
-      className={cn(
-        'absolute left-3 top-3 z-40 w-[min(32rem,calc(100%-1.5rem))] rounded-xl border border-[var(--interactive-border)] bg-[color:color-mix(in_srgb,var(--surface-elevated)_94%,transparent)] p-2.5 shadow-lg backdrop-blur-sm transition-all',
-        open ? 'pointer-events-auto translate-y-0 opacity-100' : 'pointer-events-none -translate-y-1 opacity-0',
-      )}
+      className="absolute left-3 top-3 z-40 w-[min(32rem,calc(100%-1.5rem))] rounded-xl border border-[var(--interactive-border)] bg-[var(--surface-elevated)] p-2.5 shadow-lg"
     >
-      <div className="min-w-0">
-        <Input
-          ref={inputRef}
-          type="number"
-          min={1}
-          step={1}
-          inputMode="numeric"
-          value={inputValue}
-          onChange={(event) => setInputValue(event.target.value)}
-          onKeyDown={(event) => {
-            if (event.key === 'Enter') {
-              event.preventDefault();
-              handleSubmit();
-            }
-          }}
-          placeholder={"Line number"}
-          className="h-8 w-full rounded-md border-border/70 bg-background/60 typography-ui-label"
-        />
-        <div className="mt-2 rounded-md bg-primary/15 px-3 py-1.5 typography-ui-label text-foreground">
-          {helperText}
-        </div>
+      <Input
+        ref={inputRef}
+        type="number"
+        min={1}
+        inputMode="numeric"
+        value={value}
+        onChange={(event) => type(event.target.value)}
+        onKeyDown={(event) => {
+          if (event.key !== 'Enter' || line === null) return;
+          event.preventDefault();
+          onClose();
+          view.focus();
+        }}
+        placeholder="Line number"
+        aria-label="Line number"
+        className="h-8 w-full rounded-md border-border/70 bg-background/60 typography-ui-label"
+      />
+      <div className="mt-2 rounded-md bg-primary/15 px-3 py-1.5 typography-ui-label text-foreground">
+        {line === null
+          ? `Current Line: ${startLine.number}. Type a line number between 1 and ${view.state.doc.lines} to navigate to.`
+          : `Go to line ${line}`}
       </div>
     </div>
   );

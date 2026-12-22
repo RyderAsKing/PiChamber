@@ -1,91 +1,48 @@
 import React from 'react';
 
 import { useDebouncedValue } from '@/hooks/useDebouncedValue';
+import { useFilesViewShowGitignored } from '@/lib/filesViewShowGitignored';
+import { normalizeFilePath } from '@/lib/path-utils';
 import { useFileSearchStore } from '@/stores/useFileSearchStore';
-import { isAlwaysHiddenPath, normalizePath, shouldIgnorePath, type FileNode } from './filesViewModel';
+import { isListed, type FileNode } from './filesViewModel';
 
-type FilesViewSearchOptions = {
-  directory: string;
-  query: string;
-  chrome: 'desktop' | 'mobile';
-  showGitignored: boolean;
-};
-
-type FilesViewSearchResult = {
-  results: FileNode[];
-  /** True from the first keystroke until results for the current query land. */
-  searching: boolean;
-  /** The last search failed; `results` is empty but says nothing about matches. */
-  failed: boolean;
-};
+type Answer = { query: string; results: FileNode[]; failed: boolean };
+const NOTHING: FileNode[] = [];
 
 /**
- * Owns Files search request policy and stale-completion rejection.
- *
- * Hidden files are always searched. Desktop follows the active Files
- * gitignored preference. A failed search is local presentation failure
- * and does not replace directory tree state; `failed` keeps it from reading
- * as "no matches".
+ * Files whose name matches. `searching` holds from the first keystroke until
+ * the answer to it is here, so an older answer is never read as the new one.
+ * On a phone ignored files are always found, as its folders always list them.
  */
-export function useFilesViewSearch({
-  directory,
-  query,
-  chrome,
-  showGitignored,
-}: FilesViewSearchOptions): FilesViewSearchResult {
-  const searchFiles = useFileSearchStore((state) => state.searchFiles);
-  const debouncedQuery = useDebouncedValue(query, 200);
-  const [results, setResults] = React.useState<FileNode[]>([]);
-  const [searching, setSearching] = React.useState(false);
-  const [failed, setFailed] = React.useState(false);
+export function useFilesViewSearch({ directory, query, phone = false }: { directory: string; query: string; phone?: boolean }) {
+  const showIgnored = useFilesViewShowGitignored();
+  const wanted = query.trim();
+  const asked = useDebouncedValue(wanted, 200);
+  const [answer, setAnswer] = React.useState<Answer | null>(null);
 
   React.useEffect(() => {
-    const trimmedQuery = debouncedQuery.trim();
-    if (!directory || !trimmedQuery) {
-      setResults([]);
-      setSearching(false);
-      setFailed(false);
-      return;
-    }
+    setAnswer(null);
+    if (!directory || !asked) return;
+    let current = true;
+    useFileSearchStore.getState().searchFiles(directory, asked, phone ? 40 : 150, {
+      includeHidden: true, respectGitignore: !phone && !showIgnored, type: 'file',
+    }).then(
+      (hits) => {
+        if (!current) return;
+        const results = hits
+          .filter((hit) => isListed(hit.relativePath ?? hit.path, showIgnored))
+          .map((hit): FileNode => ({ name: hit.name, path: normalizeFilePath(hit.path), type: 'file', relativePath: hit.relativePath }));
+        setAnswer({ query: asked, results, failed: false });
+      },
+      () => { if (current) setAnswer({ query: asked, results: NOTHING, failed: true }); },
+    );
+    return () => { current = false; };
+  }, [asked, directory, phone, showIgnored]);
 
-    let cancelled = false;
-    setSearching(true);
-    setFailed(false);
-
-    void searchFiles(directory, trimmedQuery, chrome === 'mobile' ? 40 : 150, {
-      includeHidden: true,
-      respectGitignore: chrome === 'desktop' && !showGitignored,
-      type: 'file',
-    })
-      .then((hits) => {
-        if (cancelled) return;
-        setResults(hits
-          .filter((hit) => !isAlwaysHiddenPath(hit.relativePath ?? hit.path))
-          .filter((hit) => showGitignored || !shouldIgnorePath(hit.path))
-          .map((hit) => ({
-            name: hit.name,
-            path: normalizePath(hit.path),
-            type: 'file' as const,
-            extension: hit.extension,
-            relativePath: hit.relativePath,
-          })));
-      })
-      .catch(() => {
-        if (cancelled) return;
-        setResults([]);
-        setFailed(true);
-      })
-      .finally(() => {
-        if (!cancelled) setSearching(false);
-      });
-
-    return () => {
-      cancelled = true;
-    };
-  }, [chrome, debouncedQuery, directory, searchFiles, showGitignored]);
-
-  // Covers the debounce window too, so stale results or the tree don't flash
-  // as the answer to a query that hasn't been sent yet.
-  const pending = query.trim() !== '' && query.trim() !== debouncedQuery.trim();
-  return { results, searching: searching || pending, failed: failed && !pending };
+  const isAnswered = answer?.query === wanted;
+  return {
+    results: isAnswered ? answer.results : NOTHING,
+    searching: Boolean(directory && wanted) && !isAnswered,
+    failed: isAnswered && answer.failed,
+  };
 }

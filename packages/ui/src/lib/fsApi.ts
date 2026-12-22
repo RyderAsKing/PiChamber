@@ -147,7 +147,7 @@ export async function searchFiles(
 
   const url = getRuntimeUrlResolver().api('/api/fs/find', params);
   const response = await runtimeFetch(url);
-  if (!response.ok) return [];
+  if (!response.ok) throw new Error('File search failed');
   const data = (await response.json()) as { files?: ProjectFileSearchHit[] };
   return Array.isArray(data.files) ? data.files : [];
 }

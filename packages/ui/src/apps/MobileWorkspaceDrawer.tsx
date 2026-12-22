@@ -272,7 +272,7 @@ export const MobileWorkspaceDrawer = React.memo(function MobileWorkspaceDrawer({
           <div className={cn('h-full', tab !== 'files' && 'hidden')}>
             <ErrorBoundary>
               <React.Suspense fallback={null}>
-                <FilesView chrome="mobile" mode="editor-only" isVisible={open && tab === 'files'} />
+                <FilesView chrome="mobile" isVisible={open && tab === 'files'} />
               </React.Suspense>
             </ErrorBoundary>
           </div>

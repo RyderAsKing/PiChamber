@@ -7,7 +7,7 @@ import { GIT_CHANGES, isGitChange, type FileStatus } from './fileChange';
 /**
  * The letter git tools use for a change (M, A, D), colored by kind, so a
  * change reads without a legend. Files open in a tab with no change keep a
- * small dot; unsaved drafts a warning dot.
+ * small dot.
  */
 export const FileChangeMark: React.FC<{ status: FileStatus; className?: string }> = ({ status, className }) => {
   if (isGitChange(status)) {
@@ -22,15 +22,9 @@ export const FileChangeMark: React.FC<{ status: FileStatus; className?: string }
       </span>
     );
   }
-  const label = status === 'open' ? 'Open in a tab' : 'Unsaved changes';
   return (
-    <span className={cn('flex w-3 shrink-0 justify-center', className)} title={label} aria-label={label}>
-      <span
-        className={cn(
-          'size-1.5 rounded-full',
-          status === 'open' ? 'bg-[var(--status-info)]' : 'bg-[var(--status-warning)]',
-        )}
-      />
+    <span className={cn('flex w-3 shrink-0 justify-center', className)} title="Open in a tab" aria-label="Open in a tab">
+      <span className="size-1.5 rounded-full bg-[var(--status-info)]" />
     </span>
   );
 };

@@ -8,6 +8,7 @@ import type { DraftStarterRef } from '@/lib/draftStarters';
 import { DEFAULT_MONO_FONT, DEFAULT_UI_FONT, type MonoFontOption, type UiFontOption } from '@/lib/fontOptions';
 import { getStoredMobileKeyboardMode, type MobileKeyboardMode } from '@/lib/mobileKeyboardMode';
 import type { TerminalShell } from '@/lib/api/types';
+import { isFilePathWithinDirectory } from '@/lib/path-utils';
 import { DEFAULT_SIDEBAR_VIEW_MODE, type SidebarViewMode } from '@/lib/sidebarViewMode';
 import { DEFAULT_WALLPAPER, isWallpaper, type Wallpaper } from '@/lib/wallpaper';
 import { isSessionRetentionDaysSetting } from '@/lib/sessionRetention';
@@ -414,6 +415,8 @@ interface UIActions {
   setActiveContextPanelTab: (directory: string, tabID: string) => void;
   reorderContextPanelTabs: (directory: string, activeTabID: string, overTabID: string) => void;
   closeContextPanelTab: (directory: string, tabID: string) => void;
+  /** Closes the tabs of a file, or of every file in a folder, that is not there any more. */
+  closeFiles: (directory: string, path: string) => void;
   /** Opens the panel at its last tab, or at Git. False when it was open already. */
   showContextPanel: (directory: string) => boolean;
   closeContextPanel: (directory: string) => void;
@@ -782,6 +785,18 @@ const createUIStore = (
       if (closed?.mode === 'file' && closed.targetPath) {
         useFilesViewTabsStore.getState().removeOpenPath(directoryKey(directory), closed.targetPath);
       }
+    },
+
+    closeFiles: (directory, path) => {
+      updatePanel(directory, (panel) => {
+        const isFile = (tab: ContextPanelTab) => tab.mode === 'file';
+        const closed = panel.tabs.filter((tab) => isFile(tab) && isFilePathWithinDirectory(tab.targetPath, path));
+        const showsFiles = panel.isOpen && panel.tabs.some((tab) => isFile(tab) && tab.id === panel.activeTabId);
+        const next = closed.reduce((rest, tab) => closeContextPanelTab(rest, tab.id), panel);
+        // The panel was not closed by the user, so without a file it shows the tree.
+        return showsFiles && !next.tabs.some(isFile) ? upsertContextPanelTab(next, { mode: 'file' }) : next;
+      });
+      useFilesViewTabsStore.getState().removeOpenPathsByPrefix(directoryKey(directory), path);
     },
 
     showContextPanel: (directory) => {

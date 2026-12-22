@@ -1,5 +1,6 @@
-import type { FileStatus } from './FilesViewChrome';
+import type { FileStatus } from './fileChange';
 import type { GitStatus } from '@/lib/api/types';
+import { getDisplayPath } from './filesViewModel';
 
 export type GitStatusFile = GitStatus['files'][number];
 
@@ -7,18 +8,6 @@ export interface FolderBadge {
   modified: number;
   added: number;
 }
-
-/**
- * Root-relative conversion preserving the exact FilesView behavior:
- * absolute paths under `root` become workspace-relative, everything else
- * (outside-workspace paths, `root` itself, empty root edge cases) passes
- * through unchanged so lookups miss exactly as before.
- */
-const toRootRelativePath = (path: string, root: string): string => {
-  if (path === root) return path;
-  const prefix = root.endsWith('/') ? root : `${root}/`;
-  return path.startsWith(prefix) ? path.slice(prefix.length) : path;
-};
 
 /**
  * Git code precedence preserving FilesView semantics:
@@ -95,7 +84,7 @@ export const createFileTreeStatusIndex = ({
   }
 
   const getFileStatus = (path: string): FileStatus | null => {
-    const file = statusByPath.size > 0 ? statusByPath.get(toRootRelativePath(path, root)) : undefined;
+    const file = statusByPath.size > 0 ? statusByPath.get(getDisplayPath(root, path)) : undefined;
     const change = file ? classifyGitFileStatus(file) : null;
     if (change) return change;
     return openSet.has(path) ? 'open' : null;
@@ -103,7 +92,7 @@ export const createFileTreeStatusIndex = ({
 
   const getFolderBadge = (dirPath: string): FolderBadge | null => {
     if (!gitFiles) return null;
-    const entry = ancestorCounts.get(toRootRelativePath(dirPath, root));
+    const entry = ancestorCounts.get(getDisplayPath(root, dirPath));
     return entry ? { ...entry } : null;
   };
 

@@ -61,31 +61,21 @@
   - Code `pre` / font-mono blocks in messages
   - `FileAttachment` scroll container
   - `SidebarHeader` mobile tabs
-  - `FilesView` editor tabs, `PierreDiffViewer`
+  - `PierreDiffViewer`
 
 - **Touch-action**: chat containers (`chatMainRef`, drawer drawers) use `pan-x pan-y` (previously `pan-y`) so horizontal descendants can scroll natively; `preventDefault` is only called after horizontal intent is locked.
 
 ## Shared Mobile Files and Changes Ownership
 
 - Dedicated mobile no longer owns parallel Files or Changes controllers. `MobileWorkspaceDrawer` lazy-loads the shared `FilesView` and `GitView` entrypoints instead.
-- Files uses `FilesView chrome="mobile" mode="editor-only" isVisible={open && tab === 'files'}`. `components/views/files/MobileFilesChrome.tsx` owns the mobile list/header presentation. Shared directory loading and polling live in `useFilesTree`; search request policy for both `FilesView` and `SidebarFilesTree` lives in `useFilesViewSearch`; file mutations for both surfaces live in `useFileOperations`. `loadFileDocument` owns file-kind classification plus text normalization. `useFileEditorSave` owns guarded writes, line-ending serialization, manual-save status, and autosave timing. `useDirtyFileNavigation` owns the single pending selection, close, or main-tab intent while the unsaved-changes modal is active. `useFileViewerModes` owns per-file preview choices, preference propagation, and the Draw.io preview/save lifecycle. `useFileEditorNavigation` coordinates deferred file selection, editor mounting, focus requests, and line jumps. `useFileStatReconciliation` polls authoritative metadata without overwriting dirty drafts or treating stat failures as missing files. `FilesView` composes those modules with selection, stale-load rejection, tabs, and editor presentation. Mobile path helpers live beside that chrome in `components/views/files/mobileFilesPaths.ts`.
-- File-tree refresh is explicitly gated: `FilesView` computes `needsTree` via `shouldEnableFilesTree(chrome, mode)` — mobile always needs its tree, desktop `full` needs `FilesTreePanel`, desktop `editor-only` is disabled because its tree column is the separate `SidebarFilesTree`. `useFilesTree({ enabled, visible })` issues no requests when disabled, issues no polling when hidden, keeps cached rows, and resumes once on reactivation. Unchanged refreshes preserve bucket references across all render-relevant `FileNode` fields (`name`, `path`, `type`, `extension`, `relativePath`, `size`); only changed buckets republish. Stale scope completions are rejected by scope plus generation, concurrent same-dir loads share one fetch while polling/catch-up skips in-flight dirs (explicit refresh forces a new fetch), and one failed directory never clears unrelated buckets. Desktop `ContextPanel` passes `isVisible={isOpen && isFileTabActive}` so its keep-alive `FilesView` stops polling while hidden without discarding dirty drafts.
+- Files uses `FilesView chrome="mobile" isVisible={open && tab === 'files'}`; desktop's `ContextPanel` uses the same view beside `SidebarFilesTree`. In `components/views/files/`:
+  - `fileDocument.ts` holds one open file: its text, the user's edits, its revision and guarded saves. A document with edits outlives its editor, so switching or closing files never loses them. Its requests stop when another server is in use. A file that is gone closes through `useUIStore.closeFiles`, which closes its panel tab and its open path together.
+  - `FileEditor.tsx` shows a document: path bar or phone header, actions (`FileActions.tsx`), editor (`useCodeEditor.ts`) or preview (`FilePreview.tsx`, mode in `useViewMode.ts`). It owns autosave timing and the two-second check for changes on disk, which stops while hidden.
+  - `useFolders.ts` keeps the last listing of up to eight projects for `SidebarFilesTree` and `PhoneFolder.tsx`. An old listing shows at once and is read again; one that did not change keeps its identity, the newest request wins, and a failed folder leaves the others alone. The tree reads its folders again when git status changes.
+  - `useFilesViewSearch.ts` owns search requests and `FileOperationDialog.tsx` creates, renames and deletes for the desktop tree.
 - Changes uses `GitView chrome="mobile"`. `components/views/git/MobileGitChrome.tsx` owns the mobile list/detail route and presentation; `GitView` owns authoritative status, remotes, index mutation queue/rollback, revert, commit, sync, and diff prefetch. The drawer passes `isActive={open && tab === 'changes'}` so hidden Changes work stays gated.
 - Every drawer tab (Changes, Files, Terminal, Pull requests, Issues) starts with `MobileSurfaceHeader`: one `h-11` row, 12px leading inset, 36px trailing icon buttons. Tab-specific chrome must render through its `leading`/`title`/`actions` slots rather than a bespoke header so the tabs stay visually aligned on tablet and phone.
 - Mobile commit/sync behavior stays visually scoped to the mobile surface: desktop commit-and-push fireworks are not triggered by `chrome="mobile"`.
-- The Files consolidation is not a startup-performance claim. Opening the mobile Files tab currently loads the full `FilesView` module, including editor/preview dependencies. A later split should move editor-heavy implementation behind an on-demand boundary so browsing a directory does not pay that cost before a file is opened.
-
-## Standalone diagram saves
-
-`components/views/DiagramView.tsx` uses the same guarded-write contract and
-`FileSaveConflictDialog` as the Files view. A conflict preserves the editor
-buffer and offers explicit reload, overwrite, and comparison. Reload discards
-edits only after a successful read, including when the disk bytes match the
-original editor prop. Overwrite captures the latest buffer at the click, and
-neither save path resets edits made while the write is pending. File/runtime
-switches invalidate pending completions and reset action ownership; a failed
-initial read offers no editable, unguarded fallback. Failed conflict reloads
-leave the dirty editor intact.
 
 ## Runtime Git Ownership
 

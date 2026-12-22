@@ -3,12 +3,10 @@ import { pass } from '@/test-kit/clock';
 import { beforeEach, describe, expect, mock, spyOn, test } from 'bun:test';
 import React from 'react';
 import { EditorState } from '@codemirror/state';
-import * as fsApi from '@/lib/fsApi';
+import { getRuntimeKey, switchRuntimeEndpoint } from '@/lib/runtime-switch';
 import { getDefaultTheme } from '@/lib/theme/themes';
 import { useDirectoryStore } from '@/stores/useDirectoryStore';
-import { useFileSearchStore } from '@/stores/useFileSearchStore';
 import { useFilesViewTabsStore } from '@/stores/useFilesViewTabsStore';
-import { useGitStore } from '@/stores/useGitStore';
 import { useUIStore } from '@/stores/useUIStore';
 import { FakeFiles } from './files/__tests__/fake-files';
 
@@ -20,8 +18,8 @@ mock.module('@/components/ui', () => ({ toast }));
 /** The editor, the diagram and the code view need a real browser; these hold the text they are given. */
 let caret: number | null = null;
 mock.module('@/components/ui/CodeMirrorEditor', () => ({
-  CodeMirrorEditor: ({ value, onChange, readOnly, onViewReady, onViewDestroy }: {
-    value: string; onChange: (value: string) => void; readOnly: boolean; onViewReady: (view: unknown) => void; onViewDestroy: () => void;
+  CodeMirrorEditor: ({ value, onChange, onViewReady, onViewDestroy }: {
+    value: string; onChange: (value: string) => void; onViewReady: (view: unknown) => void; onViewDestroy: () => void;
   }) => {
     const [view] = React.useState(() => ({
       state: EditorState.create({ doc: value }),
@@ -33,15 +31,13 @@ mock.module('@/components/ui/CodeMirrorEditor', () => ({
     }));
     if (view.state.doc.toString() !== value) view.state = EditorState.create({ doc: value });
     React.useEffect(() => { onViewReady(view); return onViewDestroy; }, [view, onViewReady, onViewDestroy]);
-    return <textarea aria-label="Editor" value={value} readOnly={readOnly} onChange={(event) => onChange(event.target.value)} />;
+    return <textarea aria-label="Editor" value={value} onChange={(event) => onChange(event.target.value)} />;
   },
 }));
 mock.module('@/components/diagram/DiagramEditor', () => ({
-  DiagramEditor: ({ xml, onChange, ref }: { xml: string; onChange: (xml: string) => void; ref: React.Ref<unknown> }) => {
-    const current = React.useRef(xml);
-    React.useImperativeHandle(ref, () => ({ getXml: () => current.current }), []);
-    return <textarea aria-label="Diagram" defaultValue={xml} onChange={(event) => { current.current = event.target.value; onChange(event.target.value); }} />;
-  },
+  DiagramEditor: ({ xml, onChange }: { xml: string; onChange: (xml: string) => void }) => (
+    <textarea aria-label="Diagram" value={xml} onChange={(event) => onChange(event.target.value)} />
+  ),
 }));
 mock.module('@pierre/diffs/react', () => ({ File: ({ file }: { file: { contents: string } }) => <pre>{file.contents}</pre> }));
 mock.module('@/components/chat/MarkdownRenderer', () => ({ MarkdownRenderer: ({ content }: { content: string }) => <article>{content}</article> }));
@@ -50,6 +46,7 @@ const theme = { currentTheme: getDefaultTheme(false), availableThemes: [], light
 mock.module('@/contexts/useThemeSystem', () => ({ useThemeSystem: () => theme, useOptionalThemeSystem: () => null }));
 
 const { FilesView } = await import('./FilesView');
+const { discardEdits } = await import('./files/fileDocument');
 const { RuntimeAPIContext } = await import('@/contexts/runtimeAPIContext');
 
 let files: FakeFiles;
@@ -59,8 +56,10 @@ type Props = React.ComponentProps<typeof FilesView>;
 const view = (props: Props = {}) => (
   <RuntimeAPIContext value={{ files, runtime: { platform: 'web', isDesktop: false } } as never}><FilesView {...props} /></RuntimeAPIContext>
 );
-/** The Files page on `/repo`, with these files open in tabs, the last one in front. */
+const select = (path: string) => settle(() => useFilesViewTabsStore.getState().setSelectedPath('/repo', `/repo/${path}`));
+/** The editor for `/repo`, with these files open in tabs, the last one in front. */
 const open = async (paths: string[] = [], props: Props = {}) => {
+  for (const path of paths) useUIStore.getState().openContextFile('/repo', `/repo/${path}`);
   for (const path of paths) useFilesViewTabsStore.getState().setSelectedPath('/repo', `/repo/${path}`);
   page = await mount(view(props));
   await settle(20);
@@ -76,127 +75,14 @@ const onDisk = (path: string) => files.content(`/repo/${path}`);
 beforeEach(async () => {
   files = new FakeFiles({ '/repo/a.ts': 'one\ntwo\nthree', '/repo/b.ts': 'bee', '/repo/src/lib/deep.ts': 'deep', '/repo/.git/config': '', '/repo/node_modules/x.js': '' });
   setGlobal('fetch', async () => Response.json({ token: 'pass', expiresAt: Date.now() + 600_000 }));
+  discardEdits('/repo', '/repo');
   toasts = [];
   caret = null;
   localStorage.clear();
   useFilesViewTabsStore.setState({ byRoot: {} });
-  useFileSearchStore.setState({ cache: {}, cacheKeys: [], inFlight: {} });
   useDirectoryStore.setState({ currentDirectory: '/repo' });
-  useUIStore.setState({ autoSaveEnabled: false, pendingFileNavigation: null });
+  useUIStore.setState({ autoSaveEnabled: false, pendingFileNavigation: null, contextPanelByDirectory: {} });
   spyOn(console, 'error').mockImplementation(() => {});
-});
-
-/** What the tree lists. With no file open, only the note saying so follows it. */
-const rows = () => page.lines().filter((line) => !['Select a file', 'Pick a file from the tree.'].includes(line));
-
-describe('the tree', () => {
-
-  test('shows folders first, opens them on demand, and leaves out what is never yours', async () => {
-    await open();
-    expect(rows()).toEqual(['src', 'a.ts', 'b.ts']);
-    await page.click('src');
-    await settle();
-    await page.click('lib');
-    await settle();
-    await page.click('deep.ts');
-    await settle(20);
-    expect(editor().value).toBe('deep');
-    // Clicking the file is what opens it, and its folder leads back here.
-    expect(useFilesViewTabsStore.getState().byRoot['/repo']?.selectedPath).toBe('/repo/src/lib/deep.ts');
-    await page.click(page.all('src')[0]!);
-    expect(rows().slice(0, 3)).toEqual(['src', 'a.ts', 'b.ts']);
-  });
-
-  test('marks what git changed, and what is only open', async () => {
-    const setStatus = (gitFiles: unknown[]) => useGitStore.setState({
-      directories: new Map([['/repo', { status: { files: gitFiles } }]]) as never,
-    });
-    setStatus([{ path: 'a.ts', index: ' ', working_dir: 'M' }, { path: 'src/lib/deep.ts', index: 'A', working_dir: ' ' }, { path: 'src/x.ts', index: 'M', working_dir: ' ' }]);
-    await open(['b.ts']);
-    expect(page.has('Modified')).toBe(true);
-    expect(page.has('Open in a tab')).toBe(true);
-    expect(page.has('1 modified, 1 new file')).toBe(true);
-    await settle(() => setStatus([]));
-    expect(page.has('Modified')).toBe(false);
-  });
-
-  test('a folder that cannot be read says so, and Refresh reads it again', async () => {
-    files.failing.listDirectory = 'No permission';
-    await open();
-    expect(rows()).toContain('No permission');
-    files.failing = {};
-    await page.click(page.all('Refresh').at(-1)!);
-    await settle();
-    expect(rows()).toContain('a.ts');
-  });
-
-  test('a search shows its hits with their folders, a dead end, and a failure', async () => {
-    const search = spyOn(fsApi, 'searchFiles').mockImplementation(async (query) => {
-      if (query === 'boom') throw new Error('offline');
-      return [...files.names()].filter((path) => path.includes(query))
-        .map((path) => ({ name: path.split('/').at(-1)!, path, relativePath: path.slice('/repo/'.length) }));
-    });
-    await open();
-    const look = async (query: string) => { await page.type('Search files...', query); const first = rows(); await settle(220); return [first, rows()]; };
-    const [before, hits] = await look('deep');
-    expect(before).toContain('Searching...');
-    expect(hits).toEqual(['.ts', 'deep', 'src/lib']);
-    expect((await look('con'))[1]).toContain('No files match “con”.');
-    expect((await look('boom'))[1]).toContain('Search failed. Edit the search to try again.');
-    await look('deep');
-    await page.click(page.select('[title="src/lib/deep.ts"]')[0]!);
-    await settle(20);
-    expect(editor().value).toBe('deep');
-    await page.click('Clear search');
-    await settle(220);
-    // The tree is back, open at the file.
-    expect(rows()).toContain('lib');
-    search.mockRestore();
-  });
-});
-
-describe('changing files', () => {
-  const answer = async (name: string, button = 'Confirm') => {
-    if (name) await wholePage.type(wholePage.has('New name') ? 'New name' : 'Name', name);
-    await wholePage.click(button);
-    await settle(20);
-  };
-  const menu = async (row: string, item: string) => {
-    await page.fire(page.find(row), 'contextmenu');
-    await settle(20);
-    await wholePage.click(item);
-    await settle(20);
-  };
-
-  test('a new file and a new folder appear in the tree, and never replace one that is there', async () => {
-    await open();
-    await page.click('New file');
-    await answer('c.ts');
-    await page.click('New folder');
-    await answer('docs');
-    expect(rows()).toEqual(['docs', 'src', 'a.ts', 'b.ts', 'c.ts']);
-    await page.click('New file');
-    await answer('a.ts');
-    expect(toasts).toEqual(['File created', 'Folder created', 'File already exists']);
-    expect(onDisk('a.ts')).toBe('one\ntwo\nthree');
-  });
-
-  test('renaming and deleting close what was open there', async () => {
-    await open(['a.ts', 'src/lib/deep.ts']);
-    await menu('b.ts', 'Rename');
-    await answer('z.ts');
-    expect([onDisk('b.ts'), onDisk('z.ts')]).toEqual([undefined, 'bee']);
-    expect(editor().value).toBe('deep');
-    await menu('src', 'Delete');
-    await answer('', 'Delete');
-    expect(page.has('src')).toBe(false);
-    expect(useFilesViewTabsStore.getState().byRoot['/repo']?.openPaths).toEqual(['/repo/a.ts']);
-    files.failing.delete = 'busy';
-    await menu('a.ts', 'Delete');
-    await answer('', 'Delete');
-    expect(toasts).toEqual(['Renamed successfully', 'Deleted successfully', 'Operation failed']);
-    expect(page.has('a.ts')).toBe(true);
-  });
 });
 
 describe('an open file', () => {
@@ -312,19 +198,41 @@ describe('an open file', () => {
     });
   });
 
-  test('with edits asks before it is left', async () => {
+  test('with edits can be left and is as it was on return', async () => {
     await open(['b.ts', 'a.ts']);
     await edit('mine');
-    await page.click(page.all('b.ts').at(-1)!);
-    expect(wholePage.has('Unsaved changes')).toBe(true);
-    await wholePage.click('Save changes');
+    expect(page.has('Unsaved')).toBe(true);
+    await select('b.ts');
+    await settle(20);
+    expect([editor().value, page.has('Unsaved')]).toEqual(['bee', false]);
+    await select('a.ts');
+    await settle(20);
+    expect([editor().value, onDisk('a.ts')]).toEqual(['mine', 'one\ntwo\nthree']);
+    // Closing its tab keeps the edits too, and says so.
+    await settle(() => useUIStore.getState().closeFiles('/repo', '/repo/a.ts'));
+    expect([editor().value, toasts]).toEqual(['bee', ['Your edits to a.ts are not saved. Open it again to go on with them.']]);
+    await page.unmount();
+    await open(['a.ts']);
+    expect(editor().value).toBe('mine');
+    await save();
+    expect(onDisk('a.ts')).toBe('mine');
+  });
+
+  test('is saved on leaving it, when that is on', async () => {
+    useUIStore.setState({ autoSaveEnabled: true });
+    await open(['b.ts', 'a.ts']);
+    await edit('mine');
+    await select('b.ts');
     await settle(20);
     expect([onDisk('a.ts'), editor().value]).toEqual(['mine', 'bee']);
-    await edit('bee 2');
-    await page.click('Close b.ts');
-    await wholePage.click('Discard');
-    await settle(20);
-    expect([onDisk('b.ts'), editor().value]).toEqual(['bee', 'mine']);
+  });
+
+  test('does not take shortcuts while hidden', async () => {
+    await open(['a.ts']);
+    await edit('mine');
+    await page.render(view({ isVisible: false }));
+    await save();
+    expect(onDisk('a.ts')).toBe('one\ntwo\nthree');
   });
 
   test('a save that ends after another file was opened does not touch that file', async () => {
@@ -332,7 +240,7 @@ describe('an open file', () => {
     await edit('mine');
     const release = files.hold();
     await save();
-    await settle(() => useFilesViewTabsStore.getState().setSelectedPath('/repo', '/repo/b.ts'));
+    await select('b.ts');
     await settle(release);
     await settle(20);
     expect([onDisk('a.ts'), editor().value]).toEqual(['mine', 'bee']);
@@ -341,22 +249,32 @@ describe('an open file', () => {
     expect([onDisk('a.ts'), onDisk('b.ts')]).toEqual(['mine', 'bee 2']);
   });
 
-  test('opens at the line asked for', async () => {
+  test.each(['edit', 'preview'])('opens at the line asked for when last shown in %s', async (mode) => {
+    files.put('/repo/n.md', 'one\ntwo\nthree');
+    localStorage.setItem('pichamber:files:md-viewer-mode', mode);
     await open(['b.ts']);
-    await settle(() => useUIStore.getState().setPendingFileNavigation({ path: '/repo/a.ts', line: 2, column: 3 }));
+    await settle(() => useUIStore.getState().setPendingFileNavigation({ path: '/repo/n.md', line: 2, column: 3 }));
     await settle(80);
     expect(editor().value).toBe('one\ntwo\nthree');
     expect(caret).toBe('one\ntw'.length);
-    expect(page.has('Opening file at change...')).toBe(false);
   });
 
-  test('that is gone, or turns out to be a folder, gives way to the next one', async () => {
+  test('that is gone, or turns out to be a folder, closes with its tab', async () => {
     await open(['a.ts', 'gone.ts']);
-    expect(editor().value).toBe('one\ntwo\nthree');
-    await settle(() => useFilesViewTabsStore.getState().setSelectedPath('/repo', '/repo/src'));
     await settle(20);
-    expect(page.text()).not.toContain('not a file');
-    expect(page.has('lib')).toBe(true);
+    expect([editor().value, toasts]).toEqual(['one\ntwo\nthree', ['gone.ts is no longer there']]);
+    const shownTabs = () => useUIStore.getState().contextPanelByDirectory['/repo']?.tabs.map((tab) => tab.targetPath);
+    expect(shownTabs()).toEqual(['/repo/a.ts']);
+    await select('src');
+    await settle(20);
+    expect(editor().value).toBe('one\ntwo\nthree');
+    // The last one leaves the panel open on the tree.
+    files.remove('/repo/a.ts');
+    await page.unmount();
+    page = await mount(view());
+    await settle(20);
+    expect(page.has('Pick a file from the tree.')).toBe(true);
+    expect([shownTabs(), useUIStore.getState().contextPanelByDirectory['/repo']?.isOpen]).toEqual([[null], true]);
   });
 
   test('that cannot be read says why', async () => {
@@ -393,22 +311,22 @@ describe('an open file', () => {
     files.put('/repo/index.html', '<p>');
     files.put('/repo/note.md', '# Hi');
     files.put('/repo/data.json', '{"count":1}');
-    await open(['index.html']);
+    await open(['note.md', 'data.json', 'index.html']);
     await choose('Show page preview');
     expect(page.select('iframe')[0]?.getAttribute('src')).toContain('index.html');
     await choose('Show source');
     expect(editor().value).toBe('<p>');
     await choose('Show page preview');
-    await page.click('note.md');
+    await select('note.md');
     await settle(20);
     await page.click('Switch to preview mode');
     expect(page.select('article')[0]?.textContent).toBe('# Hi');
-    await page.click('data.json');
+    await select('data.json');
     await settle(20);
     await choose('Show as tree');
     expect(page.text()).toContain('count');
     expect(page.has('Editor')).toBe(false);
-    await page.click(page.all('index.html').at(-1)!);
+    await select('index.html');
     await settle(50);
     expect(page.select('iframe')).toHaveLength(1);
   });
@@ -429,12 +347,12 @@ describe('an open file', () => {
     await open(['d.drawio']);
     await choose('Show diagram');
     await page.type('Diagram', '<b/>');
-    await choose('Save diagram');
+    await choose('Save now');
     expect(onDisk('d.drawio')).toBe('<b/>');
     await pass(2_000);
     await page.type('Diagram', '<mine/>');
     files.put('/repo/d.drawio', '<theirs/>');
-    await choose('Save diagram');
+    await choose('Save now');
     expect(wholePage.has('File changed on disk')).toBe(true);
     await wholePage.click('Compare');
     expect(wholePage.lines()).toContain('<mine/>');
@@ -459,34 +377,39 @@ describe('an open file', () => {
   test('of another server is never shown as this one’s', async () => {
     await open(['a.ts']);
     await edit('mine');
+    const here = files;
     files = new FakeFiles({ '/repo/a.ts': 'on the other server' });
-    await settle(() => useFilesViewTabsStore.getState().resetForRuntimeSwitch('https://other.example'));
+    await settle(() => {
+      switchRuntimeEndpoint({ apiBaseUrl: 'https://other.example' });
+      useFilesViewTabsStore.getState().resetForRuntimeSwitch(getRuntimeKey());
+    });
     await page.render(view());
-    await settle(() => useFilesViewTabsStore.getState().setSelectedPath('/repo', '/repo/a.ts'));
+    await select('a.ts');
     await settle(30);
     expect(editor().value).toBe('on the other server');
+    expect(here.content('/repo/a.ts')).toBe('one\ntwo\nthree');
   });
 });
 
 describe('beside a chat', () => {
   test('only the file is shown, and no folder is read for it', async () => {
-    await open(['src/lib/deep.ts'], { mode: 'editor-only' });
+    await open(['src/lib/deep.ts']);
     expect(files.asked.some((request) => request.startsWith('listDirectory'))).toBe(false);
     await page.click('Show src/lib in the tree');
     expect(useUIStore.getState().fileTreeReveal).toMatchObject({ path: '/repo/src/lib' });
   });
 
   test('on a phone, folders are walked one at a time', async () => {
-    await open([], { chrome: 'mobile', mode: 'editor-only' });
+    await open([], { chrome: 'mobile' });
     expect(page.lines()).toEqual(['Project files', 'node_modules', 'src', 'a.ts', '13 B', 'b.ts', '3 B']);
     await page.click('src');
     await settle();
     await page.click('lib');
     await settle();
     expect(page.lines()).toEqual(['lib', 'Up one level', 'deep.ts', '4 B']);
-    await page.click('Up one level');
+    await page.click(page.all('Up one level').at(-1)!);
     expect(page.lines()).toEqual(['src', 'Up one level', 'lib']);
-    await page.click('Back to repo');
+    await page.click('Back to Project files');
     await page.click('a.ts');
     await settle(20);
     expect(editor().value).toBe('one\ntwo\nthree');

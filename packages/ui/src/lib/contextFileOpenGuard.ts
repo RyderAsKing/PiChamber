@@ -1,6 +1,5 @@
 import type { FilesAPI } from '@/lib/api/types';
 import { MAX_OPEN_FILE_LINES, countLinesWithLimit } from '@/lib/fileOpenLimits';
-import { runtimeFetch } from '@/lib/runtime-fetch';
 import { isBinaryFile, isImageFile, isPdfFile, looksLikeBinaryText } from '@/lib/fileTypes';
 
 export type ContextFileOpenFailureReason = 'too-large' | 'missing' | 'unreadable' | 'binary';
@@ -30,36 +29,6 @@ const classifyReadError = (error: unknown): ContextFileOpenFailureReason => {
   return 'unreadable';
 };
 
-const readFileContent = async (
-  files: FilesAPI,
-  path: string,
-  options?: ContextFileOpenOptions,
-): Promise<string> => {
-  if (files.readFile) {
-    const result = await files.readFile(path, {
-      optional: true,
-      directory: options?.directory,
-    });
-    return result.content ?? '';
-  }
-
-  const params = new URLSearchParams({ path, optional: 'true' });
-  if (options?.directory) {
-    params.set('directory', options.directory);
-  }
-  const response = await runtimeFetch(`/api/fs/read?${params.toString()}`, {
-    // Avoid conditional requests (304 + empty body).
-    cache: 'no-store',
-    headers: options?.directory ? { 'x-pichamber-directory': options.directory } : undefined,
-  });
-  if (!response.ok) {
-    const errorPayload = await response.json().catch(() => ({ error: response.statusText }));
-    throw new Error((errorPayload as { error?: string }).error || 'Failed to read file');
-  }
-
-  return response.text();
-};
-
 /**
  * Validate whether a context-panel click may open a path in the shared file editor.
  * Previewable/non-text binaries are allowed through so FilesView can show image/PDF
@@ -75,7 +44,7 @@ export const validateContextFileOpen = async (
   }
 
   try {
-    const content = await readFileContent(files, path, options);
+    const content = (await files.readFile(path, { optional: true, directory: options?.directory })).content ?? '';
     if (looksLikeBinaryText(content)) {
       return { ok: false, reason: 'binary' };
     }

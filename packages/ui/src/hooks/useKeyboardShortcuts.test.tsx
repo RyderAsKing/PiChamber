@@ -16,7 +16,7 @@ const { useKeyboardShortcuts } = await import('./useKeyboardShortcuts');
 const ui = () => useUIStore.getState();
 const initial = [useUIStore, useSessionUIStore, useConfigStore, useDirectoryStore].map((store) => [store, store.getState()] as const);
 let pi: FakePi;
-let hook: Awaited<ReturnType<typeof mountHook<void, void>>>;
+let hook: { unmount: () => Promise<void> };
 
 beforeEach(async () => {
   pi = new FakePi();

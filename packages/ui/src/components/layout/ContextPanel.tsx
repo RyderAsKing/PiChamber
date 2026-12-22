@@ -760,7 +760,7 @@ export const ContextPanel: React.FC = () => {
           <div className={cn('absolute inset-0 flex', isFileTabActive ? 'flex' : 'hidden')}>
             <div className="relative h-full min-w-0 flex-1">
               {hasOpenEditorFile ? (
-                <React.Suspense fallback={null}><FilesView mode="editor-only" isVisible={isOpen && isFileTabActive} /></React.Suspense>
+                <React.Suspense fallback={null}><FilesView isVisible={isOpen && isFileTabActive} /></React.Suspense>
               ) : treeFillsPanel ? null : (
                 <FilesEmptyState directory={effectiveDirectory} />
               )}

@@ -1,5 +1,5 @@
 /** Tree and path-bar status: a git change, or (for files without one) open in a tab. */
-export type FileStatus = 'open' | 'modified' | 'git-modified' | 'git-added' | 'git-deleted';
+export type FileStatus = 'open' | 'git-modified' | 'git-added' | 'git-deleted';
 
 type GitChange = Extract<FileStatus, 'git-modified' | 'git-added' | 'git-deleted'>;
 
