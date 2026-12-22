@@ -196,7 +196,7 @@ export const FileEditor: React.FC<FileEditorProps> = ({ root, path, isVisible, w
     if (kind === 'pdf') return <PdfPreview path={path} query={assetQuery} />;
     if (kind === 'binary') return <BinaryNotice onDownload={() => download()} onShare={share} />;
     if (mode === 'preview' && format !== 'text') {
-      return <FormatPreview format={format} path={path} text={file.draft} onEdit={(text) => { if (canEdit) document.edit(text); }} />;
+      return <FormatPreview format={format} path={path} root={root} text={file.draft} onEdit={(text) => { if (canEdit) document.edit(text); }} />;
     }
     if (isEditing) {
       return (

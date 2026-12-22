@@ -54,7 +54,8 @@ const start = async (overrides = {}) => {
   app.use(express.json());
   registerFsRoutes(app, {
     normalizeDirectoryPath: (value) => value,
-    resolveProjectDirectory: async () => ({ directory: root }),
+    // A page names its project itself; the server's own folder is none.
+    resolveProjectDirectory: async (req) => ({ directory: req.path ? root : req.query.directory }),
     buildAugmentedPath: (value) => value,
     resolveGitBinaryForSpawn: () => 'git',
     configRoots: [path.join(outside, '.config'), path.join(outside, 'data', 'projects')],
@@ -66,6 +67,9 @@ const start = async (overrides = {}) => {
     post: (route, body) => request(`${origin}/api/fs/${route}`, { method: 'POST', body }),
   };
 };
+
+/** Where a page is shown from. */
+const page = (name) => `serve/${Buffer.from(root).toString('base64url')}/${name}`;
 
 describe('saving a file', () => {
   const save = (api, body, name = 'a.txt') => api.post('write', { path: at(name), ...body });
@@ -168,8 +172,8 @@ describe('staying inside the project', () => {
       [() => api.get('read', { path: secret() }), 400],
       [() => api.get('raw', { path: secret() }), 400],
       [() => api.get('stat', { path: secret() }), 400],
-      [() => api.get(`serve${secret()}`), 400],
-      [() => api.get(`serve${secret()}`, { allowOutsideWorkspace: 'true' }), 403],
+      [() => api.get(page(encodeURIComponent('../outside/secret.txt'))), 400],
+      [() => api.get(page('a.txt'), { allowOutsideWorkspace: 'true' }), 403],
       [() => api.get('find', { directory: outside, query: 'secret' }), 400],
       [() => api.post('write', { path: secret(), content: 'x' }), 400],
       [() => api.post('write', { path: `${root}/../outside/secret.txt`, content: 'x' }), 400],
@@ -182,7 +186,7 @@ describe('staying inside the project', () => {
         [() => api.get('read', { path: at('link') }), 403],
         [() => api.get('raw', { path: at('link') }), 403],
         [() => api.get('stat', { path: at('link') }), 403],
-        [() => api.get(`serve${at('link')}`), 403],
+        [() => api.get(page('link')), 403],
         [() => api.post('write', { path: at('link'), content: 'x' }), 403],
         [() => api.post('write', { path: at('folder/new.txt'), content: 'x' }), 403],
         [() => api.post('mkdir', { path: at('folder/new') }), 403],
@@ -247,7 +251,7 @@ describe('reading a file', () => {
     const disposition = async (name) => (await api.get('raw', { path: at(name), download: 'true' })).header('content-disposition');
     expect(await disposition('logo.png')).toBe('attachment; filename="logo.png"; filename*=UTF-8\'\'logo.png');
     expect(await disposition('文件.txt')).toBe(`attachment; filename=".txt"; filename*=UTF-8''${encodeURIComponent('文件.txt')}`);
-    expect((await api.get(`serve${at('page.html')}`)).header('content-type')).toContain('text/html');
+    expect((await api.get(page('page.html'))).header('content-type')).toContain('text/html');
     expect((await api.get('raw', { path: at('gone') })).status).toBe(404);
     expect((await api.get('raw', { path: root })).status).toBe(400);
   });

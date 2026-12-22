@@ -46,7 +46,7 @@ export type PairingConnectionPayload = {
   candidates: PairingEndpointCandidate[];
 };
 
-const base64UrlEncode = (value: string): string => {
+export const base64UrlEncode = (value: string): string => {
   const binary = Array.from(new TextEncoder().encode(value), (byte) => String.fromCharCode(byte)).join('');
   return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 };

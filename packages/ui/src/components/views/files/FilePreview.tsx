@@ -10,7 +10,9 @@ import { ErrorBoundary } from '@/components/ui/ErrorBoundary';
 import { JsonTreeView } from '@/components/ui/JsonTreeView';
 import { PIERRE_STICKY_SCROLLBAR_HIDE_CSS } from '@/components/views/pierreScrollSync';
 import { StickyHorizontalScrollbar } from '@/components/views/StickyHorizontalScrollbar';
+import { base64UrlEncode } from '@/lib/connectionPayload';
 import { getImageMimeType, getLanguageFromExtension } from '@/lib/fileTypes';
+import { getRelativeFilePath, isFilePathWithinDirectory } from '@/lib/path-utils';
 import { getFileName } from './filesViewModel';
 import { useAssetUrl } from './useAssetUrl';
 import type { FileFormat } from './useViewMode';
@@ -88,9 +90,9 @@ export const SourceView: React.FC<{ path: string; text: string; wrapLines: boole
   );
 };
 
-const HtmlPreview: React.FC<{ path: string }> = ({ path }) => {
-  const encoded = path.split('/').map(encodeURIComponent).join('/');
-  const { url, error } = useAssetUrl(`/api/fs/serve${encoded.startsWith('/') ? '' : '/'}${encoded}`);
+/** The project is part of the address, so the page's own scripts, styles and images are found too. */
+const HtmlPreview: React.FC<{ root: string; path: string }> = ({ root, path }) => {
+  const { url, error } = useAssetUrl(`/api/fs/serve/${[base64UrlEncode(root), ...getRelativeFilePath(path, root).split('/').map(encodeURIComponent)].join('/')}`);
   if (error) return <FileMessage error>{error}</FileMessage>;
   return url ? (
     <iframe src={url} className="block h-full w-full border-none" sandbox="allow-scripts allow-same-origin allow-forms" title="HTML preview" />
@@ -111,10 +113,14 @@ const PreviewFailed: React.FC = () => (
 export const FormatPreview: React.FC<{
   format: Exclude<FileFormat, 'text'>;
   path: string;
+  root: string;
   text: string;
   onEdit: (text: string) => void;
-}> = ({ format, path, text, onEdit }) => {
-  if (format === 'html') return <HtmlPreview path={path} />;
+}> = ({ format, path, root, text, onEdit }) => {
+  if (format === 'html') {
+    return isFilePathWithinDirectory(path, root) ? <HtmlPreview root={root} path={path} />
+      : <FileMessage>This page is outside the project, so only its source can be shown.</FileMessage>;
+  }
   if (format === 'diagram') return <div className="h-full min-h-[400px] overflow-hidden"><DiagramEditor xml={text} onChange={onEdit} /></div>;
   return (
     <ErrorBoundary fallback={<PreviewFailed />}>
