@@ -1,9 +1,9 @@
 import React from 'react';
-import type { Terminal as XtermTerminal } from '@xterm/xterm';
-import type { FitAddon as XtermFitAddon } from '@xterm/addon-fit';
+import type { Terminal } from '@xterm/xterm';
+import type { FitAddon } from '@xterm/addon-fit';
 import '@xterm/xterm/css/xterm.css';
 
-import { cn } from '@/lib/utils';
+import { Icon } from '@/components/icon/Icon';
 import {
   ContextMenu,
   ContextMenuContent,
@@ -11,83 +11,30 @@ import {
   ContextMenuSeparator,
   ContextMenuTrigger,
 } from '@/components/ui/context-menu';
-import { Icon } from '@/components/icon/Icon';
-import type { TerminalTheme } from '@/lib/terminalTheme';
-import { getXtermTerminalOptions } from '@/lib/terminalTheme';
-import {
-  copyTerminalSelection,
-  detectTerminalClipboardPlatform,
-  hasTerminalSelection,
-  readClipboardText,
-  resolveTerminalClipboardShortcut,
-} from '@/lib/terminalClipboard';
-import {
-  getTerminalCellFromPoint,
-  getTerminalWordRange,
-  type TerminalCellPosition,
-} from '@/lib/terminalTouchSelection';
+import { copyTextToClipboard } from '@/lib/clipboard';
+import { isTerminalCopyKey, readClipboardText } from '@/lib/terminalClipboard';
+import { getXtermTerminalOptions, type TerminalTheme } from '@/lib/terminalTheme';
 import type { TerminalChunk } from '@/stores/useTerminalStore';
+import { attachTouchGestures, setSoftKeyboard } from './touchGestures';
 
-// xterm.js loads on demand: TerminalView stays eagerly importable for the
-// bottom dock without pulling the emulator into the startup graph before a
-// terminal is actually mounted.
-type XtermModule = typeof import('@xterm/xterm');
-type FitModule = typeof import('@xterm/addon-fit');
-let xtermRuntimePromise: Promise<{ Xterm: XtermModule; Fit: FitModule }> | null = null;
-const loadXterm = () =>
-  (xtermRuntimePromise ??= Promise.all([import('@xterm/xterm'), import('@xterm/addon-fit')]).then(
-    ([Xterm, Fit]) => ({ Xterm, Fit }),
-  ));
+/** The page starts its 2 MB symbol font once a terminal needs it. Waits briefly, so that a cached one is measured. */
+const loadSymbolFont = () => Promise.race([
+  (window as { __pichamberEnsureNerdFonts?: () => Promise<void> }).__pichamberEnsureNerdFonts?.().catch(() => undefined),
+  new Promise((resolve) => setTimeout(resolve, 2000)),
+]);
 
-// The web entry defers its ~2 MB Nerd Font download until a terminal actually
-// mounts (see the `__pichamberEnsureNerdFonts` hook in index.html). Wait for
-// it with a short bound so a cached font is in place before the glyph atlas is
-// built, while a cold CDN fetch never blocks the terminal from opening; the
-// runtimes without the hook resolve immediately.
-const NERD_FONT_WAIT_MS = 2000;
-const ensureNerdFonts = (): Promise<void> => {
-  if (typeof window === 'undefined') return Promise.resolve();
-  const loader = (window as typeof window & { __pichamberEnsureNerdFonts?: () => Promise<void> })
-    .__pichamberEnsureNerdFonts;
-  if (typeof loader !== 'function') return Promise.resolve();
-  return Promise.race([
-    Promise.resolve(loader()).catch(() => undefined),
-    new Promise<void>((resolve) => setTimeout(resolve, NERD_FONT_WAIT_MS)),
-  ]).then(() => undefined);
-};
-
-type TerminalSize = { cols: number; rows: number };
-
-const getProvisionalTerminalSize = (
-  container: HTMLDivElement,
-  fontFamily: string,
-  fontSize: number,
-): TerminalSize | null => {
-  if (typeof window === 'undefined' || typeof document === 'undefined') return null;
-
+/** Roughly how many cells will fit, so that the shell can start at the right size while xterm loads. */
+const estimateSize = (container: HTMLElement, fontFamily: string, fontSize: number) => {
   const context = document.createElement('canvas').getContext('2d');
   if (!context || container.clientWidth < 24 || container.clientHeight < 24) return null;
-
   context.font = `${fontSize}px ${fontFamily}`;
-  const metrics = context.measureText('M');
-  const cellWidth = Math.ceil(metrics.width);
-  const cellHeight =
-    Math.ceil(
-      (metrics.actualBoundingBoxAscent || fontSize * 0.8) +
-        (metrics.actualBoundingBoxDescent || fontSize * 0.2),
-    ) + 2;
-  if (cellWidth < 1 || cellHeight < 1) return null;
-
-  const style = window.getComputedStyle(container);
-  const horizontalPadding =
-    (Number.parseInt(style.paddingLeft, 10) || 0) + (Number.parseInt(style.paddingRight, 10) || 0);
-  const verticalPadding =
-    (Number.parseInt(style.paddingTop, 10) || 0) + (Number.parseInt(style.paddingBottom, 10) || 0);
-
-  // Reserve room for the scrollbar and minimum dimensions, matching the fit addon.
+  const { width, fontBoundingBoxAscent, fontBoundingBoxDescent } = context.measureText('M');
+  const height = Math.ceil(fontBoundingBoxAscent + fontBoundingBoxDescent);
+  if (!width || !height) return null;
   return {
-    cols: Math.max(2, Math.floor((container.clientWidth - horizontalPadding - 15) / cellWidth)),
-    rows: Math.max(1, Math.floor((container.clientHeight - verticalPadding) / cellHeight)),
+    // The scrollbar takes 15 pixels.
+    cols: Math.max(2, Math.floor((container.clientWidth - 15) / width)),
+    rows: Math.max(1, Math.floor(container.clientHeight / height)),
   };
 };
 
@@ -98,6 +45,7 @@ export type TerminalController = {
 };
 
 type Props = {
+  ref: React.Ref<TerminalController>;
   sessionKey: string;
   chunks: TerminalChunk[];
   onInput: (data: string) => void;
@@ -105,575 +53,170 @@ type Props = {
   theme: TerminalTheme;
   fontFamily: string;
   fontSize: number;
-  className?: string;
-  enableTouchScroll?: boolean;
-  autoFocus?: boolean;
-  isVisible?: boolean;
+  enableTouchScroll: boolean;
+  autoFocus: boolean;
+  isVisible: boolean;
 };
 
-const TerminalViewport = React.forwardRef<TerminalController, Props>(
-  (
-    {
-      sessionKey,
-      chunks,
-      onInput,
-      onResize,
-      theme,
-      fontFamily,
-      fontSize,
-      className,
-      enableTouchScroll = false,
-      autoFocus = true,
-      isVisible = true,
+export function TerminalViewport({ ref, sessionKey, chunks, theme, fontFamily, fontSize, enableTouchScroll, autoFocus, isVisible, ...handlers }: Props) {
+  const containerRef = React.useRef<HTMLDivElement>(null);
+  const liveRef = React.useRef<{ terminal: Terminal; addon: FitAddon } | null>(null);
+  const sizeRef = React.useRef('');
+  const writtenRef = React.useRef<number | null>(null);
+  const latest = React.useRef({ ...handlers, theme, fontFamily, fontSize, isVisible });
+  latest.current = { ...handlers, theme, fontFamily, fontSize, isVisible };
+  /** Set once it has been shown at its real size. */
+  const [terminal, setTerminal] = React.useState<Terminal | null>(null);
+  const [menu, setMenu] = React.useState({ open: false, canCopy: false });
+
+  const fit = React.useCallback(() => {
+    const container = containerRef.current;
+    const live = liveRef.current;
+    if (!container || !live || !latest.current.isVisible) return;
+    if (container.clientWidth < 24 || container.clientHeight < 24) return;
+    live.addon.fit();
+    const { cols, rows } = live.terminal;
+    if (sizeRef.current !== `${cols}x${rows}`) {
+      sizeRef.current = `${cols}x${rows}`;
+      latest.current.onResize(cols, rows);
+    }
+    setTerminal(live.terminal);
+  }, []);
+
+  React.useLayoutEffect(() => {
+    const container = containerRef.current!;
+    const estimate = estimateSize(container, latest.current.fontFamily, latest.current.fontSize);
+    if (estimate) latest.current.onResize(estimate.cols, estimate.rows);
+
+    let cancelled = false;
+    let resizing: ReturnType<typeof setTimeout> | undefined;
+    const observer = new ResizeObserver(() => {
+      clearTimeout(resizing);
+      resizing = setTimeout(fit, 80);
+    });
+    // The emulator loads with the first terminal, not with the app.
+    void Promise.all([import('@xterm/xterm'), import('@xterm/addon-fit'), loadSymbolFont()]).then(([xterm, { FitAddon }]) => {
+      if (cancelled) return;
+      const options = latest.current;
+      const created = new xterm.Terminal({
+        ...getXtermTerminalOptions(options.fontFamily, options.fontSize, options.theme),
+        ...estimate,
+      });
+      const addon = new FitAddon();
+      created.loadAddon(addon);
+      created.open(container);
+      created.onData((data) => latest.current.onInput(data));
+      created.attachCustomKeyEventHandler((event) => {
+        if (event.type !== 'keydown' || !isTerminalCopyKey(event)) return true;
+        const text = created.getSelection();
+        if (text.trim()) void copyTextToClipboard(text);
+        return false;
+      });
+      liveRef.current = { terminal: created, addon };
+      observer.observe(container);
+      fit();
+    });
+
+    return () => {
+      cancelled = true;
+      observer.disconnect();
+      clearTimeout(resizing);
+      // Removing a focused field while an input method is composing locks up
+      // Android's WebView, so it gives up focus first.
+      const active = document.activeElement;
+      if (active instanceof HTMLElement && container.contains(active)) {
+        active.blur();
+        setSoftKeyboard(false);
+      }
+      liveRef.current?.terminal.dispose();
+      liveRef.current = null;
+      sizeRef.current = '';
+      writtenRef.current = null;
+      setTerminal(null);
+    };
+  }, [fit]);
+
+  React.useEffect(() => {
+    if (!terminal) return;
+    Object.assign(terminal.options, getXtermTerminalOptions(fontFamily, fontSize, theme));
+    fit();
+  }, [fit, fontFamily, fontSize, terminal, theme]);
+
+  // Chunk ids only grow. When the last one written is gone, the server sent the
+  // screen again: clear it with a full reset, which queues behind earlier output.
+  React.useEffect(() => {
+    if (!terminal) return;
+    const written = writtenRef.current;
+    let from = 0;
+    if (written !== null) {
+      from = chunks.length;
+      while (from > 0 && chunks[from - 1].id > written) from -= 1;
+      if (chunks[from - 1]?.id !== written) {
+        terminal.write('\x1bc');
+        from = 0;
+      }
+    }
+    const output = chunks.slice(from).map((chunk) => (from === 0 ? chunk.replayData ?? chunk.data : chunk.data)).join('');
+    if (output) terminal.write(output);
+    writtenRef.current = chunks.at(-1)?.id ?? null;
+  }, [chunks, terminal]);
+
+  React.useEffect(() => {
+    if (!autoFocus || !isVisible) return;
+    const frame = requestAnimationFrame(() => terminal?.focus());
+    return () => cancelAnimationFrame(frame);
+  }, [autoFocus, isVisible, sessionKey, terminal]);
+
+  React.useEffect(() => {
+    if (enableTouchScroll && terminal) return attachTouchGestures(containerRef.current!, terminal);
+  }, [enableTouchScroll, terminal]);
+
+  React.useImperativeHandle(ref, () => ({
+    focus: () => liveRef.current?.terminal.focus(),
+    fit,
+    getSelection: () => {
+      const range = liveRef.current?.terminal.getSelectionPosition();
+      const text = liveRef.current?.terminal.getSelection() ?? '';
+      return range && text.trim() ? { text, startLine: range.start.y + 1, endLine: range.end.y + 1 } : null;
     },
-    ref,
-  ) => {
-    const containerRef = React.useRef<HTMLDivElement>(null);
-    const terminalRef = React.useRef<XtermTerminal | null>(null);
-    const fitRef = React.useRef<XtermFitAddon | null>(null);
-    const inputRef = React.useRef(onInput);
-    const resizeRef = React.useRef(onResize);
-    const themeRef = React.useRef(theme);
-    const fontFamilyRef = React.useRef(fontFamily);
-    const fontSizeRef = React.useRef(fontSize);
-    const lastSizeRef = React.useRef<TerminalSize | null>(null);
-    const provisionalSizeRef = React.useRef<TerminalSize | null>(null);
-    const lastChunkRef = React.useRef<number | null>(null);
-    const writeQueueRef = React.useRef('');
-    const writingRef = React.useRef(false);
-    // Incremented whenever the replay stream restarts, so a write completing from
-    // before the restart cannot clear the in-flight flag of a newer write.
-    const writeEpochRef = React.useRef(0);
-    const visibleRef = React.useRef(isVisible);
-    const rendererReadyRef = React.useRef(false);
-    const [ready, setReady] = React.useState(0);
-    const [rendererGeneration, setRendererGeneration] = React.useState(0);
-    const [menuOpen, setMenuOpen] = React.useState(false);
-    const [menuHasSelection, setMenuHasSelection] = React.useState(false);
-    inputRef.current = onInput;
-    resizeRef.current = onResize;
-    visibleRef.current = isVisible;
-    themeRef.current = theme;
-    fontFamilyRef.current = fontFamily;
-    fontSizeRef.current = fontSize;
+  }), [fit]);
 
-    React.useLayoutEffect(() => {
-      const container = containerRef.current;
-      if (!container) return;
-      const size = getProvisionalTerminalSize(container, fontFamily, fontSize);
-      provisionalSizeRef.current = size;
-      if (size) resizeRef.current(size.cols, size.rows);
-    }, [fontFamily, fontSize]);
+  const canCopy = () => Boolean(terminal?.getSelection().trim());
+  const copy = () => {
+    void copyTextToClipboard(terminal?.getSelection() ?? '');
+    terminal?.focus();
+  };
+  const paste = async () => {
+    terminal?.focus();
+    const text = await readClipboardText();
+    if (text && liveRef.current?.terminal === terminal) terminal?.paste(text);
+  };
+  const selectAll = () => {
+    terminal?.focus();
+    terminal?.selectAll();
+  };
 
-    const fit = React.useCallback(() => {
-      const container = containerRef.current;
-      const terminal = terminalRef.current;
-      if (!container || !terminal || !fitRef.current || !visibleRef.current) return;
-      const bounds = container.getBoundingClientRect();
-      if (bounds.width < 24 || bounds.height < 24) return;
-      try {
-        fitRef.current.fit();
-        const next = { cols: terminal.cols, rows: terminal.rows };
-        if (
-          !lastSizeRef.current ||
-          lastSizeRef.current.cols !== next.cols ||
-          lastSizeRef.current.rows !== next.rows
-        ) {
-          lastSizeRef.current = next;
-          resizeRef.current(next.cols, next.rows);
-        }
-        if (!rendererReadyRef.current) {
-          rendererReadyRef.current = true;
-          setReady((value) => value + 1);
-        }
-      } catch {
-        /* hidden or detached */
-      }
-    }, []);
-
-    const flush = React.useCallback(() => {
-      if (writingRef.current || !writeQueueRef.current || !terminalRef.current) return;
-      const terminal = terminalRef.current;
-      const pending = writeQueueRef.current;
-      writeQueueRef.current = '';
-      if (!pending) return;
-      writingRef.current = true;
-      const epoch = writeEpochRef.current;
-      terminal.write(pending, () => {
-        if (terminalRef.current !== terminal || writeEpochRef.current !== epoch) return;
-        writingRef.current = false;
-        if (writeQueueRef.current) flush();
-      });
-    }, []);
-
-    /**
-     * Replay discontinuities (restart, reconnect, buffer reset) only need the VT
-     * state cleared. `Terminal.reset()` rebuilds VT state while keeping the
-     * canvas and font atlas, so prefer it over remounting the whole terminal;
-     * the generation bump remains the fallback before the terminal exists.
-     */
-    const recreateRenderer = React.useCallback(() => {
-      lastChunkRef.current = null;
-      writeQueueRef.current = '';
-      writingRef.current = false;
-      writeEpochRef.current += 1;
-      const terminal = terminalRef.current;
-      if (!terminal) {
-        setRendererGeneration((value) => value + 1);
-        return;
-      }
-      try {
-        terminal.reset();
-      } catch {
-        setRendererGeneration((value) => value + 1);
-      }
-    }, []);
-
-    // Right-click menu. xterm.js renders to canvas so Chromium (and the
-    // Electron native menu built from its context params) sees no DOM
-    // selection and reports Copy/Paste as disabled. Snapshot the xterm
-    // selection when the menu is requested and drive the shared menu from
-    // it instead. preventDefault suppresses the native menu on every
-    // runtime, including Electron.
-    const handleContextMenu = React.useCallback((event?: React.MouseEvent) => {
-      event?.preventDefault();
-      setMenuHasSelection(hasTerminalSelection(terminalRef.current?.getSelection()));
-      setMenuOpen(true);
-    }, []);
-
-    const handleCopy = React.useCallback((event: React.MouseEvent) => {
-      event.stopPropagation();
-      const terminal = terminalRef.current;
-      const selection = terminal?.getSelection() ?? '';
-      terminal?.focus();
-      if (!hasTerminalSelection(selection)) return;
-      void copyTerminalSelection(selection);
-    }, []);
-
-    const handlePaste = React.useCallback((event: React.MouseEvent) => {
-      event.stopPropagation();
-      const terminal = terminalRef.current;
-      terminal?.focus();
-      void readClipboardText().then((text) => {
-        if (text && terminalRef.current === terminal && terminal) terminal.paste(text);
-      });
-    }, []);
-
-    const handleSelectAll = React.useCallback((event: React.MouseEvent) => {
-      event.stopPropagation();
-      const terminal = terminalRef.current;
-      terminal?.focus();
-      try {
-        terminal?.selectAll();
-      } catch {
-        /* selection unsupported */
-      }
-      setMenuHasSelection(hasTerminalSelection(terminal?.getSelection()));
-    }, []);
-
-    React.useEffect(() => {
-      const container = containerRef.current;
-      if (!container) return;
-      let disposed = false;
-      let terminal: XtermTerminal | null = null;
-      let observer: ResizeObserver | null = null;
-      let resizeTimeout: ReturnType<typeof setTimeout> | null = null;
-      let fitFrame: number | null = null;
-      let subscriptions: Array<{ dispose: () => void }> = [];
-      const handleFocusIn = () => {
-        if (terminal && visibleRef.current) terminal.options.cursorBlink = true;
-      };
-      const handleFocusOut = (event: FocusEvent) => {
-        if (event.relatedTarget instanceof Node && container.contains(event.relatedTarget)) return;
-        if (terminal) terminal.options.cursorBlink = false;
-      };
-      const handleWindowFocus = () => {
-        if (terminal && visibleRef.current && container.contains(document.activeElement)) {
-          terminal.options.cursorBlink = true;
-        }
-      };
-      const handleWindowBlur = () => {
-        if (terminal) terminal.options.cursorBlink = false;
-      };
-
-      container.addEventListener('focusin', handleFocusIn);
-      container.addEventListener('focusout', handleFocusOut);
-      window.addEventListener('focus', handleWindowFocus);
-      window.addEventListener('blur', handleWindowBlur);
-
-      Promise.all([loadXterm(), ensureNerdFonts()]).then(([{ Xterm, Fit }]) => {
-        if (disposed) return;
-        const initialTheme = themeRef.current;
-        const initialFontFamily = fontFamilyRef.current;
-        const initialFontSize = fontSizeRef.current;
-        terminal = new Xterm.Terminal({
-          ...getXtermTerminalOptions(initialFontFamily, initialFontSize, initialTheme),
-          ...(provisionalSizeRef.current ?? {}),
-        });
-        const fitAddon = new Fit.FitAddon();
-        terminal.loadAddon(fitAddon);
-        terminal.open(container);
-        terminalRef.current = terminal;
-        fitRef.current = fitAddon;
-        const clipboardPlatform =
-          typeof navigator === 'undefined'
-            ? 'other'
-            : detectTerminalClipboardPlatform(
-                (navigator as Navigator & { userAgentData?: { platform?: string } }).userAgentData
-                  ?.platform ??
-                  (navigator as Navigator).platform ??
-                  '',
-                navigator.userAgent ?? '',
-              );
-        const attachedTerminal: XtermTerminal = terminal;
-        terminal.attachCustomKeyEventHandler((event) => {
-          if (event.type !== 'keydown') return true;
-          const selection = attachedTerminal.getSelection();
-          const outcome = resolveTerminalClipboardShortcut(
-            {
-              key: event.key,
-              code: event.code,
-              ctrlKey: event.ctrlKey,
-              shiftKey: event.shiftKey,
-              metaKey: event.metaKey,
-              altKey: event.altKey,
-            },
-            clipboardPlatform,
-            hasTerminalSelection(selection),
-          );
-          if (outcome === 'copy') {
-            void copyTerminalSelection(selection);
-            return false;
-          }
-          if (outcome === 'ignore') return false;
-          return true;
-        });
-        // OSC 52 clipboard writes stay disabled: remote output must not replace
-        // the host clipboard without an explicit user copy gesture.
-        subscriptions = [terminal.onData((data) => inputRef.current(data))];
-        observer = new ResizeObserver(() => {
-          if (resizeTimeout) clearTimeout(resizeTimeout);
-          resizeTimeout = setTimeout(fit, 80);
-        });
-        observer.observe(container);
-        fit();
-        fitFrame = requestAnimationFrame(fit);
-      });
-
-      return () => {
-        disposed = true;
-        // Removing a focused editable mid-IME-composition wedges Android
-        // WebView's input dispatch (the whole app stops responding to touch).
-        // Blur first so the IME detaches cleanly, and hide the soft keyboard
-        // explicitly on Android before the terminal DOM is torn down.
-        const active = document.activeElement;
-        if (active instanceof HTMLElement && container.contains(active)) {
-          active.blur();
-          const capacitor = (
-            window as typeof window & { Capacitor?: { getPlatform?: () => string } }
-          ).Capacitor;
-          if (capacitor?.getPlatform?.() === 'android') {
-            void import('@capacitor/keyboard')
-              .then(({ Keyboard }) => Keyboard.hide())
-              .catch(() => undefined);
-          }
-        }
-        observer?.disconnect();
-        if (resizeTimeout) clearTimeout(resizeTimeout);
-        if (fitFrame !== null) cancelAnimationFrame(fitFrame);
-        container.removeEventListener('focusin', handleFocusIn);
-        container.removeEventListener('focusout', handleFocusOut);
-        window.removeEventListener('focus', handleWindowFocus);
-        window.removeEventListener('blur', handleWindowBlur);
-        subscriptions.forEach((subscription) => subscription.dispose());
-        terminal?.dispose();
-        terminalRef.current = null;
-        fitRef.current = null;
-        lastSizeRef.current = null;
-        lastChunkRef.current = null;
-        writeQueueRef.current = '';
-        writingRef.current = false;
-        writeEpochRef.current += 1;
-        rendererReadyRef.current = false;
-      };
-    }, [fit, rendererGeneration]);
-
-    React.useEffect(() => {
-      const terminal = terminalRef.current;
-      if (!terminal) return;
-      terminal.options.theme = getXtermTerminalOptions(fontFamily, fontSize, theme).theme;
-      terminal.options.fontFamily = getXtermTerminalOptions(fontFamily, fontSize, theme).fontFamily;
-      terminal.options.fontSize = fontSize;
-    }, [fontFamily, fontSize, theme]);
-
-    React.useEffect(() => {
-      const terminal = terminalRef.current;
-      const container = containerRef.current;
-      if (!terminal || !container) return;
-      terminal.options.cursorBlink =
-        isVisible && document.hasFocus() && container.contains(document.activeElement);
-    }, [isVisible, ready]);
-
-    React.useEffect(() => {
-      const terminal = terminalRef.current;
-      if (!terminal) return;
-      if (chunks.length === 0) {
-        if (lastChunkRef.current !== null) recreateRenderer();
-        return;
-      }
-      const previous = lastChunkRef.current;
-      // Chunk ids are monotonic and the store appends, so the already-written chunk
-      // is normally the last one. Scanning from the end keeps this O(1) per chunk
-      // instead of O(chunks) on every streamed write.
-      let previousIndex = -1;
-      if (previous !== null) {
-        for (let index = chunks.length - 1; index >= 0; index -= 1) {
-          const id = chunks[index].id;
-          if (id === previous) {
-            previousIndex = index;
-            break;
-          }
-          if (id < previous) break;
-        }
-        if (previousIndex < 0) {
-          recreateRenderer();
-          return;
-        }
-      }
-      const isReplay = previousIndex < 0;
-      const pending = previousIndex >= 0 ? chunks.slice(previousIndex + 1) : chunks;
-      writeQueueRef.current += pending
-        .map((chunk) => (isReplay ? (chunk.replayData ?? chunk.data) : chunk.data))
-        .join('');
-      lastChunkRef.current = chunks.at(-1)?.id ?? null;
-      flush();
-    }, [chunks, flush, ready, recreateRenderer]);
-
-    React.useEffect(() => {
-      if (!autoFocus || !isVisible) return;
-      const frame = requestAnimationFrame(() => terminalRef.current?.focus());
-      return () => cancelAnimationFrame(frame);
-    }, [autoFocus, isVisible, ready, sessionKey]);
-
-    React.useEffect(() => {
-      const container = containerRef.current;
-      const terminal = terminalRef.current;
-      if (!enableTouchScroll || !container || !terminal) return;
-      let pointerId: number | null = null;
-      let longPressTimeout: ReturnType<typeof setTimeout> | null = null;
-      let gesture: 'idle' | 'pending' | 'scrolling' | 'selecting' = 'idle';
-      let startX = 0;
-      let startY = 0;
-      let lastY = 0;
-      let remainder = 0;
-      let selectionFocus: TerminalCellPosition | null = null;
-      const lineHeight = Math.max(12, fontSize + 2);
-      // Android WebView only raises the soft keyboard for a native tap-focus; the
-      // pointer-captured, touch-action:none tap here focuses programmatically, so
-      // the IME must be summoned explicitly via the Capacitor Keyboard plugin.
-      const showAndroidSoftKeyboard = () => {
-        const capacitor = (
-          window as typeof window & { Capacitor?: { getPlatform?: () => string } }
-        ).Capacitor;
-        if (capacitor?.getPlatform?.() !== 'android') return;
-        void import('@capacitor/keyboard')
-          .then(({ Keyboard }) => Keyboard.show())
-          .catch(() => undefined);
-      };
-      const clearLongPress = () => {
-        if (!longPressTimeout) return;
-        clearTimeout(longPressTimeout);
-        longPressTimeout = null;
-      };
-      const cellFromPoint = (clientX: number, clientY: number) => {
-        const canvas = container.querySelector('canvas');
-        if (!canvas) return null;
-        return getTerminalCellFromPoint(
-          clientX,
-          clientY,
-          canvas.getBoundingClientRect(),
-          terminal.cols,
-          terminal.rows,
-        );
-      };
-      const dispatchSelectionMouseEvent = (
-        type: 'mousedown' | 'mousemove',
-        cell: TerminalCellPosition,
-      ) => {
-        const canvas = container.querySelector('canvas');
-        if (!canvas) return;
-        const bounds = canvas.getBoundingClientRect();
-        const clientX = bounds.left + ((cell.column + 0.5) / terminal.cols) * bounds.width;
-        const clientY = bounds.top + ((cell.row + 0.5) / terminal.rows) * bounds.height;
-        canvas.dispatchEvent(
-          new MouseEvent(type, {
-            bubbles: true,
-            cancelable: true,
-            button: 0,
-            buttons: 1,
-            clientX,
-            clientY,
-          }),
-        );
-      };
-      const finishSelection = () => {
-        document.dispatchEvent(
-          new MouseEvent('mouseup', {
-            bubbles: true,
-            cancelable: true,
-            button: 0,
-            buttons: 0,
-          }),
-        );
-      };
-      const down = (event: PointerEvent) => {
-        if (event.pointerType !== 'touch' || pointerId !== null) return;
-        pointerId = event.pointerId;
-        gesture = 'pending';
-        startX = event.clientX;
-        startY = event.clientY;
-        lastY = event.clientY;
-        remainder = 0;
-        selectionFocus = null;
-        container.setPointerCapture(event.pointerId);
-        longPressTimeout = setTimeout(() => {
-          longPressTimeout = null;
-          if (pointerId !== event.pointerId || gesture !== 'pending') return;
-          const cell = cellFromPoint(startX, startY);
-          if (!cell) return;
-
-          const buffer = terminal.buffer.active;
-          const lineIndex = Math.max(0, buffer.length - terminal.rows - buffer.viewportY + cell.row);
-          const line = buffer.getLine(lineIndex);
-          const cells = Array.from(
-            { length: terminal.cols },
-            (_, column) => line?.getCell(column)?.getChars() ?? '',
-          );
-          const word = getTerminalWordRange(cells, cell.column);
-          const selectionAnchor = { column: word.startColumn, row: cell.row };
-          selectionFocus = { column: word.endColumn, row: cell.row };
-          gesture = 'selecting';
-          dispatchSelectionMouseEvent('mousedown', selectionAnchor);
-          dispatchSelectionMouseEvent('mousemove', selectionFocus);
-        }, 350);
-      };
-      const move = (event: PointerEvent) => {
-        if (pointerId !== event.pointerId) return;
-
-        if (gesture === 'selecting') {
-          const focus = cellFromPoint(event.clientX, event.clientY);
-          if (
-            focus &&
-            (!selectionFocus || focus.column !== selectionFocus.column || focus.row !== selectionFocus.row)
-          ) {
-            selectionFocus = focus;
-            dispatchSelectionMouseEvent('mousemove', focus);
-          }
-          if (event.cancelable) event.preventDefault();
-          return;
-        }
-
-        if (gesture === 'pending') {
-          const distance = Math.hypot(event.clientX - startX, event.clientY - startY);
-          if (distance < 8) return;
-          clearLongPress();
-          gesture = 'scrolling';
-        }
-
-        if (gesture !== 'scrolling') return;
-        const delta = lastY - event.clientY;
-        lastY = event.clientY;
-        remainder += delta;
-        const lines = Math.trunc(remainder / lineHeight);
-        if (lines) {
-          terminal.scrollLines(lines);
-          remainder -= lines * lineHeight;
-        }
-        if (event.cancelable) event.preventDefault();
-      };
-      const up = (event: PointerEvent) => {
-        if (pointerId !== event.pointerId) return;
-        const shouldFocus = gesture === 'pending';
-        const shouldFinishSelection = gesture === 'selecting';
-        clearLongPress();
-        if (container.hasPointerCapture(event.pointerId))
-          container.releasePointerCapture(event.pointerId);
-        pointerId = null;
-        gesture = 'idle';
-        if (shouldFinishSelection) finishSelection();
-        if (shouldFocus) {
-          terminal.focus();
-          showAndroidSoftKeyboard();
-        }
-      };
-      const cancel = (event: PointerEvent) => {
-        if (pointerId !== event.pointerId) return;
-        const shouldFinishSelection = gesture === 'selecting';
-        clearLongPress();
-        if (container.hasPointerCapture(event.pointerId))
-          container.releasePointerCapture(event.pointerId);
-        pointerId = null;
-        gesture = 'idle';
-        if (shouldFinishSelection) finishSelection();
-      };
-      container.addEventListener('pointerdown', down);
-      container.addEventListener('pointermove', move, { passive: false });
-      container.addEventListener('pointerup', up);
-      container.addEventListener('pointercancel', cancel);
-      return () => {
-        clearLongPress();
-        container.removeEventListener('pointerdown', down);
-        container.removeEventListener('pointermove', move);
-        container.removeEventListener('pointerup', up);
-        container.removeEventListener('pointercancel', cancel);
-      };
-    }, [enableTouchScroll, fontSize, ready]);
-
-    React.useImperativeHandle(
-      ref,
-      () => ({
-        focus: () => terminalRef.current?.focus(),
-        fit,
-        getSelection: () => {
-          const terminal = terminalRef.current;
-          const range = terminal?.getSelectionPosition();
-          const text = terminal?.getSelection() ?? '';
-          if (!range || !text.trim()) return null;
-          return { text, startLine: range.start.y + 1, endLine: range.end.y + 1 };
-        },
-      }),
-      [fit],
-    );
-
-    return (
-      <ContextMenu open={menuOpen} onOpenChange={setMenuOpen}>
-        <ContextMenuTrigger
-          render={
-            <div
-              ref={containerRef}
-              data-terminal-owner="main"
-              className={cn(
-                'terminal-viewport-container h-full w-full overflow-hidden touch-none',
-                className,
-              )}
-              onContextMenu={handleContextMenu}
-            />
-          }
-        />
-        <ContextMenuContent className="min-w-[180px]">
-          <ContextMenuItem disabled={!menuHasSelection} onClick={handleCopy}>
-            <Icon name="file-copy" className="mr-2 h-4 w-4" /> {'Copy'}
-          </ContextMenuItem>
-          <ContextMenuItem onClick={handlePaste}>
-            <Icon name="clipboard" className="mr-2 h-4 w-4" /> {'Paste'}
-          </ContextMenuItem>
-          <ContextMenuSeparator />
-          <ContextMenuItem onClick={handleSelectAll}>{'Select all'}</ContextMenuItem>
-        </ContextMenuContent>
-      </ContextMenu>
-    );
-  },
-);
-
-TerminalViewport.displayName = 'TerminalViewport';
-export { TerminalViewport };
+  return (
+    <ContextMenu open={menu.open} onOpenChange={(open) => setMenu({ open, canCopy: canCopy() })}>
+      <ContextMenuTrigger
+        render={(
+          <div
+            ref={containerRef}
+            data-terminal-owner="main"
+            className="terminal-viewport-container h-full w-full touch-none overflow-hidden"
+          />
+        )}
+      />
+      <ContextMenuContent className="min-w-[180px]">
+        <ContextMenuItem disabled={!menu.canCopy} onClick={copy}>
+          <Icon name="file-copy" className="mr-2 h-4 w-4" /> Copy
+        </ContextMenuItem>
+        <ContextMenuItem onClick={() => void paste()}>
+          <Icon name="clipboard" className="mr-2 h-4 w-4" /> Paste
+        </ContextMenuItem>
+        <ContextMenuSeparator />
+        <ContextMenuItem onClick={selectAll}>Select all</ContextMenuItem>
+      </ContextMenuContent>
+    </ContextMenu>
+  );
+}

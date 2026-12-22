@@ -13,15 +13,14 @@ export type InstallWebUpdateResult = {
   targetVersion?: string;
 };
 
-type WebUpdateJob = {
-  state?: 'queued' | 'installing' | 'verifying' | 'restarting' | 'complete' | 'failed';
-  error?: string;
-};
+/** `stale`: the app connected to another server meanwhile, so the answer is about the wrong one. */
+type UpdateOutcome = { applied: boolean; error?: string; stale?: boolean };
 
-const WEB_UPDATE_POLL_INTERVAL_MS = 2000;
-const WEB_UPDATE_MAX_WAIT_MS = 10 * 60 * 1000;
+const POLL_INTERVAL_MS = 2000;
+const POLL_ATTEMPTS = 300;
+const STILL_RUNNING = 'Update is taking longer than expected. Wait a bit and refresh, or run: pichamber update';
 
-type UpdateObservationResult = { applied: boolean; error?: string; stale?: boolean };
+const text = (value: unknown) => (typeof value === 'string' ? value : undefined);
 
 export async function installWebUpdate(): Promise<InstallWebUpdateResult> {
   try {
@@ -29,117 +28,87 @@ export async function installWebUpdate(): Promise<InstallWebUpdateResult> {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
     });
-
+    const data = await response.json().catch(() => ({}));
     if (!response.ok) {
-      const data = await response.json().catch(() => ({}));
       return {
         success: false,
         error: data.error || `Server error: ${response.status}`,
-        commands: Array.isArray(data.commands)
-          ? data.commands.filter((command: unknown): command is string => typeof command === 'string')
-          : undefined,
+        commands: Array.isArray(data.commands) ? data.commands.filter(text) : undefined,
       };
     }
-
-    const data = await response.json().catch(() => ({}));
     return {
       success: true,
       autoRestart: data.autoRestart !== false,
-      jobId: typeof data.jobId === 'string' ? data.jobId : undefined,
-      channel: data.channel === 'rc' ? 'rc' : data.channel === 'stable' ? 'stable' : undefined,
-      targetVersion: typeof data.targetVersion === 'string' ? data.targetVersion : undefined,
+      jobId: text(data.jobId),
+      channel: data.channel === 'rc' || data.channel === 'stable' ? data.channel : undefined,
+      targetVersion: text(data.targetVersion),
     };
   } catch (error) {
     return { success: false, error: error instanceof Error ? error.message : undefined };
   }
 }
 
-export async function waitForUpdateApplied(
-  previousVersion?: string,
-  maxAttempts = Math.ceil(WEB_UPDATE_MAX_WAIT_MS / WEB_UPDATE_POLL_INTERVAL_MS),
-  intervalMs = WEB_UPDATE_POLL_INTERVAL_MS,
-  runtimeGeneration = getRuntimeEndpointGeneration(),
-): Promise<UpdateObservationResult> {
-  for (let i = 0; i < maxAttempts; i++) {
-    if (getRuntimeEndpointGeneration() !== runtimeGeneration) return { applied: false, stale: true };
-    try {
-      const response = await runtimeFetch('/api/pi/update-check', {
-        method: 'GET',
-        headers: { Accept: 'application/json' },
-      });
-      if (getRuntimeEndpointGeneration() !== runtimeGeneration) return { applied: false, stale: true };
-      if (response.ok) {
-        const data = await response.json().catch(() => null);
-        if (getRuntimeEndpointGeneration() !== runtimeGeneration) return { applied: false, stale: true };
-        if (typeof data?.error === 'string' && data.error.length > 0) {
-          return { applied: false, error: data.error };
-        }
-        if (data && data.available === false) return { applied: true };
-        if (
-          data
-          && typeof data.currentVersion === 'string'
-          && typeof previousVersion === 'string'
-          && data.currentVersion !== previousVersion
-        ) {
-          return { applied: true };
-        }
-      } else if (response.status === 401 || response.status === 403) {
-        return {
-          applied: false,
-          error: 'Authentication was lost while following the update. Reauthenticate to check its status.',
-        };
-      }
-    } catch {
-      if (getRuntimeEndpointGeneration() !== runtimeGeneration) return { applied: false, stale: true };
-      // The server may be restarting.
+/**
+ * Asks the server until `read` gets an outcome out of an answer. The server
+ * restarts on the way, so a request that fails is asked again.
+ */
+async function poll(
+  path: string,
+  attempts: number,
+  intervalMs: number,
+  read: (response: Response, body: Record<string, unknown> | null) => UpdateOutcome | null,
+  onUnreachable?: () => void,
+): Promise<UpdateOutcome> {
+  const generation = getRuntimeEndpointGeneration();
+  const isStale = () => getRuntimeEndpointGeneration() !== generation;
+  for (let attempt = 0; attempt < attempts; attempt += 1) {
+    if (isStale()) return { applied: false, stale: true };
+    const response = await runtimeFetch(path, { headers: { Accept: 'application/json' } }).catch(() => null);
+    const body = await response?.json().catch(() => null) ?? null;
+    if (isStale()) return { applied: false, stale: true };
+    if (response?.status === 401 || response?.status === 403) {
+      return { applied: false, error: 'Authentication was lost while following the update. Reauthenticate to check its status.' };
     }
-    await new Promise(resolve => setTimeout(resolve, intervalMs));
+    const outcome = response ? read(response, body) : null;
+    if (outcome) return outcome;
+    if (!response) onUnreachable?.();
+    await new Promise((resolve) => setTimeout(resolve, intervalMs));
   }
-  return { applied: false };
+  return { applied: false, error: STILL_RUNNING };
 }
 
-export async function waitForUpdateJob(
+/** Servers that give no job ID: the update is in once the version check says so. */
+export const waitForUpdateApplied = (
+  previousVersion?: string,
+  attempts = POLL_ATTEMPTS,
+  intervalMs = POLL_INTERVAL_MS,
+): Promise<UpdateOutcome> => poll('/api/pi/update-check', attempts, intervalMs, (response, data) => {
+  if (!response.ok || !data) return null;
+  if (text(data.error)) return { applied: false, error: text(data.error) };
+  const version = text(data.currentVersion);
+  const changed = Boolean(version && previousVersion && version !== previousVersion);
+  return data.available === false || changed ? { applied: true } : null;
+});
+
+export const waitForUpdateJob = (
   jobId: string,
   onState: (state: WebUpdateState) => void,
-  maxAttempts = Math.ceil(WEB_UPDATE_MAX_WAIT_MS / WEB_UPDATE_POLL_INTERVAL_MS),
-  intervalMs = WEB_UPDATE_POLL_INTERVAL_MS,
-  runtimeGeneration = getRuntimeEndpointGeneration(),
-): Promise<UpdateObservationResult> {
-  for (let i = 0; i < maxAttempts; i++) {
-    if (getRuntimeEndpointGeneration() !== runtimeGeneration) return { applied: false, stale: true };
-    try {
-      const response = await runtimeFetch(`/api/pi/update-install/${encodeURIComponent(jobId)}`, {
-        method: 'GET',
-        headers: { Accept: 'application/json' },
-      });
-      if (getRuntimeEndpointGeneration() !== runtimeGeneration) return { applied: false, stale: true };
-      if (response.ok) {
-        const job = await response.json().catch(() => null) as WebUpdateJob | null;
-        if (getRuntimeEndpointGeneration() !== runtimeGeneration) return { applied: false, stale: true };
-        if (job?.state === 'complete') return { applied: true };
-        if (job?.state === 'failed') return { applied: false, error: job.error || 'Update failed' };
-        if (job?.state === 'restarting') onState('restarting');
-        else if (job?.state === 'queued' || job?.state === 'installing' || job?.state === 'verifying') onState('updating');
-      } else if (response.status === 401 || response.status === 403) {
-        return {
-          applied: false,
-          error: 'Authentication was lost while following the update. Reauthenticate to check its status.',
-        };
-      } else if (response.status === 404) {
-        return { applied: false, error: 'The server lost the update status. Check the installed version or run: pichamber update' };
-      } else if (response.status === 503) {
-        const data = await response.json().catch(() => null) as { error?: string } | null;
-        if (getRuntimeEndpointGeneration() !== runtimeGeneration) return { applied: false, stale: true };
-        if (data?.error === 'Update status is unavailable') return { applied: false, error: data.error };
-        onState('reconnecting');
-      } else {
-        onState('reconnecting');
-      }
-    } catch {
-      if (getRuntimeEndpointGeneration() !== runtimeGeneration) return { applied: false, stale: true };
-      onState('reconnecting');
+  attempts = POLL_ATTEMPTS,
+  intervalMs = POLL_INTERVAL_MS,
+): Promise<UpdateOutcome> => {
+  const reconnecting = () => onState('reconnecting');
+  return poll(`/api/pi/update-install/${encodeURIComponent(jobId)}`, attempts, intervalMs, (response, data) => {
+    if (response.status === 404) {
+      return { applied: false, error: 'The server lost the update status. Check the installed version or run: pichamber update' };
     }
-    await new Promise(resolve => setTimeout(resolve, intervalMs));
-  }
-  return { applied: false };
-}
+    if (!response.ok) {
+      if (response.status === 503 && data?.error === 'Update status is unavailable') return { applied: false, error: data.error };
+      reconnecting();
+      return null;
+    }
+    if (data?.state === 'complete') return { applied: true };
+    if (data?.state === 'failed') return { applied: false, error: text(data.error) || 'Update failed' };
+    if (data?.state) onState(data.state === 'restarting' ? 'restarting' : 'updating');
+    return null;
+  }, reconnecting);
+};

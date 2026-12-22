@@ -1,24 +1,15 @@
-import React, { useState, useCallback, useEffect, useMemo } from 'react';
-import {
-  Dialog,
-  DialogContent,
-  DialogTitle,
-} from '@/components/ui/dialog';
-import { Button } from '@/components/ui/button';
-import { ScrollableOverlay } from '@/components/ui/ScrollableOverlay';
+import React from 'react';
 import { MarkdownRenderer } from '@/components/chat/MarkdownRenderer';
-import { Icon } from "@/components/icon/Icon";
-import type { UpdateInfo, UpdateProgress } from '@/lib/desktop';
-import { copyTextToClipboard } from '@/lib/clipboard';
-import { openExternalUrl } from '@/lib/url';
-import { getRuntimeEndpointGeneration } from '@/lib/runtime-switch';
-import {
-  installWebUpdate,
-  waitForUpdateApplied,
-  waitForUpdateJob,
-  type WebUpdateState,
-} from './web-update';
+import { Icon } from '@/components/icon/Icon';
+import { Button } from '@/components/ui/button';
+import { Dialog, DialogContent, DialogTitle } from '@/components/ui/dialog';
+import { ScrollableOverlay } from '@/components/ui/ScrollableOverlay';
 import { WorkingMark } from '@/components/ui/WorkingMark';
+import { copyTextToClipboard } from '@/lib/clipboard';
+import type { UpdateInfo, UpdateProgress } from '@/lib/desktop';
+import { getRuntimeEndpointGeneration } from '@/lib/runtime-switch';
+import { openExternalUrl } from '@/lib/url';
+import { installWebUpdate, waitForUpdateApplied, waitForUpdateJob, type WebUpdateState } from './web-update';
 
 interface UpdateDialogProps {
   open: boolean;
@@ -30,99 +21,96 @@ interface UpdateDialogProps {
   error: string | null;
   onDownload: () => void;
   onRestart: () => void;
-  /** Runtime type to show different UI for desktop vs web */
+  /** Who installs it: the desktop app, the server behind a web page, or the phone's own installer. */
   runtimeType?: 'desktop' | 'web' | 'mobile' | null;
 }
 
-const GITHUB_RELEASES_URL = 'https://github.com/RyderAsKing/PiChamber/releases';
+const RELEASES_URL = 'https://github.com/RyderAsKing/PiChamber/releases';
 
-type ChangelogSection = {
-  version: string;
-  date: string;
-  start: number;
-  end: number;
-  raw: string;
+const WEB_STATE_TEXT: Partial<Record<WebUpdateState, string>> = {
+  updating: 'Installing update...',
+  restarting: 'Server restarting...',
+  reconnecting: 'Waiting for server...',
 };
 
-type ParsedChangelog =
-  | {
-      kind: 'raw';
-      title: string;
-      content: string;
-    }
-  | {
-      kind: 'sections';
-      title: string;
-      sections: Array<{ version: string; dateLabel: string; content: string }>;
-    };
-
-function formatIsoDateForUI(isoDate: string): string {
-  const d = new Date(`${isoDate}T00:00:00`);
-  if (Number.isNaN(d.getTime())) {
-    return isoDate;
-  }
-  return new Intl.DateTimeFormat('en-US', {
-    year: 'numeric',
-    month: 'short',
-    day: 'numeric',
-  }).format(d);
+/** Release notes: a section per version when they come from the changelog, else as written. */
+function readReleaseNotes(body: string): Array<{ version?: string; date?: string; content: string }> {
+  // `@name` becomes a link to the profile.
+  const linked = body.trim().replace(/(^|[^a-zA-Z0-9])@([a-zA-Z0-9-]+)/g, '$1[@$2](https://github.com/$2)');
+  if (!linked) return [];
+  const headings = [...linked.matchAll(/^## \[(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)\] - (\d{4}-\d{2}-\d{2})\s*$/gm)];
+  if (headings.length === 0) return [{ content: linked }];
+  return headings.map((heading, index) => ({
+    version: heading[1],
+    date: new Date(`${heading[2]}T00:00:00`).toLocaleDateString('en-US', { year: 'numeric', month: 'short', day: 'numeric' }),
+    content: linked.slice(heading.index + heading[0].length, headings[index + 1]?.index).trim(),
+  }));
 }
 
-function stripChangelogHeading(sectionRaw: string): string {
-  return sectionRaw.replace(/^## \[[^\]]+\] - \d{4}-\d{2}-\d{2}\s*\n?/, '').trim();
-}
+/** Links leave the app instead of opening files in it. */
+const openLink = (event: React.MouseEvent) => {
+  const link = event.target instanceof Element ? event.target.closest('a') : null;
+  if (!link?.href) return;
+  event.preventDefault();
+  event.stopPropagation();
+  void openExternalUrl(link.href);
+};
 
-function processChangelogMentions(content: string): string {
-  // Convert @username to markdown links so they can be styled via css
-  return content.replace(/(^|[^a-zA-Z0-9])@([a-zA-Z0-9-]+)/g, '$1[@$2](https://github.com/$2)');
-}
-
-function compareSemverDesc(a: string, b: string): number {
-  const splitVersion = (version: string): [string, string] => {
-    const dash = version.indexOf('-');
-    return dash < 0 ? [version, ''] : [version.slice(0, dash), version.slice(dash + 1)];
+function CommandLine({ command }: { command: string }) {
+  const [copied, setCopied] = React.useState(false);
+  const label = copied ? 'Copied!' : 'Copy command';
+  const copy = async () => {
+    if (!(await copyTextToClipboard(command)).ok) return;
+    setCopied(true);
+    setTimeout(() => setCopied(false), 2000);
   };
-  const [coreA, preA] = splitVersion(a);
-  const [coreB, preB] = splitVersion(b);
-  const pa = coreA.split('.').map((v) => Number.parseInt(v, 10));
-  const pb = coreB.split('.').map((v) => Number.parseInt(v, 10));
-  for (let i = 0; i < 3; i += 1) {
-    const da = Number.isFinite(pa[i]) ? (pa[i] as number) : 0;
-    const db = Number.isFinite(pb[i]) ? (pb[i] as number) : 0;
-    if (da !== db) {
-      return db - da;
-    }
-  }
-  // Same core version: the release sorts above its prereleases (1.0.4 > 1.0.4-rc.2),
-  // and prereleases compare with numeric segments (rc.10 > rc.2).
-  if (!preA || !preB) {
-    return (preA ? 1 : 0) - (preB ? 1 : 0);
-  }
-  return preB.localeCompare(preA, undefined, { numeric: true });
+  return (
+    <div className="flex items-center gap-2 rounded-md border border-[var(--surface-subtle)] bg-[var(--surface-elevated)]/50 p-1 pl-3">
+      <code className="flex-1 overflow-x-auto whitespace-nowrap font-mono text-sm text-foreground">{command}</code>
+      <Button variant="ghost" size="icon" onClick={() => void copy()} className={copied ? 'text-[var(--status-success)]' : undefined} title={label} aria-label={label}>
+        <Icon name={copied ? 'check' : 'clipboard'} className="h-4 w-4" />
+      </Button>
+    </div>
+  );
 }
 
-function parseChangelogSections(body: string): ChangelogSection[] {
-  const re = /^## \[(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)\] - (\d{4}-\d{2}-\d{2})\s*$/gm;
-  const matches: Array<{ version: string; date: string; start: number }> = [];
+/** The server's own update, from the click until the page can reload. Closing the dialog forgets a failed one. */
+function useServerUpdate(open: boolean, currentVersion: string | undefined) {
+  const [update, setUpdate] = React.useState<{
+    state: WebUpdateState;
+    error?: string;
+    commands?: string[];
+    version?: string;
+    channel?: 'stable' | 'rc';
+  }>({ state: 'idle' });
 
-  let m: RegExpExecArray | null;
-  while ((m = re.exec(body)) !== null) {
-    matches.push({
-      version: m[1] ?? '',
-      date: m[2] ?? '',
-      start: m.index,
-    });
-  }
+  React.useEffect(() => {
+    if (!open) setUpdate({ state: 'idle' });
+  }, [open]);
 
-  if (matches.length === 0) {
-    return [];
-  }
+  const start = async () => {
+    const generation = getRuntimeEndpointGeneration();
+    const sameServer = () => getRuntimeEndpointGeneration() === generation;
+    setUpdate({ state: 'updating' });
+    const { success, error, commands, jobId, autoRestart, targetVersion: version, channel } = await installWebUpdate();
+    if (!sameServer()) {
+      // Connected to another server meanwhile: this update is no longer ours to follow.
+      setUpdate({ state: 'idle' });
+      return;
+    }
+    if (!success) {
+      setUpdate({ state: 'error', error: error || 'Update failed', commands });
+      return;
+    }
+    const onState = (state: WebUpdateState) => setUpdate({ state, version, channel });
+    onState(jobId ? 'updating' : autoRestart ? 'restarting' : 'reconnecting');
+    const outcome = jobId ? await waitForUpdateJob(jobId, onState) : await waitForUpdateApplied(currentVersion);
+    if (outcome.stale) setUpdate({ state: 'idle' });
+    else if (outcome.applied) window.location.reload();
+    else setUpdate({ state: 'error', error: outcome.error, version, channel });
+  };
 
-  return matches.map((match, idx) => {
-    const end = matches[idx + 1]?.start ?? body.length;
-    const raw = body.slice(match.start, end).trim();
-    return { version: match.version, date: match.date, start: match.start, end, raw };
-  });
+  return { update, start, running: update.state !== 'idle' && update.state !== 'error' };
 }
 
 export const UpdateDialog: React.FC<UpdateDialogProps> = ({
@@ -135,376 +123,132 @@ export const UpdateDialog: React.FC<UpdateDialogProps> = ({
   error,
   onDownload,
   onRestart,
-  runtimeType = 'desktop',
+  runtimeType,
 }) => {
-  const [copiedCommand, setCopiedCommand] = useState<string | null>(null);
-  const [webUpdateState, setWebUpdateState] = useState<WebUpdateState>('idle');
-  const [webError, setWebError] = useState<string | null>(null);
-  const [webCommands, setWebCommands] = useState<string[] | null>(null);
-  const [webTarget, setWebTarget] = useState<{ version?: string; channel?: 'stable' | 'rc' }>({});
+  const isWeb = runtimeType === 'web';
+  const isMobile = runtimeType === 'mobile';
+  const isDesktop = !isWeb && !isMobile;
+  const { update, start, running } = useServerUpdate(open, info?.currentVersion);
+  const notes = React.useMemo(() => readReleaseNotes(info?.body ?? ''), [info?.body]);
 
-  const releaseUrl = info?.version
-    ? (info.releaseUrl || `${GITHUB_RELEASES_URL}/tag/v${info.version}`)
-    : GITHUB_RELEASES_URL;
-  const mobileUpdateUrl = info?.downloadUrl || releaseUrl;
+  const version = update.version || info?.version;
+  const channel = update.channel || info?.channel;
+  const releaseUrl = info?.releaseUrl || (info?.version ? `${RELEASES_URL}/tag/v${info.version}` : RELEASES_URL);
+  const percent = progress?.total ? Math.round((progress.downloaded / progress.total) * 100) : 0;
+  const problem = error || update.error;
 
-  const progressPercent = progress?.total
-    ? Math.round((progress.downloaded / progress.total) * 100)
-    : 0;
-
-  const isWebRuntime = runtimeType === 'web';
-  const isMobileRuntime = runtimeType === 'mobile';
-  const updateCommand = info?.updateCommand || 'pichamber update';
-  const displayedVersion = webTarget.version || info?.version;
-  const displayedChannel = webTarget.channel || info?.channel;
-
-  // Reset state when dialog closes
-  useEffect(() => {
-    if (!open) {
-      setWebUpdateState('idle');
-      setWebError(null);
-      setWebCommands(null);
-      setWebTarget({});
-    }
-  }, [open]);
-
-  const handleCopyCommand = async (command = updateCommand) => {
-    const result = await copyTextToClipboard(command);
-    if (result.ok) {
-      setCopiedCommand(command);
-      setTimeout(() => setCopiedCommand(null), 2000);
-    }
-  };
-
-  const handleOpenExternal = useCallback(async (url: string) => {
-    await openExternalUrl(url);
-  }, []);
-  const handleWebUpdate = useCallback(async () => {
-    const runtimeGeneration = getRuntimeEndpointGeneration();
-    setWebUpdateState('updating');
-    setWebError(null);
-    setWebCommands(null);
-    setWebTarget({});
-
-    const result = await installWebUpdate();
-    if (getRuntimeEndpointGeneration() !== runtimeGeneration) return;
-
-    if (!result.success) {
-      setWebUpdateState('error');
-      setWebError(result.error || "Update failed");
-      setWebCommands(result.commands ?? null);
-      return;
-    }
-
-    setWebTarget({ version: result.targetVersion, channel: result.channel });
-
-    if (result.jobId) {
-      const outcome = await waitForUpdateJob(
-        result.jobId,
-        (state) => {
-          if (getRuntimeEndpointGeneration() === runtimeGeneration) setWebUpdateState(state);
-        },
-        undefined,
-        undefined,
-        runtimeGeneration,
-      );
-      if (outcome.stale || getRuntimeEndpointGeneration() !== runtimeGeneration) return;
-      if (outcome.applied) {
-        window.location.reload();
-        return;
-      }
-      setWebUpdateState('error');
-      setWebError(outcome.error || "Update is taking longer than expected. Wait a bit and refresh, or run: pichamber update");
-      return;
-    }
-
-    // Older servers do not return a job ID. Keep the version-based reconnect
-    // path so a newer mobile or desktop client can still update them.
-    setWebUpdateState(result.autoRestart ? 'restarting' : 'reconnecting');
-    const outcome = await waitForUpdateApplied(info?.currentVersion, undefined, undefined, runtimeGeneration);
-    if (outcome.stale || getRuntimeEndpointGeneration() !== runtimeGeneration) return;
-    if (outcome.applied) {
-      window.location.reload();
-      return;
-    }
-    setWebUpdateState('error');
-    setWebError(outcome.error || "Update is taking longer than expected. Wait a bit and refresh, or run: pichamber update");
-  }, [info?.currentVersion]);
-
-  const handleMobileUpdate = useCallback(() => {
-    void handleOpenExternal(mobileUpdateUrl);
-  }, [handleOpenExternal, mobileUpdateUrl]);
-
-  const isWebUpdating = webUpdateState !== 'idle' && webUpdateState !== 'error';
-
-  const changelog = useMemo<ParsedChangelog | null>(() => {
-    if (!info?.body) {
-      return null;
-    }
-
-    const body = info.body.trim();
-    if (!body) {
-      return null;
-    }
-
-    const sections = parseChangelogSections(body);
-
-    if (sections.length === 0) {
-      return {
-        kind: 'raw',
-        title: "What's new",
-        content: processChangelogMentions(body),
-      };
-    }
-
-    const sorted = [...sections].sort((a, b) => compareSemverDesc(a.version, b.version));
-    return {
-      kind: 'sections',
-      title: "What's new",
-      sections: sorted.map((section) => ({
-        version: section.version,
-        dateLabel: formatIsoDateForUI(section.date),
-        content: processChangelogMentions(stripChangelogHeading(section.raw) || body),
-      })),
-    };
-  }, [info?.body]);
+  let action = <Button onClick={onDownload}><Icon name="download" className="h-4 w-4" />Download update</Button>;
+  if (running || (isDesktop && downloading)) {
+    action = <Button disabled><WorkingMark className="h-4 w-4" />{running ? 'Updating...' : 'Downloading...'}</Button>;
+  } else if (isWeb) {
+    action = <Button onClick={() => void start()}><Icon name="download" className="h-4 w-4" />Update now</Button>;
+  } else if (isMobile) {
+    action = (
+      <Button onClick={() => void openExternalUrl(info?.downloadUrl || releaseUrl)}>
+        <Icon name="external-link" className="h-4 w-4" />Open update
+      </Button>
+    );
+  } else if (downloaded) {
+    action = <Button onClick={onRestart}><Icon name="restart" className="h-4 w-4" />Restart to update</Button>;
+  }
 
   return (
-    <Dialog open={open} onOpenChange={isWebUpdating ? undefined : onOpenChange}>
-      <DialogContent className="max-w-4xl p-4 sm:p-5 bg-background border-[var(--interactive-border)]" showCloseButton={true}>
-        
-        {/* Header Section: the title keeps its own line and the version meta
-            wraps beneath it on narrow (phone) dialogs instead of squeezing
-            every piece into one row. Each piece stays unbroken. */}
+    <Dialog open={open} onOpenChange={running ? undefined : onOpenChange}>
+      <DialogContent className="max-w-4xl border-[var(--interactive-border)] bg-background p-4 sm:p-5">
         <div className="mb-1 space-y-1 pr-8">
           <DialogTitle className="flex items-center gap-2.5">
             <Icon name="download-cloud" className="h-5 w-5 shrink-0 text-[var(--primary-base)]" />
             <span className="text-lg font-semibold text-foreground">
-              {webUpdateState === 'restarting' || webUpdateState === 'reconnecting'
-                ? "Updating PiChamber..."
-                : "Update available"}
+              {update.state === 'restarting' || update.state === 'reconnecting' ? 'Updating PiChamber...' : 'Update available'}
             </span>
           </DialogTitle>
-
-          {(info?.currentVersion || displayedVersion || (isWebRuntime && displayedChannel)) && (
-            <div className="flex flex-wrap items-center gap-x-3 gap-y-1 pl-[1.875rem]">
-              {(info?.currentVersion || displayedVersion) && (
-                <div className="flex items-center gap-2 whitespace-nowrap font-mono text-sm">
-                  {info?.currentVersion && (
-                    <span className="text-muted-foreground">{info.currentVersion}</span>
-                  )}
-                  {info?.currentVersion && displayedVersion && (
-                    <span className="text-subtle-foreground" aria-hidden="true">→</span>
-                  )}
-                  {displayedVersion && (
-                    <span className="text-[var(--primary-base)] font-medium">{displayedVersion}</span>
-                  )}
-                </div>
-              )}
-              {isWebRuntime && displayedChannel && (
-                <span className="whitespace-nowrap typography-meta text-muted-foreground">
-                  {displayedChannel === 'rc' ? "RC channel" : "Stable channel"}
-                </span>
-              )}
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 pl-[1.875rem]">
+            <div className="flex items-center gap-2 whitespace-nowrap font-mono text-sm">
+              {info?.currentVersion ? <span className="text-muted-foreground">{info.currentVersion}</span> : null}
+              {info?.currentVersion && version ? <span className="text-subtle-foreground" aria-hidden="true">→</span> : null}
+              {version ? <span className="font-medium text-[var(--primary-base)]">{version}</span> : null}
             </div>
-          )}
+            {isWeb && channel ? (
+              <span className="whitespace-nowrap typography-meta text-muted-foreground">
+                {channel === 'rc' ? 'RC channel' : 'Stable channel'}
+              </span>
+            ) : null}
+          </div>
         </div>
 
-        {/* Content Body */}
-        <div className="space-y-2">
-
-          {/* Web update progress */}
-          {isWebRuntime && isWebUpdating && (
-            <div className="rounded-lg bg-[var(--surface-elevated)]/30 p-5 border border-[var(--surface-subtle)]">
-              <div className="flex items-center gap-3">
-                <WorkingMark className="h-5 w-5 text-[var(--primary-base)]" />
-                <div className="typography-ui-label text-foreground">
-                  {webUpdateState === 'updating' && "Installing update..."}
-                  {webUpdateState === 'restarting' && "Server restarting..."}
-                  {webUpdateState === 'reconnecting' && "Waiting for server..."}
-                </div>
-              </div>
-              <p className="mt-2 text-xs text-muted-foreground">
-                {"The page will reload automatically when the update is complete."}
-              </p>
+        {running ? (
+          <div className="rounded-lg border border-[var(--surface-subtle)] bg-[var(--surface-elevated)]/30 p-5">
+            <div className="flex items-center gap-3">
+              <WorkingMark className="h-5 w-5 text-[var(--primary-base)]" />
+              <div className="typography-ui-label text-foreground">{WEB_STATE_TEXT[update.state]}</div>
             </div>
-          )}
-
-          {/* Changelog Rendering */}
-          {changelog && !isWebUpdating && (
-            <div className="rounded-lg border border-[var(--surface-subtle)] bg-[var(--surface-elevated)]/20 overflow-hidden">
-              <ScrollableOverlay
-                className="max-h-[min(400px,50dvh)] p-0"
-                fillContainer={false}
-              >
-                {changelog.kind === 'raw' ? (
-                  <div
-                    className="p-4 typography-markdown-body text-foreground leading-relaxed break-words [&_a]:!text-[var(--primary-base)] [&_a]:!no-underline [&_a:hover]:!underline"
-                    onClickCapture={(e) => {
-                      const target = e.target as HTMLElement;
-                      const a = target.closest('a');
-                      if (a && a.href) {
-                        e.preventDefault();
-                        e.stopPropagation();
-                        void handleOpenExternal(a.href);
-                      }
-                    }}
-                  >
-                    <MarkdownRenderer content={changelog.content} plainLinks />
+            <p className="mt-2 text-xs text-muted-foreground">
+              The page will reload automatically when the update is complete.
+            </p>
+          </div>
+        ) : notes.length > 0 ? (
+          <div className="overflow-hidden rounded-lg border border-[var(--surface-subtle)] bg-[var(--surface-elevated)]/20">
+            <ScrollableOverlay className="max-h-[min(400px,50dvh)] divide-y divide-[var(--surface-subtle)] p-0" fillContainer={false}>
+              {notes.map((section, index) => (
+                <div key={section.version ?? index} className="p-4" onClickCapture={openLink}>
+                  {section.version ? (
+                    <div className="mb-3 flex items-center gap-3">
+                      <span className="rounded bg-[var(--primary-base)]/10 px-1.5 py-0.5 font-mono typography-ui-label text-[var(--primary-base)]">
+                        v{section.version}
+                      </span>
+                      <span className="text-sm font-medium text-muted-foreground">{section.date}</span>
+                    </div>
+                  ) : null}
+                  <div className="break-words leading-relaxed text-foreground typography-markdown-body [&_a]:!text-[var(--primary-base)] [&_a]:!no-underline [&_a:hover]:!underline">
+                    <MarkdownRenderer content={section.content} plainLinks />
                   </div>
-                ) : (
-                  <div className="divide-y divide-[var(--surface-subtle)]">
-                    {changelog.sections.map((section) => (
-                      <div key={section.version} className="p-4">
-                        <div className="flex items-center gap-3 mb-3">
-                          <span className="typography-ui-label font-mono text-[var(--primary-base)] bg-[var(--primary-base)]/10 px-1.5 py-0.5 rounded">
-                            v{section.version}
-                          </span>
-                          <span className="text-sm font-medium text-muted-foreground">
-                            {section.dateLabel}
-                          </span>
-                        </div>
-                        <div
-                          className="typography-markdown-body text-foreground leading-relaxed break-words [&_a]:!text-[var(--primary-base)] [&_a]:!no-underline [&_a:hover]:!underline"
-                          onClickCapture={(e) => {
-                            const target = e.target as HTMLElement;
-                            const a = target.closest('a');
-                            if (a && a.href) {
-                              e.preventDefault();
-                              e.stopPropagation();
-                              void handleOpenExternal(a.href);
-                            }
-                          }}
-                        >
-                          <MarkdownRenderer content={section.content} plainLinks />
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                )}
-              </ScrollableOverlay>
-            </div>
-          )}
-
-          {/* Error display */}
-          {(error || webError) && (
-            <div className="p-3 mt-4 bg-[var(--status-error-background)] border border-[var(--status-error-border)] rounded-lg">
-              <p className="text-sm text-[var(--status-error)]">{error || webError}</p>
-            </div>
-          )}
-
-          {/* Web runtime fallback command */}
-          {isWebRuntime && webUpdateState === 'error' && (webCommands ?? [updateCommand]).length > 0 && (
-            <div className="space-y-2 mt-4">
-              <div className="flex items-center gap-2 typography-meta text-muted-foreground">
-                <Icon name="terminal" className="h-4 w-4" />
-                <span>{webCommands ? "Run these commands:" : "Or update via terminal:"}</span>
-              </div>
-              {(webCommands ?? [updateCommand]).map((command) => (
-                <div key={command} className="flex items-center gap-2 p-1 pl-3 bg-[var(--surface-elevated)]/50 rounded-md border border-[var(--surface-subtle)]">
-                  <code className="flex-1 font-mono text-sm text-foreground overflow-x-auto whitespace-nowrap">
-                    {command}
-                  </code>
-                  <Button
-                    variant="ghost"
-                    size="icon"
-                    onClick={() => void handleCopyCommand(command)}
-                    className={copiedCommand === command ? 'text-[var(--status-success)]' : undefined}
-                    title={copiedCommand === command ? "Copied!" : "Copy command"}
-                    aria-label={copiedCommand === command ? "Copied!" : "Copy command"}
-                  >
-                    {copiedCommand === command ? (
-                      <Icon name="check" className="h-4 w-4" />
-                    ) : (
-                      <Icon name="clipboard" className="h-4 w-4" />
-                    )}
-                  </Button>
                 </div>
               ))}
+            </ScrollableOverlay>
+          </div>
+        ) : null}
+
+        {problem ? (
+          <p className="mt-4 rounded-lg border border-[var(--status-error-border)] bg-[var(--status-error-background)] p-3 text-sm text-[var(--status-error)]">
+            {problem}
+          </p>
+        ) : null}
+
+        {isWeb && update.state === 'error' ? (
+          <div className="mt-4 space-y-2">
+            <div className="flex items-center gap-2 typography-meta text-muted-foreground">
+              <Icon name="terminal" className="h-4 w-4" />
+              {update.commands?.length ? 'Run these commands:' : 'Or update via terminal:'}
             </div>
-          )}
+            {(update.commands?.length ? update.commands : [info?.updateCommand || 'pichamber update']).map((command) => (
+              <CommandLine key={command} command={command} />
+            ))}
+          </div>
+        ) : null}
 
-          {/* Desktop progress bar */}
-          {!isWebRuntime && !isMobileRuntime && downloading && (
-            <div className="space-y-2 mt-4">
-              <div className="flex items-center justify-between text-sm">
-                <span className="text-muted-foreground">{"Downloading update payload..."}</span>
-                <span className="font-mono text-foreground">{progressPercent}%</span>
-              </div>
-              <div className="h-1.5 bg-[var(--surface-subtle)] rounded-full overflow-hidden">
-                <div
-                  className="h-full bg-[var(--primary-base)] transition-all duration-300"
-                  style={{ width: `${progressPercent}%` }}
-                />
-              </div>
+        {isDesktop && downloading ? (
+          <div className="mt-4 space-y-2">
+            <div className="flex items-center justify-between text-sm">
+              <span className="text-muted-foreground">Downloading update payload...</span>
+              <span className="font-mono text-foreground">{percent}%</span>
             </div>
-          )}
+            <div className="h-1.5 overflow-hidden rounded-full bg-[var(--surface-subtle)]">
+              <div className="h-full bg-[var(--primary-base)] transition-[width] duration-300" style={{ width: `${percent}%` }} />
+            </div>
+          </div>
+        ) : null}
 
-        </div>
-
-        {/* Action Footer */}
         <div className="mt-4 flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
           <a
             href={releaseUrl}
             target="_blank"
             rel="noopener noreferrer"
-            className="flex items-center gap-1.5 text-sm text-muted-foreground hover:text-foreground transition-colors shrink-0"
+            className="flex shrink-0 items-center gap-1.5 text-sm text-muted-foreground transition-colors hover:text-foreground"
           >
             <Icon name="external-link" className="h-4 w-4" />
             GitHub
           </a>
-
-          <div className="flex-1 flex justify-end">
-            {/* Desktop Buttons */}
-            {!isWebRuntime && !isMobileRuntime && !downloaded && !downloading && (
-              <Button onClick={onDownload}>
-                <Icon name="download" className="h-4 w-4" />
-                {"Download update"}
-              </Button>
-            )}
-
-            {!isWebRuntime && !isMobileRuntime && downloading && (
-              <Button disabled>
-                <WorkingMark className="h-4 w-4" />
-                {"Downloading..."}
-              </Button>
-            )}
-
-            {!isWebRuntime && !isMobileRuntime && downloaded && (
-              <button
-                onClick={onRestart}
-                className="flex items-center justify-center gap-2 px-5 py-2 rounded-md text-sm font-medium bg-[var(--status-success)] text-white hover:opacity-90 transition-opacity"
-              >
-                <Icon name="restart" className="h-4 w-4" />
-                {"Restart to update"}
-              </button>
-            )}
-
-            {/* Web Buttons */}
-            {isMobileRuntime && (
-              <Button
-                onClick={handleMobileUpdate}
-                size="default"
-              >
-                <Icon name="external-link" className="h-4 w-4" />
-                {"Open update"}
-              </Button>
-            )}
-
-            {isWebRuntime && !isWebUpdating && (
-              <Button onClick={handleWebUpdate}>
-                <Icon name="download" className="h-4 w-4" />
-                {"Update now"}
-              </Button>
-            )}
-
-            {isWebRuntime && isWebUpdating && (
-              <Button disabled>
-                <WorkingMark className="h-4 w-4" />
-                {"Updating..."}
-              </Button>
-            )}
-          </div>
+          {action}
         </div>
       </DialogContent>
     </Dialog>

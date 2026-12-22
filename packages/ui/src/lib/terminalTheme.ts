@@ -82,8 +82,8 @@ export function getXtermTerminalOptions(
   const augmentedFontFamily = `${fontFamily}, ${powerlineFallbacks}`;
 
   return {
-    // TerminalViewport enables blinking only while its input owns focus.
-    cursorBlink: false,
+    // Only while it has focus.
+    cursorBlink: true,
     cursorStyle: 'bar' as const,
     cursorInactiveStyle: 'none' as const,
     fontSize,
@@ -91,31 +91,7 @@ export function getXtermTerminalOptions(
     allowTransparency: false,
     convertEol: true,
     scrollback: 10_000,
-    theme: {
-      background: theme.background,
-      foreground: theme.foreground,
-      cursor: theme.cursor,
-      cursorAccent: theme.cursorAccent,
-      selectionBackground: theme.selectionBackground,
-      selectionForeground: theme.selectionForeground,
-      selectionInactiveBackground: theme.selectionInactiveBackground,
-      black: theme.black,
-      red: theme.red,
-      green: theme.green,
-      yellow: theme.yellow,
-      blue: theme.blue,
-      magenta: theme.magenta,
-      cyan: theme.cyan,
-      white: theme.white,
-      brightBlack: theme.brightBlack,
-      brightRed: theme.brightRed,
-      brightGreen: theme.brightGreen,
-      brightYellow: theme.brightYellow,
-      brightBlue: theme.brightBlue,
-      brightMagenta: theme.brightMagenta,
-      brightCyan: theme.brightCyan,
-      brightWhite: theme.brightWhite,
-    },
+    theme,
   };
 }
 

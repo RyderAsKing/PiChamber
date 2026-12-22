@@ -1,106 +1,29 @@
-import { describe, expect, test } from 'bun:test';
-import {
-  detectTerminalClipboardPlatform,
-  hasTerminalSelection,
-  resolveTerminalClipboardShortcut,
-} from './terminalClipboard';
+import { expect, test } from 'bun:test';
+import { isTerminalCopyKey } from './terminalClipboard';
 
-const base = { code: undefined as string | undefined, altKey: false };
+const press = (keys: string) => {
+  const parts = keys.split('+');
+  const key = parts.at(-1)!;
+  return {
+    key,
+    code: key.length === 1 ? `Key${key.toUpperCase()}` : key,
+    ctrlKey: parts.includes('Ctrl'),
+    shiftKey: parts.includes('Shift'),
+    metaKey: parts.includes('Cmd'),
+    altKey: parts.includes('Alt'),
+  };
+};
 
-describe('terminal clipboard shortcuts', () => {
-  test('uses native copy on macOS without stealing Ctrl+C', () => {
-    expect(
-      resolveTerminalClipboardShortcut(
-        { ...base, key: 'c', ctrlKey: false, shiftKey: false, metaKey: true },
-        'mac',
-        true,
-      ),
-    ).toBe('copy');
-    expect(
-      resolveTerminalClipboardShortcut(
-        { ...base, key: 'v', ctrlKey: false, shiftKey: false, metaKey: true },
-        'mac',
-        false,
-      ),
-    ).toBeNull();
-    expect(
-      resolveTerminalClipboardShortcut(
-        { ...base, key: 'c', ctrlKey: true, shiftKey: false, metaKey: false },
-        'mac',
-        true,
-      ),
-    ).toBeNull();
-  });
-
-  test('ignores copy with no selection instead of sending PTY input', () => {
-    expect(
-      resolveTerminalClipboardShortcut(
-        { ...base, key: 'c', ctrlKey: false, shiftKey: false, metaKey: true },
-        'mac',
-        false,
-      ),
-    ).toBe('ignore');
-    expect(
-      resolveTerminalClipboardShortcut(
-        { ...base, key: 'C', ctrlKey: true, shiftKey: true, metaKey: false },
-        'other',
-        false,
-      ),
-    ).toBe('ignore');
-  });
-
-  test('uses Ctrl+Shift+C and native paste on Windows and Linux', () => {
-    expect(
-      resolveTerminalClipboardShortcut(
-        { ...base, key: 'C', ctrlKey: true, shiftKey: true, metaKey: false },
-        'other',
-        true,
-      ),
-    ).toBe('copy');
-    expect(
-      resolveTerminalClipboardShortcut(
-        { ...base, key: 'V', ctrlKey: true, shiftKey: true, metaKey: false },
-        'other',
-        false,
-      ),
-    ).toBeNull();
-    expect(
-      resolveTerminalClipboardShortcut(
-        { ...base, key: 'c', ctrlKey: true, shiftKey: false, metaKey: false },
-        'other',
-        true,
-      ),
-    ).toBeNull();
-    expect(
-      resolveTerminalClipboardShortcut(
-        { ...base, key: 'v', ctrlKey: true, shiftKey: false, metaKey: false },
-        'other',
-        false,
-      ),
-    ).toBeNull();
-  });
-
-  test('uses native Shift+Insert paste and ignores Alt combinations', () => {
-    expect(
-      resolveTerminalClipboardShortcut(
-        { ...base, key: 'Insert', code: 'Insert', ctrlKey: false, shiftKey: true, metaKey: false },
-        'other',
-        false,
-      ),
-    ).toBeNull();
-    expect(
-      resolveTerminalClipboardShortcut(
-        { ...base, key: 'c', ctrlKey: true, shiftKey: true, metaKey: false, altKey: true },
-        'other',
-        true,
-      ),
-    ).toBeNull();
-  });
-
-  test('detects platform and selection', () => {
-    expect(detectTerminalClipboardPlatform('MacIntel', '')).toBe('mac');
-    expect(detectTerminalClipboardPlatform('', 'Windows')).toBe('other');
-    expect(hasTerminalSelection('  \n ')).toBe(false);
-    expect(hasTerminalSelection('nvim')).toBe(true);
-  });
+test.each([
+  ['Cmd+c', true, false],
+  ['Ctrl+c', false, false],
+  ['Cmd+v', false, false],
+  ['Cmd+Shift+c', false, false],
+  ['Ctrl+Shift+C', false, true],
+  ['Ctrl+Insert', false, true],
+  ['Ctrl+Shift+V', false, false],
+  ['Shift+Insert', false, false],
+  ['Ctrl+Alt+Shift+C', false, false],
+])('%s copies the terminal selection on a Mac: %p, elsewhere: %p', (keys, mac, elsewhere) => {
+  expect([isTerminalCopyKey(press(keys), true), isTerminalCopyKey(press(keys), false)]).toEqual([mac, elsewhere]);
 });
