@@ -103,9 +103,9 @@ const theme = (name: string, variant: 'light' | 'dark'): Theme => ({
 const chosen: unknown[] = [];
 const themes: ThemeContextValue = {
   currentTheme: theme('Vitesse Dark', 'dark'), availableThemes: [theme('Vitesse Light', 'light'), theme('Vitesse Dark', 'dark')],
-  setTheme: () => {}, customThemesLoading: false, reloadCustomThemes: async () => { chosen.push('reload'); },
-  isSystemPreference: false, setSystemPreference: () => {}, themeMode: 'dark', setThemeMode: (mode) => { chosen.push(mode); },
-  lightThemeId: 'vitesse-light', darkThemeId: 'vitesse-dark', setLightThemePreference: () => {}, setDarkThemePreference: () => {},
+  customThemesLoading: false, reloadCustomThemes: async () => { chosen.push('reload'); },
+  themeMode: 'dark', setThemeMode: (mode) => { chosen.push(mode); },
+  lightThemeId: 'vitesse-light', darkThemeId: 'vitesse-dark',
   setThemeFamily: (light, dark) => { chosen.push([light, dark]); },
 };
 const open = async (page: Page, { desktop, phone = false, theme: changed }: Around = {}) => {

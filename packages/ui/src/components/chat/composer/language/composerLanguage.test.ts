@@ -3,7 +3,7 @@ import { StreamLanguage } from '@codemirror/language';
 import { shell } from '@codemirror/legacy-modes/mode/shell';
 import { EditorState } from '@codemirror/state';
 import { drawSelection, EditorView } from '@codemirror/view';
-import { CSSVariableGenerator } from '@/lib/theme/cssGenerator';
+import { generateThemeCss } from '@/lib/theme/cssGenerator';
 import dracula from '@/lib/theme/themes/dracula-dark.json';
 import type { Theme } from '@/types/theme';
 import { highlightFencedCode, preloadFencedCodeLanguages } from '../../composerCodeHighlight';
@@ -172,7 +172,7 @@ describe('the editor', () => {
 
   // A misspelled one makes the browser drop the whole declaration, silently.
   test('uses only colours a theme has', () => {
-    const theme = new CSSVariableGenerator().generate(dracula as unknown as Theme);
+    const theme = generateThemeCss(dracula as unknown as Theme);
     const state = EditorState.create({ extensions: [composerEditorTheme, composerNativeSelectionExtension] });
     const styles = state.facet(EditorView.styleModule).map((module) => module.getRules()).join('\n');
     const classes = painted(editor('# a **b**\n> c\n!!! d\n- `e` [f](g) @build @x.ts /review #sig ~h/i.ts\n```\nj\n```')).map(([, look]) => look).join(' ');
