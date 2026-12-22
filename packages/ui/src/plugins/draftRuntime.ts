@@ -32,7 +32,7 @@ export const DRAFT_FAILURE_BACKOFF_MS = 30_000;
 const MODEL_PUSH_DELAY_MS = 300;
 const MAX_STARTING_BUFFER = 64;
 
-export interface DraftRuntimeTarget {
+interface DraftRuntimeTarget {
   draftId: string;
   directory: string;
 }

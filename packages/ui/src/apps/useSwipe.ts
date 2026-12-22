@@ -23,7 +23,7 @@ const keepsTouch = (target: EventTarget | null, surface: HTMLElement, overContro
   return false;
 };
 
-export interface SwipePanel {
+interface SwipePanel {
   side: PanelSide;
   isOpen: boolean;
   surface: PanelSurface;

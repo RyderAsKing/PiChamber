@@ -6,7 +6,7 @@ import type { ControlValue } from './extensionControls';
 
 export type DraftRuntimeStatus = 'starting' | 'ready' | 'failed' | 'expired';
 
-export interface DraftRuntimeEntry {
+interface DraftRuntimeEntry {
   draftId: string;
   runtimeKey: string;
   directory: string;
