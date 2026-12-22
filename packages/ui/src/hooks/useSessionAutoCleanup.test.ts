@@ -10,7 +10,6 @@ import { piClient, PiRequestError } from '@/lib/pi/client';
 import type { PiSessionShelfEntry } from '@/lib/pi/protocol';
 import { getRuntimeKey, switchRuntimeEndpoint } from '@/lib/runtime-switch';
 import {
-  __resetDirectoryRefreshSchedulerForTests,
   type LiveSessionRecord,
   type PiSessionCatalogState,
   initialCatalog,
@@ -170,7 +169,6 @@ const resetWorkspace = (): void => {
 let restoreShelf: () => void = () => undefined;
 
 beforeEach(() => {
-  __resetDirectoryRefreshSchedulerForTests();
   __resetSessionAutoCleanupForTests();
   getPiSessionStore().clear();
   resetWorkspace();
@@ -180,7 +178,6 @@ beforeEach(() => {
 
 afterEach(() => {
   restoreShelf();
-  __resetDirectoryRefreshSchedulerForTests();
   __resetSessionAutoCleanupForTests();
   getPiSessionStore().clear();
   resetWorkspace();

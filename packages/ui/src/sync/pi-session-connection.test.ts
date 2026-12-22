@@ -1,8 +1,9 @@
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 
-import { PI_TRANSCRIPT_EVICTION_SOFT_CAP, type PiSessionStore } from '@/apps/pi-session-store';
+import type { PiSessionStore } from '@/apps/pi-session-store';
 import { PiRequestError } from '@/lib/pi/client';
 import { getRuntimeKey } from '@/lib/runtime-switch';
+import { PI_TRANSCRIPT_EVICTION_SOFT_CAP } from '@/sync/pi-session-store-types';
 import { useNotificationStore } from '@/sync/notification-store';
 import { getRevertNavigation } from '@/sync/revert-navigation-store';
 import { useSessionActivityTimingStore } from '@/sync/session-activity-timing';

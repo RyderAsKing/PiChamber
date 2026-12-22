@@ -25,7 +25,6 @@
  * unrelated sidebar row objects.
  */
 
-import { mapWithConcurrency } from '@/lib/concurrency';
 import { normalizePath } from '@/lib/pathNormalization';
 import type { Session } from '@/lib/chat/types';
 import { getGlobalSessionDirectories } from './global-session-directory';
@@ -1160,61 +1159,5 @@ export const applyDirectoryListWithReconciliation = (
   };
 };
 
-// ---------------------------------------------------------------------------
-// Concurrency-2 directory refresh scheduler
-// ---------------------------------------------------------------------------
-
-/**
- * Maximum number of in-flight per-directory refreshes. Owned by the catalog
- * (`DIRECTORY_SESSION_REFRESH_CONCURRENCY = 2`); `PiSessionStore` is the
- * single mutation authority that holds slots through this helper.
- */
-const DIRECTORY_REFRESH_CONCURRENCY = 2;
-
-let activeRefreshSlots = 0;
-const refreshWaiters: Array<() => void> = [];
-
-/**
- * Run `task` once a scheduler slot is free, with at most
- * `DIRECTORY_REFRESH_CONCURRENCY` tasks in flight at any moment. Multiple
- * callers awaiting a slot are served in FIFO order. Errors propagate to the
- * caller; the slot is released either way.
- */
-export const withDirectoryRefreshSlot = async <T>(task: () => Promise<T>): Promise<T> => {
-  if (activeRefreshSlots >= DIRECTORY_REFRESH_CONCURRENCY) {
-    await new Promise<void>((resolve) => refreshWaiters.push(resolve));
-  } else {
-    activeRefreshSlots += 1;
-  }
-  try {
-    return await task();
-  } finally {
-    const next = refreshWaiters.shift();
-    if (next) next();
-    else activeRefreshSlots = Math.max(0, activeRefreshSlots - 1);
-  }
-};
-
-/** Run many directory refresh tasks with at most two in flight. The
- *  `withDirectoryRefreshSlot` limiter is the single concurrency cap; the
- *  scheduler inside `mapWithConcurrency` would create a *nested* cap that
- *  could deadlock once the catalog owner also takes slots internally.
- *  Keep this single-limiter rule documented at every call site. */
-export const mapDirectoriesWithRefreshSlot = <T, R>(
-  directories: readonly T[],
-  mapper: (value: T) => Promise<R>,
-): Promise<R[]> => mapWithConcurrency(
-  [...directories],
-  DIRECTORY_REFRESH_CONCURRENCY,
-  async (directory) => mapper(directory),
-);
-
-// ---------------------------------------------------------------------------
-// Test helpers
-// ---------------------------------------------------------------------------
-
-/** Reset the module-level scheduler. Tests call this between cases. */
-export const __resetDirectoryRefreshSchedulerForTests = (): void => {
-  activeRefreshSlots = 0;
-  refreshWaiters.length = 0;
-};
+/** How many folders are listed at the same time. */
+export const DIRECTORY_REFRESH_CONCURRENCY = 2;

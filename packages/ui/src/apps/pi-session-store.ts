@@ -5,13 +5,14 @@ import {
   hydrateSessionFromDetail,
   projectSession,
   createReducerPartMap,
+  createReducerSession,
   createReducerState,
   type PiProjectedSession,
   type PiReducerSessionState,
   type PiReducerState,
 } from '@/lib/pi/event-reducer';
 import { mapWithConcurrency } from '@/lib/concurrency';
-import { bootstrapPiDirectory, type PiBootstrapHealth } from '@/lib/pi/bootstrap';
+import { MAIN_STREAM_ID, bootstrapPiSession, projectStreamOf, type PiBootstrapOptions } from '@/lib/pi/bootstrap';
 import { recordMobileDiagnostic, recordMobileDiagnosticError } from '@/lib/mobile-error-log';
 import { createBrowserUuid } from '@/lib/uuid';
 import { getTabClientId } from '@/lib/pi/tab-client-id';
@@ -20,11 +21,11 @@ import { isSessionSwitchingError } from '@/lib/pi/sandboxText';
 import { reconnectPiSession } from '@/lib/pi/reconnect';
 import { PiStreamCadence } from '@/lib/pi/stream-cadence';
 import { invalidateCommandCatalogCache } from '@/lib/pi/commandCatalog';
-import { createPiEventStream, setPiSessionStreamEpochResolver, type PiStreamHandle } from '@/lib/pi/transport';
-import type { PiExtensionSurfaceDismissEvent, PiSessionEvent, PiSessionListItem, PiSessionOpenUrlEvent, PiPendingInputListResponse, PiPendingInputSummary } from '@/lib/pi/protocol';
+import { createPiEventStream, setPiSessionStreamEpochResolver, type PiStreamHandle, type PiStreamHandlers } from '@/lib/pi/transport';
+import type { PiExtensionSurfaceDismissEvent, PiSessionDetailResponse, PiSessionEvent, PiSessionListItem, PiSessionOpenUrlEvent, PiPendingInputListResponse, PiPendingInputSummary } from '@/lib/pi/protocol';
 import type { PiExtensionSurfaceState } from '@/lib/pi/reducers/customSurfaceReducers';
 import { isValidPendingInputSummary } from '@/lib/pi/protocol';
-import type { PiSession, PiSessionId, PiSessionLifecycleState, PiThinkingLevel } from '@/lib/pi/types';
+import type { PiSession, PiSessionId, PiThinkingLevel } from '@/lib/pi/types';
 import { resolveCreateThinking } from '@/lib/pi/thinking';
 import { deriveSessionTitle } from '@/lib/chat/deriveSessionTitle';
 import { normalizePath } from '@/lib/pathNormalization';
@@ -53,14 +54,13 @@ import {
   liveSessionRecordToUiSession,
   markDirectoryFailed,
   markDirectoryLoading,
-  mapDirectoriesWithRefreshSlot,
+  DIRECTORY_REFRESH_CONCURRENCY,
   pendingInputEqual,
   removeRecord,
   resetCatalogPendingInput,
   upsertRecord,
   upsertStubRecord,
   touchRecordUpdatedAt,
-  type LiveSessionRecord,
   type PiSessionCatalogState,
   type DirectoryListLiveOptions,
 } from '@/sync/pi-session-catalog';
@@ -80,7 +80,6 @@ import {
   PI_SYNC_RECOVERY_CONCURRENCY,
   PI_SYNC_RECOVERY_MAX_ATTEMPTS,
   RECOVERABLE_CONNECTION_CODES,
-  type PendingFocus,
 } from '@/sync/pi-session-store-types';
 import {
   catalogLifecycleFromReducer,
@@ -97,27 +96,8 @@ import {
   mergeHydratedSession,
 } from '@/sync/pi-session-store-helpers';
 
-export {
-  TOPIC_BROADCAST,
-  TOPIC_CATALOG,
-  TOPIC_DIALOGS,
-  TOPIC_CHROME,
-  PI_TRANSCRIPT_EVICTION_SOFT_CAP,
-  catalogLifecycleFromReducer,
-  lifecycleFromEvent,
-  asError,
-  isInvalidSessionError,
-  isSessionInUseError,
-  isSessionRuntimeConflictError,
-  delayBeforeRetry,
-};
-
-export type {
-  PiSessionTopic,
-  PiConnectionState,
-  PiSessionsListStatus,
-  PiSessionStoreState,
-};
+export { TOPIC_CATALOG, TOPIC_CHROME, TOPIC_DIALOGS };
+export type { PiSessionTopic, PiConnectionState, PiSessionsListStatus, PiSessionStoreState };
 
 let sharedStore: PiSessionStore | null = null;
 
@@ -126,13 +106,65 @@ const affectsCatalogLifecycle = (event: PiSessionEvent): boolean => (
   lifecycleFromEvent(event) !== undefined || LIFECYCLE_EVENT_NAMES.has(event.name)
 );
 
-/** Extract a session detail's pending-input observation for catalog adoption.
- *  `undefined` means unknown (older server) — keep the current value. */
-const detailPendingInputOf = (
-  detail: { inputState?: { pending: PiPendingInputSummary | null }; lastSequence: number },
-): { pending: PiPendingInputSummary | null; sequence: number } | undefined => (
-  detail.inputState ? { pending: detail.inputState.pending, sequence: detail.lastSequence } : undefined
+const isRunning = (lifecycle: string | undefined): lifecycle is 'busy' | 'retry' => (
+  lifecycle === 'busy' || lifecycle === 'retry'
 );
+
+/** Take over the server's clock for a turn that is still running. */
+const adoptRunTiming = (
+  sessionId: PiSessionId,
+  run: { lifecycle?: string; runStartedAt?: number; serverNow?: number },
+): void => {
+  if (isRunning(run.lifecycle) && typeof run.runStartedAt === 'number') {
+    adoptServerRunTiming(sessionId, run.runStartedAt, run.serverNow);
+  }
+};
+
+/** The daemon lifetime a frame or response is stamped with. */
+const stampedEpochOf = (value: unknown): string | undefined => {
+  const epoch = (value as { streamEpoch?: unknown } | null | undefined)?.streamEpoch;
+  return typeof epoch === 'string' && epoch.length > 0 ? epoch : undefined;
+};
+
+/** Keep the newest sequence seen for a session. */
+const raiseSequence = (sequences: Map<PiSessionId, number>, sessionId: PiSessionId, sequence: number): void => {
+  if ((sequences.get(sessionId) ?? -1) < sequence) sequences.set(sessionId, sequence);
+};
+
+const withoutKey = <K, V>(map: ReadonlyMap<K, V>, key: K): ReadonlyMap<K, V> => {
+  if (!map.has(key)) return map;
+  const next = new Map(map);
+  next.delete(key);
+  return next;
+};
+
+/** A set of listeners where one that throws does not stop the others. */
+const createListeners = <T>(name: string) => {
+  const listeners = new Set<(value: T) => void>();
+  return {
+    subscribe: (listener: (value: T) => void): (() => void) => {
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
+    },
+    notify: (value: T): void => {
+      for (const listener of [...listeners]) {
+        try {
+          listener(value);
+        } catch (error) {
+          console.error(`[pi-session-store] ${name} listener failed`, error);
+        }
+      }
+    },
+  };
+};
+
+/** Reducer state with one session replaced. */
+const withReducerSession = (reducer: PiReducerState, session: PiReducerSessionState): PiReducerState => ({
+  ...reducer,
+  bySession: new Map(reducer.bySession).set(session.sessionId, session),
+});
 
 export const getPiSessionStore = (): PiSessionStore => {
   sharedStore ??= new PiSessionStore();
@@ -167,10 +199,6 @@ export interface PendingInputTransition {
   serverNow?: number;
 }
 
-export type PendingInputTransitionListener = (transition: PendingInputTransition) => void;
-
-export type OpenRequestListener = (event: PiSessionOpenUrlEvent) => void;
-
 /**
  * Receives a draft session's events (`draft: true`: a runtime warmed for a
  * new-session draft). They never reach the reducer or the catalog, so no
@@ -192,7 +220,7 @@ export const subscribeDraftEvents = (
  * Returns an unsubscribe function.
  */
 export const subscribeOpenRequests = (
-  listener: OpenRequestListener,
+  listener: (event: PiSessionOpenUrlEvent) => void,
 ): (() => void) => getPiSessionStore().subscribeOpenRequests(listener);
 
 /**
@@ -204,15 +232,10 @@ export interface ExtensionSurfaceDismissal {
   reason: PiExtensionSurfaceDismissEvent['payload']['reason'];
   surface: PiExtensionSurfaceState;
 }
-export type ExtensionSurfaceDismissListener = (dismissal: ExtensionSurfaceDismissal) => void;
 
-/**
- * Subscribe to live pending-input transitions on the shared store.
- * Returns an unsubscribe function. Mirrors the store-level subscription
- * style used by `PiSessionStore.subscribe`.
- */
+/** Subscribe to live pending-input transitions on the shared store. */
 export const subscribePendingInputTransitions = (
-  listener: PendingInputTransitionListener,
+  listener: (transition: PendingInputTransition) => void,
 ): (() => void) => getPiSessionStore().subscribePendingInputTransitions(listener);
 
 const viteHot = (import.meta as ImportMeta & { hot?: { dispose: (cb: () => void) => void } }).hot;
@@ -223,31 +246,12 @@ if (viteHot) {
   });
 }
 
-/** One connected Pi runtime. The store owns a runtime-wide cluster:
- *  a single event stream, a `reducer.bySession` map, `hydratedSessionIds`, and
- *  a `directory` focus pointer for the sidebar/create flow. The cluster lives
- *  until a runtime switch, `clear()`, or `dispose()`. Switching the focused
- *  project is a pointer change; it never disposes the stream or drops
- *  hydrated sessions. Every async completion is generation- and runtime-
- *  guarded so a stale hydrate cannot commit into a new runtime/focus.
- */
 /** A 4xx (other than a timeout) means the server refused the request. */
 const isDefiniteRequestRejection = (error: unknown): boolean => error instanceof PiRequestError
   && typeof error.status === 'number'
   && error.status >= 400
   && error.status < 500
   && error.status !== 408;
-
-/** Row-level `stream` naming the main daemon, used when a project daemon's
- *  response carries a main-daemon row. Never a top-level or frame value. */
-const MAIN_STREAM_ID = 'main';
-
-/** The project-daemon stream id a frame or response is numbered by, or
- *  undefined for the main daemon. */
-const projectStreamOf = (value: unknown): string | undefined => {
-  const stream = (value as { stream?: unknown } | null | undefined)?.stream;
-  return typeof stream === 'string' && stream.length > 0 && stream !== MAIN_STREAM_ID ? stream : undefined;
-};
 
 /** Reducer state without one session's transcript or sequence marker. */
 const withoutReducerSession = (reducer: PiReducerState, sessionId: PiSessionId): PiReducerState => {
@@ -259,6 +263,24 @@ const withoutReducerSession = (reducer: PiReducerState, sessionId: PiSessionId):
   return { ...reducer, bySession, lastSequence };
 };
 
+interface HydrateOptions {
+  /** Read again although the transcript is resident. */
+  force?: boolean;
+  /** The answer that created or forked the session: trusted, not read again. */
+  known?: PiSessionDetailResponse;
+  /** First-attach reads the caller already made; checked like fresh ones. */
+  initialHealth?: PiBootstrapOptions['initialHealth'];
+  initialDetail?: PiSessionDetailResponse;
+}
+
+/** One connected Pi runtime. The store owns a runtime-wide cluster:
+ *  a single event stream, a `reducer.bySession` map, `hydratedSessionIds`, and
+ *  a `directory` focus pointer for the sidebar/create flow. The cluster lives
+ *  until a runtime switch, `clear()`, or `dispose()`. Switching the focused
+ *  project is a pointer change; it never disposes the stream or drops
+ *  hydrated sessions. Every async completion is generation- and runtime-
+ *  guarded so a stale hydrate cannot commit into a new runtime/focus.
+ */
 export class PiSessionStore {
   private state: PiSessionStoreState;
   private listenersByTopic = new Map<string, Set<Listener>>();
@@ -281,7 +303,6 @@ export class PiSessionStore {
    *  focus is already in flight. */
   private focusGeneration = 0;
   private recovering = false;
-  private pendingFocus: PendingFocus | null = null;
   private pendingPreferredSessionId: PiSessionId | null = null;
   private selectionRevision = 0;
   private userSelection: { id: PiSessionId; directory: string | null; revision: number } | null = null;
@@ -304,7 +325,7 @@ export class PiSessionStore {
    *  arrived meanwhile and the read must run again once this one ends. */
   private acceptedPromptReconcileInFlight = new Map<PiSessionId, boolean>();
   /** Monotonic clock of last access per resident session. Updated on
-   *  `select`, successful `commitHydratedSession`, accepted events, and
+   *  `select`, successful `commitSession`, accepted events, and
    *  explicit `touchLastAccess`. Eviction walks ascending order so the
    *  longest-idle transcript is dropped first when the cap is exceeded. */
   private lastAccessById = new Map<PiSessionId, number>();
@@ -321,11 +342,11 @@ export class PiSessionStore {
    *  on `dispose` / `clear` / `resetForRuntime`. */
   private directoryRefreshGenerationByDirectory = new Map<string, number>();
   // Directories queued or in flight in a `refreshAllDirectoryCatalogs` pass,
-  // keyed by runtime generation + directory. A concurrent pass (feeder,
-  // retention cleanup) joins the existing listing instead of issuing a
-  // duplicate `listSessions`; explicit `refreshDirectoryCatalog` calls are
-  // unaffected and still supersede.
-  private pendingCatalogPassByKey = new Map<string, Promise<void>>();
+  // with the runtime they belong to. A concurrent pass (feeder, retention
+  // cleanup) joins the existing listing instead of issuing a duplicate
+  // `listSessions`; explicit `refreshDirectoryCatalog` calls are unaffected
+  // and still supersede.
+  private pendingCatalogPasses = new Map<string, { isRuntimeCurrent: () => boolean; promise: Promise<void> }>();
   /** Committed deletions for the active runtime. A tombstone survives its
    *  echo so an in-flight list, detail, or history response started before
    *  the deletion cannot resurrect the session. Archive and directory moves
@@ -335,8 +356,6 @@ export class PiSessionStore {
   private static readonly MAX_DELETED_SESSION_TOMBSTONES = 4_096;
   /** True when the session was authoritatively deleted on this runtime. */
   isDeleted = (sessionId: PiSessionId): boolean => this.deletedSessionIds.has(sessionId);
-  /** Test seam: observe committed tombstones without reaching into privates. */
-  deletedSessionCountForTests = (): number => this.deletedSessionIds.size;
   private providerRefreshRevisionByDirectory = new Map<string, number>();
   private providerRefreshTaskByDirectory = new Map<string, Promise<void>>();
   private evictionScheduled = false;
@@ -352,19 +371,16 @@ export class PiSessionStore {
    *  flight while `selectProject` → health → `listSessions` resolve, so
    *  the existence lookup and the first hydrate can share that single
    *  response instead of issuing their own requests. Single-use: every take
-   *  clears the field, and the entry is valid only for its recorded
-   *  session id, directory, runtime key, and runtime generation. Cleared
-   *  on runtime reset/switch, epoch change, focus change, and disposal.
-   *  Only `open()` starts or consumes it; every other caller keeps its
-   *  current fetch behavior. Reusing the response never skips validation:
-   *  generation, deletion-tombstone, and stream-epoch checks run at each
+   *  clears the field, and the entry is valid only for its recorded session
+   *  id and runtime generation. Only `open()` starts or consumes it; every
+   *  other caller keeps its current fetch behavior. Reusing the response
+   *  never skips validation: generation, deletion-tombstone, and
+   *  stream-epoch checks run at each
    *  consumption point exactly as they would for a fresh request. */
   private transcriptPrefetch: {
     sessionId: PiSessionId;
-    directory: string;
-    runtimeKey: string;
     generation: number;
-    promise: Promise<Awaited<ReturnType<typeof piClient.getSession>>>;
+    promise: Promise<PiSessionDetailResponse>;
   } | null = null;
   /** Older-message page requests share one in-flight request per session. */
   private historyInflightById = new Map<PiSessionId, Promise<boolean>>();
@@ -372,7 +388,6 @@ export class PiSessionStore {
    *  `hydrate` that started before the navigation cannot restore the old tail
    *  after the authoritative truncation. */
   private navigationGenerationById = new Map<PiSessionId, number>();
-  private navigationCounter = 0;
   /** Stream lifetime of the connected daemon. `null` until the first verified
    *  source (health, event, or stamped response) establishes it. A different
    *  value means the daemon restarted and the sequence space reset. */
@@ -431,7 +446,7 @@ export class PiSessionStore {
   private ownershipClock = 0;
   private sessionOwnerChangedAt = new Map<PiSessionId, number>();
   private sessionOwnerUnknown = new Set<PiSessionId>();
-  private noteSessionOwnerChange(sessionId: PiSessionId, unknown = false): void {
+  private noteSessionOwnerChange(sessionId: PiSessionId, unknown: boolean): void {
     this.ownershipClock += 1;
     this.sessionOwnerChangedAt.set(sessionId, this.ownershipClock);
     if (unknown) this.sessionOwnerUnknown.add(sessionId);
@@ -452,27 +467,22 @@ export class PiSessionStore {
   private recoveryRevision = 0;
   private recoveryAttempt = 0;
   private recoveryTimer: ReturnType<typeof setTimeout> | null = null;
-  /** Adopt the stream epoch from a verified source. Returns `true` when the
-   *  value is new information (first contact or a change). The displaced
-   *  epoch is recorded as retired so late frames or responses stamped with
-   *  it can never downgrade the baseline. */
-  private adoptStreamEpoch(epoch: string | undefined | null): boolean {
-    if (typeof epoch !== 'string' || epoch.length === 0) return false;
-    if (this.streamEpoch === epoch) return false;
+  /** Adopt the stream epoch from a verified source. The displaced epoch is
+   *  retired so late frames or responses stamped with it can never downgrade
+   *  the baseline. */
+  private adoptStreamEpoch(epoch: string): void {
+    if (this.streamEpoch === epoch) return;
     if (this.streamEpoch !== null) this.retiredStreamEpochs.add(this.streamEpoch);
     this.streamEpoch = epoch;
-    return true;
   }
   /** True when a stamped response may be committed. A response whose
    *  `streamEpoch` differs from the established epoch — or that was retired
    *  by a verified transition — was generated by a previous daemon process
    *  (stale sequence space) and must be rejected; an unstamped response
-   *  cannot be verified and is accepted as today. Accepts `unknown` so
-   *  history-page payloads without a stamped epoch still type-check
-   *  (unstamped responses are accepted only until an epoch-capable daemon
-   *  establishes the first epoch). */
+   *  cannot be verified and is accepted only until an epoch-capable daemon
+   *  establishes the first epoch. */
   private isResponseEpochCurrent(response: unknown, asked?: number): boolean {
-    const epoch = typeof (response as { streamEpoch?: unknown } | null | undefined)?.streamEpoch === 'string' && ((response as { streamEpoch: string }).streamEpoch.length > 0) ? (response as { streamEpoch: string }).streamEpoch : undefined;
+    const epoch = stampedEpochOf(response);
     const stream = projectStreamOf(response);
     const sessionId = (response as { session?: { id?: unknown } } | null | undefined)?.session?.id;
     // Asked before the session last changed daemons, and not answered by
@@ -518,8 +528,7 @@ export class PiSessionStore {
    * like every stamped response.
    */
   private isListResponseCurrent(response: unknown): boolean {
-    const epoch = (response as { streamEpoch?: unknown } | null | undefined)?.streamEpoch;
-    if (projectStreamOf(response) !== undefined && (typeof epoch !== 'string' || epoch.length === 0)) return true;
+    if (projectStreamOf(response) !== undefined && !stampedEpochOf(response)) return true;
     return this.isResponseEpochCurrent(response);
   }
   /**
@@ -555,6 +564,11 @@ export class PiSessionStore {
       || this.pendingInputSequenceById.has(sessionId)
       || this.hydratedSessionIds.has(sessionId);
   }
+  private setSessionStream(sessionId: PiSessionId, stream: string | undefined, ownerUnknown = false): void {
+    if (stream === undefined) this.projectStreamBySession.delete(sessionId);
+    else this.projectStreamBySession.set(sessionId, stream);
+    this.noteSessionOwnerChange(sessionId, ownerUnknown);
+  }
   /**
    * Record that the session's live state is now numbered by `stream`
    * (undefined: the main daemon). State numbered by another stream is
@@ -565,9 +579,7 @@ export class PiSessionStore {
     if (current === stream) return false;
     const reset = this.hasSessionLiveState(sessionId);
     if (reset) this.finishMovedSessions(this.resetMovedSessionState([sessionId]));
-    if (stream === undefined) this.projectStreamBySession.delete(sessionId);
-    else this.projectStreamBySession.set(sessionId, stream);
-    this.noteSessionOwnerChange(sessionId);
+    this.setSessionStream(sessionId, stream);
     return reset;
   }
   /**
@@ -580,9 +592,7 @@ export class PiSessionStore {
     const current = this.projectStreamBySession.get(sessionId);
     if (current === stream) return true;
     if (this.hasSessionLiveState(sessionId)) return false;
-    if (stream === undefined) this.projectStreamBySession.delete(sessionId);
-    else this.projectStreamBySession.set(sessionId, stream);
-    this.noteSessionOwnerChange(sessionId);
+    this.setSessionStream(sessionId, stream);
     return true;
   }
   /**
@@ -641,7 +651,7 @@ export class PiSessionStore {
         catalog = { ...catalog, byId };
       }
       const current = catalog.byId.get(sessionId);
-      if ((current?.lifecycle === 'busy' || current?.lifecycle === 'retry') && !this.pendingPromptById.has(sessionId)) {
+      if (isRunning(current?.lifecycle) && !this.pendingPromptById.has(sessionId)) {
         catalog = applyLifecycleChange(catalog, sessionId, 'idle');
         removeSessionActivityTiming(sessionId);
       }
@@ -672,36 +682,37 @@ export class PiSessionStore {
     }
   }
   /**
-   * Ordering gate for the `live` lifecycle a listing samples from resident
-   * runtimes. Only a list stamped with the established epoch can be ordered
-   * against events; an observation is accepted when its sequence is not
-   * older than any accepted event or hydrated detail for that session.
-   * `commit` runs after the list is applied: it advances the per-session
-   * ordering marker and adopts the server run clock for busy/retry rows the
-   * catalog actually holds. List observations never notify, promote
-   * activity order, settle a turn clock, or mark a row hydrated.
+   * Ordering gate for the `live` lifecycle and `inputState` a listing samples
+   * from resident runtimes. Only a list stamped with the established epoch
+   * can be ordered against events; an observation is accepted when it is not
+   * older than what this client already accepted for that session. `commit`
+   * runs after the list is applied: it advances the per-session markers and
+   * adopts the server run clock for busy/retry rows the catalog actually
+   * holds. List observations never notify, promote activity order, settle a
+   * turn clock, or mark a row hydrated.
    */
-  private createListLiveGate(
-    response: { streamEpoch?: unknown },
-    { streamAttaching = false }: { streamAttaching?: boolean } = {},
-  ): {
+  private createDirectoryListGates(response: { streamEpoch?: unknown }, streamAttaching: boolean): {
     options: DirectoryListLiveOptions | undefined;
     commit: (items: readonly PiSessionListItem[]) => void;
   } {
-    const epoch = typeof response.streamEpoch === 'string' && response.streamEpoch.length > 0 ? response.streamEpoch : null;
+    const epoch = stampedEpochOf(response);
     const listStream = projectStreamOf(response);
-    if (!this.isStreamEpochCurrent(listStream, epoch)) return { options: undefined, commit: () => undefined };
     // A list-asserted busy row is kept current only by live events. Without
     // an attached stream (for example no folder focused) nothing could ever
     // settle it, so the observation stays unknown. First attach (`open`)
     // passes `streamAttaching` for the stream it attaches right after.
-    if (!this.stream && !streamAttaching) return { options: undefined, commit: () => undefined };
-    const accepted = new Set<PiSessionId>();
+    if (!this.isStreamEpochCurrent(listStream, epoch) || (!this.stream && !streamAttaching)) {
+      return { options: undefined, commit: () => undefined };
+    }
+    const acceptedLive = new Set<PiSessionId>();
     const acceptedSends = new Set<PiSessionId>();
+    const acceptedInput = new Map<PiSessionId, number>();
+    const isOrdered = (sessionId: PiSessionId, sequence: number, item: PiSessionListItem) => (
+      Number.isSafeInteger(sequence) && sequence >= 0 && this.isListRowStreamCurrent(sessionId, listStream, item)
+    );
     const options: DirectoryListLiveOptions = {
       acceptLiveObservation: (sessionId, sequence, item) => {
-        if (!Number.isSafeInteger(sequence) || sequence < 0) return false;
-        if (!this.isListRowStreamCurrent(sessionId, listStream, item)) return false;
+        if (!isOrdered(sessionId, sequence, item)) return false;
         // A hydrated transcript's cursor is authoritative lifecycle state (its
         // row mirrors the reducer); a cold session's reducer cursor only
         // reflects content events, which cannot change lifecycle.
@@ -715,131 +726,80 @@ export class PiSessionStore {
         // daemon accepted it, an idle list is only a hint (it may predate the
         // acceptance); `commit` confirms it from session detail instead.
         if (this.pendingPromptById.has(sessionId)) {
-          const generation = this.promptGenerationById.get(sessionId);
-          if (generation !== undefined && this.acceptedPromptGenerationById.get(sessionId) === generation) {
-            acceptedSends.add(sessionId);
-          }
+          if (this.isPromptAccepted(sessionId)) acceptedSends.add(sessionId);
           return false;
         }
-        accepted.add(sessionId);
+        acceptedLive.add(sessionId);
         return true;
       },
-    };
-    const commit = (items: readonly PiSessionListItem[]) => {
-      if (!this.isStreamEpochCurrent(listStream, epoch)) return;
-      for (const item of items) {
-        if (item.live?.lifecycle === 'idle' && acceptedSends.has(item.session.id)) {
-          this.reconcileAcceptedPromptFromList(item.session.id);
-        }
-      }
-      if (accepted.size === 0) return;
-      for (const item of items) {
-        const live = item.live;
-        if (!live || !accepted.has(item.session.id)) continue;
-        const sessionId = item.session.id;
-        if ((this.lifecycleSequenceById.get(sessionId) ?? -1) < live.sequence) {
-          this.lifecycleSequenceById.set(sessionId, live.sequence);
-        }
-        if (live.lifecycle === 'idle' || typeof live.runStartedAt !== 'number') continue;
-        if (this.state.catalog.byId.get(sessionId)?.lifecycle !== live.lifecycle) continue;
-        adoptServerRunTiming(sessionId, live.runStartedAt, live.serverNow);
-      }
-    };
-    return { options, commit };
-  }
-  /**
-   * Ordering gate for a listing's sampled `inputState`. Mirrors
-   * `acceptLiveObservation`: only a list stamped with the established epoch
-   * can be ordered, an observation is accepted when its sequence is not
-   * older than the newest accepted pending-input observation for that
-   * session, and without an attached stream (or an attaching first-attach
-   * stream) the observation stays unknown. `commit` advances the
-   * per-session markers for the accepted rows.
-   */
-  private createListPendingInputGate(
-    response: { streamEpoch?: unknown },
-    { streamAttaching = false }: { streamAttaching?: boolean } = {},
-  ): {
-    options: DirectoryListLiveOptions | undefined;
-    commit: (items: readonly PiSessionListItem[]) => void;
-  } {
-    const epoch = typeof response.streamEpoch === 'string' && response.streamEpoch.length > 0 ? response.streamEpoch : null;
-    const listStream = projectStreamOf(response);
-    if (!this.isStreamEpochCurrent(listStream, epoch)) return { options: undefined, commit: () => undefined };
-    if (!this.stream && !streamAttaching) return { options: undefined, commit: () => undefined };
-    const accepted = new Map<PiSessionId, number>();
-    const options: DirectoryListLiveOptions = {
       acceptPendingInputObservation: (sessionId, sequence, item) => {
-        if (!Number.isSafeInteger(sequence) || sequence < 0) return false;
-        if (!this.isListRowStreamCurrent(sessionId, listStream, item)) return false;
+        if (!isOrdered(sessionId, sequence, item)) return false;
         if (sequence < (this.pendingInputSequenceById.get(sessionId) ?? -1)) return false;
-        const known = accepted.get(sessionId);
-        if (known === undefined || sequence > known) accepted.set(sessionId, sequence);
+        raiseSequence(acceptedInput, sessionId, sequence);
         return true;
       },
     };
     const commit = (items: readonly PiSessionListItem[]) => {
       if (!this.isStreamEpochCurrent(listStream, epoch)) return;
-      if (accepted.size === 0) return;
-      const sequences = new Map<PiSessionId, number>();
-      for (const item of items) {
-        if (item.inputState && accepted.has(item.session.id)) sequences.set(item.session.id, item.inputState.sequence);
+      for (const { session: { id }, live } of items) {
+        if (!live) continue;
+        if (live.lifecycle === 'idle' && acceptedSends.has(id)) this.reconcileAcceptedPromptFromList(id);
+        if (!acceptedLive.has(id)) continue;
+        raiseSequence(this.lifecycleSequenceById, id, live.sequence);
+        if (this.state.catalog.byId.get(id)?.lifecycle === live.lifecycle) adoptRunTiming(id, live);
       }
-      for (const [sessionId, sequence] of accepted) {
-        const observed = sequences.get(sessionId) ?? sequence;
-        if ((this.pendingInputSequenceById.get(sessionId) ?? -1) < observed) {
-          this.pendingInputSequenceById.set(sessionId, observed);
-        }
-      }
+      for (const [id, sequence] of acceptedInput) raiseSequence(this.pendingInputSequenceById, id, sequence);
     };
     return { options, commit };
   }
+  /** The daemon has taken this session's newest prompt. */
+  private isPromptAccepted(sessionId: PiSessionId): boolean {
+    const generation = this.promptGenerationById.get(sessionId);
+    return generation !== undefined && this.acceptedPromptGenerationById.get(sessionId) === generation;
+  }
   /**
-   * Merge the `live` and pending-input ordering gates for one stamped
-   * list response. Both ride the same `DirectoryListLiveOptions` object
-   * into `applyDirectoryListWithReconciliation`; both commit their
-   * per-session markers after the list applies.
+   * Apply one directory's list: rows, then the markers its live observations
+   * advance, then the listeners. `baseline` is the catalog as the request
+   * started; anything that changed since then is newer than the list.
    */
-  private createDirectoryListGates(
+  private commitDirectoryList(
+    directory: string,
     response: { streamEpoch?: unknown },
-    { streamAttaching = false }: { streamAttaching?: boolean } = {},
-  ): {
-    options: DirectoryListLiveOptions | undefined;
-    commit: (items: readonly PiSessionListItem[]) => void;
-  } {
-    const liveGate = this.createListLiveGate(response, { streamAttaching });
-    const inputGate = this.createListPendingInputGate(response, { streamAttaching });
-    const options = liveGate.options || inputGate.options
-      ? { ...liveGate.options, ...inputGate.options }
-      : undefined;
-    const commit = (items: readonly PiSessionListItem[]): void => {
-      liveGate.commit(items);
-      inputGate.commit(items);
-    };
-    return { options, commit };
+    sessions: PiSessionListItem[],
+    baseline: PiSessionCatalogState,
+    options: { patch?: Partial<PiSessionStoreState>; topics?: readonly string[]; streamAttaching?: boolean } = {},
+  ): void {
+    const gates = this.createDirectoryListGates(response, options.streamAttaching === true);
+    const catalog = applyDirectoryListWithReconciliation(baseline, this.state.catalog, directory, sessions, Date.now(), this.deletedSessionIds, gates.options);
+    const catalogChanged = catalog !== this.state.catalog;
+    this.state = { ...this.state, ...options.patch, catalog };
+    gates.commit(sessions);
+    this.emit([...(options.topics ?? []), ...(catalogChanged ? [TOPIC_CATALOG] : [])]);
+    if (catalogChanged) this.raiseOrderingBaselinesForDirectory(directory);
   }
   /**
    * Adopt a health-verified stream epoch. On a change from an established
    * epoch, reset every resident transcript and cursor (the new daemon's
    * sequence space is unrelated) and queue recovery of former residents and
    * all known directories. Optimistic prompts, drafts, and navigation are
-   * preserved. Returns the former residents for a change from an
-   * established epoch, or null for first contact / no change.
+   * preserved. Returns the former residents, or null for first contact or no
+   * change.
    */
   private applyVerifiedEpochChange(epoch: string): Set<PiSessionId> | null {
     const changed = this.streamEpoch !== null && this.streamEpoch !== epoch;
-    if (!this.adoptStreamEpoch(epoch) || !changed) return null;
+    this.adoptStreamEpoch(epoch);
+    if (!changed) return null;
     const previousResidents = this.resetForEpochChange();
     this.state = {
       ...this.state,
       reducer: createReducerState(),
       hydratedSessionIds: new Set(this.hydratedSessionIds),
     };
-    this.queueSyncRecovery({ directories: 'all-known', residents: previousResidents });
+    this.queueSyncRecovery({ directories: this.knownDirectories(), residents: previousResidents });
     return previousResidents;
   }
-  /** Transport callback for a health-verified epoch change on an attached
-   *  stream (first attach or reconnect): reset, recover, and notify. */
+  /** Adopt an epoch from a health answer: reset, recover, and notify when the
+   *  daemon restarted. */
   private handleVerifiedEpochChange(epoch: string): void {
     const previousResidents = this.applyVerifiedEpochChange(epoch);
     if (previousResidents) {
@@ -884,25 +844,11 @@ export class PiSessionStore {
       if (this.state.catalog.byId.has(sessionId)) continue;
       epochCleared.push({ type: 'cleared', sessionId, directory, pending: null });
     }
-    this.lifecycleSequenceById.clear();
-    // The new daemon's sequence space is unrelated: drop every accepted
-    // pending-input marker and return all rows to unknown. Recovery
-    // re-establishes the state through directory lists and the global
-    // pending-input fetch.
-    this.pendingInputSequenceById.clear();
     // A new epoch means the daemon restarted and may have been upgraded:
-    // retry the global list even after a 404 latched it as unsupported.
-    this.pendingInputUnsupported = false;
-    this.pendingInputFetchInFlight = null;
-    this.pendingInputRefetchRequested = false;
-    this.pendingMetadataBackfillAttempted.clear();
+    // retry the global pending-input list even after a 404 latched it off.
+    this.resetSequenceMarkers();
     this.hydratedSessionIds.clear();
-    this.restoringTranscriptById.clear();
-    this.hydrateInflightById.clear();
-    this.historyInflightById.clear();
-    // A pre-epoch response belongs to a retired sequence space; it must
-    // not be consumed by the recovery reads on the new lifetime.
-    this.clearTranscriptPrefetch();
+    this.dropInFlightReads();
     // Stale history completions reject through navigation generation too.
     for (const [id, gen] of this.navigationGenerationById) this.navigationGenerationById.set(id, gen + 1);
     this.settleCarriedOverActivity();
@@ -915,6 +861,22 @@ export class PiSessionStore {
     this.emitPendingInputTransitions(epochCleared);
     return previouslyHydrated;
   }
+  /** Forget every ordering marker: they number a sequence space that ended. */
+  private resetSequenceMarkers(): void {
+    this.lifecycleSequenceById.clear();
+    this.pendingInputSequenceById.clear();
+    this.pendingInputUnsupported = false;
+    this.pendingInputFetchInFlight = null;
+    this.pendingInputRefetchRequested = false;
+    this.pendingMetadataBackfillAttempted.clear();
+  }
+  /** Stop sharing reads that are still running; their answers are stale. */
+  private dropInFlightReads(): void {
+    this.restoringTranscriptById.clear();
+    this.hydrateInflightById.clear();
+    this.historyInflightById.clear();
+    this.transcriptPrefetch = null;
+  }
   /**
    * Every turn observed on the previous daemon lifetime ended with it, and a
    * new daemon sends nothing for runs it does not hold. Settle busy/retry
@@ -926,58 +888,34 @@ export class PiSessionStore {
   private settleCarriedOverActivity(): void {
     let catalog = this.state.catalog;
     for (const record of catalog.byId.values()) {
-      if (record.lifecycle !== 'busy' && record.lifecycle !== 'retry') continue;
+      if (!isRunning(record.lifecycle)) continue;
       if (this.pendingPromptById.has(record.id)) continue;
       catalog = applyLifecycleChange(catalog, record.id, 'idle');
       removeSessionActivityTiming(record.id);
     }
     if (catalog !== this.state.catalog) this.state = { ...this.state, catalog };
   }
+  /** Every directory the catalog knows: a replay miss or epoch change can
+   *  hide creates and deletions in any of them. */
+  private knownDirectories(): string[] {
+    return [...this.state.catalog.listStatusByDirectory.keys()];
+  }
   /**
-   * Queue reconnect-recovery obligations. `directories: 'all-known'` re-lists
-   * every directory the catalog knows (a replay miss or epoch change can
-   * hide creates and deletions in any of them); explicit scopes add targeted
-   * work. Additive and idempotent; starts a bounded recovery pass.
+   * Queue reconnect-recovery obligations. Additive and idempotent; starts a
+   * bounded recovery pass.
    */
-  private queueSyncRecovery(scope: { directories?: 'all-known' | Iterable<string>; residents?: Iterable<PiSessionId> }): void {
+  private queueSyncRecovery(scope: { directories: Iterable<string>; residents: Iterable<PiSessionId> }): void {
     // Every recovery signal (resync snapshot, verified epoch change)
     // re-reads the global pending-input list: it is the cross-directory
     // source the directory re-lists cannot provide. Non-blocking; failure
     // keeps prior state and retries on the next recovery/reconnect trigger.
     this.refreshPendingInputList();
-    let requested = false;
-    let added = false;
-    if (scope.directories === 'all-known') {
-      for (const directory of this.state.catalog.listStatusByDirectory.keys()) {
-        if (!directory) continue;
-        requested = true;
-        if (!this.recoveryDirectories.has(directory)) {
-          this.recoveryDirectories.add(directory);
-          added = true;
-        }
-      }
-    } else if (scope.directories) {
-      for (const directory of scope.directories) {
-        const normalized = normalizePath(directory);
-        if (!normalized) continue;
-        requested = true;
-        if (!this.recoveryDirectories.has(normalized)) {
-          this.recoveryDirectories.add(normalized);
-          added = true;
-        }
-      }
-    }
-    if (scope.residents) {
-      for (const resident of scope.residents) {
-        if (!resident) continue;
-        requested = true;
-        if (!this.recoveryResidents.has(resident)) {
-          this.recoveryResidents.add(resident);
-          added = true;
-        }
-      }
-    }
-    if (!requested) return;
+    const directories = [...scope.directories].map(normalizePath).filter((directory): directory is string => Boolean(directory));
+    const residents = [...scope.residents].filter(Boolean);
+    if (directories.length === 0 && residents.length === 0) return;
+    const owed = this.recoveryDirectories.size + this.recoveryResidents.size;
+    for (const directory of directories) this.recoveryDirectories.add(directory);
+    for (const resident of residents) this.recoveryResidents.add(resident);
     // Even when every scope was already present, a newer resync/epoch signal
     // means an in-flight read must not drain that obligation as if it covered
     // the newer baseline.
@@ -985,7 +923,7 @@ export class PiSessionStore {
     this.recoveryAttempt = 0;
     if (this.recoveryTimer) clearTimeout(this.recoveryTimer);
     this.recoveryTimer = null;
-    if (added) this.publishSyncRecoveryState();
+    if (this.recoveryDirectories.size + this.recoveryResidents.size > owed) this.publishSyncRecoveryState();
     void this.runSyncRecovery();
   }
   /** Mirror the obligation sets into state. `syncReadiness` is `'recovering'`
@@ -1006,7 +944,7 @@ export class PiSessionStore {
       syncReadiness: readiness,
       syncRecovery: { directories, residents },
     };
-    this.emitChrome();
+    this.emit([TOPIC_CHROME]);
   }
   /** Reset all recovery state (runtime switch, clear, dispose). */
   private clearSyncRecovery(): void {
@@ -1030,121 +968,89 @@ export class PiSessionStore {
    */
   private async runSyncRecovery(): Promise<void> {
     if (this.recoveryRunning) return;
-    if (this.recoveryDirectories.size === 0 && this.recoveryResidents.size === 0) {
+    const isOwed = () => this.recoveryDirectories.size > 0 || this.recoveryResidents.size > 0;
+    if (!isOwed()) {
       this.publishSyncRecoveryState();
       return;
     }
     this.recoveryRunning = true;
-    const expected = this.runtimeGeneration;
-    const runtimeKey = getRuntimeKey();
+    const isRuntimeCurrent = this.runtimeGuard();
     const expectedEpoch = this.streamEpoch;
     const recoveryRevision = this.recoveryRevision;
-    const passIsCurrent = () => expected === this.runtimeGeneration
-      && runtimeKey === getRuntimeKey()
-      && expectedEpoch === this.streamEpoch
-      && recoveryRevision === this.recoveryRevision;
+    const isSuperseded = () => expectedEpoch !== this.streamEpoch || recoveryRevision !== this.recoveryRevision;
+    const passIsCurrent = () => isRuntimeCurrent() && !isSuperseded();
     try {
-      // 1. Affected residents. The selected session recovers first; every
-      //    other resident follows under bounded concurrency. Live events
-      //    and user mutations keep overlaying: fetched details commit
-      //    through `commitHydratedSession`, which preserves newer resident
-      //    content and already loaded older history pages.
-      const selected = this.state.selectedSessionId;
-      const orderedResidents = [...this.recoveryResidents].sort((a, b) => (a === selected ? -1 : b === selected ? 1 : 0));
-      await mapWithConcurrency(orderedResidents, PI_SYNC_RECOVERY_CONCURRENCY, async (sessionId) => {
-        if (!passIsCurrent()) return;
-        if (!this.recoveryResidents.has(sessionId)) return;
-        if (this.isDeleted(sessionId)) {
-          this.recoveryResidents.delete(sessionId);
-          return;
-        }
-        const directory = this.resolveSessionDirectory(sessionId) ?? this.state.directory ?? undefined;
-        if (!directory) return; // obligation retained until the session's directory is known
+      await this.recoverResidents(passIsCurrent);
+      if (passIsCurrent()) await this.recoverDirectories(passIsCurrent);
+    } finally {
+      this.recoveryRunning = false;
+    }
+    if (!isRuntimeCurrent()) return;
+    this.publishSyncRecoveryState();
+    if (!isOwed()) return;
+    if (isSuperseded()) {
+      // A newer authoritative signal superseded this pass. Start its pass
+      // immediately rather than charging it as a failed retry.
+      void this.runSyncRecovery();
+      return;
+    }
+    this.recoveryAttempt += 1;
+    if (this.recoveryAttempt > PI_SYNC_RECOVERY_MAX_ATTEMPTS) return;
+    if (this.recoveryTimer) clearTimeout(this.recoveryTimer);
+    this.recoveryTimer = setTimeout(() => {
+      this.recoveryTimer = null;
+      void this.runSyncRecovery();
+    }, Math.min(16_000, 1_000 * 2 ** (this.recoveryAttempt - 1)));
+  }
+  /** Read affected residents again, the selected session first. Live events
+   *  and user mutations keep overlaying: `commitSession` preserves newer
+   *  resident content and already loaded older history pages. */
+  private async recoverResidents(passIsCurrent: () => boolean): Promise<void> {
+    const selected = this.state.selectedSessionId;
+    const ordered = [...this.recoveryResidents].sort((a, b) => Number(b === selected) - Number(a === selected));
+    await mapWithConcurrency(ordered, PI_SYNC_RECOVERY_CONCURRENCY, async (sessionId) => {
+      if (!passIsCurrent() || !this.recoveryResidents.has(sessionId)) return;
+      const directory = this.resolveSessionDirectory(sessionId) ?? this.state.directory ?? undefined;
+      if (directory && !this.isDeleted(sessionId)) {
         try {
           const asked = this.ownershipClock;
-          const detail = await piClient.getSession(sessionId, { directory, runtimeKey });
-          if (!passIsCurrent()) return;
-          if (detail.session.id !== sessionId) return;
-          if (this.isDeleted(sessionId)) {
-            this.recoveryResidents.delete(sessionId);
-            return;
-          }
-          // A stale-epoch response predates the daemon restart; keep the
-          // obligation so the next pass re-reads from the current daemon.
-          if (!this.isResponseEpochCurrent(detail, asked) || !passIsCurrent()) return;
-          const current = this.state.reducer.bySession.get(sessionId);
-          if (!current || current.lastSequence <= detail.lastSequence) {
-            if ((detail.lifecycle === 'busy' || detail.lifecycle === 'retry') && typeof (detail as { runStartedAt?: number }).runStartedAt === 'number') {
-              adoptServerRunTiming(detail.session.id, (detail as { runStartedAt: number }).runStartedAt, (detail as { serverNow?: number }).serverNow);
-            }
-            this.commitSessionDetail(detail);
+          const detail = await piClient.getSession(sessionId, { directory, runtimeKey: getRuntimeKey() });
+          if (!passIsCurrent() || detail.session.id !== sessionId) return;
+          if (!this.isDeleted(sessionId)) {
+            // A stale-epoch response predates the daemon restart; keep the
+            // obligation so the next pass re-reads from the current daemon.
+            if (!this.isResponseEpochCurrent(detail, asked) || !passIsCurrent()) return;
+            const current = this.state.reducer.bySession.get(sessionId);
+            if (!current || current.lastSequence <= detail.lastSequence) this.commitSessionDetail(detail);
           }
           this.recoveryResidents.delete(sessionId);
         } catch (error) {
-          if (passIsCurrent() && isInvalidSessionError(error)) {
-            // A replay miss can hide the deletion event. The authoritative
-            // detail 404 is equivalent evidence: commit the deletion and
-            // drain this resident instead of parking an impossible retry.
-            this.commitDeletion(sessionId, directory);
-            this.recoveryResidents.delete(sessionId);
-          }
-          // Other failures keep the retry obligation; partial success is not empty.
+          // A replay miss can hide the deletion event; the detail's 404 is
+          // equivalent evidence. Other failures keep the retry obligation.
+          if (passIsCurrent() && isInvalidSessionError(error)) this.commitDeletion(sessionId, directory);
         }
-        this.publishSyncRecoveryState();
-      });
-      if (!passIsCurrent()) return;
-      // 2. Known directory catalogs. `refreshDirectoryCatalog` preserves
-      //    prior rows on failure and marks the directory `'failed'` —
-      //    failure stays scoped, never an empty success.
-      const focusedDirectory = this.state.directory ? normalizePath(this.state.directory) : null;
-      const orderedDirectories = [...this.recoveryDirectories].sort((a, b) => (a === focusedDirectory ? -1 : b === focusedDirectory ? 1 : 0));
-      await mapWithConcurrency(orderedDirectories, PI_SYNC_RECOVERY_CONCURRENCY, async (directory) => {
-        if (!passIsCurrent()) return;
-        if (!this.recoveryDirectories.has(directory)) return;
-        try {
-          const result = await this.refreshDirectoryCatalog(directory);
-          // A failed or superseded listing keeps its obligation (partial
-          // success is not complete); only a current successful refresh
-          // drains the scope.
-          if (result.ok && passIsCurrent()) this.recoveryDirectories.delete(directory);
-        } catch {
-          // Failure keeps the retry obligation.
-        }
-        this.publishSyncRecoveryState();
-      });
-    } finally {
-      this.recoveryRunning = false;
-      if (
-        expected === this.runtimeGeneration
-        && runtimeKey === getRuntimeKey()
-        && (this.recoveryDirectories.size > 0 || this.recoveryResidents.size > 0)
-        && (recoveryRevision !== this.recoveryRevision || expectedEpoch !== this.streamEpoch)
-      ) {
-        void this.runSyncRecovery();
       }
-    }
-    if (expected !== this.runtimeGeneration || runtimeKey !== getRuntimeKey()) return;
-    this.publishSyncRecoveryState();
-    if (this.recoveryDirectories.size > 0 || this.recoveryResidents.size > 0) {
-      if (recoveryRevision !== this.recoveryRevision || expectedEpoch !== this.streamEpoch) {
-        // A newer authoritative signal superseded this pass. Start its pass
-        // immediately rather than charging it as a failed retry.
-        void this.runSyncRecovery();
-        return;
-      }
-      // Bounded backoff retry for the failed scopes.
-      this.recoveryAttempt += 1;
-      if (this.recoveryAttempt <= PI_SYNC_RECOVERY_MAX_ATTEMPTS) {
-        const delayMs = Math.min(16_000, 1_000 * 2 ** (this.recoveryAttempt - 1));
-        if (this.recoveryTimer) clearTimeout(this.recoveryTimer);
-        this.recoveryTimer = setTimeout(() => {
-          this.recoveryTimer = null;
-          void this.runSyncRecovery();
-        }, delayMs);
-      }
-      // Attempts exhausted: obligations stay parked until the next
-      // stream-health signal or reconnect re-queues them.
-    }
+      if (this.isDeleted(sessionId)) this.recoveryResidents.delete(sessionId);
+      this.publishSyncRecoveryState();
+    });
+  }
+  /** List known directories again, the focused one first. A failed or
+   *  superseded listing keeps its obligation. */
+  private async recoverDirectories(passIsCurrent: () => boolean): Promise<void> {
+    const focused = normalizePath(this.state.directory);
+    const ordered = [...this.recoveryDirectories].sort((a, b) => Number(b === focused) - Number(a === focused));
+    await mapWithConcurrency(ordered, PI_SYNC_RECOVERY_CONCURRENCY, async (directory) => {
+      if (!passIsCurrent() || !this.recoveryDirectories.has(directory)) return;
+      const result = await this.refreshDirectoryCatalog(directory);
+      if (result.ok && passIsCurrent()) this.recoveryDirectories.delete(directory);
+      this.publishSyncRecoveryState();
+    });
+  }
+  /** Whether the runtime this call was made under is still the current one. */
+  private runtimeGuard(): () => boolean {
+    const generation = this.runtimeGeneration;
+    const runtimeKey = getRuntimeKey();
+    return () => generation === this.runtimeGeneration && runtimeKey === getRuntimeKey();
   }
   /** Missed-deletion baseline entry point (see
    *  `useAuthoritativeSessionCleanup`): a session present in an established
@@ -1157,17 +1063,13 @@ export class PiSessionStore {
     this.commitDeletion(sessionId, directory);
   /**
    * Shared deletion commit. Every deletion path (local `remove()`,
-   * authoritative `INVALID_SESSION` on hydrate or preferred-id lookup,
-   * explicit `session.deleted` event, missed-deletion baseline) funnels
-   * through here so catalog, transcript, selection, live activity, and
-   * persisted drafts stay consistent. The tombstone is added first so late
-   * completions that started before the deletion cannot resurrect the row.
-   * Persisted cleanup is runtime+directory+session scoped; stale-runtime or
-   * global identities are ignored by the helper. An `INVALID_SESSION` uses
-   * this same normal cleanup and navigates away: when the deleted session
-   * was selected, selection falls through to the next active session or
-   * clears when none remains. Other load errors (including `SESSION_IN_USE`)
-   * keep their per-session load error and selection via `failSessionLoad`.
+   * authoritative `INVALID_SESSION`, explicit `session.deleted` event,
+   * missed-deletion baseline) funnels through here so catalog, transcript,
+   * selection, live activity, and persisted drafts stay consistent. The
+   * tombstone is added first so late completions that started before the
+   * deletion cannot resurrect the row. When the deleted session was selected,
+   * selection falls through to the next active session or clears when none
+   * remains.
    */
   private commitDeletion(
     sessionId: PiSessionId,
@@ -1181,9 +1083,7 @@ export class PiSessionStore {
       evictedTombstone = this.deletedSessionIds.values().next().value;
       if (evictedTombstone) this.deletedSessionIds.delete(evictedTombstone);
     }
-    const recordDirectory = directory
-      ?? this.state.catalog.byId.get(sessionId)?.directory
-      ?? this.state.sessions.find((item) => item.session.id === sessionId)?.session.directory
+    const recordDirectory = this.resolveSessionDirectory(sessionId, directory)
       ?? this.state.reducer.bySession.get(sessionId)?.directory;
     if (recordDirectory && recordDirectory !== 'global') {
       try {
@@ -1218,94 +1118,64 @@ export class PiSessionStore {
     // A row deleted while its pending-input summary is non-null clears the
     // alert state: emit a live `cleared` transition for it (deletions never
     // come from list/snapshot/detail/epoch paths, so the live-only rule holds).
-    const deletedPending = this.state.catalog.byId.get(sessionId)?.pendingInput ?? null;
-    const deletedDirectory = this.state.catalog.byId.get(sessionId)?.directory ?? directory ?? '';
+    const deletedRecord = this.state.catalog.byId.get(sessionId);
     const sessions = this.state.sessions.filter((item) => item.session.id !== sessionId);
     const selectedSessionId = this.state.selectedSessionId === sessionId
       ? (sessions.find((item) => !item.session.archived)?.session.id ?? null)
       : this.state.selectedSessionId;
     const nextBySession = new Map(this.state.reducer.bySession);
     nextBySession.delete(sessionId);
+    // The deleted session's cursor stays; tombstones and retained cursors
+    // share the same memory bound.
     const nextLastSequence = new Map(this.state.reducer.lastSequence);
-    // Tombstones and retained deletion cursors share the same memory bound.
     if (evictedTombstone) nextLastSequence.delete(evictedTombstone);
-    // Preserve the deletion cursor when the event already advanced it; otherwise keep the prior cursor.
-    const eventCursor = this.state.reducer.lastSequence.get(sessionId);
-    if (eventCursor !== undefined) nextLastSequence.set(sessionId, eventCursor);
-    else nextLastSequence.delete(sessionId);
     this.hydratedSessionIds.delete(sessionId);
     this.activityPhaseById.delete(sessionId);
     this.pendingPromptById.delete(sessionId);
     this.promptGenerationById.delete(sessionId);
     this.acceptedPromptGenerationById.delete(sessionId);
     this.lastAccessById.delete(sessionId);
-    const nextCatalog = removeRecord(this.state.catalog, sessionId);
-    const catalogChanged = nextCatalog !== this.state.catalog;
-    const selectionChanged = selectedSessionId !== this.state.selectedSessionId;
-    let nextLoadErrors: ReadonlyMap<PiSessionId, PiRequestError> = this.state.sessionLoadErrorById;
-    if (nextLoadErrors.has(sessionId)) {
-      const cleared = new Map(nextLoadErrors);
-      cleared.delete(sessionId);
-      nextLoadErrors = cleared;
-    }
-    const loadErrorChanged = nextLoadErrors !== this.state.sessionLoadErrorById;
-    if (!hadResident && wasDeleted && !catalogChanged && !selectionChanged && !loadErrorChanged) return false;
-    this.state = {
-      ...this.state,
+    const catalog = removeRecord(this.state.catalog, sessionId);
+    const sessionLoadErrorById = withoutKey(this.state.sessionLoadErrorById, sessionId);
+    if (
+      !hadResident
+      && wasDeleted
+      && selectedSessionId === this.state.selectedSessionId
+      && sessionLoadErrorById === this.state.sessionLoadErrorById
+    ) return false;
+    this.commit({
       sessions,
       selectedSessionId,
       hydratedSessionIds: new Set(this.hydratedSessionIds),
       reducer: { bySession: nextBySession, lastSequence: nextLastSequence },
-      catalog: nextCatalog,
-      sessionLoadErrorById: nextLoadErrors,
-    };
-    const topics: string[] = [`session:${sessionId}`, TOPIC_CHROME];
-    if (catalogChanged) topics.push(TOPIC_CATALOG);
-    this.emit(topics);
-    if (deletedPending != null) {
+      catalog,
+      sessionLoadErrorById,
+    }, [`session:${sessionId}`, TOPIC_CHROME]);
+    if (deletedRecord?.pendingInput != null) {
       this.emitPendingInputTransitions([{
         type: 'cleared',
         sessionId,
-        directory: deletedDirectory,
+        directory: deletedRecord.directory,
         pending: null,
       }]);
     }
     return true;
   }
   /**
-   * Authoritative `INVALID_SESSION` cleanup. Uses the normal shared deletion
-   * commit (tombstone + transcript/catalog/persisted cleanup) and navigates
-   * away: when the missing session was selected, selection falls through to
-   * the next active session or clears when none remains. No per-session load
-   * error is retained for the missing id; other load errors (including
-   * `SESSION_IN_USE`) keep their error page via `failSessionLoad`. Buffered
-   * live events collected while attaching the stream replay after the
-   * tombstone lands so unrelated sessions survive in order while events for
-   * the missing id are skipped wholesale. When the navigation lands on a
-   * cold session, its hydrate is kicked off so the chat does not stall on
-   * `focusPending`.
+   * Authoritative `INVALID_SESSION` cleanup: the shared deletion commit, then
+   * the buffered live events (the tombstone is in place, so events for the
+   * missing id are skipped while unrelated sessions survive in order), then
+   * the transcript of whichever session the selection fell through to.
    */
-  private handleInvalidSession(sessionId: PiSessionId, directory: string | undefined, expected: number, buffered: readonly PiSessionEvent[] = []): void {
-    if (!sessionId || expected !== this.runtimeGeneration) return;
+  private handleInvalidSession(sessionId: PiSessionId, directory: string, expected: number, buffered: readonly PiSessionEvent[]): void {
     const wasSelected = this.state.selectedSessionId === sessionId;
     this.commitDeletion(sessionId, directory);
-    if (buffered.length > 0) {
-      // The tombstone is already in place, so `commitEvents` skips the
-      // missing session wholesale (including same-batch events) while
-      // applying unrelated buffered events in order.
-      this.commitEvents(buffered);
-    }
-    if (expected !== this.runtimeGeneration) return;
-    if (!wasSelected) return;
+    this.commitEvents(buffered);
+    if (expected !== this.runtimeGeneration || !wasSelected) return;
     const nextSelectedSessionId = this.state.selectedSessionId;
-    const nextFocusPending = nextSelectedSessionId && !this.hydratedSessionIds.has(nextSelectedSessionId);
-    if (!!nextFocusPending !== this.state.focusPending) {
-      this.state = { ...this.state, focusPending: !!nextFocusPending };
-      this.emitChrome();
-    }
-    if (nextSelectedSessionId && !this.hydratedSessionIds.has(nextSelectedSessionId)) {
-      void this.hydrate(nextSelectedSessionId, this.runtimeGeneration);
-    }
+    const focusPending = nextSelectedSessionId !== null && !this.hydratedSessionIds.has(nextSelectedSessionId);
+    if (focusPending !== this.state.focusPending) this.commit({ focusPending });
+    if (focusPending) void this.hydrate(nextSelectedSessionId, expected);
   }
   /** Drop tombstoned sessions from an authoritative list response so a
    *  request that started before a committed deletion cannot resurrect the
@@ -1353,13 +1223,12 @@ export class PiSessionStore {
 
   /** Runtime generation. Stale after `clear()`/`dispose()`/`resetForRuntime()`/reconnect. */
   getRuntimeGeneration = (): number => this.runtimeGeneration;
-  /** Directory-focus generation. Stale after a newer focusProject call replaces it. */
-  getFocusGeneration = (): number => this.focusGeneration;
-  /** True once the runtime-wide cluster is attached: either the stream
-   *  is wired, or the runtime health probe + initial list already
-   *  flipped `connection` to `'ready'`. Folder changes after this point
-   *  route through `focusProject`, never `start`. */
-  hasClusterAttached = (): boolean => this.stream !== null || this.state.connection === 'ready';
+  /** True once the runtime-wide cluster is attached and healthy: folder
+   *  changes from here on route through `focusProject`, which never
+   *  re-bootstraps, disposes the stream, or bumps `runtimeGeneration`. */
+  private isClusterUsable(): boolean {
+    return this.state.connection !== 'error' && (this.stream !== null || this.state.connection === 'ready');
+  }
 
   getState = () => this.state;
   /**
@@ -1369,28 +1238,16 @@ export class PiSessionStore {
    * receive every commit (broadcast).
    */
   subscribe = (listener: Listener, topic: string = TOPIC_BROADCAST): (() => void) => {
-    let set = this.listenersByTopic.get(topic);
-    if (!set) {
-      set = new Set();
-      this.listenersByTopic.set(topic, set);
-    }
+    const set = this.listenersByTopic.get(topic) ?? new Set();
+    this.listenersByTopic.set(topic, set);
     set.add(listener);
     return () => {
-      const bucket = this.listenersByTopic.get(topic);
-      if (bucket) bucket.delete(listener);
+      set.delete(listener);
     };
   };
-  /** Live pending-input transition listeners (see `PendingInputTransition`).
-   *  Cleared on runtime reset/switch alongside every other runtime-scoped map. */
-  private pendingInputTransitionListeners = new Set<PendingInputTransitionListener>();
-  private extensionSurfaceDismissListeners = new Set<ExtensionSurfaceDismissListener>();
+  private extensionSurfaceDismissals = createListeners<ExtensionSurfaceDismissal>('surface dismiss');
   /** Hears surfaces this tab held end (UI side effects such as toasts). */
-  subscribeExtensionSurfaceDismissals = (listener: ExtensionSurfaceDismissListener): (() => void) => {
-    this.extensionSurfaceDismissListeners.add(listener);
-    return () => {
-      this.extensionSurfaceDismissListeners.delete(listener);
-    };
-  };
+  subscribeExtensionSurfaceDismissals = this.extensionSurfaceDismissals.subscribe;
   /** Session id -> directory for sessions whose latest emitted transition
    *  is `opened`. A catalog row can
    *  drop out (a directory listing that no longer includes it) while its
@@ -1406,19 +1263,16 @@ export class PiSessionStore {
    * `resetForEpochChange`).
    * Returns an unsubscribe function.
    */
-  subscribePendingInputTransitions = (
-    listener: PendingInputTransitionListener,
-  ): (() => void) => {
-    this.pendingInputTransitionListeners.add(listener);
-    return () => {
-      this.pendingInputTransitionListeners.delete(listener);
-    };
-  };
-  private draftListeners = new Set<DraftEventListener>();
+  private pendingInputTransitions = createListeners<PendingInputTransition>('pending-input');
+  subscribePendingInputTransitions = this.pendingInputTransitions.subscribe;
+  private draftEvents = createListeners<PiSessionEvent>('draft');
+  private draftResets = createListeners<void>('draft');
   subscribeDraftEvents = (listener: DraftEventListener): (() => void) => {
-    this.draftListeners.add(listener);
+    const unsubscribeEvents = this.draftEvents.subscribe((event) => listener.onEvent(event));
+    const unsubscribeResets = this.draftResets.subscribe(() => listener.onReset());
     return () => {
-      this.draftListeners.delete(listener);
+      unsubscribeEvents();
+      unsubscribeResets();
     };
   };
   // Highest sequence seen on a draft event in the current stream epoch.
@@ -1436,64 +1290,24 @@ export class PiSessionStore {
       if (event.sequence <= this.draftSequence) return;
       this.draftSequence = event.sequence;
     }
-    for (const listener of [...this.draftListeners]) {
-      try {
-        listener.onEvent(event);
-      } catch (error) {
-        console.error('[pi-session-store] draft listener failed', error);
-      }
-    }
+    this.draftEvents.notify(event);
   }
   private emitDraftReset(): void {
     this.draftSequence = -1;
-    for (const listener of [...this.draftListeners]) {
-      try {
-        listener.onReset();
-      } catch (error) {
-        console.error('[pi-session-store] draft listener failed', error);
-      }
-    }
+    this.draftResets.notify();
   }
-  private openRequestListeners = new Set<OpenRequestListener>();
-  subscribeOpenRequests = (listener: OpenRequestListener): (() => void) => {
-    this.openRequestListeners.add(listener);
-    return () => {
-      this.openRequestListeners.delete(listener);
-    };
-  };
-  private emitOpenRequest(event: PiSessionOpenUrlEvent): void {
-    for (const listener of [...this.openRequestListeners]) {
-      try {
-        listener(event);
-      } catch (error) {
-        console.error('[pi-session-store] open-request listener failed', error);
-      }
-    }
-  }
+  private openRequests = createListeners<PiSessionOpenUrlEvent>('open-request');
+  subscribeOpenRequests = this.openRequests.subscribe;
   private emitPendingInputTransitions(transitions: readonly PendingInputTransition[]): void {
     for (const transition of transitions) {
       if (transition.type === 'opened') this.openedPendingInputById.set(transition.sessionId, transition.directory);
       else this.openedPendingInputById.delete(transition.sessionId);
     }
-    if (transitions.length === 0 || this.pendingInputTransitionListeners.size === 0) return;
-    for (const listener of [...this.pendingInputTransitionListeners]) {
-      for (const transition of transitions) {
-        try {
-          listener(transition);
-        } catch (error) {
-          console.error('[pi-session-store] pending-input listener failed', error);
-        }
-      }
-    }
-  };
-  private resetLiveRuntimeState(): void {
+    for (const transition of transitions) this.pendingInputTransitions.notify(transition);
+  }
+  /** Take the stream down and forget what was tracked for its sessions. */
+  private resetCluster(): void {
     this.providerRefreshRevisionByDirectory.clear();
-    this.deletedSessionIds.clear();
-    this.runtimeGeneration += 1;
-    this.focusGeneration += 1;
-    this.pendingFocus = null;
-    this.pendingPreferredSessionId = null;
-    this.userSelection = null;
     this.hydratedSessionIds.clear();
     this.activityPhaseById.clear();
     this.pendingPromptById.clear();
@@ -1503,11 +1317,23 @@ export class PiSessionStore {
     this.lastAccessClock = 0;
     this.lastSelectedByDirectory.clear();
     this.directoryRefreshGenerationByDirectory.clear();
+    this.evictionScheduled = false;
+    this.dropInFlightReads();
+    this.cadence.dispose();
+    this.stream?.dispose();
+    this.stream = null;
+  }
+  /** Forget everything that belongs to the outgoing runtime. */
+  private resetLiveRuntimeState(): void {
+    this.resetCluster();
+    this.deletedSessionIds.clear();
+    this.runtimeGeneration += 1;
+    this.focusGeneration += 1;
+    this.pendingPreferredSessionId = null;
+    this.userSelection = null;
     for (const timer of this.remoteSendRefreshTimers.values()) clearTimeout(timer);
     this.remoteSendRefreshTimers.clear();
     this.sendUnarchiveTokenById.clear();
-    // The outgoing runtime's daemon (and its stream lifetime) no longer
-    // applies; the incoming runtime establishes a fresh epoch.
     this.streamEpoch = null;
     this.retiredStreamEpochs.clear();
     this.projectStreamEpochs.clear();
@@ -1515,27 +1341,13 @@ export class PiSessionStore {
     this.sessionOwnerChangedAt.clear();
     this.sessionOwnerUnknown.clear();
     this.projectEventCursor = undefined;
-    this.lifecycleSequenceById.clear();
-    this.pendingInputSequenceById.clear();
+    this.resetSequenceMarkers();
     this.openedPendingInputById.clear();
-    this.pendingInputUnsupported = false;
-    this.pendingInputFetchInFlight = null;
-    this.pendingInputRefetchRequested = false;
-    this.pendingMetadataBackfillAttempted.clear();
     this.clearSyncRecovery();
-    this.evictionScheduled = false;
-    this.restoringTranscriptById.clear();
-    this.hydrateInflightById.clear();
-    this.historyInflightById.clear();
-    // The outgoing runtime's daemon (and its stream lifetime) no longer
-    // applies; the incoming runtime establishes a fresh epoch. Its
-    // prefetched transcript must not survive the switch either.
-    this.clearTranscriptPrefetch();
-    this.cadence.dispose();
-    this.stream?.dispose();
-    this.stream = null;
     this.streamGeneration += 1;
     this.streamReadyRevision += 1;
+    clearAllRevertNavigations();
+    this.navigationGenerationById.clear();
   }
   /** Raise frozen ordering baselines from an authoritative directory snapshot.
    *  Monotonic: live ranks are never demoted. */
@@ -1553,11 +1365,11 @@ export class PiSessionStore {
     if (sessions.length > 0) raiseSessionOrderingBaselines(sessions);
   }
 
-  private recordClusterConnectionChange(nextConnection: PiConnectionState, error?: PiRequestError | null): void {
+  private recordClusterConnectionChange(nextConnection: PiConnectionState, error?: PiRequestError): void {
     if (this.state.connection !== nextConnection) {
       recordMobileDiagnostic('pi-connection', {
         code: nextConnection,
-        detail: (nextConnection === 'error' || nextConnection === 'unavailable') && error ? error.code : undefined,
+        detail: error?.code,
       });
     }
   }
@@ -1567,9 +1379,6 @@ export class PiSessionStore {
     this.resetLiveRuntimeState();
     this.unsubscribeRuntime();
     this.uninstallSessionStreamEpochResolver();
-    clearAllRevertNavigations();
-    this.navigationGenerationById.clear();
-    this.navigationCounter = 0;
     // Broadcast the reset so any mounted consumer sees the empty state
     // before the listener sets are torn down.
     const initial = initialSessionStoreState();
@@ -1578,21 +1387,10 @@ export class PiSessionStore {
     this.emitBroadcast();
     this.listenersByTopic.clear();
   };
-  setShowArchived = (showArchived: boolean) => {
-    if (showArchived === this.state.showArchived) return;
-    this.state = { ...this.state, showArchived };
-    this.emitChrome();
-  };
-  clearError = () => {
-    if (!this.state.error) return;
-    this.state = { ...this.state, error: null };
-    this.emitChrome();
-  };
   reportError = (error: unknown) => {
     const reported = asError(error);
     this.recordClusterConnectionChange('error', reported);
-    this.state = { ...this.state, error: reported, connection: 'error' };
-    this.emitChrome();
+    this.commit({ error: reported, connection: 'error' });
     this.ensureConnectionRecovery(reported);
   };
   /**
@@ -1603,15 +1401,12 @@ export class PiSessionStore {
    */
   private ensureConnectionRecovery(error: PiRequestError) {
     if (this.stream || !RECOVERABLE_CONNECTION_CODES.has(error.code)) return;
-    const expected = this.runtimeGeneration;
-    const runtimeKey = getRuntimeKey();
-    const streamGeneration = this.streamGeneration + 1;
-    this.streamGeneration = streamGeneration;
+    const isRuntimeCurrent = this.runtimeGuard();
+    const streamGeneration = ++this.streamGeneration;
     const fromSequence = this.streamCursor();
     let recoveryStream: PiStreamHandle | null = null;
     let restartTimer: ReturnType<typeof setTimeout> | undefined;
-    const isCurrentRecovery = () => expected === this.runtimeGeneration
-      && runtimeKey === getRuntimeKey()
+    const isCurrentRecovery = () => isRuntimeCurrent()
       && streamGeneration === this.streamGeneration
       && this.stream === recoveryStream;
     recoveryStream = createPiEventStream({
@@ -1645,7 +1440,7 @@ export class PiSessionStore {
       },
     }, {
       ...(fromSequence !== undefined ? { fromSequence } : {}),
-      runtimeKey,
+      runtimeKey: getRuntimeKey(),
     });
     this.stream = recoveryStream;
   }
@@ -1685,30 +1480,19 @@ export class PiSessionStore {
    * settle and ChatContainer can leave the logo for the error block.
    */
   private failSessionLoad(sessionId: string, error: PiRequestError) {
-    const nextErrors = new Map(this.state.sessionLoadErrorById);
-    nextErrors.set(sessionId, error);
-    const selectedFailed = this.state.selectedSessionId === sessionId;
-    this.state = {
-      ...this.state,
-      sessionLoadErrorById: nextErrors,
-      focusPending: selectedFailed ? false : this.state.focusPending,
-    };
-    this.emitChrome();
+    this.commit({
+      sessionLoadErrorById: new Map(this.state.sessionLoadErrorById).set(sessionId, error),
+      focusPending: this.state.selectedSessionId === sessionId ? false : this.state.focusPending,
+    });
   }
   private clearSessionLoadError(sessionId: string) {
-    if (!this.state.sessionLoadErrorById.has(sessionId)) return;
-    const nextErrors = new Map(this.state.sessionLoadErrorById);
-    nextErrors.delete(sessionId);
-    this.state = { ...this.state, sessionLoadErrorById: nextErrors };
-    this.emitChrome();
+    const sessionLoadErrorById = withoutKey(this.state.sessionLoadErrorById, sessionId);
+    if (sessionLoadErrorById !== this.state.sessionLoadErrorById) this.commit({ sessionLoadErrorById });
   }
   clear = () => {
     this.resetLiveRuntimeState();
     this.recordClusterConnectionChange('ready');
     this.state = { ...initialSessionStoreState(), connection: 'ready' };
-    clearAllRevertNavigations();
-    this.navigationGenerationById.clear();
-    this.navigationCounter = 0;
     // Broadcast the empty state so mounted UI hears the reset; listener
     // sets stay intact so the cluster can be rebuilt without resubscribing.
     this.emitBroadcast();
@@ -1717,9 +1501,7 @@ export class PiSessionStore {
   // Catalog refresh — per-directory listings populate `state.catalog` with
   // metadata for every known session. Failures preserve prior rows and flip
   // the directory's `listStatusByDirectory` entry to `'failed'`; other
-  // directories are untouched. The at-most-2 in-flight scheduler lives in
-  // `pi-session-catalog.ts` and is owned by the catalog (`PiSessionStore` is
-  // the single mutation authority).
+  // directories are untouched.
 
   /**
    * Per-session ordering check for a pending-input observation. Accepts
@@ -1757,10 +1539,7 @@ export class PiSessionStore {
       acceptProjectStreamEpoch: (stream, epoch) => this.isStreamEpochCurrent(stream, epoch),
       streamOf: (sessionId) => this.projectStreamBySession.get(sessionId),
     });
-    if (nextCatalog !== this.state.catalog) {
-      this.state = { ...this.state, catalog: nextCatalog };
-      this.emit([TOPIC_CATALOG]);
-    }
+    this.commit({ catalog: nextCatalog }, []);
     this.requestNeedingSessionMetadataBackfill(response.sessions.map((entry) => entry.sessionId));
   }
 
@@ -1818,20 +1597,15 @@ export class PiSessionStore {
     // Only once the stream epoch is established: earlier responses cannot
     // be ordered against the daemon's sequence space.
     if (this.streamEpoch === null) return;
-    const expected = this.runtimeGeneration;
-    const runtimeKey = getRuntimeKey();
-    const task = piClient.listPendingInput({ runtimeKey }).then(
+    const isRuntimeCurrent = this.runtimeGuard();
+    const task = piClient.listPendingInput({ runtimeKey: getRuntimeKey() }).then(
       (response) => {
-        if (expected !== this.runtimeGeneration || runtimeKey !== getRuntimeKey()) return;
-        this.applyPendingInputList(response);
+        if (isRuntimeCurrent()) this.applyPendingInputList(response);
       },
       (error) => {
-        if (expected !== this.runtimeGeneration || runtimeKey !== getRuntimeKey()) return;
-        if (error instanceof PiRequestError && error.status === 404) {
+        if (isRuntimeCurrent() && error instanceof PiRequestError && error.status === 404) {
           this.pendingInputUnsupported = true;
         }
-        // Any other failure keeps prior/unknown state; the next
-        // recovery/reconnect trigger retries.
       },
     ).finally(() => {
       if (this.pendingInputFetchInFlight !== task) return;
@@ -1842,24 +1616,6 @@ export class PiSessionStore {
       }
     });
     this.pendingInputFetchInFlight = task;
-  }
-
-  /**
-   * Adopt a session detail's `inputState` into a catalog under construction,
-   * ordered by the detail's `lastSequence`. Absent means unknown (older
-   * server) and keeps the current value. Callers already rejected
-   * stale-epoch details via `isResponseEpochCurrent`.
-   */
-  private adoptDetailPendingInput(
-    catalog: PiSessionCatalogState,
-    sessionId: PiSessionId,
-    directory: string,
-    inputState: { pending: PiPendingInputSummary | null } | undefined,
-    sequence: number,
-  ): PiSessionCatalogState {
-    if (!inputState) return catalog;
-    if (!this.acceptPendingInputSequence(sessionId, sequence)) return catalog;
-    return applyPendingInputObservation(catalog, sessionId, directory, inputState.pending, sequence);
   }
 
   /**
@@ -1880,63 +1636,31 @@ export class PiSessionStore {
     // permits up to two listings in flight at once.
     const generation = (this.directoryRefreshGenerationByDirectory.get(normalized) ?? 0) + 1;
     this.directoryRefreshGenerationByDirectory.set(normalized, generation);
-    const startedRuntimeGeneration = this.runtimeGeneration;
+    const isRuntimeCurrent = this.runtimeGuard();
+    const isSuperseded = () => (
+      this.directoryRefreshGenerationByDirectory.get(normalized) !== generation || !isRuntimeCurrent()
+    );
     // Baseline snapshot for mutation reconciliation: every catalog mutation
     // that commits after this line (rename/archive/remove/create/detail
     // upserts/stream-event metadata) is newer than the listing and must
     // survive it per session. Held in this operation's closure, so its
     // lifetime is exactly the RPC duration.
     const baseline = this.state.catalog;
-    const nextLoadingCatalog = markDirectoryLoading(this.state.catalog, normalized);
-    if (nextLoadingCatalog !== this.state.catalog) {
-      this.state = {
-        ...this.state,
-        catalog: nextLoadingCatalog,
-      };
-      this.emit([TOPIC_CATALOG]);
-    }
+    this.commit({ catalog: markDirectoryLoading(this.state.catalog, normalized) }, []);
     try {
       const result = await piClient.listSessions({ directory: normalized, runtimeKey });
-      // Three guards, in order: stale per-directory generation, runtime
-      // switch, runtime-key drift.
-      if (this.directoryRefreshGenerationByDirectory.get(normalized) !== generation) return { ok: true };
-      if (startedRuntimeGeneration !== this.runtimeGeneration) return { ok: true };
-      if (runtimeKey !== getRuntimeKey()) return { ok: true };
-      // A response generated by a previous daemon process predates the
-      // current stream epoch; treat it like a transient list failure so
-      // prior rows survive and the directory keeps its retry path.
-      if (!this.isListResponseCurrent(result)) {
-        throw new PiRequestError('DAEMON_REQUEST_FAILED', 'Session list predates the current stream epoch');
-      }
-      const listedSessions = this.filterDeletedListItems(result.sessions);
-      const listGates = this.createDirectoryListGates(result);
-      const nextCatalog = applyDirectoryListWithReconciliation(baseline, this.state.catalog, normalized, listedSessions, Date.now(), this.deletedSessionIds, listGates.options);
-      if (nextCatalog !== this.state.catalog) {
-        this.state = { ...this.state, catalog: nextCatalog };
-        listGates.commit(listedSessions);
-        this.emit([TOPIC_CATALOG]);
-        this.raiseOrderingBaselinesForDirectory(normalized);
-      } else {
-        listGates.commit(listedSessions);
-      }
+      if (isSuperseded()) return { ok: true };
+      this.assertListCurrent(result);
+      this.commitDirectoryList(normalized, result, this.filterDeletedListItems(result.sessions), baseline);
       return { ok: true };
     } catch (error) {
-      if (this.directoryRefreshGenerationByDirectory.get(normalized) !== generation) return { ok: true };
-      if (startedRuntimeGeneration !== this.runtimeGeneration) return { ok: true };
-      if (runtimeKey !== getRuntimeKey()) return { ok: true };
+      if (isSuperseded()) return { ok: true };
       const requestError = asError(error);
-      const failedCatalog = markDirectoryFailed(this.state.catalog, normalized);
-      const focusedDirectory = normalizePath(this.state.directory) === normalized;
-      const topics: string[] = [];
-      if (failedCatalog !== this.state.catalog) {
-        this.state = { ...this.state, catalog: failedCatalog };
-        topics.push(TOPIC_CATALOG);
-      }
-      if (focusedDirectory) {
-        this.state = { ...this.state, error: requestError };
-        topics.push(TOPIC_CHROME);
-      }
-      if (topics.length > 0) this.emit(topics);
+      const isFocused = normalizePath(this.state.directory) === normalized;
+      this.commit(
+        { catalog: markDirectoryFailed(this.state.catalog, normalized), ...(isFocused ? { error: requestError } : {}) },
+        isFocused ? [TOPIC_CHROME] : [],
+      );
       return { ok: false, error: requestError };
     }
   }
@@ -1947,48 +1671,36 @@ export class PiSessionStore {
    * is independent; a failed directory does not affect the others.
    */
   async refreshAllDirectoryCatalogs(directories: Iterable<string>): Promise<void> {
-    const ordered = [...new Set(directories)].map((directory) => normalizePath(directory)).filter((directory): directory is string => Boolean(directory));
-    if (ordered.length === 0) return;
-    const generation = this.runtimeGeneration;
-    const joined: Promise<void>[] = [];
-    const owned: string[] = [];
-    const settle = new Map<string, () => void>();
-    const ownedPromises = new Map<string, Promise<void>>();
-    for (const directory of ordered) {
-      const key = `${generation}\0${directory}`;
-      const pending = this.pendingCatalogPassByKey.get(key);
-      if (pending) {
-        joined.push(pending);
+    const isRuntimeCurrent = this.runtimeGuard();
+    const passes: Promise<void>[] = [];
+    const owned: Array<{ directory: string; finish: () => void }> = [];
+    for (const directory of new Set([...directories].map(normalizePath))) {
+      if (!directory) continue;
+      const pending = this.pendingCatalogPasses.get(directory);
+      if (pending?.isRuntimeCurrent()) {
+        passes.push(pending.promise);
         continue;
       }
-      owned.push(directory);
-      const promise = new Promise<void>((resolve) => settle.set(directory, resolve));
-      ownedPromises.set(directory, promise);
-      this.pendingCatalogPassByKey.set(key, promise);
+      let finish: () => void = () => undefined;
+      const promise = new Promise<void>((resolve) => {
+        finish = () => {
+          if (this.pendingCatalogPasses.get(directory)?.promise === promise) this.pendingCatalogPasses.delete(directory);
+          resolve();
+        };
+      });
+      this.pendingCatalogPasses.set(directory, { isRuntimeCurrent, promise });
+      owned.push({ directory, finish });
+      passes.push(promise);
     }
-    const run = mapDirectoriesWithRefreshSlot(owned, async (directory) => {
-      const key = `${generation}\0${directory}`;
-      try {
-        return await this.refreshDirectoryCatalog(directory);
-      } finally {
-        if (this.pendingCatalogPassByKey.get(key) === ownedPromises.get(directory)) {
-          this.pendingCatalogPassByKey.delete(key);
-        }
-        settle.get(directory)?.();
-      }
-    });
     try {
-      await Promise.all([run, ...joined]);
+      await mapWithConcurrency(owned, DIRECTORY_REFRESH_CONCURRENCY, async ({ directory, finish }) => {
+        await this.refreshDirectoryCatalog(directory).finally(finish);
+      });
+      await Promise.all(passes);
     } finally {
       // A pass that ends early must not strand joiners on directories it
       // never started.
-      for (const directory of owned) {
-        const key = `${generation}\0${directory}`;
-        if (this.pendingCatalogPassByKey.get(key) === ownedPromises.get(directory)) {
-          this.pendingCatalogPassByKey.delete(key);
-        }
-        settle.get(directory)?.();
-      }
+      for (const { finish } of owned) finish();
     }
   }
 
@@ -1999,55 +1711,37 @@ export class PiSessionStore {
      *  persisted startup hints that must be revalidated against the runtime. */
     sessionDirectoryKnown?: boolean;
   } = {}): Promise<void> {
-    // Once the cluster is attached on this runtime (or has reached
-    // `connection: 'ready'` even before the stream handle is assigned),
-    // any further folder change is a focus change — it must NEVER
-    // re-bootstrap, dispose the stream, or bump `runtimeGeneration`. The
-    // stream has its own reconnect lifecycle; first-attach must keep its
-    // own `connection: 'loading'` while the SSE plug is in flight, but
-    // the moment that gate lifts a project click takes the focus path.
-    if (
-      this.hasClusterAttached()
-      && this.state.connection !== 'error'
-      && this.state.connection !== 'unavailable'
-    ) {
+    if (this.isClusterUsable()) {
       await this.focusProject(options.directory ?? null, options.sessionId ?? null);
       return;
     }
     try {
-      const requestedDirectory = typeof options.directory === 'string' && options.directory.trim() ? options.directory : null;
+      const requestedDirectory = options.directory?.trim() ? options.directory : null;
       // A caller-provided authoritative cwd is enough to attach. `open` lists
       // that folder, hydrates the id once, and only then `getSession`s if the
       // id lives elsewhere. Persisted startup directories are different: the
       // connected host may have moved or may use another filesystem, so find
       // the session without scoping the lookup to that stale hint.
-      const mustValidateSessionDirectory = Boolean(options.sessionId && options.sessionDirectoryKnown === false);
-      if (requestedDirectory && !mustValidateSessionDirectory) {
+      const isDirectoryGuess = Boolean(options.sessionId) && options.sessionDirectoryKnown === false;
+      if (requestedDirectory && !isDirectoryGuess) {
         await this.open(requestedDirectory, options.sessionId);
         return;
       }
-      if (options.sessionId && (!options.sessionDirectoryKnown || mustValidateSessionDirectory)) {
-        try {
-          const detail = await piClient.getSession(options.sessionId, {
-            ...(mustValidateSessionDirectory ? {} : { directory: requestedDirectory ?? undefined }),
-            runtimeKey: getRuntimeKey(),
-          });
-          if (detail?.session?.directory) {
-            await this.open(detail.session.directory, options.sessionId, detail);
-            return;
-          }
-        } catch {
-          // Session lookup failed, fall through to a current project without
-          // carrying an unverified persisted session id into that directory.
+      if (options.sessionId) {
+        const detail = await piClient.getSession(options.sessionId, { runtimeKey: getRuntimeKey() }).catch(() => null);
+        if (detail?.session?.directory) {
+          await this.open(detail.session.directory, options.sessionId, detail);
+          return;
         }
       }
-      const fallbackSessionId = mustValidateSessionDirectory ? undefined : options.sessionId;
+      // An unverified persisted session id is not carried into another folder.
+      const fallbackSessionId = isDirectoryGuess ? undefined : options.sessionId;
       if (requestedDirectory) {
         await this.open(requestedDirectory, fallbackSessionId);
         return;
       }
-      const projects = await piClient.listProjects({ runtimeKey: getRuntimeKey() });
-      const directory = projects.projects.find((project) => project.selected)?.directory ?? projects.projects[0]?.directory;
+      const { projects } = await piClient.listProjects({ runtimeKey: getRuntimeKey() });
+      const directory = (projects.find((project) => project.selected) ?? projects[0])?.directory;
       if (!directory) {
         await this.connectWithoutProject();
         return;
@@ -2062,56 +1756,30 @@ export class PiSessionStore {
    * PiChamber project list is empty so chrome is not stuck on `loading`.
    */
   async connectWithoutProject(): Promise<void> {
-    if (
-      this.hasClusterAttached()
-      && this.state.connection !== 'error'
-      && this.state.connection !== 'unavailable'
-    ) {
+    if (this.isClusterUsable()) {
       await this.focusProject(null, null);
       return;
     }
     const expected = ++this.runtimeGeneration;
     this.focusGeneration = expected;
-    this.pendingFocus = null;
     this.pendingPreferredSessionId = null;
-    // No session is in flight here, so no prefetch may survive either.
-    this.clearTranscriptPrefetch();
+    this.transcriptPrefetch = null;
     this.recordClusterConnectionChange('loading');
-    this.state = {
-      ...this.state,
+    const noProject = {
       directory: null,
       sessions: [],
       selectedSessionId: null,
-      connection: 'loading',
       sessionsListStatus: 'idle',
       focusPending: false,
       error: null,
-    };
-    this.emitChrome();
+    } as const;
+    this.commit({ ...noProject, connection: 'loading' });
     try {
-      const health = await piClient.health({ runtimeKey: getRuntimeKey() });
-      if (expected !== this.runtimeGeneration) return;
-      if (health.state !== 'ready') {
-        throw new PiRequestError(health.error?.code ?? 'DAEMON_UNAVAILABLE', health.error?.message);
-      }
-      const healthEpoch = (health as { streamEpoch?: string }).streamEpoch;
-      if (typeof healthEpoch === 'string' && healthEpoch.length > 0 && this.streamEpoch !== null && healthEpoch !== this.streamEpoch) {
-        this.applyVerifiedEpochChange(healthEpoch);
-      } else {
-        this.adoptStreamEpoch(healthEpoch);
-      }
+      const health = await this.checkHealth({ runtimeKey: getRuntimeKey() }, expected);
+      if (!health) return;
       this.recordClusterConnectionChange('ready');
-      this.state = {
-        ...this.state,
-        directory: null,
-        sessions: [],
-        selectedSessionId: null,
-        connection: 'ready',
-        sessionsListStatus: 'idle',
-        focusPending: false,
-        error: null,
-      };
-      this.attachClusterStream(expected, getRuntimeKey());
+      this.state = { ...this.state, ...noProject, connection: 'ready' };
+      this.attachClusterStream();
       this.emit([TOPIC_CHROME, TOPIC_CATALOG]);
       // The epoch is established; pull the global pending-input list once
       // for bootstrap. Non-blocking and never authoritative-empty.
@@ -2119,6 +1787,20 @@ export class PiSessionStore {
     } catch (error) {
       if (expected === this.runtimeGeneration) this.reportError(error);
     }
+  }
+  /**
+   * Ask the runtime whether it is ready and adopt its stream lifetime, which
+   * is a verified epoch change when the daemon restarted since. Null when a
+   * newer attach took over meanwhile; rejects when the runtime is not ready.
+   */
+  private async checkHealth(scope: PiClientScope, expected: number) {
+    const health = await piClient.health(scope);
+    if (expected !== this.runtimeGeneration) return null;
+    if (health.state !== 'ready') {
+      throw new PiRequestError(health.error?.code ?? 'DAEMON_UNAVAILABLE', health.error?.message);
+    }
+    if (health.streamEpoch) this.handleVerifiedEpochChange(health.streamEpoch);
+    return health;
   }
 
   /**
@@ -2131,31 +1813,29 @@ export class PiSessionStore {
    * reconnects; a verified epoch change goes through the shared reset. A
    * later session hydrate reuses this stream instead of bootstrapping one.
    */
-  private attachClusterStream(expected: number, runtimeKey: string): void {
-    if (this.stream || expected !== this.runtimeGeneration) return;
-    const streamGeneration = this.streamGeneration + 1;
-    this.streamGeneration = streamGeneration;
-    const isCurrent = () => expected === this.runtimeGeneration
-      && runtimeKey === getRuntimeKey()
-      && streamGeneration === this.streamGeneration;
+  private attachClusterStream(): void {
+    if (this.stream) return;
     const fromSequence = this.streamEpoch ? this.streamCursor() : undefined;
-    this.stream = createPiEventStream({
-      onEvent: (event) => {
-        if (isCurrent()) this.apply(event);
-      },
-      onReconnect: () => this.markStreamReconnected(expected, runtimeKey, streamGeneration),
-      onEpochChange: (epoch) => {
-        if (isCurrent()) this.handleVerifiedEpochChange(epoch);
-      },
-      onAuthRequired: () => {
-        if (isCurrent()) this.handleStreamAuthRequired();
-      },
-    }, {
+    this.stream = createPiEventStream(this.ownedStreamHandlers(++this.streamGeneration, (event) => this.apply(event)), {
       ...(this.streamEpoch ? { streamEpoch: this.streamEpoch } : {}),
       ...(fromSequence !== undefined ? { fromSequence } : {}),
       ...(this.projectEventCursor ? { cursor: this.projectEventCursor } : {}),
-      runtimeKey,
+      runtimeKey: getRuntimeKey(),
     });
+  }
+  /** Handlers for the cluster's stream: callbacks from a stream that was
+   *  replaced, or from another runtime, do nothing. */
+  private ownedStreamHandlers(streamGeneration: number, onEvent: (event: PiSessionEvent) => void): PiStreamHandlers {
+    const isRuntimeCurrent = this.runtimeGuard();
+    const whenCurrent = <T extends unknown[]>(handler: (...args: T) => void) => (...args: T) => {
+      if (isRuntimeCurrent() && streamGeneration === this.streamGeneration) handler(...args);
+    };
+    return {
+      onEvent: whenCurrent(onEvent),
+      onReconnect: whenCurrent(() => this.markStreamReconnected()),
+      onEpochChange: whenCurrent((epoch: string) => this.handleVerifiedEpochChange(epoch)),
+      onAuthRequired: whenCurrent(() => this.handleStreamAuthRequired()),
+    };
   }
 
   /** Switch the sidebar/create flow's directory pointer and that folder's
@@ -2186,15 +1866,7 @@ export class PiSessionStore {
       // sidebar list empty while background runs keep streaming. Surface the
       // focus pointer as null but keep the cluster untouched so a later
       // focus does not need to re-attach anything.
-      this.state = {
-        ...this.state,
-        directory: null,
-        sessions: [],
-        sessionsListStatus: 'idle',
-        focusPending: false,
-        error: null,
-      };
-      this.emitChrome();
+      this.commit({ directory: null, sessions: [], sessionsListStatus: 'idle', focusPending: false, error: null });
       return;
     }
     // Warm path: the preferred session is already hydrated. Select it
@@ -2203,179 +1875,118 @@ export class PiSessionStore {
     // and `sessionsListStatus` still update so the sidebar catches up.
     const expected = ++this.focusGeneration;
     const selectionAtStart = this.selectionRevision;
-    this.pendingFocus = { directory: nextDirectory, expected, preferredSessionId: desiredSessionId };
     this.pendingPreferredSessionId = desiredSessionId;
-    // Folder focus never consumes the first-attach prefetch: an entry
-    // from a previous `open()` generation belongs to another attach and
-    // must not survive the focus change.
-    this.clearTranscriptPrefetch();
-    const warmAlready = !!desiredSessionId && this.hydratedSessionIds.has(desiredSessionId);
-    this.state = {
-      ...this.state,
+    // Folder focus never consumes the first-attach prefetch.
+    this.transcriptPrefetch = null;
+    const isWarm = desiredSessionId !== null && this.hydratedSessionIds.has(desiredSessionId);
+    this.commit({
       directory: nextDirectory,
       sessions: [],
-      selectedSessionId: warmAlready ? desiredSessionId : (desiredSessionId ?? null),
+      selectedSessionId: desiredSessionId,
       sessionsListStatus: 'loading',
-      focusPending: !warmAlready,
+      focusPending: !isWarm,
       error: null,
-    };
-    this.emitChrome();
-    if (warmAlready) {
-      this.touchLastAccess(desiredSessionId as PiSessionId);
-    }
+    });
+    if (isWarm) this.touchLastAccess(desiredSessionId);
     await this.resolveFocus(expected, nextDirectory, selectionAtStart);
   }
 
-  private async resolveFocus(expected: number, directory: string, selectionAtStart: number): Promise<void> {
+  /** List the focused folder and select its session. A failure is recorded
+   *  as `sessionsListStatus: 'failed'`, never as an empty success, and the
+   *  cluster `connection` is not flipped. */
+  private async resolveFocus(expected: number, requestedDirectory: string, selectionAtStart: number): Promise<void> {
     const runtimeKey = getRuntimeKey();
     const startedRuntimeGeneration = this.runtimeGeneration;
+    const isCurrent = () => expected === this.focusGeneration && startedRuntimeGeneration === this.runtimeGeneration;
     const baseline = this.state.catalog;
-    let desiredSessionId = this.pendingPreferredSessionId;
-    let resolvedDirectory = directory;
     try {
-      try {
-        const selected = await piClient.selectProject(directory, { runtimeKey });
-        if (expected !== this.focusGeneration || startedRuntimeGeneration !== this.runtimeGeneration) return;
-        resolvedDirectory = selected.directory;
-        if (normalizePath(resolvedDirectory) !== normalizePath(this.state.directory)) {
-          this.state = { ...this.state, directory: resolvedDirectory };
-          this.emitChrome();
-        }
-      } catch (error) {
-        // Transient selectProject failures are retried once. A persistent
-        // failure becomes a `'failed'` focus slice and `state.error` —
-        // never a cluster-wide `connection: 'error'`.
-        if (!this.shouldRetryFocusError(error)) throw error;
-        await delayBeforeRetry();
-        if (expected !== this.focusGeneration || startedRuntimeGeneration !== this.runtimeGeneration) return;
-        const selectedRetry = await piClient.selectProject(directory, { runtimeKey });
-        resolvedDirectory = selectedRetry.directory;
-        if (normalizePath(resolvedDirectory) !== normalizePath(this.state.directory)) {
-          this.state = { ...this.state, directory: resolvedDirectory };
-          this.emitChrome();
-        }
-      }
-      const result = await this.fetchFocusListWithRetry(resolvedDirectory, expected, startedRuntimeGeneration, runtimeKey);
-      if (result.kind === 'stale') return;
-      if (result.kind === 'failed') {
-        this.failFocus(expected, result.error);
-        return;
-      }
-      const listPayload = { sessions: this.filterDeletedListItems(result.payload.sessions) };
-      if (expected !== this.focusGeneration || startedRuntimeGeneration !== this.runtimeGeneration) return;
-      desiredSessionId = this.newerSelection(selectionAtStart, resolvedDirectory) ?? desiredSessionId;
-      let matchedSession = desiredSessionId
-        ? listPayload.sessions.find((item) => item.session.id === desiredSessionId)
-        : undefined;
-      if (desiredSessionId && !matchedSession && !this.isDeleted(desiredSessionId)) {
-        try {
-          const detail = await piClient.getSession(desiredSessionId, { directory: resolvedDirectory, runtimeKey });
-          if (expected !== this.focusGeneration || startedRuntimeGeneration !== this.runtimeGeneration) return;
-          if (detail?.session?.id) {
-            if (
-              detail.session.directory
-              && normalizePath(detail.session.directory) !== normalizePath(resolvedDirectory)
-              && expected === this.focusGeneration
-            ) {
-              // Session lives in a different folder than the one we just
-              // focused; recurse rather than corrupt the new folder's list.
-              if (!this.newerSelection(selectionAtStart, resolvedDirectory)) {
-                await this.focusProject(detail.session.directory, desiredSessionId);
-                return;
-              }
-            } else {
-              listPayload.sessions.unshift({ session: detail.session, updatedAt: detail.session.updatedAt });
-              matchedSession = { session: detail.session, updatedAt: detail.session.updatedAt };
-            }
-          }
-        } catch (lookupError) {
-          if (expected !== this.focusGeneration || startedRuntimeGeneration !== this.runtimeGeneration) return;
-          if (isInvalidSessionError(lookupError)) {
-            // Authoritative missing session: commit normal deletion cleanup
-            // and fall through to the next active session without retaining
-            // the missing id. Other failures keep the requested id selected
-            // so hydrate() can surface a per-session load error.
-            this.commitDeletion(desiredSessionId, resolvedDirectory);
-          }
-          // Other failures keep the requested id selected; hydrate() records
-          // a per-session load error so the chat can leave the logo instead
-          // of spinning.
-        }
-      }
-      if (expected !== this.focusGeneration || startedRuntimeGeneration !== this.runtimeGeneration) return;
-      const latestSelection = this.newerSelection(selectionAtStart, resolvedDirectory);
-      const desiredCanRemainSelected = desiredSessionId && !this.isDeleted(desiredSessionId);
-      const nextSelectedSessionId = (latestSelection && !this.isDeleted(latestSelection) ? latestSelection : null)
-        ?? matchedSession?.session.id
-        ?? (desiredCanRemainSelected ? desiredSessionId : (
-          listPayload.sessions.find((item) => !item.session.archived)?.session.id
-          ?? null
-        ));
-      this.pendingPreferredSessionId = null;
-      const listGates = this.createDirectoryListGates(result.payload);
-      const nextCatalog = applyDirectoryListWithReconciliation(baseline, this.state.catalog, resolvedDirectory, listPayload.sessions, Date.now(), this.deletedSessionIds, listGates.options);
-      const catalogChanged = nextCatalog !== this.state.catalog;
-      this.state = {
-        ...this.state,
-        sessions: listPayload.sessions,
-        selectedSessionId: nextSelectedSessionId,
-        sessionsListStatus: 'ready',
-        focusPending: !!nextSelectedSessionId && !this.hydratedSessionIds.has(nextSelectedSessionId),
-        error: null,
-        catalog: nextCatalog,
-      };
-      listGates.commit(listPayload.sessions);
-      const listTopics: string[] = [TOPIC_CHROME];
-      if (catalogChanged) listTopics.push(TOPIC_CATALOG);
-      this.emit(listTopics);
-      if (catalogChanged) this.raiseOrderingBaselinesForDirectory(resolvedDirectory);
-      if (nextSelectedSessionId) this.touchLastAccess(nextSelectedSessionId);
-      if (nextSelectedSessionId && !this.hydratedSessionIds.has(nextSelectedSessionId)) {
-        await this.hydrate(nextSelectedSessionId, this.runtimeGeneration);
-        if (expected === this.focusGeneration) {
-          // The hydrate may have flipped focusPending back through
-          // commitHydratedSession; reconcile against actual state.
-          if (
-            this.state.focusPending
-            && this.state.selectedSessionId === nextSelectedSessionId
-            && this.hydratedSessionIds.has(nextSelectedSessionId)
-          ) {
-            this.state = { ...this.state, focusPending: false };
-            this.emitChrome();
-          }
-        }
-      } else if (
-        nextSelectedSessionId
-        && this.hydratedSessionIds.has(nextSelectedSessionId)
-        && this.state.focusPending
-      ) {
-        this.state = { ...this.state, focusPending: false };
-        this.emitChrome();
-      }
+      const selected = await this.retryFocusRequest(() => piClient.selectProject(requestedDirectory, { runtimeKey }), isCurrent);
+      if (!selected || !isCurrent()) return;
+      const directory = selected.directory;
+      if (normalizePath(directory) !== normalizePath(this.state.directory)) this.commit({ directory });
+      const list = await this.retryFocusRequest(async () => {
+        const answer = await piClient.listSessions({ directory, runtimeKey });
+        if (isCurrent()) this.assertListCurrent(answer);
+        return answer;
+      }, isCurrent);
+      if (!list || !isCurrent()) return;
+      const choice = await this.chooseListedSession({
+        directory,
+        listed: this.filterDeletedListItems(list.sessions),
+        desiredSessionId: this.newerSelection(selectionAtStart, directory) ?? this.pendingPreferredSessionId,
+        selectionAtStart,
+        isCurrent,
+        read: (sessionId) => piClient.getSession(sessionId, { directory, runtimeKey }),
+        openElsewhere: (detail) => this.focusProject(detail.session.directory, detail.session.id),
+      });
+      if (!choice) return;
+      const { selectedSessionId, sessions } = choice;
+      const needsTranscript = selectedSessionId !== null && !this.hydratedSessionIds.has(selectedSessionId);
+      this.commitDirectoryList(directory, list, sessions, baseline, {
+        patch: { sessions, selectedSessionId, sessionsListStatus: 'ready', focusPending: needsTranscript, error: null },
+        topics: [TOPIC_CHROME],
+      });
+      if (selectedSessionId) this.touchLastAccess(selectedSessionId);
+      if (needsTranscript) await this.hydrate(selectedSessionId, this.runtimeGeneration);
     } catch (error) {
-      if (expected === this.focusGeneration && startedRuntimeGeneration === this.runtimeGeneration) {
-        this.failFocus(expected, asError(error));
-      }
-    } finally {
-      if (expected === this.focusGeneration && this.pendingFocus?.expected === expected) {
-        this.pendingFocus = null;
+      if (isCurrent()) {
+        this.commit({ sessions: [], sessionsListStatus: 'failed', focusPending: false, error: asError(error) });
       }
     }
   }
 
-  /** False-empty guard: a list failure is recorded as `'failed'` rather
-   *  than `sessions: []`, and the error stays attached to the focused
-   *  slice only. The cluster `connection` is not flipped. */
-  private failFocus(expected: number, error: PiRequestError) {
-    if (expected !== this.focusGeneration) return;
-    this.state = {
-      ...this.state,
-      sessions: [],
-      sessionsListStatus: 'failed',
-      focusPending: false,
-      error,
-    };
-    this.emitChrome();
+  /**
+   * Pick the session a freshly listed folder shows: a selection made while
+   * the list was loading, else the wanted session, else the first active one.
+   * A wanted session the list does not hold is read by id first; one that
+   * turns out to live in another folder is opened there instead. Null when
+   * the caller has nothing left to do.
+   */
+  private async chooseListedSession(options: {
+    directory: string;
+    listed: PiSessionListItem[];
+    desiredSessionId: PiSessionId | null;
+    selectionAtStart: number;
+    isCurrent: () => boolean;
+    read: (sessionId: PiSessionId) => Promise<PiSessionDetailResponse>;
+    openElsewhere: (detail: PiSessionDetailResponse) => Promise<void>;
+  }): Promise<{ sessions: PiSessionListItem[]; selectedSessionId: PiSessionId | null; detail?: PiSessionDetailResponse } | null> {
+    const { directory, desiredSessionId, selectionAtStart, isCurrent } = options;
+    let sessions = options.listed;
+    let detail: PiSessionDetailResponse | undefined;
+    if (desiredSessionId && !this.isDeleted(desiredSessionId) && !sessions.some((item) => item.session.id === desiredSessionId)) {
+      try {
+        const read = await options.read(desiredSessionId);
+        if (!isCurrent()) return null;
+        if (read.session.directory && normalizePath(read.session.directory) !== normalizePath(directory)) {
+          if (!this.newerSelection(selectionAtStart, directory)) {
+            await options.openElsewhere(read);
+            return null;
+          }
+        } else {
+          sessions = [{ session: read.session, updatedAt: read.session.updatedAt }, ...sessions];
+          detail = read;
+        }
+      } catch (error) {
+        if (!isCurrent()) return null;
+        // Any other failure keeps the wanted id selected, so its hydrate
+        // records a load error for the chat to show.
+        if (isInvalidSessionError(error)) this.commitDeletion(desiredSessionId, directory);
+      }
+    }
+    this.pendingPreferredSessionId = null;
+    const isSelectable = (sessionId: PiSessionId | null) => sessionId !== null && !this.isDeleted(sessionId);
+    const selectedSessionId = [this.newerSelection(selectionAtStart, directory), desiredSessionId].find(isSelectable)
+      ?? sessions.find((item) => !item.session.archived)?.session.id
+      ?? null;
+    return { sessions, selectedSessionId, ...(detail && selectedSessionId === desiredSessionId ? { detail } : {}) };
+  }
+
+  /** Reject a session list that a previous daemon lifetime answered. */
+  private assertListCurrent(response: unknown): void {
+    if (!this.isListResponseCurrent(response)) {
+      throw new PiRequestError('DAEMON_REQUEST_FAILED', 'Session list predates the current stream epoch');
+    }
   }
 
   /** Classify which errors are transient enough to retry once before we
@@ -2384,51 +1995,20 @@ export class PiSessionStore {
    *  response should not be retried because it is not going to disappear
    *  on its own. */
   private shouldRetryFocusError(error: unknown): boolean {
-    if (error instanceof PiRequestError) {
-      if (error.code === 'DAEMON_UNAVAILABLE') return true;
-      const status = (error as { status?: number }).status;
-      if (typeof status === 'number' && status >= 500 && status < 600) return true;
-      if (status === 408 || status === 429) return true;
-      return false;
-    }
-    return true;
+    if (!(error instanceof PiRequestError) || error.code === 'DAEMON_UNAVAILABLE') return true;
+    const status = error.status ?? 0;
+    return (status >= 500 && status < 600) || status === 408 || status === 429;
   }
 
-  private async fetchFocusListWithRetry(
-    resolvedDirectory: string,
-    expected: number,
-    startedRuntimeGeneration: number,
-    runtimeKey: string,
-  ): Promise<
-    | { kind: 'stale' }
-    | { kind: 'failed'; error: PiRequestError }
-    | { kind: 'ok'; payload: { sessions: PiSessionListItem[]; streamEpoch?: string } }
-  > {
+  /** Make a focus request, once more after a short wait when it failed for a
+   *  passing reason. Undefined when the focus moved on while waiting. */
+  private async retryFocusRequest<T>(request: () => Promise<T>, isCurrent: () => boolean): Promise<T | undefined> {
     try {
-      const result = await piClient.listSessions({ directory: resolvedDirectory, runtimeKey });
-      if (expected !== this.focusGeneration || startedRuntimeGeneration !== this.runtimeGeneration) return { kind: 'stale' };
-      // A stale-epoch list predates the daemon restart; retry once, then
-      // surface a scoped failure rather than committing old membership.
-      if (!this.isListResponseCurrent(result)) {
-        throw new PiRequestError('DAEMON_REQUEST_FAILED', 'Session list predates the current stream epoch');
-      }
-      return { kind: 'ok', payload: result };
+      return await request();
     } catch (error) {
-      if (!this.shouldRetryFocusError(error)) {
-        return { kind: 'failed', error: asError(error) };
-      }
+      if (!this.shouldRetryFocusError(error)) throw error;
       await delayBeforeRetry();
-      if (expected !== this.focusGeneration || startedRuntimeGeneration !== this.runtimeGeneration) return { kind: 'stale' };
-      try {
-        const result = await piClient.listSessions({ directory: resolvedDirectory, runtimeKey });
-        if (expected !== this.focusGeneration || startedRuntimeGeneration !== this.runtimeGeneration) return { kind: 'stale' };
-        if (!this.isListResponseCurrent(result)) {
-          throw new PiRequestError('DAEMON_REQUEST_FAILED', 'Session list predates the current stream epoch');
-        }
-        return { kind: 'ok', payload: result };
-      } catch (retryError) {
-        return { kind: 'failed', error: asError(retryError) };
-      }
+      return isCurrent() ? request() : undefined;
     }
   }
 
@@ -2438,53 +2018,22 @@ export class PiSessionStore {
    *  response instead of issuing a second `getSession`. A sidecar no-op
    *  catch keeps an unconsumed rejection from surfacing as an unhandled
    *  promise rejection; consumers still observe the original outcome. */
-  private startTranscriptPrefetch(sessionId: PiSessionId, directory: string, runtimeKey: string, generation: number): void {
-    if (!sessionId || this.isDeleted(sessionId)) return;
-    const promise = piClient.getSession(sessionId, { directory, runtimeKey });
+  private startTranscriptPrefetch(sessionId: PiSessionId, directory: string, preferredDetail?: PiSessionDetailResponse): void {
+    if (this.isDeleted(sessionId)) return;
+    const runtimeKey = getRuntimeKey();
+    const promise = preferredDetail?.session.id === sessionId
+      ? Promise.resolve(preferredDetail)
+      : piClient.getSession(sessionId, { directory, runtimeKey });
     void promise.catch(() => undefined);
-    this.transcriptPrefetch = { sessionId, directory, runtimeKey, generation, promise };
+    this.transcriptPrefetch = { sessionId, generation: this.runtimeGeneration, promise };
   }
-  private clearTranscriptPrefetch(): void {
-    this.transcriptPrefetch = null;
-  }
-  /** Take the prefetch for single-use consumption. Returns the in-flight
-   *  promise only when every recorded coordinate still matches; clears
-   *  the field on every call so a second consumer always falls back to a
-   *  fresh request. Rejection propagates to the taker, which handles it
-   *  exactly as if its own request had failed there. */
-  private takeTranscriptPrefetch(
-    sessionId: PiSessionId,
-    directory: string,
-    runtimeKey: string,
-    generation: number,
-  ): Promise<Awaited<ReturnType<typeof piClient.getSession>>> | null {
+  /** Take the prefetch for single-use consumption: a second consumer always
+   *  falls back to a fresh request. Rejection propagates to the taker, which
+   *  handles it exactly as if its own request had failed there. */
+  private takeTranscriptPrefetch(sessionId: PiSessionId): Promise<PiSessionDetailResponse> | null {
     const current = this.transcriptPrefetch;
     this.transcriptPrefetch = null;
-    if (!current) return null;
-    if (current.generation !== generation) return null;
-    if (current.sessionId !== sessionId) return null;
-    if (current.directory !== directory || current.runtimeKey !== runtimeKey) return null;
-    if (this.isDeleted(sessionId)) return null;
-    return current.promise;
-  }
-  /** Await the prefetch for hydrate. A rejection or stale generation
-   *  yields `undefined` so hydrate falls back to a fresh request exactly
-   *  as it would had its own fetch failed. */
-  private async consumeTranscriptPrefetch(
-    sessionId: PiSessionId,
-    directory: string,
-    runtimeKey: string,
-    generation: number,
-  ): Promise<Awaited<ReturnType<typeof piClient.getSession>> | undefined> {
-    const pending = this.takeTranscriptPrefetch(sessionId, directory, runtimeKey, generation);
-    if (!pending) return undefined;
-    try {
-      const detail = await pending;
-      if (generation !== this.runtimeGeneration) return undefined;
-      return detail;
-    } catch {
-      return undefined;
-    }
+    return current?.generation === this.runtimeGeneration && current.sessionId === sessionId ? current.promise : null;
   }
 
   /** `preferredDetail` is the read that told the caller which folder the
@@ -2493,45 +2042,24 @@ export class PiSessionStore {
   async open(
     directory: string,
     preferredSessionId?: PiSessionId | null,
-    preferredDetail?: Awaited<ReturnType<typeof piClient.getSession>>,
+    preferredDetail?: PiSessionDetailResponse,
   ): Promise<void> {
-    // First-attach / runtime-switch bootstrap path. If the cluster already
-    // covers the connected runtime (stream up OR `connection: 'ready'`
-    // between health probe and stream assignment), a directory change is a
-    // focus change — see `start` and `focusProject`. `open` remains the
-    // right entry for the very first project discovery (no probe, no
-    // cluster) and for legacy callers that intentionally want a full
-    // cluster rebuild.
-    if (
-      this.hasClusterAttached()
-      && this.state.connection !== 'error'
-      && this.state.connection !== 'unavailable'
-    ) {
-      if (normalizePath(directory) === normalizePath(this.state.directory)) {
-        if (preferredSessionId && preferredSessionId !== this.state.selectedSessionId) {
-          await this.select(preferredSessionId);
-        }
-        return;
-      }
-      await this.focusProject(directory, preferredSessionId ?? null);
+    // Once the cluster covers the connected runtime, a directory change is a
+    // focus change. A full build is for the first project of a runtime and
+    // for recovering from a failed connection.
+    if (this.isClusterUsable()) {
+      await this.focusProject(directory, preferredSessionId);
       return;
     }
     if (directory === this.state.directory && this.state.connection === 'loading') {
       if (preferredSessionId && preferredSessionId !== this.state.selectedSessionId) {
         this.pendingPreferredSessionId = preferredSessionId;
-        this.state = { ...this.state, selectedSessionId: preferredSessionId, error: null };
-        this.emitChrome();
+        this.commit({ selectedSessionId: preferredSessionId, error: null });
       }
       return;
     }
-    if (directory === this.state.directory && this.state.connection === 'ready') {
-      if (preferredSessionId && preferredSessionId !== this.state.selectedSessionId) await this.select(preferredSessionId);
-      return;
-    }
-    this.providerRefreshRevisionByDirectory.clear();
     const expected = ++this.runtimeGeneration;
     this.focusGeneration = expected;
-    this.pendingFocus = null;
     // A first attach with no explicit preference must not clear a selection
     // made before the provider mounted. A directory change cannot inherit it.
     const earlySelection = !preferredSessionId && this.userSelection
@@ -2539,28 +2067,10 @@ export class PiSessionStore {
       ? this.userSelection.id : null;
     this.pendingPreferredSessionId = preferredSessionId ?? earlySelection;
     const selectionAtStart = this.selectionRevision;
-    this.hydratedSessionIds.clear();
-    this.activityPhaseById.clear();
-    this.pendingPromptById.clear();
-    this.promptGenerationById.clear();
-    this.acceptedPromptGenerationById.clear();
-    this.lastAccessById.clear();
-    this.lastAccessClock = 0;
-    this.lastSelectedByDirectory.clear();
-    this.directoryRefreshGenerationByDirectory.clear();
     // This is a same-runtime cluster rebuild, not a runtime switch. Keep
     // deletion tombstones so late reads from the displaced cluster cannot
     // resurrect sessions that were already authoritatively removed.
-    this.evictionScheduled = false;
-    this.restoringTranscriptById.clear();
-    this.hydrateInflightById.clear();
-    this.historyInflightById.clear();
-    // A newer first attach supersedes any prefetch the previous
-    // generation left unconsumed; the take-time generation check would
-    // reject it, but drop it here so no stale entry lingers.
-    this.clearTranscriptPrefetch();
-    this.cadence.dispose();
-    this.stream?.dispose(); this.stream = null;
+    this.resetCluster();
     this.recordClusterConnectionChange('loading');
     this.state = {
       ...this.state,
@@ -2576,152 +2086,57 @@ export class PiSessionStore {
     // Same-runtime rebuild keeps resident rows while prompt tracking resets;
     // a carried-over pre-echo marker must not survive it.
     this.stripAwaitingPromptEchoMarkers();
-    this.emitChrome();
+    this.emit([TOPIC_CHROME]);
     const runtimeKey = getRuntimeKey();
     const baseline = this.state.catalog;
     // The transcript fetch does not depend on project selection, health,
     // or the list when the preferred session id is already known: start
-    // it now so it flies while the serial bootstrap below resolves. The
-    // existence lookup and hydrate consume this same in-flight response.
-    if (preferredDetail && preferredDetail.session.id === this.pendingPreferredSessionId) {
-      this.transcriptPrefetch = {
-        sessionId: preferredDetail.session.id,
-        directory,
-        runtimeKey,
-        generation: expected,
-        promise: Promise.resolve(preferredDetail),
-      };
-    } else if (this.pendingPreferredSessionId) {
-      this.startTranscriptPrefetch(this.pendingPreferredSessionId, directory, runtimeKey, expected);
+    // it now so it flies while the serial bootstrap below resolves.
+    if (this.pendingPreferredSessionId) {
+      this.startTranscriptPrefetch(this.pendingPreferredSessionId, directory, preferredDetail);
     }
+    const isCurrent = () => expected === this.runtimeGeneration;
     try {
       const selected = await piClient.selectProject(directory, { runtimeKey });
-      if (expected !== this.runtimeGeneration) return;
+      if (!isCurrent()) return;
+      if (selected.directory !== directory) this.commit({ directory: selected.directory });
       const scope: PiClientScope = { directory: selected.directory, runtimeKey };
-      if (selected.directory !== directory) {
-        this.state = { ...this.state, directory: selected.directory };
-        this.emitChrome();
-      }
-      const health = await piClient.health(scope);
-      if (expected !== this.runtimeGeneration) return;
-      if (health.state !== 'ready') throw new PiRequestError(health.error?.code ?? 'DAEMON_UNAVAILABLE', health.error?.message);
-      // First attach establishes the stream lifetime; without it cursors
-      // cannot survive a daemon restart. A rebuild that lands on a restarted
-      // daemon (for example after a reconnect failed while it was down) is a
-      // verified epoch change: reset old-lifetime state and settle its
-      // carried-over activity like the other verified paths.
-      const healthEpoch = (health as { streamEpoch?: string }).streamEpoch;
-      if (typeof healthEpoch === 'string' && healthEpoch.length > 0 && this.streamEpoch !== null && healthEpoch !== this.streamEpoch) {
-        this.applyVerifiedEpochChange(healthEpoch);
-        this.emit([TOPIC_CHROME, TOPIC_CATALOG]);
-      } else {
-        this.adoptStreamEpoch(healthEpoch);
-      }
-      const initialHealth: Extract<PiBootstrapHealth, { state: 'ready' }> = {
-        state: 'ready',
-        protocolVersion: health.protocolVersion,
-        capabilities: [...health.capabilities],
-        ...(typeof health.streamEpoch === 'string' ? { streamEpoch: health.streamEpoch } : {}),
-      };
-      const result = await piClient.listSessions(scope);
-      if (expected !== this.runtimeGeneration) return;
-      // A stale-epoch first-attach list predates the daemon restart.
-      if (!this.isListResponseCurrent(result)) {
-        throw new PiRequestError('DAEMON_REQUEST_FAILED', 'Session list predates the current stream epoch');
-      }
-      // Filter tombstones once, before matched-session lookup, so a deleted
-      // session can neither be matched, selected, nor re-entered the catalog.
-      const listedSessions = this.filterDeletedListItems(result.sessions);
-      const desiredSessionId = this.newerSelection(selectionAtStart, selected.directory)
-        ?? this.pendingPreferredSessionId ?? preferredSessionId;
-      let matchedSession = desiredSessionId ? listedSessions.find((item) => item.session.id === desiredSessionId) : undefined;
-      // A lookup detail for the finally selected id is forwarded to
-      // hydrate as `initialDetail`, where bootstrap validates it exactly
-      // like a fresh read — so lookup and hydrate share one request.
-      let lookupDetail: Awaited<ReturnType<typeof piClient.getSession>> | null = null;
-      if (desiredSessionId && !matchedSession && !this.isDeleted(desiredSessionId)) {
-        try {
-          const detail = await (this.takeTranscriptPrefetch(desiredSessionId, directory, runtimeKey, expected)
-            ?? piClient.getSession(desiredSessionId, { directory, runtimeKey }));
-          if (expected !== this.runtimeGeneration) return;
-          if (detail?.session?.directory && detail.session.directory !== directory) {
-            if (expected !== this.runtimeGeneration) return;
-            if (!this.newerSelection(selectionAtStart, selected.directory)) {
-              await this.open(detail.session.directory, desiredSessionId, detail);
-              return;
-            }
-          } else if (detail?.session?.id) {
-            listedSessions.unshift({ session: detail.session, updatedAt: detail.session.updatedAt });
-            matchedSession = { session: detail.session, updatedAt: detail.session.updatedAt };
-            lookupDetail = detail;
-          }
-        } catch (lookupError) {
-          if (expected !== this.runtimeGeneration) return;
-          if (isInvalidSessionError(lookupError)) {
-            // Authoritative missing session on first attach: commit normal
-            // deletion cleanup and fall through to the next active session
-            // without retaining the missing id. Other failures keep the
-            // requested id selected so hydrate() can surface its load error.
-            this.commitDeletion(desiredSessionId, directory);
-          }
-          // Other failures keep the requested id selected; hydrate() records
-          // a per-session load error so the chat can leave the logo instead
-          // of spinning.
-        }
-      }
-      const latestSelection = this.newerSelection(selectionAtStart, selected.directory);
-      const desiredCanRemainSelected = desiredSessionId && !this.isDeleted(desiredSessionId);
-      const selectedSessionId = (latestSelection && !this.isDeleted(latestSelection) ? latestSelection : null)
-        ?? matchedSession?.session.id
-        ?? (desiredCanRemainSelected ? desiredSessionId : (
-          listedSessions.find((item) => !item.session.archived)?.session.id
-          ?? null
-        ));
-      this.pendingPreferredSessionId = null;
+      const initialHealth = await this.checkHealth(scope, expected);
+      if (!initialHealth) return;
+      const list = await piClient.listSessions(scope);
+      if (!isCurrent()) return;
+      this.assertListCurrent(list);
+      const choice = await this.chooseListedSession({
+        directory: selected.directory,
+        listed: this.filterDeletedListItems(list.sessions),
+        desiredSessionId: this.newerSelection(selectionAtStart, selected.directory) ?? this.pendingPreferredSessionId,
+        selectionAtStart,
+        isCurrent,
+        read: (sessionId) => this.takeTranscriptPrefetch(sessionId) ?? piClient.getSession(sessionId, scope),
+        openElsewhere: (detail) => this.open(detail.session.directory, detail.session.id, detail),
+      });
+      if (!choice) return;
+      const { sessions, selectedSessionId } = choice;
       // First-attach: the cluster owns this runtime the moment its list
       // resolves. A folder click during list → hydrate → stream-attach
-      // must focus, not dispose. `commitHydratedSession` keeps
-      // `connection` untouched; we flip to `'ready'` here so the cluster
-      // is considered attached before SSE is plugged.
-      const listGates = this.createDirectoryListGates(result, { streamAttaching: true });
-      const nextCatalog = applyDirectoryListWithReconciliation(baseline, this.state.catalog, selected.directory, listedSessions, Date.now(), this.deletedSessionIds, listGates.options);
-      const catalogChanged = nextCatalog !== this.state.catalog;
+      // must focus, not dispose, so `connection` flips to `'ready'` here,
+      // before SSE is plugged.
       this.recordClusterConnectionChange('ready');
-      this.state = {
-        ...this.state,
-        sessions: listedSessions,
-        selectedSessionId,
-        connection: 'ready',
-        catalog: nextCatalog,
-      };
-      listGates.commit(listedSessions);
-      const openTopics: string[] = [TOPIC_CHROME];
-      if (catalogChanged) openTopics.push(TOPIC_CATALOG);
-      this.emit(openTopics);
-      if (catalogChanged) this.raiseOrderingBaselinesForDirectory(selected.directory);
+      this.commitDirectoryList(selected.directory, list, sessions, baseline, {
+        patch: { sessions, selectedSessionId, connection: 'ready' },
+        topics: [TOPIC_CHROME],
+        streamAttaching: true,
+      });
       // The epoch is established; pull the global pending-input list once
       // for bootstrap. Non-blocking and never authoritative-empty.
       this.refreshPendingInputList();
       if (selectedSessionId) {
-        // The prefetch (or the lookup detail above) already carries this
-        // id's transcript when it won selection: reuse it instead of a
-        // second request. A different winner means the prefetch belongs
-        // to another id and must not survive. A rejected prefetch yields
-        // `undefined` so hydrate fetches fresh, exactly as today.
-        let initialDetail: Awaited<ReturnType<typeof piClient.getSession>> | undefined;
-        if (selectedSessionId === desiredSessionId) {
-          initialDetail = lookupDetail
-            ?? await this.consumeTranscriptPrefetch(selectedSessionId, directory, runtimeKey, expected);
-        } else {
-          this.clearTranscriptPrefetch();
-        }
-        await this.hydrate(selectedSessionId, expected, undefined, {
-          initialHealth,
-          initialSessions: listedSessions,
-          ...(initialDetail ? { initialDetail } : {}),
-        });
+        // A prefetch that failed is not reported here: hydrate reads again.
+        const initialDetail = choice.detail
+          ?? await this.takeTranscriptPrefetch(selectedSessionId)?.catch(() => undefined);
+        await this.hydrate(selectedSessionId, expected, { initialHealth, initialDetail });
       }
-      if (expected === this.runtimeGeneration && this.state.connection === 'ready') this.recoveryRestarts = 0;
+      if (isCurrent() && this.state.connection === 'ready') this.recoveryRestarts = 0;
     } catch (error) { if (expected === this.runtimeGeneration) this.reportError(error); }
   }
 
@@ -2733,26 +2148,18 @@ export class PiSessionStore {
     if (this.deletedSessionIds.has(sessionId)) return;
     const sessionDir = targetDirectory
       ?? this.state.reducer.bySession.get(sessionId)?.directory
-      ?? this.state.sessions.find((item) => item.session.id === sessionId)?.session.directory;
+      ?? this.listedSession(sessionId)?.directory;
     this.userSelection = { id: sessionId, directory: sessionDir ?? this.state.directory, revision: ++this.selectionRevision };
     if (sessionDir && normalizePath(sessionDir) !== normalizePath(this.state.directory)) {
-      // Cross-folder select: stay inside the live cluster. `open` is a no-op
-      // (focus) when the stream is attached; `focusProject` only swaps the
-      // pointer, never disposes the stream.
-      if (this.stream !== null) {
-        await this.focusProject(sessionDir, sessionId);
-        return;
-      }
-      await this.open(sessionDir, sessionId);
+      // Stay inside the live cluster while it has its stream.
+      if (this.stream) await this.focusProject(sessionDir, sessionId);
+      else await this.open(sessionDir, sessionId);
       return;
     }
     if (this.state.connection === 'loading') {
-      if (this.state.selectedSessionId === sessionId) {
-        return;
-      }
+      if (this.state.selectedSessionId === sessionId) return;
       this.pendingPreferredSessionId = sessionId;
-      this.state = { ...this.state, selectedSessionId: sessionId, error: null };
-      this.emitChrome();
+      this.commit({ selectedSessionId: sessionId, error: null });
       return;
     }
     if (!this.state.directory) {
@@ -2782,8 +2189,7 @@ export class PiSessionStore {
       this.lastSelectedByDirectory.set(normalizePath(this.state.directory) ?? this.state.directory, sessionId);
     }
     this.cadence.flush();
-    this.state = { ...this.state, selectedSessionId: sessionId, error: null, focusPending: false };
-    this.emitChrome();
+    this.commit({ selectedSessionId: sessionId, error: null, focusPending: false });
     this.touchLastAccess(sessionId);
     const resident = this.state.reducer.bySession.get(sessionId);
     // A transcript read from disk while its sandbox could not start is read
@@ -2792,7 +2198,7 @@ export class PiSessionStore {
       this.scheduleIdleEviction();
       return;
     }
-    await this.hydrate(sessionId, this.runtimeGeneration, undefined, resident?.readOnly ? { force: true } : undefined);
+    await this.hydrate(sessionId, this.runtimeGeneration, { force: resident?.readOnly !== undefined });
   }
 
   /** Read a session's detail again, whatever is resident. Used for a
@@ -2801,7 +2207,7 @@ export class PiSessionStore {
    *  error) while it does not. */
   async reloadSession(sessionId: PiSessionId): Promise<void> {
     if (!sessionId) return;
-    await this.hydrate(sessionId, this.runtimeGeneration, undefined, { force: true });
+    await this.hydrate(sessionId, this.runtimeGeneration, { force: true });
   }
 
   /** Last selection the cluster recorded for this directory. Returns
@@ -2870,48 +2276,44 @@ export class PiSessionStore {
       ...(options?.draftSessionId ? { draftSessionId: options.draftSessionId } : {}),
     }, { directory, runtimeKey: getRuntimeKey() });
     if (expected !== this.runtimeGeneration) return detail.session.id;
-    this.state = {
-      ...this.state,
-      sessions: [{ session: detail.session, updatedAt: detail.session.updatedAt }, ...this.state.sessions],
-      selectedSessionId: options?.select === false ? this.state.selectedSessionId : detail.session.id,
-    };
-    // Seed the catalog with the freshly created row before hydration so
-    // sidebar / header surfaces see the new session without waiting for
-    // the SSE echo. `upsertRecord` is a no-op when the row already exists
-    // (e.g. a parallel event arrived first).
-    const nextCatalog = upsertRecord(this.state.catalog, this.recordFromPiSession(detail.session));
-    const catalogChanged = nextCatalog !== this.state.catalog;
-    this.state = { ...this.state, catalog: nextCatalog };
-    const createTopics: string[] = [TOPIC_CHROME];
-    if (catalogChanged) createTopics.push(TOPIC_CATALOG);
-    this.emit(createTopics);
-    await this.hydrate(detail.session.id, expected, detail);
+    await this.adoptSession(detail, options?.select !== false);
     return detail.session.id;
+  }
+  /** Show a session this client just made: its catalog row first, so sidebar
+   *  and header have it without waiting for the event, then its transcript. */
+  private async adoptSession(detail: PiSessionDetailResponse, select: boolean): Promise<void> {
+    const { session } = detail;
+    this.commit({
+      sessions: [{ session, updatedAt: session.updatedAt }, ...this.state.sessions.filter((item) => item.session.id !== session.id)],
+      selectedSessionId: select ? session.id : this.state.selectedSessionId,
+      catalog: upsertRecord(this.state.catalog, createRecordFromPiSession(session, this.state.catalog)),
+    });
+    await this.hydrate(session.id, this.runtimeGeneration, { known: detail });
   }
 
   async rename(sessionId: string, title: string) {
-    const expected = this.runtimeGeneration;
-    const runtimeKey = getRuntimeKey();
+    const isRuntimeCurrent = this.runtimeGuard();
     await piClient.renameSession({ sessionId, title }, this.scope());
     // A runtime switch while the RPC was in flight must not mutate the new
     // runtime's catalog with the old runtime's confirmation.
-    if (expected !== this.runtimeGeneration || runtimeKey !== getRuntimeKey()) return;
-    const now = Date.now();
-    const nextCatalog = applyTitleChange(this.state.catalog, sessionId, title, now);
-    const catalogChanged = nextCatalog !== this.state.catalog;
-    this.state = {
-      ...this.state,
-      sessions: this.state.sessions.map((item) => item.session.id === sessionId ? { ...item, session: { ...item.session, title } } : item),
-      catalog: nextCatalog,
-    };
-    const topics: string[] = [TOPIC_CHROME];
-    if (catalogChanged) topics.push(TOPIC_CATALOG);
-    this.emit(topics);
+    if (!isRuntimeCurrent()) return;
+    this.commit({
+      sessions: this.listWith(sessionId, { title }),
+      catalog: applyTitleChange(this.state.catalog, sessionId, title, Date.now()),
+    });
+  }
+  private listedSession(sessionId: PiSessionId): PiSession | undefined {
+    return this.state.sessions.find((item) => item.session.id === sessionId)?.session;
+  }
+  private listWith(sessionId: PiSessionId, change: Partial<PiSession>): PiSessionListItem[] {
+    return this.state.sessions.map((item) => (
+      item.session.id === sessionId ? { ...item, session: { ...item.session, ...change } } : item
+    ));
   }
   private resolveSessionDirectory(sessionId: string, explicitDirectory?: string): string | undefined {
     return explicitDirectory
       ?? this.state.catalog.byId.get(sessionId)?.directory
-      ?? this.state.sessions.find((item) => item.session.id === sessionId)?.session.directory;
+      ?? this.listedSession(sessionId)?.directory;
   }
   /**
    * Archive and unarchive are optimistic: the row changes before the server
@@ -2920,12 +2322,10 @@ export class PiSessionStore {
    * session replaced it, and rethrows for the caller to report.
    */
   async archive(sessionId: string, archived: boolean, directory?: string) {
-    const expected = this.runtimeGeneration;
-    const runtimeKey = getRuntimeKey();
+    const isRuntimeCurrent = this.runtimeGuard();
     const sessionDir = this.resolveSessionDirectory(sessionId, directory);
     const row = this.state.catalog.byId.get(sessionId);
-    const previousArchived = row?.archived
-      ?? this.state.sessions.find((item) => item.session.id === sessionId)?.session.archived;
+    const previousArchived = row?.archived ?? this.listedSession(sessionId)?.archived;
     const previousArchivedAt = row?.archivedAt;
     const revision = ++this.archiveRevision;
     this.archiveRevisionById.set(sessionId, revision);
@@ -2935,10 +2335,7 @@ export class PiSessionStore {
     try {
       await piClient.archiveSession({ sessionId, archived }, this.scope(sessionDir));
     } catch (error) {
-      const current = expected === this.runtimeGeneration
-        && runtimeKey === getRuntimeKey()
-        && this.archiveRevisionById.get(sessionId) === revision;
-      if (current && typeof previousArchived === 'boolean') {
+      if (isRuntimeCurrent() && this.archiveRevisionById.get(sessionId) === revision && typeof previousArchived === 'boolean') {
         this.commitArchiveFlag(sessionId, previousArchived, previousArchivedAt);
       }
       throw error;
@@ -2947,16 +2344,10 @@ export class PiSessionStore {
     }
   }
   private commitArchiveFlag(sessionId: string, archived: boolean, archivedAt?: number) {
-    const nextCatalog = applyArchiveChange(this.state.catalog, sessionId, archived, archivedAt);
-    const catalogChanged = nextCatalog !== this.state.catalog;
-    this.state = {
-      ...this.state,
-      sessions: this.state.sessions.map((item) => item.session.id === sessionId ? { ...item, session: { ...item.session, archived } } : item),
-      catalog: nextCatalog,
-    };
-    const topics: string[] = [TOPIC_CHROME];
-    if (catalogChanged) topics.push(TOPIC_CATALOG);
-    this.emit(topics);
+    this.commit({
+      sessions: this.listWith(sessionId, { archived }),
+      catalog: applyArchiveChange(this.state.catalog, sessionId, archived, archivedAt),
+    });
   }
   /**
    * Clear the archived mark for a send this client is making (the server
@@ -2995,28 +2386,23 @@ export class PiSessionStore {
     this.remoteSendRefreshTimers.set(directory, timer);
   }
   async remove(sessionId: string, directory?: string) {
-    const expected = this.runtimeGeneration;
-    const runtimeKey = getRuntimeKey();
+    const isRuntimeCurrent = this.runtimeGuard();
     const sessionDir = this.resolveSessionDirectory(sessionId, directory);
     // `deleteSession` treats 404 as success, so an already-deleted session still commits locally.
-    await piClient.deleteSession({ sessionId, ignoreMissing: true }, sessionDir ? this.scope(sessionDir) : this.scope());
-    if (expected !== this.runtimeGeneration || runtimeKey !== getRuntimeKey()) return;
+    await piClient.deleteSession({ sessionId, ignoreMissing: true }, this.scope(sessionDir));
+    if (!isRuntimeCurrent()) return;
     const selectedBefore = this.state.selectedSessionId;
     this.commitDeletion(sessionId, sessionDir);
     const selectedAfter = this.state.selectedSessionId;
-    if (selectedAfter && selectedAfter !== selectedBefore) await this.hydrate(selectedAfter, expected);
+    if (selectedAfter && selectedAfter !== selectedBefore) await this.hydrate(selectedAfter, this.runtimeGeneration);
   }
   async fork(sessionId: string, messageId?: string) {
     // Capture original title before fork so we can label the new branch.
-    const originalTitle =
-      this.state.sessions.find((item) => item.session.id === sessionId)?.session.title ??
-      this.state.catalog.byId.get(sessionId)?.title ??
-      '';
-    const expected = this.runtimeGeneration;
-    const runtimeKey = getRuntimeKey();
+    const originalTitle = this.listedSession(sessionId)?.title ?? this.state.catalog.byId.get(sessionId)?.title ?? '';
+    const isRuntimeCurrent = this.runtimeGuard();
     const detail = await piClient.forkSession({ sessionId, ...(messageId ? { messageId } : {}) }, this.scope());
-    if (expected !== this.runtimeGeneration || runtimeKey !== getRuntimeKey()) return;
-    this.upsertAndHydrate(detail);
+    if (!isRuntimeCurrent()) return;
+    void this.adoptSession(detail, true);
     // Make the fork obvious in the sidebar / header. Keep the original title
     // and append " (Fork)" once — don't double-append on repeated forks.
     const newTitleRaw = detail.session.title?.trim() || originalTitle.trim() || 'Untitled';
@@ -3033,17 +2419,11 @@ export class PiSessionStore {
     // not synthesize an empty abandoned branch.
     const previous = this.state.reducer.bySession.get(sessionId);
     const previousMessages = previous ? [...previous.messages.values()] : [];
-    const previousPreviewById = new Map<string, string>();
-    for (const msg of previousMessages) {
-      const text = typeof (msg as { text?: string }).text === 'string' ? (msg as { text?: string }).text!.trim() : '';
-      if (text) previousPreviewById.set(msg.id, text);
-    }
     const expected = this.runtimeGeneration;
     // Bump per-session navigation generation so a stale hydrate that
     // started before this navigate cannot restore the old tail afterwards.
     const navGen = (this.navigationGenerationById.get(sessionId) ?? 0) + 1;
     this.navigationGenerationById.set(sessionId, navGen);
-    this.navigationCounter = Math.max(this.navigationCounter, navGen);
     // Invalidate any in-flight hydrate for this session — its fetched
     // transcript is now stale (it was the pre-revert branch).
     this.hydrateInflightById.delete(sessionId);
@@ -3058,16 +2438,15 @@ export class PiSessionStore {
       // current stream epoch; its sequence space is incompatible.
       if (!this.isResponseEpochCurrent(detail)) return detail;
       // Authoritative truncated commit — do not merge the old tail back in.
-      const hydrated = this.sessionFromDetail(detail);
-      this.commitNavigationSession(hydrated, detailPendingInputOf(detail), detail.session);
+      this.commitSession(hydrateSessionFromDetail(detail).session, detail, { replaceTranscript: true });
       const navigation = (detail as unknown as { navigation?: { targetEntryId: string; previousLeafId: string | null; newLeafId: string | null; editorText?: string } }).navigation;
       if (navigation && typeof navigation.targetEntryId === 'string' && detail.hasMoreBefore !== true) {
         const newIds = new Set(detail.messages.map((entry) => entry.message.id));
         const currentAbandoned = previousMessages
           .filter((msg) => !newIds.has(msg.id))
           .map((msg) => {
-            const preview = (previousPreviewById.get(msg.id) ?? '').replace(/\s+/g, ' ').slice(0, 120) || '[No text]';
-            const role = (msg as { role?: string }).role === 'assistant' ? 'assistant' as const : 'user' as const;
+            const preview = (msg.text ?? '').trim().replace(/\s+/g, ' ').slice(0, 120) || '[No text]';
+            const role = msg.role === 'assistant' ? 'assistant' as const : 'user' as const;
             return { id: msg.id, role, preview };
           });
         // Accumulate with any previously abandoned tail so the dock shows the
@@ -3112,6 +2491,7 @@ export class PiSessionStore {
     options?: { knownEmptyTranscript?: boolean; operationId?: string; streamEpoch?: string; directory?: string; runtimeKey?: string },
   ) {
     const expected = this.runtimeGeneration;
+    const isRuntimeCurrent = this.runtimeGuard();
     const runtimeKey = options?.runtimeKey ?? getRuntimeKey();
     const scope = {
       directory: this.resolveSessionDirectory(sessionId, options?.directory),
@@ -3132,17 +2512,13 @@ export class PiSessionStore {
     // first: when the sandbox works now, the answer binds the session to its
     // daemon, so the send carries that daemon's epoch.
     if (existing?.readOnly) {
-      await this.hydrate(sessionId, expected, undefined, { force: true });
-      if (expected !== this.runtimeGeneration || runtimeKey !== getRuntimeKey()) {
-        throw new Error('Runtime changed before sending message.');
-      }
+      await this.hydrate(sessionId, expected, { force: true });
+      if (!isRuntimeCurrent()) throw new Error('Runtime changed before sending message.');
       existing = this.state.reducer.bySession.get(sessionId);
     }
     if ((!existing || existing.messages.size === 0) && !hasAuthoritativeCreatedEmptyTranscript) {
       await this.hydrate(sessionId, expected);
-      if (expected !== this.runtimeGeneration || runtimeKey !== getRuntimeKey()) {
-        throw new Error('Runtime changed before sending message.');
-      }
+      if (!isRuntimeCurrent()) throw new Error('Runtime changed before sending message.');
       existing = this.state.reducer.bySession.get(sessionId);
     }
     // LAN HTTP contexts expose getRandomValues but not randomUUID. Prepare
@@ -3158,29 +2534,13 @@ export class PiSessionStore {
       clientId: getTabClientId(),
       ...(attachments?.length ? { attachments } : {}),
     };
-    const nextSession: PiReducerSessionState = existing
-      ? { ...existing, lifecycle: 'busy' }
-      : {
-          sessionId,
-          directory: this.state.directory
-            ?? this.state.sessions.find((item) => item.session.id === sessionId)?.session.directory
-            ?? '',
-          lastSequence: this.state.reducer.lastSequence.get(sessionId) ?? -1,
-          lifecycle: 'busy',
-          messages: new Map(),
-          partOrder: new Map(),
-          parts: createReducerPartMap(),
-          toolsByCallId: new Map(),
-          streamingMessages: new Set(),
-          queue: { steering: 0, followUp: 0 },
-          extensionStatuses: new Map(),
-          extensionControls: new Map(),
-          extensionPanels: new Map(),
-          extensionWidgets: new Map(),
-          extensionDialogs: [],
-          extensionNotices: [],
-          extensionErrors: [],
-        };
+    const nextSession: PiReducerSessionState = {
+      ...(existing ?? {
+        ...createReducerSession(sessionId, this.state.directory ?? this.listedSession(sessionId)?.directory ?? ''),
+        lastSequence: this.state.reducer.lastSequence.get(sessionId) ?? -1,
+      }),
+      lifecycle: 'busy',
+    };
     // A plain prompt's user message only enters the transcript via server
     // echo, so the busy state below belongs to an unborn turn until then.
     // Steer and follow-up extend the live turn: explicitly clear any stale
@@ -3196,29 +2556,18 @@ export class PiSessionStore {
     } else {
       nextSession.awaitingPromptEcho = undefined;
     }
-    const nextBySession = new Map(this.state.reducer.bySession);
-    nextBySession.set(sessionId, nextSession);
-    this.state = { ...this.state, reducer: { ...this.state.reducer, bySession: nextBySession } };
+    this.state = { ...this.state, reducer: this.reducerWith(nextSession) };
     const generation = (this.promptGenerationById.get(sessionId) ?? 0) + 1;
     this.promptGenerationById.set(sessionId, generation);
     this.pendingPromptById.add(sessionId);
     this.promoteSession(sessionId, 'active', { reorder: true });
     this.touchSessionList(sessionId);
-    const promptedAt = Date.now();
-    const nextCatalog = touchRecordUpdatedAt(
-      applyLifecycleChange(this.state.catalog, sessionId, 'busy'),
-      sessionId,
-      promptedAt,
-      {
+    this.commit({
+      catalog: touchRecordUpdatedAt(applyLifecycleChange(this.state.catalog, sessionId, 'busy'), sessionId, Date.now(), {
         directory: nextSession.directory || this.state.directory || '',
         lifecycle: 'busy',
-      },
-    );
-    const catalogChanged = nextCatalog !== this.state.catalog;
-    this.state = { ...this.state, catalog: nextCatalog };
-    const promptTopics: string[] = [`session:${sessionId}`, TOPIC_CHROME];
-    if (catalogChanged) promptTopics.push(TOPIC_CATALOG);
-    this.emit(promptTopics);
+      }),
+    }, [`session:${sessionId}`, TOPIC_CHROME]);
     const finishUnarchive = this.unarchiveForSend(sessionId);
     try {
       let result;
@@ -3245,7 +2594,7 @@ export class PiSessionStore {
     } catch (error) {
       finishUnarchive(error);
       recordMobileDiagnosticError('prompt-send', error);
-      if (expected !== this.runtimeGeneration || runtimeKey !== getRuntimeKey()) throw error;
+      if (!isRuntimeCurrent()) throw error;
       if (isSessionInUseError(error) && !isSessionSwitchingError(error)) {
         // Another PiChamber instance owns this session. Record the chrome
         // signal so the composer locks for this session until a later
@@ -3258,19 +2607,23 @@ export class PiSessionStore {
         this.pendingPromptById.delete(sessionId);
         const current = this.state.reducer.bySession.get(sessionId);
         if (current?.lifecycle === 'busy' && current.streamingMessages.size === 0) {
-          const reverted = new Map(this.state.reducer.bySession);
+          this.promoteSession(sessionId, 'settled');
           // The send failed, so no user echo will arrive: the pre-echo
           // window is abandoned with the prompt.
-          reverted.set(sessionId, { ...current, lifecycle: 'error', awaitingPromptEcho: undefined });
-          this.state = { ...this.state, reducer: { ...this.state.reducer, bySession: reverted } };
-          this.promoteSession(sessionId, 'settled');
-          // The reducer record changed (lifecycle: error); chrome also
-          // flips via the next selector read. Catalog is unchanged.
-          this.emit([`session:${sessionId}`, TOPIC_CHROME]);
+          this.commit(
+            { reducer: this.reducerWith({ ...current, lifecycle: 'error', awaitingPromptEcho: undefined }) },
+            [`session:${sessionId}`, TOPIC_CHROME],
+          );
         }
       }
       throw error;
     }
+  }
+  /** The reducer state with one session's row replaced. */
+  private reducerWith(session: PiReducerSessionState): PiReducerState {
+    const bySession = new Map(this.state.reducer.bySession);
+    bySession.set(session.sessionId, session);
+    return { ...this.state.reducer, bySession };
   }
   private async reconcilePendingPromptSnapshot(
     sessionId: PiSessionId,
@@ -3304,26 +2657,16 @@ export class PiSessionStore {
         ?? this.state.reducer.bySession.get(sessionId)?.lastSequence
         ?? -1;
       if (currentSequence > detail.lastSequence) return false;
-      if (
-        (detail.lifecycle === 'busy' || detail.lifecycle === 'retry')
-        && typeof detail.runStartedAt === 'number'
-      ) {
-        adoptServerRunTiming(detail.session.id, detail.runStartedAt, detail.serverNow);
-      }
-      const settled = detail.lifecycle !== 'busy'
-        && detail.lifecycle !== 'retry'
-        && detail.isStreaming !== true;
+      const settled = !isRunning(detail.lifecycle) && detail.isStreaming !== true;
       if (settled) {
         this.pendingPromptById.delete(sessionId);
         const current = this.state.reducer.bySession.get(sessionId);
-        if (current?.lifecycle === 'busy' || current?.lifecycle === 'retry') {
-          const bySession = new Map(this.state.reducer.bySession);
+        if (current && isRunning(current.lifecycle)) {
           // Settled with no live events: the prompt is abandoned, and with
           // it the pre-echo window.
-          bySession.set(sessionId, { ...current, lifecycle: 'idle', awaitingPromptEcho: undefined });
           this.state = {
             ...this.state,
-            reducer: { ...this.state.reducer, bySession },
+            reducer: this.reducerWith({ ...current, lifecycle: 'idle', awaitingPromptEcho: undefined }),
           };
         }
       }
@@ -3354,13 +2697,7 @@ export class PiSessionStore {
       .finally(() => {
         const again = this.acceptedPromptReconcileInFlight.get(sessionId) === true;
         this.acceptedPromptReconcileInFlight.delete(sessionId);
-        const current = this.promptGenerationById.get(sessionId);
-        if (
-          again
-          && this.pendingPromptById.has(sessionId)
-          && current !== undefined
-          && this.acceptedPromptGenerationById.get(sessionId) === current
-        ) {
+        if (again && this.pendingPromptById.has(sessionId) && this.isPromptAccepted(sessionId)) {
           this.reconcileAcceptedPromptFromList(sessionId);
         }
       });
@@ -3459,10 +2796,6 @@ export class PiSessionStore {
     this.emit([`session:${sessionId}`]);
   }
 
-  private sessionFromDetail(detail: Awaited<ReturnType<typeof piClient.getSession>>) {
-    return hydrateSessionFromDetail(detail).session;
-  }
-
   async loadOlderMessages(sessionId: PiSessionId): Promise<boolean> {
     const inFlight = this.historyInflightById.get(sessionId);
     if (inFlight) return inFlight;
@@ -3471,15 +2804,14 @@ export class PiSessionStore {
     // A committed deletion is authoritative; never start (or continue) a
     // history page for a tombstoned session.
     if (this.isDeleted(sessionId)) return false;
-    const expectedRuntime = this.runtimeGeneration;
+    const isRuntimeCurrent = this.runtimeGuard();
     const expectedNavigation = this.navigationGenerationById.get(sessionId) ?? 0;
     const expectedCursor = resident.beforeCursor;
-    const runtimeKey = getRuntimeKey();
     const task = piClient.getSessionMessages(sessionId, { before: expectedCursor }, {
       directory: resident.directory,
-      runtimeKey,
+      runtimeKey: getRuntimeKey(),
     }).then((detail) => {
-      if (expectedRuntime !== this.runtimeGeneration || runtimeKey !== getRuntimeKey()) return false;
+      if (!isRuntimeCurrent()) return false;
       if ((this.navigationGenerationById.get(sessionId) ?? 0) !== expectedNavigation) return false;
       const current = this.state.reducer.bySession.get(sessionId);
       if (!current || current.beforeCursor !== expectedCursor || detail.session.id !== sessionId) return false;
@@ -3490,55 +2822,31 @@ export class PiSessionStore {
       // stream epoch; its sequence space and cursor are incompatible.
       if (!this.isResponseEpochCurrent(detail)) return false;
       const page = hydrateSessionFromDetail(detail).session;
-      const messages = new Map(page.messages);
-      for (const [id, message] of current.messages) messages.set(id, message);
-      const partOrder = new Map(page.partOrder);
-      for (const [id, order] of current.partOrder) partOrder.set(id, order);
+      // What is resident wins over the page: it may hold newer live content.
+      const withCurrent = <K, V>(older: Iterable<[K, V]>, newer: Iterable<[K, V]>) => new Map([...older, ...newer]);
       const parts = createReducerPartMap(page.parts);
       for (const [id, part] of current.parts) parts.set(id, part);
-      const toolsByCallId = new Map(page.toolsByCallId);
-      for (const [callId, messageId] of current.toolsByCallId) toolsByCallId.set(callId, messageId);
+      // The cursor stays: a historical page does not claim coverage of live
+      // events, and the row's own sequence can trail it (open requests
+      // advance only the cursor), so moving it back would let a replayed
+      // event apply twice.
       const merged: PiReducerSessionState = {
         ...current,
-        messages,
-        partOrder,
+        messages: withCurrent(page.messages, current.messages),
+        partOrder: withCurrent(page.partOrder, current.partOrder),
         parts,
-        toolsByCallId,
+        toolsByCallId: withCurrent(page.toolsByCallId, current.toolsByCallId),
         hasMoreBefore: page.hasMoreBefore === true,
         beforeCursor: page.beforeCursor,
-        // Historical pages do not claim coverage of intervening live events.
-        lastSequence: current.lastSequence,
       };
-      const reducer = {
-        bySession: new Map(this.state.reducer.bySession),
-        lastSequence: new Map(this.state.reducer.lastSequence),
-      };
-      // The cursor stays: the row's own sequence can trail it (open
-      // requests advance only the cursor), and moving it back would let a
-      // replayed event apply twice.
-      reducer.bySession.set(sessionId, merged);
-      this.state = { ...this.state, reducer };
       this.touchLastAccess(sessionId);
-      this.emit([`session:${sessionId}`]);
+      this.commit({ reducer: this.reducerWith(merged) }, [`session:${sessionId}`]);
       return merged.hasMoreBefore === true;
     }).finally(() => {
       if (this.historyInflightById.get(sessionId) === task) this.historyInflightById.delete(sessionId);
     });
     this.historyInflightById.set(sessionId, task);
     return task;
-  }
-
-  private recordFromPiSession(session: PiSession, options?: { now?: number }): LiveSessionRecord {
-    return createRecordFromPiSession(session, this.state.catalog, options);
-  }
-
-  private mergeHydratedSession(
-    fetched: PiReducerSessionState,
-    existing: PiReducerSessionState | undefined,
-  ): PiReducerSessionState {
-    return mergeHydratedSession(fetched, existing, {
-      localSendPending: this.pendingPromptById.has(fetched.sessionId),
-    });
   }
 
   /** Records that a session was just touched — selected, hydrated, or
@@ -3548,488 +2856,155 @@ export class PiSessionStore {
    *  than `Date.now()` so tabs hidden across boot still produce a stable
    *  total order. */
   private touchLastAccess(sessionId: PiSessionId) {
-    if (!sessionId) return;
     this.lastAccessClock += 1;
     this.lastAccessById.set(sessionId, this.lastAccessClock);
   }
 
-  /**
-   * Authoritative commit for `sessions.navigate`. Unlike `commitHydratedSession`,
-   * the daemon's active branch is the truth and the old tail must be discarded.
-   * `mergeHydratedSession` deliberately preserves the tail for stale-hydrate
-   * safety, which would make revert appear not to delete messages.
-   */
-  private commitNavigationSession(
-    hydratedSession: PiReducerSessionState,
-    detailInput?: { pending: PiPendingInputSummary | null; sequence: number },
-    detailSession?: { messageCount?: unknown },
-  ) {
-    this.cadence.flush();
-    const existing = this.state.reducer.bySession.get(hydratedSession.sessionId);
-    // Keep model/thinking from existing if the detail didn't include them,
-    // and keep queue if it was pending. Do not keep old messages/parts.
-    const session: PiReducerSessionState = existing
-      ? {
-          ...hydratedSession,
-          lastSequence: Math.max(hydratedSession.lastSequence, existing.lastSequence),
-          ...(existing.model && !hydratedSession.model ? { model: existing.model } : {}),
-          ...(existing.thinking && !hydratedSession.thinking ? { thinking: existing.thinking } : {}),
-          queue: existing.queue.steering > 0 || existing.queue.followUp > 0 ? existing.queue : hydratedSession.queue,
-        }
-      : hydratedSession;
-    const reducer: PiReducerState = {
-      bySession: new Map(this.state.reducer.bySession),
-      lastSequence: new Map(this.state.reducer.lastSequence),
-    };
-    reducer.bySession.set(session.sessionId, session);
-    reducer.lastSequence.set(session.sessionId, session.lastSequence);
-    this.hydratedSessionIds.add(session.sessionId);
-    this.touchLastAccess(session.sessionId);
-    const isSelectedHydrated = this.state.selectedSessionId === session.sessionId;
-    const nextFocusPending = isSelectedHydrated
-      ? false
-      : this.state.focusPending && !this.hydratedSessionIds.has(this.state.selectedSessionId ?? '');
-    let nextLoadErrors = this.state.sessionLoadErrorById;
-    if (nextLoadErrors.has(session.sessionId)) {
-      const updated = new Map(nextLoadErrors);
-      updated.delete(session.sessionId);
-      nextLoadErrors = updated;
-    }
-    const catalogLifecycle = catalogLifecycleFromReducer(session.lifecycle);
-    let nextCatalog = this.state.catalog;
-    if (!nextCatalog.byId.has(session.sessionId)) {
-      nextCatalog = upsertStubRecord(nextCatalog, session.sessionId, session.directory, catalogLifecycle);
-    }
-    nextCatalog = applyHydratedChange(nextCatalog, session.sessionId, true);
-    nextCatalog = applyLifecycleChange(nextCatalog, session.sessionId, catalogLifecycle, session.retry);
-    if (detailInput) {
-      nextCatalog = this.adoptDetailPendingInput(
-        nextCatalog,
-        session.sessionId,
-        session.directory,
-        { pending: detailInput.pending },
-        detailInput.sequence,
-      );
-    }
-    // Revert truncates the transcript: the detail's total is authoritative
-    // for the shortened branch.
-    if (detailSession) {
-      nextCatalog = applyDetailMessageCount(nextCatalog, session.sessionId, session.directory, detailSession.messageCount);
-    }
-    const catalogChanged = nextCatalog !== this.state.catalog;
-    this.state = {
-      ...this.state,
-      reducer,
-      error: null,
-      focusPending: nextFocusPending,
-      hydratedSessionIds: new Set(this.hydratedSessionIds),
-      sessionLoadErrorById: nextLoadErrors,
-      catalog: nextCatalog,
-    };
-    const topics: string[] = [`session:${session.sessionId}`, TOPIC_CHROME];
-    if (catalogChanged) topics.push(TOPIC_CATALOG);
-    this.emit(topics);
-    this.scheduleIdleEviction();
+  private commitSessionDetail(detail: PiSessionDetailResponse): void {
+    adoptRunTiming(detail.session.id, detail);
+    this.commitSession(hydrateSessionFromDetail(detail).session, detail);
   }
 
   /**
-   * Hydrate-commit for a full session detail, including its `inputState`
-   * observation. Prefer this over `commitHydratedSession` + `sessionFromDetail`
-   * at sites that hold the raw detail response.
+   * Commit a session as the daemon reported it, with its catalog row.
+   * `replaceTranscript` is for `sessions.navigate`: the daemon's active
+   * branch is the truth and the old tail must go, where a plain hydrate
+   * keeps newer resident content.
    */
-  private commitSessionDetail(
-    detail: Awaited<ReturnType<typeof piClient.getSession>>,
-    buffered: readonly PiSessionEvent[] = [],
-  ): void {
-    this.commitHydratedSession(this.sessionFromDetail(detail), buffered, detailPendingInputOf(detail), detail.session);
-  }
-
-  private commitHydratedSession(
-    hydratedSession: PiReducerSessionState,
-    buffered: readonly PiSessionEvent[] = [],
-    detailInput?: { pending: PiPendingInputSummary | null; sequence: number },
-    detailSession?: { messageCount?: unknown },
+  private commitSession(
+    fetched: PiReducerSessionState,
+    detail: PiSessionDetailResponse,
+    { replaceTranscript = false }: { replaceTranscript?: boolean } = {},
   ) {
+    const { sessionId } = fetched;
     // A committed deletion is authoritative: a late hydrate must not resurrect the row.
-    if (this.isDeleted(hydratedSession.sessionId)) return;
+    if (this.isDeleted(sessionId)) return;
     this.cadence.flush();
-    const existingSession = this.state.reducer.bySession.get(hydratedSession.sessionId);
-    const session = this.mergeHydratedSession(hydratedSession, existingSession);
-    if (session.lifecycle === 'busy' || session.lifecycle === 'retry') {
-      observeSessionActivityTiming(session.sessionId, 'active');
+    const existing = this.state.reducer.bySession.get(sessionId);
+    let session = fetched;
+    if (!replaceTranscript) {
+      session = this.mergeWithResident(fetched, existing);
+    } else if (existing) {
+      session = {
+        ...fetched,
+        lastSequence: Math.max(fetched.lastSequence, existing.lastSequence),
+        model: fetched.model ?? existing.model,
+        thinking: fetched.thinking ?? existing.thinking,
+        queue: existing.queue.steering > 0 || existing.queue.followUp > 0 ? existing.queue : fetched.queue,
+      };
     }
-    let reducer: PiReducerState = {
-      bySession: new Map(this.state.reducer.bySession),
-      lastSequence: new Map(this.state.reducer.lastSequence),
-    };
-    reducer.bySession.set(session.sessionId, session);
-    reducer.lastSequence.set(session.sessionId, session.lastSequence);
-    for (const event of buffered) {
-      const result = applyPiEvent(reducer, event);
-      reducer = result.state;
-      if (result.didApply) this.observeActivity(event);
+    if (isRunning(session.lifecycle)) observeSessionActivityTiming(sessionId, 'active');
+    this.hydratedSessionIds.add(sessionId);
+    this.touchLastAccess(sessionId);
+
+    const { selectedSessionId } = this.state;
+    const lifecycle = catalogLifecycleFromReducer(session.lifecycle);
+    let { catalog } = this.state;
+    // Absent `inputState` means unknown (older server): keep the current value.
+    if (detail.inputState && this.acceptPendingInputSequence(sessionId, detail.lastSequence)) {
+      catalog = applyPendingInputObservation(catalog, sessionId, session.directory, detail.inputState.pending, detail.lastSequence);
     }
-    this.hydratedSessionIds.add(session.sessionId);
-    this.touchLastAccess(session.sessionId);
-    const isSelectedHydrated = this.state.selectedSessionId === session.sessionId;
-    const nextFocusPending = isSelectedHydrated
-      ? false
-      : this.state.focusPending && !this.hydratedSessionIds.has(this.state.selectedSessionId ?? '');
-    let nextLoadErrors = this.state.sessionLoadErrorById;
-    if (nextLoadErrors.has(session.sessionId)) {
-      const updated = new Map(nextLoadErrors);
-      updated.delete(session.sessionId);
-      nextLoadErrors = updated;
-    }
-    // Connection chrome is owned by the bootstrap / reconnect paths, not
-    // by hydration. Treat the merge as a no-op for `connection` so a
-    // hydrate completion doesn't unexpectedly flip a `'loading'` window
-    // back to `'ready'` ahead of the SSE plug.
-    // Catalog row mirrors the reducer: `hydrated` flips to true for the
-    // freshly committed transcript; `lifecycle` mirrors whatever the
-    // merged reducer now holds. A buffered-event batch is folded into the
-    // catalog via the same `applyCatalogFromEvents` path the SSE uses.
-    let nextCatalog = this.applyCatalogFromEvents(buffered, reducer);
-    if (detailInput) {
-      nextCatalog = this.adoptDetailPendingInput(
-        nextCatalog,
-        session.sessionId,
-        session.directory,
-        { pending: detailInput.pending },
-        detailInput.sequence,
-      );
-    }
-    const reducerSession = reducer.bySession.get(session.sessionId);
-    const reducerLifecycle = reducerSession?.lifecycle;
-    const catalogLifecycle = reducerLifecycle ? catalogLifecycleFromReducer(reducerLifecycle) : undefined;
-    if (!nextCatalog.byId.has(session.sessionId)) {
-      nextCatalog = upsertStubRecord(nextCatalog, session.sessionId, session.directory, catalogLifecycle ?? 'idle');
-    }
-    nextCatalog = applyHydratedChange(nextCatalog, session.sessionId, true);
-    if (catalogLifecycle !== undefined) {
-      nextCatalog = applyLifecycleChange(nextCatalog, session.sessionId, catalogLifecycle, reducerSession?.retry);
-    }
+    if (!catalog.byId.has(sessionId)) catalog = upsertStubRecord(catalog, sessionId, session.directory, lifecycle);
+    catalog = applyHydratedChange(catalog, sessionId, true);
+    catalog = applyLifecycleChange(catalog, sessionId, lifecycle, session.retry);
     // The detail's total transcript length is authoritative. Adopting it
     // backfills rows first learned from pending-input stubs or lighter
     // listings, so every surface converges on the same display title.
-    if (detailSession) {
-      nextCatalog = applyDetailMessageCount(nextCatalog, session.sessionId, session.directory, detailSession.messageCount);
-    }
-    const catalogChanged = nextCatalog !== this.state.catalog;
-    this.state = {
-      ...this.state,
-      reducer,
+    catalog = applyDetailMessageCount(catalog, sessionId, session.directory, detail.session.messageCount);
+    // `connection` is owned by the bootstrap / reconnect paths, not by
+    // hydration: a hydrate must not flip a `'loading'` window to `'ready'`
+    // ahead of the SSE plug.
+    this.commit({
+      reducer: {
+        ...this.reducerWith(session),
+        lastSequence: new Map(this.state.reducer.lastSequence).set(sessionId, session.lastSequence),
+      },
       error: null,
-      focusPending: nextFocusPending,
+      focusPending: selectedSessionId !== sessionId
+        && this.state.focusPending
+        && !this.hydratedSessionIds.has(selectedSessionId ?? ''),
       hydratedSessionIds: new Set(this.hydratedSessionIds),
-      sessionLoadErrorById: nextLoadErrors,
-      catalog: nextCatalog,
-    };
-    // commitHydratedSession always wraps `hydratedSessionIds` in a new
-    // Set; chrome listeners must hear that flip every time. The catalog
-    // emit is gated on the reference-stable helpers.
-    const hydrateTopics: string[] = [`session:${session.sessionId}`, TOPIC_CHROME, TOPIC_DIALOGS];
-    if (catalogChanged) hydrateTopics.push(TOPIC_CATALOG);
-    this.emit(hydrateTopics);
+      sessionLoadErrorById: withoutKey(this.state.sessionLoadErrorById, sessionId),
+      catalog,
+    }, [`session:${sessionId}`, TOPIC_CHROME, TOPIC_DIALOGS]);
     this.scheduleIdleEviction();
   }
 
-  private async hydrate(
-    sessionId: string,
-    expected: number,
-    known?: Awaited<ReturnType<typeof piClient.getSession>>,
-    options?: {
-      force?: boolean;
-      initialHealth?: Extract<PiBootstrapHealth, { state: 'ready' }>;
-      initialSessions?: readonly PiSessionListItem[];
-      /** First-attach transcript prefetch (or existence-lookup detail)
-       *  for this id. Forwarded to bootstrap, which validates it exactly
-       *  like a fresh `getSession` read. Unlike `known` (a trusted create
-       *  response), this skips no validation. */
-      initialDetail?: Awaited<ReturnType<typeof piClient.getSession>>;
-    },
-  ) {
-    if (expected !== this.runtimeGeneration) return;
+  private mergeWithResident(fetched: PiReducerSessionState, existing: PiReducerSessionState | undefined): PiReducerSessionState {
+    return mergeHydratedSession(fetched, existing, {
+      localSendPending: this.pendingPromptById.has(fetched.sessionId),
+    });
+  }
+
+  /** Load a session's transcript. Overlapping calls for one session share a request. */
+  private async hydrate(sessionId: PiSessionId, expected: number, options: HydrateOptions = {}): Promise<void> {
     // A committed deletion is authoritative: never start (or re-share) a
     // detail fetch for a tombstoned session.
-    if (this.isDeleted(sessionId)) return;
+    if (expected !== this.runtimeGeneration || this.isDeleted(sessionId)) return;
     const inflight = this.hydrateInflightById.get(sessionId);
     if (inflight) return inflight;
-    const pending = this.hydrateUnshared(sessionId, expected, known, options).finally(() => {
+    const pending = this.hydrateUnshared(sessionId, expected, options).finally(() => {
       if (this.hydrateInflightById.get(sessionId) === pending) this.hydrateInflightById.delete(sessionId);
     });
     this.hydrateInflightById.set(sessionId, pending);
     return pending;
   }
 
-  private async hydrateUnshared(
-    sessionId: string,
-    expected: number,
-    known?: Awaited<ReturnType<typeof piClient.getSession>>,
-    options?: {
-      force?: boolean;
-      initialHealth?: Extract<PiBootstrapHealth, { state: 'ready' }>;
-      initialSessions?: readonly PiSessionListItem[];
-      initialDetail?: Awaited<ReturnType<typeof piClient.getSession>>;
-    },
-  ) {
-    if (expected !== this.runtimeGeneration) return;
-    // A deletion committed while this hydrate was queued is authoritative;
-    // fetching would only serve a response the commit below must reject.
-    if (this.isDeleted(sessionId)) return;
+  private async hydrateUnshared(sessionId: PiSessionId, expected: number, options: HydrateOptions): Promise<void> {
+    const { known } = options;
     // Ownership comes from the session's own record (catalog row, then the
     // focused list) so a catalog-known session from another directory can
     // hydrate without a folder focus — the metadata backfill path relies on
     // this when no directory is focused yet.
     const directory = this.resolveSessionDirectory(sessionId) || this.directory();
-    const runtimeKey = getRuntimeKey();
-    const resident = this.state.reducer.bySession.get(sessionId);
-    const residentIsHydrated = Boolean(
-      resident && this.hydratedSessionIds.has(sessionId)
-    );
-    const navGenAtStart = this.navigationGenerationById.get(sessionId) ?? 0;
-    if (
-      !options?.force
-      && this.stream
-      && residentIsHydrated
-      && !known
-    ) {
+    const attachedStream = this.stream;
+    const isHydrated = this.state.reducer.bySession.has(sessionId) && this.hydratedSessionIds.has(sessionId);
+    if (!options.force && attachedStream && isHydrated && !known) {
       // Opening a resident chat is not evidence the transport recovered.
       // A cluster error re-verifies through the owned reconnect path, which
       // commits 'ready' only from a verified health + snapshot + stream.
-      if (this.state.connection === 'error' || this.state.connection === 'unavailable') {
-        void this.reconnect(sessionId, expected, runtimeKey);
-      } else if (this.state.connection === 'ready' && this.state.error) {
-        this.state = { ...this.state, error: null };
-        this.emitChrome();
-      }
+      if (this.state.connection === 'error') void this.reconnect(sessionId);
+      else if (this.state.connection === 'ready' && this.state.error) this.commit({ error: null });
       return;
     }
+    const navigationAtStart = this.navigationGenerationById.get(sessionId) ?? 0;
+    // A deletion or a revert committed while the detail request was in
+    // flight wins over the response.
+    const isWanted = () => expected === this.runtimeGeneration
+      && !this.isDeleted(sessionId)
+      && (this.navigationGenerationById.get(sessionId) ?? 0) === navigationAtStart;
+    const readDetail = async (): Promise<PiSessionDetailResponse | undefined> => {
+      const asked = this.ownershipClock;
+      const detail = await piClient.getSession(sessionId, { directory, runtimeKey: getRuntimeKey() });
+      const isUsable = isWanted() && detail.session.id === sessionId && this.isResponseEpochCurrent(detail, asked);
+      return isUsable ? detail : undefined;
+    };
     this.clearSessionLoadError(sessionId);
-    const attachedStream = this.stream;
     try {
-      if (this.stream) {
-        // A detail handed in was fetched by the caller; only one asked for
-        // here is known to predate a later change of daemon.
-        const asked = known ? undefined : this.ownershipClock;
-        const detail = known ?? await piClient.getSession(sessionId, { directory, runtimeKey });
-        if (expected !== this.runtimeGeneration) return;
-        if (detail.session.id !== sessionId) return;
-        // A detail generated by a previous daemon process predates the
-        // current stream epoch; committing it would write a foreign cursor.
-        if (!this.isResponseEpochCurrent(detail, asked)) return;
-        // A deletion committed while the detail request was in flight wins
-        // over the response; committing here would resurrect the row.
-        if (this.isDeleted(sessionId)) return;
-        if ((this.navigationGenerationById.get(sessionId) ?? 0) !== navGenAtStart) return;
-        if ((detail.lifecycle === 'busy' || detail.lifecycle === 'retry') && typeof (detail as { runStartedAt?: number }).runStartedAt === 'number') {
-          adoptServerRunTiming(detail.session.id, (detail as { runStartedAt: number }).runStartedAt, (detail as { serverNow?: number }).serverNow);
-        }
-        this.commitSessionDetail(detail);
+      if (!attachedStream) {
+        await this.attachWithSession(sessionId, directory, expected, options, isWanted, readDetail);
         return;
       }
-      const buffered: PiSessionEvent[] = [];
-      let ready = false;
-      const streamGeneration = this.streamGeneration + 1;
-      this.streamGeneration = streamGeneration;
-      const bootstrapCallbackIsCurrent = () => expected === this.runtimeGeneration
-        && runtimeKey === getRuntimeKey()
-        && streamGeneration === this.streamGeneration;
-      const onEvent = (event: PiSessionEvent) => {
-        if (!bootstrapCallbackIsCurrent()) return;
-        // A draft session's events never enter the buffer that is committed
-        // into the reducer and catalog; `apply` routes them to draft listeners.
-        if (event.draft === true) this.apply(event);
-        else if (!ready) buffered.push(event);
-        else this.apply(event);
-      };
-      const bootstrap = await bootstrapPiDirectory({
-        directory,
-        selectedSessionId: sessionId,
-        runtimeKey,
-        ...(options?.initialHealth ? { initialHealth: options.initialHealth } : {}),
-        ...(options?.initialSessions ? { initialSessions: options.initialSessions } : {}),
-        ...(options?.initialDetail ? { initialDetail: options.initialDetail } : {}),
-        onEvent,
-        onStreamDisconnect: () => {
-          if (bootstrapCallbackIsCurrent()) void this.reconnect(this.state.selectedSessionId ?? sessionId, expected, runtimeKey);
-        },
-        onStreamReconnect: () => this.markStreamReconnected(expected, runtimeKey, streamGeneration),
-        onEpochChange: (epoch) => {
-          if (bootstrapCallbackIsCurrent()) this.handleVerifiedEpochChange(epoch);
-        },
-        onAuthRequired: () => {
-          if (bootstrapCallbackIsCurrent()) this.handleStreamAuthRequired();
-        },
-      });
-      if (!bootstrapCallbackIsCurrent()) {
-        bootstrap.stream?.dispose();
-        return;
-      }
-      if (bootstrap.phase === 'failed') {
-        bootstrap.stream?.dispose();
-        throw bootstrap.errors.at(-1)?.error
-          ?? new PiRequestError('DAEMON_PROTOCOL_MISMATCH', 'The Pi runtime returned an incompatible bootstrap response.');
-      }
-      const ownRead = bootstrap.reducerState.bySession.get(sessionId);
-      if (ownRead && known && bootstrap.streamEpoch) {
-        // The answer handed in can come from a daemon that restarted before
-        // this stream opened. The bootstrap read the session from the
-        // running one, whose lifetime decides which answer is used.
-        this.handleVerifiedEpochChange(bootstrap.streamEpoch);
-        if (!this.isResponseEpochCurrent(known)) known = undefined;
-      }
-      const bootstrapTiming = bootstrap.selectedSessionTiming;
-      if (
-        bootstrapTiming
-        && bootstrapTiming.sessionId === sessionId
-        && (bootstrapTiming.lifecycle === 'busy' || bootstrapTiming.lifecycle === 'retry')
-        && typeof bootstrapTiming.runStartedAt === 'number'
-      ) {
-        adoptServerRunTiming(
-          bootstrapTiming.sessionId,
-          bootstrapTiming.runStartedAt,
-          bootstrapTiming.serverNow,
-        );
-      }
-      let hydratedSession = known
-        ? this.sessionFromDetail(known)
-        : ownRead;
-      // A detail-sourced hydrate carries its `inputState` observation,
-      // ordered by the detail's `lastSequence`. A bootstrap reducer snapshot
-      // has no detail behind it and contributes no observation.
-      let hydratedInput = known
-        ? detailPendingInputOf(known)
-        : options?.initialDetail
-          ? detailPendingInputOf(options.initialDetail)
-          : undefined;
-      // The detail's session record carries the authoritative total
-      // transcript length for the catalog backfill.
-      let detailSessionForCatalog = known?.session ?? options?.initialDetail?.session;
-      // Adopt server authoritative timing when the known detail carries it.
-      if (known && (known.lifecycle === 'busy' || known.lifecycle === 'retry') && typeof (known as { runStartedAt?: number }).runStartedAt === 'number') {
-        adoptServerRunTiming(known.session.id, (known as { runStartedAt: number }).runStartedAt, (known as { serverNow?: number }).serverNow);
-      }
-      if (!hydratedSession) {
-        try {
-          const asked = known ? undefined : this.ownershipClock;
-          const detail = known ?? await piClient.getSession(sessionId, { directory, runtimeKey });
-          if (expected !== this.runtimeGeneration) {
-            bootstrap.stream?.dispose();
-            return;
-          }
-          if (this.isDeleted(sessionId)) {
-            // The deletion landed while this detail fetch was in flight.
-            bootstrap.stream?.dispose();
-            return;
-          }
-          // The detail predates the current stream epoch.
-          if (!this.isResponseEpochCurrent(detail, asked)) {
-            bootstrap.stream?.dispose();
-            return;
-          }
-          if ((detail.lifecycle === 'busy' || detail.lifecycle === 'retry') && typeof (detail as { runStartedAt?: number }).runStartedAt === 'number') {
-            adoptServerRunTiming(detail.session.id, (detail as { runStartedAt: number }).runStartedAt, (detail as { serverNow?: number }).serverNow);
-          }
-          hydratedInput = detailPendingInputOf(detail);
-          hydratedSession = this.sessionFromDetail(detail);
-          detailSessionForCatalog = detail.session;
-        } catch (error) {
-          // Attach the cluster stream even when the requested chat is
-          // gone so a stale deep link cannot block the rest of the runtime.
-          this.stream = bootstrap.stream;
-          ready = true;
-          if (expected === this.runtimeGeneration && isInvalidSessionError(error)) {
-            // Authoritative missing session: normal deletion cleanup and
-            // navigate away (next active session or cleared selection).
-            // No per-session load error is retained for the missing id.
-            // Buffered live events collected while attaching replay after
-            // the tombstone so unrelated sessions survive in order.
-            this.handleInvalidSession(sessionId, directory, expected, buffered);
-            return;
-          }
-          if (expected === this.runtimeGeneration && (isSessionScopedRefusal(error) || asError(error).code === 'DAEMON_REQUEST_FAILED')) {
-            // Another owner holds this session, its project's sandbox cannot
-            // start, its transcript cannot be read, or reading it failed in a
-            // daemon that has just answered the list: keep the id selected
-            // so the chat surfaces its load error instead of navigating
-            // away, and keep the cluster stream. Buffered live events for unrelated sessions still apply.
-            if (buffered.length > 0) this.commitEvents(buffered);
-            this.failSessionLoad(sessionId, asError(error));
-            return;
-          }
-          bootstrap.stream?.dispose();
-          this.stream = null;
-          throw error;
-        }
-      }
-      if (hydratedSession.sessionId !== sessionId) {
-        bootstrap.stream?.dispose();
-        return;
-      }
-      if (this.isDeleted(sessionId)) {
-        bootstrap.stream?.dispose();
-        return;
-      }
-      if ((this.navigationGenerationById.get(sessionId) ?? 0) !== navGenAtStart) {
-        bootstrap.stream?.dispose();
-        return;
-      }
-      this.stream = bootstrap.stream;
-      // Events that arrived while the detail was loading go through the
-      // same path as live ones, after the detail: applied directly they
-      // would skip project-stream epoch checks, stream ownership and
-      // `session.moved`, and a project daemon's sequence would be taken for
-      // a main-daemon position.
-      this.commitHydratedSession(hydratedSession, [], hydratedInput, detailSessionForCatalog);
-      if (buffered.length > 0) this.commitEvents(buffered);
-      ready = true;
+      const detail = known ?? await readDetail();
+      if (detail && isWanted() && (!known || this.isResponseEpochCurrent(known))) this.commitSessionDetail(detail);
     } catch (error) {
       if (expected !== this.runtimeGeneration) return;
-      if (isInvalidSessionError(error)) {
-        // Authoritative missing session: normal deletion cleanup and navigate
-        // away (next active session or cleared selection). No per-session
-        // load error is retained for the missing id.
-        this.handleInvalidSession(sessionId, directory, expected);
-        return;
-      }
-      if (isSessionScopedRefusal(error)) {
-        // Another owner holds this session, its project's sandbox cannot
-        // start, or its transcript cannot be read: keep the id selected so
-        // the chat surfaces its load error instead of navigating away. None
-        // is a connection failure.
-        this.failSessionLoad(sessionId, asError(error));
-        return;
-      }
       if (isSessionRuntimeConflictError(error)) {
         try {
-          const asked = this.ownershipClock;
-          const detail = await piClient.getSession(sessionId, { directory, runtimeKey });
-          if (expected !== this.runtimeGeneration) return;
-          if (detail.session.id !== sessionId) return;
-          if (this.isDeleted(sessionId)) return;
-          if (!this.isResponseEpochCurrent(detail, asked)) return;
-          if ((this.navigationGenerationById.get(sessionId) ?? 0) !== navGenAtStart) return;
-          if ((detail.lifecycle === 'busy' || detail.lifecycle === 'retry') && typeof (detail as { runStartedAt?: number }).runStartedAt === 'number') {
-            adoptServerRunTiming(detail.session.id, (detail as { runStartedAt: number }).runStartedAt, (detail as { serverNow?: number }).serverNow);
-          }
-          this.commitSessionDetail(detail);
+          const detail = await readDetail();
+          if (detail) this.commitSessionDetail(detail);
         } catch (retryError) {
-          if (expected !== this.runtimeGeneration) return;
-          this.failSessionLoad(sessionId, asError(retryError));
+          if (expected === this.runtimeGeneration) this.failSessionLoad(sessionId, asError(retryError));
         }
         return;
       }
+      if (this.handleSessionRefusal(sessionId, directory, error)) return;
       // The attached stream owns cluster liveness and only clears
       // `connection: 'error'` on a health transition. A detail fetch that
       // fails while that stream is still attached (e.g. a resume-time
       // restore racing a waking network) fails this chat only; reporting it
       // cluster-wide would latch the error behind a healthy stream.
-      if (
-        attachedStream
-        && this.stream === attachedStream
-        && asError(error).code !== 'DAEMON_AUTH_FAILED'
-      ) {
+      if (attachedStream && this.stream === attachedStream && asError(error).code !== 'DAEMON_AUTH_FAILED') {
         this.failSessionLoad(sessionId, asError(error));
         return;
       }
@@ -4037,12 +3012,99 @@ export class PiSessionStore {
     }
   }
 
-  private markStreamReconnected(expected: number, runtimeKey: string, streamGeneration: number) {
-    if (
-      expected !== this.runtimeGeneration
-      || runtimeKey !== getRuntimeKey()
-      || streamGeneration !== this.streamGeneration
-    ) return;
+  /** A failure that concerns one session only: a missing session is removed
+   *  and navigated away from; one that another owner holds, or whose sandbox
+   *  or transcript is unusable, stays selected and shows its load error. */
+  private handleSessionRefusal(
+    sessionId: PiSessionId,
+    directory: string,
+    error: unknown,
+    buffered: readonly PiSessionEvent[] = [],
+  ): boolean {
+    if (isInvalidSessionError(error)) {
+      this.handleInvalidSession(sessionId, directory, this.runtimeGeneration, buffered);
+      return true;
+    }
+    if (!isSessionScopedRefusal(error)) return false;
+    this.commitEvents(buffered);
+    this.failSessionLoad(sessionId, error);
+    return true;
+  }
+
+  /** First attach: open the runtime's event stream together with a session. */
+  private async attachWithSession(
+    sessionId: PiSessionId,
+    directory: string,
+    expected: number,
+    options: HydrateOptions,
+    isWanted: () => boolean,
+    readDetail: () => Promise<PiSessionDetailResponse | undefined>,
+  ): Promise<void> {
+    // Events that arrive while the detail is loading wait for it, and then go
+    // through the same path as live ones: applied directly they would skip
+    // project-stream epoch checks, stream ownership and `session.moved`.
+    let buffered: PiSessionEvent[] | null = [];
+    const streamGeneration = ++this.streamGeneration;
+    const isCurrentAttach = this.runtimeGuard();
+    const attached = await bootstrapPiSession({
+      directory,
+      sessionId,
+      runtimeKey: getRuntimeKey(),
+      initialHealth: options.initialHealth,
+      initialDetail: options.initialDetail,
+      handlers: {
+        ...this.ownedStreamHandlers(streamGeneration, (event) => {
+          // A draft session's events are never committed into the reducer and
+          // catalog; `apply` routes them to draft listeners.
+          if (buffered && event.draft !== true) buffered.push(event);
+          else this.apply(event);
+        }),
+        onDisconnect: () => {
+          if (isCurrentAttach() && streamGeneration === this.streamGeneration) {
+            void this.reconnect(this.state.selectedSessionId ?? sessionId);
+          }
+        },
+      },
+    });
+    const keepStream = () => {
+      this.stream = attached.stream;
+      const events = buffered ?? [];
+      buffered = null;
+      return events;
+    };
+    try {
+      if (!isCurrentAttach() || streamGeneration !== this.streamGeneration) return;
+      let { known } = options;
+      if (known && attached.detail) {
+        // The answer handed in can come from a daemon that restarted before
+        // this stream opened. The bootstrap read the session from the
+        // running one, whose lifetime decides which answer is used.
+        this.handleVerifiedEpochChange(attached.streamEpoch);
+        if (!this.isResponseEpochCurrent(known)) known = undefined;
+      }
+      const detail = known ?? attached.detail ?? await readDetail();
+      if (!detail || !isWanted()) return;
+      const events = keepStream();
+      this.commitSessionDetail(detail);
+      this.commitEvents(events);
+    } catch (error) {
+      if (expected !== this.runtimeGeneration) return;
+      // The daemon has just answered, so a failed read says nothing about
+      // the connection: a stale deep link cannot block the rest of the
+      // runtime. Keep the stream and the events of the other sessions.
+      if (isInvalidSessionError(error) || isSessionScopedRefusal(error)) {
+        this.handleSessionRefusal(sessionId, directory, error, keepStream());
+        return;
+      }
+      if (asError(error).code !== 'DAEMON_REQUEST_FAILED') throw error;
+      this.commitEvents(keepStream());
+      this.failSessionLoad(sessionId, asError(error));
+    } finally {
+      if (this.stream !== attached.stream) attached.stream.dispose();
+    }
+  }
+
+  private markStreamReconnected() {
     this.streamReadyRevision += 1;
     if (this.state.connection === 'ready' && !this.state.error) {
       // Stream health is NOT baseline proof. If reconnect-recovery
@@ -4056,196 +3118,142 @@ export class PiSessionStore {
       return;
     }
     this.recordClusterConnectionChange('ready');
-    this.state = { ...this.state, connection: 'ready', error: null };
-    this.emitChrome();
+    this.commit({ connection: 'ready', error: null });
   }
 
-  private async reconnect(sessionId: string, expected: number, runtimeKey: string) {
-    if (this.recovering || expected !== this.runtimeGeneration) return;
+  private async reconnect(sessionId: PiSessionId) {
+    if (this.recovering) return;
     this.recovering = true;
     this.cadence.flush();
+    const isRuntimeCurrent = this.runtimeGuard();
     const disconnectedStream = this.stream;
     const readyRevision = this.streamReadyRevision;
     const replacementStreamGeneration = this.streamGeneration + 1;
-    const cursorAtReconnect = this.streamCursor();
-    const callbackIsCurrent = () => expected === this.runtimeGeneration
-      && runtimeKey === getRuntimeKey()
-      && (
-        this.streamGeneration === replacementStreamGeneration
-        || (
-          this.streamGeneration === replacementStreamGeneration - 1
-          && readyRevision === this.streamReadyRevision
-        )
-      );
+    // The replacement's callbacks count from the moment it opens, while it
+    // still has the generation before its own, unless the old stream came back.
+    const callbackIsCurrent = () => isRuntimeCurrent() && (
+      this.streamGeneration === replacementStreamGeneration
+      || (this.streamGeneration === replacementStreamGeneration - 1 && readyRevision === this.streamReadyRevision)
+    );
+    const whenCurrent = <T extends unknown[]>(handler: (...args: T) => void) => (...args: T) => {
+      if (callbackIsCurrent()) handler(...args);
+    };
     let authRequired = false;
+    // The daemon marks a snapshot with `resync: true` exactly when the
+    // requested replay cursor could not be served (window expired or a
+    // daemon restart reset the sequence). Observing it means the replay
+    // does NOT cover the disconnect gap and recovery is required.
+    let resyncObserved = false;
     try {
-      // The daemon marks a snapshot with `resync: true` exactly when the
-      // requested replay cursor could not be served (window expired or a
-      // daemon restart reset the sequence). Observing it means the replay
-      // does NOT cover the disconnect gap and recovery is required.
-      let resyncObserved = false;
-      const result = await reconnectPiSession({
+      const { detail, epoch, stream } = await reconnectPiSession({
         directory: this.directory(),
         sessionId,
-        runtimeKey,
-        lastKnownSequence: cursorAtReconnect,
+        runtimeKey: getRuntimeKey(),
+        lastKnownSequence: this.streamCursor(),
         streamEpoch: this.streamEpoch ?? undefined,
-        ...(this.projectEventCursor ? { cursor: this.projectEventCursor } : {}),
-        onEvent: (event) => {
-          if (!callbackIsCurrent()) return;
-          if (
-            !resyncObserved
-            && event.name === 'session.snapshot'
-            && (event.payload as { snapshot?: { resync?: boolean } })?.snapshot?.resync === true
-          ) {
-            resyncObserved = true;
-            // Replay miss: reconcile every known directory catalog and the
-            // residents hydrated at this point. Selected session first,
-            // bounded concurrency; failed scopes keep a retry obligation.
-            this.queueSyncRecovery({ directories: 'all-known', residents: this.hydratedSessionIds });
-            // The replay missed events, so a draft listener may have missed
-            // its draft's reports or the runtime's end: start the draft over.
-            this.emitDraftReset();
-          }
-          this.apply(event);
-        },
-        onStreamDisconnect: () => {
-          if (callbackIsCurrent()) void this.reconnect(this.state.selectedSessionId ?? sessionId, expected, runtimeKey);
-        },
-        onStreamReconnect: () => this.markStreamReconnected(expected, runtimeKey, replacementStreamGeneration),
-        onAuthRequired: () => {
-          if (!callbackIsCurrent()) return;
-          authRequired = true;
-          this.handleStreamAuthRequired();
-        },
-        onEpochChange: (epoch) => {
-          if (!callbackIsCurrent()) return;
-          // The transport only reports a stream-lifetime change after an
-          // authoritative health probe verified it against the live daemon.
+        cursor: this.projectEventCursor,
+        handlers: {
+          onEvent: whenCurrent((event: PiSessionEvent) => {
+            if (!resyncObserved && event.name === 'session.snapshot' && event.payload.snapshot.resync === true) {
+              resyncObserved = true;
+              // Replay miss: reconcile every known directory catalog and the
+              // residents hydrated at this point.
+              this.queueSyncRecovery({ directories: this.knownDirectories(), residents: this.hydratedSessionIds });
+              // The replay missed events, so a draft listener may have missed
+              // its draft's reports or the runtime's end: start the draft over.
+              this.emitDraftReset();
+            }
+            this.apply(event);
+          }),
+          onDisconnect: whenCurrent(() => void this.reconnect(this.state.selectedSessionId ?? sessionId)),
+          onReconnect: () => {
+            if (isRuntimeCurrent() && this.streamGeneration === replacementStreamGeneration) this.markStreamReconnected();
+          },
+          onAuthRequired: whenCurrent(() => {
+            authRequired = true;
+            this.handleStreamAuthRequired();
+          }),
           // A restarted daemon may send no frame at all for a session it no
-          // longer holds, so this can be the only signal: reset the old
-          // lifetime's transcripts and cursors (they cannot be merged with
-          // the new sequence space) and recover from the new daemon.
-          this.handleVerifiedEpochChange(epoch);
+          // longer holds, so this can be the only signal of the restart.
+          onEpochChange: whenCurrent((next: string) => this.handleVerifiedEpochChange(next)),
         },
       });
-      if (expected !== this.runtimeGeneration || runtimeKey !== getRuntimeKey()) {
-        result.stream?.dispose();
+      if (!isRuntimeCurrent() || readyRevision !== this.streamReadyRevision) {
+        stream.dispose();
         return;
       }
-      if (readyRevision !== this.streamReadyRevision) {
-        result.stream?.dispose();
-        return;
-      }
-      if (result.phase === 'ready') {
-        if (typeof result.runStartedAt === 'number') {
-          adoptServerRunTiming(sessionId, result.runStartedAt, result.serverNow);
-        }
-        // Verified epoch change via health: the new daemon's sequence space
-        // is unrelated to the old one. Reset residents and cursors BEFORE
-        // merging the lower snapshot baseline so it is accepted, and queue
-        // full recovery (catalogs + former residents). Optimistic UI state
-        // (pending prompts, drafts, attachments, navigation) is preserved.
-        let epochChanged = false;
-        if (typeof result.epoch === 'string' && result.epoch.length > 0 && this.streamEpoch !== result.epoch) {
-          epochChanged = this.applyVerifiedEpochChange(result.epoch) !== null;
-        }
-        disconnectedStream?.dispose();
-        this.streamGeneration = replacementStreamGeneration;
-        this.stream = result.stream;
-        // A selected session on a project daemon was read under that
-        // daemon's epoch: merge it only when that epoch is current, after
-        // resetting state the session carried from another daemon.
-        // A read-only detail (disk history while the project's sandbox
-        // cannot run) is committed only while no project stream numbers the
-        // session, and binds it to none. A main-daemon detail means the
-        // session's live state is the main daemon's now: state a project
-        // daemon numbered is reset before the merge.
-        const sessionStream = result.sessionStream;
-        const rejectedStreamSession = (
-          result.readOnlyDetail
-            ? this.projectStreamBySession.has(sessionId)
-            : sessionStream !== undefined && !this.isStreamEpochCurrent(sessionStream.stream, sessionStream.epoch)
-        )
-          ? sessionId
-          : null;
-        if (!result.readOnlyDetail && rejectedStreamSession === null) this.moveSessionToStream(sessionId, sessionStream?.stream);
-        const reducer: PiReducerState = {
-          bySession: new Map(this.state.reducer.bySession),
-          lastSequence: new Map(this.state.reducer.lastSequence),
-        };
-        const mergedSessionIds: PiSessionId[] = [];
-        const settledSessionIds: PiSessionId[] = [];
-        for (const [sId, sState] of result.reducerState.bySession.entries()) {
-          if (sId === rejectedStreamSession) continue;
-          const previous = reducer.bySession.get(sId);
-          const merged = this.mergeHydratedSession(sState, previous);
-          reducer.bySession.set(sId, merged);
-          reducer.lastSequence.set(sId, merged.lastSequence);
-          this.touchLastAccess(sId);
-          mergedSessionIds.push(sId);
-          if (
-            (previous?.lifecycle === 'busy' || previous?.lifecycle === 'retry')
-            && merged.lifecycle !== 'busy'
-            && merged.lifecycle !== 'retry'
-          ) {
-            settledSessionIds.push(sId);
-          }
-        }
-        for (const sId of mergedSessionIds) this.hydratedSessionIds.add(sId);
-        // The resumed cursor can skip lifecycle events the snapshot already
-        // covers, so the snapshot is the only settle signal: mirror each
-        // merged session into its catalog row, as a hydrate commit does.
-        let reconnectCatalog = this.state.catalog;
-        for (const sId of mergedSessionIds) {
-          const merged = reducer.bySession.get(sId);
-          if (!merged) continue;
-          reconnectCatalog = applyLifecycleChange(reconnectCatalog, sId, catalogLifecycleFromReducer(merged.lifecycle), merged.retry);
-        }
-        const catalogChanged = reconnectCatalog !== this.state.catalog;
-        this.recordClusterConnectionChange('ready');
-        this.state = {
-          ...this.state,
-          reducer,
-          connection: 'ready',
-          error: null,
-          hydratedSessionIds: new Set(this.hydratedSessionIds),
-          ...(catalogChanged ? { catalog: reconnectCatalog } : {}),
-        };
-        const reconnectTopics: string[] = [TOPIC_CHROME, TOPIC_DIALOGS];
-        for (const id of mergedSessionIds) reconnectTopics.push(`session:${id}`);
-        if (catalogChanged || epochChanged) reconnectTopics.push(TOPIC_CATALOG);
-        this.emit(reconnectTopics);
-        // After every reconnect, re-read the global pending-input list:
-        // replay may have missed the `session.input` frames from the gap.
-        // Non-blocking; failure keeps prior state for the next trigger.
-        // A replay miss or epoch change already queued a bounded recovery
-        // above, which re-reads it as well (coalesced into one request).
-        this.refreshPendingInputList();
-        // Catch-up policy is replay-driven, not unconditional. A contiguous
-        // same-epoch replay from this client's own cursor covers every event
-        // it missed, so residents and catalogs need no reload. A replay miss
-        // (`resync` snapshot) or epoch change already queued a bounded
-        // recovery of known directory catalogs and affected residents above.
-        for (const sId of settledSessionIds) this.promoteSession(sId, 'settled');
-        // A send the daemon accepted keeps the row busy through the merge
-        // above; an idle snapshot is only a hint for it. Confirm from a
-        // detail read taken after acceptance, as an idle listing does.
-        for (const sId of mergedSessionIds) {
-          if (!this.pendingPromptById.has(sId)) continue;
-          const generation = this.promptGenerationById.get(sId);
-          if (generation === undefined || this.acceptedPromptGenerationById.get(sId) !== generation) continue;
-          const snapshotLifecycle = result.reducerState.bySession.get(sId)?.lifecycle;
-          if (snapshotLifecycle === 'busy' || snapshotLifecycle === 'retry') continue;
-          this.reconcileAcceptedPromptFromList(sId);
-        }
-        this.scheduleIdleEviction();
-        if (epochChanged) this.publishSyncRecoveryState();
-      } else if (!authRequired) {
-        this.reportError(new PiRequestError(result.error?.code ?? 'DAEMON_UNAVAILABLE', result.error?.message));
-      }
-    } finally { this.recovering = false; }
+      // The new daemon's sequence space is unrelated to the old one. Reset
+      // residents and cursors BEFORE merging the lower snapshot baseline so
+      // it is accepted.
+      const epochChanged = this.applyVerifiedEpochChange(epoch) !== null;
+      disconnectedStream?.dispose();
+      this.streamGeneration = replacementStreamGeneration;
+      this.stream = stream;
+      this.commitReconnectedSession(detail, epochChanged);
+      if (epochChanged) this.publishSyncRecoveryState();
+    } catch (error) {
+      if (isRuntimeCurrent() && readyRevision === this.streamReadyRevision && !authRequired) this.reportError(error);
+    } finally {
+      this.recovering = false;
+    }
   }
+
+  /**
+   * Merge the open session as read during a reconnect and mark the cluster
+   * ready. Nothing else needs a reload: a contiguous replay from this
+   * client's own cursor covers every event it missed, and a replay miss or
+   * epoch change has queued a recovery.
+   */
+  private commitReconnectedSession(detail: PiSessionDetailResponse, epochChanged: boolean): void {
+    const sessionId = detail.session.id;
+    const stream = projectStreamOf(detail);
+    // Disk history read while the project's sandbox cannot run is committed
+    // only while no project stream numbers the session, and binds it to none.
+    // Any other detail must come from its daemon's running lifetime, and
+    // state the session carried from another daemon is reset before the merge.
+    const isReadOnly = stream !== undefined && !stampedEpochOf(detail);
+    const isAccepted = isReadOnly
+      ? !this.projectStreamBySession.has(sessionId)
+      : stream === undefined || this.isStreamEpochCurrent(stream, detail.streamEpoch);
+    let { reducer, catalog } = this.state;
+    let settled = false;
+    if (isAccepted) {
+      if (!isReadOnly) this.moveSessionToStream(sessionId, stream);
+      adoptRunTiming(sessionId, detail);
+      const previous = this.state.reducer.bySession.get(sessionId);
+      const merged = this.mergeWithResident(hydrateSessionFromDetail(detail).session, previous);
+      reducer = {
+        ...this.reducerWith(merged),
+        lastSequence: new Map(this.state.reducer.lastSequence).set(sessionId, merged.lastSequence),
+      };
+      this.touchLastAccess(sessionId);
+      this.hydratedSessionIds.add(sessionId);
+      settled = isRunning(previous?.lifecycle) && !isRunning(merged.lifecycle);
+      // The resumed cursor can skip lifecycle events the snapshot already
+      // covers, so the snapshot is the only settle signal: mirror it into the
+      // catalog row, as a hydrate commit does.
+      catalog = applyLifecycleChange(this.state.catalog, sessionId, catalogLifecycleFromReducer(merged.lifecycle), merged.retry);
+    }
+    this.recordClusterConnectionChange('ready');
+    this.commit({
+      reducer,
+      catalog,
+      connection: 'ready',
+      error: null,
+      hydratedSessionIds: new Set(this.hydratedSessionIds),
+    }, [TOPIC_CHROME, TOPIC_DIALOGS, `session:${sessionId}`, ...(epochChanged ? [TOPIC_CATALOG] : [])]);
+    // Replay may have missed the `session.input` frames from the gap.
+    this.refreshPendingInputList();
+    if (settled) this.promoteSession(sessionId, 'settled');
+    // A send the daemon accepted keeps the row busy through the merge above;
+    // an idle snapshot is only a hint for it. Confirm from a detail read
+    // taken after acceptance, as an idle listing does.
+    if (isAccepted && this.pendingPromptById.has(sessionId) && this.isPromptAccepted(sessionId) && !isRunning(detail.lifecycle)) {
+      this.reconcileAcceptedPromptFromList(sessionId);
+    }
+    this.scheduleIdleEviction();
+  }
+
   private apply(event: PiSessionEvent) {
     if (typeof event.cursor === 'string' && event.cursor.length > 0) this.projectEventCursor = event.cursor;
     // A draft session's events stay out of the session list and transcripts.
@@ -4256,45 +3264,38 @@ export class PiSessionStore {
     this.cadence.push(event);
   }
 
+  /** Take over new state and tell its listeners; a catalog that changed
+   *  always reaches the catalog's. */
+  private commit(patch: Partial<PiSessionStoreState>, topics: readonly string[] = [TOPIC_CHROME]): void {
+    const catalogChanged = patch.catalog !== undefined && patch.catalog !== this.state.catalog;
+    this.state = { ...this.state, ...patch };
+    this.emit(catalogChanged ? [...topics, TOPIC_CATALOG] : topics);
+  }
+
   private observeActivity(event: PiSessionEvent) {
     if (event.name === 'session.lifecycle') {
-      const isRunning = event.payload.state === 'busy' || event.payload.state === 'retry';
-      if (isRunning && typeof (event.payload as { runStartedAt?: number }).runStartedAt === 'number') {
-        adoptServerRunTiming(
-          event.sessionId,
-          (event.payload as { runStartedAt: number }).runStartedAt,
-          (event.payload as { serverNow?: number }).serverNow,
-        );
-      }
-      this.promoteSession(event.sessionId, isRunning ? 'active' : 'settled', {
-        notification: !isRunning && (event.payload.state === 'idle' || event.payload.state === 'error')
+      const { state } = event.payload;
+      adoptRunTiming(event.sessionId, { ...event.payload, lifecycle: state });
+      this.promoteSession(event.sessionId, isRunning(state) ? 'active' : 'settled', {
+        notification: state === 'idle' || state === 'error'
           ? {
-              kind: event.payload.state === 'error' ? 'error' : 'completion',
+              kind: state === 'error' ? 'error' : 'completion',
               sequence: event.sequence,
               directory: event.directory,
             }
           : undefined,
       });
     } else if (event.name === 'session.snapshot') {
-      const snapshot = event.payload.snapshot as {
-        isStreaming?: boolean;
-        lifecycle?: PiSessionLifecycleState;
-        runStartedAt?: number;
-        serverNow?: number;
-      };
-      const isRunning = snapshot.lifecycle === 'busy'
-        || snapshot.lifecycle === 'retry'
-        || snapshot.isStreaming === true;
-      if (isRunning && typeof snapshot.runStartedAt === 'number') {
-        adoptServerRunTiming(event.sessionId, snapshot.runStartedAt, snapshot.serverNow);
-      }
-      this.promoteSession(event.sessionId, isRunning ? 'active' : 'settled');
+      const { snapshot } = event.payload;
+      const lifecycle = snapshot.lifecycle ?? (snapshot.isStreaming ? 'busy' : 'idle');
+      adoptRunTiming(event.sessionId, { ...snapshot, lifecycle });
+      this.promoteSession(event.sessionId, isRunning(lifecycle) || snapshot.isStreaming ? 'active' : 'settled');
     } else if (event.name === 'assistant.message.start') {
       this.promoteSession(event.sessionId, 'active');
     } else if (event.name === 'session.interrupted') {
       this.promoteSession(event.sessionId, 'settled');
     } else if (event.name === 'session.openUrl') {
-      this.emitOpenRequest(event);
+      this.openRequests.notify(event);
     } else if (event.name === 'session.error') {
       this.promoteSession(event.sessionId, 'settled', {
         notification: {
@@ -4308,47 +3309,18 @@ export class PiSessionStore {
   }
 
   /**
-   * Drop pre-echo markers from resident rows, cloning only marked
-   * sessions. Same-runtime cluster rebuilds keep `bySession` references
-   * while prompt tracking resets, so a stale marker must not survive them.
-   * Full runtime resets (`resetForRuntime` / `clear` / `dispose`) and epoch
-   * changes replace the reducer wholesale and need no strip.
+   * Drop pre-echo markers from resident rows. A cluster rebuilt for the same
+   * runtime keeps its transcripts while prompt tracking resets, so a stale
+   * marker must not survive it.
    */
   private stripAwaitingPromptEchoMarkers(): void {
-    let nextBySession: Map<PiSessionId, PiReducerSessionState> | null = null;
-    for (const [id, session] of this.state.reducer.bySession) {
-      if (session.awaitingPromptEcho === undefined) continue;
-      if (!nextBySession) nextBySession = new Map(this.state.reducer.bySession);
-      nextBySession.set(id, { ...session, awaitingPromptEcho: undefined });
+    const { reducer } = this.state;
+    if (![...reducer.bySession.values()].some((session) => session.awaitingPromptEcho !== undefined)) return;
+    const bySession = new Map(reducer.bySession);
+    for (const [id, session] of bySession) {
+      if (session.awaitingPromptEcho !== undefined) bySession.set(id, { ...session, awaitingPromptEcho: undefined });
     }
-    if (!nextBySession) return;
-    this.state = { ...this.state, reducer: { ...this.state.reducer, bySession: nextBySession } };
-  }
-
-  private notePromptProgress(event: PiSessionEvent) {
-    if (
-      event.name === 'assistant.message.start'
-      || (event.name === 'session.lifecycle' && (event.payload.state === 'busy' || event.payload.state === 'retry'))
-    ) {
-      this.pendingPromptById.delete(event.sessionId);
-      return;
-    }
-    if (
-      event.name === 'session.error'
-      || event.name === 'session.interrupted'
-      || (event.name === 'session.lifecycle' && event.payload.state !== 'busy' && event.payload.state !== 'retry')
-    ) {
-      this.pendingPromptById.delete(event.sessionId);
-    }
-  }
-
-  private retainPendingPrompt(working: PiReducerState, sessionId: PiSessionId): PiReducerState {
-    if (!this.pendingPromptById.has(sessionId)) return working;
-    const session = working.bySession.get(sessionId);
-    if (!session || session.lifecycle === 'busy' || session.lifecycle === 'retry') return working;
-    const bySession = new Map(working.bySession);
-    bySession.set(sessionId, { ...session, lifecycle: 'busy' });
-    return { ...working, bySession };
+    this.state = { ...this.state, reducer: { ...reducer, bySession } };
   }
 
   private promoteSession(
@@ -4457,61 +3429,49 @@ export class PiSessionStore {
     // session on a new install; opening the session reads it.
     if (!this.resolveSessionDirectory(sessionId) && !this.state.directory) return;
     this.restoringTranscriptById.add(sessionId);
-    const expected = this.runtimeGeneration;
     // Force the fetch: a live event may already have created a one-turn
     // resident row, which would otherwise look like a warm transcript and
     // skip getSession. Overlay still unions the JSONL log onto that turn.
-    void this.hydrate(sessionId, expected, undefined, { force: true }).finally(() => {
+    void this.hydrate(sessionId, this.runtimeGeneration, { force: true }).finally(() => {
       this.restoringTranscriptById.delete(sessionId);
     });
   }
 
   private commitEvents(events: readonly PiSessionEvent[]) {
     if (events.length === 0) return;
-    const moves: ReturnType<PiSessionStore['resetMovedSessionState']>[] = [];
-    this.commitEventBatch(events, moves);
     // Sessions reset because their owning daemon changed publish and
     // re-fetch once the batch has committed.
-    for (const move of moves) this.finishMovedSessions(move);
+    for (const move of this.commitEventBatch(events)) this.finishMovedSessions(move);
   }
 
-  private commitEventBatch(events: readonly PiSessionEvent[], moves: ReturnType<PiSessionStore['resetMovedSessionState']>[]) {
+  private commitEventBatch(events: readonly PiSessionEvent[]): ReturnType<PiSessionStore['resetMovedSessionState']>[] {
+    const moves: ReturnType<PiSessionStore['resetMovedSessionState']>[] = [];
     let working = this.state.reducer;
-    let applied = false;
-    let touched = false;
     const restoreIds = new Set<PiSessionId>();
-    const touchedSessionIds = new Set<PiSessionId>();
     const extensionCatalogChanges = new Map<string, { providers: boolean; resources: boolean; commands: boolean }>();
     // Events accepted this batch mirror into the catalog; rejected, skipped,
     // and tombstoned events must not (see applyCatalogFromEvents).
-    const acceptedEvents: PiSessionEvent[] = [];
+    let acceptedEvents: PiSessionEvent[] = [];
     const surfaceDismissals: ExtensionSurfaceDismissal[] = [];
     const deletedIds = new Map<PiSessionId, string>();
     const deletedInBatchByEpoch = new Map<string | undefined, Set<PiSessionId>>();
     for (const event of events) {
       if (event.name !== 'session.deleted') continue;
-      const epoch = typeof event.streamEpoch === 'string' && event.streamEpoch.length > 0
-        ? event.streamEpoch
-        : undefined;
+      const epoch = stampedEpochOf(event);
       const ids = deletedInBatchByEpoch.get(epoch) ?? new Set<PiSessionId>();
       ids.add(event.sessionId);
       deletedInBatchByEpoch.set(epoch, ids);
     }
-    let epochChangedResidents: Set<PiSessionId> | null = null;
+    let epochChangedResidents: PiSessionId[] | null = null;
     // Drop sessions whose owning daemon changed, from both the committed
     // state and this batch's work.
     const resetInBatch = (ids: readonly PiSessionId[]) => {
-      if (ids.length === 0) return;
-      const idSet = new Set(ids);
       moves.push(this.resetMovedSessionState(ids));
       for (const id of ids) {
         working = withoutReducerSession(working, id);
         restoreIds.delete(id);
-        touchedSessionIds.delete(id);
       }
-      for (let i = acceptedEvents.length - 1; i >= 0; i -= 1) {
-        if (idSet.has(acceptedEvents[i].sessionId)) acceptedEvents.splice(i, 1);
-      }
+      acceptedEvents = acceptedEvents.filter((event) => !ids.includes(event.sessionId));
     };
     for (const event of events) {
       const eventStream = projectStreamOf(event);
@@ -4519,13 +3479,10 @@ export class PiSessionStore {
         // A server notice that the session changed daemons: its live state
         // is numbered by the old owner, so drop it and re-fetch.
         resetInBatch([event.sessionId]);
-        this.projectStreamBySession.delete(event.sessionId);
-        this.noteSessionOwnerChange(event.sessionId, true);
+        this.setSessionStream(event.sessionId, undefined, true);
         continue;
       }
-      const eventEpoch = typeof event.streamEpoch === 'string' && event.streamEpoch.length > 0
-        ? event.streamEpoch
-        : undefined;
+      const eventEpoch = stampedEpochOf(event);
       if (eventStream !== undefined) {
         // A project daemon's frame: checked against that stream's epoch,
         // never the main one. Its restart resets only its own sessions.
@@ -4533,8 +3490,7 @@ export class PiSessionStore {
         if (!this.acceptProjectStreamEpoch(eventStream, eventEpoch, event.name === 'session.snapshot' ? resetInBatch : undefined)) continue;
         if (this.projectStreamBySession.get(event.sessionId) !== eventStream) {
           if (this.hasSessionLiveState(event.sessionId, working)) resetInBatch([event.sessionId]);
-          this.projectStreamBySession.set(event.sessionId, eventStream);
-          this.noteSessionOwnerChange(event.sessionId);
+          this.setSessionStream(event.sessionId, eventStream);
         }
       } else {
         // Verified stream-epoch handling. Events stamped with a retired epoch
@@ -4551,32 +3507,23 @@ export class PiSessionStore {
         if (eventEpoch && this.streamEpoch !== null && eventEpoch !== this.streamEpoch) {
           if (event.name !== 'session.snapshot') continue;
           this.adoptStreamEpoch(eventEpoch);
-          const previousResidents = this.resetForEpochChange();
+          epochChangedResidents = [...(epochChangedResidents ?? []), ...this.resetForEpochChange()];
           // The reset discards the batch's old-epoch work: cursors and rows
           // from the previous lifetime are incompatible with the new one.
           working = createReducerState();
           restoreIds.clear();
-          if (epochChangedResidents) {
-            for (const resident of previousResidents) epochChangedResidents.add(resident);
-          } else {
-            epochChangedResidents = previousResidents;
-          }
-          touchedSessionIds.clear();
           extensionCatalogChanges.clear();
           // Deletions accepted from the displaced epoch must not commit after
           // the reducer baseline resets to the new daemon lifetime.
           deletedIds.clear();
-          acceptedEvents.length = 0;
-          applied = false;
-          touched = false;
+          acceptedEvents = [];
         }
         if (eventEpoch) this.adoptStreamEpoch(eventEpoch);
         // A main frame for a session last numbered by a project daemon: the
         // session came back to the main daemon without a notice.
         if (this.projectStreamBySession.has(event.sessionId)) {
           resetInBatch([event.sessionId]);
-          this.projectStreamBySession.delete(event.sessionId);
-          this.noteSessionOwnerChange(event.sessionId);
+          this.setSessionStream(event.sessionId, undefined);
         }
       }
       // Tombstone filter. Once a deletion is committed — by the local
@@ -4591,10 +3538,7 @@ export class PiSessionStore {
         const result = applyPiEvent(working, event);
         working = result.state;
         if (!result.didApply) continue;
-        applied = true;
-        touchedSessionIds.add(event.sessionId);
         acceptedEvents.push(event);
-        // Track directory for scoped persisted cleanup; do not restore or promote.
         deletedIds.set(event.sessionId, event.directory);
         // Drop any pending restore for this session; a hydrate started before the deletion
         // must not repopulate the transcript after the tombstone lands.
@@ -4621,21 +3565,14 @@ export class PiSessionStore {
       }
       if (missingBefore && hadCursor) restoreIds.add(event.sessionId);
       if (event.name === 'session.snapshot') restoreIds.add(event.sessionId);
-      applied = true;
-      touchedSessionIds.add(event.sessionId);
       if (event.name === 'extension.catalog') {
-        const previous = extensionCatalogChanges.get(event.directory) ?? {
-          providers: false,
-          resources: false,
-          commands: false,
-        };
+        const previous = extensionCatalogChanges.get(event.directory);
         extensionCatalogChanges.set(event.directory, {
-          providers: previous.providers || event.payload.providers === true,
-          resources: previous.resources || event.payload.resources === true,
-          commands: previous.commands || event.payload.commands === true,
+          providers: previous?.providers || event.payload.providers === true,
+          resources: previous?.resources || event.payload.resources === true,
+          commands: previous?.commands || event.payload.commands === true,
         });
       }
-      this.notePromptProgress(event);
       // A terminal prompt event abandons the pre-echo window: the busy state
       // no longer belongs to an unborn turn. Lifecycle busy and an assistant
       // `assistant.message.start` must not clear (they can arrive before the
@@ -4644,18 +3581,17 @@ export class PiSessionStore {
       // it does not cost a transcript scan on every streamed token.
       const terminalPromptEvent = event.name === 'session.error'
         || event.name === 'session.interrupted'
-        || (event.name === 'session.lifecycle' && event.payload.state !== 'busy' && event.payload.state !== 'retry');
+        || (event.name === 'session.lifecycle' && !isRunning(event.payload.state));
+      // The daemon reports the run itself from here on.
+      if (terminalPromptEvent || event.name === 'assistant.message.start' || event.name === 'session.lifecycle') {
+        this.pendingPromptById.delete(event.sessionId);
+      }
       const mayCarryEcho = (event.name === 'assistant.message.start' && event.payload.role === 'user')
         || event.name === 'session.snapshot';
       if (terminalPromptEvent || mayCarryEcho) {
-        const settledSession = working.bySession.get(event.sessionId);
-        if (
-          settledSession?.awaitingPromptEcho !== undefined
-          && (terminalPromptEvent || !selectAwaitingPromptEcho(settledSession))
-        ) {
-          const bySession = new Map(working.bySession);
-          bySession.set(event.sessionId, { ...settledSession, awaitingPromptEcho: undefined });
-          working = { ...working, bySession };
+        const session = working.bySession.get(event.sessionId);
+        if (session?.awaitingPromptEcho !== undefined && (terminalPromptEvent || !selectAwaitingPromptEcho(session))) {
+          working = withReducerSession(working, { ...session, awaitingPromptEcho: undefined });
         }
       }
       if (
@@ -4663,34 +3599,20 @@ export class PiSessionStore {
         && event.name === 'session.snapshot'
         && !event.payload.snapshot.isStreaming
       ) {
-        working = this.retainPendingPrompt(working, event.sessionId);
+        // A snapshot taken before the send reached Pi must not settle the row.
+        const session = working.bySession.get(event.sessionId);
+        if (session && !isRunning(session.lifecycle)) working = withReducerSession(working, { ...session, lifecycle: 'busy' });
         this.promoteSession(event.sessionId, 'active');
         continue;
       }
       this.observeActivity(event);
-      // Touch last-access for every accepted event so the LRU clock
-      // reflects a busy session even when the user is not looking at
-      // it. Promotions and live-tail events make the session "recent"
-      // enough to survive eviction until it goes idle again.
-      this.lastAccessClock += 1;
-      this.lastAccessById.set(event.sessionId, this.lastAccessClock);
-      touched = true;
+      // Live events keep a session recent, so it survives eviction even
+      // when the user is not looking at it.
+      this.touchLastAccess(event.sessionId);
     }
-    if (!applied) {
-      if (epochChangedResidents) {
-        // The epoch transition itself is authoritative even when the
-        // establishing snapshot is a reducer no-op. Publish the reset and
-        // queue recovery rather than leaving stale hydration claims behind.
-        this.state = {
-          ...this.state,
-          reducer: working,
-          hydratedSessionIds: new Set(this.hydratedSessionIds),
-        };
-        this.emit([TOPIC_CHROME, TOPIC_CATALOG, ...[...epochChangedResidents].map((id) => `session:${id}`)]);
-        this.queueSyncRecovery({ directories: 'all-known', residents: epochChangedResidents });
-      }
-      return;
-    }
+    // An epoch change is authoritative even when the snapshot that
+    // established it changed nothing: publish the reset all the same.
+    if (acceptedEvents.length === 0 && !epochChangedResidents) return moves;
     this.state = {
       ...this.state,
       reducer: working,
@@ -4709,9 +3631,7 @@ export class PiSessionStore {
     // reject a still-accurate busy observation of a streaming session.
     for (const event of acceptedEvents) {
       if (!affectsCatalogLifecycle(event)) continue;
-      if (Number.isSafeInteger(event.sequence) && (this.lifecycleSequenceById.get(event.sessionId) ?? -1) < event.sequence) {
-        this.lifecycleSequenceById.set(event.sessionId, event.sequence);
-      }
+      if (Number.isSafeInteger(event.sequence)) raiseSequence(this.lifecycleSequenceById, event.sessionId, event.sequence);
     }
     // Mirror accepted events into the catalog. Lifecycle transitions flip
     // a row's `lifecycle`; `session.updated` and the first remote user
@@ -4720,7 +3640,6 @@ export class PiSessionStore {
     // this batch mirror — a tombstoned or same-batch-deleted session, or a
     // stale-epoch event, must not resurrect a catalog row here.
     const nextCatalog = this.applyCatalogFromEvents(acceptedEvents, working);
-    const catalogChanged = nextCatalog !== this.state.catalog;
     for (const event of acceptedEvents) {
       if (event.name === 'session.archive') {
         // The server's archive store decides; re-list only when this
@@ -4734,148 +3653,28 @@ export class PiSessionStore {
       const row = nextCatalog.byId.get(event.sessionId);
       if (row?.archived) this.scheduleRemoteSendRefresh(row.directory || event.directory);
     }
-    // Live-only pending-input transitions: walk the accepted `session.input`
-    // events per session in order, starting from the pre-batch catalog value
-    // and normalizing each payload the same way the catalog does (malformed
-    // summaries are unknown and change nothing). `opened` fires on
-    // null/unknown -> non-null, `cleared` on non-null -> null; staying
-    // non-null (count/`since` changes, duplicate opens) emits nothing. When
-    // the walk's final state disagrees with the committed row (gating
-    // rejected some events), fall back to the endpoint comparison for that
-    // session so no spurious transitions emit. Snapshots, list rows, and
-    // details take no part — only the live event path emits here (row
-    // deletion emits `cleared` through `commitDeletion`; a verified epoch
-    // change emits `cleared` through `resetForEpochChange`).
-    const pendingInputTransitions: PendingInputTransition[] = [];
-    if (catalogChanged) {
-      const prevCatalog = this.state.catalog;
-      const inputEventsBySession = new Map<PiSessionId, PiSessionEvent[]>();
-      for (const event of acceptedEvents) {
-        if (event.name !== 'session.input') continue;
-        const list = inputEventsBySession.get(event.sessionId);
-        if (list) list.push(event);
-        else inputEventsBySession.set(event.sessionId, [event]);
-      }
-      for (const [sessionId, sessionEvents] of inputEventsBySession) {
-        const committed = nextCatalog.byId.get(sessionId);
-        // A removed row is owned by the deletion path (`commitDeletion`
-        // already emitted `cleared` when it was pending).
-        if (!committed) continue;
-        const prev = prevCatalog.byId.get(sessionId)?.pendingInput;
-        const next = committed.pendingInput;
-        let current = prev;
-        const walked: PendingInputTransition[] = [];
-        for (const event of sessionEvents) {
-          if (event.name !== 'session.input') continue;
-          const raw = (event.payload as { pending?: unknown }).pending;
-          const normalized = raw === null
-            ? null
-            : isValidPendingInputSummary(raw)
-              ? (raw as PiPendingInputSummary)
-              : undefined;
-          if (normalized === undefined) continue;
-          const rawServerNow = (event.payload as { serverNow?: unknown }).serverNow;
-          const eventServerNow = typeof rawServerNow === 'number'
-            && Number.isFinite(rawServerNow)
-            && rawServerNow > 0
-            ? rawServerNow
-            : undefined;
-          const wasOpen = current != null;
-          const isOpen = normalized != null;
-          if (!wasOpen && isOpen && normalized) {
-            walked.push({
-              type: 'opened',
-              sessionId,
-              directory: committed.directory ?? event.directory,
-              pending: normalized,
-              ...(eventServerNow !== undefined ? { serverNow: eventServerNow } : {}),
-            });
-          } else if (wasOpen && !isOpen) {
-            walked.push({
-              type: 'cleared',
-              sessionId,
-              directory: committed.directory ?? event.directory,
-              pending: null,
-            });
-          }
-          current = normalized;
-        }
-        if (!pendingInputEqual(current, next)) {
-          // Gating dropped an event (or the catalog normalized
-          // differently): fall back to the endpoint comparison.
-          const wasOpen = prev != null;
-          const isOpen = next != null;
-          if (!wasOpen && isOpen && next) {
-            pendingInputTransitions.push({
-              type: 'opened',
-              sessionId,
-              directory: committed.directory,
-              pending: next,
-            });
-          } else if (wasOpen && !isOpen) {
-            pendingInputTransitions.push({
-              type: 'cleared',
-              sessionId,
-              directory: committed.directory,
-              pending: null,
-            });
-          }
-        } else {
-          for (const transition of walked) pendingInputTransitions.push(transition);
-        }
-      }
-      this.state = { ...this.state, catalog: nextCatalog };
-    }
-    // A live `null` for a session this store reported `opened`, whose row
-    // has since dropped out of the catalog (a listing no longer includes
-    // it), changes no row, so the walk above never sees it. Still emit
-    // `cleared` so its alert surfaces close. Only the newest accepted
-    // `session.input` per session counts.
-    const lastInputBySession = new Map<PiSessionId, PiSessionEvent>();
-    for (const event of acceptedEvents) {
-      if (event.name === 'session.input') lastInputBySession.set(event.sessionId, event);
-    }
-    for (const [sessionId, event] of lastInputBySession) {
-      if ((event.payload as { pending?: unknown }).pending !== null) continue;
-      if (nextCatalog.byId.has(sessionId)) continue;
-      if (this.pendingInputSequenceById.get(sessionId) !== event.sequence) continue;
-      const directory = this.openedPendingInputById.get(sessionId);
-      if (directory === undefined) continue;
-      pendingInputTransitions.push({ type: 'cleared', sessionId, directory, pending: null });
-    }
-    const topics: string[] = [];
-    // An epoch reset may already have settled carried-over catalog rows.
-    if (catalogChanged || epochChangedResidents) topics.push(TOPIC_CATALOG);
+    const inputEvents = acceptedEvents.filter((event) => event.name === 'session.input');
+    const pendingInputTransitions = this.pendingInputTransitionsOf(inputEvents, nextCatalog);
+    const topics = [...new Set(acceptedEvents.map((event) => `session:${event.sessionId}`))];
     if (acceptedEvents.some((event) => event.name === 'extension.dialog' || event.name === 'extension.dialog.dismiss' || event.name === 'session.snapshot')) {
       topics.push(TOPIC_DIALOGS);
     }
-    for (const id of touchedSessionIds) topics.push(`session:${id}`);
-    if (topics.length > 0) this.emit(topics);
+    if (epochChangedResidents) {
+      // The reset may already have settled carried-over catalog rows.
+      topics.push(TOPIC_CHROME, TOPIC_CATALOG, ...epochChangedResidents.map((id) => `session:${id}`));
+    }
+    this.commit({ catalog: nextCatalog }, topics);
     this.emitPendingInputTransitions(pendingInputTransitions);
-    for (const dismissal of surfaceDismissals) {
-      for (const listener of [...this.extensionSurfaceDismissListeners]) {
-        try {
-          listener(dismissal);
-        } catch (error) {
-          console.error('[pi-session-store] surface dismiss listener failed', error);
-        }
-      }
-    }
-    if (acceptedEvents.some((event) => event.name === 'session.input')) {
-      this.requestNeedingSessionMetadataBackfill(
-        acceptedEvents
-          .filter((event) => event.name === 'session.input')
-          .map((event) => event.sessionId),
-      );
-    }
-    if (touched) this.scheduleIdleEviction();
+    for (const dismissal of surfaceDismissals) this.extensionSurfaceDismissals.notify(dismissal);
+    this.requestNeedingSessionMetadataBackfill(inputEvents.map((event) => event.sessionId));
+    this.scheduleIdleEviction();
     for (const sessionId of restoreIds) this.restoreTranscript(sessionId);
     if (epochChangedResidents) {
       // Verified epoch change: reconcile every known directory catalog and
       // re-fetch the residents that were hydrated before the reset. Selected
       // session first, bounded concurrency; failed scopes keep a retry
       // obligation.
-      this.queueSyncRecovery({ directories: 'all-known', residents: epochChangedResidents });
+      this.queueSyncRecovery({ directories: this.knownDirectories(), residents: epochChangedResidents });
     }
     for (const [directory, change] of extensionCatalogChanges) {
       if (change.providers) this.requestProviderCatalogRefresh(directory);
@@ -4887,28 +3686,74 @@ export class PiSessionStore {
         }
       }
     }
+    return moves;
   }
 
   /**
-   * Apply accepted events to the catalog row mirror. Lifecycle / snapshot
-   * events flip the catalog row's `lifecycle` field; `session.updated` writes
-   * title; a remote user-message start stamps last-prompt recency and fills
-   * an empty title. Helpers short-circuit on unchanged values. Walks the
-   * events in order and chains helpers so a single batch of N events
-   * produces at most N narrow row updates.
+   * The pending-input transitions a batch's accepted `session.input` events
+   * caused: walk each session's events in order from its catalog value before
+   * the batch. `opened` fires on null/unknown -> summary, `cleared` on
+   * summary -> null; a changed count or `since` fires nothing. When the walk
+   * ends somewhere else than the row that will be committed (gating rejected
+   * an event), only the two ends are compared, so nothing spurious fires.
+   */
+  private pendingInputTransitionsOf(
+    events: readonly Extract<PiSessionEvent, { name: 'session.input' }>[],
+    nextCatalog: PiSessionCatalogState,
+  ): PendingInputTransition[] {
+    const transitions: PendingInputTransition[] = [];
+    for (const sessionId of new Set(events.map((event) => event.sessionId))) {
+      const sessionEvents = events.filter((event) => event.sessionId === sessionId);
+      const committed = nextCatalog.byId.get(sessionId);
+      if (!committed) {
+        // A listing dropped the row of a session this store reported
+        // `opened`: a live `null` changes no row, but its alert must close.
+        // (A deleted row already emitted `cleared` in `commitDeletion`.)
+        const last = sessionEvents[sessionEvents.length - 1];
+        const directory = this.openedPendingInputById.get(sessionId);
+        if (
+          directory !== undefined
+          && last.payload.pending === null
+          && this.pendingInputSequenceById.get(sessionId) === last.sequence
+        ) transitions.push({ type: 'cleared', sessionId, directory, pending: null });
+        continue;
+      }
+      if (nextCatalog === this.state.catalog) continue;
+      const { directory } = committed;
+      const transitionOf = (
+        before: PiPendingInputSummary | null | undefined,
+        after: PiPendingInputSummary | null | undefined,
+        serverNow?: number,
+      ): PendingInputTransition[] => {
+        if (before == null && after != null) {
+          return [{ type: 'opened', sessionId, directory, pending: after, ...(serverNow !== undefined ? { serverNow } : {}) }];
+        }
+        return before != null && after == null ? [{ type: 'cleared', sessionId, directory, pending: null }] : [];
+      };
+      const before = this.state.catalog.byId.get(sessionId)?.pendingInput;
+      let current = before;
+      const walked: PendingInputTransition[] = [];
+      for (const { payload } of sessionEvents) {
+        // A malformed summary is unknown and changes nothing.
+        if (payload.pending !== null && !isValidPendingInputSummary(payload.pending)) continue;
+        const { serverNow } = payload;
+        const hasServerNow = typeof serverNow === 'number' && Number.isFinite(serverNow) && serverNow > 0;
+        walked.push(...transitionOf(current, payload.pending, hasServerNow ? serverNow : undefined));
+        current = payload.pending;
+      }
+      transitions.push(...(pendingInputEqual(current, committed.pendingInput) ? walked : transitionOf(before, committed.pendingInput)));
+    }
+    return transitions;
+  }
+
+  /**
+   * Mirror accepted events into the catalog: lifecycle, title, title
+   * generation, pending input, and the recency of a user message.
    *
-   * When an event arrives for a session that has not yet been listed by
-   * any directory's RPC, `upsertStubRecord` inserts a minimal catalog row
-   * (no title, no preview) so the sidebar can render the session as busy
-   * instead of painting it idle. The stub is replaced wholesale when the
-   * directory's listing finally lands — `applyDirectoryListToCatalog`
-   * preserves a non-idle lifecycle on that path so a stub never gets
-   * downgraded to idle by a slow list.
-   *
-   * `session.updated` writes the title without changing last-prompt recency
-   * (rename / explicit create). A user-message start from another device
-   * both stamps recency and fills an empty stub title from the prompt text
-   * so the sidebar does not stay on "Untitled session" until a later list.
+   * A running session whose folder has not been listed yet gets a stub row,
+   * so the sidebar shows it busy rather than not at all; the folder's listing
+   * replaces the stub and keeps a non-idle lifecycle. Title changes leave
+   * the last-prompt recency alone.
    */
   private applyCatalogFromEvents(
     events: readonly PiSessionEvent[],
@@ -4916,15 +3761,13 @@ export class PiSessionStore {
   ): PiSessionCatalogState {
     let catalog = this.state.catalog;
     for (const event of events) {
-      // Defensive tombstone filter (commitEvents already filters accepted
-      // events): a committed deletion owns the catalog row, so no buffered
-      // or late event may stub or touch it again.
-      if (this.deletedSessionIds.has(event.sessionId)) continue;
-      const reducerSession = working.bySession.get(event.sessionId);
-      const reducerLifecycle = reducerSession?.lifecycle;
+      const { sessionId, directory } = event;
+      // A deletion in this batch owns the row; nothing may bring it back.
+      if (this.deletedSessionIds.has(sessionId)) continue;
+      const session = working.bySession.get(sessionId);
       const stubLifecycle = lifecycleFromEvent(event);
-      if (stubLifecycle !== undefined && !catalog.byId.has(event.sessionId)) {
-        catalog = upsertStubRecord(catalog, event.sessionId, event.directory, stubLifecycle);
+      if (stubLifecycle !== undefined && !catalog.byId.has(sessionId)) {
+        catalog = upsertStubRecord(catalog, sessionId, directory, stubLifecycle);
       }
       // A hydrated session's reducer lifecycle is live state (content events
       // can move it, e.g. retry clearing on first output). A cold session's
@@ -4933,93 +3776,41 @@ export class PiSessionStore {
       // row, so an accurate busy row is not overwritten mid-stream. A retry
       // ends with the first output, which is not such an event: the reducer
       // then turns busy, and the row follows.
-      const retryEnded = reducerLifecycle === 'busy' && catalog.byId.get(event.sessionId)?.lifecycle === 'retry';
-      if (
-        reducerLifecycle !== undefined
-        && (this.hydratedSessionIds.has(event.sessionId) || affectsCatalogLifecycle(event) || retryEnded)
-      ) {
-        catalog = applyLifecycleChange(
-          catalog,
-          event.sessionId,
-          catalogLifecycleFromReducer(reducerLifecycle),
-          reducerSession?.retry,
-        );
+      const retryEnded = session?.lifecycle === 'busy' && catalog.byId.get(sessionId)?.lifecycle === 'retry';
+      if (session && (this.hydratedSessionIds.has(sessionId) || affectsCatalogLifecycle(event) || retryEnded)) {
+        catalog = applyLifecycleChange(catalog, sessionId, catalogLifecycleFromReducer(session.lifecycle), session.retry);
       }
-      if (event.name === 'session.input') {
-        // Pending-input changes carry no transcript state; the catalog row
-        // is their only home. Unknown ids gain a stub row (idle lifecycle)
-        // so the session shows up before its directory is listed.
-        if (this.acceptPendingInputSequence(event.sessionId, event.sequence)) {
-          catalog = applyPendingInputObservation(
-            catalog,
-            event.sessionId,
-            event.directory,
-            event.payload.pending,
-            event.sequence,
-          );
-        }
+      // The row is pending input's only home: an unknown id gains a stub, so
+      // the session shows up before its folder is listed. A snapshot without
+      // `inputState` (older daemon) means unknown and keeps the value.
+      const inputState = event.name === 'session.input'
+        ? event.payload
+        : event.name === 'session.snapshot' ? event.payload.snapshot.inputState : undefined;
+      if (inputState && this.acceptPendingInputSequence(sessionId, event.sequence)) {
+        catalog = applyPendingInputObservation(catalog, sessionId, directory, inputState.pending, event.sequence);
       }
+      const existing = catalog.byId.get(sessionId);
       if (event.name === 'session.snapshot') {
-        // A snapshot is the reconnect baseline. Title generation is reported
-        // only as events, so a client that missed the end while detached
-        // clears the flag here rather than spinning on a stale true; the
-        // generated title still arrives on its own `session.updated`.
-        catalog = applyTitleGenerating(catalog, event.sessionId, false);
-        // Snapshots carry the session's current `inputState`, ordered by the
-        // snapshot frame's sequence like every other event observation.
-        // Absent means unknown (older daemon) and keeps the current value.
-        const snapshotInput = event.payload.snapshot.inputState;
-        if (snapshotInput && this.acceptPendingInputSequence(event.sessionId, event.sequence)) {
-          catalog = applyPendingInputObservation(
-            catalog,
-            event.sessionId,
-            event.directory,
-            snapshotInput.pending,
-            event.sequence,
-          );
-        }
-      }
-      if (event.name === 'session.updated') {
-        const title = typeof event.payload.title === 'string' ? event.payload.title.trim() : '';
+        // Title generation is reported only as events, so a client that
+        // missed its end while detached clears the flag at this baseline.
+        catalog = applyTitleGenerating(catalog, sessionId, false);
+      } else if (event.name === 'session.title') {
+        catalog = applyTitleGenerating(catalog, sessionId, event.payload.generating === true);
+      } else if (event.name === 'session.updated') {
+        const title = event.payload.title?.trim();
         if (title) {
-          if (!catalog.byId.has(event.sessionId)) {
-            catalog = upsertStubRecord(catalog, event.sessionId, event.directory, stubLifecycle ?? 'idle');
-          }
-          const existing = catalog.byId.get(event.sessionId);
-          catalog = applyTitleChange(
-            catalog,
-            event.sessionId,
-            title,
-            existing?.updatedAt ?? Date.now(),
-          );
-        } else {
-          // Empty title: Pi cleared the name. Fall back to the title the
-          // list derives from the first user prompt.
-          const existing = catalog.byId.get(event.sessionId);
-          if (existing) {
-            const derived = deriveSessionTitle(existing.preview ?? '');
-            catalog = applyTitleChange(catalog, event.sessionId, derived, existing.updatedAt);
-          }
+          if (!existing) catalog = upsertStubRecord(catalog, sessionId, directory, 'idle');
+          catalog = applyTitleChange(catalog, sessionId, title, existing?.updatedAt ?? Date.now());
+        } else if (existing) {
+          // Pi cleared the name: back to the title from the first prompt.
+          catalog = applyTitleChange(catalog, sessionId, deriveSessionTitle(existing.preview ?? ''), existing.updatedAt);
         }
-      }
-      if (event.name === 'session.title') {
-        // The daemon is writing this session's title right now, or it has
-        // finished. A client that missed the end (its replay window expired
-        // mid-generation) is cleared by the next snapshot baseline instead of
-        // spinning forever.
-        if (event.payload.generating === true || event.payload.generating === false) {
-          catalog = applyTitleGenerating(catalog, event.sessionId, event.payload.generating);
-        }
-      }
-      if (event.name === 'assistant.message.start' && event.payload.role === 'user') {
-        catalog = touchRecordUpdatedAt(catalog, event.sessionId, Date.now(), {
-          directory: event.directory,
-          lifecycle: 'busy',
-        });
-        const existing = catalog.byId.get(event.sessionId);
+      } else if (event.name === 'assistant.message.start' && event.payload.role === 'user') {
+        catalog = touchRecordUpdatedAt(catalog, sessionId, Date.now(), { directory, lifecycle: 'busy' });
+        const touched = catalog.byId.get(sessionId);
         const derived = deriveSessionTitle(event.payload.text ?? '');
-        if (derived && existing && existing.title.trim().length === 0) {
-          catalog = applyTitleChange(catalog, event.sessionId, derived, existing.updatedAt);
+        if (derived && touched && !touched.title.trim()) {
+          catalog = applyTitleChange(catalog, sessionId, derived, touched.updatedAt);
         }
       }
     }
@@ -5041,95 +3832,42 @@ export class PiSessionStore {
     });
   }
 
+  /** Drop the longest-idle transcripts above the cap. Their catalog rows stay. */
   private evictIdleTranscripts(): void {
-    const bySession = this.state.reducer.bySession;
-    if (bySession.size <= PI_TRANSCRIPT_EVICTION_SOFT_CAP) return;
-    const protectedIds = new Set<PiSessionId>();
-    if (this.state.selectedSessionId) protectedIds.add(this.state.selectedSessionId);
-    for (const [sessionId, session] of bySession) {
-      if (session.lifecycle === 'busy' || session.lifecycle === 'retry') protectedIds.add(sessionId);
-      // A session with an open blocking dialog keeps its transcript so the
-      // dialog the badge points at is not dropped; the same holds for a
-      // catalog row the daemon reports as needing input (`null` is
-      // authoritatively empty and unknown needs nothing — only non-null
-      // protects).
-      if (session.extensionDialogs.length > 0) protectedIds.add(sessionId);
-      // An open custom() surface is live keyboard state the daemon keeps
-      // until it closes; dropping it would hide a surface that still waits.
-      if (session.extensionSurfaces && session.extensionSurfaces.size > 0) protectedIds.add(sessionId);
-      if (this.state.catalog.byId.get(sessionId)?.pendingInput != null) protectedIds.add(sessionId);
-    }
-    for (const sessionId of this.pendingPromptById) protectedIds.add(sessionId);
-
-    // LRU eviction: drop the longest-idle transcript first, but never
-    // evict a protected session. Survivors keep their previous access
-    // clock so the next eviction still finds them in the right order.
-    const candidates: Array<[PiSessionId, number]> = [];
-    for (const sessionId of bySession.keys()) {
-      if (protectedIds.has(sessionId)) continue;
-      const lastAccess = this.lastAccessById.get(sessionId) ?? 0;
-      candidates.push([sessionId, lastAccess]);
-    }
-    candidates.sort((a, b) => a[1] - b[1]);
-
-    let nextBySession: Map<PiSessionId, PiReducerSessionState> | null = null;
-    let nextHydratedIds: Set<PiSessionId> | null = null;
-    let nextLastAccess: Map<PiSessionId, number> | null = null;
-    let nextCatalog: PiSessionCatalogState | null = null;
-    const evictedIds: PiSessionId[] = [];
-    let evicted = 0;
-    for (const [sessionId] of candidates) {
-      if (bySession.size - evicted <= PI_TRANSCRIPT_EVICTION_SOFT_CAP) break;
-      if (!nextBySession) nextBySession = new Map(bySession);
-      if (!nextHydratedIds) nextHydratedIds = new Set(this.hydratedSessionIds);
-      if (!nextLastAccess) nextLastAccess = new Map(this.lastAccessById);
-      nextBySession.delete(sessionId);
-      nextHydratedIds.delete(sessionId);
-      nextLastAccess.delete(sessionId);
+    const { bySession, lastSequence } = this.state.reducer;
+    const excess = bySession.size - PI_TRANSCRIPT_EVICTION_SOFT_CAP;
+    if (excess <= 0) return;
+    // Running sessions, and those with a question or an extension surface
+    // that still waits for the user, must keep what they show.
+    const isProtected = (session: PiReducerSessionState) => session.sessionId === this.state.selectedSessionId
+      || isRunning(session.lifecycle)
+      || session.extensionDialogs.length > 0
+      || (session.extensionSurfaces?.size ?? 0) > 0
+      || this.state.catalog.byId.get(session.sessionId)?.pendingInput != null
+      || this.pendingPromptById.has(session.sessionId);
+    const lastAccess = (sessionId: PiSessionId) => this.lastAccessById.get(sessionId) ?? 0;
+    const evictedIds = [...bySession.entries()]
+      .filter(([, session]) => !isProtected(session))
+      .map(([sessionId]) => sessionId)
+      .sort((left, right) => lastAccess(left) - lastAccess(right))
+      .slice(0, excess);
+    if (evictedIds.length === 0) return;
+    const kept = new Map(bySession);
+    let { catalog } = this.state;
+    for (const sessionId of evictedIds) {
+      kept.delete(sessionId);
+      this.hydratedSessionIds.delete(sessionId);
+      this.lastAccessById.delete(sessionId);
       this.activityPhaseById.delete(sessionId);
-      // The catalog row stays — only the `hydrated` pointer flips so the
-      // sidebar / header can still render metadata for an evicted session.
-      nextCatalog = nextCatalog ?? this.state.catalog;
-      nextCatalog = applyHydratedChange(nextCatalog, sessionId, false);
-      evicted += 1;
-      evictedIds.push(sessionId);
+      catalog = applyHydratedChange(catalog, sessionId, false);
     }
-    if (!nextBySession || !nextHydratedIds || !nextLastAccess) return;
-    this.lastAccessById = nextLastAccess;
-    // Compare before the assignment so the catalog gate isn't trivially
-    // true after `state.catalog` is rewritten to `nextCatalog`.
-    const catalogChanged = !!nextCatalog && nextCatalog !== this.state.catalog;
-    this.state = {
-      ...this.state,
-      reducer: { bySession: nextBySession, lastSequence: new Map(this.state.reducer.lastSequence) },
-      hydratedSessionIds: nextHydratedIds,
-      ...(nextCatalog ? { catalog: nextCatalog } : {}),
-    };
-    // Each evicted id's reducer row was dropped, so chat selectors
-    // subscribed to that id must re-evaluate (they get `null` now).
-    // Chrome also flips via the new `hydratedSessionIds` Set; the catalog
-    // emit is gated on `applyHydratedChange` actually changing refs.
-    const evictTopics: string[] = [TOPIC_CHROME];
-    for (const id of evictedIds) evictTopics.push(`session:${id}`);
-    if (catalogChanged) evictTopics.push(TOPIC_CATALOG);
-    this.emit(evictTopics);
+    this.commit({
+      reducer: { bySession: kept, lastSequence },
+      hydratedSessionIds: new Set(this.hydratedSessionIds),
+      catalog,
+    }, [TOPIC_CHROME, ...evictedIds.map((id) => `session:${id}`)]);
   }
 
-  private async upsertAndHydrate(detail: Awaited<ReturnType<typeof piClient.getSession>>) {
-    const expected = this.runtimeGeneration;
-    const nextCatalog = upsertRecord(this.state.catalog, this.recordFromPiSession(detail.session));
-    const catalogChanged = nextCatalog !== this.state.catalog;
-    this.state = {
-      ...this.state,
-      sessions: [{ session: detail.session, updatedAt: detail.session.updatedAt }, ...this.state.sessions.filter((item) => item.session.id !== detail.session.id)],
-      selectedSessionId: detail.session.id,
-      catalog: nextCatalog,
-    };
-    const topics: string[] = [TOPIC_CHROME];
-    if (catalogChanged) topics.push(TOPIC_CATALOG);
-    this.emit(topics);
-    await this.hydrate(detail.session.id, expected, detail);
-  }
   private directory() { if (!this.state.directory) throw new PiRequestError('DAEMON_UNAVAILABLE'); return this.state.directory; }
   private streamCursor(): number | undefined {
     // The main daemon's resume position. Sessions on project daemons are
@@ -5144,48 +3882,31 @@ export class PiSessionStore {
   private reconnectAfterTransportSwitch(): void {
     const sessionId = this.state.selectedSessionId;
     if (!this.stream || !sessionId || !this.state.directory) return;
-    void this.reconnect(sessionId, this.runtimeGeneration, getRuntimeKey());
+    void this.reconnect(sessionId);
   }
   private resetForRuntime() {
     this.catalogCache.flush();
     this.emitDraftReset();
     this.resetLiveRuntimeState();
     this.state = initialSessionStoreState(this.readCachedCatalog(getRuntimeKey()));
-    clearAllRevertNavigations();
-    this.navigationGenerationById.clear();
-    this.navigationCounter = 0;
     // Broadcast so every subscriber sees the runtime switch before the
     // cluster rebuilds; listener sets stay intact for the new runtime.
     this.emitBroadcast();
   }
-  /**
-   * Notify listeners registered on any of the supplied topics, plus the
-   * broadcast bucket. Each listener is invoked at most once per call.
-   * The broadcast fallback keeps `subscribe()`-without-topic tests and
-   * legacy callers working without forcing them onto a specific topic.
-   */
+  /** Notify the listeners of these topics, and those of every change, once each. */
   private emit(topics: readonly string[]): void {
     if (topics.length === 0) return;
     if (topics.includes(TOPIC_CATALOG)) {
       this.catalogCache.schedule(getRuntimeKey(), this.state.catalog);
     }
-    const seen = new Set<Listener>();
+    this.notifyTopics([...topics, TOPIC_BROADCAST]);
+  }
+  private notifyTopics(topics: Iterable<string>): void {
+    const listeners = new Set<Listener>();
     for (const topic of topics) {
-      const bucket = this.listenersByTopic.get(topic);
-      if (!bucket) continue;
-      for (const listener of bucket) {
-        if (seen.has(listener)) continue;
-        seen.add(listener);
-        listener();
-      }
+      for (const listener of this.listenersByTopic.get(topic) ?? []) listeners.add(listener);
     }
-    const broadcast = this.listenersByTopic.get(TOPIC_BROADCAST);
-    if (!broadcast) return;
-    for (const listener of broadcast) {
-      if (seen.has(listener)) continue;
-      seen.add(listener);
-      listener();
-    }
+    for (const listener of listeners) listener();
   }
   private readCachedCatalog(runtimeKey: string): PiSessionCatalogState {
     try {
@@ -5196,19 +3917,6 @@ export class PiSessionStore {
   }
   /** Broadcast the current state to every listener regardless of topic. */
   private emitBroadcast(): void {
-    const seen = new Set<Listener>();
-    for (const bucket of this.listenersByTopic.values()) {
-      for (const listener of bucket) {
-        if (seen.has(listener)) continue;
-        seen.add(listener);
-        listener();
-      }
-    }
-  }
-  /** `chrome`-only emit, gated by an `Object.is` field check. */
-  private emitChrome(): void {
-    // chrome topics never reference-equal on a real change; the explicit
-    // call sites guard their own no-ops before invoking this helper.
-    this.emit([TOPIC_CHROME]);
+    this.notifyTopics([...this.listenersByTopic.keys()]);
   }
 }

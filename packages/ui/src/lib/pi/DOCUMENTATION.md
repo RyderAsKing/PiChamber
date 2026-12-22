@@ -46,16 +46,11 @@ must never import the private daemon shapes.
 ## Failure semantics
 
 Every fetch helper that can mutate, replace, or clear state throws on
-failure. The bootstrap and reconnect owners record failures into a list of
-phase-tagged errors rather than swallowing them; the caller decides whether
-to retry or surface a toast.
+failure. The bootstrap and reconnect owners reject with the `PiRequestError`
+and leave no stream behind; the caller decides whether to retry or show it.
 
-A failed runtime probe is `unavailable`, not an empty session list. The
-sidebar must show the unavailable banner until the daemon reports `ready`
-again; the bootstrap owner returns `phase: 'failed'` only when the probe
-fails, and `phase: 'unavailable'` would have been a misnomer — the probe
-path returns `phase: 'failed'` with an explicit `errors[]` entry so the
-caller can render the correct message.
+A failed runtime probe is not an empty session list: the sidebar must show
+the unavailable banner until the daemon reports `ready` again.
 
 A sandboxed project whose sandbox cannot start fails its Pi requests with
 HTTP 503 `SANDBOX_UNAVAILABLE`. `PiRequestError.reason` carries the server's
@@ -68,8 +63,7 @@ project's `stream`, no `streamEpoch`, `lastSequence: -1`, an idle lifecycle,
 and no live or input state. Sending to that session still fails with
 `SANDBOX_UNAVAILABLE`, which is a definite rejection (the send never ran):
 it stays a `PiRequestError` and is not turned into `PiSendUnconfirmedError`.
-On reconnect the open session's read-only answer is accepted as
-`readOnlyDetail`: the transcript is committed without moving the main cursor,
+On reconnect the open session's read-only answer is accepted: the transcript is committed without moving the main cursor,
 and only when no project stream owns the session. `PiSendUnconfirmedError.reason`
 carries the server's reason code when the original failure had one.
 
@@ -184,9 +178,8 @@ in-flight turn into
 `getSession` while `isStreaming` is true (live `session.messages` plus running
 tools, plus `lifecycle: 'busy'`). Running tool parts carry their server start
 stamp through the same detail, and tool events include a `serverNow` sample so
-clients normalize elapsed time before rendering it. First-attach bootstrap keeps the detail's
-`runStartedAt`/`serverNow` beside the reducer result so the store can adopt the
-authoritative turn origin before the working UI mounts. `hydrateSessionFromDetail` restores
+clients normalize elapsed time before rendering it. The store adopts the detail's
+`runStartedAt`/`serverNow` as the authoritative turn origin before the working UI mounts. `hydrateSessionFromDetail` restores
 `streamingMessages` and part streaming flags from that payload so a restarted
 chat shows the working/tooling state immediately. When resumed events use the
 daemon's synthetic live id for an assistant already hydrated under its Pi entry
@@ -398,7 +391,7 @@ auto-open its draft without flashing a failure banner.
 
 ### First-attach race
 
-`hasClusterAttached()` is `stream !== null || connection === 'ready'`. Once
+`isClusterUsable()` is `connection !== 'error' && (stream !== null || connection === 'ready')`. Once
 the cluster enters the `'ready'` window — after the list resolves and
 during the SSE-plug window — a project click routes through `focusProject`,
 not `start` / `open`. Folder changes during that window do not bump
@@ -410,7 +403,7 @@ surfaces use that flag to gate the loader.
 ### LRU eviction
 
 Idle transcripts are evicted by a deferred microtask scan after both
-`commitHydratedSession` and `commitEvents`. The scan walks resident
+`commitSession` and `commitEvents`. The scan walks resident
 sessions by `lastAccessById` (a per-process monotonic clock) in ascending
 order and drops the longest-idle until the cluster is at
 `PI_TRANSCRIPT_EVICTION_SOFT_CAP` (default 16). Selected, busy/retry, and

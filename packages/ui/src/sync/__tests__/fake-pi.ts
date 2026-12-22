@@ -4,7 +4,6 @@ import type { PiSessionEvent, PiSessionListItem } from '@/lib/pi/protocol';
 import { observePiStreamEpoch, resetPiRuntimeHealthCache } from '@/lib/pi/transport';
 import { getRuntimeKey } from '@/lib/runtime-switch';
 import { useNotificationStore } from '@/sync/notification-store';
-import { __resetDirectoryRefreshSchedulerForTests } from '@/sync/pi-session-catalog';
 import { clearAllRevertNavigations } from '@/sync/revert-navigation-store';
 import { resetSessionActivityTiming } from '@/sync/session-activity-timing';
 import { resetSessionOrdering } from '@/sync/session-ordering';
@@ -294,7 +293,6 @@ export class FakePi {
     resetSessionOrdering();
     resetSessionActivityTiming();
     clearAllRevertNavigations();
-    __resetDirectoryRefreshSchedulerForTests();
     useNotificationStore.setState({
       list: [],
       index: {

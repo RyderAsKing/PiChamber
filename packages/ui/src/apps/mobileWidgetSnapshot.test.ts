@@ -3,7 +3,6 @@ import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import { getPiSessionStore } from '@/apps/pi-session-store';
 import { piClient } from '@/lib/pi/client';
 import { getRuntimeKey } from '@/lib/runtime-switch';
-import { __resetDirectoryRefreshSchedulerForTests } from '@/sync/pi-session-catalog';
 import { loadSessionCatalog } from '@/sync/session-catalog-access';
 import { buildMobileWidgetSnapshot } from './mobileWidgetSnapshot';
 import { useNotificationStore } from '@/sync/notification-store';
@@ -26,7 +25,6 @@ const item = (id: string, directory: string, overrides?: { updatedAt?: number; t
 const originalListSessions = piClient.listSessions;
 
 beforeEach(() => {
-  __resetDirectoryRefreshSchedulerForTests();
   getPiSessionStore().clear();
   useProjectsStore.setState({ projects: [], activeProjectId: null, manualProjectOrder: [] });
   useNotificationStore.setState({
@@ -39,7 +37,6 @@ beforeEach(() => {
 
 afterEach(() => {
   piClient.listSessions = originalListSessions;
-  __resetDirectoryRefreshSchedulerForTests();
   getPiSessionStore().clear();
   useProjectsStore.setState({ projects: [], activeProjectId: null, manualProjectOrder: [] });
   useNotificationStore.setState({

@@ -12,7 +12,7 @@ import type {
 import { createReducerPartMap } from './reducerTypes';
 import type { PiSessionId } from '../types';
 
-export const emptySessionParts = (): PiReducerPartMap => createReducerPartMap();
+const emptySessionParts = (): PiReducerPartMap => createReducerPartMap();
 
 /** Upper bound for bounded extension feeds; oldest entries drop first. */
 export const MAX_EXTENSION_FEED_ITEMS = 10;
@@ -43,6 +43,27 @@ export const forkPartsForWrite = (session: PiReducerSessionState): void => {
   session.parts = session.parts.fork();
 };
 
+/** A session nothing is known about yet. */
+export const createReducerSession = (sessionId: PiSessionId, directory: string): PiReducerSessionState => ({
+  sessionId,
+  directory,
+  lastSequence: -1,
+  lifecycle: 'idle',
+  messages: new Map(),
+  partOrder: new Map(),
+  parts: emptySessionParts(),
+  toolsByCallId: new Map(),
+  streamingMessages: new Set(),
+  queue: { steering: 0, followUp: 0 },
+  extensionStatuses: new Map(),
+  extensionControls: new Map(),
+  extensionPanels: new Map(),
+  extensionWidgets: new Map(),
+  extensionDialogs: [],
+  extensionNotices: [],
+  extensionErrors: [],
+});
+
 export const getOrCreateSession = (
   state: PiReducerState,
   sessionId: PiSessionId,
@@ -50,25 +71,7 @@ export const getOrCreateSession = (
 ): PiReducerSessionState => {
   const existing = state.bySession.get(sessionId);
   if (existing) return existing;
-  const fresh: PiReducerSessionState = {
-    sessionId,
-    directory,
-    lastSequence: -1,
-    lifecycle: 'idle',
-    messages: new Map(),
-    partOrder: new Map(),
-    parts: emptySessionParts(),
-    toolsByCallId: new Map(),
-    streamingMessages: new Set(),
-    queue: { steering: 0, followUp: 0 },
-    extensionStatuses: new Map(),
-    extensionControls: new Map(),
-    extensionPanels: new Map(),
-    extensionWidgets: new Map(),
-    extensionDialogs: [],
-    extensionNotices: [],
-    extensionErrors: [],
-  };
+  const fresh = createReducerSession(sessionId, directory);
   state.bySession.set(sessionId, fresh);
   return fresh;
 };
