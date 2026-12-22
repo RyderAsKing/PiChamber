@@ -3,8 +3,9 @@ import path from 'node:path';
 
 const MIN_NODE_VERSION = { major: 22, minor: 19, patch: 0 };
 const MIN_BUN_VERSION = { major: 1, minor: 4, patch: 0 };
-const MIN_NODE_VERSION_STRING = '22.19.0';
-const MIN_BUN_VERSION_STRING = '1.4.0';
+const formatVersion = ({ major, minor, patch }) => `${major}.${minor}.${patch}`;
+export const MIN_NODE_VERSION_STRING = formatVersion(MIN_NODE_VERSION);
+export const MIN_BUN_VERSION_STRING = formatVersion(MIN_BUN_VERSION);
 const RUNTIME_PROBE_TIMEOUT_MS = 5000;
 export const NO_SUPPORTED_RUNTIME_MESSAGE =
   `No supported server runtime found. Install Node.js ${MIN_NODE_VERSION_STRING} or newer, or Bun ${MIN_BUN_VERSION_STRING} or newer.`;

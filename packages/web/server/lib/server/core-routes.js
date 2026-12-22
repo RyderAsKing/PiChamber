@@ -272,6 +272,8 @@ export const registerAuthAndAccessRoutes = (app, dependencies) => {
     // --public-url): the address a reverse proxy publishes this server at.
     // Advertised ahead of every other direct URL. Null when unset.
     getPublicUrl = () => null,
+    // Lazy read-only diagnostics collector for Settings → About.
+    getDiagnostics = null,
   } = dependencies;
   const PAIRING_REDEEM_RATE_LIMIT_WINDOW_MS = 5 * 60 * 1000;
   const PAIRING_REDEEM_RATE_LIMIT_MAX_ATTEMPTS = 10;
@@ -1019,6 +1021,31 @@ export const registerAuthAndAccessRoutes = (app, dependencies) => {
       publicUrl: configuredPublicUrl(),
       requestUrl: normalized ? new URL(normalized).origin : null,
     });
+  });
+
+  // Read-only, redacted runtime/tool/platform diagnostics for Settings → About.
+  // Registered after the /api auth gate and coalesced so overlapping requests
+  // share one bounded batch of host probes.
+  let inflightDiagnostics = null;
+  app.get('/api/system/diagnostics', async (_req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    if (typeof getDiagnostics !== 'function') {
+      res.status(503).json({ error: 'Diagnostics unavailable' });
+      return;
+    }
+    try {
+      if (!inflightDiagnostics) {
+        const pending = Promise.resolve()
+          .then(() => getDiagnostics())
+          .finally(() => {
+            if (inflightDiagnostics === pending) inflightDiagnostics = null;
+          });
+        inflightDiagnostics = pending;
+      }
+      res.json(await inflightDiagnostics);
+    } catch {
+      res.status(500).json({ error: 'Failed to collect diagnostics' });
+    }
   });
 };
 

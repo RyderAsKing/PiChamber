@@ -56,6 +56,7 @@ import {
   registerCommonRequestMiddleware,
   registerServerStatusRoutes,
 } from './lib/server/core-routes.js';
+import { collectServerDiagnostics } from './lib/server/diagnostics.js';
 import { createTunnelAuth } from './lib/server/tunnel-auth.js';
 import { createUiAuth } from './lib/ui-auth/ui-auth.js';
 import { resolveUiAuthStartupCredentials } from './lib/ui-auth/startup-credentials.js';
@@ -71,6 +72,15 @@ const PICHAMBER_VERSION = (() => {
     return JSON.parse(fs.readFileSync(path.resolve(__dirname, '..', 'package.json'), 'utf8')).version || 'unknown';
   } catch {
     return 'unknown';
+  }
+})();
+const PI_SDK_VERSION = (() => {
+  try {
+    const pkg = JSON.parse(fs.readFileSync(path.resolve(__dirname, '..', 'package.json'), 'utf8'));
+    const version = pkg?.dependencies?.['@earendil-works/pi-coding-agent'];
+    return typeof version === 'string' && version.trim() ? version.trim() : null;
+  } catch {
+    return null;
   }
 })();
 
@@ -276,13 +286,20 @@ export async function startWebUiServer(options = {}) {
   app.use(requestSecurity.rejectCrossSiteRequests);
   app.use(compression({ filter: (req, res) => req.path === '/api/pi/events' || req.headers.accept?.includes('text/event-stream') ? false : compression.filter(req, res) }));
 
+  // Declared before `registerAuthAndAccessRoutes` so `/api/system/diagnostics`
+  // can query the live pool and sandbox status lazily without eager probing.
+  let piDaemonPool = null;
+  let piSandboxManager = null;
+  const serverDistribution = detectLinuxDistribution();
+  const deploymentKind = process.env.PICHAMBER_DEPLOYMENT_KIND === 'docker' ? 'docker' : 'host';
+
   registerServerStatusRoutes(app, {
     process,
     pichamberVersion: PICHAMBER_VERSION,
     runtimeName: process.env.PICHAMBER_RUNTIME || 'web',
-    deploymentKind: process.env.PICHAMBER_DEPLOYMENT_KIND === 'docker' ? 'docker' : 'host',
+    deploymentKind,
     serverPlatform: process.platform,
-    serverDistribution: detectLinuxDistribution(),
+    serverDistribution,
     serverStartedAt,
     gracefulShutdown,
     getHealthSnapshot: () => ({ pi: { state: 'ready' }, apiOnly }),
@@ -308,6 +325,29 @@ export async function startWebUiServer(options = {}) {
     getServerId: serverIdResolver.getServerId,
     getServerLabel: () => os.hostname() || 'PiChamber',
     getPublicUrl: () => publicUrl,
+    getDiagnostics: () => collectServerDiagnostics({
+      pichamberVersion: PICHAMBER_VERSION,
+      piVersion: PI_SDK_VERSION,
+      deploymentKind,
+      platform: process.platform,
+      arch: process.arch,
+      distribution: serverDistribution,
+      getLiveDaemonCount: async () => {
+        if (!piDaemonPool) return null;
+        let count = 0;
+        for (const entry of piDaemonPool.live()) {
+          if (typeof entry.runtime?.isRunning === 'function') {
+            if (await entry.runtime.isRunning()) count += 1;
+          } else if (typeof entry.runtime?.isLive === 'function') {
+            if (entry.runtime.isLive() === true) count += 1;
+          } else {
+            return null;
+          }
+        }
+        return count;
+      },
+      getSandboxLaunchers: () => piSandboxManager?.launcherStatus() ?? null,
+    }),
   });
   // Plugins: the server owns manifests and state and pushes the enabled set
   // to every daemon (lib/plugins/DOCUMENTATION.md). A health probe runs the
@@ -328,14 +368,14 @@ export async function startWebUiServer(options = {}) {
     refresh: () => piSessionDaemonRuntime?.health(),
   });
   // The main daemon is today's supervisor; project daemons register here.
-  const piDaemonPool = createPiDaemonPool({ getMainRuntime: () => piSessionDaemonRuntime });
+  piDaemonPool = createPiDaemonPool({ getMainRuntime: () => piSessionDaemonRuntime });
   // Sandboxed projects get their own daemon, started through nono on first
   // use. With no sandboxed project this registers nothing and probes nothing.
   let piRuntimeRoutes = null;
   // Folders whose Pi trust stays "ask" after their sandbox was turned off;
   // the daemons read the same file (sandbox/trust-ask.js).
   const piTrustAsk = createTrustAskStore({ dataDir: PICHAMBER_DATA_DIR });
-  const piSandboxManager = createProjectSandboxManager({
+  piSandboxManager = createProjectSandboxManager({
     daemonPool: piDaemonPool,
     trustAsk: piTrustAsk,
     uiSettingsStore,
