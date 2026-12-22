@@ -52,7 +52,7 @@ function parseStableVersion(value) {
   return { major, minor, patch };
 }
 
-export function isSupportedNodeVersion(value) {
+function isSupportedNodeVersion(value) {
   const parsed = parseStableVersion(value);
   if (!parsed) return false;
   return compareVersion(parsed, MIN_NODE_VERSION) >= 0;

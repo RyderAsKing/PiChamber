@@ -58,7 +58,9 @@ PR checks and release call the reusable `runtime-smoke.yml` workflow on Linux ac
 Run focused CLI tests with:
 
 ```sh
-bun run test -- bin/cli.test.js
+bun run test -- bin
 ```
+
+`bin/cli.test-kit.js` runs the real CLI commands against a made-up server.
 
 Then run affected package type-check and lint commands.

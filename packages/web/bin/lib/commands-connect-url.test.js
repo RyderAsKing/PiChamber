@@ -1,269 +1,103 @@
-import { describe, expect, it } from 'vitest';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
+import { describe, expect, test, vi } from 'vitest';
 
+import { LOCAL, capture, recordRun, startServer, useTempDataDir } from '../cli.test-kit.js';
+import { EXIT_CODE } from './cli-errors.js';
 import { createConnectUrlCommand } from './commands-connect-url.js';
-import { EXIT_CODE, TunnelCliError } from './cli-errors.js';
-import { getInstanceFilePath, readInstanceOptions, writeInstanceOptions } from './cli-process.js';
 
-async function withTempPiChamberDataDir(fn) {
-  const previous = process.env.PICHAMBER_DATA_DIR;
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pichamber-connect-url-test-'));
-  process.env.PICHAMBER_DATA_DIR = dir;
-  try {
-    return await fn(dir);
-  } finally {
-    if (typeof previous === 'string') {
-      process.env.PICHAMBER_DATA_DIR = previous;
-    } else {
-      delete process.env.PICHAMBER_DATA_DIR;
-    }
-    fs.rmSync(dir, { recursive: true, force: true });
-  }
-}
+const PORT = 45671;
+const PUBLIC = 'https://pichamber.example.com';
+const RELAY = 'wss://relay.example.test/ws';
 
-async function captureStdout(fn) {
-  const originalWrite = process.stdout.write;
-  let output = '';
-  process.stdout.write = (chunk, encoding, callback) => {
-    output += Buffer.isBuffer(chunk) ? chunk.toString('utf8') : String(chunk);
-    if (typeof encoding === 'function') encoding();
-    if (typeof callback === 'function') callback();
-    return true;
-  };
-  try {
-    await fn();
-    return output;
-  } finally {
-    process.stdout.write = originalWrite;
-  }
-}
+const dataDir = useTempDataDir();
+const serveCommand = vi.fn();
 
-const withRelayEnv = async (value, fn) => {
-  const previous = process.env.PICHAMBER_RELAY_URL;
-  if (value === undefined) {
-    delete process.env.PICHAMBER_RELAY_URL;
-  } else {
-    process.env.PICHAMBER_RELAY_URL = value;
-  }
-  try {
-    return await fn();
-  } finally {
-    if (typeof previous === 'string') {
-      process.env.PICHAMBER_RELAY_URL = previous;
-    } else {
-      delete process.env.PICHAMBER_RELAY_URL;
-    }
-  }
+/** Runs `pichamber pair`. Nothing listens on the port, so it would start a server. */
+const pair = async (options = {}, env = {}) => {
+  for (const [name, value] of Object.entries(env)) vi.stubEnv(name, value);
+  serveCommand.mockReset();
+  return capture(() => createConnectUrlCommand({ serveCommand })({ port: PORT, host: LOCAL, ...options }));
+};
+const linkIn = (text) => {
+  const [, encoded] = /pichamber:\/\/connect\?v=2&p=([\w-]+)/.exec(text);
+  return JSON.parse(Buffer.from(encoded, 'base64url').toString());
 };
 
-const runConnectUrl = (options) => {
-  const command = createConnectUrlCommand({ serveCommand: async () => {} });
-  // Loopback bind keeps server-URL resolution local: no LAN detection, no
-  // network. The temp data dir has no registry, so the serve mock auto-starts.
-  return command({ port: 45671, host: '127.0.0.1', ...options });
-};
+const tunnel = (url) => ({ type: 'tunnel', url, priority: 10 });
+const lan = (url) => ({ type: 'lan', url, priority: 10 });
+const relay = { type: 'relay', relayUrl: RELAY, priority: 30, serverId: expect.any(String), hostEncPubJwk: expect.any(Object) };
+const local = lan(`http://${LOCAL}:${PORT}`);
 
-describe('connect-url relay candidate', () => {
-  it('emits a direct-only link without generating relay identity keys when no relay URL is configured', async () => {
-    await withTempPiChamberDataDir(async (dir) => {
-      await withRelayEnv(undefined, async () => {
-        const output = await captureStdout(() => runConnectUrl({ json: true }));
-        const body = JSON.parse(output);
-
-        expect(body.candidates).toHaveLength(1);
-        expect(body.candidates[0].type).not.toBe('relay');
-        // No relay URL configured: identity key generation must not run, so
-        // the settings file stays untouched.
-        expect(fs.existsSync(path.join(dir, 'settings.json'))).toBe(false);
-      });
-    });
-  });
-
-  it('fails deterministically when --relay has no relay URL configured', async () => {
-    for (const mode of [{}, { json: true }, { quiet: true }]) {
-      await withTempPiChamberDataDir(async () => {
-        await withRelayEnv(undefined, async () => {
-          const error = await runConnectUrl({ relay: true, ...mode }).then(
-            () => null,
-            (caught) => caught,
-          );
-
-          expect(error).toBeInstanceOf(TunnelCliError);
-          expect(error.exitCode).toBe(EXIT_CODE.USAGE_ERROR);
-          expect(error.message).toContain('PICHAMBER_RELAY_URL');
-        });
-      });
-    }
-  });
-
-  it('uses PICHAMBER_RELAY_URL for the relay candidate when set', async () => {
-    await withTempPiChamberDataDir(async () => {
-      await withRelayEnv('wss://relay.example.test/ws', async () => {
-        const output = await captureStdout(() => runConnectUrl({ json: true, relay: true }));
-        const body = JSON.parse(output);
-        const relay = body.candidates.find((candidate) => candidate.type === 'relay');
-
-        expect(relay).toMatchObject({
-          relayUrl: 'wss://relay.example.test/ws',
-          priority: 30,
-        });
-        expect(typeof relay.serverId).toBe('string');
-      });
-    });
-  });
-
-  it('ignores an invalid PICHAMBER_RELAY_URL instead of emitting a relay candidate', async () => {
-    await withTempPiChamberDataDir(async () => {
-      await withRelayEnv('https://relay.example.test/ws', async () => {
-        const output = await captureStdout(() => runConnectUrl({ json: true }));
-        const body = JSON.parse(output);
-
-        expect(body.candidates.some((candidate) => candidate.type === 'relay')).toBe(false);
-      });
-    });
+describe('the addresses in the link', () => {
+  test.each([
+    ['this machine\'s, with nothing configured', {}, {}, {}, null, [local]],
+    ['the public URL instead of a loopback one', {}, { PICHAMBER_PUBLIC_URL: PUBLIC }, {}, PUBLIC, [tunnel(PUBLIC)]],
+    ['the public URL, then one other devices can reach', { host: 'http://192.168.1.20:3000', publicUrl: PUBLIC }, {}, {},
+      PUBLIC, [tunnel(PUBLIC), lan('http://192.168.1.20:3000')]],
+    ['the public URL only, in a container', { host: '0.0.0.0' }, { PICHAMBER_PUBLIC_URL: PUBLIC, PICHAMBER_DEPLOYMENT_KIND: 'docker' }, {},
+      PUBLIC, [tunnel(PUBLIC)]],
+    // As restart does.
+    ['the public URL the server was started with, before the environment\'s', {}, { PICHAMBER_PUBLIC_URL: 'https://other.example.com' },
+      { publicUrl: PUBLIC }, PUBLIC, [tunnel(PUBLIC)]],
+    ['the host the server was started with', { host: undefined }, {}, { host: '192.168.1.20' }, null, [lan(`http://192.168.1.20:${PORT}`)]],
+    ['only the one in --server', { server: 'https://other.example.com' }, { PICHAMBER_PUBLIC_URL: PUBLIC }, {}, null, [tunnel('https://other.example.com')]],
+    ['the relay last, when asked for', { relay: true }, { PICHAMBER_RELAY_URL: RELAY }, {}, null, [local, relay]],
+    ['no relay with a broken relay URL', {}, { PICHAMBER_RELAY_URL: 'https://relay.example.test/ws' }, {}, null, [local]],
+  ])('%s', async (_name, options, env, run, publicUrl, candidates) => {
+    if (Object.keys(run).length > 0) await recordRun(PORT, run);
+    const { stdout } = await pair({ json: true, ...options }, env);
+    const body = JSON.parse(stdout);
+    expect(body).toMatchObject({ publicUrl, candidates, autoStarted: true });
+    expect(body.candidates).toHaveLength(candidates.length);
+    expect(linkIn(body.connectUrl)).toMatchObject({ v: 2, pairingId: body.pairingId, secret: expect.any(String), candidates });
+    // Relay keys are made only for a relay.
+    expect(fs.existsSync(path.join(dataDir(), 'relay-identity.json'))).toBe(candidates.includes(relay));
   });
 });
 
-const withPublicUrlEnv = async (value, fn) => {
-  const previous = process.env.PICHAMBER_PUBLIC_URL;
-  if (value === undefined) {
-    delete process.env.PICHAMBER_PUBLIC_URL;
-  } else {
-    process.env.PICHAMBER_PUBLIC_URL = value;
+test.each([
+  ['a relay without a relay URL', { relay: true }, {}, 'PICHAMBER_RELAY_URL'],
+  ['an unusable public URL', {}, { PICHAMBER_PUBLIC_URL: 'https://example.com/pichamber' }, 'PICHAMBER_PUBLIC_URL'],
+  ['an unusable --server', { server: 'ftp://example.com' }, {}, '--server'],
+  ['--public without --tailscale', { public: true }, {}, '--tailscale'],
+])('refuses %s in every output mode', async (_name, options, env, message) => {
+  for (const mode of [{}, { json: true }, { quiet: true }]) {
+    const { error, stdout } = await pair({ ...options, ...mode }, env);
+    expect(error).toMatchObject({ exitCode: EXIT_CODE.USAGE_ERROR, message: expect.stringContaining(message) });
+    expect(stdout).toBe('');
   }
-  try {
-    return await fn();
-  } finally {
-    if (typeof previous === 'string') {
-      process.env.PICHAMBER_PUBLIC_URL = previous;
-    } else {
-      delete process.env.PICHAMBER_PUBLIC_URL;
-    }
-  }
-};
+});
 
-describe('pair public URL', () => {
-  it('leads with PICHAMBER_PUBLIC_URL and drops the loopback server URL', async () => {
-    await withTempPiChamberDataDir(async () => {
-      await withRelayEnv(undefined, async () => {
-        await withPublicUrlEnv('https://pichamber.example.com', async () => {
-          const body = JSON.parse(await captureStdout(() => runConnectUrl({ json: true })));
+test.each([
+  ['a loopback-only server', {}, {}, 'Restart with --lan'],
+  ['a container without a public URL', { host: '0.0.0.0' }, { PICHAMBER_DEPLOYMENT_KIND: 'docker' }, 'Set PICHAMBER_PUBLIC_URL'],
+])('warns that other devices cannot reach %s', async (_name, options, env, advice) => {
+  const { stdout, stderr } = await pair(options, env);
+  expect(stdout + stderr).toContain('[LAN_UNREACHABLE]');
+  expect(stdout + stderr).toContain(advice);
+});
 
-          expect(body.publicUrl).toBe('https://pichamber.example.com');
-          expect(body.candidates).toEqual([
-            { type: 'tunnel', url: 'https://pichamber.example.com', priority: 10 },
-          ]);
-        });
-      });
-    });
-  });
+describe('pair --tailscale', () => {
+  const CONFIG = 'PUT /api/pichamber/tailscale/config';
+  const pairOn = async (status, options) => {
+    const server = await startServer({ pid: process.pid, routes: { [CONFIG]: status } });
+    await recordRun(server.port, { pid: process.pid });
+    return { ...await pair({ port: server.port, tailscale: true, ...options }), server };
+  };
 
-  it('keeps a reachable server URL after the public URL', async () => {
-    await withTempPiChamberDataDir(async () => {
-      await withRelayEnv(undefined, async () => {
-        await withPublicUrlEnv(undefined, async () => {
-          const body = JSON.parse(await captureStdout(() => runConnectUrl({
-            json: true,
-            host: 'http://192.168.1.20:3000',
-            publicUrl: 'https://pichamber.example.com',
-          })));
-
-          expect(body.candidates).toEqual([
-            { type: 'tunnel', url: 'https://pichamber.example.com', priority: 10 },
-            { type: 'lan', url: 'http://192.168.1.20:3000', priority: 10 },
-          ]);
-        });
-      });
-    });
-  });
-
-  it('in a container, pairs through the public URL only, never the container address', async () => {
-    const previous = process.env.PICHAMBER_DEPLOYMENT_KIND;
-    process.env.PICHAMBER_DEPLOYMENT_KIND = 'docker';
-    try {
-      await withTempPiChamberDataDir(async () => {
-        await withRelayEnv(undefined, async () => {
-          await withPublicUrlEnv('https://pichamber.example.com', async () => {
-            const body = JSON.parse(await captureStdout(() => runConnectUrl({ json: true, host: '0.0.0.0' })));
-            expect(body.candidates).toEqual([
-              { type: 'tunnel', url: 'https://pichamber.example.com', priority: 10 },
-            ]);
-          });
-        });
-      });
-    } finally {
-      if (typeof previous === 'string') process.env.PICHAMBER_DEPLOYMENT_KIND = previous;
-      else delete process.env.PICHAMBER_DEPLOYMENT_KIND;
-    }
-  });
-
-  it('stores serve --public-url in the instance file and reuses it in pair', async () => {
-    await withTempPiChamberDataDir(async () => {
-      await withRelayEnv(undefined, async () => {
-        await withPublicUrlEnv(undefined, async () => {
-          const instanceFilePath = await getInstanceFilePath(45671);
-          writeInstanceOptions(instanceFilePath, {
-            port: 45671,
-            host: '127.0.0.1',
-            publicUrl: 'https://pichamber.example.com',
-          });
-          expect(readInstanceOptions(instanceFilePath).publicUrl).toBe('https://pichamber.example.com');
-
-          const body = JSON.parse(await captureStdout(() => runConnectUrl({ json: true })));
-          expect(body.publicUrl).toBe('https://pichamber.example.com');
-          expect(body.candidates[0]).toEqual({ type: 'tunnel', url: 'https://pichamber.example.com', priority: 10 });
-        });
-      });
-    });
-  });
-
-  it('prefers the running server\'s stored value over PICHAMBER_PUBLIC_URL, as restart does', async () => {
-    await withTempPiChamberDataDir(async () => {
-      await withRelayEnv(undefined, async () => {
-        await withPublicUrlEnv('https://other.example.com', async () => {
-          writeInstanceOptions(await getInstanceFilePath(45671), {
-            port: 45671,
-            host: '127.0.0.1',
-            publicUrl: 'https://pichamber.example.com',
-          });
-          const body = JSON.parse(await captureStdout(() => runConnectUrl({ json: true })));
-          expect(body.publicUrl).toBe('https://pichamber.example.com');
-        });
-      });
-    });
-  });
-
-  it('lets --server replace every direct address', async () => {
-    await withTempPiChamberDataDir(async () => {
-      await withRelayEnv(undefined, async () => {
-        await withPublicUrlEnv('https://pichamber.example.com', async () => {
-          const body = JSON.parse(await captureStdout(() => runConnectUrl({
-            json: true,
-            server: 'https://other.example.com',
-          })));
-
-          expect(body.publicUrl).toBeNull();
-          expect(body.candidates).toEqual([
-            { type: 'tunnel', url: 'https://other.example.com', priority: 10 },
-          ]);
-        });
-      });
-    });
-  });
-
-  it('fails as a usage error on an invalid PICHAMBER_PUBLIC_URL in every mode', async () => {
-    for (const mode of [{}, { json: true }, { quiet: true }]) {
-      await withTempPiChamberDataDir(async () => {
-        await withPublicUrlEnv('https://example.com/pichamber', async () => {
-          const error = await runConnectUrl(mode).then(() => null, (caught) => caught);
-
-          expect(error).toBeInstanceOf(TunnelCliError);
-          expect(error.exitCode).toBe(EXIT_CODE.USAGE_ERROR);
-          expect(error.message).toContain('PICHAMBER_PUBLIC_URL');
-        });
-      });
-    }
+  test.each([
+    [{ state: 'active', url: 'https://host.ts.net' }, ''],
+    [{ state: 'needs-approval', approvalUrl: 'https://login.tailscale.com/a/abc123' },
+      '[TAILSCALE_APPROVAL] Approve Tailscale access: https://login.tailscale.com/a/abc123\n'],
+    [{ state: 'error', errorMessage: 'daemon unreachable' }, '[TAILSCALE_NOT_ACTIVE] Tailscale state is error: daemon unreachable.\n'],
+  ])('--quiet prints only the link, and %j on stderr', async (status, warning) => {
+    const { stdout, stderr, server } = await pairOn(status, { quiet: true });
+    expect(stdout).toMatch(/^pichamber:\/\/connect\S+\n$/);
+    expect(stderr).toBe(warning);
+    expect(server.seen).toContain(CONFIG);
+    // The server was already running.
+    expect(serveCommand).not.toHaveBeenCalled();
+    expect(linkIn(stdout).candidates.map(({ type }) => type)).toEqual(status.url ? ['lan', 'tailscale'] : ['lan']);
   });
 });

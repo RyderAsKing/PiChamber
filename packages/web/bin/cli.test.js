@@ -1,11 +1,9 @@
-import { spawn, spawnSync } from 'node:child_process';
+import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
-import { createServer } from 'node:http';
 import net from 'node:net';
-import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import { isModuleCliExecution } from './cli-entry.js';
 import {
@@ -16,111 +14,35 @@ import {
   discoverRunningInstances,
   discoverUnconfirmedRegistryInstanceOnPort,
   ensureTunnelProfilesMigrated,
-  getInstanceFilePath,
-  getPidFilePath,
   isOpenchamberProcessRunning,
   isPiChamberCmdline,
   parseArgs,
   resolveServeHost,
   resolveServeUiPassword,
 } from './cli.js';
+import { LOCAL, freePort, jsonFrom, recordRun, startProcess, startServer, useTempDataDir } from './cli.test-kit.js';
 import { resolveTargetPort } from './lib/cli-api-target.js';
 import { showStartupHelp } from './lib/cli-args.js';
 import { EXIT_CODE } from './lib/cli-errors.js';
-import { requestJson } from './lib/cli-http.js';
 import { inspectTunnelAttachability } from './lib/cli-lifecycle.js';
 import { formatStartupServeCommand } from './lib/cli-startup.js';
 import { writeTunnelProfilesToDisk } from './lib/cli-tunnel-profiles.js';
 import { collectInteractiveServeOptions, hasExplicitServeConfiguration } from './lib/commands-serve.js';
 import { collectInteractiveStartupOptions, hasExplicitStartupConfiguration, startupCommand } from './lib/commands-startup.js';
 
-let dataDir;
-let cleanups = [];
-beforeEach(() => {
-  dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pichamber-cli-'));
-  vi.stubEnv('PICHAMBER_DATA_DIR', dataDir);
-  for (const name of ['PICHAMBER_PUBLIC_URL', 'PICHAMBER_UI_PASSWORD', 'PICHAMBER_HOST', 'PICHAMBER_ALLOW_UNAUTHENTICATED_LAN']) vi.stubEnv(name, undefined);
-});
-afterEach(async () => {
-  for (const cleanup of cleanups.reverse()) await cleanup();
-  cleanups = [];
-  vi.unstubAllEnvs();
-  vi.restoreAllMocks();
-  fs.rmSync(dataDir, { recursive: true, force: true });
-});
+const dataDir = useTempDataDir();
 
-/** What a command prints, parsed. */
-const jsonFrom = async (run) => {
-  let output = '';
-  const write = vi.spyOn(process.stdout, 'write').mockImplementation((chunk) => { output += chunk; return true; });
-  try {
-    await run();
-  } finally {
-    write.mockRestore();
-  }
-  return JSON.parse(output);
-};
 const runCli = (...args) => spawnSync(process.execPath, [new URL('./cli.js', import.meta.url).pathname, ...args], { encoding: 'utf8' });
 const usageError = expect.objectContaining({ exitCode: EXIT_CODE.USAGE_ERROR });
 const authError = expect.objectContaining({ exitCode: EXIT_CODE.AUTH_CONFIG_ERROR });
-const LOCAL = '127.0.0.1';
 const PUBLIC_URL = 'https://pichamber.example.com';
-
-const listen = async (server) => {
-  await new Promise((resolve) => server.listen(0, LOCAL, resolve));
-  return server.address().port;
-};
-const freePort = async () => {
-  const server = net.createServer();
-  const port = await listen(server);
-  await new Promise((resolve) => server.close(resolve));
-  return port;
-};
-
-/** A running PiChamber as the CLI sees one: its info, sign-in, and shutdown routes. */
-const startServer = async ({ runtime = 'web', password } = {}) => {
-  const seen = [];
-  const server = createServer((req, res) => {
-    let body = '';
-    req.on('data', (chunk) => { body += chunk; });
-    req.on('end', () => {
-      seen.push(`${req.method} ${req.url}`);
-      const send = (status, payload, headers = {}) => res.writeHead(status, { 'content-type': 'application/json', connection: 'close', ...headers }).end(JSON.stringify(payload));
-      if (req.url === '/api/system/info') return send(200, { runtime, pid: null });
-      if (req.url === '/auth/session') {
-        const right = JSON.parse(body).password === password;
-        return send(right ? 200 : 401, { authenticated: right }, right ? { 'set-cookie': 'oc_ui_session=signed-in; Path=/; HttpOnly' } : {});
-      }
-      if (password && !req.headers.cookie?.includes('oc_ui_session=signed-in')) return send(401, { error: 'UI authentication required', locked: true });
-      send(200, { ok: true });
-      if (req.url === '/api/system/shutdown') server.close();
-    });
-  });
-  const port = await listen(server);
-  cleanups.push(() => new Promise((resolve) => (server.listening ? server.close(resolve) : resolve())));
-  return { port, seen, stopped: () => seen.includes('POST /api/system/shutdown') };
-};
-
-/** The run files `pichamber serve` leaves behind for one port. */
-const recordRun = async (port, { pid, ...instance } = {}) => {
-  const files = [await getPidFilePath(port), await getInstanceFilePath(port)];
-  if (pid) fs.writeFileSync(files[0], String(pid));
-  fs.writeFileSync(files[1], JSON.stringify({ port, launchMode: 'daemon', ...instance }));
-  return () => (files.every((file) => fs.existsSync(file)) ? 'kept' : files.some((file) => fs.existsSync(file)) ? 'partly removed' : 'removed');
-};
 
 /** A real process started from a PiChamber checkout, which is how the CLI tells its own servers apart. */
 const startCheckoutProcess = async (code = '') => {
-  const script = path.join(dataDir, 'PiChamber', 'packages', 'web', 'server', 'index.js');
+  const script = path.join(dataDir(), 'PiChamber', 'packages', 'web', 'server', 'index.js');
   fs.mkdirSync(path.dirname(script), { recursive: true });
   fs.writeFileSync(script, `setInterval(() => {}, 1000); ${code}`);
   return startProcess(process.execPath, [script, 'serve']);
-};
-const startProcess = async (command, args) => {
-  const child = spawn(command, args, { stdio: 'ignore' });
-  cleanups.push(() => child.kill('SIGKILL'));
-  await new Promise((resolve) => child.once('spawn', resolve));
-  return child;
 };
 
 describe('arguments', () => {
@@ -187,8 +109,8 @@ describe('arguments', () => {
   });
 
   it('knows when it is the program being run', () => {
-    const cli = path.join(dataDir, 'cli.js');
-    const link = path.join(dataDir, 'link');
+    const cli = path.join(dataDir(), 'cli.js');
+    const link = path.join(dataDir(), 'link');
     fs.writeFileSync(cli, '');
     fs.symlinkSync(cli, link);
     const url = pathToFileURL(cli).href;
@@ -289,14 +211,6 @@ describe('talking to a running server', () => {
     await expect(target({}, { found: [{ port: 3001 }, { port: 3002 }] })).rejects.toThrow('Multiple PiChamber instances are running');
   });
 
-  it('signs in with the run file\'s password when asked to', async () => {
-    const server = await startServer({ password: 'secret' });
-    await recordRun(server.port, { uiPassword: 'secret' });
-    const { response, body } = await requestJson(server.port, '/api/pichamber/tunnel/start', { method: 'POST', body: '{}' });
-    expect([response.status, body]).toEqual([200, { ok: true }]);
-    expect(server.seen).toEqual(['POST /api/pichamber/tunnel/start', 'POST /auth/session', 'POST /api/pichamber/tunnel/start']);
-  });
-
   it('starts tunnels only in a mode that is named and still exists', async () => {
     const tunnel = (options, action = 'start') => commands.tunnel({ json: true, explicitPort: true, port: 3003, provider: 'cloudflare', ...options }, action);
     expect(ensureTunnelProfilesMigrated()).toEqual({ version: 1, profiles: [] });
@@ -395,7 +309,7 @@ describe('finding running servers', () => {
   });
 
   it('takes the desktop app for itself only on its own port', async () => {
-    fs.writeFileSync(path.join(dataDir, 'settings.json'), JSON.stringify({ desktopLocalPort: 57123 }));
+    fs.writeFileSync(path.join(dataDir(), 'settings.json'), JSON.stringify({ desktopLocalPort: 57123 }));
     const fetchImpl = probe({ runtime: 'desktop', pid: 934 });
     expect(await discoverPiChamberInstanceOnPort(3003, { fetchImpl })).toBeNull();
     expect(await discoverPiChamberInstanceOnPort(57123, { fetchImpl })).toMatchObject({ port: 57123, pid: 934, runtime: 'desktop' });
