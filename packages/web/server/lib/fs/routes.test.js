@@ -1,4 +1,4 @@
-import { spawn as realSpawn } from 'node:child_process';
+import { execFileSync, spawn as realSpawn } from 'node:child_process';
 import { EventEmitter } from 'node:events';
 import fsPromises from 'node:fs/promises';
 import os from 'node:os';
@@ -181,8 +181,6 @@ describe('staying inside the project', () => {
       [() => api.post('delete', { path: secret() }), 400],
       [() => api.post('rename', { oldPath: at('a.txt'), newPath: path.join(outside, 'a.txt') }), 400],
       [() => api.post('rename', { oldPath: secret(), newPath: at('b.txt') }), 400],
-      [() => api.post('exec', { commands: ['id'], cwd: outside }), 403],
-      [() => api.post('exec', { commands: ['id'], cwd: '/' }), 403],
       ...(process.platform === 'win32' ? [] : [
         [() => api.get('read', { path: at('link') }), 403],
         [() => api.get('raw', { path: at('link') }), 403],
@@ -312,7 +310,7 @@ describe('listing and finding files', () => {
   it('leaves out what Git ignores, when asked', async () => {
     await write({ 'ignored.ts': '', 'visible.ts': '', '.gitignore': 'ignored.ts\n' });
     const api = await start();
-    await api.post('exec', { commands: ['git init'], cwd: root });
+    execFileSync('git', ['init', '-q'], { cwd: root });
     const found = async (respectGitignore) => (await api.get('find', { directory: root, query: 'i', type: 'file', respectGitignore })).body.files.map((file) => file.name).sort();
     expect([await found('true'), await found('false')]).toEqual([['visible.ts'], ['ignored.ts', 'visible.ts']]);
     const listed = async (query) => (await api.get('list', { path: root, ...query })).body.entries.map((entry) => entry.name).includes('ignored.ts');
@@ -337,62 +335,6 @@ describe('listing and finding files', () => {
     const failed = await find(await start({ spawn: stalled }), 'file');
     expect([failed.status, failed.body.files]).toEqual([500, undefined]);
     expect(stalled.mock.results[0].value.kill).toHaveBeenCalled();
-  });
-});
-
-describe('running commands', () => {
-  const GIT_DIR = 'git rev-parse --absolute-git-dir';
-  const counting = async (run = exits('/repo/.git\n')) => {
-    const spawn = fakeSpawn(run);
-    const api = await start({ spawn });
-    return { spawn, exec: async (command, cwd = root) => (await api.post('exec', { commands: [command], cwd })).body };
-  };
-
-  it('runs them in the folder and reports each one', async () => {
-    const api = await start();
-    const { body } = await api.post('exec', { commands: ['pwd', 'exit 3', ' '], cwd: root });
-    expect(body).toMatchObject({ status: 'done', success: false, results: [{ command: 'pwd', success: true, stdout: root }, { command: 'exit 3', success: false }, { success: false, error: 'Invalid command' }] });
-    expect((await api.get(`exec/${body.jobId}`)).body).toEqual(body);
-    expect((await api.get('exec/other')).status).toBe(404);
-    expect(await api.post('exec', { commands: ['id'], cwd: root, background: true })).toMatchObject({ status: 400, body: { error: 'Background command execution is not allowed' } });
-  });
-
-  it('answers a repeated read-only Git question from memory', async () => {
-    const { spawn, exec } = await counting();
-    const spaced = 'git   rev-parse   --absolute-git-dir';
-    const answers = await Promise.all([exec(GIT_DIR), exec(spaced)]);
-    answers.push(await exec(spaced));
-    expect(answers.map(({ results: [result] }) => [result.command, result.stdout])).toEqual([GIT_DIR, spaced, spaced].map((command) => [command, '/repo/.git']));
-    expect(spawn).toHaveBeenCalledTimes(1);
-    await fsPromises.mkdir(at('other'));
-    await exec(GIT_DIR, at('other'));
-    expect(spawn).toHaveBeenCalledTimes(2);
-  });
-
-  it.each([
-    ['a command that can change its answer', 'git status', exits('clean\n')],
-    ['a failure', GIT_DIR, exits('', 128)],
-    ['anything when turned off', GIT_DIR, exits('x'), '0'],
-    ['an answer past its time', GIT_DIR, exits('x'), '1'],
-  ])('never remembers %s', async (_what, command, run, ttl) => {
-    if (ttl) vi.stubEnv('PICHAMBER_GIT_READ_CACHE_TTL_MS', ttl);
-    const { spawn, exec } = await counting(run);
-    await exec(command);
-    await new Promise((resolve) => setTimeout(resolve, 5));
-    await exec(command);
-    expect(spawn).toHaveBeenCalledTimes(2);
-  });
-
-  it('forgets the oldest answer past 500', async () => {
-    const folders = Array.from({ length: 501 }, (_, index) => at(`d${index}`));
-    await Promise.all(folders.map((folder) => fsPromises.mkdir(folder)));
-    const { spawn, exec } = await counting();
-    for (const folder of folders) await exec(GIT_DIR, folder);
-    spawn.mockClear();
-    await exec(GIT_DIR, folders[500]);
-    expect(spawn).not.toHaveBeenCalled();
-    await exec(GIT_DIR, folders[0]);
-    expect(spawn).toHaveBeenCalledTimes(1);
   });
 });
 

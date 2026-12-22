@@ -278,7 +278,6 @@ export async function startWebUiServer(options = {}) {
   app.use(compression({ filter: (req, res) => req.path === '/api/pi/events' || req.headers.accept?.includes('text/event-stream') ? false : compression.filter(req, res) }));
 
   registerServerStatusRoutes(app, {
-    express,
     process,
     pichamberVersion: PICHAMBER_VERSION,
     runtimeName: process.env.PICHAMBER_RUNTIME || 'web',

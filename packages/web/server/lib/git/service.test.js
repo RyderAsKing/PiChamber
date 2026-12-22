@@ -11,7 +11,6 @@ import {
   cherryPick,
   createWorktree,
   getBranches,
-  getCurrentIdentity,
   getDiff,
   getFileDiff,
   getRangeDiff,
@@ -26,8 +25,6 @@ import {
   resetToCommit,
   resolveBaseRefForLog,
   resolveDiffSource,
-  resolvePrimaryWorktreeRoot,
-  resolveWorktreeTopLevel,
   revertCommit,
   stageFiles,
   unstageFiles,
@@ -65,18 +62,6 @@ const repository = (files = { 'README.md': '# Test\n' }, dir = folder()) => {
   const first = files ? commit(files) : null;
   return { dir, git, write, commit, first, read: (name) => fs.readFileSync(path.join(dir, name), 'utf8') };
 };
-
-describe('getCurrentIdentity', () => {
-  it('uses the repository\'s author, and the global one when it sets none', async () => {
-    const config = path.join(folder(), 'gitconfig');
-    fs.writeFileSync(config, '[user]\n\tname = Global User\n\temail = global@example.com\n');
-    vi.stubEnv('GIT_CONFIG_GLOBAL', config);
-    const repo = repository();
-    expect(await getCurrentIdentity(repo.dir)).toEqual({ userName: 'Test User', userEmail: 'test@example.com' });
-    repo.git('config', '--remove-section', 'user');
-    expect(await getCurrentIdentity(repo.dir)).toEqual({ userName: 'Global User', userEmail: 'global@example.com' });
-  });
-});
 
 describe('resolveBaseRefForLog', () => {
   it.each([
@@ -241,16 +226,13 @@ describe('worktrees', () => {
   };
   const appears = (file) => vi.waitFor(() => expect(fs.existsSync(file)).toBe(true), { timeout: 5_000 });
 
-  it('are listed from any checkout, which knows its own and the primary root', async () => {
+  it('are listed from any checkout', async () => {
     const linked = path.join(folder(), 'linked');
     repo.git('worktree', 'add', '-b', 'feature/test', linked, 'HEAD');
     expect(await getWorktrees(linked)).toEqual([
       expect.objectContaining({ path: repo.dir, branch: 'main', isPrimary: true, detached: false }),
       expect.objectContaining({ path: linked, branch: 'feature/test', isPrimary: false, detached: false, locked: false, prunable: false }),
     ]);
-    expect(await resolvePrimaryWorktreeRoot(linked)).toEqual({ root: repo.dir });
-    fs.mkdirSync(path.join(repo.dir, 'packages', 'app'), { recursive: true });
-    expect(await resolveWorktreeTopLevel(path.join(repo.dir, 'packages', 'app'))).toEqual({ root: repo.dir });
   });
 
   describe('are filed under an id the project cannot choose', () => {
