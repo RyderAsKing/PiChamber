@@ -91,6 +91,22 @@ describe('a session without an answer yet', () => {
     else await expect(open(sessionId)).rejects.toMatchObject({ code: 'INVALID_SESSION' });
   });
 
+  it.each([
+    ['is deleted', async () => {}, true],
+    ['leaves memory but keeps its file', ({ pi, record }) => pi.save(record()), false],
+  ])('%s when nobody opens it after creating it', async (_name, arrange, deleted) => {
+    const { pi, daemon, record, events, leaseOf, listed, goIdle } = await start();
+    const sessionId = await daemon.create({ cwd: pi.project });
+    await arrange({ pi, record });
+    await goIdle();
+    await vi.waitFor(async () => expect(await exists(leaseOf(sessionId))).toBe(false), { interval: 5 });
+    expect(await listed()).toEqual(deleted ? [] : [sessionId]);
+    // The stream that watched the create stays open for the next session.
+    if (deleted) await events.next('session.deleted', (payload) => payload.sessionId === sessionId);
+    await events.caughtUp();
+    expect(events.all('session.deleted')).toHaveLength(deleted ? 1 : 0);
+  });
+
   it('is gone after a restart', async () => {
     const { pi, daemon, create } = await start();
     const sessionId = await create();

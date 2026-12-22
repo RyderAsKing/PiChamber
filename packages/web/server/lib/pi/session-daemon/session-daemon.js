@@ -2955,8 +2955,8 @@ export function createSessionDaemon({
       draftRuntime.session.sessionManager?.appendSessionInfo?.(payload.title.trim());
       rememberClientTitle(draftRuntime.session?.sessionId ?? sessionId, payload.title);
     }
-    // From here it is an ordinary new session, whose first send arms the
-    // idle lifetime again.
+    // From here it is an ordinary new session.
+    safeTouchIdleDisposal(sessionId);
     runtime = draftRuntime;
     activeDirectory = targetCwd;
     rememberRuntimeSession();
@@ -3140,13 +3140,12 @@ export function createSessionDaemon({
       throw error;
     }
     runtimeRegistry.register(newRuntime, { cwd: targetCwd });
-    if (draft) {
-      // A draft is not the daemon's active session and is not remembered
-      // for a restart: nothing has been sent in it. It gets the idle
-      // lifetime of any view-only session, so an abandoned draft goes away.
-      touchIdleDisposal(newRuntime.session.sessionId);
-      return projectActiveSession(newRuntime, targetCwd);
-    }
+    // The idle lifetime starts here, so a session nobody opens or sends in
+    // goes away too.
+    touchIdleDisposal(newRuntime.session.sessionId);
+    // A draft is not the daemon's active session and is not remembered for a
+    // restart: nothing has been sent in it.
+    if (draft) return projectActiveSession(newRuntime, targetCwd);
     runtime = newRuntime;
     activeDirectory = targetCwd;
     rememberRuntimeSession();
