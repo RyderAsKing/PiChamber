@@ -12,16 +12,10 @@ const accessErrorMessage = (label, targetPath, error) => {
   return `${label} could not be checked: ${error?.message || String(error)}`;
 };
 
-export const normalizeRequiredPath = (rawPath, label = 'Path') => {
-  const targetPath = typeof rawPath === 'string' ? rawPath.trim() : '';
-  if (!targetPath) {
-    throw new Error(`${label} is required`);
-  }
-  return path.resolve(targetPath);
-};
-
 export const validateLocalPath = async (rawPath, label = 'Path') => {
-  const targetPath = normalizeRequiredPath(rawPath, label);
+  const requested = typeof rawPath === 'string' ? rawPath.trim() : '';
+  if (!requested) throw new Error(`${label} is required`);
+  const targetPath = path.resolve(requested);
   let stats;
   try {
     stats = await fsp.stat(targetPath);
@@ -39,15 +33,6 @@ export const validateLocalPath = async (rawPath, label = 'Path') => {
   }
 
   return { path: targetPath, stats };
-};
-
-export const unsupportedAppSpecificOpenError = (targetKind, platform = process.platform) => {
-  const platformName = platform === 'linux'
-    ? 'Linux'
-    : platform === 'win32'
-      ? 'Windows'
-      : platform;
-  return `Opening ${targetKind} in a specific app is not supported on ${platformName} yet. Use the default open action instead.`;
 };
 
 // Only http/https may leave the app via the OS handler. Other schemes
