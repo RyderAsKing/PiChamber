@@ -17,22 +17,6 @@ export const createTtlCache = ({ ttlMs = 30_000, maxEntries = 500, now = Date.no
   };
 
   return {
-    get(key) {
-      const entry = entries.get(key);
-      if (!entry) return undefined;
-      if (entry.expiresAt <= now()) {
-        entries.delete(key);
-        return undefined;
-      }
-      // LRU refresh.
-      entries.delete(key);
-      entries.set(key, entry);
-      return entry.value;
-    },
-    peek(key) {
-      const entry = entries.get(key);
-      return entry && entry.expiresAt > now() ? entry.value : undefined;
-    },
     /** Last good value even when expired (for stale:true serves). Never throws. */
     peekStale(key) {
       const entry = entries.get(key);
@@ -42,9 +26,6 @@ export const createTtlCache = ({ ttlMs = 30_000, maxEntries = 500, now = Date.no
       entries.delete(key);
       entries.set(key, { value, expiresAt: now() + ttlMs, fetchedAt: now() });
       prune();
-    },
-    delete(key) {
-      entries.delete(key);
     },
     invalidate(predicate) {
       if (typeof predicate !== 'function') {
@@ -58,9 +39,6 @@ export const createTtlCache = ({ ttlMs = 30_000, maxEntries = 500, now = Date.no
     clear() {
       entries.clear();
       inFlight.clear();
-    },
-    size() {
-      return entries.size;
     },
     /**
      * Return the cached value, or run `loader` once for concurrent callers.
@@ -97,38 +75,6 @@ export const createTtlCache = ({ ttlMs = 30_000, maxEntries = 500, now = Date.no
   };
 };
 
-export const createRateLimitWindows = ({ now = Date.now } = {}) => {
-  const windows = new Map();
-  return {
-    isRateLimited(host) {
-      const retryAt = windows.get(String(host || '').toLowerCase());
-      if (!retryAt) return false;
-      if (retryAt <= now()) {
-        windows.delete(String(host || '').toLowerCase());
-        return false;
-      }
-      return true;
-    },
-    getRetryAt(host) {
-      return windows.get(String(host || '').toLowerCase()) ?? null;
-    },
-    setRateLimited(host, retryAt) {
-      const at = Number.isFinite(retryAt) ? retryAt : now() + 60_000;
-      windows.set(String(host || '').toLowerCase(), at);
-    },
-    clear(host) {
-      if (host) windows.delete(String(host || '').toLowerCase());
-      else windows.clear();
-    },
-  };
-};
-
-/**
- * Run `loader` through `cache.getOrLoad`; when the fresh read fails with a
- * rate-limit or transport failure and a last-good value exists, serve it
- * marked `{ stale: true, fetchedAt }` instead of throwing. Any other error
- * propagates unchanged so failures never masquerade as authoritative data.
- */
 /** Fingerprint + repo prefix shared by every per-repo cache key. */
 export const repoCachePrefix = (credential, repo) => `${credential?.fingerprint || ''}:${repo.host}/${repo.owner}/${repo.repo}`;
 
@@ -149,6 +95,13 @@ export const repoInvalidatePredicate = ({ fingerprint = '', repo = null, number 
 
 /** Opaque page cursor: advance only when the raw page came back full. */
 export const nextCursor = (items, page, perPage) => ((Array.isArray(items) ? items.length : 0) === perPage ? String(page + 1) : null);
+
+/**
+ * Run `loader` through `cache.getOrLoad`; when the fresh read fails with a
+ * rate-limit or transport failure and a last-good value exists, serve it
+ * marked `{ stale: true, fetchedAt }` instead of throwing. Any other error
+ * propagates unchanged so failures never masquerade as authoritative data.
+ */
 export const readWithStaleFallback = async (cache, key, loader, { staleOnRateLimit = true } = {}) => {
   try {
     const record = await cache.getOrLoad(key, loader);

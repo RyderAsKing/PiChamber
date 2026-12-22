@@ -489,7 +489,5 @@ export const createIssuesService = ({ client, now = Date.now, resolveViewer = nu
     postComment,
     listMeta,
     invalidate,
-    mapIssueSummary,
-    mapIssueDetail,
   };
 };

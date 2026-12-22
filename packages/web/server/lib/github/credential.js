@@ -5,7 +5,7 @@ import { createTtlCache } from './cache.js';
 
 export const VIEWER_CACHE_TTL_MS = 10 * 60_000;
 
-export const fingerprintToken = (host, token) => crypto
+const fingerprintToken = (host, token) => crypto
   .createHash('sha256')
   .update(`${String(host || '').toLowerCase()}\0${String(token || '')}`, 'utf8')
   .digest('hex');
@@ -37,10 +37,7 @@ export const createCredentialStore = ({ ghCli, now = Date.now } = {}) => {
     return viewerCache.getOrLoad(key, loader).then((record) => record.value);
   };
 
-  const invalidateViewer = (credential = null) => {
-    if (credential) viewerCache.delete(`viewer:${credential.fingerprint}`);
-    else viewerCache.clear();
-  };
+  const invalidateViewer = () => viewerCache.clear();
 
-  return { withPinnedCredential, getViewer, invalidateViewer, fingerprintToken };
+  return { withPinnedCredential, getViewer, invalidateViewer };
 };

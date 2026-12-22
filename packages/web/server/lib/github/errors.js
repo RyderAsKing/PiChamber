@@ -133,12 +133,6 @@ export const redactSecrets = (text, secrets) => {
   return out;
 };
 
-export const containsSecret = (haystack, secrets) => {
-  const text = typeof haystack === 'string' ? haystack : JSON.stringify(haystack ?? '');
-  const list = Array.isArray(secrets) ? secrets : [secrets];
-  return list.some((secret) => typeof secret === 'string' && secret.length >= 4 && text.includes(secret));
-};
-
 /**
  * Map a failed sub-read to a section error body. A failed section keeps its
  * array as `[]` but is never authoritative empty — callers render the error.

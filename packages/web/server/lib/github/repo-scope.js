@@ -86,7 +86,7 @@ export const parseRepoRef = (value) => {
 export const formatRepoRef = ({ host, owner, repo }) => `${host}/${owner}/${repo}`;
 
 /** Strip credentials/userinfo from a remote URL before it leaves the server. */
-export const redactRemoteUrl = (url) => {
+const redactRemoteUrl = (url) => {
   if (typeof url !== 'string' || !url) return null;
   if (url.includes('://')) {
     try {
@@ -111,7 +111,7 @@ export const redactRemoteUrl = (url) => {
  * user/port), and scp-like `git@host:owner/repo(.git)`. Returns null when
  * the URL is not a parseable owner/repo reference.
  */
-export const parseRemoteUrl = (url) => {
+const parseRemoteUrl = (url) => {
   if (typeof url !== 'string') return null;
   let text = url.trim();
   if (!text) return null;
@@ -539,7 +539,6 @@ export const createRepoScopeResolver = ({
     parseRemoteUrl,
     parseRepoRef,
     normalizeDirectory,
-    _internals: { mapLocalRepo, findNestedRepos, filterIgnoredPaths, parseRemoteVerbose },
   };
 };
 
@@ -622,7 +621,7 @@ export const normalizePermissionLevel = (permissions) => {
  * server only resolves permissions for allow-listed repos the viewer can
  * reach, so any resolved level implies read.
  */
-export const deriveCapabilities = (level) => {
+const deriveCapabilities = (level) => {
   const rank = PERMISSION_LEVELS.indexOf(level);
   if (rank === -1) return { canPush: false, canTriage: false, canPull: false, canComment: false };
   return {

@@ -69,12 +69,10 @@ const loadGitService = async () => {
   }
 };
 
-export const createGitHubRoutes = (overrides = {}) => {
-  const ghCli = overrides.ghCli || createGhCli();
-  const credential = overrides.credential || createCredentialStore({ ghCli });
-  const client = overrides.client || createGitHubClient();
-  const scopeResolver = overrides.scopeResolver || createRepoScopeResolver();
-  const repoInfo = overrides.repoInfo || createRepoInfoLoader({ client });
+const createGitHubRoutes = ({ ghCli = createGhCli(), client = createGitHubClient() }) => {
+  const credential = createCredentialStore({ ghCli });
+  const scopeResolver = createRepoScopeResolver();
+  const repoInfo = createRepoInfoLoader({ client });
   const resolveViewer = async (cred) => credential.getViewer(cred, async () => {
     const response = await client.request({ credential: cred, host: cred.host, method: 'GET', path: '/user', operation: 'viewer lookup' });
     const login = response.body?.login;
@@ -86,15 +84,13 @@ export const createGitHubRoutes = (overrides = {}) => {
     cred,
     repo,
   );
-  const pulls = overrides.pulls || createPullsService({ client, resolveViewer, resolvePermission });
-  const issues = overrides.issues || createIssuesService({ client, resolveViewer, resolvePermission });
-  const checks = overrides.checks || createChecksService({ client });
-  const templates = overrides.templates || createTemplatesService({ client });
-  const contextBuilder = overrides.contextBuilder || createContextBuilder();
-  const gitRunner = overrides.gitRunner || null;
+  const pulls = createPullsService({ client, resolveViewer, resolvePermission });
+  const issues = createIssuesService({ client, resolveViewer, resolvePermission });
+  const checks = createChecksService({ client });
+  const templates = createTemplatesService({ client });
+  const contextBuilder = createContextBuilder();
 
   const runGitForCheckout = async (cwd, args) => {
-    if (gitRunner) return gitRunner(cwd, args);
     const { execFile } = await import('node:child_process');
     const { promisify } = await import('node:util');
     const execFileAsync = promisify(execFile);
@@ -557,10 +553,7 @@ export const createGitHubRoutes = (overrides = {}) => {
     },
   };
 
-  return {
-    ...handlers,
-    _internals: { withRepoContext, ghCli, credential, client, scopeResolver, repoInfo, pulls, issues, checks },
-  };
+  return handlers;
 };
 
 export const registerGitHubRoutes = (app, dependencies = {}) => {

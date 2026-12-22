@@ -12,9 +12,8 @@ Sandboxing: Only Pi session daemons (the agent) run in the sandbox. PiChamber's 
 ## Entrypoints and structure
 
 - `packages/web/server/lib/github/`: module directory.
-  - `index.js`: module re-exports (`registerGitHubRoutes` and the service
-    factories; route tests inject fakes through
-    `registerGitHubRoutes(app, overrides)`).
+  - `index.js`: exports `registerGitHubRoutes(app, { ghCli, client })`; the server
+    passes neither, tests pass ones without a real `gh` or network.
   - `routes.js`: thin Express adapter (`registerGitHubRoutes`), §5.3 routes.
   - `gh-cli.js`: `gh` binary resolution (login-shell PATH), version gate,
     `auth status` (JSON with plain-text fallback), `auth token` reads.
@@ -49,7 +48,7 @@ Sandboxing: Only Pi session daemons (the agent) run in the sandbox. PiChamber's 
     via GraphQL (`closedByPullRequestsReferences` plus `CrossReferenced` /
     `Connected` timeline PR sources, deduped).
   - `context.js`: agent-facing context payloads with budgets (§8).
-  - `cache.js`: TTL caches with in-flight coalescing + rate-limit windows,
+  - `cache.js`: TTL caches with in-flight coalescing,
     plus shared key/predicate helpers (`repoCachePrefix`,
     `repoInvalidatePredicate`, `nextCursor`).
   - Shared mapping/validation helpers: `mapUser`/`mapLabel` live in
@@ -138,8 +137,6 @@ Rate-limited/timed-out reads serve last-good with `stale: true` +
 `fetchedAt`; any other failure propagates so it never reads as empty.
 Per-section failures (PR reviews/threads, check runs/statuses) surface in
 `sectionErrors` instead of degrading to `[]`.
-Background reads should check `client.isRateLimited(host)` and pause
-during the window; user actions are still attempted.
 
 `body_html` attachment/private images are rewritten by GitHub to
 short-lived signed URLs (expire ~5 min). Detail caches hold them only
@@ -268,8 +265,9 @@ POST /api/github/invalidate                   { directory?, repo?, kind?, number
   `routes.js` a thin adapter (validation + allow-list + error mapping).
 - New reads need a TTL cache entry above, fingerprint-scoped keys, and
   `readWithStaleFallback` where last-good serves are appropriate.
-- Tests live beside the module (`*.test.js`, vitest). `gh` is faked via
-  injected `execFileAsync`; HTTP via injected `fetchImpl`; no network.
+- `github.test.js` drives the routes. `gh` is faked via an injected
+  `execFileAsync`, GitHub via an injected `fetchImpl` with a small stateful
+  repository; no network.
 - `loadGitService` in `routes.js` dynamically imports
   `lib/git/service.js`: do not statically import the git module from here
   (it is under concurrent refactor and must degrade gracefully).

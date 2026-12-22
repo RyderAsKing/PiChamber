@@ -664,8 +664,6 @@ export const createPullsService = ({
     setThreadResolved,
     findPullForBranch,
     invalidate,
-    mapPullSummary,
-    summarizeReviews,
   };
 };
 

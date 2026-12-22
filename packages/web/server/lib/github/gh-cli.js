@@ -345,18 +345,11 @@ export const createGhCli = ({
     return token;
   };
 
-  const clearTokenCache = (host = null) => {
-    if (host) tokenCache.delete(String(host).trim().toLowerCase());
-    else tokenCache.clear();
-  };
-
   return {
     resolveGhBinary,
     getVersion,
     assertVersion,
     getAuthState,
     getToken,
-    clearTokenCache,
-    _internals: { parsePlainAuthStatus, parseJsonAuthStatus, parseVersion, compareVersions },
   };
 };

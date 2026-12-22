@@ -1,6 +1,6 @@
 /** Native-fetch REST + GraphQL client (§3.3, §5.1). See DOCUMENTATION.md. */
 
-import { createRateLimitWindows, createTtlCache } from './cache.js';
+import { createTtlCache } from './cache.js';
 import { failed, rateLimited, redactSecrets, unavailable } from './errors.js';
 
 export const REQUEST_TIMEOUT_MS = 8000;
@@ -8,11 +8,11 @@ const ETAG_CACHE_ENTRIES = 300;
 const MAX_ERROR_MESSAGE_CHARS = 300;
 
 /** v1 ships github.com only. Enterprise stays structurally supported but gated. */
-export const SUPPORTED_HOSTS = Object.freeze(['github.com']);
+const SUPPORTED_HOSTS = Object.freeze(['github.com']);
 
 export const isSupportedHost = (host) => SUPPORTED_HOSTS.includes(String(host || '').trim().toLowerCase());
 
-export const apiBaseForHost = (host) => {
+const apiBaseForHost = (host) => {
   const normalized = String(host || '').trim().toLowerCase();
   if (normalized === 'github.com') return 'https://api.github.com';
   return `https://${normalized}/api/v3`;
@@ -91,7 +91,6 @@ const extractRestMessage = (body) => {
 export const createGitHubClient = ({
   fetchImpl = globalThis.fetch?.bind(globalThis),
   now = Date.now,
-  rateLimits = createRateLimitWindows({ now }),
   etagMaxEntries = ETAG_CACHE_ENTRIES,
   requestTimeoutMs = REQUEST_TIMEOUT_MS,
 } = {}) => {
@@ -116,9 +115,7 @@ export const createGitHubClient = ({
     }
     const safeFragment = truncate(redactSecrets(extractRestMessage(body) || bodyText, [credential.token]));
     if (looksLikeRateLimit(response.status, headers, `${safeFragment} ${bodyText ? '' : ''}`)) {
-      const retryAt = parseRetryAt(headers, now);
-      rateLimits.setRateLimited(host, retryAt);
-      throw rateLimited(retryAt);
+      throw rateLimited(parseRetryAt(headers, now));
     }
     if (response.status === 401) {
       throw unavailable('gh-unauthenticated');
@@ -278,9 +275,7 @@ export const createGitHubClient = ({
       const type = String(first.type || '');
       const message = truncate(redactSecrets(String(first.message || 'GraphQL error'), [credential.token]));
       if (/rate limit/i.test(message)) {
-        const retryAt = now() + 60_000;
-        rateLimits.setRateLimited(normalizedHost, retryAt);
-        throw rateLimited(retryAt);
+        throw rateLimited(now() + 60_000);
       }
       if (type === 'NOT_FOUND' || /not found|could not resolve/i.test(message)) {
         throw unavailable('no-access', { host: normalizedHost });
@@ -293,13 +288,5 @@ export const createGitHubClient = ({
     return { status: response.status, headers: response.headers, body: parsed?.data ?? null };
   };
 
-  return {
-    request,
-    graphql,
-    rateLimits,
-    isRateLimited: (host) => rateLimits.isRateLimited(host),
-    SUPPORTED_HOSTS,
-    isSupportedHost,
-    apiBaseForHost,
-  };
+  return { request, graphql };
 };
