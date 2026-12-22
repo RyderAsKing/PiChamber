@@ -95,8 +95,9 @@ export class PiStreamCadence {
     this.publish(foldConsecutiveStreamDeltas(pending));
   }
 
-  dispose(): void {
-    this.flush();
+  /** Forget what waits: it belongs to a connection that is gone. */
+  drop(): void {
+    this.takeBuffer();
   }
 
   private takeBuffer(): PiSessionEvent[] {

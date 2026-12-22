@@ -110,16 +110,15 @@ describe('topic notifications', () => {
     expect(counts).toMatchObject({ a: 0, catalog: 1, chrome: 1 });
   });
 
-  test('opening an unopened session tells its chat, the sidebar and the page, not a', async () => {
+  test('opening an unopened session tells its chat and the page, not the sidebar or a', async () => {
     pi.add('c');
     await store.refreshDirectoryCatalog('/repo');
     let chat = 0;
     store.subscribe(() => { chat += 1; }, 'session:c');
     const counts = await notified(() => store.select('c'));
     expect(chat).toBeGreaterThanOrEqual(1);
-    expect(counts.catalog).toBeGreaterThanOrEqual(1);
     expect(counts.chrome).toBeGreaterThanOrEqual(1);
-    expect(counts).toMatchObject({ a: 0, b: 0 });
+    expect(counts).toMatchObject({ a: 0, b: 0, catalog: 0 });
   });
 
   test('changing folder lists it in the sidebar and leaves the chats alone', async () => {
@@ -168,7 +167,7 @@ describe('extension events', () => {
       },
     });
     const change = () => pi.emit('extension.catalog', 'a', { providers: true });
-    const reload = { directory: '/repo', source: 'extension.catalog' };
+    const reload = { directory: '/repo' };
     await change();
     await change();
     await change();
@@ -182,7 +181,7 @@ describe('extension events', () => {
   });
 
   test('an editor replacement is used once, so a remount cannot replay it', async () => {
-    const editor = () => store.getState().reducer.bySession.get('a')?.extensionEditor;
+    const editor = () => store.getState().reducer.bySession.get('a')?.extensionEditorOps?.at(-1);
     await pi.emit('extension.editor', 'a', { text: 'extension draft' });
     const { sequence } = editor()!;
     expect(editor()).toEqual({ text: 'extension draft', mode: 'set', sequence });

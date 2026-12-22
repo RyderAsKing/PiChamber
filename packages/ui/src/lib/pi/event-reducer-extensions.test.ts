@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, test } from 'bun:test';
 
 import { piMessageToRecord } from '@/lib/chat/pi-to-renderable';
-import { mergeHydratedSession } from '@/sync/pi-session-store-helpers';
+import { mergeHydratedSession } from '@/sync/pi-session/helpers';
 import { hasSameTranscriptInputs, shouldReuseUserHistory } from '@/sync/suspend-live-tail-records';
 
 import { readSession, SessionFeed, stored } from './__tests__/session-feed';
@@ -117,12 +117,11 @@ describe('extension state', () => {
     }
   });
 
-  test('a changed catalog or session tree tells its readers to load it again', () => {
+  test('a changed session tree tells its readers to load it again', () => {
     const feed = new SessionFeed();
     for (const revision of [1, 2]) {
-      feed.send('extension.catalog', { commands: true });
       feed.send('session.tree.updated', {});
-      expect(feed.session).toMatchObject({ extensionCatalogRevision: revision, sessionTreeRevision: revision });
+      expect(feed.session).toMatchObject({ sessionTreeRevision: revision });
     }
   });
 
@@ -133,7 +132,6 @@ describe('extension state', () => {
     feed.send('extension.editor', { text: ' and', mode: 'paste' });
     feed.send('extension.editor', { text: ' more', mode: 'paste' });
     expect(waiting()).toEqual([['set', 'first'], ['paste', ' and'], ['paste', ' more']]);
-    expect(feed.session.extensionEditor).toEqual({ text: ' more', mode: 'paste', sequence: 3 });
     feed.send('extension.editor', { text: 'new', mode: 'set' });
     expect(waiting()).toEqual([['set', 'new']]);
   });

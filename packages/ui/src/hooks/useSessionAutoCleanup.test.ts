@@ -136,7 +136,6 @@ const seedLive = (id: string, directory: string, live: Partial<LiveSessionRecord
     createdAt: 1,
     updatedAt: 1,
     lifecycle: 'idle',
-    hydrated: false,
     ...live,
   };
   storeState().catalog = upsertRecord(storeState().catalog ?? initialCatalog(), record);

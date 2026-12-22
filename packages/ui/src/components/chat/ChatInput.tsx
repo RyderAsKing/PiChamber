@@ -317,11 +317,8 @@ const ChatInputComponent: React.FC<ChatInputProps> = ({
   const extensionEditorSelection = usePiSessionSnapshot(
     (state) => {
       if (!currentSessionId) return undefined;
-      const session = state.reducer.bySession.get(currentSessionId);
-      if (!session) return undefined;
       const ops =
-        session.extensionEditorOps ??
-        (session.extensionEditor ? [session.extensionEditor] : undefined);
+        state.reducer.bySession.get(currentSessionId)?.extensionEditorOps;
       if (!ops || ops.length === 0) return undefined;
       return { sessionId: currentSessionId, ops };
     },

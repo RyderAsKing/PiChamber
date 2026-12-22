@@ -10,11 +10,10 @@ let clock: FakeClock;
 beforeEach(() => { pi = new FakePi(); clock = new FakeClock(); });
 afterEach(() => { clock.uninstall(); pi.dispose(); });
 
-/** The mark, its time and the last activity, and the mark in the focused folder's list. */
+/** The mark, its time and the last activity. */
 const shown = (store: PiSessionStore, id = 's1') => {
   const row = store.getState().catalog.byId.get(id);
-  const item = store.getState().sessions.find((listed) => listed.session.id === id);
-  return [row?.archived, row?.archivedAt, row?.updatedAt, item?.session.archived ?? false];
+  return [row?.archived, row?.archivedAt, row?.updatedAt];
 };
 const failure = (action: Promise<unknown>) => action.then(() => undefined, (error: Error) => error.message);
 const aNumber = (expect as unknown as { any(type: unknown): unknown }).any(Number);
@@ -23,8 +22,8 @@ const lists = () => pi.requests.filter((request) => request.startsWith('listSess
 
 describe('archiving', () => {
   for (const [change, archived, before, after] of [
-    ['archiving', true, { updatedAt: 2 }, [true, aNumber, 2, true]],
-    ['unarchiving', false, archivedAt40, [false, undefined, 2, false]],
+    ['archiving', true, { updatedAt: 2 }, [true, aNumber, 2]],
+    ['unarchiving', false, archivedAt40, [false, undefined, 2]],
   ] as const) {
     test(`${change} shows at once, keeps the last activity, and is undone when it fails`, async () => {
       pi.add('s1', before);
@@ -80,10 +79,10 @@ describe('sending to an archived session', () => {
       const refusal = pi.hold(request);
       const refused = failure(send(store));
       await settle();
-      expect(shown(store)).toMatchObject([false, undefined, aNumber, false]);
+      expect(shown(store)).toMatchObject([false, undefined, aNumber]);
       await refusal.fail(new PiRequestError('INVALID_ARGUMENT', 'bad', 400));
       expect(await refused).toBe('bad');
-      expect(shown(store)).toMatchObject([true, 40, aNumber, true]);
+      expect(shown(store)).toMatchObject([true, 40, aNumber]);
 
       session.archived = false;
       await send(store);

@@ -3,12 +3,12 @@ import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import type { PiSessionStore } from '@/apps/pi-session-store';
 import { PiRequestError } from '@/lib/pi/client';
 import { getRuntimeKey } from '@/lib/runtime-switch';
-import { PI_TRANSCRIPT_EVICTION_SOFT_CAP } from '@/sync/pi-session-store-types';
+import { PI_TRANSCRIPT_EVICTION_SOFT_CAP } from '@/sync/pi-session/types';
 import { useNotificationStore } from '@/sync/notification-store';
 import { getRevertNavigation } from '@/sync/revert-navigation-store';
 import { useSessionActivityTimingStore } from '@/sync/session-activity-timing';
 
-import { FakePi, settle, waitFor, type FakeMessage } from './__tests__/fake-pi';
+import { FakePi, listedIds, settle, waitFor, type FakeMessage } from './__tests__/fake-pi';
 
 let pi: FakePi;
 beforeEach(() => { pi = new FakePi(); });
@@ -126,7 +126,7 @@ describe('sending a prompt', () => {
     expect(pi.requests).toEqual(['getSession:s1', 'sendPrompt:s1']);
     expect(chat(store, 's1')?.lifecycle).toBe('busy');
     expect(shown(store, 's1')).toEqual(['u-old: prior prompt']);
-    expect(store.getState().sessions.map((item) => item.session.id)).toEqual(['s1', 'open']);
+    expect(listedIds(store)).toEqual(['s1', 'open']);
 
     // With the history here, the next prompt is only a send.
     pi.requests = [];
@@ -245,7 +245,8 @@ describe('focus and selection', () => {
     const store = await pi.attach('/repo-a', 'a');
     pi.fail('listSessions:/repo-b', new PiRequestError('DAEMON_UNAVAILABLE'));
     await store.focusProject('/repo-b', null);
-    expect(store.getState()).toMatchObject({ sessionsListStatus: 'failed', sessions: [], connection: 'ready' });
+    expect(store.getState()).toMatchObject({ sessionsListStatus: 'failed', connection: 'ready' });
+    expect(listedIds(store)).toEqual([]);
     expect(store.getState().error?.code).toBe('DAEMON_UNAVAILABLE');
     expect(isHydrated(store, 'a')).toBe(true);
     expect(openStreams()).toBe(1);
@@ -281,7 +282,7 @@ describe('starting', () => {
   test('without projects connects without adopting a folder', async () => {
     const store = pi.newStore();
     await store.start();
-    expect(store.getState()).toMatchObject({ connection: 'ready', directory: null, sessions: [], error: null });
+    expect(store.getState()).toMatchObject({ connection: 'ready', directory: null, error: null });
 
     // The new-session screen's hidden session reports itself before any folder is known.
     const unhandled: unknown[] = [];
@@ -327,7 +328,7 @@ describe('starting', () => {
     await store.start({ directory: '/repo', sessionId: 'broken' });
     await settle();
     expect(store.getState()).toMatchObject({ connection: 'ready', error: null, selectedSessionId: 'broken' });
-    expect(store.getState().sessions.map((item) => item.session.id)).toContain('broken');
+    expect(listedIds(store)).toContain('broken');
     expect(store.isDeleted('broken')).toBe(false);
     expect(loadError(store, 'broken')).toBe('MALFORMED_SESSION_JSONL');
     expect(openStreams()).toBe(1);

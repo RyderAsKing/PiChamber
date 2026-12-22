@@ -149,7 +149,7 @@ describe('session rows from events', () => {
       messageId: 'u1', role: 'user', text: 'Inspect this report\n\nDetails below', startedAt: 2,
     });
     expect(members(store, '/repo-b')).toEqual(['remote']);
-    expect(rowOf(store, 'remote')).toMatchObject({ title: 'Inspect this report', lifecycle: 'busy', hydrated: false });
+    expect(rowOf(store, 'remote')).toMatchObject({ title: 'Inspect this report', lifecycle: 'busy' });
     await store.refreshDirectoryCatalog('/repo-b');
     expect(rowOf(store, 'remote')).toMatchObject({ title: 'remote', lifecycle: 'busy' });
   });
@@ -269,7 +269,7 @@ describe('a listing that was read before a change', () => {
       await store.ensureHydrated('s1');
     });
     expect(rowOf(store, 's1')).toMatchObject({
-      title: 'renamed elsewhere', archived: true, archivedAt: 7, lifecycle: 'busy', hydrated: true,
+      title: 'renamed elsewhere', archived: true, archivedAt: 7, lifecycle: 'busy',
     });
   });
 

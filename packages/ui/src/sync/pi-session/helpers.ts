@@ -12,9 +12,8 @@ import {
   type PiSessionCatalogState,
 } from '@/sync/pi-session-catalog';
 import {
-  FOCUS_RETRY_DELAY_MS,
   type PiSessionStoreState,
-} from './pi-session-store-types';
+} from './types';
 
 /**
  * Narrow the reducer's `PiSessionLifecycleState` to the catalog's
@@ -98,16 +97,10 @@ export const isSessionRuntimeConflictError = (
 ): error is PiRequestError =>
   error instanceof PiRequestError && error.code === 'SESSION_RUNTIME_CONFLICT';
 
-export const delayBeforeRetry = async (): Promise<void> => {
-  if (FOCUS_RETRY_DELAY_MS <= 0) return;
-  await new Promise<void>((resolve) => setTimeout(resolve, FOCUS_RETRY_DELAY_MS));
-};
-
 export const initialSessionStoreState = (
   catalog: PiSessionCatalogState = initialCatalog()
 ): PiSessionStoreState => ({
   directory: null,
-  sessions: [],
   selectedSessionId: null,
   reducer: createReducerState(),
   connection: 'loading',
@@ -117,8 +110,6 @@ export const initialSessionStoreState = (
   focusPending: false,
   sessionsListStatus: 'idle',
   catalog,
-  syncReadiness: 'ready',
-  syncRecovery: { directories: [], residents: [] },
 });
 
 export const mergeHydratedSession = (
@@ -156,9 +147,7 @@ export const mergeHydratedSession = (
   const localLiveState = {
     extensionNotices: existing.extensionNotices,
     extensionErrors: existing.extensionErrors,
-    extensionCatalogRevision: existing.extensionCatalogRevision,
     sessionTreeRevision: existing.sessionTreeRevision,
-    extensionEditor: existing.extensionEditor,
     extensionEditorOps: existing.extensionEditorOps,
     // The pre-echo marker is likewise local send state. The detail response
     // never carries it; keep it so a hydrate racing the user echo does not

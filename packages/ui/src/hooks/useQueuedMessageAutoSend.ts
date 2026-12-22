@@ -75,12 +75,12 @@ const resolveSessionSendModel = (sessionId: string): { providerID?: string; mode
 /**
  * Tri-state dispatch gate resolved against the connected runtime's live
  * `PiSessionStore`. `'ready'` grants dispatch only on live evidence of a
- * terminal (`idle`/`error`) lifecycle on an owning, hydrated, non-archived
- * row. `'busy'` holds on a live `busy`/`retry` mirror. `'unknown'` means no
- * dispatch decision is possible — disconnected runtime, missing/colliding/
- * archived/cold row — and holds: the persisted first-paint cache restores
- * every row as `idle` with `hydrated=false`, so cached `idle` is metadata,
- * never authority, and `unknown` never dispatches.
+ * terminal (`idle`/`error`) lifecycle on an owning, non-archived row whose
+ * transcript was read. `'busy'` holds on a live `busy`/`retry` mirror.
+ * `'unknown'` means no dispatch decision is possible — disconnected runtime,
+ * missing/colliding/archived/cold row — and holds: the persisted first-paint
+ * cache restores every row as `idle` with no transcript read, so cached `idle`
+ * is metadata, never authority, and `unknown` never dispatches.
  */
 type QueuedAutoSendReadiness = 'ready' | 'busy' | 'unknown';
 
@@ -116,7 +116,7 @@ export const resolveQueuedAutoSendReadiness = (
     return 'busy';
   }
   // `idle`/`error` are terminal, but only live evidence may grant dispatch.
-  if (!record.hydrated) {
+  if (!state.hydratedSessionIds.has(target.sessionId)) {
     return 'unknown';
   }
   return 'ready';
@@ -135,6 +135,7 @@ export function useQueuedMessageAutoSend(enabledOrOptions?: boolean | { enabled?
   // itself reads one catalog row per queued target, never a transcript.
   const catalog = usePiSessionSnapshot((state) => state.catalog, undefined, TOPIC_CATALOG);
   const connection = usePiSessionSnapshot((state) => state.connection, undefined, TOPIC_CHROME);
+  const hydratedSessionIds = usePiSessionSnapshot((state) => state.hydratedSessionIds, undefined, TOPIC_CHROME);
 
   // Per-target guard for async work (queued send or hydration demand).
   const inFlightSessionsRef = React.useRef<Set<string>>(new Set());
@@ -214,8 +215,7 @@ export function useQueuedMessageAutoSend(enabledOrOptions?: boolean | { enabled?
         forgetHydrateDemand(targetKey);
         return;
       }
-      const settledRecord = settledState.catalog.byId.get(sessionId);
-      if (settledRecord?.hydrated) {
+      if (settledState.hydratedSessionIds.has(sessionId)) {
         // Authoritative state arrived; send-failure records (real message
         // ids) stay untouched.
         forgetHydrateDemand(targetKey);
@@ -389,5 +389,5 @@ export function useQueuedMessageAutoSend(enabledOrOptions?: boolean | { enabled?
       if (queue.length === 0) return;
       void dispatchSessionQueue(target, queue);
     });
-  }, [enabled, queuedMessages, currentDirectory, catalog, connection, retryTick, retryScheduler, store]);
+  }, [enabled, queuedMessages, currentDirectory, catalog, connection, hydratedSessionIds, retryTick, retryScheduler, store]);
 }

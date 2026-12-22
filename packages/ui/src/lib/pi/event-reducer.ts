@@ -64,7 +64,6 @@ import {
 } from './reducers/streamReducers';
 import {
   dismissExtensionDialog,
-  reduceExtensionCatalog,
   reduceExtensionDialog,
   reduceExtensionDialogDismiss,
   reduceExtensionEditor,
@@ -403,8 +402,8 @@ export const applyPiEvent = (
       reduceExtensionNotify(session, event.payload);
       break;
     }
+    // The session store reloads what the extension changed.
     case 'extension.catalog':
-      reduceExtensionCatalog(session, event.payload);
       break;
     case 'extension.editor':
       reduceExtensionEditor(session, event.payload, event.sequence);

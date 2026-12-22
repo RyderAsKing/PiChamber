@@ -17,7 +17,7 @@ import { usePiSessionSnapshot } from '@/sync/pi-session-context';
 import { useSessionsNeedingInput } from '@/sync/sync-context';
 import { useSessionUIStore } from '@/sync/session-ui-store';
 import type { PiPendingInputSummary } from '@/lib/pi/protocol';
-import { TOPIC_CATALOG } from '@/sync/pi-session-store-types';
+import { TOPIC_CATALOG } from '@/sync/pi-session/types';
 import { decideInputAlert, PENDING_INPUT_TOAST_ID_PREFIX } from './inputAlertDecision';
 import type { InputAlertContext } from './inputAlertDecision';
 

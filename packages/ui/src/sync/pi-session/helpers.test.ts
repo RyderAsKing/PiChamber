@@ -8,7 +8,7 @@ import {
   catalogLifecycleFromReducer,
   lifecycleFromEvent,
   mergeHydratedSession,
-} from './pi-session-store-helpers';
+} from './helpers';
 
 test('an interrupted session is a row that is no longer running', () => {
   expect((['busy', 'retry', 'error', 'idle', 'interrupted'] as const).map(catalogLifecycleFromReducer))

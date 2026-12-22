@@ -104,12 +104,10 @@ describe('a restarted daemon', () => {
       const rebuilt = situation === 'connecting again after an error';
       // A prompt this client is still sending decides its own row.
       if (!rebuilt) expect(rowOf(store, 'sending')?.lifecycle).toBe('busy');
-      expect(store.getState()).toMatchObject({ selectedSessionId: 'open', connection: 'ready', syncReadiness: 'recovering' });
-      expect(store.getState().syncRecovery.directories).toContain('/other');
+      expect(store.getState()).toMatchObject({ selectedSessionId: 'open', connection: 'ready' });
 
       await reread.release();
       await listing.release();
-      expect(store.getState().syncReadiness).toBe('ready');
       expect(rowOf(store, 'busy')?.lifecycle).toBe('busy');
       expect(reads()[0]).toBe('getSession:open');
       await store.ensureHydrated('side');
@@ -139,7 +137,6 @@ describe('a restarted daemon', () => {
     await settle();
     expect(chat(store, 'side')).toBeUndefined();
     expect(rowOf(store, 'side')).toBeUndefined();
-    expect(store.getState()).toMatchObject({ syncReadiness: 'ready', syncRecovery: { directories: [], residents: [] } });
   });
 
   for (const [situation, streamEpoch] of [['names an unknown daemon', 'epoch-9'], ['names none', undefined]] as const) {
@@ -188,7 +185,6 @@ describe('reconnecting to the same daemon', () => {
     expect(reads()).toEqual(['getSession:open']);
     expect(lists()).toEqual([]);
     expect([shown(store, 'open'), shown(store, 'side')]).toEqual([['o2'], ['s1']]);
-    expect(store.getState().syncReadiness).toBe('ready');
   });
 
   test('that could not replay them reads every open chat and listed folder again', async () => {
@@ -198,7 +194,6 @@ describe('reconnecting to the same daemon', () => {
     expect(new Set(reads())).toEqual(new Set(['getSession:open', 'getSession:side']));
     expect(lists()).toEqual(['listSessions:/other', 'listSessions:/repo']);
     expect(shown(store, 'side')).toEqual(['s2']);
-    expect(store.getState().syncReadiness).toBe('ready');
   });
 
   test('keeps trying what failed, without holding back or repeating the rest', async () => {
@@ -210,22 +205,22 @@ describe('reconnecting to the same daemon', () => {
     clock.now = Date.now();
     clock.install();
     await pi.emitSnapshot('open', { resync: true });
-    const owed = { connection: 'ready', syncReadiness: 'recovering', syncRecovery: { directories: ['/other'], residents: [] } };
-    expect(store.getState()).toMatchObject(owed);
+    const connectedWithoutNew = () => [store.getState().connection, rowOf(store, 'new')];
+    const owed = ['ready', undefined];
+    expect(connectedWithoutNew()).toEqual(owed);
     expect(shown(store, 'side')).toEqual(['s2']);
     expect(rowOf(store, 'busy')).toBeDefined();
     // A healthy stream says nothing about what was missed.
     await pi.heartbeat();
-    expect(store.getState()).toMatchObject(owed);
+    expect(connectedWithoutNew()).toEqual(owed);
 
     pi.requests = [];
     await clock.advance(1_000);
-    expect(store.getState()).toMatchObject(owed);
+    expect(connectedWithoutNew()).toEqual(owed);
     pi.recover('listSessions:/other');
     await clock.advance(1_999);
-    expect(store.getState()).toMatchObject(owed);
+    expect(connectedWithoutNew()).toEqual(owed);
     await clock.advance(1);
-    expect(store.getState().syncReadiness).toBe('ready');
     expect(rowOf(store, 'new')).toBeDefined();
     expect(pi.requests.filter((request) => request !== 'listPendingInput')).toEqual(['listSessions:/other', 'listSessions:/other']);
   });
@@ -238,7 +233,6 @@ describe('reconnecting to the same daemon', () => {
     await missEvents();
     await first.release();
     expect(shown(store, 'side')).toEqual(['s2']);
-    expect(store.getState().syncReadiness).toBe('ready');
   });
 
   // The app was suspended during a turn. Events up to the chat's position are not replayed.
@@ -294,7 +288,7 @@ describe('reconnecting to the same daemon', () => {
     store.clear();
     await read.release();
     expect(store.getState().reducer.bySession.size).toBe(0);
-    expect(store.getState()).toMatchObject({ selectedSessionId: null, syncReadiness: 'ready', error: null });
+    expect(store.getState()).toMatchObject({ selectedSessionId: null, error: null });
     expect(pi.streams.slice(opened).filter((stream) => stream.open)).toEqual([]);
 
     // The other server has its own daemon.

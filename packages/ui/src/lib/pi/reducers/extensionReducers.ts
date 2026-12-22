@@ -194,15 +194,6 @@ export const reduceExtensionNotify = (
   }, MAX_EXTENSION_NOTICE_ITEMS);
 };
 
-export const reduceExtensionCatalog = (
-  session: PiReducerSessionState,
-  payload: { commands?: boolean },
-): void => {
-  if (payload.commands === true) {
-    session.extensionCatalogRevision = (session.extensionCatalogRevision ?? 0) + 1;
-  }
-};
-
 export const reduceExtensionEditor = (
   session: PiReducerSessionState,
   payload: { text: string; mode?: 'set' | 'paste' },
@@ -210,17 +201,7 @@ export const reduceExtensionEditor = (
 ): void => {
   const mode = payload.mode === 'paste' ? 'paste' : 'set';
   const op: PiExtensionEditorOp = { text: payload.text, mode, sequence };
-  if (mode === 'set') {
-    session.extensionEditorOps = [op];
-  } else {
-    const existing = session.extensionEditorOps ?? (session.extensionEditor ? [session.extensionEditor] : []);
-    const nextOps = [...existing, op];
-    if (nextOps.length > 32) {
-      nextOps.splice(0, nextOps.length - 32);
-    }
-    session.extensionEditorOps = nextOps;
-  }
-  session.extensionEditor = op;
+  session.extensionEditorOps = mode === 'set' ? [op] : [...session.extensionEditorOps ?? [], op].slice(-32);
 };
 
 export const reduceExtensionTitle = (

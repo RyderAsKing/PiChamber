@@ -28,10 +28,9 @@ export type LiveSessionLifecycle = 'idle' | 'busy' | 'retry' | 'error';
 export type DirectoryListStatus = 'idle' | 'loading' | 'ready' | 'failed';
 
 /**
- * Metadata-only session record. No messages, no parts — those live in
- * `reducer.bySession`. The `hydrated` flag is a pointer into the reducer,
- * not a copy of it; consumers that need a transcript must call
- * `ensureHydrated(id)` and read from the reducer.
+ * Metadata-only session record. No messages, no parts: those live in
+ * `reducer.bySession`. Consumers that need a transcript call
+ * `ensureHydrated(id)` and read it from the reducer.
  */
 export interface LiveSessionRecord {
   /** Stable session identity (server-confirmed). */
@@ -78,8 +77,6 @@ export interface LiveSessionRecord {
    *  survives a list unchanged and is cleared solely by the daemon's own
    *  `session.title` end, a deletion, or a fresh snapshot baseline. */
   titleGenerating?: true;
-  /** True iff the session's transcript currently lives in `reducer.bySession`. */
-  hydrated: boolean;
 }
 
 export interface PiSessionCatalogState {
@@ -167,7 +164,6 @@ export const upsertStubRecord = (
   createdAt: now,
   updatedAt: now,
   lifecycle,
-  hydrated: false,
 });
 
 const finite = (value: unknown): number | undefined => (
@@ -206,7 +202,6 @@ export const recordFromSession = (
     retry: existing?.retry,
     pendingInput: existing?.pendingInput,
     titleGenerating: existing?.titleGenerating,
-    hydrated: existing?.hydrated ?? false,
   };
 };
 
@@ -352,12 +347,6 @@ export const applyLifecycleChange = (
   patchRow(state, sessionId, () => ({ lifecycle, retry: lifecycle === 'retry' ? retry : undefined }))
 );
 
-export const applyHydratedChange = (
-  state: PiSessionCatalogState,
-  sessionId: PiSessionId,
-  hydrated: boolean,
-): PiSessionCatalogState => patchRow(state, sessionId, () => ({ hydrated }));
-
 export const applyTitleChange = (
   state: PiSessionCatalogState,
   sessionId: PiSessionId,
@@ -494,10 +483,14 @@ export const applyPendingInputListToCatalog = (
   return next;
 };
 
-/** Every row's pending input becomes unknown: a restarted daemon keeps none of the old questions. */
-export const resetCatalogPendingInput = (state: PiSessionCatalogState): PiSessionCatalogState => {
-  const waiting = [...state.byId.values()].filter((row) => row.pendingInput !== undefined);
-  return waiting.reduce((next, row) => patchRow(next, row.id, () => ({ pendingInput: undefined })), state);
+/** The pending input of these rows becomes unknown: a daemon that restarted or gave them up keeps no questions. */
+export const forgetPendingInput = (
+  state: PiSessionCatalogState,
+  sessionIds: Iterable<PiSessionId>,
+): PiSessionCatalogState => {
+  let next = state;
+  for (const id of sessionIds) next = patchRow(next, id, () => ({ pendingInput: undefined }));
+  return next;
 };
 
 export const removeRecord = (state: PiSessionCatalogState, sessionId: PiSessionId): PiSessionCatalogState => {

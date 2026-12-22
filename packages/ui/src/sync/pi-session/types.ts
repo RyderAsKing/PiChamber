@@ -1,5 +1,4 @@
 import type { PiRequestError } from '@/lib/pi/client';
-import type { PiSessionListItem } from '@/lib/pi/protocol';
 import type { PiReducerState } from '@/lib/pi/event-reducer';
 import type { PiSessionCatalogState } from '@/sync/pi-session-catalog';
 import type { PiSessionId } from '@/lib/pi/types';
@@ -19,32 +18,15 @@ export const TOPIC_CHROME = 'chrome';
 export type PiConnectionState = 'loading' | 'ready' | 'unavailable' | 'error';
 export type PiSessionsListStatus = 'idle' | 'loading' | 'ready' | 'failed';
 
-/** Synchronization readiness is separate from transport connectivity.
- *  `connection: 'ready'` means the stream/health is alive — a heartbeat is
- *  NOT proof that the cluster's baseline is current. `syncReadiness` is
- *  `'recovering'` while reconnect recovery obligations (directory catalog
- *  reconciliations and affected resident re-hydrations after a replay miss
- *  or stream-epoch change) are still outstanding. */
-export type PiSyncReadiness = 'ready' | 'recovering';
-
-/** Outstanding reconnect-recovery scopes, mirrored into state for
- *  observability. A failed scope stays listed: partial success is never
- *  reported as complete, and the obligation is retried on later recovery
- *  passes. */
-export interface PiSyncRecoveryScopes {
-  directories: readonly string[];
-  residents: readonly PiSessionId[];
-}
-
 export interface PiSessionStoreState {
   /** Currently focused project directory. Switching folders updates this without
    *  disposing the live event stream or clearing the resident session cluster. */
   directory: string | null;
-  sessions: readonly PiSessionListItem[];
   selectedSessionId: PiSessionId | null;
   reducer: PiReducerState;
   connection: PiConnectionState;
   error: PiRequestError | null;
+  /** Sessions whose transcript was read from the server and is resident in `reducer`. */
   hydratedSessionIds: ReadonlySet<PiSessionId>;
   /**
    * Per-session hydrate failures. A missing or unreadable session must not
@@ -59,11 +41,9 @@ export interface PiSessionStoreState {
    *  chat visible — the PiChamber logo replaces an empty draft on a cold
    *  transition, but the bare `ChatEmptyState` must never appear. */
   focusPending: boolean;
-  /** Discriminates loading / ready / failed for the *focused folder's*
-   *  `sessions[]`. `ready` covers both populated and authoritative-empty
-   *  (zero-session new project). `failed` keeps the previous folder
-   *  alive and surfaces a Try-again block in the chat rather than an
-   *  empty success. */
+  /** Whether the *focused folder* was listed. `ready` covers a folder that
+   *  has no sessions; `failed` shows a Try-again block in the chat instead
+   *  of an empty success. */
   sessionsListStatus: PiSessionsListStatus;
   /** Runtime-scoped live catalog — metadata for every Pi session this
    *  runtime has surfaced, kept in lockstep with the SSE event stream
@@ -72,10 +52,6 @@ export interface PiSessionStoreState {
    *  `pi-session-catalog.ts` for membership, lifecycle, and reference-
    *  hygiene rules. */
   catalog: PiSessionCatalogState;
-  /** Sync readiness, separate from `connection`. See `PiSyncReadiness`. */
-  syncReadiness: PiSyncReadiness;
-  /** Outstanding reconnect-recovery obligations. See `PiSyncRecoveryScopes`. */
-  syncRecovery: PiSyncRecoveryScopes;
 }
 
 export type Listener = () => void;

@@ -4,15 +4,7 @@ import { sanitizeFilename } from '@/lib/pi/attachments';
 import { getRuntimeKey } from '@/lib/runtime-switch';
 import type { SendMessageOptions, SendModel } from './session-ui-types';
 
-const committedSelection = (sessionId: string) => {
-  const state = getPiSessionStore().getState();
-  const live = state.reducer.bySession.get(sessionId);
-  const listed = state.sessions.find((item) => item.session.id === sessionId)?.session;
-  return {
-    model: live?.model ?? listed?.model,
-    thinking: live?.thinking ?? listed?.thinking,
-  };
-};
+const residentSession = (sessionId: string) => getPiSessionStore().getState().reducer.bySession.get(sessionId);
 
 /** Puts the chosen model and thinking level in place, uploads files that need it, then prompts. */
 export async function routeMessage({ sessionId, directory, text, model, knownEmptyTranscript, options }: {
@@ -34,7 +26,7 @@ export async function routeMessage({ sessionId, directory, text, model, knownEmp
   // change always invalidates the cached thinking value for this send.
   let modelChanged = false;
   if (sessionId && model.providerID && model.modelID) {
-    const current = committedSelection(sessionId).model;
+    const current = residentSession(sessionId)?.model;
     if (current?.providerId !== model.providerID || current.modelId !== model.modelID) {
       await sessionStore.setModel(sessionId, model.providerID, model.modelID);
       assertRuntime();
@@ -42,7 +34,7 @@ export async function routeMessage({ sessionId, directory, text, model, knownEmp
     }
   }
   if (sessionId && isPiThinkingLevel(model.variant)
-    && (modelChanged || committedSelection(sessionId).thinking !== model.variant)) {
+    && (modelChanged || residentSession(sessionId)?.thinking !== model.variant)) {
     await sessionStore.setThinking(sessionId, model.variant);
     assertRuntime();
   }

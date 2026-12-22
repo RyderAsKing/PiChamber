@@ -2,13 +2,15 @@ import { beforeEach, expect, mock, test } from 'bun:test';
 import { mountHook, settle } from '@/test-kit/page';
 import { pass, pendingWaits } from '@/test-kit/clock';
 
-import { TOPIC_CHROME, getPiSessionStore, type PiSessionStoreState } from '@/apps/pi-session-store';
+import { getPiSessionStore, type PiSessionStoreState } from '@/apps/pi-session-store';
 import { piClient, PiRequestError, PiSendUnconfirmedError } from '@/lib/pi/client';
 import type { PiSessionEvent } from '@/lib/pi/protocol';
 import { observePiStreamEpoch } from '@/lib/pi/transport';
 import { getRuntimeKey } from '@/lib/runtime-switch';
 import { getMessageQueueKey, useMessageQueueStore, type MessageQueueTarget, type QueuedMessage } from '@/stores/messageQueueStore';
 import { useDirectoryStore } from '@/stores/useDirectoryStore';
+import { connectStore, insideStore } from '@/sync/__tests__/store-inside';
+import { withoutSession } from '@/sync/pi-session/core';
 
 // Pi's side: what it was sent, how it answers, and the session details it was asked for.
 let sent: unknown[][];
@@ -29,17 +31,10 @@ const { useQueuedMessageAutoSend } = await import('./useQueuedMessageAutoSend');
 
 // The real session store, already connected to `/repo`; `live` puts a session on it as Pi reports it.
 const store = getPiSessionStore();
-const inside = store as unknown as {
-  state: PiSessionStoreState;
-  stream: object;
-  runtimeGeneration: number;
-  hydratedSessionIds: Set<string>;
-  commitEvents: (events: unknown[]) => void;
-  emit: (topics: string[]) => void;
-};
+const { core, events } = insideStore(store);
 let sequence: number;
 const event = (sessionId: string, name: string, payload: object, directory = '/repo') =>
-  inside.commitEvents([{ protocolVersion: 1, kind: 'event', name, sequence: ++sequence, sessionId, directory, payload } as PiSessionEvent]);
+  events.commit([{ protocolVersion: 1, kind: 'event', name, sequence: ++sequence, sessionId, directory, payload } as PiSessionEvent]);
 /** A session known from the list: its state is only what was last heard. */
 const cold = (sessionId: string, state = 'idle', directory = '/repo') => event(sessionId, 'session.lifecycle', { state }, directory);
 /** A session whose state was read from Pi. */
@@ -49,19 +44,14 @@ const live = async (sessionId: string, state = 'idle', directory = '/repo') => {
   asked = [];
   if (state !== 'idle') cold(sessionId, state, directory);
 };
-const patch = (change: Partial<PiSessionStoreState>) => {
-  inside.state = { ...inside.state, ...change };
-  inside.emit([TOPIC_CHROME]);
-};
+const patch = (change: Partial<PiSessionStoreState>) => core.commit(change);
 const row = (sessionId: string, change: object) => {
-  const { catalog } = inside.state;
+  const { catalog } = store.getState();
   patch({ catalog: { ...catalog, byId: new Map(catalog.byId).set(sessionId, { ...catalog.byId.get(sessionId)!, ...change }) } });
 };
 /** Drops what was read from Pi, as eviction and a daemon restart do. */
 const forget = (sessionId: string) => {
-  inside.hydratedSessionIds = new Set();
-  patch({ reducer: { ...inside.state.reducer, bySession: new Map() }, hydratedSessionIds: new Set() });
-  row(sessionId, { hydrated: false });
+  patch({ reducer: withoutSession(store.getState().reducer, sessionId), hydratedSessionIds: new Set() });
 };
 
 const queues = () => useMessageQueueStore.getState();
@@ -87,8 +77,7 @@ beforeEach(() => {
   sequence = 100;
   observePiStreamEpoch(getRuntimeKey(), 'epoch-1');
   store.clear();
-  inside.stream = { dispose: () => {} };
-  inside.state = { ...store.getState(), directory: '/repo', connection: 'ready' };
+  connectStore(store, '/repo');
   useMessageQueueStore.setState({ queuedMessages: {}, sendingIds: {} });
   useDirectoryStore.setState({ currentDirectory: '/repo' });
 });
@@ -136,7 +125,7 @@ test.each<[string, () => unknown, (() => unknown)?]>([
   ['the session is archived', () => { cold('s1'); row('s1', { archived: true }); }],
   ['an archived session was read', async () => { await live('s1'); row('s1', { archived: true }); }],
   ['the session belongs to another folder', () => cold('s1', 'idle', '/other')],
-  ['a session of another folder was read', () => { cold('s1', 'idle', '/other'); row('s1', { hydrated: true }); }],
+  ['a session of another folder was read', () => { cold('s1', 'idle', '/other'); patch({ hydratedSessionIds: new Set(['s1']) }); }],
   ['the session was deleted', async () => { await live('s1'); event('s1', 'session.deleted', {}); }],
 ])('nothing is sent while %s', async (...[, arrange, release]) => {
   await arrange();
@@ -219,7 +208,7 @@ test('an answer from before the runtime reset is not trusted', async () => {
   detail = (id) => new Promise((resolve) => { release = () => resolve(usual(id)); });
   await start();
   await settle(() => queue());
-  await settle(() => { inside.runtimeGeneration += 1; forget('s1'); });
+  await settle(() => { core.runtimeGeneration += 1; forget('s1'); });
   await settle(() => release());
   expect([texts(), asked, waiting()]).toEqual([[], ['s1'], ['hello']]);
   detail = usual;

@@ -56,7 +56,6 @@ describe('a project daemon', () => {
     expect(shown(store, 'boxed')).toEqual(['fresh']);
     expect([position(store, 'main'), position(store, 'boxed')]).toEqual([50, 2]);
     expect([daemonOf(), daemonOf('boxed')]).toEqual(['epoch-1', 'box-2']);
-    expect(store.getState().syncReadiness).toBe('ready');
     expect(pi.requests).not.toContain('getSession:main');
     expect(pi.requests).not.toContain('listSessions:/repo');
 
@@ -138,9 +137,7 @@ describe('a session that changes daemons', () => {
       // Until it is known who runs it, a send must not go to the old daemon.
       expect(daemonOf('boxed')).toBe('epoch-1');
       expect(chat(store, 'boxed')).toBeUndefined();
-      expect(store.getState().syncReadiness).toBe('recovering');
       await read.release();
-      expect(store.getState().syncReadiness).toBe('ready');
       expect(pi.requests.filter((request) => request !== 'listPendingInput').sort()).toEqual(['getSession:boxed', 'listSessions:/box']);
       expect(shown(store, 'boxed')).toEqual(['moved']);
       expect(shown(store, 'main')).toEqual(['m1']);

@@ -169,13 +169,10 @@ export interface PiReducerSessionState {
   extensionNotices: PiExtensionNotice[];
   /** Bounded feed of extension runtime errors. */
   extensionErrors: Array<{ id: string; source: string; event?: string; message: string; createdAt: number }>;
-  /** Low-frequency invalidation counters for extension-owned catalogs and labels. */
-  extensionCatalogRevision?: number;
+  /** Counts changes to the session tree, so its reader loads it again. */
   sessionTreeRevision?: number;
   /** Pending live standard-RPC editor operations, applied in order by the composer. */
   extensionEditorOps?: PiExtensionEditorOp[];
-  /** Latest live standard-RPC editor operation, applied once by the composer. */
-  extensionEditor?: PiExtensionEditorOp;
   /** Session-scoped standard-RPC window/tab title. */
   extensionTitle?: string;
   /** Live extension working message/visibility. */

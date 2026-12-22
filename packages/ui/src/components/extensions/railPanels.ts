@@ -5,7 +5,7 @@ import { EXTENSION_PANEL_MODE, buildRailPanels, type RailPanels } from '@/lib/su
 import { getNativeRailPanels } from '@/plugins/registry';
 import type { ContextPanelDirectoryState } from '@/stores/ui/contextPanel';
 import { usePiSessionSnapshot } from '@/sync/pi-session-context';
-import type { PiSessionTopic } from '@/sync/pi-session-store-types';
+import type { PiSessionTopic } from '@/sync/pi-session/types';
 import { useSessionExtensionPanels } from './panelState';
 
 type RailShowing = { railId: string; label: string | null } | null;

@@ -101,7 +101,6 @@ const decodeSnapshot = (value: unknown): PiSessionCatalogState | null => {
         ...(preview !== undefined ? { preview } : {}),
         ...(messageCount !== undefined ? { messageCount } : {}),
         lifecycle: 'idle',
-        hydrated: false,
       });
     }
     byDirectory.set(directory, candidate.sessions.map((session) => session.id));

@@ -1,7 +1,7 @@
 import { getPiSessionStore } from '@/apps/pi-session-store';
 import type { Session } from '@/lib/chat/types';
-import { piSessionToUiSession } from '@/lib/chat/pi-to-renderable';
 import { resolveDraftDefaultDirectory } from '@/sync/draft-default-directory';
+import { liveSessionRecordToUiSession } from '@/sync/pi-session-catalog';
 import type { NewSessionFields } from '@/sync/session-ui-types';
 import { useInputStore } from '@/sync/input-store';
 import { getRevertNavigation } from '@/sync/revert-navigation-store';
@@ -17,8 +17,8 @@ export async function createSession(fields: NewSessionFields = {}): Promise<Sess
   });
   // After a server switch the new session is not listed here. Falling back to
   // the selected session would send the draft's message to that one instead.
-  const created = store().getState().sessions.find((item) => item.session.id === newId);
-  return created ? piSessionToUiSession(created.session) : null;
+  const created = store().getState().catalog.byId.get(newId);
+  return created ? liveSessionRecordToUiSession(created) : null;
 }
 
 export async function deleteSession(id: string): Promise<boolean> {
