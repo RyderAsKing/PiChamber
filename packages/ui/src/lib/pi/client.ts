@@ -129,13 +129,10 @@ export class PiService {
   async health(scope?: PiClientScope): Promise<PiRuntimeHealth> {
     assertRuntimeUnchanged(scope?.runtimeKey);
     const health = await fetchPiRuntimeHealth(undefined, scope?.runtimeKey);
-    return {
-      protocolVersion: health.protocolVersion,
-      state: health.state,
-      capabilities: health.capabilities,
-      ...(health.state === 'ready' && health.streamEpoch ? { streamEpoch: health.streamEpoch } : {}),
-      ...(health.state !== 'ready' && health.error ? { error: health.error as PiError } : {}),
-    };
+    const { protocolVersion, state, capabilities } = health;
+    return state === 'ready'
+      ? { protocolVersion, state, capabilities, streamEpoch: health.streamEpoch }
+      : { protocolVersion, state, capabilities, error: health.error as PiError | undefined };
   }
 
   // ----- Projects ---------------------------------------------------------

@@ -92,7 +92,6 @@ export class Connection {
       const { directory, selectedSessionId } = core.state;
       void focus.start({ directory, sessionId: selectedSessionId });
     };
-    const fromSequence = epochs.resumePosition();
     this.stream = createPiEventStream({
       onEvent: () => {},
       onAuthRequired: () => this.handleAuthRequired(),
@@ -109,7 +108,7 @@ export class Connection {
         else restartTimer = setTimeout(restart, Math.min(1_000 * 2 ** (this.failedRestarts - 1), 30_000));
       },
     }, {
-      ...(fromSequence !== undefined ? { fromSequence } : {}),
+      fromSequence: epochs.resumePosition(),
       runtimeKey: getRuntimeKey(),
     });
   }
@@ -152,11 +151,10 @@ export class Connection {
   attach(): void {
     if (this.stream) return;
     const { epochs, events } = this.store;
-    const fromSequence = epochs.main ? epochs.resumePosition() : undefined;
     this.stream = createPiEventStream(this.ownHandlers(++this.streamGeneration, (event) => events.receive(event)), {
-      ...(epochs.main ? { streamEpoch: epochs.main } : {}),
-      ...(fromSequence !== undefined ? { fromSequence } : {}),
-      ...(events.cursor ? { cursor: events.cursor } : {}),
+      streamEpoch: epochs.main ?? undefined,
+      fromSequence: epochs.main ? epochs.resumePosition() : undefined,
+      cursor: events.cursor,
       runtimeKey: getRuntimeKey(),
     });
   }

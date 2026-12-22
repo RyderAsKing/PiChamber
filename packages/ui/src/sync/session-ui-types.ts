@@ -10,12 +10,7 @@ type CapturedSendTarget = {
   directory: string;
 };
 
-export type DraftBranchCheckoutReceipt = {
-  runtimeKey: string;
-  directory: string;
-  branch: string;
-};
-
+/** The branch a draft wants, or, as a receipt, the one that was checked out for it. */
 export type DraftBranchIntent = {
   runtimeKey: string;
   directory: string;
@@ -56,7 +51,7 @@ export type SendMessageOptions = {
   operationId?: string;
   /** Daemon lifetime captured with a queued delivery attempt. */
   streamEpoch?: string;
-  branchCheckoutReceipt?: DraftBranchCheckoutReceipt;
+  branchCheckoutReceipt?: DraftBranchIntent;
   worktreeCreationReceipt?: DraftWorktreeCreationReceipt;
   draftSnapshot?: NewSessionDraftState;
   initialInputKind?: 'extension-command';

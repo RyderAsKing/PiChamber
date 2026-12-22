@@ -1,13 +1,13 @@
 import { normalizePath } from '@/lib/pathNormalization';
 import { getRuntimeKey } from '@/lib/runtime-switch';
 import { useConfigStore } from '@/stores/useConfigStore';
+import { getWorktreeCreationKey } from '@/stores/useWorktreeCreationStore';
 import { deriveSessionTitle } from '@/lib/chat/deriveSessionTitle';
 import { isPiThinkingLevel } from '@/lib/pi/thinking';
 import { persistDraftTarget } from './draft-target';
 import { createSession } from './session-actions';
 import { useSelectionStore } from './selection-store';
 import type {
-  DraftBranchCheckoutReceipt,
   DraftBranchIntent,
   NewSessionDraftState,
   SendMessageOptions,
@@ -36,7 +36,7 @@ export const isNewSessionDraftSendPending = (
 
 export const draftBranchCheckoutReceiptMatches = (
   intent: DraftBranchIntent | null | undefined,
-  receipt: DraftBranchCheckoutReceipt | null | undefined
+  receipt: DraftBranchIntent | null | undefined
 ): boolean => Boolean(
   intent
   && receipt
@@ -74,14 +74,7 @@ const assertDraftTargetReady = (draft: NewSessionDraftState, selection: DraftSel
     }
   }
   const receipt = selection.worktreeCreationReceipt;
-  if (worktreeIntent && (
-    !receipt ||
-    receipt.runtimeKey !== worktreeIntent.runtimeKey ||
-    normalizePath(receipt.projectRoot) !== normalizePath(worktreeIntent.projectRoot) ||
-    normalizePath(receipt.sourceDirectory) !== normalizePath(worktreeIntent.sourceDirectory) ||
-    receipt.startRef !== worktreeIntent.startRef ||
-    !normalizePath(receipt.path)
-  )) {
+  if (worktreeIntent && (!receipt?.path || getWorktreeCreationKey(receipt) !== getWorktreeCreationKey(worktreeIntent))) {
     throw new Error('Create the selected worktree before creating this session.');
   }
 };
@@ -96,31 +89,22 @@ export async function materializeOpenDraftSession(
   assertDraftTargetReady(draft, selection);
   const directory = selection.worktreeCreationReceipt?.path ?? draft.directoryOverride ?? null;
 
-  // A slash-prefixed initial input never supplies the client-side title.
-  // Extension commands must leave the session unnamed until the first real
-  // conversation prompt; prompt templates, skills, and other slash inputs
-  // are titled authoritatively by the daemon after dispatch, which resolves
-  // the live registered-command catalog. Deriving here would race that
-  // catalog and could name an extension-configured session "/balance".
+  // Slash input never names the session here. The daemon knows which commands
+  // are registered: it titles templates and skills itself, and leaves a
+  // session unnamed after an extension command, instead of "/balance".
   const title =
     draft.title ||
     (selection.initialPrompt && !selection.initialPrompt.trimStart().startsWith('/')
       ? deriveSessionTitle(selection.initialPrompt)
       : undefined);
 
-  // The draft session started while this draft was open becomes this
-  // session, keeping what its extensions' composer controls did. Without one
-  // (still starting, failed, another folder) the session is created as usual.
-  // Clicks still running there settle first (bounded), so their events do
-  // not land after the create's reply. When an extension set a model the
-  // composer cannot show, the create sends the draft session's own model and
-  // thinking instead of the composer's.
+  // The draft session started while this draft was open becomes this session,
+  // keeping what its extensions' composer controls did, and their model when
+  // they chose one. Without one (still starting, failed, another folder) the
+  // session is created as usual. Clicks still running there settle first
+  // (bounded), so their events do not land after the create's reply.
   let draftSessionId: string | null = null;
-  let model: SendModel = {
-    providerID: selection.providerID,
-    modelID: selection.modelID,
-    variant: selection.variant,
-  };
+  let model: SendModel = selection;
   if (draft.id) {
     try {
       const { consumeDraftRuntime, defaultDraftDirectory, settleDraftPicks } = await import('@/plugins/draftRuntime');
@@ -139,7 +123,7 @@ export async function materializeOpenDraftSession(
   const created = await createSession({
     title,
     directory,
-    ...(draftSessionId ? { draftSessionId } : {}),
+    draftSessionId: draftSessionId ?? undefined,
     ...(model.providerID && model.modelID ? { model: { providerId: model.providerID, modelId: model.modelID } } : {}),
     ...(isPiThinkingLevel(model.variant) ? { thinking: model.variant } : {}),
     select: false,

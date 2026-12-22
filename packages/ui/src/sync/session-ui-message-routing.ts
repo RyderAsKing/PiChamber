@@ -1,4 +1,5 @@
 import { getPiSessionStore } from '@/apps/pi-session-store';
+import { PiSendUnconfirmedError } from '@/lib/pi/client';
 import { isPiThinkingLevel } from '@/lib/pi/thinking';
 import { sanitizeFilename } from '@/lib/pi/attachments';
 import { getRuntimeKey } from '@/lib/runtime-switch';
@@ -72,22 +73,17 @@ export async function routeMessage({ sessionId, directory, text, model, knownEmp
       options.delivery ?? 'prompt',
       attachments.length > 0 ? attachments : undefined,
       {
-        ...(knownEmptyTranscript ? { knownEmptyTranscript: true } : {}),
-        ...(options.operationId ? { operationId: options.operationId } : {}),
-        ...(options.streamEpoch ? { streamEpoch: options.streamEpoch } : {}),
-        ...(directory ? { directory } : {}),
+        knownEmptyTranscript,
+        operationId: options.operationId,
+        streamEpoch: options.streamEpoch,
+        directory: directory ?? undefined,
         runtimeKey,
       },
     );
   } catch (error) {
-    // An unconfirmed send may have been accepted before the transport was
-    // lost; the SDK may still own the refreshed uploads. Preserve them so
-    // Check-status recovery can reconcile through the original receipt.
-    // Matched by name (not instanceof) so partial `pi/client` mocks that
-    // omit the error class cannot break this module's import graph.
-    // Never delete an old runtime's uploads on a newly selected host.
-    const unconfirmed = (error as { name?: unknown } | null)?.name === 'PiSendUnconfirmedError';
-    if (!unconfirmed && runtimeKey === getRuntimeKey()) {
+    // An unconfirmed send may have arrived, and then the server needs the
+    // uploads. They also stay after a server switch: this host has others.
+    if (!(error instanceof PiSendUnconfirmedError) && runtimeKey === getRuntimeKey()) {
       await Promise.all(refreshedIds.map((id) => sessionStore.deleteUpload(id).catch(() => undefined)));
     }
     throw error;

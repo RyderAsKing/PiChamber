@@ -79,10 +79,10 @@ export class SessionChanges {
     }
     const detail = await piClient.createSession({
       cwd: directory,
-      ...(title ? { title } : {}),
-      ...(model ? { model } : {}),
-      ...(thinking ? { thinking } : {}),
-      ...(options.draftSessionId ? { draftSessionId: options.draftSessionId } : {}),
+      title: title || undefined,
+      model,
+      thinking,
+      draftSessionId: options.draftSessionId,
     }, { directory, runtimeKey: getRuntimeKey() });
     if (runtimeGeneration === core.runtimeGeneration) await this.adopt(detail, options.select !== false);
     return detail.session.id;
@@ -111,7 +111,7 @@ export class SessionChanges {
     const { core } = this.store;
     const originalTitle = core.state.catalog.byId.get(sessionId)?.title ?? '';
     const isRuntimeCurrent = core.runtimeGuard();
-    const detail = await piClient.forkSession({ sessionId, ...(messageId ? { messageId } : {}) }, core.scope());
+    const detail = await piClient.forkSession({ sessionId, messageId }, core.scope());
     if (!isRuntimeCurrent()) return;
     void this.adopt(detail, true);
     // A fork of a fork keeps the one mark it has.

@@ -1,6 +1,7 @@
 import React from 'react';
 
 import { useRuntimeAPIs } from '@/hooks/useRuntimeAPIs';
+import { mapWithConcurrency } from '@/lib/concurrency';
 import { getRuntimeKey } from '@/lib/runtime-switch';
 import { useProjectsStore } from '@/stores/useProjectsStore';
 import { useWorktreeStore } from '@/stores/useWorktreeStore';
@@ -13,40 +14,20 @@ export const WorktreeDiscovery: React.FC = () => {
   const refreshProject = useWorktreeStore((state) => state.refreshProject);
   const { git } = useRuntimeAPIs();
 
-  const projectPaths = React.useMemo(
-    () => projects.map((project) => project.path).filter((path): path is string => Boolean(path)),
-    [projects],
-  );
-  // Stable identity for the project set: `projectPaths` (and `git`, via the
-  // runtime API context) can churn identity without content changing, which
-  // used to re-run the mount refresh as a full discovery pass.
-  const projectPathsKey = React.useMemo(
-    () => [...projectPaths].sort().join('\0'),
-    [projectPaths],
-  );
+  const projectPaths = React.useMemo(() => projects.map((project) => project.path), [projects]);
+  const projectPathsKey = [...projectPaths].sort().join('\0');
   const runtimeKey = getRuntimeKey();
 
   // Background discovery never forces: `refreshProject`'s freshness window
   // (30 s) absorbs rapid focus/visibility toggles, and the HTTP caches absorb
   // the rest. Explicit mutation refreshes pass `{ force: true }` themselves.
   const refreshAll = React.useCallback(async () => {
-    if (!git || projectPaths.length === 0) return;
-    let nextIndex = 0;
-    const worker = async () => {
-      while (nextIndex < projectPaths.length) {
-        const path = projectPaths[nextIndex];
-        nextIndex += 1;
-        await refreshProject(path, git);
-      }
-    };
-    await Promise.all(
-      Array.from({ length: Math.min(DISCOVERY_CONCURRENCY, projectPaths.length) }, () => worker()),
-    );
+    if (!git) return;
+    await mapWithConcurrency(projectPaths, DISCOVERY_CONCURRENCY, (path) => refreshProject(path, git));
   }, [git, projectPaths, refreshProject]);
 
-  // Mount refresh only for a real project-set change, not array/object
-  // identity churn. `refreshAll` is still in deps so a genuinely new closure
-  // re-evaluates, but the key guard skips the redundant full pass.
+  // `projects` and `git` can be new objects with the same content, which is no
+  // reason to look again; only other projects or another server are.
   const lastDiscoveryKeyRef = React.useRef<string | null>(null);
   React.useEffect(() => {
     const key = `${runtimeKey}\0${projectPathsKey}`;

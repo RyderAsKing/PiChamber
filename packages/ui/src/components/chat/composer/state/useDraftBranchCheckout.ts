@@ -9,7 +9,7 @@ import { buildAvailableWorktreesByProject, useWorktreeStore } from '@/stores/use
 import { getActiveSyncSessions } from '@/sync/sync-refs';
 import { draftBranchCheckoutReceiptMatches } from '@/sync/session-ui-draft-helpers';
 import { useSessionUIStore } from '@/sync/session-ui-store';
-import type { DraftBranchCheckoutReceipt, DraftBranchIntent } from '@/sync/session-ui-types';
+import type { DraftBranchIntent } from '@/sync/session-ui-types';
 import { toast } from '@/components/ui';
 import type { DraftBranchCheckoutDialogState } from '../ui/DraftBranchCheckoutDialog';
 import {
@@ -47,7 +47,7 @@ const getActiveProjectSessions = (
 export function useDraftBranchCheckout<T>(input: {
     activeRuntimeKey: string;
     intent: DraftBranchIntent | null | undefined;
-    onReady: (continuation: T, receipt: DraftBranchCheckoutReceipt) => void;
+    onReady: (continuation: T, receipt: DraftBranchIntent) => void;
 }) {
     const { activeRuntimeKey, intent, onReady } = input;
     const { git } = useRuntimeAPIs();
@@ -57,7 +57,7 @@ export function useDraftBranchCheckout<T>(input: {
     const [pending, setPending] = React.useState<PendingCheckout<T> | null>(null);
     const preflightInFlightRef = React.useRef(false);
     const operationRef = React.useRef(0);
-    const receiptRef = React.useRef<DraftBranchCheckoutReceipt | null>(null);
+    const receiptRef = React.useRef<DraftBranchIntent | null>(null);
     const onReadyRef = React.useRef(onReady);
     onReadyRef.current = onReady;
 
