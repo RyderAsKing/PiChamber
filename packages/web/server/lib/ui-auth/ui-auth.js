@@ -81,7 +81,6 @@ export const createUiAuth = ({
   password,
   passwordVerifier = null,
   cliToken = null,
-  cookieName = SESSION_COOKIE_NAME,
   sessionTtlMs = SESSION_TTL_MS,
   // The configured public URL; passkey ceremonies accept it as an origin.
   getPublicUrl = () => null,
@@ -209,7 +208,7 @@ export const createUiAuth = ({
 
   const setSessionCookie = (req, res, token, ttlMs) => {
     res.setHeader('Set-Cookie', buildCookie({
-      name: cookieName,
+      name: SESSION_COOKIE_NAME,
       value: token,
       maxAge: ttlMs / 1000,
       sameSite: 'Strict',
@@ -221,7 +220,7 @@ export const createUiAuth = ({
     // Without a password every request is let in. The session cookie only
     // tells browsers apart.
     const ensureSessionToken = (req, res) => {
-      const existing = readCookie(req, cookieName);
+      const existing = readCookie(req, SESSION_COOKIE_NAME);
       if (existing) return existing;
       const token = crypto.randomBytes(32).toString('base64url');
       setSessionCookie(req, res, token, sessionTtlMs);
@@ -240,7 +239,7 @@ export const createUiAuth = ({
       requireAuth: async (_req, _res, next) => next(),
       requireSessionAuth: async (_req, _res, next) => next(),
       resolveAuthContext: async (req, res, { allowUrlToken = true } = {}) => {
-        const clientAuth = readCookie(req, cookieName) ? null : await authenticateClientRequest(req, { allowUrlToken });
+        const clientAuth = readCookie(req, SESSION_COOKIE_NAME) ? null : await authenticateClientRequest(req, { allowUrlToken });
         return clientAuth ? clientAuthContext(clientAuth) : { type: 'session', token: ensureSessionToken(req, res) };
       },
       handleSessionStatus: async (_req, res) => {
@@ -291,7 +290,7 @@ export const createUiAuth = ({
 
   /** The request's session token when it is still valid, or null. */
   const validSessionOf = async (req) => {
-    const token = readCookie(req, cookieName);
+    const token = readCookie(req, SESSION_COOKIE_NAME);
     return await isSessionValid(token) ? token : null;
   };
 
@@ -492,7 +491,7 @@ export const createUiAuth = ({
       // bound to the new generation. Single-server topology: rotation is
       // in-process only (the pairing CLI never rotates the JWT secret), so
       // no cross-process poll is involved.
-      liveRevocation?.revokeAllLive?.('signout-everywhere');
+      liveRevocation?.revokeAllLive();
       const passkeyResult = passkeyController.clearAllPasskeys();
       rotateJwtSecret();
       clearSessionCookie(req, res);

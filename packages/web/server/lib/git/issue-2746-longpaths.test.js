@@ -6,10 +6,9 @@ import { afterEach, describe, expect, it } from 'vitest';
 
 import {
   createWorktree,
-  ensureWorktreeLongpaths,
   getWorktreeBootstrapStatus,
-  populateWorktreeWithLockRecovery,
-} from './service.js';
+} from './index.js';
+import { ensureWorktreeLongpaths, populateWorktreeWithLockRecovery } from './worktree-setup.js';
 
 // ---------------------------------------------------------------------------
 // Regression for https://github.com/RyderAsKing/PiChamber/issues/2746

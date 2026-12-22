@@ -29,7 +29,7 @@ is a Pi package-manager write owned by the session daemon
   on the network: it answers with the newer of the cached and built-in lists
   (by `updated`; on the same date the cached copy wins) and starts a refresh
   in the background when one is due.
-- `service.js` combines them with in-memory TTL caches (search 5 minutes,
+- `service.js` combines them with in-memory caches from `../ttl-cache.js` (search 5 minutes,
   package and downloads 10 minutes, 300 entries, shared in-flight requests,
   failures not kept).
 - `routes.js` registers the routes below. `server/index.js` builds the

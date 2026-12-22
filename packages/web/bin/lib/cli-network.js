@@ -23,152 +23,84 @@ const UNSAFE_BROWSER_PORTS = new Set([
 
 
 function isUnsafeBrowserPort(port) {
-  return Number.isFinite(port) && UNSAFE_BROWSER_PORTS.has(Math.trunc(port));
+  return UNSAFE_BROWSER_PORTS.has(port);
 }
 
-function resolveConfiguredBindHost(hostOverride) {
-  const configured = typeof hostOverride === 'string' && hostOverride.trim()
-    ? hostOverride.trim()
-    : typeof process.env.PICHAMBER_HOST === 'string'
-      ? process.env.PICHAMBER_HOST.trim()
-      : typeof process.env.PICHAMBER_HOST === 'string'
-        ? process.env.PICHAMBER_HOST.trim()
-        : '';
-  return configured || '127.0.0.1';
+/** The address a server binds to: `--host`, then PICHAMBER_HOST, then loopback. */
+function resolveBindHost(host) {
+  return host?.trim() || process.env.PICHAMBER_HOST?.trim() || '127.0.0.1';
 }
 
-function resolveServeHost(hostOverride) {
-  return resolveConfiguredBindHost(hostOverride);
+const isWildcardHost = (host) => ['0.0.0.0', '::', '[::]'].includes(host);
+
+/** The address to reach a server at. One bound to every address answers on loopback. */
+function resolveApiHost(host) {
+  const bindHost = resolveBindHost(host);
+  if (bindHost === '0.0.0.0') return '127.0.0.1';
+  if (isWildcardHost(bindHost)) return '::1';
+  return bindHost.replace(/^\[(.*)\]$/, '$1');
 }
 
-function resolveApiHost(hostOverride) {
-  const configured = resolveConfiguredBindHost(hostOverride);
+const formatHostForUrl = (host) => (host.includes(':') ? `[${host}]` : host);
 
-  if (!configured) {
-    return '127.0.0.1';
-  }
-
-  // Wildcard bind hosts are not valid destination hosts.
-  if (configured === '0.0.0.0') {
-    return '127.0.0.1';
-  }
-  if (configured === '::' || configured === '[::]') {
-    return '::1';
-  }
-
-  // Strip brackets if user provided [::1]
-  if (configured.startsWith('[') && configured.endsWith(']')) {
-    return configured.slice(1, -1);
-  }
-
-  return configured;
+function buildLocalUrl(port, endpoint = '', host) {
+  return `http://${formatHostForUrl(resolveApiHost(host))}:${port}${endpoint}`;
 }
 
-function formatHostForUrl(host) {
-  if (typeof host !== 'string') return '127.0.0.1';
-  // Bracket IPv6 for URL usage.
-  return host.includes(':') ? `[${host}]` : host;
-}
-
-function buildLocalUrl(port, endpoint = '', hostOverride) {
-  const host = formatHostForUrl(resolveApiHost(hostOverride));
-  const pathPart = endpoint.startsWith('/') ? endpoint : `/${endpoint}`;
-  return `http://${host}:${port}${pathPart}`;
-}
+/** The address this machine sends from. Connecting a UDP socket picks a route without sending anything. */
+const getRoutedAddress = () => new Promise((resolve) => {
+  const socket = dgram.createSocket('udp4');
+  const finish = (address) => {
+    socket.close();
+    resolve(address);
+  };
+  socket.once('error', () => finish(null));
+  socket.connect(80, '8.8.8.8', (error) => finish(error ? null : socket.address().address));
+});
 
 async function detectLanIPv4Address() {
-  const ip = await new Promise((resolve) => {
-    const socket = dgram.createSocket('udp4');
-    const finish = (value) => {
-      try { socket.close(); } catch {}
-      resolve(value);
-    };
-    socket.once('error', () => finish(null));
-    try {
-      socket.connect(80, '8.8.8.8', (error) => {
-        if (error) return finish(null);
-        try {
-          const addr = socket.address();
-          finish(addr && typeof addr.address === 'string' ? addr.address : null);
-        } catch {
-          finish(null);
-        }
-      });
-    } catch {
-      finish(null);
-    }
-  });
-
-  if (ip && ip !== '0.0.0.0' && !ip.startsWith('127.')) return ip;
-
-  for (const entries of Object.values(os.networkInterfaces() || {})) {
-    for (const entry of entries || []) {
-      if (entry.family === 'IPv4' && !entry.internal && entry.address) {
-        return entry.address;
-      }
-    }
-  }
-  return null;
+  const routed = await getRoutedAddress();
+  if (routed && routed !== '0.0.0.0' && !routed.startsWith('127.')) return routed;
+  const entry = Object.values(os.networkInterfaces()).flat().find(({ family, internal }) => family === 'IPv4' && !internal);
+  return entry?.address ?? null;
 }
 
-
-function formatUnsafePortWarning(port) {
-  return `Port ${port} is browser-unsafe (ERR_UNSAFE_PORT) and is not supported for PiChamber UI at ${buildLocalUrl(port, '/')}.`;
-}
-
-function assertSafeBrowserPort(port, { context = 'This action' } = {}) {
-  if (!isUnsafeBrowserPort(port)) {
-    return;
-  }
+function assertSafeBrowserPort(port, context) {
+  if (!isUnsafeBrowserPort(port)) return;
   throw new TunnelCliError(
-    `${context} cannot use port ${port}. ${formatUnsafePortWarning(port)} Use a safe port such as 3000, 5173, 8080, or a high ephemeral port.`,
+    `${context} cannot use port ${port}. Port ${port} is browser-unsafe (ERR_UNSAFE_PORT) and is not supported for PiChamber UI at ${buildLocalUrl(port, '/')}. `
+      + 'Use a safe port such as 3000, 5173, 8080, or a high ephemeral port.',
     EXIT_CODE.USAGE_ERROR,
   );
 }
-
 
 function hasUiPasswordConfigured(password) {
   return typeof password === 'string' && password.trim().length > 0;
 }
 
-// Ambiguous-character-free alphabet so the printed password is easy to type
-// from a phone or another machine. Mirrors the pre-refactor CLI alphabet.
+// Without characters that look alike, so a printed password is easy to type
+// on a phone or another machine.
 const UI_PASSWORD_CHARSET = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghjkmnpqrstuvwxyz23456789';
+const UI_PASSWORD_LENGTH = 16;
 
-function generateUiPassword(length = 16) {
-  let password = '';
-  for (let i = 0; i < length; i++) {
-    password += UI_PASSWORD_CHARSET[randomInt(UI_PASSWORD_CHARSET.length)];
-  }
-  return password;
-}
-
-// Resolves the effective UI password for a serve: a configured password wins;
-// an explicit `--ui-password` flag without a value gets a freshly generated
-// password so daemon/foreground serves never silently drop the requested
-// protection. The caller must surface `generated` passwords to the user once;
-// the instance run file keeps only a verifier (cli-instance-auth.js).
+/**
+ * The password to serve with. `--ui-password` without a value makes one, so
+ * the protection asked for is never dropped. The caller shows a `generated`
+ * password once: only its verifier is stored (cli-instance-auth.js).
+ */
 function resolveServeUiPassword({ uiPassword, explicitUiPassword }) {
-  if (hasUiPasswordConfigured(uiPassword)) {
-    return { password: uiPassword, generated: false };
-  }
-  if (explicitUiPassword === true) {
-    return { password: generateUiPassword(), generated: true };
-  }
-  return { password: undefined, generated: false };
+  if (hasUiPasswordConfigured(uiPassword)) return { password: uiPassword, generated: false };
+  if (!explicitUiPassword) return { password: undefined, generated: false };
+  const characters = Array.from({ length: UI_PASSWORD_LENGTH }, () => UI_PASSWORD_CHARSET[randomInt(UI_PASSWORD_CHARSET.length)]);
+  return { password: characters.join(''), generated: true };
 }
 
 // A public URL counts as exposure too: a reverse proxy publishes the server
 // to other devices even while it binds to loopback. `uiPasswordConfigured`
 // covers a relaunch that carries a password verifier instead of the password.
 function assertAuthenticatedNetworkExposure({ host, uiPassword, uiPasswordConfigured = false, publicUrl = null }) {
-  const bindHost = resolveConfiguredBindHost(host);
-  if (uiPasswordConfigured === true || hasUiPasswordConfigured(uiPassword)) {
-    return;
-  }
-  if (isUnsafeUnauthenticatedLanAllowed(process.env)) {
-    return;
-  }
+  if (uiPasswordConfigured || hasUiPasswordConfigured(uiPassword) || isUnsafeUnauthenticatedLanAllowed()) return;
+  const bindHost = resolveBindHost(host);
   if (isNetworkExposedBindHost(bindHost)) {
     throw new TunnelCliError(getUnauthenticatedLanErrorMessage(bindHost), EXIT_CODE.AUTH_CONFIG_ERROR);
   }
@@ -181,10 +113,10 @@ function assertAuthenticatedNetworkExposure({ host, uiPassword, uiPasswordConfig
 // validated by the argument parser), else PICHAMBER_PUBLIC_URL. A set but
 // invalid env value fails as a usage error in every output mode, before any
 // server starts.
-function resolvePublicUrlOption(options = {}, env = process.env) {
-  if (typeof options.publicUrl === 'string' && options.publicUrl.length > 0) return options.publicUrl;
+function resolvePublicUrlOption({ publicUrl }) {
+  if (publicUrl) return publicUrl;
   try {
-    return parsePublicUrl(env.PICHAMBER_PUBLIC_URL);
+    return parsePublicUrl(process.env.PICHAMBER_PUBLIC_URL);
   } catch (error) {
     if (error instanceof PublicUrlError) throw new TunnelCliError(error.message, EXIT_CODE.USAGE_ERROR);
     throw error;
@@ -192,17 +124,16 @@ function resolvePublicUrlOption(options = {}, env = process.env) {
 }
 
 export {
-  resolvePublicUrlOption,
-  resolveConfiguredBindHost,
-  resolveServeHost,
-  resolveApiHost,
-  formatHostForUrl,
-  isUnsafeBrowserPort,
+  assertAuthenticatedNetworkExposure,
+  assertSafeBrowserPort,
   buildLocalUrl,
   detectLanIPv4Address,
-  assertSafeBrowserPort,
+  formatHostForUrl,
   hasUiPasswordConfigured,
-  generateUiPassword,
+  isUnsafeBrowserPort,
+  isWildcardHost,
+  resolveApiHost,
+  resolveBindHost,
+  resolvePublicUrlOption,
   resolveServeUiPassword,
-  assertAuthenticatedNetworkExposure,
 };

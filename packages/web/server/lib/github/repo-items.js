@@ -1,10 +1,10 @@
 /** What pull requests, issues and checks share: input checks, GitHub's common shapes, lists and comments. See DOCUMENTATION.md. */
 
-import { createRepoCache } from './cache.js';
+import { createRepoCache } from './repo-cache.js';
 import { FULL_ACCEPT } from './client.js';
 import { inputError } from './errors.js';
 
-export const LIST_TTL_MS = 30_000;
+const LIST_TTL_MS = 30_000;
 /** Details, files, comments and checks: short enough to follow a running build. */
 export const DETAIL_TTL_MS = 15_000;
 

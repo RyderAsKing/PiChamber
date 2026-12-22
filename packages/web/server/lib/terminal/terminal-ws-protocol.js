@@ -1,53 +1,17 @@
+// Terminal frames in both directions: one tag byte, then JSON.
 export const TERMINAL_WS_PATH = '/api/terminal/ws';
-const TERMINAL_WS_CONTROL_TAG_JSON = 0x01;
 export const TERMINAL_WS_MAX_PAYLOAD_BYTES = 64 * 1024;
+const JSON_TAG = 0x01;
 
-export const parseRequestPathname = (requestUrl) => {
-  if (typeof requestUrl !== 'string' || requestUrl.length === 0) {
-    return '';
-  }
-
+/** The message in a frame, or null when it is not one. */
+export const readTerminalWsControlFrame = (frame) => {
+  if (frame[0] !== JSON_TAG) return null;
   try {
-    return new URL(requestUrl, 'http://localhost').pathname;
-  } catch {
-    return '';
-  }
-};
-
-const normalizeTerminalWsMessageToBuffer = (rawData) => {
-  if (Buffer.isBuffer(rawData)) {
-    return rawData;
-  }
-
-  if (Array.isArray(rawData)) {
-    return Buffer.concat(rawData.map((chunk) => (Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk))));
-  }
-
-  return Buffer.from(rawData);
-};
-
-export const readTerminalWsControlFrame = (rawData) => {
-  if (!rawData) {
-    return null;
-  }
-
-  const buffer = normalizeTerminalWsMessageToBuffer(rawData);
-  if (buffer.length < 2 || buffer[0] !== TERMINAL_WS_CONTROL_TAG_JSON) {
-    return null;
-  }
-
-  try {
-    const parsed = JSON.parse(buffer.subarray(1).toString('utf8'));
-    if (!parsed || typeof parsed !== 'object') {
-      return null;
-    }
-    return parsed;
+    const message = JSON.parse(frame.subarray(1).toString('utf8'));
+    return typeof message === 'object' ? message : null;
   } catch {
     return null;
   }
 };
 
-export const createTerminalWsControlFrame = (payload) => {
-  const jsonBytes = Buffer.from(JSON.stringify(payload), 'utf8');
-  return Buffer.concat([Buffer.from([TERMINAL_WS_CONTROL_TAG_JSON]), jsonBytes]);
-};
+export const createTerminalWsControlFrame = (message) => Buffer.concat([Buffer.from([JSON_TAG]), Buffer.from(JSON.stringify(message))]);

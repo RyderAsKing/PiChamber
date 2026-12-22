@@ -1,144 +1,72 @@
-import fs from 'fs';
-import os from 'os';
-import path from 'path';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 
-const getEnvValue = (env, keys) => {
-  for (const key of keys) {
-    const value = env?.[key];
-    if (typeof value === 'string' && value.trim().length > 0) {
-      return value;
-    }
-  }
-  return '';
+// Windows names its variables in any case; a copied environment keeps that case.
+const readVariable = (env, name, platform) => {
+  const key = platform === 'win32'
+    ? Object.keys(env).find((candidate) => candidate.toUpperCase() === name && env[candidate]?.trim())
+    : name;
+  return env[key]?.trim() ? env[key] : '';
 };
 
-const normalizeSearchDirectoryKey = (directory, platform) => {
-  const trimmed = typeof directory === 'string' ? directory.trim() : '';
-  return platform === 'win32' ? trimmed.toLowerCase() : trimmed;
-};
-
-const getWindowsAppsDirectory = (env) => {
-  const localAppData = getEnvValue(env, ['LOCALAPPDATA', 'LocalAppData', 'localappdata']);
-  if (localAppData) {
-    return path.win32.join(localAppData, 'Microsoft', 'WindowsApps');
-  }
-
-  const userProfile = getEnvValue(env, ['USERPROFILE', 'UserProfile', 'userprofile']);
-  if (userProfile) {
-    return path.win32.join(userProfile, 'AppData', 'Local', 'Microsoft', 'WindowsApps');
-  }
-
-  return path.win32.join(os.homedir(), 'AppData', 'Local', 'Microsoft', 'WindowsApps');
+// Where Windows keeps app execution aliases, which PATH does not always name.
+const windowsAppsDirectory = (env) => {
+  const localAppData = readVariable(env, 'LOCALAPPDATA', 'win32')
+    || path.win32.join(readVariable(env, 'USERPROFILE', 'win32') || os.homedir(), 'AppData', 'Local');
+  return path.win32.join(localAppData, 'Microsoft', 'WindowsApps');
 };
 
 export function getExecutableSearchDirectories({ env = process.env, platform = process.platform } = {}) {
-  const delimiter = platform === 'win32' ? ';' : ':';
-  const pathValue = getEnvValue(env, ['PATH', 'Path', 'path']);
-  const directories = pathValue.split(delimiter).map((entry) => entry.trim()).filter(Boolean);
-
-  if (platform === 'win32') {
-    directories.push(getWindowsAppsDirectory(env));
-  }
-
-  const seen = new Set();
-  const unique = [];
-  for (const directory of directories) {
-    const key = normalizeSearchDirectoryKey(directory, platform);
-    if (!key || seen.has(key)) {
-      continue;
-    }
-    seen.add(key);
-    unique.push(directory);
-  }
-
-  return unique;
+  const windows = platform === 'win32';
+  const directories = readVariable(env, 'PATH', platform).split(windows ? ';' : ':').map((entry) => entry.trim()).filter(Boolean);
+  if (windows) directories.push(windowsAppsDirectory(env));
+  const keys = directories.map((directory) => (windows ? directory.toLowerCase() : directory));
+  return directories.filter((_directory, index) => keys.indexOf(keys[index]) === index);
 }
 
 export function createExecutableSearchEnv({ env = process.env, platform = process.platform } = {}) {
-  const delimiter = platform === 'win32' ? ';' : ':';
-  const pathValue = getExecutableSearchDirectories({ env, platform }).join(delimiter);
-  const nextEnv = { ...env };
-
-  if (platform === 'win32') {
-    nextEnv.PATH = pathValue;
-    nextEnv.Path = pathValue;
-    nextEnv.path = pathValue;
-  } else {
-    nextEnv.PATH = pathValue;
-  }
-
-  return nextEnv;
+  const directories = getExecutableSearchDirectories({ env, platform });
+  if (platform !== 'win32') return { ...env, PATH: directories.join(':') };
+  const PATH = directories.join(';');
+  return { ...env, PATH, Path: PATH, path: PATH };
 }
 
-const getExecutableExtensions = ({ env = process.env, platform = process.platform } = {}) => {
-  if (platform !== 'win32') {
-    return [''];
+/** A regular file this user may run. Windows has no execute permission. */
+export function isExecutableFile(file, { platform = process.platform, fsLike = fs } = {}) {
+  try {
+    if (!fsLike.statSync(file).isFile()) return false;
+    if (platform !== 'win32') fsLike.accessSync(file, fs.constants.X_OK);
+    return true;
+  } catch {
+    return false;
   }
+}
 
-  return (env.PATHEXT || env.PathExt || env.pathext || '.EXE;.CMD;.BAT;.COM')
-    .split(';')
-    .map((ext) => ext.trim().toLowerCase())
-    .filter(Boolean)
-    .map((ext) => (ext.startsWith('.') ? ext : `.${ext}`));
-};
-
-export function findExecutableOnPath(command, {
-  env = process.env,
-  platform = process.platform,
-  fsLike = fs,
-} = {}) {
-  if (typeof command !== 'string' || command.trim().length === 0) {
-    return null;
-  }
-
+export function findExecutableOnPath(command, { env = process.env, platform = process.platform, fsLike = fs } = {}) {
+  const name = typeof command === 'string' ? command.trim() : '';
+  if (!name) return null;
   const pathApi = platform === 'win32' ? path.win32 : path;
-  const directories = getExecutableSearchDirectories({ env, platform });
-  const commandName = command.trim();
-  // A caller that already spelled the extension (`gh.exe`) must not have
-  // PATHEXT appended again: that searched for `gh.exe.com`, `gh.exe.exe`, ...
-  // and never matched the real binary. Same rule cmd.exe uses.
-  const hasExtension = platform === 'win32' && pathApi.extname(commandName).length > 0;
-  const extensions = hasExtension ? [''] : getExecutableExtensions({ env, platform });
-
-  for (const directory of directories) {
+  // A name that already has its extension (`gh.exe`) is looked up as it is,
+  // the rule cmd.exe uses.
+  const extensions = platform === 'win32' && !pathApi.extname(name)
+    ? (readVariable(env, 'PATHEXT', platform) || '.EXE;.CMD;.BAT;.COM').split(';')
+      .map((extension) => extension.trim().toLowerCase().replace(/^\.?/, '.'))
+      .filter((extension) => extension !== '.')
+    : [''];
+  for (const directory of getExecutableSearchDirectories({ env, platform })) {
     for (const extension of extensions) {
-      const fileName = platform === 'win32' ? `${commandName}${extension}` : commandName;
-      const candidate = pathApi.join(directory, fileName);
-      try {
-        const stats = fsLike.statSync(candidate);
-        if (!stats.isFile()) {
-          continue;
-        }
-        if (platform !== 'win32') {
-          try {
-            fsLike.accessSync(candidate, fs.constants.X_OK);
-          } catch {
-            continue;
-          }
-        }
-        return candidate;
-      } catch {
-        continue;
-      }
+      const candidate = pathApi.join(directory, `${name}${extension}`);
+      if (isExecutableFile(candidate, { platform, fsLike })) return candidate;
     }
   }
-
   return null;
 }
 
-export function resolveExecutableLaunchTarget(command, options = {}) {
-  const platform = options.platform || process.platform;
-  const resolvedPath = findExecutableOnPath(command, { ...options, platform });
-  const env = createExecutableSearchEnv({ env: options.env || process.env, platform });
-  if (resolvedPath) {
-    return { command: resolvedPath, env };
-  }
-
-  // Windows Store app execution aliases are launchable through CreateProcess
-  // but can reject fs.stat/fs.access with EACCES. Let the version probe decide.
-  if (platform === 'win32' && typeof command === 'string' && command.trim().length > 0) {
-    return { command: command.trim(), env };
-  }
-
-  return null;
+export function resolveExecutableLaunchTarget(command, { env = process.env, platform = process.platform, fsLike = fs } = {}) {
+  const name = typeof command === 'string' ? command.trim() : '';
+  // App execution aliases can be launched on Windows but may refuse stat and
+  // access, so an unfound name is still tried there.
+  const target = findExecutableOnPath(name, { env, platform, fsLike }) ?? (platform === 'win32' ? name : '');
+  return target ? { command: target, env: createExecutableSearchEnv({ env, platform }) } : null;
 }

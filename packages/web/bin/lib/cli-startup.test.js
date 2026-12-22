@@ -4,7 +4,7 @@ import { beforeEach, describe, expect, test, vi } from 'vitest';
 
 import { afterTest } from '../../server/lib/http.test-kit.js';
 import { capture, useTempDataDir } from '../cli.test-kit.js';
-import { enableStartupService, getStartupServicePaths } from './cli-startup.js';
+import { enableStartupService, getStartupServicePaths, getStartupStatus, isUserStartupServiceActive } from './cli-startup.js';
 
 const dataDir = useTempDataDir();
 
@@ -21,6 +21,14 @@ const setPlatform = (platform, uid) => {
 test('a root service is a system one', () => {
   setPlatform('linux', 0);
   expect(getStartupServicePaths().servicePath).toBe('/etc/systemd/system/pichamber.service');
+});
+
+test.skipIf(process.platform === 'win32')('a Linux without systemd has no service', () => {
+  setPlatform('linux', 1000);
+  vi.stubEnv('HOME', dataDir());
+  vi.stubEnv('PATH', dataDir());
+  expect(getStartupStatus()).toMatchObject({ enabled: false });
+  expect(isUserStartupServiceActive()).toBe(false);
 });
 
 // `test/data-dir-setup.ts` stops this, or a broken refusal would replace the service of an installed PiChamber.

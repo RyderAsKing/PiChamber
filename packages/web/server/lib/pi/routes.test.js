@@ -1,6 +1,7 @@
 import express from 'express';
 import { describe, expect, it, vi } from 'vitest';
 
+import { normalizeServerUpdateChannel } from '../updates/release-check.js';
 import { registerPiRuntimeRoutes } from './routes.js';
 import { daemonError, detail, fakeDaemon, openEvents, row, serve, session, startRoutes } from './routes.test-kit.js';
 
@@ -404,13 +405,16 @@ describe('server updates', () => {
   const JOB = '10000000-0000-4000-8000-000000000001';
   const start = (overrides) => startRoutes(null, {
     uiSettingsStore: { read: async () => ({ serverUpdateChannel: 'rc' }), write: async () => ({}) },
-    currentVersionReader: () => '1.0.0',
-    updateChecker: async ({ channel, instanceMode }) => ({ available: instanceMode === 'server', version: '1.1.0-rc.2', channel }),
-    updateCapabilityResolver: () => ({ supported: true, code: 'SUPPORTED', packageManager: 'npm' }),
-    updateLauncher: async () => ({ success: true, jobId: JOB, state: 'queued' }),
-    updateJobReader: async (id) => (id === JOB ? { id, state: 'installing' } : null),
-    ...overrides,
+    updateJobs: { read: async (id) => (id === JOB ? { id, state: 'installing' } : null) },
+    updates: { ...machine, ...overrides },
   });
+  const machine = {
+    normalizeServerUpdateChannel,
+    getCurrentVersion: () => '1.0.0',
+    checkForUpdates: async ({ channel, instanceMode }) => ({ available: instanceMode === 'server', version: '1.1.0-rc.2', channel }),
+    getUpdateCapability: async () => ({ supported: true, code: 'SUPPORTED', packageManager: 'npm' }),
+    launchUpdateCommand: async () => ({ success: true, jobId: JOB, state: 'queued' }),
+  };
 
   it.each([
     ['', 'rc'],
@@ -426,7 +430,7 @@ describe('server updates', () => {
   it('starts the update for the server\'s channel and reports the job', async () => {
     const launched = [];
     const call = await start({
-      updateLauncher: async (options) => {
+      launchUpdateCommand: async (options) => {
         launched.push(options);
         return { success: true, jobId: JOB, state: 'queued' };
       },
@@ -441,17 +445,17 @@ describe('server updates', () => {
   });
 
   it.each([
-    ['the launcher fails', { updateLauncher: async () => ({ success: false, jobId: JOB, error: 'Could not start npm' }) }, 409, { success: false, jobId: JOB, error: 'Could not start npm' }],
-    ['there is nothing newer', { updateChecker: async () => ({ available: false }) }, 409, { success: false, code: 'UP_TO_DATE', commands: [] }],
-    ['the check fails', { updateChecker: async () => ({ error: 'offline' }) }, 503, { success: false, error: 'offline' }],
+    ['the launcher fails', { launchUpdateCommand: async () => ({ success: false, jobId: JOB, error: 'Could not start npm' }) }, 409, { success: false, jobId: JOB, error: 'Could not start npm' }],
+    ['there is nothing newer', { checkForUpdates: async () => ({ available: false }) }, 409, { success: false, code: 'UP_TO_DATE', commands: [] }],
+    ['the check fails', { checkForUpdates: async () => ({ error: 'offline' }) }, 503, { success: false, error: 'offline' }],
     [
       'this copy cannot update itself',
-      { updateCapabilityResolver: () => ({ supported: false, code: 'UNSUPPORTED_INSTALL', error: 'Not a package install.' }), updateLauncher: () => { throw new Error('must not run'); } },
+      { getUpdateCapability: async () => ({ supported: false, code: 'UNSUPPORTED_INSTALL', error: 'Not a package install.' }), launchUpdateCommand: () => { throw new Error('must not run'); } },
       409, { success: false, code: 'UNSUPPORTED_INSTALL', error: 'Not a package install.', commands: [] },
     ],
     [
       'it runs in Docker',
-      { updateCapabilityResolver: () => ({ supported: false, code: 'DOCKER_DEPLOYMENT', error: 'Pull the image.', commands: ['docker compose pull'] }), updateLauncher: () => { throw new Error('must not run'); } },
+      { getUpdateCapability: async () => ({ supported: false, code: 'DOCKER_DEPLOYMENT', error: 'Pull the image.', commands: ['docker compose pull'] }), launchUpdateCommand: () => { throw new Error('must not run'); } },
       409, { success: false, code: 'DOCKER_DEPLOYMENT', error: 'Pull the image.', commands: ['docker compose pull'] },
     ],
   ])('explains why it did not update when %s', async (_why, overrides, status, body) => {

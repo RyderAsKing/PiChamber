@@ -11,7 +11,7 @@ export const NO_SUPPORTED_RUNTIME_MESSAGE =
   `No supported server runtime found. Install Node.js ${MIN_NODE_VERSION_STRING} or newer, or Bun ${MIN_BUN_VERSION_STRING} or newer.`;
 const NODE_PROBE_BIN = 'node';
 
-export function getBunBinary(env = process.env) {
+function getBunBinary(env = process.env) {
   if (env && typeof env.BUN_BINARY === 'string' && env.BUN_BINARY.trim().length > 0) {
     return env.BUN_BINARY.trim();
   }

@@ -1,88 +1,151 @@
 import fs from 'fs';
 import path from 'path';
 import { getRunDir, readDesktopLocalPortFromSettings } from './cli-paths.js';
-import { resolveApiHost } from './cli-network.js';
-import { fetchSystemInfoFromPort, isServerHealthReady } from './cli-http.js';
+import { assertAuthenticatedNetworkExposure, isWildcardHost, resolveApiHost, resolvePublicUrlOption } from './cli-network.js';
+import { fetchSystemInfoFromPort, isServerHealthReady, requestServerShutdown } from './cli-http.js';
+import { hasRelaunchUiAuth, resolveRelaunchUiAuth } from './cli-instance-auth.js';
 import { isPortAvailable } from './cli-ports.js';
 import {
-  getPidFilePath,
-  getInstanceFilePath,
+  getRunFiles,
+  getServerProcessState,
   readPidFile,
-  removePidFile,
-  readInstanceOptions,
-  removeInstanceFile,
-  getOpenchamberProcessState,
-  hasOpenchamberRuntimeInfo,
+  readRunSettings,
+  removeRunFiles,
+  terminateProcessTree,
+  waitForProcessExit,
 } from './cli-process.js';
+import { isLoopbackBindHost } from '../../server/lib/security/bind-host.js';
 
-function createLivePortInstance(port, info, host) {
-  if (!hasOpenchamberRuntimeInfo(info)) return null;
-  return {
-    port,
-    pid: Number.isFinite(info.pid) ? info.pid : null,
-    pidFilePath: path.join(getRunDir(), `pichamber-${port}.pid`),
-    instanceFilePath: path.join(getRunDir(), `pichamber-${port}.json`),
-    mtime: 0,
-    startedAt: 0,
-    launchMode: 'daemon',
-    runtime: info.runtime,
-    source: 'probe',
-    host: typeof host === 'string' && host.length > 0 ? host : undefined,
-  };
+const SHUTDOWN_WAIT_MS = 5000;
+
+/** A server the CLI found. `source` says how, and `found` is what its answer or run files say beyond its settings. */
+const describeInstance = (port, settings, { host, ...found }) => ({
+  port,
+  ...getRunFiles(port),
+  startedAt: settings?.startedAt ?? 0,
+  launchMode: settings?.launchMode === 'foreground' ? 'foreground' : 'daemon',
+  profileKey: settings?.profileKey || undefined,
+  host: host || settings?.host || undefined,
+  ...found,
+});
+
+/**
+ * The hosts to ask for a server, in order. Another server can answer on
+ * loopback when ours is bound to one address, so there its pid must match.
+ */
+function getProbeHosts(...hosts) {
+  const named = hosts.filter(Boolean);
+  const mustMatchPid = named.some((host) => !isWildcardHost(host) && !isLoopbackBindHost(host));
+  const asked = new Set();
+  return [
+    ...named.map((host) => ({ host, mustMatchPid: false })),
+    { host: undefined, mustMatchPid },
+    { host: '127.0.0.1', mustMatchPid },
+  ].filter(({ host }) => {
+    const address = resolveApiHost(host);
+    return !asked.has(address) && asked.add(address);
+  });
 }
 
-function normalizeProbeHost(host) {
-  return typeof host === 'string' && host.trim().length > 0 ? host.trim() : undefined;
-}
-
-function isWildcardProbeHost(host) {
-  const normalized = normalizeProbeHost(host);
-  return normalized === '0.0.0.0' || normalized === '::' || normalized === '[::]';
-}
-
-function isLoopbackProbeHost(host) {
-  const normalized = normalizeProbeHost(host);
-  return normalized === '127.0.0.1' || normalized === 'localhost' || normalized === '::1' || normalized === '[::1]';
-}
-
-function isConcreteProbeHost(host) {
-  const normalized = normalizeProbeHost(host);
-  return Boolean(normalized && !isWildcardProbeHost(normalized) && !isLoopbackProbeHost(normalized));
-}
-
-function getSystemInfoProbeHosts(...hosts) {
-  const out = [];
-  const hasConcreteAuthoritativeHost = hosts.some(isConcreteProbeHost);
-  const pushHost = (host, requiresPidMatch = false) => {
-    const normalized = normalizeProbeHost(host);
-    const key = resolveApiHost(normalized);
-    if (!out.some((entry) => resolveApiHost(entry.host) === key)) {
-      out.push({ host: normalized, requiresPidMatch });
-    }
-  };
-
-  for (const host of hosts) {
-    if (normalizeProbeHost(host)) {
-      pushHost(host, false);
-    }
+/**
+ * The server a pid file stands for, or null. The port must answer as
+ * PiChamber: a pid alone can belong to another program, or to a PiChamber on
+ * another port. The files stay when it does not answer but may still run.
+ */
+async function confirmRecordedInstance(port, host, getProcessState) {
+  const files = getRunFiles(port);
+  const pid = readPidFile(files.pidFilePath);
+  const settings = readRunSettings(port);
+  const processState = pid ? getProcessState(pid) : 'dead';
+  if (processState === 'dead') {
+    removeRunFiles(files);
+    return null;
   }
 
-  pushHost(undefined, hasConcreteAuthoritativeHost);
-  pushHost('127.0.0.1', hasConcreteAuthoritativeHost);
-  return out;
+  for (const probe of getProbeHosts(settings?.host, host)) {
+    const info = await fetchSystemInfoFromPort(port, probe.host);
+    if (!info || (probe.mustMatchPid && info.pid !== pid)) continue;
+    if (info.runtime === 'desktop') {
+      removeRunFiles(files);
+      return null;
+    }
+    return describeInstance(port, settings, {
+      host: probe.host,
+      pid: info.pid || (processState === 'matched' ? pid : null),
+      runtime: info.runtime,
+      source: 'registry+probe',
+    });
+  }
+  if (processState === 'mismatched') removeRunFiles(files);
+  return null;
 }
 
-async function fetchSystemInfoFromPortCandidates(port, fetchImpl, hosts, expectedPid) {
-  for (const { host, requiresPidMatch } of hosts) {
-    const info = await fetchSystemInfoFromPort(port, fetchImpl, host);
-    if (hasOpenchamberRuntimeInfo(info)) {
-      if (requiresPidMatch && info.pid !== expectedPid) {
-        continue;
-      }
-      return { info, host };
-    }
+/** Every server that has run files and answers, by port. Files that stand for nothing are removed. */
+async function discoverRunningInstances({ host } = {}, { getProcessState = getServerProcessState } = {}) {
+  const ports = fs.readdirSync(getRunDir())
+    .map((file) => Number(/^pichamber-(\d+)\.pid$/.exec(path.basename(file))?.[1]))
+    .filter((port) => port > 0)
+    .sort((a, b) => a - b);
+  const instances = [];
+  for (const port of ports) instances.push(await confirmRecordedInstance(port, host, getProcessState));
+  return instances.filter(Boolean);
+}
+
+/** The desktop app answers on one port. Another server that calls itself `desktop` is not it. */
+function isDesktopRuntimeForPort(info, port) {
+  if (info?.runtime !== 'desktop') return false;
+  const desktopPort = readDesktopLocalPortFromSettings();
+  return !desktopPort || desktopPort === port;
+}
+
+/** The server on a port, also one the CLI did not start. */
+async function discoverInstanceOnPort(port, { host } = {}, deps) {
+  const recorded = (await discoverRunningInstances({ host }, deps)).find((entry) => entry.port === port);
+  if (recorded) return recorded;
+  const info = await fetchSystemInfoFromPort(port, host);
+  if (!info || (info.runtime === 'desktop' && !isDesktopRuntimeForPort(info, port))) return null;
+  return describeInstance(port, null, { host, ...info, source: 'probe' });
+}
+
+/** The servers a command is about: the one on --port, or every one the CLI started. */
+async function discoverLifecycleInstances(options, deps) {
+  if (!options.explicitPort) return discoverRunningInstances(options, deps);
+  const instance = await discoverInstanceOnPort(options.port, options, deps);
+  return instance ? [instance] : [];
+}
+
+/** A recorded server that does not answer although its process runs and its port is taken. */
+async function discoverUnconfirmedRegistryInstanceOnPort(port, options = {}) {
+  const files = getRunFiles(port);
+  const pid = readPidFile(files.pidFilePath);
+  if (!pid) return null;
+  const settings = readRunSettings(port);
+  const host = settings?.host || options.host;
+  const processState = getServerProcessState(pid);
+  if (processState === 'dead' || (processState === 'matched' && await isPortAvailable(port, host))) {
+    removeRunFiles(files);
+    return null;
   }
-  return { info: null, host: null };
+  if (processState !== 'matched') return null;
+  return describeInstance(port, settings, { host, pid, runtime: 'cli', source: 'registry-unconfirmed' });
+}
+
+function getLatestInstance(instances) {
+  return [...instances].sort((a, b) => b.startedAt - a.startedAt || b.port - a.port)[0] ?? null;
+}
+
+async function discoverDesktopInstance() {
+  const port = readDesktopLocalPortFromSettings();
+  const info = port ? await fetchSystemInfoFromPort(port) : null;
+  return info?.runtime === 'desktop' ? { port, ...info } : null;
+}
+
+/** Whether a tunnel can use the server on a port: `ok`, `unreachable`, `desktop`, or `unhealthy`. */
+async function checkTunnelTarget(port) {
+  const info = await fetchSystemInfoFromPort(port);
+  if (!info) return 'unreachable';
+  if (isDesktopRuntimeForPort(info, port)) return 'desktop';
+  return await isServerHealthReady(port, 1200) ? 'ok' : 'unhealthy';
 }
 
 /** The ports a tunnel could use. `kind` is `cli` (it can), `desktop`, or `none` (nothing runs there). */
@@ -93,239 +156,52 @@ async function resolveDoctorPorts(options) {
     if (running.some((entry) => entry.port === options.port)) return [{ port: options.port, kind: 'cli' }];
     return [{ port: options.port, kind: desktop?.port === options.port ? 'desktop' : 'none' }];
   }
-  const ports = [...running].sort((a, b) => b.mtime - a.mtime).map((entry) => ({ port: entry.port, kind: 'cli' }));
+  const ports = running.sort((a, b) => b.startedAt - a.startedAt).map((entry) => ({ port: entry.port, kind: 'cli' }));
   if (desktop && !ports.some((entry) => entry.port === desktop.port)) ports.push({ port: desktop.port, kind: 'desktop' });
   return ports;
 }
 
-async function discoverRunningInstances(options = {}) {
-  const instances = [];
-  const runDir = getRunDir();
-  const fetchImpl = typeof options.fetchImpl === 'function' ? options.fetchImpl : globalThis.fetch;
-  const getProcessState = typeof options.getOpenchamberProcessState === 'function'
-    ? options.getOpenchamberProcessState
-    : (pid) => getOpenchamberProcessState(pid, options);
-  try {
-    const files = fs.readdirSync(runDir);
-    const pidFiles = files.filter((file) => file.startsWith('pichamber-') && file.endsWith('.pid'));
-    for (const file of pidFiles) {
-      const port = parseInt(file.replace('pichamber-', '').replace('.pid', ''), 10);
-      if (!Number.isFinite(port) || port <= 0) continue;
-      const pidFilePath = path.join(runDir, file);
-      const pid = readPidFile(pidFilePath);
-      if (!pid) {
-        removePidFile(pidFilePath);
-        removeInstanceFile(path.join(runDir, `pichamber-${port}.json`));
-        continue;
-      }
-
-      const instanceFilePath = path.join(runDir, `pichamber-${port}.json`);
-      const storedOptions = readInstanceOptions(instanceFilePath);
-      const processState = getProcessState(pid);
-      if (processState === 'dead') {
-        removePidFile(pidFilePath);
-        removeInstanceFile(instanceFilePath);
-        continue;
-      }
-
-      // A live PID-file is only the right instance if the recorded port also
-      // confirms PiChamber. Cmdline identity alone can match a recycled PID
-      // from another PiChamber process on a different port. Try all plausible
-      // hosts first; if matched/unknown identity still can't be confirmed, keep
-      // the registry files but don't claim the instance is running.
-      const { info: liveInfo, host: confirmedHost } = await fetchSystemInfoFromPortCandidates(
-        port,
-        fetchImpl,
-        getSystemInfoProbeHosts(storedOptions?.host, options.host),
-        pid,
-      );
-      const livePid = Number.isFinite(liveInfo?.pid) ? liveInfo.pid : null;
-      if (!hasOpenchamberRuntimeInfo(liveInfo)) {
-        if (processState === 'mismatched') {
-          removePidFile(pidFilePath);
-          removeInstanceFile(instanceFilePath);
-        }
-        continue;
-      }
-
-      if (liveInfo.runtime === 'desktop') {
-        removePidFile(pidFilePath);
-        removeInstanceFile(instanceFilePath);
-        continue;
-      }
-
-      let mtime = 0;
-      let startedAt = 0;
-      try {
-        mtime = fs.statSync(pidFilePath).mtimeMs;
-      } catch {
-      }
-      if (Number.isFinite(storedOptions?.startedAt)) {
-        startedAt = storedOptions.startedAt;
-      }
-      const launchMode = storedOptions?.launchMode === 'foreground' ? 'foreground' : 'daemon';
-      instances.push({
-        port,
-        pid: livePid || (processState === 'matched' ? pid : null),
-        pidFilePath,
-        instanceFilePath,
-        mtime,
-        startedAt,
-        launchMode,
-        runtime: liveInfo.runtime,
-        source: 'registry+probe',
-        profileKey: typeof storedOptions?.profileKey === 'string' && storedOptions.profileKey.length > 0
-          ? storedOptions.profileKey
-          : undefined,
-        host: typeof confirmedHost === 'string' && confirmedHost.length > 0
-          ? confirmedHost
-          : (typeof storedOptions?.host === 'string' && storedOptions.host.length > 0 ? storedOptions.host : undefined),
-      });
-    }
-  } catch {
-  }
-  instances.sort((a, b) => a.port - b.port);
-  return instances;
+/** Asks a server to shut down, then makes sure its process ends. `stopped` is false while it still runs. */
+async function stopServer({ port, pid }, host) {
+  const requested = await requestServerShutdown(port, host);
+  const exited = !pid || await waitForProcessExit(pid, requested ? SHUTDOWN_WAIT_MS : 0);
+  return { requested, stopped: exited || await terminateProcessTree(pid) };
 }
 
-async function discoverPiChamberInstanceOnPort(port, options = {}) {
-  if (!Number.isFinite(port) || port <= 0) return null;
-  const runningInstances = Array.isArray(options.runningInstances)
-    ? options.runningInstances
-    : await discoverRunningInstances(options);
-  const registryMatch = runningInstances.find((entry) => entry.port === port);
-  if (registryMatch) return registryMatch;
-
-  const info = await fetchSystemInfoFromPort(
-    port,
-    typeof options.fetchImpl === 'function' ? options.fetchImpl : globalThis.fetch,
-    options.host,
-  );
-  if (info?.runtime === 'desktop' && !isDesktopRuntimeForPort(info, port)) {
-    return null;
-  }
-  return createLivePortInstance(port, info, options.host);
-}
-
-async function discoverLifecycleInstances(options = {}, deps = {}) {
-  const runningInstances = await discoverRunningInstances({ ...deps, host: options.host });
-  if (!options.explicitPort) {
-    return runningInstances;
-  }
-  const found = runningInstances.find((entry) => entry.port === options.port);
-  if (found) return [found];
-  const liveInstance = await discoverPiChamberInstanceOnPort(options.port, {
-    ...deps,
-    host: options.host,
-    runningInstances,
-  });
-  return liveInstance ? [liveInstance] : [];
-}
-
-async function discoverUnconfirmedRegistryInstanceOnPort(port, options = {}) {
-  if (!Number.isFinite(port) || port <= 0) return null;
-
-  const pidFilePath = await getPidFilePath(port);
-  const pid = readPidFile(pidFilePath);
-  if (!pid) return null;
-
-  const instanceFilePath = await getInstanceFilePath(port);
-  const storedOptions = readInstanceOptions(instanceFilePath);
-  const processState = getOpenchamberProcessState(pid);
-  if (processState === 'dead') {
-    removePidFile(pidFilePath);
-    removeInstanceFile(instanceFilePath);
-    return null;
-  }
-
-  if (processState !== 'matched') {
-    return null;
-  }
-
-  const host = storedOptions?.host || options.host;
-  if (await isPortAvailable(port, host)) {
-    removePidFile(pidFilePath);
-    removeInstanceFile(instanceFilePath);
-    return null;
-  }
-
+/**
+ * What `serve` needs to start a server again as it was. Call it before the
+ * server is stopped: it throws when the server could not come back, or would
+ * come back open to others without its password.
+ */
+function getRelaunchOptions(instance, options = {}) {
+  const settings = readRunSettings(instance.port) ?? {};
+  const host = settings.host || instance.host || options.host;
+  const publicUrl = options.publicUrl || settings.publicUrl || resolvePublicUrlOption({});
+  const { uiPassword, uiPasswordVerifier } = resolveRelaunchUiAuth(settings, options, { port: instance.port });
+  assertAuthenticatedNetworkExposure({ host, publicUrl, uiPasswordConfigured: hasRelaunchUiAuth({ uiPassword, uiPasswordVerifier }) });
   return {
-    port,
-    pid,
-    pidFilePath,
-    instanceFilePath,
-    mtime: 0,
-    startedAt: Number.isFinite(storedOptions?.startedAt) ? storedOptions.startedAt : 0,
-    launchMode: storedOptions?.launchMode === 'foreground' ? 'foreground' : 'daemon',
-    runtime: 'cli',
-    source: 'registry-unconfirmed',
-    host: typeof host === 'string' && host.length > 0 ? host : undefined,
+    port: instance.port,
+    explicitPort: true,
+    host,
+    uiPassword,
+    uiPasswordVerifier,
+    apiOnly: settings.apiOnly === true || options.apiOnly === true,
+    publicUrl,
+    quiet: true,
+    silent: true,
   };
 }
-
-function getLatestInstance(instances) {
-  if (!instances.length) return null;
-  return [...instances].sort((a, b) => {
-    const startedDelta = (b.startedAt || 0) - (a.startedAt || 0);
-    if (startedDelta !== 0) return startedDelta;
-    const mtimeDelta = (b.mtime || 0) - (a.mtime || 0);
-    if (mtimeDelta !== 0) return mtimeDelta;
-    return b.port - a.port;
-  })[0];
-}
-
-function isDesktopRuntimeForPort(info, port) {
-  if (info?.runtime !== 'desktop') {
-    return false;
-  }
-  const desktopPort = readDesktopLocalPortFromSettings();
-  return !desktopPort || desktopPort === port;
-}
-
-async function inspectTunnelAttachability(port, { requireHealthy = true } = {}) {
-  const info = await fetchSystemInfoFromPort(port);
-  if (!info || typeof info.runtime !== 'string') {
-    return { attachable: false, reason: 'unreachable' };
-  }
-  if (isDesktopRuntimeForPort(info, port)) {
-    return { attachable: false, reason: 'desktop', info };
-  }
-  if (requireHealthy) {
-    const healthy = await isServerHealthReady(port, 1200);
-    if (!healthy) {
-      return { attachable: false, reason: 'unhealthy', info };
-    }
-  }
-  return { attachable: true, reason: 'ok', info };
-}
-
-async function discoverDesktopInstance(fetchImpl = globalThis.fetch) {
-  const port = readDesktopLocalPortFromSettings();
-  if (!port) {
-    return null;
-  }
-
-  const info = await fetchSystemInfoFromPort(port, fetchImpl);
-  if (!info || info.runtime !== 'desktop') {
-    return null;
-  }
-
-  return {
-    port,
-    pid: info.pid,
-    runtime: info.runtime,
-  };
-}
-
 
 export {
-  resolveDoctorPorts,
-  discoverRunningInstances,
-  discoverPiChamberInstanceOnPort,
+  checkTunnelTarget,
+  discoverDesktopInstance,
+  discoverInstanceOnPort,
   discoverLifecycleInstances,
+  discoverRunningInstances,
   discoverUnconfirmedRegistryInstanceOnPort,
   getLatestInstance,
+  getRelaunchOptions,
   isDesktopRuntimeForPort,
-  inspectTunnelAttachability,
-  discoverDesktopInstance,
+  resolveDoctorPorts,
+  stopServer,
 };

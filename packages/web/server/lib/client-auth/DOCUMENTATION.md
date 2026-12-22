@@ -12,13 +12,19 @@ revoked or globally invalidated.
 
 ## Files
 
-- `remote-clients.js`: trusted-device client token storage (hashed tokens,
-  atomic writes, cross-process file lock), bearer authentication, last-used
-  tracking, relay-demand signals, revocation, and principal validation.
+- `routes.js`: `/api/client-auth/*`: devices, pairing links and redemption.
+  Registered before the `/api` gate; each route checks its caller itself.
+- `server-addresses.js`: the addresses this server is reachable at, as pairing
+  links, paired devices and the create-device dialog are told.
+- `record-store.js`: the locked, private JSON file both credential lists use.
+  A damaged file is an error, never an empty list, so nothing is saved over it.
+- `remote-clients.js`: trusted-device client tokens (stored hashed), bearer
+  authentication, last-used tracking, revocation, and principal validation.
 - `pairing.js`: short-lived Pairing v2 sessions and one-time secret redemption
   into trusted-device client tokens.
-- `principal-tracker.js`: live connection tracking by principal plus the
-  revocation coordinator that closes tracked connections on revocation.
+- `principal-tracker.js`: the revocation coordinator, which knows the live
+  connections by principal and closes them on revocation. WebSockets register
+  with it through `../security/authenticated-websocket.js`.
 
 ## Principal model
 
@@ -128,16 +134,10 @@ never happened.
 
 ### Resource bounds
 
-- `MAX_LIVE_CONNECTIONS_PER_PRINCIPAL = 50`, `MAX_LIVE_CONNECTIONS_GLOBAL =
-  1000`: a new registration beyond either bound is reject-closed synchronously
-  with `close('over-limit')` without evicting unrelated entries. Memory is
-  O(global) entries (each a small id/principal/closure triple).
-- `MAX_REMEMBERED_REVOKED_CLIENTS = 2000`: revoked-ID memory for the
-  verify-registration barrier is a bounded FIFO; beyond it the oldest ID is
-  evicted and falls back to establishment-time store checks plus the next
-  poll.
-- After `dispose()` (shutdown) every new registration is reject-closed with
-  `close('shutdown')`.
+- At most 50 live connections per principal and 1000 in all. One more is
+  refused with `close('over-limit')`; the others stay.
+- 2000 revoked client IDs are remembered. An older one falls back to the
+  store check at establishment and the next poll.
 
 ## Tracking lifecycle and cleanup
 
@@ -151,25 +151,24 @@ never happened.
 - Entries are removed when the transport ends by itself (`res.once('close')`
   for SSE, `socket.once('close')` for upgrades — this also covers failed
   upgrades), so the index never accumulates dead entries.
-- `close` callbacks are synchronous destroys wrapped idempotently; a failing
-  close is isolated (reported via `onCloseError`) and cannot strand other
-  connections. Reject-close paths (`over-limit`, `credential-revoked`,
-  `global-invalidation`, `shutdown`) use the same isolation.
+- `close` callbacks end the transport at once. One that throws does not keep
+  the other connections open.
 - Shutdown: `dispose()` stops the poll timer and closes remaining tracked
   connections synchronously (bounded cleanup); later registrations are
   reject-closed. The terminal/STT runtimes' own shutdown terminates their
   sockets through their normal paths.
 - Revoke/self-revoke authorization (which caller may revoke which ID) is
-  enforced at the core route; the tracker keys off the store-derived
+  enforced in `routes.js`; the tracker keys off the store-derived
   principal only and never trusts a caller-supplied ID.
 
-## Pairing candidates (routes in `../server/core-routes.js`)
+## Pairing candidates (`server-addresses.js`)
 
 Pairing v2 payloads (`POST /api/client-auth/pairing/sessions`) and the
 refresh endpoint (`GET /api/client-auth/connection/candidates`) advertise
 transport candidates ordered by priority: direct LAN (`lan`, 10), Tailscale
 (`tailscale`, 20, only while the mapping is `active` — see
-`../tailscale/DOCUMENTATION.md`), relay (`relay`, 30). The Tailscale
+`../tailscale/DOCUMENTATION.md`). The CLI's `pair --relay` adds relay (`relay`,
+30); the server itself runs no relay host and advertises none. The Tailscale
 candidate is `{ type: 'tailscale', url, mode, priority }` and is redeemed
 over its `url` like any direct URL. `tailscale` is a distinct type so new
 clients can label it; old parsers drop unknown candidate types, so old
@@ -211,7 +210,7 @@ adds `inContainer: true` so the UI points to `PICHAMBER_PUBLIC_URL`.
 either as a reachable route, so a server bound to loopback behind a proxy
 still gets a QR code.
 
-Settings → About reads `GET /api/system/addresses` (in `../server/core-routes.js`,
+Settings → About reads `GET /api/system/addresses` (in `../server/system-routes.js`,
 behind the `/api` auth gate, unlike the open `/api/system/info`): `publicUrl`
 as above, and `requestUrl`, the request origin even when it is loopback, so a
 Docker port mapping shows the host port the client used. Instance URLs lists
@@ -230,16 +229,14 @@ like a network bind.
 ## Verification
 
 ```sh
-bun test packages/web/server/lib/client-auth/principal-tracker.test.js
-bun test packages/web/server/lib/ui-auth/ui-auth.test.js
-bun test packages/web/server/lib/client-auth/live-revocation.test.js
+cd packages/web && npx vitest run server/lib/client-auth server/lib/ui-auth
 ```
 
 `live-revocation.test.js` exercises the real auth and origin gates (no
 stubbed upgrades) with synthetic credentials over direct and
 relay-classified SSE (header only — NOT a true tunnel), terminal and
 dictation WebSocket upgrades with trusted/untrusted origins, another-device
-isolation, the verify-registration race during the origin gate, the
+isolation, the race between a revocation and the sign-in check, the
 cross-process second-runtime revocation, and shutdown cleanup. A disposable
 true-tunnel integration dispatches authenticated HTTP through
 `createTunnelHost` to loopback, proving bearer auth and loopback-origin

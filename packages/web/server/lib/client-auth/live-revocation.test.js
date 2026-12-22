@@ -3,7 +3,6 @@ import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
-import crypto from 'node:crypto';
 import express from 'express';
 import { WebSocket } from 'ws';
 
@@ -83,7 +82,7 @@ describe('live credential revocation across transports', () => {
     } = await loadModules();
 
     const storePath = path.join(dataDir, 'remote-clients.json');
-    const remoteClientAuthRuntime = createRemoteClientAuthRuntime({ fsPromises: fs.promises, crypto, storePath });
+    const remoteClientAuthRuntime = createRemoteClientAuthRuntime({ storePath });
     // Bounded poll: in-process revocations close immediately through the
     // revoke route; this interval also bounds cross-process convergence.
     const liveRevocation = createRevocationCoordinator({
@@ -162,12 +161,9 @@ describe('live credential revocation across transports', () => {
       uiAuthController,
       liveRevocation,
       buildAugmentedPath: () => process.env.PATH || '',
-      searchPathFor: () => '/bin/sh',
+      findExecutable: () => '/bin/sh',
       isExecutable: () => true,
-      isRequestOriginAllowed: security.isRequestOriginAllowed,
-      isCrossSiteRequest: security.isCrossSiteRequest,
-      rejectWebSocketUpgrade: security.rejectWebSocketUpgrade,
-      TERMINAL_INPUT_WS_HEARTBEAT_INTERVAL_MS: 1000,
+      security,
       loadPtyProvider: fakePtyProvider,
       terminalTerminationGraceMs: 10,
     });
@@ -175,9 +171,7 @@ describe('live credential revocation across transports', () => {
       app, server: realServer, express,
       uiAuthController,
       liveRevocation,
-      isRequestOriginAllowed: security.isRequestOriginAllowed,
-      isCrossSiteRequest: security.isCrossSiteRequest,
-      rejectWebSocketUpgrade: security.rejectWebSocketUpgrade,
+      security,
       modelsDir: path.join(dataDir, 'speech-models'),
       configFile: path.join(dataDir, 'stt', 'config.json'),
     });
@@ -267,7 +261,7 @@ describe('live credential revocation across transports', () => {
       // picked up by the bounded poll when storage reads succeed (healthy
       // storage). While polls fail, established cross-process connections are
       // retained (degraded); new establishment stays authoritatively gated.
-      const secondProcessRuntime = createRemoteClientAuthRuntime({ fsPromises: fs.promises, crypto, storePath });
+      const secondProcessRuntime = createRemoteClientAuthRuntime({ storePath });
       await secondProcessRuntime.revokeClient(deviceB.client.id);
       // B's stream only ends once the poll observes the cross-process write.
       expect(['ended', 'destroyed']).toContain(await waitForSseEnd(sseOther));
@@ -288,7 +282,7 @@ describe('live credential revocation across transports', () => {
       createTerminalRuntime,
     } = await loadModules();
     const storePath = path.join(dataDir, `remote-clients-origin-${Date.now()}-${Math.random().toString(36).slice(2)}.json`);
-    const remoteClientAuthRuntime = createRemoteClientAuthRuntime({ fsPromises: fs.promises, crypto, storePath });
+    const remoteClientAuthRuntime = createRemoteClientAuthRuntime({ storePath });
     const liveRevocation = createRevocationCoordinator({
       listRevokedClientIds: () => remoteClientAuthRuntime.listRevokedClientIds(),
       pollIntervalMs: 60_000,
@@ -313,12 +307,9 @@ describe('live credential revocation across transports', () => {
       uiAuthController,
       liveRevocation,
       buildAugmentedPath: () => process.env.PATH || '',
-      searchPathFor: () => '/bin/sh',
+      findExecutable: () => '/bin/sh',
       isExecutable: () => true,
-      isRequestOriginAllowed: security.isRequestOriginAllowed,
-      isCrossSiteRequest: security.isCrossSiteRequest,
-      rejectWebSocketUpgrade: security.rejectWebSocketUpgrade,
-      TERMINAL_INPUT_WS_HEARTBEAT_INTERVAL_MS: 1000,
+      security,
       loadPtyProvider: async () => ({
         backend: 'fake-pty',
         spawn: () => ({
@@ -362,7 +353,7 @@ describe('live credential revocation across transports', () => {
     }
   }, 20_000);
 
-  it('rejects a WebSocket racing revocation during the origin gate without calling handleUpgrade', async () => {
+  it('refuses a WebSocket whose device is revoked just after its credential was checked', async () => {
     const {
       createUiAuth,
       createRemoteClientAuthRuntime,
@@ -371,7 +362,7 @@ describe('live credential revocation across transports', () => {
       createTerminalRuntime,
     } = await loadModules();
     const storePath = path.join(dataDir, `remote-clients-race-${Date.now()}-${Math.random().toString(36).slice(2)}.json`);
-    const remoteClientAuthRuntime = createRemoteClientAuthRuntime({ fsPromises: fs.promises, crypto, storePath });
+    const remoteClientAuthRuntime = createRemoteClientAuthRuntime({ storePath });
     const liveRevocation = createRevocationCoordinator({
       listRevokedClientIds: () => remoteClientAuthRuntime.listRevokedClientIds(),
       pollIntervalMs: 60_000,
@@ -387,20 +378,6 @@ describe('live credential revocation across transports', () => {
       void uiAuthController.handleUrlAuthToken(req, res);
     });
     const realServer = http.createServer(app);
-    // Deterministic verify-registration race: the origin gate awaits, and the
-    // revocation commits inside that window — after ensureSessionToken
-    // already resolved the principal, before trackLiveConnection runs.
-    const racingOriginGate = async (req) => {
-      const allowed = await security.isRequestOriginAllowed(req);
-      if (allowed && req.__revokeTarget) {
-        await remoteClientAuthRuntime.revokeClient(req.__revokeTarget);
-        liveRevocation.clientRevoked(req.__revokeTarget);
-      }
-      return allowed;
-    };
-    // Tag the racing request by wrapping ensureSessionToken:stash the client
-    // id on the req object the origin gate can read. The URL token embeds
-    // `client:<id>`; decoding is unnecessary — the test knows the id.
     const deviceForRace = await remoteClientAuthRuntime.createClient({ label: 'Racer' });
     const terminalRuntime = createTerminalRuntime({
       app,
@@ -413,18 +390,16 @@ describe('live credential revocation across transports', () => {
         enabled: true,
         ensureSessionToken: async (req) => {
           const principal = await uiAuthController.ensureSessionToken(req, null);
-          if (principal === `client:${deviceForRace.client.id}`) req.__revokeTarget = deviceForRace.client.id;
+          await remoteClientAuthRuntime.revokeClient(deviceForRace.client.id);
+          liveRevocation.clientRevoked(deviceForRace.client.id);
           return principal;
         },
       },
       liveRevocation,
       buildAugmentedPath: () => process.env.PATH || '',
-      searchPathFor: () => '/bin/sh',
+      findExecutable: () => '/bin/sh',
       isExecutable: () => true,
-      isRequestOriginAllowed: racingOriginGate,
-      isCrossSiteRequest: security.isCrossSiteRequest,
-      rejectWebSocketUpgrade: security.rejectWebSocketUpgrade,
-      TERMINAL_INPUT_WS_HEARTBEAT_INTERVAL_MS: 1000,
+      security,
       loadPtyProvider: async () => ({
         backend: 'fake-pty',
         spawn: () => ({
@@ -448,12 +423,9 @@ describe('live credential revocation across transports', () => {
       });
       expect(mint.status).toBe(200);
       const urlToken = (await mint.json()).token;
-      // The principal verified, then the revoke committed during the origin
-      // await; the coordinator's revoked memory must reject the late
-      // registration so handleUpgrade never runs and the socket never opens.
       const raced = await openWebSocket(`${base}/api/terminal/ws?oc_url_token=${encodeURIComponent(urlToken)}`, { origin: base });
       expect(raced.result).toBe('error');
-      expect(coordinatorHasNoLiveConnection(liveRevocation, deviceForRace.client.id)).toBe(true);
+      expect(liveRevocation.countPrincipal(`client:${deviceForRace.client.id}`)).toBe(0);
     } finally {
       liveRevocation.dispose();
       await terminalRuntime.shutdown().catch(() => {});
@@ -473,7 +445,7 @@ describe('live credential revocation across transports', () => {
     } = await loadModules();
     const { TunnelFrameType, encodeTunnelFrame, decodeTunnelFrame, encodeJsonPayload } = tunnelCodec;
     const storePath = path.join(dataDir, `remote-clients-tunnel-${Date.now()}-${Math.random().toString(36).slice(2)}.json`);
-    const remoteClientAuthRuntime = createRemoteClientAuthRuntime({ fsPromises: fs.promises, crypto, storePath });
+    const remoteClientAuthRuntime = createRemoteClientAuthRuntime({ storePath });
     const liveRevocation = createRevocationCoordinator({
       listRevokedClientIds: () => remoteClientAuthRuntime.listRevokedClientIds(),
       pollIntervalMs: 60_000,
@@ -562,6 +534,3 @@ describe('live credential revocation across transports', () => {
     // ensureSessionToken/origin gates but have no disposable integration here.
   }, 20_000);
 });
-
-const coordinatorHasNoLiveConnection = (coordinator, clientId) =>
-  coordinator.countPrincipal(`client:${clientId}`) === 0;

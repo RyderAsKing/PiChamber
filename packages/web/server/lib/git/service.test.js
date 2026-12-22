@@ -23,7 +23,6 @@ import {
   initRepository,
   isGitRepository,
   merge,
-  populateWorktreeWithLockRecovery,
   rebase,
   removeWorktree,
   resetToCommit,
@@ -32,7 +31,8 @@ import {
   revertCommit,
   stageFiles,
   unstageFiles,
-} from './service.js';
+} from './index.js';
+import { populateWorktreeWithLockRecovery } from './worktree-setup.js';
 
 // Every case runs real Git, which a busy machine can make slow.
 vi.setConfig({ testTimeout: 30_000 });

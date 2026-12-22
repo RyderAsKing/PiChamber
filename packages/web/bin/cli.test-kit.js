@@ -7,7 +7,7 @@ import path from 'node:path';
 import { beforeEach, vi } from 'vitest';
 
 import { afterTest } from '../server/lib/http.test-kit.js';
-import { getInstanceFilePath, getPidFilePath } from './lib/cli-process.js';
+import { getRunFiles } from './lib/cli-process.js';
 
 // Shared by the CLI tests: a throwaway data directory, what a command prints,
 // and a server the CLI can find, sign in to, and stop.
@@ -112,7 +112,8 @@ export const startServer = async ({ runtime = 'web', pid = null, password, cliTo
 
 /** The run files `pichamber serve` leaves behind for one port. Returns a reader of what is left of them. */
 export const recordRun = async (port, { pid, ...instance } = {}) => {
-  const files = [await getPidFilePath(port), await getInstanceFilePath(port)];
+  const { pidFilePath, instanceFilePath } = getRunFiles(port);
+  const files = [pidFilePath, instanceFilePath];
   if (pid) fs.writeFileSync(files[0], String(pid));
   fs.writeFileSync(files[1], JSON.stringify({ port, launchMode: 'daemon', ...instance }));
   return () => {

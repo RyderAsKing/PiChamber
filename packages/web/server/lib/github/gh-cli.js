@@ -3,7 +3,7 @@
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { findExecutableOnPath } from '../tunnels/executable-search.js';
-import { createTtlCache } from './cache.js';
+import { createTtlCache } from '../ttl-cache.js';
 import { unavailable } from './errors.js';
 
 /** Floor based on the flags used: `gh auth token --hostname` + plain `gh auth status`. */

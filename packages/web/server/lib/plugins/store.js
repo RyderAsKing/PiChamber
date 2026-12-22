@@ -131,7 +131,7 @@ export const resolvePluginState = (manifest, snapshot, directory) => {
  * toggle names. Everything else follows `resolvePluginState`.
  */
 export const resolveSessionOverrides = (manifest, snapshot, sessionId) => {
-  const stored = snapshot.state[manifest.id]?.sessions?.[sessionId];
+  const stored = snapshot.state[manifest.id]?.sessions[sessionId];
   if (!stored) return {};
   const overrides = {};
   for (const [key, value] of Object.entries(stored)) {
@@ -146,8 +146,6 @@ export const isPluginEnabled = (manifest, snapshot) => (
 );
 
 export const createPluginStore = ({ file = join(resolvePiChamberDataDir(), 'pi', 'plugins.json') } = {}) => {
-  let writeChain = Promise.resolve();
-
   /** Missing file is an empty store; a malformed file throws PLUGINS_UNREADABLE. */
   const read = async () => {
     let raw;
@@ -166,20 +164,21 @@ export const createPluginStore = ({ file = join(resolvePiChamberDataDir(), 'pi',
     return parseSnapshot(parsed);
   };
 
-  // Serialized in this process and across processes sharing the data folder.
+  // One at a time, in this process and in others sharing the data folder.
   // Each mutation re-reads under the lock, so a write never drops another
   // writer's change. A malformed file stops every write instead of being
   // overwritten.
-  const mutate = (change) => {
-    const operation = writeChain.then(() => withCrossProcessLock(`${file}.lock`, async () => {
-      const current = await read();
-      change(current);
-      await writeFileAtomic(file, `${JSON.stringify(current, null, 2)}\n`);
-      return current;
-    }));
-    writeChain = operation.catch(() => {});
-    return operation;
-  };
+  const mutate = (change) => withCrossProcessLock(`${file}.lock`, async () => {
+    const current = await read();
+    change(current);
+    await writeFileAtomic(file, `${JSON.stringify(current, null, 2)}\n`);
+    return current;
+  });
+
+  /** The plugin's part of a snapshot, made when it has none. */
+  const entryIn = (snapshot, manifest) => (
+    snapshot.state[manifest.id] ??= { global: {}, projects: {}, sessions: {} }
+  );
 
   const setEnabled = (manifest, enabled) => {
     if (typeof enabled !== 'boolean') return Promise.reject(invalidRequest());
@@ -202,13 +201,9 @@ export const createPluginStore = ({ file = join(resolvePiChamberDataDir(), 'pi',
       if (!projectDirectory) return Promise.reject(invalidRequest('A project value needs a directory.'));
     }
     return mutate((current) => {
-      const entry = current.state[manifest.id] ?? { global: {}, projects: {}, sessions: {} };
-      current.state[manifest.id] = entry;
-      if (projectDirectory) {
-        entry.projects[projectDirectory] = { ...(entry.projects[projectDirectory] ?? {}), [key]: value };
-      } else {
-        entry.global[key] = value;
-      }
+      const { global, projects } = entryIn(current, manifest);
+      const values = projectDirectory ? projects[projectDirectory] ??= {} : global;
+      values[key] = value;
     });
   };
 
@@ -221,9 +216,8 @@ export const createPluginStore = ({ file = join(resolvePiChamberDataDir(), 'pi',
     if (!id || typeof key !== 'string' || !isSessionStateKey(manifest, key)) return Promise.reject(invalidRequest());
     if (value !== null && !isValidStateValue(manifest.stateSchema[key], value)) return Promise.reject(invalidRequest());
     return mutate((current) => {
-      const entry = current.state[manifest.id] ?? { global: {}, projects: {}, sessions: {} };
-      current.state[manifest.id] = entry;
-      const values = { ...(entry.sessions[id] ?? {}) };
+      const entry = entryIn(current, manifest);
+      const values = { ...entry.sessions[id] };
       if (value === null) delete values[key];
       else values[key] = value;
       delete entry.sessions[id];
@@ -244,12 +238,11 @@ export const createPluginStore = ({ file = join(resolvePiChamberDataDir(), 'pi',
   const forgetSession = async (sessionId) => {
     const id = normalizePluginSessionId(sessionId);
     if (!id) return false;
-    const holds = (snapshot) => Object.values(snapshot.state).some((entry) => Object.hasOwn(entry.sessions ?? {}, id));
-    if (!holds(await read())) return false;
+    const holders = (snapshot) => Object.values(snapshot.state).filter((entry) => Object.hasOwn(entry.sessions, id));
+    if (holders(await read()).length === 0) return false;
     let removed = false;
     await mutate((current) => {
-      for (const entry of Object.values(current.state)) {
-        if (!Object.hasOwn(entry.sessions ?? {}, id)) continue;
+      for (const entry of holders(current)) {
         delete entry.sessions[id];
         removed = true;
       }

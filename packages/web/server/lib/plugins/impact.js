@@ -29,17 +29,6 @@ const estimateToolTokens = ({ name, description, parameters }) => (
   Math.ceil(JSON.stringify({ name, description, parameters }).length / 4)
 );
 
-// Methods that return values Pi code commonly reads during load.
-const RETURNING = {
-  getActiveTools: () => [],
-  getAllTools: () => [],
-  getCommands: () => [],
-  getThinkingLevel: () => 'off',
-  getSessionName: () => undefined,
-  getFlag: () => undefined,
-  on: () => () => {},
-};
-
 const createRecordingApi = () => {
   const tools = [];
   const hooks = new Set();
@@ -59,16 +48,19 @@ const createRecordingApi = () => {
     registerCommand: (name) => {
       if (typeof name === 'string') commands.push(name);
     },
+    // Values an extension commonly reads while it loads.
+    getActiveTools: () => [],
+    getAllTools: () => [],
+    getCommands: () => [],
+    getThinkingLevel: () => 'off',
+    events: { on: () => () => {}, emit: () => {} },
   };
-  // Every other API member is a no-op, so plugins that set up renderers,
-  // flags, or event buses still load.
+  // Every other API member is a no-op, so plugins that set up renderers or
+  // flags still load.
   const api = new Proxy({}, {
     get: (_target, property) => {
-      if (typeof property !== 'string') return undefined;
+      if (typeof property !== 'string' || property === 'then') return undefined;
       if (Object.hasOwn(recorders, property)) return recorders[property];
-      if (Object.hasOwn(RETURNING, property)) return RETURNING[property];
-      if (property === 'events') return { on: () => () => {}, emit: () => {} };
-      if (property === 'then') return undefined;
       return () => undefined;
     },
   });
@@ -123,12 +115,8 @@ export const createImpactCache = () => {
   return {
     get: (manifest) => {
       const key = `${manifest.id}@${manifest.version}`;
-      let entry = cache.get(key);
-      if (!entry) {
-        entry = measurePluginImpact(manifest);
-        cache.set(key, entry);
-      }
-      return entry;
+      if (!cache.has(key)) cache.set(key, measurePluginImpact(manifest));
+      return cache.get(key);
     },
   };
 };

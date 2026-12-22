@@ -1,83 +1,63 @@
-const isCsiFinalByte = (code) => code >= 0x40 && code <= 0x7e;
-const shouldStripCsi = (body, finalByte) =>
-  finalByte === 'n'
-  || (finalByte === 'R' && /^[0-9;?]*$/.test(body))
-  || (finalByte === 'c' && /^[>0-9;?]*$/.test(body))
-  || ((finalByte === 'p' || finalByte === 'y') && /^\?2031(?:;[0-9]+)?\$$/.test(body))
-  || ((finalByte === 'h' || finalByte === 'l') && body === '?2031');
-const shouldStripOsc = (content) => /^(10|11|12);(?:\?|rgb:)/.test(content);
-const stripTerminator = (value) => {
-  if (value.endsWith('\u001b\\')) return value.slice(0, -2);
-  return value.endsWith('\u0007') || value.endsWith('\u009c') ? value.slice(0, -1) : value;
+// What a terminal printed, without the questions and answers that would
+// confuse the program replaying it: device status, attributes, cursor
+// position, colours, and theme mode.
+
+const CSI = 0x5b;
+const OSC = 0x5d;
+const STRING_SEQUENCES = new Set([OSC, 0x50, 0x5e, 0x5f]); // OSC, DCS, PM, APC
+// The one-byte forms of `ESC [`, `ESC ]`, `ESC P`, `ESC ^`, and `ESC _`.
+const ONE_BYTE_FORMS = { 0x9b: CSI, 0x9d: OSC, 0x90: 0x50, 0x9e: 0x5e, 0x9f: 0x5f };
+
+const isQueryOrReply = (kind, content) => {
+  if (kind === CSI) return /^(?:.*n|[0-9;?]*R|[>0-9;?]*c|\?2031(?:;[0-9]+)?\$[py]|\?2031[hl])$/s.test(content);
+  return kind === OSC && /^(?:10|11|12);(?:\?|rgb:)/.test(content);
 };
-const findStringEnd = (input, start) => {
+
+/** Where the CSI sequence whose parameters begin at `start` ends, or null when it is cut off. */
+const csiEnd = (input, start) => {
   for (let index = start; index < input.length; index += 1) {
     const code = input.charCodeAt(index);
-    if (code === 0x07 || code === 0x9c) return index + 1;
-    if (code === 0x1b && input.charCodeAt(index + 1) === 0x5c) return index + 2;
+    if (code >= 0x40 && code <= 0x7e) return index + 1;
   }
   return null;
 };
-const findEscapeEnd = (input, start) => {
-  let cursor = start;
-  while (cursor < input.length && input.charCodeAt(cursor) >= 0x20 && input.charCodeAt(cursor) <= 0x2f) cursor += 1;
-  if (cursor >= input.length) return null;
-  return input.charCodeAt(cursor) >= 0x30 && input.charCodeAt(cursor) <= 0x7e ? cursor + 1 : start + 1;
+const stringEnd = (input, start) => {
+  for (let index = start; index < input.length; index += 1) {
+    const code = input.charCodeAt(index);
+    if (code === 0x07 || code === 0x9c) return index + 1;
+    if (code === 0x1b && input[index + 1] === '\\') return index + 2;
+  }
+  return null;
+};
+const escapeEnd = (input, start) => {
+  let index = start;
+  while (index < input.length && input.charCodeAt(index) >= 0x20 && input.charCodeAt(index) <= 0x2f) index += 1;
+  if (index >= input.length) return null;
+  return input.charCodeAt(index) >= 0x30 && input.charCodeAt(index) <= 0x7e ? index + 1 : start + 1;
 };
 
+/** `pending` is the cut-off sequence the last chunk ended in, to pass with the next one. */
 export const sanitizeTerminalHistoryChunk = (pending, data) => {
   const input = `${pending}${data}`;
   let visible = '';
   let index = 0;
   while (index < input.length) {
     const code = input.charCodeAt(index);
-    if (code === 0x1b) {
-      const next = input.charCodeAt(index + 1);
-      if (Number.isNaN(next)) return { visible, pending: input.slice(index) };
-      if (next === 0x5b) {
-        let cursor = index + 2;
-        while (cursor < input.length && !isCsiFinalByte(input.charCodeAt(cursor))) cursor += 1;
-        if (cursor >= input.length) return { visible, pending: input.slice(index) };
-        const sequence = input.slice(index, cursor + 1);
-        if (!shouldStripCsi(input.slice(index + 2, cursor), input[cursor])) visible += sequence;
-        index = cursor + 1;
-        continue;
-      }
-      if (next === 0x5d || next === 0x50 || next === 0x5e || next === 0x5f) {
-        const end = findStringEnd(input, index + 2);
-        if (end === null) return { visible, pending: input.slice(index) };
-        const sequence = input.slice(index, end);
-        const content = stripTerminator(input.slice(index + 2, end));
-        if (next !== 0x5d || !shouldStripOsc(content)) visible += sequence;
-        index = end;
-        continue;
-      }
-      const end = findEscapeEnd(input, index + 1);
-      if (end === null) return { visible, pending: input.slice(index) };
-      visible += input.slice(index, end);
-      index = end;
+    const escaped = code === 0x1b;
+    const kind = escaped ? input.charCodeAt(index + 1) : ONE_BYTE_FORMS[code];
+    if (kind === undefined) {
+      visible += input[index];
+      index += 1;
       continue;
     }
-    if (code === 0x9b) {
-      let cursor = index + 1;
-      while (cursor < input.length && !isCsiFinalByte(input.charCodeAt(cursor))) cursor += 1;
-      if (cursor >= input.length) return { visible, pending: input.slice(index) };
-      const sequence = input.slice(index, cursor + 1);
-      if (!shouldStripCsi(input.slice(index + 1, cursor), input[cursor])) visible += sequence;
-      index = cursor + 1;
-      continue;
-    }
-    if (code === 0x9d || code === 0x90 || code === 0x9e || code === 0x9f) {
-      const end = findStringEnd(input, index + 1);
-      if (end === null) return { visible, pending: input.slice(index) };
-      const sequence = input.slice(index, end);
-      const content = stripTerminator(input.slice(index + 1, end));
-      if (code !== 0x9d || !shouldStripOsc(content)) visible += sequence;
-      index = end;
-      continue;
-    }
-    visible += input[index];
-    index += 1;
+    const contentStart = index + (escaped ? 2 : 1);
+    let end;
+    if (kind === CSI) end = csiEnd(input, contentStart);
+    else if (STRING_SEQUENCES.has(kind)) end = stringEnd(input, contentStart);
+    else end = escapeEnd(input, index + 1);
+    if (end === null) return { visible, pending: input.slice(index) };
+    if (!isQueryOrReply(kind, input.slice(contentStart, end))) visible += input.slice(index, end);
+    index = end;
   }
   return { visible, pending: '' };
 };

@@ -14,7 +14,7 @@ const write = async (relative, content = 'icon') => {
   return file;
 };
 
-const createResolver = (options = {}) => createProjectIconResolver({ fsPromises: fs, path, ...options });
+const createResolver = (options = {}) => createProjectIconResolver(options);
 
 beforeEach(async () => {
   root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'project-icon-')));

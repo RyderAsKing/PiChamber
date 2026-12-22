@@ -11,11 +11,11 @@ Own filesystem API behavior for the web server runtime, including workspace-boun
 - `packages/web/server/lib/fs/project-icon.js`: finds the icon a project already ships, for `GET /api/fs/project-icon`.
 
 ## Atomic config/state writes
-- `writeFileAtomic(file, data, { fs, encoding, mode = 0o600, dirMode = 0o700 })` and `writeFileAtomicSync(...)` write a temp file and rename it over the file's real target, then chmod that target (best effort, skipped on Windows; a chmod failure does not fail the write because the content is already in place). They return the written target path.
+- `writeFileAtomic(file, data, { fs, mode = 0o600 })` and `writeFileAtomicSync(...)` write a temp file and rename it over the file's real target, then chmod that target (best effort, skipped on Windows; a chmod failure does not fail the write because the content is already in place). They return the written target path.
 - Symlinks are preserved so user-managed links (for example GNU Stow dotfiles for `settings.json`, `pi/snippets.json`, `stt/config.json`) keep receiving changes. Existing paths resolve through `realpath`. A missing path is written in place. A dangling link writes to its target path, resolved relative to the link's directory, and creates the target's parent directory.
 - The temp file lives in the real target's directory so the rename stays on one filesystem. It is removed when the write or rename fails, and the previous content is left untouched.
 - Cross-process locking stays with callers, keyed on the caller-facing path (`${file}.lock`), so locking semantics do not change when a file becomes a symlink.
-- Injected `fs` objects must provide `realpath`, `readlink`, `mkdir`, `writeFile`, `rename`, `rm`, and `chmod` (or the `*Sync` equivalents).
+- Injected `fs` objects (tests only) must provide `mkdir`, `writeFile`, `rename`, `rm`, and `chmod` (or the `*Sync` equivalents).
 
 ## Public exports
 - `registerFsRoutes(app, dependencies)` from `routes.js`
@@ -58,9 +58,8 @@ Own filesystem API behavior for the web server runtime, including workspace-boun
 - External writers that bypass the protocol are non-cooperating: last writer wins on disk, and the next cooperating save conflicts instead of silently overwriting.
 - The exact `~` global-session sentinel resolves to the server user's home directory before workspace validation. Other relative paths keep normal server-cwd resolution.
 
-## Composition contract with `index.js`
-- `index.js` provides composition-time dependencies only (platform primitives + callbacks such as `resolveProjectDirectory`, `normalizeDirectoryPath`, and `buildAugmentedPath`).
-- `index.js` no longer owns FS route handlers.
+## Composition contract
+- `../workspace/host.js` provides the callbacks (`resolveProjectDirectory`, `normalizeDirectoryPath`, `buildAugmentedPath`, `resolveGitBinaryForSpawn`) and the config root. `fsPromises`, `spawn`, `platform`, and `pickDirectory` have real defaults that tests replace.
 
 ## Notes for contributors
 - Register routes through the `route(method, pattern, errors, run)` helper: `run` returns the body or throws a `refusal(status, message)`, and the helper maps missing files and permission failures.

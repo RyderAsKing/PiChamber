@@ -2,7 +2,6 @@ import { describe, it, expect, vi } from 'vitest';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import crypto from 'node:crypto';
 
 import { createClientPairingRuntime } from './pairing.js';
 
@@ -24,9 +23,6 @@ const makeRuntime = async (options = {}) => {
     }),
   };
   const runtime = createClientPairingRuntime({
-    fsPromises: fs,
-    path,
-    crypto,
     storePath: path.join(dir, 'pairing.json'),
     remoteClientAuthRuntime,
     ttlMs: options.ttlMs ?? 10 * 60 * 1000,
@@ -138,5 +134,13 @@ describe('client auth pairing runtime', () => {
     const ids = store.sessions.map((session) => session.id);
     expect(ids).not.toContain(expired.pairing.id);
     expect(ids).toHaveLength(1);
+  });
+
+  it('reports a damaged store instead of starting a new one over it', async () => {
+    const { dir, runtime } = await makeRuntime();
+    const file = path.join(dir, 'pairing.json');
+    await fs.writeFile(file, '{"version":1,"sessions":[{"secr');
+    await expect(runtime.createPairingSession()).rejects.toThrow('is damaged');
+    expect(await fs.readFile(file, 'utf8')).toBe('{"version":1,"sessions":[{"secr');
   });
 });

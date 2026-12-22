@@ -24,7 +24,7 @@ const clampWheel = (value) => Math.max(-MAX_WHEEL_DELTA, Math.min(MAX_WHEEL_DELT
  * are sent explicitly. Ctrl+Z and Ctrl+A already work there; adding commands
  * for them too would apply undo twice.
  */
-export const editingCommandsForKey = ({ key, modifiers }) => {
+const editingCommandsForKey = ({ key, modifiers }) => {
   if (typeof key !== 'string' || key.length !== 1) return [];
   const lower = key.toLowerCase();
   const meta = modifiers?.meta === true;

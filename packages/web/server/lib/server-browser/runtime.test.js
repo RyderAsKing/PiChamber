@@ -12,15 +12,12 @@ import { createServerBrowserRuntime } from './runtime.js';
 const start = async (browser = {}, options = {}) => {
   const app = express();
   const server = http.createServer(app);
-  const security = createRequestSecurityRuntime();
   const runtime = createServerBrowserRuntime({
     app,
     server,
     express,
     uiAuthController: null,
-    isRequestOriginAllowed: security.isRequestOriginAllowed,
-    isCrossSiteRequest: security.isCrossSiteRequest,
-    rejectWebSocketUpgrade: (socket, status) => socket.end(`HTTP/1.1 ${status} Refused\r\n\r\n`),
+    security: createRequestSecurityRuntime(),
     browser: { status: () => ({ available: false }), shutdown: async () => {}, ...browser },
     ...options,
   });

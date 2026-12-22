@@ -48,7 +48,8 @@ Sandboxing: Only Pi session daemons (the agent) run in the sandbox. PiChamber's 
     via GraphQL (`closedByPullRequestsReferences` plus `CrossReferenced` /
     `Connected` timeline PR sources, deduped).
   - `context.js`: agent-facing context payloads with budgets (§8).
-  - `cache.js`: TTL caches with in-flight coalescing; `createRepoCache` adds
+  - `repo-cache.js`: `createRepoCache` puts repository reads in the shared
+    `../ttl-cache.js` (bounded, one load per key at a time) and adds
     the per-account repository key, the stale fallback and invalidation by
     repository and number.
   - `repo-items.js`: what pull requests, issues and checks share: input
@@ -59,7 +60,7 @@ Sandboxing: Only Pi session daemons (the agent) run in the sandbox. PiChamber's 
 Registered in `packages/web/server/lib/workspace/host.js` via
 `registerGitHubRoutes(app)` alongside the git/fs routes. All `/api/*`
 routes run behind the global auth gate in
-`lib/server/core-routes.js`, which is what protects the mutating routes —
+`lib/ui-auth/routes.js` (`createApiGate`), which is what protects the mutating routes —
 no per-route auth is added here.
 
 ## Credential model (§3.1, §3.2)
@@ -225,7 +226,7 @@ POST /api/github/invalidate                   { directory?, repo?, kind?, number
   template candidate files load with a concurrency of 4 in priority order.
 - `checkout`: fetches `refs/pull/<n>/head` with git only into
   `pr-<n>-<slug>`, then creates the worktree through
-  `lib/git/service.js` (`validateWorktreeCreate`/`createWorktree`,
+  `lib/git/worktrees.js` (`validateWorktreeCreate`/`createWorktree`,
   imported on first use). A leftover local branch is reused (the live
   worktree path when still checked out, otherwise a safe ancestor-only
   fast-forward plus a `mode: 'existing'` attach that preserves local

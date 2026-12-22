@@ -1,6 +1,6 @@
 /** Native-fetch REST + GraphQL client (§3.3, §5.1). See DOCUMENTATION.md. */
 
-import { createTtlCache } from './cache.js';
+import { createTtlCache } from '../ttl-cache.js';
 import { failed, rateLimited, redactSecret, unavailable } from './errors.js';
 
 const REQUEST_TIMEOUT_MS = 8000;

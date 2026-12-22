@@ -1,7 +1,6 @@
 import fs from 'node:fs';
 
-import { WebSocketServer } from 'ws';
-
+import { serveAuthenticatedWebSocket } from '../security/authenticated-websocket.js';
 import { createDevServerFinder } from './dev-servers.js';
 import { createFramePolicyChecker } from './frame-policy.js';
 import { createServerBrowser, isValidTabKey } from './server-browser.js';
@@ -9,20 +8,11 @@ import { MAX_CHOOSER_BYTES } from './uploads.js';
 
 const SERVER_BROWSER_WS_PATH = '/api/server-browser/ws';
 const MAX_CLIENT_MESSAGE_BYTES = 2 * 1024 * 1024;
-const HEARTBEAT_MS = 30_000;
 // A viewer whose socket holds this much unsent data is too slow to keep up:
 // it is disconnected and reconnects to a fresh stream.
 const MAX_SOCKET_BUFFER_BYTES = 8 * 1024 * 1024;
 // Close codes viewers act on.
 const CLOSE_CODES = { closed: 4000, 'browser-exited': 4001, 'browser-restarting': 4002, unavailable: 4003, 'bad-request': 4004, 'page-closed': 4005 };
-
-const parsePath = (url) => {
-  try {
-    return new URL(url || '', 'http://localhost');
-  } catch {
-    return null;
-  }
-};
 
 const parseMessage = (raw) => {
   try {
@@ -46,10 +36,8 @@ export const createServerBrowserRuntime = ({
   express,
   dataDir,
   uiAuthController,
-  isRequestOriginAllowed,
-  isCrossSiteRequest,
-  rejectWebSocketUpgrade,
-  liveRevocation = null,
+  security,
+  liveRevocation,
   browser = createServerBrowser({ dataDir }),
   devServers = createDevServerFinder(),
   framePolicy = createFramePolicyChecker(),
@@ -137,18 +125,14 @@ export const createServerBrowserRuntime = ({
     }
   });
 
-  let wsServer = new WebSocketServer({ noServer: true, maxPayload: MAX_CLIENT_MESSAGE_BYTES, perMessageDeflate: false });
-
-  wsServer.on('connection', (socket, req) => {
-    const url = parsePath(req.url);
-    const key = url?.searchParams.get('tab') || '';
-    const startUrl = url?.searchParams.get('url') || '';
-    const popup = url?.searchParams.get('popup') || '';
+  const onConnection = (socket, req) => {
+    const { searchParams } = new URL(req.url, 'http://localhost');
+    const key = searchParams.get('tab') || '';
+    const startUrl = searchParams.get('url') || '';
+    const popup = searchParams.get('popup') || '';
     let detach = null;
     let tab = null;
     let closed = false;
-    const heartbeat = setInterval(() => { try { socket.ping(); } catch { /* closing */ } }, HEARTBEAT_MS);
-    heartbeat.unref?.();
 
     const write = (data, options) => {
       if (socket.readyState !== 1) return;
@@ -170,15 +154,10 @@ export const createServerBrowserRuntime = ({
       },
     };
 
-    const cleanup = () => {
-      if (closed) return;
+    socket.on('close', () => {
       closed = true;
-      clearInterval(heartbeat);
       detach?.();
-      detach = null;
-    };
-    socket.on('close', cleanup);
-    socket.on('error', cleanup);
+    });
 
     if (!isValidTabKey(key)) {
       viewer.close('bad-request');
@@ -256,67 +235,17 @@ export const createServerBrowserRuntime = ({
       for (const download of browser.downloadMessages(key)) sendJson(download);
       markReady();
     })();
+  };
+
+  const endpoint = serveAuthenticatedWebSocket({
+    server, path: SERVER_BROWSER_WS_PATH, maxPayload: MAX_CLIENT_MESSAGE_BYTES, security, uiAuthController, liveRevocation, onConnection,
   });
 
-  const trackUpgradePrincipal = (socket, principal, generation) => {
-    if (!principal || typeof liveRevocation?.trackLiveConnection !== 'function') return null;
-    let tracked;
-    try {
-      tracked = liveRevocation.trackLiveConnection({
-        principal,
-        close: () => { if (!socket.destroyed) socket.destroy(); },
-        generation,
-      });
-    } catch {
-      try { if (!socket.destroyed) socket.destroy(); } catch { /* gone */ }
-      return { active: false, end: () => {}, revoke: () => false };
-    }
-    socket.once('close', () => tracked.end());
-    return tracked;
+  return {
+    browser,
+    shutdown: async () => {
+      await endpoint.close();
+      await browser.shutdown();
+    },
   };
-
-  // The same gates as the terminal WebSocket: UI auth, origin, and live
-  // revocation tracking.
-  const upgradeHandler = (req, socket, head) => {
-    if (parsePath(req.url)?.pathname !== SERVER_BROWSER_WS_PATH) return;
-    void (async () => {
-      try {
-        let principal = null;
-        let generation;
-        try {
-          if (typeof liveRevocation?.getGeneration === 'function') generation = liveRevocation.getGeneration();
-        } catch {
-          generation = undefined;
-        }
-        if (uiAuthController?.enabled) {
-          principal = await uiAuthController.ensureSessionToken(req, null);
-          if (!principal) { rejectWebSocketUpgrade(socket, 401, 'UI authentication required'); return; }
-          if (!await isRequestOriginAllowed(req)) { rejectWebSocketUpgrade(socket, 403, 'Invalid origin'); return; }
-        } else if (await isCrossSiteRequest(req)) {
-          // Without UI auth, another site's page must not open this socket.
-          rejectWebSocketUpgrade(socket, 403, 'Invalid origin'); return;
-        }
-        if (!wsServer) { rejectWebSocketUpgrade(socket, 503, 'Server browser unavailable'); return; }
-        const tracked = trackUpgradePrincipal(socket, principal, generation);
-        if (principal && tracked && tracked.active === false) return;
-        wsServer.handleUpgrade(req, socket, head, (ws) => wsServer.emit('connection', ws, req));
-      } catch {
-        rejectWebSocketUpgrade(socket, 500, 'Upgrade failed');
-      }
-    })();
-  };
-  server.on('upgrade', upgradeHandler);
-
-  const shutdown = async () => {
-    server.off('upgrade', upgradeHandler);
-    const current = wsServer;
-    wsServer = null;
-    if (current) {
-      for (const client of current.clients) client.terminate();
-      await Promise.race([new Promise((resolve) => current.close(resolve)), new Promise((resolve) => setTimeout(resolve, 1000))]);
-    }
-    await browser.shutdown();
-  };
-
-  return { shutdown, browser };
 };

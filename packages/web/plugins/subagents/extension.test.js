@@ -23,7 +23,14 @@ if (script.hang) {
 for (const event of script.events ?? [{ text: 'did ' + task }]) {
   const { text, ...rest } = event;
   const content = text === undefined ? [{ type: 'toolCall', name: event.tool, arguments: event.args }] : [{ type: 'text', text }];
-  console.log(JSON.stringify({ type: 'message_end', message: { role: 'assistant', content, ...rest } }));
+  const line = Buffer.from(JSON.stringify({ type: 'message_end', message: { role: 'assistant', content, ...rest } }) + '\\n');
+  // Cut inside the first character that takes several bytes.
+  const cut = script.inTwoWrites ? line.findIndex((byte) => byte > 127) + 1 : line.length;
+  process.stdout.write(line.subarray(0, cut));
+  if (cut < line.length) {
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    process.stdout.write(line.subarray(cut));
+  }
 }
 if (script.stderr) process.stderr.write(script.stderr);
 appendFileSync(join(here, 'calls.jsonl'), JSON.stringify({
@@ -119,6 +126,11 @@ const setup = async ({ script = {}, plugin, updateIntervalMs = 0 } = {}) => {
 };
 
 describe('runs', () => {
+  test('a character that arrives in two reads stays whole', async () => {
+    const { run } = await setup({ script: { greet: { inTwoWrites: true, events: [{ text: '你好' }] } } });
+    expect((await run({ agent: 'scout', task: 'greet' })).text).toBe('你好');
+  });
+
   test('one agent runs in its own Pi and answers with a compact record', async () => {
     const usage = { input: 10, output: 5, cacheRead: 1, cacheWrite: 2, cost: { total: 0.01 }, totalTokens: 18 };
     const { run, calls, cwd, leftInTemp } = await setup({

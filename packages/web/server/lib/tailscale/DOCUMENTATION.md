@@ -18,74 +18,43 @@ Ephemeral Cloudflare quick tunnels were removed; this module is unaffected.
 
 ## Entrypoints and structure
 
-- `tailscale.js`: pure helpers — config validation/normalization, the auth
-  gate, executable resolution, `status --json` parsing (trailing-dot DNSName,
-  `BackendState`, `CertDomains`), `serve status --json` conflict detection,
-  approval-URL extraction, permission-denied detection. No I/O.
-- `service.js`: `createTailscaleService` — persisted config, lifecycle
-  (apply on start, remove on stop, reconcile on change), crash-safe mapping
-  record, probe-before-advertise (direct fetch plus the `tailscale nc`
-  tailnet-path fallback), approval wait, the status model, and the
-  public-DNS watcher for Funnel (public) `active`. All
-  process execution goes through the injected `runner` (argument arrays, no
-  shell, bounded timeouts), and the tailnet-path probe goes through the
-  injected `tailnetHealthFetch` (built from the resolved executable by
-  default); tests inject fakes for both.
-- `public-dns.js`: `createResolvePublicDns` / `defaultResolvePublicDns` —
-  public-DNS readiness check for Funnel (public) `active`. Queries A and
-  AAAA for the MagicDNS hostname against public resolvers (1.1.1.1,
-  8.8.8.8) with a 3s timeout and a single try, and maps the outcome to
-  `'found' | 'not-found' | 'error'`. Never throws; sends only the hostname.
-- `nc-probe.js`: `createTailscaleNcHealthFetch` — the tailnet-path fallback
-  for the self-probe. Spawns `tailscale nc <host> <port>`, runs a real TLS
-  handshake over the child's stdio, and performs the same credential-free
-  `GET /health` check Node-side (chunked encoding included) with
-  certificate verification ON. Never throws: every failure resolves to
-  `{ ok: false, ... }`.
-- `routes.js`: `registerTailscaleRoutes` — thin authenticated HTTP API
-  following the `/api/pichamber/tunnel/*` conventions.
-- `tailscale.test.js`: unit tests with an injected fake runner.
+- `service.js`: `createTailscaleService`, the only stateful part: the settings
+  in force, the status, and the order of the steps that bring the two together.
+- `tailscale.js`: pure helpers: settings validation, the auth gate, and reading
+  what Tailscale prints. No I/O.
+- `command.js`: finds the executable and runs it (argument arrays, no shell,
+  bounded and abortable). A failure is a result with a `reason`, not an error.
+- `config.js`: the settings file, and `persistTailscaleConfigForStartup` for
+  the CLI. Every change goes through `changeTailscaleConfig`, which holds the
+  auth gate.
+- `mappings.js`: Tailscale's mappings and our record of the one we made. The
+  only module that adds or removes one.
+- `server-check.js`: whether a URL leads to this server, by a direct `/health`
+  request or through `tailscale nc`.
+- `public-dns.js`: whether the internet can find a Funnel's name, and the
+  watcher that keeps asking. Sends only the hostname, to 1.1.1.1 and 8.8.8.8.
+- `routes.js`: the authenticated HTTP API.
+
+Tests give the service a made-up `run`, `fetchImpl`, `tailnetHealthFetch` and
+`checkPublicDns`, and a real temporary data directory.
 
 ## Lifecycle ("while PiChamber runs")
 
-1. `startWebUiServer` loads the persisted config, then reconciles the mapping
-   **after** HTTP listen to `http://127.0.0.1:<boundPort>` — always loopback,
-   even when the server also binds LAN. Reconcile runs in the background so
-   an approval wait never blocks server-ready (status shows
-   starting/needs-approval meanwhile); rejections are caught and logged.
-   Apply failure logs a warning and never stops startup; the status model
-   carries the error and `POST /api/pichamber/tailscale/retry` (or any
-   config change) reconciles again.
-2. Runtime config changes and retry respond after at most a short grace
-   (`CONFIG_RESPONSE_GRACE_MS`, 3s) with the current (possibly
-   transitional) status while reconcile continues in the background:
-   abort the in-flight apply (generation bump kills it), remove the old
-   mapping, apply the new one (bounded timeouts). A superseded apply that
-   still created a mapping is verified and removed, so no mapping is left
-   unowned. The enabled path reports `starting` synchronously before its
-   first await (approval output flips it to `needs-approval`), so the
-   early response is already transitional. Background failures are caught
-   and logged, never unhandled. Clients (the Remote Access UI hook,
-   `pichamber pair --tailscale`) poll `GET /status` until a terminal
-   state. Reconciles are serialized: each reconcile starts only after the
-   previous one settles, in call order. A reconcile superseded while queued
-   is skipped, and a superseded in-flight reconcile never removes a mapping
-   after the newer one starts — the generation is re-checked after the
-   serve-status query inside verified removal, and again before every
-   host-info/state write. A throwing reconcile never wedges the chain: the
-   next queued reconcile still runs while the caller still sees the
-   rejection.
-3. Graceful shutdown (`controller.stop`, covering CLI serve stop, SIGINT,
-   SIGTERM, and the Electron in-process server stop path) removes the mapping
-   PiChamber created (`serve/funnel --https=<p> off`, as appropriate) — but
-   only after verifying ownership against live serve status. On a status
-   query failure nothing is removed and the record is kept, so the next
-   start's stale cleanup retries with verification. Electron awaits this
-   stop with a bounded quit timeout (8s) before exiting, so shutdown uses
-   tighter bounds than reconcile — 3s status query + 4s removal — to finish
-   inside it; keep both sides in sync. A failed removal also
-   keeps the record and logs a warning (the next start's stale cleanup
-   retries with verification), and never blocks shutdown.
+1. `startWebUiServer` loads the settings, then calls `reconcile()` once it
+   listens, without waiting for it. The mapping leads to
+   `http://127.0.0.1:<boundPort>`, also when the server binds a LAN address.
+   `reconcile()` never rejects: a failure is a status, and
+   `POST /api/pichamber/tailscale/retry` or a change of the settings tries again.
+2. A change of the settings or a retry aborts whatever still works for the ones
+   before (one `AbortController` per settings), then reconciles. The request is
+   answered after at most 3 seconds with the status at that time; clients poll
+   `GET /status` until it is final. Reconciles run one after another, and one
+   that was superseded while it waited is skipped. An aborted apply that still
+   made a mapping is looked up and removed.
+3. A graceful stop (CLI stop, SIGINT, SIGTERM, Electron quit) removes our
+   mapping after checking that it is ours. When that fails the record stays, and
+   the next start tries again. Electron waits 8 seconds for the whole stop, so
+   this one has tighter limits (3 s to ask, 4 s to remove); keep both in step.
 
 ## Crash safety and conflict rules
 
@@ -124,9 +93,8 @@ Tailscale proxies requests to loopback, which bypasses the
 "refuse a network-exposed bind without a UI password" rule. Enabling
 Tailscale (either mode) therefore requires UI auth (a UI password):
 
-- Enforced in `setConfig` (rejects with code `auth_required`), in
-  `persistTailscaleConfigForStartup` (same gate, so the CLI cannot persist
-  an enabled config without satisfying it either), in server startup
+- Enforced in `changeTailscaleConfig` (code `auth_required`), which both
+  `setConfig` and `persistTailscaleConfigForStartup` go through, in server startup
   reconcile (config enabled but gate unsatisfied → existing own mapping
   removed with ownership verification, then state `blocked`, code
   `auth_required`, mapping not applied), and in `pichamber serve
@@ -243,7 +211,7 @@ When the direct fetch THROWS without an HTTP response (DNS/connect/abort —
 typical on hosts running tailscaled with `--tun=userspace-networking` or
 whose resolver does not use MagicDNS, so the host cannot reach its own ts.net
 name), the same check is retried over the tailnet path via `tailscale nc`
-(`nc-probe.js`, same timeout, credential-free, TLS verification ON). The
+(`server-check.js`, same timeout, credential-free, TLS verification ON). The
 fallback must pass the identical gate: 2xx, JSON body, `serverId` match. An
 HTTP response from the direct path — non-OK or mismatched serverId — never
 triggers the fallback: something answered, so the tailnet path must not
@@ -251,19 +219,11 @@ override it. For public (funnel) mode the fallback still verifies over the
 tailnet path, not the public internet path — it proves the mapping fronts
 this server, not that the public URL is reachable.
 
-Public-DNS watcher: when a reconcile reaches `active` in public mode, the
-service sets `publicDns: 'pending'` and starts a watcher for
-`hostInfo.magicDnsName` (no trailing dot) through the injected
-`resolvePublicDns` (public resolvers, never the host resolver): an immediate
-check, then every 30s for the first 20 minutes, then every 2 minutes, until
-`'found'`. `'found'` → `ready` and the watcher stops; `'not-found'` → stay
-`pending`; `'error'` → `'unknown'` (polling continues; a later `'not-found'`
-returns to `'pending'`, `'found'` to `'ready'`). The watcher is tied to the
-reconcile generation exactly like `probeTimer`: any `bumpGeneration()`
-(config change, retry, shutdown, dispose) stops it, timers are `unref()`'d,
-and a stale result after a generation bump never writes status. Tailnet
-devices can use the URL immediately; internet users may see NXDOMAIN until
-`ready` (~10–15 minutes on first use).
+In public mode, `active` also starts the public-DNS watcher: it asks at once,
+then every 30 seconds for 20 minutes, then every 2 minutes, until the name is
+found. Any change of the settings, a retry or a stop ends it. Tailnet devices
+can use the URL meanwhile; the internet sees NXDOMAIN for about 10 to 15
+minutes on first use.
 
 Error codes: `auth_required` | `not_installed` | `not_running` |
 `not_logged_in` | `permission_denied` (`sudo tailscale set --operator=$USER`)
@@ -294,8 +254,7 @@ hit retry.
 - Linux non-root without operator rights fails with access/permission style
   errors → code `permission_denied` with the operator fix hint.
 - Tailscale is not installed in CI/dev here; runtime validation against real
-  Tailscale is out of scope. The service is fully covered by fake-runner unit
-  tests instead.
+  Tailscale is out of scope. The tests replace it.
 
 ## Pairing integration
 
@@ -313,5 +272,4 @@ today, so no label change was needed.
 
 ```sh
 bun run test -- server/lib/tailscale/tailscale.test.js
-node --check packages/web/server/lib/tailscale/service.js
 ```

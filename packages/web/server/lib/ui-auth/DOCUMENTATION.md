@@ -57,6 +57,7 @@ A server can be protected without being given the password. `createUiAuth({ pass
 
 ## Entrypoints and structure
 - `packages/web/server/lib/ui-auth/ui-auth.js`: UI auth controller runtime, cookie/session issuance, rate limiting, auth route handlers, and the auth-owning boundary where authenticated SSE event streams are registered for live revocation.
+- `packages/web/server/lib/ui-auth/routes.js`: `createApiGate` (the sign-in check in front of `/api`, which sends tunnel requests to the tunnel session and lets preview credentials through to the preview proxy) and the sign-in, passkey and `/connect` routes.
 - `packages/web/server/lib/ui-auth/jwt-secret.js`: reads or creates the signing secret (`PICHAMBER_JWT_SECRET` or the `jwt-secret` file); shared with the CLI.
 - `packages/web/server/lib/ui-auth/ui-password-verifier.js`: creates and parses password verifiers and computes the passkey binding.
 - `packages/web/server/lib/ui-auth/local-cli-auth.js`: local CLI token creation and its direct-local-request check.
@@ -67,7 +68,7 @@ A server can be protected without being given the password. `createUiAuth({ pass
 - `packages/web/server/lib/client-auth/pairing.js`: short-lived Pairing v2 sessions and one-time secret redemption into trusted-device client tokens.
 
 ## Public exports (ui-auth.js)
-- `createUiAuth({ password, passwordVerifier, cliToken, cookieName, sessionTtlMs, getPublicUrl, clientAuthController, liveRevocation })`: creates UI auth controller with methods:
+- `createUiAuth({ password, passwordVerifier, cliToken, sessionTtlMs, getPublicUrl, clientAuthController, liveRevocation })`: creates UI auth controller with methods:
   - `enabled`
   - `requireAuth(req, res, next)` — also registers authenticated `/api/pi/events` GET requests under their verified principal with `liveRevocation`
   - `requireSessionAuth(req, res, next)`
@@ -118,8 +119,7 @@ separate tailnet devices' normal budgets while the socket bucket is not
 exhausted.
 
 ## Public exports (ui-passkeys.js)
-- `createUiPasskeys({ passwordBinding, getPublicUrl, storeFile, rpName, challengeTtlMs, loadLibrary })`: creates passkey runtime with methods:
-  - `enabled`
+- `createUiPasskeys({ passwordBinding, getPublicUrl, storeFile, loadLibrary })`: creates passkey runtime with methods. A store that cannot be read is an error (500), never an empty list; only `clearAllPasskeys()` replaces it:
   - `getStatus(req)`
   - `listPasskeys(req)`
   - `revokePasskey(req, passkeyId)`

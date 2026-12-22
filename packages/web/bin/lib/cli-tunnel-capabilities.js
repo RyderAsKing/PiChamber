@@ -20,3 +20,8 @@ export const DEFAULT_TUNNEL_PROVIDER_CAPABILITIES = [{
     },
   ],
 }];
+
+export function formatModeRequirements({ key, requires }) {
+  if (key === 'managed-local') return 'config-path (or default cloudflared config)';
+  return requires.join(', ') || 'none';
+}

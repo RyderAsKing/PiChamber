@@ -3,6 +3,9 @@
 // Lookup only reads well-known files inside the project directory; it never
 // follows a path out of that directory.
 
+import fsPromises from 'node:fs/promises';
+import path from 'node:path';
+
 import { isPathInside } from '../path-inside.js';
 
 const ICON_MIME_BY_EXTENSION = new Map([
@@ -93,7 +96,7 @@ export const findDeclaredIconHref = (source) => {
 };
 
 /** Maps a declared href to project-relative candidates, or [] for remote/inline icons. */
-const hrefCandidates = (href, declaringFile, path) => {
+const hrefCandidates = (href, declaringFile) => {
   const clean = href.split(/[?#]/, 1)[0].trim();
   if (!clean || /^[a-z][a-z0-9+.-]*:/i.test(clean) || clean.startsWith('//')) return [];
   if (clean.startsWith('/')) {
@@ -111,7 +114,7 @@ const sortPackageNames = (names) => {
   return [...names].sort((a, b) => rank(a) - rank(b) || a.localeCompare(b));
 };
 
-export const createProjectIconResolver = ({ fsPromises, path, now = () => Date.now() }) => {
+export const createProjectIconResolver = ({ now = () => Date.now() } = {}) => {
   const cache = new Map();
   const inFlight = new Map();
 
@@ -154,7 +157,7 @@ export const createProjectIconResolver = ({ fsPromises, path, now = () => Date.n
     }
     const href = findDeclaredIconHref(source);
     if (!href) return null;
-    for (const candidate of hrefCandidates(href, declaringFile, path)) {
+    for (const candidate of hrefCandidates(href, declaringFile)) {
       const icon = await iconFile(root, candidate);
       if (icon) return icon;
     }

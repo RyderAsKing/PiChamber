@@ -1,4 +1,4 @@
-import { PCM_BYTES_PER_SECOND, PCM_SAMPLE_RATE, pcm16Peak } from './audio.js';
+import { PCM_BYTES_PER_SECOND, pcm16Peak } from './audio.js';
 
 const MAX_RECORDING_BYTES = 5 * 60 * PCM_BYTES_PER_SECOND;
 const SEGMENT_MIN_BYTES = 60 * PCM_BYTES_PER_SECOND;
@@ -30,7 +30,7 @@ export class SttStreamManager {
       send(existing, existing.completed
         ? { type: 'final', text: existing.finalText }
         : { type: 'started', ackSequence: existing.nextSequence - 1, maxDurationSeconds: 300 });
-      return existing;
+      return;
     }
     const pendingStart = this.pendingStarts.get(recordingId);
     if (pendingStart) {
@@ -45,7 +45,6 @@ export class SttStreamManager {
     finally { this.pendingStarts.delete(recordingId); }
     const state = {
       id: recordingId,
-      providerConfigId: providerConfigId || null,
       transcriber,
       emit,
       received: new Map(),
@@ -56,7 +55,6 @@ export class SttStreamManager {
       segmentPeak: 0,
       jobs: [],
       finishing: false,
-      finalSequence: null,
       completed: false,
       finalText: '',
       detachTimer: null,
@@ -64,7 +62,6 @@ export class SttStreamManager {
     };
     this.streams.set(recordingId, state);
     send(state, { type: 'started', ackSequence: -1, maxDurationSeconds: 300 });
-    return state;
   }
 
   append(recordingId, sequence, pcm16) {
@@ -107,13 +104,11 @@ export class SttStreamManager {
     state.segmentPeak = 0;
     if (!bytes || peak < SILENCE_PEAK) return;
     const pcm16 = chunks.length === 1 ? chunks[0] : Buffer.concat(chunks, bytes);
-    const previous = state.jobs.at(-1)?.promise ?? Promise.resolve();
-    const job = { promise: null };
-    job.promise = previous.then(() => {
+    const previous = state.jobs.at(-1) ?? Promise.resolve();
+    state.jobs.push(previous.then(() => {
       if (!this.streams.has(state.id)) return { text: '' };
-      return state.transcriber.transcribe(pcm16, PCM_SAMPLE_RATE);
-    });
-    state.jobs.push(job);
+      return state.transcriber.transcribe(pcm16);
+    }));
   }
 
   finish(recordingId, finalSequence) {
@@ -126,12 +121,11 @@ export class SttStreamManager {
     }
     if (state.finishing) return true;
     state.finishing = true;
-    state.finalSequence = finalSequence;
     this.commitSegment(state);
     send(state, { type: 'transcribing' });
     state.finalTimer = setTimeout(() => this.fail(state, new Error('Transcription timed out'), 'TRANSCRIPTION_TIMEOUT'), FINAL_TIMEOUT_MS);
     state.finalTimer.unref?.();
-    void Promise.all(state.jobs.map((job) => job.promise)).then((results) => {
+    void Promise.all(state.jobs).then((results) => {
       if (!this.streams.has(state.id)) return;
       const text = results.map((result) => String(result?.text ?? '').trim()).filter(Boolean).join(' ').trim();
       if (!text) {
@@ -141,7 +135,6 @@ export class SttStreamManager {
       clearTimeout(state.finalTimer);
       state.completed = true;
       state.finalText = text;
-      state.transcriber.close?.();
       send(state, { type: 'final', text });
       this.scheduleRemoval(state);
     }).catch((error) => this.fail(state, error, error?.code || 'TRANSCRIPTION_FAILED'));
@@ -179,7 +172,6 @@ export class SttStreamManager {
     clearTimeout(state.finalTimer);
     state.received.clear();
     state.segmentChunks.length = 0;
-    try { state.transcriber.close?.(); } catch {}
   }
 
   shutdown() {

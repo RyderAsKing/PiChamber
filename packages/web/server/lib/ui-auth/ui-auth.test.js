@@ -1,11 +1,10 @@
-import crypto from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { createPrincipalTracker } from '../client-auth/principal-tracker.js';
+import { createRevocationCoordinator } from '../client-auth/principal-tracker.js';
 import { createRemoteClientAuthRuntime } from '../client-auth/remote-clients.js';
 import { getOrCreateJwtSecret } from './jwt-secret.js';
 import { createCliToken } from './local-cli-auth.js';
@@ -43,7 +42,7 @@ const bearer = (token) => ({ authorization: `Bearer ${token}` });
 
 /** The real sign-in, with a real store of paired devices, as one server start sees them. */
 const start = (options = { password: PASSWORD }) => {
-  const devices = createRemoteClientAuthRuntime({ fsPromises: fs.promises, crypto, storePath: path.join(dataDir, 'remote-clients.json') });
+  const devices = createRemoteClientAuthRuntime({ storePath: path.join(dataDir, 'remote-clients.json') });
   const auth = createUiAuth({ clientAuthController: devices, ...options });
   running.push(auth);
   /** What a request gets past `guard`: 'ok', or its refusal. */
@@ -153,45 +152,29 @@ describe('tokens for addresses that cannot carry a header', () => {
 describe('live connections', () => {
   const EVENTS = '/api/pi/events';
   /** A server that tracks open connections, and a stream opened on it. */
-  const startTracked = (options) => {
-    const tracker = createPrincipalTracker();
-    const closed = [];
-    const generation = vi.fn(() => 7);
-    const tracked = [];
-    const server = start({
-      password: PASSWORD,
-      liveRevocation: {
-        getGeneration: generation,
-        trackLiveConnection: ({ principal, close, generation: at }) => {
-          tracked.push(at);
-          return tracker.track({ principal, close: (reason) => { closed.push(reason); close(reason); } });
-        },
-        clientRevoked: (id) => tracker.closePrincipal(`client:${id}`, 'credential-revoked'),
-        revokeAllLive: (reason) => tracker.closeAll(reason),
-      },
-      ...options,
-    });
+  const startTracked = () => {
+    const liveRevocation = createRevocationCoordinator({ listRevokedClientIds: async () => [] });
+    const server = start({ password: PASSWORD, liveRevocation });
     const open = async (headers, url = EVENTS) => {
       const res = response();
       await server.auth.requireAuth(request(url, headers), res, () => {});
       return res;
     };
-    return { ...server, tracker, closed, tracked, generation, open };
+    return { ...server, liveRevocation, open };
   };
 
   it('of a revoked device close at once, and only those', async () => {
-    const { tracker, open, pair, devices, ask } = startTracked();
+    const { liveRevocation, open, pair, devices, ask } = startTracked();
     const [phone, tablet] = [await pair('Phone'), await pair('Tablet')];
     const [phoneStream, tabletStream] = [await open(bearer(phone.token)), await open(bearer(tablet.token))];
-    expect([tracker.countPrincipal(phone.principal), tracker.countPrincipal(tablet.principal)]).toEqual([1, 1]);
     await devices.revokeClient(phone.id);
-    expect(tracker.closePrincipal(phone.principal, 'credential-revoked')).toBe(1);
+    expect(liveRevocation.clientRevoked(phone.id)).toBe(1);
     expect([phoneStream.destroyed, tabletStream.destroyed]).toEqual([true, false]);
     expect(await ask(request(EVENTS, bearer(phone.token)))).toBe(401);
   });
 
   it('all close when signing out everywhere, and old sessions stop working', async () => {
-    const { auth, closed, open, signIn, ask } = startTracked();
+    const { auth, open, signIn, ask } = startTracked();
     const session = await signIn();
     const stream = await open(session);
     const reset = response();
@@ -199,7 +182,7 @@ describe('live connections', () => {
     await auth.requireSessionAuth(req, reset, () => {});
     await auth.handleResetAuth(req, reset);
     expect(reset.body.signedOutEverywhere).toBe(true);
-    expect([closed, stream.destroyed]).toEqual([['signout-everywhere'], true]);
+    expect(stream.destroyed).toBe(true);
     expect(await ask(request(EVENTS, session))).toBe(401);
   });
 
@@ -212,15 +195,13 @@ describe('live connections', () => {
     expect([res.statusCode, res.body.error, stream.destroyed]).toEqual([400, expect.stringMatching(/PICHAMBER_JWT_SECRET/), false]);
   });
 
-  it('are tracked as of before the sign-in was checked, and reads of files are not', async () => {
-    const { tracked, generation, open, signIn } = startTracked();
+  it('do not open when everyone is signed out during the check; reads of files are not connections', async () => {
+    const { liveRevocation, open, signIn } = startTracked();
     const session = await signIn();
-    await open(session, '/api/fs/raw?path=%2Ftmp%2Freport.pdf');
-    expect(tracked).toEqual([]);
-    // Signing out everywhere while the check runs moves the generation on.
-    generation.mockReset().mockReturnValueOnce(7).mockReturnValue(8);
-    await open(session);
-    expect(tracked).toEqual([7]);
+    const file = await open(session, '/api/fs/raw?path=%2Ftmp%2Freport.pdf');
+    const opening = open(session);
+    expect(liveRevocation.revokeAllLive()).toBe(0);
+    expect([file.destroyed, (await opening).destroyed]).toEqual([false, true]);
   });
 });
 

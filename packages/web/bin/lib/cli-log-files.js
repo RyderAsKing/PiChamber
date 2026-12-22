@@ -1,93 +1,58 @@
 import fs from 'fs';
+import path from 'path';
 
-const DEFAULT_TAIL_LINES = 200;
 const LOG_ROTATE_MAX_BYTES = 10 * 1024 * 1024;
 const LOG_ROTATE_KEEP = 5;
 
-function rotateLogFile(logPath) {
-  try {
-    const stats = fs.statSync(logPath);
-    if (stats.size < LOG_ROTATE_MAX_BYTES) {
-      return;
-    }
-  } catch {
-    return;
-  }
+const fileSize = (filePath) => fs.statSync(filePath, { throwIfNoEntry: false })?.size ?? 0;
 
-  for (let i = LOG_ROTATE_KEEP - 1; i >= 1; i--) {
-    const src = `${logPath}.${i}`;
-    const dst = `${logPath}.${i + 1}`;
-    if (fs.existsSync(src)) {
+/** Opens a log for appending, after moving a large one aside. */
+function openLogFile(logPath) {
+  fs.mkdirSync(path.dirname(logPath), { recursive: true });
+  if (fileSize(logPath) >= LOG_ROTATE_MAX_BYTES) {
+    for (let index = LOG_ROTATE_KEEP - 1; index >= 0; index -= 1) {
       try {
-        fs.renameSync(src, dst);
+        fs.renameSync(index ? `${logPath}.${index}` : logPath, `${logPath}.${index + 1}`);
       } catch {
+        // Not that many rotated files yet.
       }
     }
   }
-
-  try {
-    if (fs.existsSync(logPath)) {
-      fs.renameSync(logPath, `${logPath}.1`);
-    }
-  } catch {
-  }
+  return fs.openSync(logPath, 'a');
 }
 
-
-function readTailLines(filePath, lineCount = DEFAULT_TAIL_LINES) {
-  if (!fs.existsSync(filePath)) {
-    return [];
-  }
-  const raw = fs.readFileSync(filePath, 'utf8');
-  const lines = raw.split(/\r?\n/);
-  if (lines.length && lines[lines.length - 1] === '') {
-    lines.pop();
-  }
-  return lines.slice(Math.max(0, lines.length - lineCount));
+function readTailLines(filePath, lineCount) {
+  if (!fs.existsSync(filePath)) return [];
+  const lines = fs.readFileSync(filePath, 'utf8').split(/\r?\n/);
+  if (lines.at(-1) === '') lines.pop();
+  return lines.slice(-lineCount);
 }
 
+/** Calls `onLine` for each line added to a file from now on. Returns what stops it. */
 function followFile(filePath, onLine) {
-  let position = 0;
-  try {
-    position = fs.statSync(filePath).size;
-  } catch {
-    position = 0;
-  }
-
+  let position = fileSize(filePath);
   let remainder = '';
   const interval = setInterval(() => {
     try {
-      const stats = fs.statSync(filePath);
-      if (stats.size < position) {
-        position = 0;
-      }
-      if (stats.size === position) {
-        return;
-      }
-
+      const size = fileSize(filePath);
+      if (size < position) position = 0;
+      if (size === position) return;
+      const buffer = Buffer.alloc(size - position);
       const fd = fs.openSync(filePath, 'r');
       try {
-        const length = stats.size - position;
-        const buffer = Buffer.alloc(length);
-        fs.readSync(fd, buffer, 0, length, position);
-        position = stats.size;
-        const chunk = remainder + buffer.toString('utf8');
-        const parts = chunk.split(/\r?\n/);
-        remainder = parts.pop() || '';
-        for (const line of parts) {
-          onLine(line);
-        }
+        fs.readSync(fd, buffer, 0, buffer.length, position);
       } finally {
         fs.closeSync(fd);
       }
+      position = size;
+      const lines = (remainder + buffer.toString('utf8')).split(/\r?\n/);
+      remainder = lines.pop();
+      lines.forEach(onLine);
     } catch {
+      // Being rotated: the next round reads it.
     }
   }, 400);
-
-  return () => {
-    clearInterval(interval);
-  };
+  return () => clearInterval(interval);
 }
 
-
-export { rotateLogFile, readTailLines, followFile };
+export { openLogFile, readTailLines, followFile };

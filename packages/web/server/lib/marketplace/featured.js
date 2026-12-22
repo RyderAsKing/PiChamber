@@ -3,11 +3,10 @@
 // refreshed from the PiChamber repository, so picks change without a release.
 // The last good remote copy is kept in the data folder. See DOCUMENTATION.md.
 
-import { randomUUID } from 'node:crypto';
-import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
-import { dirname, join } from 'node:path';
+import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 
+import { writeFileAtomic } from '../fs/atomic-write.js';
 import { isValidNpmName } from './npm-registry.js';
 
 const BUILTIN_FEATURED_PATH = fileURLToPath(new URL('../../../plugins/featured.json', import.meta.url));
@@ -106,35 +105,24 @@ export const createFeaturedSource = ({
 
   const writeCache = async (list, at) => {
     if (!cachePath) return;
-    const temporary = join(dirname(cachePath), `.featured.${randomUUID()}.tmp`);
     try {
-      await mkdir(dirname(cachePath), { recursive: true, mode: 0o700 });
-      await writeFile(temporary, JSON.stringify({ fetchedAt: at, list: { version: 1, ...list } }), { mode: 0o600 });
-      await rename(temporary, cachePath);
+      await writeFileAtomic(cachePath, JSON.stringify({ fetchedAt: at, list: { version: 1, ...list } }));
     } catch (error) {
-      await rm(temporary, { force: true }).catch(() => {});
       logger.warn('[marketplace] could not keep the featured list', error?.code ?? error?.message ?? error);
     }
   };
 
   const fetchRemote = async () => {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), TIMEOUT_MS);
-    timer.unref?.();
-    try {
-      const response = await fetch(remoteUrl, {
-        headers: { accept: 'application/json', 'user-agent': 'PiChamber' },
-        signal: controller.signal,
-      });
-      if (!response.ok) throw new Error(`status ${response.status}`);
-      const text = await response.text();
-      if (text.length > MAX_BYTES) throw new Error('too large');
-      const list = parseFeaturedList(JSON.parse(text));
-      if (!list) throw new Error('malformed');
-      return list;
-    } finally {
-      clearTimeout(timer);
-    }
+    const response = await fetch(remoteUrl, {
+      headers: { accept: 'application/json', 'user-agent': 'PiChamber' },
+      signal: AbortSignal.timeout(TIMEOUT_MS),
+    });
+    if (!response.ok) throw new Error(`status ${response.status}`);
+    const text = await response.text();
+    if (text.length > MAX_BYTES) throw new Error('too large');
+    const list = parseFeaturedList(JSON.parse(text));
+    if (!list) throw new Error('malformed');
+    return list;
   };
 
   /** Fetch the remote list once; concurrent callers share the attempt. */

@@ -1,6 +1,6 @@
 /** Check runs + commit statuses rollup, job steps, annotations, re-runs. See DOCUMENTATION.md. */
 
-import { createRepoCache } from './cache.js';
+import { createRepoCache } from './repo-cache.js';
 import { inputError, sectionErrorsOf } from './errors.js';
 import { DETAIL_TTL_MS, asArray, requirePositive } from './repo-items.js';
 

@@ -1,4 +1,4 @@
-import { PCM_SAMPLE_RATE, pcm16ToWav } from '../audio.js';
+import { pcm16ToWav } from '../audio.js';
 
 function normalizeBaseUrl(value) {
   if (typeof value !== 'string' || !value.trim()) throw new Error('STT provider URL is not configured');
@@ -13,7 +13,6 @@ export function createOpenAICompatibleProvider({ baseUrl, apiKey, model, languag
   if (typeof model !== 'string' || !model.trim()) throw new Error('STT provider model is not configured');
   const baseURL = normalizeBaseUrl(baseUrl);
   return {
-    sampleRate: PCM_SAMPLE_RATE,
     async transcribe(pcm16) {
       // Loaded on the first transcription, not at server startup.
       const { default: OpenAI, toFile } = await import('openai');
@@ -27,6 +26,5 @@ export function createOpenAICompatibleProvider({ baseUrl, apiKey, model, languag
       });
       return { text: String(result.text ?? '').trim() };
     },
-    close() {},
   };
 }

@@ -3,6 +3,7 @@
 // cached in memory and shared by every device on this server; identical
 // requests in flight share one npm call. See DOCUMENTATION.md.
 
+import { createTtlCache } from '../ttl-cache.js';
 import {
   MarketplaceError,
   PICHAMBER_KEYWORD,
@@ -20,36 +21,6 @@ const SEARCH_TTL_MS = 5 * 60 * 1000;
 const PACKAGE_TTL_MS = 10 * 60 * 1000;
 const MAX_CACHE_ENTRIES = 300;
 const CONCURRENCY = 6;
-
-/**
- * A small TTL cache that also shares a running load. A failed load is not
- * kept, so the next request tries again.
- */
-const createCache = ({ ttlMs, now }) => {
-  const entries = new Map();
-  return (key, load) => {
-    const hit = entries.get(key);
-    if (hit && (hit.pending || now() - hit.at < ttlMs)) {
-      entries.delete(key);
-      entries.set(key, hit);
-      return hit.value;
-    }
-    const value = load();
-    const entry = { at: now(), value, pending: true };
-    entries.set(key, entry);
-    value.then(
-      () => {
-        entry.pending = false;
-        entry.at = now();
-      },
-      () => {
-        if (entries.get(key) === entry) entries.delete(key);
-      },
-    );
-    while (entries.size > MAX_CACHE_ENTRIES) entries.delete(entries.keys().next().value);
-    return value;
-  };
-};
 
 /** Run `task` over `items` with at most `limit` at once, keeping order. */
 const mapLimited = async (items, limit, task) => {
@@ -100,9 +71,9 @@ export const createMarketplaceService = ({
   bundledPackageNames = async () => [],
   now = () => Date.now(),
 }) => {
-  const searchCache = createCache({ ttlMs: SEARCH_TTL_MS, now });
-  const packageCache = createCache({ ttlMs: PACKAGE_TTL_MS, now });
-  const downloadsCache = createCache({ ttlMs: PACKAGE_TTL_MS, now });
+  const searchCache = createTtlCache({ ttlMs: SEARCH_TTL_MS, maxEntries: MAX_CACHE_ENTRIES, now });
+  const packageCache = createTtlCache({ ttlMs: PACKAGE_TTL_MS, maxEntries: MAX_CACHE_ENTRIES, now });
+  const downloadsCache = createTtlCache({ ttlMs: PACKAGE_TTL_MS, maxEntries: MAX_CACHE_ENTRIES, now });
 
   /** Names never shown: the hidden list and PiChamber's own plugins. */
   const excludedNames = async () => {
@@ -110,10 +81,11 @@ export const createMarketplaceService = ({
     return { featured, excluded: new Set([...featured.hidden, ...bundled]) };
   };
 
-  const latest = (name) => packageCache(name, () => registry.latest(name));
+  const latest = async (name) => (await packageCache.getOrLoad(name, () => registry.latest(name))).value;
 
-  const weeklyDownloads = (name) => downloadsCache(name, () => registry.weeklyDownloads(name))
-    .catch(() => undefined);
+  /** `undefined` when npm does not say or cannot be reached. */
+  const weeklyDownloads = (name) => downloadsCache.getOrLoad(name, () => registry.weeklyDownloads(name))
+    .then(({ value }) => value, () => undefined);
 
   /**
    * One page. `from` is npm's offset; the answer's `nextFrom` is the offset
@@ -126,7 +98,7 @@ export const createMarketplaceService = ({
     // rarer one and check both here.
     const keywords = pichamberOnly ? [PI_PACKAGE_KEYWORD, PICHAMBER_KEYWORD] : [PI_PACKAGE_KEYWORD];
     const key = JSON.stringify([text, offset, pichamberOnly]);
-    const page = await searchCache(key, () => registry.searchRaw({
+    const { value: page } = await searchCache.getOrLoad(key, () => registry.searchRaw({
       text,
       keywords: [pichamberOnly ? PICHAMBER_KEYWORD : PI_PACKAGE_KEYWORD],
       from: offset,

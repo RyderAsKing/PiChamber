@@ -1,6 +1,6 @@
 /** Pull request reads and actions. See DOCUMENTATION.md (§5.2 caching, routes). */
 
-import { createRepoCache } from './cache.js';
+import { createRepoCache } from './repo-cache.js';
 import { FULL_ACCEPT } from './client.js';
 import { failed, inputError, sectionErrorsOf } from './errors.js';
 import {

@@ -184,30 +184,19 @@ export const createNpmRegistry = ({
   timeoutMs = DEFAULT_TIMEOUT_MS,
 } = {}) => {
   const getJson = async (url, maxBytes, { notFound } = {}) => {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), timeoutMs);
-    timer.unref?.();
+    const response = await fetch(url, {
+      headers: { accept: 'application/json', 'user-agent': USER_AGENT },
+      signal: AbortSignal.timeout(timeoutMs),
+    }).catch(() => {
+      throw new MarketplaceError('MARKETPLACE_UNAVAILABLE', 'npm could not be reached');
+    });
+    if (response.status === 404 && notFound) throw new MarketplaceError(notFound);
+    if (!response.ok) throw new MarketplaceError('MARKETPLACE_UNAVAILABLE', `npm answered ${response.status}`);
     try {
-      let response;
-      try {
-        response = await fetch(url, {
-          headers: { accept: 'application/json', 'user-agent': USER_AGENT },
-          redirect: 'follow',
-          signal: controller.signal,
-        });
-      } catch {
-        throw new MarketplaceError('MARKETPLACE_UNAVAILABLE', 'npm could not be reached');
-      }
-      if (response.status === 404 && notFound) throw new MarketplaceError(notFound);
-      if (!response.ok) throw new MarketplaceError('MARKETPLACE_UNAVAILABLE', `npm answered ${response.status}`);
-      try {
-        return await readJson(response, maxBytes);
-      } catch (error) {
-        if (error instanceof MarketplaceError) throw error;
-        throw new MarketplaceError('MARKETPLACE_UNAVAILABLE', 'npm answer unreadable');
-      }
-    } finally {
-      clearTimeout(timer);
+      return await readJson(response, maxBytes);
+    } catch (error) {
+      if (error instanceof MarketplaceError) throw error;
+      throw new MarketplaceError('MARKETPLACE_UNAVAILABLE', 'npm answer unreadable');
     }
   };
 

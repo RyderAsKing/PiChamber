@@ -1,6 +1,6 @@
 /** Issue-template listing (markdown only; YAML forms skipped). See DOCUMENTATION.md. */
 
-import { createRepoCache } from './cache.js';
+import { createRepoCache } from './repo-cache.js';
 import { mapInBatches } from './repo-items.js';
 
 const TEMPLATES_TTL_MS = 5 * 60_000;

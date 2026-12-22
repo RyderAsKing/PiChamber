@@ -11,8 +11,7 @@ it('finds shells on Windows, where PowerShell has no login mode', async () => {
     path: path.win32,
     platform: 'win32',
     env: { ComSpec: installed[2] },
-    buildAugmentedPath: () => 'C:\\Tools',
-    searchPathFor: (name, folder) => installed.find((file) => [`${folder}\\${name}`, `${folder}\\${name}.exe`].includes(file)) ?? null,
+    findExecutable: (name) => installed.find((file) => [`C:\\Tools\\${name}`, `C:\\Tools\\${name}.exe`].includes(file)) ?? null,
     isExecutable: (file) => installed.includes(file),
   });
   expect(await resolver.list()).toEqual([

@@ -11,6 +11,7 @@ import { request } from '../http.test-kit.js';
 import { findChromeExecutable } from './chrome-executable.js';
 import { createNetworkGuard } from './network-guard.js';
 import { createServerBrowser } from './server-browser.js';
+import { createRequestSecurityRuntime } from '../security/request-security.js';
 import { createServerBrowserRuntime } from './runtime.js';
 
 // What only a real headless Chrome can show; server-browser.test.js covers the
@@ -108,9 +109,7 @@ describe.skipIf(!chrome?.path)('server browser over its WebSocket', () => {
       express,
       dataDir,
       uiAuthController: null,
-      isRequestOriginAllowed: async () => true,
-      isCrossSiteRequest: async () => false,
-      rejectWebSocketUpgrade: (socket) => socket.destroy(),
+      security: createRequestSecurityRuntime(),
       browser,
     });
     api = `${await listen(server)}/api/server-browser`;
