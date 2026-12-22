@@ -4,7 +4,7 @@ import { chmod, link, mkdir, lstat, readFile, readdir, rename, rm, stat, writeFi
 import { existsSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { fileURLToPath } from 'node:url';
-import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { basename, dirname, isAbsolute, join, resolve, sep } from 'node:path';
 import {
   createAgentSessionFromServices,
   createAgentSessionRuntime,
@@ -17,6 +17,7 @@ import {
   SettingsManager,
 } from '@earendil-works/pi-coding-agent';
 
+import { isPathInside } from '../../path-inside.js';
 import { isValidCustomInputItems } from '../extension-protocol.js';
 import { createPiModelConfigStore } from '../model-config-store.js';
 import {
@@ -3416,11 +3417,6 @@ export function createSessionDaemon({
   };
 
   const resourceId = (kind, filePath) => `${kind}:${createHash('sha256').update(filePath).digest('base64url')}`;
-
-  const isPathInside = (parent, candidate) => {
-    const child = relative(parent, candidate);
-    return child.length > 0 && !child.startsWith('..') && !isAbsolute(child);
-  };
 
   const resourceLocation = (sourceInfo) => {
     if (sourceInfo?.scope === 'project') return 'project';

@@ -2,6 +2,7 @@ import { execFile as execFileCallback } from 'node:child_process';
 import fs from 'node:fs/promises';
 import http from 'node:http';
 import path from 'node:path';
+import { isPathInside } from '../path-inside.js';
 
 const MAX_CANDIDATES = 48;
 const PROBE_CONCURRENCY = 8;
@@ -96,12 +97,6 @@ const extractTitle = (html) => {
     .replace(/\s+/g, ' ')
     .trim();
   return title ? title.slice(0, 120) : null;
-};
-
-const isWithinDirectory = (child, directory) => {
-  if (!child || !directory) return false;
-  const relative = path.relative(path.resolve(directory), path.resolve(child));
-  return relative === '' || (!relative.startsWith('..') && !path.isAbsolute(relative));
 };
 
 /** Sends `GET /` and resolves with the page title, or `undefined` when the port does not speak HTTP. */
@@ -279,7 +274,7 @@ export const createDevServerFinder = ({
           port: listener.port,
           title: listener.title || null,
           process: listener.command || null,
-          inProject: isWithinDirectory(listener.cwd, directory),
+          inProject: Boolean(listener.cwd && directory) && isPathInside(directory, listener.cwd),
         }))
         .sort((a, b) => Number(b.inProject) - Number(a.inProject) || a.port - b.port);
       return { supported, servers };

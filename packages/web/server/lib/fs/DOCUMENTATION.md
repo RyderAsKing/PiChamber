@@ -7,6 +7,7 @@ Own filesystem API behavior for the web server runtime, including workspace-boun
 - `packages/web/server/lib/fs/routes.js`: route registration and runtime-owned state for `/api/fs/*` endpoints.
 - `packages/web/server/lib/fs/search.js`: bounded-concurrency fuzzy filesystem search runtime used by `GET /api/fs/find`.
 - `packages/web/server/lib/fs/atomic-write.js`: shared symlink-preserving atomic write for server-owned config and state files.
+- `packages/web/server/lib/path-inside.js`: `isPathInside(root, target)`, the one containment check server modules share. It compares names; resolve links first.
 - `packages/web/server/lib/fs/project-icon.js`: finds the icon a project already ships, for `GET /api/fs/project-icon`.
 
 ## Atomic config/state writes
@@ -35,7 +36,7 @@ Own filesystem API behavior for the web server runtime, including workspace-boun
     - `GET /api/fs/find`
   - Enforces workspace boundary checks with active project + worktree fallback support. An explicit `directory` query is authoritative over a stale runtime directory header, which lets user-confirmed directory-browser operations and project-local optional configuration probes scope themselves to the selected directory. `optional=true` converts only a missing file to an empty success; it never bypasses workspace policy.
 - `createFsSearchRuntime({ fsPromises, path, spawn, resolveGitBinaryForSpawn, gitCheckIgnoreTimeoutMs })` from `search.js`
-  - Returns `{ searchFilesystemFiles(rootPath, options) }`.
+  - Returns `{ searchFilesystemFiles(rootPath, options), gitIgnoredNames(directory, names) }`. The directory list uses the second and shows every file when the check fails.
   - Supports fuzzy file and directory matching, hidden-file handling, fixed build-output exclusions, and optional `git check-ignore` filtering.
   - Git-ignore checks use bounded directory concurrency and a positive configurable timeout (`PICHAMBER_GIT_CHECK_IGNORE_TIMEOUT_MS`, default 2500 ms). Concurrent searches share identical in-flight checks. A failed or timed-out check fails the search instead of returning files that may be ignored.
   - Search reads through canonical paths for boundary enforcement, but result paths stay in the caller's requested path space so symlinked workspaces remain navigable.
@@ -62,6 +63,7 @@ Own filesystem API behavior for the web server runtime, including workspace-boun
 - `index.js` no longer owns FS route handlers.
 
 ## Notes for contributors
+- Register routes through the `route(method, pattern, errors, run)` helper: `run` returns the body or throws a `refusal(status, message)`, and the helper maps missing files and permission failures.
 - Keep filesystem policy (workspace root checks, error mapping) inside this module, not in the composition root.
 - Filesystem `EPERM`/`EACCES` failures use the stable `reason: "os-permission"` response marker. Policy denials such as workspace-boundary or missing-grant failures must not use that marker because a native folder picker cannot remediate them.
 - If adding new `/api/fs/*` endpoints, add them in `routes.js` and extend this document.

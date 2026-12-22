@@ -5,6 +5,7 @@ import os from 'os';
 import crypto from 'crypto';
 import { execFile } from 'child_process';
 import { promisify } from 'util';
+import { isPathInside } from '../path-inside.js';
 import { resolvePiChamberDataPath } from '../pichamber-data-dir.js';
 import { createWorktreeIdStore, ownWorktreeId } from '../pi/sandbox/worktree-ids.js';
 
@@ -267,17 +268,12 @@ const validateRepositoryFilePaths = (directoryPath, filePaths) => {
 
 const toGitPath = (value) => value.replace(/\\/g, '/');
 
-const isInsideOrSameDirectory = (root, target) => {
-  const relative = path.relative(root, target);
-  return relative === '' || (!relative.startsWith('..') && !path.isAbsolute(relative));
-};
-
 /** A file named from the repository root or from the opened folder, whichever Git or the disk knows. */
 const resolveGitFileContext = async ({ directoryPath, directoryGit, repoRoot }, filePath) => {
   const candidates = unique([path.resolve(repoRoot, filePath), path.resolve(directoryPath, filePath)]);
 
   for (const absolutePath of candidates) {
-    if (!isInsideOrSameDirectory(repoRoot, absolutePath)) continue;
+    if (!isPathInside(repoRoot, absolutePath)) continue;
 
     const repoPath = toGitPath(path.relative(repoRoot, absolutePath));
     const worktreeEntry = await fsp.lstat(absolutePath).catch(() => null);
@@ -771,7 +767,7 @@ const branchInUseMessage = async (primaryWorktree, localBranch) => {
 const cleanupFailedFastWorktreeCreate = async (context, candidate) => {
   const candidateDirectory = path.resolve(candidate.directory);
   const worktreeRoot = path.resolve(context.worktreeRoot);
-  if (candidateDirectory === worktreeRoot || !isInsideOrSameDirectory(worktreeRoot, candidateDirectory)) return;
+  if (candidateDirectory === worktreeRoot || !isPathInside(worktreeRoot, candidateDirectory)) return;
 
   const attached = await runGitCommand(candidateDirectory, ['rev-parse', '--is-inside-work-tree']);
   if (trimmed(attached.stdout) === 'true') return;
@@ -2058,7 +2054,7 @@ export async function getCommitFileDiff(directory, hash, filePath, isBinary) {
 
   const { directoryPath, repoRoot } = await createRepositoryGitContext(directory);
   const candidates = unique([path.resolve(repoRoot, filePath), path.resolve(directoryPath, filePath)])
-    .filter((candidate) => candidate !== repoRoot && isInsideOrSameDirectory(repoRoot, candidate))
+    .filter((candidate) => candidate !== repoRoot && isPathInside(repoRoot, candidate))
     .map((candidate) => toGitPath(path.relative(repoRoot, candidate)));
 
   for (const candidate of candidates) {
