@@ -3,49 +3,76 @@
  * boundary to private daemon requests. They never expose local daemon details.
  */
 
-import { projectUsage } from './usage.js';
 import { createPiArchiveStore } from './archive-store.js';
 import { createPiAttachmentStore } from './attachment-store.js';
-import {
-  checkForUpdates,
-  getCurrentVersion,
-  getUpdateCapability,
-  launchUpdateCommand,
-  normalizeServerUpdateChannel,
-} from '../package-manager.js';
+import { checkForUpdates, getCurrentVersion, getUpdateCapability, launchUpdateCommand, normalizeServerUpdateChannel } from '../package-manager.js';
 import { listPiCustomThemes } from './custom-themes.js';
 import { readUpdateJob } from '../update-job-store.js';
 import { createPiSettingsStore } from './settings-store.js';
-import { isPiThinkingLevel } from './thinking-levels.js';
 import { createPiSessionShelfStore } from './session-shelf-store.js';
 import {
   isValidCustomInputItems,
   isValidNpmPackageName,
-  projectCustomDismiss,
-  projectCustomFrame,
-  projectCustomSurface,
-  projectCustomSurfaces,
   MAX_EXTENSION_CHOICE_ID_CHARS,
   MAX_EXTENSION_CHOICE_NOTE_CHARS,
-  projectExtensionChooseFields,
-  sanitizeExtensionFormFields,
 } from './extension-protocol.js';
 import { createPiUiSettingsStore } from './ui-settings-store.js';
 import { createPiSnippetsStore } from './snippets-store.js';
 import { isValidSendOperationId, isValidStreamEpoch } from './session-daemon/send-operation-registry.js';
-import { ENGINE_HANDLER_COMMANDS, ENGINE_UNSUPPORTED_OPERATION, isValidEngineId } from './session-daemon/session-engines.js';
-import { normalizeOpenRequestUrl } from './session-daemon/open-request.js';
+import { ENGINE_UNSUPPORTED_OPERATION, isValidEngineId } from './session-daemon/session-engines.js';
 import { createPiDaemonPool, MAIN_DAEMON_KEY, publicDaemonStreamId } from './session-daemon/daemon-pool.js';
 import { decodePiEventCursor, subscribeMergedPiEvents } from './merged-event-stream.js';
 import { registerPiSandboxRoutes } from './sandbox/sandbox-routes.js';
-import { MAX_CONTROLS_PER_SESSION, parseComposerControl } from './session-daemon/extension-controls.js';
-import { MAX_PANELS_PER_SESSION, normalizeExtensionPanel, normalizeExtensionPanelEvent } from './session-daemon/extension-panels.js';
-import { EXTENSION_COMMAND_NAME_PATTERN, parseExtensionCommandName } from './extension-commands.js';
+import { parseExtensionCommandName } from './extension-commands.js';
+import { createPiEventStreamRegistry, DEFAULT_EVENT_STREAM_MAX_BUFFERED_BYTES, openPiEventStream } from './event-stream.js';
 import {
-  DEFAULT_EVENT_STREAM_MAX_BUFFERED_BYTES,
-  createPiEventStreamRegistry,
-  openPiEventStream,
-} from './event-stream.js';
+  asIs,
+  boolean,
+  codedError,
+  entryId,
+  flag,
+  index,
+  integer,
+  isOptional,
+  isRecord,
+  listOf,
+  matching,
+  nonEmptyString,
+  number,
+  oneOf,
+  pick,
+  pickAll,
+  positiveInteger,
+  reasonCode,
+  requireInput,
+  requireShape,
+  string,
+  stringUpTo,
+} from './public-fields.js';
+import {
+  BASH_COMMAND_MAX_CHARS,
+  extensionConfigId,
+  extensionConfigOverride,
+  hexColor,
+  mergeOtherDaemonsLiveState,
+  projectEngines,
+  projectExtensionConfig,
+  projectExtensionList,
+  projectExtensionPalette,
+  projectNavigation,
+  projectPendingInputList,
+  projectPiSettings,
+  projectProviderConfig,
+  projectProviderLogin,
+  projectProviders,
+  projectProviderStatus,
+  projectResources,
+  projectSessionDetail,
+  projectSessionList,
+  projectSessionTree,
+  streamEpochField,
+} from './public-projections.js';
+import { projectEventFrame } from './public-events.js';
 
 // The status each daemon error code answers with; any other code is 400.
 const ERROR_CODES_BY_STATUS = {
@@ -97,7 +124,6 @@ const ERROR_CODES_BY_STATUS = {
 };
 const STATUS_BY_ERROR_CODE = new Map(Object.entries(ERROR_CODES_BY_STATUS)
   .flatMap(([status, codes]) => codes.map((code) => [code, Number(status)])));
-const REASON_CODE_PATTERN = /^[A-Z][A-Z0-9_]{1,63}$/;
 
 const writeDaemonError = (res, error) => {
   const code = string(error?.code) ?? 'DAEMON_REQUEST_FAILED';
@@ -106,462 +132,14 @@ const writeDaemonError = (res, error) => {
   // A session refused while it finishes a turn before changing daemons says
   // so (`SESSION_SWITCHING`), since `SESSION_IN_USE` otherwise means another
   // PiChamber instance holds it.
-  const reason = code === 'SANDBOX_UNAVAILABLE' || code === 'SESSION_IN_USE' ? matching(REASON_CODE_PATTERN)(error.reason) : undefined;
+  const reason = code === 'SANDBOX_UNAVAILABLE' || code === 'SESSION_IN_USE' ? reasonCode(error.reason) : undefined;
   res.status(STATUS_BY_ERROR_CODE.get(code) ?? 400).json({ error: { code, reason } });
-};
-
-const codedError = (code, extra) => Object.assign(new Error(code), { code, ...extra });
-const protocolMismatch = () => codedError('DAEMON_PROTOCOL_MISMATCH');
-
-/** Refuse a daemon answer that does not have the expected shape. */
-const requireShape = (valid) => {
-  if (!valid) throw protocolMismatch();
-};
-
-/** Refuse a request whose input is not valid. */
-const requireInput = (valid) => {
-  if (!valid) throw codedError('INVALID_ARGUMENT');
 };
 
 const requireDaemon = (runtime) => {
   if (!runtime) throw codedError('DAEMON_UNAVAILABLE');
   return runtime;
 };
-
-const isOptional = (type, value) => value === undefined || typeof value === type;
-const isRecord = (value) => Boolean(value) && typeof value === 'object' && !Array.isArray(value);
-
-// Field readers. Each returns the value that may cross the public boundary,
-// or undefined, which JSON leaves out: a bad optional field is dropped
-// instead of failing its message, row or event.
-const asIs = (value) => value;
-const string = (value) => (typeof value === 'string' ? value : undefined);
-const nonEmptyString = (value) => (typeof value === 'string' && value.length > 0 ? value : undefined);
-const stringUpTo = (max) => (value) => (nonEmptyString(value)?.length <= max ? value : undefined);
-const clipped = (max) => (value) => string(value)?.slice(0, max);
-const nonEmptyClipped = (max) => (value) => nonEmptyString(value)?.slice(0, max);
-const matching = (pattern) => (value) => (typeof value === 'string' && pattern.test(value) ? value : undefined);
-const number = (value) => (Number.isFinite(value) ? value : undefined);
-const wholeNumber = (value) => (Number.isFinite(value) ? Math.floor(value) : undefined);
-const amount = (value) => (Number.isFinite(value) && value >= 0 ? value : undefined);
-const wholeAmount = (value) => wholeNumber(amount(value));
-const integer = (value) => (Number.isSafeInteger(value) ? value : undefined);
-const index = (value) => (Number.isSafeInteger(value) && value >= 0 ? value : undefined);
-const positiveInteger = (value) => (Number.isSafeInteger(value) && value > 0 ? value : undefined);
-const boolean = (value) => (typeof value === 'boolean' ? value : undefined);
-const flag = (value) => (value === true ? true : undefined);
-const oneOf = (...values) => (value) => (values.includes(value) ? value : undefined);
-const listOf = (project, max = Infinity) => (value) => (Array.isArray(value)
-  ? value.map(project).filter((item) => item !== undefined && item !== null).slice(0, max)
-  : undefined);
-
-/** The named fields of `source`, each through its reader, without the undefined ones. */
-const pick = (source, readers) => {
-  const picked = {};
-  for (const [field, read] of Object.entries(readers)) {
-    const value = read(source?.[field]);
-    if (value !== undefined) picked[field] = value;
-  }
-  return picked;
-};
-
-/** `pick`, refusing the daemon's answer when one of its fields is not usable. */
-const pickAll = (source, readers) => {
-  const picked = pick(source, readers);
-  requireShape(Object.keys(picked).length === Object.keys(readers).length);
-  return picked;
-};
-
-const projectModelRef = (value) => (typeof value?.providerId === 'string' && typeof value.modelId === 'string'
-  ? { providerId: value.providerId, modelId: value.modelId }
-  : undefined);
-const projectError = (value) => (typeof value?.code === 'string' ? pick(value, { code: string, message: string }) : undefined);
-const usage = (value) => projectUsage(value) ?? undefined;
-const streamEpochField = stringUpTo(128);
-
-const projectSession = (value) => ({
-  ...pickAll(value, { id: nonEmptyString, directory: nonEmptyString, createdAt: number, updatedAt: number }),
-  ...pick(value, {
-    engine: (engine) => (isValidEngineId(engine) ? engine : undefined),
-    title: string,
-    parentId: (parentId) => (parentId === null ? null : string(parentId)),
-    messageCount: index,
-    model: projectModelRef,
-    thinking: string,
-    extensionModelSequence: integer,
-    archived: flag,
-    timeArchived: number,
-  }),
-});
-
-// The extension command a busy session is running without an agent turn
-// (`/name`). Clients queue new messages instead of steering while it runs.
-const projectRunningCommand = (lifecycle, value) => (lifecycle === 'busy' ? matching(/^\/\S{1,127}$/)(value) : undefined);
-
-const projectRetryInfo = (value) => (value && typeof value === 'object'
-  ? pick(value, { attempt: positiveInteger, next: amount, message: string })
-  : undefined);
-
-const COMPACTION_PHASES = ['running', 'retrying', 'completed', 'failed', 'aborted'];
-const projectCompactionInfo = (value) => (COMPACTION_PHASES.includes(value?.phase)
-  ? pick(value, {
-    phase: string,
-    reason: oneOf('manual', 'threshold', 'overflow'),
-    startedAt: wholeAmount,
-    completedAt: wholeAmount,
-    attempt: positiveInteger,
-    maxAttempts: positiveInteger,
-    next: wholeAmount,
-    tokensBefore: wholeAmount,
-    estimatedTokensAfter: wholeAmount,
-    willRetry: boolean,
-    message: string,
-  })
-  : undefined);
-
-const SESSION_LIFECYCLES = ['idle', 'busy', 'retry', 'error', 'interrupted'];
-/** What a session is doing now, shared by its details and its snapshots. */
-const projectActivity = (value, fallbackLifecycle) => {
-  const lifecycle = oneOf(...SESSION_LIFECYCLES)(value.lifecycle) ?? fallbackLifecycle;
-  return {
-    isStreaming: value.isStreaming === true,
-    lifecycle,
-    command: projectRunningCommand(lifecycle, value.command),
-    retry: lifecycle === 'retry' ? projectRetryInfo(value.retry) : undefined,
-    ...pick(value, {
-      compaction: projectCompactionInfo,
-      runStartedAt: wholeNumber,
-      serverNow: wholeNumber,
-      inputState: projectInputState,
-      bashExecutions: projectBashExecutions,
-    }),
-    ...projectExtensionSnapshotState(value),
-  };
-};
-
-// Resident-runtime lifecycle sampled by the daemon list. Optional: a
-// malformed value is dropped (unknown) rather than failing the row or the
-// directory.
-const projectListLiveStatus = (value) => {
-  if (!['idle', 'busy', 'retry'].includes(value?.lifecycle) || index(value.sequence) === undefined) return undefined;
-  const { lifecycle, sequence } = value;
-  return {
-    lifecycle,
-    sequence,
-    retry: lifecycle === 'retry' ? projectRetryInfo(value.retry) : undefined,
-    command: projectRunningCommand(lifecycle, value.command),
-    runStartedAt: lifecycle === 'idle' ? undefined : amount(value.runStartedAt),
-    serverNow: amount(value.serverNow),
-  };
-};
-
-// Live state (`live`, `inputState`) another daemon samples for rows the
-// list's own daemon lacks, merged by session id. Its sequences belong to
-// that daemon's stream, so a merged row says which: `stream` (`main` for
-// the main daemon) and that daemon's `streamEpoch`. Membership and every
-// other field stay the owner's. `others` is a list of
-// `{ stream, streamEpoch, items }`.
-const mergeOtherDaemonsLiveState = (items, others) => {
-  const byId = new Map();
-  for (const { stream, streamEpoch, items: otherItems } of others) {
-    for (const { session, live, inputState } of otherItems) {
-      if ((live || inputState) && !byId.get(session.id)?.live) byId.set(session.id, { live, inputState, stream, streamEpoch });
-    }
-  }
-  return items.map((item) => (item.live || item.inputState ? item : { ...item, ...byId.get(item.session.id) }));
-};
-
-const projectSessionList = (sessions) => {
-  requireShape(Array.isArray(sessions));
-  return sessions.map((item) => ({
-    ...pickAll(item, { updatedAt: number }),
-    session: projectSession(item.session),
-    preview: string(item.preview),
-    live: projectListLiveStatus(item.live),
-    // List rows carry `{ pending, sequence }`; snapshots and details only `{ pending }`.
-    inputState: index(item.inputState?.sequence) === undefined || !projectInputState(item.inputState)
-      ? undefined
-      : { ...projectInputState(item.inputState), sequence: item.inputState.sequence },
-  }));
-};
-
-// Daemon-level pending input: whether a session is blocked waiting for the
-// user. `null` means authoritatively nothing pending; `undefined` means
-// unknown (older daemon) or malformed. Unknown kind strings normalize to
-// 'input'; a zero count normalizes to null.
-const projectPendingInputSummary = (value) => {
-  if (value === null || value?.count === 0) return null;
-  if (!positiveInteger(value?.count) || !Number.isFinite(value.since) || value.since <= 0) return undefined;
-  return {
-    count: Math.min(value.count, 99),
-    kind: value.kind === 'approval' ? 'approval' : 'input',
-    since: value.since,
-  };
-};
-
-const projectInputState = (value) => {
-  const pending = projectPendingInputSummary(value?.pending);
-  return pending === undefined ? undefined : { pending };
-};
-
-const projectPendingInputList = (value) => {
-  requireShape(Array.isArray(value?.sessions));
-  return {
-    ...pickAll(value, { sequence: index }),
-    sessions: value.sessions.flatMap((item) => {
-      const pending = projectPendingInputSummary(item?.pending);
-      const row = pick(item, { sessionId: nonEmptyString, directory: nonEmptyString });
-      return pending && row.sessionId && row.directory ? [{ ...row, pending }] : [];
-    }),
-    streamEpoch: nonEmptyString(value.streamEpoch),
-  };
-};
-
-const projectNavigation = (value) => {
-  const targetEntryId = nonEmptyString(value?.targetEntryId);
-  const editorText = string(value?.editorText);
-  // Limit editorText defensively; Pi prompts are bounded and we never persist this.
-  if (!targetEntryId || editorText?.length > 200_000) return undefined;
-  return {
-    targetEntryId,
-    previousLeafId: string(value.previousLeafId) ?? null,
-    newLeafId: string(value.newLeafId) ?? null,
-    editorText,
-  };
-};
-
-const renderLines = (value) => {
-  const lines = listOf(clipped(2000), 200)(value);
-  return lines?.length > 0 ? lines : undefined;
-};
-
-export const projectToolRender = (render) => {
-  const projected = pick(render, { call: renderLines, result: renderLines, resultExpanded: renderLines });
-  return Object.keys(projected).length > 0 ? projected : undefined;
-};
-
-// Extension message renders share the tool-render line bounds. An expanded
-// slot without a collapsed slot is dropped; malformed shapes degrade to
-// undefined instead of failing the frame or message.
-export const projectMessageRender = (render) => {
-  const projected = pick(render, { message: renderLines, messageExpanded: renderLines });
-  return projected.message ? projected : undefined;
-};
-
-// Optional fields degrade instead of failing the whole message. The daemon
-// only emits inline data URLs; never pass a filesystem or remote URL on.
-const projectFilePart = (part) => ({
-  type: 'file',
-  id: part.id,
-  index: part.index,
-  ...pick(part, {
-    mime: stringUpTo(200),
-    filename: stringUpTo(2048),
-    url: (url) => (stringUpTo(8_000_000)(url)?.startsWith('data:') ? url : undefined),
-  }),
-});
-
-const TOOL_RESULT_FIELDS = {
-  input: asIs,
-  output: asIs,
-  error: string,
-  metadata: asIs,
-  render: projectToolRender,
-  isError: flag,
-  startedAt: number,
-  endedAt: number,
-};
-
-const projectPart = (part) => {
-  const common = pickAll(part, { type: string, id: string, index: integer });
-  if (part.type === 'file') return projectFilePart(part);
-  if (part.type === 'text' || part.type === 'thinking') return { ...common, ...pickAll(part, { text: string }) };
-  requireShape(part.type === 'tool');
-  return {
-    ...common,
-    ...pickAll(part, { toolCallId: string, name: string }),
-    ...pick(part, TOOL_RESULT_FIELDS),
-    state: oneOf('pending', 'running', 'completed', 'error', 'cancelled')(part.state) ?? 'completed',
-  };
-};
-
-// The fields only messages of one role carry.
-const MESSAGE_ROLE_FIELDS = {
-  user: {},
-  assistant: { thinking: string, usage },
-  extension: { customType: string, data: asIs, details: asIs, render: projectMessageRender },
-};
-
-const projectMessage = (item) => {
-  requireShape(Array.isArray(item?.parts));
-  const { message, parts } = item;
-  return {
-    message: {
-      ...pickAll(message, {
-        id: string,
-        sessionId: string,
-        directory: string,
-        role: oneOf('user', 'assistant', 'extension'),
-        createdAt: number,
-      }),
-      ...pick(message, { parentId: string, text: string, model: projectModelRef, error: projectError, ...MESSAGE_ROLE_FIELDS[message.role] }),
-    },
-    parts: parts.map(projectPart),
-  };
-};
-
-const projectSessionDetail = (value) => {
-  requireShape(Array.isArray(value?.messages) && (value.hasMoreBefore !== true || nonEmptyString(value.beforeCursor)));
-  return {
-    ...pickAll(value, { lastSequence: integer }),
-    session: projectSession(value.session),
-    messages: value.messages.map(projectMessage),
-    hasMoreBefore: boolean(value.hasMoreBefore),
-    beforeCursor: value.hasMoreBefore === true ? value.beforeCursor : undefined,
-    ...projectActivity(value, value.isStreaming === true ? 'busy' : 'idle'),
-    // Read from the transcript on disk while the session's sandbox cannot
-    // run: history only, no live state (see the project sandbox manager).
-    // `readOnlyReason` is why the sandbox cannot run (a stable code).
-    readOnly: flag(value.readOnly),
-    readOnlyReason: value.readOnly === true ? matching(REASON_CODE_PATTERN)(value.readOnlyReason) : undefined,
-    streamEpoch: streamEpochField(value.streamEpoch),
-  };
-};
-
-const projectProviders = (value) => {
-  requireShape(Array.isArray(value?.providers));
-  return {
-    providers: value.providers.map((provider) => {
-      requireShape(Array.isArray(provider?.models));
-      return {
-        ...pickAll(provider, { id: string, label: string, authenticated: boolean }),
-        models: provider.models.map((model) => ({
-          ...pickAll(model, { id: string, providerId: string }),
-          ...pick(model, {
-            label: string,
-            contextWindow: integer,
-            supportsThinking: flag,
-            thinkingLevels: (levels) => (Array.isArray(levels) ? levels.filter(isPiThinkingLevel) : undefined),
-          }),
-        })),
-      };
-    }),
-  };
-};
-
-const projectEngines = (value) => {
-  requireShape(Array.isArray(value?.engines));
-  return {
-    engines: value.engines.map((engine) => {
-      requireShape(isValidEngineId(engine?.id) && Array.isArray(engine.commands));
-      return {
-        id: engine.id,
-        ...pickAll(engine, { label: string }),
-        commands: engine.commands.filter((command) => ENGINE_HANDLER_COMMANDS.has(command)),
-      };
-    }),
-  };
-};
-
-const projectProviderConfig = (value) => {
-  const config = value?.config;
-  const deferred = flag(value?.deferred);
-  if (config === null) return { config: null, deferred };
-  requireShape(Array.isArray(config?.models));
-  return {
-    config: {
-      ...pickAll(config, { providerId: string, label: string, baseUrl: string, api: string }),
-      models: config.models.map((model) => ({
-        ...pickAll(model, { id: string, providerId: string }),
-        ...pick(model, {
-          label: string,
-          supportsThinking: flag,
-          thinkingLevelMap: (levels) => (isRecord(levels) ? levels : undefined),
-          input: (input) => (Array.isArray(input) ? input : undefined),
-          contextWindow: integer,
-          maxTokens: integer,
-        }),
-      })),
-    },
-    deferred,
-  };
-};
-
-const projectProviderStatus = (value) => pickAll(value, { providerId: string, authenticated: boolean });
-
-const projectLoginPrompt = (prompt) => (['text', 'secret', 'select', 'manual_code'].includes(prompt?.type)
-  ? pick(prompt, {
-    type: string,
-    message: string,
-    placeholder: string,
-    options: listOf((option) => (typeof option?.id === 'string' && typeof option.label === 'string'
-      ? pick(option, { id: string, label: string, description: string })
-      : undefined)),
-  })
-  : undefined);
-
-const projectProviderLogin = (value) => ({
-  login: {
-    ...pickAll(value?.login, { id: string, providerId: string, state: oneOf('pending', 'complete', 'failed') }),
-    ...pick(value.login, {
-      prompt: projectLoginPrompt,
-      authUrl: (authUrl) => (string(authUrl?.url)?.length <= 8_192 ? pick(authUrl, { url: string, instructions: string }) : undefined),
-      deviceCode: (device) => (typeof device?.userCode === 'string' && typeof device.verificationUri === 'string'
-        ? pick(device, { userCode: string, verificationUri: string, intervalSeconds: number, expiresInSeconds: number })
-        : undefined),
-      error: (error) => (typeof error?.code === 'string'
-        ? pick(error, { code: string, message: (message) => (string(message)?.length <= 1_000 ? message : undefined) })
-        : undefined),
-    }),
-  },
-});
-
-const PI_SETTING_FIELDS = { defaultProvider: string, defaultModel: string, defaultThinking: string, defaultProjectTrust: string };
-const projectPiSettings = (value) => {
-  requireShape(value?.global && value.project);
-  return {
-    pi: {
-      global: pick(value.global, PI_SETTING_FIELDS),
-      project: {
-        ...pickAll(value.project, { trusted: boolean }),
-        ...pick(value.project, { denied: flag, requiresTrust: flag, ...PI_SETTING_FIELDS }),
-      },
-    },
-    deferred: flag(value.deferred),
-  };
-};
-
-const projectResources = (value) => {
-  const project = (resources, kind) => {
-    requireShape(Array.isArray(resources));
-    return resources.map((resource) => ({
-      ...pickAll(resource, { id: nonEmptyString, kind: oneOf(kind), name: string, location: oneOf('global', 'project', 'package', 'path') }),
-      ...pick(resource, { description: string, content: string, editable: flag }),
-    }));
-  };
-  return {
-    skills: project(value?.skills, 'skill'),
-    prompts: project(value.prompts, 'prompt'),
-    agents: project(value.agents, 'agents'),
-    deferred: flag(value.deferred),
-  };
-};
-
-const projectSessionTree = (value) => {
-  requireShape(Array.isArray(value?.nodes));
-  const projectNode = (node) => {
-    requireShape(Array.isArray(node?.children) && isOptional('string', node.parentId ?? undefined));
-    return {
-      ...pickAll(node, { entryId: string, updatedAt: number }),
-      ...pick(node, { parentId: string, title: clipped(256), label: nonEmptyClipped(256), labelTimestamp: clipped(64) }),
-      children: node.children.map(projectNode),
-    };
-  };
-  return { ...pickAll(value, { rootId: string }), nodes: value.nodes.map(projectNode) };
-};
-
-const hexColor = matching(/^#[0-9a-f]{6}$/i);
-const PALETTE_TOKEN_PATTERN = /^[A-Za-z]{1,40}$/;
 
 /** `{ background, foreground, palette[16] }` of `#rrggbb` colours. */
 const readTerminalColors = (value) => {
@@ -571,417 +149,11 @@ const readTerminalColors = (value) => {
   return { background, foreground, palette };
 };
 
-/** Pi's theme name, appearance, optional page background and token colours. */
-const projectExtensionPalette = (result) => {
-  const palette = pick(result, { theme: stringUpTo(128), appearance: oneOf('light', 'dark'), background: hexColor });
-  if (!palette.theme || !palette.appearance || !isRecord(result.colors)
-    || (result.background !== undefined && !palette.background)) throw codedError('MALFORMED_DAEMON_RESPONSE');
-  return {
-    ...palette,
-    colors: Object.fromEntries(Object.entries(result.colors)
-      .filter(([token, color]) => PALETTE_TOKEN_PATTERN.test(token) && hexColor(color))),
-  };
-};
-
-export const projectExtensionList = (result) => {
-  requireShape(Array.isArray(result?.extensions) && Array.isArray(result.commands));
-  return {
-    ...pickAll(result, { directory: string }),
-    extensions: result.extensions.map((extension) => pickAll(extension, {
-      id: matching(/^[a-f0-9]{16}$/),
-      name: matching(/^[^/\\]{1,256}$/s),
-    })),
-    commands: result.commands.map((command) => {
-      requireShape(command && isOptional('string', command.description) && isOptional('string', command.scope));
-      return {
-        ...pickAll(command, { name: matching(EXTENSION_COMMAND_NAME_PATTERN) }),
-        ...pick(command, { description: clipped(500), scope: clipped(64) }),
-        source: 'extension',
-      };
-    }),
-  };
-};
-
-// `pi config` / `pi list` for extensions (session-daemon/extension-config.js).
-// Ids are opaque sha256 base64url; names and sources are display forms the
-// daemon already made path-free, re-checked here so nothing path-like or
-// unexpected crosses.
-const extensionConfigId = matching(/^[A-Za-z0-9_-]{43}$/);
-const npmPackageName = (value) => (isValidNpmPackageName(value) ? value : undefined);
-const packageVersion = matching(/^[0-9A-Za-z.+-]{1,64}$/);
-const extensionConfigScope = oneOf('user', 'project');
-const extensionConfigOverride = oneOf('inherit', 'load', 'unload');
 // npm install / update can take minutes.
 const PACKAGE_INSTALL_TIMEOUT_MS = 10 * 60 * 1000;
 // A title is one short small-model round trip. The daemon's own generation
 // timeout fires first, so this only has to stay above it.
 const TITLE_GENERATION_TIMEOUT_MS = 45 * 1000;
-
-const displayText = (value) => (nonEmptyString(value)?.length <= 256
-  && !value.includes('\\') && !value.startsWith('/') && !value.startsWith('~') && !/^[A-Za-z]:/.test(value) ? value : undefined);
-
-const PLUGIN_ID_PATTERN = /^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/;
-
-// `replaced`: plugins and built-ins a live runtime left out because another
-// extension took their tool, command, or flag. Present (even empty) only when
-// the daemon answered from a live runtime. A bad entry is dropped; a bad
-// optional part (`registers`, `by`) is left out of an otherwise good entry.
-const projectReplacedExtension = (entry) => {
-  const id = {
-    plugin: (value) => matching(PLUGIN_ID_PATTERN)(stringUpTo(40)(value)),
-    builtin: extensionConfigId,
-  }[string(entry?.kind)]?.(entry.id);
-  if (!id) return undefined;
-  const { registers, by } = entry;
-  const validRegisters = ['tool', 'command', 'flag'].includes(registers?.kind) && displayText(registers.name) && !registers.name.startsWith('--');
-  return {
-    kind: entry.kind,
-    id,
-    registers: validRegisters ? { kind: registers.kind, name: registers.name } : undefined,
-    by: displayText(by?.name) ? pick(by, { id: extensionConfigId, name: string }) : undefined,
-  };
-};
-
-const projectConfiguredPackage = (pkg) => {
-  const projected = pickAll(pkg, { id: extensionConfigId, source: displayText, scope: extensionConfigScope, kind: oneOf('npm', 'git', 'local') });
-  requireShape(pkg.kind !== 'local' || !pkg.source.includes('/'));
-  return {
-    ...projected,
-    installed: pkg.installed === true,
-    filtered: pkg.filtered === true,
-    // Read from the package's own package.json; a bad value is dropped.
-    ...pick(pkg, { name: npmPackageName, version: packageVersion, pichamber: flag }),
-    pinned: pkg.kind === 'npm' ? flag(pkg.pinned) : undefined,
-  };
-};
-
-const projectExtensionConfig = (result) => {
-  requireShape(isRecord(result?.project) && Array.isArray(result.packages) && Array.isArray(result.extensions)
-    && Array.isArray(result.installFailures) && isOptional('string', result.directory));
-  const trusted = result.project.trusted === true;
-  const packages = result.packages.map(projectConfiguredPackage);
-  const packageIds = packages.map((pkg) => pkg.id);
-  return {
-    directory: nonEmptyString(result.directory),
-    project: { available: result.project.available === true, trusted },
-    packages,
-    extensions: result.extensions.map((extension) => {
-      requireShape(extension && isOptional('boolean', extension.global) && (extension.project === undefined || trusted));
-      return {
-        ...pickAll(extension, {
-          id: extensionConfigId,
-          name: displayText,
-          group: oneOf('package', 'auto', 'settings', 'builtin'),
-          scope: extensionConfigScope,
-        }),
-        packageId: extension.group === 'package' ? oneOf(...packageIds)(extension.packageId) : undefined,
-        global: extension.global,
-        project: extension.project === undefined
-          ? undefined
-          : pickAll(extension.project, { state: extensionConfigOverride, inherited: boolean, enabled: boolean }),
-      };
-    }),
-    installFailures: result.installFailures.flatMap((failure) => (
-      displayText(failure?.source) && typeof failure.message === 'string'
-        ? [{ source: failure.source, message: failure.message.slice(0, 300) }]
-        : []
-    )),
-    replaced: listOf(projectReplacedExtension)(result.replaced),
-    deferred: flag(result.deferred),
-  };
-};
-
-// User shell commands (`!cmd`). Command text is user-authored; output is a
-// bounded tail. Field caps mirror the daemon's live/recorded limits.
-const BASH_COMMAND_MAX_CHARS = 100_000;
-const bashOutput = (value) => string(value)?.slice(-64 * 1024);
-const nonEmptyBashOutput = (value) => bashOutput(nonEmptyString(value));
-const bashId = stringUpTo(128);
-
-const projectBashExecution = (value) => {
-  const execution = pick(value, {
-    id: bashId,
-    command: clipped(BASH_COMMAND_MAX_CHARS),
-    phase: oneOf('running', 'completed', 'cancelled', 'failed'),
-    startedAt: wholeNumber,
-  });
-  if (Object.keys(execution).length < 4) return null;
-  return {
-    ...execution,
-    ...pick(value, {
-      excludeFromContext: flag,
-      completedAt: wholeNumber,
-      exitCode: integer,
-      truncated: flag,
-      fullOutputPath: nonEmptyClipped(4096),
-      output: nonEmptyBashOutput,
-      error: nonEmptyClipped(2000),
-    }),
-  };
-};
-
-const projectBashExecutions = listOf(projectBashExecution, 8);
-
-const projectBashRecord = (message) => {
-  const { details } = message ?? {};
-  if (!stringUpTo(512)(message?.id) || !Number.isFinite(message.createdAt) || message.customType !== 'pichamber.bash'
-    || typeof details?.command !== 'string' || typeof details.output !== 'string') return null;
-  return {
-    id: message.id,
-    createdAt: message.createdAt,
-    customType: 'pichamber.bash',
-    details: pick(details, {
-      command: clipped(BASH_COMMAND_MAX_CHARS),
-      output: bashOutput,
-      exitCode: integer,
-      cancelled: flag,
-      truncated: flag,
-      excludeFromContext: flag,
-      fullOutputPath: nonEmptyClipped(4096),
-    }),
-  };
-};
-
-const extensionKey = stringUpTo(128);
-
-/** Extension text on one line, without control characters. */
-const oneLine = (value, max) => string(value)?.replace(/[\u0000-\u001f\u007f]/g, ' ').trim().slice(0, max);
-// The working text keeps ESC, so its terminal colours survive.
-const workingText = (value) => string(value)?.replace(/[\u0000-\u001a\u001c-\u001f\u007f-\u009f]/g, ' ').trim().slice(0, 200);
-
-/** A question an extension asks, or null when it could not be shown or answered. */
-const projectExtensionDialog = (value) => {
-  const dialog = pick(value, {
-    requestId: stringUpTo(512),
-    method: oneOf('select', 'confirm', 'input', 'editor', 'form', 'choose'),
-    title: stringUpTo(512),
-  });
-  if (Object.keys(dialog).length < 3) return null;
-  const chooseFields = dialog.method === 'choose' ? projectExtensionChooseFields(value) : undefined;
-  if (chooseFields?.choices.length === 0) return null;
-  return {
-    ...dialog,
-    ...chooseFields,
-    ...pick(value, {
-      message: clipped(2000),
-      options: listOf(clipped(256), 20),
-      placeholder: clipped(512),
-      prefill: clipped(10_000),
-      fields: (fields) => (Array.isArray(fields) ? sanitizeExtensionFormFields(fields) : undefined),
-      timeoutMs: (timeoutMs) => (timeoutMs <= 600_000 ? wholeAmount(timeoutMs) : undefined),
-    }),
-  };
-};
-
-const projectExtensionStatus = (value) => (extensionKey(value?.key) && string(value.text)?.length <= 1000
-  ? { key: value.key, text: value.text }
-  : undefined);
-
-const projectExtensionWidget = (value) => (extensionKey(value?.key) && Array.isArray(value.lines) && value.lines.length <= 100
-  ? {
-    key: value.key,
-    lines: listOf(clipped(2000))(value.lines),
-    placement: value.placement === 'belowEditor' ? 'belowEditor' : 'aboveEditor',
-  }
-  : undefined);
-
-// Composer controls and panels are checked again here with the daemon's own
-// parsers, so the browser only ever sees the validated shape. An empty list
-// stays: it tells the browser the session has none.
-const projectComposerControl = (value) => {
-  const control = parseComposerControl(value);
-  return control?.remove ? undefined : control;
-};
-
-const projectExtensionSnapshotState = (snapshot) => {
-  const working = pick(snapshot.extensionWorking, { message: workingText, visible: boolean });
-  return {
-    ...pick(snapshot, {
-      extensionStatuses: listOf(projectExtensionStatus, 50),
-      extensionControls: listOf(projectComposerControl, MAX_CONTROLS_PER_SESSION),
-      extensionPanels: listOf(normalizeExtensionPanel, MAX_PANELS_PER_SESSION),
-      extensionWidgets: listOf(projectExtensionWidget, 50),
-      extensionDialogs: listOf(projectExtensionDialog, 20),
-      extensionTitle: (title) => oneLine(nonEmptyString(title), 256),
-      extensionDraftTracked: flag,
-      extensionSurfaces: projectCustomSurfaces,
-    }),
-    extensionWorking: Object.keys(working).length > 0 ? working : undefined,
-  };
-};
-
-const entryId = stringUpTo(512);
-const entryType = stringUpTo(256);
-
-const projectTool = (payload) => ({
-  ...pick(payload, { toolCallId: asIs, partId: asIs, messageId: asIs, name: asIs, state: asIs, serverNow: number, ...TOOL_RESULT_FIELDS }),
-});
-const projectDelta = (payload) => pick(payload, { messageId: asIs, contentIndex: asIs, delta: asIs, partId: string });
-
-/**
- * The public payload of each event, or null for an event that is malformed
- * and must not be sent. An event without an entry is never sent.
- */
-const EVENT_PAYLOADS = new Map(Object.entries({
-  'session.input': (payload) => {
-    const pending = projectPendingInputSummary(payload.pending);
-    return pending === undefined ? null : { pending, serverNow: number(payload.serverNow) };
-  },
-  'session.snapshot': (snapshot, frame) => ({
-    snapshot: {
-      sessionId: snapshot.sessionId,
-      directory: snapshot.directory,
-      ...projectActivity(snapshot, 'idle'),
-      queue: { steering: integer(snapshot.queue?.steering) ?? 0, followUp: integer(snapshot.queue?.followUp) ?? 0 },
-      ...pick(snapshot, {
-        model: projectModelRef,
-        thinking: string,
-        extensionModelSequence: integer,
-        lastText: string,
-        lastThinking: string,
-        resync: flag,
-      }),
-      lastSequence: integer(snapshot.lastSequence) ?? frame.sequence,
-    },
-  }),
-  'session.lifecycle': (payload) => ({
-    state: payload.state,
-    ...(payload.state === 'retry' ? projectRetryInfo(payload) : {}),
-    command: projectRunningCommand(payload.state, payload.command),
-    ...pick(payload, { runStartedAt: wholeNumber, serverNow: wholeNumber }),
-  }),
-  'session.deleted': () => ({}),
-  'session.updated': (payload) => {
-    const title = stringUpTo(256)(string(payload.title)?.trim());
-    return title ? { title } : null;
-  },
-  // Whether a title is being written from this session's prompt right now.
-  'session.title': ({ generating }) => (typeof generating === 'boolean' ? { generating } : null),
-  'session.tree.updated': () => ({}),
-  'session.bash': (payload) => {
-    const bash = projectBashExecution(payload.bash);
-    return bash ? { bash } : null;
-  },
-  'session.bash.output': (payload) => {
-    const id = bashId(payload.id);
-    if (!id) return null;
-    if (payload.reset === true) return typeof payload.output === 'string' ? { id, output: bashOutput(payload.output), reset: true } : null;
-    const delta = nonEmptyBashOutput(payload.delta);
-    return delta ? { id, delta } : null;
-  },
-  'session.bash.recorded': (payload) => {
-    const message = projectBashRecord(payload.message);
-    return message ? { id: bashId(payload.id), message } : null;
-  },
-  'assistant.message.start': (payload) => {
-    const files = payload.role === 'user' && Array.isArray(payload.files)
-      ? payload.files
-        .filter((part) => part?.type === 'file' && typeof part.id === 'string' && Number.isSafeInteger(part.index))
-        .slice(0, 32)
-        .map(projectFilePart)
-      : [];
-    return {
-      ...pick(payload, { messageId: asIs, role: asIs, startedAt: asIs, parentId: string, text: string, model: (model) => model || undefined }),
-      files: files.length > 0 ? files : undefined,
-    };
-  },
-  'assistant.message.delta': projectDelta,
-  'assistant.thinking.delta': projectDelta,
-  'assistant.message.end': (payload) => pick(payload, {
-    messageId: asIs, text: string, thinking: string, durationMs: number, continuing: flag, error: projectError, usage,
-  }),
-  'session.queue': (payload) => pick(payload, { steering: asIs, followUp: asIs }),
-  'session.model': (payload) => pick(payload, { model: asIs, source: oneOf('extension') }),
-  'session.thinking': (payload) => pick(payload, { thinking: asIs }),
-  'session.compaction': projectCompactionInfo,
-  'session.error': (payload) => pick(payload, { code: asIs, message: string }),
-  'session.interrupted': (payload) => ({ reason: payload.reason, streaming: payload.streaming === true }),
-  'session.tool.start': projectTool,
-  'session.tool.update': projectTool,
-  'session.tool.end': projectTool,
-  // An archive mark changed on the server; devices re-list the folder.
-  'session.archive': ({ archived }) => (typeof archived === 'boolean' ? { archived } : null),
-  // An Open request (lib/open-url). `serverNow` is stamped at delivery so
-  // a device can tell a live request from a replayed one using only the
-  // server's clock.
-  'session.openUrl': ({ id, url, attributed, createdAt }) => {
-    const normalizedUrl = normalizeOpenRequestUrl(url);
-    if (!stringUpTo(128)(id) || !normalizedUrl || typeof attributed !== 'boolean' || !Number.isFinite(createdAt)) return null;
-    return { id, url: normalizedUrl, attributed, createdAt, serverNow: Date.now() };
-  },
-  'extension.entry': (payload) => (entryId(payload.id) && entryType(payload.customType) && Number.isFinite(payload.createdAt)
-    ? pick(payload, { id: string, customType: string, data: asIs, createdAt: number })
-    : null),
-  'extension.message': (payload) => (entryId(payload.id) && entryType(payload.customType) && typeof payload.text === 'string' && Number.isFinite(payload.createdAt)
-    ? pick(payload, { id: string, customType: string, text: clipped(50_000), details: asIs, render: projectMessageRender, createdAt: number })
-    : null),
-  'extension.notify': (payload) => (nonEmptyString(payload.message)
-    ? { message: payload.message.slice(0, 2000), level: oneOf('warning', 'error')(payload.level) ?? 'info' }
-    : null),
-  'extension.catalog': (payload) => {
-    const changed = pick(payload, { providers: flag, resources: flag, commands: flag });
-    return Object.keys(changed).length > 0 ? changed : null;
-  },
-  'extension.editor': (payload) => (string(payload.text)?.length <= 100_000
-    ? { text: payload.text, mode: payload.mode === 'paste' ? 'paste' : 'set' }
-    : null),
-  'extension.editor.track': ({ enabled }) => (typeof enabled === 'boolean' ? { enabled } : null),
-  'extension.title': (payload) => (isOptional('string', payload.title) ? { title: oneLine(payload.title, 256) || undefined } : null),
-  'extension.status': (payload) => (extensionKey(payload.key) && isOptional('string', payload.text)
-    ? { key: payload.key, text: clipped(1000)(payload.text) }
-    : null),
-  'extension.control': (payload) => {
-    if (payload.removed === true) return stringUpTo(64)(payload.id) ? { id: payload.id, removed: true } : null;
-    const control = projectComposerControl(payload.control);
-    return control ? { control } : null;
-  },
-  'extension.panel': normalizeExtensionPanelEvent,
-  'extension.widget': ({ key, lines, placement }) => {
-    const validLines = lines === undefined || (Array.isArray(lines) && lines.length <= 100
-      && lines.every((line) => typeof line === 'string' && line.length <= 2000));
-    if (!extensionKey(key) || !validLines || ![undefined, 'aboveEditor', 'belowEditor'].includes(placement)) return null;
-    return { key, lines, placement };
-  },
-  'extension.dialog': projectExtensionDialog,
-  'extension.dialog.dismiss': ({ requestId, reason }) => (stringUpTo(512)(requestId)
-    && ['answered', 'cancelled', 'timeout', 'aborted', 'session-closed', 'daemon-stopped'].includes(reason)
-    ? { requestId, reason }
-    : null),
-  'extension.working': (payload) => (isOptional('string', payload.message) && isOptional('boolean', payload.visible)
-    ? pick(payload, { message: workingText, visible: boolean })
-    : null),
-  'extension.custom': projectCustomSurface,
-  'extension.custom.frame': projectCustomFrame,
-  'extension.custom.dismiss': projectCustomDismiss,
-  'extension.error': (payload) => (stringUpTo(512)(payload.source) && nonEmptyString(payload.message)
-    ? pick(payload, { source: string, event: clipped(128), message: clipped(5000) })
-    : null),
-}));
-
-export const projectEventFrame = (frame) => {
-  if (frame?.kind !== 'event' || !Number.isSafeInteger(frame.sequence)
-    || typeof frame.payload?.sessionId !== 'string' || typeof frame.payload.directory !== 'string') return null;
-  // Older daemons published deletion as `lifecycle idle + deleted:true`.
-  const name = frame.event === 'session.lifecycle' && frame.payload.deleted === true ? 'session.deleted' : frame.event;
-  const payload = EVENT_PAYLOADS.get(name)?.(frame.payload, frame);
-  if (!payload) return null;
-  return {
-    protocolVersion: 1,
-    kind: 'event',
-    name,
-    sequence: frame.sequence,
-    sessionId: frame.payload.sessionId,
-    directory: frame.payload.directory,
-    // The daemon's opaque stream-lifetime id. Passed through verbatim so clients
-    // can detect a daemon restart (sequence space reset) and reject stale-epoch
-    // events.
-    streamEpoch: streamEpochField(frame.streamEpoch),
-    // `draft` marks a draft session's events (a runtime warmed for a
-    // new-session draft): clients keep them out of the session list.
-    draft: flag(frame.draft),
-    payload,
-  };
-};
 
 const queryDirectory = (req) => nonEmptyString(req.query?.directory);
 /** The folder a request names, in its query or its body. */

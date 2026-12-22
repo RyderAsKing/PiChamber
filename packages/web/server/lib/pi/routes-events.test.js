@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
-import { projectEventFrame, projectExtensionList, projectMessageRender, projectToolRender } from './routes.js';
+import { projectEventFrame } from './public-events.js';
+import { projectExtensionList, projectMessageRender, projectToolRender } from './public-projections.js';
 
 // What the daemon says about a session reaches browsers through one projector.
 // It passes known fields, bounds text, and drops frames it cannot read, so

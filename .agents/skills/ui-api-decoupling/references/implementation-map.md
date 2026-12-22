@@ -16,7 +16,7 @@
 
 - `packages/web/src/runtimeConfig.ts`: initializes runtime URL/auth and web APIs.
 - `packages/web/src/api/index.ts`: composes web `RuntimeAPIs`.
-- `packages/web/server/lib/pi/routes.js`: authenticated public Pi routes.
+- `packages/web/server/lib/pi/routes.js`: authenticated public Pi routes. `public-projections.js` and `public-events.js` beside it name every field of a daemon answer or event that reaches the browser.
 - `packages/web/server/lib/pi/session-daemon/`: Pi daemon lifecycle, IPC, and session runtime.
 - `packages/web/server/lib/server/core-routes.js`: shared server route registration.
 - `packages/web/server/lib/ui-auth/ui-auth.js`: session and URL-token route gates.
