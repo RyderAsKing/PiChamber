@@ -144,11 +144,11 @@ export function useDraftTarget(enabled: boolean) {
     }, [activeProjectId, enabled, isDraftOpen, newSessionDraft?.selectedProjectId, projects, setNewSessionDraftTarget]);
 
     const selectedDirectoryIsGitRepo = useIsGitRepo(selectedDraftDirectory);
-    const selectedDirectoryStatusBranch = useGitStore((state) => (
-        selectedDraftDirectory
-            ? state.directories.get(selectedDraftDirectory)?.status?.current?.trim() || null
-            : null
-    ));
+    /** Null until git answered; '' when no branch is checked out. */
+    const selectedDirectoryStatusBranch = useGitStore((state) => {
+        const status = selectedDraftDirectory ? state.directories.get(selectedDraftDirectory)?.status : null;
+        return status ? status.current?.trim() ?? '' : null;
+    });
     const selectedDirectoryBranches = useGitBranches(isDraftOpen ? selectedDraftDirectory : null);
     const [isDiscoveringDraftBranches, setIsDiscoveringDraftBranches] = React.useState(false);
 
@@ -185,7 +185,7 @@ export function useDraftTarget(enabled: boolean) {
         selectedDraftDirectory,
     ]);
 
-    const currentBranch = selectedDirectoryBranches?.current?.trim() || selectedDirectoryStatusBranch;
+    const currentBranch = selectedDirectoryBranches?.current?.trim() || selectedDirectoryStatusBranch || null;
     const explicitBranch = isDraftOpen
         ? newSessionDraft?.worktreeIntent?.startRef?.trim() || newSessionDraft?.branchIntent?.branch?.trim() || null
         : null;
@@ -198,7 +198,7 @@ export function useDraftTarget(enabled: boolean) {
         [explicitBranch, isDraftOpen, selectedDirectoryBranches?.all],
     );
 
-    const selectedDraftBranchLabel = selectedBranchName ?? (selectedDirectoryIsGitRepo === true ? 'Detached HEAD' : null);
+    const selectedDraftBranchLabel = selectedBranchName ?? (selectedDirectoryIsGitRepo === true && selectedDirectoryStatusBranch === '' ? 'Detached HEAD' : null);
     const shouldShowDraftBranchSelector = selectedDirectoryIsGitRepo === true
         && Boolean(selectedDraftBranchLabel || draftBranchItems.length > 0 || isDiscoveringDraftBranches);
 

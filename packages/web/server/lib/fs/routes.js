@@ -162,7 +162,7 @@ export const registerFsRoutes = (app, {
   resolveProjectDirectory,
   buildAugmentedPath,
   resolveGitBinaryForSpawn,
-  pichamberUserConfigRoot,
+  configRoots,
   pickDirectory = pickHostDirectory,
   resolvePiChamberDataDir = defaultPiChamberDataDir,
 }) => {
@@ -227,7 +227,7 @@ export const registerFsRoutes = (app, {
     const project = await resolveProjectDirectory(req);
     if (!project.directory) throw refusal(400, project.error || 'Active workspace is required');
     const resolved = path.resolve(normalizeDirectoryPath(requirePath(targetPath)));
-    const base = [path.resolve(project.directory), path.resolve(pichamberUserConfigRoot)].find((root) => isPathInside(root, resolved))
+    const base = [project.directory, ...configRoots].map((root) => path.resolve(root)).find((root) => isPathInside(root, resolved))
       ?? (await worktreeRoots(project.directory)).find((root) => isPathInside(root, resolved));
     if (!base) throw refusal(400, 'Path is outside of active workspace');
     return { base, resolved };

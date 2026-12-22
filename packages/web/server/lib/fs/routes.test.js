@@ -61,7 +61,7 @@ const start = async (overrides = {}) => {
     resolveProjectDirectory: async () => ({ directory: root }),
     buildAugmentedPath: (value) => value,
     resolveGitBinaryForSpawn: () => 'git',
-    pichamberUserConfigRoot: path.join(outside, '.config'),
+    configRoots: [path.join(outside, '.config'), path.join(outside, 'data', 'projects')],
     ...overrides,
   });
   const origin = await serve(app);
@@ -199,6 +199,14 @@ describe('staying inside the project', () => {
     }
     expect(spawn).not.toHaveBeenCalled();
     expect([await fsPromises.readdir(outside), await fsPromises.readFile(secret(), 'utf8'), await read('a.txt')]).toEqual([['secret.txt'], 'secret', 'a']);
+  });
+
+  it('allows the project settings kept in PiChamber\'s data folder, and nothing beside them', async () => {
+    const api = await start();
+    const kept = (name) => path.join(outside, 'data', name);
+    expect((await api.post('write', { path: kept('projects/a.json'), content: '{}', expectedRevision: null })).status).toBe(200);
+    expect((await api.get('read', { path: kept('projects/a.json') })).status).toBe(200);
+    expect((await api.get('read', { path: kept('jwt-secret') })).status).toBe(400);
   });
 
   it('opens one file outside it with a grant for that file and use', async () => {

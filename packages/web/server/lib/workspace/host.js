@@ -72,7 +72,7 @@ export const registerWorkspaceIntegrations = ({
     resolveProjectDirectory,
     buildAugmentedPath,
     resolveGitBinaryForSpawn: () => searchPathFor(process.platform === 'win32' ? 'git.exe' : 'git'),
-    pichamberUserConfigRoot: path.join(os.homedir(), '.config'),
+    configRoots: [path.join(os.homedir(), '.config'), path.join(dataDir, 'projects')],
   });
   const terminalRuntime = createTerminalRuntime({
     app,
