@@ -24,7 +24,8 @@ class StubPiRequestError extends Error {
 
 mock.module('@/lib/pi/client', () => ({
   piClient: {
-    generateSessionTitle: (input: GenerateInput) => {
+    generateSessionTitle: (sessionId: string, scope?: { directory: string }) => {
+      const input = { sessionId, ...scope };
       generateCalls.push(input);
       return generateImpl(input);
     },

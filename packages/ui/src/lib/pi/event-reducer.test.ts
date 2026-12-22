@@ -345,10 +345,10 @@ describe('what the chat shows', () => {
     feed.start('live', 'assistant', { parentId: 'u99', startedAt: 10_000 });
     const session = feed.session;
     const projection = projectSession(session);
-    expect(projectSession(session, { session, projection })).toBe(projection);
+    expect(projectSession(session, projection)).toBe(projection);
 
     feed.text('live', 'streaming');
-    const after = projectSession(feed.session, { session, projection });
+    const after = projectSession(feed.session, projection);
     expect(after.messages).toHaveLength(201);
     expect(after.messages.filter((message, index) => message !== projection.messages[index]).map((message) => message.id)).toEqual(['live']);
     expect(after.messages.at(-1)?.parts[0]?.text).toBe('streaming');

@@ -254,8 +254,8 @@ export class PiSessionStore {
     return this.modules.core.scope();
   }
 
-  abort = (sessionId: PiSessionId) => piClient.abortSession({ sessionId }, this.scope());
-  abortBash = (sessionId: PiSessionId) => piClient.abortBash({ sessionId }, this.scope());
+  abort = (sessionId: PiSessionId) => piClient.abortSession(sessionId, this.scope());
+  abortBash = (sessionId: PiSessionId) => piClient.abortBash(sessionId, this.scope());
   compact = (sessionId: PiSessionId, customInstructions?: string) => piClient.compactSession({
     sessionId,
     ...(customInstructions ? { customInstructions } : {}),

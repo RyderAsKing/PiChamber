@@ -402,8 +402,8 @@ export class FakePi {
         return { session: this.sessionOf(session) };
       }
       case 'deleteSession':
-        this.sessions.delete(fields.sessionId as string);
-        return { session: { id: fields.sessionId } };
+        this.sessions.delete(input as string);
+        return { session: { id: input } };
       case 'forkSession':
         return this.detailOf(this.add(`fork-${this.sessions.size}`, {
           ...this.find(fields.sessionId as string),

@@ -102,11 +102,11 @@ const stubArchive = (impl?: (id: string) => Promise<void>) => {
 const stubDelete = (impl?: (id: string) => Promise<void>) => {
   const original = piClient.deleteSession.bind(piClient);
   const calls: string[] = [];
-  piClient.deleteSession = (async (input: { sessionId: string }) => {
-    calls.push(input.sessionId);
-    if (impl) await impl(input.sessionId);
+  piClient.deleteSession = async (sessionId) => {
+    calls.push(sessionId);
+    if (impl) await impl(sessionId);
     return true;
-  }) as typeof piClient.deleteSession;
+  };
   return { calls, restore: () => { piClient.deleteSession = original; } };
 };
 

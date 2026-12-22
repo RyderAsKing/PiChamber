@@ -1,4 +1,4 @@
-import type { PiToolRender } from '@/lib/pi/protocol';
+import type { PiToolRender } from '@/lib/pi/types';
 
 /**
  * PiChamber-owned render/session types used by the restored PiChamber UI.

@@ -177,7 +177,7 @@ describe('isOnlyLiveTailChanged', () => {
 
   test('keeps the canonical hydrated assistant id when resumed events use a live alias', () => {
     const directory = '/work';
-    const hydrated = hydrateSessionFromDetail({
+    const before = hydrateSessionFromDetail({
       session: { id: 'sess-1', directory },
       lastSequence: 9,
       isStreaming: true,
@@ -195,8 +195,8 @@ describe('isOnlyLiveTailChanged', () => {
         },
         parts: [{ id: 'persisted-assistant:text:0', index: 0, type: 'text', text: 'before' }],
       }],
-    }).state;
-    const before = sessionOf(hydrated);
+    });
+    const hydrated = { bySession: new Map([['sess-1', before]]), lastSequence: new Map([['sess-1', 9]]) };
 
     const afterThinkingState = applyPiEvent(hydrated, baseEvent('assistant.thinking.delta', 10, {
       messageId: 'assistant-sess-1-8',

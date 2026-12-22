@@ -378,7 +378,7 @@ export function useSessionMessageRecords(sessionID: string) {
       previousRef.current = { ...previous, session };
       return previous.records;
     }
-    const projection = projectSession(session, previous);
+    const projection = projectSession(session, previous?.projection);
     let records = piProjectedToRecords(projection);
     if (previous?.records.length === records.length && previous.records.every((record, index) => record === records[index])) {
       records = previous.records;

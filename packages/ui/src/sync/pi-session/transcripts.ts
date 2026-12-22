@@ -178,7 +178,7 @@ export class Transcripts {
     // Events that wait for their frame are older than what is merged here.
     this.store.events.flush();
     adoptRunTiming(detail.session.id, detail);
-    const fetched = hydrateSessionFromDetail(detail).session;
+    const fetched = hydrateSessionFromDetail(detail);
     this.commit(this.mergeWithResident(fetched), detail);
   }
 
@@ -253,7 +253,7 @@ export class Transcripts {
       if (detail.session.id !== sessionId || !epochs.isResponseCurrent(detail, asked)) return false;
       const current = core.state.reducer.bySession.get(sessionId);
       if (current?.beforeCursor !== beforeCursor) return false;
-      const page = hydrateSessionFromDetail(detail).session;
+      const page = hydrateSessionFromDetail(detail);
       // What is resident wins over the page: it may hold newer live content.
       const withCurrent = <K, V>(older: Iterable<[K, V]>, newer: Iterable<[K, V]>) => new Map([...older, ...newer]);
       const parts = createReducerPartMap(page.parts);
@@ -303,7 +303,7 @@ export class Transcripts {
     if (tracks.of(sessionId).branch !== branch || runtimeGeneration !== core.runtimeGeneration) return detail;
     if (!epochs.isResponseCurrent(detail)) return detail;
     events.flush();
-    const fetched = hydrateSessionFromDetail(detail).session;
+    const fetched = hydrateSessionFromDetail(detail);
     const existing = core.state.reducer.bySession.get(sessionId);
     // The daemon's active branch is the truth, so the old tail is not merged back in.
     this.commit(existing ? {

@@ -1,7 +1,7 @@
 import type { Session, Message, Part, SessionMessageRecord } from '@/lib/chat/types';
 import type { PiProjectedMessage, PiProjectedMessagePart, PiProjectedSession } from '@/lib/pi/event-reducer';
 import type { PiSession } from '@/lib/pi/types';
-import type { PiToolRender } from '@/lib/pi/protocol';
+import type { PiToolRender } from '@/lib/pi/types';
 
 export const SETTLED_TOOL_RECORD_BUDGET_CHARS = 2048;
 

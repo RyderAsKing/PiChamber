@@ -1,27 +1,18 @@
 import type {
-  PiEventPayloads,
   PiExtensionSurfaceFrame,
   PiExtensionSurfaceFullFrame,
-  PiExtensionSurfaceLayout,
   PiExtensionSurfaceLineCells,
   PiExtensionSurfaceMeta,
   PiExtensionSurfaceSnapshot,
 } from '../protocol';
 import type { PiSessionId } from '../types';
+import { withSession } from './reducerHelpers';
 import type { PiReducerSessionState, PiReducerState } from './reducerTypes';
 
 /** The current frame of a `ctx.ui.custom()` surface. */
-export interface PiExtensionSurfaceLiveFrame {
-  version: number;
-  lines: string[];
+export interface PiExtensionSurfaceLiveFrame extends Omit<PiExtensionSurfaceFullFrame, 'cells'> {
   /** Wide cells per line, `undefined` for lines without any. */
   cells: Array<PiExtensionSurfaceLineCells | undefined>;
-  cursor: { row: number; col: number } | null;
-  layout: PiExtensionSurfaceLayout | null;
-  visible: boolean;
-  columns: number;
-  screenColumns: number;
-  rows: number;
 }
 
 /** A surface in reducer state: metadata plus its latest frame. */
@@ -34,63 +25,27 @@ export interface PiExtensionSurfaceState extends PiExtensionSurfaceMeta {
   stale?: boolean;
 }
 
-const metaOf = (value: PiExtensionSurfaceMeta): PiExtensionSurfaceMeta => ({
-  surfaceId: value.surfaceId,
-  ...(value.parentId ? { parentId: value.parentId } : {}),
-  title: value.title,
-  mode: value.mode,
-  capturing: value.capturing,
-  hidden: value.hidden,
-  ...(value.revealed ? { revealed: true } : {}),
-  focused: value.focused,
-  z: value.z,
-  ...(value.blocked ? { blocked: { ...value.blocked } } : {}),
-});
-
-const fullFrameOf = (frame: PiExtensionSurfaceFullFrame): PiExtensionSurfaceLiveFrame => ({
-  version: frame.version,
-  lines: frame.lines,
+const liveFrameOf = (frame: PiExtensionSurfaceFullFrame): PiExtensionSurfaceLiveFrame => ({
+  ...frame,
   cells: frame.lines.map((_line, index) => frame.cells?.[index]),
-  cursor: frame.cursor,
-  layout: frame.layout,
-  visible: frame.visible,
-  columns: frame.columns,
-  screenColumns: frame.screenColumns,
-  rows: frame.rows,
 });
 
-const isFullFrame = (frame: PiExtensionSurfaceFrame): frame is PiExtensionSurfaceFullFrame => (
-  Array.isArray((frame as { lines?: unknown }).lines)
+/** The open surfaces, or `undefined` when none are. */
+export const surfacesFromSnapshot = (
+  entries: PiExtensionSurfaceSnapshot[] = [],
+): Map<string, PiExtensionSurfaceState> | undefined => (
+  entries.length === 0 ? undefined : new Map(entries.map((entry) => (
+    [entry.surfaceId, { ...entry, frame: entry.frame ? liveFrameOf(entry.frame) : null }]
+  )))
 );
 
-/** Surfaces from a snapshot or session detail; `undefined` when none are open. */
-export const surfacesFromSnapshot = (
-  entries: PiExtensionSurfaceSnapshot[] | undefined,
-): Map<string, PiExtensionSurfaceState> | undefined => {
-  if (!Array.isArray(entries) || entries.length === 0) return undefined;
-  const surfaces = new Map<string, PiExtensionSurfaceState>();
-  for (const entry of entries) {
-    if (typeof entry?.surfaceId !== 'string' || entry.surfaceId.length === 0) continue;
-    const frame = entry.frame && entry.frame.surfaceId === entry.surfaceId && isFullFrame(entry.frame)
-      ? fullFrameOf(entry.frame)
-      : null;
-    surfaces.set(entry.surfaceId, { ...metaOf(entry), frame });
-  }
-  return surfaces.size > 0 ? surfaces : undefined;
-};
-
 const writeSurface = (session: PiReducerSessionState, surface: PiExtensionSurfaceState): void => {
-  const surfaces = new Map(session.extensionSurfaces ?? []);
-  surfaces.set(surface.surfaceId, surface);
-  session.extensionSurfaces = surfaces;
+  session.extensionSurfaces = new Map(session.extensionSurfaces).set(surface.surfaceId, surface);
 };
 
-export const reduceExtensionSurface = (
-  session: PiReducerSessionState,
-  payload: PiExtensionSurfaceMeta,
-): void => {
-  const current = session.extensionSurfaces?.get(payload.surfaceId);
-  writeSurface(session, { ...metaOf(payload), frame: current?.frame ?? null, ...(current?.stale ? { stale: true } : {}) });
+export const reduceExtensionSurface = (session: PiReducerSessionState, meta: PiExtensionSurfaceMeta): void => {
+  const current = session.extensionSurfaces?.get(meta.surfaceId);
+  writeSurface(session, { ...meta, frame: current?.frame ?? null, stale: current?.stale });
 };
 
 /**
@@ -104,52 +59,31 @@ export const reduceExtensionSurfaceFrame = (
   frame: PiExtensionSurfaceFrame,
 ): void => {
   const current = session.extensionSurfaces?.get(frame.surfaceId);
-  if (!current) return;
-  if (current.frame && frame.version <= current.frame.version) return;
-  if (isFullFrame(frame)) {
-    writeSurface(session, { ...current, frame: fullFrameOf(frame), stale: false });
+  if (!current || (current.frame && frame.version <= current.frame.version)) return;
+  if ('lines' in frame) {
+    writeSurface(session, { ...current, frame: liveFrameOf(frame), stale: false });
     return;
   }
-  if (!current.frame || current.frame.version !== frame.base) {
+  const { base, changes, ...shared } = frame;
+  if (current.frame?.version !== base) {
     if (!current.stale) writeSurface(session, { ...current, stale: true });
     return;
   }
-  const lines = current.frame.lines.slice(0, frame.length);
-  const cells = current.frame.cells.slice(0, frame.length);
-  while (lines.length < frame.length) {
-    lines.push('');
-    cells.push(undefined);
-  }
-  for (const change of frame.changes) {
+  const { frame: previous } = current;
+  const lines = Array.from({ length: frame.length }, (_, index) => previous.lines[index] ?? '');
+  const cells = Array.from({ length: frame.length }, (_, index) => previous.cells[index]);
+  for (const change of changes) {
     lines[change.index] = change.line;
     cells[change.index] = change.cells;
   }
-  writeSurface(session, {
-    ...current,
-    frame: {
-      version: frame.version,
-      lines,
-      cells,
-      cursor: frame.cursor,
-      layout: frame.layout,
-      visible: frame.visible,
-      columns: frame.columns,
-      screenColumns: frame.screenColumns,
-      rows: frame.rows,
-    },
-    stale: false,
-  });
+  writeSurface(session, { ...current, frame: { ...shared, lines, cells }, stale: false });
 };
 
-export const reduceExtensionSurfaceDismiss = (
-  session: PiReducerSessionState,
-  payload: PiEventPayloads['extension.custom.dismiss'],
-): void => {
-  if (!session.extensionSurfaces?.has(payload.surfaceId)) return;
+export const reduceExtensionSurfaceDismiss = (session: PiReducerSessionState, surfaceId: string): void => {
+  if (!session.extensionSurfaces?.has(surfaceId)) return;
   const surfaces = new Map(session.extensionSurfaces);
-  surfaces.delete(payload.surfaceId);
-  if (surfaces.size === 0) delete session.extensionSurfaces;
-  else session.extensionSurfaces = surfaces;
+  surfaces.delete(surfaceId);
+  session.extensionSurfaces = surfaces.size > 0 ? surfaces : undefined;
 };
 
 /**
@@ -163,10 +97,7 @@ export const dropExtensionSurface = (
 ): PiReducerState => {
   const session = state.bySession.get(sessionId);
   if (!session?.extensionSurfaces?.has(surfaceId)) return state;
-  const nextSession: PiReducerSessionState = { ...session };
-  reduceExtensionSurfaceDismiss(nextSession, { surfaceId, reason: 'cancelled' });
-  return {
-    bySession: new Map(state.bySession).set(sessionId, nextSession),
-    lastSequence: new Map(state.lastSequence),
-  };
+  const next = { ...session };
+  reduceExtensionSurfaceDismiss(next, surfaceId);
+  return withSession(state, next);
 };

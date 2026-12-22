@@ -1,4 +1,4 @@
-import type { PiPendingInputKind, PiPendingInputSummary } from '@/lib/pi/protocol';
+import type { PiPendingInputSummary } from '@/lib/pi/protocol';
 
 /**
  * Shared session attention rank, used by every session list surface
@@ -45,7 +45,7 @@ export const resolveSessionAttention = (input: SessionAttentionInput): SessionAt
  * number of open requests with explicit pluralization.
  */
 export const formatNeedsInputLabel = (
-  kind: PiPendingInputKind,
+  kind: PiPendingInputSummary['kind'],
   count: number,
 ): string => {
   const base = kind === 'approval' ? 'Needs approval' : 'Needs input';

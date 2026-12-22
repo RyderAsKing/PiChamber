@@ -1,12 +1,10 @@
 import {
-  PI_BASH_CUSTOM_TYPE,
   PI_BASH_OUTPUT_MAX_CHARS,
   type PiBashExecution,
   type PiEventPayloads,
 } from '../protocol';
-import type { PiReducerMessage, PiReducerSessionState } from './reducerTypes';
-import { markMutation } from './reducerHelpers';
-import type { PiSessionId } from '../types';
+import type { PiReducerSessionState } from './reducerTypes';
+import { addExtensionRow } from './reducerHelpers';
 
 /**
  * User shell commands (`!cmd`). A command lives in `session.bashExecutions`
@@ -16,55 +14,27 @@ import type { PiSessionId } from '../types';
  * ends), so linear scans are fine; output deltas arrive at most every 100 ms.
  */
 
-const BASH_PHASES = new Set<PiBashExecution['phase']>(['running', 'completed', 'cancelled', 'failed']);
+const withTail = (execution: PiBashExecution): PiBashExecution => (
+  execution.output && execution.output.length > PI_BASH_OUTPUT_MAX_CHARS
+    ? { ...execution, output: execution.output.slice(-PI_BASH_OUTPUT_MAX_CHARS) }
+    : execution
+);
 
-const tail = (text: string): string => (text.length > PI_BASH_OUTPUT_MAX_CHARS
-  ? text.slice(-PI_BASH_OUTPUT_MAX_CHARS)
-  : text);
-
-const isBashExecution = (value: unknown): value is PiBashExecution => {
-  const candidate = value as Partial<PiBashExecution> | null;
-  return Boolean(candidate)
-    && typeof candidate!.id === 'string'
-    && candidate!.id.length > 0
-    && typeof candidate!.command === 'string'
-    && BASH_PHASES.has(candidate!.phase as PiBashExecution['phase'])
-    && typeof candidate!.startedAt === 'number';
+const setExecutions = (session: PiReducerSessionState, executions: PiBashExecution[]): void => {
+  session.bashExecutions = executions.length > 0 ? executions : undefined;
 };
 
-/** Normalizes an authoritative snapshot/detail list. `undefined` means the
- *  server did not report one (older server), which keeps the current list. */
-const normalizeBashExecutions = (value: unknown): PiBashExecution[] | undefined => {
-  if (!Array.isArray(value)) return undefined;
-  return value.filter(isBashExecution).map((execution) => (
-    typeof execution.output === 'string' && execution.output.length > PI_BASH_OUTPUT_MAX_CHARS
-      ? { ...execution, output: tail(execution.output) }
-      : execution
-  ));
+/** Take the server's list; an older server sends none, which keeps the current one. */
+export const applyBashSnapshot = (session: PiReducerSessionState, executions?: PiBashExecution[]): void => {
+  if (executions) setExecutions(session, executions.map(withTail));
 };
 
-/** Replaces the live list from an authoritative snapshot. */
-export const applyBashSnapshot = (session: PiReducerSessionState, value: unknown): void => {
-  const executions = normalizeBashExecutions(value);
-  if (!executions) return;
-  if (executions.length === 0) {
-    if (session.bashExecutions?.length) delete session.bashExecutions;
-    return;
-  }
-  session.bashExecutions = executions;
-};
-
-/** `session.bash`: upsert the full current view. Output already received
- *  live is kept when the phase update carries none (running updates). */
+/** `session.bash`: the full current view. Output already received live is
+ *  kept when the phase update carries none (running updates). */
 export const reduceBash = (session: PiReducerSessionState, bash: PiBashExecution): void => {
-  if (!isBashExecution(bash)) return;
-  const current = session.bashExecutions ?? [];
-  const index = current.findIndex((execution) => execution.id === bash.id);
-  const previous = index >= 0 ? current[index] : undefined;
-  const output = typeof bash.output === 'string' ? tail(bash.output) : previous?.output;
-  const next: PiBashExecution = { ...bash, ...(output ? { output } : {}) };
-  if (!output) delete next.output;
-  const list = [...current];
+  const list = [...session.bashExecutions ?? []];
+  const index = list.findIndex((execution) => execution.id === bash.id);
+  const next = withTail({ ...bash, output: bash.output ?? list[index]?.output });
   if (index >= 0) list[index] = next;
   else list.push(next);
   session.bashExecutions = list;
@@ -75,48 +45,20 @@ export const reduceBashOutput = (
   session: PiReducerSessionState,
   payload: PiEventPayloads['session.bash.output'],
 ): void => {
-  const current = session.bashExecutions;
-  if (!current) return;
-  const index = current.findIndex((execution) => execution.id === payload.id);
-  if (index < 0) return;
-  const execution = current[index]!;
-  const output = payload.reset === true
-    ? tail(payload.output)
-    : tail(`${execution.output ?? ''}${payload.delta}`);
-  if (output === (execution.output ?? '')) return;
-  const list = [...current];
-  list[index] = { ...execution, output };
-  session.bashExecutions = list;
+  if (!session.bashExecutions?.some((execution) => execution.id === payload.id)) return;
+  session.bashExecutions = session.bashExecutions.map((execution) => (
+    execution.id !== payload.id ? execution : withTail({
+      ...execution,
+      output: payload.reset ? payload.output : `${execution.output ?? ''}${payload.delta}`,
+    })
+  ));
 };
 
-/** `session.bash.recorded`: settle the live execution and insert the
- *  authoritative transcript row. */
+/** `session.bash.recorded`: the live execution becomes its transcript row. */
 export const reduceBashRecorded = (
   session: PiReducerSessionState,
-  directory: string,
-  sessionId: PiSessionId,
-  payload: PiEventPayloads['session.bash.recorded'],
+  { id, message }: PiEventPayloads['session.bash.recorded'],
 ): void => {
-  if (payload.id && session.bashExecutions?.some((execution) => execution.id === payload.id)) {
-    const remaining = session.bashExecutions.filter((execution) => execution.id !== payload.id);
-    if (remaining.length > 0) session.bashExecutions = remaining;
-    else delete session.bashExecutions;
-  }
-  const { message } = payload;
-  if (!message || typeof message.id !== 'string' || message.customType !== PI_BASH_CUSTOM_TYPE) return;
-  const recorded: PiReducerMessage = {
-    id: message.id,
-    sessionId,
-    directory,
-    role: 'extension',
-    customType: PI_BASH_CUSTOM_TYPE,
-    details: message.details,
-    createdAt: message.createdAt,
-    text: '',
-    thinking: '',
-    streaming: false,
-  };
-  session.messages = new Map(session.messages);
-  session.messages.set(recorded.id, recorded);
-  markMutation(session, recorded.id, 'structure');
+  if (session.bashExecutions) setExecutions(session, session.bashExecutions.filter((execution) => execution.id !== id));
+  addExtensionRow(session, message);
 };

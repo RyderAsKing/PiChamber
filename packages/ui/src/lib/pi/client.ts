@@ -1,417 +1,109 @@
 /**
- * Pi service facade for the shared UI.
- *
- * The facade wraps the public `/api/pi/` API contract. It is the only place
- * UI code calls into; lower-level transport helpers live next to it but are
- * not imported directly by consumers.
- *
- * The contract intentionally exposes only Pi-native operations:
- *
- * - Sessions, messages, and parts come from a small set of typed RPCs.
- * - Provider, resource, and attachment calls return `null`/throw on failure
- *   so the caller can distinguish fetch failure from authoritative empty.
- * - Streamed mutations flow through the event stream, not service calls.
- *
- * Consumers share the `piClient` singleton.
+ * Every call the shared UI makes to the public `/api/pi/` API, through the
+ * `piClient` singleton. A failed call rejects, so it never looks like an
+ * empty answer; what a call changes arrives through the event stream
+ * (`transport.ts`), not in its answer.
  */
 
-import { runtimeFetch } from '@/lib/runtime-fetch';
 import { runtimeUpload, type RuntimeUploadProgress } from '@/lib/runtime-upload';
 import { getRuntimeKey } from '@/lib/runtime-switch';
 import {
-  type PiError,
-  type PiEngineListResponse,
-  type PiPendingInputListResponse,
-  type PiPromptInput,
-  type PiPromptResult,
-  type PiProviderListResponse,
-  type PiSendKind,
-  type PiSendReceiptInput,
-  type PiSendReceiptResult,
-  type PiProviderLoginInput,
-  type PiProviderLoginResponse,
-  type PiProviderLogoutInput,
-  type PiSettingsSnapshot,
-  type PiSettingsUpdateInput,
-  type PiSettingsUpdateResponse,
-  type PiChamberDefaultsUpdateInput,
-  type PiProviderSetModelsInput,
-  type PiProviderAddModelInput,
-  type PiProviderConfigResponse,
-  type PiResourceListResponse,
-  type PiResourceUpdateInput,
-  type PiPromptTemplateCreateInput,
-  type PiPromptTemplateUpdateInput,
-  type PiSnippetListResponse,
-  type PiSnippetCreateInput,
-  type PiSnippetUpdateInput,
-  type PiCommandListResponse,
-  type PiRuntimeHealth,
-  type PiProjectListResponse,
-  type PiProjectSelectResponse,
-  type PiSessionCreateInput,
-  type PiSessionDetailResponse,
-  type PiSessionMessagesResponse,
-  type PiSessionNavigateResponse,
-  type PiSessionListResponse,
-  type PiSessionTreeResponse,
-  type PiAttachmentCreateResponse,
-  type PiSetModelInput,
-  type PiSetThinkingInput,
+  assertRuntimeUnchanged,
+  errorOfResponse,
+  PiRequestError,
+  request,
+  type PiClientScope,
+  type RequestOptions,
+} from './client-request';
+import {
+  isValidPendingInputList,
   type PiBashInput,
+  type PiChamberDefaultsUpdateInput,
+  type PiCommandListResponse,
   type PiCompactInput,
-  type PiForkInput,
-  type PiRenameInput,
-  type PiGenerateTitleInput,
-  type PiGenerateTitleResponse,
-  type PiDeleteInput,
-  type PiArchiveInput,
-  type PiSessionShelfEntry,
-  type PiSessionShelfInput,
-  type PiSessionShelfResponse,
-  type PiSandboxStatusResponse,
-  type PiProjectSandboxListResponse,
-  type PiProjectSandboxUpdate,
-  type PiSandboxDefaults,
-  type PiSandboxDefaultsUpdate,
-  type PiProjectSandboxState,
-  type PiSandboxProfile,
-  isValidSessionShelfEntry,
-  isValidSessionShelfResponse,
-  type PiAbortInput,
+  type PiEngineListResponse,
+  type PiError,
   type PiExtensionConfigResponse,
+  type PiExtensionConfigWrite,
+  type PiExtensionDialogResponseInput,
   type PiExtensionPackageInstall,
   type PiExtensionPackageInstallResponse,
+  type PiExtensionPalette,
+  type PiExtensionSurfaceViewport,
   type PiMarketplaceFeaturedResponse,
   type PiMarketplacePackageDetail,
   type PiMarketplaceSearchResponse,
   type PiMarketplaceVersionsResponse,
-  type PiExtensionConfigWrite,
+  type PiPendingInputListResponse,
   type PiPluginListResponse,
   type PiPluginSessionStateInput,
   type PiPluginSessionStateResponse,
   type PiPluginSessionStateUpdate,
   type PiPluginStateInput,
   type PiPluginView,
-  type PiExtensionPalette,
+  type PiProjectListResponse,
+  type PiProjectSandboxListResponse,
+  type PiProjectSandboxState,
+  type PiProjectSandboxUpdate,
+  type PiPromptInput,
+  type PiPromptResult,
+  type PiPromptTemplateCreateInput,
+  type PiPromptTemplateUpdateInput,
+  type PiProviderAddModelInput,
+  type PiProviderConfigResponse,
+  type PiProviderListResponse,
+  type PiProviderLoginInput,
+  type PiProviderLoginResponse,
+  type PiProviderSetModelsInput,
+  type PiResourceListResponse,
+  type PiResourceUpdateInput,
+  type PiRuntimeHealth,
+  type PiSandboxDefaults,
+  type PiSandboxDefaultsUpdate,
+  type PiSandboxProfile,
+  type PiSandboxStatusResponse,
+  type PiSendKind,
+  type PiSendReceiptInput,
+  type PiSendReceiptResult,
+  type PiSessionCreateInput,
+  type PiSessionDetailResponse,
+  type PiSessionListResponse,
+  type PiSessionMessagesResponse,
+  type PiSessionNavigateResponse,
+  type PiSessionShelfEntry,
+  type PiSessionShelfInput,
+  type PiSessionShelfResponse,
+  type PiSessionTreeResponse,
+  type PiSettingsSnapshot,
+  type PiSettingsUpdateInput,
+  type PiSettingsUpdateResponse,
+  type PiSnippetCreateInput,
+  type PiSnippetListResponse,
+  type PiSnippetUpdateInput,
   type PiTerminalColors,
-  type PiExtensionDialogResponseInput,
-  type PiExtensionSurfaceViewport,
-  isValidPendingInputSummary,
+  isValidSessionShelfEntry,
+  isValidSessionShelfResponse,
 } from './protocol';
-import type {
-  PiAttachment,
-  PiSessionId,
-} from './types';
-import { fetchPiRuntimeHealth, getObservedPiStreamEpoch } from './transport';
+import { invalidateResourcesCache, readResources } from './resources-cache';
+import {
+  assertSendEpochCurrent,
+  isDefiniteSendRejection,
+  isValidPromptResult,
+  toSendUnconfirmedError,
+} from './send-outcome';
+import { fetchPiRuntimeHealth } from './transport';
+import type { PiAttachment, PiModelRef, PiSessionId, PiThinkingLevel } from './types';
 
-const DEFAULT_REQUEST_TIMEOUT_MS = 30_000;
+export { PiRequestError, type PiClientScope } from './client-request';
+export { invalidateResourcesCache } from './resources-cache';
+export { PiSendUnconfirmedError } from './send-outcome';
+
 /** For calls that can start a project's sandbox daemon, which the server allows 45 s. */
-const SANDBOX_START_REQUEST_TIMEOUT_MS = 60_000;
-const MAX_TRANSIENT_RETRIES = 1;
-const TRANSIENT_RETRY_DELAY_MS = 300;
-
-const wait = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
-
-interface JsonRequestInit {
-  method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
-  body?: unknown;
-  /** An undefined or empty value is left out of the URL. */
-  query?: Record<string, string | number | undefined>;
-  runtimeKey?: string;
-  /**
-   * Ask once more after a lost connection or a daemon that is restarting.
-   * On for GET. Every other call goes out once, because the server may have
-   * done the work before its answer was lost; the ones that turn this on
-   * only read, or carry a number the daemon drops repeats by.
-   */
-  retry?: boolean;
-  /** Abort after this many ms instead of `DEFAULT_REQUEST_TIMEOUT_MS`. */
-  timeoutMs?: number;
-}
-
-/**
- * Package installs and updates wait on npm; the server allows them 10
- * minutes, so the page waits a little longer than that.
- */
+const SANDBOX_START_TIMEOUT_MS = 60_000;
+/** Package installs and updates wait on npm, for which the server allows 10 minutes. */
 const PACKAGE_WRITE_TIMEOUT_MS = 11 * 60 * 1000;
-
-/**
- * A title is one short small-model round trip, which the server allows 45 s.
- * The page waits a little longer than that.
- */
-const TITLE_GENERATION_REQUEST_TIMEOUT_MS = 50_000;
-
-/** Refuse work for a server the app has left. */
-const assertRuntimeUnchanged = (runtimeKey: string | undefined): void => {
-  if (runtimeKey && runtimeKey !== getRuntimeKey()) {
-    throw new PiRequestError('DAEMON_UNAVAILABLE', 'Runtime changed during request');
-  }
-};
-
-const queryString = (query: JsonRequestInit['query'] = {}): string => {
-  const params = new URLSearchParams();
-  for (const [key, value] of Object.entries(query)) {
-    if (value !== undefined && value !== '') params.set(key, String(value));
-  }
-  return params.size > 0 ? `?${params}` : '';
-};
-
-const jsonRequest = async <TResponse>(path: string, init: JsonRequestInit): Promise<TResponse> => {
-  const { method, body, runtimeKey } = init;
-  assertRuntimeUnchanged(runtimeKey);
-  const url = path + queryString(init.query);
-  const headers: Record<string, string> = { Accept: 'application/json' };
-  if (body !== undefined) headers['Content-Type'] = 'application/json';
-  let retriesLeft = (init.retry ?? method === 'GET') ? MAX_TRANSIENT_RETRIES : 0;
-
-  for (;;) {
-    const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), init.timeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS);
-    try {
-      const response = await runtimeFetch(url, {
-        method,
-        headers,
-        body: body === undefined ? undefined : JSON.stringify(body),
-        signal: controller.signal,
-      });
-      if (!response.ok) {
-        const errorBody = (await response.json().catch(() => null)) as { error?: PiError } | null;
-        const error: PiError = errorBody?.error ?? { code: 'DAEMON_REQUEST_FAILED' };
-        throw new PiRequestError(error.code, error.message, response.status, error.reason, error.messages);
-      }
-      const result = response.status === 204 ? undefined : await response.json();
-      assertRuntimeUnchanged(runtimeKey);
-      return result as TResponse;
-    } catch (error) {
-      const isTransient = error instanceof PiRequestError
-        ? error.status === 503 && (error.code === 'DAEMON_UNAVAILABLE' || error.code === 'DAEMON_TIMEOUT')
-        : !(error instanceof DOMException && error.name === 'AbortError');
-      if (!isTransient || retriesLeft === 0) throw error;
-      retriesLeft -= 1;
-    } finally {
-      clearTimeout(timeoutId);
-    }
-    await wait(TRANSIENT_RETRY_DELAY_MS);
-    assertRuntimeUnchanged(runtimeKey);
-  }
-};
-
-export class PiRequestError extends Error {
-  readonly code: string;
-  readonly status?: number;
-  /** The server's reason code, for `SANDBOX_UNAVAILABLE`. */
-  readonly reason?: string;
-  /** What is wrong with a refused sandbox profile (`INVALID_SANDBOX_PROFILE`). */
-  readonly messages?: string[];
-  constructor(code: string, message?: string, status?: number, reason?: string, messages?: unknown) {
-    super(message ?? `Pi request failed: ${code}`);
-    this.name = 'PiRequestError';
-    this.code = code;
-    if (status !== undefined) this.status = status;
-    if (typeof reason === 'string') this.reason = reason;
-    if (Array.isArray(messages)) this.messages = messages.filter((entry): entry is string => typeof entry === 'string');
-  }
-}
-
-/**
- * A send (prompt/steer/followUp) whose outcome is unknown. The request may
- * have been accepted before a transport/network/timeout/5xx/runtime-change
- * or malformed reply, so the caller must not assume failure and must not
- * replay the send. When the send carried an `operationId`, the client has
- * already attempted the exact read-only receipt lookup; `accepted` recovers
- * through the original receipt, while every other outcome preserves this
- * error. Definite server preflight rejections (4xx except 408 and
- * `OPERATION_EXPIRED`) stay `PiRequestError` and are safe to surface
- * directly. No prompt text or sensitive content is retained on the error.
- */
-export class PiSendUnconfirmedError extends Error {
-  readonly code: string;
-  readonly status?: number;
-  /** The server's reason code, carried over from the request error. */
-  readonly reason?: string;
-  constructor(code: string, message?: string, options?: { status?: number; cause?: unknown; reason?: string }) {
-    super(
-      message ?? `Pi send outcome unknown: ${code}`,
-      options?.cause !== undefined ? { cause: options.cause } : undefined,
-    );
-    this.name = 'PiSendUnconfirmedError';
-    this.code = code;
-    if (options?.status !== undefined) this.status = options.status;
-    if (typeof options?.reason === 'string') this.reason = options.reason;
-  }
-}
-
-const isValidPendingInputList = (value: unknown): value is PiPendingInputListResponse => {
-  if (!value || typeof value !== 'object') return false;
-  const candidate = value as { sessions?: unknown; sequence?: unknown; incomplete?: unknown };
-  if (!Array.isArray(candidate.sessions)) return false;
-  // The main daemon's position is absent only when it failed to answer, and
-  // then the list says so. Project daemon positions are checked per stream
-  // where they are used.
-  if (candidate.sequence === undefined) {
-    if (candidate.incomplete !== true) return false;
-  } else if (!Number.isSafeInteger(candidate.sequence) || (candidate.sequence as number) < 0) return false;
-  for (const item of candidate.sessions) {
-    if (!item || typeof item !== 'object') return false;
-    const entry = item as { sessionId?: unknown; directory?: unknown; pending?: unknown };
-    if (typeof entry.sessionId !== 'string' || entry.sessionId.length === 0) return false;
-    if (typeof entry.directory !== 'string' || entry.directory.length === 0) return false;
-    if (!isValidPendingInputSummary(entry.pending)) return false;
-  }
-  return true;
-};
-
-const isValidPromptResult = (value: unknown): value is PiPromptResult => {
-  if (!value || typeof value !== 'object') return false;
-  const candidate = value as { accepted?: unknown; messageId?: unknown; deduplicated?: unknown };
-  if (candidate.accepted !== true) return false;
-  if (typeof candidate.messageId !== 'string' || candidate.messageId.length === 0) return false;
-  if (candidate.deduplicated !== undefined && candidate.deduplicated !== true) return false;
-  return true;
-};
-
-/** Definite preflight rejections stay `PiRequestError`; everything else is unconfirmed. */
-const isDefiniteSendRejection = (error: unknown): boolean => {
-  if (!(error instanceof PiRequestError)) return false;
-  const status = error.status;
-  if (typeof status !== 'number' || !Number.isInteger(status)) return false;
-  // The server answers this before any daemon sees the send: the project's
-  // sandbox could not start, so nothing was accepted.
-  if (status === 503 && error.code === 'SANDBOX_UNAVAILABLE') return true;
-  // The session's transcript could not be read while activating it, so no
-  // runtime existed to accept the send.
-  if (status === 503 && (error.code === 'MALFORMED_SESSION_JSONL' || error.code === 'SESSION_JSONL_UNREADABLE')) return true;
-  if (status < 400 || status > 499) return false;
-  if (status === 408) return false;
-  if (error.code === 'OPERATION_EXPIRED' || error.code === 'STALE_STREAM_EPOCH') return false;
-  return true;
-};
-
-const toSendUnconfirmedError = (error: unknown): PiSendUnconfirmedError => {
-  if (error instanceof PiSendUnconfirmedError) return error;
-  if (error instanceof PiRequestError) {
-    return new PiSendUnconfirmedError(error.code, error.message, { status: error.status, cause: error, reason: error.reason });
-  }
-  if (error instanceof DOMException && error.name === 'AbortError') {
-    return new PiSendUnconfirmedError('DAEMON_TIMEOUT', error.message || 'Send timed out', { cause: error });
-  }
-  if (error instanceof Error) {
-    return new PiSendUnconfirmedError('DAEMON_REQUEST_FAILED', error.message, { cause: error });
-  }
-  return new PiSendUnconfirmedError('DAEMON_REQUEST_FAILED', undefined, { cause: error });
-};
-
-/** Per-call directory scope. */
-export interface PiClientScope {
-  /** Canonical directory the session belongs to. */
-  directory?: string;
-  /** Runtime key captured at call time so a runtime switch can reject stale work. */
-  runtimeKey?: string;
-  /** Expected daemon lifetime for a queued send. Ordinary sends capture the
-   * latest health-verified epoch at the Pi client call boundary. */
-  streamEpoch?: string;
-  /**
-   * `listResources`-only: bypass the settled memo and force a fresh read.
-   * The fresh result still shares same-revision in-flight work and
-   * repopulates the memo. Explicit reload paths use this instead of
-   * reaching around the cache.
-   */
-  reload?: boolean;
-}
-
-/** The daemon lifetime a send may go to: the one it was written for, or the current one. */
-const assertSendEpochCurrent = (runtimeKey: string, sessionId: string, expected: string | undefined): string => {
-  const current = getObservedPiStreamEpoch(runtimeKey, sessionId);
-  if (!current || (expected ?? current) !== current) {
-    throw new PiRequestError('STALE_STREAM_EPOCH', 'The Pi runtime restarted before this send could be verified.', 409);
-  }
-  return current;
-};
-
-// ---------------------------------------------------------------------------
-// Resource discovery memo (`GET /api/pi/resources`)
-// ---------------------------------------------------------------------------
-//
-// Two stores project the same Pi resource discovery response: prompt
-// templates (`loadPrompts`, keyed by runtime + directory) and skills
-// (`loadSkills`, keyed by runtime). They fire sequentially on startup, so the
-// transport's concurrent-request coalescing never merges them. This memo
-// shares one in-flight request plus a short settled result per
-// runtime + directory scope, collapsing the sequential duplicate into a
-// single GET while keeping every other behavior identical.
-//
-// Rules:
-// - Failures never populate the memo; the next load retries the network.
-// - Any successful resource mutation bumps the runtime revision, which
-//   orphans older in-flight work (waiters still resolve; their results just
-//   never populate the memo) so a stale completion cannot overwrite fresh
-//   post-mutation data.
-// - Memo entries are keyed by runtime identity, so a runtime switch can
-//   never read the previous server's resources. A completion that lands
-//   after a switch is returned to its waiter but not memoized.
-// - Every return is an independent clone: callers never share mutable
-//   state with the memo or with each other.
-
-/** Settled `listResources` results stay fresh for one store TTL window. */
-const RESOURCES_MEMO_TTL_MS = 5_000;
-
-/** Bound on memoized scopes; entries are short-lived, so plain FIFO is enough. */
-const MAX_RESOURCES_MEMO_KEYS = 32;
-
-interface ResourcesMemoEntry {
-  response: PiResourceListResponse;
-  settledAt: number;
-}
-
-interface ResourcesInFlightEntry {
-  revision: number;
-  promise: Promise<PiResourceListResponse>;
-}
-
-const resourcesMemoByKey = new Map<string, ResourcesMemoEntry>();
-const resourcesInFlightByKey = new Map<string, ResourcesInFlightEntry>();
-const resourcesRevisionByRuntime = new Map<string, number>();
-
-const resourcesCacheKey = (runtimeKey: string, directory?: string): string =>
-  `${runtimeKey}\n${directory?.trim() ?? ''}`;
-
-const getResourcesRevision = (runtimeKey: string): number =>
-  resourcesRevisionByRuntime.get(runtimeKey) ?? 0;
-
-/**
- * Drop memoized resource discovery for a server, so the next load reads
- * fresh data. Results already on their way never repopulate the memo.
- */
-export const invalidateResourcesCache = (runtimeKey = getRuntimeKey()): void => {
-  resourcesRevisionByRuntime.set(runtimeKey, getResourcesRevision(runtimeKey) + 1);
-  for (const key of [...resourcesMemoByKey.keys()]) {
-    if (key.startsWith(`${runtimeKey}\n`)) resourcesMemoByKey.delete(key);
-  }
-};
-
-const memoizeResourcesResponse = (cacheKey: string, response: PiResourceListResponse): void => {
-  resourcesMemoByKey.delete(cacheKey);
-  resourcesMemoByKey.set(cacheKey, { response, settledAt: Date.now() });
-  if (resourcesMemoByKey.size > MAX_RESOURCES_MEMO_KEYS) {
-    resourcesMemoByKey.delete([...resourcesMemoByKey.keys()][0]);
-  }
-};
-
-// ---------------------------------------------------------------------------
-// Service class
-// ---------------------------------------------------------------------------
-
-type RequestOptions = Pick<JsonRequestInit, 'body' | 'query' | 'retry' | 'timeoutMs'>;
-
-const request = <TResponse>(
-  method: JsonRequestInit['method'],
-  path: string,
-  scope?: PiClientScope,
-  options?: RequestOptions,
-): Promise<TResponse> => (
-  jsonRequest<TResponse>(`/api/pi${path}`, { method, ...options, runtimeKey: scope?.runtimeKey })
-);
+/** A title is one short model round trip, which the server allows 45 s. */
+const TITLE_GENERATION_TIMEOUT_MS = 50_000;
 
 const sessionPath = (sessionId: PiSessionId, action = ''): string => (
   `/sessions/${encodeURIComponent(sessionId)}${action}`
@@ -437,19 +129,12 @@ export class PiService {
   async health(scope?: PiClientScope): Promise<PiRuntimeHealth> {
     assertRuntimeUnchanged(scope?.runtimeKey);
     const health = await fetchPiRuntimeHealth(undefined, scope?.runtimeKey);
-    if (health.state === 'ready') {
-      return {
-        protocolVersion: health.protocolVersion,
-        state: 'ready',
-        capabilities: health.capabilities,
-        ...(health.streamEpoch ? { streamEpoch: health.streamEpoch } : {}),
-      };
-    }
     return {
       protocolVersion: health.protocolVersion,
-      state: 'unavailable',
+      state: health.state,
       capabilities: health.capabilities,
-      ...(health.error ? { error: health.error as PiError } : {}),
+      ...(health.state === 'ready' && health.streamEpoch ? { streamEpoch: health.streamEpoch } : {}),
+      ...(health.state !== 'ready' && health.error ? { error: health.error as PiError } : {}),
     };
   }
 
@@ -459,7 +144,7 @@ export class PiService {
     return request('GET', '/projects', scope);
   }
 
-  selectProject(directory: string, scope?: PiClientScope): Promise<PiProjectSelectResponse> {
+  selectProject(directory: string, scope?: PiClientScope): Promise<{ directory: string }> {
     return request('POST', '/projects/select', scope, { body: { directory } });
   }
 
@@ -470,12 +155,8 @@ export class PiService {
   }
 
   /**
-   * List every session with pending input across all directories. Throws
-   * on failure — never returns an empty list on failure — so callers keep
-   * prior/unknown state instead of clearing it. A 404 means an older
-   * server without the endpoint; callers treat that as "feature
-   * unavailable", not as authoritative empty. Malformed payloads throw
-   * `DAEMON_PROTOCOL_MISMATCH`.
+   * Every session with pending input, across all directories. A 404 means an
+   * older server without the endpoint, not that nothing is pending.
    */
   async listPendingInput(scope?: PiClientScope): Promise<PiPendingInputListResponse> {
     const result = await request<unknown>('GET', '/sessions/pending-input', scope);
@@ -486,13 +167,13 @@ export class PiService {
   }
 
   createSession(input: PiSessionCreateInput, scope?: PiClientScope): Promise<PiSessionDetailResponse> {
-    return request('POST', '/sessions', scope, { body: input, timeoutMs: SANDBOX_START_REQUEST_TIMEOUT_MS });
+    return request('POST', '/sessions', scope, { body: input, timeoutMs: SANDBOX_START_TIMEOUT_MS });
   }
 
   getSession(sessionId: PiSessionId, scope?: PiClientScope): Promise<PiSessionDetailResponse> {
     return request('GET', sessionPath(sessionId), scope, {
       query: { directory: this.directoryOf(scope) },
-      timeoutMs: SANDBOX_START_REQUEST_TIMEOUT_MS,
+      timeoutMs: SANDBOX_START_TIMEOUT_MS,
     });
   }
 
@@ -503,11 +184,11 @@ export class PiService {
   ): Promise<PiSessionMessagesResponse> {
     return request('GET', sessionPath(sessionId, '/messages'), scope, {
       query: { directory: this.directoryOf(scope), before: input.before, limit: input.limit },
-      timeoutMs: SANDBOX_START_REQUEST_TIMEOUT_MS,
+      timeoutMs: SANDBOX_START_TIMEOUT_MS,
     });
   }
 
-  async renameSession({ sessionId, title }: PiRenameInput, scope?: PiClientScope): Promise<void> {
+  async renameSession({ sessionId, title }: { sessionId: PiSessionId; title: string }, scope?: PiClientScope): Promise<void> {
     await request('PATCH', sessionPath(sessionId), scope, { body: { sessionId, title } });
   }
 
@@ -517,10 +198,10 @@ export class PiService {
    * publishes `session.updated`, so this call only reports the new title. It
    * replaces the current title.
    */
-  generateSessionTitle(input: PiGenerateTitleInput, scope?: PiClientScope): Promise<PiGenerateTitleResponse> {
-    return request('POST', sessionPath(input.sessionId, '/generate-title'), scope, {
-      query: { directory: input.directory },
-      timeoutMs: TITLE_GENERATION_REQUEST_TIMEOUT_MS,
+  generateSessionTitle(sessionId: PiSessionId, scope?: PiClientScope): Promise<{ title: string }> {
+    return request('POST', sessionPath(sessionId, '/generate-title'), scope, {
+      query: { directory: scope?.directory },
+      timeoutMs: TITLE_GENERATION_TIMEOUT_MS,
     });
   }
 
@@ -532,7 +213,7 @@ export class PiService {
     return result?.discarded === true;
   }
 
-  async deleteSession({ sessionId }: PiDeleteInput, scope?: PiClientScope): Promise<boolean> {
+  async deleteSession(sessionId: PiSessionId, scope?: PiClientScope): Promise<boolean> {
     try {
       await request('DELETE', sessionPath(sessionId), scope, { query: { directory: scope?.directory } });
     } catch (error) {
@@ -542,7 +223,7 @@ export class PiService {
     return true;
   }
 
-  async archiveSession({ sessionId, archived }: PiArchiveInput, scope?: PiClientScope): Promise<void> {
+  async archiveSession({ sessionId, archived }: { sessionId: PiSessionId; archived: boolean }, scope?: PiClientScope): Promise<void> {
     await request('POST', sessionPath(sessionId, '/archive'), scope, {
       body: { sessionId, archived, directory: scope?.directory || undefined },
     });
@@ -578,24 +259,20 @@ export class PiService {
     return request('POST', sessionPath(sessionId, '/navigate'), scope, { body: { messageId } });
   }
 
-  forkSession({ sessionId, messageId }: PiForkInput, scope?: PiClientScope): Promise<PiSessionDetailResponse> {
+  forkSession({ sessionId, messageId }: { sessionId: PiSessionId; messageId?: string }, scope?: PiClientScope): Promise<PiSessionDetailResponse> {
     return request('POST', sessionPath(sessionId, '/fork'), scope, {
       body: { sessionId, messageId: messageId || undefined },
-      timeoutMs: SANDBOX_START_REQUEST_TIMEOUT_MS,
+      timeoutMs: SANDBOX_START_TIMEOUT_MS,
     });
   }
 
   // ----- Session operations ----------------------------------------------
 
   /**
-   * Send a prompt without transient retries. A lost reply means the daemon
-   * may have accepted the turn before a restart, so retrying would risk a
-   * duplicate turn. Unconfirmed transport/5xx/timeout/runtime/malformed
-   * failures attempt the exact read-only receipt lookup when `operationId`
-   * is present and return the original receipt only on `accepted`; every
-   * other outcome preserves the original failure as `PiSendUnconfirmedError`.
-   * Definite 4xx preflight rejections (except 408/`OPERATION_EXPIRED`) stay
-   * `PiRequestError`. No replay, no sensitive content in errors.
+   * Sends go out once: after a lost reply the daemon may already run the
+   * turn. A send with an `operationId` then looks up its receipt, and returns
+   * it when the daemon accepted the send. A refusal rejects with
+   * `PiRequestError`, an unknown outcome with `PiSendUnconfirmedError`.
    */
   sendPrompt(input: PiPromptInput, scope?: PiClientScope): Promise<PiPromptResult> {
     return this.sendWithReceipt('prompt', input, '/prompt', scope);
@@ -609,11 +286,7 @@ export class PiService {
     return this.sendWithReceipt('followUp', input, '/follow-up', scope);
   }
 
-  /**
-   * Exact read-only receipt lookup for an uncertain send. POSTs
-   * `{ kind, operationId }` to `/api/pi/sessions/:id/send-receipt` with the
-   * directory scope; the daemon never invokes Pi and never replays the send.
-   */
+  /** What the daemon knows about an earlier send. Never sends it again. */
   async getSendReceipt(input: PiSendReceiptInput, scope?: PiClientScope): Promise<PiSendReceiptResult> {
     const { sessionId, kind, operationId } = input;
     const runtimeKey = scope?.runtimeKey ?? getRuntimeKey();
@@ -654,7 +327,7 @@ export class PiService {
       const result = await request<unknown>('POST', sessionPath(sessionId, action), { runtimeKey }, {
         body: { ...input, streamEpoch },
         query: { directory: this.directoryOf(scope) },
-        timeoutMs: SANDBOX_START_REQUEST_TIMEOUT_MS,
+        timeoutMs: SANDBOX_START_TIMEOUT_MS,
       });
       if (!isValidPromptResult(result)) {
         throw new PiRequestError('DAEMON_PROTOCOL_MISMATCH', 'Malformed send response');
@@ -676,15 +349,15 @@ export class PiService {
     }
   }
 
-  async abortSession({ sessionId }: PiAbortInput, scope?: PiClientScope): Promise<void> {
+  async abortSession(sessionId: PiSessionId, scope?: PiClientScope): Promise<void> {
     await request('POST', sessionPath(sessionId, '/abort'), scope);
   }
 
-  async setSessionModel({ sessionId, model }: PiSetModelInput, scope?: PiClientScope): Promise<void> {
+  async setSessionModel({ sessionId, model }: { sessionId: PiSessionId; model: PiModelRef }, scope?: PiClientScope): Promise<void> {
     await request('POST', sessionPath(sessionId, '/model'), scope, { body: { sessionId, model } });
   }
 
-  async setSessionThinking({ sessionId, thinking }: PiSetThinkingInput, scope?: PiClientScope): Promise<void> {
+  async setSessionThinking({ sessionId, thinking }: { sessionId: PiSessionId; thinking: PiThinkingLevel }, scope?: PiClientScope): Promise<void> {
     await request('POST', sessionPath(sessionId, '/thinking'), scope, { body: { sessionId, thinking } });
   }
 
@@ -707,7 +380,7 @@ export class PiService {
     return { id: result.id };
   }
 
-  async abortBash({ sessionId }: PiAbortInput, scope?: PiClientScope): Promise<void> {
+  async abortBash(sessionId: PiSessionId, scope?: PiClientScope): Promise<void> {
     await request('POST', sessionPath(sessionId, '/bash/abort'), scope);
   }
 
@@ -739,8 +412,8 @@ export class PiService {
     return request('POST', providerPath(providerId, `/login/${encodeURIComponent(loginId)}/respond`), scope, { body: { value } });
   }
 
-  async logoutProvider(input: PiProviderLogoutInput, scope?: PiClientScope): Promise<void> {
-    await request('POST', providerPath(input.providerId, '/logout'), scope, { body: input });
+  async logoutProvider(providerId: string, scope?: PiClientScope): Promise<void> {
+    await request('POST', providerPath(providerId, '/logout'), scope, { body: { providerId } });
   }
 
   getProviderConfig(providerId: string, scope?: PiClientScope): Promise<PiProviderConfigResponse> {
@@ -834,28 +507,13 @@ export class PiService {
   async listResources(scope?: PiClientScope): Promise<PiResourceListResponse> {
     assertRuntimeUnchanged(scope?.runtimeKey);
     const runtimeKey = scope?.runtimeKey ?? getRuntimeKey();
-    const cacheKey = resourcesCacheKey(runtimeKey, scope?.directory);
-    const revision = getResourcesRevision(runtimeKey);
-    const memoized = resourcesMemoByKey.get(cacheKey);
-    if (memoized && !scope?.reload && Date.now() - memoized.settledAt < RESOURCES_MEMO_TTL_MS) {
-      return structuredClone(memoized.response);
-    }
-    const inFlight = resourcesInFlightByKey.get(cacheKey);
-    if (inFlight?.revision === revision) {
-      return structuredClone(await inFlight.promise);
-    }
-    const promise = request<PiResourceListResponse>('GET', '/resources', scope, { query: { directory: scope?.directory } });
-    const entry: ResourcesInFlightEntry = { revision, promise };
-    resourcesInFlightByKey.set(cacheKey, entry);
-    try {
-      const response = await promise;
-      if (getRuntimeKey() === runtimeKey && getResourcesRevision(runtimeKey) === revision) {
-        memoizeResourcesResponse(cacheKey, response);
-      }
-      return structuredClone(response);
-    } finally {
-      if (resourcesInFlightByKey.get(cacheKey) === entry) resourcesInFlightByKey.delete(cacheKey);
-    }
+    const directory = scope?.directory;
+    return readResources({
+      runtimeKey,
+      directory,
+      reload: scope?.reload,
+      load: () => request('GET', '/resources', scope, { query: { directory } }),
+    });
   }
 
   listCommands(directory?: string, scope?: PiClientScope): Promise<PiCommandListResponse> {
@@ -926,12 +584,8 @@ export class PiService {
   ): Promise<PiAttachment & { expiresAt: number }> {
     assertRuntimeUnchanged(scope?.runtimeKey);
     const response = await runtimeUpload('/api/pi/attachments', file, input);
-    if (!response.ok) {
-      const body = (await response.json().catch(() => null)) as { error?: PiError } | null;
-      const error = body?.error ?? { code: 'ATTACHMENT_FAILED' };
-      throw new PiRequestError(error.code, error.message, response.status);
-    }
-    const result = (await response.json()) as PiAttachmentCreateResponse;
+    if (!response.ok) throw await errorOfResponse(response, 'ATTACHMENT_FAILED');
+    const result = (await response.json()) as { attachment: PiAttachment & { expiresAt: number } };
     assertRuntimeUnchanged(scope?.runtimeKey);
     return result.attachment;
   }

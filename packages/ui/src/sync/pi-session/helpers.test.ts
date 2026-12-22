@@ -42,7 +42,7 @@ describe('a session read from the server while it is already here', () => {
     lastSequence: 5,
     messages: [],
     ...fields,
-  } as Detail).session;
+  } as Detail);
   const message = (id: string, createdAt: number, part: Record<string, unknown> = {}) => ({
     message: { id, sessionId: 's1', directory: '/repo', role: 'assistant' as const, text: '', createdAt },
     parts: [{ id: `${id}:part`, index: 0, type: 'text' as const, text: id, ...part }],

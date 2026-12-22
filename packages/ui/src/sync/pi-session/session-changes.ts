@@ -154,7 +154,7 @@ export class SessionChanges {
     const { core, transcripts } = this.store;
     const isRuntimeCurrent = core.runtimeGuard();
     const owner = directory ?? core.directoryOf(sessionId);
-    await piClient.deleteSession({ sessionId, ignoreMissing: true }, core.scope(owner));
+    await piClient.deleteSession(sessionId, core.scope(owner));
     if (!isRuntimeCurrent()) return;
     const selectedBefore = core.state.selectedSessionId;
     this.commitDeletion(sessionId, owner);

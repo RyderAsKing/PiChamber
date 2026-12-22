@@ -15,15 +15,14 @@
 import {
   EXTENSION_ITEM_ID_PATTERN,
   EXTENSION_PANEL_ID_PATTERN,
-  asRecord,
-  asString,
   parseActions,
   parseProps,
   parseTone,
   type ExtensionUiAction,
-  type ExtensionUiComponentBody,
+  type ExtensionUiComponent,
   type ExtensionUiTone,
 } from './extension-ui';
+import { asFiniteNumber, asList, asRecord, asString, oneOf } from './extension-values';
 
 const MAX_EXTENSION_BLOCKS = 200;
 const MAX_EXTENSION_BLOCK_DEPTH = 4;
@@ -55,13 +54,11 @@ export interface ExtensionItem {
 }
 
 export type ExtensionBlock =
-  | ExtensionUiComponentBody
+  | ExtensionUiComponent
   | { component: 'section'; title: string; count?: number; collapsed?: boolean; blocks: ExtensionBlock[] }
   | { component: 'items'; layout: 'list' | 'cards'; items: ExtensionItem[] }
   | { component: 'actions'; actions: ExtensionUiAction[] }
   | { component: 'unknown'; name: string };
-
-export type ExtensionPanelAttention = 'warning' | 'error';
 
 /** A live rail panel an extension declared with `pichamber.panel`. */
 export interface ExtensionPanel {
@@ -70,7 +67,7 @@ export interface ExtensionPanel {
   icon?: string;
   badge?: string;
   count?: number;
-  attention?: ExtensionPanelAttention;
+  attention?: 'warning' | 'error';
   /** Empty when the panel draws HTML. */
   blocks: ExtensionBlock[];
   /** The panel's own page, drawn in a sandboxed frame instead of blocks. */
@@ -92,16 +89,17 @@ interface ExtensionToolView {
   item?: string;
 }
 
-const clip = (value: string | undefined, max: number): string | undefined => {
-  if (value === undefined) return undefined;
-  const trimmed = value.replace(/\s+/g, ' ').trim();
+/** One line of text, at most `max` characters; undefined when there is none. */
+const clip = (value: unknown, max: number): string | undefined => {
+  const trimmed = asString(value)?.replace(/\s+/g, ' ').trim();
   if (!trimmed) return undefined;
   return trimmed.length > max ? `${trimmed.slice(0, max - 1)}…` : trimmed;
 };
 
-const finite = (value: unknown): number | undefined => (
-  typeof value === 'number' && Number.isFinite(value) ? value : undefined
-);
+const clamp = (value: unknown, max: number): number | undefined => {
+  const number = asFiniteNumber(value);
+  return number === undefined ? undefined : Math.min(max, Math.max(0, number));
+};
 
 interface Budget {
   remaining: number;
@@ -116,24 +114,14 @@ const STATE_DEFAULTS: Record<ExtensionItemState, { label: string; tone: Extensio
   stopped: { label: 'Stopped', tone: 'neutral' },
 };
 
-const isItemState = (value: unknown): value is ExtensionItemState => (
-  typeof value === 'string' && Object.hasOwn(STATE_DEFAULTS, value)
-);
-
 /** A label, a `state`, or both; a state fills in the label and tone not given. */
-const parseItemStatus = (raw: unknown): ExtensionItem['status'] | undefined => {
+const parseItemStatus = (raw: unknown): ExtensionItem['status'] => {
   const status = asRecord(raw);
-  if (!status) return undefined;
-  const label = clip(asString(status.label), 24);
-  const state = isItemState(status.state) ? status.state : undefined;
-  if (!label && !state) return undefined;
-  const fallback = state ? STATE_DEFAULTS[state] : undefined;
-  const tone = status.tone === undefined && fallback ? fallback.tone : parseTone(status.tone);
-  return {
-    label: label ?? fallback?.label ?? '',
-    tone,
-    ...(state ? { state } : {}),
-  };
+  const state = oneOf(status?.state, Object.keys(STATE_DEFAULTS) as ExtensionItemState[]);
+  const defaults = state && STATE_DEFAULTS[state];
+  const label = clip(status?.label, 24) ?? defaults?.label;
+  if (!status || !label) return undefined;
+  return { label, tone: status.tone === undefined && defaults ? defaults.tone : parseTone(status.tone), state };
 };
 
 const ICON_NAME_PATTERN = /^[a-z0-9][a-z0-9-]{0,47}$/;
@@ -149,25 +137,22 @@ const parseItem = (raw: unknown, depth: number, budget: Budget, seen: Set<string
   const record = asRecord(raw);
   if (!record) return null;
   const id = asString(record.id);
-  const title = clip(asString(record.title), 80);
+  const title = clip(record.title, 80);
   if (!id || !EXTENSION_ITEM_ID_PATTERN.test(id) || seen.has(id) || !title) return null;
   seen.add(id);
-  const status = parseItemStatus(record.status);
-  const icon = parseItemIcon(record.icon);
-  const number = finite(record.number);
-  const progress = finite(record.progress);
-  const detail = Array.isArray(record.detail) ? parseBlockList(record.detail, depth + 1, budget) : undefined;
+  const number = asFiniteNumber(record.number);
+  const detail = parseBlockList(asList(record.detail), depth + 1, budget);
   return {
     id,
     title,
-    ...(clip(asString(record.description), 200) ? { description: clip(asString(record.description), 200) } : {}),
-    ...(clip(asString(record.meta), 40) ? { meta: clip(asString(record.meta), 40) } : {}),
-    ...(status ? { status } : {}),
-    ...(icon ? { icon } : {}),
-    ...(number !== undefined && Number.isInteger(number) && number >= 0 && number <= 9999 ? { number } : {}),
-    ...(progress !== undefined ? { progress: Math.min(1, Math.max(0, progress)) } : {}),
-    ...(clip(asString(record.step), 120) ? { step: clip(asString(record.step), 120) } : {}),
-    ...(detail && detail.length > 0 ? { detail } : {}),
+    description: clip(record.description, 200),
+    meta: clip(record.meta, 40),
+    status: parseItemStatus(record.status),
+    icon: parseItemIcon(record.icon),
+    number: Number.isInteger(number) && number! >= 0 && number! <= 9999 ? number : undefined,
+    progress: clamp(record.progress, 1),
+    step: clip(record.step, 120),
+    detail: detail.length > 0 ? detail : undefined,
   };
 };
 
@@ -175,22 +160,20 @@ const parseBlock = (raw: unknown, depth: number, budget: Budget): ExtensionBlock
   const record = asRecord(raw);
   if (!record) return null;
   const component = asString(record.component);
-  if (!component) return null;
-  if (budget.remaining <= 0) return null;
+  if (!component || budget.remaining <= 0) return null;
   budget.remaining -= 1;
   const props = asRecord(record.props) ?? {};
   switch (component) {
     case 'section': {
-      const title = clip(asString(props.title), 80);
+      const title = clip(props.title, 80);
       if (!title) return null;
-      const blocks = Array.isArray(props.blocks) ? parseBlockList(props.blocks, depth + 1, budget) : [];
-      const count = finite(props.count);
+      const count = asFiniteNumber(props.count);
       return {
-        component: 'section',
+        component,
         title,
-        ...(count !== undefined ? { count: Math.max(0, Math.round(count)) } : {}),
-        ...(props.collapsed === true ? { collapsed: true } : {}),
-        blocks,
+        count: count === undefined ? undefined : Math.max(0, Math.round(count)),
+        collapsed: props.collapsed === true || undefined,
+        blocks: parseBlockList(asList(props.blocks), depth + 1, budget),
       };
     }
     case 'items': {
@@ -211,11 +194,8 @@ const parseBlock = (raw: unknown, depth: number, budget: Budget): ExtensionBlock
       const actions = parseActions(props.actions);
       return actions ? { component: 'actions', actions } : null;
     }
-    default: {
-      const body = parseProps(component, props);
-      if (body) return body;
-      return { component: 'unknown', name: component.slice(0, 40) };
-    }
+    default:
+      return parseProps(component, props) ?? { component: 'unknown', name: component.slice(0, 40) };
   }
 };
 
@@ -236,7 +216,7 @@ const parseBlockList = (raw: readonly unknown[], depth: number, budget: Budget):
  * tool, not checked by the daemon, so this is their only limit.
  */
 export const parseExtensionBlocks = (raw: unknown): ExtensionBlock[] => (
-  Array.isArray(raw) ? parseBlockList(raw, 1, { remaining: MAX_EXTENSION_BLOCKS, items: MAX_EXTENSION_BODY_ITEMS }) : []
+  parseBlockList(asList(raw), 1, { remaining: MAX_EXTENSION_BLOCKS, items: MAX_EXTENSION_BODY_ITEMS })
 );
 
 /** A panel from an `extension.panel` event or a snapshot, or null when it has no id or title. */
@@ -244,22 +224,22 @@ export const parseExtensionPanel = (raw: unknown): ExtensionPanel | null => {
   const record = asRecord(raw);
   if (!record) return null;
   const id = asString(record.id);
-  const title = clip(asString(record.title), 40);
+  const title = clip(record.title, 40);
   if (!id || !EXTENSION_PANEL_ID_PATTERN.test(id) || !title) return null;
-  const count = finite(record.count);
+  const count = clamp(record.count, 999);
   const body = asRecord(record.body);
-  const html = asString(body?.html);
+  const html = asString(body?.html) || undefined;
   return {
     id,
     title,
-    ...(asString(record.icon) ? { icon: asString(record.icon) } : {}),
-    ...(clip(asString(record.badge), 24) ? { badge: clip(asString(record.badge), 24) } : {}),
-    ...(count !== undefined ? { count: Math.min(999, Math.max(0, Math.round(count))) } : {}),
-    ...(record.attention === 'warning' || record.attention === 'error' ? { attention: record.attention } : {}),
+    icon: asString(record.icon) || undefined,
+    badge: clip(record.badge, 24),
+    count: count === undefined ? undefined : Math.round(count),
+    attention: oneOf(record.attention, ['warning', 'error']),
     // An HTML body draws its page; blocks beside it are not read.
     blocks: html ? [] : parseExtensionBlocks(body?.blocks),
-    ...(html ? { html } : {}),
-    ...(body && body.data !== undefined ? { data: body.data } : {}),
+    html,
+    data: body?.data,
   };
 };
 
@@ -276,13 +256,7 @@ const toolViewCache = new WeakMap<object, ExtensionToolView | null>();
 const MAX_TOOL_VIEW_BYTES = 64 * 1024;
 const MAX_TOOL_PAGE_BYTES = 256 * 1024;
 
-const jsonBytes = (value: unknown): number => {
-  try {
-    return new TextEncoder().encode(JSON.stringify(value)).length;
-  } catch {
-    return Number.POSITIVE_INFINITY;
-  }
-};
+const jsonBytes = (value: unknown): number => new TextEncoder().encode(JSON.stringify(value)).length;
 
 /**
  * The tool view a call's result details ask for, or null. Details are saved
@@ -302,32 +276,31 @@ export const parseExtensionToolView = (metadata: unknown): ExtensionToolView | n
   if (!details) return null;
   const cached = toolViewCache.get(details);
   if (cached !== undefined) return cached;
-  const pichamber = asRecord(details.pichamber);
-  const view = pichamber ? asRecord(pichamber.view) : null;
-  let result: ExtensionToolView | null = null;
-  const rawHtml = view ? asString(view.html) : undefined;
-  const html = rawHtml?.trim() ? rawHtml : undefined;
-  const fits = view !== null && jsonBytes(view) <= (html ? MAX_TOOL_PAGE_BYTES : MAX_TOOL_VIEW_BYTES);
-  if (pichamber && view && fits && (html || Array.isArray(view.blocks))) {
-    const blocks = html ? [] : parseExtensionBlocks(view.blocks);
-    const open = asRecord(pichamber.open);
-    const panel = asString(open?.panel);
-    const item = asString(open?.item);
-    const validPanel = panel && EXTENSION_PANEL_ID_PATTERN.test(panel) ? panel : undefined;
-    if (html || blocks.length > 0) {
-      result = {
-        ...(clip(asString(view.title), 80) ? { title: clip(asString(view.title), 80) } : {}),
-        ...(clip(asString(view.meta), 40) ? { meta: clip(asString(view.meta), 40) } : {}),
-        blocks,
-        ...(html ? { html } : {}),
-        ...(html && view.data !== undefined ? { data: view.data } : {}),
-        ...(validPanel ? { panel: validPanel } : {}),
-        ...(validPanel && item && EXTENSION_ITEM_ID_PATTERN.test(item) ? { item } : {}),
-      };
-    }
-  }
+  const result = readToolView(asRecord(details.pichamber));
   toolViewCache.set(details, result);
   return result;
+};
+
+const readToolView = (pichamber?: Record<string, unknown>): ExtensionToolView | null => {
+  const view = asRecord(pichamber?.view);
+  if (!view) return null;
+  const html = asString(view.html)?.trim() ? asString(view.html) : undefined;
+  if (jsonBytes(view) > (html ? MAX_TOOL_PAGE_BYTES : MAX_TOOL_VIEW_BYTES)) return null;
+  const blocks = html ? [] : parseExtensionBlocks(view.blocks);
+  if (!html && blocks.length === 0) return null;
+  const open = asRecord(pichamber?.open);
+  const panel = asString(open?.panel);
+  const item = asString(open?.item);
+  const isLink = panel !== undefined && EXTENSION_PANEL_ID_PATTERN.test(panel);
+  return {
+    title: clip(view.title, 80),
+    meta: clip(view.meta, 40),
+    blocks,
+    html,
+    data: html ? view.data : undefined,
+    panel: isLink ? panel : undefined,
+    item: isLink && item && EXTENSION_ITEM_ID_PATTERN.test(item) ? item : undefined,
+  };
 };
 
 /**

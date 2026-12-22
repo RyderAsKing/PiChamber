@@ -36,7 +36,7 @@ describe('uniqueSessionMessages', () => {
 
 describe('hydrating a session whose turn is still running', () => {
   test('the projected in-flight assistant is streaming', () => {
-    const { session } = hydrateSessionFromDetail({
+    const session = hydrateSessionFromDetail({
       session: { id: 's', directory: '/repo' },
       messages: [
         { message: { id: 'u1', sessionId: 's', directory: '/repo', role: 'user', createdAt: 1, text: 'hi' }, parts: [] },

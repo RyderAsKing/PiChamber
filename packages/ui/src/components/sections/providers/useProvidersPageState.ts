@@ -326,7 +326,7 @@ export function useProvidersPageState() {
     if (!provider || busy) return;
     setBusy(true);
     try {
-      await piClient.logoutProvider({ providerId: provider.id }, providerScope());
+      await piClient.logoutProvider(provider.id, providerScope());
       setLogin(null);
       await refresh();
     } catch {

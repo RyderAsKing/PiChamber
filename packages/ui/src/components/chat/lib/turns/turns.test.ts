@@ -476,7 +476,7 @@ test('a turn stays live across tool rounds and settles when the session is idle'
         const session = state.bySession.get('s1')!;
         const activeId = selectStreamingAssistantMessageId(session);
         const reused = Boolean(kept && isOnlyLiveTailChanged(kept.session, session));
-        if (!reused) kept = { session, projection: projectSession(session, kept ?? undefined) };
+        if (!reused) kept = { session, projection: projectSession(session, kept?.projection) };
 
         const isWorking = (projection: PiProjectedSession) => {
             const records = piProjectedToRecords(projection);

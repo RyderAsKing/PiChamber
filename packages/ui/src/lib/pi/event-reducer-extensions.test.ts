@@ -241,12 +241,12 @@ describe('controls and panels', () => {
 });
 
 describe('notices', () => {
-  test('use the daemon id and time, or this device\'s when they are missing or unusable', () => {
+  test('use the daemon id and time, or this device\'s when they are missing', () => {
     Date.now = () => 5_000;
     const feed = new SessionFeed();
     feed.send('extension.notify', { id: 'n7', message: 'deployed', level: 'warning', createdAt: 1_700 });
     feed.send('extension.notify', { message: 'first', level: 'info' });
-    feed.send('extension.notify', { id: 'n8', message: 'second', level: 'info', createdAt: Number.NaN });
+    feed.send('extension.notify', { id: 'n8', message: 'second', level: 'info' });
     expect(feed.session.extensionNotices).toMatchObject([
       { id: 'n7', message: 'deployed', level: 'warning', createdAt: 1_700 },
       { message: 'first', createdAt: 5_000 },

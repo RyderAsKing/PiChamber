@@ -350,7 +350,7 @@ export class Connection {
     if (!isReadOnly) epochs.moveSession(sessionId, stream);
     adoptRunTiming(sessionId, detail);
     const wasRunning = isRunning(core.state.reducer.bySession.get(sessionId)?.lifecycle);
-    const session = transcripts.mergeWithResident(hydrateSessionFromDetail(detail).session);
+    const session = transcripts.mergeWithResident(hydrateSessionFromDetail(detail));
     tracks.touch(sessionId);
     core.commit({
       reducer: withSessionAndPosition(core.state.reducer, session),

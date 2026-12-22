@@ -18,7 +18,11 @@ export class SessionFeed {
   state: PiReducerState;
 
   constructor(detail?: Partial<Detail>) {
-    this.state = detail ? hydrateSessionFromDetail(detailOf(detail)).state : createReducerState();
+    this.state = createReducerState();
+    if (!detail) return;
+    const session = hydrateSessionFromDetail(detailOf(detail));
+    this.state.bySession.set('s1', session);
+    this.state.lastSequence.set('s1', session.lastSequence);
   }
 
   send<Name extends PiSessionEvent['name']>(
@@ -85,7 +89,7 @@ const detailOf = (fields: Partial<Detail>): Detail => ({
 });
 
 /** A session as `getSession` returns it. */
-export const readSession = (fields: Partial<Detail> = {}) => hydrateSessionFromDetail(detailOf(fields)).session;
+export const readSession = (fields: Partial<Detail> = {}) => hydrateSessionFromDetail(detailOf(fields));
 
 /** A stored message; its text is its first part. */
 export const stored = (
