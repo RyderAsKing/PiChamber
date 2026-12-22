@@ -1,4 +1,5 @@
 import { event, id, open, page, pi, said, says, settle, tool, turn, wholePage, type Fields } from './__tests__/chat-page';
+import { until } from '@/test-kit/page';
 import { beforeEach, describe, expect, test } from 'bun:test';
 import type { FakeMessage } from '@/sync/__tests__/fake-pi';
 import { PiRequestError } from '@/lib/pi/client';
@@ -86,7 +87,8 @@ test.each<[string, string, Fields, closed: string, open: string | null]>([
   expect(row === undefined).toBe(opened === null);
   if (!row) return;
   await page.click(row);
-  await settle(20);
+  // The output's viewer loads on first use.
+  await until(() => rows() === closed + opened);
   expect(rows()).toBe(closed + opened);
   await page.click(row);
   await settle(250);
