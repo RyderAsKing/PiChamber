@@ -1,9 +1,9 @@
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 
-import { createUpdateJobStore } from './update-job-store.js';
+import { createUpdateJobStore } from './job-store.js';
 
 const temporaryDirectories = [];
 
@@ -39,6 +39,14 @@ describe('update job store', () => {
     expect(await readFile(file, 'utf8')).not.toContain('password');
   });
 
+  it('starts a job over a file that is broken, which reading it reports', async () => {
+    const { file, store } = await createStore();
+    await mkdir(path.dirname(file));
+    await writeFile(file, '{"id":');
+    await expect(store.read('10000000-0000-4000-8000-000000000001')).rejects.toMatchObject({ code: 'UPDATE_JOB_INVALID' });
+    expect((await store.claim()).created).toBe(true);
+  });
+
   it('returns an active job instead of starting a concurrent update', async () => {
     const { store } = await createStore({
       createId: () => '10000000-0000-4000-8000-000000000001',
@@ -62,11 +70,10 @@ describe('update job store', () => {
     const { store } = await createStore({
       createId: () => ids[sequence++],
       now: () => timestamp,
-      maxAgeMs: 50,
     });
 
     const first = await store.claim();
-    timestamp = 151;
+    timestamp += 30_001;
     const second = await store.claim();
 
     expect(second.created).toBe(true);
@@ -115,7 +122,6 @@ describe('update job store', () => {
     const { store } = await createStore({
       createId: () => id,
       now: () => timestamp,
-      startupGraceMs: 30_000,
     });
     await store.claim();
     timestamp += 30_001;
@@ -184,11 +190,10 @@ describe('update job store', () => {
     const { store } = await createStore({
       createId: () => ids[sequence++],
       now: () => timestamp,
-      maxAgeMs: 50,
     });
 
     const first = await store.claim();
-    timestamp = 151;
+    timestamp += 30_001;
     await store.claim();
 
     await expect(store.update(first.job.id, { state: 'complete' })).rejects.toMatchObject({

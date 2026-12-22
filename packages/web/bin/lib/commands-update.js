@@ -5,7 +5,7 @@ import {
   isUserStartupServiceActive as isServiceActive,
   restartUserStartupService as restartService,
 } from './cli-startup.js';
-import { createUpdateJobStore } from '../../server/lib/update-job-store.js';
+import { createUpdateJobStore } from '../../server/lib/updates/job-store.js';
 import { createPiUiSettingsStore } from '../../server/lib/pi/ui-settings-store.js';
 import {
   PromptCancelled,
@@ -26,7 +26,7 @@ const readConfiguredChannel = async () => (await createPiUiSettingsStore().read(
 
 function createUpdateCommand({
   serveCommand,
-  loadPackageManager = () => import('../../server/lib/package-manager.js'),
+  loadPackageManager = () => import('../../server/lib/updates/index.js'),
   isUserStartupServiceActive = isServiceActive,
   restartUserStartupService = restartService,
   discoverInstances = discoverRunningInstances,
@@ -94,7 +94,7 @@ function createUpdateCommand({
       return undefined;
     }
 
-    const capability = packages.getUpdateCapability();
+    const capability = await packages.getUpdateCapability();
     if (!capability.supported) {
       if (!options.json) {
         step.fail('This deployment requires a manual update');

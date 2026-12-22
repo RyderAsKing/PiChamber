@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { expect, test } from 'vitest';
 
-import { createUpdateJobStore } from '../../server/lib/update-job-store.js';
+import { createUpdateJobStore } from '../../server/lib/updates/job-store.js';
 import { capture, recordRun, useTempDataDir } from '../cli.test-kit.js';
 import { createInstanceAuth } from './cli-instance-auth.js';
 import { createUpdateCommand } from './commands-update.js';

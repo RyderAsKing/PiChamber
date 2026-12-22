@@ -5,9 +5,9 @@
 
 import { createPiArchiveStore } from './archive-store.js';
 import { createPiAttachmentStore } from './attachment-store.js';
-import { checkForUpdates, getCurrentVersion, getUpdateCapability, launchUpdateCommand, normalizeServerUpdateChannel } from '../package-manager.js';
 import { listPiCustomThemes } from './custom-themes.js';
-import { readUpdateJob } from '../update-job-store.js';
+import * as packageUpdates from '../updates/index.js';
+import { createUpdateJobStore } from '../updates/job-store.js';
 import { createPiSettingsStore } from './settings-store.js';
 import { createPiSessionShelfStore } from './session-shelf-store.js';
 import {
@@ -328,11 +328,8 @@ export const registerPiRuntimeRoutes = (app, {
   uiSettingsStore = createPiUiSettingsStore(),
   snippetsStore = createPiSnippetsStore(),
   listCustomThemes = listPiCustomThemes,
-  updateChecker = checkForUpdates,
-  updateLauncher = launchUpdateCommand,
-  currentVersionReader = getCurrentVersion,
-  updateJobReader = readUpdateJob,
-  updateCapabilityResolver = getUpdateCapability,
+  updates = packageUpdates,
+  updateJobs = createUpdateJobStore(),
   smallModelGenerator = async (input) => (await import('./small-model-generation.js')).generateWithSmallModel(input),
   eventHeartbeatMs = 15_000,
   eventStreamMaxBufferedBytes = DEFAULT_EVENT_STREAM_MAX_BUFFERED_BYTES,
@@ -505,7 +502,7 @@ export const registerPiRuntimeRoutes = (app, {
 
   route('get', '/themes', async () => ({ themes: await listCustomThemes() }), failWith(500, 'Custom themes are unavailable'));
 
-  const readServerUpdateChannel = async () => normalizeServerUpdateChannel((await uiSettingsStore.read()).serverUpdateChannel);
+  const readServerUpdateChannel = async () => updates.normalizeServerUpdateChannel((await uiSettingsStore.read()).serverUpdateChannel);
 
   route('get', '/update-check', async (req) => {
     const device = pick(req.query, {
@@ -515,8 +512,8 @@ export const registerPiRuntimeRoutes = (app, {
     // channel on the device and sends it; older apps send none and get stable.
     let channel = 'stable';
     if (device.appType === undefined || device.appType === 'web') channel = await readServerUpdateChannel();
-    else if (device.appType === 'mobile-capacitor') channel = normalizeServerUpdateChannel(req.query.channel);
-    return updateChecker({ ...device, channel });
+    else if (device.appType === 'mobile-capacitor') channel = updates.normalizeServerUpdateChannel(req.query.channel);
+    return updates.checkForUpdates({ ...device, channel });
   }, failWith(503, 'Update check unavailable'));
 
   route('post', '/update-install', async (_req, res) => {
@@ -524,18 +521,18 @@ export const registerPiRuntimeRoutes = (app, {
       res.status(status);
       return { success: false, ...answer };
     };
-    const capability = updateCapabilityResolver({ serverProcess: true });
+    const capability = await updates.getUpdateCapability({ serverProcess: true });
     if (!capability.supported) {
       return refuse(409, { code: capability.code, error: capability.error, commands: capability.commands || [] });
     }
-    const previousVersion = currentVersionReader();
+    const previousVersion = updates.getCurrentVersion();
     const channel = await readServerUpdateChannel();
-    const update = await updateChecker({ currentVersion: previousVersion, appType: 'web', instanceMode: 'server', channel });
+    const update = await updates.checkForUpdates({ currentVersion: previousVersion, appType: 'web', instanceMode: 'server', channel });
     if (update.error) return refuse(503, { error: update.error });
     if (!update.available || typeof update.version !== 'string') {
       return refuse(409, { code: 'UP_TO_DATE', error: 'This PiChamber server is already up to date.', commands: [] });
     }
-    const result = await updateLauncher({
+    const result = await updates.launchUpdateCommand({
       packageManager: capability.packageManager,
       previousVersion,
       targetVersion: update.version,
@@ -554,7 +551,7 @@ export const registerPiRuntimeRoutes = (app, {
   }, (res) => res.status(500).json({ success: false, error: 'Could not start the updater. Run: pichamber update' }));
 
   route('get', '/update-install/:jobId', async (req, res) => {
-    const job = await updateJobReader(req.params.jobId);
+    const job = await updateJobs.read(req.params.jobId);
     if (!job) res.status(404);
     return job || { error: 'Update job was not found' };
   }, failWith(503, 'Update status is unavailable'));
