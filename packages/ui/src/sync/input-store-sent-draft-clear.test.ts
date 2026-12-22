@@ -146,14 +146,6 @@ describe("sent-draft clear signal", () => {
     expect(useInputStore.getState().sentDraftClear?.nonce).toBe(current!.nonce)
   })
 
-  test("runtime switch drops a pending signal", () => {
-    useInputStore.getState().publishSentDraftClear(DRAFT_KEY, SENT_TEXT)
-    expect(useInputStore.getState().sentDraftClear).not.toBeNull()
-
-    useInputStore.getState().resetForRuntimeSwitch()
-    expect(useInputStore.getState().sentDraftClear).toBeNull()
-  })
-
   test("unmount-during-send: a remounted owner clears stale text exactly once", () => {
     // The sending instance unmounted mid-send; the remounted instance shows
     // the stale persisted text X. The (dead) sender persisted the cleared

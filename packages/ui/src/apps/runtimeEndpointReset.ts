@@ -24,7 +24,6 @@ import { resetSttStatusCache } from '@/lib/dictation/stt-status';
 import { resetPiRuntimeHealthCache } from '@/lib/pi/transport';
 import { resetGitHttpCachesForRuntimeSwitch } from '@/lib/gitApiHttp';
 import { useSessionUIStore } from '@/sync/session-ui-store';
-import { useInputStore } from '@/sync/input-store';
 import { resetSessionOrdering } from '@/sync/session-ordering';
 import { resetSessionActivityTiming } from '@/sync/session-activity-timing';
 import { updateBrowserURL } from '@/lib/router';
@@ -79,10 +78,6 @@ export const resetAppForRuntimeEndpointChange = (detail: RuntimeEndpointChangedD
   useWorktreeStore.getState().resetForRuntimeSwitch(detail.runtimeKey);
   resetGitHttpCachesForRuntimeSwitch();
   useWorktreeCreationStore.getState().resetForRuntimeSwitch(detail.runtimeKey);
-  // Deferred same-directory restores target the previous runtime's draft
-  // identity and failed payload. Drop them alongside task state so stale
-  // retained prompts cannot linger or restore into the new runtime.
-  useInputStore.getState().resetForRuntimeSwitch();
   useGitHubPrStatusStore.getState().resetForRuntimeSwitch();
   useFilesViewTabsStore.getState().resetForRuntimeSwitch(detail.runtimeKey);
   useSessionUIStore.getState().restoreForRuntimeSwitch(detail.runtimeKey);

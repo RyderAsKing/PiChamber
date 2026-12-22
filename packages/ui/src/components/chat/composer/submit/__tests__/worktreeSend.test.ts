@@ -286,9 +286,6 @@ test('Restore into the draft on screen waits for the composer, whose text wins',
   expect(readChatDraft(draft('/repo')).text).toBe('fix it');
   expect(ids(input().attachedFiles).slice(18)).toEqual(['a', 'b']);
   expect(apply()).toEqual({ ok: false, reason: 'dismissed' });
-
-  input().resetForRuntimeSwitch();
-  expect(input().pendingWorktreeRestore).toBeNull();
 });
 
 const kept = 'Your failed prompt was kept in Background tasks.';

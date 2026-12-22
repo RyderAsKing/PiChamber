@@ -12,7 +12,6 @@ const MAX_EXTRACTED_TEXT_CHARS = 2_000_000
 const MAX_ODF_SPACES_PER_ELEMENT = 100
 const TEXT_TRUNCATION_NOTICE = "\n\n[Document text truncated by PiChamber]\n"
 
-const OFFICE_EXTENSIONS = new Set(["docx", "pptx", "xlsx", "odt", "odp", "ods"])
 const IMAGE_MIMES = new Map([
   ["png", "image/png"],
   ["jpg", "image/jpeg"],
@@ -126,31 +125,17 @@ const embeddedImageLabel = (path: string): string => {
   }).join("")
 }
 
-const hasBytes = (bytes: Uint8Array, expected: number[]): boolean => expected.every((value, index) => bytes[index] === value)
-
-const hasAscii = (bytes: Uint8Array, offset: number, expected: string): boolean => {
-  if (bytes.byteLength < offset + expected.length) return false
-  for (let index = 0; index < expected.length; index += 1) {
-    if (bytes[offset + index] !== expected.charCodeAt(index)) return false
-  }
-  return true
+/** The bytes each image type starts with, read as one character per byte. */
+const IMAGE_SIGNATURES: Record<string, RegExp> = {
+  png: /^\x89PNG\r\n\cZ\n/,
+  jpg: /^\xFF\xD8\xFF/,
+  jpeg: /^\xFF\xD8\xFF/,
+  gif: /^GIF8[79]a/,
+  webp: /^RIFF[^]{4}WEBP/,
 }
 
-const hasValidImageSignature = (bytes: Uint8Array, extension: string): boolean => {
-  switch (extension) {
-    case "png":
-      return hasBytes(bytes, [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A])
-    case "jpg":
-    case "jpeg":
-      return hasBytes(bytes, [0xFF, 0xD8, 0xFF])
-    case "gif":
-      return hasAscii(bytes, 0, "GIF87a") || hasAscii(bytes, 0, "GIF89a")
-    case "webp":
-      return hasAscii(bytes, 0, "RIFF") && hasAscii(bytes, 8, "WEBP")
-    default:
-      return false
-  }
-}
+const hasValidImageSignature = (bytes: Uint8Array, extension: string): boolean =>
+  IMAGE_SIGNATURES[extension].test(String.fromCharCode(...bytes.subarray(0, 12)))
 
 class EmbeddedImages {
   private readonly files: File[] = []
@@ -162,7 +147,7 @@ class EmbeddedImages {
   constructor(
     private readonly archive: Unzipped,
     private readonly documentName: string,
-    reservedFilenames: Iterable<string>,
+    reservedFilenames: string[],
   ) {
     this.reservedFilenames = new Set(Array.from(reservedFilenames, (filename) => filename.toLowerCase()))
   }
@@ -310,11 +295,13 @@ const columnName = (index: number): string => {
   return result
 }
 
+/** The text of every `<t>` run inside a cell or shared string. */
+const runText = (source: string): string =>
+  Array.from(source.matchAll(/<t\b[^>]*>([\s\S]*?)<\/t>/gi), (match) => decodeXml(match[1]).replace(/<[^>]+>/g, "")).join("")
+
 const cellValue = (cell: string, sharedStrings: string[]): string => {
   const type = attribute(cell.match(/^<c\b[^>]*>/i)?.[0] ?? "", "t")
-  if (type === "inlineStr") {
-    return Array.from(cell.matchAll(/<t\b[^>]*>([\s\S]*?)<\/t>/gi), (match) => decodeXml(match[1]).replace(/<[^>]+>/g, "")).join("")
-  }
+  if (type === "inlineStr") return runText(cell)
   const value = cell.match(/<v\b[^>]*>([\s\S]*?)<\/v>/i)?.[1] ?? ""
   if (type === "s") return sharedStrings[Number(value)] ?? ""
   if (type === "b") return value === "1" ? "TRUE" : "FALSE"
@@ -351,8 +338,7 @@ const extractXlsx = (archive: Unzipped, images: EmbeddedImages): string | undefi
   const workbookXml = xml(archive, workbookPath)
   if (!workbookXml) return
   const workbookRelationships = parseRelationships(archive, workbookPath)
-  const sharedStrings = tagBlocks(xml(archive, "xl/sharedStrings.xml"), "si")
-    .map((item) => Array.from(item.matchAll(/<t\b[^>]*>([\s\S]*?)<\/t>/gi), (match) => decodeXml(match[1]).replace(/<[^>]+>/g, "")).join(""))
+  const sharedStrings = tagBlocks(xml(archive, "xl/sharedStrings.xml"), "si").map(runText)
   const sections: string[] = ["# Workbook"]
 
   for (const sheet of workbookXml.matchAll(/<sheet\b[^>]*\/?\s*>/gi)) {
@@ -452,19 +438,27 @@ const extractOds = (archive: Unzipped, images: EmbeddedImages): string | undefin
   return `${sections.join("\n\n")}\n`
 }
 
+/** Checks entry sizes one by one: first the sizes the archive claims, then the real ones. */
+const createSizeCheck = () => {
+  let totalBytes = 0
+  return (path: string, bytes: number): void => {
+    totalBytes += bytes
+    if (bytes > MAX_ENTRY_BYTES) throw new Error("Document contains an oversized file")
+    if (/\.(?:xml|rels)$/i.test(path) && bytes > MAX_XML_ENTRY_BYTES) {
+      throw new Error("Document contains XML that is too large to process safely")
+    }
+    if (totalBytes > MAX_UNCOMPRESSED_BYTES) throw new Error("Document expands beyond the 100 MB safety limit")
+  }
+}
+
 const createArchiveEntryValidator = () => {
   let entries = 0
-  let uncompressedBytes = 0
+  const checkSize = createSizeCheck()
 
   return (info: UnzipFileInfo): void => {
     entries += 1
-    uncompressedBytes += info.originalSize
     if (entries > MAX_ARCHIVE_ENTRIES) throw new Error("Document contains too many files")
-    if (info.originalSize > MAX_ENTRY_BYTES) throw new Error("Document contains an oversized file")
-    if (/\.(?:xml|rels)$/i.test(info.name) && info.originalSize > MAX_XML_ENTRY_BYTES) {
-      throw new Error("Document contains XML that is too large to process safely")
-    }
-    if (uncompressedBytes > MAX_UNCOMPRESSED_BYTES) throw new Error("Document expands beyond the 100 MB safety limit")
+    checkSize(info.name, info.originalSize)
     const normalized = normalizeArchivePath(info.name)
     const canonicalName = info.name.endsWith("/") ? info.name.slice(0, -1) : info.name
     if (
@@ -484,76 +478,36 @@ const shouldExtractArchiveEntry = (info: UnzipFileInfo): boolean => {
   return extension === "xml" || extension === "rels" || IMAGE_MIMES.has(extension)
 }
 
-const validateArchiveMetadata = async (data: Uint8Array): Promise<void> => {
-  const validateArchiveEntry = createArchiveEntryValidator()
-  if ("Bun" in globalThis) {
-    unzipSync(data, { filter: (info) => {
-      validateArchiveEntry(info)
-      return false
-    } })
-    return
-  }
-
-  await new Promise<void>((resolve, reject) => {
-    unzip(data, { filter: (info) => {
-      validateArchiveEntry(info)
-      return false
-    } }, (error) => {
-      if (error) reject(error)
-      else resolve()
-    })
-  })
-}
-
-const validateExtractedArchive = (archive: Unzipped): void => {
-  let uncompressedBytes = 0
-  for (const [path, bytes] of Object.entries(archive)) {
-    uncompressedBytes += bytes.byteLength
-    if (bytes.byteLength > MAX_ENTRY_BYTES) throw new Error("Document contains an oversized file")
-    if (/\.(?:xml|rels)$/i.test(path) && bytes.byteLength > MAX_XML_ENTRY_BYTES) {
-      throw new Error("Document contains XML that is too large to process safely")
-    }
-    if (uncompressedBytes > MAX_UNCOMPRESSED_BYTES) throw new Error("Document expands beyond the 100 MB safety limit")
-  }
-}
+const unzipArchive = (data: Uint8Array, filter: (info: UnzipFileInfo) => boolean): Promise<Unzipped> => new Promise((resolve, reject) => {
+  // Bun's browser-style Blob workers do not reliably run fflate's async decoder, so tests decode here.
+  if ("Bun" in globalThis) resolve(unzipSync(data, { filter }))
+  else unzip(data, { filter }, (error, archive) => error ? reject(error) : resolve(archive))
+})
 
 const unzipDocument = async (file: File): Promise<Unzipped> => {
   if (file.size > MAX_ARCHIVE_BYTES) throw new Error("Document exceeds the 20 MB attachment limit")
   const data = new Uint8Array(await file.arrayBuffer())
-  await validateArchiveMetadata(data)
-
-  // Bun's browser-style Blob workers do not reliably execute fflate's async decoder.
-  // Production browser runtimes use the worker-backed path below.
-  const archive = "Bun" in globalThis
-    ? unzipSync(data, { filter: shouldExtractArchiveEntry })
-    : await new Promise<Unzipped>((resolve, reject) => {
-      unzip(data, { filter: shouldExtractArchiveEntry }, (error, result) => {
-        if (error) reject(error)
-        else resolve(result)
-      })
-    })
-  validateExtractedArchive(archive)
+  const validateEntry = createArchiveEntryValidator()
+  await unzipArchive(data, (info) => {
+    validateEntry(info)
+    return false
+  })
+  const archive = await unzipArchive(data, shouldExtractArchiveEntry)
+  const checkSize = createSizeCheck()
+  for (const [path, bytes] of Object.entries(archive)) checkSize(path, bytes.byteLength)
   return archive
 }
 
-const extractDocumentText = (extension: string, archive: Unzipped, images: EmbeddedImages): string | undefined => {
-  switch (extension) {
-    case "docx":
-      return extractDocx(archive, images)
-    case "pptx":
-      return extractPptx(archive, images)
-    case "xlsx":
-      return extractXlsx(archive, images)
-    case "odt":
-      return extractOdt(archive, images)
-    case "odp":
-      return extractOdp(archive, images)
-    case "ods":
-      return extractOds(archive, images)
-    default:
-      return undefined
-  }
-}
+type DocumentReader = (archive: Unzipped, images: EmbeddedImages) => string | undefined
+
+const DOCUMENT_READERS = new Map<string, DocumentReader>([
+  ["docx", extractDocx],
+  ["pptx", extractPptx],
+  ["xlsx", extractXlsx],
+  ["odt", extractOdt],
+  ["odp", extractOdp],
+  ["ods", extractOds],
+])
 
 const boundExtractedText = (text: string, imageFilenames: Set<string>): string => {
   if (text.length <= MAX_EXTRACTED_TEXT_CHARS) return text
@@ -569,26 +523,20 @@ const boundExtractedText = (text: string, imageFilenames: Set<string>): string =
   return `${text.slice(0, end)}${TEXT_TRUNCATION_NOTICE}`
 }
 
-const citedImageFilenames = (text: string): Set<string> => {
-  const filenames = new Set<string>()
-  for (const match of text.matchAll(/\[([^\]\r\n]+)\]/g)) filenames.add(match[1])
-  return filenames
-}
-
 export const extractDocumentAttachments = async (
   file: File,
-  reservedFilenames: Iterable<string> = [],
+  reservedFilenames: string[],
 ): Promise<ExtractedDocumentAttachments | undefined> => {
-  const extension = extensionOf(file.name)
-  if (!OFFICE_EXTENSIONS.has(extension)) return
+  const readDocument = DOCUMENT_READERS.get(extensionOf(file.name))
+  if (!readDocument) return
   const archive = await unzipDocument(file)
   const images = new EmbeddedImages(archive, file.name, reservedFilenames)
-  const text = extractDocumentText(extension, archive, images)
+  const text = readDocument(archive, images)
   if (!text) return
   const extractedImages = images.all()
   const imageFilenames = new Set(extractedImages.map((image) => image.name))
   const boundedText = boundExtractedText(text, imageFilenames)
-  const citations = citedImageFilenames(boundedText)
+  const citations = new Set(Array.from(boundedText.matchAll(/\[([^\]\r\n]+)\]/g), (match) => match[1]))
   return {
     textFile: new File([boundedText], file.name, { type: "text/plain" }),
     images: extractedImages.filter((image) => citations.has(image.name)),

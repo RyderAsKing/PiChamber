@@ -569,10 +569,12 @@ const ChatInputComponent: React.FC<ChatInputProps> = ({
     modelKey: `${currentProviderId ?? ""}/${currentModelId ?? ""}`,
     modalitySignature:
       currentModelMetadata?.modalities?.input?.slice().sort().join(",") ?? null,
-    attachmentIds: new Set<string>(),
+    checkedFiles: new Set<string>(),
   });
 
   React.useEffect(() => {
+    // A file's type can change once it has been read.
+    const checkKey = (file: AttachedFile) => `${file.id}:${file.mimeType}`;
     const modelKey = `${currentProviderId ?? ""}/${currentModelId ?? ""}`;
     const inputModalities = currentModelMetadata?.modalities?.input;
     const modalitySignature = inputModalities?.slice().sort().join(",") ?? null;
@@ -583,12 +585,12 @@ const ChatInputComponent: React.FC<ChatInputProps> = ({
     const filesToCheck =
       modelChanged || metadataBecameAvailable
         ? attachedFiles
-        : attachedFiles.filter((file) => !previous.attachmentIds.has(file.id));
+        : attachedFiles.filter((file) => !previous.checkedFiles.has(checkKey(file)));
 
     attachmentCompatibilityRef.current = {
       modelKey,
       modalitySignature,
-      attachmentIds: new Set(attachedFiles.map((file) => file.id)),
+      checkedFiles: new Set(attachedFiles.map(checkKey)),
     };
 
     if (!inputModalities || filesToCheck.length === 0) return;
