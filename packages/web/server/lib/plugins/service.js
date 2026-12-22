@@ -27,12 +27,10 @@ export const createPluginService = ({
   // not cached, so the next request retries.
   let pluginsPromise = null;
   const plugins = () => {
-    if (!pluginsPromise) {
-      pluginsPromise = loadPlugins().catch((error) => {
-        pluginsPromise = null;
-        throw error;
-      });
-    }
+    pluginsPromise ??= loadPlugins().catch((error) => {
+      pluginsPromise = null;
+      throw error;
+    });
     return pluginsPromise;
   };
 
@@ -50,7 +48,7 @@ export const createPluginService = ({
       description: manifest.description,
       icon: manifest.icon,
       version: manifest.version,
-      keywords: manifest.keywords ?? [],
+      keywords: manifest.keywords,
       bundled: manifest.bundled,
       enabled: isPluginEnabled(manifest, snapshot),
       state: resolvePluginState(manifest, snapshot, directory),

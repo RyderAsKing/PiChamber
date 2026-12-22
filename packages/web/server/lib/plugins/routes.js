@@ -16,77 +16,44 @@ const sendError = (res, error) => {
   res.status(STATUS_BY_CODE[code]).json({ error: { code } });
 };
 
-const badRequest = (res) => res.status(400).json({ error: { code: 'INVALID_PLUGIN_REQUEST' } });
-const isRecord = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
+const isValue = (value) => typeof value === 'boolean' || typeof value === 'string';
 
 export const registerPluginRoutes = (app, { service, onChange = () => {} }) => {
-  const changed = () => {
+  /** Answers with what `run` returns, or 400 when it returns nothing. A PUT tells `onChange` first. */
+  const route = (method, path, run) => app[method](`/api/pi/plugins${path}`, async (req, res) => {
     try {
-      onChange();
-    } catch (error) {
-      console.warn('[plugins] change notification failed', error?.message ?? error);
-    }
-  };
-
-  app.get('/api/pi/plugins', async (req, res) => {
-    const { directory } = req.query ?? {};
-    if (directory !== undefined && typeof directory !== 'string') return badRequest(res);
-    try {
-      res.json({ plugins: await service.list({ directory }) });
-    } catch (error) {
-      sendError(res, error);
-    }
-  });
-
-  app.put('/api/pi/plugins/:id', async (req, res) => {
-    if (!isRecord(req.body) || typeof req.body.enabled !== 'boolean') return badRequest(res);
-    try {
-      const view = await service.setEnabled(req.params.id, req.body.enabled);
-      changed();
-      res.json(view);
+      const answer = await run(req);
+      if (!answer) return res.status(400).json({ error: { code: 'INVALID_PLUGIN_REQUEST' } });
+      if (method === 'put') {
+        try {
+          onChange();
+        } catch (error) {
+          console.warn('[plugins] change notification failed', error?.message ?? error);
+        }
+      }
+      res.json(answer);
     } catch (error) {
       sendError(res, error);
     }
   });
 
-  app.get('/api/pi/plugins/sessions/:sessionId', async (req, res) => {
-    try {
-      res.json(await service.sessionState(req.params.sessionId));
-    } catch (error) {
-      sendError(res, error);
-    }
-  });
+  route('get', '', async ({ query: { directory } }) => (
+    (directory === undefined || typeof directory === 'string') && { plugins: await service.list({ directory }) }
+  ));
+
+  route('put', '/:id', ({ params, body }) => typeof body?.enabled === 'boolean' && service.setEnabled(params.id, body.enabled));
+
+  route('get', '/sessions/:sessionId', ({ params }) => service.sessionState(params.sessionId));
 
   // A composer switch: one session's own value. `value: null` clears it, so
   // the session follows the plugin's settings again.
-  app.put('/api/pi/plugins/:id/sessions/:sessionId', async (req, res) => {
-    const body = req.body;
-    if (!isRecord(body) || typeof body.key !== 'string'
-      || (body.value !== null && typeof body.value !== 'boolean' && typeof body.value !== 'string')) {
-      return badRequest(res);
-    }
-    try {
-      const result = await service.setSessionState(req.params.id, req.params.sessionId, { key: body.key, value: body.value });
-      changed();
-      res.json(result);
-    } catch (error) {
-      sendError(res, error);
-    }
-  });
+  route('put', '/:id/sessions/:sessionId', ({ params, body }) => (
+    typeof body?.key === 'string' && (body.value === null || isValue(body.value))
+      && service.setSessionState(params.id, params.sessionId, { key: body.key, value: body.value })
+  ));
 
-  app.put('/api/pi/plugins/:id/state', async (req, res) => {
-    const body = req.body;
-    if (!isRecord(body) || typeof body.key !== 'string'
-      || (typeof body.value !== 'boolean' && typeof body.value !== 'string')
-      || (body.directory !== undefined && typeof body.directory !== 'string')) {
-      return badRequest(res);
-    }
-    try {
-      const view = await service.setState(req.params.id, { key: body.key, value: body.value, directory: body.directory });
-      changed();
-      res.json(view);
-    } catch (error) {
-      sendError(res, error);
-    }
-  });
+  route('put', '/:id/state', ({ params, body }) => (
+    typeof body?.key === 'string' && isValue(body.value) && (body.directory === undefined || typeof body.directory === 'string')
+      && service.setState(params.id, { key: body.key, value: body.value, directory: body.directory })
+  ));
 };

@@ -1,7 +1,7 @@
 /** Per-operation credential pinning (§3.2). See DOCUMENTATION.md. */
 
 import crypto from 'node:crypto';
-import { createTtlCache } from './cache.js';
+import { createTtlCache } from '../ttl-cache.js';
 
 const VIEWER_CACHE_TTL_MS = 10 * 60_000;
 

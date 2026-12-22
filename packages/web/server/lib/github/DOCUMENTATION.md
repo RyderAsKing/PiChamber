@@ -48,7 +48,8 @@ Sandboxing: Only Pi session daemons (the agent) run in the sandbox. PiChamber's 
     via GraphQL (`closedByPullRequestsReferences` plus `CrossReferenced` /
     `Connected` timeline PR sources, deduped).
   - `context.js`: agent-facing context payloads with budgets (§8).
-  - `cache.js`: TTL caches with in-flight coalescing; `createRepoCache` adds
+  - `repo-cache.js`: `createRepoCache` puts repository reads in the shared
+    `../ttl-cache.js` (bounded, one load per key at a time) and adds
     the per-account repository key, the stale fallback and invalidation by
     repository and number.
   - `repo-items.js`: what pull requests, issues and checks share: input

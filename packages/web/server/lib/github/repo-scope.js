@@ -5,7 +5,8 @@ import fsp from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
-import { createRepoCache, createTtlCache } from './cache.js';
+import { createTtlCache } from '../ttl-cache.js';
+import { createRepoCache } from './repo-cache.js';
 import { isSupportedHost } from './client.js';
 import { failed } from './errors.js';
 
