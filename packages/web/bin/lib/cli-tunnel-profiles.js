@@ -9,33 +9,16 @@ import {
 const TUNNEL_PROFILES_VERSION = 1;
 const MAX_TOKEN_FILE_BYTES = 8 * 1024;
 
-function normalizeProfileProvider(value) {
-  if (typeof value !== 'string') return '';
-  return value.trim().toLowerCase();
+function trimmed(value) {
+  return typeof value === 'string' ? value.trim() : '';
 }
 
-function normalizeProfileMode(value) {
-  if (typeof value !== 'string') return '';
-  return value.trim().toLowerCase();
-}
-
-function normalizeProfileName(value) {
-  if (typeof value !== 'string') return '';
-  return value.trim();
-}
-
-function normalizeProfileHostname(value) {
-  if (typeof value !== 'string') return '';
-  return value.trim();
-}
-
-function normalizeProfileToken(value) {
-  if (typeof value !== 'string') return '';
-  return value.trim();
+function lowerTrimmed(value) {
+  return trimmed(value).toLowerCase();
 }
 
 function suggestProfileNameFromHostname(hostname) {
-  const normalizedHost = normalizeProfileHostname(hostname);
+  const normalizedHost = trimmed(hostname);
   if (!normalizedHost) return 'prod-main';
   const firstLabel = normalizedHost.split('.')[0] || normalizedHost;
   const sanitized = firstLabel.replace(/[^a-zA-Z0-9-_]/g, '-').replace(/-+/g, '-').replace(/^-|-$/g, '');
@@ -138,20 +121,7 @@ function resolveToken(options) {
 }
 
 function redactProfileForOutput(profile, showSecrets = false) {
-  if (!profile || typeof profile !== 'object') {
-    return profile;
-  }
-  return {
-    ...profile,
-    token: showSecrets ? profile.token : maskToken(profile.token),
-  };
-}
-
-function redactProfilesForOutput(profiles, showSecrets = false) {
-  if (!Array.isArray(profiles)) {
-    return profiles;
-  }
-  return profiles.map((entry) => redactProfileForOutput(entry, showSecrets));
+  return { ...profile, token: showSecrets ? profile.token : maskToken(profile.token) };
 }
 
 function formatProfileTokenStatus(profile, showSecrets = false) {
@@ -165,25 +135,22 @@ function formatProfileTokenStatus(profile, showSecrets = false) {
   return 'token:present';
 }
 
-function sanitizeTunnelProfilesData(data) {
-  const parsed = data && typeof data === 'object' ? data : {};
-  const list = Array.isArray(parsed.profiles) ? parsed.profiles : [];
+/** The usable entries of a stored list, one per provider and name. */
+function sanitizeProfiles(list) {
   const seen = new Set();
   const profiles = [];
-  for (const entry of list) {
-    if (!entry || typeof entry !== 'object') continue;
-    const id = typeof entry.id === 'string' && entry.id.trim().length > 0 ? entry.id.trim() : crypto.randomUUID();
-    const provider = normalizeProfileProvider(entry.provider);
-    const mode = normalizeProfileMode(entry.mode);
-    const name = normalizeProfileName(entry.name);
-    const hostname = normalizeProfileHostname(entry.hostname);
-    const token = normalizeProfileToken(entry.token);
+  for (const entry of Array.isArray(list) ? list : []) {
+    const provider = lowerTrimmed(entry?.provider);
+    const mode = lowerTrimmed(entry?.mode);
+    const name = trimmed(entry?.name);
+    const hostname = trimmed(entry?.hostname);
+    const token = trimmed(entry?.token);
     if (!provider || !mode || !name || !hostname || !token) continue;
     const key = `${provider}::${name.toLowerCase()}`;
     if (seen.has(key)) continue;
     seen.add(key);
     profiles.push({
-      id,
+      id: trimmed(entry.id) || crypto.randomUUID(),
       name,
       provider,
       mode,
@@ -193,16 +160,11 @@ function sanitizeTunnelProfilesData(data) {
       updatedAt: Number.isFinite(entry.updatedAt) ? entry.updatedAt : Date.now(),
     });
   }
-  return { version: TUNNEL_PROFILES_VERSION, profiles };
+  return profiles;
 }
 
 function warnIfUnsafeFilePermissions(filePath, { shouldWarn = true } = {}) {
-  if (process.platform === 'win32') {
-    return;
-  }
-  if (!shouldWarn) {
-    return;
-  }
+  if (process.platform === 'win32' || !shouldWarn) return;
   try {
     const stats = fs.statSync(filePath);
     const perms = stats.mode & 0o777;
@@ -218,123 +180,85 @@ function warnIfUnsafeFilePermissions(filePath, { shouldWarn = true } = {}) {
   }
 }
 
+const readJson = (filePath) => JSON.parse(fs.readFileSync(filePath, 'utf8'));
+
+function writePrivateJson(filePath, value) {
+  fs.mkdirSync(path.dirname(filePath), { recursive: true });
+  fs.writeFileSync(filePath, JSON.stringify(value, null, 2), { encoding: 'utf8', mode: 0o600 });
+}
+
 function readTunnelProfilesFromDisk(options = {}) {
   const filePath = getTunnelProfilesFilePath();
   try {
     warnIfUnsafeFilePermissions(filePath, options);
-    const raw = fs.readFileSync(filePath, 'utf8');
-    return sanitizeTunnelProfilesData(JSON.parse(raw));
-  } catch {
-    return { version: TUNNEL_PROFILES_VERSION, profiles: [] };
-  }
-}
-
-function writeTunnelProfilesToDisk(data) {
-  const filePath = getTunnelProfilesFilePath();
-  fs.mkdirSync(path.dirname(filePath), { recursive: true });
-  fs.writeFileSync(filePath, JSON.stringify(sanitizeTunnelProfilesData(data), null, 2), { encoding: 'utf8', mode: 0o600 });
-}
-
-function writeManagedRemotePairsToDiskFromProfiles(profilesData) {
-  const profiles = sanitizeTunnelProfilesData(profilesData).profiles;
-  const cloudflareManagedRemote = profiles.filter(
-    (entry) => entry.provider === 'cloudflare' && entry.mode === 'managed-remote'
-  );
-
-  const tunnels = cloudflareManagedRemote.map((entry) => ({
-    id: entry.id,
-    name: entry.name,
-    hostname: entry.hostname,
-    token: entry.token,
-    updatedAt: Number.isFinite(entry.updatedAt) ? entry.updatedAt : Date.now(),
-  }));
-
-  const filePath = getLegacyCloudflareManagedRemoteFilePath();
-  fs.mkdirSync(path.dirname(filePath), { recursive: true });
-  fs.writeFileSync(filePath, JSON.stringify({ version: 1, tunnels }, null, 2), { encoding: 'utf8', mode: 0o600 });
-}
-
-function readLegacyManagedRemoteEntries() {
-  try {
-    const raw = fs.readFileSync(getLegacyCloudflareManagedRemoteFilePath(), 'utf8');
-    const parsed = JSON.parse(raw);
-    const tunnels = Array.isArray(parsed?.tunnels) ? parsed.tunnels : [];
-    return tunnels
-      .map((entry) => {
-        if (!entry || typeof entry !== 'object') return null;
-        const id = typeof entry.id === 'string' && entry.id.trim().length > 0 ? entry.id.trim() : crypto.randomUUID();
-        const name = normalizeProfileName(entry.name);
-        const hostname = normalizeProfileHostname(entry.hostname);
-        const token = normalizeProfileToken(entry.token);
-        if (!name || !hostname || !token) return null;
-        return {
-          id,
-          name,
-          provider: 'cloudflare',
-          mode: 'managed-remote',
-          hostname,
-          token,
-          createdAt: Number.isFinite(entry.updatedAt) ? entry.updatedAt : Date.now(),
-          updatedAt: Number.isFinite(entry.updatedAt) ? entry.updatedAt : Date.now(),
-        };
-      })
-      .filter(Boolean);
+    return sanitizeProfiles(readJson(filePath).profiles);
   } catch {
     return [];
   }
 }
 
-function makeUniqueProfileName(provider, desiredName, existingProfiles) {
-  const normalizedDesired = normalizeProfileName(desiredName);
-  if (!normalizedDesired) {
-    return '';
-  }
-  const existingNames = new Set(
-    existingProfiles
-      .filter((entry) => entry.provider === provider)
-      .map((entry) => entry.name.toLowerCase())
-  );
+/** Also rewrites the file older versions used, so that a removed profile is not migrated back from it. */
+function writeTunnelProfilesToDisk(list) {
+  const profiles = sanitizeProfiles(list);
+  writePrivateJson(getTunnelProfilesFilePath(), { version: TUNNEL_PROFILES_VERSION, profiles });
+  writePrivateJson(getLegacyCloudflareManagedRemoteFilePath(), {
+    version: 1,
+    tunnels: profiles
+      .filter((entry) => entry.provider === 'cloudflare' && entry.mode === 'managed-remote')
+      .map(({ id, name, hostname, token, updatedAt }) => ({ id, name, hostname, token, updatedAt })),
+  });
+  return profiles;
+}
 
-  if (!existingNames.has(normalizedDesired.toLowerCase())) {
-    return normalizedDesired;
-  }
-
-  let index = 2;
-  while (true) {
-    const candidate = `${normalizedDesired}-${index}`;
-    if (!existingNames.has(candidate.toLowerCase())) {
-      return candidate;
-    }
-    index += 1;
+function readLegacyManagedRemoteEntries() {
+  try {
+    const { tunnels } = readJson(getLegacyCloudflareManagedRemoteFilePath());
+    if (!Array.isArray(tunnels)) return [];
+    // One at a time: entries that share a name are all kept, and renamed after.
+    return tunnels.flatMap((entry) => sanitizeProfiles([
+      { ...entry, provider: 'cloudflare', mode: 'managed-remote', createdAt: entry?.updatedAt },
+    ]));
+  } catch {
+    return [];
   }
 }
 
+function findProfile(profiles, provider, name) {
+  return profiles.find((entry) => entry.provider === provider && entry.name.toLowerCase() === name.toLowerCase());
+}
+
+/** Adds a profile, or changes the one with that provider and name, and returns it as saved. */
+function saveProfile(profiles, { provider, name, mode, hostname, token }) {
+  const existing = findProfile(profiles, provider, name);
+  const now = Date.now();
+  const saved = existing
+    ? { ...existing, mode, hostname, token, updatedAt: now }
+    : { id: crypto.randomUUID(), name, provider, mode, hostname, token, createdAt: now, updatedAt: now };
+  writeTunnelProfilesToDisk(existing ? profiles.map((entry) => (entry === existing ? saved : entry)) : [...profiles, saved]);
+  return saved;
+}
+
+function makeUniqueProfileName(desiredName, profiles) {
+  let name = desiredName;
+  for (let index = 2; findProfile(profiles, 'cloudflare', name); index += 1) name = `${desiredName}-${index}`;
+  return name;
+}
+
+/** The saved profiles, taken from the file older versions used when there are none yet. */
 function ensureTunnelProfilesMigrated(options = {}) {
-  const current = readTunnelProfilesFromDisk(options);
-  if (current.profiles.length > 0) {
-    return current;
-  }
+  const profiles = readTunnelProfilesFromDisk(options);
+  if (profiles.length > 0) return profiles;
 
-  const legacyEntries = readLegacyManagedRemoteEntries();
-  if (legacyEntries.length === 0) {
-    return current;
+  const migrated = [];
+  for (const entry of readLegacyManagedRemoteEntries()) {
+    migrated.push({ ...entry, name: makeUniqueProfileName(entry.name, migrated) });
   }
-
-  const migratedProfiles = [];
-  for (const entry of legacyEntries) {
-    const name = makeUniqueProfileName(entry.provider, entry.name, migratedProfiles);
-    migratedProfiles.push({ ...entry, name });
-  }
-
-  const migrated = sanitizeTunnelProfilesData({ version: TUNNEL_PROFILES_VERSION, profiles: migratedProfiles });
-  writeTunnelProfilesToDisk(migrated);
-  writeManagedRemotePairsToDiskFromProfiles(migrated);
-  return migrated;
+  return migrated.length > 0 ? writeTunnelProfilesToDisk(migrated) : [];
 }
 
 function resolveProfileByName(profiles, profileName, provider) {
-  const normalizedName = normalizeProfileName(profileName).toLowerCase();
-  const normalizedProvider = normalizeProfileProvider(provider);
+  const normalizedName = lowerTrimmed(profileName);
+  const normalizedProvider = lowerTrimmed(provider);
   const matches = profiles.filter((entry) => {
     if (entry.name.toLowerCase() !== normalizedName) return false;
     if (!normalizedProvider) return true;
@@ -352,20 +276,15 @@ function resolveProfileByName(profiles, profileName, provider) {
 
 
 export {
-  normalizeProfileProvider,
-  normalizeProfileMode,
-  normalizeProfileName,
-  normalizeProfileHostname,
-  normalizeProfileToken,
+  trimmed,
+  lowerTrimmed,
   suggestProfileNameFromHostname,
-  maskToken,
   resolveToken,
   redactProfileForOutput,
-  redactProfilesForOutput,
   formatProfileTokenStatus,
-  warnIfUnsafeFilePermissions,
   writeTunnelProfilesToDisk,
-  writeManagedRemotePairsToDiskFromProfiles,
+  findProfile,
+  saveProfile,
   ensureTunnelProfilesMigrated,
   resolveProfileByName,
 };

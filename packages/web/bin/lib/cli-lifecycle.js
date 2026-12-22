@@ -1,9 +1,8 @@
 import fs from 'fs';
 import path from 'path';
-import { DEFAULT_PORT } from './cli-args.js';
 import { getRunDir, readDesktopLocalPortFromSettings } from './cli-paths.js';
-import { resolveApiHost, buildLocalUrl } from './cli-network.js';
-import { fetchTunnelProvidersFromPort, fetchSystemInfoFromPort, isServerHealthReady } from './cli-http.js';
+import { resolveApiHost } from './cli-network.js';
+import { fetchSystemInfoFromPort, isServerHealthReady } from './cli-http.js';
 import { isPortAvailable } from './cli-ports.js';
 import {
   getPidFilePath,
@@ -15,7 +14,6 @@ import {
   getOpenchamberProcessState,
   hasOpenchamberRuntimeInfo,
 } from './cli-process.js';
-import { DEFAULT_TUNNEL_PROVIDER_CAPABILITIES } from './cli-tunnel-capabilities.js';
 
 function createLivePortInstance(port, info, host) {
   if (!hasOpenchamberRuntimeInfo(info)) return null;
@@ -319,36 +317,6 @@ async function discoverDesktopInstance(fetchImpl = globalThis.fetch) {
   };
 }
 
-async function resolveTunnelProviders(options = {}, deps = {}) {
-  const readPorts = typeof deps.readPorts === 'function'
-    ? deps.readPorts
-    : async () => (await discoverRunningInstances()).map((entry) => entry.port);
-  const fetchImpl = typeof deps.fetchImpl === 'function' ? deps.fetchImpl : globalThis.fetch;
-
-  const candidatePorts = [];
-  if (Number.isFinite(options.port) && options.port > 0) {
-    candidatePorts.push(options.port);
-  }
-
-  const discoveredPorts = await Promise.resolve(readPorts());
-  if (Array.isArray(discoveredPorts)) {
-    candidatePorts.push(...discoveredPorts);
-  }
-
-  if (!candidatePorts.includes(DEFAULT_PORT)) {
-    candidatePorts.push(DEFAULT_PORT);
-  }
-
-  for (const port of candidatePorts) {
-    const providers = await fetchTunnelProvidersFromPort(port, fetchImpl);
-    if (providers) {
-      return { providers, source: `api:${port}` };
-    }
-  }
-
-  return { providers: DEFAULT_TUNNEL_PROVIDER_CAPABILITIES, source: 'fallback' };
-}
-
 
 export {
   resolveDoctorPorts,
@@ -360,5 +328,4 @@ export {
   isDesktopRuntimeForPort,
   inspectTunnelAttachability,
   discoverDesktopInstance,
-  resolveTunnelProviders,
 };

@@ -1,4 +1,3 @@
-import { EXIT_CODE, TunnelCliError } from './cli-errors.js';
 import { requestServerShutdown } from './cli-http.js';
 import { isPortAvailable } from './cli-ports.js';
 import { assertAuthenticatedNetworkExposure, resolvePublicUrlOption } from './cli-network.js';

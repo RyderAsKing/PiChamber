@@ -93,6 +93,15 @@ function createSpinner(options) {
   return canPrompt(options) ? spinner() : null;
 }
 
+/** A prompt the user backed out of. The message is what to tell them; it is not a failure. */
+class PromptCancelled extends Error {}
+
+async function ask(prompt, cancelMessage) {
+  const answer = await prompt;
+  if (isCancel(answer)) throw new PromptCancelled(cancelMessage);
+  return answer;
+}
+
 async function createProgress(options, config) {
   return canPrompt(options) ? progress(config) : null;
 }
@@ -118,6 +127,8 @@ function printJson(payload) {
 }
 
 export {
+  PromptCancelled,
+  ask,
   intro,
   outro,
   log,

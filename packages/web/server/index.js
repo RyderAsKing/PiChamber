@@ -443,9 +443,6 @@ export async function startWebUiServer(options = {}) {
   };
   app.get('/api/pichamber/tunnel/status', requireTunnelAuth, tunnelRoute(() => tunnelService.getStatus()));
   app.get('/api/pichamber/tunnel/check', requireTunnelAuth, tunnelRoute(() => tunnelService.check()));
-  app.get('/api/pichamber/tunnel/providers', requireTunnelAuth, tunnelRoute(() => (
-    { providers: [{ provider: 'cloudflare', modes: [{ key: 'managed-remote' }, { key: 'managed-local' }] }] }
-  )));
   app.post('/api/pichamber/tunnel/start', express.json({ limit: '64kb' }), requireTunnelAuth, tunnelRoute((req) => tunnelService.start(req.body ?? {})));
   app.post('/api/pichamber/tunnel/stop', requireTunnelAuth, tunnelRoute(() => tunnelService.stop()));
   registerTailscaleRoutes(app, { express, tailscaleService, uiAuthController });
