@@ -24,14 +24,6 @@ export function parseSttAudioFrame(raw) {
   return { sequence, pcm16 };
 }
 
-export function createSttAudioFrame(sequence, pcm16) {
-  if (!Number.isInteger(sequence) || sequence < 0 || sequence > 0xffffffff) throw new Error('Invalid STT sequence');
-  const frame = new Uint8Array(STT_BINARY_HEADER_BYTES + pcm16.byteLength);
-  new DataView(frame.buffer).setUint32(0, sequence, true);
-  frame.set(new Uint8Array(pcm16.buffer, pcm16.byteOffset, pcm16.byteLength), STT_BINARY_HEADER_BYTES);
-  return frame;
-}
-
 export function parseRequestPathname(value) {
   try { return new URL(value, 'http://localhost').pathname; }
   catch { return typeof value === 'string' ? value.split('?')[0] : ''; }
