@@ -3,7 +3,7 @@ import path from 'node:path';
 import { expect, test } from 'vitest';
 
 import { createUpdateJobStore } from '../../server/lib/update-job-store.js';
-import { capture, useTempDataDir } from '../cli.test-kit.js';
+import { capture, recordRun, useTempDataDir } from '../cli.test-kit.js';
 import { createInstanceAuth } from './cli-instance-auth.js';
 import { createUpdateCommand } from './commands-update.js';
 
@@ -26,8 +26,7 @@ const update = async (options = {}, machine = {}) => {
   let jobWhenPrinted;
   const jobs = createUpdateJobStore({ file: jobFile() });
   const command = createUpdateCommand({
-    packageManagerPath: '/fake/package-manager.js',
-    importFromFilePath: async () => ({
+    loadPackageManager: async () => ({
       checkForUpdates: async ({ channel }) => {
         did.push(`check ${channel}`);
         return { available: latest !== version, version: latest };
@@ -39,36 +38,36 @@ const update = async (options = {}, machine = {}) => {
         return { success: installs, exitCode: installs ? 0 : 1 };
       },
       getCurrentVersion: () => version,
+      getInstalledVersion: () => version,
       launchUpdateCommand: async (job) => {
         did.push(`hand over ${job.targetVersion} from ${job.channel}`);
         return { success: true, jobId: 'job-1', ...launched };
       },
       normalizeServerUpdateChannel: (value) => (value === 'rc' ? 'rc' : 'stable'),
+      isInsidePiChamberSystemdService: () => inService,
     }),
-    isInsideSystemdService: () => inService,
     isUserStartupServiceActive: () => service,
     restartUserStartupService: () => { did.push('restart the service'); },
-    discoverInstances: async () => Object.entries(running).map(([pid, run]) => {
-      const instanceFilePath = path.join(dataDir(), `${pid}.json`);
-      fs.writeFileSync(instanceFilePath, JSON.stringify(run));
-      return { port: run.port, pid: Number(pid), instanceFilePath, pidFilePath: path.join(dataDir(), `${pid}.pid`) };
-    }),
-    requestShutdown: async () => true,
-    stopProcess: async (pid) => {
+    discoverInstances: () => Promise.all(Object.entries(running).map(async ([pid, run]) => {
+      await recordRun(run.port, { pid, ...run });
+      return { ...run, pid: Number(pid) };
+    })),
+    stopServer: async ({ pid }) => {
       did.push(`stop ${pid}`);
-      return pid !== stuck;
+      return { stopped: pid !== stuck };
     },
     serveCommand: async (serveOptions) => {
       did.push(`serve ${serveOptions.port}`);
       served.push(serveOptions);
       return serveOptions.port;
     },
-    claimUpdateJob: jobs.claim,
-    readUpdateJob: jobs.read,
-    updateUpdateJob: async (id, changes) => {
-      states.push(changes.state);
-      return jobs.update(id, changes);
-    },
+    createJobs: () => ({
+      ...jobs,
+      update: (id, changes) => {
+        states.push(changes.state);
+        return jobs.update(id, changes);
+      },
+    }),
     readServerUpdateChannel: async () => machine.channel ?? 'stable',
   });
   const { result, error, stdout } = await capture(() => command({ json: true, ...options }), { onPrint: () => { jobWhenPrinted ??= readJob(); } });
@@ -116,7 +115,7 @@ test('restarts each running server it can, with its settings, and names the othe
   const { did, served, printed, exitCode } = await update({}, {
     stuck: 102,
     running: {
-      101: { port: 3001, apiOnly: true, hasUiPassword: true, uiPasswordVerifier },
+      101: { port: 3001, apiOnly: true, publicUrl: 'https://pichamber.example.com', hasUiPassword: true, uiPasswordVerifier },
       102: { port: 3002 },
       // Left running rather than started again without its password.
       103: { port: 3003, hasUiPassword: true },
@@ -124,7 +123,9 @@ test('restarts each running server it can, with its settings, and names the othe
     },
   });
   expect(did).toEqual([...INSTALLED, 'stop 101', 'serve 3001', 'stop 102']);
-  expect(served).toEqual([expect.objectContaining({ port: 3001, apiOnly: true, uiPasswordVerifier, uiPassword: undefined })]);
+  expect(served).toEqual([expect.objectContaining({
+    port: 3001, apiOnly: true, publicUrl: 'https://pichamber.example.com', uiPasswordVerifier, uiPassword: undefined,
+  })]);
   expect(printed).toMatchObject({ status: 'warning', restartedCount: 1, messages: [{ code: 'RESTART_PARTIAL' }] });
   expect(printed.restartResults).toEqual([
     { port: 3001, restartedPort: 3001, ok: true },

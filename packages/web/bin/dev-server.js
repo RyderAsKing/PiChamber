@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { isModuleCliExecution } from './cli-entry.js';
-import { resolveServerExecutable } from './lib/server-runtime.js';
+import { resolveServerExecutable } from '../server/lib/server/runtime-requirements.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);

@@ -1,3 +1,6 @@
+import fs from 'fs';
+import os from 'os';
+import path from 'path';
 import { EXIT_CODE, TunnelCliError } from './cli-errors.js';
 import { ask, canPrompt, select as clackSelect, text as clackText } from '../cli-output.js';
 
@@ -22,43 +25,17 @@ const SESSION_TTL = {
   placeholder: '8h',
 };
 
-function parseHumanDurationToMs(value) {
-  if (typeof value !== 'string') {
-    return null;
-  }
-
-  const trimmed = value.trim().toLowerCase();
-  if (!trimmed) {
-    return null;
-  }
-
-  if (/^\d+$/.test(trimmed)) {
-    return Number.parseInt(trimmed, 10);
-  }
-
-  const normalized = trimmed.replace(/\s+/g, '');
-  const pattern = /(\d+)(ms|s|m|h|d)/g;
-  let cursor = 0;
-  let total = 0;
-  let match;
-  while ((match = pattern.exec(normalized)) !== null) {
-    if (match.index !== cursor) {
-      return null;
-    }
-    cursor = pattern.lastIndex;
-    total += Number.parseInt(match[1], 10) * UNIT_MS[match[2]];
-  }
-
-  if (cursor !== normalized.length) {
-    return null;
-  }
-
-  return total;
+/** Milliseconds as digits, or parts such as `1d 12h`. NaN when it is neither. */
+function parseDuration(value) {
+  const text = value.toLowerCase().replace(/\s+/g, '');
+  if (/^\d+$/.test(text)) return Number(text);
+  if (!/^(\d+(ms|s|m|h|d))+$/.test(text)) return NaN;
+  return [...text.matchAll(/(\d+)(ms|s|m|h|d)/g)].reduce((total, [, count, unit]) => total + Number(count) * UNIT_MS[unit], 0);
 }
 
 function parseTtlMsOrThrow(rawValue, { flagName, minMs, maxMs }) {
-  const parsed = parseHumanDurationToMs(rawValue);
-  if (!Number.isFinite(parsed) || parsed <= 0) {
+  const parsed = parseDuration(rawValue ?? '');
+  if (!(parsed > 0)) {
     throw new TunnelCliError(
       `Invalid value for ${flagName}. Use a positive duration like 30m, 24h, 1d, or milliseconds.`,
       EXIT_CODE.USAGE_ERROR,
@@ -73,10 +50,7 @@ function parseTtlMsOrThrow(rawValue, { flagName, minMs, maxMs }) {
   return parsed;
 }
 
-function formatDurationForCli(ms) {
-  if (!Number.isFinite(ms) || ms <= 0) {
-    return null;
-  }
+function formatDuration(ms) {
   const unit = ['d', 'h', 'm', 's'].find((name) => ms % UNIT_MS[name] === 0) ?? 'ms';
   return `${ms / UNIT_MS[unit]}${unit}`;
 }
@@ -89,66 +63,42 @@ function shellQuote(value) {
   return `'${text.replace(/'/g, `'"'"'`)}'`;
 }
 
-function buildTunnelStartReplayCommand({
-  port,
-  provider,
-  mode,
-  profileName,
-  configPath,
-  hostname,
-  connectTtlMs,
-  sessionTtlMs,
-  qr,
-  noQr,
-  includeTokenPlaceholder,
-  tokenViaStdin,
-  tokenFileProvided,
-}) {
-  const parts = ['pichamber', 'tunnel', 'start'];
-  if (Number.isFinite(port) && port > 0) {
-    parts.push('--port', String(port));
+/** The command that starts the same tunnel again without questions. It never holds the token. */
+function buildTunnelStartReplayCommand(port, { provider, mode, profile, configPath, hostname, connectTtlMs, sessionTtlMs }, options) {
+  const parts = ['pichamber tunnel start', `--port ${port}`];
+  if (profile) parts.push(`--profile ${shellQuote(profile.name)}`);
+  parts.push(`--provider ${shellQuote(provider)}`, `--mode ${shellQuote(mode)}`);
+  if (configPath) parts.push(`--config ${shellQuote(configPath)}`);
+  if (hostname) parts.push(`--hostname ${shellQuote(hostname)}`);
+  if (connectTtlMs) parts.push(`--connect-ttl ${formatDuration(connectTtlMs)}`);
+  if (sessionTtlMs) parts.push(`--session-ttl ${formatDuration(sessionTtlMs)}`);
+  if (options.explicitQr) parts.push(options.qr ? '--qr' : '--no-qr');
+  if (!profile && mode === 'managed-remote') {
+    if (options.tokenStdin) parts.push('--token-stdin');
+    else parts.push(options.tokenFile ? '--token-file <redacted>' : '--token <redacted>');
   }
-  if (profileName) {
-    parts.push('--profile', shellQuote(profileName));
-  }
-  if (provider) {
-    parts.push('--provider', shellQuote(provider));
-  }
-  if (mode) {
-    parts.push('--mode', shellQuote(mode));
-  }
-  if (typeof configPath === 'string' && configPath.trim().length > 0) {
-    parts.push('--config', shellQuote(configPath));
-  }
-  if (typeof hostname === 'string' && hostname.trim().length > 0) {
-    parts.push('--hostname', shellQuote(hostname));
-  }
-  const connectTtl = formatDurationForCli(connectTtlMs);
-  if (connectTtl) {
-    parts.push('--connect-ttl', connectTtl);
-  }
-  const sessionTtl = formatDurationForCli(sessionTtlMs);
-  if (sessionTtl) {
-    parts.push('--session-ttl', sessionTtl);
-  }
-  if (qr) parts.push('--qr');
-  if (noQr) parts.push('--no-qr');
-
-  if (includeTokenPlaceholder) {
-    if (tokenViaStdin) {
-      parts.push('--token-stdin');
-    } else if (tokenFileProvided) {
-      parts.push('--token-file', '<redacted>');
-    } else {
-      parts.push('--token', '<redacted>');
-    }
-  }
-
   return parts.join(' ');
 }
 
 function buildTunnelProfileAddCommand({ provider, hostname }) {
   return `pichamber tunnel profile add --provider ${shellQuote(provider)} --mode managed-remote --name <name> --hostname ${shellQuote(hostname)} --token <token>`;
+}
+
+/** Asks for a text that cannot be empty, with the suggestion filled in. */
+async function askRequiredText(message, suggested, missing, cancelMessage) {
+  const validate = (value) => (value?.trim() ? undefined : missing);
+  return (await ask(clackText({ message, placeholder: suggested, initialValue: suggested, validate }), cancelMessage)).trim();
+}
+
+const getDefaultCloudflaredConfigPath = () => path.join(os.homedir(), '.cloudflared', 'config.yml');
+
+function isReadableRegularFile(filePath) {
+  try {
+    fs.accessSync(filePath, fs.constants.R_OK);
+    return fs.statSync(filePath).isFile();
+  } catch {
+    return false;
+  }
 }
 
 async function askTtl(ttl) {
@@ -187,6 +137,9 @@ async function resolveTunnelTtlOverrides(options) {
 }
 
 export {
+  askRequiredText,
+  getDefaultCloudflaredConfigPath,
+  isReadableRegularFile,
   buildTunnelStartReplayCommand,
   buildTunnelProfileAddCommand,
   resolveTunnelTtlOverrides,

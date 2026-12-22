@@ -5,7 +5,7 @@ import { expect, test, vi } from 'vitest';
 import { LOCAL, capture, freePort, useTempDataDir } from '../cli.test-kit.js';
 import { EXIT_CODE } from './cli-errors.js';
 import { resolveRelaunchUiAuth } from './cli-instance-auth.js';
-import { getInstanceFilePath } from './cli-process.js';
+import { getRunFiles } from './cli-process.js';
 import { createServeCommand } from './commands-serve.js';
 
 // Made up: the tests search files and output for it.
@@ -29,12 +29,10 @@ const serve = async (options = {}, runtime = {}) => {
       setImmediate(() => child.emit('message', { type: 'pichamber:ready', port }));
       return child;
     },
-    setForegroundServerActive() {},
-    setForegroundShutdown() {},
     ...runtime,
   });
   const { result, error, stdout, stderr } = await capture(() => command({ explicitPort: true, port, host: LOCAL, json: true, ...options }));
-  const file = await getInstanceFilePath(port);
+  const file = getRunFiles(port).instanceFilePath;
   const runFile = fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : null;
   return { port, spawned, result, error, output: stdout + stderr, runFile, stored: JSON.parse(runFile) };
 };

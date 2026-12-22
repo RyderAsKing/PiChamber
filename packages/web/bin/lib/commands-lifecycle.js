@@ -1,432 +1,181 @@
-import { requestServerShutdown } from './cli-http.js';
 import { isPortAvailable } from './cli-ports.js';
-import { assertAuthenticatedNetworkExposure, resolvePublicUrlOption } from './cli-network.js';
-import { hasRelaunchUiAuth, resolveRelaunchUiAuth } from './cli-instance-auth.js';
 import {
   discoverLifecycleInstances,
   discoverUnconfirmedRegistryInstanceOnPort,
+  getRelaunchOptions,
+  stopServer,
 } from './cli-lifecycle.js';
+import { isProcessRunning, removeRunFiles, terminateProcessTree } from './cli-process.js';
 import {
-  readInstanceOptions,
-  removePidFile,
-  removeInstanceFile,
-  isProcessRunning,
-  stopInstanceProcess,
-} from './cli-process.js';
-import {
-  intro as clackIntro,
-  outro as clackOutro,
-  cancel as clackCancel,
+  PromptCancelled,
+  ask,
+  intro,
+  outro,
   confirm,
-  isCancel,
   canPrompt,
   isJsonMode,
   isQuietMode,
   shouldRenderHumanOutput,
-  createSpinner,
+  startStep,
   printJson,
   logStatus,
 } from '../cli-output.js';
 
+const RESTART_PAUSE_MS = 500;
+
+const desktopManagedMessage = (port, action) => ({
+  level: 'warning',
+  code: 'DESKTOP_MANAGED_PORT',
+  message: `Port ${port} is managed by PiChamber Desktop and cannot be ${action} with this command.`,
+});
+
+/** Stops one server. Returns its entry in the results, and a message when there is more to say. */
+async function stopInstance(instance, options) {
+  const { port, pid, source } = instance;
+  if (instance.runtime === 'desktop') {
+    const message = desktopManagedMessage(port, 'stopped');
+    if (shouldRenderHumanOutput(options)) logStatus('warning', message.message);
+    return { result: { port, runtime: 'desktop', stopped: false, reason: 'desktop-managed' }, message };
+  }
+
+  const step = startStep(options, `Stopping PiChamber on port ${port}...`);
+  const failed = { level: 'error', code: 'STOP_FAILED', message: `Could not stop PiChamber ${source === 'probe' ? `on port ${port}` : `PID ${pid}`}.` };
+
+  // The CLI has no pid of its own for this one, so the port tells.
+  if (source === 'probe') {
+    const { requested } = await stopServer(instance, options.host);
+    const entry = { port, runtime: 'unmanaged' };
+    if (await isPortAvailable(port, options.host)) {
+      step.done(`Stopped PiChamber on port ${port}`);
+      return { result: { ...entry, stopped: true } };
+    }
+    if (requested) {
+      const message = `Shutdown was requested for port ${port}, but the port is still occupied.`;
+      step.fail(message);
+      return { result: { ...entry, stopped: false, reason: 'shutdown-requested-port-busy' }, message: { level: 'warning', code: 'SHUTDOWN_PARTIAL', message } };
+    }
+    step.fail(failed.message);
+    return { result: { ...entry, stopped: false, reason: 'stop-failed' }, message: failed };
+  }
+
+  // One that does not answer cannot be asked to shut down.
+  const isUnconfirmed = source === 'registry-unconfirmed';
+  const { stopped } = isUnconfirmed ? { stopped: await terminateProcessTree(pid) } : await stopServer(instance, instance.host || options.host);
+  const entry = { port, pid, ...(isUnconfirmed ? { runtime: 'unconfirmed' } : {}) };
+  if (stopped || !isProcessRunning(pid)) {
+    removeRunFiles(instance);
+    step.done(`Stopped PiChamber on port ${port}`);
+    return { result: { ...entry, stopped: true } };
+  }
+  step.fail(failed.message);
+  return isUnconfirmed
+    ? { result: { ...entry, stopped: false, reason: 'stop-failed' }, message: failed }
+    : { result: { ...entry, stopped: false, reason: `Timed out stopping pid ${pid}` } };
+}
+
+/** `silent` prints nothing at all, for a restart. */
 async function stopCommand(options) {
-    const showOutput = shouldRenderHumanOutput(options);
-    const suppressQuietOutput = options?.suppressQuietOutput === true;
-    const jsonResults = [];
-    const printQuietStopResults = () => {
-      if (suppressQuietOutput) return;
-      if (!isQuietMode(options) || isJsonMode(options)) return;
-      if (jsonResults.length === 0) {
-        process.stdout.write('none\n');
-        return;
-      }
-      for (const result of jsonResults) {
-        if (result.stopped) {
-          process.stdout.write(`stopped ${result.port}\n`);
-        } else {
-          const reason = result.reason || 'failed';
-          process.stderr.write(`failed ${result.port} ${reason}\n`);
-        }
-      }
-    };
-    const finish = (text) => {
-      if (!showOutput) return;
-      clackOutro(text);
-    };
+  const human = shouldRenderHumanOutput(options);
+  if (human) intro('PiChamber Stop');
 
-    if (showOutput) {
-      clackIntro('PiChamber Stop');
+  let instances = await discoverLifecycleInstances(options);
+  if (!options.explicitPort && instances.length > 1 && !options.force && canPrompt(options)) {
+    const approved = await ask(confirm({ message: `Stop all ${instances.length} PiChamber instances?`, initialValue: false }), 'Stop cancelled.');
+    if (!approved) throw new PromptCancelled('Stop cancelled.');
+  }
+  if (options.explicitPort && instances.length === 0) {
+    instances = [await discoverUnconfirmedRegistryInstanceOnPort(options.port, options)].filter(Boolean);
+  }
+
+  const results = [];
+  const messages = [];
+  let hasFailed = false;
+  for (const instance of instances) {
+    const { result, message } = await stopInstance(instance, options);
+    results.push(result);
+    if (message) messages.push(message);
+    hasFailed ||= !result.stopped;
+  }
+  if (instances.length === 0) {
+    if (options.explicitPort) results.push({ port: options.port, stopped: false, reason: 'not-found' });
+    if (human) logStatus('info', options.explicitPort ? `no PiChamber instance found on port ${options.port}` : 'No running PiChamber instances found');
+  }
+
+  const stoppedCount = results.filter((entry) => entry.stopped).length;
+  if (options.silent) return;
+  if (isJsonMode(options)) {
+    printJson({
+      ...(hasFailed && messages.length === 0 ? { status: 'warning' } : {}),
+      stoppedCount,
+      results,
+      ...(messages.length > 0 ? { messages } : {}),
+    });
+  } else if (isQuietMode(options)) {
+    if (results.length === 0) process.stdout.write('none\n');
+    for (const { port, stopped, reason } of results) {
+      if (stopped) process.stdout.write(`stopped ${port}\n`);
+      else process.stderr.write(`failed ${port} ${reason}\n`);
     }
-
-    let runningInstances = await discoverLifecycleInstances(options);
-    if (!options.explicitPort && runningInstances.length > 1 && !options.force && canPrompt(options)) {
-      const approved = await confirm({
-        message: `Stop all ${runningInstances.length} PiChamber instances?`,
-        initialValue: false,
-      });
-      if (isCancel(approved) || approved !== true) {
-        clackCancel('Stop cancelled.');
-        return;
-      }
-    }
-    if (options.explicitPort) {
-      if (runningInstances.length === 0) {
-        const unconfirmedInstance = await discoverUnconfirmedRegistryInstanceOnPort(options.port, options);
-        if (unconfirmedInstance) {
-          runningInstances = [unconfirmedInstance];
-        }
-      }
-
-      if (runningInstances.length === 0) {
-        jsonResults.push({ port: options.port, stopped: false, reason: 'not-found' });
-        if (isJsonMode(options)) {
-          printJson({ stoppedCount: 0, results: jsonResults });
-        }
-        if (showOutput) {
-          logStatus('info', `no PiChamber instance found on port ${options.port}`);
-          finish('nothing to stop');
-        }
-        printQuietStopResults();
-        return;
-      }
-
-      const explicitInstance = runningInstances[0];
-      if (explicitInstance.runtime === 'desktop') {
-        jsonResults.push({ port: options.port, runtime: 'desktop', stopped: false, reason: 'desktop-managed' });
-        if (isJsonMode(options)) {
-          printJson({ stoppedCount: 0, results: jsonResults, messages: [{ level: 'warning', code: 'DESKTOP_MANAGED_PORT', message: `Port ${options.port} is managed by PiChamber Desktop and cannot be stopped with this command.` }] });
-        }
-        if (showOutput) {
-          logStatus('warning', `port ${options.port} is managed by PiChamber Desktop`, 'cannot be stopped with this command');
-          finish('no changes applied');
-        }
-        printQuietStopResults();
-        return;
-      }
-
-      if (explicitInstance.source === 'probe') {
-        const unmanagedStopSpin = showOutput ? createSpinner(options) : null;
-        if (showOutput && !unmanagedStopSpin) {
-          logStatus('info', `found unmanaged PiChamber instance on port ${options.port}`, 'attempting shutdown');
-        }
-        unmanagedStopSpin?.start(`Stopping unmanaged PiChamber on port ${options.port}...`);
-        const requested = await requestServerShutdown(options.port, options.host);
-
-        if (Number.isFinite(explicitInstance.pid) && isProcessRunning(explicitInstance.pid)) {
-          await stopInstanceProcess(explicitInstance.pid, {
-            shutdownWaitMs: requested ? 5000 : 0,
-            gracefulTimeoutMs: 2500,
-            forceTimeoutMs: 3000,
-          }).catch(() => false);
-        }
-
-        const stopped = await isPortAvailable(options.port, options.host);
-        if (stopped) {
-          unmanagedStopSpin?.stop(`Stopped unmanaged PiChamber on port ${options.port}`);
-          jsonResults.push({ port: options.port, runtime: 'unmanaged', stopped: true });
-          if (isJsonMode(options)) {
-            printJson({ stoppedCount: 1, results: jsonResults });
-          }
-          if (showOutput && !unmanagedStopSpin) {
-            logStatus('success', `stopped PiChamber on port ${options.port}`);
-            finish('stop complete');
-          }
-          printQuietStopResults();
-        } else if (requested) {
-          unmanagedStopSpin?.stop(`Shutdown requested on port ${options.port} (still occupied)`);
-          jsonResults.push({ port: options.port, runtime: 'unmanaged', stopped: false, reason: 'shutdown-requested-port-busy' });
-          if (isJsonMode(options)) {
-            printJson({
-              status: 'warning',
-              stoppedCount: 0,
-              results: jsonResults,
-              messages: [{ level: 'warning', code: 'SHUTDOWN_PARTIAL', message: `Shutdown was requested for port ${options.port}, but the port is still occupied.` }],
-            });
-          }
-          if (showOutput && !unmanagedStopSpin) {
-            logStatus('warning', `shutdown requested on port ${options.port}`, 'port is still occupied');
-            finish('partial stop');
-          }
-          printQuietStopResults();
-        } else {
-          unmanagedStopSpin?.error(`Could not stop PiChamber on port ${options.port}`);
-          jsonResults.push({ port: options.port, runtime: 'unmanaged', stopped: false, reason: 'stop-failed' });
-          if (isJsonMode(options)) {
-            printJson({
-              status: 'error',
-              stoppedCount: 0,
-              results: jsonResults,
-              messages: [{ level: 'error', code: 'STOP_FAILED', message: `Could not stop PiChamber on port ${options.port}.` }],
-            });
-          }
-          if (showOutput && !unmanagedStopSpin) {
-            logStatus('error', `could not stop PiChamber on port ${options.port}`);
-            finish('failed');
-          }
-          printQuietStopResults();
-        }
-        return;
-      }
-
-      if (explicitInstance.source === 'registry-unconfirmed') {
-        const unconfirmedStopSpin = showOutput ? createSpinner(options) : null;
-        if (showOutput && !unconfirmedStopSpin) {
-          logStatus('info', `found unconfirmed PiChamber pid ${explicitInstance.pid} on port ${options.port}`, 'HTTP shutdown endpoint is unreachable; stopping by PID');
-        }
-        unconfirmedStopSpin?.start(`Stopping unconfirmed PiChamber on port ${options.port}...`);
-        const stopped = await stopInstanceProcess(explicitInstance.pid, {
-          shutdownWaitMs: 0,
-          gracefulTimeoutMs: 2500,
-          forceTimeoutMs: 3000,
-        }).catch(() => false);
-
-        if (stopped || !isProcessRunning(explicitInstance.pid)) {
-          removePidFile(explicitInstance.pidFilePath);
-          removeInstanceFile(explicitInstance.instanceFilePath);
-          unconfirmedStopSpin?.stop(`Stopped PiChamber PID ${explicitInstance.pid}`);
-          jsonResults.push({ port: options.port, pid: explicitInstance.pid, runtime: 'unconfirmed', stopped: true });
-          if (isJsonMode(options)) {
-            printJson({ stoppedCount: 1, results: jsonResults });
-          }
-          if (showOutput && !unconfirmedStopSpin) {
-            logStatus('success', `stopped pid ${explicitInstance.pid}`);
-            finish('stop complete');
-          }
-          printQuietStopResults();
-          return;
-        }
-
-        unconfirmedStopSpin?.error(`Could not stop PiChamber PID ${explicitInstance.pid}`);
-        jsonResults.push({ port: options.port, pid: explicitInstance.pid, runtime: 'unconfirmed', stopped: false, reason: 'stop-failed' });
-        if (isJsonMode(options)) {
-          printJson({
-            status: 'error',
-            stoppedCount: 0,
-            results: jsonResults,
-            messages: [{ level: 'error', code: 'STOP_FAILED', message: `Could not stop PiChamber PID ${explicitInstance.pid}.` }],
-          });
-        }
-        if (showOutput && !unconfirmedStopSpin) {
-          logStatus('error', `could not stop pid ${explicitInstance.pid}`);
-          finish('failed');
-        }
-        printQuietStopResults();
-        return;
-      }
-    } else if (runningInstances.length === 0) {
-      if (isJsonMode(options)) {
-        printJson({ stoppedCount: 0, results: jsonResults });
-      }
-      if (showOutput) {
-        logStatus('info', 'No running PiChamber instances found');
-        finish('nothing to stop');
-      }
-      printQuietStopResults();
-      return;
-    }
-
-    for (const instance of runningInstances) {
-      const stopSpin = showOutput ? createSpinner(options) : null;
-      if (showOutput && !stopSpin) {
-        logStatus('info', `stopping port ${instance.port} (PID: ${instance.pid})`);
-      }
-      stopSpin?.start(`Stopping PiChamber on port ${instance.port}...`);
-      try {
-        const requested = await requestServerShutdown(instance.port, instance.host || options.host);
-        const stopped = await stopInstanceProcess(instance.pid, {
-          shutdownWaitMs: requested ? 5000 : 0,
-          gracefulTimeoutMs: 2500,
-          forceTimeoutMs: 3000,
-        });
-        if (!stopped && isProcessRunning(instance.pid)) {
-          throw new Error(`Timed out stopping pid ${instance.pid}`);
-        }
-        removePidFile(instance.pidFilePath);
-        removeInstanceFile(instance.instanceFilePath);
-        stopSpin?.stop(`Stopped PiChamber on port ${instance.port}`);
-        jsonResults.push({ port: instance.port, pid: instance.pid, stopped: true });
-        if (showOutput && !stopSpin) {
-          logStatus('success', `stopped port ${instance.port}`);
-        }
-      } catch (error) {
-        stopSpin?.error(`Failed to stop PiChamber on port ${instance.port}`);
-        jsonResults.push({ port: instance.port, pid: instance.pid, stopped: false, reason: error instanceof Error ? error.message : String(error) });
-        if (showOutput) {
-          logStatus('error', `error stopping port ${instance.port}`, error.message);
-        } else if (!isJsonMode(options) && !isQuietMode(options)) {
-          console.error(`Error stopping port ${instance.port}: ${error.message}`);
-        }
-      }
-    }
-
-    if (isJsonMode(options)) {
-      const stoppedCount = jsonResults.filter((entry) => entry.stopped).length;
-      const hasFailure = jsonResults.some((entry) => !entry.stopped);
-      printJson({
-        status: hasFailure ? 'warning' : 'ok',
-        stoppedCount,
-        results: jsonResults,
-      });
-      return;
-    }
-
-    finish(`${runningInstances.length} instance(s)`);
-    printQuietStopResults();
+  } else {
+    outro(instances.length === 0 ? 'nothing to stop' : `${stoppedCount} of ${instances.length} instance(s) stopped`);
+  }
 }
 
-async function restartCommand(options, serveCommand) {
-    const commandContext = this && typeof this === 'object' ? this : {};
-    const runStop = typeof commandContext.stop === 'function'
-      ? commandContext.stop.bind(commandContext)
-      : stopCommand;
-    const runServe = typeof commandContext.serve === 'function'
-      ? commandContext.serve.bind(commandContext)
-      : serveCommand;
-    const showOutput = shouldRenderHumanOutput(options);
-    const restarted = [];
+async function restartCommand(options, { stop, serve }) {
+  const human = shouldRenderHumanOutput(options);
+  if (human) intro('PiChamber Restart');
+  const finish = (results, ending, messages) => {
+    const restartedCount = results.filter((entry) => entry.ok).length;
+    if (isJsonMode(options)) printJson({ restartedCount, results, ...(messages ? { messages } : {}) });
+    else if (human) outro(ending);
+    else process.stdout.write(`restarted ${restartedCount}\n`);
+  };
 
-    if (showOutput) {
-      clackIntro('PiChamber Restart');
-    }
+  const instances = await discoverLifecycleInstances(options);
+  if (instances.length === 0) {
+    if (human) logStatus('info', 'No running PiChamber instances to restart');
+    finish([], 'nothing to restart');
+    return;
+  }
 
-    let runningInstances = await discoverLifecycleInstances(options);
-    if (runningInstances.length === 0) {
-      if (isJsonMode(options)) {
-        printJson({ restartedCount: 0, results: restarted });
-      }
-      if (showOutput) {
-        logStatus('info', 'No running PiChamber instances to restart');
-        clackOutro('nothing to restart');
-      } else if (isQuietMode(options)) {
-        process.stdout.write('restarted 0\n');
-      }
+  const results = [];
+  for (const instance of instances) {
+    const { port, launchMode } = instance;
+    if (instance.runtime === 'desktop') {
+      const message = desktopManagedMessage(port, 'restarted');
+      if (human) logStatus('warning', message.message);
+      finish([{ fromPort: port, runtime: 'desktop', ok: false, reason: 'desktop-managed' }], 'no changes applied', [message]);
       return;
     }
 
-    for (const instance of runningInstances) {
-      if (instance.runtime === 'desktop') {
-        const message = `Port ${instance.port} is managed by PiChamber Desktop and cannot be restarted with this command.`;
-        if (isJsonMode(options)) {
-          printJson({
-            status: 'warning',
-            restartedCount: 0,
-            results: [{ fromPort: instance.port, runtime: 'desktop', ok: false, reason: 'desktop-managed' }],
-            messages: [{ level: 'warning', code: 'DESKTOP_MANAGED_PORT', message }],
-          });
-          return;
-        }
-        if (showOutput) {
-          logStatus('warning', `port ${instance.port} is managed by PiChamber Desktop`, 'cannot be restarted with this command');
-          clackOutro('no changes applied');
-        } else if (isQuietMode(options)) {
-          process.stdout.write('restarted 0\n');
-        }
-        return;
+    // Its process manager, such as systemd or Docker, starts a foreground
+    // server again with its own settings once it has stopped.
+    const isForeground = launchMode === 'foreground';
+    const relaunch = isForeground ? null : getRelaunchOptions(instance, options);
+    const step = startStep(options, `Restarting PiChamber on port ${port}...`);
+    try {
+      await stop({ explicitPort: true, port, host: relaunch?.host ?? instance.host ?? options.host, quiet: true, silent: true });
+      if (isForeground) {
+        results.push({ fromPort: port, toPort: port, launchMode, ok: true });
+        step.done(`Stopped foreground instance on port ${port} (process manager will restart)`);
+        continue;
       }
-
-      const storedOptions = instance.instanceFilePath
-        ? (readInstanceOptions(instance.instanceFilePath) || { port: instance.port })
-        : { port: instance.port };
-      const instanceHost = storedOptions.host || instance.host || options.host;
-      const launchMode = instance.launchMode || 'daemon';
-      const isForeground = launchMode === 'foreground';
-
-      const restartPort = options.explicitPort ? options.port : instance.port;
-      // Resolve the public URL before stopping: an invalid
-      // PICHAMBER_PUBLIC_URL must fail here, not after the server is down.
-      // Foreground instances come back through their process manager with
-      // its own environment.
-      const restartPublicUrl = isForeground
-        ? null
-        : (options.publicUrl || storedOptions.publicUrl || resolvePublicUrlOption({}, process.env));
-      // The run file keeps a password verifier, not the password. Resolved
-      // before the stop: a protected instance with no verifier fails closed
-      // instead of coming back without a password.
-      const restartUiAuth = isForeground ? {} : resolveRelaunchUiAuth(storedOptions, options, { port: instance.port });
-      // The same exposure rule serve applies, checked before the stop so a
-      // public URL without a UI password cannot leave the server down.
-      if (!isForeground) {
-        assertAuthenticatedNetworkExposure({
-          host: instanceHost,
-          uiPasswordConfigured: hasRelaunchUiAuth(restartUiAuth),
-          publicUrl: restartPublicUrl,
-        });
-      }
-
-      const restartSpin = showOutput ? createSpinner(options) : null;
-      if (showOutput && !restartSpin) {
-        logStatus('info', `restarting port ${instance.port}`, `mode: ${launchMode}`);
-      }
-      restartSpin?.start(`Restarting PiChamber on port ${instance.port}...`);
-      try {
-        await runStop({
-          explicitPort: true,
-          port: instance.port,
-          host: instanceHost,
-          quiet: true,
-          suppressQuietOutput: true,
-        });
-
-        // Foreground instances are managed by a process manager (systemd,
-        // Docker, etc.) that will restart them automatically after stop.
-        // Do not call serve() here — just record the stop as a successful
-        // restart and let the process manager handle the actual restart.
-        if (isForeground) {
-          restarted.push({ fromPort: instance.port, toPort: restartPort, launchMode, ok: true });
-          restartSpin?.stop(`Stopped foreground instance on port ${instance.port} (process manager will restart)`);
-          if (showOutput && !restartSpin) {
-            logStatus('success', `port ${instance.port} stopped`, 'process manager will restart');
-          }
-          continue;
-        }
-
-        await new Promise((resolve) => setTimeout(resolve, 500));
-
-        const restartedPort = await runServe({
-          port: restartPort,
-          host: instanceHost,
-          explicitPort: true,
-          uiPassword: restartUiAuth.uiPassword,
-          ...(restartUiAuth.uiPasswordVerifier ? { uiPasswordVerifier: restartUiAuth.uiPasswordVerifier } : {}),
-          apiOnly: storedOptions.apiOnly === true || options.apiOnly === true,
-          ...(restartPublicUrl ? { publicUrl: restartPublicUrl } : {}),
-          suppressStartupSummary: true,
-          quiet: true,
-          suppressUiPasswordWarning: true,
-          suppressQuietOutput: true,
-        });
-        restarted.push({ fromPort: instance.port, toPort: restartedPort, launchMode, ok: true });
-        restartSpin?.stop(`Restarted PiChamber on port ${restartedPort}`);
-        if (showOutput && !restartSpin) {
-          logStatus('success', `port ${restartedPort} restarted`, `mode: ${launchMode}`);
-        }
-      } catch (error) {
-        const message = error instanceof Error ? error.message : String(error);
-        restartSpin?.error(`Failed to restart PiChamber on port ${instance.port}`);
-        if (showOutput && !restartSpin) {
-          logStatus('error', `failed to restart port ${instance.port}`, message);
-        }
-        throw error;
-      }
+      await new Promise((resolve) => setTimeout(resolve, RESTART_PAUSE_MS));
+      const toPort = await serve(relaunch);
+      results.push({ fromPort: port, toPort, launchMode, ok: true });
+      step.done(`Restarted PiChamber on port ${toPort}`);
+    } catch (error) {
+      step.fail(`Failed to restart PiChamber on port ${port}`);
+      throw error;
     }
-
-    if (isJsonMode(options)) {
-      printJson({ restartedCount: restarted.length, results: restarted.map((r) => ({ ...r, launchMode: r.launchMode })) });
-      return;
-    }
-
-    if (showOutput) {
-      clackOutro(`${runningInstances.length} instance(s) restarted`);
-    } else if (isQuietMode(options)) {
-      process.stdout.write(`restarted ${restarted.length}\n`);
-    }
+  }
+  finish(results, `${instances.length} instance(s) restarted`);
 }
 
-function createLifecycleCommands({ serveCommand }) {
+function createLifecycleCommands({ serveCommand, stop = stopCommand }) {
   return {
-    stop: stopCommand,
-    restart(options) {
-      return restartCommand.call(this, options, serveCommand);
-    },
+    stop,
+    restart: (options) => restartCommand(options, { stop, serve: serveCommand }),
   };
 }
 

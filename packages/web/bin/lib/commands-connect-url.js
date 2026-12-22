@@ -5,403 +5,219 @@ import crypto from 'crypto';
 import { EXIT_CODE, TunnelCliError } from './cli-errors.js';
 import {
   assertSafeBrowserPort,
-  resolveConfiguredBindHost,
   buildLocalUrl,
   detectLanIPv4Address,
   formatHostForUrl,
+  isWildcardHost,
+  resolveBindHost,
   resolvePublicUrlOption,
 } from './cli-network.js';
 import { discoverRunningInstances } from './cli-lifecycle.js';
 import { requestJson } from './cli-http.js';
-import { getInstanceFilePath, readInstanceOptions } from './cli-process.js';
+import { inDataDir, readJsonObject } from './cli-paths.js';
+import { readRunSettings } from './cli-process.js';
+import { isLoopbackBindHost } from '../../server/lib/security/bind-host.js';
 import { resolvePiChamberDataDir } from '../../server/lib/pichamber-data-dir.js';
 import { parsePublicUrl } from '../../server/lib/server/public-url.js';
 import { createRemoteClientAuthRuntime } from '../../server/lib/client-auth/remote-clients.js';
 import { createClientPairingRuntime } from '../../server/lib/client-auth/pairing.js';
 import { createRelayIdentityRuntime } from '../../server/lib/relay/identity.js';
 import { createRelayIdentityStore } from '../../server/lib/relay/identity-store.js';
-import { bytesToBase64Url } from '../../server/lib/relay/e2ee.js';
 import {
-  intro as clackIntro,
-  outro as clackOutro,
-  log as clackLog,
-  isJsonMode,
-  isQuietMode,
+  intro,
+  outro,
+  log,
   canPrompt,
-  createSpinner,
-  printJson,
+  isQuietMode,
+  startStep,
+  printQrCode,
+  printResult,
   logStatus,
 } from '../cli-output.js';
 
-const REMOTE_CLIENTS_FILE_NAME = 'remote-clients.json';
-const SETTINGS_FILE_NAME = 'settings.json';
-const PAIRING_SESSIONS_FILE_NAME = 'client-pairing-sessions.json';
+// Approving Tailscale may take a person up to five minutes.
+const TAILSCALE_WAIT_MS = 6 * 60 * 1000;
+const TAILSCALE_POLL_MS = 2000;
+const TAILSCALE_FINAL_STATES = new Set(['active', 'needs-approval', 'conflict', 'blocked', 'error', 'unavailable']);
 
-// How long `pair --tailscale` waits for the server to reach a terminal
-// Tailscale state (the approval flow alone may block up to 5 minutes).
-const TAILSCALE_PAIR_WAIT_MS = 6 * 60 * 1000;
-const TAILSCALE_PAIR_POLL_MS = 2000;
-const TAILSCALE_TERMINAL_STATES = new Set(['active', 'needs-approval', 'conflict', 'blocked', 'error', 'unavailable']);
+const usageError = (message) => new TunnelCliError(message, EXIT_CODE.USAGE_ERROR);
 
-function assertTailscaleFlagCombination(options) {
-  if ((options.public === true || options.httpsPort !== undefined) && options.tailscale !== true) {
-    throw new TunnelCliError('Use --tailscale with --public / --https-port.', EXIT_CODE.USAGE_ERROR);
-  }
-}
-
-// Asks the RUNNING server to enable Tailscale (persisted server-side), then
-// waits for a terminal state. Returns the status body. Throws TunnelCliError
-// on auth/validation failures; terminal non-active states are returned (not
-// thrown) so the caller can still print the pairing link with whatever
-// candidates exist.
-async function enableTailscaleForPairing(options) {
-  const mode = options.public === true ? 'public' : 'private';
-  const httpsPort = options.httpsPort ?? 443;
-  const spin = createSpinner(options);
-  spin?.start(`Enabling Tailscale ${mode === 'public' ? 'Funnel (public)' : 'serve (tailnet-only)'} on port ${options.port}...`);
+/**
+ * Turns Tailscale on in the running server, which keeps the setting, and
+ * waits for a final state. One that is not active is returned too: the link
+ * still works over its other addresses.
+ */
+async function enableTailscale({ port, httpsPort = 443, ...options }) {
+  const mode = options.public ? 'public' : 'private';
+  const step = startStep(options, `Enabling Tailscale ${mode === 'public' ? 'Funnel (public)' : 'serve (tailnet-only)'} on port ${port}...`);
   try {
-    const putResult = await requestJson(options.port, '/api/pichamber/tailscale/config', {
+    const { response, body } = await requestJson(port, '/api/pichamber/tailscale/config', {
       ...options,
       method: 'PUT',
       body: JSON.stringify({ enabled: true, mode, httpsPort }),
       timeoutMs: 15000,
     });
-    if (putResult.response.status === 403 || putResult.response.status === 422) {
-      throw new TunnelCliError(
-        typeof putResult.body?.error === 'string' ? putResult.body.error : 'Tailscale config rejected.',
-        EXIT_CODE.AUTH_CONFIG_ERROR,
-      );
+    if (!response.ok) {
+      const isRefused = response.status === 403 || response.status === 422;
+      throw new TunnelCliError(body?.error || 'Failed to enable Tailscale.', isRefused ? EXIT_CODE.AUTH_CONFIG_ERROR : EXIT_CODE.GENERAL_ERROR);
     }
-    if (!putResult.response.ok) {
-      throw new TunnelCliError(
-        typeof putResult.body?.error === 'string' ? putResult.body.error : 'Failed to enable Tailscale.',
-        EXIT_CODE.GENERAL_ERROR,
-      );
-    }
-    const deadline = Date.now() + TAILSCALE_PAIR_WAIT_MS;
-    let status = putResult.body;
-    while (!TAILSCALE_TERMINAL_STATES.has(status?.state) && Date.now() < deadline) {
-      await new Promise((resolve) => setTimeout(resolve, TAILSCALE_PAIR_POLL_MS));
-      const polled = await requestJson(options.port, '/api/pichamber/tailscale/status', {
-        ...options,
-        timeoutMs: 8000,
-      });
+    let status = body;
+    const deadline = Date.now() + TAILSCALE_WAIT_MS;
+    while (!TAILSCALE_FINAL_STATES.has(status?.state)) {
+      if (Date.now() >= deadline) throw new Error('Timed out waiting for Tailscale to become active.');
+      await new Promise((resolve) => setTimeout(resolve, TAILSCALE_POLL_MS));
+      const polled = await requestJson(port, '/api/pichamber/tailscale/status', { ...options, timeoutMs: 8000 });
       if (polled.response.ok && polled.body) status = polled.body;
     }
-    if (!TAILSCALE_TERMINAL_STATES.has(status?.state)) {
-      throw new TunnelCliError('Timed out waiting for Tailscale to become active.', EXIT_CODE.GENERAL_ERROR);
-    }
-    spin?.stop(`Tailscale state: ${status.state}`);
+    step.done(`Tailscale state: ${status.state}`);
     return status;
   } catch (error) {
-    spin?.stop('Tailscale setup failed');
+    step.fail('Tailscale setup failed');
     throw error;
   }
 }
 
-function appendTailscaleCandidate(candidates, tailscaleStatus) {
-  const url = typeof tailscaleStatus?.url === 'string' ? tailscaleStatus.url : null;
-  if (!url || candidates.some((candidate) => candidate.url === url)) return;
-  candidates.push({ type: 'tailscale', url, mode: tailscaleStatus.mode || 'private', priority: 20 });
+/** What to tell the user when Tailscale is not active, as `[code, text]`, or null. */
+function describeInactiveTailscale(status) {
+  if (!status || status.state === 'active') return null;
+  if (status.state === 'needs-approval' && status.approvalUrl) return ['[TAILSCALE_APPROVAL]', `Approve Tailscale access: ${status.approvalUrl}`];
+  return ['[TAILSCALE_NOT_ACTIVE]', `Tailscale state is ${status.state}${status.errorMessage ? `: ${status.errorMessage}` : ''}.`];
 }
 
-function isValidRelayUrl(value) {
-  if (typeof value !== 'string') return false;
-  try {
-    const url = new URL(value.trim());
-    return url.protocol === 'ws:' || url.protocol === 'wss:';
-  } catch {
-    return false;
+const readRelayUrl = (value) => {
+  const text = typeof value === 'string' ? value.trim() : '';
+  return URL.canParse(text) && ['ws:', 'wss:'].includes(new URL(text).protocol) ? text : null;
+};
+
+/**
+ * The relay as an address for the link. Only a relay the user named counts,
+ * in PICHAMBER_RELAY_URL or the settings: there is no hosted one. The address
+ * holds no secret. A client redeems the pairing secret through the relay's
+ * encrypted tunnel, as over any other address.
+ */
+async function buildRelayCandidate(options) {
+  const { privateRelay } = readJsonObject(inDataDir('settings.json')) ?? {};
+  const relayUrl = readRelayUrl(process.env.PICHAMBER_RELAY_URL) ?? readRelayUrl(privateRelay?.relayUrl);
+  const isEnabled = privateRelay?.enabled === true;
+  if (!relayUrl && options.relay) {
+    throw usageError('Relay requested but no relay URL is configured. Set PICHAMBER_RELAY_URL to a ws:// or wss:// relay URL (self-hosted relay) and try again.');
   }
-}
-
-// Relay candidates require an explicitly configured relay endpoint: the
-// PICHAMBER_RELAY_URL env override or the stored setting. There is no hosted
-// default — without one there is nothing for the client to dial out to, so no
-// relay candidate is emitted and no relay identity keys are generated.
-function resolveRelayUrl(settings) {
-  const envUrl = process.env.PICHAMBER_RELAY_URL;
-  if (isValidRelayUrl(envUrl)) return envUrl.trim();
-  const stored = settings?.privateRelay?.relayUrl;
-  if (isValidRelayUrl(stored)) return stored.trim();
-  return null;
-}
-
-// Minimal settings.json read for non-identity relay config (privateRelay
-// relayUrl/enabled). Host identity keys live in the host-local
-// relay-identity.json (see server/lib/relay/identity-store.js) — never in
-// settings.json, which is portable between hosts and rewritten by the UI
-// settings store.
-async function readPairingRelaySettings() {
-  const settingsPath = path.join(getPiChamberDataDir(), SETTINGS_FILE_NAME);
-  try {
-    return JSON.parse(await fs.promises.readFile(settingsPath, 'utf8'));
-  } catch {
-    return {};
+  if (!options.relay && !isEnabled) return { candidate: null };
+  if (!relayUrl) {
+    return { candidate: null, warning: 'Relay is enabled in settings but no relay URL is configured (PICHAMBER_RELAY_URL). The link has no relay fallback.' };
   }
+  const identity = createRelayIdentityRuntime({ crypto, ...createRelayIdentityStore({ dataDir: resolvePiChamberDataDir() }) });
+  const { serverId, hostEncPubJwk } = await identity.getRelayIdentity();
+  return { candidate: { type: 'relay', relayUrl, serverId, hostEncPubJwk, priority: 30 } };
 }
 
-// Resolves the instance's relay identity (serverId + encryption public key,
-// generating it if the relay was never enabled) into a pairing-v2 relay
-// candidate. Relay is a transport, not a separate link format: the candidate
-// carries no token — the client redeems the one-time pairing secret over the
-// E2EE tunnel like any other candidate. `enabled` reports whether the relay is
-// enabled in settings; `candidate` is null when no relay URL is configured, in
-// which case no identity keys are generated. A relay candidate only connects
-// when the host is relaying.
-async function buildRelayPairingCandidate() {
-  const settings = await readPairingRelaySettings();
-  const relayUrl = resolveRelayUrl(settings);
-  const enabled = settings?.privateRelay?.enabled === true;
-  if (!relayUrl) return { enabled, relayUrl: null, candidate: null };
-  const identityRuntime = createRelayIdentityRuntime({
-    crypto,
-    ...createRelayIdentityStore({ dataDir: getPiChamberDataDir() }),
-  });
-  const identity = await identityRuntime.getRelayIdentity();
-  return {
-    enabled,
-    relayUrl,
-    serverId: identity.serverId,
-    candidate: {
-      type: 'relay',
-      relayUrl,
-      serverId: identity.serverId,
-      hostEncPubJwk: identity.hostEncPubJwk,
-      priority: 30,
-    },
-  };
-}
-
-// Pairing runtime backed by the same on-disk store the running host reads, so a
-// session created here is redeemable by the live server. createPairingSession
-// only writes the store (no server needed to mint); redeem is served by the host.
-function createCliPairingRuntime() {
-  const dataDir = getPiChamberDataDir();
-  const remoteClientAuthRuntime = createRemoteClientAuthRuntime({
-    fsPromises: fs.promises,
-    crypto,
-    storePath: path.join(dataDir, REMOTE_CLIENTS_FILE_NAME),
-  });
-  return createClientPairingRuntime({
-    fsPromises: fs.promises,
+/** Writes to the files the running server reads, so it can redeem the pairing. */
+async function createPairing({ label, usesRelay }) {
+  const fsPromises = fs.promises;
+  const remoteClientAuthRuntime = createRemoteClientAuthRuntime({ fsPromises, crypto, storePath: inDataDir('remote-clients.json') });
+  const pairings = createClientPairingRuntime({
+    fsPromises,
     path,
     crypto,
-    storePath: path.join(dataDir, PAIRING_SESSIONS_FILE_NAME),
+    storePath: inDataDir('client-pairing-sessions.json'),
     remoteClientAuthRuntime,
   });
+  return (await pairings.createPairingSession({ label, usesRelay })).pairing;
 }
 
-// Mirror of encodePairingConnectionPayload in @pichamber/ui (the bin cannot
-// import the UI package). Keep in sync: v2 payload → base64url(JSON) in the URL
-// query, so the one-time secret rides the link, never the network.
-function encodePairingConnectUrl(payload) {
-  const encoded = bytesToBase64Url(new TextEncoder().encode(JSON.stringify(payload)));
-  return `pichamber://connect?v=2&p=${encoded}`;
+/** Keep in step with encodePairingConnectionPayload in @pichamber/ui, which the CLI cannot import. */
+function buildConnectUrl({ id, secret, fingerprint, expiresAt }, label, candidates) {
+  const payload = { v: 2, pairingId: id, secret, label, fingerprint, expiresAt, candidates };
+  return `pichamber://connect?v=2&p=${Buffer.from(JSON.stringify(payload)).toString('base64url')}`;
 }
 
-function buildPairingPayload({ pairing, label, candidates }) {
-  return {
-    v: 2,
-    pairingId: pairing.id,
-    secret: pairing.secret,
-    ...(label ? { label } : {}),
-    ...(pairing.fingerprint ? { fingerprint: pairing.fingerprint } : {}),
-    ...(pairing.expiresAt ? { expiresAt: pairing.expiresAt } : {}),
-    candidates,
-  };
+/** An http or https URL without a trailing slash, or null. */
+function readServerUrl(value) {
+  if (!URL.canParse(value)) return null;
+  const url = new URL(value);
+  url.hash = '';
+  return ['http:', 'https:'].includes(url.protocol) ? url.href.replace(/\/+$/, '') : null;
 }
 
-async function resolveConnectUrlServerUrl(options) {
-  let hostOverride = options.host;
-  if (typeof hostOverride !== 'string' && !process.env.PICHAMBER_HOST && !process.env.PICHAMBER_HOST) {
-    const storedOptions = readInstanceOptions(await getInstanceFilePath(options.port));
-    if (typeof storedOptions?.host === 'string' && storedOptions.host.trim()) {
-      hostOverride = storedOptions.host.trim();
-    }
-  }
+const isLoopbackUrl = (url) => isLoopbackBindHost(new URL(url).hostname);
 
-  const bindHost = resolveConfiguredBindHost(hostOverride);
-
-  // A host that's already a full http(s) URL is a public/server URL, not a bind
-  // address (e.g. `--host https://devchamber.example.com` for a remote deploy
-  // behind a reverse proxy). Use it directly instead of feeding it to
-  // buildLocalUrl, which would produce `http://https://...:port`.
-  const hostAsServerUrl = normalizeServerUrlForConnection(bindHost);
-  if (hostAsServerUrl) {
-    return { serverUrl: hostAsServerUrl, source: 'configured-host' };
-  }
-
-  if (!isWildcardBindHost(bindHost)) {
-    return {
-      serverUrl: buildLocalUrl(options.port, '/', hostOverride).replace(/\/+$/, ''),
-      source: 'configured-host',
-    };
-  }
-
-  // In a container the interface address is the container's own (172.17.x.x
-  // on Docker's bridge, with the unmapped port), which other devices cannot
-  // reach. Only the public URL or --server can name the published address.
-  if (process.env.PICHAMBER_DEPLOYMENT_KIND === 'docker') {
-    return {
-      serverUrl: buildLocalUrl(options.port, '/').replace(/\/+$/, ''),
-      source: 'docker-container',
-    };
-  }
-
-  const lanAddress = await detectLanIPv4Address();
-  if (!lanAddress) {
-    return {
-      serverUrl: buildLocalUrl(options.port, '/').replace(/\/+$/, ''),
-      source: 'loopback-fallback',
-    };
-  }
-
-  return {
-    serverUrl: `http://${formatHostForUrl(lanAddress)}:${options.port}`,
-    source: 'lan-detected',
-  };
+/** The address other devices reach the server at, as far as this machine can tell, and where it came from. */
+async function resolveServerUrl({ port, host }, settings) {
+  const bindHost = resolveBindHost(host || process.env.PICHAMBER_HOST || settings.host);
+  // `--host` may also be the full address of a server behind a proxy.
+  const configuredUrl = readServerUrl(bindHost);
+  if (configuredUrl) return { serverUrl: configuredUrl, source: 'configured-host' };
+  if (!isWildcardHost(bindHost)) return { serverUrl: buildLocalUrl(port, '', bindHost), source: 'configured-host' };
+  // A container sees only its own address, on Docker's bridge and with the
+  // unmapped port, which other devices cannot reach.
+  const isContainer = process.env.PICHAMBER_DEPLOYMENT_KIND === 'docker';
+  const lanAddress = isContainer ? null : await detectLanIPv4Address();
+  if (lanAddress) return { serverUrl: `http://${formatHostForUrl(lanAddress)}:${port}`, source: 'lan-detected' };
+  return { serverUrl: buildLocalUrl(port), source: isContainer ? 'docker-container' : 'loopback-fallback' };
 }
 
-// The running instance's `serve --public-url`, from its instance file. A
-// missing or unreadable value means none; it was validated when written.
-async function readStoredPublicUrl(port) {
-  try {
-    const stored = readInstanceOptions(await getInstanceFilePath(port));
-    return parsePublicUrl(stored?.publicUrl, { source: 'stored --public-url' });
-  } catch {
-    return null;
-  }
-}
-
-function isWildcardBindHost(host) {
-  return host === '0.0.0.0' || host === '::' || host === '[::]';
-}
-
-function isLoopbackServerUrl(serverUrl) {
-  try {
-    const hostname = new URL(serverUrl).hostname.replace(/^\[|\]$/g, '');
-    return hostname === '127.0.0.1' || hostname === 'localhost' || hostname === '::1';
-  } catch {
-    return false;
-  }
-}
-
-function normalizeServerUrlForConnection(value) {
-  const trimmed = typeof value === 'string' ? value.trim() : '';
-  if (!trimmed) return null;
-  try {
-    const parsed = new URL(trimmed);
-    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
-      return null;
-    }
-    parsed.hash = '';
-    return parsed.toString().replace(/\/+$/, '');
-  } catch {
-    return null;
-  }
-}
-
-function getPiChamberDataDir() {
-  return resolvePiChamberDataDir();
-}
-
-async function displayTunnelQrCode(url) {
-  try {
-    const qrcode = await import('qrcode-terminal');
-    console.log('\n📱 Scan this QR code to access the tunnel:\n');
-    qrcode.default.generate(url, { small: true });
-    console.log('');
-  } catch (error) {
-    console.warn(`Warning: Could not generate QR code: ${error.message}`);
+/** Says how far the server's own address reaches when other devices may not get there. */
+function showReach({ source, serverUrl, publicUrl, relay }) {
+  const warn = (text) => logStatus('warning', '[LAN_UNREACHABLE]', text);
+  if (source === 'lan-detected') {
+    log.info('Detected a LAN address because PiChamber is bound to all interfaces. Use --server to override it.');
+  } else if (source === 'loopback-fallback') {
+    log.warn('PiChamber is bound to all interfaces, but no LAN address was detected. Use --server to provide a reachable URL.');
+  } else if (publicUrl) {
+    // Other devices use that one.
+  } else if (source === 'docker-container') {
+    warn('PiChamber runs in a container, and other devices cannot reach its own address. Set PICHAMBER_PUBLIC_URL, or use --server with the address and port the host publishes.');
+  } else if (isLoopbackUrl(serverUrl)) {
+    warn(relay
+      ? 'PiChamber only listens on this machine, so devices will always connect through the relay. Restart with --lan to allow direct home-network connections.'
+      : 'PiChamber only listens on this machine, so other devices cannot use this link. Restart with --lan, or use --server to provide a reachable URL.');
   }
 }
 
 function createConnectUrlCommand({ serveCommand }) {
   return async function connectUrlCommand(options = {}) {
-    assertSafeBrowserPort(options.port, { context: 'PiChamber pair' });
-    assertTailscaleFlagCombination(options);
-    const explicitServerUrl = options.server ? normalizeServerUrlForConnection(options.server) : null;
-    if (options.server && !explicitServerUrl) {
-      throw new TunnelCliError('Invalid --server URL. Use an http:// or https:// URL.', EXIT_CODE.USAGE_ERROR);
+    const { port } = options;
+    assertSafeBrowserPort(port, 'PiChamber pair');
+    if ((options.public || options.httpsPort) && !options.tailscale) throw usageError('Use --tailscale with --public / --https-port.');
+    const explicitUrl = options.server ? readServerUrl(options.server) : null;
+    if (options.server && !explicitUrl) throw usageError('Invalid --server URL. Use an http:// or https:// URL.');
+    const requestedPublicUrl = explicitUrl ? null : resolvePublicUrlOption(options);
+    const relay = await buildRelayCandidate(options);
+
+    const autoStarted = !(await discoverRunningInstances()).some((entry) => entry.port === port);
+    if (autoStarted) {
+      const { host, lan, uiPassword, explicitUiPassword, apiOnly } = options;
+      await serveCommand({
+        port, explicitPort: true, host, lan, publicUrl: requestedPublicUrl, uiPassword, explicitUiPassword, apiOnly, quiet: true, silent: true,
+      });
     }
-    // --server replaces every direct address; otherwise the public URL
-    // (--public-url, then the running server's stored value, then
-    // PICHAMBER_PUBLIC_URL) leads the link, matching what `restart` keeps.
-    // An invalid env value fails here.
-    const requestedPublicUrl = explicitServerUrl ? null : resolvePublicUrlOption(options);
-    const explicitPublicUrl = typeof options.publicUrl === 'string' ? options.publicUrl : null;
 
-    const running = await discoverRunningInstances();
-    const serverState = running.some((entry) => entry.port === options.port)
-      ? { port: options.port, autoStarted: false }
-      : await (async () => {
-          await serveCommand({
-            port: options.port,
-            explicitPort: true,
-            host: options.host,
-            lan: options.lan,
-            ...(requestedPublicUrl ? { publicUrl: requestedPublicUrl } : {}),
-            uiPassword: options.uiPassword,
-            explicitUiPassword: options.explicitUiPassword === true,
-            apiOnly: options.apiOnly,
-            foreground: false,
-            json: false,
-            quiet: true,
-            suppressUnsafePortWarning: true,
-            suppressUiPasswordWarning: true,
-            suppressStartupSummary: true,
-            suppressQuietOutput: true,
-          });
-          return { port: options.port, autoStarted: true };
-        })();
+    // --server is the only direct address. Otherwise the public URL goes
+    // first, by the rule `restart` keeps: the flag, what the running server
+    // was started with, then the environment.
+    const settings = readRunSettings(port) ?? {};
+    const { serverUrl, source } = explicitUrl ? { serverUrl: explicitUrl, source: 'explicit' } : await resolveServerUrl(options, settings);
+    const publicUrl = explicitUrl ? null : options.publicUrl || parsePublicUrl(settings.publicUrl, { source: 'stored --public-url' }) || requestedPublicUrl;
 
-    const resolvedServerUrl = explicitServerUrl
-      ? { serverUrl: explicitServerUrl, source: 'explicit' }
-      : await resolveConnectUrlServerUrl(options);
-    const serverUrl = resolvedServerUrl.serverUrl;
-    const publicUrl = explicitServerUrl
-      ? null
-      : (explicitPublicUrl || await readStoredPublicUrl(serverState.port) || requestedPublicUrl);
+    // Clients try the lowest priority number first, and the relay last. Next
+    // to a public URL, a loopback address is one no other device can use.
+    const directUrls = publicUrl ? [publicUrl, ...(isLoopbackUrl(serverUrl) ? [] : [serverUrl])] : [serverUrl];
+    const candidates = [...new Set(directUrls)].map((url) => ({ type: url.startsWith('https://') ? 'tunnel' : 'lan', url, priority: 10 }));
+    if (relay.candidate) candidates.push(relay.candidate);
+    const tailscale = options.tailscale ? await enableTailscale(options) : null;
+    if (tailscale?.url && !candidates.some(({ url }) => url === tailscale.url)) {
+      candidates.push({ type: 'tailscale', url: tailscale.url, mode: tailscale.mode || 'private', priority: 20 });
+    }
+
     const label = options.name || os.hostname();
+    const pairing = await createPairing({ label, usesRelay: Boolean(relay.candidate) });
+    const connectUrl = buildConnectUrl(pairing, label, candidates);
+    const tailscaleNotice = describeInactiveTailscale(tailscale);
+    // Scripts read only the link from stdout.
+    if (isQuietMode(options) && tailscaleNotice) process.stderr.write(`${tailscaleNotice.join(' ')}\n`);
 
-    // Direct candidate for the reachable server URL, plus the relay transport as
-    // a fallback candidate when a relay URL is configured — one link that works
-    // both on the LAN and off-network. Candidate priorities make the client
-    // prefer the direct route and try the relay last. `--relay` opts in when the
-    // relay is enabled in settings; without a configured relay URL there is no
-    // relay candidate.
-    // A public URL goes first; a loopback server URL is then dropped, since
-    // the public URL is the only address other devices can use.
-    const directUrls = publicUrl
-      ? [publicUrl, ...(serverUrl !== publicUrl && !isLoopbackServerUrl(serverUrl) ? [serverUrl] : [])]
-      : [serverUrl];
-    const candidates = directUrls.map((url) => ({ type: url.startsWith('https://') ? 'tunnel' : 'lan', url, priority: 10 }));
-    const relay = await buildRelayPairingCandidate();
-    if (options.relay && !relay.relayUrl) {
-      throw new TunnelCliError(
-        'Relay requested but no relay URL is configured. Set PICHAMBER_RELAY_URL to a ws:// or wss:// relay URL (self-hosted relay) and try again.',
-        EXIT_CODE.USAGE_ERROR,
-      );
-    }
-    if (relay.candidate && (options.relay || relay.enabled)) candidates.push(relay.candidate);
-
-    // Tailscale: persist the config on the RUNNING server and wait for a
-    // terminal state, then append the ts.net URL (when live) as a candidate.
-    let tailscale = null;
-    if (options.tailscale === true) {
-      tailscale = await enableTailscaleForPairing(options);
-      appendTailscaleCandidate(candidates, tailscale);
-    }
-
-    const pairingRuntime = createCliPairingRuntime();
-    // The pairing record reflects the transports carried by the link.
-    const usesRelay = candidates.some((candidate) => candidate.type === 'relay');
-    const { pairing } = await pairingRuntime.createPairingSession({ label, usesRelay });
-    const connectUrl = encodePairingConnectUrl(buildPairingPayload({ pairing, label, candidates }));
-
-    if (isJsonMode(options)) {
-      printJson({
+    printResult(options, {
+      json: {
         serverUrl,
         publicUrl,
         connectUrl,
@@ -409,78 +225,30 @@ function createConnectUrlCommand({ serveCommand }) {
         fingerprint: pairing.fingerprint,
         expiresAt: pairing.expiresAt,
         candidates,
-        autoStarted: serverState.autoStarted,
+        autoStarted,
         ...(tailscale ? { tailscale } : {}),
-      });
-      return;
+      },
+      quiet: connectUrl,
+      human() {
+        intro('PiChamber pairing link');
+        if (autoStarted) logStatus('success', `started PiChamber on port ${port}`);
+        logStatus('success', connectUrl);
+        if (publicUrl) log.info(`Public URL: ${publicUrl}`);
+        log.info(`Server URL: ${serverUrl}`);
+        if (tailscaleNotice) logStatus('warning', ...tailscaleNotice);
+        else if (tailscale?.url) log.info(`Tailscale URL: ${tailscale.url}`);
+        if (relay.candidate) log.info(`Relay fallback: ${relay.candidate.relayUrl}`);
+        if (relay.warning) logStatus('warning', '[RELAY_NO_URL]', relay.warning);
+        if (pairing.fingerprint) log.info(`Fingerprint: ${pairing.fingerprint}`);
+        showReach({ source, serverUrl, publicUrl, relay: options.relay });
+        log.info('Scan or paste this link into another PiChamber client. It is single-use and expires.');
+      },
+    });
+    // Only a terminal can show the picture; piped output stays the link.
+    if (canPrompt(options)) {
+      if (options.qr) await printQrCode(connectUrl);
+      outro('pairing link generated');
     }
-
-    if (isQuietMode(options)) {
-      process.stdout.write(`${connectUrl}\n`);
-      // Quiet stdout stays link-only so scripts capturing it do not break;
-      // surface a non-active Tailscale outcome on stderr instead.
-      if (options.tailscale === true && tailscale && tailscale.state !== 'active') {
-        if (tailscale.state === 'needs-approval' && tailscale.approvalUrl) {
-          process.stderr.write(`[TAILSCALE_APPROVAL] Approve Tailscale access: ${tailscale.approvalUrl}\n`);
-        } else {
-          process.stderr.write(`[TAILSCALE_NOT_ACTIVE] Tailscale state is ${tailscale.state ?? 'unknown'}${tailscale.errorMessage ? `: ${tailscale.errorMessage}` : ''}.\n`);
-        }
-      }
-      return;
-    }
-
-    clackIntro('PiChamber pairing link');
-    if (serverState.autoStarted) {
-      logStatus('success', `started PiChamber on port ${options.port}`);
-    }
-    logStatus('success', connectUrl);
-    if (publicUrl) {
-      clackLog.info(`Public URL: ${publicUrl}`);
-    }
-    clackLog.info(`Server URL: ${serverUrl}`);
-    if (tailscale) {
-      if (tailscale.state === 'active' && tailscale.url) {
-        clackLog.info(`Tailscale URL: ${tailscale.url}`);
-      } else if (tailscale.state === 'needs-approval' && tailscale.approvalUrl) {
-        logStatus('warn', '[TAILSCALE_APPROVAL]', `Approve Tailscale access: ${tailscale.approvalUrl}`);
-      } else {
-        logStatus('warn', '[TAILSCALE_NOT_ACTIVE]', `Tailscale state is ${tailscale.state ?? 'unknown'}${tailscale.errorMessage ? `: ${tailscale.errorMessage}` : ''}. The link below carries the remaining candidates.`);
-      }
-    }
-    if (relay.candidate && (options.relay || relay.enabled)) {
-      clackLog.info(`Relay fallback: ${relay.relayUrl}`);
-    }
-    if (!relay.candidate && relay.enabled) {
-      logStatus('warn', '[RELAY_NO_URL]', 'Relay is enabled in settings but no relay URL is configured (PICHAMBER_RELAY_URL). The link has no relay fallback.');
-    }
-    if (pairing.fingerprint) {
-      clackLog.info(`Fingerprint: ${pairing.fingerprint}`);
-    }
-    if (resolvedServerUrl.source === 'lan-detected') {
-      clackLog.info('Detected a LAN address because PiChamber is bound to all interfaces. Use --server to override it.');
-    } else if (resolvedServerUrl.source === 'docker-container') {
-      if (!publicUrl) {
-        logStatus('warn', '[LAN_UNREACHABLE]', 'PiChamber runs in a container, and other devices cannot reach its own address. Set PICHAMBER_PUBLIC_URL, or use --server with the address and port the host publishes.');
-      }
-    } else if (resolvedServerUrl.source === 'loopback-fallback') {
-      clackLog.warn('PiChamber is bound to all interfaces, but no LAN address was detected. Use --server to provide a reachable URL.');
-    } else if (!publicUrl && isLoopbackServerUrl(serverUrl)) {
-      // The direct candidate points at this machine only — other devices cannot
-      // use it. Say so instead of letting a "LAN" link silently not work (or a
-      // --relay link silently go relay-only).
-      if (options.relay) {
-        logStatus('warn', '[LAN_UNREACHABLE]', 'PiChamber only listens on this machine, so devices will always connect through the relay. Restart with --lan to allow direct home-network connections.');
-      } else {
-        logStatus('warn', '[LAN_UNREACHABLE]', 'PiChamber only listens on this machine, so other devices cannot use this link. Restart with --lan, or use --server to provide a reachable URL.');
-      }
-    }
-    clackLog.info('Scan or paste this link into another PiChamber client. It is single-use and expires.');
-    // QR art is terminal UI. Keep non-TTY stdout limited to the pairing link so
-    // agents can capture it even when they pass --qr defensively.
-    if (options.qr === true && canPrompt(options)) {
-      await displayTunnelQrCode(connectUrl);
-    }
-    clackOutro('pairing link generated');
   };
 }
 

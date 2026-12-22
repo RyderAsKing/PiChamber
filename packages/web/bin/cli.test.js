@@ -8,22 +8,23 @@ import { describe, expect, it, vi } from 'vitest';
 import { isModuleCliExecution } from './cli-entry.js';
 import { commands } from './cli.js';
 import { LOCAL, freePort, jsonFrom, recordRun, startProcess, startServer, useTempDataDir } from './cli.test-kit.js';
-import { resolveTargetPort } from './lib/cli-api-target.js';
-import { parseArgs, showStartupHelp } from './lib/cli-args.js';
+import { parseArgs } from './lib/cli-args.js';
 import { EXIT_CODE } from './lib/cli-errors.js';
+import { showStartupHelp } from './lib/cli-help.js';
 import {
+  checkTunnelTarget,
+  discoverInstanceOnPort,
   discoverLifecycleInstances,
-  discoverPiChamberInstanceOnPort,
   discoverRunningInstances,
   discoverUnconfirmedRegistryInstanceOnPort,
-  inspectTunnelAttachability,
 } from './lib/cli-lifecycle.js';
-import { assertAuthenticatedNetworkExposure, resolveServeHost, resolveServeUiPassword } from './lib/cli-network.js';
-import { isOpenchamberProcessRunning, isPiChamberCmdline } from './lib/cli-process.js';
+import { assertAuthenticatedNetworkExposure, resolveBindHost, resolveServeUiPassword } from './lib/cli-network.js';
+import { getServerProcessState, isPiChamberCmdline } from './lib/cli-process.js';
 import { formatStartupServeCommand } from './lib/cli-startup.js';
-import { ensureTunnelProfilesMigrated, writeTunnelProfilesToDisk } from './lib/cli-tunnel-profiles.js';
-import { collectInteractiveServeOptions, hasExplicitServeConfiguration } from './lib/commands-serve.js';
-import { collectInteractiveStartupOptions, hasExplicitStartupConfiguration, startupCommand } from './lib/commands-startup.js';
+import { loadProfiles, writeTunnelProfilesToDisk } from './lib/cli-tunnel-profiles.js';
+import { createLifecycleCommands } from './lib/commands-lifecycle.js';
+import { startupCommand } from './lib/commands-startup.js';
+import { askServerSettings, hasServerSettings } from './lib/server-setup-prompts.js';
 
 const dataDir = useTempDataDir();
 
@@ -57,7 +58,7 @@ describe('arguments', () => {
     [['pair', '--tailscale', '--public', '--https-port', '8443'], { tailscale: true, public: true, httpsPort: 8443 }],
     [['startup', 'enable', '--api-only', '--lan', '--port', '3002', '--ui-password', 'secret'], { apiOnly: true, lan: true, host: '0.0.0.0', port: 3002, uiPassword: 'secret' }],
     [['tunnel', 'start', '--port', '3002', '--api-only', '--lan', '--ui-password', 'secret'], { port: 3002, apiOnly: true, host: '0.0.0.0', uiPassword: 'secret' }],
-    [['tunnel', 'start', '--hostname', 'app.example.com'], { hostname: 'app.example.com', host: undefined }],
+    [['tunnel', 'start', '--hostname', 'app.example.com'], { hostname: 'app.example.com' }],
     [['update', '--yes'], { yes: true }],
     [['update', '-y', '--channel', 'rc'], { yes: true, channel: 'rc' }],
     [['update', '--update-worker', '--update-job-id', 'job-id'], { updateWorker: true, updateJobId: 'job-id' }],
@@ -125,24 +126,24 @@ describe('setting up a server', () => {
   /** Answers each prompt in turn. */
   const prompts = (...answers) => {
     const next = async () => answers.shift();
-    return { select: next, text: next, password: next, confirm: next, isCancel: (value) => value === 'CANCEL', cancel: vi.fn() };
+    return { select: next, text: next, password: next, confirm: next };
   };
 
   it('collects serve and startup choices from prompts', async () => {
-    const lan = { host: '0.0.0.0', lan: true, port: 8080, explicitPort: true, uiPassword: '', explicitUiPassword: true };
-    expect(await collectInteractiveServeOptions({ port: 3000 }, prompts('lan', '8080', 'generate', 'api', 'daemon', true))).toMatchObject({ ...lan, apiOnly: true, foreground: false });
-    expect(await collectInteractiveStartupOptions({ port: 3000 }, prompts('lan', '8080', 'generate', true))).toMatchObject(lan);
-    expect(await collectInteractiveStartupOptions({ port: 3000 }, prompts('local', '3000', 'enter', 'secret', 'secret', true)))
-      .toMatchObject({ host: LOCAL, lan: false, port: 3000, uiPassword: 'secret', explicitUiPassword: true });
-    const cancelled = prompts('CANCEL');
-    expect(await collectInteractiveStartupOptions({ port: 3000 }, cancelled)).toBeNull();
-    expect(cancelled.cancel).toHaveBeenCalled();
+    const lan = { host: '0.0.0.0', port: 8080, explicitPort: true, uiPassword: '', explicitUiPassword: true };
+    expect(await askServerSettings({ port: 3000 }, 'serve', prompts('lan', '8080', 'generate', 'api', 'daemon', true))).toMatchObject({ ...lan, apiOnly: true, foreground: false });
+    expect(await askServerSettings({ port: 3000 }, 'startup', prompts('lan', '8080', 'generate', true))).toMatchObject(lan);
+    expect(await askServerSettings({ port: 3000 }, 'startup', prompts('local', '3000', 'enter', 'secret', 'secret', true)))
+      .toMatchObject({ host: LOCAL, port: 3000, uiPassword: 'secret', explicitUiPassword: true });
+    // A password from the environment is kept, and offered.
+    expect(await askServerSettings({ port: 3000, uiPassword: 'from-env' }, 'serve', prompts('local', '3000', 'configured', 'full', 'daemon', true)))
+      .toMatchObject({ uiPassword: 'from-env' });
+    await expect(askServerSettings({ port: 3000 }, 'startup', prompts('local', '3000', 'none', false))).rejects.toThrow('Startup setup cancelled.');
   });
 
   it('asks nothing once a flag configures the server', () => {
-    for (const flag of ['explicitPort', 'foreground', 'apiOnly']) expect([flag, hasExplicitServeConfiguration({ [flag]: true })]).toEqual([flag, true]);
-    for (const flag of ['explicitPort', 'lan', 'explicitUiPassword']) expect([flag, hasExplicitStartupConfiguration({ [flag]: true })]).toEqual([flag, true]);
-    expect([hasExplicitServeConfiguration({ port: 3000 }), hasExplicitStartupConfiguration({ port: 3000 })]).toEqual([false, false]);
+    for (const flag of ['explicitPort', 'foreground', 'apiOnly', 'lan', 'explicitUiPassword']) expect([flag, hasServerSettings({ [flag]: true })]).toEqual([flag, true]);
+    expect(hasServerSettings({ port: 3000 })).toBe(false);
   });
 
   it('writes the startup command without the password', () => {
@@ -187,28 +188,14 @@ describe('setting up a server', () => {
 
   it('takes the host from --host, then the environment', () => {
     vi.stubEnv('PICHAMBER_HOST', '192.0.2.20');
-    expect([resolveServeHost(undefined), resolveServeHost('192.0.2.21')]).toEqual(['192.0.2.20', '192.0.2.21']);
+    expect([resolveBindHost(undefined), resolveBindHost('192.0.2.21')]).toEqual(['192.0.2.20', '192.0.2.21']);
   });
 });
 
 describe('talking to a running server', () => {
-  it('picks the server to talk to', async () => {
-    const target = (options, { desktop = null, found = [], healthy } = {}) => resolveTargetPort(options, {
-      discoverDesktopInstance: async () => desktop,
-      discoverLifecycleInstances: async () => found,
-      isServerHealthReady: async (port) => port === healthy,
-    });
-    const desktop = { port: 4500 };
-    expect(await target({ explicitPort: true, port: 4567 }, { desktop })).toBe(4567);
-    expect(await target({}, { desktop, found: [{ port: 3001 }] })).toBe(4500);
-    expect(await target({}, { found: [{ port: 3002 }] })).toBe(3002);
-    expect(await target({}, { healthy: 3000 })).toBe(3000);
-    await expect(target({}, { found: [{ port: 3001 }, { port: 3002 }] })).rejects.toThrow('Multiple PiChamber instances are running');
-  });
-
   it('starts tunnels only in a mode that is named and still exists', async () => {
     const tunnel = (options, action = 'start') => commands.tunnel({ json: true, explicitPort: true, port: 3003, provider: 'cloudflare', ...options }, action);
-    expect(ensureTunnelProfilesMigrated()).toEqual([]);
+    expect(loadProfiles({ quiet: true })).toEqual([]);
     expect(await jsonFrom(async () => tunnel({ port: await freePort() }, 'providers'))).toMatchObject({ providers: [{ provider: 'cloudflare' }] });
     expect(await jsonFrom(() => tunnel({ dryRun: true, mode: 'managed-remote', hostname: 'tunnel.example.com', token: 'test-token' })))
       .toMatchObject({ ok: true, dryRun: true, provider: 'cloudflare', mode: 'managed-remote' });
@@ -220,9 +207,19 @@ describe('talking to a running server', () => {
   it('takes over the tunnels an older version saved, and forgets a removed one for good', async () => {
     const old = (id) => ({ id, name: 'Box', hostname: `${id}.example.com`, token: 'made-up', updatedAt: 1 });
     fs.writeFileSync(path.join(dataDir(), 'cloudflare-managed-remote-tunnels.json'), JSON.stringify({ version: 1, tunnels: [old('one'), null, old('two')] }));
-    expect(ensureTunnelProfilesMigrated()).toMatchObject([{ id: 'one', name: 'Box', provider: 'cloudflare', mode: 'managed-remote' }, { id: 'two', name: 'Box-2' }]);
+    expect(loadProfiles({ quiet: true })).toMatchObject([{ id: 'one', name: 'Box', provider: 'cloudflare', mode: 'managed-remote' }, { id: 'two', name: 'Box-2' }]);
     for (const name of ['box', 'box-2']) await commands.tunnel({ quiet: true, name }, 'profile', 'remove');
-    expect(ensureTunnelProfilesMigrated()).toEqual([]);
+    expect(loadProfiles({ quiet: true })).toEqual([]);
+  });
+
+  it('never takes a profile file it cannot read for an empty one', async () => {
+    const file = path.join(dataDir(), 'tunnel-profiles.json');
+    fs.writeFileSync(file, '{ "profiles": [');
+    const add = { quiet: true, provider: 'cloudflare', mode: 'managed-remote', name: 'box', hostname: 'box.example.com', token: 'made-up' };
+    for (const [options, action] of [[{ json: true }, 'list'], [add, 'add']]) {
+      await expect(commands.tunnel(options, 'profile', action)).rejects.toThrow(/could not be read/);
+    }
+    expect(fs.readFileSync(file, 'utf8')).toBe('{ "profiles": [');
   });
 
   it('starts a saved tunnel, and says what keeps a mode from starting', async () => {
@@ -240,7 +237,11 @@ describe('talking to a running server', () => {
     });
     writeTunnelProfilesToDisk([{ id: 'box', name: 'box', provider: 'cloudflare', mode: 'managed-remote', hostname: 'box.example.com', token: 'made-up', createdAt: 1, updatedAt: 1 }]);
     expect((await tunnel({ ...missingConfig, profile: 'box' }, 'doctor')).modes[0]).toEqual({ mode: 'managed-remote', ready: true, blockers: [] });
-    expect(await tunnel({ profile: 'box' }, 'start')).toMatchObject({ ok: true, url: 'https://box.example.com' });
+    expect(await tunnel({ profile: 'box', explicitQr: true, qr: false }, 'start')).toMatchObject({
+      ok: true,
+      url: 'https://box.example.com',
+      replayCommand: `pichamber tunnel start --port ${port} --profile box --provider cloudflare --mode managed-remote --hostname box.example.com --no-qr`,
+    });
     expect(seen).toContain('POST /api/pichamber/tunnel/start');
   });
 });
@@ -281,20 +282,23 @@ describe('telling PiChamber\'s processes from others', () => {
   // Only Linux and macOS can tell what a pid belongs to.
   it.skipIf(process.platform === 'win32')('looks at what is really running under a pid', async () => {
     const [ours, other] = [await startCheckoutProcess(), await startProcess('sleep', ['30'])];
-    await vi.waitFor(() => expect(isOpenchamberProcessRunning(ours.pid)).toBe(true));
-    expect([isOpenchamberProcessRunning(other.pid), isOpenchamberProcessRunning(2147483646)]).toEqual([false, false]);
+    await vi.waitFor(() => expect(getServerProcessState(ours.pid)).toBe('matched'));
+    expect([getServerProcessState(other.pid), getServerProcessState(2147483646)]).toEqual(['mismatched', 'dead']);
   });
 });
 
 describe('finding running servers', () => {
   const PORT = 45123;
   const PID = 12345;
-  /** Answers a probe with `hosts[hostname]`: the server's info, or no server. */
-  const probe = (hosts, asked = []) => async (url) => {
-    const { hostname } = new URL(String(url));
-    asked.push(hostname);
-    const info = typeof hosts === 'function' ? hosts(hostname) : hosts;
-    return { ok: Boolean(info), json: async () => info ?? null };
+  /** Has every host answer a probe with `answer(hostname)`: a server's info, or none. Returns the hosts asked. */
+  const answerProbes = (answer) => {
+    const asked = new Set();
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (url) => {
+      const { hostname } = new URL(url);
+      asked.add(hostname);
+      return Response.json(answer(hostname), { status: answer(hostname) ? 200 : 503 });
+    });
+    return asked;
   };
   const running = (pid, source = 'registry+probe') => [expect.objectContaining({ port: PORT, pid, runtime: 'web', source })];
 
@@ -307,8 +311,9 @@ describe('finding running servers', () => {
     ['unknown', null, [], 'kept'],
   ])('when the recorded pid is %s and the port answers %j', async (identity, info, found, files) => {
     const left = await recordRun(PORT, { pid: PID });
-    const getOpenchamberProcessState = () => ({ 'another program': 'mismatched', PiChamber: 'matched', unknown: 'unknown' })[identity];
-    expect(await discoverRunningInstances({ fetchImpl: probe(info), getOpenchamberProcessState })).toEqual(found);
+    answerProbes(() => info);
+    const getProcessState = () => ({ 'another program': 'mismatched', PiChamber: 'matched', unknown: 'unknown' })[identity];
+    expect(await discoverRunningInstances({}, { getProcessState })).toEqual(found);
     expect(left()).toBe(files);
   });
 
@@ -320,23 +325,22 @@ describe('finding running servers', () => {
     ['192.0.2.10', { [LOCAL]: 54322 }, ['192.0.2.10', LOCAL], []],
   ])('asks the given host, then loopback (recorded host %s, answering %j)', async (host, answering, hosts, found) => {
     const left = await recordRun(PORT, { pid: PID, ...(host === 'none' ? {} : { host }) });
-    const asked = [];
-    const fetchImpl = probe((hostname) => (answering[hostname] ? { runtime: 'web', pid: answering[hostname] } : null), asked);
-    expect(await discoverLifecycleInstances({ explicitPort: true, port: PORT, host: '192.0.2.10' }, { fetchImpl, getOpenchamberProcessState: () => 'matched' })).toEqual(found);
-    expect([[...new Set(asked)], left()]).toEqual([hosts, 'kept']);
+    const asked = answerProbes((hostname) => (answering[hostname] ? { runtime: 'web', pid: answering[hostname] } : null));
+    expect(await discoverLifecycleInstances({ explicitPort: true, port: PORT, host: '192.0.2.10' }, { getProcessState: () => 'matched' })).toEqual(found);
+    expect([[...asked], left()]).toEqual([hosts, 'kept']);
   });
 
   it('finds a server with no run files on the port it was given', async () => {
-    expect(await discoverLifecycleInstances({ explicitPort: true, port: PORT }, { fetchImpl: probe({ runtime: 'web', pid: null }) })).toEqual(running(null, 'probe'));
+    answerProbes(() => ({ runtime: 'web', pid: null }));
+    expect(await discoverLifecycleInstances({ explicitPort: true, port: PORT })).toEqual(running(null, 'probe'));
   });
 
   it('takes the desktop app for itself only on its own port', async () => {
     fs.writeFileSync(path.join(dataDir(), 'settings.json'), JSON.stringify({ desktopLocalPort: 57123 }));
-    const fetchImpl = probe({ runtime: 'desktop', pid: 934 });
-    expect(await discoverPiChamberInstanceOnPort(3003, { fetchImpl })).toBeNull();
-    expect(await discoverPiChamberInstanceOnPort(57123, { fetchImpl })).toMatchObject({ port: 57123, pid: 934, runtime: 'desktop' });
-    vi.spyOn(globalThis, 'fetch').mockImplementation(fetchImpl);
-    expect((await inspectTunnelAttachability(3004, { requireHealthy: false })).reason).not.toBe('desktop');
+    answerProbes(() => ({ runtime: 'desktop', pid: 934 }));
+    expect(await discoverInstanceOnPort(3003)).toBeNull();
+    expect(await discoverInstanceOnPort(57123)).toMatchObject({ port: 57123, pid: 934, runtime: 'desktop' });
+    expect([await checkTunnelTarget(57123), await checkTunnelTarget(3004)]).toEqual(['desktop', 'ok']);
   });
 
   it('forgets a run whose port is free, without stopping the process', async () => {
@@ -349,7 +353,7 @@ describe('finding running servers', () => {
 });
 
 describe('managing a server by its port', () => {
-  const quiet = { quiet: true, suppressQuietOutput: true };
+  const quiet = { quiet: true, silent: true };
 
   it('works without run files', async () => {
     const server = await startServer();
@@ -387,9 +391,9 @@ describe('managing a server by its port', () => {
       const server = await startServer();
       if (instance) await recordRun(server.port, { host: LOCAL, ...instance });
       const did = [];
-      const run = commands.restart.bind({
+      const { restart: run } = createLifecycleCommands({
         stop: async ({ port, host }) => { did.push(['stop', port === server.port, host]); },
-        serve: async (served) => { did.push(['serve', served]); return served.port; },
+        serveCommand: async (served) => { did.push(['serve', served]); return served.port; },
       });
       let error;
       const output = await jsonFrom(() => run({ explicitPort: true, port: server.port, host: LOCAL, json: true, ...options }).catch((caught) => {
@@ -416,9 +420,11 @@ describe('managing a server by its port', () => {
       ['the public URL is unusable', 'https://example.com/pichamber', undefined, usageError],
       ['a public URL has no password', PUBLIC_URL, undefined, authError],
       ['it cannot keep the password', undefined, { hasUiPassword: true }, authError],
-    ])('changes nothing when %s', async (_why, publicUrl, instance, expected) => {
+      // It would come back without one.
+      ['--ui-password has no value', undefined, undefined, usageError, { explicitUiPassword: true, uiPassword: '' }],
+    ])('changes nothing when %s', async (_why, publicUrl, instance, expected, options) => {
       vi.stubEnv('PICHAMBER_PUBLIC_URL', publicUrl);
-      const { did, error, server } = await restart({}, instance);
+      const { did, error, server } = await restart(options, instance);
       expect(error).toEqual(expected);
       expect([did, server.stopped()]).toEqual([[], false]);
     });
