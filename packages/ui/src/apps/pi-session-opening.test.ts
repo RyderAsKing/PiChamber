@@ -72,6 +72,18 @@ describe('opening a session as the app starts', () => {
     expect(reads('s1')).toBe(1);
   });
 
+  test('does not come back with its folder once no folder is shown', async () => {
+    pi.add('s1', { directory: '/other' });
+    const store = await pi.attach('/repo');
+    const list = pi.hold('listSessions:/other');
+    const focusing = store.focusProject('/other', 's1');
+    await settle();
+    await store.focusProject(null);
+    await list.release();
+    await focusing;
+    expect(store.getState()).toMatchObject({ directory: null, sessionsListStatus: 'idle', focusPending: false });
+  });
+
   test('that cannot be read says so in its chat, and leaves the rest of the app alone', async () => {
     pi.add('s1');
     pi.fail('getSession', new PiRequestError('DAEMON_REQUEST_FAILED', 'boom'));

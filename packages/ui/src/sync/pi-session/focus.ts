@@ -145,13 +145,13 @@ export class Focus {
       if (sessionId && sessionId !== core.state.selectedSessionId) await this.select(sessionId);
       return;
     }
+    const request = {};
+    this.request = request;
     if (!next) {
       core.commit({ directory: null, sessionsListStatus: 'idle', focusPending: false, error: null });
       return;
     }
     const isWarm = sessionId !== null && core.isHydrated(sessionId);
-    const request = {};
-    this.request = request;
     this.wanted = sessionId;
     // Read before the commit: a listener may choose a session right away.
     const { choiceCount } = this;

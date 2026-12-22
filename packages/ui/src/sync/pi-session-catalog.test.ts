@@ -83,6 +83,13 @@ describe('session rows from listings', () => {
 });
 
 describe('creating a session', () => {
+  test('in a sandboxed folder marks its row before the folder is listed again', async () => {
+    const store = await attach();
+    pi.boxes.set('/repo', { stream: 'box', epoch: 'box-1', sequence: 0 });
+    const id = await store.create('New chat');
+    expect(rowOf(store, id)?.sandboxed).toBe(true);
+  });
+
   const model = { providerId: 'anthropic', modelId: 'opus' };
   const settings = {
     version: 1,

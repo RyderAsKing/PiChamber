@@ -467,6 +467,7 @@ export class FakePi {
     return {
       id, directory, title, archived, timeArchived, createdAt, updatedAt, parentId, model, thinking,
       messageCount: session.messages.length,
+      ...(this.boxes.has(directory) ? { sandboxed: true } : {}),
     };
   }
 
