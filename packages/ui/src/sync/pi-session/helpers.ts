@@ -16,41 +16,28 @@ import {
 } from './types';
 
 /**
- * Narrow the reducer's `PiSessionLifecycleState` to the catalog's
- * `LiveSessionLifecycle`. The reducer carries `'interrupted'` for sessions
- * whose assistant turn ended without a final tool (e.g. daemon crash); the
- * catalog treats those as `'idle'` because the session is no longer
- * running. Any unknown future state falls back to `'idle'` rather than
- * claiming authoritative activity.
+ * The catalog has no `interrupted`: a session whose turn ended without a
+ * final reply (a daemon crash, say) is not running, so it reads as idle. So
+ * does a state only a newer server knows, rather than claiming activity.
  */
-export const catalogLifecycleFromReducer = (
-  lifecycle: PiSessionLifecycleState
-): LiveSessionLifecycle => {
-  if (lifecycle === 'busy' || lifecycle === 'retry') return lifecycle;
-  if (lifecycle === 'error') return 'error';
-  return 'idle';
-};
+export const catalogLifecycleFromReducer = (lifecycle: PiSessionLifecycleState): LiveSessionLifecycle => (
+  lifecycle === 'busy' || lifecycle === 'retry' || lifecycle === 'error' ? lifecycle : 'idle'
+);
 
 /**
- * Extract the catalog lifecycle a stub row should carry when an event
- * arrives for an unlisted session. `session.lifecycle` is the authoritative
- * source; `assistant.message.start` implies busy; everything else returns
- * `undefined` so we do not synthesize stubs from token deltas.
+ * What an event says about a session that no listing has named yet.
+ * Undefined for the rest, so token deltas never make a row.
  */
-export const lifecycleFromEvent = (
-  event: { name: string; payload: unknown }
-): LiveSessionLifecycle | undefined => {
-  if (event.name === 'session.lifecycle') {
-    const state = event.payload && typeof event.payload === 'object'
-      ? (event.payload as { state?: unknown }).state
-      : undefined;
-    if (state === 'busy' || state === 'retry' || state === 'error') return state;
-    if (state === 'idle') return 'idle';
-    return undefined;
+export const lifecycleFromEvent = (event: { name: string; payload: unknown }): LiveSessionLifecycle | undefined => {
+  switch (event.name) {
+    case 'assistant.message.start': return 'busy';
+    case 'session.error': return 'error';
+    case 'session.lifecycle': {
+      const { state } = (event.payload ?? {}) as { state?: unknown };
+      return state === 'busy' || state === 'retry' || state === 'error' || state === 'idle' ? state : undefined;
+    }
+    default: return undefined;
   }
-  if (event.name === 'assistant.message.start') return 'busy';
-  if (event.name === 'session.error') return 'error';
-  return undefined;
 };
 
 export const asError = (error: unknown): PiRequestError => {
@@ -65,37 +52,27 @@ export const asError = (error: unknown): PiRequestError => {
   );
 };
 
-export const isInvalidSessionError = (error: unknown): error is PiRequestError =>
-  error instanceof PiRequestError && error.code === 'INVALID_SESSION';
+const hasCode = (...codes: string[]) => (error: unknown): error is PiRequestError => (
+  error instanceof PiRequestError && codes.includes(error.code)
+);
 
-export const isSessionInUseError = (error: unknown): error is PiRequestError =>
-  error instanceof PiRequestError && error.code === 'SESSION_IN_USE';
+export const isInvalidSessionError = hasCode('INVALID_SESSION');
+export const isSessionInUseError = hasCode('SESSION_IN_USE');
+export const isSessionRuntimeConflictError = hasCode('SESSION_RUNTIME_CONFLICT');
 
 /**
  * Refusals that concern one session and say nothing about the connection:
- * another PiChamber instance holds it (`SESSION_IN_USE`), its project is
- * sandboxed and the sandbox cannot start (`SANDBOX_UNAVAILABLE`), or its
- * transcript exists but cannot be read (`MALFORMED_SESSION_JSONL`,
- * `SESSION_JSONL_UNREADABLE`). A load that fails this way fails that chat
- * only; the runtime stays connected and the session keeps its row.
+ * another PiChamber instance holds it, its project's sandbox cannot start, or
+ * its transcript exists but cannot be read or parsed. A load that fails this
+ * way fails that chat only; the runtime stays connected and the session keeps
+ * its row.
  */
-export const isSessionScopedRefusal = (error: unknown): error is PiRequestError =>
-  error instanceof PiRequestError
-  && (
-    error.code === 'SESSION_IN_USE'
-    || error.code === 'SANDBOX_UNAVAILABLE'
-    || isSessionTranscriptError(error)
-  );
-
-/** The session's transcript is on disk but could not be read or parsed. */
-const isSessionTranscriptError = (error: unknown): error is PiRequestError =>
-  error instanceof PiRequestError
-  && (error.code === 'MALFORMED_SESSION_JSONL' || error.code === 'SESSION_JSONL_UNREADABLE');
-
-export const isSessionRuntimeConflictError = (
-  error: unknown
-): error is PiRequestError =>
-  error instanceof PiRequestError && error.code === 'SESSION_RUNTIME_CONFLICT';
+export const isSessionScopedRefusal = hasCode(
+  'SESSION_IN_USE',
+  'SANDBOX_UNAVAILABLE',
+  'MALFORMED_SESSION_JSONL',
+  'SESSION_JSONL_UNREADABLE',
+);
 
 export const initialSessionStoreState = (
   catalog: PiSessionCatalogState = initialCatalog()
@@ -112,121 +89,88 @@ export const initialSessionStoreState = (
   catalog,
 });
 
+/** What extensions and user commands show in a session, which events keep current. */
+const extensionStateOf = (session: PiReducerSessionState) => ({
+  extensionStatuses: session.extensionStatuses,
+  extensionControls: session.extensionControls,
+  extensionPanels: session.extensionPanels,
+  extensionWidgets: session.extensionWidgets,
+  extensionDialogs: session.extensionDialogs,
+  extensionTitle: session.extensionTitle,
+  extensionWorking: session.extensionWorking,
+  extensionDraftTracked: session.extensionDraftTracked,
+  extensionSurfaces: session.extensionSurfaces,
+  bashExecutions: session.bashExecutions,
+});
+
+/** A loaded session, with what this client knows that the load does not. */
 export const mergeHydratedSession = (
   fetched: PiReducerSessionState,
   existing: PiReducerSessionState | undefined,
   options: { localSendPending?: boolean } = {}
 ): PiReducerSessionState => {
   if (!existing) return fetched;
-  if (existing.sessionId !== fetched.sessionId) return fetched;
-  // A live local turn is overlaid onto a detail that still reports the turn
-  // running. A detail at or past the local cursor that reports the turn
-  // settled is authoritative instead: it settles a turn whose lifecycle
-  // events this client missed. A send the daemon has not yet taken keeps the
+  const isRunning = (session: PiReducerSessionState) => session.lifecycle === 'busy' || session.lifecycle === 'retry';
+  const existingIsNewer = existing.lastSequence > fetched.lastSequence;
+  // A detail that still reports the turn running keeps the live one shown
+  // here. A detail at or past the local cursor that reports it settled wins:
+  // this client missed the end. A send the daemon has not yet taken keeps the
   // local turn, since the detail may predate it.
-  const fetchedSettled =
-    fetched.lifecycle !== 'busy'
-    && fetched.lifecycle !== 'retry'
+  const fetchedSettled = !isRunning(fetched)
     && fetched.streamingMessages.size === 0
-    && fetched.lastSequence >= existing.lastSequence
+    && !existingIsNewer
     && options.localSendPending !== true;
-  const liveTurn =
-    (existing.lifecycle === 'busy' || existing.lifecycle === 'retry')
-    && !fetchedSettled;
-  const preserveExisting =
-    liveTurn || existing.lastSequence > fetched.lastSequence;
-  // A fetch can finish behind an already accepted live extension event. The
-  // detail response has no way to represent that newer event, so do not let
-  // stale hydration erase the status that the user is looking at.
-  const preserveExistingExtensionState = existing.lastSequence > fetched.lastSequence;
-  const preservePagedHistory = fetched.hasMoreBefore === true && existing.messages.size > 0;
-  // These fields are local live state rather than part of the session detail
-  // response. Hydration must not reset them, regardless of fetched sequence or
-  // whether the resident has a transcript yet: an extension can notify before
-  // the first message exists.
-  const localLiveState = {
+  const keepExisting = existingIsNewer || (isRunning(existing) && !fetchedSettled);
+  // The detail never carries these, so loading one must not reset them. An
+  // extension can notify before the first message exists.
+  const localState = {
     extensionNotices: existing.extensionNotices,
     extensionErrors: existing.extensionErrors,
     sessionTreeRevision: existing.sessionTreeRevision,
     extensionEditorOps: existing.extensionEditorOps,
-    // The pre-echo marker is likewise local send state. The detail response
-    // never carries it; keep it so a hydrate racing the user echo does not
-    // reopen the window. The selector still self-resolves once the fetched
-    // transcript contains the echoed user message.
-    ...(existing.awaitingPromptEcho !== undefined
-      ? { awaitingPromptEcho: existing.awaitingPromptEcho }
-      : {}),
+    awaitingPromptEcho: existing.awaitingPromptEcho,
   };
-  if (existing.messages.size === 0 && !preserveExisting) return { ...fetched, ...localLiveState };
+  if (existing.messages.size === 0 && !keepExisting) return { ...fetched, ...localState };
+
+  const keepPagedHistory = fetched.hasMoreBefore === true && existing.messages.size > 0;
+  // A running extension command belongs to the lifecycle it came with. Mixed,
+  // a busy session would read as a model turn (Stop, Steer, Thinking), or an
+  // idle one as held.
+  const { lifecycle, runningCommand, streamingMessages } = keepExisting ? existing : fetched;
   const session: PiReducerSessionState = {
     ...fetched,
-    ...(preservePagedHistory && existing.hasMoreBefore !== undefined
-      ? {
-          hasMoreBefore: existing.hasMoreBefore,
-          beforeCursor: existing.beforeCursor,
-        }
+    ...(keepPagedHistory && existing.hasMoreBefore !== undefined
+      ? { hasMoreBefore: existing.hasMoreBefore, beforeCursor: existing.beforeCursor }
       : {}),
-    lifecycle: preserveExisting ? existing.lifecycle : fetched.lifecycle,
+    lifecycle,
+    runningCommand,
     lastSequence: Math.max(fetched.lastSequence, existing.lastSequence),
     messages: new Map(fetched.messages),
     partOrder: new Map(fetched.partOrder),
     parts: createReducerPartMap(fetched.parts),
     toolsByCallId: new Map(fetched.toolsByCallId),
-    streamingMessages: new Set(
-      preserveExisting ? existing.streamingMessages : fetched.streamingMessages
-    ),
-    queue:
-      existing.queue.steering > 0 || existing.queue.followUp > 0
-        ? existing.queue
-        : fetched.queue,
-    ...(existing.model && (preserveExisting || !fetched.model)
-      ? { model: existing.model }
-      : {}),
-    ...(existing.thinking && (preserveExisting || !fetched.thinking)
-      ? { thinking: existing.thinking }
-      : {}),
-    ...(preserveExistingExtensionState
-      ? {
-          extensionStatuses: existing.extensionStatuses,
-          extensionControls: existing.extensionControls,
-          extensionPanels: existing.extensionPanels,
-          extensionWidgets: existing.extensionWidgets,
-          extensionDialogs: existing.extensionDialogs,
-          extensionTitle: existing.extensionTitle,
-          ...(existing.extensionWorking ? { extensionWorking: existing.extensionWorking } : {}),
-          ...(existing.extensionDraftTracked ? { extensionDraftTracked: true } : {}),
-          // Live surface events are newer than any detail response.
-          extensionSurfaces: existing.extensionSurfaces,
-          bashExecutions: existing.bashExecutions,
-        }
-      : {}),
-    ...localLiveState,
+    streamingMessages: new Set(streamingMessages),
+    queue: existing.queue.steering > 0 || existing.queue.followUp > 0 ? existing.queue : fetched.queue,
+    model: (keepExisting && existing.model) || fetched.model || existing.model,
+    thinking: (keepExisting && existing.thinking) || fetched.thinking || existing.thinking,
+    ...(existingIsNewer ? extensionStateOf(existing) : {}),
+    ...localState,
   };
-  // A running extension command is part of the lifecycle it arrived with:
-  // keeping one side's lifecycle and the other's command would show a busy
-  // session as a model turn (Stop, Steer, Thinking) or an idle one as held.
-  const runningCommand = preserveExisting ? existing.runningCommand : fetched.runningCommand;
-  if (runningCommand) session.runningCommand = runningCommand;
-  else delete session.runningCommand;
-  if (preserveExisting || preservePagedHistory) {
-    for (const [id, message] of existing.messages) {
-      if (preserveExisting || !session.messages.has(id)) {
-        aliasSyntheticUserIfPersisted(session, id, message);
-      }
+  if (!keepExisting && !keepPagedHistory) return session;
+
+  for (const [id, message] of existing.messages) {
+    if (keepExisting || !session.messages.has(id)) aliasSyntheticUserIfPersisted(session, id, message);
+  }
+  for (const [id, order] of existing.partOrder) {
+    if (!keepExisting && session.partOrder.has(id)) continue;
+    session.partOrder.set(id, order);
+    for (const partId of order) {
+      const part = existing.parts.get(partId);
+      if (part) session.parts.set(partId, part);
     }
-    for (const [id, order] of existing.partOrder) {
-      if (!preserveExisting && session.partOrder.has(id)) continue;
-      session.partOrder.set(id, order);
-      for (const partId of order) {
-        const part = existing.parts.get(partId);
-        if (part) session.parts.set(partId, part);
-      }
-    }
-    for (const [callId, messageId] of existing.toolsByCallId) {
-      if (preserveExisting || !session.toolsByCallId.has(callId)) {
-        session.toolsByCallId.set(callId, messageId);
-      }
-    }
+  }
+  for (const [callId, messageId] of existing.toolsByCallId) {
+    if (keepExisting || !session.toolsByCallId.has(callId)) session.toolsByCallId.set(callId, messageId);
   }
   return session;
 };

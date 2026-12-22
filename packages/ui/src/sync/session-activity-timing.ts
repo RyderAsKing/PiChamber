@@ -3,48 +3,25 @@ import { create } from 'zustand';
 import { toClientTimestamp } from '@/lib/pi/server-clock';
 import { getSafeStorage, onPageEnd } from '@/stores/utils/safeStorage';
 
-// Per-session turn timing behind the sidebar activity readout.
+// Per-session turn timing behind the sidebar activity readout, driven by the
+// session store's lifecycle events, so a row never counts a turn the catalog
+// calls idle.
 //
-// Pi's lifecycle status remains a bare `busy | retry | idle` union, so a status
-// update alone cannot establish a turn boundary. PiChamber session details and
-// lifecycle snapshots may additionally carry `runStartedAt`; this module
-// adopts that origin when available and otherwise measures the turn on the
-// client. It is driven from `PiSessionStore` lifecycle event handling, so a
-// row can never count a turn that the catalog calls idle.
+// A busy event marks no boundary: the daemon sends one at every step of its
+// loop, so it means "still running", not "just started". The daemon's
+// `runStartedAt` is adopted when an event or detail carries it; otherwise the
+// turn is measured here. Ends are marked: idle and error events come once.
 //
-// Two maps with deliberately different lifetimes:
+// `startedAt` holds the sessions seen active now and is saved, so a reload
+// resumes the count. `settledMs` is how long the last turn took; rows show it
+// while the session is unread, which does not survive a reload either.
 //
-// - `startedAt` — sessions observed active right now. Persisted, so reloading
-//   the page resumes the same count instead of restarting it at zero.
-// - `settledMs` — how long the turn that just finished took. In memory only:
-//   rows show it while the session is unread, and unread state itself does not
-//   survive a reload, so persisting it would outlive its only consumer.
-//
-// A persisted start is a lookup table, never a claim of activity. The daemon
-// may provide `runStartedAt` on an active detail or lifecycle/snapshot event;
-// first attach and reconnect adopt that authoritative origin. The lifecycle
-// status itself still has no boundary: the server calls `SessionStatus.set`
-// with `busy` at every step of the agent loop and publishes an event each time,
-// so a busy event without `runStartedAt` means "still running", not "just
-// started". Reading it as a turn boundary resets every counter on reload.
-//
-// Turn *ends* are marked: `session.idle` and `session.error` events fire once,
-// live, and retire the persisted record.
-//
-// When the daemon cannot provide that origin, a turn may end and another may
-// begin entirely while the tab is gone. Two bounds stand in for the evidence
-// the client cannot have:
-//
-// - a liveness stamp beside the start, refreshed while the session is observed
-//   active and stamped precisely as the page hides, compared against this page's
-//   navigation start — how long the app was actually absent;
-// - an adoption window after load, after which unclaimed records are discarded,
-//   which backstops a runtime whose event stream is down, where no live event
-//   would ever retire the record.
-//
-// Nothing else may drop a persisted start. Settles come only from live
-// `idle`/`error` events, which fire once; absence of a busy event is not
-// evidence of a settled turn. Only the two bounds above expire a record.
+// A saved start is a lookup, never a claim of activity. A turn may end and
+// another begin while the page is gone, so two bounds, and nothing else,
+// expire a saved start that no live end retired:
+// - a stamp of when the session was last seen active, refreshed as the page
+//   hides, tells how long the app was away;
+// - a window after load, after which records nothing claimed are dropped.
 
 type SessionActivityPhase = 'active' | 'settled';
 
@@ -92,10 +69,6 @@ export const useSessionActivityTimingStore = create<SessionActivityTimingState>(
 /** Last moment each live start was observed active, for the liveness stamp. */
 const liveSeen = new Map<string, number>();
 let lastPersistAt = 0;
-
-// ---------------------------------------------------------------------------
-// Persistence
-// ---------------------------------------------------------------------------
 
 let restoredStarts: Map<string, PersistedStart> | null = null;
 
@@ -160,10 +133,6 @@ const stampLiveness = (): void => {
 };
 
 onPageEnd(stampLiveness);
-
-// ---------------------------------------------------------------------------
-// Transitions
-// ---------------------------------------------------------------------------
 
 /** Sets or clears (undefined) one session's entry, keeping the map when nothing changes. */
 const withEntry = (
@@ -279,10 +248,6 @@ export const resetSessionActivityTiming = (options: { pageLoadAt?: number } = {}
   pageLoadAt = options.pageLoadAt ?? Date.now();
   useSessionActivityTimingStore.setState({ startedAt: new Map(), settledMs: new Map() });
 };
-
-// ---------------------------------------------------------------------------
-// Leaf subscriptions
-// ---------------------------------------------------------------------------
 
 export const useSessionActivityStartedAt = (sessionId: string): number | undefined => (
   useSessionActivityTimingStore(useCallback((state) => state.startedAt.get(sessionId), [sessionId]))

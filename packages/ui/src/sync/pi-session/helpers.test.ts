@@ -70,6 +70,11 @@ describe('a session read from the server while it is already here', () => {
     expect(merged.extensionNotices).toEqual([notice]);
   });
 
+  test('an older read does not bring back a working line that has ended', () => {
+    const merged = mergeHydratedSession(session({ extensionWorking: { message: 'Indexing' } }), session({ lastSequence: 7 }));
+    expect(merged.extensionWorking).toBeUndefined();
+  });
+
   test('takes what the session is doing, its command and its status line from whichever is newer', () => {
     const doing = (merged: ReturnType<typeof mergeHydratedSession>) => [
       merged.lastSequence, merged.lifecycle, merged.runningCommand, merged.extensionStatuses.get('mode'),

@@ -44,6 +44,9 @@ const FENCE = /^\s*(```|~~~)/m;
 // no URL, balanced brackets.
 const FIELD = /^([A-Za-z][^:]{0,59}?):\s+(\S.*)$/;
 
+/** A phrase that closes with an aside: `Context (session accounting)`. */
+const ASIDE = /^(.+?)\s*\(([^()]+)\)$/;
+
 const indentOf = (line: string): number => line.length - line.trimStart().length;
 
 /** Spacing that lines things up: an indent, a run of 3+ spaces inside, or drawing characters. */
@@ -53,17 +56,17 @@ const isAligned = (plain: string): boolean => (
   || DRAWING.test(plain)
 );
 
-const balanced = (text: string): boolean => (
-  (text.split('(').length === text.split(')').length) && (text.split('[').length === text.split(']').length)
+const isBalanced = (text: string): boolean => (
+  text.split('(').length === text.split(')').length && text.split('[').length === text.split(']').length
 );
 
 const fieldOf = (plain: string): TerminalReportField | null => {
   const match = FIELD.exec(plain);
   if (!match) return null;
   const label = match[1].trim();
-  if (/[·—–;!?]|\/\//.test(label) || !balanced(label) || label.split(' ').length > 8) return null;
+  if (/[·—–;!?]|\/\//.test(label) || !isBalanced(label) || label.split(' ').length > 8) return null;
   // `Context (session accounting): …` reads as Context, with the aside under it.
-  const aside = /^(.+?)\s*\(([^()]+)\)$/.exec(label);
+  const aside = ASIDE.exec(label);
   return aside
     ? { label: aside[1], hint: aside[2], value: match[2].trim() }
     : { label, value: match[2].trim() };
@@ -71,7 +74,7 @@ const fieldOf = (plain: string): TerminalReportField | null => {
 
 /** `LINE ITEMS (ANOMALIES: HIT<85%)` reads as Line items, with the aside in normal case. */
 const headingOf = (text: string): Extract<TerminalReportBlock, { kind: 'heading' }> => {
-  const aside = /^(.+?)\s*\(([^()]+)\)$/.exec(text);
+  const aside = ASIDE.exec(text);
   if (!aside) return { kind: 'heading', text };
   const hint = aside[2].trim();
   return { kind: 'heading', text: aside[1], hint: /[a-z]/.test(hint) ? hint : hint.toLowerCase() };
@@ -244,8 +247,6 @@ export const fieldPercent = (lead: string): number | null => {
 
 /** Lines a report runs to, for folding long ones. */
 export const terminalReportLineCount = (blocks: readonly TerminalReportBlock[]): number => blocks.reduce((sum, block) => {
-  if (block.kind === 'fields') return sum + block.rows.length;
-  if (block.kind === 'text') return sum + block.lines.length;
-  if (block.kind === 'aligned') return sum + block.rows.length;
-  return sum + 1;
+  if ('rows' in block) return sum + block.rows.length;
+  return sum + ('lines' in block ? block.lines.length : 1);
 }, 0);
