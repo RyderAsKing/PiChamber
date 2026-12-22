@@ -109,12 +109,7 @@ export function useAutoFollowKeyboardGestures({
 
     const handleKeyboardAnim = (event: Event) => {
       const detail = (
-        event as CustomEvent<{
-          phase: 'show' | 'hide';
-          slide: number;
-          durationMs: number;
-          easing: string;
-        }>
+        event as CustomEvent<{ durationMs: number }>
       ).detail;
       if (!detail) return;
       keyboardAnimRef.current = true;

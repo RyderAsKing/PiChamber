@@ -5,6 +5,7 @@ import { useSessionUIStore } from '@/sync/session-ui-store';
 
 import { parseDeepLink, type DeepLinkIntent } from './deepLinks';
 import type { MobileAppActions } from './mobileAppContext';
+import { createUndoList } from './undoList';
 
 /**
  * Applies deep links (from widgets, Live Activities and outside links). A link
@@ -88,26 +89,10 @@ export const useDeepLinkSource = (options: { ready: boolean }): void => {
 
   React.useEffect(() => {
     if (!isCapacitorApp()) return;
-    let disposed = false;
-    const cleanup: Array<() => void> = [];
-
+    const undo = createUndoList();
     void import('@capacitor/app')
-      .then(async ({ App }) => {
-        if (disposed) return;
-        const handle = await App.addListener('appUrlOpen', (event) => {
-          applyDeepLinkUrl(event?.url);
-        });
-        if (disposed) {
-          void handle.remove();
-          return;
-        }
-        cleanup.push(() => void handle.remove());
-      })
+      .then(async ({ App }) => undo.add(await App.addListener('appUrlOpen', (event) => applyDeepLinkUrl(event?.url))))
       .catch(() => undefined);
-
-    return () => {
-      disposed = true;
-      cleanup.forEach((remove) => remove());
-    };
+    return undo.run;
   }, []);
 };

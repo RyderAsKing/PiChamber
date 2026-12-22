@@ -6,6 +6,8 @@
 
 `deepLinks.ts` parses `pichamber://` links and `deepLinkNavigation.ts` applies them, holding the newest until the app is connected and the shell is mounted.
 
+In the native apps, `mobileNativeChrome.ts` follows the status bar, foreground and background, and the Android back button, and `nativeKeyboard.ts` moves the app out of the keyboard's way. Each registers its undo steps in an `undoList.ts` list, so a listener whose plugin answers after unmount is still removed.
+
 ## Drawers, panels and swipes
 
 - `useSwipe.ts` is the only gesture code. `MobileShell` puts it on the chat, where a swipe closes the panel it pushes away or else opens the one it uncovers; `PhoneDrawer` puts it on the open drawer, which only closes.

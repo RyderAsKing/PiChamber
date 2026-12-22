@@ -458,7 +458,7 @@
 /* Native (Capacitor) keyboard handling.
    The Keyboard plugin runs in `resize: 'none'` mode so the WebView keeps its full
    height; instead we shrink the app shell by the keyboard frame height. Two vars,
-   both set by useNativeMobileChrome: --oc-keyboard-inset is the keyboard's target
+   both set by nativeKeyboard.ts: --oc-keyboard-inset is the keyboard's target
    height from the moment `keyboardWillShow` fires (overlay surfaces below animate
    against it as before), while --oc-kb-layout is the same height applied to the
    shell's LAYOUT only at the choreography point where a resize is invisible.
@@ -469,7 +469,7 @@
    every frame and forces the chat's ResizeObserver to chase the bottom on each of
    those frames — the source of the visible micro-jitter on the composer/chat while
    pinned. Instead the visual rise is transform-only (compositor) — a FLIP
-   choreography driven by useNativeMobileChrome:
+   choreography driven by nativeKeyboard.ts:
 
      show: shell keeps its full height for the whole 0.25s; the composer (and, when
            pinned, the chat scroll container — see useChatAutoFollow) slides up via
@@ -537,7 +537,7 @@
 
 /* Keyboard slide choreography: the composer (and the draft title, see
    .oc-draft-center note below) are moved with INLINE transform/transition set
-   by useNativeMobileChrome — WebKit does not reliably start transitions when a
+   by nativeKeyboard.ts — WebKit does not reliably start transitions when a
    transform changes via a CSS custom property, which parked the composer until
    the keyboard finished. Only the sliding backdrop lives here. */
 :root.oc-capacitor-app.oc-kb-animating .oc-mobile-composer {
@@ -575,7 +575,7 @@
 /* WKWebView draws the text caret as a native layer that ignores CSS transforms:
    after the keyboard rise it visibly flies from the pre-keyboard position to
    the final one. Hide it during the transition (+ UIKit's reposition lag,
-   see oc-kb-caret-hold timing in useNativeMobileChrome) and pop it back in. */
+   see oc-kb-caret-hold timing in nativeKeyboard.ts) and pop it back in. */
 :root.oc-capacitor-app.oc-kb-caret-hold textarea,
 :root.oc-capacitor-app.oc-kb-caret-hold input,
 :root.oc-capacitor-app.oc-kb-caret-hold [contenteditable] {
@@ -631,8 +631,8 @@
 /* The draft title (.oc-draft-center) is vertically centered, so it has no
    scroll-pinning to compensate the keyboard like the chat does. It rides the
    keyboard choreography with an INLINE transform of half the keyboard shift
-   (exactly how far the center moves after the shell snap) — see the kb-movers
-   list in useNativeMobileChrome. No CSS rules needed here; the class only
+   (exactly how far the center moves after the shell snap) — see the
+   riders in nativeKeyboard.ts. No CSS rules needed here; the class only
    marks the element for the mover query. */
 
 /* Installed PWA (standalone) safe areas. In the in-browser page Safari's own
