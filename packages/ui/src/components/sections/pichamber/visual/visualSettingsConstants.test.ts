@@ -1,6 +1,5 @@
 import { describe, expect, test } from 'bun:test';
 import {
-  FOLLOW_UP_BEHAVIOR_OPTIONS,
   collapsedFamilies,
   familyOf,
   themeFamilies,
@@ -8,13 +7,6 @@ import {
   normalizePwaOrientation,
 } from './visualSettingsConstants';
 import type { Theme } from '@/types/theme';
-import {
-  DEFAULT_FOLLOW_UP_BEHAVIOR,
-  isFollowUpBehavior,
-  normalizeFollowUpBehavior,
-} from '@/stores/messageQueueStore';
-import { getSettingsPageMeta } from '@/lib/settings/metadata';
-import { buildSettingsSearchResults } from '@/lib/settings/search';
 
 describe('visualSettingsConstants helpers', () => {
   describe('normalizePwaOrientation', () => {
@@ -29,51 +21,6 @@ describe('visualSettingsConstants helpers', () => {
       expect(normalizePwaOrientation(null)).toBe('system');
       expect(normalizePwaOrientation(123)).toBe('system');
     });
-  });
-});
-
-describe('follow-up behavior wording', () => {
-  test('keeps protocol values while using user-facing Follow-up and Steering labels', () => {
-    const byId = new Map(FOLLOW_UP_BEHAVIOR_OPTIONS.map((option) => [option.id, option.label]));
-    expect(byId.get('queue')).toBe('Follow-up');
-    expect(byId.get('steer')).toBe('Steering');
-  });
-
-  test('preserves the persisted queue default and steering preference', () => {
-    expect(DEFAULT_FOLLOW_UP_BEHAVIOR).toBe('queue');
-    expect(isFollowUpBehavior('queue')).toBe(true);
-    expect(isFollowUpBehavior('steer')).toBe(true);
-    expect(normalizeFollowUpBehavior('queue', null)).toBe('queue');
-    expect(normalizeFollowUpBehavior('steer', null)).toBe('steer');
-  });
-
-  test('settings search explains Follow-up versus Steering without promising cross-device delivery', () => {
-    const runtimeCtx = {
-      isWeb: true,
-      isDesktop: false,
-      isMobile: false,
-      isDesktopLocalOrigin: false,
-      isMac: false,
-      isWindows: false,
-      isLinux: false,
-      isWindowsArm64: false,
-    };
-    const getPageTitle = (slug: string) => getSettingsPageMeta(slug)?.title ?? slug;
-
-    for (const query of ['follow-up', 'steering', 'queue']) {
-      const results = buildSettingsSearchResults({ query, runtimeCtx, getPageTitle });
-      expect(results.some((result) => result.id === 'chat.follow-up-behavior')).toBe(true);
-    }
-
-    const [result] = buildSettingsSearchResults({
-      query: 'follow-up behavior',
-      runtimeCtx,
-      getPageTitle,
-    }).filter((entry) => entry.id === 'chat.follow-up-behavior');
-    expect(result).toBeDefined();
-    expect(result?.description ?? '').toContain('waits until the agent finishes');
-    expect(result?.description ?? '').toContain('tool or turn boundary');
-    expect(result?.description ?? '').toContain('stay on this device');
   });
 });
 

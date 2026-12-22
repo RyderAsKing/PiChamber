@@ -50,427 +50,234 @@ const focusDesktopPasswordControl = () => {
   window.setTimeout(() => target.focus({ preventScroll: true }), 250);
 };
 
-/** Human-readable mutation failure: 403/422/server text/network never render as silent success. */
-const describeActionError = (message: string | null, code: string | null): string | null => {
-  if (!message) return null;
-  if (code === 'auth_required') {
-    return `${message} (auth_required)`;
-  }
-  if (code === 'invalid_config') {
-    return `${message} (invalid_config)`;
-  }
-  if (code) {
-    return `${message} (${code})`;
-  }
-  if (/failed to fetch|networkerror|load failed|fetch/i.test(message)) {
-    return `${message} Check your connection and try again.`;
-  }
-  return message;
+const PORTS = [443, 8443, 10000] as const;
+
+const MISSING_REASON = {
+  install: 'Install Tailscale to use this route.',
+  'sign-in': 'Open Tailscale and sign in first.',
+  other: 'Tailscale is not available on this computer.',
 };
 
+const RowButton: React.FC<React.ComponentProps<typeof Button>> = (props) => (
+  <Button type="button" variant="outline" size="xs" className="!font-normal" {...props} />
+);
+
+const PasswordCallout: React.FC<{ isPrivateBlocked: boolean; isPublicBlocked: boolean }> = ({ isPrivateBlocked, isPublicBlocked }) => (
+  <div className="rounded-md border border-[var(--status-warning-border)] bg-[var(--status-warning-background)] p-3">
+    <p className="typography-ui-label font-medium text-foreground">Set a UI password first</p>
+    {isDesktopShell() ? (
+      <>
+        <p className="typography-meta text-muted-foreground mt-0.5">
+          {isPrivateBlocked === isPublicBlocked
+            ? 'Tailscale needs a desktop UI password before it can be enabled.'
+            : `${isPublicBlocked ? 'Public' : 'Private'} needs a desktop UI password before it can be enabled.`}
+        </p>
+        <div className="mt-2">
+          <RowButton variant="default" onClick={focusDesktopPasswordControl}>Go to password</RowButton>
+        </div>
+      </>
+    ) : (
+      <p className="typography-meta text-muted-foreground mt-0.5">
+        Tailscale needs a UI password. Start the server with --ui-password or set PICHAMBER_UI_PASSWORD.
+      </p>
+    )}
+  </div>
+);
+
 /**
- * Tailscale route row: Off / Private / Public segmented control plus
- * actionable UI for every status-model state.
- *
- * The mode picker is a radiogroup (arrow keys move focus; Space/Enter
- * activates) so the Public option stays reachable by keyboard and
- * assistive tech without arrowing through a live config change. Off is always
- * enabled once a status is known; Private/Public disable individually for
- * missing prerequisites or the per-mode server auth gate.
+ * Tailscale route row: Off / Private / Public, and what to do next in every
+ * state Tailscale can be in. Arrow keys only move focus between the modes: each
+ * change reconfigures who can reach the server, so it takes Space, Enter, or a
+ * click. Off can always be chosen.
  */
 export const TailscaleRouteRow: React.FC = () => {
   const tailscale = useTailscaleAccessState();
-  const {
-    status,
-    initialLoading,
-    loadFailed,
-    loadError,
-    actionError,
-    actionErrorCode,
-    mutationInFlight,
-    pendingMode,
-    confirmPublicOpen,
-  } = tailscale;
-  const isDesktop = isDesktopShell();
-  const presentation = presentTailscaleStatus(status);
-  const currentMode: TailscaleModeValue = status ? getTailscaleModeValue(status) : 'off';
-  const activeMode = pendingMode ?? currentMode;
+  const { status, loadError, actionError, isSaving, pendingMode, confirmPublicOpen } = tailscale;
   const { copied: fixCopied, copy: copyFix } = useCopyFeedback();
 
-  const prereqMissing = Boolean(presentation?.controlDisabled);
-  const privateAllowed = isTailscaleModeAllowed(status, 'private');
-  const publicAllowed = isTailscaleModeAllowed(status, 'public');
-  const authBlocked = status ? (!privateAllowed || !publicAllowed) : false;
-
-  const isOptionDisabled = (option: TailscaleModeValue): boolean => {
-    if (mutationInFlight) return true;
-    if (option === 'off') return false;
-    if (prereqMissing) return true;
-    if (option === 'private') return !privateAllowed;
-    if (option === 'public') return !publicAllowed;
-    return false;
-  };
-
-  const optionDisabledReason = (option: TailscaleModeValue): string | null => {
-    if (option === 'off' || !status) return null;
-    if (prereqMissing) return presentation?.controlDisabledReason ?? null;
-    if (option === 'private' && !privateAllowed) return 'Set a UI password first';
-    if (option === 'public' && !publicAllowed) return 'Set a UI password first';
-    return null;
-  };
-
-  const groupRef = React.useRef<HTMLDivElement>(null);
-
-  const focusOption = React.useCallback((option: TailscaleModeValue) => {
-    const el = groupRef.current?.querySelector<HTMLButtonElement>(`[data-mode="${option}"]`);
-    el?.focus();
-  }, []);
-
-  // Arrow keys only move focus. Each mode change reconfigures the server's
-  // Tailscale exposure, so activation stays an explicit Space/Enter/click.
-  const handleGroupKeyDown = React.useCallback((event: React.KeyboardEvent) => {
-    if (event.key !== 'ArrowRight' && event.key !== 'ArrowLeft' && event.key !== 'ArrowUp' && event.key !== 'ArrowDown') {
-      return;
-    }
-    event.preventDefault();
-    const order: TailscaleModeValue[] = ['off', 'private', 'public'];
-    const focusedMode = (event.target as HTMLElement | null)?.closest<HTMLElement>('[data-mode]')?.dataset.mode;
-    const fromMode = order.includes(focusedMode as TailscaleModeValue) ? focusedMode as TailscaleModeValue : activeMode;
-    const currentIndex = order.indexOf(fromMode);
-    const direction = event.key === 'ArrowRight' || event.key === 'ArrowDown' ? 1 : -1;
-    for (let step = 1; step <= order.length; step += 1) {
-      const next = order[(currentIndex + direction * step + order.length) % order.length] as TailscaleModeValue;
-      if (!isOptionDisabled(next)) {
-        focusOption(next);
-        return;
-      }
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [activeMode, mutationInFlight, prereqMissing, privateAllowed, publicAllowed, status]);
-
-  const pill = initialLoading || !presentation
-    ? <RouteStatusPill tone="neutral">{loadFailed ? 'Unknown' : 'Checking…'}</RouteStatusPill>
-    : (
-      <RouteStatusPill tone={mutationInFlight && pendingMode ? 'info' : presentation.tone}>
-        {mutationInFlight && pendingMode ? 'Saving…' : presentation.pill}
-      </RouteStatusPill>
-    );
-
-  const showGetTailscale = Boolean(status) && (status?.installed === false || status?.errorCode === 'not_installed');
-  const showCheckAgain = Boolean(status)
-    && status?.installed !== false
-    && (status?.running === false || status?.loggedIn === false
-      || status?.errorCode === 'not_running' || status?.errorCode === 'not_logged_in');
-
-  const readableActionError = describeActionError(actionError, actionErrorCode);
-
-  return (
+  const row = (pill: React.ReactNode, children: React.ReactNode) => (
     <RouteRow
       id="remote-access-tailscale-row"
       icon="global"
-      title={'Tailscale'}
+      title="Tailscale"
       pill={pill}
-      description={'Reach this computer through your Tailscale network, at home or away.'}
+      description="Reach this computer through your Tailscale network, at home or away."
       settingsItem="remote-access.tailscale"
     >
-      {initialLoading && !status ? (
-        <p className="typography-meta text-muted-foreground" role="status">{'Checking Tailscale status…'}</p>
-      ) : loadFailed && !status ? (
+      {children}
+    </RouteRow>
+  );
+
+  if (!status) {
+    return row(
+      <RouteStatusPill tone="neutral">{loadError ? 'Unknown' : 'Checking…'}</RouteStatusPill>,
+      loadError ? (
         <div className="space-y-2">
-          <p className="typography-meta text-[var(--status-error)]" role="alert">
-            {loadError ?? "Couldn't load Tailscale status."}
-          </p>
-          <Button type="button" variant="outline" size="xs" className="!font-normal" onClick={tailscale.reload}>
-            {'Try again'}
-          </Button>
+          <p className="typography-meta text-[var(--status-error)]" role="alert">{loadError}</p>
+          <RowButton onClick={tailscale.reload}>Try again</RowButton>
         </div>
       ) : (
-        <div className="space-y-2">
-          <div
-            ref={groupRef}
-            role="radiogroup"
-            aria-label="Tailscale mode"
-            className="flex flex-wrap items-center gap-1"
-            onKeyDown={handleGroupKeyDown}
-          >
-            {MODE_OPTIONS.map((option) => {
-              const disabled = isOptionDisabled(option.value);
-              const reason = optionDisabledReason(option.value);
-              const checked = activeMode === option.value;
-              return (
-                <Button
-                  key={option.value}
-                  type="button"
-                  variant="chip"
-                  size="xs"
-                  data-mode={option.value}
-                  role="radio"
-                  aria-checked={checked}
-                  aria-label={reason ? `${option.label} (${reason})` : option.label}
-                  title={reason ?? undefined}
-                  disabled={disabled}
-                  aria-pressed={undefined}
-                  className="!font-normal"
-                  onClick={() => tailscale.setMode(option.value)}
-                >
-                  {option.label}
-                </Button>
-              );
-            })}
-          </div>
-          {mutationInFlight && pendingMode ? (
-            <p className="typography-meta text-muted-foreground" role="status">
-              {'Saving…'}
-            </p>
-          ) : null}
-          {prereqMissing ? null : (
-            <p className={SETTINGS_HELPER_CLASS}>{MODE_DESCRIPTION[activeMode]}</p>
-          )}
+        <p className="typography-meta text-muted-foreground" role="status">Checking Tailscale status…</p>
+      ),
+    );
+  }
 
-          {authBlocked && !prereqMissing ? (
-            <div className="rounded-md border border-[var(--status-warning-border)] bg-[var(--status-warning-background)] p-3">
-              <p className="typography-ui-label font-medium text-foreground">{'Set a UI password first'}</p>
-              {isDesktop ? (
-                <>
-                  <p className="typography-meta text-muted-foreground mt-0.5">
-                    {!privateAllowed && !publicAllowed
-                      ? 'Private and Public need a desktop UI password before they can be enabled.'
-                      : !publicAllowed
-                        ? 'Public needs a desktop UI password before it can be enabled.'
-                        : 'Private needs a desktop UI password before it can be enabled.'}
-                  </p>
-                  <div className="mt-2">
-                    <Button
-                      type="button"
-                      size="xs"
-                      className="!font-normal"
-                      onClick={focusDesktopPasswordControl}
-                    >
-                      {'Go to password'}
-                    </Button>
-                  </div>
-                </>
-              ) : (
-                <p className="typography-meta text-muted-foreground mt-0.5">
-                  {'Tailscale needs a UI password. Start the server with --ui-password or set PICHAMBER_UI_PASSWORD.'}
-                </p>
-              )}
-            </div>
-          ) : null}
+  const { state, config, url, approvalUrl, publicDns } = status;
+  const { pill, tone, headline, missing } = presentTailscaleStatus(status);
+  const activeMode = pendingMode ?? getTailscaleModeValue(status);
+  const isPrivateBlocked = !isTailscaleModeAllowed(status, 'private');
+  const isPublicBlocked = !isTailscaleModeAllowed(status, 'public');
+  const needsPassword = !missing && (isPrivateBlocked || isPublicBlocked || state === 'blocked');
+  const isPermissionDenied = state === 'error' && status.errorCode === 'permission_denied';
 
-          {presentation?.headline && presentation.showUrl !== true && !presentation.showAuthCallout && !authBlocked ? (
-            <p className="typography-ui-label text-foreground">{presentation.headline}</p>
-          ) : null}
+  /** Why this mode cannot be chosen. */
+  const reasonAgainst = (mode: TailscaleModeValue): string | undefined => {
+    if (mode === 'off') return undefined;
+    if (missing) return MISSING_REASON[missing];
+    return (mode === 'private' ? isPrivateBlocked : isPublicBlocked) ? 'Set a UI password first' : undefined;
+  };
 
-          {presentation?.showUrl && status?.url ? (
-            <div className="space-y-1.5">
-              <RouteAddress
-                url={status.url}
-                copyLabel="Copy Tailscale address"
-                onOpen={() => void openExternalUrl(status.url as string)}
-                openLabel="Open Tailscale address"
-              />
-              {presentation?.publicDnsNote === 'pending' ? (
-                <p className="flex items-center gap-2 typography-meta text-muted-foreground" role="status">
-                  <WorkingMark size="sm" className="h-3.5 w-3.5" />
-                  {'Public link is waiting for DNS. New Funnel links can take 10–15 minutes to work outside your tailnet; devices on your tailnet can connect now.'}
-                </p>
-              ) : null}
-              {presentation?.publicDnsNote === 'unknown' ? (
-                <p className="typography-meta text-muted-foreground" role="status">
-                  {"Couldn't check public DNS. New Funnel links can take 10–15 minutes to work outside your tailnet."}
-                </p>
-              ) : null}
-            </div>
-          ) : null}
+  const moveFocus = (event: React.KeyboardEvent<HTMLDivElement>) => {
+    const step = { ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1 }[event.key];
+    if (!step) return;
+    event.preventDefault();
+    const modes = [...event.currentTarget.querySelectorAll<HTMLButtonElement>('[role="radio"]')].filter((mode) => !mode.disabled);
+    const from = modes.indexOf(event.target as HTMLButtonElement);
+    modes[(from + step + modes.length) % modes.length]?.focus();
+  };
 
-          {showGetTailscale ? (
-            <div className="space-y-1.5">
-              <p className="typography-meta text-muted-foreground">
-                {'Install Tailscale on this computer, then sign in to the same tailnet as your phone.'}
-              </p>
-              <div className="flex flex-wrap items-center gap-2">
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="xs"
-                  className="!font-normal"
-                  onClick={() => void openExternalUrl(TAILSCALE_DOWNLOAD_URL)}
-                >
-                  {'Get Tailscale'}
-                  <Icon name="external-link" className="h-3.5 w-3.5" aria-hidden />
-                </Button>
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="xs"
-                  className="!font-normal"
-                  onClick={tailscale.retryNow}
-                  disabled={mutationInFlight}
-                >
-                  {'Check again'}
-                </Button>
-              </div>
-            </div>
-          ) : null}
+  return row(
+    <RouteStatusPill tone={pendingMode ? 'info' : tone}>{pendingMode ? 'Saving…' : pill}</RouteStatusPill>,
+    <div className="space-y-2">
+      <div role="radiogroup" aria-label="Tailscale mode" className="flex flex-wrap items-center gap-1" onKeyDown={moveFocus}>
+        {MODE_OPTIONS.map(({ value, label }) => {
+          const reason = reasonAgainst(value);
+          return (
+            <RowButton
+              key={value}
+              variant="chip"
+              role="radio"
+              aria-checked={activeMode === value}
+              aria-label={reason ? `${label} (${reason})` : label}
+              title={reason}
+              disabled={isSaving || reason !== undefined}
+              onClick={() => tailscale.setMode(value)}
+            >
+              {label}
+            </RowButton>
+          );
+        })}
+      </div>
+      {missing ? null : <p className={SETTINGS_HELPER_CLASS}>{MODE_DESCRIPTION[activeMode]}</p>}
 
-          {showCheckAgain ? (
-            <div className="flex flex-wrap items-center gap-2">
-              <p className="typography-meta text-muted-foreground">
-                {'Open Tailscale and sign in, then check again.'}
-              </p>
-              <Button
-                type="button"
-                variant="outline"
-                size="xs"
-                className="!font-normal"
-                onClick={tailscale.retryNow}
-                disabled={mutationInFlight}
-              >
-                {'Check again'}
-              </Button>
-            </div>
-          ) : null}
+      {needsPassword ? (
+        <PasswordCallout isPrivateBlocked={isPrivateBlocked} isPublicBlocked={isPublicBlocked} />
+      ) : headline ? (
+        <p className="typography-ui-label text-foreground">{headline}</p>
+      ) : null}
 
-          {/* Fallback when the server reports no per-mode authGate; otherwise the
-              per-mode callout above already explains the password requirement. */}
-          {presentation?.showAuthCallout && !authBlocked ? (
-            <div className="rounded-md border border-[var(--status-warning-border)] bg-[var(--status-warning-background)] p-3">
-              <p className="typography-ui-label font-medium text-foreground">{'Set a password first'}</p>
-              {isDesktop ? (
-                <>
-                  <p className="typography-meta text-muted-foreground mt-0.5">
-                    {'Tailscale needs a desktop UI password before it can be enabled.'}
-                  </p>
-                  <div className="mt-2">
-                    <Button
-                      type="button"
-                      size="xs"
-                      className="!font-normal"
-                      onClick={focusDesktopPasswordControl}
-                    >
-                      {'Go to password'}
-                    </Button>
-                  </div>
-                </>
-              ) : (
-                <p className="typography-meta text-muted-foreground mt-0.5">
-                  {'Tailscale needs a UI password. Start the server with --ui-password or set PICHAMBER_UI_PASSWORD.'}
-                </p>
-              )}
-            </div>
-          ) : null}
-
-          {status?.state === 'starting' ? (
+      {state === 'active' && url ? (
+        <div className="space-y-1.5">
+          <RouteAddress
+            url={url}
+            copyLabel="Copy Tailscale address"
+            onOpen={() => void openExternalUrl(url)}
+            openLabel="Open Tailscale address"
+          />
+          {config.mode === 'public' && (publicDns === 'pending' || publicDns === 'unknown') ? (
             <p className="flex items-center gap-2 typography-meta text-muted-foreground" role="status">
-              <WorkingMark size="sm" className="h-3.5 w-3.5" />
-              {'Setting up…'}
+              {publicDns === 'pending' ? <WorkingMark size="sm" className="h-3.5 w-3.5 shrink-0" /> : null}
+              {publicDns === 'pending'
+                ? 'Public link is waiting for DNS. New Funnel links can take 10–15 minutes to work outside your tailnet; devices on your tailnet can connect now.'
+                : "Couldn't check public DNS. New Funnel links can take 10–15 minutes to work outside your tailnet."}
             </p>
-          ) : null}
-
-          {presentation?.showApproval ? (
-            <div className="space-y-1.5">
-              <p className="typography-meta text-muted-foreground" role="status">
-                {'Waiting for approval…'}
-              </p>
-              {status?.approvalUrl ? (
-                <Button
-                  type="button"
-                  size="xs"
-                  className="!font-normal"
-                  onClick={() => void openExternalUrl(status.approvalUrl as string)}
-                >
-                  {'Approve in Tailscale'}
-                  <Icon name="external-link" className="h-3.5 w-3.5" aria-hidden />
-                </Button>
-              ) : null}
-            </div>
-          ) : null}
-
-          {presentation?.showPermissionFix ? (
-            <div className="space-y-1.5">
-              <div className="flex min-w-0 max-w-[24rem] items-center gap-1.5 rounded-md border border-[var(--interactive-border)] px-2 py-1.5">
-                <code className="min-w-0 flex-1 truncate font-mono typography-micro text-foreground">
-                  {OPERATOR_FIX_COMMAND}
-                </code>
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="xs"
-                  className="!font-normal shrink-0"
-                  onClick={() => copyFix(OPERATOR_FIX_COMMAND)}
-                  aria-label={fixCopied ? 'Fix command copied' : 'Copy fix command'}
-                >
-                  <Icon
-                    name={fixCopied ? 'check' : 'file-copy'}
-                    className={cn('h-3.5 w-3.5', fixCopied && 'text-[var(--status-success)]')}
-                    aria-hidden
-                  />
-                </Button>
-              </div>
-              <Button
-                type="button"
-                variant="outline"
-                size="xs"
-                className="!font-normal"
-                onClick={tailscale.retryNow}
-                disabled={mutationInFlight}
-              >
-                {'Try again'}
-              </Button>
-            </div>
-          ) : null}
-
-          {status?.state === 'error' && !presentation?.showPermissionFix ? (
-            <div className="flex flex-wrap items-center gap-2">
-              <Button
-                type="button"
-                variant="outline"
-                size="xs"
-                className="!font-normal"
-                onClick={tailscale.retryNow}
-                disabled={mutationInFlight}
-              >
-                {'Try again'}
-              </Button>
-            </div>
-          ) : null}
-
-          {readableActionError ? (
-            <p className="typography-meta text-[var(--status-error)]" role="alert">
-              {readableActionError}
-            </p>
-          ) : null}
-
-          {status && status.config.enabled ? (
-            <SettingsDisclosure label="Advanced">
-              <div className="space-y-2" data-settings-item="remote-access.tailscale-port">
-                <p className={SETTINGS_HELPER_CLASS}>
-                  {'HTTPS port for the Tailscale address. Public (Funnel) addresses only allow 443, 8443, or 10000.'}
-                </p>
-                <div role="radiogroup" aria-label="Tailscale HTTPS port" className="flex flex-wrap items-center gap-1">
-                  {['443', '8443', '10000'].map((port) => (
-                    <Button
-                      key={port}
-                      type="button"
-                      variant="chip"
-                      size="xs"
-                      role="radio"
-                      aria-checked={String(status.config.httpsPort) === port}
-                      aria-label={`Port ${port}`}
-                      className="!font-normal"
-                      disabled={mutationInFlight}
-                      onClick={() => tailscale.setPort(Number(port) as 443 | 8443 | 10000)}
-                    >
-                      {port}
-                    </Button>
-                  ))}
-                </div>
-              </div>
-            </SettingsDisclosure>
           ) : null}
         </div>
-      )}
+      ) : null}
+
+      {missing === 'install' || missing === 'sign-in' ? (
+        <div className="space-y-1.5">
+          <p className="typography-meta text-muted-foreground">
+            {missing === 'install'
+              ? 'Install Tailscale on this computer, then sign in to the same tailnet as your phone.'
+              : 'Open Tailscale and sign in, then check again.'}
+          </p>
+          <div className="flex flex-wrap items-center gap-2">
+            {missing === 'install' ? (
+              <RowButton onClick={() => void openExternalUrl(TAILSCALE_DOWNLOAD_URL)}>
+                Get Tailscale
+                <Icon name="external-link" className="h-3.5 w-3.5" aria-hidden />
+              </RowButton>
+            ) : null}
+            <RowButton onClick={tailscale.retryNow} disabled={isSaving}>Check again</RowButton>
+          </div>
+        </div>
+      ) : null}
+
+      {state === 'starting' ? (
+        <p className="flex items-center gap-2 typography-meta text-muted-foreground" role="status">
+          <WorkingMark size="sm" className="h-3.5 w-3.5" />
+          Setting up…
+        </p>
+      ) : null}
+
+      {state === 'needs-approval' && approvalUrl ? (
+        <RowButton variant="default" onClick={() => void openExternalUrl(approvalUrl)}>
+          Approve in Tailscale
+          <Icon name="external-link" className="h-3.5 w-3.5" aria-hidden />
+        </RowButton>
+      ) : null}
+
+      {isPermissionDenied ? (
+        <div className="flex min-w-0 max-w-[24rem] items-center gap-1.5 rounded-md border border-[var(--interactive-border)] px-2 py-1.5">
+          <code className="min-w-0 flex-1 truncate font-mono typography-micro text-foreground">{OPERATOR_FIX_COMMAND}</code>
+          <RowButton
+            variant="ghost"
+            className="!font-normal shrink-0"
+            onClick={() => copyFix(OPERATOR_FIX_COMMAND)}
+            aria-label={fixCopied ? 'Fix command copied' : 'Copy fix command'}
+          >
+            <Icon
+              name={fixCopied ? 'check' : 'file-copy'}
+              className={cn('h-3.5 w-3.5', fixCopied && 'text-[var(--status-success)]')}
+              aria-hidden
+            />
+          </RowButton>
+        </div>
+      ) : null}
+      {state === 'error' && !missing ? (
+        <RowButton onClick={tailscale.retryNow} disabled={isSaving}>Try again</RowButton>
+      ) : null}
+
+      {actionError ? (
+        <p className="typography-meta text-[var(--status-error)]" role="alert">{actionError}</p>
+      ) : null}
+
+      {config.enabled ? (
+        // A port that is taken opens the choice of another one.
+        <SettingsDisclosure key={String(state === 'conflict')} label="Advanced" defaultOpen={state === 'conflict'}>
+          <div className="space-y-2" data-settings-item="remote-access.tailscale-port">
+            <p className={SETTINGS_HELPER_CLASS}>
+              HTTPS port for the Tailscale address. Public (Funnel) addresses only allow 443, 8443, or 10000.
+            </p>
+            <div role="radiogroup" aria-label="Tailscale HTTPS port" className="flex flex-wrap items-center gap-1">
+              {PORTS.map((port) => (
+                <RowButton
+                  key={port}
+                  variant="chip"
+                  role="radio"
+                  aria-checked={config.httpsPort === port}
+                  aria-label={`Port ${port}`}
+                  disabled={isSaving}
+                  onClick={() => tailscale.setPort(port)}
+                >
+                  {port}
+                </RowButton>
+              ))}
+            </div>
+          </div>
+        </SettingsDisclosure>
+      ) : null}
 
       <Dialog open={confirmPublicOpen} onOpenChange={(next) => { if (!next) tailscale.cancelPublicConfirm(); }}>
         <DialogContent className="sm:max-w-md">
@@ -501,6 +308,6 @@ export const TailscaleRouteRow: React.FC = () => {
           </div>
         </DialogContent>
       </Dialog>
-    </RouteRow>
+    </div>,
   );
 };

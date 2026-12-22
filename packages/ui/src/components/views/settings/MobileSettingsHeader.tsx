@@ -1,13 +1,12 @@
 import React from 'react';
 import { cn } from '@/lib/utils';
 import { Icon } from '@/components/icon/Icon';
-import type { SettingsPageMeta, SettingsPageSlug } from '@/lib/settings/metadata';
+import type { SettingsPageMeta } from '@/lib/settings/metadata';
 import type { MobileStage } from './settingsViewHelpers';
 
 interface MobileSettingsHeaderProps {
   mobileStage: MobileStage;
   activePageMeta: SettingsPageMeta | null;
-  getPageTitle: (slug: SettingsPageSlug) => string;
   showBackButton: boolean;
   mobileBackButtonLabel: string;
   onBack: () => void;
@@ -26,7 +25,6 @@ interface MobileSettingsHeaderProps {
 export const MobileSettingsHeader: React.FC<MobileSettingsHeaderProps> = ({
   mobileStage,
   activePageMeta,
-  getPageTitle,
   showBackButton,
   mobileBackButtonLabel,
   onBack,
@@ -66,7 +64,7 @@ export const MobileSettingsHeader: React.FC<MobileSettingsHeaderProps> = ({
           {mobileStage === 'nav'
             ? 'Settings'
             : activePageMeta
-              ? getPageTitle(activePageMeta.slug)
+              ? activePageMeta.title
               : 'Settings'}
         </div>
 

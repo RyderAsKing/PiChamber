@@ -191,54 +191,6 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     [],
   );
 
-  const getPageTitle = React.useCallback((slug: SettingsPageSlug): string => {
-    switch (slug) {
-      case "general":
-        return "General";
-      case "projects":
-        return "Projects";
-      case "remote-access":
-        return "Remote access";
-      case "servers":
-        return "Servers";
-      case "remote-instances":
-        return "Remote access";
-      case "providers":
-        return "Providers";
-      case "behavior":
-        return "Behavior";
-      case "skills.installed":
-        return "Skills";
-      case "plugins":
-        return "Extensions & Plugins";
-      case "git":
-        return "Git";
-      case "appearance":
-        return "Appearance";
-      case "chat":
-        return "Chat";
-      case "dictation":
-        return "Dictation";
-      case "shortcuts":
-        return "Shortcuts";
-      case "sessions":
-        return "Sessions";
-      case "snippets":
-        return "Snippets";
-      case "prompt-templates":
-        return "Prompt templates";
-      case "notifications":
-        return "Notifications";
-      case "tunnel":
-        return "External tunnel";
-      case "about":
-        return "About";
-      case "home":
-      default:
-        return "Settings";
-    }
-  }, []);
-
   const searchRuntimeCtx = React.useMemo(
     () => ({
       ...runtimeCtx,
@@ -275,7 +227,6 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   } = useSettingsSearch({
     runtimeCtx: searchRuntimeCtx,
     visiblePageSlugs,
-    getPageTitle,
     openPage,
     isMobile,
     setMobileStage,
@@ -353,7 +304,6 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       settingsSlug={settingsSlug}
       mobileStage={mobileStage}
       openPage={openPage}
-      getPageTitle={getPageTitle}
       activeRemoteLabel={activeRemoteLabel}
       mobileAppActions={mobileAppActions}
     />
@@ -477,8 +427,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         <MobileSettingsHeader
           mobileStage={mobileStage}
           activePageMeta={activePageMeta}
-          getPageTitle={getPageTitle}
-          showBackButton={showBackButton}
+              showBackButton={showBackButton}
           mobileBackButtonLabel={mobileBackButtonLabel}
           onBack={handleBack}
           showOpenPageSidebarButton={Boolean(showOpenPageSidebarButton)}

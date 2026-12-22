@@ -9,7 +9,7 @@ import type { PairingTransportsState } from './usePairingTransportsState';
  * configuration, so there is nothing to switch here.
  */
 export const PublicUrlRouteRow: React.FC<{ state: PairingTransportsState }> = ({ state }) => {
-  const publicUrl = state.failed ? null : state.transports?.publicUrl;
+  const publicUrl = state.transports?.publicUrl;
   if (!publicUrl) return null;
   return (
     <RouteRow

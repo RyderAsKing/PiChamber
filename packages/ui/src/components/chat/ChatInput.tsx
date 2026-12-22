@@ -94,8 +94,6 @@ import { useEffectiveDirectory } from "@/hooks/useEffectiveDirectory";
 import { useCommandCatalog } from "@/hooks/useCommandCatalog";
 import { extractGitChangedFiles } from "./changedFiles";
 import { sessionEvents } from "@/lib/sessionEvents";
-import { resolveResponseStyleInstruction } from "@/lib/responseStyle";
-import { wrapSystemReminder } from "@/lib/systemReminder";
 import {
   eventMatchesShortcut,
   getEffectiveShortcutCombo,
@@ -1286,7 +1284,7 @@ const ChatInputComponent: React.FC<ChatInputProps> = ({
       // Set synchronously before the first await so the composer locks
       // and shows pending feedback on the next paint instead of after
       // seconds of pre-send network work (worktree/branch preflight,
-      // response-style fetch, snippet expansion, materialization).
+      // snippet expansion, materialization).
       useSessionUIStore.getState().setSendingNewSessionDraftId(draftAtSend.id);
       if (startsWorktreeTask) {
         // Snapshot the pending send's files before the draft switch: upload
@@ -1591,23 +1589,6 @@ const ChatInputComponent: React.FC<ChatInputProps> = ({
 
       const currentSessionDirectory =
         capturedTarget?.directory ?? currentDirectory;
-      // First-prompt response-style injection follows the captured send
-      // target: eligibility is read synchronously, then re-checked on the
-      // same captured session after the awaited settings fetch. Selection
-      // changes during the fetch never drop the captured decision; see
-      // composer/DOCUMENTATION.md and resolveResponseStyleInstruction.
-      const responseStyleInstruction = await resolveResponseStyleInstruction({
-        newSessionDraftOpen,
-        sessionId: capturedTarget?.sessionId ?? currentSessionId,
-        getStoreState: () => getPiSessionStore().getState(),
-      });
-      if (responseStyleInstruction) {
-        additionalParts.push({
-          text: wrapSystemReminder(responseStyleInstruction),
-          synthetic: true,
-        });
-      }
-
       if (inputMode !== "shell") {
         try {
           const expandText = useSnippetsStore.getState().expandText;

@@ -46,7 +46,6 @@ const PORTABLE_FIELDS = new Set([
   'favoriteModels', 'hiddenModels', 'collapsedModelProviders', 'recentModels',
   'recentAgents', 'recentEfforts', 'diffLayoutPreference', 'showAllAgentResponses', 'gitChangesViewMode',
   'filesViewShowGitignored',
-  'responseStyleEnabled', 'responseStylePreset', 'responseStyleCustomInstructions',
   'draftStarters', 'draftStartersVisible', 'draftStartersScheduleTaskAdded', 'draftWallpaper', 'draftWallpaperMotion',
   'draftWallpaperPicture', 'draftWallpaperInSessions', 'draftWallpaperImageVersion',
   'autoCreateWorktree', 'globalBehaviorPrompt', 'skillCatalogs',

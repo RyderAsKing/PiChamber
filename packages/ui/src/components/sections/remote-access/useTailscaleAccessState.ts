@@ -4,227 +4,111 @@ import {
   getTailscaleStatus,
   retryTailscale,
   updateTailscaleConfig,
+  type TailscaleConfig,
   type TailscaleHttpsPort,
   type TailscaleStatus,
 } from '@/lib/tailscale';
-import {
-  getTailscaleModeValue,
-  getTailscalePollIntervalMs,
-  requiresPublicConfirm,
-  type TailscaleModeValue,
-} from './tailscaleViewModel';
+import { getTailscaleModeValue, getTailscalePollIntervalMs, type TailscaleModeValue } from './tailscaleViewModel';
+
+const messageOf = (cause: unknown, fallback: string): string => {
+  if (!(cause instanceof Error)) return fallback;
+  const { code } = cause as { code?: unknown };
+  if (typeof code === 'string') return `${cause.message} (${code})`;
+  return /fetch|network|load failed/i.test(cause.message) ? `${cause.message} Check your connection and try again.` : cause.message;
+};
 
 /**
- * Authoritative Tailscale state for the Remote Access page.
- *
- * - Loads once on mount; polls every ~2s while transitional
- *   (starting/needs-approval), otherwise every ~15s while the page is
- *   visible. Polling pauses while the document is hidden and stops on
- *   unmount.
- * - A failed fetch preserves the last authoritative status and is surfaced
- *   distinctly — never rendered as "Off".
- * - Mode/port mutations are optimistic (pending display) and reconcile to
- *   the authoritative PUT response; API errors (403 auth_required, 422
- *   invalid_config) surface inline with their server code.
- * - Stale async completions are rejected via a generation counter.
+ * Tailscale's status on the server, read on opening and polled while the page
+ * is visible. A read that fails keeps the last status, or reports `loadError`
+ * when there is none: it is never shown as Off. Only the newest request may
+ * change what is shown, so a slow read cannot undo a change made after it.
  */
-export interface TailscaleAccessApi {
-  status: TailscaleStatus | null;
-  initialLoading: boolean;
-  loadFailed: boolean;
-  loadError: string | null;
-  actionError: string | null;
-  actionErrorCode: string | null;
-  mutationInFlight: boolean;
-  pendingMode: TailscaleModeValue | null;
-  confirmPublicOpen: boolean;
-  setMode: (mode: TailscaleModeValue) => void;
-  confirmPublic: () => void;
-  cancelPublicConfirm: () => void;
-  setPort: (port: TailscaleHttpsPort) => void;
-  retryNow: () => void;
-  reload: () => void;
-}
-
-export const useTailscaleAccessState = (): TailscaleAccessApi => {
+export const useTailscaleAccessState = () => {
   const [status, setStatus] = React.useState<TailscaleStatus | null>(null);
-  const [initialLoading, setInitialLoading] = React.useState(true);
-  const [loadFailed, setLoadFailed] = React.useState(false);
   const [loadError, setLoadError] = React.useState<string | null>(null);
   const [actionError, setActionError] = React.useState<string | null>(null);
-  const [actionErrorCode, setActionErrorCode] = React.useState<string | null>(null);
-  const [mutationInFlight, setMutationInFlight] = React.useState(false);
+  const [isSaving, setIsSaving] = React.useState(false);
   const [pendingMode, setPendingMode] = React.useState<TailscaleModeValue | null>(null);
   const [confirmPublicOpen, setConfirmPublicOpen] = React.useState(false);
-  const generationRef = React.useRef(0);
+  const newestRef = React.useRef(0);
 
-  const applyStatus = React.useCallback((next: TailscaleStatus) => {
-    setStatus(next);
-    setLoadFailed(false);
-    setLoadError(null);
+  const ask = React.useCallback(async (request: () => Promise<TailscaleStatus>, onError: (cause: unknown) => void) => {
+    const ticket = ++newestRef.current;
+    const isNewest = () => newestRef.current === ticket;
+    try {
+      const next = await request();
+      if (isNewest()) {
+        setStatus(next);
+        setLoadError(null);
+      }
+    } catch (cause) {
+      if (isNewest()) onError(cause);
+    }
+    return isNewest();
   }, []);
 
-  const load = React.useCallback(async (options?: { initial?: boolean }) => {
-    const generation = generationRef.current;
-    try {
-      const next = await getTailscaleStatus();
-      if (generationRef.current !== generation) return;
-      applyStatus(next);
-    } catch (cause) {
-      if (generationRef.current !== generation) return;
-      // Preserve prior authoritative state; a failed fetch is never Off.
-      if (options?.initial && !status) {
-        setLoadFailed(true);
-      }
-      setLoadError(cause instanceof Error ? cause.message : 'Failed to load Tailscale status');
-    } finally {
-      if (generationRef.current === generation && options?.initial) {
-        setInitialLoading(false);
-      }
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [applyStatus]);
+  const load = React.useCallback(
+    () => ask(getTailscaleStatus, (cause) => setLoadError(messageOf(cause, 'Failed to load Tailscale status'))),
+    [ask],
+  );
 
-  // Initial load.
   React.useEffect(() => {
-    void load({ initial: true });
+    void load();
     return () => {
-      generationRef.current += 1;
+      newestRef.current += 1;
     };
   }, [load]);
 
-  // Polling: fast while transitional, slow otherwise; paused while hidden.
+  const interval = getTailscalePollIntervalMs(status);
   React.useEffect(() => {
-    if (typeof window === 'undefined') return;
-    let timer: ReturnType<typeof setTimeout> | null = null;
-    let stopped = false;
-
-    const tick = async () => {
-      if (stopped) return;
-      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
-        schedule(getTailscalePollIntervalMs(status?.state ?? null));
-        return;
-      }
-      await load();
-      if (!stopped) schedule(getTailscalePollIntervalMs(status?.state ?? null));
+    if (isSaving) return;
+    const loadIfVisible = () => {
+      if (document.visibilityState !== 'hidden') void load();
     };
-
-    const schedule = (delayMs: number) => {
-      if (stopped) return;
-      timer = setTimeout(() => void tick(), delayMs);
-    };
-
-    schedule(getTailscalePollIntervalMs(status?.state ?? null));
-
-    const onVisible = () => {
-      if (document.visibilityState === 'visible') {
-        if (timer) clearTimeout(timer);
-        void tick();
-      }
-    };
-    document.addEventListener('visibilitychange', onVisible);
+    const timer = window.setInterval(loadIfVisible, interval);
+    document.addEventListener('visibilitychange', loadIfVisible);
     return () => {
-      stopped = true;
-      if (timer) clearTimeout(timer);
-      document.removeEventListener('visibilitychange', onVisible);
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', loadIfVisible);
     };
-  }, [load, status?.state]);
+  }, [load, interval, isSaving]);
 
-  const runMutation = React.useCallback(async (patch: { enabled?: boolean; mode?: 'private' | 'public'; httpsPort?: TailscaleHttpsPort }) => {
-    const generation = generationRef.current;
-    setMutationInFlight(true);
-    setActionError(null);
-    setActionErrorCode(null);
-    try {
-      const next = await updateTailscaleConfig(patch);
-      if (generationRef.current !== generation) return;
-      applyStatus(next);
-    } catch (cause) {
-      if (generationRef.current !== generation) return;
-      const code = (cause as { code?: unknown }).code;
-      setActionError(cause instanceof Error ? cause.message : 'Failed to update Tailscale');
-      setActionErrorCode(typeof code === 'string' ? code : null);
-    } finally {
-      if (generationRef.current === generation) {
-        setMutationInFlight(false);
-        setPendingMode(null);
-      }
-    }
-  }, [applyStatus]);
-
-  const setMode = React.useCallback((mode: TailscaleModeValue) => {
-    if (!status || mutationInFlight) return;
-    const current = getTailscaleModeValue(status);
-    if (mode === current) return;
-    if (requiresPublicConfirm(current, mode)) {
-      setConfirmPublicOpen(true);
-      return;
-    }
+  const change = async (request: () => Promise<TailscaleStatus>, mode: TailscaleModeValue | null = null) => {
+    if (isSaving) return;
+    setIsSaving(true);
     setPendingMode(mode);
-    void runMutation(mode === 'off' ? { enabled: false } : { enabled: true, mode });
-  }, [status, mutationInFlight, runMutation]);
-
-  const confirmPublic = React.useCallback(() => {
-    setConfirmPublicOpen(false);
-    if (!status || mutationInFlight) return;
-    setPendingMode('public');
-    void runMutation({ enabled: true, mode: 'public' });
-  }, [status, mutationInFlight, runMutation]);
-
-  const cancelPublicConfirm = React.useCallback(() => {
-    setConfirmPublicOpen(false);
-  }, []);
-
-  const setPort = React.useCallback((port: TailscaleHttpsPort) => {
-    if (!status || mutationInFlight) return;
-    if (status.config.httpsPort === port) return;
-    void runMutation({ httpsPort: port });
-  }, [status, mutationInFlight, runMutation]);
-
-  const retryNow = React.useCallback(async () => {
-    const generation = generationRef.current;
-    setMutationInFlight(true);
     setActionError(null);
-    setActionErrorCode(null);
-    try {
-      const next = await retryTailscale();
-      if (generationRef.current !== generation) return;
-      applyStatus(next);
-    } catch (cause) {
-      if (generationRef.current !== generation) return;
-      const code = (cause as { code?: unknown }).code;
-      setActionError(cause instanceof Error ? cause.message : 'Tailscale retry failed');
-      setActionErrorCode(typeof code === 'string' ? code : null);
-    } finally {
-      if (generationRef.current === generation) {
-        setMutationInFlight(false);
-        setPendingMode(null);
-      }
-    }
-  }, [applyStatus]);
-
-  const reload = React.useCallback(() => {
-    setInitialLoading(true);
-    setLoadFailed(false);
-    setLoadError(null);
-    void load({ initial: true });
-  }, [load]);
+    if (!(await ask(request, (cause) => setActionError(messageOf(cause, 'Failed to update Tailscale'))))) return;
+    setIsSaving(false);
+    setPendingMode(null);
+  };
+  const save = (patch: Partial<TailscaleConfig>, mode?: TailscaleModeValue) => void change(() => updateTailscaleConfig(patch), mode);
 
   return {
     status,
-    initialLoading,
-    loadFailed,
     loadError,
     actionError,
-    actionErrorCode,
-    mutationInFlight,
+    isSaving,
     pendingMode,
     confirmPublicOpen,
-    setMode,
-    confirmPublic,
-    cancelPublicConfirm,
-    setPort,
-    retryNow,
-    reload,
+    /** Public asks first, each time it is switched on. */
+    setMode: (mode: TailscaleModeValue) => {
+      if (!status || mode === getTailscaleModeValue(status)) return;
+      if (mode === 'public') setConfirmPublicOpen(true);
+      else save(mode === 'off' ? { enabled: false } : { enabled: true, mode }, mode);
+    },
+    confirmPublic: () => {
+      setConfirmPublicOpen(false);
+      save({ enabled: true, mode: 'public' }, 'public');
+    },
+    cancelPublicConfirm: () => setConfirmPublicOpen(false),
+    setPort: (httpsPort: TailscaleHttpsPort) => {
+      if (status?.config.httpsPort !== httpsPort) save({ httpsPort });
+    },
+    retryNow: () => void change(retryTailscale),
+    reload: () => {
+      setLoadError(null);
+      void load();
+    },
   };
 };

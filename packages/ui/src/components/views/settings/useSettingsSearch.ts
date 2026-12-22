@@ -15,7 +15,6 @@ import { nextUniqueName } from "./settingsViewHelpers";
 export function useSettingsSearch({
   runtimeCtx,
   visiblePageSlugs,
-  getPageTitle,
   openPage,
   isMobile,
   setMobileStage,
@@ -30,7 +29,6 @@ export function useSettingsSearch({
     isWindowsArm64: boolean;
   };
   visiblePageSlugs?: SettingsPageSlug[];
-  getPageTitle: (slug: SettingsPageSlug) => string;
   openPage: (slug: SettingsPageSlug) => void;
   isMobile: boolean;
   setMobileStage: (stage: "nav" | "page-sidebar" | "page-content") => void;
@@ -55,9 +53,8 @@ export function useSettingsSearch({
       query: settingsSearchQuery,
       runtimeCtx,
       visiblePageSlugs,
-      getPageTitle,
     });
-  }, [getPageTitle, runtimeCtx, settingsSearchQuery, visiblePageSlugs]);
+  }, [runtimeCtx, settingsSearchQuery, visiblePageSlugs]);
 
   const prepareSettingsSearchTarget = React.useCallback(
     (result: SettingsSearchResult): string => {

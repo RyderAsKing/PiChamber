@@ -126,9 +126,6 @@ export type DesktopSettings = {
   gitChangesViewMode?: 'flat' | 'tree';
   filesViewShowGitignored?: boolean;
 
-  responseStyleEnabled?: boolean;
-  responseStylePreset?: 'concise' | 'detailed' | 'mentor' | 'pushback' | 'noFiller' | 'matchEnergy' | 'warmPeer' | 'custom';
-  responseStyleCustomInstructions?: string;
   draftStarters?: DraftStarterRef[];
   draftStartersVisible?: boolean;
   /** Wallpaper behind the new-session screen. */
