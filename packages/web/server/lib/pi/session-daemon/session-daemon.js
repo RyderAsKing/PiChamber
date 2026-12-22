@@ -1844,6 +1844,11 @@ export function createSessionDaemon({
   };
 
   const listInflightByDirectory = new Map();
+  const firstUserText = (session) => {
+    const content = session.messages?.find((message) => message?.role === 'user')?.content;
+    return typeof content === 'string' ? content : textFromContent(content);
+  };
+
   const listSessionItemsUnshared = async (targetDir) => {
     const sessions = await listSessions({ cwd: targetDir, agentDir });
     if (!Array.isArray(sessions)) {
@@ -1907,6 +1912,9 @@ export function createSessionDaemon({
           id: entry.session.sessionId,
           cwd: targetDir,
           name,
+          // Pi writes the file with the first answer, so until then only the
+          // runtime knows the prompt this row's title is derived from.
+          firstMessage: firstUserText(entry.session),
           messageCount,
           created: new Date(),
           modified: new Date(),
@@ -2036,7 +2044,10 @@ export function createSessionDaemon({
       const title = await titleGenerator({ directory, conversation, currentTitle, model });
       // `beforeWrite` returning false drops the title: the automatic run uses
       // it so a name the user set while the model answered is kept.
-      if (beforeWrite && beforeWrite() === false) return null;
+      if (beforeWrite && !(await beforeWrite())) return null;
+      // The session is the next daemon's once this one stops, and a late
+      // write would land over a name it was given there.
+      if (stopping) throw new SessionDaemonProtocolError('DAEMON_STOPPING', 'The Pi session daemon is stopping.');
       await persistSessionTitle({ sessionId, directory, title });
       return title;
     } finally {
@@ -2063,12 +2074,10 @@ export function createSessionDaemon({
         if (!settings?.autoGenerateTitles) return;
         // Re-checked once the settings have been read: a name the user set
         // while this waited outranks the generated title. The creation
-        // placeholder does not, so it never holds one back.
-        const namedByUser = () => {
-          const name = residentRuntimeFor(sessionId, directory)?.session?.sessionManager?.getSessionName?.();
-          return Boolean(name) && name !== clientTitleBySession.get(sessionId);
-        };
-        if (namedByUser()) return;
+        // placeholder does not, so it never holds one back. Read from the
+        // file when the session was unloaded meanwhile.
+        const namedByUser = async () => Boolean((await readTitleSource(sessionId, directory)).currentTitle);
+        if (await namedByUser()) return;
         if (automaticTitleTried.has(sessionId)) return;
         automaticTitleTried.add(sessionId);
         // Checked again once the model answered: a rename made while it ran
@@ -2079,7 +2088,7 @@ export function createSessionDaemon({
           conversation: [{ role: 'user', text: firstPrompt }],
           sessionModel,
           settings,
-          beforeWrite: () => !namedByUser(),
+          beforeWrite: async () => !(await namedByUser()),
         });
       } catch (error) {
         console.warn('[pi] session title generation failed', error?.code ?? 'UNKNOWN');

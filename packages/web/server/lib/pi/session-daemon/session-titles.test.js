@@ -117,6 +117,40 @@ describe('automatic titles', () => {
     expect(names).toEqual(['My title']);
   });
 
+  it.each([
+    ['its session was unloaded', async ({ daemon, pi }) => {
+      expect((await daemon.request('sessions.release', { directories: [pi.project] })).released).toHaveLength(1);
+      return daemon;
+    }],
+    ['the daemon was replaced', async ({ daemon, pi }) => {
+      await daemon.stop();
+      return pi.start({ name: 'next' });
+    }],
+  ])('give way to a name the user set after %s', async (_name, unload) => {
+    const answer = deferred();
+    const run = await start({ generate: () => answer.promise });
+    const record = run.pi.records.find(({ id }) => id === run.sessionId);
+    await run.pi.save(record);
+    await run.prompt();
+    await run.generating(true);
+    const daemon = await unload(run);
+    await daemon.request('sessions.rename', { sessionId: record.id, directory: run.pi.project, title: 'My title' });
+    answer.resolve(TITLE);
+    // Time for a late title to land.
+    await new Promise((resolve) => { setTimeout(resolve, 50); });
+    const written = (await readFile(record.path, 'utf8')).trim().split('\n').map((line) => JSON.parse(line));
+    expect(written.filter(({ type }) => type === 'session_info').map(({ name }) => name)).toEqual(['My title']);
+  });
+
+  // Pi writes a session's file with its first answer. A device that
+  // reconnects before that lists the session, and must not lose its title.
+  it('fall back to the first prompt, also in a list read before Pi saved the session', async () => {
+    const { pi, daemon, prompt } = await start({ titles: false });
+    await prompt();
+    const { sessions } = await daemon.request('sessions.list', { directory: pi.project });
+    expect(sessions).toMatchObject([{ session: { title: PROMPT }, preview: PROMPT }]);
+  });
+
   // A sandbox daemon cannot read the data folder, so the server pushes the
   // settings; a pushed value wins over the file.
   it('follow the settings the server pushed', async () => {
