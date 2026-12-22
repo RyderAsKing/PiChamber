@@ -20,7 +20,8 @@ const IMAGE_MIMES = new Map([
   ["webp", "image/webp"],
 ])
 
-type Relationship = { target: string; type: string }
+/** `target` is the path inside the archive; undefined when it points outside. */
+type Relationship = { target: string | undefined; type: string }
 type Relationships = Map<string, Relationship>
 
 type ExtractedDocumentAttachments = {
@@ -53,18 +54,11 @@ const normalizeArchivePath = (path: string): string | undefined => {
   return segments.join("/")
 }
 
-const resolveArchivePath = (sourcePath: string, target: string): string | undefined => {
-  if (target.startsWith("/")) return normalizeArchivePath(target.slice(1))
-  const sourceDirectory = sourcePath.includes("/") ? sourcePath.slice(0, sourcePath.lastIndexOf("/") + 1) : ""
-  return normalizeArchivePath(`${sourceDirectory}${target}`)
-}
+/** The folder part of a path with its closing slash, or nothing at the top. */
+const directoryOf = (path: string): string => path.slice(0, path.lastIndexOf("/") + 1)
 
-const relationshipsPath = (sourcePath: string): string => {
-  const index = sourcePath.lastIndexOf("/")
-  const directory = index === -1 ? "" : sourcePath.slice(0, index + 1)
-  const filename = sourcePath.slice(index + 1)
-  return `${directory}_rels/${filename}.rels`
-}
+const resolveArchivePath = (sourcePath: string, target: string): string | undefined =>
+  normalizeArchivePath(target.startsWith("/") ? target.slice(1) : `${directoryOf(sourcePath)}${target}`)
 
 const decodeXmlCodePoint = (code: string, radix: number): string => {
   const value = Number.parseInt(code, radix)
@@ -82,15 +76,12 @@ const decodeXml = (value: string): string => value
   .replace(/&amp;/g, "&")
 
 const attribute = (tag: string, name: string): string | undefined => {
-  const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
-  const match = tag.match(new RegExp(`(?:^|\\s)${escaped}\\s*=\\s*(?:"([^"]*)"|'([^']*)')`, "i"))
+  const match = tag.match(new RegExp(`(?:^|\\s)${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)')`, "i"))
   return decodeXml(match?.[1] ?? match?.[2] ?? "") || undefined
 }
 
-const tagBlocks = (xml: string, tag: string): string[] => {
-  const escaped = tag.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
-  return Array.from(xml.matchAll(new RegExp(`<${escaped}\\b[^>]*>[\\s\\S]*?<\\/${escaped}>`, "gi")), (match) => match[0])
-}
+const tagBlocks = (xml: string, tag: string): string[] =>
+  Array.from(xml.matchAll(new RegExp(`<${tag}\\b[^>]*>[\\s\\S]*?<\\/${tag}>`, "gi")), (match) => match[0])
 
 const textDecoder = new TextDecoder()
 const xml = (archive: Unzipped, path: string): string => {
@@ -100,12 +91,13 @@ const xml = (archive: Unzipped, path: string): string => {
 
 const parseRelationships = (archive: Unzipped, sourcePath: string): Relationships => {
   const result: Relationships = new Map()
-  const source = xml(archive, relationshipsPath(sourcePath))
+  const directory = directoryOf(sourcePath)
+  const source = xml(archive, `${directory}_rels/${sourcePath.slice(directory.length)}.rels`)
   for (const match of source.matchAll(/<Relationship\b[^>]*\/?\s*>/gi)) {
     const id = attribute(match[0], "Id")
     const target = attribute(match[0], "Target")
     if (!id || !target) continue
-    result.set(id, { target, type: attribute(match[0], "Type") ?? "" })
+    result.set(id, { target: resolveArchivePath(sourcePath, target), type: attribute(match[0], "Type") ?? "" })
   }
   return result
 }
@@ -119,10 +111,7 @@ const hasControlCharacters = (value: string): boolean => Array.from(value).some(
 
 const embeddedImageLabel = (path: string): string => {
   const basename = path.replace(/\\/g, "/").split("/").pop() || "embedded image"
-  return Array.from(basename.slice(0, 200), (character) => {
-    if (character === "[" || character === "]") return "_"
-    return isControlCharacter(character) ? "_" : character
-  }).join("")
+  return Array.from(basename.slice(0, 200), (character) => /[[\]]/.test(character) || isControlCharacter(character) ? "_" : character).join("")
 }
 
 /** The bytes each image type starts with, read as one character per byte. */
@@ -191,79 +180,43 @@ class EmbeddedImages {
   }
 }
 
-const relationshipTarget = (sourcePath: string, relationships: Relationships, id: string | undefined): string | undefined => {
-  if (!id) return
-  const relationship = relationships.get(id)
-  return relationship ? resolveArchivePath(sourcePath, relationship.target) : undefined
+/** The text of one Word or PowerPoint paragraph or picture, with its images named in place. */
+const inlineText = (block: string, relationships: Relationships, images: EmbeddedImages): string => {
+  const tokens = /<(?:w:t|a:t)\b[^>]*>([\s\S]*?)<\/(?:w:t|a:t)>|<w:tab\b[^>]*\/?>|<(?:w:br|a:br)\b[^>]*\/?>|<(?:a:blip|v:imagedata)\b[^>]*>/gi
+  return Array.from(block.matchAll(tokens), ([token, text]) => {
+    if (text !== undefined) return decodeXml(text).replace(/<[^>]+>/g, "")
+    if (/^<w:tab/i.test(token)) return "\t"
+    if (/^<[wa]:br/i.test(token)) return "\n"
+    const id = attribute(token, "r:embed") ?? attribute(token, "r:id") ?? ""
+    return `\n${images.citation(relationships.get(id)?.target)}\n`
+  }).join("").replace(/[ \t]+\n/g, "\n").trim()
 }
 
-const inlineText = (
-  block: string,
-  sourcePath: string,
-  relationships: Relationships,
-  images: EmbeddedImages,
-): string => {
-  const pieces: string[] = []
-  const tokenPattern = /<(?:w:t|a:t|text:span)\b[^>]*>([\s\S]*?)<\/(?:w:t|a:t|text:span)>|<(?:w:tab|text:tab)\b[^>]*\/?>|<(?:w:br|a:br|text:line-break)\b[^>]*\/?>|<(?:a:blip|v:imagedata)\b[^>]*>|<draw:image\b[^>]*>/gi
-  for (const match of block.matchAll(tokenPattern)) {
-    if (match[1] !== undefined) {
-      pieces.push(decodeXml(match[1]).replace(/<[^>]+>/g, ""))
-      continue
-    }
-    if (/tab/i.test(match[0])) {
-      pieces.push("\t")
-      continue
-    }
-    if (/br|line-break/i.test(match[0])) {
-      pieces.push("\n")
-      continue
-    }
-    const relationshipId = attribute(match[0], "r:embed") ?? attribute(match[0], "r:id")
-    const directPath = attribute(match[0], "xlink:href")
-    const target = directPath
-      ? resolveArchivePath(sourcePath, directPath)
-      : relationshipTarget(sourcePath, relationships, relationshipId)
-    pieces.push(`\n${images.citation(target)}\n`)
-  }
-  return pieces.join("").replace(/[ \t]+\n/g, "\n").trim()
+/** The text of every paragraph in one part of the archive. */
+const paragraphs = (archive: Unzipped, path: string, tag: string, images: EmbeddedImages): string[] => {
+  const relationships = parseRelationships(archive, path)
+  return tagBlocks(xml(archive, path), tag).map((block) => inlineText(block, relationships, images)).filter(Boolean)
 }
 
-const paragraphs = (
-  source: string,
-  paragraphTag: string,
-  sourcePath: string,
-  relationships: Relationships,
-  images: EmbeddedImages,
-): string[] => tagBlocks(source, paragraphTag)
-  .map((block) => inlineText(block, sourcePath, relationships, images))
-  .filter(Boolean)
-
-const extractDocx = (archive: Unzipped, images: EmbeddedImages): string | undefined => {
+const extractDocx = (archive: Unzipped, images: EmbeddedImages): string[] | undefined => {
   const documentPath = "word/document.xml"
-  const documentXml = xml(archive, documentPath)
-  if (!documentXml) return
-  const sections = ["# Document", ...paragraphs(documentXml, "w:p", documentPath, parseRelationships(archive, documentPath), images)]
+  if (!xml(archive, documentPath)) return
+  const sections = ["# Document", ...paragraphs(archive, documentPath, "w:p", images)]
 
   const extras = Object.keys(archive)
     .filter((path) => /^word\/(?:header|footer)\d+\.xml$/i.test(path))
     .sort()
   for (const path of extras) {
-    const content = paragraphs(xml(archive, path), "w:p", path, parseRelationships(archive, path), images)
+    const content = paragraphs(archive, path, "w:p", images)
     if (content.length > 0) sections.push(`## ${path.includes("header") ? "Header" : "Footer"}`, ...content)
   }
-  return `${sections.join("\n\n")}\n`
+  return sections
 }
 
-const numberedPaths = (archive: Unzipped, pattern: RegExp): string[] => Object.keys(archive)
-  .filter((path) => pattern.test(path))
-  .sort((left, right) => {
-    const leftNumber = Number(left.match(/(\d+)(?=\.xml$)/)?.[1] ?? 0)
-    const rightNumber = Number(right.match(/(\d+)(?=\.xml$)/)?.[1] ?? 0)
-    return leftNumber - rightNumber
-  })
+const slideNumber = (path: string): number => Number(path.match(/^ppt\/slides\/slide(\d+)\.xml$/i)?.[1] ?? 0)
 
-const extractPptx = (archive: Unzipped, images: EmbeddedImages): string | undefined => {
-  const slidePaths = numberedPaths(archive, /^ppt\/slides\/slide\d+\.xml$/i)
+const extractPptx = (archive: Unzipped, images: EmbeddedImages): string[] | undefined => {
+  const slidePaths = Object.keys(archive).filter(slideNumber).sort((left, right) => slideNumber(left) - slideNumber(right))
   if (slidePaths.length === 0) return
   const sections: string[] = ["# Presentation"]
 
@@ -271,17 +224,15 @@ const extractPptx = (archive: Unzipped, images: EmbeddedImages): string | undefi
     const relationships = parseRelationships(archive, slidePath)
     const content = Array.from(
       xml(archive, slidePath).matchAll(/<a:p\b[^>]*>[\s\S]*?<\/a:p>|<p:pic\b[^>]*>[\s\S]*?<\/p:pic>/gi),
-      (match) => inlineText(match[0], slidePath, relationships, images),
+      (match) => inlineText(match[0], relationships, images),
     ).filter(Boolean)
     sections.push(`## Slide ${index + 1}`, ...(content.length > 0 ? content : ["[Empty slide]"]))
 
-    const notesRelationship = Array.from(relationships.values()).find((relationship) => relationship.type.endsWith("/notesSlide"))
-    const notesPath = notesRelationship ? resolveArchivePath(slidePath, notesRelationship.target) : undefined
-    if (!notesPath) return
-    const notes = paragraphs(xml(archive, notesPath), "a:p", notesPath, parseRelationships(archive, notesPath), images)
+    const notesPath = Array.from(relationships.values()).find(({ type }) => type.endsWith("/notesSlide"))?.target
+    const notes = notesPath ? paragraphs(archive, notesPath, "a:p", images) : []
     if (notes.length > 0) sections.push(`### Slide ${index + 1} notes`, ...notes)
   })
-  return `${sections.join("\n\n")}\n`
+  return sections
 }
 
 const columnName = (index: number): string => {
@@ -308,16 +259,12 @@ const cellValue = (cell: string, sharedStrings: string[]): string => {
   return decodeXml(value)
 }
 
-const drawingCitations = (
-  archive: Unzipped,
-  worksheetPath: string,
-  images: EmbeddedImages,
-): string[] => {
+const drawingCitations = (archive: Unzipped, worksheetPath: string, images: EmbeddedImages): string[] => {
   const worksheetXml = xml(archive, worksheetPath)
   const worksheetRelationships = parseRelationships(archive, worksheetPath)
   const output: string[] = []
   for (const drawing of worksheetXml.matchAll(/<drawing\b[^>]*r:id=(?:"([^"]+)"|'([^']+)')[^>]*\/?\s*>/gi)) {
-    const drawingPath = relationshipTarget(worksheetPath, worksheetRelationships, drawing[1] ?? drawing[2])
+    const drawingPath = worksheetRelationships.get(drawing[1] ?? drawing[2])?.target
     if (!drawingPath) continue
     const drawingXml = xml(archive, drawingPath)
     const drawingRelationships = parseRelationships(archive, drawingPath)
@@ -326,14 +273,14 @@ const drawingCitations = (
       const column = Number(content.match(/<xdr:col>(\d+)<\/xdr:col>/i)?.[1] ?? 0)
       const row = Number(content.match(/<xdr:row>(\d+)<\/xdr:row>/i)?.[1] ?? 0)
       const imageId = content.match(/<a:blip\b[^>]*r:embed=(?:"([^"]+)"|'([^']+)')[^>]*>/i)
-      const target = relationshipTarget(drawingPath, drawingRelationships, imageId?.[1] ?? imageId?.[2])
+      const target = drawingRelationships.get(imageId?.[1] ?? imageId?.[2] ?? "")?.target
       output.push(`Image at ${columnName(column)}${row + 1}: ${images.citation(target)}`)
     }
   }
   return output
 }
 
-const extractXlsx = (archive: Unzipped, images: EmbeddedImages): string | undefined => {
+const extractXlsx = (archive: Unzipped, images: EmbeddedImages): string[] | undefined => {
   const workbookPath = "xl/workbook.xml"
   const workbookXml = xml(archive, workbookPath)
   if (!workbookXml) return
@@ -343,8 +290,7 @@ const extractXlsx = (archive: Unzipped, images: EmbeddedImages): string | undefi
 
   for (const sheet of workbookXml.matchAll(/<sheet\b[^>]*\/?\s*>/gi)) {
     const name = attribute(sheet[0], "name") ?? "Sheet"
-    const relationshipId = attribute(sheet[0], "r:id")
-    const worksheetPath = relationshipTarget(workbookPath, workbookRelationships, relationshipId)
+    const worksheetPath = workbookRelationships.get(attribute(sheet[0], "r:id") ?? "")?.target
     if (!worksheetPath) continue
     sections.push(`## Sheet: ${name}`)
 
@@ -359,8 +305,11 @@ const extractXlsx = (archive: Unzipped, images: EmbeddedImages): string | undefi
     }
     sections.push(...(rows.length > 0 ? rows : ["[Empty sheet]"]), ...drawingCitations(archive, worksheetPath, images))
   }
-  return `${sections.join("\n\n")}\n`
+  return sections
 }
+
+/** OpenDocument files keep their whole text here. */
+const ODF_CONTENT_PATH = "content.xml"
 
 const expandOdfSpaces = (tag: string): string => {
   const rawCount = attribute(tag, "text:c")
@@ -375,67 +324,43 @@ const expandOdfSpaces = (tag: string): string => {
   return `${" ".repeat(MAX_ODF_SPACES_PER_ELEMENT)}[${omitted}]`
 }
 
-const odfInlineText = (source: string, sourcePath: string, images: EmbeddedImages): string => source
-    .replace(/<draw:image\b[^>]*>/gi, (tag) => {
-      const target = resolveArchivePath(sourcePath, attribute(tag, "xlink:href") ?? "")
-      return `\n${images.citation(target)}\n`
-    })
+const odfImage = (tag: string, images: EmbeddedImages): string =>
+  images.citation(resolveArchivePath(ODF_CONTENT_PATH, attribute(tag, "xlink:href") ?? ""))
+
+const odfInlineText = (source: string, images: EmbeddedImages): string => decodeXml(
+  source
+    .replace(/<draw:image\b[^>]*>/gi, (tag) => `\n${odfImage(tag, images)}\n`)
     .replace(/<text:tab\b[^>]*\/?\s*>/gi, "\t")
     .replace(/<text:line-break\b[^>]*\/?\s*>/gi, "\n")
     .replace(/<text:s\b[^>]*\/?\s*>/gi, expandOdfSpaces)
-    .replace(/<[^>]+>/g, "")
+    .replace(/<[^>]+>/g, ""),
+).replace(/[ \t]+\n/g, "\n").trim()
 
-const odfContent = (source: string, sourcePath: string, images: EmbeddedImages): string[] => {
-  const output: string[] = []
-  const contentPattern = /<text:(p|h)\b[^>]*>[\s\S]*?<\/text:\1>|<draw:image\b[^>]*>/gi
-  for (const match of source.matchAll(contentPattern)) {
-    const content = /^<draw:image\b/i.test(match[0])
-      ? images.citation(resolveArchivePath(sourcePath, attribute(match[0], "xlink:href") ?? ""))
-      : decodeXml(odfInlineText(match[0], sourcePath, images)).replace(/[ \t]+\n/g, "\n").trim()
-    if (content) output.push(content)
-  }
-  return output
-}
+/** The text of every paragraph and heading, and the images between them. */
+const odfContent = (source: string, images: EmbeddedImages): string[] => Array.from(
+  source.matchAll(/<text:(p|h)\b[^>]*>[\s\S]*?<\/text:\1>|<draw:image\b[^>]*>/gi),
+  ([block, paragraph]) => paragraph ? odfInlineText(block, images) : odfImage(block, images),
+).filter(Boolean)
 
-const extractOdt = (archive: Unzipped, images: EmbeddedImages): string | undefined => {
-  const contentPath = "content.xml"
-  const content = xml(archive, contentPath)
-  if (!content) return
-  return `${["# Document", ...odfContent(content, contentPath, images)].join("\n\n")}\n`
-}
+const extractOdt = (content: string, images: EmbeddedImages): string[] => ["# Document", ...odfContent(content, images)]
 
-const extractOdp = (archive: Unzipped, images: EmbeddedImages): string | undefined => {
-  const contentPath = "content.xml"
-  const content = xml(archive, contentPath)
-  if (!content) return
-  const sections = ["# Presentation"]
-  const pages = tagBlocks(content, "draw:page")
-  pages.forEach((page, index) => {
-    const openTag = page.match(/^<draw:page\b[^>]*>/i)?.[0] ?? ""
-    const name = attribute(openTag, "draw:name") ?? String(index + 1)
-    sections.push(`## Slide: ${name}`, ...odfContent(page, contentPath, images))
-  })
-  return `${sections.join("\n\n")}\n`
-}
+const extractOdp = (content: string, images: EmbeddedImages): string[] => ["# Presentation", ...tagBlocks(content, "draw:page").flatMap((page, index) => {
+  const name = attribute(page.match(/^<draw:page\b[^>]*>/i)?.[0] ?? "", "draw:name") ?? String(index + 1)
+  return [`## Slide: ${name}`, ...odfContent(page, images)]
+})]
 
-const extractOds = (archive: Unzipped, images: EmbeddedImages): string | undefined => {
-  const contentPath = "content.xml"
-  const content = xml(archive, contentPath)
-  if (!content) return
+const extractOds = (content: string, images: EmbeddedImages): string[] => {
   const sections = ["# Workbook"]
   for (const table of tagBlocks(content, "table:table")) {
     const openTag = table.match(/^<table:table\b[^>]*>/i)?.[0] ?? ""
     sections.push(`## Sheet: ${attribute(openTag, "table:name") ?? "Sheet"}`)
-    for (const shapes of tagBlocks(table, "table:shapes")) {
-      sections.push(...odfContent(shapes, contentPath, images))
-    }
+    for (const shapes of tagBlocks(table, "table:shapes")) sections.push(...odfContent(shapes, images))
     for (const row of tagBlocks(table, "table:table-row")) {
-      const cells = tagBlocks(row, "table:table-cell")
-        .map((cell) => odfContent(cell, contentPath, images).join(" "))
+      const cells = tagBlocks(row, "table:table-cell").map((cell) => odfContent(cell, images).join(" "))
       if (cells.some(Boolean)) sections.push(cells.join(" | "))
     }
   }
-  return `${sections.join("\n\n")}\n`
+  return sections
 }
 
 /** Checks entry sizes one by one: first the sizes the archive claims, then the real ones. */
@@ -498,15 +423,21 @@ const unzipDocument = async (file: File): Promise<Unzipped> => {
   return archive
 }
 
-type DocumentReader = (archive: Unzipped, images: EmbeddedImages) => string | undefined
+/** The document's sections, or undefined when its main part is missing. */
+type DocumentReader = (archive: Unzipped, images: EmbeddedImages) => string[] | undefined
+
+const readOdf = (read: (content: string, images: EmbeddedImages) => string[]): DocumentReader => (archive, images) => {
+  const content = xml(archive, ODF_CONTENT_PATH)
+  return content ? read(content, images) : undefined
+}
 
 const DOCUMENT_READERS = new Map<string, DocumentReader>([
   ["docx", extractDocx],
   ["pptx", extractPptx],
   ["xlsx", extractXlsx],
-  ["odt", extractOdt],
-  ["odp", extractOdp],
-  ["ods", extractOds],
+  ["odt", readOdf(extractOdt)],
+  ["odp", readOdf(extractOdp)],
+  ["ods", readOdf(extractOds)],
 ])
 
 const boundExtractedText = (text: string, imageFilenames: Set<string>): string => {
@@ -531,11 +462,11 @@ export const extractDocumentAttachments = async (
   if (!readDocument) return
   const archive = await unzipDocument(file)
   const images = new EmbeddedImages(archive, file.name, reservedFilenames)
-  const text = readDocument(archive, images)
-  if (!text) return
+  const sections = readDocument(archive, images)
+  if (!sections) return
   const extractedImages = images.all()
   const imageFilenames = new Set(extractedImages.map((image) => image.name))
-  const boundedText = boundExtractedText(text, imageFilenames)
+  const boundedText = boundExtractedText(`${sections.join("\n\n")}\n`, imageFilenames)
   const citations = new Set(Array.from(boundedText.matchAll(/\[([^\]\r\n]+)\]/g), (match) => match[1]))
   return {
     textFile: new File([boundedText], file.name, { type: "text/plain" }),
