@@ -332,7 +332,7 @@ describe('one pull request or issue', () => {
       'GET pulls/1': pull(1, { mergeable: true, mergeable_state: 'clean', milestone: { title: 'v2', number: 4 } }),
       // Only a person's last verdict counts.
       'GET pulls/1/reviews': [review(1, 'ana', 'CHANGES_REQUESTED'), review(2, 'ana', 'APPROVED'), review(3, 'bo', 'COMMENTED')],
-      PullRequestThreads: reviewThreads([{ id: 'T1', isResolved: true, path: 'a.js', line: 3, comments: { nodes: [{ id: 'C', databaseId: 9, bodyHTML: '<p>Nit</p>' }] } }]),
+      PullRequestThreads: reviewThreads([{ id: 'T1', isResolved: true, path: 'a.js', line: 3, comments: { nodes: [{ id: 'C', fullDatabaseId: '2500000009', bodyHTML: '<p>Nit</p>' }] } }]),
     });
     const { body } = await get('pulls/1');
     expect(body).toMatchObject({
@@ -340,7 +340,7 @@ describe('one pull request or issue', () => {
         body: 'Text', bodyHtml: '<p>Text</p>', mergeable: true, mergeableState: 'clean', milestone: { title: 'v2', number: 4 },
         reviewSummary: { approvals: 1, changesRequested: 0, commented: 1, decision: 'approved' },
       },
-      threads: [{ id: 'T1', resolved: true, path: 'a.js', line: 3, comments: [{ id: 9, bodyHtml: '<p>Nit</p>' }] }],
+      threads: [{ id: 'T1', resolved: true, path: 'a.js', line: 3, comments: [{ id: 2_500_000_009, bodyHtml: '<p>Nit</p>' }] }],
     });
     expect(body.reviews.map(({ bodyHtml }) => bodyHtml)).toEqual(['<p>CHANGES_REQUESTED</p>', '<p>APPROVED</p>', '<p>COMMENTED</p>']);
     expect(body.sectionErrors).toBeUndefined();
@@ -409,7 +409,8 @@ describe('changes', () => {
     ['pulls/1/actions', { action: 'reopen' }, 'PATCH pulls/1', { state: 'open' }],
     ['pulls/1/actions', { action: 'update-branch', expectedHeadSha: 'sha1' }, 'PUT pulls/1/update-branch', { expected_head_sha: 'sha1' }],
     ['pulls/1/reviews', { event: 'approve', comments: [reviewComment] }, 'POST pulls/1/reviews', { event: 'APPROVE', body: '', comments: [{ ...reviewComment, side: 'RIGHT' }] }],
-    ['pulls/1/threads/T1', { action: 'reply', commentId: 9, body: 'Done' }, 'POST pulls/1/comments/9/replies', { body: 'Done' }],
+    ['pulls/1/reviews', { event: 'request-changes', body: 'No' }, 'POST pulls/1/reviews', { event: 'REQUEST_CHANGES', body: 'No' }],
+    ['pulls/1/threads/T1', { action: 'reply', commentId: 2_500_000_009, body: 'Done' }, 'POST pulls/1/comments/2500000009/replies', { body: 'Done' }],
     ['pulls/1/threads/T1', { action: 'resolve' }, 'SetThreadResolved', { id: 'T1' }],
     ['issues', { title: 'New', labels: ['bug'], assignees: ['ana'], milestone: 2 }, 'POST issues', { title: 'New', body: '', labels: ['bug'], assignees: ['ana'], milestone: 2 }],
     ['issues/1/comments', { body: 'Hi' }, 'POST issues/1/comments', { body: 'Hi' }],
@@ -432,6 +433,48 @@ describe('changes', () => {
     const { patch, sent } = await start({ [`PATCH ${address}`]: {} });
     expect((await patch(address, values)).body.ok).toBe(true);
     expect(sent.at(-1).body).toEqual(sends);
+  });
+
+  it.each([
+    ['worktree', 'none', { startsAt: 'head' }],
+    ['worktree', 'an outdated branch', { startsAt: 'head' }],
+    ['worktree', 'a branch with a local commit', { startsAt: 'local' }],
+    ['worktree', 'a worktree', { startsAt: 'head', reused: true }],
+    ['current', 'none', { startsAt: 'head' }],
+    ['current', 'an outdated branch', { startsAt: 'head' }],
+    ['current', 'a branch with a local commit', { startsAt: 'local' }],
+  ])('checks a pull request out as %s when there is %s of it', async (mode, leftover, { startsAt, reused }) => {
+    const base = folder();
+    afterTest(() => fs.rmSync(base, { recursive: true, force: true }));
+    const git = (cwd, ...args) => execFileSync('git', ['-c', 'user.name=T', '-c', 'user.email=t@example.com', ...args], { cwd, encoding: 'utf8' }).trim();
+    const commit = (cwd, name) => { git(cwd, 'commit', '--quiet', '--allow-empty', '-m', name); return git(cwd, 'rev-parse', 'HEAD'); };
+    const upstream = createRepository(path.join(base, REPO), null);
+    commit(upstream, 'base');
+    const local = path.join(base, 'local');
+    git(base, 'clone', '--quiet', upstream, local);
+    // GitHub over ssh, answered by the folder beside it.
+    git(local, 'remote', 'set-url', 'origin', 'git@github.com:octocat/hello-world');
+    fs.writeFileSync(path.join(base, 'ssh'), `cd '${base}/github.com' && eval "$2"\n`);
+    git(local, 'config', 'core.sshCommand', `sh '${base}/ssh'`);
+    git(local, 'config', 'ssh.variant', 'simple');
+    const outdated = git(local, 'rev-parse', 'HEAD');
+    const shas = { head: commit(upstream, 'head') };
+    git(upstream, 'update-ref', 'refs/pull/5/head', shas.head);
+    if (leftover.includes('branch')) git(local, 'branch', 'pr-5-fix-it', outdated);
+    if (leftover.includes('local commit')) {
+      shas.local = git(local, 'commit-tree', '-p', outdated, '-m', 'mine', `${outdated}^{tree}`);
+      git(local, 'branch', '-f', 'pr-5-fix-it', shas.local);
+    }
+    const { post } = await start({ 'GET pulls/5': pull(5, { head: { ref: 'Fix/it' } }) });
+    const checkout = () => post('pulls/5/checkout', { directory: local, mode });
+    const first = leftover === 'a worktree' ? (await checkout()).body.path : null;
+    const { status, body } = await checkout();
+    expect({ status, body }).toMatchObject({ status: 200, body: { ok: true, mode, branch: 'pr-5-fix-it', headSha: shas.head } });
+    expect(body.reused).toBe(reused);
+    if (mode === 'current') expect(body.path).toBe(local);
+    else expect(body.path).not.toBe(local);
+    if (first) expect(body.path).toBe(first);
+    expect([git(body.path, 'branch', '--show-current'), git(body.path, 'rev-parse', 'HEAD')]).toEqual(['pr-5-fix-it', shas[startsAt]]);
   });
 
   const long = (length) => 'x'.repeat(length);
