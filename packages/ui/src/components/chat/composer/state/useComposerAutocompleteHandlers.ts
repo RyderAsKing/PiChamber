@@ -15,48 +15,18 @@ export interface UseComposerAutocompleteHandlersOptions {
 
 export interface UseComposerAutocompleteHandlersReturn {
   handleFileSelect: (file: { name: string; path: string; relativePath?: string }) => void;
-  handleAgentSelect: (agentName: string) => void;
   handleSnippetSelect: (_snippet: unknown, trigger: string) => void;
   handleCommandSelect: (command: CommandInfo) => void;
 }
 
-export function buildFileMentionReplacement(
-  message: string,
-  cursorPosition: number,
-  mentionPath: string
-): { newMessage: string; nextCursor: number } {
-  const textBeforeCursor = message.substring(0, cursorPosition);
-  const lastAtSymbol = textBeforeCursor.lastIndexOf('@');
-
-  if (lastAtSymbol !== -1) {
-    const newMessage =
-      message.substring(0, lastAtSymbol) +
-      `@${mentionPath} ` +
-      message.substring(cursorPosition);
-    const nextCursor = lastAtSymbol + mentionPath.length + 2;
-    return { newMessage, nextCursor };
-  }
-
-  const newMessage =
-    message.substring(0, cursorPosition) +
-    `@${mentionPath} ` +
-    message.substring(cursorPosition);
-  const nextCursor = cursorPosition + mentionPath.length + 2;
-  return { newMessage, nextCursor };
-}
-
-export function buildPrefixTokenReplacement(
-  message: string,
-  cursorPosition: number,
-  prefix: '@' | '#',
-  token: string
-): { newMessage: string; nextCursor: number } {
-  const textBeforeCursor = message.substring(0, cursorPosition);
-  const lastSymbol = textBeforeCursor.lastIndexOf(prefix);
-  const startIndex = lastSymbol !== -1 ? lastSymbol : cursorPosition;
-  const newMessage = `${message.substring(0, startIndex)}${prefix}${token} ${message.substring(cursorPosition)}`;
-  const nextCursor = startIndex + token.length + 2;
-  return { newMessage, nextCursor };
+/** Puts the picked name in place of the token being typed, or at the caret when there is none. */
+function replaceToken(message: string, caret: number, prefix: '@' | '#', name: string): { newMessage: string; nextCursor: number } {
+  const typed = message.slice(0, caret).lastIndexOf(prefix);
+  const start = typed === -1 ? caret : typed;
+  return {
+    newMessage: `${message.slice(0, start)}${prefix}${name} ${message.slice(caret)}`,
+    nextCursor: start + name.length + 2,
+  };
 }
 
 export function useComposerAutocompleteHandlers({
@@ -78,11 +48,7 @@ export function useComposerAutocompleteHandlers({
 
       confirmedMentionsRef.current.add(mentionPath);
 
-      const { newMessage, nextCursor } = buildFileMentionReplacement(
-        message,
-        cursorPosition,
-        mentionPath
-      );
+      const { newMessage, nextCursor } = replaceToken(message, cursorPosition, '@', mentionPath);
       setMessage(newMessage);
       requestAnimationFrame(() => {
         if (composerRef.current) {
@@ -97,39 +63,10 @@ export function useComposerAutocompleteHandlers({
     [closeAutocomplete, composerRef, confirmedMentionsRef, message, setMessage, toMentionPath, updateAutocompleteState]
   );
 
-  const handleAgentSelect = React.useCallback(
-    (agentName: string) => {
-      const cursorPosition = composerRef.current?.getSelection().start ?? message.length;
-      const { newMessage, nextCursor } = buildPrefixTokenReplacement(
-        message,
-        cursorPosition,
-        '@',
-        agentName
-      );
-      setMessage(newMessage);
-
-      requestAnimationFrame(() => {
-        if (composerRef.current) {
-          composerRef.current.setSelection(nextCursor);
-        }
-        updateAutocompleteState(newMessage, nextCursor);
-      });
-
-      closeAutocomplete();
-      composerRef.current?.focus();
-    },
-    [closeAutocomplete, composerRef, message, setMessage, updateAutocompleteState]
-  );
-
   const handleSnippetSelect = React.useCallback(
     (_snippet: unknown, trigger: string) => {
       const cursorPosition = composerRef.current?.getSelection().start ?? message.length;
-      const { newMessage, nextCursor } = buildPrefixTokenReplacement(
-        message,
-        cursorPosition,
-        '#',
-        trigger
-      );
+      const { newMessage, nextCursor } = replaceToken(message, cursorPosition, '#', trigger);
       setMessage(newMessage);
       requestAnimationFrame(() => {
         if (composerRef.current) {
@@ -177,7 +114,6 @@ export function useComposerAutocompleteHandlers({
 
   return {
     handleFileSelect,
-    handleAgentSelect,
     handleSnippetSelect,
     handleCommandSelect,
   };

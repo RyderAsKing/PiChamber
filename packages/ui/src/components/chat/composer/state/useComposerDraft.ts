@@ -46,8 +46,6 @@ export interface ComposerDraftOptions {
     confirmedMentionsRef: React.RefObject<Set<string>>;
     /** The draft this composer currently belongs to. */
     identity: ChatDraftIdentity | null;
-    /** User setting: when off, drafts are discarded rather than stored. */
-    persistEnabled: boolean;
     /** The draft restored on mount, if any. */
     initialDraft: { text: string; identity: ChatDraftIdentity | null };
     /** Called when the composer switches to a different draft identity. */
@@ -71,7 +69,6 @@ export function useComposerDraft(options: ComposerDraftOptions): ComposerDraftCo
         setMessage,
         confirmedMentionsRef,
         identity,
-        persistEnabled,
         initialDraft,
         onIdentityChange,
         onDraftRestored,
@@ -124,15 +121,10 @@ export function useComposerDraft(options: ComposerDraftOptions): ComposerDraftCo
         handledInitialRef.current = true;
         if (!initialDraft.text) return;
 
-        if (!persistEnabled) {
-            setMessage('');
-            writeChatDraft(initialDraft.identity, '', []);
-            return;
-        }
         requestAnimationFrame(() => callbacksRef.current.onDraftRestored?.());
         // Runs once; the initial draft is captured at mount by design.
         // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [persistEnabled]);
+    }, []);
 
     // Identity switch: save the outgoing draft, load the incoming one.
     const previousIdentityRef = React.useRef<ChatDraftIdentity | null>(initialDraft.identity);
@@ -149,12 +141,6 @@ export function useComposerDraft(options: ComposerDraftOptions): ComposerDraftCo
         // debounced effect must not immediately write it back out.
         skipNextPersistRef.current = true;
 
-        if (!persistEnabled) {
-            setMessage('');
-            confirmedMentionsRef.current = new Set();
-            return;
-        }
-
         persistNow(previous, messageRef.current);
         const restored = readChatDraft(identity);
         setMessage(restored.text);
@@ -162,7 +148,7 @@ export function useComposerDraft(options: ComposerDraftOptions): ComposerDraftCo
         if (restored.text) {
             requestAnimationFrame(() => callbacksRef.current.onDraftRestored?.());
         }
-    }, [clearPending, confirmedMentionsRef, identity, messageRef, persistEnabled, persistNow, setMessage]);
+    }, [clearPending, confirmedMentionsRef, identity, messageRef, persistNow, setMessage]);
 
     // A draft deleted elsewhere (session deleted, drafts cleared) clears the
     // composer if it is the one on screen.
@@ -183,12 +169,6 @@ export function useComposerDraft(options: ComposerDraftOptions): ComposerDraftCo
 
     // Debounced write while typing.
     React.useEffect(() => {
-        if (!persistEnabled) {
-            clearPending();
-            persistNow(identity, '');
-            return;
-        }
-
         if (skipNextPersistRef.current) {
             skipNextPersistRef.current = false;
             return;
@@ -203,13 +183,13 @@ export function useComposerDraft(options: ComposerDraftOptions): ComposerDraftCo
         }, PERSIST_DEBOUNCE_MS);
 
         return clearPending;
-    }, [clearPending, identity, message, persistEnabled, persistNow]);
+    }, [clearPending, identity, message, persistNow]);
 
     // Force a write wherever the page may stop running before the timer fires.
     React.useEffect(() => {
         const flush = () => {
             clearPending();
-            if (persistEnabled) persistNow(currentIdentityRef.current, messageRef.current);
+            persistNow(currentIdentityRef.current, messageRef.current);
         };
         const onVisibilityChange = () => {
             if (document.visibilityState === 'hidden') flush();
@@ -224,7 +204,7 @@ export function useComposerDraft(options: ComposerDraftOptions): ComposerDraftCo
             window.removeEventListener('pagehide', flush);
             flush();
         };
-    }, [clearPending, messageRef, persistEnabled, persistNow]);
+    }, [clearPending, messageRef, persistNow]);
 
     return { persistNow };
 }

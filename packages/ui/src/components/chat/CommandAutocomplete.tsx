@@ -82,7 +82,6 @@ interface CommandAutocompleteProps {
   searchQuery: string;
   onCommandSelect: (command: CommandInfo) => void;
   onClose: () => void;
-  style?: React.CSSProperties;
   /**
    * Reports the listbox/activedescendant IDs the focused editor owns as
    * combobox semantics. Fires whenever loading, filtering, or selection
@@ -94,7 +93,7 @@ interface CommandAutocompleteProps {
 export const CommandAutocomplete = React.forwardRef<
   CommandAutocompleteHandle,
   CommandAutocompleteProps
->(({ searchQuery, onCommandSelect, onClose, style, onComboboxStateChange }, ref) => {
+>(({ searchQuery, onCommandSelect, onClose, onComboboxStateChange }, ref) => {
   const currentSessionId = useSessionUIStore((state) => state.currentSessionId);
   const sessionMessages = useSessionMessages(currentSessionId ?? "");
   const hasMessagesInCurrentSession = sessionMessages.length > 0;
@@ -282,8 +281,8 @@ export const CommandAutocomplete = React.forwardRef<
         className="absolute bottom-full left-0 z-[100] mb-2 flex max-h-60 min-w-0 w-full max-w-[450px] flex-col overflow-hidden rounded-xl border border-border/80 bg-[var(--surface-elevated)] text-[var(--surface-elevated-foreground)] shadow-none"
         style={
           mobileMaxHeight !== undefined
-            ? { ...style, maxHeight: mobileMaxHeight }
-            : style
+            ? { maxHeight: mobileMaxHeight }
+            : undefined
         }
       >
         <ScrollableOverlay
@@ -407,8 +406,8 @@ export const CommandAutocomplete = React.forwardRef<
       className="absolute bottom-full left-0 z-[100] flex max-h-80 min-w-0 w-full max-w-[520px] flex-col overflow-hidden rounded-xl border border-border/80 bg-[var(--surface-elevated)] text-[var(--surface-elevated-foreground)] shadow-lg"
       style={
         mobileMaxHeight !== undefined
-          ? { ...style, maxHeight: mobileMaxHeight }
-          : style
+          ? { maxHeight: mobileMaxHeight }
+          : undefined
       }
     >
       <div

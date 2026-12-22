@@ -12,6 +12,8 @@ Release notes from before 0.1.0 are in [docs/legacy-changelog.md](docs/legacy-ch
 - **Text keeps its weight when selected.** Selecting a session, a draft folder or branch, or a pull request tab changed its font weight, which shifted the text. Selection now shows through the background and color only.
 - **Dialogs animate every time.** The command palette, the archive, Settings, and the issue and pull request picker skipped their opening or closing animation in some cases.
 - **Tailscale status is right after approval.** Remote access kept its waiting-for-approval error after you approved it and the address went live. A Tailscale command that could not start at all is now reported as an error instead of failing unexpectedly.
+- **Up recalls your last message first.** The arrow keys in the message box started from the oldest message of the session instead of the newest.
+- **The caret stays where you edit.** Wrapping a selected word in backticks, quotes, or brackets, starting a code fence, and pasting a link over selected words no longer send the caret to the end of the message.
 - **A smaller install.** Three unused libraries no longer ship with the `@pi-chamber/web` package.
 - **A settings change waits for background subagent runs.** A session whose extension reported background work through the session liveness registry was still reloaded or recreated after a settings, extension, or resource change, which ran `session_shutdown` and stopped the run. Resource reloads and runtime recreation now wait while that work is active and apply at the next lifecycle edge, as idle unloading already did.
 

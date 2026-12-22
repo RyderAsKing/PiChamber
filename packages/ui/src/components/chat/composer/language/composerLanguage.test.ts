@@ -16,7 +16,6 @@ import { resolveAutocompleteTrigger } from './triggers';
 
 const workspace: ComposerLanguageContext = {
   inputMode: 'normal',
-  knownAgentNames: new Set(['build', 'plan', 'a.ts']),
   confirmedMentions: new Set(['NOTES']),
   knownSlashNames: new Set(['review', 'my_skill', 'skill:code-review', 'hello:2', 'review.v2']),
   knownSnippetTriggers: new Set(['sig', 'my-sig']),
@@ -30,12 +29,11 @@ const shown = (text: string) => tokenizeComposer(text, workspace)
 
 describe('what stands out in a message', () => {
   test.each([
-    // Agents and files, as they are said in a sentence.
-    ['@build do it, then ask @Plan', 'mentionAgent(@build) mentionAgent(@Plan)'],
+    // Files, as they are said in a sentence.
     ['see @a/b.ts, @c/d.ts. or @x.ts!', 'mentionFile(@a/b.ts) mentionFile(@c/d.ts) mentionFile(@x.ts)'],
-    ['(@build) [@plan] {@x.ts} "@y.ts" <@z.ts>', 'mentionAgent(@build) mentionAgent(@plan) mentionFile(@x.ts) mentionFile(@y.ts) mentionFile(@z.ts)'],
+    ['(@v.ts) [@w.ts] {@x.ts} "@y.ts" <@z.ts>', 'mentionFile(@v.ts) mentionFile(@w.ts) mentionFile(@x.ts) mentionFile(@y.ts) mentionFile(@z.ts)'],
     ['@b.ts\n@src/components/', 'mentionFile(@b.ts) mentionFile(@src/components/)'],
-    ['@win\\path @NOTES @a.ts @@build', 'mentionFile(@win\\path) mentionFile(@NOTES) mentionAgent(@a.ts)'],
+    ['@win\\path @NOTES @a.ts @@build', 'mentionFile(@win\\path) mentionFile(@NOTES) mentionFile(@a.ts)'],
     ['me@example.com foo@scope/pkg @stranger @ @... @import</style>', ''],
     // Commands, skills, and snippets the server knows.
     ['/review then /My_Skill', 'mentionCommand(/review) mentionCommand(/My_Skill)'],
@@ -129,9 +127,9 @@ describe('the editor', () => {
   test('follows edits and newly known names', () => {
     let state = editor('hello');
     expect(painted(state)).toEqual([]);
-    state = state.update({ changes: { from: 5, insert: ' @build @deploy' } }).state;
-    expect(texts(state)).toEqual(['@build']);
-    state = state.update({ effects: setLanguageContext.of({ ...workspace, knownAgentNames: new Set(['deploy']) }) }).state;
+    state = state.update({ changes: { from: 5, insert: ' /review @deploy' } }).state;
+    expect(texts(state)).toEqual(['/review']);
+    state = state.update({ effects: setLanguageContext.of({ ...workspace, knownSlashNames: new Set(), confirmedMentions: new Set(['deploy']) }) }).state;
     expect(texts(state)).toEqual(['@deploy']);
     expect(texts(state.update({ selection: { anchor: 0 } }).state)).toEqual(['@deploy']);
   });

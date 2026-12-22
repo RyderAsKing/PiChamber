@@ -2,7 +2,7 @@ import React from 'react';
 
 import { toast } from '@/components/ui';
 import { appendInlineText } from '../text';
-import { collectDroppedFiles, hasDraggedFiles } from './dataTransfer';
+import { collectDroppedFiles, hasDraggedFiles, INTERNAL_FILE_PATH_TYPE } from './dataTransfer';
 import type { ComposerEditorHandle } from '../editor/ComposerEditor';
 
 export interface UseComposerDropOptions {
@@ -46,7 +46,7 @@ export function useComposerDrop({
     e.preventDefault();
     e.stopPropagation();
     dragEnterCountRef.current++;
-    const isInternal = e.dataTransfer.types?.includes('application/x-pichamber-file-path') ?? false;
+    const isInternal = e.dataTransfer.types?.includes(INTERNAL_FILE_PATH_TYPE) ?? false;
     if (isInternal !== isInternalDrag) {
       setIsInternalDrag(isInternal);
     }
@@ -97,7 +97,7 @@ export function useComposerDrop({
     if (!enabled) return;
 
     // Internal drag: file tree → chat input (relative path as @mention)
-    const internalPath = e.dataTransfer.getData('application/x-pichamber-file-path');
+    const internalPath = e.dataTransfer.getData(INTERNAL_FILE_PATH_TYPE);
     if (internalPath && internalPath !== '.') {
       confirmedMentionsRef.current.add(internalPath);
       const mention = `@${internalPath}`;

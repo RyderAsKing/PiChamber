@@ -49,6 +49,7 @@ const answered = [
   'health', 'getSettings', 'createSession', 'renameSession', 'archiveSession', 'deleteSession',
   'navigateSession', 'sendPrompt', 'sendSteer', 'sendFollowUp',
   'forkSession', 'setSessionModel', 'setSessionThinking', 'uploadAttachment', 'deleteAttachment',
+  'runBash', 'abortSession', 'compactSession', 'updateExtensionDraft',
 ] as const;
 type RequestName = typeof answered[number];
 
@@ -363,7 +364,12 @@ export class FakePi {
         this.uploads += 1;
         return { id: `upload-${this.uploads}`, expiresAt: Date.now() + 60_000 };
       case 'deleteAttachment':
+      case 'abortSession':
+      case 'compactSession':
+      case 'updateExtensionDraft':
         return undefined;
+      case 'runBash':
+        return { id: 'shell-1' };
       case 'sendPrompt':
       case 'sendSteer':
       case 'sendFollowUp':

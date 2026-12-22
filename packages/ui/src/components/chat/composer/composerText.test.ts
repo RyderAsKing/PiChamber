@@ -4,7 +4,8 @@ import type { AttachedFile } from '@/stores/types/sessionTypes';
 import { assignImageAttachmentFilenames, buildAttachmentCitationText } from '../attachmentCitations';
 import { commandInvocationName, filterAndSortCommands, mergeCommandAutocompleteItems, type CommandAutocompleteCategory } from '../commandAutocompleteItems';
 import { commandListboxId, commandOptionId, resolveCommandActiveOptionId, sanitizeComboboxIdSegment } from '../commandComboboxAria';
-import { buildOutgoingMessage, buildSkillMentionInstruction, collectInlineSkillMentions } from './submit/buildOutgoingMessage';
+import { toProjectRelativeMentionPath } from './attachments/filePaths';
+import { buildOutgoingMessage } from './submit/buildOutgoingMessage';
 import { isLocalSlashCommand, parseSlashCommand, tryExecuteLocalSlashCommand } from './submit/slashCommands';
 import { appendInlineText, appendWithLineBreaks, buildImagePasteInsertion, shouldWrapSelectionAsLink, withInlineInsertionBoundaries } from './text';
 
@@ -160,53 +161,33 @@ describe('the command list', () => {
   });
 });
 
-describe('the message that is sent', () => {
-  const file = (id: string) => ({ id }) as AttachedFile;
-  const skills = new Set(['Deploy', 'code-review', 'my_skill']);
-  const build = (input: Partial<Parameters<typeof buildOutgoingMessage>[0]>) => {
-    const { primaryText, primaryAttachments, additionalParts, agentMentionName, isEmpty } = buildOutgoingMessage(
-      { queued: [], composerText: null, composerAttachments: [], syntheticTexts: [], ...input },
-      {
-        parseAgentMention: (text) => ({ text: text.replace(/^@\w+ /, ''), agentName: /^@(\w+) /.exec(text)?.[1] }),
-        extractFileMentions: (text) => ({ text, attachments: [...text.matchAll(/@(\w+\.ts)/g)].map(([, name]) => file(name)) }),
-        sanitizeAttachments: (files) => [...(files ?? [])],
-        collectSkillNames: (text) => collectInlineSkillMentions(text, skills),
-        buildSkillInstruction: buildSkillMentionInstruction,
-      },
-    );
-    const part = (text: string, files: AttachedFile[] = []) => [text, ...files.map(({ id }) => id)].join(' + ');
-    return {
-      parts: [part(primaryText, primaryAttachments), ...additionalParts.map((entry) => (entry.synthetic ? `(${entry.text})` : part(entry.text, entry.attachments)))],
-      agent: agentMentionName,
-      isEmpty,
-    };
-  };
+test.each<[sent: Partial<Parameters<typeof buildOutgoingMessage>[0]>, additional: string[], isEmpty: boolean]>([
+  [{}, [], true],
+  [{ text: 'hi' }, [], false],
+  [{ attachments: [{ id: 'pic', dataUrl: 'data:x' }] as AttachedFile[] }, [], false],
+  [{ syntheticTexts: ['conflict'], text: '/skill:deploy /skill:DEPLOY /skill:my_skill /code-review /skill:nope' }, ['conflict', '/skill:Deploy, /skill:my_skill.'], false],
+])('what is sent for %j', (sent, additional, isEmpty) => {
+  const message = buildOutgoingMessage({ text: '', attachments: undefined, syntheticTexts: [], skillNames: new Set(['Deploy', 'code-review', 'my_skill']), ...sent });
+  expect(message).toMatchObject({ primaryText: sent.text ?? '', primaryAttachments: sent.attachments ?? [], isEmpty });
+  expect(message.additionalParts.map(({ synthetic }) => synthetic)).toEqual(additional.map(() => true));
+  additional.forEach((text, index) => expect(message.additionalParts[index]!.text).toContain(text));
+});
 
-  test('is the text without blank lines around it, with its files', () => {
-    expect(build({ composerText: '\n\n@plan see @a.ts\n\nplease\n', composerAttachments: [file('pic')] }))
-      .toEqual({ parts: ['see @a.ts\n\nplease + pic + a.ts'], agent: 'plan', isEmpty: false });
-  });
+test.each([
+  ['/repo/a b#1.ts', 'file:///repo/a%20b%231.ts'],
+  ['C:\\repo\\a.ts', 'file:///C:/repo/a.ts'],
+  ['file:///repo/a.ts', 'file:///repo/a.ts'],
+])('a file of the server at %s is sent as %s', (serverPath, url) => {
+  const file = { id: '1', source: 'server', serverPath } as AttachedFile;
+  expect(buildOutgoingMessage({ text: '', attachments: [file], syntheticTexts: [], skillNames: new Set() }).primaryAttachments).toMatchObject([{ dataUrl: url }]);
+});
 
-  test('puts queued messages first, then the text, then context for the model', () => {
-    expect(build({
-      queued: [{ content: '@plan one /skill:deploy', attachments: [file('1')] }, { content: '@build two', attachments: [file('2')] }],
-      composerText: 'three /skill:DEPLOY /skill:my_skill /code-review /skill:nope',
-      composerAttachments: [file('3')],
-      syntheticTexts: ['conflict'],
-    })).toEqual({
-      parts: ['one /skill:deploy + 1', 'two + 2', 'three /skill:DEPLOY /skill:my_skill /code-review /skill:nope + 3', '(conflict)', `(${buildSkillMentionInstruction(['Deploy', 'my_skill'])})`],
-      agent: 'plan',
-      isEmpty: false,
-    });
-    expect(buildSkillMentionInstruction(['Deploy', 'my_skill'])).toContain('/skill:Deploy, /skill:my_skill');
-  });
-
-  test.each([
-    [{}, true],
-    [{ composerText: '\n' }, true],
-    [{ composerText: '', composerAttachments: [file('pic')] }, false],
-    [{ syntheticTexts: ['conflict'] }, false],
-  ])('is empty for %j: %j', (input, expected) => {
-    expect(build(input).isEmpty).toBe(expected);
-  });
+test.each([
+  ['/repo/src/a.ts', '/repo', 'src/a.ts'],
+  ['C:\\repo\\a.ts', 'C:\\repo\\', 'a.ts'],
+  ['/repository/a.ts', '/repo', '/repository/a.ts'],
+  ['/repo', '/repo', '/repo'],
+  ['/repo/a.ts', '', '/repo/a.ts'],
+])('%s mentioned from %j is %s', (path, root, expected) => {
+  expect(toProjectRelativeMentionPath(path, root)).toBe(expected);
 });

@@ -15,7 +15,6 @@ interface SnippetAutocompleteProps {
   searchQuery: string;
   onSnippetSelect: (snippet: Snippet, trigger: string) => void;
   onClose: () => void;
-  style?: React.CSSProperties;
 }
 
 function snippetPreview(snippet: Snippet): string {
@@ -28,7 +27,7 @@ function snippetPreview(snippet: Snippet): string {
 export const SnippetAutocomplete = React.forwardRef<
   SnippetAutocompleteHandle,
   SnippetAutocompleteProps
->(({ searchQuery, onSnippetSelect, onClose, style }, ref) => {
+>(({ searchQuery, onSnippetSelect, onClose }, ref) => {
   const containerRef = React.useRef<HTMLDivElement | null>(null);
   const isMobile = useUIStore((state) => state.isMobile);
   const mobileMaxHeight = useMobileAutocompleteMaxHeight(
@@ -162,8 +161,8 @@ export const SnippetAutocomplete = React.forwardRef<
       className="absolute bottom-full left-0 z-[100] flex max-h-80 min-w-0 w-full max-w-[520px] flex-col overflow-hidden rounded-xl border border-border/80 bg-[var(--surface-elevated)] text-[var(--surface-elevated-foreground)] shadow-lg"
       style={
         mobileMaxHeight !== undefined
-          ? { ...style, maxHeight: mobileMaxHeight }
-          : style
+          ? { maxHeight: mobileMaxHeight }
+          : undefined
       }
     >
       <ScrollableOverlay

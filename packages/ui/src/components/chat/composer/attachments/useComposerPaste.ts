@@ -23,14 +23,7 @@ export interface UseComposerPasteOptions {
   enabled: boolean;
   composerRef: React.RefObject<ComposerEditorHandle | null>;
   message: string;
-  setMessage: (message: string) => void;
   insertTextAtSelection: (text: string, inputSource: FileMentionAutocompleteInputSource) => void;
-  updateAutocompleteState: (
-    text: string,
-    cursor: number,
-    inputSource: FileMentionAutocompleteInputSource,
-    insertedText?: string
-  ) => void;
   markFileMentionPasteSuppression: () => void;
   attachedFiles: AttachedFile[];
   addAttachedFile: (file: File) => Promise<boolean>;
@@ -44,24 +37,17 @@ export interface UseComposerPasteOptions {
  * No root cause for any downstream truncation is established here; this is a
  * deliberate product boundary, not a diagnosis.
  *
- * Performance contract (operation counts, no new dependencies):
- * - O(1) threshold decision (`length` property read).
- * - Zero editor insertion for oversized text (no `insertTextAtSelection`,
- *   `setMessage`, or `updateAutocompleteState` for the pasted payload).
- * - One attachment enqueue for pure-text oversized paste
- *   (`addAttachedFile` once); mixed image+text enqueues one text file plus
- *   the existing per-image enqueues.
- * - No ongoing work after the enqueue settles (no timers, observers, or
- *   retries owned here).
+ * The oversized text itself never reaches the editor; the file is enqueued
+ * once, beside any images of the same paste.
  */
-export const OVERSIZED_PASTE_TEXT_THRESHOLD = 16_000;
-export const OVERSIZED_PASTE_FILENAME = 'pasted-text.txt';
+const OVERSIZED_PASTE_TEXT_THRESHOLD = 16_000;
+const OVERSIZED_PASTE_FILENAME = 'pasted-text.txt';
 
-export function isOversizedPastedText(text: string): boolean {
+function isOversizedPastedText(text: string): boolean {
   return text.length > OVERSIZED_PASTE_TEXT_THRESHOLD;
 }
 
-export function createOversizedPastedTextFile(text: string): File {
+function createOversizedPastedTextFile(text: string): File {
   return new File([text], OVERSIZED_PASTE_FILENAME, { type: 'text/plain' });
 }
 
@@ -70,9 +56,7 @@ export function useComposerPaste({
   enabled,
   composerRef,
   message,
-  setMessage,
   insertTextAtSelection,
-  updateAutocompleteState,
   markFileMentionPasteSuppression,
   attachedFiles,
   addAttachedFile,
@@ -101,11 +85,7 @@ export function useComposerPaste({
           const selected = message.slice(selStart, selEnd);
           if (shouldWrapSelectionAsLink(url, selected)) {
             e.preventDefault();
-            const next = `${message.slice(0, selStart)}[${selected}](${url})${message.slice(selEnd)}`;
-            const caret = selStart + 1 + selected.length + 2 + url.length + 1;
-            setMessage(next);
-            composerRef.current?.setSelection(caret, caret);
-            updateAutocompleteState(next, caret, getFileMentionInputSourceForInsertedText(url), url);
+            insertTextAtSelection(`[${selected}](${url})`, getFileMentionInputSourceForInsertedText(url));
             return;
           }
         }
@@ -236,8 +216,6 @@ export function useComposerPaste({
       insertTextAtSelection,
       markFileMentionPasteSuppression,
       message,
-      setMessage,
-      updateAutocompleteState,
     ]
   );
 }

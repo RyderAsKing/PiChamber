@@ -105,7 +105,6 @@ import {
   getFileMentionInputSourceForInsertedText,
   type FileMentionAutocompleteInputSource,
 } from "./fileMentionAutocompleteState";
-import { classifyMention, scanMentions } from "./composer/language/mentions";
 import {
   resolveAutocompleteTrigger,
   type AutocompleteKind,
@@ -127,12 +126,10 @@ import { useComposerPaste } from "./composer/attachments/useComposerPaste";
 import {
   normalizePath,
   toProjectRelativeMentionPath,
-  toServerFileUrl,
 } from "./composer/attachments/filePaths";
 import {
+  attachmentsForSend,
   buildOutgoingMessage,
-  buildSkillMentionInstruction,
-  collectInlineSkillMentions,
 } from "./composer/submit/buildOutgoingMessage";
 import {
   captureWorktreeAttachments,
@@ -144,7 +141,6 @@ import {
   parseSlashCommand,
   tryExecuteLocalSlashCommand,
 } from "./composer/submit/slashCommands";
-import { useAutocompletePosition } from "./composer/state/useAutocompletePosition";
 import { useMessageHistory } from "./composer/state/useMessageHistory";
 import { useComposerDraft } from "./composer/state/useComposerDraft";
 import { useComposerAutocompleteHandlers } from "./composer/state/useComposerAutocompleteHandlers";
@@ -727,10 +723,9 @@ const ChatInputComponent: React.FC<ChatInputProps> = ({
     });
   }, [clearGitDiffCache, currentDirectory, runtimeGit, fetchGitStatus]);
 
-  const isDesktopExpanded = false;
   // Mobile fullscreen composer (entered via the drag handle's swipe-up).
   const isMobileExpanded = isExpandedInput && isMobile;
-  const isComposerExpanded = isDesktopExpanded || isMobileExpanded;
+  const isComposerExpanded = isMobileExpanded;
   const [composerVisualLines, setComposerVisualLines] = React.useState(1);
   const isDesktopStackedComposer = Boolean(!isMobile && !isMiniChatSurface);
   const isNewSessionStackedComposer = Boolean(
@@ -765,10 +760,6 @@ const ChatInputComponent: React.FC<ChatInputProps> = ({
     observer.observe(element);
     return () => observer.disconnect();
   }, []);
-
-  // No generic-agent registry exists (the Pi daemon exposes no agent list
-  // endpoint), so there are no agent names for the prompt language to resolve.
-  const knownAgentNames = React.useMemo(() => new Set<string>(), []);
 
   // Known slash-invocations for highlighting: the authoritative executable
   // catalog (`review`, `skill:code-review`, `hello`, `undo`, …). Membership
@@ -808,7 +799,6 @@ const ChatInputComponent: React.FC<ChatInputProps> = ({
   const languageContext = React.useMemo<ComposerLanguageContext>(
     () => ({
       inputMode,
-      knownAgentNames,
       confirmedMentions: confirmedMentionsRef.current,
       knownSlashNames,
       knownSnippetTriggers,
@@ -817,35 +807,11 @@ const ChatInputComponent: React.FC<ChatInputProps> = ({
     [
       attachmentFilenames,
       inputMode,
-      knownAgentNames,
       knownSlashNames,
       knownSnippetTriggers,
     ],
   );
 
-  const sanitizeAttachmentsForSend = React.useCallback(
-    (files: readonly AttachedFile[] | undefined): AttachedFile[] =>
-      [...(files ?? [])].map((file) => ({
-        ...file,
-        dataUrl:
-          file.source === "server" && file.serverPath
-            ? toServerFileUrl(file.serverPath)
-            : file.dataUrl,
-      })),
-    [],
-  );
-
-  const extractInlineFileMentions = React.useCallback(
-    (
-      rawText: string,
-    ): { sanitizedText: string; attachments: AttachedFile[] } => {
-      return {
-        sanitizedText: rawText,
-        attachments: [],
-      };
-    },
-    [],
-  );
   const abortTimeoutRef = React.useRef<ReturnType<typeof setTimeout> | null>(
     null,
   );
@@ -886,7 +852,6 @@ const ChatInputComponent: React.FC<ChatInputProps> = ({
     setMessage,
     confirmedMentionsRef,
     identity: chatDraftIdentity,
-    persistEnabled: true,
     initialDraft: {
       text: initialDraftRef.current ?? "",
       identity: initialDraftIdentityRef.current,
@@ -1109,7 +1074,7 @@ const ChatInputComponent: React.FC<ChatInputProps> = ({
     let attachmentsToQueue: AttachedFile[];
     try {
       attachmentsToQueue = await serializeAttachmentsForQueue(
-        sanitizeAttachmentsForSend(attachedFiles),
+        attachmentsForSend(attachedFiles),
       );
     } catch {
       toast.error("Attachment data could not be saved for the follow-up.");
@@ -1147,10 +1112,6 @@ const ChatInputComponent: React.FC<ChatInputProps> = ({
       return;
     }
 
-    // Clear input and attachments
-    // Note: confirmedMentionsRef is NOT cleared here because queued messages
-    // are processed later in handleSubmit which reads the ref via extractInlineFileMentions.
-    // The ref is cleared in handleSubmit after all queued messages are sent.
     if (
       (composerRef.current?.getValue() ?? messageRef.current) ===
       inputSnapshot.message
@@ -1171,7 +1132,6 @@ const ChatInputComponent: React.FC<ChatInputProps> = ({
     currentSessionId,
     messageQueueTarget,
     attachedFiles,
-    sanitizeAttachmentsForSend,
     addToQueue,
     detachAttachedFiles,
     isMobile,
@@ -1517,51 +1477,21 @@ const ChatInputComponent: React.FC<ChatInputProps> = ({
         useSkillsStore.getState().skills.map((skill) => skill.name),
       );
 
-      const outgoing = buildOutgoingMessage(
-        queuedOnly && claimedFollowUp
-          ? {
-              // Distinct follow-up: the claimed entry alone, never merged
-              // with composer text/uploads. The composer draft stays intact.
-              queued: [
-                {
-                  content: claimedFollowUp.content,
-                  attachments: claimedFollowUp.attachments,
-                },
-              ],
-              composerText: null,
-              composerAttachments: [],
-              syntheticTexts: syntheticParts?.map((part) => part.text) ?? [],
-            }
-          : {
-              // Normal/steering submits carry only the composer — pending
-              // follow-ups stay queued for their own distinct dispatch.
-              queued: [],
-              composerText: inputSnapshot.hasContent
-                ? inputSnapshot.message
-                : null,
-              composerAttachments: resolveWorktreeSendAttachments(
-                worktreeAttachmentsAtSend,
-                attachedFiles,
-              ),
-              syntheticTexts: syntheticParts?.map((part) => part.text) ?? [],
-            },
-        {
-          parseAgentMention: (text) => ({ text }),
-          extractFileMentions: (text) => {
-            const { sanitizedText, attachments } =
-              extractInlineFileMentions(text);
-            return { text: sanitizedText, attachments };
-          },
-          sanitizeAttachments: sanitizeAttachmentsForSend,
-          collectSkillNames: (text) =>
-            collectInlineSkillMentions(text, availableSkillNames),
-          buildSkillInstruction: buildSkillMentionInstruction,
-        },
-      );
+      // A follow-up goes out alone, never merged with what is being typed;
+      // a normal send carries only the composer.
+      const outgoing = buildOutgoingMessage({
+        text: queuedOnly && claimedFollowUp
+          ? claimedFollowUp.content
+          : (inputSnapshot.hasContent ? inputSnapshot.message : "").replace(/^\n+|\n+$/g, ""),
+        attachments: queuedOnly && claimedFollowUp
+          ? claimedFollowUp.attachments
+          : resolveWorktreeSendAttachments(worktreeAttachmentsAtSend, attachedFiles),
+        syntheticTexts: syntheticParts?.map((part) => part.text) ?? [],
+        skillNames: availableSkillNames,
+      });
 
       let primaryText = outgoing.primaryText;
-      const { primaryAttachments, additionalParts } =
-        outgoing;
+      const { primaryAttachments, additionalParts } = outgoing;
 
       if (outgoing.isEmpty) {
         // Post-receipt empty dispatch never leaves `receipt && failedSend`
@@ -2113,7 +2043,6 @@ const ChatInputComponent: React.FC<ChatInputProps> = ({
     mentionRef,
     composerRef,
     messageHistory,
-    updateAutocompleteState,
     isMobile,
     hasContent,
     currentSessionId,
@@ -2122,19 +2051,6 @@ const ChatInputComponent: React.FC<ChatInputProps> = ({
     followUpBehavior,
     handleSubmit,
     handleQueueMessage,
-  });
-
-  // Focus mode places the open picker at the caret; elsewhere each picker
-  // anchors to the composer itself.
-  const {
-    position: autocompleteOverlayPosition,
-    update: updateAutocompleteOverlayPosition,
-  } = useAutocompletePosition({
-    enabled: isDesktopExpanded,
-    openAutocomplete,
-    message,
-    editorRef: composerRef,
-    containerRef: dropZoneRef,
   });
 
   const startAbortIndicator = React.useCallback(() => {
@@ -2345,9 +2261,7 @@ const ChatInputComponent: React.FC<ChatInputProps> = ({
     enabled: Boolean(currentSessionId || newSessionDraftOpen),
     composerRef,
     message,
-    setMessage,
     insertTextAtSelection,
-    updateAutocompleteState,
     markFileMentionPasteSuppression,
     attachedFiles,
     addAttachedFile,
@@ -2595,7 +2509,6 @@ const ChatInputComponent: React.FC<ChatInputProps> = ({
         }}
         className={cn(
           "relative w-full pt-0 pb-4",
-          isDesktopExpanded && "flex h-full min-h-0 flex-col pt-4",
           isMobileExpanded && "flex h-full min-h-0 flex-col pt-2",
           isMobile && "bottom-safe-area oc-mobile-composer",
         )}
@@ -2756,9 +2669,6 @@ const ChatInputComponent: React.FC<ChatInputProps> = ({
                 <ComposerAutocompletePopups
                   open={openAutocomplete}
                   query={autocompleteQuery}
-                  overlayPosition={
-                    isDesktopExpanded ? autocompleteOverlayPosition : null
-                  }
                   commandRef={commandRef}
                   snippetRef={snippetRef}
                   mentionRef={mentionRef}
@@ -2934,7 +2844,6 @@ const ChatInputComponent: React.FC<ChatInputProps> = ({
                           onPaste={handlePaste}
                           onSelectionChange={(selection) => {
                             cursorPosRef.current = selection.start;
-                            updateAutocompleteOverlayPosition();
                           }}
                           onVisualLineCount={(count) => {
                             setComposerVisualLines((previous) =>
@@ -3025,7 +2934,6 @@ const ChatInputComponent: React.FC<ChatInputProps> = ({
           )}
         </div>
         {newSessionDraftOpen &&
-        !isDesktopExpanded &&
         !isMobile &&
         !isMiniChatSurface ? (
           <DraftPresetChips

@@ -287,11 +287,6 @@ export const scheduleModelMetadataLoad = (
   scheduledIdle = { kind: 'timeout', handle: setTimeout(run, IDLE_FALLBACK_MS) };
 };
 
-/** Test-only: clear the pending idle trigger without firing it. */
-export const cancelScheduledModelMetadataLoadForTests = (): void => {
-  clearScheduledIdle();
-};
-
 /** Test-only: reset in-flight and scheduled state between suites. */
 export const resetModelMetadataForTests = (): void => {
   inFlight = null;

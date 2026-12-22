@@ -252,13 +252,18 @@ export class PageElement extends PageNode {
     this.dispatchEvent(new Event('blur'));
     this.dispatchEvent(new Event('focusout', { bubbles: true }));
   }
-  click() { if (!this.disabled) this.dispatchEvent(new PageMouseEvent('click', { bubbles: true, cancelable: true })); }
+  click() {
+    if (this.disabled || !this.dispatchEvent(new PageMouseEvent('click', { bubbles: true, cancelable: true }))) return;
+    if (this.nodeName !== 'BUTTON' || this.getAttribute('type') !== 'submit') return;
+    this.closest('form')?.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+  }
   select() { this.setSelectionRange(0, this.value.length); }
   setSelectionRange(start: number, end: number) { this.selectionStart = start; this.selectionEnd = end; }
   scrollTo(position: { top?: number } | number, top?: number) {
     this.scrollTop = typeof position === 'number' ? top ?? 0 : position.top ?? this.scrollTop;
   }
   scrollIntoView() {}
+  insertAdjacentHTML() {} // Nothing here parses HTML.
   setPointerCapture() {}
   releasePointerCapture() {}
   hasPointerCapture() { return false; }
@@ -327,6 +332,17 @@ export { page };
 
 class NullObserver { observe() {} unobserve() {} disconnect() {} takeRecords() { return []; } }
 
+class PageFileReader {
+  result = '';
+  onload?: () => void;
+  readAsDataURL(file: Blob) {
+    void file.arrayBuffer().then((bytes) => {
+      this.result = `data:${file.type};base64,${Buffer.from(bytes).toString('base64')}`;
+      this.onload?.();
+    });
+  }
+}
+
 class PageStorage {
   #items = new Map<string, string>();
   get length() { return this.#items.size; }
@@ -349,8 +365,11 @@ for (const [name, value] of Object.entries({
   localStorage: new PageStorage(),
   sessionStorage: new PageStorage(),
   Node: PageNode,
+  Document: PageDocument,
   Element: PageElement,
   HTMLElement: PageElement,
+  SVGElement: class {},
+  FileReader: PageFileReader,
   HTMLInputElement: PageInputElement,
   HTMLTextAreaElement: PageTextAreaElement,
   HTMLIFrameElement: PageIFrameElement,

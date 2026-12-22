@@ -20,7 +20,6 @@ export interface UseComposerKeyNavigationOptions {
   mentionRef: React.RefObject<FileMentionHandle | null>;
   composerRef: React.RefObject<ComposerEditorHandle | null>;
   messageHistory: { older: (current: string) => string | null; newer: () => string | null };
-  updateAutocompleteState: (text: string, cursor: number) => void;
   isMobile: boolean;
   hasContent: boolean;
   currentSessionId: string | null;
@@ -32,7 +31,7 @@ export interface UseComposerKeyNavigationOptions {
   handleQueueMessage: () => Promise<void>;
 }
 
-export const WRAP_PAIRS: Record<string, [string, string]> = {
+const WRAP_PAIRS: Record<string, [string, string]> = {
   '`': ['`', '`'],
   '*': ['*', '*'],
   _: ['_', '_'],
@@ -44,40 +43,15 @@ export const WRAP_PAIRS: Record<string, [string, string]> = {
   "'": ["'", "'"],
 };
 
-export function tryWrapSelection(
-  message: string,
-  selStart: number,
-  selEnd: number,
-  key: string
-): { next: string; caretStart: number; caretEnd: number } | null {
-  if (selEnd <= selStart) return null;
-  const pair = WRAP_PAIRS[key];
-  if (!pair) return null;
-  const [open, close] = pair;
-  const selected = message.slice(selStart, selEnd);
-  const next = `${message.slice(0, selStart)}${open}${selected}${close}${message.slice(selEnd)}`;
-  return {
-    next,
-    caretStart: selStart + open.length,
-    caretEnd: selEnd + open.length,
-  };
-}
-
-export function tryExpandFencedCodeBlock(
-  message: string,
-  selStart: number,
-  selEnd: number,
-  key: string
-): { next: string; caret: number } | null {
-  if (key !== '`' || selStart !== selEnd) return null;
-  const before = message.slice(0, selStart);
-  if (/(^|\n)``$/.test(before)) {
-    const after = message.slice(selEnd);
-    const next = `${before}\`\n\n\`\`\`${after}`;
-    const caret = before.length + 2;
-    return { next, caret };
+/** What a key puts in place of the selection when it does more than type itself: a pair around it, or a whole code fence. */
+function pairedInsertion(message: string, start: number, end: number, key: string): { text: string; caretStart: number; caretEnd: number } | null {
+  if (end > start) {
+    const pair = WRAP_PAIRS[key];
+    return pair ? { text: `${pair[0]}${message.slice(start, end)}${pair[1]}`, caretStart: start + 1, caretEnd: end + 1 } : null;
   }
-  return null;
+  return key === '`' && /(^|\n)``$/.test(message.slice(0, start))
+    ? { text: '`\n\n```', caretStart: start + 2, caretEnd: start + 2 }
+    : null;
 }
 
 export function useComposerKeyNavigation({
@@ -93,7 +67,6 @@ export function useComposerKeyNavigation({
   mentionRef,
   composerRef,
   messageHistory,
-  updateAutocompleteState,
   isMobile,
   hasContent,
   currentSessionId,
@@ -180,29 +153,16 @@ export function useComposerKeyNavigation({
 
       // Markdown-aware auto-pairing (source mode), normal input only.
       if (inputMode === 'normal' && !isAnyAutocompleteOpen && !e.metaKey && !e.ctrlKey && !e.altKey) {
-        const ta = composerRef.current;
-        const selStart = ta?.getSelection().start ?? -1;
-        const selEnd = ta?.getSelection().end ?? -1;
-
-        if (ta && selStart >= 0) {
-          const applyEdit = (next: string, caretStart: number, caretEnd: number) => {
-            e.preventDefault();
-            setMessage(next);
-            composerRef.current?.setSelection(caretStart, caretEnd);
-            updateAutocompleteState(next, caretEnd);
-          };
-
-          const wrapResult = tryWrapSelection(message, selStart, selEnd, e.key);
-          if (wrapResult) {
-            applyEdit(wrapResult.next, wrapResult.caretStart, wrapResult.caretEnd);
-            return;
-          }
-
-          const expandResult = tryExpandFencedCodeBlock(message, selStart, selEnd, e.key);
-          if (expandResult) {
-            applyEdit(expandResult.next, expandResult.caret, expandResult.caret);
-            return;
-          }
+        const editor = composerRef.current;
+        const { start, end } = editor?.getSelection() ?? { start: -1, end: -1 };
+        const insertion = editor && start >= 0 ? pairedInsertion(message, start, end, e.key) : null;
+        if (editor && insertion) {
+          e.preventDefault();
+          // Through the editor, not `setMessage`: a rewritten value puts the
+          // caret at the end of the message.
+          editor.replaceRange(start, end, insertion.text);
+          editor.setSelection(insertion.caretStart, insertion.caretEnd);
+          return;
         }
       }
 
@@ -272,7 +232,6 @@ export function useComposerKeyNavigation({
       setShellExcludeFromContext,
       shellExcludeFromContext,
       snippetRef,
-      updateAutocompleteState,
     ]
   );
 }

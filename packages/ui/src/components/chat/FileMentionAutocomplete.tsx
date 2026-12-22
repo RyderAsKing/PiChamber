@@ -23,14 +23,12 @@ interface FileMentionAutocompleteProps {
   searchQuery: string;
   onFileSelect: (file: FileInfo) => void;
   onClose: () => void;
-  style?: React.CSSProperties;
 }
 
 export const FileMentionAutocomplete = React.forwardRef<FileMentionHandle, FileMentionAutocompleteProps>(({
   searchQuery,
   onFileSelect,
   onClose,
-  style,
 }, ref) => {
   
   const currentDirectory = useChatSearchDirectory() ?? '';
@@ -450,7 +448,7 @@ export const FileMentionAutocomplete = React.forwardRef<FileMentionHandle, FileM
       <div
         ref={containerRef}
         className="absolute z-[100] min-w-0 w-full max-w-[640px] max-h-64 bg-background border-2 border-border/60 rounded-xl shadow-none bottom-full mb-2 left-0 flex flex-col"
-        style={mobileMaxHeight !== undefined ? { ...style, maxHeight: mobileMaxHeight } : style}
+        style={mobileMaxHeight !== undefined ? { maxHeight: mobileMaxHeight } : undefined}
       >
         <ScrollableOverlay preventOverscroll outerClassName="flex-1 min-h-0" className="px-0">
         {loading ? (

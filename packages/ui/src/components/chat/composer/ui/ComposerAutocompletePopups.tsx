@@ -6,11 +6,7 @@
  * `/`; a `/` anywhere else never opens a picker. Which picker is open is
  * decided by the prompt language, not here.
  *
- * They are positioned differently depending on the composer's shape. In the
- * normal composer each picker anchors itself to the composer edge, which its
- * own styles handle. In desktop focus mode the composer fills the surface, so
- * a picker pinned to its edge would sit far from the text — there they are
- * placed at the caret instead, which is what `overlayPosition` carries.
+ * Each anchors itself to the composer's edge, which its own styles handle.
  */
 
 import React from 'react';
@@ -20,46 +16,10 @@ import { FileMentionAutocomplete, type FileMentionHandle } from '../../FileMenti
 import { SnippetAutocomplete, type SnippetAutocompleteHandle } from '../../SnippetAutocomplete';
 import type { AutocompleteKind } from '../language/triggers';
 
-export interface AutocompleteOverlayPosition {
-    top: number;
-    left: number;
-    place: 'above' | 'below';
-    maxHeight: number;
-}
-
-/** Widths each picker asks for when placed at the caret. */
-const CARET_PLACED_WIDTH: Record<AutocompleteKind, number> = {
-    mention: 520,
-    command: 520,
-    snippet: 520,
-};
-
-/**
- * Caret placement, or undefined to let the picker anchor to the composer.
- * Only focus mode uses the caret; everywhere else the composer is short
- * enough that its edge is close to the text.
- */
-function caretStyle(
-    kind: AutocompleteKind,
-    position: AutocompleteOverlayPosition | null,
-): React.CSSProperties | undefined {
-    if (!position) return undefined;
-    return {
-        left: `${position.left}px`,
-        top: `${position.top}px`,
-        bottom: 'auto',
-        width: `min(${CARET_PLACED_WIDTH[kind]}px, calc(100% - ${position.left + 8}px))`,
-        maxHeight: `${position.maxHeight}px`,
-        transform: position.place === 'above' ? 'translateY(-100%)' : undefined,
-    };
-}
-
 export interface ComposerAutocompletePopupsProps {
     /** Which picker is open, if any. */
     open: AutocompleteKind | null;
     query: string;
-    /** Caret placement in focus mode; null when the picker anchors itself. */
-    overlayPosition: AutocompleteOverlayPosition | null;
     commandRef: React.RefObject<CommandAutocompleteHandle | null>;
     snippetRef: React.RefObject<SnippetAutocompleteHandle | null>;
     mentionRef: React.RefObject<FileMentionHandle | null>;
@@ -71,10 +31,8 @@ export interface ComposerAutocompletePopupsProps {
 }
 
 export function ComposerAutocompletePopups(props: ComposerAutocompletePopupsProps) {
-    const { open, query, overlayPosition, onClose } = props;
+    const { open, query, onClose } = props;
     if (!open) return null;
-
-    const style = caretStyle(open, overlayPosition);
 
     switch (open) {
         case 'command':
@@ -84,7 +42,6 @@ export function ComposerAutocompletePopups(props: ComposerAutocompletePopupsProp
                     searchQuery={query}
                     onCommandSelect={props.onCommandSelect}
                     onClose={onClose}
-                    style={style}
                     onComboboxStateChange={props.onCommandComboboxStateChange}
                 />
             );
@@ -95,7 +52,6 @@ export function ComposerAutocompletePopups(props: ComposerAutocompletePopupsProp
                     searchQuery={query}
                     onSnippetSelect={props.onSnippetSelect}
                     onClose={onClose}
-                    style={style}
                 />
             );
         case 'mention':
@@ -105,7 +61,6 @@ export function ComposerAutocompletePopups(props: ComposerAutocompletePopupsProp
                     searchQuery={query}
                     onFileSelect={props.onFileSelect}
                     onClose={onClose}
-                    style={style}
                 />
             );
     }

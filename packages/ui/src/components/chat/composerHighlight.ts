@@ -32,12 +32,10 @@ type HighlightStyle =
     | 'attention'
     | 'path';
 
-type MentionKind = 'file' | 'agent';
-
 export interface HighlightRange {
     start: number;
     end: number;
-    style: HighlightStyle | 'mentionFile' | 'mentionAgent' | 'mentionCommand' | 'mentionSnippet';
+    style: HighlightStyle | 'mentionFile' | 'mentionCommand' | 'mentionSnippet';
     /**
      * Optional explicit class, used by syntax highlighting where the style is
      * resolved dynamically (per language token) rather than from a fixed enum.
@@ -48,12 +46,6 @@ export interface HighlightRange {
     className?: string;
     /** Optional explicit priority; falls back to STYLE_PRIORITY[style]. */
     priority?: number;
-}
-
-export interface MentionRange {
-    start: number;
-    end: number;
-    kind: MentionKind;
 }
 
 /**
@@ -72,7 +64,6 @@ type AnyStyle = HighlightRange['style'];
 // Higher priority wins when ranges overlap on a given segment.
 const STYLE_PRIORITY: Record<AnyStyle, number> = {
     mentionFile: 100,
-    mentionAgent: 100,
     mentionCommand: 100,
     mentionSnippet: 100,
     code: 90,
@@ -95,7 +86,6 @@ const STYLE_PRIORITY: Record<AnyStyle, number> = {
 
 const STYLE_CLASS: Record<AnyStyle, string> = {
     mentionFile: 'text-[var(--status-info)]',
-    mentionAgent: 'text-[var(--status-success)]',
     mentionCommand: 'text-[var(--primary)]',
     mentionSnippet: 'text-[var(--status-warning)]',
     code: 'rounded-[3px] bg-[var(--surface-subtle)] text-[var(--markdown-inline-code)]',
@@ -467,11 +457,3 @@ export function resolveHighlightSegments(
 
 /** The class an unstyled stretch of composer text carries. */
 export const DEFAULT_HIGHLIGHT_CLASS = DEFAULT_CLASS;
-
-export function mentionRangesToHighlightRanges(mentions: MentionRange[]): HighlightRange[] {
-    return mentions.map((mention) => ({
-        start: mention.start,
-        end: mention.end,
-        style: mention.kind === 'file' ? 'mentionFile' : 'mentionAgent',
-    }));
-}

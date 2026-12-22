@@ -417,6 +417,7 @@ export function useSessionRenderable(sessionID: string, _directory?: string): bo
   return !sessionID || hydratedSessionIds.has(sessionID);
 }
 
+/** What the user has sent in this session, newest first. */
 export function useUserMessageHistory(sessionID: string): string[] {
   // Subscribe narrowly to one session's reducer record — other sessions'
   // events won't invalidate the memo. Assistant token deltas keep the same
@@ -453,7 +454,7 @@ export function useUserMessageHistory(sessionID: string): string[] {
         : (message.text ?? '');
       if (text) history.push(text);
     }
-    return history;
+    return history.reverse();
   }, [session]);
 }
 
