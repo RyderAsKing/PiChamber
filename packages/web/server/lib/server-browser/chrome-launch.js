@@ -40,7 +40,7 @@ const IGNORED_DEFAULT_ARGS = ['--enable-automation', '--disable-popup-blocking',
  * `text` is Chrome's stderr, or Playwright's launch error, which quotes it.
  * @returns {{ kind: 'missing-library' | 'sandbox-root' | 'sandbox-namespaces' | 'unknown', library?: string, detail: string }}
  */
-export const classifyLaunchFailure = (text, { isRoot = false } = {}) => {
+const classifyLaunchFailure = (text, { isRoot = false } = {}) => {
   // The command line Playwright quotes names flags such as `--no-sandbox`.
   const raw = String(text || '').split('\n').filter((line) => !line.includes('<launching>')).join('\n');
   // Playwright prefixes each stderr line with `[pid=N][err]`.

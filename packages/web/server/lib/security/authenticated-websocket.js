@@ -3,7 +3,7 @@ import { WebSocketServer } from 'ws';
 const HEARTBEAT_MS = 30_000;
 const CLOSE_GRACE_MS = 1000;
 
-export const requestPathname = (url) => (URL.canParse(url ?? '', 'http://localhost') ? new URL(url, 'http://localhost').pathname : '');
+const requestPathname = (url) => (URL.canParse(url ?? '', 'http://localhost') ? new URL(url, 'http://localhost').pathname : '');
 
 /**
  * One of PiChamber's own WebSocket endpoints, at `path` on `server`. A socket

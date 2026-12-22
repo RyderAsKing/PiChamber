@@ -127,7 +127,7 @@ if ([string]::IsNullOrWhiteSpace($path)) { exit 1 }
 Write-Output $path
 `.trim();
 
-export const buildWindowsFolderPickerCommand = (defaultPath = '') => ({
+const buildWindowsFolderPickerCommand = (defaultPath = '') => ({
   command: 'powershell.exe',
   args: ['-NoProfile', '-STA', '-NonInteractive', '-EncodedCommand', encodePowerShellCommand(WINDOWS_FOLDER_PICKER_SCRIPT)],
   env: {
