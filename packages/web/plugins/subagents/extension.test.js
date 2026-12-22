@@ -73,7 +73,9 @@ const setup = async ({ script = {}, plugin, updateIntervalMs = 0 } = {}) => {
   folders.push(root);
   const [bundled, user, project, temp] = ['bundled', 'user', 'project', 'temp'].map((name) => join(root, name));
   const projectAgents = join(project, '.pi', 'agents');
-  for (const folder of [bundled, user, projectAgents, temp]) await mkdir(folder, { recursive: true });
+  // The session sits below the folder that holds the project's agents.
+  const cwd = join(project, 'src');
+  for (const folder of [bundled, user, projectAgents, cwd, temp]) await mkdir(folder, { recursive: true });
   const writeAgent = (folder, name, prompt, extra = '') => (
     writeFile(join(folder, `${name}.md`), `---\nname: ${name}\ndescription: ${name} agent\n${extra}---\n\n${prompt}\n`)
   );
@@ -82,6 +84,7 @@ const setup = async ({ script = {}, plugin, updateIntervalMs = 0 } = {}) => {
   await writeAgent(user, 'worker', 'User worker', 'model: user/model\n');
   await writeAgent(projectAgents, 'local', 'Project prompt');
   await writeFile(join(bundled, 'broken.md'), 'no name here');
+  await writeFile(join(user, 'half.md'), '---\nname: scout\n---\n\nNo description');
   await writeFile(join(root, 'pi.mjs'), FAKE_PI);
   await writeFile(join(root, 'script.json'), JSON.stringify(script));
 
@@ -94,14 +97,14 @@ const setup = async ({ script = {}, plugin, updateIntervalMs = 0 } = {}) => {
     updateIntervalMs,
     killDelayMs: 20,
   })(pi, plugin);
-  const ctx = { cwd: project, sessionManager: { getSessionId: () => 's-1' } };
+  const ctx = { cwd, sessionManager: { getSessionId: () => 's-1' } };
   pi.start(ctx);
   const updates = [];
   return {
     pi,
     ctx,
     updates,
-    project,
+    cwd,
     run: async (params, { signal, ...extra } = {}) => {
       const result = await pi.tools[0].execute('call-1', params, signal, (update) => updates.push(update), { ...ctx, ...extra });
       return { ...result, text: result.content[0].text, runs: result.details.results };
@@ -118,7 +121,7 @@ const setup = async ({ script = {}, plugin, updateIntervalMs = 0 } = {}) => {
 describe('runs', () => {
   test('one agent runs in its own Pi and answers with a compact record', async () => {
     const usage = { input: 10, output: 5, cacheRead: 1, cacheWrite: 2, cost: { total: 0.01 }, totalTokens: 18 };
-    const { run, calls, project, leftInTemp } = await setup({
+    const { run, calls, cwd, leftInTemp } = await setup({
       script: { look: { events: [{ tool: 'bash', args: { command: 'ls -la' } }, { text: 'All done', usage, model: 'test/model' }] } },
     });
     const result = await run({ agent: 'scout', task: 'look' });
@@ -140,7 +143,7 @@ describe('runs', () => {
       }],
     });
     const [call] = calls();
-    expect(call).toMatchObject({ cwd: project, prompt: 'Bundled scout', promptMode: 0o600 });
+    expect(call).toMatchObject({ cwd, prompt: 'Bundled scout', promptMode: 0o600 });
     expect(call.args).toEqual([
       '--mode', 'json', '-p', '--no-session', '--tools', 'read,grep', '--append-system-prompt', call.promptFile, 'Task: look',
     ]);
