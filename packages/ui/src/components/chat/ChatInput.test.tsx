@@ -500,6 +500,17 @@ test('Up recalls earlier messages and Down comes back to what was being typed', 
   await press('ArrowUp');
   expect(shown()).toBe('dr|aft');
 
+  // Emptying or editing what was recalled leaves the history: Up starts at the
+  // newest again, and neither the edit nor the draft is lost.
+  await write('draft', 0);
+  const afterEdit: string[] = [];
+  for (const [edit, caret, key] of [[null, 0, 'Up'], ['', 0, 'Up'], ['', 0, 'Down'], [null, 5, 'Down'], ['', 0, 'Up'], ['mine', 4, 'Down'], ['mine', 0, 'Up'], ['second', 6, 'Down']] as const) {
+    if (edit !== null) await write(edit, caret);
+    await press(`Arrow${key}`);
+    afterEdit.push(shown());
+  }
+  expect(afterEdit).toEqual(['|second', '|second', 'draft|', 'draft|', '|second', 'mine|', '|second', 'mine|']);
+
   await write('draft', 0);
   await press('ArrowUp');
   await settle(() => ui().setCurrentSession('s2', '/repo'));

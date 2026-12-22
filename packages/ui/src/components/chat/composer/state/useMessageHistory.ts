@@ -6,32 +6,45 @@
  * terminal, and losing a half-written prompt to an arrow key is worse than not
  * having history at all.
  *
+ * Emptying or editing a recalled message leaves history too: the next Up starts
+ * at the newest message again, and Down keeps the edit.
+ *
  * Index 0 is the most recent message and higher indices are older, matching
  * how the keys read: up goes further back.
  */
 
 import React from 'react';
 
+/** Text as the box holds it: without the `!` that starts a shell command, and with plain line ends. */
+const asShown = (text: string) => text.replace(/^!{1,2}/, '').replace(/\r\n?/g, '\n');
+
 /**
- * `older` and `newer` return the text to show, or null when the key has nowhere
- * to go. `reset` leaves history without the stashed draft, after a send.
+ * `older` and `newer` take the text now in the box and return the text to show,
+ * or null when the key has nowhere to go. `reset` leaves history without the
+ * stashed draft, after a send.
  */
 export function useMessageHistory(history: readonly string[]) {
     /** Null while the user's own draft is showing. */
-    const [recalled, setRecalled] = React.useState<{ index: number; stashedDraft: string } | null>(null);
+    const [recalled, setRecalled] = React.useState<{ index: number; text: string; stashedDraft: string } | null>(null);
 
     const older = React.useCallback((currentText: string): string | null => {
-        const index = recalled ? recalled.index + 1 : 0;
+        const isShown = recalled !== null && asShown(currentText) === asShown(recalled.text);
+        const index = isShown ? recalled.index + 1 : 0;
         if (index >= history.length) return null;
-        setRecalled({ index, stashedDraft: recalled ? recalled.stashedDraft : currentText });
+        // An emptied box holds nothing to come back to, so the earlier draft stays.
+        const stashedDraft = recalled && (isShown || !currentText) ? recalled.stashedDraft : currentText;
+        setRecalled({ index, text: history[index], stashedDraft });
         return history[index];
     }, [history, recalled]);
 
-    const newer = React.useCallback((): string | null => {
+    const newer = React.useCallback((currentText: string): string | null => {
         if (!recalled) return null;
-        const index = recalled.index - 1;
-        setRecalled(index < 0 ? null : { ...recalled, index });
-        return index < 0 ? recalled.stashedDraft : history[index] ?? null;
+        const isShown = asShown(currentText) === asShown(recalled.text);
+        if (!isShown && currentText) return null;
+        const index = isShown ? recalled.index - 1 : -1;
+        const text = index < 0 ? recalled.stashedDraft : history[index] ?? null;
+        setRecalled(index < 0 || text === null ? null : { ...recalled, index, text });
+        return text;
     }, [history, recalled]);
 
     const reset = React.useCallback(() => setRecalled(null), []);

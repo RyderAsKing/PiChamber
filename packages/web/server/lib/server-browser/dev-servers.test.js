@@ -72,7 +72,7 @@ it('reads titles from the servers themselves, and scans again only after a few s
   let requests = 0;
   const app = express().get('/', (_req, res) => {
     requests += 1;
-    res.send('<!doctype html><title>\n Tom &amp; Jerry </title><p>hi</p>');
+    res.send('<!doctype html><!-- <title>old</title> --><script>// the <title>\nx();</script><title>\n Tom &amp; Jerry </title><p>hi</p>');
   });
   const port = Number(new URL(await serve(app)).port);
   let time = 0;

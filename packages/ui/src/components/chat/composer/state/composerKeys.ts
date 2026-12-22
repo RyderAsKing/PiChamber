@@ -62,7 +62,7 @@ export function handleComposerKey(event: KeyboardEvent, { box, menu, history, mo
       requestAnimationFrame(() => editor.setSelection(0));
     }
   } else if (!menu.kind && key === 'ArrowDown' && start === text.length) {
-    const recalled = history.newer();
+    const recalled = history.newer(text);
     if (recalled !== null) box.set(recalled);
   } else if (key === 'Enter' && !event.shiftKey && (!isMobile || withModifier)) {
     onEnter(withModifier);

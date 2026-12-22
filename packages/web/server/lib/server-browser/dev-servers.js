@@ -79,9 +79,12 @@ const parseLsofCwd = (text) => {
   return cwds;
 };
 
+// A script or comment can mention `<title>` before the real one.
+const NOT_MARKUP = /<!--[\s\S]*?(?:-->|$)|<script\b[\s\S]*?(?:<\/script>|$)/gi;
+
 /** The `<title>` of an HTML document, trimmed and collapsed. */
 const extractTitle = (html) => {
-  const title = (/<title[^>]*>([\s\S]*?)<\/title>/i.exec(html)?.[1] ?? '')
+  const title = (/<title[^>]*>([\s\S]*?)<\/title>/i.exec(html.replace(NOT_MARKUP, ''))?.[1] ?? '')
     .replace(/&amp;/g, '&')
     .replace(/&lt;/g, '<')
     .replace(/&gt;/g, '>')
@@ -111,7 +114,7 @@ const probeHttp = ({ host, port }) => new Promise((resolve) => {
     response.setEncoding('utf8');
     response.on('data', (chunk) => {
       body += chunk;
-      if (body.length >= PROBE_MAX_BYTES || /<\/title>/i.test(body)) {
+      if (body.length >= PROBE_MAX_BYTES || extractTitle(body)) {
         resolve(extractTitle(body));
         response.destroy();
       }
