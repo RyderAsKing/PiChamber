@@ -3,43 +3,52 @@ import { Icon } from '@/components/icon/Icon';
 import type { IconName } from '@/components/icon/icons';
 import { cn } from '@/lib/utils';
 
-import {
-  sidebarSessionRowClassName,
-  sidebarSessionRowClassNameMobile,
-  sidebarRowIconClass,
-  sidebarRowLabelClass,
-} from './utils';
+import { useSidebar } from './sidebarContext';
+import { sidebarRowIconClassName, sidebarRowLabelClassName, sidebarSessionRowClassName } from './utils';
 import { SessionRowVariantContext, treeRowGapClassName, treeRowSpacingClassName } from './sessionRowVariant';
 
-export const SidebarSessionLikeButton = ({
-  icon,
-  children,
-  onClick,
-  className,
-  mobileVariant = false,
-}: {
-  icon: IconName;
-  children: React.ReactNode;
-  onClick: () => void;
-  className?: string;
-  mobileVariant?: boolean;
-}): React.ReactNode => {
+/** An action that sits in a list as if it were a session. */
+export const SidebarSessionLikeButton: React.FC<{ icon: IconName; children: React.ReactNode; onClick: () => void }> = ({ icon, children, onClick }) => {
   const isTree = React.useContext(SessionRowVariantContext) === 'tree';
   return (
     <button
       type="button"
       onClick={onClick}
       data-sidebar-tree-row={isTree ? '' : undefined}
-      className={cn(
-        mobileVariant ? sidebarSessionRowClassNameMobile : sidebarSessionRowClassName,
-        isTree && treeRowGapClassName,
-        isTree && treeRowSpacingClassName,
-        className,
-      )}
+      className={cn(sidebarSessionRowClassName, isTree && treeRowGapClassName, isTree && treeRowSpacingClassName)}
     >
-      <Icon name={icon} className={cn(sidebarRowIconClass(mobileVariant), 'text-muted-foreground')} />
-      <span className={cn(sidebarRowLabelClass(mobileVariant), 'flex-1 text-muted-foreground')}>{children}</span>
+      <Icon name={icon} className={cn(sidebarRowIconClassName, 'text-muted-foreground')} />
+      <span className={cn(sidebarRowLabelClassName, 'flex-1 text-muted-foreground')}>{children}</span>
     </button>
+  );
+};
+
+/** Shows a long list a page at a time. A search starts on its own first page. */
+export const PagedRows = <T,>({ items, first, step, all = false, children }: {
+  items: readonly T[];
+  first: number;
+  step: number;
+  /** Shows everything, without buttons. */
+  all?: boolean;
+  children: (visible: readonly T[]) => React.ReactNode;
+}): React.ReactNode => {
+  const searching = useSidebar().query !== '';
+  const [page, setPage] = React.useState({ limit: first, searching });
+  const limit = all ? items.length : page.searching === searching ? page.limit : first;
+  const remaining = items.length - Math.min(limit, items.length);
+  return (
+    <>
+      {children(remaining > 0 ? items.slice(0, limit) : items)}
+      {remaining > 0 ? (
+        <SidebarSessionLikeButton icon="arrow-down-s" onClick={() => setPage({ limit: limit + step, searching })}>
+          {`Show ${remaining} more ${remaining === 1 ? 'session' : 'sessions'}`}
+        </SidebarSessionLikeButton>
+      ) : !all && items.length > first ? (
+        <SidebarSessionLikeButton icon="arrow-up-s" onClick={() => setPage({ limit: first, searching })}>
+          Show fewer sessions
+        </SidebarSessionLikeButton>
+      ) : null}
+    </>
   );
 };
 

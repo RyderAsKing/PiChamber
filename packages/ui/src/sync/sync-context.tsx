@@ -165,7 +165,11 @@ export function setActiveSession(directory: string, sessionId: string) {
   // Cross-folder select is a runtime-cluster focus change, never a
   // teardown. `select` itself focuses the new directory without disposing
   // the stream or dropping other folders' hydrated transcripts.
-  void getPiSessionStore().select(sessionId, directory || undefined);
+  const store = getPiSessionStore();
+  // Already selected: `directory` may be a guess (the active project), and
+  // selecting again with it would open a folder the session is not in.
+  if (store.getState().selectedSessionId === sessionId) return;
+  void store.select(sessionId, directory || undefined);
 }
 
 export function useSessionMessages(sessionID: string, _directory?: string) {

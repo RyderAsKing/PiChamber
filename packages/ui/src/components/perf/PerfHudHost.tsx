@@ -36,7 +36,6 @@ const emptySnapshot = (): PerfHudSnapshot => ({
   longTasks: { count: 0, lastMs: 0, totalMs: 0 },
   heapUsedMb: null,
   stream: [],
-  sync: [],
   sessionLoadEvents: 0,
 });
 
@@ -57,10 +56,7 @@ const writeText = (node: HTMLElement | null, value: string): void => {
 };
 
 const formatCounters = (snapshot: PerfHudSnapshot): string => {
-  const rows = [
-    ...snapshot.stream.map((entry) => `${entry.metric}  ${entry.value}`),
-    ...snapshot.sync.map((entry) => `${entry.metric}  ${entry.value}`),
-  ];
+  const rows = snapshot.stream.map((entry) => `${entry.metric}  ${entry.value}`);
   if (snapshot.sessionLoadEvents > 0) {
     rows.push(`session-load.events  ${snapshot.sessionLoadEvents}`);
   }

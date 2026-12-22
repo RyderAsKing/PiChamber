@@ -8,7 +8,6 @@ import { useGitStore } from '@/stores/useGitStore';
 import { useWorktreeStore } from '@/stores/useWorktreeStore';
 import { useWorktreeCreationStore } from '@/stores/useWorktreeCreationStore';
 import { useGitHubPrStatusStore } from '@/stores/useGitHubPrStatusStore';
-import { useSessionFoldersStore } from '@/stores/useSessionFoldersStore';
 import { useFilesViewTabsStore } from '@/stores/useFilesViewTabsStore';
 import { useTerminalStore } from '@/stores/useTerminalStore';
 import { useDirectoryStore } from '@/stores/useDirectoryStore';
@@ -88,7 +87,6 @@ export const resetAppForRuntimeEndpointChange = (detail: RuntimeEndpointChangedD
   // retained prompts cannot linger or restore into the new runtime.
   useInputStore.getState().resetForRuntimeSwitch();
   useGitHubPrStatusStore.getState().resetForRuntimeSwitch();
-  useSessionFoldersStore.getState().resetForRuntimeSwitch(detail.runtimeKey);
   useFilesViewTabsStore.getState().resetForRuntimeSwitch(detail.runtimeKey);
   useSessionUIStore.getState().restoreForRuntimeSwitch(detail.runtimeKey);
   useUIStore.getState().restoreForRuntimeSwitch(detail.runtimeKey);

@@ -165,14 +165,3 @@ export const splitPatchIntoHunks = (patch: string): string[] => {
     .filter((hunk) => hunk.trim().length > 0)
     .map((hunk) => (hunk.endsWith('\n') ? hunk : `${hunk}\n`));
 };
-
-/**
- * Extract a standalone patch for a single hunk by zero-based index.
- *
- * Returns `null` when the index is out of range or the patch has no hunks.
- */
-export const extractHunkPatch = (patch: string, hunkIndex: number): string | null => {
-  if (!Number.isInteger(hunkIndex) || hunkIndex < 0) return null;
-  const hunks = splitPatchIntoHunks(patch);
-  return hunks[hunkIndex] ?? null;
-};

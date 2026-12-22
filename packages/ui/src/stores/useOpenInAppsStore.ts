@@ -1,8 +1,9 @@
 import { create } from 'zustand';
 
-import { fetchDesktopInstalledApps, isDesktopLocalOriginActive, isDesktopShell, type DesktopSettings, type InstalledDesktopAppInfo } from '@/lib/desktop';
+import { fetchDesktopInstalledApps, isDesktopLocalOriginActive, type DesktopSettings, type InstalledDesktopAppInfo } from '@/lib/desktop';
 import { OPEN_IN_APPS, DEFAULT_OPEN_IN_APP_ID, OPEN_IN_ALWAYS_AVAILABLE_APP_IDS, getOpenInAppById, getPlatformOpenInApp, type OpenInApp } from '@/lib/openInApps';
 import { updateDesktopSettings } from '@/lib/persistence';
+import { getSafeStorage } from '@/stores/utils/safeStorage';
 
 export type OpenInAppOption = OpenInApp & {
   iconDataUrl?: string;
@@ -19,265 +20,86 @@ type OpenInAppsState = {
   selectApp: (appId: string) => Promise<void>;
 };
 
-const getAlwaysAvailableApps = (): OpenInAppOption[] => {
+const STORAGE_KEY = 'openInAppId';
+/** How long to wait before asking again: after a failure, and after a first scan that found nothing yet. */
+const FAILED_RETRY_DELAYS_MS = [1000, 3000, 7000];
+const EMPTY_RETRY_DELAYS_MS = [800, 1600, 3200];
+
+const listAvailableApps = (installed: InstalledDesktopAppInfo[]): OpenInAppOption[] => {
+  const icons = new Map(installed.map((app) => [app.name, app.iconDataUrl ?? undefined]));
   return OPEN_IN_APPS
-    .filter((app) => OPEN_IN_ALWAYS_AVAILABLE_APP_IDS.has(app.id))
-    .map((app) => ({ ...getPlatformOpenInApp(app) }));
-};
-
-const getStoredAppId = (): string => {
-  if (typeof window === 'undefined') {
-    return DEFAULT_OPEN_IN_APP_ID;
-  }
-
-  const stored = window.localStorage.getItem('openInAppId');
-  if (stored && getOpenInAppById(stored)) {
-    return stored;
-  }
-
-  return DEFAULT_OPEN_IN_APP_ID;
+    .filter((app) => icons.has(app.appName) || OPEN_IN_ALWAYS_AVAILABLE_APP_IDS.has(app.id))
+    .map((app) => ({ ...getPlatformOpenInApp(app), iconDataUrl: icons.get(app.appName) }));
 };
 
 let initialized = false;
 let loading = false;
-let keepScanning = false;
 let retryAttempt = 0;
-let retryTimeout: ReturnType<typeof setTimeout> | null = null;
-
-const clearRetryTimeout = () => {
-  if (retryTimeout) {
-    clearTimeout(retryTimeout);
-    retryTimeout = null;
-  }
-};
+let retryTimeout: ReturnType<typeof setTimeout> | undefined;
 
 export const useOpenInAppsStore = create<OpenInAppsState>()((set, get) => ({
-  selectedAppId: getStoredAppId(),
-  availableApps: getAlwaysAvailableApps(),
+  selectedAppId: getOpenInAppById(getSafeStorage().getItem(STORAGE_KEY))?.id ?? DEFAULT_OPEN_IN_APP_ID,
+  availableApps: listAvailableApps([]),
   hasLoadedApps: false,
   isCacheStale: false,
   isScanning: false,
 
   initialize: () => {
-    if (initialized || typeof window === 'undefined') {
-      return;
-    }
+    if (initialized) return;
     initialized = true;
 
-    const applyInstalledApps = (installed: InstalledDesktopAppInfo[], hasLoadedApps = true) => {
-      if (!Array.isArray(installed) || installed.length === 0) {
-        set({ availableApps: getAlwaysAvailableApps(), hasLoadedApps });
-        return;
-      }
+    void get().loadInstalledApps();
 
-      const allowed = new Set(installed.map((app) => app.name));
-      const iconMap = new Map(installed.map((app) => [app.name, app.iconDataUrl ?? undefined]));
-
-      const filtered = OPEN_IN_APPS.filter(
-        (app) => allowed.has(app.appName) || OPEN_IN_ALWAYS_AVAILABLE_APP_IDS.has(app.id)
-      );
-
-      const withIcons = filtered.map((app) => ({
-        ...getPlatformOpenInApp(app),
-        iconDataUrl: iconMap.get(app.appName),
-      }));
-
-      set({ availableApps: withIcons, hasLoadedApps: true });
-    };
-
-    const loadInstalledApps = async (force?: boolean) => {
-      if (!isDesktopShell() || !isDesktopLocalOriginActive()) {
-        return;
-      }
-
-      if (loading) {
-        return;
-      }
-
-      const state = get();
-      if (state.hasLoadedApps && !force) {
-        return;
-      }
-
-      const appNames = OPEN_IN_APPS.map((app) => app.appName);
-      clearRetryTimeout();
-
-      if (force) {
-        set({ hasLoadedApps: false });
-      }
-
-      loading = true;
-      keepScanning = false;
-      set({ isScanning: true });
-
-      try {
-        const {
-          apps: installed,
-          success,
-          hasCache,
-          isCacheStale,
-        } = await fetchDesktopInstalledApps(appNames, force);
-
-        const shouldRetryEmptyScan = success && !hasCache && installed.length === 0 && retryAttempt < 3;
-
-        set({ isCacheStale: hasCache ? isCacheStale : false });
-        applyInstalledApps(installed, success ? !shouldRetryEmptyScan : false);
-
-        if (success) {
-          if (shouldRetryEmptyScan) {
-            const delays = [800, 1600, 3200];
-            const delay = delays[retryAttempt] ?? 3200;
-            retryAttempt += 1;
-            keepScanning = true;
-            retryTimeout = setTimeout(() => {
-              void loadInstalledApps();
-            }, delay);
-            return;
-          }
-
-          retryAttempt = 0;
-          keepScanning = false;
-          return;
-        }
-
-        if (retryAttempt < 3) {
-          const delays = [1000, 3000, 7000];
-          const delay = delays[retryAttempt] ?? 7000;
-          retryAttempt += 1;
-          keepScanning = true;
-          retryTimeout = setTimeout(() => {
-            void loadInstalledApps();
-          }, delay);
-        }
-      } finally {
-        loading = false;
-        if (!keepScanning) {
-          set({ isScanning: false });
-        }
-      }
-    };
-
-    void loadInstalledApps();
-
-    const settingsHandler = (event: Event) => {
-      const detail = (event as CustomEvent<DesktopSettings>).detail;
-      const nextId = detail
-        && typeof detail.openInAppId === 'string'
-        && detail.openInAppId.length > 0
-        && getOpenInAppById(detail.openInAppId)
-        ? detail.openInAppId
-        : null;
-
-      if (!nextId) {
-        return;
-      }
-
-      window.localStorage.setItem('openInAppId', nextId);
-      set({ selectedAppId: nextId });
-    };
-
-    const appReadyHandler = () => {
-      void loadInstalledApps();
-    };
-
-    const updateHandler = (event: Event) => {
-      const detail = (event as CustomEvent<InstalledDesktopAppInfo[]>).detail;
-      if (!Array.isArray(detail)) {
-        return;
-      }
-
-      retryAttempt = 3;
-      keepScanning = false;
-      set({ isScanning: false, isCacheStale: false });
-      applyInstalledApps(detail);
-    };
-
-    window.addEventListener('pichamber:settings-synced', settingsHandler);
-    window.addEventListener('pichamber:app-ready', appReadyHandler);
-    window.addEventListener('pichamber:installed-apps-updated', updateHandler);
-
-    const appReady = (window as unknown as { __pichamberAppReady?: boolean }).__pichamberAppReady;
-    if (appReady) {
-      void loadInstalledApps();
-    }
-
-    window.setTimeout(() => {
-      if (!get().hasLoadedApps) {
-        void loadInstalledApps();
-      }
-    }, 5000);
+    window.addEventListener('pichamber:settings-synced', (event) => {
+      const app = getOpenInAppById((event as CustomEvent<DesktopSettings>).detail.openInAppId);
+      if (app) set({ selectedAppId: app.id });
+    });
+    // The app finished the scan it started in the background.
+    window.addEventListener('pichamber:installed-apps-updated', (event) => {
+      const { detail } = event as CustomEvent<InstalledDesktopAppInfo[]>;
+      if (!Array.isArray(detail)) return;
+      clearTimeout(retryTimeout);
+      retryAttempt = 0;
+      set({ availableApps: listAvailableApps(detail), hasLoadedApps: true, isCacheStale: false, isScanning: false });
+    });
+    // The local server may become the active one only after the first load.
+    window.setTimeout(() => void get().loadInstalledApps(), 5000);
   },
 
-  loadInstalledApps: async (force?: boolean) => {
-    if (!initialized) {
-      get().initialize();
-    }
+  loadInstalledApps: async (force) => {
+    if (!isDesktopLocalOriginActive() || loading || (get().hasLoadedApps && !force)) return;
 
-    if (!isDesktopShell() || !isDesktopLocalOriginActive()) {
-      return;
-    }
-
-    if (loading) {
-      return;
-    }
-
-    const state = get();
-    if (state.hasLoadedApps && !force) {
-      return;
-    }
-
-    const appNames = OPEN_IN_APPS.map((app) => app.appName);
-    clearRetryTimeout();
-
-    if (force) {
-      set({ hasLoadedApps: false });
-    }
-
+    clearTimeout(retryTimeout);
     loading = true;
-    keepScanning = false;
-    set({ isScanning: true });
+    set({ isScanning: true, hasLoadedApps: false });
+    const { apps, success, hasCache, isCacheStale } = await fetchDesktopInstalledApps(
+      OPEN_IN_APPS.map((app) => app.appName),
+      force,
+    );
+    loading = false;
 
-    try {
-      const {
-        apps: installed,
-        hasCache,
-        isCacheStale,
-      } = await fetchDesktopInstalledApps(appNames, force);
-
-      const allowed = new Set(installed.map((app) => app.name));
-      const iconMap = new Map(installed.map((app) => [app.name, app.iconDataUrl ?? undefined]));
-      const filtered = OPEN_IN_APPS.filter(
-        (app) => allowed.has(app.appName) || OPEN_IN_ALWAYS_AVAILABLE_APP_IDS.has(app.id)
-      );
-      const withIcons = filtered.map((app) => ({
-        ...app,
-        iconDataUrl: iconMap.get(app.appName),
-      }));
-
-      set({
-        availableApps: withIcons.length > 0 ? withIcons : getAlwaysAvailableApps(),
-        hasLoadedApps: withIcons.length > 0,
-        isCacheStale: hasCache ? isCacheStale : false,
-      });
-    } finally {
-      loading = false;
-      if (!keepScanning) {
-        set({ isScanning: false });
-      }
+    const isFirstScanRunning = success && !hasCache && apps.length === 0;
+    const retryDelays = success ? (isFirstScanRunning ? EMPTY_RETRY_DELAYS_MS : []) : FAILED_RETRY_DELAYS_MS;
+    const retryDelay = retryDelays[retryAttempt];
+    const willRetry = retryDelay !== undefined;
+    if (willRetry) {
+      retryAttempt += 1;
+      retryTimeout = setTimeout(() => void get().loadInstalledApps(), retryDelay);
+    } else if (success) {
+      retryAttempt = 0;
     }
+    set({
+      availableApps: listAvailableApps(apps),
+      hasLoadedApps: success && !willRetry,
+      isCacheStale: hasCache && isCacheStale,
+      isScanning: willRetry,
+    });
   },
 
-  selectApp: async (appId: string) => {
-    if (!getOpenInAppById(appId)) {
-      return;
-    }
-
+  selectApp: async (appId) => {
+    if (!getOpenInAppById(appId)) return;
     set({ selectedAppId: appId });
-
-    if (typeof window !== 'undefined') {
-      window.localStorage.setItem('openInAppId', appId);
-    }
-
+    getSafeStorage().setItem(STORAGE_KEY, appId);
     await updateDesktopSettings({ openInAppId: appId });
   },
 }));

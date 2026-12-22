@@ -182,6 +182,11 @@ export class FakeRepo {
       this.stashed = null;
       return { success: true };
     },
+    listGitWorktrees: async () => [],
+    validateGitWorktree: async () => ({ ok: true } as never),
+    createGitWorktree: async () => ({} as never),
+    deleteGitWorktree: async () => ({ success: true }),
+    getGitWorktreeBootstrapStatus: async () => ({} as never),
     listGitStashes: async () => ({ stashes: [] }),
     countGitStashFiles: async () => ({ counts: {} }),
     stashGitChanges: async () => ({ success: true, created: true, message: '', output: '' }),

@@ -2,7 +2,7 @@ import { beforeEach, expect, mock, test } from 'bun:test';
 import { mountHook, settle } from '@/test-kit/page';
 import { pass, pendingWaits } from '@/test-kit/clock';
 
-import { getPiSessionStore, type PiSessionStoreState } from '@/apps/pi-session-store';
+import { TOPIC_CHROME, getPiSessionStore, type PiSessionStoreState } from '@/apps/pi-session-store';
 import { piClient, PiRequestError, PiSendUnconfirmedError } from '@/lib/pi/client';
 import type { PiSessionEvent } from '@/lib/pi/protocol';
 import { observePiStreamEpoch } from '@/lib/pi/transport';
@@ -35,7 +35,7 @@ const inside = store as unknown as {
   runtimeGeneration: number;
   hydratedSessionIds: Set<string>;
   commitEvents: (events: unknown[]) => void;
-  emitChrome: () => void;
+  emit: (topics: string[]) => void;
 };
 let sequence: number;
 const event = (sessionId: string, name: string, payload: object, directory = '/repo') =>
@@ -51,7 +51,7 @@ const live = async (sessionId: string, state = 'idle', directory = '/repo') => {
 };
 const patch = (change: Partial<PiSessionStoreState>) => {
   inside.state = { ...inside.state, ...change };
-  inside.emitChrome();
+  inside.emit([TOPIC_CHROME]);
 };
 const row = (sessionId: string, change: object) => {
   const { catalog } = inside.state;

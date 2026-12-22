@@ -322,18 +322,14 @@ describe('Pi routes', () => {
     expect((await generate()).status).toBe(503);
   });
 
-  it('serves settings, folders, and themes from their own stores', async () => {
+  it('serves settings and themes from their own stores', async () => {
     let settings = { themeMode: 'dark' };
-    let folders = { exists: false };
     const call = await startRoutes(null, {
       uiSettingsStore: { read: async () => settings, write: async (changes) => (settings = { ...settings, ...changes }) },
-      sessionFoldersStore: { read: async () => folders, write: async (snapshot) => (folders = { exists: true, ...snapshot }) },
       listCustomThemes: async () => [{ metadata: { id: 'custom' } }],
     });
     expect((await call('PUT', '/ui-settings', { language: 'en' })).body).toEqual({ themeMode: 'dark', language: 'en' });
     expect((await call('GET', '/ui-settings')).body).toEqual({ themeMode: 'dark', language: 'en' });
-    expect((await call('GET', '/session-folders')).body).toEqual({ exists: false });
-    expect((await call('PUT', '/session-folders', { version: 1, foldersMap: {} })).body).toEqual({ exists: true, version: 1, foldersMap: {} });
     expect((await call('GET', '/themes')).body).toEqual({ themes: [{ metadata: { id: 'custom' } }] });
   });
 });

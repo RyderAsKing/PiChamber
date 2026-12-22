@@ -61,7 +61,6 @@ beforeEach(() => {
   useProjectsStore.setState({
     projects: [projectA, projectB],
     activeProjectId: projectA.id,
-    manualProjectOrder: [projectA.id, projectB.id],
   });
   useSidebarSpaceStore.setState({
     selectedSpaceId: projectA.id,
@@ -99,7 +98,6 @@ describe('cycleSessionFolder sidebar selection', () => {
     useProjectsStore.setState({
       projects: [projectA],
       activeProjectId: projectA.id,
-      manualProjectOrder: [projectA.id],
     });
 
     expect(cycleSessionFolder()).toBe(false);

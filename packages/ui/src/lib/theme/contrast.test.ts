@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'bun:test';
 
 import { contrastRatio, deriveSubtle, ensureContrast, MIN_TEXT_CONTRAST, parseColor } from './contrast';
-import { CSSVariableGenerator } from './cssGenerator';
+import { generateThemeCss } from './cssGenerator';
 import { themes } from './themes';
 
 const ratioOn = (color: string, surfaces: string[]) =>
@@ -53,12 +53,11 @@ describe('deriveSubtle', () => {
 });
 
 describe('generated theme variables', () => {
-  const generator = new CSSVariableGenerator();
   const read = (css: string, name: string) => css.match(new RegExp(`\\s--${name}: ([^;!]+)`))?.[1]?.trim();
 
   test('every built-in theme gets readable secondary and tertiary text on its surfaces', () => {
     for (const theme of themes) {
-      const css = generator.generate(theme);
+      const css = generateThemeCss(theme);
       const { background, muted, elevated } = theme.colors.surface;
       const surfaces = [background, muted, elevated];
       for (const name of ['muted-foreground', 'subtle-foreground']) {

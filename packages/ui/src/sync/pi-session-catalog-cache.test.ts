@@ -23,7 +23,7 @@ let cache: PiSessionCatalogCache;
 beforeEach(() => {
   pi = new FakePi();
   storage = memoryStorage();
-  cache = createPiSessionCatalogCache(storage, { flushDelayMs: 0 });
+  cache = createPiSessionCatalogCache(storage);
 });
 afterEach(() => {
   cache.dispose();
@@ -125,12 +125,5 @@ test('one damaged entry makes the whole list unusable instead of partly right', 
   }
   expect(read((saved) => { saved.directories.push(saved.directories[0]); })).toBeNull();
   storage.setItem(STORAGE_KEY, 'not json');
-  expect(savedIds('server')).toBeNull();
-});
-
-test('storage that refuses to work is only a missing cache', () => {
-  storage.getItem = () => { throw new Error('blocked'); };
-  storage.setItem = () => { throw new Error('full'); };
-  save('server');
   expect(savedIds('server')).toBeNull();
 });

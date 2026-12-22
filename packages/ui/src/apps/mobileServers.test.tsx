@@ -431,6 +431,7 @@ test('a token an older version saved in the open moves to the keystore, or stays
 
 // ---- Checking the open server ---------------------------------------------------
 
+const elsewhere = 'https://attic.example';
 const both = { candidates: [direct(home), direct(away)] };
 test.each<[string, Row, Record<string, Partial<Server>>, string, unknown[]]>([
   ['stays when the better address is out of reach', row({ ...both, clientToken: 'good' }), { [away]: { tokens: ['good'] } }, 'unchanged', [away, 'good']],
@@ -442,6 +443,7 @@ test.each<[string, Row, Record<string, Partial<Server>>, string, unknown[]]>([
   ['asks for a sign-in when the token is refused', row({ ...both, clientToken: 'old' }), { [away]: { tokens: ['good'] } }, 'needs-login', [away, 'old']],
   ['asks for a sign-in when the cookie ran out', row(both), { [away]: { password: 'pw', refusal: 200 } }, 'needs-login', [away, null]],
   ['waits out a server error', row({ ...both, clientToken: 'good' }), { [away]: { tokens: ['x'], refusal: 503 } }, 'unreachable', [away, 'good']],
+  ['waits out a server error behind the relay', row({ candidates: [direct(away), viaRelay], clientToken: 'good' }), { 'relay:srv': { tokens: ['x'], refusal: 503 } }, 'unreachable', [away, 'good']],
   ['stays when only the better address wants a sign-in', row(both), { [home]: { password: 'pw' }, [away]: { password: 'pw', cookie: true } }, 'unchanged', [away, null]],
   ['asks for a sign-in when that is all that answers', row(both), { [home]: { password: 'pw' } }, 'needs-login', [away, null]],
 ])('a check of the open server %s', async (_, saved, reachable, outcome, expected) => {
@@ -457,7 +459,34 @@ test.each([[false, 'unreachable'], [true, 'unreachable']] as const)('over the re
   expect(await reprobeActiveConnection()).toBe(outcome);
 });
 
-const elsewhere = 'https://attic.example';
+test('a relay that is slow at the start is asked once, on one tunnel', async () => {
+  const [slowHome, viaTunnel] = [deferred(), deferred()];
+  server(home, { up: false, hold: { path: '/health', until: slowHome.promise } });
+  server('relay:srv', { tokens: ['good'], hold: { path: '/auth/session', until: viaTunnel.promise } });
+  store(row({ candidates: [direct(home), viaRelay], clientToken: 'good' }));
+  const connecting = autoConnectLastInstance();
+  await settle();
+  await pass(1500);
+  await settle(() => slowHome.resolve());
+  await settle(() => viaTunnel.resolve());
+  expect([await connecting, tunnels]).toEqual([{ status: 'connected' }, { opened: 1, closed: 0 }]);
+});
+
+test('a check left behind by a switch ends, so the next one can run', async () => {
+  const gate = deferred();
+  server(home, { hold: { path: '/health', until: gate.promise } });
+  server(elsewhere, { tokens: ['good'] });
+  const attic = row({ id: 'attic', candidates: [direct(elsewhere)], clientToken: 'good' });
+  const studio = row({ candidates: [direct(home), viaRelay], clientToken: 'good' });
+  openOn(studio, away);
+  const before = reprobeActiveConnection();
+  await settle();
+  openOn(attic, elsewhere);
+  const after = reprobeActiveConnection();
+  gate.resolve();
+  expect([await before, await after]).toEqual(['no-connection', 'unchanged']);
+});
+
 test.each<[string, () => void]>([
   ['disconnected', leave],
   ['opened another server', () => switchRuntimeEndpoint({ apiBaseUrl: elsewhere, runtimeKey: 'attic' })],
@@ -590,6 +619,13 @@ test('the keystore is read once per token', async () => {
   await reprobeActiveConnection();
   await reprobeActiveConnection();
   expect(keystoreReads).toBe(1);
+});
+
+test('the server remembered is the one that answered, not one that was only passed on the way', async () => {
+  server(home, { id: 'neighbour', tokens: ['x'], refusal: 503 });
+  server(away, { id: 'srv', tokens: ['good'] });
+  store(row({ ...both, clientToken: 'good' }));
+  expect([await autoConnectLastInstance(), stored()[0]?.pinnedServerId]).toEqual([{ status: 'connected' }, 'srv']);
 });
 
 test('connecting to the last server is dropped when the person picks another meanwhile', async () => {

@@ -9,8 +9,6 @@ import {
   getPullDetailEntry,
   getPullsCollectionEntry,
   getPullsRemoteEntry,
-  pullsCollectionKeyFor,
-  pullDetailKeyFor,
   useGitHubPullRequestsStore,
 } from '@/stores/useGitHubPullRequestsStore';
 
@@ -62,7 +60,7 @@ describe('per-key change signals', () => {
   test('a settling load notifies only its own key subscribers', async () => {
     const { api } = fakeGithub();
     const store = useGitHubPullRequestsStore.getState();
-    await store.ensureCollection(directory, repoA, 'open', api);
+    await store.refreshCollections(directory, repoA, 'open', api);
 
     // Resource level: settling key A never notifies key B subscribers.
     const { createKeyedAsyncResource: create } = await import('./githubAsyncResource');
@@ -90,7 +88,6 @@ describe('per-key change signals', () => {
     await store.ensureDetail(directory, repoA, 2, api);
     expect(getPullDetailEntry(repoA, 1)).toBe(before);
     expect(getPullDetailEntry(repoA, 2)?.data?.detail.pr?.number).toBe(2);
-    expect(pullDetailKeyFor(repoA, 1)).not.toBe(pullDetailKeyFor(repoA, 2));
   });
 });
 
@@ -149,7 +146,6 @@ describe('bounded keyed resources', () => {
     expect(getPullsRemoteEntry(repoA, { state: 'open', involvement: 'all', q: 'query-0' })).toBe(null);
     // Remote hits still merge into the local index for reselect.
     expect(findPullSeed(repoA, 99)?.number).toBe(99);
-    expect(pullsCollectionKeyFor(repoA, 'open')).not.toBe(pullsCollectionKeyFor(repoB, 'open'));
   });
 });
 
@@ -170,7 +166,7 @@ describe('shared load-more contract', () => {
       }) as never,
     });
     const store = useGitHubPullRequestsStore.getState();
-    await store.ensureCollection(directory, repoA, 'open', api);
+    await store.refreshCollections(directory, repoA, 'open', api);
     failPages = true;
     await store.loadMoreCollection(directory, repoA, 'open', api);
     const entry = getPullsCollectionEntry(repoA, 'open');
@@ -194,7 +190,9 @@ describe('shared load-more contract', () => {
     expect(getPullsCollectionEntry(repoA, 'closed')?.stale).toBe(true);
     // The next ensure revalidates through the network exactly once per collection.
     await store.ensureCollectionsFresh(directory, repoA, 'both', api);
-    expect(calls.pulls).toBeGreaterThan(afterLoad);
+    // Joins the reads running behind the cached lists.
+    await store.refreshCollections(directory, repoA, 'both', api);
+    expect(calls.pulls).toBe(afterLoad + 2);
     expect(getPullsCollectionEntry(repoA, 'open')?.stale).toBe(false);
     expect(getPullsCollectionEntry(repoA, 'closed')?.stale).toBe(false);
   });

@@ -21,7 +21,7 @@ import { getRuntimeKey } from '@/lib/runtime-switch';
  * widget's "needs attention" mark matches the in-app unread dot exactly.
  */
 
-export interface MobileWidgetSession {
+interface MobileWidgetSession {
   id: string;
   title: string;
   /** True when the session has unseen activity. */
@@ -30,7 +30,7 @@ export interface MobileWidgetSession {
   project: string;
 }
 
-export interface MobileWidgetSnapshot {
+interface MobileWidgetSnapshot {
   /** Runtime instance that owns all session IDs and paths in this snapshot. */
   runtimeKey: string;
   /** Count of sessions needing attention — same signal that drives the app-icon badge. */
@@ -91,7 +91,7 @@ export const buildMobileWidgetSnapshot = (): MobileWidgetSnapshot => {
     if (record.archived) continue;
     sessions.push(liveSessionRecordToUiSession(record));
   }
-  const unseenBySession = useNotificationStore.getState().index.session.unseenCount;
+  const unseenBySession = useNotificationStore.getState().unseenCount;
   const projects = useProjectsStore.getState().projects;
   const homeDirectory = useDirectoryStore.getState().homeDirectory ?? null;
   const pinnedSessionIds = useSessionPinnedStore.getState().ids;

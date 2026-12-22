@@ -6,9 +6,9 @@ import { Icon } from '@/components/icon/Icon';
 import { Button } from '@/components/ui/button';
 import { MobileSurfaceHeader } from '@/apps/MobileSurfaceHeader';
 import {
-  sidebarRowIconClass,
-  sidebarRowLabelClass,
-  sidebarSessionRowClassNameMobile,
+  sidebarRowIconClassName,
+  sidebarRowLabelClassName,
+  sidebarSessionRowClassName,
 } from '@/components/session/sidebar/utils';
 import { Input } from '@/components/ui/input';
 import { ScrollShadow } from '@/components/ui/ScrollShadow';
@@ -187,13 +187,13 @@ export const MobileFilesChrome: React.FC<MobileFilesChromeProps> = ({
             {canGoBack && parentDirectory ? (
               <button
                 type="button"
-                className={cn(sidebarSessionRowClassNameMobile, 'px-2')}
+                className={cn(sidebarSessionRowClassName, 'px-2')}
                 aria-label={`Up one level to ${parentLabel}`}
                 onClick={() => onOpenDirectory(parentDirectory)}
                 style={{ touchAction: 'manipulation' }}
               >
-                <Icon name="arrow-left" className={cn(sidebarRowIconClass(true), 'text-muted-foreground')} />
-                <span className={cn(sidebarRowLabelClass(true), 'flex-1 text-muted-foreground')}>Up one level</span>
+                <Icon name="arrow-left" className={cn(sidebarRowIconClassName, 'text-muted-foreground')} />
+                <span className={cn(sidebarRowLabelClassName, 'flex-1 text-muted-foreground')}>Up one level</span>
               </button>
             ) : null}
             {entries.length === 0 ? (
@@ -229,16 +229,16 @@ const MobileFileRow: React.FC<{
 }> = ({ name, path, directory, meta, onClick }) => (
   <button
     type="button"
-    className={cn(sidebarSessionRowClassNameMobile, 'px-2')}
+    className={cn(sidebarSessionRowClassName, 'px-2')}
     onClick={onClick}
     style={{ touchAction: 'manipulation' }}
   >
     {directory ? (
-      <Icon name="folder-3-fill" className={cn(sidebarRowIconClass(true), 'text-primary/80')} />
+      <Icon name="folder-3-fill" className={cn(sidebarRowIconClassName, 'text-primary/80')} />
     ) : (
-      <FileTypeIcon filePath={path} className={sidebarRowIconClass(true)} />
+      <FileTypeIcon filePath={path} className={sidebarRowIconClassName} />
     )}
-    <span className={cn(sidebarRowLabelClass(true), 'flex-1 text-foreground')}>{name}</span>
+    <span className={cn(sidebarRowLabelClassName, 'flex-1 text-foreground')}>{name}</span>
     {meta ? <span className="shrink-0 typography-micro text-muted-foreground">{meta}</span> : null}
     {directory ? <Icon name="arrow-right-s" className="size-4 shrink-0 text-subtle-foreground" /> : null}
   </button>

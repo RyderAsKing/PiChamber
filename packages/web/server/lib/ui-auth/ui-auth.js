@@ -105,7 +105,8 @@ export const createUiAuth = ({
       .setIssuedAt()
       .setExpirationTime(Math.floor(expiresAt / 1000))
       .encrypt(getUrlAuthEncryptionKey());
-    return { token: `${URL_AUTH_TOKEN_PREFIX}${encryptedToken}`, expiresAt };
+    // A client counts `expiresInMs` on its own clock; `expiresAt` is for older ones.
+    return { token: `${URL_AUTH_TOKEN_PREFIX}${encryptedToken}`, expiresAt, expiresInMs: URL_AUTH_TOKEN_TTL_MS };
   };
 
   const isSessionValid = async (token) => {

@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 
-import { CSSVariableGenerator } from './cssGenerator';
+import { generateThemeCss } from './cssGenerator';
 import { withInkStates } from './inkStates';
 import { themes } from './themes';
 
@@ -36,9 +36,8 @@ describe('withInkStates', () => {
   });
 
   test('every built-in theme emits valid hex for the derived states', () => {
-    const generator = new CSSVariableGenerator();
     for (const theme of themes) {
-      const css = generator.generate(theme);
+      const css = generateThemeCss(theme);
       for (const name of ['interactive-hover', 'interactive-active', 'interactive-border', 'interactive-border-hover']) {
         const value = css.match(new RegExp(`\\s--${name}: ([^;!]+)`))?.[1]?.trim();
         expect({ theme: theme.metadata.id, name, value: /^#[0-9a-f]{8}$/i.test(value ?? '') })

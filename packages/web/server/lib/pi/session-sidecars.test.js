@@ -7,7 +7,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { createPiArchiveStore } from './archive-store.js';
 import { listPiCustomThemes } from './custom-themes.js';
-import { createPiSessionFoldersStore } from './session-folders-store.js';
 import { createPiSessionShelfStore } from './session-shelf-store.js';
 
 let root;
@@ -136,34 +135,6 @@ describe('the shelf', () => {
     expect(await shelf.read()).toEqual({ s1: snoozed(8_000, 1_000), s3: snoozed(9_000, 1_000) });
     expect(await archive.read()).toEqual({ s1: 500 });
     expect(await load(shelfFile)).toEqual({ s1: snoozed(8_000, 1_000), s3: snoozed(9_000, 1_000) });
-  });
-});
-
-describe('sidebar folders', () => {
-  const folder = { id: 'folder-1', name: 'Current', sessionIds: ['session-1'], createdAt: 1, parentId: null };
-  const snapshot = { version: 1, foldersMap: { '/workspace': [folder] }, collapsedFolderIds: ['folder-1'], updatedAt: 2 };
-  const withFolder = (change) => ({ ...snapshot, updatedAt: 3, foldersMap: { '/workspace': [{ ...folder, ...change }] } });
-
-  it('are saved whole, and only over an older copy', async () => {
-    const file = join(root, 'new', 'session-folders.json');
-    const store = createPiSessionFoldersStore({ file });
-    expect(await store.read()).toEqual({ exists: false });
-    expect(await store.write(snapshot)).toEqual({ exists: true, ...snapshot });
-    expect((await stat(file)).mode & 0o777).toBe(0o600);
-    expect(await store.write(snapshot)).toEqual({ exists: true, ...snapshot });
-    for (const stale of [{ ...snapshot, updatedAt: 1 }, { ...withFolder({ name: 'Conflicting' }), updatedAt: 2 }]) {
-      await expect(store.write(stale)).rejects.toMatchObject({ code: 'SESSION_FOLDERS_STALE' });
-    }
-    const malformed = [
-      withFolder({ id: '' }), withFolder({ name: 'x'.repeat(501) }), withFolder({ sessionIds: [1] }), withFolder({ parentId: 4 }),
-      { ...snapshot, version: 2 }, { ...snapshot, collapsedFolderIds: [''] }, { ...snapshot, foldersMap: { constructor: [] } },
-    ];
-    for (const bad of malformed) await expect(store.write(bad)).rejects.toThrow('SESSION_FOLDERS_INVALID');
-    expect(await load(file)).toEqual(snapshot);
-    expect(await store.write(withFolder({ name: 'Newer' }))).toMatchObject({ updatedAt: 3 });
-    await save(file, '{broken');
-    await expect(store.read()).rejects.toThrow('SESSION_FOLDERS_INVALID');
-    await expect(store.write(withFolder({}))).rejects.toThrow('SESSION_FOLDERS_INVALID');
   });
 });
 

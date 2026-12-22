@@ -11,7 +11,6 @@ import { getRuntimeKey } from '@/lib/runtime-switch';
 import { useConfigStore } from '@/stores/useConfigStore';
 import { deriveSessionTitle } from '@/lib/chat/deriveSessionTitle';
 import { isPiThinkingLevel } from '@/lib/pi/thinking';
-import { useSessionFoldersStore } from '@/stores/useSessionFoldersStore';
 import { createSession } from './session-actions';
 import { useSelectionStore } from './selection-store';
 import {
@@ -309,9 +308,6 @@ export async function materializeOpenDraftSession(
   if (!created?.id) throw new Error('Failed to create session');
 
   const createdDirectory = normalizePath(created.directory ?? directory);
-  if (draft.targetFolderId && createdDirectory) {
-    useSessionFoldersStore.getState().addSessionToFolder(directory ?? createdDirectory, draft.targetFolderId, created.id);
-  }
   useSelectionStore.getState().saveSessionModelSelection(created.id, selection.providerID, selection.modelID);
 
   const current = sessionUIStoreApi.getState();

@@ -1,125 +1,56 @@
 import React from 'react';
 import type { Session } from '@/lib/chat/types';
-import { useCatalogUiSessions } from '@/sync/sync-context';
 import { resolveGlobalSessionDirectory } from '@/lib/chat/sessionDirectory';
-import { useProjectsStore } from '@/stores/useProjectsStore';
-import { useDirectoryStore } from '@/stores/useDirectoryStore';
-import { findHomeProject, isGlobalSessionDirectory } from '@/sync/global-session-directory';
+import { isFilePathWithinDirectory } from '@/lib/path-utils';
 import { getProjectDisplayLabel } from '@/lib/projectDisplayLabel';
-import { useSessionPinnedStore } from '@/stores/useSessionPinnedStore';
-import { createSessionLifecycleComparator, useSessionOrderingStore } from '@/sync/session-ordering';
+import { useDirectoryStore } from '@/stores/useDirectoryStore';
 import { useGitAllBranches } from '@/stores/useGitStore';
-import type { SessionNode } from '../types';
+import { useProjectsStore } from '@/stores/useProjectsStore';
+import { useSessionPinnedStore } from '@/stores/useSessionPinnedStore';
+import { findHomeProject, isGlobalSessionDirectory } from '@/sync/global-session-directory';
+import { createSessionLifecycleComparator, useSessionOrderingStore } from '@/sync/session-ordering';
+import { useCatalogUiSessions } from '@/sync/sync-context';
 
-const MAX_PARENT_SESSIONS = 50;
-
-const normalize = (value: string | null | undefined): string | null => {
-  if (!value) return null;
-  const replaced = value.replace(/\\/g, '/');
-  return replaced === '/' ? '/' : replaced.replace(/\/+$/, '');
-};
-
-const isPathWithinProject = (directory: string | null, projectPath: string | null): boolean => {
-  const normDir = normalize(directory);
-  const normProj = normalize(projectPath);
-  if (!normDir || !normProj) return false;
-  return normDir === normProj || normDir.startsWith(`${normProj}/`);
-};
-
-const formatProjectLabel = (project: { label?: string; path: string } | null): string | null =>
-  project ? getProjectDisplayLabel(project) : null;
-
-export type SwitcherItem = {
-  node: SessionNode;
+/** A session with its forks, as the session switchers list them. */
+export interface SwitcherItem {
+  session: Session;
+  forks: SwitcherItem[];
   projectId: string | null;
-  groupDirectory: string | null;
-  secondaryMeta: {
-    projectLabel: string | null;
-    branchLabel: string | null;
-  };
-};
+  projectLabel: string | null;
+  branchLabel: string | null;
+}
 
-export const useSwitcherItems = (enabled: boolean, maxParents = MAX_PARENT_SESSIONS): SwitcherItem[] => {
-  const activeSessions = useCatalogUiSessions({ archived: false });
+export const useSwitcherItems = (enabled: boolean, limit = 50): SwitcherItem[] => {
+  const sessions = useCatalogUiSessions({ archived: false });
   const projects = useProjectsStore((state) => state.projects);
   const homeDirectory = useDirectoryStore((state) => state.homeDirectory);
-  const pinnedSessionIds = useSessionPinnedStore((state) => state.ids);
-  const sessionOrderRanks = useSessionOrderingStore((state) => state.rankById);
-  const branchesByDirectory = useGitAllBranches();
+  const pinnedIds = useSessionPinnedStore((state) => state.ids);
+  const ranks = useSessionOrderingStore((state) => state.rankById);
+  const branches = useGitAllBranches();
 
-  const normalizedProjects = React.useMemo(
-    () => projects
-      .map((project) => ({ ...project, normalizedPath: normalize(project.path) }))
-      .filter((project) => project.normalizedPath),
-    [projects],
-  );
-
-  const findProjectForDirectory = React.useCallback(
-    (directory: string | null) => {
-      if (!directory) return null;
-      // A home session belongs only to a project registered at home.
-      if (isGlobalSessionDirectory(directory, homeDirectory)) {
-        return findHomeProject(normalizedProjects, homeDirectory);
-      }
-      const matches = normalizedProjects
-        .filter((project) => isPathWithinProject(directory, project.normalizedPath))
-        .sort((a, b) => (b.normalizedPath?.length ?? 0) - (a.normalizedPath?.length ?? 0));
-      return matches[0] ?? null;
-    },
-    [homeDirectory, normalizedProjects],
-  );
-
-  const items = React.useMemo<SwitcherItem[]>(() => {
+  return React.useMemo(() => {
     if (!enabled) return [];
-
-    const childrenByParent = new Map<string, Session[]>();
-    for (const session of activeSessions) {
-      const parentId = (session as Session & { parentID?: string | null }).parentID;
-      if (!parentId) continue;
-      if (session.time?.archived) continue;
-      const bucket = childrenByParent.get(parentId);
-      if (bucket) {
-        bucket.push(session);
-      } else {
-        childrenByParent.set(parentId, [session]);
-      }
-    }
-    const compareChildren = createSessionLifecycleComparator(pinnedSessionIds, sessionOrderRanks);
-    childrenByParent.forEach((list) => {
-      list.sort(compareChildren);
-    });
-
-    const parents = activeSessions
-      .filter((session) => !session.time?.archived)
-      .filter((session) => !(session as Session & { parentID?: string | null }).parentID)
-      .sort(createSessionLifecycleComparator(pinnedSessionIds, sessionOrderRanks))
-      .slice(0, maxParents);
-
-    const buildNode = (session: Session): SessionNode => {
-      const childSessions = childrenByParent.get(session.id) ?? [];
+    const deepestFirst = [...projects].sort((left, right) => right.path.length - left.path.length);
+    const projectOf = (directory: string) => (
+      // A home session belongs only to a project registered at home.
+      isGlobalSessionDirectory(directory, homeDirectory)
+        ? findHomeProject(projects, homeDirectory)
+        : deepestFirst.find((project) => isFilePathWithinDirectory(directory, project.path))
+    );
+    const sorted = [...sessions].sort(createSessionLifecycleComparator(pinnedIds, ranks));
+    const build = (session: Session): SwitcherItem => {
+      const directory = resolveGlobalSessionDirectory(session);
+      const project = directory ? projectOf(directory) : null;
+      const projectLabel = project ? getProjectDisplayLabel(project) : null;
+      const branch = directory ? branches.get(directory) : undefined;
       return {
         session,
-        children: childSessions.map((child) => buildNode(child)),
+        forks: sorted.filter((fork) => fork.parentID === session.id).map(build),
+        projectId: project?.id ?? null,
+        projectLabel,
+        branchLabel: branch && branch !== projectLabel && branch !== 'HEAD' ? branch : null,
       };
     };
-
-    return parents.map((session) => {
-      const directory = resolveGlobalSessionDirectory(session);
-      const matchedProject = findProjectForDirectory(directory);
-      const projectLabel = formatProjectLabel(matchedProject);
-      const liveBranch = directory ? branchesByDirectory.get(directory) : undefined;
-      const branchLabel = liveBranch ?? null;
-      return {
-        node: buildNode(session),
-        projectId: matchedProject?.id ?? null,
-        groupDirectory: directory,
-        secondaryMeta: {
-          projectLabel,
-          branchLabel: branchLabel && branchLabel !== projectLabel ? branchLabel : null,
-        },
-      };
-    });
-  }, [activeSessions, branchesByDirectory, enabled, findProjectForDirectory, maxParents, pinnedSessionIds, sessionOrderRanks]);
-
-  return items;
+    return sorted.filter((session) => !session.parentID).slice(0, limit).map(build);
+  }, [branches, enabled, homeDirectory, limit, pinnedIds, projects, ranks, sessions]);
 };

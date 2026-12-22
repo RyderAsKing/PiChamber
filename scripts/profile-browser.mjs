@@ -25,7 +25,7 @@ Options:
   --help                  Show this help
 
 The command records a Chrome performance trace, a redacted HAR, browser metrics,
-and PiChamber's numeric sync counters. It never records response bodies.`
+and PiChamber's numeric render and load counters. It never records response bodies.`
 
 const parseArgs = (argv) => {
   const options = {
@@ -377,7 +377,6 @@ const main = async () => {
     await client.send("Page.navigate", { url: options.url })
     await loaded
     await evaluateValue(client, `
-      localStorage.setItem("pichamber_sync_perf", "1")
       localStorage.setItem("pichamber_stream_perf", "1")
       localStorage.setItem("pichamber_session_load_perf", "1")
     `)
@@ -395,7 +394,6 @@ const main = async () => {
       await wait(5_000)
     }
 
-    await evaluateValue(client, `window.__pichamberSyncPerformance?.reset()`)
     await evaluateValue(client, `window.__pichamberStreamPerformance?.setEnabled(true)`)
     await evaluateValue(client, `window.__pichamberStreamPerformance?.reset()`)
     await evaluateValue(client, `if (window.__pichamberSessionLoadPerformance) window.__pichamberSessionLoadPerformance.events.length = 0`)
@@ -456,7 +454,6 @@ const main = async () => {
     await wait(Math.max(0, options.duration * 1000 - (Date.now() - recordingStartedAt)))
     const afterMetrics = metricMap((await client.send("Performance.getMetrics")).metrics)
     const afterHeap = await client.send("Runtime.getHeapUsage")
-    const syncCounters = await evaluateValue(client, `window.__pichamberSyncPerformance?.getSnapshot() ?? null`)
     const streamPerformance = await evaluateValue(client, `window.__pichamberStreamPerformance?.getSnapshot() ?? null`)
     const sessionLoadPerformance = await evaluateValue(
       client,
@@ -497,7 +494,6 @@ const main = async () => {
       performanceMetricsAfter: afterMetrics,
       heapBefore: beforeHeap,
       heapAfter: afterHeap,
-      syncCounters,
       streamPerformance,
       sessionLoadPerformance,
       includesRecordedReload: options.reload,

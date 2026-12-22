@@ -173,7 +173,7 @@ export function useAssistantStatus(): AssistantStatus {
         sameStatus,
         currentSessionId ? `session:${currentSessionId}` : 'chrome',
     );
-    const { isWorking } = useCurrentSessionActivity();
+    const isWorking = useCurrentSessionActivity().phase !== 'idle';
     const status = useSessionStatus(currentSessionId ?? '', directory);
     const retry = status?.type === 'retry' ? status as { attempt?: number; next?: number } : null;
     const attempt = retry?.attempt;

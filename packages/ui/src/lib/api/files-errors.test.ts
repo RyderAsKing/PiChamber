@@ -12,14 +12,12 @@ describe('file revision conflict errors', () => {
     const error = new FileRevisionConflictError('File has changed on disk', {
       currentRevision: 'v1:8:2000:def',
       exists: true,
-      path: '/repo/a.txt',
     });
     expect(error).toBeInstanceOf(FilesystemError);
     expect(error.reason).toBe('file-revision-conflict');
     expect(error.status).toBe(409);
     expect(error.currentRevision).toBe('v1:8:2000:def');
     expect(error.exists).toBe(true);
-    expect(error.filePath).toBe('/repo/a.txt');
     expect(isFileRevisionConflict(error)).toBe(true);
   });
 
@@ -27,7 +25,6 @@ describe('file revision conflict errors', () => {
     const error = new FileRevisionConflictError('File has changed on disk', {
       currentRevision: null,
       exists: false,
-      path: '/repo/gone.txt',
     });
     expect(error.exists).toBe(false);
     expect(error.currentRevision).toBeNull();

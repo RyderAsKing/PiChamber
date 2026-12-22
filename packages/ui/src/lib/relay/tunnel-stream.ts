@@ -16,7 +16,6 @@ import {
   isWsClosePayload,
   normalizeTunnelRequest,
 } from './tunnel-payloads';
-import { markAmbiguousTransportFailure } from './transport-error';
 import type { ActiveChannel } from './tunnel-types';
 import {
   type RelayTunnelWebSocket,
@@ -77,13 +76,6 @@ export const tunnelFetch = async (
       }
     };
 
-    // The request head is written to the channel below before any of these
-    // failures can fire, so losing the stream never proves the server did
-    // not process the request — only that the response was lost. Callers
-    // that would otherwise retry (prompt sends) must see that distinction.
-    const dispatchedFailure = (message: string): Error =>
-      markAmbiguousTransportFailure(new Error(message));
-
     onAbort = () => {
       sendAbort('aborted');
       finishError(abortError());
@@ -98,7 +90,7 @@ export const tunnelFetch = async (
             head = decodeJsonPayload(payload, isHttpResponsePayload);
           } catch (error) {
             sendAbort('malformed response head');
-            finishError(dispatchedFailure(toError(error).message));
+            finishError(new Error(toError(error).message));
             return;
           }
           const nullBody = head.status === 204 || head.status === 205 || head.status === 304;
@@ -136,7 +128,7 @@ export const tunnelFetch = async (
         if (frameType === TunnelFrameType.StreamEnd) {
           if (finished) return;
           if (!responseDelivered) {
-            finishError(dispatchedFailure('tunnel stream ended before response head'));
+            finishError(new Error('tunnel stream ended before response head'));
             return;
           }
           finished = true;
@@ -155,7 +147,7 @@ export const tunnelFetch = async (
           } catch {
             // Keep the generic reason.
           }
-          finishError(dispatchedFailure(reason));
+          finishError(new Error(reason));
         }
       },
       fail(error) {
@@ -163,7 +155,7 @@ export const tunnelFetch = async (
         // open — same rule as above: dispatched, outcome unknown. A fresh
         // error is tagged instead of the shared one so the tag cannot leak to
         // waiters whose request never reached the wire.
-        finishError(dispatchedFailure(error.message));
+        finishError(new Error(error.message));
       },
     });
 
@@ -191,13 +183,13 @@ export const tunnelFetch = async (
         }
       } catch (error) {
         sendAbort('request body failed');
-        finishError(dispatchedFailure(toError(error).message));
+        finishError(new Error(toError(error).message));
       }
     })();
   });
 };
 
-export const splitPathQuery = (pathWithQuery: string): { path: string; query: string } => {
+const splitPathQuery = (pathWithQuery: string): { path: string; query: string } => {
   const index = pathWithQuery.indexOf('?');
   if (index === -1) return { path: pathWithQuery, query: '' };
   return { path: pathWithQuery.slice(0, index), query: pathWithQuery.slice(index + 1) };

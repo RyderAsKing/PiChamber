@@ -21,13 +21,12 @@ import { exportMobileErrorLog, type MobileErrorLogExportResult } from '@/lib/mob
 
 import { useMobileServers } from './mobile/useMobileServers';
 import { connectionDisplayUrl } from './mobileConnections';
-import { connectionDisplayUrl as connectionDisplayUrlFromStorage } from './mobile/mobileConnectionStorage';
 import { isQrScanSupported, parseConnectionPayload, scanConnectionQr } from './mobileQrScan';
 import { mobileConnectionInputClass, mobileInputKeyboardProps } from './mobileConnectionUi';
 import { MobileQrConnectionLoading, MobileQrScannerOverlay } from './MobileQrScannerOverlay';
 import { useNativeAndroidBackButton } from './mobileNativeChrome';
 
-export type MobileServersManagerProps = {
+type MobileServersManagerProps = {
   onConnect: () => void;
   onActiveConnectionDeleted: () => void;
   /** Sheet-only extras (diagnostics export lives on the Instances sheet). */
@@ -89,7 +88,7 @@ export const MobileServersManager: React.FC<MobileServersManagerProps> = ({
     const target = connections.find((connection) => connection.id === id) ?? null;
     if (!target) return;
     setEditingId(id);
-    setUrl(connectionDisplayUrlFromStorage(target));
+    setUrl(connectionDisplayUrl(target));
     setLabel(target.label);
     setClientToken(target.clientToken || '');
     setError(null);

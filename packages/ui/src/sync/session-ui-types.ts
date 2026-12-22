@@ -82,7 +82,6 @@ export type NewSessionDraftState = {
   worktreeIntent?: DraftWorktreeIntent | null;
   title?: string;
   initialPrompt?: string;
-  targetFolderId?: string;
 };
 
 export type SessionUIState = {

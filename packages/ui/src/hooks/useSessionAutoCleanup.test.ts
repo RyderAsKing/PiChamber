@@ -10,7 +10,6 @@ import { piClient, PiRequestError } from '@/lib/pi/client';
 import type { PiSessionShelfEntry } from '@/lib/pi/protocol';
 import { getRuntimeKey, switchRuntimeEndpoint } from '@/lib/runtime-switch';
 import {
-  __resetDirectoryRefreshSchedulerForTests,
   type LiveSessionRecord,
   type PiSessionCatalogState,
   initialCatalog,
@@ -147,7 +146,6 @@ const setProjects = (...paths: string[]): void => {
   useProjectsStore.setState({
     projects: paths.map((path) => ({ id: `p${path}`, path, label: path })),
     activeProjectId: paths[0] ? `p${paths[0]}` : null,
-    manualProjectOrder: [],
   });
 };
 
@@ -157,7 +155,7 @@ const setRetention = ({ archiveDays = 7, deleteDays = 0, currentSessionId = null
 };
 
 const resetWorkspace = (): void => {
-  useProjectsStore.setState({ projects: [], activeProjectId: null, manualProjectOrder: [] });
+  useProjectsStore.setState({ projects: [], activeProjectId: null });
   useWorktreeStore.setState({ projects: new Map() });
   try {
     useDirectoryStore.setState({ homeDirectory: '' });
@@ -170,7 +168,6 @@ const resetWorkspace = (): void => {
 let restoreShelf: () => void = () => undefined;
 
 beforeEach(() => {
-  __resetDirectoryRefreshSchedulerForTests();
   __resetSessionAutoCleanupForTests();
   getPiSessionStore().clear();
   resetWorkspace();
@@ -180,7 +177,6 @@ beforeEach(() => {
 
 afterEach(() => {
   restoreShelf();
-  __resetDirectoryRefreshSchedulerForTests();
   __resetSessionAutoCleanupForTests();
   getPiSessionStore().clear();
   resetWorkspace();

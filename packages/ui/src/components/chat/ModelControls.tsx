@@ -111,7 +111,6 @@ export const ModelControls: React.FC<ModelControlsProps> = ({
     const reorderFavoriteModel = useUIStore((state) => state.reorderFavoriteModel);
     const isFavoriteModel = useUIStore((state) => state.isFavoriteModel);
     const addRecentModel = useUIStore((state) => state.addRecentModel);
-    const addRecentEffort = useUIStore((state) => state.addRecentEffort);
     const isModelSelectorOpen = useUIStore((state) => state.isModelSelectorOpen);
     const setModelSelectorOpen = useUIStore((state) => state.setModelSelectorOpen);
     const setSettingsDialogOpen = useUIStore((state) => state.setSettingsDialogOpen);
@@ -515,9 +514,7 @@ export const ModelControls: React.FC<ModelControlsProps> = ({
             : undefined;
         manualVariantSelectionRef.current = true;
         applyComposerThinking(next);
-        addRecentEffort(providerId, modelId, variant);
     }, [
-        addRecentEffort,
         getModelVariantOptions,
     ]);
 
@@ -776,10 +773,7 @@ export const ModelControls: React.FC<ModelControlsProps> = ({
         if (variant !== currentVariant) {
             handleVariantLiveChange(variant);
         }
-        if (currentProviderId && currentModelId) {
-            addRecentEffort(currentProviderId, currentModelId, variant);
-        }
-    }, [handleVariantLiveChange, currentProviderId, currentModelId, currentVariant, addRecentEffort]);
+    }, [handleVariantLiveChange, currentVariant]);
 
     const handleProviderAndModelChange = (
         providerId: string,

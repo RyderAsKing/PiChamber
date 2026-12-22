@@ -28,6 +28,7 @@ mock.module('@/lib/clipboard', () => ({ copyTextToClipboard: async (text: string
 mock.module('@/lib/nativeFileSave', () => ({ saveOrShareFile: async (file: (typeof saved)[number]) => { saved.push(file); } }));
 
 const { SessionSidebar } = await import('./SessionSidebar');
+const { ArchiveView } = await import('@/components/views/ArchiveView');
 const { RuntimeAPIContext } = await import('@/contexts/runtimeAPIContext');
 const { getPiSessionStore } = await import('@/apps/pi-session-store');
 
@@ -55,7 +56,7 @@ beforeEach(() => {
   useSidebarSpaceStore.getState().clearSpaceSelection();
   useDirectoryStore.setState({ homeDirectory: '/home/me' });
   useProjectsStore.setState({
-    projects: [{ id: 'a', path: '/work/alpha' }, { id: 'b', path: '/work/beta' }], activeProjectId: 'a', manualProjectOrder: ['a', 'b'],
+    projects: [{ id: 'a', path: '/work/alpha' }, { id: 'b', path: '/work/beta' }], activeProjectId: 'a',
   });
   useUIStore.setState({ showDeletionDialog: true });
   useSessionUIStore.setState({ currentSessionId: null });
@@ -108,15 +109,35 @@ test.each<[SidebarViewMode, unknown[]]>([
   expect(said()).toEqual(expected);
 });
 
+const only = (...ids: string[]) => { for (const id of [...pi.sessions.keys()]) if (!ids.includes(id)) pi.sessions.delete(id); };
+test.each<[string, () => void, unknown[][]]>([
+  ['only archived sessions', () => only('beta-gone'), [
+    ['Recent', 'Nothing recent. Archived sessions are below.', 'Archived', '1'],
+    ['A', 'Alpha', 'B', 'Beta', 'Add folder', 'Archived', '1'],
+    ['This week', ...card('beta-gone', 'Beta')],
+    ['All sessions', 'A', 'Alpha', 'B', 'Beta', 'Add folder', 'Archived', '1'],
+  ]],
+  ['no folders', () => { only(); useProjectsStore.setState({ projects: [] }); }, [[], [], [], []]],
+])('every view with %s', async (_, prepare, expected) => {
+  prepare();
+  const shown = [];
+  for (const view of ['threads', 'folder', 'timeline', 'workspace'] as const) {
+    await open(view);
+    shown.push(said());
+    await page.unmount();
+  }
+  expect(shown).toEqual(expected);
+});
+
 test('a session opens from its row, and says so to a drawer', async () => {
-  const onSessionSelected = mock();
-  await open('threads', { mobileVariant: true, onSessionSelected });
+  const selected: string[] = [];
+  await open('threads', { mobileVariant: true, onSessionSelected: (id: string) => selected.push(id) });
   await page.click(title('beta-yesterday'));
   expect(useSessionUIStore.getState().currentSessionId).toBe('beta-yesterday');
-  expect(onSessionSelected.mock.calls).toEqual([['beta-yesterday']]);
+  expect(selected).toEqual(['beta-yesterday']);
   // Nothing more to say about the open session, unless the drawer asked for it.
   await page.click(title('beta-yesterday'));
-  expect(onSessionSelected).toHaveBeenCalledTimes(1);
+  expect(selected).toHaveLength(1);
 });
 
 test('a session is renamed from its row or its menu', async () => {
@@ -182,16 +203,41 @@ test('Delete asks first, counting forks, until it is told not to', async () => {
   await page.fire(inRow('alpha-old', 'Archive'), 'click', { shiftKey: true });
   await settle(20);
   expect([...pi.sessions.keys()]).toEqual(['beta-yesterday', 'beta-gone']);
-  expect(toasts.map((entry) => entry.title)).toEqual(['Deleted 2 sessions', 'Session deleted', 'Session deleted']);
+  expect(toasts.map((entry) => entry.title)).toEqual(['Deleted 2 sessions', 'Deleted 1 session', 'Deleted 1 session']);
 });
 
 test('an archived session is brought back from its shelf', async () => {
   await open();
   await page.click('Archived');
   await choose('beta-gone', 'Unarchive');
+  await page.click(title('beta-gone'));
+  expect(useSessionUIStore.getState().currentSessionId).toBe('beta-gone'); // the click after a menu counts
   expect(pi.sessions.get('beta-gone')!.archived).toBe(false);
   expect(toasts.at(-1)!.title).toBe('Session unarchived');
   expect(page.has('Archived')).toBe(false);
+});
+
+test('the Archive page restores, deletes one, or deletes a folder of them', async () => {
+  for (const id of ['old1', 'old2', 'old3']) add(id, 50, { directory: '/work/beta', archived: true, timeArchived: NOW });
+  await open();
+  await page.unmount();
+  useUIStore.setState({ isArchivePageOpen: true });
+  page = await mount(<ArchiveView />);
+  await settle(20);
+  await wholePage.click('Restore old1');
+  await settle(20);
+  await wholePage.click('Delete old2');
+  expect(wholePage.text()).toContain('"old2" will be permanently deleted.');
+  await wholePage.click('Delete');
+  await settle(20);
+  await wholePage.click('Delete all archived sessions in beta');
+  expect(wholePage.text()).toContain('2 sessions archived in beta will be permanently deleted.');
+  await wholePage.click('Delete');
+  await settle(20);
+  expect([...pi.sessions.keys()]).toEqual(['alpha-now', 'alpha-old', 'beta-yesterday', 'home-now', 'old1']);
+  expect(toasts.map((entry) => entry.title)).toEqual(['Session restored', 'Deleted 1 session', 'Deleted 2 sessions']);
+  expect(wholePage.has('No archived sessions')).toBe(true);
+  await act(async () => useUIStore.setState({ isArchivePageOpen: false }));
 });
 
 test('a snoozed session waits on its shelf until it is woken', async () => {
@@ -228,10 +274,10 @@ test('selected sessions are archived or deleted together', async () => {
   await page.click('Select sessions');
   await page.click(title('alpha-now'));
   await page.fire(title('beta-yesterday'), 'click', { shiftKey: true });
-  expect(page.has('2 selected')).toBe(true);
+  expect(page.has('3 selected')).toBe(true); // home-now lies between them
   await page.press(page.container, 'Backspace', { ctrlKey: true });
   await settle(20);
-  expect(pi.requests.filter((request) => request.startsWith('archiveSession'))).toHaveLength(2);
+  expect(pi.requests.filter((request) => request.startsWith('archiveSession'))).toHaveLength(3);
   await undo();
 
   await page.press(page.container, 'a', { ctrlKey: true });
@@ -259,6 +305,14 @@ test('search finds sessions, archived ones too, by title or folder', async () =>
   expect(page.has('2 matches')).toBe(true);
   await search('nothing like this');
   expect(page.has('No matching sessions')).toBe(true);
+  const outside = () => settle(() => { document.body.dispatchEvent(new MouseEvent('mousedown', { bubbles: true })); });
+  await outside();
+  expect(page.has('Search sessions...')).toBe(true); // the list is still filtered by it
+  await page.click('Search sessions');
+  expect(rows()).toHaveLength(4);
+  await page.click('Search sessions');
+  await outside();
+  expect(page.has('Search sessions...')).toBe(false);
   await search('home-now');
   await page.click(title('home-now'));
   await settle(150);
@@ -280,19 +334,66 @@ test('the folder filter narrows a view to one folder, and is remembered', async 
 test('a folder folds, pages its sessions, and starts new ones', async () => {
   pi.sessions.clear();
   for (let index = 0; index < 13; index += 1) add(`s${index}`, index + 1);
-  await open('folder', { hideDirectoryControls: false });
+  await open('folder');
   await page.click('Alpha');
   expect(rows()).toEqual([]);
   expect(said().slice(0, 3)).toEqual(['A', 'Alpha', '13']);
   await page.click('Alpha');
   expect(rows()).toHaveLength(13);
-  await page.click(page.all('New session')[2]);
+  await page.click(page.select('[aria-label="New session"]').at(-1)!);
   expect(useSessionUIStore.getState().newSessionDraft).toMatchObject({ open: true, selectedProjectId: 'b' });
+});
+
+test('long lists come a page at a time, and an open shelf is remembered', async () => {
+  for (let index = 0; index < 40; index += 1) add(`t${index}`, index + 3);
+  for (let index = 0; index < 11; index += 1) add(`old${index}`, 50, { archived: true, timeArchived: NOW - index });
+  await open('timeline');
+  expect(rows()).toHaveLength(30);
+  await page.click('Show 26 more sessions');
+  expect(rows()).toHaveLength(56);
+  await page.click('Show fewer sessions');
+  expect(rows()).toHaveLength(30);
+  await page.unmount();
+
+  await open();
+  await page.click('Archived');
+  await page.unmount();
+  await open('folder');
+  const archived = () => rows().filter((id) => id!.startsWith('old') || id === 'beta-gone').length;
+  expect(archived()).toBe(10);
+  await page.click('Show 2 more');
+  expect(archived()).toBe(12);
+  await page.click('Archived');
+  expect(archived()).toBe(0);
+});
+
+test('closing a folder is not deleting its sessions, but one the server stops listing is', async () => {
+  await open('folder');
+  const all = useProjectsStore.getState().projects;
+  await act(async () => useProjectsStore.setState({ projects: all.slice(0, 1) }));
+  expect(rows()).toEqual(['alpha-now', 'alpha-old', 'home-now']);
+  await act(async () => useProjectsStore.setState({ projects: all }));
+  expect(rows()).toContain('beta-yesterday');
+
+  pi.sessions.delete('beta-yesterday');
+  await settle(() => getPiSessionStore().refreshAllDirectoryCatalogs(['/work/beta']));
+  add('beta-yesterday', 24, { directory: '/work/beta' });
+  await settle(() => getPiSessionStore().refreshAllDirectoryCatalogs(['/work/beta']));
+  expect(rows()).not.toContain('beta-yesterday');
+});
+
+test('touch has no buttons on folders; a long press opens their menu', async () => {
+  await open('folder', { mobileVariant: true });
+  expect(page.has('Folder menu')).toBe(false);
+  await page.fire('Beta', 'contextmenu', { button: 2, clientX: 5, clientY: 5 });
+  await settle(20);
+  await wholePage.click('Close folder');
+  expect(useProjectsStore.getState().projects.map((project) => project.id)).toEqual(['a']);
 });
 
 test('the workspace bar picks a folder and opens its latest session', async () => {
   await open('workspace');
-  await page.click('Beta');
+  await page.click(page.select('button').find((button) => button.textContent?.endsWith('Beta'))!);
   expect(rows()).toEqual(['beta-yesterday']);
   expect(useSessionUIStore.getState().currentSessionId).toBe('beta-yesterday');
   await page.click('All sessions');

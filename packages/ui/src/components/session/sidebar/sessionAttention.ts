@@ -18,10 +18,8 @@ interface SessionAttentionInput {
   pendingInput?: PiPendingInputSummary | null | undefined;
   /** True while the session turn is running (`busy`/`retry`). */
   isStreaming: boolean;
-  /** Unseen turn-complete/error count from the notification store. */
+  /** Ended turns nobody has looked at, from the notification store. */
   unseenCount: number;
-  /** True when any unseen item for the session is an error. */
-  unseenHasError?: boolean;
   /** True when this session is the currently visible one. */
   isActive: boolean;
 }

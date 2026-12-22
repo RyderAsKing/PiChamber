@@ -115,7 +115,6 @@ export const initialSessionStoreState = (
   reducer: createReducerState(),
   connection: 'loading',
   error: null,
-  showArchived: false,
   hydratedSessionIds: new Set(),
   sessionLoadErrorById: new Map(),
   focusPending: false,

@@ -21,7 +21,6 @@ describe('resolveSessionAttention', () => {
         pendingInput: pending(),
         isStreaming: true,
         unseenCount: 3,
-        unseenHasError: true,
         isActive: true,
       }),
     ).toBe('needs-input');

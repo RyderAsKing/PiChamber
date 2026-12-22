@@ -49,7 +49,7 @@ import {
 } from './reducers/reducerTypes';
 import {
   aliasSyntheticUserIfPersisted,
-  emptySessionParts,
+  createReducerSession,
   forkPartsForWrite,
   markMutation,
 } from './reducers/reducerHelpers';
@@ -116,6 +116,7 @@ export type {
 export {
   aliasSyntheticUserIfPersisted,
   createReducerPartMap,
+  createReducerSession,
   createReducerState,
   dismissExtensionDialog,
   dropExtensionSurface,
@@ -184,25 +185,7 @@ export const applyPiEvent = (
         ...(event.name === 'session.model' ? { model: event.payload.model } : {}),
         ...(event.name === 'session.thinking' ? { thinking: event.payload.thinking } : {}),
       }
-    : {
-        sessionId: event.sessionId,
-        directory: event.directory,
-        lastSequence: event.sequence,
-        lifecycle: 'idle',
-        messages: new Map(),
-        partOrder: new Map(),
-        parts: emptySessionParts(),
-        toolsByCallId: new Map(),
-        streamingMessages: new Set(),
-        queue: { steering: 0, followUp: 0 },
-        extensionStatuses: new Map(),
-        extensionControls: new Map(),
-        extensionPanels: new Map(),
-        extensionWidgets: new Map(),
-        extensionDialogs: [],
-        extensionNotices: [],
-        extensionErrors: [],
-      };
+    : { ...createReducerSession(event.sessionId, event.directory), lastSequence: event.sequence };
   switch (event.name) {
     case 'session.snapshot':
       if (event.payload?.snapshot) {

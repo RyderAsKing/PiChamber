@@ -2,7 +2,7 @@ import { describe, expect, test } from 'bun:test';
 
 import {
   ASCII_RAMP,
-  asciiFor,
+  asciiIndex,
   bayerThreshold,
   createWallpaperField,
   fillWallpaper,
@@ -14,9 +14,17 @@ import {
   pictureDensity,
   wallpaperFade,
   wallpaperCanMove,
-  sampleWallpaper,
-  wallpaperDensity,
 } from './wallpaper';
+
+/** Every cell's density on a screen of 8 px cells; cells the field leaves out stay 0. */
+const draw = (width: number, height: number, seconds = 0) => {
+  const field = createWallpaperField(width, height, 8, 8);
+  const listed = new Float32Array(field.cells.length);
+  fillWallpaper(field, seconds, listed);
+  const values = new Float32Array(field.cols * field.rows);
+  listed.forEach((value, i) => { values[field.cells[i]] = value; });
+  return { field, values };
+};
 
 describe('wallpaper', () => {
   test('accepts only the known wallpapers, picture styles and versions', () => {
@@ -50,54 +58,30 @@ describe('wallpaper', () => {
     expect(bayerThreshold(9, 17)).toBe(bayerThreshold(1, 1));
   });
 
-  test('is empty in the middle, where the title and composer sit', () => {
-    expect(wallpaperDensity(0, 0, 1200, 800)).toBe(0);
-    expect(wallpaperDensity(100, -60, 1200, 800)).toBe(0);
-  });
-
-  test('stays in range and draws something toward the edges', () => {
-    const grid = sampleWallpaper(1200, 800, 8, 8);
-    expect(grid.cols).toBe(150);
-    expect(grid.rows).toBe(100);
-    let lit = 0;
-    for (const value of grid.values) {
-      expect(value >= 0 && value <= 1).toBe(true);
-      if (value > 0.2) lit += 1;
-    }
-    expect(lit).toBeGreaterThan(grid.values.length * 0.05);
+  test('is empty in the middle, stays in range, and draws something toward the edges', () => {
+    const { field, values } = draw(1200, 800);
+    expect([field.cols, field.rows]).toEqual([150, 100]);
+    expect(field.cells.length).toBeLessThan(values.length);
+    expect(values[50 * 150 + 75]).toBe(0);
+    expect(values.every((value) => value >= 0 && value <= 1)).toBe(true);
+    expect(values.filter((value) => value > 0.2).length).toBeGreaterThan(values.length * 0.05);
   });
 
   test('draws the same picture every time', () => {
-    expect(sampleWallpaper(300, 200, 7, 13).values).toEqual(sampleWallpaper(300, 200, 7, 13).values);
+    expect(draw(300, 200).values).toEqual(draw(300, 200).values);
   });
 
   test('drifts over time but keeps the middle empty', () => {
-    const still = sampleWallpaper(1200, 800, 8, 8, 0);
-    const later = sampleWallpaper(1200, 800, 8, 8, 5);
+    const still = draw(1200, 800, 0);
+    const later = draw(1200, 800, 5);
     expect(later.values).not.toEqual(still.values);
     const middle = 50 * 150 + 75;
     expect(later.values[middle]).toBe(0);
     // A full cycle comes back to the start.
-    const cycled = sampleWallpaper(1200, 800, 8, 8, 60);
+    const cycled = draw(1200, 800, 60);
     let drift = 0;
     for (let i = 0; i < still.values.length; i += 1) drift = Math.max(drift, Math.abs(cycled.values[i] - still.values[i]));
     expect(drift < 0.01).toBe(true);
-  });
-
-  test('a field lists only cells that can show ink', () => {
-    const field = createWallpaperField(1200, 800, 8, 8);
-    expect(field.cells.length).toBeGreaterThan(0);
-    expect(field.cells.length).toBeLessThan(field.cols * field.rows);
-    const out = new Float32Array(field.cells.length);
-    fillWallpaper(field, 0, out);
-    for (let i = 0; i < out.length; i += 1) {
-      expect(Math.abs(out[i] - wallpaperDensity(
-        (field.cells[i] % field.cols) * 8 + 4 - 600,
-        Math.floor(field.cells[i] / field.cols) * 8 + 4 - 400,
-        1200,
-        800,
-      )) < 0.01).toBe(true);
-    }
   });
 
   test('the field height keeps varying where the clamped density is solid', () => {
@@ -158,7 +142,7 @@ describe('wallpaper', () => {
   });
 
   test('maps density onto the character ramp', () => {
-    expect(asciiFor(0)).toBe(' ');
-    expect(asciiFor(1)).toBe(ASCII_RAMP[ASCII_RAMP.length - 1]);
+    expect(asciiIndex(0)).toBe(0);
+    expect(asciiIndex(1)).toBe(ASCII_RAMP.length - 1);
   });
 });

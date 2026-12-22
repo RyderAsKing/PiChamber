@@ -5,7 +5,6 @@ import {
   getGitRailPresentation,
   getContextRailItems,
   getVisibleContextRailSurfaces,
-  railItemMode,
 } from './registry';
 
 const baseOptions = {
@@ -56,7 +55,6 @@ describe('getVisibleContextRailSurfaces', () => {
     const builtIns = getVisibleContextRailSurfaces(baseOptions);
     expect(items).toHaveLength(builtIns.length + 1);
     expect(items.at(-1)).toMatchObject({ kind: 'panel', id: 'ext:crew' });
-    expect(railItemMode(items.at(-1)!)).toBe('extension-panel');
   });
 
   test('respects the persisted user rail order', () => {

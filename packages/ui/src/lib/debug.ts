@@ -1,4 +1,3 @@
-/* eslint-disable @typescript-eslint/no-explicit-any */
 import { getRememberedSessionDirectory } from '@/sync/session-ui-draft-helpers';
 import { useSessionUIStore } from '@/sync/session-ui-store';
 import { useDirectoryStore } from '@/stores/useDirectoryStore';
@@ -6,18 +5,26 @@ import { useProjectsStore } from '@/stores/useProjectsStore';
 import { getPiSessionStore } from '@/apps/pi-session-store';
 import { piClient } from '@/lib/pi/client';
 import { getRuntimeKey } from '@/lib/runtime-switch';
+import { isDesktopShell } from '@/lib/desktop';
 import { getRegisteredRuntimeAPIs } from '@/contexts/runtimeAPIRegistry';
 import { gitApiHttp } from '@/lib/gitApiHttp';
 import { streamDebugEnabled } from '@/stores/utils/streamDebug';
-import { copyTextToClipboard as copyPlainTextToClipboard } from '@/lib/clipboard';
+import { getSafeStorage } from '@/stores/utils/safeStorage';
 import { getSyncSessions, getAllSyncSessions, getSyncSessionDirectory } from '@/sync/sync-refs';
-import {
-  describeSessionDirectorySources,
-  resolveSessionDirectoryFromSources,
-} from '@/sync/session-directory-resolution';
 import { getRecentSendFailures } from '@/sync/send-failure-log';
 import { selectStreamingAssistantMessageId } from '@/sync/suspend-live-tail-records';
 import { runtimeFetch } from '@/lib/runtime-fetch';
+
+const errorText = (error: unknown): string => (error instanceof Error ? error.message : String(error));
+
+const readJson = async (url: string): Promise<unknown> => {
+  try {
+    const response = await runtimeFetch(url);
+    return response.ok ? await response.json().catch(() => null) : { status: response.status };
+  } catch (error) {
+    return { error: errorText(error) };
+  }
+};
 
 export const debugUtils = {
 
@@ -30,76 +37,22 @@ export const debugUtils = {
     const piDirectory = piSessionState.directory ?? null;
 
     const sessions = getSyncSessions();
-    const sessionDirectories = new Set<string>();
     const sessionDirectoryCounts: Record<string, number> = {};
-
-    sessions.forEach((session) => {
-      const directory = (session as { directory?: string | null }).directory;
-      if (typeof directory === 'string' && directory.trim().length > 0) {
-        sessionDirectories.add(directory);
-        sessionDirectoryCounts[directory] = (sessionDirectoryCounts[directory] ?? 0) + 1;
-      } else {
-        sessionDirectoryCounts['(none)'] = (sessionDirectoryCounts['(none)'] ?? 0) + 1;
-      }
-    });
-
-    const localStorageSnapshot = (() => {
-      if (typeof window === 'undefined') {
-        return { available: false };
-      }
-      try {
-        return {
-          available: true,
-          lastDirectory: window.localStorage.getItem('lastDirectory'),
-          homeDirectory: window.localStorage.getItem('homeDirectory'),
-        };
-      } catch (error) {
-        return {
-          available: false,
-          error: error instanceof Error ? error.message : String(error),
-        };
-      }
-    })();
-
-    const runtimeApis = getRegisteredRuntimeAPIs();
-    const isDesktopRuntime = typeof window !== 'undefined' && Boolean((window as { __PICHAMBER_ELECTRON__?: unknown }).__PICHAMBER_ELECTRON__);
-
-    const safeJson = async (resp: Response) => {
-      try {
-        return await resp.json();
-      } catch {
-        return null;
-      }
-    };
-
-    const safeFetchJson = async (url: string): Promise<unknown> => {
-      try {
-        const resp = await runtimeFetch(url);
-        return resp.ok ? await safeJson(resp) : { status: resp.status };
-      } catch (error) {
-        return { error: error instanceof Error ? error.message : String(error) };
-      }
-    };
-
-    const settingsInfo = await safeFetchJson('/api/pi/ui-settings');
-    let piHealth: unknown = null;
-    try {
-      piHealth = await piClient.health({ runtimeKey: getRuntimeKey() });
-    } catch (error) {
-      piHealth = { error: error instanceof Error ? error.message : String(error) };
+    for (const session of sessions) {
+      const directory = (session as { directory?: string | null }).directory?.trim() || '(none)';
+      sessionDirectoryCounts[directory] = (sessionDirectoryCounts[directory] ?? 0) + 1;
     }
+    const sessionDirectories = Object.keys(sessionDirectoryCounts).filter((directory) => directory !== '(none)');
 
-    let gitCheck: { isGitRepo: boolean | null; error?: string } = { isGitRepo: null };
-    if (currentDirectory) {
-      try {
-        gitCheck.isGitRepo = await gitApiHttp.checkIsGitRepository(currentDirectory);
-      } catch (error) {
-        gitCheck = {
-          isGitRepo: null,
-          error: error instanceof Error ? error.message : String(error),
-        };
-      }
-    }
+    const settingsInfo = await readJson('/api/pi/ui-settings');
+    const piHealth: unknown = await piClient.health({ runtimeKey: getRuntimeKey() })
+      .catch((error) => ({ error: errorText(error) }));
+    const git = currentDirectory
+      ? await gitApiHttp.checkIsGitRepository(currentDirectory).then(
+        (isGitRepo) => ({ isGitRepo }),
+        (error) => ({ isGitRepo: null, error: errorText(error) }),
+      )
+      : { isGitRepo: null };
 
     const projectSamples = projectsState.projects.map((project) => ({
       id: project.id,
@@ -109,24 +62,15 @@ export const debugUtils = {
 
     const report = {
       runtime: {
-        platform: runtimeApis?.runtime?.platform ?? null,
-        isDesktop: isDesktopRuntime,
-        hasRuntimeApis: Boolean(runtimeApis),
-        desktopServerOrigin: null,
+        isDesktop: isDesktopShell(),
+        hasRuntimeApis: Boolean(getRegisteredRuntimeAPIs()),
       },
-      location: typeof window !== 'undefined'
-        ? {
-            href: window.location?.href ?? null,
-            origin: window.location?.origin ?? null,
-          }
-        : null,
+      location: { href: window.location.href, origin: window.location.origin },
       directories: {
         currentDirectory,
         piDirectory,
         homeDirectory: directoryState.homeDirectory || null,
         isHomeReady: directoryState.isHomeReady,
-        hasPersistedDirectory: directoryState.hasPersistedDirectory,
-        isSwitchingDirectory: directoryState.isSwitchingDirectory,
       },
       projects: {
         total: projectsState.projects.length,
@@ -136,12 +80,15 @@ export const debugUtils = {
       sessions: {
         total: sessions.length,
         currentSessionId: sessionState.currentSessionId,
-        uniqueDirectories: sessionDirectories.size,
-        directorySamples: Array.from(sessionDirectories).slice(0, 5),
+        uniqueDirectories: sessionDirectories.length,
+        directorySamples: sessionDirectories.slice(0, 5),
         directoryCounts: sessionDirectoryCounts,
       },
-      git: gitCheck,
-      localStorage: localStorageSnapshot,
+      git,
+      localStorage: {
+        lastDirectory: getSafeStorage().getItem('lastDirectory'),
+        homeDirectory: getSafeStorage().getItem('homeDirectory'),
+      },
       pi: {
         health: piHealth,
         connection: piSessionState.connection,
@@ -199,12 +146,6 @@ export const debugUtils = {
       ? sessionState.currentSessionDirectory
       : null;
 
-    const sources = {
-      session: sessionRecord ?? null,
-      currentDirectory: selected,
-    };
-
-    const resolution = resolveSessionDirectoryFromSources(sources);
     const routedDirectory = sessionState.getDirectoryForSession(targetSessionId);
     const remembered = getRememberedSessionDirectory(targetSessionId);
     const conflictCandidates = [
@@ -222,9 +163,7 @@ export const debugUtils = {
       sessionId: targetSessionId,
       isCurrentSession: targetSessionId === sessionState.currentSessionId,
       routedDirectory,
-      resolvedFrom: resolution.source,
       conflict: conflict ? { source: conflict[0], directory: conflict[1] } : null,
-      sources: describeSessionDirectorySources(sources),
       details: {
         owningChildStore: owningStoreDirectory,
         sessionRecordDirectory: recordDirectory,
@@ -252,21 +191,6 @@ export const debugUtils = {
     return report;
   },
 
-  async buildDiagnosticsReport() {
-    const report = await this.getAppStatus();
-    return JSON.stringify(report, null, 2);
-  },
-
-  async copyTextToClipboard(text: string) {
-    return copyPlainTextToClipboard(text);
-  },
-
-  async copyDiagnosticsReport() {
-    const report = await this.buildDiagnosticsReport();
-    const result = await this.copyTextToClipboard(report);
-    return { ...result, report } as const;
-  },
-
   getStreamingState() {
     const sessionState = useSessionUIStore.getState();
     const bySession = getPiSessionStore().getState().reducer.bySession;
@@ -290,7 +214,7 @@ export const debugUtils = {
 };
 
 if (typeof window !== 'undefined') {
-  (window as any).__piDebug = debugUtils;
+  (window as Window & { __piDebug?: typeof debugUtils }).__piDebug = debugUtils;
   if (streamDebugEnabled()) {
     console.log('[DEBUG] Pi debug utilities loaded. Use window.__piDebug in the console.');
     console.log('Available commands:');
@@ -300,17 +224,10 @@ if (typeof window !== 'undefined') {
     console.log('  __piDebug.getStreamingState() - Get streaming state info');
   }
 
+  // xterm reads its renderer once more after a terminal closes; nothing is wrong then.
   window.addEventListener('error', (event) => {
-    try {
-      const message = event.message || '';
-      const source = event.filename || '';
-      if (
-        typeof message === 'string' &&
-        message.includes("this._renderer.value.dimensions") &&
-        /xterm/i.test(String(source))
-      ) {
-        event.preventDefault();
-      }
-    } catch { /* ignored */ }
+    if (event.message.includes('this._renderer.value.dimensions') && /xterm/i.test(event.filename)) {
+      event.preventDefault();
+    }
   });
 }

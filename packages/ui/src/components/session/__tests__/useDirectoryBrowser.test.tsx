@@ -26,9 +26,6 @@ mock.module('@/components/ui', () => ({ toast: { error: () => undefined } }));
 mock.module('@/stores/useDirectoryStore', () => ({
   useDirectoryStore: (selector: (state: { homeDirectory: string }) => unknown) => selector({ homeDirectory: '/home/u' }),
 }));
-mock.module('@/hooks/useFileSystemAccess', () => ({
-  useFileSystemAccess: () => ({ canRequestAccess: false, startAccessing: async () => ({ success: true }) }),
-}));
 mock.module('@/lib/desktop', () => ({
   canRequestNativeDirectoryAccess: () => false,
   requestDirectoryAccess: async () => ({ success: false }),

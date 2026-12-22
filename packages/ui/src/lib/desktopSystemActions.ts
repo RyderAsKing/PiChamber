@@ -4,11 +4,11 @@ import {
   hasDesktopInvoke,
   invokeDesktop,
   isDesktopLocalOriginActive,
-  isDesktopShell,
 } from './desktopBridge';
 import type {
   CloseToTrayStatus,
   FetchDesktopInstalledAppsResult,
+  InstalledDesktopAppInfo,
   KeepAwakeStatus,
   LaunchAtLoginStatus,
   MinimizeToTrayStatus,
@@ -50,131 +50,69 @@ export const setDesktopKeepAwake = (enabled: boolean) => askStatus<KeepAwakeStat
 export const getDesktopProcessPerformanceRecording = () => askStatus<ProcessPerformanceRecordingStatus>('get', 'process_performance_recording', undefined, true);
 export const setDesktopProcessPerformanceRecording = (enabled: boolean) => askStatus<ProcessPerformanceRecordingStatus>('set', 'process_performance_recording', { enabled }, true);
 
-export const canRequestNativeDirectoryAccess = (): boolean => (
-  isDesktopShell() && hasDesktopInvoke() && isDesktopLocalOriginActive()
-);
+/** Files and apps on this computer belong to the server that runs on it. */
+export const canRequestNativeDirectoryAccess = (): boolean => hasDesktopInvoke() && isDesktopLocalOriginActive();
 
-export const getDesktopHomeDirectory = async (): Promise<string | null> => {
-  if (typeof window !== 'undefined') {
-    const embedded = window.__PICHAMBER_HOME__;
-    if (embedded && embedded.length > 0) {
-      return embedded;
-    }
-  }
+type FileAccessResult = { success: boolean; path?: string; outsideFileGrant?: string; error?: string };
 
-  return null;
+const accessFailure = (what: string, error: unknown): FileAccessResult => {
+  console.warn(`Failed to request ${what} access`, error);
+  return { success: false, error: error instanceof Error ? error.message : String(error) };
 };
 
-export const requestDirectoryAccess = async (
-  directoryPath: string
-): Promise<{ success: boolean; path?: string; projectId?: string; error?: string }> => {
-  if (canRequestNativeDirectoryAccess()) {
-    try {
-      const selected = await getDesktopBridge()?.openDialog?.({
-        directory: true,
-        multiple: false,
-        title: 'Select working directory',
-        ...(directoryPath ? { defaultPath: directoryPath } : {}),
-      });
-      if (!selected || typeof selected !== 'string') {
-        return { success: false, error: 'Directory selection cancelled' };
-      }
-      return { success: true, path: selected };
-    } catch (error) {
-      console.warn('Failed to request directory access', error);
-      return { success: false, error: error instanceof Error ? error.message : String(error) };
-    }
-  }
-
-  return { success: false, error: 'Native directory picker not available' };
+const readFileGrant = (selected: unknown): { path?: string; outsideFileGrant?: string } => {
+  const { path, outsideFileGrant } = (selected ?? {}) as { path?: unknown; outsideFileGrant?: unknown };
+  return {
+    path: typeof path === 'string' && path ? path : undefined,
+    outsideFileGrant: typeof outsideFileGrant === 'string' && outsideFileGrant ? outsideFileGrant : undefined,
+  };
 };
 
-const isDesktopFileGrantResult = (
-  value: unknown
-): value is { path?: unknown; outsideFileGrant?: unknown } => (
-  value !== null && typeof value === 'object' && !Array.isArray(value)
-);
+export const requestDirectoryAccess = async (directoryPath: string): Promise<FileAccessResult> => {
+  if (!canRequestNativeDirectoryAccess()) return { success: false, error: 'Native directory picker not available' };
+  try {
+    const selected = await getDesktopBridge()?.openDialog?.({
+      directory: true,
+      multiple: false,
+      title: 'Select working directory',
+      ...(directoryPath ? { defaultPath: directoryPath } : {}),
+    });
+    if (!selected || typeof selected !== 'string') return { success: false, error: 'Directory selection cancelled' };
+    return { success: true, path: selected };
+  } catch (error) {
+    return accessFailure('directory', error);
+  }
+};
 
 export const requestFileAccess = async (
-  options?: { filters?: Array<{ name: string; extensions: string[] }>; defaultPath?: string }
-): Promise<{ success: boolean; path?: string; outsideFileGrant?: string; error?: string }> => {
-  if (hasDesktopInvoke() && isDesktopLocalOriginActive()) {
-    try {
-      const selected = await getDesktopBridge()?.openDialog?.({
-        directory: false,
-        multiple: false,
-        title: 'Select file',
-        returnGrant: true,
-        ...(options?.filters ? { filters: options.filters } : {}),
-        ...(options?.defaultPath ? { defaultPath: options.defaultPath } : {}),
-      });
-      if (!selected) {
-        return { success: false, error: 'File selection cancelled' };
-      }
-      if (typeof selected === 'string') {
-        return { success: true, path: selected };
-      }
-      if (!isDesktopFileGrantResult(selected)) {
-        return { success: false, error: 'File selection cancelled' };
-      }
-      const path = typeof selected.path === 'string' ? selected.path : '';
-      if (!path) {
-        return { success: false, error: 'File selection cancelled' };
-      }
-      return {
-        success: true,
-        path,
-        outsideFileGrant: typeof selected.outsideFileGrant === 'string' ? selected.outsideFileGrant : undefined,
-      };
-    } catch (error) {
-      console.warn('Failed to request file access', error);
-      return { success: false, error: error instanceof Error ? error.message : String(error) };
-    }
-  }
-
-  return { success: false, error: 'Native file picker not available' };
-};
-
-export const requestExistingFileAccess = async (
-  path: string
-): Promise<{ success: boolean; path?: string; outsideFileGrant?: string; error?: string }> => {
-  const targetPath = typeof path === 'string' ? path.trim() : '';
-  if (!targetPath) {
-    return { success: false, error: 'Path is required' };
-  }
-  if (!hasDesktopInvoke() || !isDesktopLocalOriginActive()) {
-    return { success: false, error: 'Native file access not available' };
-  }
-
+  options: { filters?: Array<{ name: string; extensions: string[] }> } = {},
+): Promise<FileAccessResult> => {
+  if (!canRequestNativeDirectoryAccess()) return { success: false, error: 'Native file picker not available' };
   try {
-    const selected = await getDesktopBridge()?.grantFileAccess?.(targetPath);
-    if (!isDesktopFileGrantResult(selected)) {
-      return { success: false, error: 'File access was not granted' };
-    }
-    const grantedPath = typeof selected.path === 'string' ? selected.path : '';
-    const outsideFileGrant = typeof selected.outsideFileGrant === 'string' ? selected.outsideFileGrant : '';
-    if (!grantedPath || !outsideFileGrant) {
-      return { success: false, error: 'File access was not granted' };
-    }
-    return { success: true, path: grantedPath, outsideFileGrant };
+    const selected = await getDesktopBridge()?.openDialog?.({
+      directory: false,
+      multiple: false,
+      title: 'Select file',
+      returnGrant: true,
+      ...options,
+    });
+    if (selected && typeof selected === 'string') return { success: true, path: selected };
+    const { path, outsideFileGrant } = readFileGrant(selected);
+    return path ? { success: true, path, outsideFileGrant } : { success: false, error: 'File selection cancelled' };
   } catch (error) {
-    console.warn('Failed to request existing file access', error);
-    return { success: false, error: error instanceof Error ? error.message : String(error) };
+    return accessFailure('file', error);
   }
 };
 
-export const startAccessingDirectory = async (
-  directoryPath: string
-): Promise<{ success: boolean; error?: string }> => {
-  void directoryPath;
-  return { success: true };
-};
-
-export const stopAccessingDirectory = async (
-  directoryPath: string
-): Promise<{ success: boolean; error?: string }> => {
-  void directoryPath;
-  return { success: true };
+export const requestExistingFileAccess = async (path: string): Promise<FileAccessResult> => {
+  if (!canRequestNativeDirectoryAccess()) return { success: false, error: 'Native file access not available' };
+  try {
+    const granted = readFileGrant(await getDesktopBridge()?.grantFileAccess?.(path.trim()));
+    if (!granted.path || !granted.outsideFileGrant) return { success: false, error: 'File access was not granted' };
+    return { success: true, ...granted };
+  } catch (error) {
+    return accessFailure('existing file', error);
+  }
 };
 
 export const getDesktopUpdateChannel = async (): Promise<'stable' | 'rc'> => {
@@ -190,73 +128,29 @@ export const setDesktopUpdateChannel = async (channel: 'stable' | 'rc'): Promise
   return saved;
 };
 
-export const checkForDesktopUpdates = async (): Promise<UpdateInfo | null> => {
-  if (!hasDesktopInvoke()) {
-    return null;
-  }
+export const checkForDesktopUpdates = (): Promise<UpdateInfo | null> => invokeDesktop<UpdateInfo>('desktop_check_for_updates');
 
-  const info = await invokeDesktop<UpdateInfo>('desktop_check_for_updates');
-  return info as UpdateInfo;
+type UpdateProgressEvent = {
+  event?: 'Started' | 'Progress' | 'Finished';
+  data?: { contentLength?: number | null; downloaded?: number; total?: number };
 };
 
-export const downloadDesktopUpdate = async (
-  onProgress?: (progress: UpdateProgress) => void
-): Promise<boolean> => {
-  if (!hasDesktopInvoke()) {
-    return false;
-  }
+export const downloadDesktopUpdate = async (onProgress: (progress: UpdateProgress) => void): Promise<boolean> => {
+  if (!hasDesktopInvoke()) return false;
 
-  const bridge = getDesktopBridge();
-  let unlisten: null | (() => void | Promise<void>) = null;
-  let downloaded = 0;
-  let total: number | undefined;
-
+  let progress: UpdateProgress = { downloaded: 0 };
+  const unlisten = await getDesktopBridge()?.listen?.('pichamber:update-progress', ({ payload }) => {
+    const { event, data } = (payload ?? {}) as UpdateProgressEvent;
+    if (!event) return;
+    if (event === 'Started') progress = { downloaded: 0, total: data?.contentLength ?? undefined };
+    if (event === 'Progress') progress = { downloaded: data?.downloaded ?? progress.downloaded, total: data?.total ?? progress.total };
+    onProgress(progress);
+  });
   try {
-    if (typeof onProgress === 'function' && bridge?.listen) {
-      unlisten = await bridge.listen('pichamber:update-progress', (evt) => {
-        const payload = evt?.payload;
-        if (!payload || typeof payload !== 'object') return;
-        const data = payload as { event?: unknown; data?: unknown };
-        const eventName = typeof data.event === 'string' ? data.event : null;
-        const eventData = data.data && typeof data.data === 'object' ? (data.data as Record<string, unknown>) : null;
-
-        if (eventName === 'Started') {
-          downloaded = 0;
-          total = typeof eventData?.contentLength === 'number' ? (eventData.contentLength as number) : undefined;
-          onProgress({ downloaded, total });
-          return;
-        }
-
-        if (eventName === 'Progress') {
-          const d = eventData?.downloaded;
-          const t = eventData?.total;
-          if (typeof d === 'number') downloaded = d;
-          if (typeof t === 'number') total = t;
-          onProgress({ downloaded, total });
-          return;
-        }
-
-        if (eventName === 'Finished') {
-          onProgress({ downloaded, total });
-        }
-      });
-    }
-
     await invokeDesktop('desktop_download_and_install_update');
     return true;
-  } catch (error) {
-    throw error instanceof Error ? error : new Error(String(error));
   } finally {
-    if (unlisten) {
-      try {
-        const result = unlisten();
-        if (result instanceof Promise) {
-          await result;
-        }
-      } catch {
-        // ignored
-      }
-    }
+    unlisten?.();
   }
 };
 
@@ -274,176 +168,65 @@ export const restartDesktopApp = async (): Promise<boolean> => {
   }
 };
 
-export const restartToApplyUpdate = async (): Promise<boolean> => {
-  if (!hasDesktopInvoke()) {
-    return false;
-  }
-
-  return restartDesktopApp();
-};
-
 export const getDesktopLanAddress = async (): Promise<string | null> => {
-  if (!hasDesktopInvoke() || !isDesktopLocalOriginActive()) {
-    return null;
-  }
-
+  if (!canRequestNativeDirectoryAccess()) return null;
   try {
-    const result = await invokeDesktop<string>('desktop_get_lan_address');
-    return typeof result === 'string' && result.trim().length > 0 ? result.trim() : null;
+    return (await invokeDesktop<string>('desktop_get_lan_address'))?.trim() || null;
   } catch (error) {
     console.warn('Failed to get desktop LAN address', error);
     return null;
   }
 };
 
-export const openDesktopPath = async (path: string, app?: string | null): Promise<boolean> => {
-  if (!hasDesktopInvoke() || !isDesktopLocalOriginActive()) {
-    return false;
-  }
-
-  const trimmed = path?.trim();
-  if (!trimmed) {
-    return false;
-  }
-
+/** Runs a command on this computer's files. False when it is out of reach, refused, or missing a value. */
+const openOnComputer = async (command: string, values: Record<string, string>, app?: string | null): Promise<boolean> => {
+  const args = Object.fromEntries(Object.entries(values).map(([name, value]) => [name, value.trim()]));
+  if (!canRequestNativeDirectoryAccess() || Object.values(args).includes('')) return false;
   try {
-    await invokeDesktop('desktop_open_path', {
-      path: trimmed,
-      app: typeof app === 'string' && app.trim().length > 0 ? app.trim() : undefined,
-    });
+    await invokeDesktop(command, app === undefined ? args : { ...args, app: app?.trim() || undefined });
     return true;
   } catch (error) {
-    console.warn('Failed to open path', error);
+    console.warn(`Failed to run ${command}`, error);
     return false;
   }
 };
 
-export const revealDesktopPath = async (path: string): Promise<boolean> => {
-  if (!hasDesktopInvoke() || !isDesktopLocalOriginActive()) {
-    return false;
-  }
+export const openDesktopPath = (path: string, app: string | null = null): Promise<boolean> =>
+  openOnComputer('desktop_open_path', { path }, app);
 
-  const trimmed = path?.trim();
-  if (!trimmed) {
-    return false;
-  }
+export const revealDesktopPath = async (path: string): Promise<boolean> =>
+  await openOnComputer('desktop_reveal_path', { path }) || openDesktopPath(path);
 
-  try {
-    await invokeDesktop('desktop_reveal_path', {
-      path: trimmed,
-    });
-    return true;
-  } catch {
-    return openDesktopPath(trimmed);
-  }
-};
+export const openDesktopProjectInApp = (projectPath: string, appId: string, appName: string): Promise<boolean> =>
+  openOnComputer('desktop_open_in_app', { projectPath, appId, appName });
 
-export const openDesktopProjectInApp = async (
-  projectPath: string,
-  appId: string,
-  appName: string,
-): Promise<boolean> => {
-  if (!hasDesktopInvoke() || !isDesktopLocalOriginActive()) {
-    return false;
-  }
-
-  const trimmedProjectPath = projectPath?.trim();
-  const trimmedAppId = appId?.trim();
-  const trimmedAppName = appName?.trim();
-
-  if (!trimmedProjectPath || !trimmedAppId || !trimmedAppName) {
-    return false;
-  }
-
-  try {
-    await invokeDesktop('desktop_open_in_app', {
-      projectPath: trimmedProjectPath,
-      appId: trimmedAppId,
-      appName: trimmedAppName,
-    });
-    return true;
-  } catch (error) {
-    console.warn('Failed to open project in app', error);
-    return false;
-  }
-};
-
-export const openDesktopFileInApp = async (
-  filePath: string,
-  appId: string,
-  appName: string,
-): Promise<boolean> => {
-  if (!hasDesktopInvoke() || !isDesktopLocalOriginActive()) {
-    return false;
-  }
-
-  const trimmedFilePath = filePath?.trim();
-  const trimmedAppId = appId?.trim();
-  const trimmedAppName = appName?.trim();
-
-  if (!trimmedFilePath || !trimmedAppId || !trimmedAppName) {
-    return false;
-  }
-
-  try {
-    await invokeDesktop('desktop_open_file_in_app', {
-      filePath: trimmedFilePath,
-      appId: trimmedAppId,
-      appName: trimmedAppName,
-    });
-    return true;
-  } catch (error) {
-    console.warn('Failed to open file in app', error);
-    return false;
-  }
-};
+export const openDesktopFileInApp = (filePath: string, appId: string, appName: string): Promise<boolean> =>
+  openOnComputer('desktop_open_file_in_app', { filePath, appId, appName });
 
 export const fetchDesktopInstalledApps = async (
   apps: string[],
-  force?: boolean
+  force?: boolean,
 ): Promise<FetchDesktopInstalledAppsResult> => {
-  if (!hasDesktopInvoke() || !isDesktopLocalOriginActive()) {
-    return { apps: [], success: false, hasCache: false, isCacheStale: false };
-  }
-
-  const candidate = Array.isArray(apps) ? apps.filter((value) => typeof value === 'string') : [];
-  if (candidate.length === 0) {
-    return { apps: [], success: true, hasCache: false, isCacheStale: false };
-  }
-
+  const failed = { apps: [], success: false, hasCache: false, isCacheStale: false };
+  if (!canRequestNativeDirectoryAccess()) return failed;
   try {
-    const result = await invokeDesktop<unknown>('desktop_get_installed_apps', {
-      apps: candidate,
-      force: force === true ? true : undefined,
-    });
-    if (!result || typeof result !== 'object') {
-      return { apps: [], success: false, hasCache: false, isCacheStale: false };
-    }
-    const payload = result as { apps?: unknown; hasCache?: unknown; isCacheStale?: unknown; supported?: unknown };
-    if (payload.supported === false) {
-      return { apps: [], success: true, hasCache: false, isCacheStale: false };
-    }
-    if (!Array.isArray(payload.apps)) {
-      return { apps: [], success: false, hasCache: false, isCacheStale: false };
-    }
-    const installedApps = payload.apps
-      .filter((entry) => entry && typeof entry === 'object')
-      .map((entry) => {
-        const record = entry as { name?: unknown; iconDataUrl?: unknown };
-        return {
-          name: typeof record.name === 'string' ? record.name : '',
-          iconDataUrl: typeof record.iconDataUrl === 'string' ? record.iconDataUrl : null,
-        };
-      })
-      .filter((entry) => entry.name.length > 0);
+    const answer = await invokeDesktop<{
+      apps?: Array<Partial<InstalledDesktopAppInfo> | null>;
+      hasCache?: boolean;
+      isCacheStale?: boolean;
+      supported?: boolean;
+    }>('desktop_get_installed_apps', { apps, force: force === true ? true : undefined });
+    if (answer?.supported === false) return { ...failed, success: true };
+    if (!Array.isArray(answer?.apps)) return failed;
     return {
-      apps: installedApps,
+      // The list comes from a cache file older versions of the app may have written.
+      apps: answer.apps.flatMap((app) => (app?.name ? [{ name: app.name, iconDataUrl: app.iconDataUrl ?? null }] : [])),
       success: true,
-      hasCache: payload.hasCache === true,
-      isCacheStale: payload.isCacheStale === true,
+      hasCache: answer.hasCache === true,
+      isCacheStale: answer.isCacheStale === true,
     };
   } catch (error) {
     console.warn('Failed to fetch installed apps', error);
-    return { apps: [], success: false, hasCache: false, isCacheStale: false };
+    return failed;
   }
 };

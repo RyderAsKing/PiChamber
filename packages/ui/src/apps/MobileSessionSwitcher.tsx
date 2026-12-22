@@ -148,10 +148,8 @@ export const MobileSessionSwitcher: React.FC<{
             </p>
           ) : (
             items.map((item) => {
-              const session = item.node.session;
-              const meta = [item.secondaryMeta?.projectLabel, item.secondaryMeta?.branchLabel]
-                .filter(Boolean)
-                .join(' · ');
+              const session = item.session;
+              const meta = [item.projectLabel, item.branchLabel].filter(Boolean).join(' · ');
               return (
                 <SwitcherRow
                   key={session.id}

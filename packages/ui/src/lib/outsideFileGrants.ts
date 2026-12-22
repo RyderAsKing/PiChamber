@@ -1,73 +1,32 @@
 import { requestExistingFileAccess } from '@/lib/desktop';
 import { isFilePathWithinDirectory, normalizeFilePath } from '@/lib/path-utils';
 
-type OutsideFileGrantEntry = {
-  outsideFileGrant: string;
-  expiresAt: number;
-};
-
-const DEFAULT_GRANT_TTL_MS = 10 * 60 * 1000;
-const grantsByPath = new Map<string, OutsideFileGrantEntry>();
+const GRANT_TTL_MS = 10 * 60 * 1000;
+const grantsByPath = new Map<string, { outsideFileGrant: string; expiresAt: number }>();
 
 export const getOutsideFileGrant = (path: string): string | undefined => {
-  const normalizedPath = normalizeFilePath(path);
-  if (!normalizedPath) {
-    return undefined;
-  }
-
-  const entry = grantsByPath.get(normalizedPath);
-  if (!entry) {
-    return undefined;
-  }
-
-  if (entry.expiresAt <= Date.now()) {
-    grantsByPath.delete(normalizedPath);
-    return undefined;
-  }
-
-  return entry.outsideFileGrant;
-};
-
-const rememberOutsideFileGrant = (
-  path: string,
-  outsideFileGrant: string,
-  expiresAt?: number,
-): void => {
-  const normalizedPath = normalizeFilePath(path);
-  if (!normalizedPath || !outsideFileGrant) {
-    return;
-  }
-
-  grantsByPath.set(normalizedPath, {
-    outsideFileGrant,
-    expiresAt: typeof expiresAt === 'number' && Number.isFinite(expiresAt)
-      ? expiresAt
-      : Date.now() + DEFAULT_GRANT_TTL_MS,
-  });
+  const entry = grantsByPath.get(normalizeFilePath(path));
+  return entry && entry.expiresAt > Date.now() ? entry.outsideFileGrant : undefined;
 };
 
 export const ensureOutsideFileGrantForDesktop = async (
   path: string,
   workspaceRoot: string,
 ): Promise<string | undefined> => {
-  const normalizedPath = normalizeFilePath(path);
-  if (!normalizedPath || !workspaceRoot || isFilePathWithinDirectory(normalizedPath, workspaceRoot)) {
+  const requestedPath = normalizeFilePath(path);
+  if (!requestedPath || !workspaceRoot || isFilePathWithinDirectory(requestedPath, workspaceRoot)) {
     return undefined;
   }
 
-  const existing = getOutsideFileGrant(normalizedPath);
-  if (existing) {
-    return existing;
-  }
+  const existing = getOutsideFileGrant(requestedPath);
+  if (existing) return existing;
 
-  const result = await requestExistingFileAccess(normalizedPath);
-  if (!result.success || !result.path || !result.outsideFileGrant) {
-    return undefined;
-  }
+  const { success, path: grantedPath, outsideFileGrant } = await requestExistingFileAccess(requestedPath);
+  if (!success || !grantedPath || !outsideFileGrant) return undefined;
 
-  rememberOutsideFileGrant(result.path, result.outsideFileGrant);
-  if (normalizeFilePath(result.path) !== normalizedPath) {
-    rememberOutsideFileGrant(normalizedPath, result.outsideFileGrant);
-  }
-  return result.outsideFileGrant;
+  // The app may answer with the file's real path, so both spellings find the grant.
+  const entry = { outsideFileGrant, expiresAt: Date.now() + GRANT_TTL_MS };
+  grantsByPath.set(normalizeFilePath(grantedPath), entry);
+  grantsByPath.set(requestedPath, entry);
+  return outsideFileGrant;
 };

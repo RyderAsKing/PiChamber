@@ -6,7 +6,8 @@ import { nextSnoozeWakeAt } from '@/lib/sessionShelf';
 import { useSessionShelfStore, type SessionShelfPatch } from '@/stores/useSessionShelfStore';
 import { useSessionUIStore } from '@/sync/session-ui-store';
 import { useSessionShelfLiveState } from '@/sync/sync-context';
-import { partitionSessionShelves, sameShelves, type SessionShelves, type ShelfListItem } from '../sessionShelves';
+import { partitionSessionShelves, sameShelves, type SessionShelves } from '../sessionShelves';
+import type { SessionListItem } from '../types';
 
 const MINUTE_MS = 60_000;
 // A run that starts elsewhere (another device, the Pi CLI) clears its
@@ -100,17 +101,17 @@ interface UseSessionShelvesOptions {
  * The shelf partition for the Threads and By folder views. Returns null while
  * disabled so the other views pay nothing.
  */
-export const useSessionShelves = <T extends ShelfListItem>(
-  items: readonly T[],
+export const useSessionShelves = (
+  items: readonly SessionListItem[],
   { enabled, workingShelf }: UseSessionShelvesOptions,
-): SessionShelves<T> | null => {
+): SessionShelves | null => {
   const entries = useSessionShelfStore((state) => (enabled ? state.entries : EMPTY_ENTRIES));
   const { working, needsInput } = useSessionShelfLiveState(enabled);
   const nextWakeAt = React.useMemo(() => nextSnoozeWakeAt(entries, Date.now()), [entries]);
   const now = useShelfClock(enabled, nextWakeAt);
   useShelfLoading(enabled, working);
 
-  const previous = React.useRef<SessionShelves<T> | null>(null);
+  const previous = React.useRef<SessionShelves | null>(null);
   const shelves = React.useMemo(() => {
     if (!enabled) return null;
     const next = partitionSessionShelves(items, {

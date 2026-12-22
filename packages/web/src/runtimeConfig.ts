@@ -54,7 +54,7 @@ export const getDesktopRelayRestoreReady = (): Promise<void> => desktopRelayRest
 export const createConfiguredWebAPIs = (bootstrap?: RuntimeBootstrapConfig | null) => {
   const { apiBaseUrl, clientToken, localOrigin, runtimeHeaders, relayHostId, relay } = bootstrap ?? readRuntimeBootstrapConfig();
 
-  const urls = configureRuntimeUrlResolver({
+  configureRuntimeUrlResolver({
     apiBaseUrl: apiBaseUrl || undefined,
     realtimeBaseUrl: apiBaseUrl || undefined,
   });
@@ -93,5 +93,5 @@ export const createConfiguredWebAPIs = (bootstrap?: RuntimeBootstrapConfig | nul
   void desktopRelayRestoreReady.then(() => {
     void refreshRuntimeUrlAuthToken(getRuntimeApiBaseUrl() || undefined).catch(() => {});
   });
-  return createWebAPIs({ urls });
+  return createWebAPIs();
 };

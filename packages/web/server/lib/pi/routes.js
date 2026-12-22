@@ -17,7 +17,6 @@ import { listPiCustomThemes } from './custom-themes.js';
 import { readUpdateJob } from '../update-job-store.js';
 import { createPiSettingsStore } from './settings-store.js';
 import { isPiThinkingLevel } from './thinking-levels.js';
-import { createPiSessionFoldersStore } from './session-folders-store.js';
 import { createPiSessionShelfStore } from './session-shelf-store.js';
 import {
   isValidCustomInputItems,
@@ -1153,7 +1152,6 @@ export const registerPiRuntimeRoutes = (app, {
   archiveStore = createPiArchiveStore(),
   attachmentStore = createPiAttachmentStore(),
   settingsStore = createPiSettingsStore(),
-  sessionFoldersStore = createPiSessionFoldersStore(),
   sessionShelfStore = createPiSessionShelfStore({ archiveStore }),
   uiSettingsStore = createPiUiSettingsStore(),
   snippetsStore = createPiSnippetsStore(),
@@ -1332,13 +1330,6 @@ export const registerPiRuntimeRoutes = (app, {
     await sandboxManager?.reconcile().catch(warn('[pi-sandbox] reconcile failed'));
     return saved;
   }, failWith(400, 'Invalid UI settings'));
-
-  route('get', '/session-folders', () => sessionFoldersStore.read(), failWith(500, 'Session folders are unreadable'));
-
-  route('put', '/session-folders', (req) => sessionFoldersStore.write(req.body), (res, error) => {
-    if (error?.code === 'SESSION_FOLDERS_STALE') failWith(409, 'Session folders changed on another instance; reload and retry')(res);
-    else failWith(400, 'Invalid session folders')(res);
-  });
 
   route('get', '/themes', async () => ({ themes: await listCustomThemes() }), failWith(500, 'Custom themes are unavailable'));
 

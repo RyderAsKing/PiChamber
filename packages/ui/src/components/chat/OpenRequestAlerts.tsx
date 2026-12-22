@@ -3,7 +3,7 @@ import React from 'react';
 import { subscribeOpenRequests } from '@/apps/pi-session-store';
 import { toast } from '@/components/ui';
 import { decideOpenRequest, describeOpenRequestPrompt, describeOpenRequestUrl } from '@/lib/pi/open-request';
-import type { PiSessionOpenUrlEvent } from '@/lib/pi/protocol';
+import type { PiEvent } from '@/lib/pi/protocol';
 import { useUIStore } from '@/stores/useUIStore';
 import { getDeviceDirectory, openRequestOnDevice } from './openRequestActions';
 
@@ -20,7 +20,7 @@ import { getDeviceDirectory, openRequestOnDevice } from './openRequestActions';
 const SEEN_LIMIT = 200;
 const INFO_ONLY_DURATION_MS = 15_000;
 
-const handleOpenRequest = (event: PiSessionOpenUrlEvent): void => {
+const handleOpenRequest = (event: PiEvent<'session.openUrl'>): void => {
   const { id, url } = event.payload;
   const decision = decideOpenRequest(event.payload);
   if (!decision.showNotice) return;

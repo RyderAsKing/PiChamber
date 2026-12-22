@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, mock, test } from 'bun:test';
+import { afterAll, afterEach, beforeEach, describe, expect, mock, test } from 'bun:test';
 
 mock.module('@/lib/platform', () => ({ isCapacitorApp: () => true, getClientPlatform: () => 'web' }));
 
@@ -80,14 +80,15 @@ const installWindow = () => {
   };
 };
 
-let windowHandle: ReturnType<typeof installWindow>;
 const originalWindow = Object.getOwnPropertyDescriptor(globalThis, 'window');
 const originalDocument = Object.getOwnPropertyDescriptor(globalThis, 'document');
 const originalLocalStorage = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
 
 describe('mobile error diagnostics', () => {
+  const windowHandle = installWindow();
+
   beforeEach(async () => {
-    windowHandle = installWindow();
+    windowHandle.store.clear();
     const { __resetMobileErrorLogForTests } = await import('./mobile-error-log');
     __resetMobileErrorLogForTests();
   });
@@ -95,6 +96,9 @@ describe('mobile error diagnostics', () => {
   afterEach(async () => {
     const { __resetMobileErrorLogForTests } = await import('./mobile-error-log');
     __resetMobileErrorLogForTests();
+  });
+
+  afterAll(() => {
     if (originalWindow) Object.defineProperty(globalThis, 'window', originalWindow);
     else Reflect.deleteProperty(globalThis, 'window');
     if (originalDocument) Object.defineProperty(globalThis, 'document', originalDocument);

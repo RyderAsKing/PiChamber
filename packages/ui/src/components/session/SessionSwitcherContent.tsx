@@ -1,6 +1,5 @@
 import React from 'react';
 import { Menu as BaseMenu } from '@base-ui/react/menu';
-import type { Session } from '@/lib/chat/types';
 
 import { Icon } from '@/components/icon/Icon';
 import { useSessionUIStore } from '@/sync/session-ui-store';
@@ -13,13 +12,10 @@ import { resolveGlobalSessionDirectory } from '@/lib/chat/sessionDirectory';
 import { formatSessionCompactDateLabel } from './sidebar/utils';
 import { getSessionDisplayTitle } from '@/lib/chat/sessionTitle';
 import { GeneratedSessionTitle } from '@/components/session/GeneratedSessionTitle';
-import type { SessionNode } from './sidebar/types';
 import { SessionActivityDuration } from '@/components/session/SessionActivityDuration';
 import { SessionUnreadDot } from './sidebar/SessionUnreadDot';
 import { useSessionUnseenCount } from '@/sync/notification-store';
 import { cn } from '@/lib/utils';
-
-type SecondaryMeta = SwitcherItem['secondaryMeta'];
 
 export default function SwitcherContent({ onSelect }: { onSelect: () => void }): React.ReactElement {
   const items = useSwitcherItems(true);
@@ -65,7 +61,7 @@ export default function SwitcherContent({ onSelect }: { onSelect: () => void }):
         ) : (
           items.map((item) => (
             <SwitcherNode
-              key={item.node.session.id}
+              key={item.session.id}
               item={item}
               depth={0}
               expandedParents={expandedParents}
@@ -79,58 +75,30 @@ export default function SwitcherContent({ onSelect }: { onSelect: () => void }):
   );
 }
 
-type SwitcherNodeProps = {
-  item: { node: SessionNode; projectId: string | null; groupDirectory: string | null; secondaryMeta: SecondaryMeta };
+interface SwitcherNodeProps {
+  item: SwitcherItem;
   depth: number;
   expandedParents: Set<string>;
   toggleParent: (sessionId: string) => void;
   closeDropdown: () => void;
-};
+}
 
-function SwitcherNode({ item, depth, expandedParents, toggleParent, closeDropdown }: SwitcherNodeProps): React.ReactElement {
-  const { node, secondaryMeta } = item;
-  const session = node.session;
-  const hasChildren = node.children.length > 0;
-  const isExpanded = expandedParents.has(session.id);
-
+/** A session and, opened, its forks. */
+function SwitcherNode(props: SwitcherNodeProps): React.ReactElement {
+  const { item, depth, expandedParents } = props;
   return (
     <>
-      <SwitcherRow
-        session={session}
-        depth={depth}
-        secondaryMeta={secondaryMeta}
-        hasChildren={hasChildren}
-        isExpanded={isExpanded}
-        onToggleExpand={hasChildren ? () => toggleParent(session.id) : undefined}
-        closeDropdown={closeDropdown}
-      />
-      {hasChildren && isExpanded
-        ? node.children.map((childNode) => (
-            <SwitcherNode
-              key={childNode.session.id}
-              item={{ node: childNode, projectId: item.projectId, groupDirectory: item.groupDirectory, secondaryMeta }}
-              depth={depth + 1}
-              expandedParents={expandedParents}
-              toggleParent={toggleParent}
-              closeDropdown={closeDropdown}
-            />
-          ))
+      <SwitcherRow {...props} />
+      {expandedParents.has(item.session.id)
+        ? item.forks.map((fork) => <SwitcherNode key={fork.session.id} {...props} item={fork} depth={depth + 1} />)
         : null}
     </>
   );
 }
 
-type SwitcherRowProps = {
-  session: Session;
-  depth: number;
-  secondaryMeta: SecondaryMeta;
-  hasChildren: boolean;
-  isExpanded: boolean;
-  onToggleExpand?: () => void;
-  closeDropdown: () => void;
-};
-
-function SwitcherRow({ session, depth, secondaryMeta, hasChildren, isExpanded, onToggleExpand, closeDropdown }: SwitcherRowProps): React.ReactElement {
+function SwitcherRow({ item, depth, expandedParents, toggleParent, closeDropdown }: SwitcherNodeProps): React.ReactElement {
+  const { session, projectLabel, branchLabel } = item;
+  const isExpanded = expandedParents.has(session.id);
   const currentSessionId = useSessionUIStore((state) => state.currentSessionId);
   const setCurrentSession = useSessionUIStore((state) => state.setCurrentSession);
 
@@ -151,19 +119,10 @@ function SwitcherRow({ session, depth, secondaryMeta, hasChildren, isExpanded, o
   const timestamp = session.time?.updated || session.time?.created || Date.now();
   const timeLabel = formatSessionCompactDateLabel(timestamp);
 
-  const projectLabel = secondaryMeta?.projectLabel?.trim() || null;
-  const rawBranchLabel = secondaryMeta?.branchLabel?.trim() || null;
-  const branchLabel = rawBranchLabel && rawBranchLabel !== 'HEAD' ? rawBranchLabel : null;
-
-  const handleSelect = React.useCallback(() => {
-    if (isActive) {
-      closeDropdown();
-      return;
-    }
-    const directory = resolveGlobalSessionDirectory(session);
-    setCurrentSession(session.id, directory ?? null);
+  const handleSelect = () => {
+    if (!isActive) setCurrentSession(session.id, resolveGlobalSessionDirectory(session));
     closeDropdown();
-  }, [closeDropdown, isActive, session, setCurrentSession]);
+  };
 
   return (
     <BaseMenu.Item
@@ -188,7 +147,7 @@ function SwitcherRow({ session, depth, secondaryMeta, hasChildren, isExpanded, o
           className="truncate typography-ui-label font-normal leading-tight text-foreground"
         />
         <div className="flex min-w-0 items-center gap-1.5 truncate text-subtle-foreground leading-tight typography-micro">
-          {hasChildren ? (
+          {item.forks.length > 0 ? (
             <span
               role="button"
               tabIndex={-1}
@@ -196,7 +155,7 @@ function SwitcherRow({ session, depth, secondaryMeta, hasChildren, isExpanded, o
               onClick={(event) => {
                 event.preventDefault();
                 event.stopPropagation();
-                onToggleExpand?.();
+                toggleParent(session.id);
               }}
               className="inline-flex h-3 w-3 flex-shrink-0 items-center justify-center rounded text-subtle-foreground hover:text-foreground"
               aria-label={isExpanded ? 'Collapse subsessions' : 'Expand subsessions'}

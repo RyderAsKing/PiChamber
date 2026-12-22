@@ -67,7 +67,6 @@ export const useKeyboardShortcuts = () => {
   const setSettingsDialogOpen = useUIStore((s) => s.setSettingsDialogOpen);
   const setModelSelectorOpen = useUIStore((s) => s.setModelSelectorOpen);
   const setTimelineDialogOpen = useUIStore((s) => s.setTimelineDialogOpen);
-  const setPromptNavigatorPanelOpen = useUIStore((s) => s.setPromptNavigatorPanelOpen);
   const shortcutOverrides = useUIStore((s) => s.shortcutOverrides);
   const currentDirectory = useDirectoryStore((s) => s.currentDirectory);
   const activeProject = useProjectsStore((s) => s.getActiveProject());
@@ -143,17 +142,9 @@ export const useKeyboardShortcuts = () => {
         isHelpDialogOpen,
         isSessionSwitcherOpen,
         activeMainTab,
-        isPromptNavigatorPanelOpen,
       } = useUIStore.getState();
 
       if (isInsideDialog || isInsideTerminal || hasDropdownInteraction) {
-        resetAbortPriming();
-        return;
-      }
-
-      if (isPromptNavigatorPanelOpen) {
-        e.preventDefault();
-        setPromptNavigatorPanelOpen(false);
         resetAbortPriming();
         return;
       }
@@ -586,7 +577,6 @@ export const useKeyboardShortcuts = () => {
     setSettingsDialogOpen,
     setModelSelectorOpen,
     setTimelineDialogOpen,
-    setPromptNavigatorPanelOpen,
     setThemeMode,
     sessionPhase,
     armAbortPrompt,

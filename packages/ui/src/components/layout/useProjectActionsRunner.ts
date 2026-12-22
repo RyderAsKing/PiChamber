@@ -224,7 +224,7 @@ export function useProjectActionsRunner({
           if (watch.openInPreview) {
             const run = currentRuns[runKey];
             if (run) {
-              setTabPreviewUrl(run.directory, run.tabId, maybeUrl, { locked: false, autoOpened: false });
+              setTabPreviewUrl(run.directory, run.tabId, maybeUrl, { locked: false });
               if (run.status === 'waiting-for-preview') updateProjectActionRunStatus(runKey, 'running');
               window.clearTimeout(previewWaitTimeoutByRunKeyRef.current[runKey]);
               delete previewWaitTimeoutByRunKeyRef.current[runKey];
@@ -433,14 +433,14 @@ export function useProjectActionsRunner({
       await terminal.sendInput(activeSessionId, `${normalizedCommand}\r`);
 
       if (manualOpenUrl) {
-        setTabPreviewUrl(normalizedDirectory, tabId, manualOpenUrl, { locked: true, autoOpened: true });
+        setTabPreviewUrl(normalizedDirectory, tabId, manualOpenUrl, { locked: true });
         openContextPreview(normalizedDirectory, manualOpenUrl);
         toast.success("Opened action URL");
       } else if (hasCustomOpenUrl) {
         setTabPreviewUrl(normalizedDirectory, tabId, null, { locked: true });
         toast.error("Invalid custom URL format");
       } else {
-        setTabPreviewUrl(normalizedDirectory, tabId, null, { locked: false, autoOpened: false });
+        setTabPreviewUrl(normalizedDirectory, tabId, null, { locked: false });
       }
 
     } catch (error) {

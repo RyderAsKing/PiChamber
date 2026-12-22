@@ -1,49 +1,33 @@
 import type { GitWorktree } from '@/lib/api/types';
 import type { Session } from '@/lib/chat/types';
 
-export type SessionNode = {
+/** The section for sessions started at home, outside every folder. */
+export const HOME_PROJECT_ID = '__home__';
+
+export interface SidebarProject {
+  id: string;
+  normalizedPath: string;
+  /** The folder's saved label, or its name. */
+  label: string;
+}
+
+export interface SessionNode {
   session: Session;
-  children: SessionNode[];
+  /** The linked worktree the session runs in; none in the folder's own checkout. */
   worktree?: GitWorktree | null;
   /** Session id used to assign a stable color; null when unrelated to a fork. */
   forkColorId?: string | null;
-};
+}
 
-export type SessionGroupFolderScope = {
-  scopeKey: string;
-  directory: string | null;
-};
-
-export type SessionGroup = {
-  id: string;
-  label: string;
-  branch: string | null;
-  description: string | null;
-  isMain: boolean;
-  worktree?: GitWorktree | null;
-  directory: string | null;
-  folderScopeKey?: string | null;
-  folderScopes?: SessionGroupFolderScope[];
+export interface ProjectSection {
+  project: SidebarProject;
   sessions: SessionNode[];
-};
+}
 
-export type GroupSearchData = {
-  filteredNodes: SessionNode[];
-  matchedSessionCount: number;
-  folderNameMatchCount: number;
-  groupMatches: boolean;
-  hasMatch: boolean;
-};
-
-export type ProjectSection = {
-  project: {
-    id: string;
-    label?: string;
-    normalizedPath: string;
-    icon?: string;
-    color?: string;
-    iconImage?: { mime: string; updatedAt: number; source: 'custom' | 'auto' };
-    iconBackground?: string;
-  };
-  groups: SessionGroup[];
-};
+/** A session in a list that mixes folders. */
+export interface SessionListItem {
+  node: SessionNode;
+  project: SidebarProject;
+  isPinned: boolean;
+  timestamp: number;
+}

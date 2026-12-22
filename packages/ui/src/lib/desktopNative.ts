@@ -12,65 +12,26 @@ export const invokeDesktopCommand = async <TValue = unknown>(
   return invokeDesktop<TValue>(command, args) as Promise<TValue>;
 };
 
-export const startDesktopWindowDrag = async (): Promise<void> => {
-  if (!isDesktopShell()) {
-    return;
-  }
-
-  try {
-    await invokeDesktopCommand('desktop_start_window_drag');
-  } catch {
-    // ignore
-  }
+/** Tells the window something it can do without: a browser or an older app ignores it. */
+const tellWindow = async (command: string, args: InvokeArgs): Promise<void> => {
+  if (!isDesktopShell()) return;
+  await invokeDesktop(command, args).catch(() => undefined);
 };
 
-export const setDesktopWindowTitle = async (title: string): Promise<void> => {
-  if (!isDesktopShell()) {
-    return;
-  }
+export const setDesktopWindowTitle = (title: string): Promise<void> => tellWindow('desktop_set_window_title', { title });
 
-  try {
-    await invokeDesktopCommand('desktop_set_window_title', { title });
-  } catch {
-    // ignore
-  }
-};
-
-export interface DesktopWindowSessionReport {
+interface DesktopWindowSessionReport {
   sessionId?: string | null;
   directory?: string | null;
   hostKey?: string | null;
 }
 
-export const reportDesktopWindowSession = async (
-  report: DesktopWindowSessionReport,
-): Promise<void> => {
-  if (!isDesktopShell()) {
-    return;
-  }
+export const reportDesktopWindowSession = ({ sessionId, directory, hostKey }: DesktopWindowSessionReport): Promise<void> =>
+  tellWindow('desktop_set_window_session', {
+    sessionId: sessionId ?? '',
+    directory: directory ?? '',
+    hostKey: hostKey ?? '',
+  });
 
-  try {
-    await invokeDesktopCommand('desktop_set_window_session', {
-      sessionId: typeof report.sessionId === 'string' ? report.sessionId : '',
-      directory: typeof report.directory === 'string' ? report.directory : '',
-      hostKey: typeof report.hostKey === 'string' ? report.hostKey : '',
-    });
-  } catch {
-    // ignore
-  }
-};
-
-export const setDesktopWindowTheme = async (
-  themeMode?: string,
-  themeVariant?: string,
-): Promise<void> => {
-  if (!isDesktopShell()) {
-    return;
-  }
-
-  try {
-    await invokeDesktopCommand('desktop_set_window_theme', { themeMode, themeVariant });
-  } catch {
-    // ignore
-  }
-};
+export const setDesktopWindowTheme = (themeMode?: string, themeVariant?: string): Promise<void> =>
+  tellWindow('desktop_set_window_theme', { themeMode, themeVariant });

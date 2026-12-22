@@ -91,10 +91,7 @@ export type DesktopSettings = {
 
   favoriteModels?: Array<{ providerID: string; modelID: string }>;
   hiddenModels?: Array<{ providerID: string; modelID: string }>;
-  collapsedModelProviders?: string[];
   recentModels?: Array<{ providerID: string; modelID: string }>;
-  recentAgents?: string[];
-  recentEfforts?: Record<string, string[]>;
   diffLayoutPreference?: 'dynamic' | 'inline' | 'side-by-side';
   /** True also renders a turn's mid-turn agent responses above its final reply. */
   showAllAgentResponses?: boolean;

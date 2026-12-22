@@ -1,358 +1,138 @@
-import type { PersistStorage, StateStorage, StorageValue } from 'zustand/middleware';
+import type { PersistStorage, StorageValue } from 'zustand/middleware';
 
-let safeStorageInstance: Storage | null = null;
-let safeSessionStorageInstance: Storage | null = null;
-let deferredSafeStorageInstance: Storage | null = null;
+/** Browser storage that never throws: it falls back to memory when the browser refuses a read or a write. */
+export type SafeStorage = Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>;
 
-const deferredFlushers = new Set<() => void>();
-let deferredFlushListenersRegistered = false;
-
-type JsonStorageOptions = {
-    reviver?: (key: string, value: unknown) => unknown;
-    replacer?: (key: string, value: unknown) => unknown;
-};
-
-const registerDeferredFlusher = (flush: () => void) => {
-    deferredFlushers.add(flush);
-    if (deferredFlushListenersRegistered || typeof window === 'undefined') return;
-
-    deferredFlushListenersRegistered = true;
-    const flushAll = () => {
-        for (const flushDeferredStorage of deferredFlushers) {
-            flushDeferredStorage();
-        }
-    };
-
+const createSafeStorage = (name: 'localStorage' | 'sessionStorage'): SafeStorage => {
+    let base: Storage | null = null;
     try {
-        window.addEventListener('pagehide', flushAll, { capture: true });
-        window.addEventListener('beforeunload', flushAll, { capture: true });
-        if (typeof document !== 'undefined') {
-            document.addEventListener('visibilitychange', () => {
-                if (document.visibilityState === 'hidden') flushAll();
-            });
-            document.addEventListener('freeze', flushAll);
-        }
+        base = typeof window === 'undefined' ? null : window[name] ?? null;
     } catch {
-        // Restricted environments can reject listeners; timers still flush.
+        // Blocked storage: everything stays in memory.
     }
-};
+    /** What the browser would not take; null hides a value it would not remove. These win over what it holds. */
+    const overrides = new Map<string, string | null>();
 
-const createDeferredJSONStorage = <S>(
-    getStorage: () => StateStorage,
-    options?: JsonStorageOptions,
-): PersistStorage<S> | undefined => {
-    let storage: StateStorage;
-    try {
-        storage = getStorage();
-    } catch {
-        return undefined;
-    }
-
-    const pendingWrites = new Map<string, StorageValue<S>>();
-    const pendingDeletes = new Set<string>();
-    let flushTimer: ReturnType<typeof setTimeout> | undefined;
-
-    const flush = () => {
-        flushTimer = undefined;
-        if (pendingWrites.size === 0 && pendingDeletes.size === 0) return;
-
-        const writes = Array.from(pendingWrites.entries());
-        const deletes = Array.from(pendingDeletes);
-        pendingWrites.clear();
-        pendingDeletes.clear();
-
-        for (const [name, value] of writes) {
-            try {
-                storage.setItem(name, JSON.stringify(value, options?.replacer));
-            } catch (error) {
-                console.error('Failed to persist deferred storage value', error);
-                if (!pendingWrites.has(name) && !pendingDeletes.has(name)) pendingWrites.set(name, value);
-            }
-        }
-        for (const name of deletes) {
-            try {
-                storage.removeItem(name);
-            } catch (error) {
-                console.error('Failed to remove deferred storage value', error);
-                if (!pendingWrites.has(name)) pendingDeletes.add(name);
-            }
+    const removeItem = (key: string): void => {
+        try {
+            if (!base) throw new Error('No browser storage');
+            base.removeItem(key);
+            overrides.delete(key);
+        } catch {
+            overrides.set(key, null);
         }
     };
-
-    const scheduleFlush = () => {
-        if (flushTimer !== undefined) return;
-        flushTimer = setTimeout(flush, 0);
-    };
-
-    registerDeferredFlusher(flush);
-
-    return {
-        getItem: (name) => {
-            if (pendingWrites.has(name)) {
-                return pendingWrites.get(name) ?? null;
-            }
-            if (pendingDeletes.has(name)) {
-                return null;
-            }
-
-            const parse = (value: string | null): StorageValue<S> | null => {
-                if (value === null) return null;
-                try {
-                    return JSON.parse(value, options?.reviver) as StorageValue<S>;
-                } catch {
-                    try {
-                        storage.removeItem(name);
-                    } catch {
-                        // A later hydration can retry cleanup.
-                    }
-                    return null;
-                }
-            };
-            const value = storage.getItem(name);
-            if (typeof value === 'string' || value === null) {
-                return parse(value);
-            }
-            return Promise.resolve(value).then(parse);
-        },
-        setItem: (name, value) => {
-            pendingWrites.set(name, value);
-            pendingDeletes.delete(name);
-            scheduleFlush();
-        },
-        removeItem: (name) => {
-            pendingWrites.delete(name);
-            pendingDeletes.add(name);
-            scheduleFlush();
-        },
-    };
-};
-
-export const createDeferredSafeJSONStorage = <S>(options?: JsonStorageOptions) => (
-    createDeferredJSONStorage<S>(() => getSafeStorage(), options)
-);
-
-const createDeferredStorage = (storage: Storage): Storage => {
-    const pendingWrites = new Map<string, string>();
-    const pendingDeletes = new Set<string>();
-    let flushTimer: ReturnType<typeof setTimeout> | undefined;
-
-    const flush = () => {
-        flushTimer = undefined;
-        if (pendingWrites.size === 0 && pendingDeletes.size === 0) return;
-
-        const writes = Array.from(pendingWrites.entries());
-        const deletes = Array.from(pendingDeletes);
-        pendingWrites.clear();
-        pendingDeletes.clear();
-
-        for (const [key, value] of writes) {
-            try {
-                storage.setItem(key, value);
-            } catch (error) {
-                console.error('Failed to persist deferred storage value', error);
-                if (!pendingWrites.has(key) && !pendingDeletes.has(key)) pendingWrites.set(key, value);
-            }
-        }
-        for (const key of deletes) {
-            try {
-                storage.removeItem(key);
-            } catch (error) {
-                console.error('Failed to remove deferred storage value', error);
-                if (!pendingWrites.has(key)) pendingDeletes.add(key);
-            }
-        }
-    };
-
-    const scheduleFlush = () => {
-        if (flushTimer !== undefined) return;
-        flushTimer = setTimeout(flush, 0);
-    };
-
-    registerDeferredFlusher(flush);
 
     return {
         getItem: (key) => {
-            if (pendingWrites.has(key)) return pendingWrites.get(key) ?? null;
-            if (pendingDeletes.has(key)) return null;
-            return storage.getItem(key);
+            const override = overrides.get(key);
+            if (override !== undefined) return override;
+            try {
+                return base?.getItem(key) ?? null;
+            } catch {
+                return null;
+            }
         },
         setItem: (key, value) => {
-            pendingWrites.set(key, value);
-            pendingDeletes.delete(key);
-            scheduleFlush();
-        },
-        removeItem: (key) => {
-            pendingWrites.delete(key);
-            pendingDeletes.add(key);
-            scheduleFlush();
-        },
-        clear: () => {
-            pendingWrites.clear();
-            pendingDeletes.clear();
-            if (flushTimer !== undefined) {
-                clearTimeout(flushTimer);
-                flushTimer = undefined;
-            }
-            storage.clear();
-        },
-        key: (index) => storage.key(index),
-        get length() {
-            return storage.length;
-        },
-    } as Storage;
-};
-
-const getWindowStorage = (key: 'localStorage' | 'sessionStorage'): Storage | null => {
-    if (typeof window === 'undefined') {
-        return null;
-    }
-
-    try {
-        return window[key] ?? null;
-    } catch {
-        return null;
-    }
-};
-
-const createInMemoryStorage = (): Storage => {
-    const store = new Map<string, string>();
-    return {
-        getItem: (key: string) => store.get(key) ?? null,
-        setItem: (key: string, value: string) => {
-            store.set(key, value);
-        },
-        removeItem: (key: string) => {
-            store.delete(key);
-        },
-        clear: () => {
-            store.clear();
-        },
-        key: (index: number) => Array.from(store.keys())[index] ?? null,
-        get length() {
-            return store.size;
-        },
-    } as Storage;
-};
-
-const createSafeStorageAdapter = (baseStorage: Storage): Storage => {
-    const fallback = createInMemoryStorage();
-    const fallbackKeys = new Set<string>();
-    const deletedKeys = new Set<string>();
-
-    const safeGet = (key: string): string | null => {
-        if (deletedKeys.has(key)) return null;
-        if (fallbackKeys.has(key)) return fallback.getItem(key);
-        try {
-            return baseStorage.getItem(key);
-        } catch {
-            return null;
-        }
-    };
-
-    const safeSet = (key: string, value: string) => {
-        try {
-            baseStorage.setItem(key, value);
-            fallback.removeItem(key);
-            fallbackKeys.delete(key);
-            deletedKeys.delete(key);
-            return;
-        } catch {
-            // Hide an older durable value even when quota or storage policy blocks replacement.
             try {
-                baseStorage.removeItem(key);
+                if (!base) throw new Error('No browser storage');
+                base.setItem(key, value);
+                overrides.delete(key);
             } catch {
-                // The ephemeral override remains authoritative for this adapter.
+                // An older saved value must not come back after a reload.
+                removeItem(key);
+                overrides.set(key, value);
             }
-        }
-        fallback.setItem(key, value);
-        fallbackKeys.add(key);
-        deletedKeys.delete(key);
-    };
-
-    const safeRemove = (key: string) => {
-        try {
-            baseStorage.removeItem(key);
-            deletedKeys.delete(key);
-        } catch {
-            deletedKeys.add(key);
-        }
-        fallback.removeItem(key);
-        fallbackKeys.delete(key);
-    };
-
-    const safeClear = () => {
-        const knownKeys: string[] = [];
-        try {
-            for (let index = 0; index < baseStorage.length; index += 1) {
-                const key = baseStorage.key(index);
-                if (key) knownKeys.push(key);
-            }
-        } catch {
-            // Best-effort tombstones cover keys that could be enumerated.
-        }
-        try {
-            baseStorage.clear();
-            deletedKeys.clear();
-        } catch {
-            for (const key of knownKeys) deletedKeys.add(key);
-        }
-        fallback.clear();
-        fallbackKeys.clear();
-    };
-
-    const visibleKeys = (): string[] => {
-        const keys = new Set<string>();
-        try {
-            for (let index = 0; index < baseStorage.length; index += 1) {
-                const key = baseStorage.key(index);
-                if (key && !deletedKeys.has(key) && !fallbackKeys.has(key)) keys.add(key);
-            }
-        } catch {
-            // Ephemeral keys remain available when durable enumeration fails.
-        }
-        for (const key of fallbackKeys) keys.add(key);
-        return [...keys];
-    };
-
-    return {
-        getItem: safeGet,
-        setItem: safeSet,
-        removeItem: safeRemove,
-        clear: safeClear,
-        key: (index) => visibleKeys()[index] ?? null,
-        get length() {
-            return visibleKeys().length;
         },
-    } as Storage;
+        removeItem,
+    };
 };
 
-const createSafeStorage = (): Storage => {
-    const baseStorage = getWindowStorage('localStorage');
-    return baseStorage ? createSafeStorageAdapter(baseStorage) : createInMemoryStorage();
+const once = <T>(make: () => T): (() => T) => {
+    let made: T | undefined;
+    return () => (made ??= make());
 };
 
-export const getSafeStorage = (): Storage => {
-    if (!safeStorageInstance) {
-        safeStorageInstance = createSafeStorage();
+export const getSafeStorage = once(() => createSafeStorage('localStorage'));
+export const getSafeSessionStorage = once(() => createSafeStorage('sessionStorage'));
+
+const pageEndCallbacks = new Set<() => void>();
+
+const listenForPageEnd = once(() => {
+    if (typeof window === 'undefined') return true;
+    const runAll = () => pageEndCallbacks.forEach((callback) => callback());
+    window.addEventListener('pagehide', runAll, { capture: true });
+    window.addEventListener('beforeunload', runAll, { capture: true });
+    if (typeof document !== 'undefined') {
+        // The dependable ones in a phone's web view, where a hidden page may never come back.
+        document.addEventListener('visibilitychange', () => {
+            if (document.visibilityState === 'hidden') runAll();
+        });
+        document.addEventListener('freeze', runAll);
     }
-    return safeStorageInstance;
+    return true;
+});
+
+/** Runs the callback whenever the page goes away or into the background: the last chance to save. */
+export const onPageEnd = (callback: () => void): (() => void) => {
+    pageEndCallbacks.add(callback);
+    listenForPageEnd();
+    return () => pageEndCallbacks.delete(callback);
 };
 
-export const getDeferredSafeStorage = (): Storage => {
-    if (!deferredSafeStorageInstance) {
-        deferredSafeStorageInstance = createDeferredStorage(getSafeStorage());
-    }
-    return deferredSafeStorageInstance;
+/** Holds writes until the current task is done or the page goes away, so bursts serialize and save once per key. */
+const createDeferredWrites = <T>(serialize: (value: T) => string) => {
+    /** null stands for a removal. */
+    const pending = new Map<string, T | null>();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+
+    const flush = (): void => {
+        clearTimeout(timer);
+        timer = undefined;
+        const writes = [...pending];
+        pending.clear();
+        for (const [key, value] of writes) {
+            try {
+                if (value === null) getSafeStorage().removeItem(key);
+                else getSafeStorage().setItem(key, serialize(value));
+            } catch (error) {
+                console.error('Failed to persist deferred storage value', error);
+            }
+        }
+    };
+    onPageEnd(flush);
+
+    const put = (key: string, value: T | null): void => {
+        pending.set(key, value);
+        timer ??= setTimeout(flush, 0);
+    };
+    return { pending, put };
 };
 
-const createSafeSessionStorage = (): Storage => {
-    const baseStorage = getWindowStorage('sessionStorage');
-    return baseStorage ? createSafeStorageAdapter(baseStorage) : createInMemoryStorage();
-};
+export const getDeferredSafeStorage = once((): SafeStorage => {
+    const { pending, put } = createDeferredWrites<string>((value) => value);
+    return {
+        getItem: (key) => (pending.has(key) ? pending.get(key) ?? null : getSafeStorage().getItem(key)),
+        setItem: put,
+        removeItem: (key) => put(key, null),
+    };
+});
 
-export const getSafeSessionStorage = (): Storage => {
-    if (!safeSessionStorageInstance) {
-        safeSessionStorageInstance = createSafeSessionStorage();
-    }
-    return safeSessionStorageInstance;
+export const createDeferredSafeJSONStorage = <S>(): PersistStorage<S> => {
+    const { pending, put } = createDeferredWrites<StorageValue<S>>((value) => JSON.stringify(value));
+    return {
+        getItem: (name) => {
+            if (pending.has(name)) return pending.get(name) ?? null;
+            const saved = getSafeStorage().getItem(name);
+            if (saved === null) return null;
+            try {
+                return JSON.parse(saved) as StorageValue<S>;
+            } catch {
+                getSafeStorage().removeItem(name);
+                return null;
+            }
+        },
+        setItem: put,
+        removeItem: (name) => put(name, null),
+    };
 };

@@ -1,4 +1,5 @@
 import React from 'react';
+import { shallow } from 'zustand/shallow';
 import { isDesktopShell } from '@/lib/desktop';
 import { isIPadApp } from '@/lib/platform';
 import { isMobileSurfaceRuntime } from '@/lib/runtimeSurface';
@@ -8,114 +9,39 @@ type DeviceType = 'desktop' | 'mobile' | 'tablet';
 export interface DeviceInfo {
   isMobile: boolean;
   isTablet: boolean;
-  isDesktop: boolean;
   deviceType: DeviceType;
   screenWidth: number;
-  breakpoint: 'xs' | 'sm' | 'md' | 'lg' | 'xl' | '2xl';
   hasTouchInput: boolean;
   hasTouchOnlyPointer: boolean;
 }
 
-const BREAKPOINTS = {
-  xs: 0,
-  sm: 640,
-  md: 768,
-  lg: 1024,
-  xl: 1280,
-  '2xl': 1536,
-} as const;
+const MOBILE_MAX_WIDTH_PX = 768;
+const TABLET_MAX_WIDTH_PX = 1024;
 
-const DEFAULT_DEVICE_INFO: DeviceInfo = {
-  isMobile: false,
-  isTablet: false,
-  isDesktop: true,
-  deviceType: 'desktop',
-  screenWidth: 1024,
-  breakpoint: 'lg',
-  hasTouchInput: false,
-  hasTouchOnlyPointer: false,
-};
+const matchesMedia = (query: string): boolean => window.matchMedia?.(query).matches ?? false;
 
-const hasDesktopSurfaceOverride = (): boolean => {
-  if (typeof window === 'undefined') return false;
-  return new URLSearchParams(window.location.search).get('surface') === 'desktop';
-};
+const hasDesktopSurfaceOverride = (): boolean => (
+  new URLSearchParams(window.location.search).get('surface') === 'desktop'
+);
 
-const getNavigatorDeviceHints = (maxTouchPoints: number) => {
-  if (typeof navigator === 'undefined') {
-    return { isExplicitTablet: false };
-  }
-
-  const userAgent = navigator.userAgent || '';
-  const platform = navigator.platform || '';
+const isExplicitTablet = (): boolean => {
+  const { userAgent, platform, maxTouchPoints } = navigator;
   const isIPad = /iPad/i.test(userAgent)
     || ((/Macintosh|MacIntel/i.test(userAgent) || /MacIntel/i.test(platform)) && maxTouchPoints > 1);
   const isAndroidTablet = /Android/i.test(userAgent) && !/Mobile/i.test(userAgent);
-  const isGenericTablet = /Tablet/i.test(userAgent);
-
-  return { isExplicitTablet: isIPad || isAndroidTablet || isGenericTablet };
+  return isIPad || isAndroidTablet || /Tablet/i.test(userAgent);
 };
 
-const setRootDeviceAttributes = (
-  isDesktopShellRuntime: boolean,
-  deviceType: DeviceType,
-  hasTouchInput: boolean,
-) => {
-  if (typeof window === 'undefined') {
-    return;
-  }
-
-  const root = document.documentElement;
-
-  root.classList.remove('device-mobile', 'device-tablet', 'device-desktop');
-  root.classList.add(
-    deviceType === 'mobile'
-      ? 'device-mobile'
-      : deviceType === 'tablet'
-        ? 'device-tablet'
-        : 'device-desktop'
-  );
-
-  if (isDesktopShellRuntime) {
-    root.classList.add('desktop-runtime');
-    root.classList.remove('mobile-pointer');
-  } else {
-    root.classList.remove('desktop-runtime');
-    if (hasTouchInput) {
-      root.classList.add('mobile-pointer');
-    } else {
-      root.classList.remove('mobile-pointer');
-    }
-  }
-};
-
+/** Reads the device and marks the root element with it, which the stylesheets key on. */
 export function getDeviceInfo(): DeviceInfo {
   const width = window.innerWidth;
-  const supportsMatchMedia = typeof window.matchMedia === 'function';
-  const pointerQuery = supportsMatchMedia ? window.matchMedia('(pointer: coarse)') : null;
-  const hoverQuery = supportsMatchMedia ? window.matchMedia('(hover: none)') : null;
-  const prefersCoarsePointer = pointerQuery?.matches ?? false;
-  const noHover = hoverQuery?.matches ?? false;
-  const maxTouchPoints = typeof navigator !== 'undefined' ? navigator.maxTouchPoints ?? 0 : 0;
   // Desktop panels are desktop surfaces even when their viewport is narrow.
-  const isDesktopShellRuntime = isDesktopShell() || hasDesktopSurfaceOverride();
-  const { isExplicitTablet } = getNavigatorDeviceHints(maxTouchPoints);
+  const isDesktopRuntime = isDesktopShell() || hasDesktopSurfaceOverride();
+  const hasTouchOnlyPointer = matchesMedia('(pointer: coarse)') || matchesMedia('(hover: none)');
+  const hasTouchInput = hasTouchOnlyPointer || navigator.maxTouchPoints > 0;
 
-  const hasTouchInput = prefersCoarsePointer || noHover || maxTouchPoints > 0;
-  const hasTouchOnlyPointer = prefersCoarsePointer || noHover;
-
-  const isTabletWidth = width > BREAKPOINTS.md && width <= BREAKPOINTS.lg;
-  const isMobileWidth = width <= BREAKPOINTS.md;
-
-  let isMobile = hasTouchInput && isMobileWidth;
-  let isTablet = hasTouchInput && !isMobile && (isTabletWidth || isExplicitTablet);
-  let isDesktop = !hasTouchInput || (!isTablet && width > BREAKPOINTS.lg);
   let deviceType: DeviceType = 'desktop';
-
-  if (isDesktopShellRuntime) {
-    isMobile = false;
-    isTablet = false;
-    isDesktop = true;
+  if (isDesktopRuntime) {
     deviceType = 'desktop';
   } else if (isMobileSurfaceRuntime()) {
     // The mobile surface (Capacitor shell or hosted MobileApp) IS the phone
@@ -123,247 +49,133 @@ export function getDeviceInfo(): DeviceInfo {
     // (iPad, Android tablets, rotated phones) must not fall into
     // tablet/desktop branches scattered across shared components.
     // Tablet layout upgrades gate on useTabletLayout() (a size class) instead.
-    isMobile = true;
-    isTablet = false;
-    isDesktop = false;
     deviceType = 'mobile';
-  } else if (isMobile) {
+  } else if (hasTouchInput && width <= MOBILE_MAX_WIDTH_PX) {
     deviceType = 'mobile';
-  } else if (isTablet) {
+  } else if (hasTouchInput && (width <= TABLET_MAX_WIDTH_PX || isExplicitTablet())) {
     deviceType = 'tablet';
-  } else {
-    isDesktop = true;
-    deviceType = 'desktop';
   }
 
-  setRootDeviceAttributes(isDesktopShellRuntime, deviceType, hasTouchInput);
-
-  let breakpoint: keyof typeof BREAKPOINTS = 'xs';
-  for (const [key, value] of Object.entries(BREAKPOINTS)) {
-    if (width >= value) {
-      breakpoint = key as keyof typeof BREAKPOINTS;
-    }
-  }
+  const { classList } = document.documentElement;
+  classList.remove('device-mobile', 'device-tablet', 'device-desktop');
+  classList.add(`device-${deviceType}`);
+  classList.toggle('desktop-runtime', isDesktopRuntime);
+  classList.toggle('mobile-pointer', !isDesktopRuntime && hasTouchInput);
 
   return {
-    isMobile,
-    isTablet,
-    isDesktop,
+    isMobile: deviceType === 'mobile',
+    isTablet: deviceType === 'tablet',
     deviceType,
     screenWidth: width,
-    breakpoint,
     hasTouchInput,
     hasTouchOnlyPointer,
   };
 }
 
-const isSameDeviceInfo = (left: DeviceInfo, right: DeviceInfo): boolean => (
-  left.isMobile === right.isMobile
-  && left.isTablet === right.isTablet
-  && left.isDesktop === right.isDesktop
-  && left.deviceType === right.deviceType
-  && left.screenWidth === right.screenWidth
-  && left.breakpoint === right.breakpoint
-  && left.hasTouchInput === right.hasTouchInput
-  && left.hasTouchOnlyPointer === right.hasTouchOnlyPointer
+/**
+ * A hook over something read from the window. All its users share one set of
+ * listeners, and a burst of events is read once, on the next frame.
+ */
+const createWindowHook = <T>(
+  read: () => T,
+  serverValue: T,
+  { events, queries }: { events: string[]; queries: string[] },
+): (() => T) => {
+  const subscribers = new Set<() => void>();
+  let snapshot: T | undefined;
+  let frame: number | undefined;
+  let mediaQueries: MediaQueryList[] = [];
+
+  const getSnapshot = (): T => (snapshot ??= read());
+
+  const update = () => {
+    frame = undefined;
+    const next = read();
+    if (shallow(snapshot, next)) return;
+    snapshot = next;
+    subscribers.forEach((notify) => notify());
+  };
+  const schedule = () => {
+    frame ??= window.requestAnimationFrame(update);
+  };
+
+  const start = () => {
+    snapshot = read();
+    events.forEach((event) => window.addEventListener(event, schedule));
+    mediaQueries = queries.flatMap((query) => window.matchMedia?.(query) ?? []);
+    mediaQueries.forEach((query) => query.addEventListener('change', schedule));
+  };
+  const stop = () => {
+    events.forEach((event) => window.removeEventListener(event, schedule));
+    mediaQueries.forEach((query) => query.removeEventListener('change', schedule));
+    if (frame !== undefined) window.cancelAnimationFrame(frame);
+    frame = undefined;
+    snapshot = undefined;
+  };
+
+  const subscribe = (notify: () => void) => {
+    subscribers.add(notify);
+    if (subscribers.size === 1) start();
+    return () => {
+      subscribers.delete(notify);
+      if (subscribers.size === 0) stop();
+    };
+  };
+
+  return () => React.useSyncExternalStore(subscribe, getSnapshot, () => serverValue);
+};
+
+export const useDeviceInfo = createWindowHook<DeviceInfo>(getDeviceInfo, {
+  isMobile: false,
+  isTablet: false,
+  deviceType: 'desktop',
+  screenWidth: 1024,
+  hasTouchInput: false,
+  hasTouchOnlyPointer: false,
+}, { events: ['resize'], queries: ['(pointer: coarse)', '(hover: none)'] });
+
+const isStandalone = (): boolean => (
+  (navigator as Navigator & { standalone?: boolean }).standalone === true
+  || matchesMedia('(display-mode: standalone)')
+  || matchesMedia('(display-mode: fullscreen)')
 );
 
-const deviceInfoSubscribers = new Set<() => void>();
-let deviceInfoSnapshot: DeviceInfo | null = null;
-let deviceInfoFrameId: number | undefined;
-let cleanupDeviceInfoSource: (() => void) | null = null;
+export const useTabletStandalonePwaRuntime = createWindowHook<boolean>(
+  () => !isDesktopShell()
+    && isStandalone()
+    && navigator.maxTouchPoints > 0
+    && window.innerWidth > MOBILE_MAX_WIDTH_PX,
+  false,
+  { events: ['resize', 'focus'], queries: ['(display-mode: standalone)', '(display-mode: fullscreen)'] },
+);
 
-const readDeviceInfoSnapshot = (): DeviceInfo => {
-  if (typeof window === 'undefined') {
-    return DEFAULT_DEVICE_INFO;
-  }
+const INSTALLED_DISPLAY_MODES = [
+  '(display-mode: standalone)',
+  '(display-mode: minimal-ui)',
+  '(display-mode: fullscreen)',
+  '(display-mode: window-controls-overlay)',
+];
 
-  if (!deviceInfoSnapshot) {
-    deviceInfoSnapshot = getDeviceInfo();
-  }
+/** Whether the page runs in a browser tab rather than as an installed app. */
+export const isBrowserTab = (): boolean => (
+  !document.referrer.startsWith('android-app://')
+  && !isStandalone()
+  && !INSTALLED_DISPLAY_MODES.some(matchesMedia)
+);
 
-  return deviceInfoSnapshot;
-};
+export const useIsBrowserTab = createWindowHook<boolean>(
+  isBrowserTab,
+  true,
+  { events: ['appinstalled', 'focus'], queries: INSTALLED_DISPLAY_MODES },
+);
 
-const notifyDeviceInfoSubscribers = () => {
-  for (const listener of deviceInfoSubscribers) {
-    listener();
-  }
-};
+type Orientation = 'portrait' | 'landscape';
 
-const updateDeviceInfoSnapshot = () => {
-  deviceInfoFrameId = undefined;
-  const next = getDeviceInfo();
-  if (deviceInfoSnapshot && isSameDeviceInfo(deviceInfoSnapshot, next)) {
-    return;
-  }
-
-  deviceInfoSnapshot = next;
-  notifyDeviceInfoSubscribers();
-};
-
-const scheduleDeviceInfoUpdate = () => {
-  if (typeof window === 'undefined' || deviceInfoFrameId !== undefined) {
-    return;
-  }
-
-  deviceInfoFrameId = window.requestAnimationFrame(updateDeviceInfoSnapshot);
-};
-
-const attachMediaQueryListener = (query: MediaQueryList | null, listener: () => void): (() => void) => {
-  if (!query) {
-    return () => {};
-  }
-
-  if (typeof query.addEventListener === 'function') {
-    query.addEventListener('change', listener);
-    return () => query.removeEventListener('change', listener);
-  }
-
-  if (typeof query.addListener === 'function') {
-    query.addListener(listener);
-    return () => query.removeListener(listener);
-  }
-
-  return () => {};
-};
-
-const startDeviceInfoSource = (): (() => void) => {
-  if (typeof window === 'undefined') {
-    return () => {};
-  }
-
-  deviceInfoSnapshot = getDeviceInfo();
-  window.addEventListener('resize', scheduleDeviceInfoUpdate);
-
-  const pointerQuery = typeof window.matchMedia === 'function'
-    ? window.matchMedia('(pointer: coarse)')
-    : null;
-  const hoverQuery = typeof window.matchMedia === 'function'
-    ? window.matchMedia('(hover: none)')
-    : null;
-  const cleanupPointer = attachMediaQueryListener(pointerQuery, scheduleDeviceInfoUpdate);
-  const cleanupHover = attachMediaQueryListener(hoverQuery, scheduleDeviceInfoUpdate);
-
-  return () => {
-    window.removeEventListener('resize', scheduleDeviceInfoUpdate);
-    cleanupPointer();
-    cleanupHover();
-    if (deviceInfoFrameId !== undefined) {
-      window.cancelAnimationFrame(deviceInfoFrameId);
-      deviceInfoFrameId = undefined;
-    }
-  };
-};
-
-const subscribeDeviceInfo = (listener: () => void): (() => void) => {
-  if (typeof window === 'undefined') {
-    return () => {};
-  }
-
-  deviceInfoSubscribers.add(listener);
-  if (!cleanupDeviceInfoSource) {
-    cleanupDeviceInfoSource = startDeviceInfoSource();
-  }
-
-  return () => {
-    deviceInfoSubscribers.delete(listener);
-    if (deviceInfoSubscribers.size === 0 && cleanupDeviceInfoSource) {
-      cleanupDeviceInfoSource();
-      cleanupDeviceInfoSource = null;
-      deviceInfoSnapshot = null;
-    }
-  };
-};
-
-export function isMobileDeviceViaCSS(): boolean {
-  if (typeof window === 'undefined') return false;
-  return readDeviceInfoSnapshot().isMobile;
-}
-
-const isStandalonePwaRuntime = (): boolean => {
-  if (typeof window === 'undefined') return false;
-
-  const standaloneNavigator = navigator as Navigator & { standalone?: boolean };
-  return Boolean(
-    standaloneNavigator.standalone === true
-    || window.matchMedia?.('(display-mode: standalone)')?.matches
-    || window.matchMedia?.('(display-mode: fullscreen)')?.matches
-  );
-};
-
-const isTabletStandalonePwaRuntime = (): boolean => {
-  if (typeof window === 'undefined' || isDesktopShell()) return false;
-
-  const maxTouchPoints = typeof navigator !== 'undefined' ? navigator.maxTouchPoints ?? 0 : 0;
-  return isStandalonePwaRuntime() && maxTouchPoints > 0 && window.innerWidth > BREAKPOINTS.md;
-};
-
-export function useTabletStandalonePwaRuntime(): boolean {
-  const [value, setValue] = React.useState<boolean>(() => isTabletStandalonePwaRuntime());
-
-  React.useEffect(() => {
-    if (typeof window === 'undefined') return;
-
-    const update = () => setValue(isTabletStandalonePwaRuntime());
-    const standaloneQuery = window.matchMedia?.('(display-mode: standalone)');
-    const fullscreenQuery = window.matchMedia?.('(display-mode: fullscreen)');
-
-    update();
-    window.addEventListener('resize', update);
-    window.addEventListener('focus', update);
-
-    const addQueryListener = (query: MediaQueryList | undefined) => {
-      if (!query) return;
-      if (typeof query.addEventListener === 'function') {
-        query.addEventListener('change', update);
-      } else if (typeof query.addListener === 'function') {
-        query.addListener(update);
-      }
-    };
-    const removeQueryListener = (query: MediaQueryList | undefined) => {
-      if (!query) return;
-      if (typeof query.removeEventListener === 'function') {
-        query.removeEventListener('change', update);
-      } else if (typeof query.removeListener === 'function') {
-        query.removeListener(update);
-      }
-    };
-
-    addQueryListener(standaloneQuery);
-    addQueryListener(fullscreenQuery);
-
-    return () => {
-      window.removeEventListener('resize', update);
-      window.removeEventListener('focus', update);
-      removeQueryListener(standaloneQuery);
-      removeQueryListener(fullscreenQuery);
-    };
-  }, []);
-
-  return value;
-}
-
-export type Orientation = 'portrait' | 'landscape';
-
-const getOrientation = (): Orientation => {
-  if (typeof window === 'undefined') return 'portrait';
-  return window.matchMedia?.('(orientation: landscape)')?.matches ? 'landscape' : 'portrait';
-};
-
-export function useOrientation(): Orientation {
-  const [orientation, setOrientation] = React.useState<Orientation>(getOrientation);
-
-  React.useEffect(() => {
-    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return;
-    const query = window.matchMedia('(orientation: landscape)');
-    const update = () => setOrientation(query.matches ? 'landscape' : 'portrait');
-    update();
-    return attachMediaQueryListener(query, update);
-  }, []);
-
-  return orientation;
-}
+export const useOrientation = createWindowHook<Orientation>(
+  () => (matchesMedia('(orientation: landscape)') ? 'landscape' : 'portrait'),
+  'portrait',
+  { events: [], queries: ['(orientation: landscape)'] },
+);
 
 /**
  * Smallest viewport side that earns the tablet layout, following Android's
@@ -391,7 +203,6 @@ export interface TabletLayout {
 }
 
 export const readTabletLayout = (): TabletLayout => {
-  if (typeof window === 'undefined') return { enabled: false, roomyForPanels: false };
   const width = window.innerWidth;
   const height = window.innerHeight;
   // iPads answer this on identity too: iPadOS reports odd viewports in Slide
@@ -404,71 +215,6 @@ export const readTabletLayout = (): TabletLayout => {
   };
 };
 
-const isSameTabletLayout = (left: TabletLayout, right: TabletLayout): boolean => (
-  left.enabled === right.enabled && left.roomyForPanels === right.roomyForPanels
-);
-
-const DEFAULT_TABLET_LAYOUT: TabletLayout = { enabled: false, roomyForPanels: false };
-const tabletLayoutSubscribers = new Set<() => void>();
-let tabletLayoutSnapshot: TabletLayout | null = null;
-let tabletLayoutFrameId: number | undefined;
-let cleanupTabletLayoutSource: (() => void) | null = null;
-
-const readTabletLayoutSnapshot = (): TabletLayout => {
-  if (typeof window === 'undefined') return DEFAULT_TABLET_LAYOUT;
-  if (!tabletLayoutSnapshot) tabletLayoutSnapshot = readTabletLayout();
-  return tabletLayoutSnapshot;
-};
-
-const notifyTabletLayoutSubscribers = () => {
-  for (const listener of tabletLayoutSubscribers) listener();
-};
-
-const updateTabletLayoutSnapshot = () => {
-  tabletLayoutFrameId = undefined;
-  const next = readTabletLayout();
-  if (tabletLayoutSnapshot && isSameTabletLayout(tabletLayoutSnapshot, next)) return;
-  tabletLayoutSnapshot = next;
-  notifyTabletLayoutSubscribers();
-};
-
-const scheduleTabletLayoutUpdate = () => {
-  if (typeof window === 'undefined' || tabletLayoutFrameId !== undefined) return;
-  tabletLayoutFrameId = window.requestAnimationFrame(updateTabletLayoutSnapshot);
-};
-
-const startTabletLayoutSource = (): (() => void) => {
-  if (typeof window === 'undefined') return () => {};
-  tabletLayoutSnapshot = readTabletLayout();
-  window.addEventListener('resize', scheduleTabletLayoutUpdate);
-  const orientationQuery = typeof window.matchMedia === 'function'
-    ? window.matchMedia('(orientation: landscape)')
-    : null;
-  const cleanupOrientation = attachMediaQueryListener(orientationQuery, scheduleTabletLayoutUpdate);
-  return () => {
-    window.removeEventListener('resize', scheduleTabletLayoutUpdate);
-    cleanupOrientation();
-    if (tabletLayoutFrameId !== undefined) {
-      window.cancelAnimationFrame(tabletLayoutFrameId);
-      tabletLayoutFrameId = undefined;
-    }
-  };
-};
-
-const subscribeTabletLayout = (listener: () => void): (() => void) => {
-  if (typeof window === 'undefined') return () => {};
-  tabletLayoutSubscribers.add(listener);
-  if (!cleanupTabletLayoutSource) cleanupTabletLayoutSource = startTabletLayoutSource();
-  return () => {
-    tabletLayoutSubscribers.delete(listener);
-    if (tabletLayoutSubscribers.size === 0 && cleanupTabletLayoutSource) {
-      cleanupTabletLayoutSource();
-      cleanupTabletLayoutSource = null;
-      tabletLayoutSnapshot = null;
-    }
-  };
-};
-
 /**
  * The tablet layout decision, live.
  *
@@ -476,20 +222,9 @@ const subscribeTabletLayout = (listener: () => void): (() => void) => {
  * the app runs, and the Android shell keeps the WebView alive across the fold
  * (`configChanges` covers screenSize), so every consumer has to re-decide
  * rather than remember what it saw at mount.
- * Shared via useSyncExternalStore so N consumers share one resize/orientation subscription.
  */
-export function useTabletLayout(): TabletLayout {
-  return React.useSyncExternalStore(
-    subscribeTabletLayout,
-    readTabletLayoutSnapshot,
-    () => DEFAULT_TABLET_LAYOUT,
-  );
-}
-
-export function useDeviceInfo(): DeviceInfo {
-  return React.useSyncExternalStore(
-    subscribeDeviceInfo,
-    readDeviceInfoSnapshot,
-    () => DEFAULT_DEVICE_INFO,
-  );
-}
+export const useTabletLayout = createWindowHook<TabletLayout>(
+  readTabletLayout,
+  { enabled: false, roomyForPanels: false },
+  { events: ['resize'], queries: ['(orientation: landscape)'] },
+);

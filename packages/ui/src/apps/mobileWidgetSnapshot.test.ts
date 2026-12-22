@@ -3,7 +3,6 @@ import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import { getPiSessionStore } from '@/apps/pi-session-store';
 import { piClient } from '@/lib/pi/client';
 import { getRuntimeKey } from '@/lib/runtime-switch';
-import { __resetDirectoryRefreshSchedulerForTests } from '@/sync/pi-session-catalog';
 import { loadSessionCatalog } from '@/sync/session-catalog-access';
 import { buildMobileWidgetSnapshot } from './mobileWidgetSnapshot';
 import { useNotificationStore } from '@/sync/notification-store';
@@ -26,12 +25,11 @@ const item = (id: string, directory: string, overrides?: { updatedAt?: number; t
 const originalListSessions = piClient.listSessions;
 
 beforeEach(() => {
-  __resetDirectoryRefreshSchedulerForTests();
   getPiSessionStore().clear();
-  useProjectsStore.setState({ projects: [], activeProjectId: null, manualProjectOrder: [] });
+  useProjectsStore.setState({ projects: [], activeProjectId: null });
   useNotificationStore.setState({
     list: [],
-    index: { session: { unseenCount: {}, unseenHasError: {} }, project: { unseenCount: {}, unseenHasError: {} } },
+    unseenCount: {},
   });
   useSessionPinnedStore.setState({ ids: new Set(), touchedAt: {} });
   resetSessionOrdering();
@@ -39,12 +37,11 @@ beforeEach(() => {
 
 afterEach(() => {
   piClient.listSessions = originalListSessions;
-  __resetDirectoryRefreshSchedulerForTests();
   getPiSessionStore().clear();
-  useProjectsStore.setState({ projects: [], activeProjectId: null, manualProjectOrder: [] });
+  useProjectsStore.setState({ projects: [], activeProjectId: null });
   useNotificationStore.setState({
     list: [],
-    index: { session: { unseenCount: {}, unseenHasError: {} }, project: { unseenCount: {}, unseenHasError: {} } },
+    unseenCount: {},
   });
   useSessionPinnedStore.setState({ ids: new Set(), touchedAt: {} });
   resetSessionOrdering();
@@ -74,17 +71,9 @@ describe('buildMobileWidgetSnapshot', () => {
     useProjectsStore.setState({
       projects: [{ id: 'p-a', path: '/proj-a', label: 'Alpha' }],
       activeProjectId: 'p-a',
-      manualProjectOrder: [],
     });
     useNotificationStore.setState({
-      list: [
-        { type: 'turn-complete', session: 's-1', directory: '/proj-a', time: Date.now(), viewed: false },
-        { type: 'turn-complete', session: 'child-1', directory: '/proj-a', time: Date.now(), viewed: false },
-      ],
-      index: {
-        session: { unseenCount: { 's-1': 1, 'child-1': 1 }, unseenHasError: {} },
-        project: { unseenCount: {}, unseenHasError: {} },
-      },
+      unseenCount: { 's-1': 1, 'child-1': 1 },
     });
     const pinnedKey = getPinnedSessionKey(getRuntimeKey(), '/proj-a', 's-6');
     if (pinnedKey) {

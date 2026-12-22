@@ -33,7 +33,7 @@ afterEach(() => { piClient.listCommands = listCommands; });
 /** The prompts and skills the app has read for its own pages. */
 const discover = (prompts: string[], skills: string[] = []) => {
   usePromptTemplatesStore.setState({ prompts: prompts.map((name) => ({ id: name, name, location: 'global', editable: true })) });
-  useSkillsStore.setState({ skills: skills.map((name) => ({ id: name, name, path: name, scope: 'user', source: 'agents', location: 'global' })) });
+  useSkillsStore.setState({ skills: skills.map((name) => ({ id: name, name, location: 'global', editable: false })) });
 };
 
 // The message box and its command menu each read the list.

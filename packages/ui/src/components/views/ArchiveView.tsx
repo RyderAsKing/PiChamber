@@ -4,17 +4,22 @@ import { useAnimatedOpen } from '@/hooks/useAnimatedOpen';
 import { useDialogPresence } from '@/hooks/useDialogPresence';
 import type { Session } from '@/lib/chat/types';
 import { Icon } from '@/components/icon/Icon';
+import type { IconName } from '@/components/icon/icons';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
 import { toast } from '@/components/ui';
 import { cn, formatDirectoryName } from '@/lib/utils';
-import { sessionEvents } from '@/lib/sessionEvents';
+import { deleteSessionsAndTell } from '@/components/session/sidebar/sessionDelete';
+import { SessionDeleteDialog } from '@/components/session/sidebar/SessionDeleteDialog';
+import type { DeleteRequest } from '@/components/session/sidebar/sidebarContext';
 import { useUIStore } from '@/stores/useUIStore';
 import { useDirectoryStore } from '@/stores/useDirectoryStore';
 import { useSessionUIStore } from '@/sync/session-ui-store';
 import { useCatalogUiSessions } from '@/sync/sync-context';
 import { resolveGlobalSessionDirectory } from '@/lib/chat/sessionDirectory';
-import { formatSessionDateLabel, normalizePath } from '@/components/session/sidebar/utils';
+import { formatSessionDateLabel } from '@/components/session/sidebar/utils';
+import { formatSessionCount } from '@/lib/sessionRetention';
 import { getSessionDisplayTitle } from '@/lib/chat/sessionTitle';
+import { normalizePath } from '@/lib/pathNormalization';
 
 type DirectoryBucket = {
   directory: string;
@@ -25,6 +30,23 @@ type DirectoryBucket = {
 // Bound the mounted DOM: archives grow into the hundreds; batch rendering
 // keeps the list responsive without a virtualizer.
 const PAGE_SIZE = 100;
+
+const RowAction: React.FC<{ icon: IconName; label: string; className: string; onClick: () => void }> = ({ icon, label, className, onClick }) => (
+  <button
+    type="button"
+    aria-label={label}
+    onClick={(event) => {
+      event.stopPropagation();
+      onClick();
+    }}
+    className={cn(
+      'absolute top-1/2 inline-flex h-6 w-6 -translate-y-1/2 items-center justify-center rounded-md text-muted-foreground opacity-0 transition-opacity pointer-events-none group-hover:opacity-100 group-hover:pointer-events-auto focus-visible:opacity-100 focus-visible:pointer-events-auto focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/50',
+      className,
+    )}
+  >
+    <Icon name={icon} className="h-3.5 w-3.5" />
+  </button>
+);
 
 export function ArchiveView(): React.ReactNode {
   const open = useUIStore((state) => state.isArchivePageOpen);
@@ -42,6 +64,7 @@ function ArchiveDialog({ onOpenChangeComplete }: { onOpenChangeComplete: (open: 
   const archivedSessions = useCatalogUiSessions({ archived: true });
   const [query, setQuery] = React.useState('');
   const [selectedDirectory, setSelectedDirectory] = React.useState<string | null>(null);
+  const [deleteRequest, setDeleteRequest] = React.useState<DeleteRequest | null>(null);
   const [visibleCount, setVisibleCount] = React.useState(PAGE_SIZE);
 
   const normalizedQuery = query.trim().toLowerCase();
@@ -96,15 +119,25 @@ function ArchiveDialog({ onOpenChangeComplete }: { onOpenChangeComplete: (open: 
     setOpen(false);
   }, [setActiveMainTab, setCurrentSession, setOpen]);
 
-  const restoreSession = React.useCallback((session: Session) => {
+  const restoreSession = (session: Session) => {
     void unarchiveSession(session.id).then((success) => {
-      if (success) {
-        toast.success("Session restored");
-      } else {
-        toast.error("Failed to restore session");
-      }
+      if (success) toast.success('Session restored');
+      else toast.error('Failed to restore session');
     });
-  }, [ unarchiveSession]);
+  };
+
+  const requestDelete = (sessions: Session[], what: string) => {
+    const run = () => void deleteSessionsAndTell(sessions.map((session) => session.id));
+    if (!useUIStore.getState().showDeletionDialog) {
+      run();
+      return;
+    }
+    setDeleteRequest({
+      title: sessions.length === 1 ? 'Delete session?' : 'Delete sessions?',
+      description: `${what} will be permanently deleted.`,
+      run,
+    });
+  };
 
   const renderDirectoryItem = (
     key: string,
@@ -136,7 +169,7 @@ function ArchiveDialog({ onOpenChangeComplete }: { onOpenChangeComplete: (open: 
           <TooltipTrigger asChild>
             <button
               type="button"
-              onClick={() => sessionEvents.requestDelete({ sessions: sessionsForDelete, mode: 'session' })}
+              onClick={() => requestDelete(sessionsForDelete, `${formatSessionCount(sessionsForDelete.length)} archived in ${label}`)}
               className="absolute right-1 top-1/2 inline-flex h-6 w-6 -translate-y-1/2 items-center justify-center rounded-md text-muted-foreground opacity-0 transition-opacity hover:text-destructive group-hover/dir:opacity-100 focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/50"
               aria-label={`Delete all archived sessions in ${label}`}
             >
@@ -231,6 +264,7 @@ function ArchiveDialog({ onOpenChangeComplete }: { onOpenChangeComplete: (open: 
                     role="button"
                     tabIndex={0}
                     onKeyDown={(event) => {
+                      if (event.target !== event.currentTarget) return;
                       if (event.key === 'Enter' || event.key === ' ') {
                         event.preventDefault();
                         openSession(session);
@@ -248,28 +282,8 @@ function ArchiveDialog({ onOpenChangeComplete }: { onOpenChangeComplete: (open: 
                     <span className="flex-shrink-0 typography-micro text-subtle-foreground">
                       {formatSessionDateLabel(session.time?.archived ?? session.time?.updated ?? session.time?.created ?? Date.now())}
                     </span>
-                    <button
-                      type="button"
-                      onClick={(event) => {
-                        event.stopPropagation();
-                        restoreSession(session);
-                      }}
-                      className="absolute right-7 top-1/2 inline-flex h-6 w-6 -translate-y-1/2 items-center justify-center rounded-md text-muted-foreground opacity-0 transition-opacity pointer-events-none hover:text-foreground group-hover:opacity-100 group-hover:pointer-events-auto focus-visible:opacity-100 focus-visible:pointer-events-auto focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/50"
-                      aria-label={`Restore ${getSessionDisplayTitle(session)}`}
-                    >
-                      <Icon name="inbox-unarchive" className="h-3.5 w-3.5" />
-                    </button>
-                    <button
-                      type="button"
-                      onClick={(event) => {
-                        event.stopPropagation();
-                        sessionEvents.requestDelete({ sessions: [session], mode: 'session' });
-                      }}
-                      className="absolute right-1 top-1/2 inline-flex h-6 w-6 -translate-y-1/2 items-center justify-center rounded-md text-muted-foreground opacity-0 transition-opacity pointer-events-none hover:text-destructive group-hover:opacity-100 group-hover:pointer-events-auto focus-visible:opacity-100 focus-visible:pointer-events-auto focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/50"
-                      aria-label={`Delete ${getSessionDisplayTitle(session)}`}
-                    >
-                      <Icon name="delete-bin" className="h-3.5 w-3.5" />
-                    </button>
+                    <RowAction icon="inbox-unarchive" label={`Restore ${getSessionDisplayTitle(session)}`} className="right-7 hover:text-foreground" onClick={() => restoreSession(session)} />
+                    <RowAction icon="delete-bin" label={`Delete ${getSessionDisplayTitle(session)}`} className="right-1 hover:text-destructive" onClick={() => requestDelete([session], `"${getSessionDisplayTitle(session)}"`)} />
                   </div>
                 );
               })}
@@ -289,6 +303,7 @@ function ArchiveDialog({ onOpenChangeComplete }: { onOpenChangeComplete: (open: 
           </Dialog.Popup>
         </div>
       </Dialog.Portal>
+      <SessionDeleteDialog request={deleteRequest} onClose={() => setDeleteRequest(null)} />
     </Dialog.Root>
   );
 }

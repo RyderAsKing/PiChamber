@@ -10,12 +10,11 @@ interface RuntimeUrlConfig {
   currentHref?: () => string;
 }
 
-export interface RuntimeUrlResolver {
+interface RuntimeUrlResolver {
   api(path: string, query?: RuntimeUrlQuery): string;
   authenticatedAsset(path: string, query?: RuntimeUrlQuery): string;
   auth(path: string, query?: RuntimeUrlQuery): string;
   health(query?: RuntimeUrlQuery): string;
-  rawFile(path: string, options?: { download?: boolean; allowOutsideWorkspace?: boolean; outsideFileGrant?: string }): string;
   sse(path: string, query?: RuntimeUrlQuery): string;
   websocket(path: string, query?: RuntimeUrlQuery, urlAuthToken?: string): string;
 }
@@ -125,15 +124,8 @@ export const createRuntimeUrlResolver = (config: RuntimeUrlConfig = {}): Runtime
     authenticatedAsset: (path, query) => withUrlAuth(http(path, query)),
     auth: http,
     health: (query) => http('/health', query),
-    rawFile: (path, options) => http('/api/fs/raw', {
-      path,
-      download: options?.download === true ? true : undefined,
-      allowOutsideWorkspace: options?.allowOutsideWorkspace === true ? true : undefined,
-      outsideFileGrant: options?.outsideFileGrant,
-    }),
     sse: (path, query) => {
-      const target = withUrlAuth(realtime(path, query));
-      return target;
+      return withUrlAuth(realtime(path, query));
     },
     websocket: (path, query, urlAuthToken) => {
       const target = toWebSocketUrl(withUrlAuth(realtime(path, query), urlAuthToken), config);
@@ -145,10 +137,6 @@ export const createRuntimeUrlResolver = (config: RuntimeUrlConfig = {}): Runtime
 let activeRuntimeUrlResolver = createRuntimeUrlResolver();
 
 export const getRuntimeUrlResolver = (): RuntimeUrlResolver => activeRuntimeUrlResolver;
-
-export const setRuntimeUrlResolver = (resolver: RuntimeUrlResolver): void => {
-  activeRuntimeUrlResolver = resolver;
-};
 
 export const configureRuntimeUrlResolver = (config: RuntimeUrlConfig): RuntimeUrlResolver => {
   activeRuntimeUrlResolver = createRuntimeUrlResolver(config);

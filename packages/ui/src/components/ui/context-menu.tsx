@@ -1,11 +1,13 @@
 import * as React from "react";
 import { ContextMenu as BaseContextMenu } from "@base-ui/react/context-menu";
 
+import { Icon } from "@/components/icon/Icon";
 import { cn } from "@/lib/utils";
 import {
   dropdownMenuItemClass,
   dropdownMenuPopupClass,
   dropdownMenuSeparatorClass,
+  dropdownMenuSubTriggerClass,
 } from "./dropdown-menu.styles";
 
 function ContextMenu({ ...props }: React.ComponentProps<typeof BaseContextMenu.Root>) {
@@ -50,10 +52,23 @@ function ContextMenuSeparator({ className, ...props }: React.ComponentProps<type
   return <BaseContextMenu.Separator className={cn(dropdownMenuSeparatorClass, className)} {...props} />;
 }
 
+const ContextMenuSub = BaseContextMenu.SubmenuRoot;
+
+function ContextMenuSubTrigger({ className, children, ...props }: React.ComponentProps<typeof BaseContextMenu.SubmenuTrigger>) {
+  return (
+    <BaseContextMenu.SubmenuTrigger className={cn(dropdownMenuSubTriggerClass, className)} {...props}>
+      {children}
+      <Icon name="arrow-right-s" className="ml-auto size-3.5" />
+    </BaseContextMenu.SubmenuTrigger>
+  );
+}
+
 export {
   ContextMenu,
   ContextMenuTrigger,
   ContextMenuContent,
   ContextMenuItem,
   ContextMenuSeparator,
+  ContextMenuSub,
+  ContextMenuSubTrigger,
 };

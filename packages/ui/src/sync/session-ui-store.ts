@@ -294,7 +294,6 @@ export const useSessionUIStore = create<SessionUIState>()((set, get) => ({
           : null,
       title: options?.title,
       initialPrompt: options?.initialPrompt,
-      targetFolderId: options?.targetFolderId,
     }
 
     set({

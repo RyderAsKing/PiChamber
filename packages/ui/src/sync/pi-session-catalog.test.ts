@@ -14,9 +14,7 @@ import {
   listLiveSessionRecordsFromCatalog,
   listUiSessionsFromCatalog,
   liveSessionRecordToUiSession,
-  mapDirectoriesWithRefreshSlot,
   type PiSessionCatalogState,
-  withDirectoryRefreshSlot,
 } from '@/sync/pi-session-catalog';
 import { getSessionLifecycleOrderValue } from '@/sync/session-ordering';
 
@@ -339,6 +337,17 @@ describe('a listing that was read before a change', () => {
 });
 
 describe('listing many folders', () => {
+  test('lists two folders at a time', async () => {
+    const store = pi.newStore();
+    const answers = ['/a', '/b', '/c'].map((directory) => pi.hold(`listSessions:${directory}`));
+    const pass = store.refreshAllDirectoryCatalogs(['/a', '/b', '/c']);
+    await settle();
+    expect(pi.requests).toEqual(['listSessions:/a', 'listSessions:/b']);
+    for (const answer of answers) await answer.release();
+    await pass;
+    expect(pi.requests).toHaveLength(3);
+  });
+
   test('asks once for a folder that two passes want at the same time', async () => {
     const store = pi.newStore();
     const answers = ['/a', '/b', '/c', '/d'].map((directory) => pi.hold(`listSessions:${directory}`));
@@ -353,30 +362,6 @@ describe('listing many folders', () => {
     // Sharing ends with the pass: the next one asks again.
     await store.refreshAllDirectoryCatalogs(['/a']);
     expect(pi.requests).toHaveLength(5);
-  });
-
-  for (const [limiter, runAll] of [
-    ['a pass', (task: () => Promise<void>) => mapDirectoriesWithRefreshSlot([1, 2, 3, 4, 5], task)],
-    ['the shared slots', (task: () => Promise<void>) => Promise.all([1, 2, 3, 4, 5].map(() => withDirectoryRefreshSlot(task)))],
-  ] as const) {
-    test(`${limiter} runs two listings at a time`, async () => {
-      let active = 0;
-      let peak = 0;
-      await runAll(async () => {
-        active += 1;
-        peak = Math.max(peak, active);
-        await settle();
-        active -= 1;
-      });
-      expect(peak).toBe(2);
-    });
-  }
-
-  test('a failed listing gives its slot back', async () => {
-    for (let attempt = 0; attempt < 3; attempt += 1) {
-      await expect(withDirectoryRefreshSlot(async () => { throw new Error('boom'); })).rejects.toThrow('boom');
-    }
-    expect(await withDirectoryRefreshSlot(async () => 'ran')).toBe('ran');
   });
 });
 

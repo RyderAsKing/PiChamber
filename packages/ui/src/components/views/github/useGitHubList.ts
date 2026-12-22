@@ -1,13 +1,13 @@
 import React from 'react';
 import type { GitHubAPI, GitHubErrorBody } from '@/lib/api/types';
 import type { GitHubResourceEntry } from '@/stores/github/githubAsyncResource';
-import type { GitHubCollectionPage } from '@/stores/github/githubListCore';
+import type { GitHubListPage } from '@/stores/github/githubListCore';
 import { useGitHubLogin } from '@/stores/useGitHubStatusStore';
 import { excludeNumbers, parseNumberQuery, type ListSort } from './githubListFiltering';
 
 export type GitHubListFilters = { state: string; involvement: string; search: string; sort: ListSort; labels?: string };
 type Collection = 'open' | 'closed';
-type Entry<TItem> = GitHubResourceEntry<GitHubCollectionPage<TItem>> | null;
+type Entry<TItem> = GitHubResourceEntry<GitHubListPage<TItem>> | null;
 type Option = { id: string; label: string };
 
 /** What tells the issue list and the pull request list apart. */

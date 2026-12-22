@@ -313,12 +313,6 @@ const ChatPane: React.FC<ChatContainerProps> = ({ active = true, autoOpenDraft =
         && timelineController.turnIds.length >= 2;
 
     React.useEffect(() => {
-        if (!showPromptNavigator) {
-            useUIStore.getState().setPromptNavigatorPanelOpen(false);
-        }
-    }, [showPromptNavigator]);
-
-    React.useEffect(() => {
         if (typeof window === 'undefined' || !currentSessionId) return;
 
         const handleForceScrollBottom = (event: Event) => {

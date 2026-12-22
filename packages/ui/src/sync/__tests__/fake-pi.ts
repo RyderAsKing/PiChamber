@@ -4,8 +4,8 @@ import type { PiSessionEvent, PiSessionListItem, PiSessionShelfEntry } from '@/l
 import { observePiStreamEpoch, resetPiRuntimeHealthCache } from '@/lib/pi/transport';
 import { getRuntimeKey } from '@/lib/runtime-switch';
 import { useNotificationStore } from '@/sync/notification-store';
-import { __resetDirectoryRefreshSchedulerForTests } from '@/sync/pi-session-catalog';
 import { clearAllRevertNavigations } from '@/sync/revert-navigation-store';
+import { getSafeStorage } from '@/stores/utils/safeStorage';
 import { resetSessionActivityTiming } from '@/sync/session-activity-timing';
 import { resetSessionOrdering } from '@/sync/session-ordering';
 
@@ -296,15 +296,10 @@ export class FakePi {
     resetPiRuntimeHealthCache();
     resetSessionOrdering();
     resetSessionActivityTiming();
+    // Rows an earlier test's store saved for the next start.
+    getSafeStorage().removeItem('pichamber.piSessionCatalog.v1');
     clearAllRevertNavigations();
-    __resetDirectoryRefreshSchedulerForTests();
-    useNotificationStore.setState({
-      list: [],
-      index: {
-        session: { unseenCount: {}, unseenHasError: {} },
-        project: { unseenCount: {}, unseenHasError: {} },
-      },
-    });
+    useNotificationStore.setState({ list: [], unseenCount: {} });
   }
 
   private async request(name: RequestName, args: unknown[]): Promise<unknown> {

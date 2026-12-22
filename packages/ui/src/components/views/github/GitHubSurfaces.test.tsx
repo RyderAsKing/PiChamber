@@ -121,7 +121,7 @@ beforeEach(() => {
   toasts = [];
   localStorage.clear();
   useDirectoryStore.setState({ currentDirectory: '/web' });
-  useGitHubScopeStore.getState().resetForRuntimeSwitch();
+  useGitHubScopeStore.setState(useGitHubScopeStore.getInitialState());
   useGitHubIssuesStore.getState().resetForRuntimeSwitch();
   useGitHubPullRequestsStore.getState().resetForRuntimeSwitch();
   useGitHubPendingReviewStore.setState(useGitHubPendingReviewStore.getInitialState());

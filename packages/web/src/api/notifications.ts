@@ -261,15 +261,6 @@ export const createWebNotificationsAPI = (): NotificationsAPI => ({
   async notify(payload?: NotificationPayload): Promise<boolean> {
     return (await notifyWithDesktop(payload)) || (await notifyWithWebAPI(payload));
   },
-  canNotify: () => {
-    if (typeof window !== 'undefined') {
-      const desktop = (window as unknown as { __PICHAMBER_DESKTOP__?: DesktopBridgeGlobal }).__PICHAMBER_DESKTOP__;
-      if (desktop?.invoke) {
-        return true;
-      }
-    }
-    return typeof Notification !== 'undefined' ? Notification.permission === 'granted' : false;
-  },
   async close(tag: string): Promise<void> {
     if (typeof tag !== 'string' || tag.trim().length === 0) return;
     const trimmed = tag.trim();

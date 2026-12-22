@@ -55,7 +55,6 @@ describe('a deleted session', () => {
     for (const store of [here, elsewhere]) {
       expect(tracesOf(store, 's1')).toEqual([]);
       expect(store.isDeleted('s1')).toBe(true);
-      expect(store.deletedSessionCountForTests()).toBe(1);
       expect(selected(store)).toBe('s2');
     }
   });
@@ -144,14 +143,13 @@ describe('a deleted session', () => {
     const refresh = store.refreshDirectoryCatalog('/repo');
     expect(store.commitMissedDeletion('s1', '/repo')).toBe(true);
     expect(store.commitMissedDeletion('s1', '/repo')).toBe(false);
-    expect(store.deletedSessionCountForTests()).toBe(1);
     await listing.release();
     await refresh;
     expect(tracesOf(store, 's1')).toEqual([]);
 
     for (let index = 0; index < 4_096; index += 1) store.commitMissedDeletion(`gone-${index}`, '/repo');
-    expect(store.deletedSessionCountForTests()).toBe(4_096);
     expect(store.isDeleted('s1')).toBe(false);
+    expect(store.isDeleted('gone-0')).toBe(true);
     expect(store.isDeleted('gone-4095')).toBe(true);
   });
 });

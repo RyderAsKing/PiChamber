@@ -2,7 +2,6 @@ import React from 'react';
 import type { Part } from '@/lib/chat/types';
 
 import { Icon } from '@/components/icon/Icon';
-import { useUIStore } from '@/stores/useUIStore';
 import { cn } from '@/lib/utils';
 import { getMessagePreview } from '../lib/messagePreview';
 import { WorkingMark } from '@/components/ui/WorkingMark';
@@ -97,8 +96,6 @@ export function PromptNavigatorRail({
     isLoadingOlder,
     onLoadEarlier,
 }: PromptNavigatorRailProps) {
-    const isKeyboardNavOpen = useUIStore((state) => state.isPromptNavigatorPanelOpen);
-    const setPromptNavigatorPanelOpen = useUIStore((state) => state.setPromptNavigatorPanelOpen);
     const gutterRef = React.useRef<HTMLDivElement | null>(null);
     const navRef = React.useRef<HTMLElement | null>(null);
     const [highlightedIndex, setHighlightedIndex] = React.useState<number | null>(null);
@@ -338,10 +335,6 @@ export function PromptNavigatorRail({
         scheduleHide();
     }, [scheduleHide, stopCarousel]);
 
-    const closeKeyboardNav = React.useCallback(() => {
-        setPromptNavigatorPanelOpen(false);
-    }, [setPromptNavigatorPanelOpen]);
-
     const handleSelect = React.useCallback((index: number | null) => {
         if (index === null) {
             return;
@@ -353,9 +346,8 @@ export function PromptNavigatorRail({
         onSelectTurn(prompt.turnId);
         stopCarousel();
         setHighlightedIndex(null);
-        closeKeyboardNav();
         gutterRef.current?.blur();
-    }, [closeKeyboardNav, onSelectTurn, prompts, stopCarousel]);
+    }, [onSelectTurn, prompts, stopCarousel]);
 
     const handleGutterClick = React.useCallback((event: React.MouseEvent<HTMLDivElement>) => {
         const relative = relativeIndexFromPointer(event.clientY);
@@ -364,31 +356,6 @@ export function PromptNavigatorRail({
         }
         handleSelect(Math.min(prompts.length - 1, windowStartRef.current + relative));
     }, [handleSelect, prompts.length, relativeIndexFromPointer]);
-
-    // Keyboard shortcut flips the store flag; entering keyboard mode focuses
-    // the gutter and highlights the active (or last) prompt.
-    React.useEffect(() => {
-        if (!isKeyboardNavOpen) {
-            return;
-        }
-        const gutter = gutterRef.current;
-        if (!gutter || gutter === document.activeElement) {
-            return;
-        }
-        gutter.focus();
-        setHighlightedIndex((current) => {
-            if (current !== null) {
-                return current;
-            }
-            const target = activeIndex >= 0 ? activeIndex : prompts.length - 1;
-            ensureWindowContains(target);
-            return target;
-        });
-    }, [activeIndex, ensureWindowContains, isKeyboardNavOpen, prompts.length]);
-
-    React.useEffect(() => () => {
-        setPromptNavigatorPanelOpen(false);
-    }, [setPromptNavigatorPanelOpen]);
 
     const handleKeyDown = React.useCallback((event: React.KeyboardEvent<HTMLDivElement>) => {
         if (prompts.length === 0) {
@@ -426,16 +393,14 @@ export function PromptNavigatorRail({
         if (event.key === 'Escape') {
             event.preventDefault();
             setHighlightedIndex(null);
-            closeKeyboardNav();
-            gutterRef.current?.blur();
+                gutterRef.current?.blur();
         }
-    }, [activeIndex, closeKeyboardNav, ensureWindowContains, handleSelect, highlightedIndex, prompts]);
+    }, [activeIndex, ensureWindowContains, handleSelect, highlightedIndex, prompts]);
 
     const handleBlur = React.useCallback(() => {
         stopCarousel();
         setHighlightedIndex(null);
-        closeKeyboardNav();
-    }, [closeKeyboardNav, stopCarousel]);
+    }, [stopCarousel]);
 
     // Wheel over the panel steps the highlight instead of scrolling the chat
     // underneath; a native non-passive listener is required for preventDefault.

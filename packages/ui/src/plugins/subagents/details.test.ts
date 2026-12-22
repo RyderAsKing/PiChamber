@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 
-import { formatRunUsage, isOwnSubagentCall, parseSubagentDetails, runsFromInput, summarizeRuns, summarizeToolCall } from './details';
+import { formatRunUsage, isOwnSubagentCall, parseSubagentDetails, runsFromInput, summarizeRuns } from './details';
 
 const usage = { input: 1200, output: 300, cacheRead: 0, cacheWrite: 0, cost: 0.01, contextTokens: 900, turns: 2 };
 
@@ -69,9 +69,6 @@ test('runsFromInput queues the requested runs', () => {
 });
 
 test('summaries', () => {
-  expect(summarizeToolCall('bash', { command: 'ls -la' })).toBe('$ ls -la');
-  expect(summarizeToolCall('grep', { pattern: 'x', path: 'src' })).toBe('grep /x/ in src');
-  expect(summarizeToolCall('custom', {})).toBe('custom');
   expect(formatRunUsage({ turns: 1, input: 9000, output: 1000, cost: 0, contextTokens: 0 })).toBe('1 turn · 10k tokens');
   const done = { agent: 'a', source: 'x', task: '', status: 'done' as const, usage: { turns: 0, input: 0, output: 0, cost: 0, contextTokens: 0 }, activity: [], output: '' };
   expect(summarizeRuns([done, { ...done, status: 'failed' }, { ...done, status: 'running' }])).toBe('1 of 3 done, 1 failed');

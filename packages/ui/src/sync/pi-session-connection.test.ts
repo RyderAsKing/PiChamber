@@ -1,8 +1,9 @@
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 
-import { PI_TRANSCRIPT_EVICTION_SOFT_CAP, type PiSessionStore } from '@/apps/pi-session-store';
+import type { PiSessionStore } from '@/apps/pi-session-store';
 import { PiRequestError } from '@/lib/pi/client';
 import { getRuntimeKey } from '@/lib/runtime-switch';
+import { PI_TRANSCRIPT_EVICTION_SOFT_CAP } from '@/sync/pi-session-store-types';
 import { useNotificationStore } from '@/sync/notification-store';
 import { getRevertNavigation } from '@/sync/revert-navigation-store';
 import { useSessionActivityTimingStore } from '@/sync/session-activity-timing';
@@ -499,7 +500,7 @@ describe('reading a chat while events arrive', () => {
     pi.add('open');
     pi.add('background');
     await pi.attach('/repo', 'open');
-    const unseen = (id: string) => useNotificationStore.getState().sessionUnseenCount(id);
+    const unseen = (id: string) => useNotificationStore.getState().unseenCount[id] ?? 0;
     await pi.emit('session.lifecycle', 'background', { state: 'idle' });
     expect(unseen('background')).toBe(0);
     for (const id of ['background', 'open']) {

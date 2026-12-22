@@ -53,14 +53,12 @@ export const MODE_LABEL: Record<SubagentDetails['mode'], string> = {
 type SubagentCallStatus = 'running' | 'completed' | 'error' | 'cancelled' | string | undefined;
 
 const MAX_ACTIVITY = 40;
-const MAX_TEXT = 400;
 
 const isRecord = (value: unknown): value is Record<string, unknown> => (
   typeof value === 'object' && value !== null && !Array.isArray(value)
 );
 const str = (value: unknown): string => (typeof value === 'string' ? value : '');
 const num = (value: unknown): number => (typeof value === 'number' && Number.isFinite(value) ? value : 0);
-const clip = (text: string, max = MAX_TEXT): string => (text.length > max ? `${text.slice(0, max - 1)}…` : text);
 
 const STATUSES: ReadonlySet<string> = new Set(['queued', 'running', 'done', 'failed', 'aborted']);
 
@@ -90,34 +88,6 @@ const readUsage = (value: unknown): SubagentUsage => {
     cost: num(usage.cost),
     contextTokens: num(usage.contextTokens),
   };
-};
-
-/** A one-line summary of a child's tool call, like Pi's own renderer. */
-export const summarizeToolCall = (name: string, args: unknown): string => {
-  const record = isRecord(args) ? args : {};
-  const path = str(record.file_path) || str(record.path);
-  switch (name) {
-    case 'bash':
-      return `$ ${clip(str(record.command) || '…', 120)}`;
-    case 'read':
-    case 'write':
-    case 'edit':
-    case 'ls':
-      return path ? `${name} ${path}` : name;
-    case 'grep':
-      return `grep /${clip(str(record.pattern), 60)}/${path ? ` in ${path}` : ''}`;
-    case 'find':
-      return `find ${clip(str(record.pattern) || '*', 60)}${path ? ` in ${path}` : ''}`;
-    default: {
-      let preview = '';
-      try {
-        preview = JSON.stringify(args) ?? '';
-      } catch {
-        preview = '';
-      }
-      return preview && preview !== '{}' ? `${name} ${clip(preview, 80)}` : name;
-    }
-  }
 };
 
 const readActivity = (value: unknown): SubagentActivity[] => {

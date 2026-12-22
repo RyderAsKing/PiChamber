@@ -2,190 +2,98 @@ import React from 'react';
 import { create } from 'zustand';
 import { devtools } from 'zustand/middleware';
 import type { GitHubAPI, GitHubErrorBody, GitHubScope } from '@/lib/api/types';
-import { GitHubAPIError } from '@/lib/api/types';
-import { getRuntimeKey, subscribeRuntimeEndpointChanged } from '@/lib/runtime-switch';
+import { subscribeRuntimeEndpointChanged } from '@/lib/runtime-switch';
 import { normalizeDirectoryPathKey } from '@/lib/directoryPathKey';
 import { useUIStore } from '@/stores/useUIStore';
 import { normalizeGitHubRepoRef } from '@/stores/ui/githubSelection';
+import { toGitHubError } from './github/githubAsyncResource';
 
-export const GITHUB_SCOPE_STALE_MS = 30_000;
+const FRESH_MS = 30_000;
 
-export type GitHubScopeEntry = {
+/** A null scope with an error is a failed read; a scope with an error is the last known one. */
+type GitHubScopeEntry = {
   scope: GitHubScope | null;
   fetchedAt: number | null;
   isLoading: boolean;
-  stale: boolean;
   error: GitHubErrorBody | null;
 };
 
 type ScopeStoreState = {
-  runtimeKey: string;
+  /** By `normalizeDirectoryPathKey`. */
   entriesByDirectory: Record<string, GitHubScopeEntry>;
-  resetForRuntimeSwitch: (runtimeKey?: string) => void;
-  ensureScope: (directory: string, github?: GitHubAPI | null) => Promise<GitHubScopeEntry>;
-  refreshScope: (directory: string, github?: GitHubAPI | null, options?: { force?: boolean }) => Promise<GitHubScopeEntry>;
-  setSelectedRepo: (directory: string, repoRef: string | null) => void;
-  invalidate: (directory: string, github?: GitHubAPI | null) => Promise<GitHubScopeEntry | null>;
+  /** Reads the scope unless it is fresh. */
+  ensureScope: (directory: string, github?: GitHubAPI | null) => Promise<void>;
+  /** `force` reads again although a read is running, and drops that one's answer. */
+  refreshScope: (directory: string, github?: GitHubAPI | null, options?: { force?: boolean }) => Promise<void>;
+  setSelectedRepo: (directory: string, repoRef: string) => void;
 };
 
-const emptyEntry = (): GitHubScopeEntry => ({
-  scope: null,
-  fetchedAt: null,
-  isLoading: false,
-  stale: false,
-  error: null,
-});
+/** Stable selector fallback: a fresh object per call loops zustand's snapshot. */
+const EMPTY_ENTRY: GitHubScopeEntry = Object.freeze({ scope: null, fetchedAt: null, isLoading: false, error: null });
 
-const inFlightByKey = new Map<string, Promise<GitHubScopeEntry>>();
+const inFlight = new Map<string, Promise<void>>();
 
-const scopeKeyFor = (runtimeKey: string, directory: string): string => `${runtimeKey}\n${directory}`;
+type ScopedRepository = GitHubScope['repositories'][number];
 
-const toScopeError = (error: unknown): GitHubErrorBody => {
-  const body = (error as GitHubAPIError | null)?.body;
-  if (body && typeof body.kind === 'string') return body as GitHubErrorBody;
-  return { kind: 'failed', message: error instanceof Error ? error.message : 'GitHub scope check failed' };
-};
+const selectableRef = ({ host, owner, repo, disabledReason }: ScopedRepository): string | null =>
+  host && owner && repo && !disabledReason ? normalizeGitHubRepoRef(`${host}/${owner}/${repo}`) : null;
 
-const repoRefOf = (entry: { host: string | null; owner: string | null; repo: string | null }): string | null => {
-  if (!entry.host || !entry.owner || !entry.repo) return null;
-  return normalizeGitHubRepoRef(`${entry.host}/${entry.owner}/${entry.repo}`);
-};
-
-const isSelectable = (entry: { host: string | null; owner: string | null; repo: string | null; disabledReason?: string | null }): boolean => {
-  return Boolean(entry.host && entry.owner && entry.repo && !entry.disabledReason);
-};
-
-/** Resolve the effective selection: persisted pick when still valid, else scope default. */
-export const resolveGitHubSelectedRepo = (scope: GitHubScope | null, persistedRef: string | null): string | null => {
-  if (!scope) return persistedRef;
-  const selectable = new Set(
-    scope.repositories.filter(isSelectable).map((entry) => repoRefOf(entry)).filter((ref): ref is string => Boolean(ref)),
-  );
-  if (persistedRef && selectable.has(persistedRef)) return persistedRef;
-  if (scope.defaultSelection && selectable.has(scope.defaultSelection)) return scope.defaultSelection;
-  const containing = scope.repositories.find((entry) => entry.kind === 'containing' && isSelectable(entry));
-  const containingRef = containing ? repoRefOf(containing) : null;
-  if (containingRef && selectable.has(containingRef)) return containingRef;
-  const first = scope.repositories.find(isSelectable);
-  return first ? repoRefOf(first) : null;
+/** The saved pick while it can still be chosen, else the scope's default, the containing repo, or the first one. */
+const resolveSelectedRepo = (scope: GitHubScope | null, saved: string | null): string | null => {
+  if (!scope) return saved;
+  const refs = scope.repositories.map(selectableRef);
+  const containing = scope.repositories.find((entry) => entry.kind === 'containing' && selectableRef(entry));
+  const candidates = [saved, scope.defaultSelection, containing && selectableRef(containing), refs.find(Boolean)];
+  return candidates.find((ref) => ref && refs.includes(ref)) ?? null;
 };
 
 export const useGitHubScopeStore = create<ScopeStoreState>()(
   devtools(
     (set, get) => ({
-      runtimeKey: getRuntimeKey(),
       entriesByDirectory: {},
 
-      resetForRuntimeSwitch: (runtimeKey) => {
-        const next = runtimeKey ?? getRuntimeKey();
-        inFlightByKey.clear();
-        set({ runtimeKey: next, entriesByDirectory: {} });
-      },
-
       ensureScope: async (directory, github) => {
-        const normalized = normalizeDirectoryPathKey(directory.trim());
-        if (!normalized) return emptyEntry();
-        const runtimeKey = getRuntimeKey();
-        if (get().runtimeKey !== runtimeKey) get().resetForRuntimeSwitch(runtimeKey);
-        const entry = get().entriesByDirectory[normalized];
-        const now = Date.now();
-        if (entry?.scope && entry.fetchedAt && now - entry.fetchedAt < GITHUB_SCOPE_STALE_MS && !entry.isLoading) {
-          return entry;
-        }
-        return get().refreshScope(normalized, github);
+        const { scope, fetchedAt } = get().entriesByDirectory[normalizeDirectoryPathKey(directory.trim())] ?? EMPTY_ENTRY;
+        if (scope && fetchedAt && Date.now() - fetchedAt < FRESH_MS) return;
+        await get().refreshScope(directory, github);
       },
 
       refreshScope: async (directory, github, options) => {
-        const normalized = normalizeDirectoryPathKey(directory.trim());
-        if (!normalized) return emptyEntry();
-        const runtimeKey = getRuntimeKey();
-        if (get().runtimeKey !== runtimeKey) get().resetForRuntimeSwitch(runtimeKey);
+        const key = normalizeDirectoryPathKey(directory.trim());
+        if (!key) return;
+        const running = inFlight.get(key);
+        if (running && !options?.force) return running;
+        if (!github) return;
 
-        const key = scopeKeyFor(runtimeKey, normalized);
-        const existing = inFlightByKey.get(key);
-        if (existing && !options?.force) return existing;
-
-        const api = github ?? null;
-        if (!api) return get().entriesByDirectory[normalized] ?? emptyEntry();
-
-        const prev = get().entriesByDirectory[normalized] ?? emptyEntry();
-        if (!prev.isLoading) {
-          set((state) => ({
-            entriesByDirectory: {
-              ...state.entriesByDirectory,
-              [normalized]: { ...prev, isLoading: true },
-            },
-          }));
-        }
-
-        const task = (async (): Promise<GitHubScopeEntry> => {
-          try {
-            const scope = await api.scope(normalized);
-            if (getRuntimeKey() !== runtimeKey) return get().entriesByDirectory[normalized] ?? emptyEntry();
-            const next: GitHubScopeEntry = { scope, fetchedAt: Date.now(), isLoading: false, stale: false, error: null };
-            set((state) => ({ entriesByDirectory: { ...state.entriesByDirectory, [normalized]: next } }));
-            // Clamp a stale persisted pick: when the saved repo is no longer
-            // selectable, fall back now so the shell never renders a dead repo.
-            const persisted = useUIStore.getState().githubSelectedRepoByDirectory[normalized] ?? null;
-            const resolved = resolveGitHubSelectedRepo(scope, persisted);
-            if (resolved !== persisted) {
-              useUIStore.getState().setGitHubSelectedRepo(normalized, resolved);
-            }
-            return next;
-          } catch (error) {
-            if (getRuntimeKey() !== runtimeKey) return get().entriesByDirectory[normalized] ?? emptyEntry();
-            const body = toScopeError(error);
-            // Failed refresh keeps previous scope marked stale — never empty.
-            const next: GitHubScopeEntry = prev.scope
-              ? { ...prev, isLoading: false, stale: true, error: body }
-              : { scope: null, fetchedAt: null, isLoading: false, stale: false, error: body };
-            set((state) => ({ entriesByDirectory: { ...state.entriesByDirectory, [normalized]: next } }));
-            return next;
-          }
-        })();
-
-        inFlightByKey.set(key, task);
-        try {
-          return await task;
-        } finally {
-          if (inFlightByKey.get(key) === task) inFlightByKey.delete(key);
-        }
+        const patch = (changes: Partial<GitHubScopeEntry>) => set(({ entriesByDirectory }) => ({
+          entriesByDirectory: { ...entriesByDirectory, [key]: { ...(entriesByDirectory[key] ?? EMPTY_ENTRY), ...changes } },
+        }));
+        patch({ isLoading: true });
+        const task: Promise<void> = github.scope(key).then(
+          (scope): Partial<GitHubScopeEntry> => ({ scope, fetchedAt: Date.now(), error: null }),
+          (error): Partial<GitHubScopeEntry> => ({ error: toGitHubError(error, 'GitHub scope check failed') }),
+        ).then((outcome) => {
+          if (inFlight.get(key) !== task) return;
+          inFlight.delete(key);
+          patch({ ...outcome, isLoading: false });
+          if (!outcome.scope) return;
+          // A saved pick that can no longer be chosen falls back now, so nothing renders a dead repo.
+          const saved = useUIStore.getState().githubSelectedRepoByDirectory[key] ?? null;
+          const resolved = resolveSelectedRepo(outcome.scope, saved);
+          if (resolved !== saved) useUIStore.getState().setGitHubSelectedRepo(key, resolved);
+        });
+        inFlight.set(key, task);
+        return task;
       },
 
       setSelectedRepo: (directory, repoRef) => {
-        const normalized = normalizeDirectoryPathKey(directory.trim());
-        if (!normalized) return;
-        const entry = get().entriesByDirectory[normalized]?.scope ?? null;
-        if (repoRef != null) {
-          const ref = normalizeGitHubRepoRef(repoRef);
-          if (!ref) return;
-          // Only persist repos in scope; unknown refs are rejected so the
-          // server allow-list can never be probed with an arbitrary value.
-          if (entry) {
-            const allowed = new Set(
-              entry.repositories.filter(isSelectable).map((candidate) => repoRefOf(candidate)).filter((value): value is string => Boolean(value)),
-            );
-            if (!allowed.has(ref)) return;
-          }
-          useUIStore.getState().setGitHubSelectedRepo(normalized, ref);
-          return;
-        }
-        useUIStore.getState().setGitHubSelectedRepo(normalized, null);
-      },
-
-      invalidate: async (directory, github) => {
-        const normalized = normalizeDirectoryPathKey(directory.trim());
-        if (!normalized) return null;
-        const api = github ?? null;
-        if (api) {
-          try {
-            await api.invalidate({ directory: normalized });
-          } catch {
-            // Server invalidation is best-effort; the re-read below still
-            // refreshes through the server cache TTL.
-          }
-        }
-        return get().refreshScope(normalized, api ?? undefined, { force: true });
+        const key = normalizeDirectoryPathKey(directory.trim());
+        const ref = normalizeGitHubRepoRef(repoRef);
+        if (!key || !ref) return;
+        // Only repos in scope are saved, so the server's allow-list is never probed with an arbitrary value.
+        const scope = get().entriesByDirectory[key]?.scope;
+        if (scope && !scope.repositories.some((entry) => selectableRef(entry) === ref)) return;
+        useUIStore.getState().setGitHubSelectedRepo(key, ref);
       },
     }),
     { name: 'github-scope-store' },
@@ -193,36 +101,22 @@ export const useGitHubScopeStore = create<ScopeStoreState>()(
 );
 
 if (typeof window !== 'undefined') {
-  subscribeRuntimeEndpointChanged((detail) => {
-    useGitHubScopeStore.getState().resetForRuntimeSwitch(detail.runtimeKey);
+  subscribeRuntimeEndpointChanged(() => {
+    inFlight.clear();
+    useGitHubScopeStore.setState({ entriesByDirectory: {} });
   });
 }
 
-// Stable selector fallback; a fresh object per call loops zustand's snapshot.
-const EMPTY_SCOPE_ENTRY: GitHubScopeEntry = Object.freeze(emptyEntry());
+export const useGitHubScope = (directory: string | null): GitHubScopeEntry => useGitHubScopeStore(
+  (state) => (directory && state.entriesByDirectory[normalizeDirectoryPathKey(directory)]) || EMPTY_ENTRY,
+);
 
-/** Scope entry for a directory (null scope + error distinguishes failure from empty). */
-export const useGitHubScope = (directory: string | null): GitHubScopeEntry => {
-  return useGitHubScopeStore((state) => {
-    if (!directory) return EMPTY_SCOPE_ENTRY;
-    return state.entriesByDirectory[normalizeDirectoryPathKey(directory)] ?? EMPTY_SCOPE_ENTRY;
-  });
-};
-
-/** Effective `host/owner/repo` selection for a directory (persisted pick or scope default). */
+/** Effective `host/owner/repo` selection for a directory (saved pick or scope default). */
 export const useGitHubSelectedRepo = (directory: string | null): string | null => {
-  const scope = useGitHubScopeStore((state) => {
-    if (!directory) return null;
-    return state.entriesByDirectory[normalizeDirectoryPathKey(directory)]?.scope ?? null;
-  });
-  const persisted = useUIStore((state) => {
-    if (!directory) return null;
-    return state.githubSelectedRepoByDirectory[normalizeDirectoryPathKey(directory)] ?? null;
-  });
-  // Memoized: resolution builds a throwaway allow-list set per call, so it
-  // must not run during render on every unrelated store update.
-  return React.useMemo(
-    () => (directory ? resolveGitHubSelectedRepo(scope, persisted) : null),
-    [directory, scope, persisted],
+  const { scope } = useGitHubScope(directory);
+  const saved = useUIStore(
+    (state) => (directory && state.githubSelectedRepoByDirectory[normalizeDirectoryPathKey(directory)]) || null,
   );
+  // Resolution walks the repo list, so it must not run on every unrelated store update.
+  return React.useMemo(() => (directory ? resolveSelectedRepo(scope, saved) : null), [directory, scope, saved]);
 };

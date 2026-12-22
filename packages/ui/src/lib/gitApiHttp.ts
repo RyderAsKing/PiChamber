@@ -100,7 +100,7 @@ const changeIndex = async (directory: string, action: 'stage' | 'unstage', fileP
 };
 
 /** The server's git routes, one function each. */
-export const gitApiHttp: Required<GitAPI> = {
+export const gitApiHttp: GitAPI = {
   checkIsGitRepository: (directory) => repositories.read(cacheKey(directory), async () => {
     const answer = await get<{ isGitRepository?: boolean }>(directory, 'check', 'check git repository');
     return Boolean(answer.isGitRepository);

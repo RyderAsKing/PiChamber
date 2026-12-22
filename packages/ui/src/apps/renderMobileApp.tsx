@@ -78,7 +78,7 @@ export function renderMobileApp(apis?: RuntimeAPIs) {
     throw new Error('Runtime APIs not registered');
   }
   const resolvedApis = isNativeShell
-    ? { ...registered, notifications: { notify: async () => false, canNotify: () => false } }
+    ? { ...registered, notifications: { notify: async () => false } }
     : registered;
 
   // Auth gating differs by shell: the native Capacitor app authenticates via

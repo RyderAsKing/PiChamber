@@ -112,7 +112,7 @@ describe('tokens for addresses that cannot carry a header', () => {
     const { ask, pair, urlToken, who, auth } = start();
     const phone = await pair('Phone');
     const minted = await urlToken(bearer(phone.token));
-    expect(minted.body).toEqual({ token: expect.stringMatching(/^oc_url_/), expiresAt: expect.any(Number) });
+    expect(minted.body).toEqual({ token: expect.stringMatching(/^oc_url_/), expiresAt: expect.any(Number), expiresInMs: 60_000 });
     expect(minted.body.expiresAt).toBeGreaterThan(Date.now());
     expect(minted.getHeader('cache-control')).toBe('no-store');
     const { token } = minted.body;

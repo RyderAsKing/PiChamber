@@ -45,7 +45,6 @@ export interface PiSessionStoreState {
   reducer: PiReducerState;
   connection: PiConnectionState;
   error: PiRequestError | null;
-  showArchived: boolean;
   hydratedSessionIds: ReadonlySet<PiSessionId>;
   /**
    * Per-session hydrate failures. A missing or unreadable session must not
@@ -108,10 +107,3 @@ export const RECOVERABLE_CONNECTION_CODES = new Set([
   'DAEMON_SPAWN_FAILED',
   'DAEMON_REQUEST_FAILED',
 ]);
-
-export interface PendingFocus {
-  directory: string;
-  expected: number;
-  /** Session id the caller wants selected after the focus resolves. */
-  preferredSessionId?: PiSessionId | null;
-}

@@ -15,7 +15,7 @@ import { FakePi, settle } from './__tests__/fake-pi';
 let pi: FakePi;
 const reset = () => {
   getPiSessionStore().clear();
-  useProjectsStore.setState({ projects: [], activeProjectId: null, manualProjectOrder: [] });
+  useProjectsStore.setState({ projects: [], activeProjectId: null });
   useWorktreeStore.setState({ projects: new Map() });
   useDirectoryStore.setState({ homeDirectory: '' });
 };

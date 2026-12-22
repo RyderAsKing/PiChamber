@@ -1,26 +1,15 @@
 import { useDirectoryStore } from '@/stores/useDirectoryStore';
+import { getSafeStorage } from '@/stores/utils/safeStorage';
 
-export const applyPersistedDirectoryPreferences = async (): Promise<void> => {
-  if (typeof window === 'undefined') {
-    return;
-  }
-
-  let savedDirectory: string | null = null;
-
-  try {
-    savedDirectory = window.localStorage.getItem('lastDirectory');
-  } catch (error) {
-    console.warn('Failed to read saved directory preferences:', error);
-  }
-
-  // Home directory is intentionally NOT restored from localStorage here.
-  // The persisted value is only a boot-time cache already consumed by the
-  // directory store's initial state; replaying it through
-  // synchronizeHomeDirectory would persist a possibly stale value back into
-  // desktop settings, overriding the authoritative resolution
-  // (initializeHomeDirectory → /api/fs/home) that runs on every startup.
-
+/**
+ * Reopens the last folder. The home folder is intentionally NOT restored here:
+ * its stored value is only a boot-time cache that the directory store already
+ * started from. Replaying it would save a possibly stale home back into the
+ * settings, over the answer initializeHomeDirectory gets on every startup.
+ */
+export const applyPersistedDirectoryPreferences = (): void => {
+  const savedDirectory = getSafeStorage().getItem('lastDirectory');
   if (savedDirectory) {
-    useDirectoryStore.getState().setDirectory(savedDirectory, { showOverlay: false });
+    useDirectoryStore.getState().setDirectory(savedDirectory);
   }
 };

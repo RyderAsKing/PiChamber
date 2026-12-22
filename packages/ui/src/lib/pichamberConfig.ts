@@ -8,7 +8,6 @@
 
 import type { FilesAPI } from './api/types';
 import { getRegisteredRuntimeAPIs } from '@/contexts/runtimeAPIRegistry';
-import { getDesktopHomeDirectory } from './desktop';
 import { getFilesystemHomeState } from './fsApi';
 import { sanitizeStarterRefs, type DraftStarterRef } from './draftStarters';
 import { createProjectIdFromPath } from './projectId';
@@ -178,16 +177,7 @@ const resolveServerHome = async (): Promise<ResolvedServerHome> => {
   const pichamberDataDir = state.pichamberDataDir ? normalize(state.pichamberDataDir) : null;
 
   // Fallback for environments where /api/fs/home is unavailable.
-  if (!home) {
-    try {
-      const desktopHome = await getDesktopHomeDirectory();
-      if (desktopHome && desktopHome.trim().length > 0) {
-        home = normalize(desktopHome);
-      }
-    } catch {
-      // ignore
-    }
-  }
+  if (!home && window.__PICHAMBER_HOME__) home = normalize(window.__PICHAMBER_HOME__);
 
   return { home, pichamberDataDir };
 };

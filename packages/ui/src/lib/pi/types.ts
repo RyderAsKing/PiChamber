@@ -8,7 +8,7 @@
  * The data model deliberately keeps a small, stable surface:
  *
  * - `PiSession` is what projects/sidebar/message-load code reads.
- * - `PiMessage` and `PiMessagePart` are the unit of streaming; deltas assemble
+ * - Messages and their parts are the unit of streaming; deltas assemble
  *   into finalized messages once the daemon publishes `assistant.message.end`.
  * - `PiAssistantMessage` and `PiUserMessage` keep the metadata Pi persists.
  * - `PiSnapshot` is the reconnect baseline; it carries the last sequence so
@@ -86,9 +86,6 @@ export interface PiModelRef {
 /** Pi thinking levels; PiChamber does not introduce a new vocabulary. */
 export type PiThinkingLevel = 'off' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max';
 
-/** Common message envelope. Use a discriminant in UI code that switches on role. */
-export type PiMessage = PiUserMessage | PiAssistantMessage | PiExtensionMessage;
-
 interface PiMessageBase {
   id: string;
   sessionId: PiSessionId;
@@ -156,20 +153,6 @@ export interface PiExtensionMessageRender {
   messageExpanded?: string[];
 }
 
-export interface PiExtensionMessage extends PiMessageBase {
-  role: 'extension';
-  /** The pi customType that authored this item (e.g. `pichamber.card`). */
-  customType: string;
-  /** Text content for custom messages. Absent for custom entries. */
-  text?: string;
-  /** Arbitrary payload for custom entries (`entry.data`). */
-  data?: unknown;
-  /** Arbitrary details payload for custom messages (`message.details`). */
-  details?: unknown;
-  /** Daemon-rendered lines for custom messages with a message renderer. */
-  render?: PiExtensionMessageRender;
-}
-
 /**
  * PiChamber-owned `PiUsage` record. Numbers are coerced to finite, non-negative
  * values at the daemon boundary; the public protocol never carries floating
@@ -215,14 +198,7 @@ export interface PiAttachment {
   path?: string;
 }
 
-/**
- * Message parts. Pi streams deltas with `contentIndex` against the running
- * message; the reducer assembles those into a finalized `text`/`thinking`
- * value when the daemon publishes `assistant.message.end`.
- */
-export type PiMessagePart = PiTextPart | PiThinkingPart | PiToolPart | PiAttachmentPart;
-
-export type PiPartId = string;
+type PiPartId = string;
 
 interface PiPartBase {
   id: PiPartId;
@@ -231,23 +207,6 @@ interface PiPartBase {
   /** Order within a message. Pi preserves monotonic per-message order. */
   index: number;
   createdAt: number;
-}
-
-export interface PiTextPart extends PiPartBase {
-  type: 'text';
-  text: string;
-  /**
-   * True while the daemon is still streaming text. Becomes `false` after
-   * `assistant.message.end`. UI components can key off this for streaming
-   * animations; they should not treat it as authoritative.
-   */
-  streaming?: boolean;
-}
-
-export interface PiThinkingPart extends PiPartBase {
-  type: 'thinking';
-  text: string;
-  streaming?: boolean;
 }
 
 export interface PiToolPart extends PiPartBase {
@@ -269,11 +228,6 @@ export interface PiToolPart extends PiPartBase {
   startedAt?: number;
   /** Client-clock-normalized server timestamp for the tool end. */
   endedAt?: number;
-}
-
-export interface PiAttachmentPart extends PiPartBase {
-  type: 'attachment';
-  attachment: PiAttachment;
 }
 
 /**

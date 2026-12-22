@@ -74,7 +74,6 @@ describe('terminal state reconciliation', () => {
     const sessionsBefore = useTerminalStore.getState().sessions;
     const repoBefore = useTerminalStore.getState().getDirectoryState('/repo');
     const otherBefore = useTerminalStore.getState().getDirectoryState('/other');
-    const nextTabIdBefore = useTerminalStore.getState().nextTabId;
 
     const tabs: Array<[string, string]> = [['/repo', first], ['/repo', second], ['/other', otherTab]];
     for (let index = 0; index < 90; index += 1) {
@@ -85,13 +84,10 @@ describe('terminal state reconciliation', () => {
     expect(useTerminalStore.getState().sessions).toBe(sessionsBefore);
     expect(useTerminalStore.getState().getDirectoryState('/repo')).toBe(repoBefore);
     expect(useTerminalStore.getState().getDirectoryState('/other')).toBe(otherBefore);
-    expect(useTerminalStore.getState().nextTabId).toBe(nextTabIdBefore);
     expect(buffer(first).chunks.length).toBe(30);
-
-    useTerminalStore.getState().removeDirectory('/other');
   });
 
-  test('drops scrollback when a tab is closed or its directory is removed', () => {
+  test('drops scrollback when a tab is closed', () => {
     const first = setup();
     const second = useTerminalStore.getState().createTab('/repo');
     useTerminalStore.getState().appendToBuffer('/repo', first, 'first', 1);
@@ -101,9 +97,6 @@ describe('terminal state reconciliation', () => {
     useTerminalStore.getState().closeTab('/repo', second);
     expect(useTerminalStore.getState().buffers.size).toBe(1);
     expect(buffer(first).chunks[0].data).toBe('first');
-
-    useTerminalStore.getState().removeDirectory('/repo');
-    expect(useTerminalStore.getState().buffers.size).toBe(0);
   });
 
   test('resets scrollback when a tab is bound to a different terminal session', () => {

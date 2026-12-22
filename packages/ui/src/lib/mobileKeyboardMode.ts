@@ -1,43 +1,22 @@
-import { MOBILE_KEYBOARD_MODE_STORAGE_KEY, normalizeMobileKeyboardMode as normalizeMobileKeyboardModeShared, type MobileKeyboardMode as SharedMobileKeyboardMode } from './pwaKeys';
+import { getSafeStorage } from '@/stores/utils/safeStorage';
+import { MOBILE_KEYBOARD_MODE_STORAGE_KEY } from './pwaKeys';
 
-export type MobileKeyboardMode = SharedMobileKeyboardMode;
+export type MobileKeyboardMode = 'native' | 'resize-content';
 
-export function normalizeMobileKeyboardMode(value: unknown): MobileKeyboardMode;
-export function normalizeMobileKeyboardMode(value: unknown, fallback: MobileKeyboardMode): MobileKeyboardMode;
-export function normalizeMobileKeyboardMode(value: unknown, fallback: undefined): MobileKeyboardMode | undefined;
-export function normalizeMobileKeyboardMode(
-  value: unknown,
-  fallback: MobileKeyboardMode | undefined = 'resize-content',
-): MobileKeyboardMode | undefined {
-  return normalizeMobileKeyboardModeShared(value, fallback) ?? undefined;
-}
+const normalizeMobileKeyboardMode = (value: unknown): MobileKeyboardMode => (
+  value === 'native' ? 'native' : 'resize-content'
+);
 
-export const getStoredMobileKeyboardMode = (): MobileKeyboardMode => {
-  if (typeof window === 'undefined') {
-    return 'resize-content';
-  }
+export const getStoredMobileKeyboardMode = (): MobileKeyboardMode => (
+  normalizeMobileKeyboardMode(getSafeStorage().getItem(MOBILE_KEYBOARD_MODE_STORAGE_KEY))
+);
 
-  try {
-    return normalizeMobileKeyboardMode(localStorage.getItem(MOBILE_KEYBOARD_MODE_STORAGE_KEY));
-  } catch {
-    return 'resize-content';
-  }
-};
-
-export const setStoredMobileKeyboardMode = (value: unknown): MobileKeyboardMode => {
+/** `index.html` reads the stored mode before the bundle loads; the default is stored as no key. */
+export const setStoredMobileKeyboardMode = (value: unknown): void => {
   const mode = normalizeMobileKeyboardMode(value);
-
-  if (typeof window !== 'undefined') {
-    try {
-      if (mode === 'resize-content') {
-        localStorage.removeItem(MOBILE_KEYBOARD_MODE_STORAGE_KEY);
-      } else {
-        localStorage.setItem(MOBILE_KEYBOARD_MODE_STORAGE_KEY, mode);
-      }
-    } catch {
-      // Ignore storage failures in restricted browsing contexts.
-    }
+  if (mode === 'resize-content') {
+    getSafeStorage().removeItem(MOBILE_KEYBOARD_MODE_STORAGE_KEY);
+  } else {
+    getSafeStorage().setItem(MOBILE_KEYBOARD_MODE_STORAGE_KEY, mode);
   }
-
-  return mode;
 };

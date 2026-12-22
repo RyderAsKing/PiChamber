@@ -12,7 +12,7 @@ describe('useFilesViewTabsStore', () => {
 
     store.addOpenPath(root, '/other/file.ts');
     store.setSelectedPath(root, '/other/file.ts');
-    store.expandPath(root, '/other');
+    store.expandPaths(root, ['/other']);
     store.toggleExpandedPath(root, '/other');
 
     expect(useFilesViewTabsStore.getState().byRoot).toEqual({});

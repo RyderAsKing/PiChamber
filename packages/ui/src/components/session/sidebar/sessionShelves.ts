@@ -5,7 +5,7 @@ import {
   sessionActivityAt,
   type SessionShelfSection,
 } from '@/lib/sessionShelf';
-import type { SessionNode } from './types';
+import type { SessionListItem } from './types';
 
 /**
  * Splits the sidebar's root sessions into the shelf sections used by the
@@ -13,11 +13,6 @@ import type { SessionNode } from './types';
  * `lib/sessionShelf.ts`; this module applies them to a list and sorts each
  * section.
  */
-
-export interface ShelfListItem {
-  node: SessionNode;
-  isPinned: boolean;
-}
 
 interface SessionShelfContext {
   entries: Readonly<Record<string, PiSessionShelfEntry>>;
@@ -28,25 +23,22 @@ interface SessionShelfContext {
   workingShelf: boolean;
 }
 
-export interface SessionShelves<T extends ShelfListItem> {
-  pinned: T[];
-  active: T[];
-  working: T[];
-  snoozed: T[];
+export interface SessionShelves {
+  pinned: SessionListItem[];
+  active: SessionListItem[];
+  working: SessionListItem[];
+  snoozed: SessionListItem[];
   /** Section per root session id, for rows that show their shelf state. */
   sectionById: ReadonlyMap<string, SessionShelfSection>;
   /** Sessions whose snooze ran out and that the user has not opened since. */
   wokeIds: ReadonlySet<string>;
 }
 
-const updatedAtOf = (node: SessionNode): number =>
-  node.session.time?.updated || node.session.time?.created || 0;
-
-export const partitionSessionShelves = <T extends ShelfListItem>(
-  items: readonly T[],
+export const partitionSessionShelves = (
+  items: readonly SessionListItem[],
   context: SessionShelfContext,
-): SessionShelves<T> => {
-  const sections: Record<SessionShelfSection, Array<{ item: T; key: number }>> = {
+): SessionShelves => {
+  const sections: Record<SessionShelfSection, Array<{ item: SessionListItem; key: number }>> = {
     pinned: [],
     active: [],
     working: [],
@@ -63,7 +55,7 @@ export const partitionSessionShelves = <T extends ShelfListItem>(
       pinned: item.isPinned,
       working: context.working.has(id),
       needsInput: context.needsInput.has(id),
-      updatedAt: updatedAtOf(item.node),
+      updatedAt: item.timestamp,
       now: context.now,
       workingShelf: context.workingShelf,
     };
@@ -76,7 +68,7 @@ export const partitionSessionShelves = <T extends ShelfListItem>(
     sections[section].push({ item, key });
   }
 
-  const sorted = (section: SessionShelfSection): T[] =>
+  const sorted = (section: SessionShelfSection): SessionListItem[] =>
     sections[section]
       .sort((left, right) => right.key - left.key)
       .map(({ item }) => item);
@@ -92,8 +84,8 @@ export const partitionSessionShelves = <T extends ShelfListItem>(
 };
 
 /** Same membership and order: lets a minute tick keep the previous partition. */
-export const sameShelves = <T extends ShelfListItem>(left: SessionShelves<T>, right: SessionShelves<T>): boolean => {
-  const sameList = (a: T[], b: T[]) => a.length === b.length && a.every((item, index) => item === b[index]);
+export const sameShelves = (left: SessionShelves, right: SessionShelves): boolean => {
+  const sameList = (a: SessionListItem[], b: SessionListItem[]) => a.length === b.length && a.every((item, index) => item === b[index]);
   if (left.wokeIds.size !== right.wokeIds.size) return false;
   for (const id of left.wokeIds) if (!right.wokeIds.has(id)) return false;
   return sameList(left.pinned, right.pinned)

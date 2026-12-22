@@ -15,7 +15,6 @@ import {
   SETTINGS_CONTROL_CLUSTER_CLASS,
 } from '@/components/sections/shared/SettingsSection';
 import { SettingsModelPicker } from '@/components/sections/shared/SettingsModelPicker';
-import { getRegisteredRuntimeAPIs } from '@/contexts/runtimeAPIRegistry';
 import { piClient } from '@/lib/pi/client';
 import {
   formatPiModelRef,
@@ -28,7 +27,7 @@ import {
   PI_THINKING_LEVEL_LABELS,
   thinkingModelKey,
 } from '@/lib/pi/thinking';
-import { reportSettingsSaveState, updateDesktopSettings } from '@/lib/persistence';
+import { loadSharedSettingsDocument, reportSettingsSaveState, updateDesktopSettings } from '@/lib/persistence';
 import { getRuntimeKey } from '@/lib/runtime-switch';
 import type { PiChamberDefaultsUpdateInput, PiExtensionUiMode, PiSettingsSnapshot } from '@/lib/pi/protocol';
 import type { PiModelRef, PiThinkingLevel } from '@/lib/pi/types';
@@ -83,23 +82,19 @@ export const DefaultsSettings: React.FC = () => {
         if (!active) return;
         let next = snapshot.pichamber;
         if (!next.defaultModel && !next.smallModel) {
-          const runtimeSettings = getRegisteredRuntimeAPIs()?.settings;
-          if (runtimeSettings) {
-            try {
-              const result = await runtimeSettings.load();
-              const patch = legacyUiModelDefaultsPatch(result?.settings as Record<string, unknown> | undefined, next);
-              if (hasLegacyUiModelDefaultsPatch(patch)) {
-                const written = await piClient.setPiChamberDefaults(patch, providerScope());
-                if (!active) return;
-                next = written.pichamber;
-                await updateDesktopSettings({
-                  defaultModel: '',
-                  smallModelOverride: '',
-                });
-              }
-            } catch {
-              // Sidecar remains the source of truth; desktop leftovers stay until the next successful adopt.
+          try {
+            const patch = legacyUiModelDefaultsPatch(await loadSharedSettingsDocument() ?? undefined, next);
+            if (hasLegacyUiModelDefaultsPatch(patch)) {
+              const written = await piClient.setPiChamberDefaults(patch, providerScope());
+              if (!active) return;
+              next = written.pichamber;
+              await updateDesktopSettings({
+                defaultModel: '',
+                smallModelOverride: '',
+              });
             }
+          } catch {
+            // Sidecar remains the source of truth; desktop leftovers stay until the next successful adopt.
           }
         }
         if (!active) return;

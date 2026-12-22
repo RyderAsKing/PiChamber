@@ -1,76 +1,24 @@
-import React from 'react';
 import { useSessionUIStore } from '@/sync/session-ui-store';
-import {
-  usePiConnectionState,
-  useSessionStatus,
-  useSessionMessages,
-} from '@/sync/sync-context';
+import { usePiConnectionState, useSessionStatus, useSessionMessages } from '@/sync/sync-context';
 import { isSessionAssistantWorking } from '@/components/chat/lib/turns/assistantWorkingState';
 
-// Mirrors Pi session lifecycle: busy|retry|idle.
 type SessionActivityPhase = 'idle' | 'busy' | 'retry';
 
-export interface SessionActivityResult {
-  phase: SessionActivityPhase;
-  isWorking: boolean;
-  isBusy: boolean;
-  isCooldown: boolean;
-}
-
-const IDLE_RESULT: SessionActivityResult = {
-  phase: 'idle',
-  isWorking: false,
-  isBusy: false,
-  isCooldown: false,
-};
-
-/**
- * Determines if a session is actively working.
- * Checks session_status and, only when status is missing, falls back to the
- * trailing assistant message when its completion update has not landed yet.
- */
-function useSessionActivity(sessionId: string | null | undefined, directory?: string): SessionActivityResult {
+/** What the open session is doing, as far as a live connection confirms it. */
+export function useCurrentSessionActivity(): { phase: SessionActivityPhase } {
+  const sessionId = useSessionUIStore((state) => state.currentSessionId) ?? '';
+  const directory = useSessionUIStore((state) => state.currentSessionDirectory) ?? undefined;
   const connection = usePiConnectionState();
-  const status = useSessionStatus(sessionId ?? '', directory);
-  const messages = useSessionMessages(sessionId ?? '', directory);
+  const status = useSessionStatus(sessionId, directory);
+  const lastMessage = useSessionMessages(sessionId, directory).at(-1);
 
-  return React.useMemo<SessionActivityResult>(() => {
-    if (!sessionId) return IDLE_RESULT;
-
-    const phase: SessionActivityPhase = (status?.type ?? 'idle') as SessionActivityPhase;
-
-    // Only trust the trailing assistant message as a transient fallback while
-    // waiting for session.status/message.updated to settle.
-    const lastMessage = messages[messages.length - 1];
-    const hasPendingAssistant = Boolean(
-      lastMessage
-      && lastMessage.role === 'assistant'
-      && typeof (lastMessage as { time?: { completed?: number } }).time?.completed !== 'number',
-    );
-
-    const hasAuthoritativeStatus = status !== undefined;
-    const statusWorking = hasAuthoritativeStatus && phase !== 'idle';
-    const isWorking = isSessionAssistantWorking({
-      connection,
-      authoritativeWorking: statusWorking,
-      hasPendingAssistant,
-    });
-
-    if (hasAuthoritativeStatus && !statusWorking) return IDLE_RESULT;
-
-    if (!isWorking) return IDLE_RESULT;
-
-    return {
-      phase: statusWorking ? phase : 'busy',
-      isWorking: true,
-      isBusy: phase === 'busy' || (!statusWorking && hasPendingAssistant),
-      isCooldown: false,
-    };
-  }, [connection, sessionId, status, messages]);
-}
-
-export function useCurrentSessionActivity(): SessionActivityResult {
-  const currentSessionId = useSessionUIStore((state) => state.currentSessionId);
-  const currentSessionDirectory = useSessionUIStore((state) => state.currentSessionDirectory);
-  return useSessionActivity(currentSessionId, currentSessionDirectory ?? undefined);
+  // The trailing assistant message only stands in while no status has arrived.
+  const hasPendingAssistant = !status
+    && lastMessage?.role === 'assistant'
+    && typeof lastMessage.time?.completed !== 'number';
+  const authoritativeWorking = status !== undefined && status.type !== 'idle';
+  if (!sessionId || !isSessionAssistantWorking({ connection, authoritativeWorking, hasPendingAssistant })) {
+    return { phase: 'idle' };
+  }
+  return { phase: status?.type === 'retry' ? 'retry' : 'busy' };
 }

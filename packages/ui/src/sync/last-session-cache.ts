@@ -1,4 +1,4 @@
-import { getDeferredSafeStorage } from "@/stores/utils/safeStorage"
+import { getDeferredSafeStorage, type SafeStorage } from "@/stores/utils/safeStorage"
 
 // Persisted "last active session" per runtime (server instance), so a cold
 // app launch can reopen the session the user had open the last time this
@@ -22,7 +22,7 @@ type PersistedEnvelope = {
 
 const emptyEnvelope = (): PersistedEnvelope => ({ version: 1, runtimes: {} })
 
-const readEnvelope = (storage: Storage): PersistedEnvelope => {
+const readEnvelope = (storage: SafeStorage): PersistedEnvelope => {
   try {
     const raw = storage.getItem(STORAGE_KEY)
     if (!raw) return emptyEnvelope()
@@ -45,7 +45,7 @@ const readEnvelope = (storage: Storage): PersistedEnvelope => {
   }
 }
 
-const writeEnvelope = (storage: Storage, envelope: PersistedEnvelope): void => {
+const writeEnvelope = (storage: SafeStorage, envelope: PersistedEnvelope): void => {
   const retained = Object.entries(envelope.runtimes)
     .sort(([, left], [, right]) => right.updatedAt - left.updatedAt)
     .slice(0, MAX_RUNTIME_ENTRIES)
@@ -59,7 +59,7 @@ const writeEnvelope = (storage: Storage, envelope: PersistedEnvelope): void => {
 export function persistLastActiveSession(
   runtimeKey: string,
   entry: PersistedLastSession,
-  storage: Storage = getDeferredSafeStorage(),
+  storage: SafeStorage = getDeferredSafeStorage(),
 ): void {
   if (!runtimeKey || !entry.sessionId) return
   const envelope = readEnvelope(storage)
@@ -72,7 +72,7 @@ export function persistLastActiveSession(
 
 export function readLastActiveSession(
   runtimeKey: string,
-  storage: Storage = getDeferredSafeStorage(),
+  storage: SafeStorage = getDeferredSafeStorage(),
 ): PersistedLastSession | null {
   if (!runtimeKey) return null
   const entry = readEnvelope(storage).runtimes[runtimeKey]
@@ -81,7 +81,7 @@ export function readLastActiveSession(
 
 export function clearLastActiveSession(
   runtimeKey: string,
-  storage: Storage = getDeferredSafeStorage(),
+  storage: SafeStorage = getDeferredSafeStorage(),
 ): void {
   if (!runtimeKey) return
   const envelope = readEnvelope(storage)

@@ -1,5 +1,5 @@
 import type {
-  PiExtensionSurfaceDismissEvent,
+  PiEventPayloads,
   PiExtensionSurfaceFrame,
   PiExtensionSurfaceFullFrame,
   PiExtensionSurfaceLayout,
@@ -143,7 +143,7 @@ export const reduceExtensionSurfaceFrame = (
 
 export const reduceExtensionSurfaceDismiss = (
   session: PiReducerSessionState,
-  payload: PiExtensionSurfaceDismissEvent['payload'],
+  payload: PiEventPayloads['extension.custom.dismiss'],
 ): void => {
   if (!session.extensionSurfaces?.has(payload.surfaceId)) return;
   const surfaces = new Map(session.extensionSurfaces);
