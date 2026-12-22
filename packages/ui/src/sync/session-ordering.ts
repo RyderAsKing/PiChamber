@@ -1,7 +1,7 @@
 import { create } from 'zustand';
 import type { Session } from '@/lib/chat/types';
 import { isSessionPinned } from '@/stores/useSessionPinnedStore';
-import { normalizePath } from '@/lib/pathNormalization';
+import { resolveGlobalSessionDirectory } from '@/lib/chat/sessionDirectory';
 
 type SessionActivityPhase = 'active' | 'settled';
 
@@ -24,20 +24,6 @@ const nextRank = (): number => {
   return lastRank;
 };
 
-const promoteSessions = (sessionIds: Iterable<string>, useSharedRank = false): void => {
-  const ids = [...sessionIds];
-  if (ids.length === 0) return;
-
-  useSessionOrderingStore.setState((state) => {
-    const rankById = new Map(state.rankById);
-    const sharedRank = useSharedRank ? nextRank() : null;
-    for (const sessionId of ids) {
-      rankById.set(sessionId, sharedRank ?? nextRank());
-    }
-    return { rankById };
-  });
-};
-
 export const observeSessionActivityEvent = (
   sessionId: string,
   phase: SessionActivityPhase,
@@ -48,9 +34,10 @@ export const observeSessionActivityEvent = (
   // Sidebar order is last prompt, not last turn stage. Settling, hydrate
   // replay, and repeated busy ticks must not move a row. Only a new
   // `active` observation (the send path) promotes.
-  if (phase !== 'active') return;
-  if (previous === 'active') return;
-  promoteSessions([sessionId]);
+  if (phase !== 'active' || previous === 'active') return;
+  useSessionOrderingStore.setState((state) => ({
+    rankById: new Map(state.rankById).set(sessionId, nextRank()),
+  }));
 };
 
 export const removeSessionOrdering = (sessionId: string): void => {
@@ -80,18 +67,6 @@ const updatedAt = (session: Session): number => (
 );
 
 const createdAt = (session: Session): number => finiteTime(session.time?.created);
-
-const parentIdOf = (session: Session): string | null => (
-  (session as Session & { parentID?: string | null }).parentID ?? null
-);
-
-const sessionDirectory = (session: Session): string | null => {
-  const record = session as Session & {
-    directory?: string | null;
-    project?: { worktree?: string | null } | null;
-  };
-  return normalizePath(record.directory ?? null) ?? normalizePath(record.project?.worktree ?? null);
-};
 
 const baselineRank = (session: Session, pinned: boolean): number => {
   const existing = baselineRankById.get(session.id);
@@ -150,7 +125,7 @@ const compareWithPinned = (
 
   const leftFallback = baselineRank(left, leftPinned);
   const rightFallback = baselineRank(right, rightPinned);
-  if (parentIdOf(left) === parentIdOf(right)) {
+  if ((left.parentID ?? null) === (right.parentID ?? null)) {
     const rankDelta = getSessionLifecycleOrderValue(right, rankById, rightPinned)
       - getSessionLifecycleOrderValue(left, rankById, leftPinned);
     if (rankDelta !== 0) return rankDelta;
@@ -163,24 +138,11 @@ const compareWithPinned = (
   return left.id.localeCompare(right.id);
 };
 
-export const compareSessionsByLifecycleOrder = (
-  left: Session,
-  right: Session,
-  pinnedSessionIds: Set<string>,
-  rankById: ReadonlyMap<string, number>,
-): number => compareWithPinned(
-  left,
-  right,
-  isSessionPinned(pinnedSessionIds, sessionDirectory(left), left.id),
-  isSessionPinned(pinnedSessionIds, sessionDirectory(right), right.id),
-  rankById,
-);
-
 /**
- * Comparator for one sort pass. Same order as `compareSessionsByLifecycleOrder`,
- * but each session's pinned state (path normalization + pinned-key lookup) is
- * resolved once per pass instead of on every comparison. Do not reuse the
- * returned comparator across pin or runtime changes.
+ * Comparator for one sort pass. Each session's pinned state
+ * (path normalization + pinned-key lookup) is resolved once per pass instead
+ * of on every comparison. Do not reuse the returned comparator across pin or
+ * runtime changes.
  */
 export const createSessionLifecycleComparator = <T = Session>(
   pinnedSessionIds: Set<string>,
@@ -191,7 +153,7 @@ export const createSessionLifecycleComparator = <T = Session>(
   const pinnedOf = (session: Session): boolean => {
     let pinned = pinnedBySession.get(session);
     if (pinned === undefined) {
-      pinned = isSessionPinned(pinnedSessionIds, sessionDirectory(session), session.id);
+      pinned = isSessionPinned(pinnedSessionIds, resolveGlobalSessionDirectory(session), session.id);
       pinnedBySession.set(session, pinned);
     }
     return pinned;

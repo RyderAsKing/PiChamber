@@ -7,7 +7,7 @@ import { usePiSessionSnapshot } from '@/sync/pi-session-context';
 import { useSelectionStore } from '@/sync/selection-store';
 import { useSessionUIStore } from '@/sync/session-ui-store';
 import { useSessionRenderable } from '@/sync/sync-context';
-import { useSync } from '@/sync/use-sync';
+import { showSession } from '@/sync/session-actions';
 import { replacesComposerSelection, type ComposerSelection } from '../model-selection-sync';
 
 /** The model and thinking level the composer sends with, kept in step with the open chat. */
@@ -23,7 +23,6 @@ export function useComposerModel() {
   const sessionId = useSessionUIStore((state) => state.currentSessionId);
   const ready = useSelectionStore((state) => state.hasHydrated) && providers.length > 0;
   const { getSessionModelSelection, saveSessionModelSelection } = useSelectionStore.getState();
-  const sync = useSync();
   const sessionReady = useSessionRenderable(sessionId ?? '');
   const session = usePiSessionSnapshot(
     (state) => (sessionId ? state.reducer.bySession.get(sessionId) ?? null : null),
@@ -45,8 +44,8 @@ export function useComposerModel() {
     provider === providerId && model === modelId ? thinking : defaultLevel(provider, model, thinking);
 
   React.useEffect(() => {
-    if (ready && sessionId && !sessionReady) void sync.ensureSessionRenderable(sessionId);
-  }, [ready, sessionId, sessionReady, sync]);
+    if (ready && sessionId && !sessionReady) void showSession(sessionId);
+  }, [ready, sessionId, sessionReady]);
 
   // What the open chat was last seen to use. A pick not sent yet leaves it alone,
   // so a difference means it changed elsewhere: an extension's command, another device.

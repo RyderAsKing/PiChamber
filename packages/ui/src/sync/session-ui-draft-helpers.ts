@@ -1,25 +1,18 @@
-import type { Session } from '@/lib/chat/types';
 import { normalizePath } from '@/lib/pathNormalization';
-import { getDeferredSafeStorage } from '@/stores/utils/safeStorage';
-import { getAllSyncSessions, getSyncSessionDirectory } from './sync-refs';
-import {
-  resolveSessionDirectoryFromSources,
-  type SessionDirectorySources,
-} from './session-directory-resolution';
-import { readLastActiveSession } from './last-session-cache';
 import { getRuntimeKey } from '@/lib/runtime-switch';
 import { useConfigStore } from '@/stores/useConfigStore';
 import { deriveSessionTitle } from '@/lib/chat/deriveSessionTitle';
 import { isPiThinkingLevel } from '@/lib/pi/thinking';
+import { persistDraftTarget } from './draft-target';
 import { createSession } from './session-actions';
 import { useSelectionStore } from './selection-store';
-import {
-  type DraftBranchCheckoutReceipt,
-  type DraftBranchIntent,
-  type NewSessionDraftState,
-  type SendMessageOptions,
-  type SendModel,
-  type SessionUIState,
+import type {
+  DraftBranchCheckoutReceipt,
+  DraftBranchIntent,
+  NewSessionDraftState,
+  SendMessageOptions,
+  SendModel,
+  SessionUIState,
 } from './session-ui-types';
 
 export const DEFAULT_DRAFT: NewSessionDraftState = {
@@ -41,179 +34,25 @@ export const isNewSessionDraftSendPending = (
   && currentSessionId === null,
 );
 
-export const resolveDirectoryKey = (session: Session): string | null => {
-  const sessionRecord = session as Session & {
-    directory?: string | null;
-  };
-  return normalizePath(sessionRecord.directory ?? null);
-};
-
-const safeStorage = getDeferredSafeStorage();
-const DRAFT_TARGET_STORAGE_KEY = 'oc.chatInput.lastDraftTarget';
-
-export type PersistedDraftTarget = {
-  projectId: string | null;
-  directory: string | null;
-};
-
-// The target names a folder on one server, so it is stored with the runtime it
-// was chosen on and read back only there. An entry from another runtime (or one
-// written before entries carried a runtime) is ignored: after a switch its path
-// would become the new server's working directory, e.g. a Windows home sent to
-// a Linux server.
-export const readPersistedDraftTarget = (): PersistedDraftTarget | null => {
-  try {
-    const raw = safeStorage.getItem(DRAFT_TARGET_STORAGE_KEY);
-    if (!raw) return null;
-    const parsed = JSON.parse(raw) as {
-      projectId?: unknown;
-      directory?: unknown;
-      runtimeKey?: unknown;
-    };
-    if (parsed?.runtimeKey !== getRuntimeKey()) return null;
-    return {
-      projectId:
-        typeof parsed?.projectId === 'string' ? parsed.projectId : null,
-      directory: normalizePath(
-        typeof parsed?.directory === 'string' ? parsed.directory : null
-      ),
-    };
-  } catch {
-    return null;
-  }
-};
-
-export const persistDraftTarget = (target: PersistedDraftTarget): void => {
-  try {
-    safeStorage.setItem(
-      DRAFT_TARGET_STORAGE_KEY,
-      JSON.stringify({ ...target, runtimeKey: getRuntimeKey() })
-    );
-  } catch {
-    /* ignored */
-  }
-};
-
-export const getAuthoritativeSessionDirectory = (
-  sessionId: string
-): string | null => {
-  const target = getAllSyncSessions().find((s) => s.id === sessionId);
-  const recordDirectory = target ? resolveDirectoryKey(target) : null;
-  if (recordDirectory) return normalizePath(recordDirectory);
-  const owningDirectory = getSyncSessionDirectory(sessionId);
-  return owningDirectory ? normalizePath(owningDirectory) : null;
-};
-
-export type RuntimeSessionMemory = {
-  sessionId: string | null;
-  directory: string | null;
-  draft: NewSessionDraftState;
-};
-
-export const runtimeSessionMemory = new Map<string, RuntimeSessionMemory>();
-export const activeSessionByRuntime = new Map<string, string | null>();
-
-export const runtimeMemoryKey = (value?: string | null): string => {
-  const key = (value ?? getRuntimeKey()).trim();
-  return key || 'default';
-};
-
-export const cloneDraft = (
-  draft: NewSessionDraftState
-): NewSessionDraftState => ({ ...draft });
-
-export const writeRuntimeSessionMemory = (
-  key: string,
-  patch: Partial<RuntimeSessionMemory>
-): void => {
-  const current = runtimeSessionMemory.get(key);
-  runtimeSessionMemory.set(key, {
-    sessionId: current?.sessionId ?? null,
-    directory: current?.directory ?? null,
-    draft: current?.draft ? cloneDraft(current.draft) : { ...DEFAULT_DRAFT },
-    ...patch,
-  });
-};
-
-export const getRememberedSessionDirectory = (
-  sessionId: string
-): {
-  runtime: string | null;
-  persisted: string | null;
-} => {
-  const key = runtimeMemoryKey();
-  const runtimeMemory = runtimeSessionMemory.get(key);
-  const persisted = readLastActiveSession(key);
-  return {
-    runtime:
-      runtimeMemory?.sessionId === sessionId
-        ? normalizePath(runtimeMemory.directory)
-        : null,
-    persisted:
-      persisted?.sessionId === sessionId
-        ? normalizePath(persisted.directory)
-        : null,
-  };
-};
-
-let guessedSelectionSessionId: string | null = null;
-
-export const getGuessedSelectionSessionId = (): string | null => guessedSelectionSessionId;
-
-export const setGuessedSelectionSessionId = (id: string | null) => {
-  guessedSelectionSessionId = id;
-};
-
-export const clearGuessedSelectionSessionId = () => {
-  guessedSelectionSessionId = null;
-};
-
-export const collectSessionDirectorySources = (
-  sessionId: string,
-  selected: string | null
-): SessionDirectorySources => ({
-  session: getAllSyncSessions().find((s) => s.id === sessionId) ?? null,
-  currentDirectory:
-    sessionId === guessedSelectionSessionId ? null : normalizePath(selected),
-});
-
-export const resolveSessionDirectory = (
-  sessionId: string | null | undefined,
-  selected: string | null = null
-): string | null => {
-  if (!sessionId) return null;
-  const resolution = resolveSessionDirectoryFromSources(
-    collectSessionDirectorySources(sessionId, selected)
-  );
-  return resolution?.directory ?? null;
-};
-
-export const activateConfigForDirectory = async (
-  directory: string | null | undefined
-): Promise<void> => {
-  await useConfigStore.getState().activateDirectory(normalizePath(directory));
-};
-
 export const draftBranchCheckoutReceiptMatches = (
   intent: DraftBranchIntent | null | undefined,
   receipt: DraftBranchCheckoutReceipt | null | undefined
-): boolean => {
-  if (!intent || !receipt) return false;
-  return (
-    intent.runtimeKey === receipt.runtimeKey &&
-    normalizePath(intent.directory) === normalizePath(receipt.directory) &&
-    intent.branch === receipt.branch
-  );
-};
+): boolean => Boolean(
+  intent
+  && receipt
+  && intent.runtimeKey === receipt.runtimeKey
+  && normalizePath(intent.directory) === normalizePath(receipt.directory)
+  && intent.branch === receipt.branch,
+);
 
-export type MaterializedDraftSession = {
+type MaterializedDraftSession = {
   sessionId: string;
   directory: string | null;
   /** The model the first prompt goes to: an extension's choice in the draft session wins over the composer's. */
   model: SendModel;
 };
 
-export type DraftSelection = SendModel & Pick<
+type DraftSelection = SendModel & Pick<
   SendMessageOptions,
   'branchCheckoutReceipt' | 'worktreeCreationReceipt' | 'draftSnapshot'
 > & {
@@ -313,7 +152,7 @@ export async function materializeOpenDraftSession(
   const current = sessionUIStoreApi.getState();
   if (current.newSessionDraft === draft && current.currentSessionId === null) {
     persistDraftTarget({ projectId: draft.selectedProjectId ?? null, directory: createdDirectory });
-    void activateConfigForDirectory(createdDirectory).catch((error) => {
+    void useConfigStore.getState().activateDirectory(createdDirectory).catch((error) => {
       console.warn('Failed to activate directory after creating session:', error);
     });
     current.setCurrentSession(created.id, createdDirectory);

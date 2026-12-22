@@ -18,7 +18,7 @@ import { PiSessionProvider } from '@/sync/pi-session-context';
 import { focusPreferenceForDirectory } from '@/sync/pi-session-focus-preference';
 import { useSessionUIStore } from '@/sync/session-ui-store';
 import { useSessions } from '@/sync/sync-context';
-import { useSync } from '@/sync/use-sync';
+import { showSession } from '@/sync/session-actions';
 import { ConfigStoreBootstrap, SyncRuntimeEffects } from './AppEffects';
 import { usePublishMiniChatPresence } from './miniChatPresence';
 import { useAppFontEffects } from './useAppFontEffects';
@@ -50,7 +50,6 @@ const readTarget = (): Target => {
 /** Opens the target's session once it is listed. Says when it could not be found. */
 const useOpenSession = ({ mode, sessionId, directory }: Target): boolean => {
   const sessions = useSessions();
-  const sync = useSync();
   const currentSessionId = useSessionUIStore((state) => state.currentSessionId);
   const isOpened = React.useRef(false);
   const [isUnavailable, setIsUnavailable] = React.useState(false);
@@ -63,12 +62,12 @@ const useOpenSession = ({ mode, sessionId, directory }: Target): boolean => {
   React.useEffect(() => {
     if (isOpened.current || mode !== 'session' || !sessionId) return;
     if (!currentSessionId && !listed) {
-      void sync.ensureSessionRenderable(sessionId);
+      void showSession(sessionId);
       return;
     }
     isOpened.current = true;
     if (!currentSessionId) useSessionUIStore.getState().setCurrentSession(sessionId, listed?.directory ?? directory);
-  }, [currentSessionId, directory, listed, mode, sessionId, sync]);
+  }, [currentSessionId, directory, listed, mode, sessionId]);
 
   const isMissing = mode === 'session' && !currentSessionId && !listed;
   React.useEffect(() => {

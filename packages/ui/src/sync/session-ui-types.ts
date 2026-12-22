@@ -4,7 +4,7 @@ import type { AttachedFile } from '@/stores/types/sessionTypes';
 
 export type { AttachedFile };
 
-export type CapturedSendTarget = {
+type CapturedSendTarget = {
   runtimeKey: string;
   sessionId: string;
   directory: string;
@@ -93,10 +93,9 @@ export type SessionUIState = {
   sendingNewSessionDraftId: string | null;
   setSendingNewSessionDraftId: (draftId: string | null) => void;
 
-  // Actions — UI state management
-  setCurrentSession: (id: string | null, directoryHint?: string | null) => void;
-  prepareForRuntimeSwitch: (apiBaseUrl?: string | null) => void;
-  restoreForRuntimeSwitch: (apiBaseUrl?: string | null) => void;
+  setCurrentSession: (id: string, directoryHint?: string | null) => void;
+  prepareForRuntimeSwitch: (runtimeKey: string) => void;
+  restoreForRuntimeSwitch: (runtimeKey: string) => void;
   openNewSessionDraft: (
     options?: Partial<NewSessionDraftState> & {
       automatic?: boolean;
@@ -107,7 +106,6 @@ export type SessionUIState = {
   closeNewSessionDraft: () => void;
   setNewSessionDraftTarget: (target: {
     projectId?: string | null;
-    selectedProjectId?: string | null;
     directoryOverride?: string | null;
     branchIntent?: DraftBranchIntent | null;
     worktreeIntent?: DraftWorktreeIntent | null;
@@ -115,7 +113,6 @@ export type SessionUIState = {
   clearAbortPrompt: () => void;
   armAbortPrompt: () => void;
 
-  // Actions — Pi API operations (read domain data from sync-refs)
   sendMessage: (text: string, model: SendModel, options?: SendMessageOptions) => Promise<void>;
 
   createSession: (fields?: NewSessionFields) => Promise<Session | null>;
@@ -132,12 +129,6 @@ export type SessionUIState = {
   handleSlashUndo: (sessionId: string) => Promise<void>;
   handleSlashRedo: (sessionId: string) => Promise<void>;
 
-  // Data access helpers (read from sync)
+  /** The folder that owns the session, or null when it is not known. */
   getDirectoryForSession: (sessionId: string) => string | null;
-  /**
-   * Replace a guessed selection directory with the authoritative one once sync
-   * has indexed the session. Safe to call at any time: it only ever promotes a
-   * guess, never overrides a confirmed selection.
-   */
-  adoptAuthoritativeSessionDirectory: (sessionId?: string) => void;
 };

@@ -40,7 +40,7 @@ import {
     useSessionHasLiveBashExecution,
     useSessionRunningCommand,
 } from '@/sync/sync-context';
-import { useSync } from '@/sync/use-sync';
+import { showSession } from '@/sync/session-actions';
 import { getRuntimeKey } from '@/lib/runtime-switch';
 import { createFirstVisibleSessionPerformanceTracker } from '@/sync/session-load-performance';
 import { resolveSessionWorkingPresentation } from './lib/turns/assistantWorkingState';
@@ -93,17 +93,11 @@ const ChatPane: React.FC<ChatContainerProps> = ({ active = true, autoOpenDraft =
         sendingNewSessionDraftId,
     );
 
-    // Sync actions
-    const sync = useSync();
     const syncDirectory = useSyncDirectory();
     const effectiveSessionDirectory = currentSessionDirectory ?? syncDirectory;
     const currentSessionKey = currentSessionId
         ? JSON.stringify([getRuntimeKey(), effectiveSessionDirectory, currentSessionId])
         : null;
-    const ensureSessionRenderable = React.useCallback(
-        (sessionId: string) => sync.ensureSessionRenderable(sessionId),
-        [sync],
-    );
 
     // UI store
     const isExpandedInput = useUIStore((state) => state.isExpandedInput);
@@ -418,8 +412,8 @@ const ChatPane: React.FC<ChatContainerProps> = ({ active = true, autoOpenDraft =
     );
     const retrySessionLoad = React.useCallback(() => {
         if (!active || !currentSessionId) return;
-        void sync.ensureSessionRenderable(currentSessionId);
-    }, [active, currentSessionId, sync]);
+        void showSession(currentSessionId);
+    }, [active, currentSessionId]);
 
     React.useEffect(() => {
         if (!active || !currentSessionId) return;
@@ -446,8 +440,8 @@ const ChatPane: React.FC<ChatContainerProps> = ({ active = true, autoOpenDraft =
     React.useEffect(() => {
         if (!active || !currentSessionId) return;
         if (hasRenderableSessionSnapshot) return;
-        void ensureSessionRenderable(currentSessionId);
-    }, [active, currentSessionId, ensureSessionRenderable, hasRenderableSessionSnapshot]);
+        void showSession(currentSessionId);
+    }, [active, currentSessionId, hasRenderableSessionSnapshot]);
 
 	if (!currentSessionId && !draftOpen) {
 		// With auto-open, the draft welcome opens on the next tick (effect below),

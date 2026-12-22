@@ -1,9 +1,8 @@
 import type { ProjectEntry } from '@/lib/api/types';
 import { getProjectDisplayLabel } from '@/lib/projectDisplayLabel';
-import { findHomeProject } from '@/sync/global-session-directory';
+import { findHomeProject, GLOBAL_PROJECT_ID } from '@/sync/global-session-directory';
 import { normalizePath } from '../attachments/filePaths';
 
-export const GLOBAL_PROJECT_ID = '__home__';
 const GLOBAL_PROJECT_LABEL = "Don't work in a folder";
 
 export interface DraftTargetProject {

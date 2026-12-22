@@ -2,7 +2,6 @@ import { beforeEach, describe, expect, test } from 'bun:test';
 import type { Session } from '@/lib/chat/types';
 import { getRuntimeKey } from '@/lib/runtime-switch';
 import {
-  compareSessionsByLifecycleOrder,
   createSessionLifecycleComparator,
   observeSessionActivityEvent,
   removeSessionOrdering,
@@ -10,6 +9,9 @@ import {
   useSessionOrderingStore,
   raiseSessionOrderingBaselines,
 } from './session-ordering';
+
+const compare = (left: Session, right: Session, pinned: Set<string>, ranks: ReadonlyMap<string, number>) =>
+  createSessionLifecycleComparator(pinned, ranks)(left, right);
 
 const session = (
   id: string,
@@ -56,21 +58,21 @@ describe('session lifecycle ordering', () => {
       ['root-older', 90],
     ]);
 
-    expect(compareSessionsByLifecycleOrder(rootOlder, rootNewer, new Set(), rankById)).toBeLessThan(0);
-    expect(compareSessionsByLifecycleOrder(childOlder, childNewer, new Set(), rankById)).toBeLessThan(0);
-    expect(compareSessionsByLifecycleOrder(childOlder, otherParentChild, new Set(), rankById)).toBeGreaterThan(0);
-    expect(compareSessionsByLifecycleOrder(childOlder, rootNewer, new Set(), rankById)).toBeGreaterThan(0);
+    expect(compare(rootOlder, rootNewer, new Set(), rankById)).toBeLessThan(0);
+    expect(compare(childOlder, childNewer, new Set(), rankById)).toBeLessThan(0);
+    expect(compare(childOlder, otherParentChild, new Set(), rankById)).toBeGreaterThan(0);
+    expect(compare(childOlder, rootNewer, new Set(), rankById)).toBeGreaterThan(0);
   });
 
   test('freezes timestamp fallback until a lifecycle transition', () => {
     const older = session('older', 10);
     const newer = session('newer', 20);
-    expect(compareSessionsByLifecycleOrder(older, newer, new Set(), new Map())).toBeGreaterThan(0);
+    expect(compare(older, newer, new Set(), new Map())).toBeGreaterThan(0);
 
     const metadataOnlyUpdate = session('older', 30);
-    expect(compareSessionsByLifecycleOrder(metadataOnlyUpdate, newer, new Set(), new Map())).toBeGreaterThan(0);
+    expect(compare(metadataOnlyUpdate, newer, new Set(), new Map())).toBeGreaterThan(0);
 
-    expect(compareSessionsByLifecycleOrder(
+    expect(compare(
       metadataOnlyUpdate,
       newer,
       new Set(),
@@ -90,13 +92,13 @@ describe('session lifecycle ordering', () => {
   test('authoritative snapshot raises frozen baselines without live ranks', () => {
     const older = session('older', 10);
     const newer = session('newer', 20);
-    expect(compareSessionsByLifecycleOrder(older, newer, new Set(), new Map())).toBeGreaterThan(0);
+    expect(compare(older, newer, new Set(), new Map())).toBeGreaterThan(0);
 
     const liveBump = session('older', 30);
-    expect(compareSessionsByLifecycleOrder(liveBump, newer, new Set(), new Map())).toBeGreaterThan(0);
+    expect(compare(liveBump, newer, new Set(), new Map())).toBeGreaterThan(0);
 
     raiseSessionOrderingBaselines([liveBump, newer]);
-    expect(compareSessionsByLifecycleOrder(liveBump, newer, new Set(), new Map())).toBeLessThan(0);
+    expect(compare(liveBump, newer, new Set(), new Map())).toBeLessThan(0);
   });
 
   test('store-held live rank is not raised by an authoritative snapshot', () => {
@@ -107,7 +109,7 @@ describe('session lifecycle ordering', () => {
 });
 
 describe('createSessionLifecycleComparator', () => {
-  test('orders exactly like compareSessionsByLifecycleOrder, including pins, ranks, and item wrappers', () => {
+  test('puts pinned sessions first, then prompted ones, then the latest, also for wrapped items', () => {
     const withDirectory = (value: Session, directory: string): Session => ({ ...value, directory } as Session);
     const sessions = [
       withDirectory(session('a', 100), '/repo'),
@@ -122,13 +124,12 @@ describe('createSessionLifecycleComparator', () => {
     observeSessionActivityEvent('a', 'active');
     const ranks = useSessionOrderingStore.getState().rankById;
 
-    const expected = [...sessions].sort((left, right) => compareSessionsByLifecycleOrder(left, right, pinned, ranks));
-    expect(expected[0].id).toBe('c');
+    const expected = ['c', 'a', 'e', 'b', 'f', 'd'];
     expect([...sessions].sort(createSessionLifecycleComparator(pinned, ranks)).map((item) => item.id))
-      .toEqual(expected.map((item) => item.id));
+      .toEqual(expected);
 
     const wrapped = sessions.map((item) => ({ session: item }));
     expect(wrapped.sort(createSessionLifecycleComparator(pinned, ranks, (entry: { session: Session }) => entry.session)).map((entry) => entry.session.id))
-      .toEqual(expected.map((item) => item.id));
+      .toEqual(expected);
   });
 });

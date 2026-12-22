@@ -21,6 +21,12 @@ export async function createSession(fields: NewSessionFields = {}): Promise<Sess
   return created ? liveSessionRecordToUiSession(created) : null;
 }
 
+/** Loads the session the chat shows, selecting it first when the store shows another. */
+export async function showSession(sessionId: string): Promise<void> {
+  if (store().getState().selectedSessionId === sessionId) await store().ensureHydrated(sessionId);
+  else await store().select(sessionId);
+}
+
 export async function deleteSession(id: string): Promise<boolean> {
   await store().remove(id);
   return true;

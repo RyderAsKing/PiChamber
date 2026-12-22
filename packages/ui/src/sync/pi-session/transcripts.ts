@@ -338,8 +338,15 @@ export class Transcripts {
       })),
       ...earlier?.abandoned ?? [],
     ].filter(({ id }, index, all) => !onBranch.has(id) && all.findIndex((entry) => entry.id === id) === index);
-    if (abandoned.length === 0) clearRevertNavigation(sessionId);
-    else setRevertNavigation(sessionId, earlier ? { ...navigation, previousLeafId: earlier.previousLeafId } : navigation, abandoned);
+    if (abandoned.length === 0) {
+      clearRevertNavigation(sessionId);
+      return;
+    }
+    setRevertNavigation(sessionId, {
+      targetEntryId: navigation.targetEntryId,
+      previousLeafId: (earlier ?? navigation).previousLeafId,
+      abandoned,
+    });
   }
 
   /** Check the cap soon, outside the commit that may have exceeded it. */
