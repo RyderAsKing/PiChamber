@@ -51,9 +51,8 @@ bun run profile:idle -- --url http://127.0.0.1:4599 --baseline artifacts/before 
 ```
 
 Scenario options reach a specific mounted state, because idle cost depends on
-what is mounted: `--session`, `--tab`, `--panel <mode>`, `--expand-projects`,
-`--expand-sessions`, and `--then-tab` (navigate away after settling, to measure
-what a surface keeps doing once the user has left it).
+what is mounted: `--session`, `--panel <mode>`, `--expand-projects`, and
+`--expand-sessions`.
 
 ## profile:interactions
 
@@ -256,10 +255,11 @@ workload under test.
 
 | File | Responsibility |
 |---|---|
-| `cdp.mjs` | Chrome launch, target discovery, minimal CDP client. Owns the anti-throttling launch flags. |
+| `cdp.mjs` | Chrome launch and shutdown, target discovery, minimal CDP client. Owns the anti-throttling launch flags. The screenshot script and `test:pwa-layout` use it too. |
+| `cli.mjs` | What the commands share at the terminal: option parsing with number checks, the artifact directory, JSON files, tables, baseline deltas, and budgets. |
+| `capture.mjs` | Scenario setup (sidebar expansion, settling; always before the measured window) and recording: metric samples, frame liveness, CPU profile, trace, stream counters. |
 | `metrics.mjs` | Metric derivations shared by the profilers: growth rates, percentiles, long-task and trace-event summaries. |
 | `cpu-profile.mjs` | Aggregates `Profiler.stop()` output into self time per function. |
 | `idle-probe.mjs` | Page-side instrumentation installed before application code runs; attributes scheduled work to the call site that scheduled it. Must never change observable behaviour. |
-| `network.mjs` | Network-volume helpers for the idle profiler: report-safe URL sanitizing (pathnames plus query names, never values), settle/idle/cycle window summaries, `--cycle-panels` mode normalization, and the rail click/verify page scripts. |
-| `scenario.mjs` | Shared scenario setup, currently sidebar expansion. Setup always runs before the measured window. |
+| `network.mjs` | Network-volume helpers for the idle profiler: report-safe URL sanitizing (pathnames plus query names, never values), settle/idle/cycle window summaries, `--cycle-panels` mode normalization, and the rail click with its check. |
 | `animation-fixture.html` | Isolated animation variants for `profile:animation`. |

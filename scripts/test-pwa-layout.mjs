@@ -4,7 +4,7 @@ import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { CdpClient, createPageTarget, evaluateValue, launchChrome, reservePort } from './perf/cdp.mjs';
+import { openBrowser } from './perf/cdp.mjs';
 
 // Browser geometry regression for #203. Desktop engines cannot reproduce iOS
 // standalone chrome, so supply its reported viewport split explicitly. See
@@ -13,13 +13,8 @@ const chrome = process.argv[process.argv.indexOf('--chrome') + 1];
 assert(process.argv.includes('--chrome') && chrome, 'Usage: node scripts/test-pwa-layout.mjs --chrome /path/to/chrome');
 const mobileCss = readFileSync(new URL('../packages/ui/src/styles/mobile.css', import.meta.url), 'utf8');
 const temporaryDirectory = mkdtempSync(join(tmpdir(), 'pichamber-pwa-layout-'));
-const port = await reservePort();
-const browser = launchChrome({ chrome, profileDir: temporaryDirectory, port, headless: true, extraArgs: ['--no-sandbox'] });
-let client;
+const { client, close } = await openBrowser({ chrome });
 try {
-  const target = await createPageTarget(port);
-  client = new CdpClient(target.webSocketDebuggerUrl);
-  await client.connect();
   const { frameTree } = await client.send('Page.getFrameTree');
   const collectorBundle = join(temporaryDirectory, 'viewport-layout.cjs');
   const build = spawnSync('bun', ['build', fileURLToPath(new URL('../packages/ui/src/lib/perf/viewportLayout.ts', import.meta.url)), '--target=browser', '--format=cjs', '--outfile', collectorBundle], { encoding: 'utf8' });
@@ -84,7 +79,7 @@ document.querySelector('#result').textContent = JSON.stringify({
 });
 })();
 </script></body></html>` });
-      const result = await evaluateValue(client, "JSON.parse(document.querySelector('#result').textContent)");
+      const result = await client.evaluate("JSON.parse(document.querySelector('#result').textContent)");
       assert.equal(result.viewport, viewport, 'Fixture viewport must match the requested geometry');
       console.log({ large, dynamic, top, strip, safeBottom, ...result });
       assert.equal(result.htmlHeight, Math.min(large, viewport + top), '<html> must grow by the top inset, capped at lvh');
@@ -92,7 +87,7 @@ document.querySelector('#result').textContent = JSON.stringify({
       assert.equal(result.shellHeight, result.viewport, 'PWA shell must fit its layout viewport');
       assert.equal(result.bottomGap, Math.max(16, safeBottom - strip), 'Composer must reserve only the bottom safe area inside the web view, once');
       assert(result.footerBottom <= result.viewport - result.overlayHeight, 'Composer footer must remain above bottom clipping and overlay');
-      const measured = await evaluateValue(client, `(() => {
+      const measured = await client.evaluate(`(() => {
         const module = { exports: {} };
         ${collectorSource}
         const childrenBefore = document.body.childElementCount;
@@ -118,7 +113,7 @@ document.querySelector('#result').textContent = JSON.stringify({
       assert.equal(JSON.stringify(measured.snapshot).includes('PRIVATE_TEST_PROMPT'), false, 'Diagnostics must not capture prompt content');
     }
   }
-  const unavailable = await evaluateValue(client, `(() => {
+  const unavailable = await client.evaluate(`(() => {
     const module = { exports: {} };
     ${collectorSource}
     document.querySelector('form').style.marginBottom = '80px';
@@ -143,9 +138,6 @@ document.querySelector('#result').textContent = JSON.stringify({
   assert.equal(unavailable.failed, true);
   assert.equal(unavailable.childrenAfter, unavailable.childrenBefore, 'Probe cleanup must also run on failure');
 } finally {
-  client?.close();
-  const exited = new Promise((resolve) => browser.once('exit', resolve));
-  browser.kill();
-  await exited;
+  await close();
   rmSync(temporaryDirectory, { recursive: true, force: true });
 }
