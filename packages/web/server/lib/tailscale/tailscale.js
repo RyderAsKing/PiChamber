@@ -25,34 +25,6 @@ export const TAILSCALE_REMOVE_TIMEOUT_MS = 15_000;
 export const TAILSCALE_PROBE_TIMEOUT_MS = 5_000;
 export const TAILSCALE_APPROVAL_WAIT_MS = 5 * 60 * 1000;
 
-const TAILSCALE_STATES = [
-  'off',
-  'unavailable',
-  'blocked',
-  'starting',
-  'needs-approval',
-  'active',
-  'conflict',
-  'error',
-];
-
-const TAILSCALE_ERROR_CODES = [
-  'auth_required',
-  'not_installed',
-  'not_running',
-  'not_logged_in',
-  'permission_denied',
-  'needs_approval',
-  'conflict',
-  'apply_failed',
-  'remove_failed',
-  'status_query_failed',
-  'probe_failed',
-  'invalid_config',
-  'timeout',
-  'unknown',
-];
-
 const DEFAULT_TAILSCALE_CONFIG = Object.freeze({
   enabled: false,
   mode: TAILSCALE_DEFAULT_MODE,
@@ -113,39 +85,21 @@ export const checkTailscaleAuthGate = ({ enabled, mode, uiPasswordConfigured, un
 export const tailscaleCommandForPlatform = (platform) =>
   platform === 'win32' ? 'tailscale.exe' : 'tailscale';
 
+const installedExecutable = (platform, env) => {
+  if (platform === 'darwin') return '/Applications/Tailscale.app/Contents/MacOS/Tailscale';
+  if (platform === 'win32') return `${env?.ProgramFiles || env?.PROGRAMFILES || 'C:\\Program Files'}\\Tailscale\\tailscale.exe`;
+  return null;
+};
+
 /**
- * Resolve the executable: the macOS/Windows well-known install location when
- * `existsSync` reports it present (GUI installs often leave no CLI on PATH,
- * and Electron launched from Finder has a minimal PATH), otherwise the PATH
- * command. Returns `{ command, source, fallback? }`. Uses argument arrays
- * (no shell) at the call site.
+ * The executable to run: the macOS/Windows well-known install location when
+ * it exists (GUI installs often leave no CLI on PATH, and Electron launched
+ * from Finder has a minimal PATH), otherwise the PATH command. Callers use
+ * argument arrays (no shell).
  */
-export const resolveTailscaleExecutable = ({ platform = process.platform, env = process.env, existsSync = null } = {}) => {
-  const command = tailscaleCommandForPlatform(platform);
-  if (platform === 'darwin') {
-    const macOsBundle = '/Applications/Tailscale.app/Contents/MacOS/Tailscale';
-    if (typeof existsSync === 'function') {
-      try {
-        if (existsSync(macOsBundle)) return { command: macOsBundle, source: 'bundle' };
-      } catch {
-        // Fall through to PATH lookup.
-      }
-    }
-    return { command, source: 'path', fallback: macOsBundle };
-  }
-  if (platform === 'win32') {
-    const programFiles = env?.ProgramFiles || env?.PROGRAMFILES || 'C:\\Program Files';
-    const installed = `${programFiles}\\Tailscale\\tailscale.exe`;
-    if (typeof existsSync === 'function') {
-      try {
-        if (existsSync(installed)) return { command: installed, source: 'installed' };
-      } catch {
-        // Fall through to PATH lookup.
-      }
-    }
-    return { command, source: 'path', fallback: installed };
-  }
-  return { command, source: 'path' };
+export const resolveTailscaleExecutable = ({ platform, env, existsSync }) => {
+  const installed = installedExecutable(platform, env);
+  return installed && existsSync(installed) ? installed : tailscaleCommandForPlatform(platform);
 };
 
 export const buildTailscaleServeArgs = ({ mode, httpsPort, localPort }) => {

@@ -1,3 +1,4 @@
+import express from 'express';
 import { EventEmitter } from 'node:events';
 import { PassThrough } from 'node:stream';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -17,6 +18,8 @@ import {
 import { createDefaultTailscaleRunner, createTailscaleService, persistTailscaleConfigForStartup } from './service.js';
 import { createTailscaleNcHealthFetch } from './nc-probe.js';
 import { createResolvePublicDns } from './public-dns.js';
+import { registerTailscaleRoutes } from './routes.js';
+import { request, serve } from '../http.test-kit.js';
 
 const HOST = 'mymachine.tailabc.ts.net';
 const SERVER_ID = 'test-server-id';
@@ -131,9 +134,9 @@ describe('tailscale helpers', () => {
     ['win32', 'tailscale.exe', 'D:\\Apps\\Tailscale\\tailscale.exe'],
   ])('finds the executable on %s', (platform, command, installed) => {
     const env = { ProgramFiles: 'D:\\Apps' };
-    expect(resolveTailscaleExecutable({ platform, env, existsSync: () => false })).toMatchObject({ command, source: 'path' });
+    expect(resolveTailscaleExecutable({ platform, env, existsSync: () => false })).toBe(command);
     if (installed) {
-      expect(resolveTailscaleExecutable({ platform, env, existsSync: (file) => file === installed }).command).toBe(installed);
+      expect(resolveTailscaleExecutable({ platform, env, existsSync: (file) => file === installed })).toBe(installed);
     }
   });
 
@@ -211,15 +214,6 @@ describe('turning Tailscale on', () => {
     expect(request.headers).toEqual({ Accept: 'application/json' });
   });
 
-  it('uses the macOS app bundle when it is installed', async () => {
-    const bundle = '/Applications/Tailscale.app/Contents/MacOS/Tailscale';
-    const executables = new Set();
-    const runTailscale = async ([executable]) => { executables.add(executable); return ok('{}'); };
-    const service = await createMachine().start({ platform: 'darwin', existsSync: (file) => file === bundle, runner: { runTailscale } });
-    await service.retry();
-    expect([...executables]).toEqual([bundle]);
-  });
-
   it.each([
     ['not_installed', missing()],
     ['not_running', ok(hostStatus({ BackendState: 'Stopped' }))],
@@ -283,6 +277,28 @@ describe('turning Tailscale on', () => {
     await persistTailscaleConfigForStartup({ ...startup, patch: PUBLIC, uiPasswordConfigured: true });
     expect(JSON.parse(machine.files.get(CONFIG))).toEqual(PUBLIC);
   });
+});
+
+it('the settings page reads and changes it only when signed in', async () => {
+  let signedIn = false;
+  const machine = createMachine();
+  const app = express();
+  registerTailscaleRoutes(app, {
+    express,
+    tailscaleService: await machine.start(),
+    uiAuthController: { requireAuth: (_req, res, next) => (signedIn ? next() : res.sendStatus(401)) },
+  });
+  const url = `${await serve(app)}/api/pichamber/tailscale`;
+  const configure = (body) => request(`${url}/config`, { method: 'PUT', body });
+  const all = () => Promise.all([request(`${url}/status`), configure(PRIVATE), request(`${url}/retry`, { method: 'POST' })]);
+  expect((await all()).map(({ status }) => status)).toEqual([401, 401, 401]);
+  expect(machine.commands).toEqual([]);
+
+  signedIn = true;
+  expect(await configure({ ...PRIVATE, unknown: true })).toMatchObject({ status: 200, body: { state: 'active' } });
+  expect(await request(`${url}/status`)).toMatchObject({ status: 200, body: { state: 'active' } });
+  expect(await request(`${url}/retry`, { method: 'POST' })).toMatchObject({ status: 200, body: { state: 'active' } });
+  expect(await configure({ httpsPort: 1 })).toMatchObject({ status: 422, body: { code: 'invalid_config' } });
 });
 
 describe('proving the URL reaches this server', () => {

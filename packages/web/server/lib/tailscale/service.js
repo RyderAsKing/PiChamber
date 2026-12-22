@@ -208,7 +208,7 @@ export const createTailscaleService = ({
   const effectiveRunner = runner || createDefaultTailscaleRunner({ platform });
   const executable = resolveTailscaleExecutable({ platform, env, existsSync });
   const effectiveTailnetHealthFetch = tailnetHealthFetch
-    || createTailscaleNcHealthFetch({ executable: executable.command });
+    || createTailscaleNcHealthFetch({ executable });
   const configPath = path.join(dataDir, TAILSCALE_CONFIG_FILE);
   const mappingPath = path.join(dataDir, TAILSCALE_MAPPING_FILE);
 
@@ -405,7 +405,7 @@ export const createTailscaleService = ({
 
   // The resolved install location when it exists, otherwise the PATH
   // command (spawn reports ENOENT, which we classify as not-installed).
-  const withExecutable = (args) => [executable.command, ...args];
+  const withExecutable = (args) => [executable, ...args];
 
   const queryStatus = async () => {
     const result = await effectiveRunner.runTailscale(
