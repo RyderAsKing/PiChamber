@@ -1,6 +1,6 @@
 import { PiSessionStore } from '@/apps/pi-session-store';
 import { PiRequestError, piClient } from '@/lib/pi/client';
-import type { PiSessionEvent, PiSessionListItem } from '@/lib/pi/protocol';
+import type { PiSessionEvent, PiSessionListItem, PiSessionShelfEntry } from '@/lib/pi/protocol';
 import { observePiStreamEpoch, resetPiRuntimeHealthCache } from '@/lib/pi/transport';
 import { getRuntimeKey } from '@/lib/runtime-switch';
 import { useNotificationStore } from '@/sync/notification-store';
@@ -26,6 +26,7 @@ export interface FakeSession {
   timeArchived?: number;
   createdAt: number;
   updatedAt: number;
+  parentId?: string;
   model?: { providerId: string; modelId: string };
   thinking?: string;
   /** The branch a detail request returns. */
@@ -64,7 +65,7 @@ const answered = [
   'navigateSession', 'sendPrompt', 'sendSteer', 'sendFollowUp',
   'forkSession', 'setSessionModel', 'setSessionThinking', 'uploadAttachment', 'deleteAttachment',
   'runBash', 'abortSession', 'compactSession', 'updateExtensionDraft',
-  'respondToExtensionDialog', 'sendExtensionSurface',
+  'respondToExtensionDialog', 'sendExtensionSurface', 'getSessionShelf', 'setSessionShelf',
 ] as const;
 type RequestName = typeof answered[number];
 
@@ -99,6 +100,8 @@ export class FakePi {
   projects: Array<{ directory: string; selected?: boolean }> = [];
   settings: Record<string, unknown> = { version: 1 };
   pendingInput: Array<{ sessionId: string; directory: string; pending: unknown }> = [];
+  /** Which sessions the server keeps snoozed. */
+  shelf: Record<string, PiSessionShelfEntry> = {};
   /** Fields the daemon and its extensions give the next created session. */
   created: Partial<FakeSession> = {};
   readonly sessions = new Map<string, FakeSession>();
@@ -416,6 +419,11 @@ export class FakePi {
       case 'respondToExtensionDialog':
       case 'sendExtensionSurface':
         return undefined;
+      case 'getSessionShelf':
+        return { sessions: this.shelf };
+      case 'setSessionShelf':
+        this.shelf[fields.sessionId as string] = fields.snoozedUntil ? { snoozedUntil: fields.snoozedUntil as number } : {};
+        return this.shelf[fields.sessionId as string];
       case 'runBash':
         return { id: 'bash-1' };
       case 'sendPrompt':
@@ -451,9 +459,9 @@ export class FakePi {
   }
 
   private sessionOf(session: FakeSession) {
-    const { id, directory, title, archived, timeArchived, createdAt, updatedAt, model, thinking } = session;
+    const { id, directory, title, archived, timeArchived, createdAt, updatedAt, parentId, model, thinking } = session;
     return {
-      id, directory, title, archived, timeArchived, createdAt, updatedAt, model, thinking,
+      id, directory, title, archived, timeArchived, createdAt, updatedAt, parentId, model, thinking,
       messageCount: session.messages.length,
     };
   }

@@ -1,0 +1,300 @@
+import { act, mount, settle, wholePage } from '@/test-kit/page';
+import { FakePi, type FakeSession } from '@/sync/__tests__/fake-pi';
+import { afterEach, beforeEach, expect, mock, setSystemTime, test } from 'bun:test';
+import { getDefaultTheme } from '@/lib/theme/themes';
+import { useProjectsStore } from '@/stores/useProjectsStore';
+import { useUIStore } from '@/stores/useUIStore';
+import { useDirectoryStore } from '@/stores/useDirectoryStore';
+import { useSessionMultiSelectStore } from '@/stores/useSessionMultiSelectStore';
+import { useSessionPinnedStore } from '@/stores/useSessionPinnedStore';
+import { useSessionShelfStore } from '@/stores/useSessionShelfStore';
+import { useSidebarSpaceStore } from '@/stores/useSidebarSpaceStore';
+import { useSessionUIStore } from '@/sync/session-ui-store';
+import type { SidebarViewMode } from '@/lib/sidebarViewMode';
+
+let toasts: Array<{ title: string; action?: { label: string; onClick: () => void } }> = [];
+let copied: string[] = [];
+let saved: Array<{ filename: string; data: string }> = [];
+const say = (title: string, options?: { action?: { label: string; onClick: () => void } }) => { toasts.push({ title, action: options?.action }); };
+const toast = { success: say, error: say, info: say, warning: say };
+mock.module('@/components/ui', () => ({ toast }));
+mock.module('@/components/ui/toast', () => ({ toast }));
+const theme = { currentTheme: getDefaultTheme(false) };
+mock.module('@/contexts/useThemeSystem', () => ({ useThemeSystem: () => theme, useOptionalThemeSystem: () => null }));
+
+mock.module('@/hooks/useProviderLogo', () => ({ useProviderLogo: () => ({ src: null, onError: () => {}, hasLogo: false }) }));
+
+mock.module('@/lib/clipboard', () => ({ copyTextToClipboard: async (text: string) => { copied.push(text); return { ok: true }; } }));
+mock.module('@/lib/nativeFileSave', () => ({ saveOrShareFile: async (file: (typeof saved)[number]) => { saved.push(file); } }));
+
+const { SessionSidebar } = await import('./SessionSidebar');
+const { RuntimeAPIContext } = await import('@/contexts/runtimeAPIContext');
+const { getPiSessionStore } = await import('@/apps/pi-session-store');
+
+const HOUR = 3_600_000;
+const NOW = new Date(2026, 9, 16, 14, 0).getTime(); // a Friday
+let pi: FakePi;
+let page: Awaited<ReturnType<typeof mount>>;
+const git = {
+  checkIsGitRepository: async () => false,
+  getGitBranches: async () => null,
+  getGitStatus: async () => ({ isClean: true }),
+};
+
+beforeEach(() => {
+  setSystemTime(NOW);
+  pi = new FakePi();
+  toasts = [];
+  copied = [];
+  saved = [];
+  localStorage.clear();
+  getPiSessionStore().clear();
+  useSessionMultiSelectStore.getState().disable();
+  useSessionPinnedStore.setState({ ids: new Set() });
+  useSessionShelfStore.setState({ entries: {}, status: 'idle' });
+  useSidebarSpaceStore.getState().clearSpaceSelection();
+  useDirectoryStore.setState({ homeDirectory: '/home/me' });
+  useProjectsStore.setState({
+    projects: [{ id: 'a', path: '/work/alpha' }, { id: 'b', path: '/work/beta' }], activeProjectId: 'a', manualProjectOrder: ['a', 'b'],
+  });
+  useUIStore.setState({ showDeletionDialog: true });
+  useSessionUIStore.setState({ currentSessionId: null });
+  add('alpha-now', 1);
+  add('alpha-old', 90 * 24);
+  add('beta-yesterday', 24, { directory: '/work/beta' });
+  add('home-now', 2, { directory: '/home/me' });
+  add('beta-gone', 40, { directory: '/work/beta', archived: true, timeArchived: NOW - HOUR });
+});
+afterEach(async () => { setSystemTime(); await page.unmount(); pi.dispose(); });
+
+const add = (id: string, hoursAgo: number, fields: Partial<FakeSession> = {}) =>
+  pi.add(id, { directory: '/work/alpha', createdAt: NOW - hoursAgo * HOUR, updatedAt: NOW - hoursAgo * HOUR, ...fields });
+
+const open = async (view: SidebarViewMode = 'threads', props = {}) => {
+  useUIStore.setState({ sidebarViewMode: view });
+  await getPiSessionStore().start({ directory: '/work/alpha' });
+  await getPiSessionStore().refreshAllDirectoryCatalogs(['/work/alpha', '/work/beta', '/home/me']);
+  page = await mount(<RuntimeAPIContext value={{ git } as never}><SessionSidebar {...props} /></RuntimeAPIContext>);
+  await settle(20);
+};
+const row = (id: string) => page.select(`[data-session-row="${id}"]`)[0];
+/** The sessions listed, top to bottom. */
+const rows = () => page.select('[data-session-row]').map((element) => element.getAttribute('data-session-row'));
+/** The button that opens a session. */
+const title = (id: string) => row(id).descendants().find((element) => element.matches('button'))!;
+const inRow = (id: string, label: string) => row(id).descendants().find((element) => element.getAttribute('aria-label') === label)!;
+const choose = async (id: string, item: string) => {
+  await page.fire(title(id), 'contextmenu', { button: 2, clientX: 5, clientY: 5 });
+  await settle(20);
+  await wholePage.click(item);
+  await settle(20);
+};
+const sent = (name: string) => (pi.inputs.get(name) ?? []).map(([input]) => input);
+const undo = () => settle(() => toasts.at(-1)!.action!.onClick());
+
+/** What the list says without its header, footer and times. */
+const said = () => page.lines().filter((line) => line !== 'New session' && !/^\d+(h|mo|d ago|d)$/.test(line));
+
+const card = (id: string, folder: string) => [id, ...(folder === 'No folder' ? [] : [folder[0]]), folder];
+const everything = [...card('alpha-now', 'Alpha'), ...card('home-now', 'No folder'), ...card('beta-yesterday', 'Beta'), ...card('alpha-old', 'Alpha')];
+test.each<[SidebarViewMode, unknown[]]>([
+  ['threads', ['Recent', ...everything, 'Archived', '1']],
+  ['folder', ['A', 'Alpha', 'alpha-now', 'alpha-old', 'B', 'Beta', 'beta-yesterday', 'No folder', 'home-now', 'Add folder', 'Archived', '1']],
+  ['timeline', ['Today', ...everything.slice(0, 5), 'Yesterday', ...card('beta-yesterday', 'Beta'),
+    'This week', ...card('beta-gone', 'Beta'), 'Older', ...card('alpha-old', 'Alpha')]],
+  ['workspace', ['All sessions', 'A', 'Alpha', 'B', 'Beta', 'Add folder', ...everything, 'Archived', '1']],
+])('the %s view', async (view, expected) => {
+  await open(view);
+  expect(said()).toEqual(expected);
+});
+
+test('a session opens from its row, and says so to a drawer', async () => {
+  const onSessionSelected = mock();
+  await open('threads', { mobileVariant: true, onSessionSelected });
+  await page.click(title('beta-yesterday'));
+  expect(useSessionUIStore.getState().currentSessionId).toBe('beta-yesterday');
+  expect(onSessionSelected.mock.calls).toEqual([['beta-yesterday']]);
+  // Nothing more to say about the open session, unless the drawer asked for it.
+  await page.click(title('beta-yesterday'));
+  expect(onSessionSelected).toHaveBeenCalledTimes(1);
+});
+
+test('a session is renamed from its row or its menu', async () => {
+  await open('folder');
+  await page.fire(title('alpha-now'), 'dblclick');
+  await page.type('Rename', 'First');
+  await page.press('Rename', 'Enter');
+  await page.fire(page.select('form')[0], 'submit');
+  await settle(20);
+  expect(row('alpha-now').textContent).toContain('First');
+
+  await choose('alpha-old', 'Rename');
+  await page.type('Rename', 'Second');
+  await act(async () => { document.body.dispatchEvent(new MouseEvent('mousedown', { bubbles: true })); });
+  await settle(20);
+  expect(row('alpha-old').textContent).toContain('Second');
+
+  await choose('home-now', 'Rename');
+  await page.type('Rename', 'Never mind');
+  await page.press('Rename', 'Escape');
+  expect(page.has('Rename')).toBe(false);
+  expect(sent('renameSession')).toMatchObject([{ sessionId: 'alpha-now', title: 'First' }, { sessionId: 'alpha-old', title: 'Second' }]);
+});
+
+test('pinned sessions lead every view until they are unpinned', async () => {
+  for (const view of ['threads', 'folder', 'timeline'] as const) {
+    await open(view);
+    await choose('alpha-old', 'Pin session');
+    expect([said()[0], rows()[0]]).toEqual(['Pinned', 'alpha-old']);
+    await choose('alpha-old', 'Unpin session');
+    expect(page.has('Pinned')).toBe(false);
+    await page.unmount();
+  }
+});
+
+test('Archive takes a session and its forks away at once, and Undo brings them back pinned', async () => {
+  add('fork', 1, { parentId: 'alpha-now' });
+  await open();
+  await choose('alpha-now', 'Pin session');
+  await page.click(inRow('alpha-now', 'Archive'));
+  await settle(20);
+  expect(rows()).toEqual(['home-now', 'beta-yesterday', 'alpha-old']);
+  expect(said().slice(-2)).toEqual(['Archived', '3']);
+  expect(toasts.map((entry) => entry.title)).toEqual(['Archived “alpha-now”']);
+  await undo();
+  expect(rows()).toHaveLength(5);
+  expect(said()[0]).toBe('Pinned');
+});
+
+test('Delete asks first, counting forks, until it is told not to', async () => {
+  add('fork', 1, { parentId: 'alpha-now' });
+  await open('folder');
+  await choose('alpha-now', 'Delete');
+  expect(wholePage.text()).toContain('"alpha-now" and its 1 sub-task will be permanently deleted.');
+  await wholePage.click('Cancel');
+  expect(pi.sessions.size).toBe(6);
+  await choose('alpha-now', 'Delete');
+  await wholePage.click('Never ask');
+  await wholePage.click('Delete');
+  await settle(20);
+  expect([...pi.sessions.keys()]).toEqual(['alpha-old', 'beta-yesterday', 'home-now', 'beta-gone']);
+  await choose('home-now', 'Delete');
+  await page.fire(inRow('alpha-old', 'Archive'), 'click', { shiftKey: true });
+  await settle(20);
+  expect([...pi.sessions.keys()]).toEqual(['beta-yesterday', 'beta-gone']);
+  expect(toasts.map((entry) => entry.title)).toEqual(['Deleted 2 sessions', 'Session deleted', 'Session deleted']);
+});
+
+test('an archived session is brought back from its shelf', async () => {
+  await open();
+  await page.click('Archived');
+  await choose('beta-gone', 'Unarchive');
+  expect(pi.sessions.get('beta-gone')!.archived).toBe(false);
+  expect(toasts.at(-1)!.title).toBe('Session unarchived');
+  expect(page.has('Archived')).toBe(false);
+});
+
+test('a snoozed session waits on its shelf until it is woken', async () => {
+  await open();
+  await page.fire(title('alpha-now'), 'contextmenu', { button: 2, clientX: 5, clientY: 5 });
+  await settle(20);
+  await wholePage.click('Snooze');
+  await settle(20);
+  await wholePage.click('Tomorrow');
+  await settle(20);
+  expect(rows()).not.toContain('alpha-now');
+  await page.click('Snoozed');
+  await page.click(inRow('alpha-now', 'Wake'));
+  await settle(20);
+  expect(rows()[0]).toBe('alpha-now');
+  expect(sent('setSessionShelf')).toMatchObject([{ sessionId: 'alpha-now' }, { sessionId: 'alpha-now', snoozedUntil: null }]);
+});
+
+test('a session id is copied, and a session exported whole', async () => {
+  const messages = Array.from({ length: 60 }, (_, index) => ({ id: `m${index}`, role: index % 2 ? 'assistant' as const : 'user' as const, text: `line ${index}` }));
+  Object.assign(pi.sessions.get('alpha-now')!, { older: messages.slice(0, 55), messages: messages.slice(55) });
+  await open();
+  await choose('alpha-now', 'Copy session ID');
+  expect(copied).toEqual(['alpha-now']);
+  await choose('alpha-now', 'Export Markdown');
+  await settle(20);
+  expect(toasts.at(-1)!.title).toBe('Session exported');
+  expect(saved[0].filename).toBe('alpha-now-2026-10-16.md');
+  expect(saved[0].data.match(/^line \d+$/gm)).toEqual(messages.map((message) => message.text));
+});
+
+test('selected sessions are archived or deleted together', async () => {
+  await open('timeline');
+  await page.click('Select sessions');
+  await page.click(title('alpha-now'));
+  await page.fire(title('beta-yesterday'), 'click', { shiftKey: true });
+  expect(page.has('2 selected')).toBe(true);
+  await page.press(page.container, 'Backspace', { ctrlKey: true });
+  await settle(20);
+  expect(pi.requests.filter((request) => request.startsWith('archiveSession'))).toHaveLength(2);
+  await undo();
+
+  await page.press(page.container, 'a', { ctrlKey: true });
+  await page.click('Exit selection');
+  expect(page.has('Exit selection')).toBe(false);
+
+  await page.click('Select sessions');
+  await page.click(title('beta-gone'));
+  await page.click('Delete');
+  expect(wholePage.has('1 session will be permanently deleted.')).toBe(true);
+  await wholePage.click(wholePage.all('Delete').at(-1)!);
+  await settle(20);
+  expect(pi.sessions.has('beta-gone')).toBe(false);
+});
+
+test('search finds sessions, archived ones too, by title or folder', async () => {
+  await open('folder');
+  const search = async (text: string) => {
+    if (!page.has('Search sessions...')) await page.click('Search sessions');
+    await page.type('Search sessions...', text);
+    await settle(150);
+  };
+  await search('beta');
+  expect(rows()).toEqual(['beta-yesterday', 'beta-gone']);
+  expect(page.has('2 matches')).toBe(true);
+  await search('nothing like this');
+  expect(page.has('No matching sessions')).toBe(true);
+  await search('home-now');
+  await page.click(title('home-now'));
+  await settle(150);
+  expect(page.has('Search sessions...')).toBe(false);
+  expect(rows()).toHaveLength(4);
+});
+
+test('the folder filter narrows a view to one folder, and is remembered', async () => {
+  await open();
+  await page.pick('Filter by folder', 'Beta');
+  expect(rows()).toEqual(['beta-yesterday']);
+  await page.unmount();
+  await open('timeline');
+  expect(rows()).toEqual(['beta-yesterday', 'beta-gone']);
+  await page.click('Clear folder filter: Beta');
+  expect(rows()).toHaveLength(5);
+});
+
+test('a folder folds, pages its sessions, and starts new ones', async () => {
+  pi.sessions.clear();
+  for (let index = 0; index < 13; index += 1) add(`s${index}`, index + 1);
+  await open('folder', { hideDirectoryControls: false });
+  await page.click('Alpha');
+  expect(rows()).toEqual([]);
+  expect(said().slice(0, 3)).toEqual(['A', 'Alpha', '13']);
+  await page.click('Alpha');
+  expect(rows()).toHaveLength(13);
+  await page.click(page.all('New session')[2]);
+  expect(useSessionUIStore.getState().newSessionDraft).toMatchObject({ open: true, selectedProjectId: 'b' });
+});
+
+test('the workspace bar picks a folder and opens its latest session', async () => {
+  await open('workspace');
+  await page.click('Beta');
+  expect(rows()).toEqual(['beta-yesterday']);
+  expect(useSessionUIStore.getState().currentSessionId).toBe('beta-yesterday');
+  await page.click('All sessions');
+  expect(rows()).toHaveLength(4);
+});

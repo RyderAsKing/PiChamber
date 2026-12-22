@@ -23,7 +23,6 @@ import { useSessionUIStore } from '@/sync/session-ui-store';
 import { useGlobalSessionStatus, useSession, useSessionMessages, useSessionTitleGenerating } from '@/sync/sync-context';
 import { titleSwapClassName, useGeneratedTitleSwap } from '@/components/session/useGeneratedTitleSwap';
 import { SessionSandboxMark } from '@/components/session/SessionSandboxMark';
-import { useSync } from '@/sync/use-sync';
 import { useProjectsStore } from '@/stores/useProjectsStore';
 import { useDirectoryStore as useDirectoryMetadataStore } from '@/stores/useDirectoryStore';
 import { useGitBranchLabel } from '@/stores/useGitStore';
@@ -67,7 +66,7 @@ import { useShallow } from 'zustand/react/shallow';
 import type { IconName } from "@/components/icon/icons";
 import { toast } from '@/components/ui';
 import { copyTextToClipboard } from '@/lib/clipboard';
-import { buildExportFilename, downloadAsMarkdown, formatSessionAsMarkdown, saveAsMarkdownDesktop } from '@/lib/exportSession';
+import { exportSession } from '@/lib/exportSession';
 import { Button } from '@/components/ui/button';
 import type { MobileWorkspaceTab, MobileWorkspaceTabDef } from '@/apps/mobileWorkspaceTabs';
 import { getVisibleMobileWorkspaceTabs } from '@/apps/mobileWorkspaceTabs';
@@ -521,7 +520,6 @@ export const Header: React.FC<HeaderProps> = ({
   }, [currentSession, currentSessionId, headerLocationLabel]);
   const currentTitleGenerating = useSessionTitleGenerating(currentSessionId ?? '');
   const shownSessionTitle = useGeneratedTitleSwap(currentSessionId ?? '', currentSessionTitle, currentTitleGenerating);
-  const sync = useSync();
   const updateSessionTitle = useSessionUIStore((state) => state.updateSessionTitle);
   const archiveSessions = useSessionUIStore((state) => state.archiveSessions);
   const deleteSessions = useSessionUIStore((state) => state.deleteSessions);
@@ -573,31 +571,9 @@ export const Header: React.FC<HeaderProps> = ({
       toast[result.ok ? 'success' : 'error']((result.ok ? "Session ID copied" : "Failed to copy session ID"));
     }).catch(() => toast.error("Failed to copy session ID"));
   }, [currentSessionId]);
-  const exportCurrentSession = React.useCallback(async () => {
-    if (!currentSessionId || !openDirectory) {
-      toast.error("Nothing to export");
-      return;
-    }
-    try {
-      await sync.syncSession(currentSessionId);
-    } catch {
-      toast.error("Failed to load the complete session history");
-      return;
-    }
-    // Original snapshot always returned an empty list; the directory
-    // child-store manager was retired, so preserve the always-empty outcome
-    // without the dead dependency.
-    const records: Parameters<typeof formatSessionAsMarkdown>[0] = [];
-    if (records.length === 0) {
-      toast.error("Nothing to export");
-      return;
-    }
-    const markdown = formatSessionAsMarkdown(records, currentSession?.title ?? null);
-    const filename = buildExportFilename(currentSession?.title ?? null);
-    const savedPath = await saveAsMarkdownDesktop(markdown, filename);
-    if (!savedPath) downloadAsMarkdown(markdown, filename);
-    toast.success("Session exported");
-  }, [currentSession?.title, currentSessionId, openDirectory, sync]);
+  const exportCurrentSession = () => {
+    if (currentSessionId && openDirectory) void exportSession({ id: currentSessionId, title: currentSession?.title, directory: openDirectory });
+  };
 
   const isCurrentSessionActive = currentSessionStatus?.type === 'busy' || currentSessionStatus?.type === 'retry';
 
@@ -1272,7 +1248,7 @@ export const Header: React.FC<HeaderProps> = ({
                       <DropdownMenuItem onClick={copyCurrentBranchName}><Icon name="git-branch" className="mr-2 size-4" />{"Copy branch name"}</DropdownMenuItem>
                     ) : null}
                     <DropdownMenuSeparator />
-                    <DropdownMenuItem onClick={() => void exportCurrentSession()}><Icon name="download" className="mr-2 size-4" />{"Export Markdown"}</DropdownMenuItem>
+                    <DropdownMenuItem onClick={exportCurrentSession}><Icon name="download" className="mr-2 size-4" />{"Export Markdown"}</DropdownMenuItem>
                     <DropdownMenuSeparator />
                     <DropdownMenuItem onClick={() => setPendingHeaderRetentionAction('archive')}><Icon name="inbox-archive" className="mr-2 size-4" />{"Archive"}</DropdownMenuItem>
                     <DropdownMenuItem className="text-destructive focus:text-destructive" onClick={() => setPendingHeaderRetentionAction('delete')}><Icon name="delete-bin" className="mr-2 size-4" />{"Delete"}</DropdownMenuItem>

@@ -338,31 +338,6 @@ export const revealDesktopPath = async (path: string): Promise<boolean> => {
   }
 };
 
-export const saveDesktopMarkdownFile = async (
-  defaultFileName: string,
-  content: string,
-): Promise<string | null> => {
-  if (!hasDesktopInvoke() || !isDesktopLocalOriginActive()) {
-    return null;
-  }
-
-  const trimmedFileName = defaultFileName?.trim();
-  if (!trimmedFileName) {
-    return null;
-  }
-
-  try {
-    const result = await invokeDesktop<string>('desktop_save_markdown_file', {
-      defaultFileName: trimmedFileName,
-      content,
-    });
-    return typeof result === 'string' && result.trim().length > 0 ? result : null;
-  } catch (error) {
-    console.warn('Failed to save markdown file', error);
-    return null;
-  }
-};
-
 export const openDesktopProjectInApp = async (
   projectPath: string,
   appId: string,

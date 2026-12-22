@@ -23,10 +23,9 @@ import { getRuntimeBearerTokenSync } from '@/lib/runtime-auth';
 import { getRuntimeApiBaseUrl } from '@/lib/runtime-switch';
 import { streamPerfCount } from '@/stores/utils/streamDebug';
 import { QuickSessionAction } from './QuickSessionAction';
-import { SessionNodeExportDialog } from './SessionNodeExportDialog';
+import { exportSession } from '@/lib/exportSession';
 import { SessionNodeContextMenuContent, SessionNodeDropdownMenuContent } from './SessionNodeContextMenu';
 import { holdSessionRowPosition } from './sessionRowAnchor';
-import { collectNodeDescendantIds, useSessionExport } from './useSessionExport';
 import { useSessionMultiSelectStore } from '@/stores/useSessionMultiSelectStore';
 import type { SessionNodeItemProps } from './sessionNodeTypes';
 import { areSessionNodeItemPropsEqual } from './sessionNodeComparators';
@@ -212,15 +211,7 @@ function SessionNodeItemComponent(props: SessionNodeItemProps): React.ReactNode 
   const titleGenerating = useSessionTitleGenerating(session.id);
   const shownTitle = useGeneratedTitleSwap(session.id, sessionTitle, titleGenerating);
 
-  const {
-    exportDialogOpen,
-    setExportDialogOpen,
-    exportIncludeSubtasks,
-    setExportIncludeSubtasks,
-    descendantCount,
-    handleExportSession,
-    doExportSession,
-  } = useSessionExport(node, sessionDirectory);
+  const handleExportSession = () => exportSession({ id: session.id, title: session.title, directory: sessionDirectory });
 
   const [isContextMenuOpen, setIsContextMenuOpen] = React.useState(false);
 
@@ -416,12 +407,10 @@ function SessionNodeItemComponent(props: SessionNodeItemProps): React.ReactNode 
           .map((el) => el.getAttribute('data-session-row'))
           .filter((id): id is string => typeof id === 'string' && id.length > 0);
         const currentAnchor = useSessionMultiSelectStore.getState().anchorId;
-        const descendantsById = new Map<string, string[]>();
-        descendantsById.set(session.id, collectNodeDescendantIds(node));
-        setRowRange(currentAnchor, session.id, orderedIds, selectionScopeKey, descendantsById);
+        setRowRange(currentAnchor, session.id, orderedIds, selectionScopeKey);
         return;
       }
-      toggleRowSelected(session.id, selectionScopeKey, collectNodeDescendantIds(node));
+      toggleRowSelected(session.id, selectionScopeKey);
       return;
     }
     if (event?.currentTarget) holdSessionRowPosition(event.currentTarget);
@@ -818,14 +807,6 @@ function SessionNodeItemComponent(props: SessionNodeItemProps): React.ReactNode 
             );
           })
         : null}
-      <SessionNodeExportDialog
-        open={exportDialogOpen}
-        onOpenChange={setExportDialogOpen}
-        descendantCount={descendantCount}
-        exportIncludeSubtasks={exportIncludeSubtasks}
-        setExportIncludeSubtasks={setExportIncludeSubtasks}
-        onExport={doExportSession}
-      />
     </React.Fragment>
   );
 }
