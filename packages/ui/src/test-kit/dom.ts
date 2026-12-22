@@ -200,6 +200,8 @@ export class PageElement extends PageNode {
 
   get type() { return this.getAttribute('type') ?? (this.nodeName === 'INPUT' ? 'text' : ''); }
   set type(value) { this.setAttribute('type', value); }
+  /** Of a select. */
+  get options() { return this.querySelectorAll('option'); }
   get value() { return this.#value ?? this.getAttribute('value') ?? ''; }
   set value(value) { this.#value = String(value); }
   get checked() { return this.#checked ?? this.hasAttribute('checked'); }

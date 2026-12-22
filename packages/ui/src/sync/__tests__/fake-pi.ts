@@ -62,6 +62,7 @@ const answered = [
   'navigateSession', 'sendPrompt', 'sendSteer', 'sendFollowUp',
   'forkSession', 'setSessionModel', 'setSessionThinking', 'uploadAttachment', 'deleteAttachment',
   'runBash', 'abortSession', 'compactSession', 'updateExtensionDraft',
+  'respondToExtensionDialog', 'sendExtensionSurface',
 ] as const;
 type RequestName = typeof answered[number];
 
@@ -402,6 +403,8 @@ export class FakePi {
       case 'abortSession':
       case 'compactSession':
       case 'updateExtensionDraft':
+      case 'respondToExtensionDialog':
+      case 'sendExtensionSurface':
         return undefined;
       case 'runBash':
         return { id: 'bash-1' };
