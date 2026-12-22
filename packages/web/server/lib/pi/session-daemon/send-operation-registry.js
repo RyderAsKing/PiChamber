@@ -43,10 +43,9 @@
  * pending entry is never evicted (its duplicates share the outcome), and a
  * new distinct pending claim past the bound is rejected as `overloaded`
  * (SESSION_BUSY, retry with backoff) so the map cannot grow without bound
- * while active ownership is preserved. `pendingTtlMs` is retained as a
- * constructor-validated bound for future waiter timeouts, but pending entries
- * are not auto-expired: a leaked claim occupies one of `maxPending` slots
- * until restart instead of risking a duplicate execution. The registry is
+ * while active ownership is preserved. Pending entries are not auto-expired:
+ * a leaked claim occupies one of `maxPending` slots until restart instead of
+ * risking a duplicate execution. The registry is
  * in-memory per daemon process: a daemon restart loses receipts, which is
  * the documented receipt-loss window. The required epoch prevents an old
  * intent from being claimed by the replacement process. After `ttlMs` the receipt is
@@ -89,13 +88,11 @@ export const createSendOperationRegistry = ({
   ttlMs = 10 * 60 * 1_000,
   maxEntries = 1_024,
   maxPending = 256,
-  pendingTtlMs = 30_000,
 } = {}) => {
   if (!isValidStreamEpoch(streamEpoch)) throw new Error('send operation streamEpoch must be an opaque string no longer than 128 characters');
   if (!Number.isFinite(ttlMs) || ttlMs <= 0) throw new Error('send operation ttlMs must be positive');
   if (!Number.isFinite(maxEntries) || maxEntries <= 0) throw new Error('send operation maxEntries must be positive');
   if (!Number.isFinite(maxPending) || maxPending <= 0) throw new Error('send operation maxPending must be positive');
-  if (!Number.isFinite(pendingTtlMs) || pendingTtlMs <= 0) throw new Error('send operation pendingTtlMs must be positive');
 
   const entries = new Map();
   // Bounded tombstones for ids whose acceptance is gone (TTL expiry or
@@ -164,8 +161,8 @@ export const createSendOperationRegistry = ({
       if (existing.state === 'accepted') {
         return { outcome: 'accepted', receipt: existing.receipt, deduplicated: true };
       }
-      // Still pending: the duplicate shares the original outcome, even past
-      // `pendingTtlMs`. Expiring here would let a still-executing operation
+      // Still pending: the duplicate shares the original outcome, however
+      // long it takes. Expiring here would let a still-executing operation
       // duplicate, so pending never becomes `expired` while active.
       return { outcome: 'pending', settled: existing.settled };
     }
@@ -186,15 +183,12 @@ export const createSendOperationRegistry = ({
       state: 'pending',
       fingerprint,
       settled,
-      rejectWaiters,
-      pendingExpiresAt: now() + pendingTtlMs,
       settle: (result) => {
         if (entry.state !== 'pending') return;
         if (result.accepted) {
           entry.state = 'accepted';
           entry.receipt = result.receipt;
           entry.expiresAt = now() + ttlMs;
-          delete entry.pendingExpiresAt;
           trimToBound();
           settleWaiters(result);
           return;
@@ -209,24 +203,6 @@ export const createSendOperationRegistry = ({
     expiredKeys.delete(key);
     trimToBound();
     return { outcome: 'new', entry };
-  };
-
-  const getReceipt = ({ kind, sessionId, operationId, streamEpoch: requestedEpoch }) => {
-    evictExpired();
-    if (!isValidStreamEpoch(requestedEpoch)) return undefined;
-    if (typeof kind === 'string' && kind.length > 0) {
-      const entry = entries.get(entryKey({ kind, sessionId, operationId, streamEpoch: requestedEpoch }));
-      if (entry?.state === 'accepted') return { receipt: entry.receipt, fingerprint: entry.fingerprint };
-      return undefined;
-    }
-    for (const [key, entry] of entries) {
-      if (entry.state !== 'accepted') continue;
-      // Keys are `kind + NUL + sessionId + NUL + operationId + NUL + epoch`.
-      if (key.endsWith(`\u0000${sessionId}\u0000${operationId}\u0000${requestedEpoch}`)) {
-        return { receipt: entry.receipt, fingerprint: entry.fingerprint, kind: key.slice(0, key.indexOf('\u0000')) };
-      }
-    }
-    return undefined;
   };
 
   // Exact-identity receipt lookup for `sessions.sendReceipt`: requires the
@@ -258,10 +234,6 @@ export const createSendOperationRegistry = ({
 
   return {
     claim,
-    getReceipt,
     query,
-    get size() { return entries.size; },
-    get pendingSize() { return countPending(); },
-    get expiredSize() { return expiredKeys.size; },
   };
 };
