@@ -19,7 +19,7 @@ Release notes from before 0.1.0 are in [docs/legacy-changelog.md](docs/legacy-ch
 - **The Git panel stays usable and current.** Its buttons no longer stay disabled when you stage something during a refresh, and the branch it shows is right immediately after a checkout, merge, or stash.
 - **"Update the server" shows again.** An app connected to a server too old for it kept reconnecting instead of saying so.
 - **Linked folders cannot lead outside the workspace.** File requests now follow links before they check the folder, so a link inside a project no longer opens files elsewhere. A previewed dev server no longer receives PiChamber's sign-in cookie over WebSockets, and a server endpoint that ran shell commands, which nothing used, is gone.
-- **A smaller install.** Three unused libraries no longer ship with the `@pi-chamber/web` package.
+- **A smaller install.** Three unused libraries and about 190 test files no longer ship with the `@pi-chamber/web` package.
 - **A settings change waits for background subagent runs.** A session whose extension reported background work through the session liveness registry was still reloaded or recreated after a settings, extension, or resource change, which ran `session_shutdown` and stopped the run. Resource reloads and runtime recreation now wait while that work is active and apply at the next lifecycle edge, as idle unloading already did.
 
 ## [1.1.3] - 2026-12-11

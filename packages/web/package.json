@@ -100,6 +100,8 @@
     "pichamber.d.ts",
     "package.json",
     "README.md",
-    "LICENSE"
+    "LICENSE",
+    "!**/*.test.js",
+    "!**/*.test-kit.js"
   ]
 }
