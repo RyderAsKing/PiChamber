@@ -37,6 +37,8 @@ value, then global value, then the declared default).
 - `usePlugins(directory)` loads on mount and when the window becomes visible
   or focused again (reads fresher than 5 s are reused). There is no push
   event yet; another device's change arrives on the next focus or mount.
+  `useHasComposerToggles` loads too: the composer mounts the toggles only
+  once it answers yes, so they cannot be what loads the list.
 - Composer switches are per session. `sessionStore.ts`
   (`usePluginSessionStore`) keeps each session's own values
   (`piClient.getPluginSessionState` / `setPluginSessionState`, see the server

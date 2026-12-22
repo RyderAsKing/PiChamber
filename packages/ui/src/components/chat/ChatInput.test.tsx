@@ -48,9 +48,9 @@ for (const [module, ...names] of [
   ['./ModelControls', 'ModelControls'],
   ['./composer/ui/RevertedMessageDock', 'RevertedMessageDock'],
   ['./composer/ui/ComposerTargetRow', 'ComposerTargetRow'],
-  ['./composer/ui/ComposerPluginToggles', 'ComposerPluginToggles'],
   ['./composer/ui/ComposerVoiceVisualizer', 'ComposerVoiceVisualizer'],
 ] as string[][]) mock.module(module!, () => Object.fromEntries(names.map((name) => [name, () => null])));
+mock.module('./composer/ui/ComposerPluginToggles', () => ({ ComposerPluginToggles: () => <p>Plugin switches</p> }));
 mock.module('@/contexts/useThemeSystem', () => ({ useThemeSystem: () => ({ currentTheme: null }), useOptionalThemeSystem: () => null }));
 mock.module('@/hooks/useRuntimeAPIs', () => ({ useRuntimeAPIs: () => ({ git }) }));
 /** The open menu, if any, with one choice each. */
@@ -81,6 +81,8 @@ const { setMobileConnectionUncertain } = await import('@/apps/mobile/mobileRecov
 const { createChatDraftIdentity, readChatDraft } = await import('@/lib/chatDraftPersistence');
 const { useSessionUIStore } = await import('@/sync/session-ui-store');
 const { attachContext, contextFile, useInputStore } = await import('@/sync/input-store');
+const { piClient } = await import('@/lib/pi/client');
+const { usePluginsStore } = await import('@/plugins/store');
 const { useConfigStore } = await import('@/stores/useConfigStore');
 const { useDirectoryStore } = await import('@/stores/useDirectoryStore');
 const { useMessageQueueStore } = await import('@/stores/messageQueueStore');
@@ -170,6 +172,19 @@ afterEach(async () => {
   await settle();
   getPiSessionStore().clear();
   pi.dispose();
+});
+
+test('the box itself loads the plugins, and shows their switches once it knows them', async () => {
+  usePluginsStore.setState({ entries: {} });
+  const answer = deferred<object>();
+  Object.assign(piClient, { listPlugins: () => answer.promise });
+  await open();
+  expect(page.text()).not.toContain('Plugin switches');
+  await settle(() => answer.resolve({ plugins: [{
+    id: 'agents', enabled: true, state: { on: true }, stateSchema: { on: { type: 'boolean' } },
+    contributes: { composerToggles: [{ id: 'switch', state: 'on', label: 'Agents' }] },
+  }] }));
+  expect(page.text()).toContain('Plugin switches');
 });
 
 test('a message is sent once, then the box, its files and its saved draft are empty', async () => {
