@@ -33,116 +33,43 @@ export const invokeDesktop = async <T = unknown>(command: string, args?: Record<
   return bridge.invoke(command, args ?? {}) as Promise<T>;
 };
 
-export const normalizeOrigin = (raw: string): string | null => {
-  const trimmed = raw.trim();
-  if (!trimmed) return null;
-  try {
-    return new URL(trimmed).origin;
-  } catch {
-    try {
-      return new URL(trimmed.endsWith('/') ? trimmed : `${trimmed}/`).origin;
-    } catch {
-      return null;
-    }
-  }
-};
-
 const parseUrl = (raw: string): URL | null => {
-  const trimmed = raw.trim();
-  if (!trimmed) return null;
   try {
-    return new URL(trimmed);
+    return new URL(raw.trim());
   } catch {
-    try {
-      return new URL(trimmed.endsWith('/') ? trimmed : `${trimmed}/`);
-    } catch {
-      return null;
-    }
+    return null;
   }
 };
 
-const normalizeHost = (rawHost: string): string => rawHost.replace(/^\[|\]$/g, '').toLowerCase();
+const isLoopbackHost = (host: string): boolean => (
+  ['localhost', '127.0.0.1', '::1'].includes(host.replace(/^\[|\]$/g, '').toLowerCase())
+);
 
-const isLoopbackHost = (host: string): boolean => {
-  const normalized = normalizeHost(host);
-  return normalized === 'localhost' || normalized === '127.0.0.1' || normalized === '::1';
+const reachesSameServer = (left: URL, right: URL): boolean => {
+  if (left.origin === right.origin) return true;
+  const port = (url: URL) => url.port || (url.protocol === 'https:' ? '443' : '80');
+  return left.protocol === right.protocol
+    && port(left) === port(right)
+    && isLoopbackHost(left.hostname)
+    && isLoopbackHost(right.hostname);
 };
 
-export const isDesktopShell = (): boolean => {
-  if (typeof window === 'undefined') return false;
-  return isElectronShell();
-};
+export const isDesktopShell = isElectronShell;
 
 export const isDesktopLocalOriginActive = (): boolean => {
-  if (typeof window === 'undefined') return false;
   if (!isDesktopShell()) return false;
+  if (getRuntimeKey() === 'local') return true;
 
-  if (getRuntimeKey() === 'local') {
-    return true;
-  }
-
-  const local = typeof window.__PICHAMBER_LOCAL_ORIGIN__ === 'string' ? window.__PICHAMBER_LOCAL_ORIGIN__ : '';
-  const localUrl = parseUrl(local);
+  const localUrl = parseUrl(window.__PICHAMBER_LOCAL_ORIGIN__ ?? '');
   const runtimeApiUrl = parseUrl(getRuntimeApiBaseUrl());
-
-  if (!runtimeApiUrl && localUrl && window.__PICHAMBER_DESKTOP_BOOT_OUTCOME__?.target === 'local') {
-    return true;
-  }
-
-  if (localUrl && runtimeApiUrl) {
-    if (localUrl.origin === runtimeApiUrl.origin) {
-      return true;
-    }
-
-    const localPort = localUrl.port || (localUrl.protocol === 'https:' ? '443' : '80');
-    const runtimePort = runtimeApiUrl.port || (runtimeApiUrl.protocol === 'https:' ? '443' : '80');
-
-    return (
-      localUrl.protocol === runtimeApiUrl.protocol &&
-      localPort === runtimePort &&
-      isLoopbackHost(localUrl.hostname) &&
-      isLoopbackHost(runtimeApiUrl.hostname)
-    );
-  }
-
   const currentUrl = parseUrl(window.location.origin);
-
-  if (localUrl && currentUrl) {
-    if (localUrl.origin === currentUrl.origin) {
-      return true;
-    }
-
-    const localPort = localUrl.port || (localUrl.protocol === 'https:' ? '443' : '80');
-    const currentPort = currentUrl.port || (currentUrl.protocol === 'https:' ? '443' : '80');
-
-    return (
-      localUrl.protocol === currentUrl.protocol &&
-      localPort === currentPort &&
-      isLoopbackHost(localUrl.hostname) &&
-      isLoopbackHost(currentUrl.hostname)
-    );
-  }
-
-  const localOrigin = normalizeOrigin(local);
-  const currentOrigin = normalizeOrigin(window.location.origin) || window.location.origin;
-  if (localOrigin && currentOrigin && localOrigin === currentOrigin) {
-    return true;
-  }
-
-  return Boolean(currentUrl && isLoopbackHost(currentUrl.hostname));
+  if (!localUrl) return Boolean(currentUrl && isLoopbackHost(currentUrl.hostname));
+  if (!runtimeApiUrl && window.__PICHAMBER_DESKTOP_BOOT_OUTCOME__?.target === 'local') return true;
+  const activeUrl = runtimeApiUrl ?? currentUrl;
+  return Boolean(activeUrl && reachesSameServer(localUrl, activeUrl));
 };
 
-export const isWebRuntime = (): boolean => {
-  const apis = getRegisteredRuntimeAPIs();
-  const platform = apis?.runtime?.platform;
-  if (platform === 'web') {
-    return true;
-  }
-  if (platform === 'desktop') {
-    return false;
-  }
-  return true;
-};
+export const isWebRuntime = (): boolean => getRegisteredRuntimeAPIs()?.runtime?.platform !== 'desktop';
 
 export const isBrowserClientRuntime = (
   platform: RuntimeAPIs['runtime']['platform'],
