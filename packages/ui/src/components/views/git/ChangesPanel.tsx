@@ -1,521 +1,188 @@
 import React from 'react';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import { Button } from '@/components/ui/button';
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from '@/components/ui/dialog';
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { ScrollShadow } from '@/components/ui/ScrollShadow';
 import { OverlayScrollbar } from '@/components/ui/OverlayScrollbar';
 import { Icon } from '@/components/icon/Icon';
-import { ChangeRow } from './ChangeRow';
-import {
-  TREE_INDENT_PX,
-  buildChangesTree,
-  flattenChangesTree,
-  type ChangesTreeDirectoryNode,
-  type FlattenedTreeRow,
-} from './changesTree';
+import { useLastRequest } from '@/hooks/useLastRequest';
 import type { GitStatus } from '@/lib/api/types';
 import { cn } from '@/lib/utils';
 import { useUIStore } from '@/stores/useUIStore';
+import { ChangeRow, MoveButton } from './ChangeRow';
+import { changesTreeRows } from './changesTree';
+import type { GitStatusFile } from './gitStatusPredicates';
+import type { MoveDirection } from './useGitIndexMoves';
 
-export interface ChangesGroupConfig {
-  /** Stable id (e.g. 'staged' | 'unstaged'). */
-  id: string;
-  title: string;
-  entries: GitStatus['files'];
-  /** Per-file primary action: '+' stages, '-' unstages. */
-  actionSymbol: '+' | '-';
-  /** aria/title for the bulk header action (stage all / unstage all). */
-  actionAllLabel: string;
-  getActionLabel: (path: string) => string;
-  onActionFile: (path: string) => void;
-  onActionAll: (paths: string[]) => void;
-  onViewDiff: (path: string) => void;
-  onRevertFile: (path: string) => void;
-  showRevertActions?: boolean;
-  /** Visually mark this group as "ready to commit". */
-  accent?: boolean;
-}
+const GROUPS = [
+  { id: 'staged', title: 'Staged', direction: 'unstage', symbol: '-', verb: 'Unstage' },
+  { id: 'working', title: 'Changes', direction: 'stage', symbol: '+', verb: 'Stage' },
+] as const;
+
+const INDENT_PX = 14;
+const VIRTUALIZE_FROM = 1000;
+const DIVIDER = 'before:pointer-events-none before:absolute before:left-0 before:right-2 before:top-0 before:border-t before:border-border/60';
 
 interface ChangesPanelProps {
-  groups: ChangesGroupConfig[];
-  diffStats: Record<string, { insertions: number; deletions: number }> | undefined;
-  revertingPaths: Set<string>;
-  isRevertingAll?: boolean;
-  onVisiblePathsChange?: (paths: string[]) => void;
-  /** Reverts every changed path across all groups; rendered once for the panel. */
-  onRevertAll?: (paths: string[]) => Promise<void> | void;
+  staged: GitStatusFile[];
+  working: GitStatusFile[];
+  diffStats: GitStatus['diffStats'];
+  reverting: ReadonlySet<string>;
+  onMove: (paths: string[], direction: MoveDirection) => void;
+  onViewDiff: (path: string, staged: boolean) => void;
+  onRevert: (path: string) => void;
+  onRevertAll: (paths: string[]) => Promise<void>;
 }
 
-const CHANGE_LIST_VIRTUALIZE_THRESHOLD = 1000;
-const CHANGE_ROW_ESTIMATE_PX = 34;
-const VISIBLE_PREFETCH_LIMIT = 30;
-
-const ROW_PADDING_CLASSNAME = 'pl-0 pr-2';
-
-type PanelRow =
-  | { type: 'header'; key: string; groupIndex: number }
-  | { type: 'file'; key: string; groupIndex: number; file: GitStatus['files'][number]; depth: number }
-  | { type: 'directory'; key: string; groupIndex: number; directory: ChangesTreeDirectoryNode; depth: number }
-  | { type: 'revert-all'; key: string };
-
-const expandedKey = (groupId: string, path: string): string => `${groupId} ${path}`;
-
-export const ChangesPanel: React.FC<ChangesPanelProps> = ({
-  groups,
-  diffStats,
-  revertingPaths,
-  isRevertingAll = false,
-  onVisiblePathsChange,
-  onRevertAll,
-}) => {
+/** The changed files in two groups, staged and not, as a list or a folder tree. */
+export const ChangesPanel: React.FC<ChangesPanelProps> = ({ diffStats, reverting, onMove, onViewDiff, onRevert, onRevertAll, ...filesOf }) => {
   const scrollRef = React.useRef<HTMLDivElement | null>(null);
-  const gitChangesViewMode = useUIStore((state) => state.gitChangesViewMode);
-  const isTreeView = gitChangesViewMode === 'tree';
+  const isTree = useUIStore((state) => state.gitChangesViewMode === 'tree');
+  // Groups and top-level folders start open, deeper folders closed. This holds the ones switched.
+  const [toggled, setToggled] = React.useState<ReadonlySet<string>>(new Set());
+  const [pathsToRevert, setPathsToRevert] = React.useState<string[] | null>(null);
+  const [isRevertingAll, setIsRevertingAll] = React.useState(false);
+  const revertCount = useLastRequest(pathsToRevert)?.length ?? 0;
 
-  const visibleGroups = React.useMemo(() => groups.filter((group) => group.entries.length > 0), [groups]);
+  const toggle = (key: string) => setToggled((last) => {
+    const next = new Set(last);
+    if (!next.delete(key)) next.add(key);
+    return next;
+  });
 
-  const [collapsedGroups, setCollapsedGroups] = React.useState<Set<string>>(new Set());
-  const [expandedDirectories, setExpandedDirectories] = React.useState<Set<string>>(new Set());
-  const [revertAllOpen, setRevertAllOpen] = React.useState(false);
+  const rows = GROUPS.flatMap((group, groupIndex) => {
+    const files = filesOf[group.id];
+    if (files.length === 0) return [];
+    const isOpen = !toggled.has(group.id);
+    const header = (
+      <div className={cn('flex items-center gap-2 py-2 pr-2', groupIndex > 0 && filesOf.staged.length > 0 && 'mt-1 border-t border-border/40')}>
+        <MoveButton label={`${group.verb} all changes`} symbol={group.symbol} onClick={() => onMove(files.map((file) => file.path), group.direction)} />
+        <button
+          type="button"
+          onClick={() => toggle(group.id)}
+          className="flex min-w-0 flex-1 items-center gap-2 rounded text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--interactive-focus-ring)]"
+          aria-expanded={isOpen}
+        >
+          <h3 className="truncate typography-ui-header font-semibold text-foreground">{group.title}</h3>
+          <span className="typography-meta text-muted-foreground">{files.length}</span>
+          <Icon name="arrow-down-s" className={cn('size-3.5 shrink-0 text-muted-foreground transition-transform', !isOpen && '-rotate-90')} />
+        </button>
+      </div>
+    );
+    const folderKey = (path: string) => `${group.id} ${path}`;
+    const items = !isOpen ? [] : isTree
+      ? changesTreeRows(files, (path) => path.includes('/') === toggled.has(folderKey(path)))
+      : files.map((file) => ({ kind: 'file' as const, depth: 0, file }));
+    return [{ key: group.id, hasDivider: false, content: header }, ...items.map((item, index) => ({
+      key: folderKey(item.kind === 'file' ? item.file.path : `${item.path}/`),
+      hasDivider: index > 0,
+      content: (
+        <div style={{ paddingLeft: item.depth * INDENT_PX }}>
+          {item.kind === 'file' ? (
+            <ChangeRow
+              file={item.file}
+              isInTree={isTree}
+              stats={diffStats?.[item.file.path]}
+              moveButton={<MoveButton label={`${group.verb} ${item.file.path}`} symbol={group.symbol} onClick={() => onMove([item.file.path], group.direction)} />}
+              onViewDiff={() => onViewDiff(item.file.path, group.id === 'staged')}
+              onRevert={group.id === 'working' ? () => onRevert(item.file.path) : undefined}
+              isReverting={reverting.has(item.file.path)}
+            />
+          ) : (
+            <div className="flex items-center gap-2 py-1.5 pr-2">
+              <button
+                type="button"
+                onClick={() => toggle(folderKey(item.path))}
+                className="flex min-w-0 flex-1 items-center gap-2 rounded text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--interactive-focus-ring)]"
+                aria-expanded={item.isOpen}
+              >
+                <Icon name={item.isOpen ? 'folder-open-fill' : 'folder-3-fill'} className="size-4 shrink-0 text-primary/60" />
+                <span className="min-w-0 flex-1 truncate typography-ui-label text-foreground" title={item.path}>{item.name}</span>
+                <span className="shrink-0 typography-micro text-muted-foreground">{item.files.length}</span>
+              </button>
+              <MoveButton label={`${group.verb} all changes in ${item.path}`} symbol={group.symbol} onClick={() => onMove(item.files.map((file) => file.path), group.direction)} />
+            </div>
+          )}
+        </div>
+      ),
+    }))];
+  });
+  // Last in the list, so it scrolls with the files it is about.
+  rows.push({
+    key: 'revert-all',
+    hasDivider: false,
+    content: (
+      <div className="flex justify-end py-2 pr-2">
+        <Button
+          variant="ghost"
+          size="sm"
+          // A partly staged file is in both groups.
+          onClick={() => setPathsToRevert([...new Set([...filesOf.staged, ...filesOf.working].map((file) => file.path))])}
+          disabled={reverting.size > 0}
+          className="gap-1.5 text-status-error hover:bg-status-error/10 hover:text-status-error"
+        >
+          <Icon name="arrow-go-back" className="size-3.5" />
+          Revert all
+        </Button>
+      </div>
+    ),
+  });
 
-  const trees = React.useMemo(
-    () => visibleGroups.map((group) => buildChangesTree(group.entries)),
-    [visibleGroups]
-  );
-
-  // Auto-expand every top-level directory the first time it appears (mirrors prior
-  // ChangesSection behavior) while preserving user-collapsed nested directories.
-  const topLevelDirectoryKeys = React.useMemo(() => {
-    const keys: string[] = [];
-    visibleGroups.forEach((group, index) => {
-      Array.from(trees[index]?.children.values() ?? []).forEach((directory) => {
-        keys.push(expandedKey(group.id, directory.path));
-      });
-    });
-    return keys;
-  }, [trees, visibleGroups]);
-
-  React.useEffect(() => {
-    if (!isTreeView) {
-      return;
-    }
-    setExpandedDirectories((previous) => {
-      const next = new Set<string>();
-      const topLevel = new Set(topLevelDirectoryKeys);
-      previous.forEach((key) => {
-        const path = key.slice(key.indexOf(' ') + 1);
-        if (path.includes('/') || topLevel.has(key)) {
-          next.add(key);
-        }
-      });
-      topLevelDirectoryKeys.forEach((key) => next.add(key));
-      return next;
-    });
-  }, [isTreeView, topLevelDirectoryKeys]);
-
-  const rows = React.useMemo<PanelRow[]>(() => {
-    const result: PanelRow[] = [];
-
-    visibleGroups.forEach((group, groupIndex) => {
-      result.push({ type: 'header', key: `header:${group.id}`, groupIndex });
-
-      if (collapsedGroups.has(group.id)) {
-        return;
-      }
-
-      if (isTreeView) {
-        const expandedForGroup = new Set<string>();
-        expandedDirectories.forEach((key) => {
-          if (key.startsWith(`${group.id} `)) {
-            expandedForGroup.add(key.slice(group.id.length + 1));
-          }
-        });
-        const treeRows = flattenChangesTree(trees[groupIndex], expandedForGroup);
-        treeRows.forEach((row: FlattenedTreeRow) => {
-          if (row.kind === 'file') {
-            result.push({
-              type: 'file',
-              key: `${group.id}:${row.key}`,
-              groupIndex,
-              file: row.file,
-              depth: row.depth,
-            });
-          } else {
-            result.push({
-              type: 'directory',
-              key: `${group.id}:${row.key}`,
-              groupIndex,
-              directory: row.directory,
-              depth: row.depth,
-            });
-          }
-        });
-        return;
-      }
-
-      group.entries.forEach((file) => {
-        result.push({
-          type: 'file',
-          key: `${group.id}:file:${file.path}`,
-          groupIndex,
-          file,
-          depth: 0,
-        });
-      });
-    });
-
-    // Revert-all lives as the final in-flow row beneath the last file, so it
-    // scrolls with the list rather than sitting in a section header.
-    if (onRevertAll && visibleGroups.length > 0) {
-      result.push({ type: 'revert-all', key: 'revert-all' });
-    }
-
-    return result;
-  }, [collapsedGroups, expandedDirectories, isTreeView, onRevertAll, trees, visibleGroups]);
-
-  const rowCount = rows.length;
-  const shouldVirtualize = rowCount >= CHANGE_LIST_VIRTUALIZE_THRESHOLD;
-  const rowVirtualizer = useVirtualizer<HTMLDivElement, HTMLDivElement>({
-    count: rowCount,
-    enabled: shouldVirtualize,
+  const virtualizer = useVirtualizer<HTMLDivElement, HTMLDivElement>({
+    count: rows.length,
+    enabled: rows.length >= VIRTUALIZE_FROM,
     getScrollElement: () => scrollRef.current,
-    estimateSize: () => CHANGE_ROW_ESTIMATE_PX,
+    estimateSize: () => 34,
     overscan: 12,
     getItemKey: (index) => rows[index]?.key ?? index,
   });
-  const virtualRows = rowVirtualizer.getVirtualItems();
-  // First VISIBLE row index drives the visible-path prefetch window (the
-  // virtua findItemIndex/onScroll pair this replaces). virtualRows starts at
-  // the overscan boundary — up to `overscan` rows above the viewport — so
-  // skip rows that end above the current scroll offset; otherwise the
-  // prefetch budget leaks to offscreen files above the viewport.
-  const visibleStartIndex = React.useMemo(() => {
-    if (!shouldVirtualize) return 0;
-    const scrollTop = scrollRef.current?.scrollTop ?? 0;
-    const firstVisible = virtualRows.find((item) => item.end > scrollTop);
-    return firstVisible?.index ?? 0;
-  }, [shouldVirtualize, virtualRows, scrollRef]);
 
-  React.useEffect(() => {
-    if (!onVisiblePathsChange) {
-      return;
-    }
-
-    const collectFromRow = (row: PanelRow | undefined): string | null =>
-      row && row.type === 'file' ? row.file.path : null;
-
-    if (rowCount === 0) {
-      onVisiblePathsChange([]);
-      return;
-    }
-
-    if (!shouldVirtualize) {
-      const paths: string[] = [];
-      for (const row of rows) {
-        if (row.type === 'file') {
-          paths.push(row.file.path);
-          if (paths.length >= VISIBLE_PREFETCH_LIMIT) break;
-        }
-      }
-      onVisiblePathsChange(paths);
-      return;
-    }
-
-    onVisiblePathsChange(
-      rows
-        .slice(
-          visibleStartIndex,
-          visibleStartIndex + Math.ceil((scrollRef.current?.clientHeight ?? 0) / CHANGE_ROW_ESTIMATE_PX) + VISIBLE_PREFETCH_LIMIT
-        )
-        .map((row) => collectFromRow(row))
-        .filter((value): value is string => Boolean(value))
-        .slice(0, VISIBLE_PREFETCH_LIMIT)
-    );
-  }, [onVisiblePathsChange, rowCount, rows, shouldVirtualize, visibleStartIndex]);
-
-  const toggleGroupCollapsed = React.useCallback((groupId: string) => {
-    setCollapsedGroups((previous) => {
-      const next = new Set(previous);
-      if (next.has(groupId)) {
-        next.delete(groupId);
-      } else {
-        next.add(groupId);
-      }
-      return next;
-    });
-  }, []);
-
-  const toggleDirectoryExpanded = React.useCallback((groupId: string, path: string) => {
-    setExpandedDirectories((previous) => {
-      const next = new Set(previous);
-      const key = expandedKey(groupId, path);
-      if (next.has(key)) {
-        next.delete(key);
-      } else {
-        next.add(key);
-      }
-      return next;
-    });
-  }, []);
-
-  // Every distinct changed path across groups (a partially-staged file appears in
-  // both, so dedupe). One revert-all discards all working-tree changes at once.
-  const allChangePaths = React.useMemo(() => {
-    const seen = new Set<string>();
-    visibleGroups.forEach((group) => group.entries.forEach((entry) => seen.add(entry.path)));
-    return Array.from(seen);
-  }, [visibleGroups]);
-  const revertAllCount = allChangePaths.length;
-
-  const handleConfirmRevertAll = React.useCallback(async () => {
-    if (!onRevertAll || isRevertingAll || allChangePaths.length === 0) {
-      return;
-    }
-    await onRevertAll(allChangePaths);
-    setRevertAllOpen(false);
-  }, [allChangePaths, isRevertingAll, onRevertAll]);
-
-  const renderHeader = React.useCallback(
-    (group: ChangesGroupConfig, isFirst: boolean) => {
-      const collapsed = collapsedGroups.has(group.id);
-      const count = group.entries.length;
-      return (
-        <div
-          className={cn(
-            'sticky top-0 z-10 flex items-center gap-2 py-2',
-            ROW_PADDING_CLASSNAME,
-            !isFirst && 'mt-1 border-t border-border/40'
-          )}
-        >
-          <button
-            type="button"
-            onClick={() => group.onActionAll(group.entries.map((entry) => entry.path))}
-            className="flex size-5 shrink-0 items-center justify-center rounded typography-micro font-semibold text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--interactive-focus-ring)]"
-            aria-label={group.actionAllLabel}
-            title={group.actionAllLabel}
-          >
-            {group.actionSymbol}
-          </button>
-
-          <button
-            type="button"
-            onClick={() => toggleGroupCollapsed(group.id)}
-            className="flex min-w-0 flex-1 items-center gap-2 rounded text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--interactive-focus-ring)]"
-            aria-expanded={!collapsed}
-          >
-            <h3 className="truncate typography-ui-header font-semibold text-foreground">{group.title}</h3>
-            <span className="typography-meta text-muted-foreground">{count}</span>
-            <Icon
-              name="arrow-down-s"
-              className={cn(
-                'size-3.5 shrink-0 text-muted-foreground transition-transform',
-                collapsed && '-rotate-90'
-              )}
-            />
-          </button>
-        </div>
-      );
-    },
-    [collapsedGroups, toggleGroupCollapsed]
-  );
-
-  const renderDirectory = React.useCallback(
-    (group: ChangesGroupConfig, directory: ChangesTreeDirectoryNode, depth: number) => {
-      const isExpanded = expandedDirectories.has(expandedKey(group.id, directory.path));
-      return (
-        <div
-          className={cn('group flex items-center gap-2 py-1.5', ROW_PADDING_CLASSNAME)}
-          style={{ paddingLeft: `${depth * TREE_INDENT_PX}px` }}
-        >
-          <button
-            type="button"
-            onClick={() => toggleDirectoryExpanded(group.id, directory.path)}
-            className="flex min-w-0 flex-1 items-center gap-2 rounded text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
-            aria-label={
-              isExpanded
-                ? `Collapse directory ${directory.path}`
-                : `Expand directory ${directory.path}`
-            }
-          >
-            {isExpanded ? (
-              <Icon name="folder-open-fill" className="h-4 w-4 flex-shrink-0 text-primary/60" />
-            ) : (
-              <Icon name="folder-3-fill" className="h-4 w-4 flex-shrink-0 text-primary/60" />
-            )}
-            <span className="min-w-0 flex-1 truncate typography-ui-label text-foreground" title={directory.path}>
-              {directory.name}
-            </span>
-            <span className="ml-auto shrink-0 typography-micro text-muted-foreground">{directory.files.length}</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => group.onActionAll(directory.files.map((file) => file.path))}
-            className="flex size-5 shrink-0 items-center justify-center rounded typography-micro font-semibold text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--interactive-focus-ring)]"
-            aria-label={(group.actionSymbol === '+' ? `Stage all changes in ${directory.path}` : `Unstage all changes in ${directory.path}`)}
-            title={(group.actionSymbol === '+' ? `Stage all changes in ${directory.path}` : `Unstage all changes in ${directory.path}`)}
-          >
-            {group.actionSymbol}
-          </button>
-        </div>
-      );
-    },
-    [expandedDirectories, toggleDirectoryExpanded]
-  );
-
-  const renderRow = React.useCallback(
-    (row: PanelRow, isFirstRow: boolean) => {
-      if (row.type === 'revert-all') {
-        return (
-          <div className={cn('flex justify-end py-2', ROW_PADDING_CLASSNAME)}>
-            <Button
-              variant="ghost"
-              size="sm"
-              onClick={() => setRevertAllOpen(true)}
-              disabled={isRevertingAll}
-              className="gap-1.5 text-[var(--status-error)] hover:bg-[var(--status-error)]/10 hover:text-[var(--status-error)]"
-            >
-              <Icon name="arrow-go-back" className="size-3.5" />
-              {"Revert all"}
-            </Button>
-          </div>
-        );
-      }
-
-      const group = visibleGroups[row.groupIndex];
-      if (!group) return null;
-
-      if (row.type === 'header') {
-        return renderHeader(group, isFirstRow);
-      }
-
-      if (row.type === 'directory') {
-        return renderDirectory(group, row.directory, row.depth);
-      }
-
-      const file = row.file;
-      return (
-        <ChangeRow
-          file={file}
-          actionLabel={group.getActionLabel(file.path)}
-          actionSymbol={group.actionSymbol}
-          onAction={() => group.onActionFile(file.path)}
-          stats={diffStats?.[file.path]}
-          onViewDiff={() => group.onViewDiff(file.path)}
-          onRevert={() => group.onRevertFile(file.path)}
-          isReverting={revertingPaths.has(file.path) || isRevertingAll}
-          rowPaddingClassName={ROW_PADDING_CLASSNAME}
-          indentPx={row.depth * TREE_INDENT_PX}
-          actionAtStart={!isTreeView}
-          showRevert={group.showRevertActions !== false}
-        />
-      );
-    },
-    [diffStats, isRevertingAll, isTreeView, renderDirectory, renderHeader, revertingPaths, visibleGroups]
-  );
-
-  // A divider is drawn above a file/directory row only when the row directly above
-  // it belongs to the same group (so headers never get a spurious top border).
-  const showDivider = React.useCallback(
-    (index: number): boolean => {
-      const row = rows[index];
-      const previous = rows[index - 1];
-      if (!row || !previous) return false;
-      if (row.type !== 'file' && row.type !== 'directory') return false;
-      if (previous.type !== 'file' && previous.type !== 'directory') return false;
-      return previous.groupIndex === row.groupIndex;
-    },
-    [rows]
-  );
+  const revertAll = async () => {
+    setIsRevertingAll(true);
+    await onRevertAll(pathsToRevert ?? []);
+    setIsRevertingAll(false);
+    setPathsToRevert(null);
+  };
 
   return (
     <>
       <div className="relative flex h-full min-h-0 w-full flex-col overflow-hidden">
-        <ScrollShadow
-          ref={scrollRef}
-          className="overlay-scrollbar-target overlay-scrollbar-container min-h-0 w-full flex-1 overflow-x-hidden overflow-y-auto"
-        >
-          {shouldVirtualize ? (
-            <div style={{ height: rowVirtualizer.getTotalSize(), position: 'relative' }}>
-              {/* Absolutely positioned rows: variable-height rows can drift from
-                  the computed total height under flow stacking until measured. */}
-              {virtualRows.map((item) => {
-                const row = rows[item.index];
-                if (!row) return null;
-                return (
-                  <div
-                    key={row.key}
-                    data-index={item.index}
-                    ref={rowVirtualizer.measureElement}
-                    style={{
-                      position: 'absolute',
-                      top: 0,
-                      left: 0,
-                      width: '100%',
-                      transform: `translateY(${item.start}px)`,
-                    }}
-                    className={cn(
-                      showDivider(item.index) &&
-                        'before:pointer-events-none before:absolute before:left-0 before:right-2 before:top-0 before:border-t before:border-border/60'
-                    )}
-                  >
-                    {renderRow(row, item.index === 0)}
-                  </div>
-                );
-              })}
-            </div>
-          ) : (
-            <div role="list" aria-label={"Changed files"}>
-              {rows.map((row, index) => (
+        <ScrollShadow ref={scrollRef} className="overlay-scrollbar-target overlay-scrollbar-container min-h-0 w-full flex-1 overflow-x-hidden overflow-y-auto">
+          {rows.length >= VIRTUALIZE_FROM ? (
+            <div style={{ height: virtualizer.getTotalSize(), position: 'relative' }}>
+              {virtualizer.getVirtualItems().map(({ index, start }) => (
                 <div
-                  key={row.key}
-                  className={cn(
-                    'relative',
-                    showDivider(index) &&
-                      'before:pointer-events-none before:absolute before:left-0 before:right-2 before:top-0 before:border-t before:border-border/60'
-                  )}
+                  key={rows[index].key}
+                  data-index={index}
+                  ref={virtualizer.measureElement}
+                  className={cn('absolute left-0 top-0 w-full', rows[index].hasDivider && DIVIDER)}
+                  style={{ transform: `translateY(${start}px)` }}
                 >
-                  {renderRow(row, index === 0)}
+                  {rows[index].content}
                 </div>
               ))}
+            </div>
+          ) : (
+            <div role="group" aria-label="Changed files">
+              {rows.map(({ key, hasDivider, content }) => <div key={key} className={cn('relative', hasDivider && DIVIDER)}>{content}</div>)}
             </div>
           )}
         </ScrollShadow>
         <OverlayScrollbar containerRef={scrollRef} disableHorizontal />
       </div>
 
-      <Dialog
-        open={revertAllOpen}
-        onOpenChange={(open) => {
-          if (!isRevertingAll && !open) setRevertAllOpen(false);
-        }}
-      >
+      <Dialog open={pathsToRevert !== null} onOpenChange={(open) => { if (!open && !isRevertingAll) setPathsToRevert(null); }}>
         <DialogContent className="max-w-md">
           <DialogHeader>
-            <DialogTitle>{"Revert all changes?"}</DialogTitle>
+            <DialogTitle>Revert all changes?</DialogTitle>
             <DialogDescription>
-              {revertAllCount === 1
-                ? `Revert ${revertAllCount} changed file? This cannot be undone.`
-                : `Revert ${revertAllCount} changed files? This cannot be undone.`}
+              {`Revert ${revertCount} changed ${revertCount === 1 ? 'file' : 'files'}? This cannot be undone.`}
             </DialogDescription>
           </DialogHeader>
           <DialogFooter>
-            <Button variant="outline" size="sm" onClick={() => setRevertAllOpen(false)} disabled={isRevertingAll}>
-              {"Cancel"}
-            </Button>
-            <Button
-              variant="destructive"
-              size="sm"
-              onClick={() => void handleConfirmRevertAll()}
-              disabled={isRevertingAll}
-            >
-              {isRevertingAll ? "Reverting..." : "Revert all"}
+            <Button variant="outline" size="sm" onClick={() => setPathsToRevert(null)} disabled={isRevertingAll}>Cancel</Button>
+            <Button variant="destructive" size="sm" onClick={() => void revertAll()} disabled={isRevertingAll}>
+              {isRevertingAll ? 'Reverting...' : 'Revert all'}
             </Button>
           </DialogFooter>
         </DialogContent>

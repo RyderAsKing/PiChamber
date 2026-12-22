@@ -1,117 +1,67 @@
-/**
- * Derives the base ("target") branch a feature branch should compare and
- * merge against. Shared by GitView and the standalone pull-request surface so
- * both resolve the same base for the same repository state.
- */
-export const deriveBaseBranch = (options: {
+import type { GitBranch, GitRemote, GitStatus } from '@/lib/api/types';
+
+/** The branch a feature branch compares and merges with, by its local name. */
+export const deriveBaseBranch = ({ remoteNames, localBranches, defaultBranch, headBranch }: {
   remoteNames: ReadonlySet<string>;
   localBranches: readonly string[];
-  worktreeCreatedFromBranch?: string | null;
-  rootBranchHint?: string | null;
-  /**
-   * The repository's own default branch, read from a `remote/HEAD` symbolic
-   * ref. Its own option rather than another hint: `rootBranchHint` means "the
-   * branch the project root worktree is on", and a parameter that means two
-   * things is one the next caller gets wrong.
-   */
+  /** The repository's own default branch, from a `remote/HEAD` symbolic ref. */
   defaultBranch?: string | null;
-  /**
-   * The branch being compared. A branch is never its own base, so a candidate
-   * equal to it is skipped — in a plain checkout `rootBranchHint` *is* the
-   * current branch, and taking it produced a comparison with itself.
-   */
+  /** The branch being compared, which is never its own base. */
   headBranch?: string | null;
 }): string => {
-  const {
-    remoteNames,
-    localBranches,
-    worktreeCreatedFromBranch,
-    rootBranchHint,
-    defaultBranch,
-    headBranch,
-  } = options;
-
-  const head = typeof headBranch === 'string' ? headBranch.trim() : '';
-
-  const normalizeBaseCandidate = (value: string): string => {
-    if (!value) {
-      return '';
-    }
-
-    let normalized = value.trim();
-    if (!normalized || normalized === 'HEAD') {
-      return '';
-    }
-
-    if (localBranches.includes(normalized)) {
-      return normalized;
-    }
-
-    if (normalized.startsWith('refs/heads/')) {
-      normalized = normalized.slice('refs/heads/'.length);
-    }
-    if (normalized.startsWith('heads/')) {
-      normalized = normalized.slice('heads/'.length);
-    }
-    if (normalized.startsWith('remotes/')) {
-      normalized = normalized.slice('remotes/'.length);
-    }
-
-    const slashIndex = normalized.indexOf('/');
-    if (slashIndex > 0) {
-      const maybeRemote = normalized.slice(0, slashIndex);
-      if (remoteNames.has(maybeRemote)) {
-        const withoutRemote = normalized.slice(slashIndex + 1).trim();
-        if (withoutRemote) {
-          normalized = withoutRemote;
-        }
-      }
-    }
-
-    return normalized;
-  };
-
-  const candidate = (value: unknown): string => {
-    const normalized = normalizeBaseCandidate(typeof value === 'string' ? value : '');
-    return normalized && normalized !== head ? normalized : '';
-  };
-
-  const fromMeta = candidate(worktreeCreatedFromBranch);
-  if (fromMeta) return fromMeta;
-
-  const fromHint = candidate(rootBranchHint);
-  if (fromHint) return fromHint;
-
-  // Authoritative where the hints are guesses: this is what the repository says
-  // its default branch is, so it outranks the conventional names below.
-  const fromDefault = candidate(defaultBranch);
-  if (fromDefault) return fromDefault;
-
-  if (localBranches.includes('main')) return 'main';
-  if (localBranches.includes('master')) return 'master';
-  if (localBranches.includes('develop')) return 'develop';
-  return 'main';
+  let name = defaultBranch?.trim() ?? '';
+  if (!localBranches.includes(name)) {
+    const slash = name.indexOf('/');
+    if (slash > 0 && remoteNames.has(name.slice(0, slash))) name = name.slice(slash + 1).trim();
+  }
+  if (name && name !== 'HEAD' && name !== headBranch?.trim()) return name;
+  return ['main', 'master', 'develop'].find((usual) => localBranches.includes(usual)) ?? 'main';
 };
 
 /**
- * Whether a base branch can be resolved locally or through one of the active
- * remote-tracking refs. Callers must not offer comparisons against the `main`
- * fallback when that ref does not actually exist in the repository.
- *
- * `remoteBranches` are remote-relative (`origin/main`, `origin/feature/x`), so
- * the remote name is dropped and the rest compared whole. A suffix test matched
- * `origin/feature/main` for a base of `main`, which passes the check and then
- * fails the comparison it was meant to prevent.
+ * Whether the repository really has this branch, here or on a remote, so
+ * nothing is compared with a `main` that does not exist. The whole name counts:
+ * `origin/feature/main` is not `main`.
  */
-export const hasResolvableBaseBranch = (options: {
+export const hasResolvableBaseBranch = ({ baseBranch, localBranches, remoteBranches }: {
   baseBranch: string;
   localBranches: readonly string[];
   remoteBranches: readonly string[];
-}): boolean => {
-  const { baseBranch, localBranches, remoteBranches } = options;
-  if (localBranches.includes(baseBranch)) return true;
-  return remoteBranches.some((branch) => {
-    const slashIndex = branch.indexOf('/');
-    return slashIndex > 0 && branch.slice(slashIndex + 1) === baseBranch;
+}): boolean => localBranches.includes(baseBranch)
+  || remoteBranches.some((branch) => branch.includes('/') && branch.slice(branch.indexOf('/') + 1) === baseBranch);
+
+/** What the Git panel needs to know about a repository's branches. */
+export const describeBranches = (branches: GitBranch | null, status: GitStatus | null, storedRemotes: GitRemote[] | null) => {
+  const all = [...branches?.all ?? []].sort();
+  const localBranches = all.filter((name) => !name.startsWith('remotes/'));
+  const remoteBranches = all.filter((name) => name.startsWith('remotes/')).map((name) => name.slice('remotes/'.length));
+  const currentBranch = status?.current ?? null;
+  const remoteOf = (name: string) => (name.indexOf('/') > 0 ? [name.slice(0, name.indexOf('/'))] : []);
+  const trackingRemote = remoteOf(status?.tracking?.trim() ?? '');
+  // Branches can name a remote before the list of remotes has loaded.
+  const remotes: GitRemote[] = storedRemotes?.length
+    ? storedRemotes
+    : [...new Set([...trackingRemote, ...remoteBranches.flatMap(remoteOf)])].map((name) => ({ name, fetchUrl: '', pushUrl: '' }));
+  const baseBranch = deriveBaseBranch({
+    remoteNames: new Set(remotes.map((remote) => remote.name)),
+    localBranches,
+    defaultBranch: branches?.defaultBranches?.[trackingRemote[0] ?? 'origin'] ?? branches?.defaultBranches?.origin,
+    headBranch: currentBranch,
   });
+  const canCompare = currentBranch !== null && currentBranch !== baseBranch
+    && Boolean(status?.tracking || remotes.length > 0)
+    && hasResolvableBaseBranch({ baseBranch, localBranches, remoteBranches });
+
+  return {
+    localBranches,
+    remoteBranches,
+    remotes,
+    /** The remote a sync talks to. */
+    syncRemote: remotes.find(({ name }) => name === trackingRemote[0]) ?? remotes[0],
+    currentBranch,
+    /** What the branch is compared with; null when it cannot be. */
+    branchBase: canCompare ? baseBranch : null,
+    /** What Update branch starts from: the base as a remote has it, if one does. */
+    updateTarget: remotes.map((remote) => `${remote.name}/${baseBranch}`).find((name) => remoteBranches.includes(name)) ?? baseBranch,
+  };
 };

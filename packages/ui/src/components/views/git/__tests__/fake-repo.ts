@@ -1,4 +1,4 @@
-import type { GitAPI, GitBranch, GitLogEntry, GitRemote, GitStatus } from '@/lib/api/types';
+import type { CommitFileEntry, GitAPI, GitBranch, GitLogEntry, GitRemote, GitStashEntry, GitStatus } from '@/lib/api/types';
 
 type Conflicted = { conflictFiles: string[] };
 
@@ -19,7 +19,11 @@ export class FakeRepo {
   unfetched = 0;
   log = ['newest', 'middle', 'base'];
   onlyOnBranch = ['newest', 'middle'];
+  /** What each commit changed. */
+  commitFiles: Array<Partial<CommitFileEntry> & { path: string }> = [];
   stashed: Record<string, string> | null = null;
+  /** Messages of the stashes listed, the latest first. */
+  stashes: string[] = [];
   inProgress: 'merge' | 'rebase' | null = null;
   conflictsWith: Conflicted | null = null;
   /** Files git calls binary. */
@@ -44,12 +48,28 @@ export class FakeRepo {
     return { success: true };
   }
 
+  async #read(name: string) {
+    const message = this.broken.get(name);
+    if (message) throw new Error(message);
+  }
+
   #each(paths: string[], change: (letters: string) => string) {
     for (const path of paths) {
       const next = change(this.files[path] ?? '  ');
       if (next.trim()) this.files[path] = next;
       else delete this.files[path];
     }
+  }
+
+  async #pick(operation: 'cherry-pick' | 'revert', hash: string) {
+    await this.#act(operation, hash);
+    return { success: !this.conflictsWith, conflict: this.conflictsWith !== null, ...this.conflictsWith };
+  }
+
+  async #useStash(operation: string, ref: string, keep = false) {
+    await this.#act(operation, ref);
+    if (!keep) this.stashes.splice(Number(ref.replace(/\D/g, '')), 1);
+    return { success: true, ref };
   }
 
   async #integrate(operation: 'merge' | 'rebase', branch: string) {
@@ -100,18 +120,22 @@ export class FakeRepo {
       return { all, latest: all[0] ?? null, total: all.length };
     },
     getGitDiff: async (_directory, { path, source }) => {
-      const message = this.broken.get('diff');
-      if (message) throw new Error(message);
+      await this.#read('diff');
       return { diff: this.binary.includes(path) ? `Binary files a/${path} and b/${path} differ` : patchOf(path, 'before', `${source} change`) };
     },
     getGitFileDiff: async (_directory, { path, staged }) => {
-      const message = this.broken.get('diff');
-      if (message) throw new Error(message);
+      await this.#read('diff');
       return { original: 'before', modified: staged ? 'staged change' : 'full change', isBinary: this.binary.includes(path), path };
     },
     getGitRangeDiff: async (_directory, { base }) => ({ diff: patchOf('committed.ts', 'before', `since ${base}`) }),
-    getCommitFiles: async () => ({ files: [] } as never),
-    getCommitFileDiff: async () => ({ original: '', modified: '' } as never),
+    getCommitFiles: async () => {
+      await this.#read('commit files');
+      return { files: this.commitFiles.map((file) => ({ insertions: 1, deletions: 1, isBinary: false, changeType: 'M', ...file })) };
+    },
+    getCommitFileDiff: async (_directory, hash, path) => {
+      await this.#read('commit diff');
+      return { original: '', modified: `${path} in ${hash}`, isBinary: false };
+    },
     stageGitFiles: async (_directory, paths) => {
       await this.#act('stage', paths.join(' '));
       this.#each(paths, (letters) => `${letters === '??' ? 'A' : letters[1] === ' ' ? letters[0] : letters[1]} `);
@@ -187,15 +211,23 @@ export class FakeRepo {
     createGitWorktree: async () => ({} as never),
     deleteGitWorktree: async () => ({ success: true }),
     getGitWorktreeBootstrapStatus: async () => ({} as never),
-    listGitStashes: async () => ({ stashes: [] }),
-    countGitStashFiles: async () => ({ counts: {} }),
-    stashGitChanges: async () => ({ success: true, created: true, message: '', output: '' }),
-    applyGitStash: async (_directory, { ref }) => ({ success: true, ref }),
-    popGitStash: async (_directory, { ref }) => ({ success: true, ref }),
-    dropGitStash: async (_directory, { ref }) => ({ success: true, ref }),
-    checkoutCommit: async () => ({ success: true } as never),
-    cherryPick: async () => ({ success: true, conflict: false } as never),
-    revertCommit: async () => ({ success: true, conflict: false } as never),
-    resetToCommit: async () => ({ success: true } as never),
+    listGitStashes: async () => {
+      await this.#read('stashes');
+      return { stashes: this.stashes.map((message, index) => ({ ref: `stash@{${index}}`, message, relativeTime: '2 days ago' })) as GitStashEntry[] };
+    },
+    countGitStashFiles: async (_directory, refs) => ({ counts: Object.fromEntries(refs.map((ref) => [ref, 1])) }),
+    stashGitChanges: async (_directory, options) => {
+      await this.#act('stash', options?.message);
+      this.stashes.unshift(options?.message ?? 'WIP');
+      this.files = {};
+      return { success: true, created: true, message: '', output: '' };
+    },
+    applyGitStash: (_directory, { ref }) => this.#useStash('apply', ref, true),
+    popGitStash: (_directory, { ref }) => this.#useStash('pop', ref),
+    dropGitStash: (_directory, { ref }) => this.#useStash('drop', ref),
+    checkoutCommit: async (_directory, hash) => ({ ...await this.#act('checkout', hash), conflict: false }),
+    cherryPick: (_directory, hash) => this.#pick('cherry-pick', hash),
+    revertCommit: (_directory, hash) => this.#pick('revert', hash),
+    resetToCommit: async (_directory, hash, mode, force) => ({ ...await this.#act('reset', `${mode}${force ? ' (forced)' : ''} ${hash}`), conflict: false }),
   };
 }

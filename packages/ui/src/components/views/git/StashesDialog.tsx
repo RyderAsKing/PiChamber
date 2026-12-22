@@ -4,195 +4,153 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
 import { toast } from '@/components/ui';
-import { Icon } from "@/components/icon/Icon";
-import { cn } from '@/lib/utils';
-import type { GitStashEntry } from '@/lib/api/types';
-import { useRuntimeAPIs } from '@/hooks/useRuntimeAPIs';
+import { Icon } from '@/components/icon/Icon';
 import { WorkingMark } from '@/components/ui/WorkingMark';
+import { useLoaded } from '@/hooks/useLoaded';
+import type { GitAPI } from '@/lib/api/types';
+import { errorMessage } from '@/lib/errorMessage';
+import { cn } from '@/lib/utils';
+import { ConfirmRow } from './ConfirmRow';
+import type { GitRepository } from './useGitRepository';
 
-interface StashesDialogProps {
-  open: boolean;
-  onOpenChange: (open: boolean) => void;
-  directory: string | null;
-  hasUncommittedChanges: boolean;
-  hasStagedChanges?: boolean;
-  uncommittedFileCount: number;
-  onChanged?: (change?: { affectsIndex?: boolean }) => void | Promise<void>;
-}
+const files = (count: number) => `${count} ${count === 1 ? 'file' : 'files'}`;
 
-type StashOperation = 'create' | `apply:${string}` | `pop:${string}` | `drop:${string}` | null;
+const ACTIONS = [
+  { label: 'Apply', done: 'Stash applied', icon: 'inbox-unarchive', run: (git: GitAPI, directory: string, ref: string) => git.applyGitStash(directory, { ref }) },
+  { label: 'Pop', done: 'Stash popped', icon: 'inbox-unarchive-fill', run: (git: GitAPI, directory: string, ref: string) => git.popGitStash(directory, { ref }) },
+  { label: 'Drop', done: 'Stash dropped', icon: 'delete-bin', run: (git: GitAPI, directory: string, ref: string) => git.dropGitStash(directory, { ref }) },
+] as const;
 
-export const StashesDialog: React.FC<StashesDialogProps> = ({
-  open,
-  onOpenChange,
-  directory,
-  hasUncommittedChanges,
-  hasStagedChanges = false,
-  uncommittedFileCount,
-  onChanged,
-}) => {
-  const { git } = useRuntimeAPIs();
-  const [stashes, setStashes] = React.useState<GitStashEntry[]>([]);
-  const [isLoading, setIsLoading] = React.useState(false);
+const Stashes: React.FC<{ repository: GitRepository }> = ({ repository }) => {
+  const { git, directory, files: changed, refresh } = repository;
+  const { data: stashes, error, reload } = useLoaded(React.useMemo(() => async () => (await git.listGitStashes(directory)).stashes, [directory, git]));
+  const { data: counts } = useLoaded(React.useMemo(() => (
+    stashes?.length ? async () => (await git.countGitStashFiles(directory, stashes.map(({ ref }) => ref))).counts : null
+  ), [directory, git, stashes]));
   const [query, setQuery] = React.useState('');
   const [message, setMessage] = React.useState('');
-  const [operation, setOperation] = React.useState<StashOperation>(null);
-  const [fileCounts, setFileCounts] = React.useState<Record<string, number>>({});
+  /** `Pop:stash@{0}`, or 'create'. */
+  const [running, setRunning] = React.useState<string | null>(null);
+  const [dropping, setDropping] = React.useState<string | null>(null);
 
-  const load = React.useCallback(async () => {
-    if (!directory) return;
-    setIsLoading(true);
+  const run = async (name: string, action: () => Promise<void>) => {
+    setRunning(name);
     try {
-      const result = await git.listGitStashes(directory);
-      setStashes(result.stashes);
-      setFileCounts({});
-    } catch (error) {
-      toast.error(error instanceof Error ? error.message : "Failed to load stashes");
-    } finally {
-      setIsLoading(false);
+      await action();
+    } catch (failure) {
+      toast.error(errorMessage(failure));
     }
-  }, [directory, git]);
-
-  React.useEffect(() => {
-    if (open) void load();
-  }, [load, open]);
-
-  React.useEffect(() => {
-    if (!open || !directory || stashes.length === 0) return;
-    let cancelled = false;
-    const refs = stashes.map((stash) => stash.ref);
-    void git.countGitStashFiles(directory, refs).then((result) => {
-      if (!cancelled) setFileCounts(result.counts);
-    }).catch(() => undefined);
-    return () => {
-      cancelled = true;
-    };
-  }, [directory, git, open, stashes]);
-
-  const filtered = React.useMemo(() => {
-    const normalized = query.trim().toLowerCase();
-    if (!normalized) return stashes;
-    return stashes.filter((stash) => `${stash.ref} ${stash.message} ${stash.relativeTime}`.toLowerCase().includes(normalized));
-  }, [query, stashes]);
-
-  const refreshAfterChange = React.useCallback(async (change?: { affectsIndex?: boolean }) => {
-    await load();
-    await onChanged?.(change);
-  }, [load, onChanged]);
-
-  const handleCreate = async () => {
-    if (!directory || operation) return;
-    setOperation('create');
-    try {
-      const result = await git.stashGitChanges(directory, { message: message.trim() || undefined });
-      if (result.created) {
-        toast.success("Changes stashed");
-        setMessage('');
-      } else {
-        toast.info("No local changes to stash");
-      }
-      await refreshAfterChange({ affectsIndex: Boolean(result.created && hasStagedChanges) });
-    } catch (error) {
-      toast.error(error instanceof Error ? error.message : "Failed to stash changes");
-    } finally {
-      setOperation(null);
-    }
+    reload();
+    await refresh();
+    setRunning(null);
+    setDropping(null);
   };
 
-  const runStashAction = async (stash: GitStashEntry, kind: 'apply' | 'pop' | 'drop') => {
-    if (!directory || operation) return;
-    if (kind === 'drop' && !window.confirm(`Drop ${stash.ref}?`)) return;
-    setOperation(`${kind}:${stash.ref}`);
-    try {
-      if (kind === 'apply') await git.applyGitStash(directory, { ref: stash.ref });
-      if (kind === 'pop') await git.popGitStash(directory, { ref: stash.ref });
-      if (kind === 'drop') await git.dropGitStash(directory, { ref: stash.ref });
-      const successMessage = kind === 'apply' ? 'Stash applied' : kind === 'pop' ? 'Stash popped' : 'Stash dropped';
-      toast.success(successMessage);
-      await refreshAfterChange({ affectsIndex: kind !== 'drop' });
-    } catch (error) {
-      const failedMessage = kind === 'apply' ? 'Failed to apply stash' : kind === 'pop' ? 'Failed to pop stash' : 'Failed to drop stash';
-      toast.error(error instanceof Error ? error.message : failedMessage);
-      await refreshAfterChange({ affectsIndex: kind !== 'drop' });
-    } finally {
-      setOperation(null);
-    }
-  };
+  const create = () => run('create', async () => {
+    const { created } = await git.stashGitChanges(directory, { message: message.trim() || undefined });
+    if (!created) return void toast.info('No local changes to stash');
+    toast.success('Changes stashed');
+    setMessage('');
+  });
 
-  const isOperating = operation !== null;
+  const act = (action: (typeof ACTIONS)[number], ref: string) => run(`${action.label}:${ref}`, async () => {
+    await action.run(git, directory, ref);
+    toast.success(action.done);
+  });
+
+  const search = query.trim().toLowerCase();
+  const shown = stashes?.map((stash, index) => ({ ...stash, place: index === 0 ? 'Latest' : `#${index + 1}` }))
+    .filter((stash) => `${stash.ref} ${stash.message} ${stash.relativeTime}`.toLowerCase().includes(search));
 
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-w-2xl max-h-[70vh] flex flex-col">
-        <DialogHeader>
-          <DialogTitle className="flex items-center gap-2">
-            <Icon name="archive-stack" className="h-5 w-5" />
-            {"Stashes"}
-          </DialogTitle>
-          <DialogDescription>{"Save, restore, and clean up Git stashes for this repository."}</DialogDescription>
-        </DialogHeader>
-
-        <div className="mt-2 rounded-lg border border-border/60 bg-[var(--surface-elevated)] p-3">
-          <div className="flex flex-col gap-2 sm:flex-row">
-            <Input
-              value={message}
-              onChange={(event) => setMessage(event.target.value)}
-              placeholder={"Stash name"}
-              disabled={isOperating || !hasUncommittedChanges}
-              className="flex-1"
-            />
-            <Button onClick={handleCreate} disabled={!hasUncommittedChanges || isOperating || !directory}>
-              {operation === 'create' ? <WorkingMark className="size-4" /> : <Icon name="inbox-archive" className="size-4" />}
-              {`Stash ${uncommittedFileCount} files`}
-            </Button>
+    <>
+      <form
+        className="mt-2 flex flex-col gap-2 sm:flex-row"
+        onSubmit={(event) => {
+          event.preventDefault();
+          void create();
+        }}
+      >
+        <Input value={message} onChange={(event) => setMessage(event.target.value)} placeholder="Stash name" disabled={running !== null || changed.length === 0} className="flex-1" />
+        <Button type="submit" disabled={running !== null || changed.length === 0}>
+          {running === 'create' ? <WorkingMark className="size-4" /> : null}
+          {`Stash ${files(changed.length)}`}
+        </Button>
+      </form>
+      <p className="typography-meta text-muted-foreground">Untracked files are included automatically.</p>
+      <div className="relative mt-2">
+        <Icon name="search" className="absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
+        <Input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search stashes" className="pl-9" />
+      </div>
+      <div className="flex-1 overflow-y-auto">
+        {error ? (
+          <div className="flex items-center gap-2 py-2">
+            <p className="min-w-0 flex-1 break-words typography-meta text-status-error">{`Failed to load stashes: ${error}`}</p>
+            <Button variant="outline" size="xs" onClick={reload}>Retry</Button>
           </div>
-          <p className="typography-meta mt-2 text-muted-foreground">{"Untracked files are included automatically."}</p>
-        </div>
-
-        <div className="relative mt-2">
-          <Icon name="search" className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
-          <Input value={query} onChange={(event) => setQuery(event.target.value)} placeholder={"Search stashes"} className="pl-9" />
-        </div>
-
-        <div className="flex-1 overflow-y-auto">
-          {isLoading ? (
-            <div className="flex items-center justify-center py-10 text-muted-foreground"><WorkingMark className="size-5" /></div>
-          ) : filtered.length === 0 ? (
-            <div className="py-8 text-center text-muted-foreground">{query ? "No matching stashes." : "No stashes yet."}</div>
-          ) : filtered.map((stash, index) => (
-            <div key={stash.ref} className="group flex items-center gap-2 rounded py-1.5 transition-colors hover:bg-interactive-hover/30">
-              <div className="min-w-0 flex-1 pl-2">
-                <p className="typography-small truncate text-foreground">{stash.message || "Untitled stash"}</p>
-                <p className="typography-meta truncate text-muted-foreground">
-                  <Tooltip>
-                    <TooltipTrigger asChild>
-                      <span>{index === 0 && !query.trim() ? "Latest" : `#${index + 1}`}</span>
-                    </TooltipTrigger>
-                    <TooltipContent sideOffset={6}>{stash.ref}</TooltipContent>
-                  </Tooltip>
-                  {' · '}{stash.relativeTime} · {typeof fileCounts[stash.ref] === 'number' ? `${fileCounts[stash.ref]} files` : "counting files..."}
-                </p>
-              </div>
-              <div className="mr-2 flex shrink-0 items-center gap-1 opacity-100 sm:opacity-0 sm:group-hover:opacity-100">
-                <StashIconButton label={"Apply"} loading={operation === `apply:${stash.ref}`} onClick={() => runStashAction(stash, 'apply')} disabled={isOperating}><Icon name="inbox-unarchive" className="size-4" /></StashIconButton>
-                <StashIconButton label={"Pop"} loading={operation === `pop:${stash.ref}`} onClick={() => runStashAction(stash, 'pop')} disabled={isOperating}><Icon name="inbox-unarchive-fill" className="size-4" /></StashIconButton>
-                <StashIconButton label={"Drop"} loading={operation === `drop:${stash.ref}`} onClick={() => runStashAction(stash, 'drop')} disabled={isOperating} destructive><Icon name="delete-bin" className="size-4" /></StashIconButton>
-              </div>
-            </div>
+        ) : null}
+        {!shown && !error ? <div className="flex items-center justify-center py-10 text-muted-foreground"><WorkingMark className="size-5" /></div> : null}
+        {shown?.length === 0 ? <p className="py-8 text-center text-muted-foreground">{search ? 'No matching stashes.' : 'No stashes yet.'}</p> : null}
+        <ul>
+          {shown?.map(({ ref, message: name, relativeTime, place }) => (
+            <li key={ref} className="group flex min-h-12 items-center gap-2 rounded px-2 py-1.5 transition-colors hover:bg-interactive-hover/30">
+              {dropping === ref ? (
+                <ConfirmRow
+                  question={`Drop "${name || ref}"? Its changes cannot be restored.`}
+                  confirmLabel="Drop"
+                  isWorking={running !== null}
+                  onConfirm={() => void act(ACTIONS[2], ref)}
+                  onCancel={() => setDropping(null)}
+                />
+              ) : (
+                <>
+                  <div className="min-w-0 flex-1">
+                    <p className="truncate typography-small text-foreground">{name || 'Untitled stash'}</p>
+                    <p className="truncate typography-meta text-muted-foreground">
+                      <span title={ref}>{place}</span>
+                      {` · ${relativeTime}`}
+                      {counts?.[ref] === undefined ? null : ` · ${files(counts[ref])}`}
+                    </p>
+                  </div>
+                  <div className={cn(
+                    'flex shrink-0 items-center gap-1 sm:opacity-0 sm:group-focus-within:opacity-100 sm:group-hover:opacity-100',
+                    running?.endsWith(`:${ref}`) && 'sm:opacity-100',
+                  )}>
+                    {ACTIONS.map((action) => (
+                      <Tooltip key={action.label}>
+                        <TooltipTrigger asChild>
+                          <button
+                            type="button"
+                            aria-label={action.label}
+                            className={cn('flex size-6 items-center justify-center rounded transition-colors disabled:opacity-50', action.label === 'Drop' ? 'text-status-error' : 'text-muted-foreground hover:text-foreground')}
+                            onClick={() => (action.label === 'Drop' ? setDropping(ref) : void act(action, ref))}
+                            disabled={running !== null}
+                          >
+                            {running === `${action.label}:${ref}` ? <WorkingMark className="size-4" /> : <Icon name={action.icon} className="size-4" />}
+                          </button>
+                        </TooltipTrigger>
+                        <TooltipContent sideOffset={6}>{action.label}</TooltipContent>
+                      </Tooltip>
+                    ))}
+                  </div>
+                </>
+              )}
+            </li>
           ))}
-        </div>
-      </DialogContent>
-    </Dialog>
+        </ul>
+      </div>
+    </>
   );
 };
 
-const StashIconButton: React.FC<{ label: string; loading: boolean; disabled: boolean; destructive?: boolean; onClick: () => void; children: React.ReactNode }> = ({ label, loading, disabled, destructive, onClick, children }) => (
-  <Tooltip>
-    <TooltipTrigger asChild>
-      <button type="button" aria-label={label} aria-busy={loading || undefined} className={cn('flex h-6 w-6 items-center justify-center transition-colors disabled:opacity-50', destructive ? 'text-[var(--status-error)] hover:text-[var(--status-error)]' : 'text-muted-foreground hover:text-foreground')} onClick={onClick} disabled={disabled}>
-        {loading ? <WorkingMark className="size-4" /> : children}
-      </button>
-    </TooltipTrigger>
-    <TooltipContent sideOffset={6}>{label}</TooltipContent>
-  </Tooltip>
+export const StashesDialog: React.FC<{ open: boolean; repository: GitRepository; onClose: () => void }> = ({ open, repository, onClose }) => (
+  <Dialog open={open} onOpenChange={(next) => { if (!next) onClose(); }}>
+    <DialogContent className="flex max-h-[70vh] max-w-2xl flex-col">
+      <DialogHeader>
+        <DialogTitle>Stashes</DialogTitle>
+        <DialogDescription>Save, restore, and clean up Git stashes for this repository.</DialogDescription>
+      </DialogHeader>
+      <Stashes repository={repository} />
+    </DialogContent>
+  </Dialog>
 );

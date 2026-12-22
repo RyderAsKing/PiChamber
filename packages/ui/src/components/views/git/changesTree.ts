@@ -1,113 +1,33 @@
-import type { GitStatus } from '@/lib/api/types';
+import type { GitStatusFile } from './gitStatusPredicates';
 
-export const TREE_INDENT_PX = 14;
+type ChangesTreeRow = { depth: number } & (
+  | { kind: 'file'; file: GitStatusFile }
+  | { kind: 'folder'; path: string; name: string; files: GitStatusFile[]; isOpen: boolean }
+);
 
-export type ChangesTreeDirectoryNode = {
-  id: string;
-  path: string;
-  name: string;
-  children: Map<string, ChangesTreeDirectoryNode>;
-  directFiles: GitStatus['files'];
-  files: GitStatus['files'];
-};
-
-export type FlattenedTreeRow =
-  | {
-      key: string;
-      kind: 'directory';
-      depth: number;
-      directory: ChangesTreeDirectoryNode;
+/** The files as rows of a folder tree, folders first, with only what is in open folders. */
+export const changesTreeRows = (
+  files: GitStatusFile[],
+  isOpen: (folder: string) => boolean,
+  parent = '',
+  depth = 0,
+): ChangesTreeRow[] => {
+  const folders = new Map<string, GitStatusFile[]>();
+  const here: GitStatusFile[] = [];
+  for (const file of files) {
+    const slash = file.path.indexOf('/', parent.length);
+    if (slash === -1 || slash === file.path.length - 1) here.push(file);
+    else {
+      const folder = file.path.slice(0, slash);
+      if (!folders.has(folder)) folders.set(folder, []);
+      folders.get(folder)!.push(file);
     }
-  | {
-      key: string;
-      kind: 'file';
-      depth: number;
-      file: GitStatus['files'][number];
-    };
-
-const normalizePathForTree = (value: string): string =>
-  value.replace(/\\/g, '/').replace(/^\/+/, '').trim();
-
-const createDirectoryNode = (path: string, name: string): ChangesTreeDirectoryNode => ({
-  id: `dir:${path}`,
-  path,
-  name,
-  children: new Map(),
-  directFiles: [],
-  files: [],
-});
-
-export const buildChangesTree = (entries: GitStatus['files']): ChangesTreeDirectoryNode => {
-  const root = createDirectoryNode('', '');
-
-  for (const file of entries) {
-    const normalized = normalizePathForTree(file.path);
-    if (!normalized) {
-      continue;
-    }
-
-    const segments = normalized.split('/').filter(Boolean);
-    const directorySegments = segments.slice(0, -1);
-    let current = root;
-    current.files.push(file);
-
-    if (directorySegments.length > 0) {
-      let currentPath = '';
-      for (const segment of directorySegments) {
-        currentPath = currentPath ? `${currentPath}/${segment}` : segment;
-        const existing = current.children.get(segment);
-        if (existing) {
-          existing.files.push(file);
-          current = existing;
-          continue;
-        }
-
-        const created = createDirectoryNode(currentPath, segment);
-        created.files.push(file);
-        current.children.set(segment, created);
-        current = created;
-      }
-    }
-
-    current.directFiles.push(file);
   }
-
-  return root;
-};
-
-export const flattenChangesTree = (
-  root: ChangesTreeDirectoryNode,
-  expandedDirectories: Set<string>,
-): FlattenedTreeRow[] => {
-  const rows: FlattenedTreeRow[] = [];
-
-  const walk = (node: ChangesTreeDirectoryNode, depth: number) => {
-    const directories = Array.from(node.children.values()).sort((a, b) => a.path.localeCompare(b.path));
-    for (const directory of directories) {
-      rows.push({
-        key: directory.id,
-        kind: 'directory',
-        depth,
-        directory,
-      });
-
-      if (expandedDirectories.has(directory.path)) {
-        walk(directory, depth + 1);
-      }
-    }
-
-    const directFiles = [...node.directFiles].sort((a, b) => a.path.localeCompare(b.path));
-
-    for (const file of directFiles) {
-      rows.push({
-        key: `file:${normalizePathForTree(file.path)}`,
-        kind: 'file',
-        depth,
-        file,
-      });
-    }
-  };
-
-  walk(root, 0);
-  return rows;
+  return [
+    ...[...folders].sort(([a], [b]) => a.localeCompare(b)).flatMap(([path, inside]): ChangesTreeRow[] => [
+      { kind: 'folder', depth, path, name: path.slice(parent.length), files: inside, isOpen: isOpen(path) },
+      ...(isOpen(path) ? changesTreeRows(inside, isOpen, `${path}/`, depth + 1) : []),
+    ]),
+    ...here.map((file): ChangesTreeRow => ({ kind: 'file', depth, file })),
+  ];
 };

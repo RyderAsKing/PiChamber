@@ -1,4 +1,5 @@
 import React from 'react';
+import { useIsNarrow } from '@/hooks/useIsNarrow';
 
 import { Icon } from '@/components/icon/Icon';
 import type { IconName } from '@/components/icon/icons';
@@ -63,20 +64,6 @@ const ToolbarMenu: React.FC<{ label: string; icon: IconName; groups: ToolbarActi
   </DropdownMenu>
 );
 
-const useIsNarrow = (ref: React.RefObject<HTMLElement | null>) => {
-  const [isNarrow, setIsNarrow] = React.useState(false);
-  React.useLayoutEffect(() => {
-    const node = ref.current;
-    if (!node) return;
-    const measure = () => setIsNarrow(node.clientWidth < FOLD_WIDTH);
-    measure();
-    const observer = new ResizeObserver(measure);
-    observer.observe(node);
-    return () => observer.disconnect();
-  }, [ref]);
-  return isNarrow;
-};
-
 const LoadError: React.FC<{ message: string; onRetry: () => void }> = ({ message, onRetry }) => (
   <li className="flex items-center gap-2 px-2 py-1 typography-meta">
     <span className="min-w-0 flex-1 truncate text-[var(--status-error)]" title={message}>{message}</span>
@@ -100,7 +87,7 @@ export const SidebarFilesTree: React.FC<{
   const search = useFilesViewSearch({ directory: root, query });
   const searchRef = React.useRef<HTMLInputElement>(null);
   const toolbarRef = React.useRef<HTMLDivElement>(null);
-  const isNarrow = useIsNarrow(toolbarRef);
+  const isNarrow = useIsNarrow(toolbarRef, FOLD_WIDTH);
   const [operation, setOperation] = React.useState<FileOperation | null>(null);
   const [isAsking, setIsAsking] = React.useState(false);
   const ask = React.useCallback((kind: FileOperation['kind'], path: string) => {

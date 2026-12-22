@@ -40,10 +40,9 @@ describe('the branch to compare with', () => {
     ['is the repository\'s own default', ['next'], { defaultBranch: 'react' }, 'react'],
     ['drops the remote from its name', ['next'], { defaultBranch: 'origin/react' }, 'react'],
     ['keeps a slash that is not a remote', ['next'], { defaultBranch: 'release/2.0' }, 'release/2.0'],
-    ['is what a worktree was made from, if known', ['next', 'feature'], { worktreeCreatedFromBranch: 'refs/heads/feature', defaultBranch: 'react' }, 'feature'],
-    ['is never the branch itself', ['next'], { rootBranchHint: 'next', headBranch: 'next', defaultBranch: 'react' }, 'react'],
+    ['is never the branch itself', ['next'], { headBranch: 'next', defaultBranch: 'next' }, 'main'],
     ['is a usual name otherwise', ['develop', 'master'], {}, 'master'],
-    ['is main with nothing to go by', ['next'], { rootBranchHint: 'HEAD' }, 'main'],
+    ['is main with nothing to go by', ['next'], { defaultBranch: 'HEAD' }, 'main'],
   ])('%s', (_, local, options, expected) => expect(from(local, options)).toBe(expected));
 
   test.each([

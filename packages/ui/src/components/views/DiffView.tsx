@@ -269,13 +269,11 @@ export const DiffView: React.FC<DiffViewProps> = ({
       >
         <ChangeScopeSelector
           scope={activeDiffScope}
-          isGitRepo={isGitRepo}
-          branchAvailable={Boolean(branchBase && branchHead)}
-          allCount={allFileCount}
-          workingCount={workingFileCount}
-          stagedCount={stagedFileCount}
-          turnCount={turnFileCount}
-          branchCount={branchFileCount}
+          counts={{
+            ...(isGitRepo !== false && { all: allFileCount, working: workingFileCount, staged: stagedFileCount }),
+            turn: turnFileCount,
+            ...(branchBase && branchHead && { branch: branchFileCount }),
+          }}
           focusedFilePath={onlyFile?.path ?? null}
           onScopeChange={setActiveDiffScope}
         />

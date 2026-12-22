@@ -3,7 +3,7 @@ import { Icon } from '@/components/icon/Icon';
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { useUIStore } from '@/stores/useUIStore';
-import { useLastRequest } from './hooks/useLastRequest';
+import { useLastRequest } from '@/hooks/useLastRequest';
 import type { DeleteRequest } from './sidebarContext';
 
 /** Asks before sessions are deleted for good, until the user says never to ask. */

@@ -1,702 +1,294 @@
 import React from 'react';
+import { toast } from '@/components/ui';
 import { Button } from '@/components/ui/button';
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuTrigger,
-} from '@/components/ui/dropdown-menu';
-import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
-import { Icon } from "@/components/icon/Icon";
-import { cn } from '@/lib/utils';
-import type { GitLogEntry, CommitFileEntry, CommitFileDiffResponse } from '@/lib/api/types';
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
+import { Icon } from '@/components/icon/Icon';
+import { WorkingMark } from '@/components/ui/WorkingMark';
 import { PierreDiffViewer } from '@/components/views/PierreDiffViewer';
+import { useLoaded } from '@/hooks/useLoaded';
+import type { CommitFileEntry, GitAPI, GitConflictableResult, GitLogEntry } from '@/lib/api/types';
+import { copyWithToast } from '@/lib/copyWithToast';
+import { errorMessage } from '@/lib/errorMessage';
 import { getLanguageFromExtension } from '@/lib/fileTypes';
+import { formatDateTimeForPreference } from '@/lib/timeFormat';
+import { cn } from '@/lib/utils';
+import { useUIStore } from '@/stores/useUIStore';
+import { ConfirmRow } from './ConfirmRow';
+import { describeGitChange } from './gitChangeDescriptors';
 import type { LanedCommit } from './gitGraph';
 import { GitGraphSegment } from './GitGraphSegment';
-import { useRuntimeAPIs } from '@/hooks/useRuntimeAPIs';
-import { toast } from '@/components/ui/toast';
-import { formatDateTimeForPreference } from '@/lib/timeFormat';
-import { useUIStore, type TimeFormatPreference } from '@/stores/useUIStore';
-import { WorkingMark } from '@/components/ui/WorkingMark';
+import type { GitRepository } from './useGitRepository';
 
-const HISTORY_DIFF_REQUEST_TIMEOUT_MS = 15000;
-const HISTORY_DIFF_LARGE_CHANGED_LINES = 500;
-const HISTORY_DIFF_CACHE_MAX_ENTRIES = 12;
-const HISTORY_DIFF_CACHE_MAX_TOTAL_SIZE_BYTES = 8 * 1024 * 1024;
+const LARGE_DIFF_LINES = 500;
 
-type HistoryDiffCacheValue = CommitFileDiffResponse | 'loading' | 'error';
+export type CommitOperation = 'cherry-pick' | 'revert' | 'merge' | 'rebase';
 
-const getHistoryDiffCacheSize = (value: HistoryDiffCacheValue): number => {
-  if (typeof value === 'string') {
-    return 0;
+interface CommitAction {
+  label: string;
+  question: string;
+  run: (git: GitAPI, directory: string, hash: string) => Promise<GitConflictableResult>;
+  /** What conflicts it may stop on belong to. */
+  operation?: CommitOperation;
+}
+
+const ACTIONS: CommitAction[] = [
+  { label: 'Checkout', question: 'Check out this commit as detached HEAD?', run: (git, directory, hash) => git.checkoutCommit(directory, hash) },
+  { label: 'Cherry-pick', question: 'Cherry-pick this commit onto the current branch?', run: (git, directory, hash) => git.cherryPick(directory, hash), operation: 'cherry-pick' },
+  { label: 'Revert', question: 'Stage a revert of this commit?', run: (git, directory, hash) => git.revertCommit(directory, hash), operation: 'revert' },
+  { label: 'Merge into current', question: 'Merge this commit into the current branch?', run: (git, directory, hash) => git.merge(directory, { branch: hash }), operation: 'merge' },
+  { label: 'Rebase onto this', question: 'Rebase current branch onto this commit?', run: (git, directory, hash) => git.rebase(directory, { onto: hash }), operation: 'rebase' },
+];
+
+const RESETS: CommitAction[] = [
+  { label: 'Soft — keep staged', question: 'Soft reset — HEAD moves, staged changes preserved.', run: (git, directory, hash) => git.resetToCommit(directory, hash, 'soft') },
+  { label: 'Mixed — unstage changes', question: 'Mixed reset — HEAD moves, changes unstaged.', run: (git, directory, hash) => git.resetToCommit(directory, hash, 'mixed') },
+  { label: 'Hard — discard all changes', question: 'Hard reset — HEAD moves, all uncommitted changes permanently discarded.', run: (git, directory, hash) => git.resetToCommit(directory, hash, 'hard', true) },
+];
+
+interface CommitProps {
+  hash: string;
+  repository: GitRepository;
+}
+
+const CommitActions: React.FC<CommitProps & {
+  onDone: () => void;
+  onConflict: (operation: CommitOperation, files: string[]) => void;
+}> = ({ hash, repository: { git, directory }, onDone, onConflict }) => {
+  const [asked, setAsked] = React.useState<CommitAction | null>(null);
+  const [isWorking, setIsWorking] = React.useState(false);
+  const [branchName, setBranchName] = React.useState<string | null>(null);
+
+  const run = async ({ run: act, operation }: Pick<CommitAction, 'run' | 'operation'>) => {
+    setIsWorking(true);
+    try {
+      const { conflict, conflictFiles = [] } = await act(git, directory, hash);
+      if (conflict && operation) onConflict(operation, conflictFiles);
+      else onDone();
+    } catch (error) {
+      toast.error(errorMessage(error));
+    }
+    setIsWorking(false);
+    setAsked(null);
+  };
+
+  const createBranch = () => {
+    const name = branchName?.trim();
+    if (!name || isWorking) return;
+    void run({
+      run: async () => {
+        const result = await git.createBranch(directory, name, hash);
+        toast.success(`Created branch ${name}`);
+        return result;
+      },
+    });
+  };
+
+  if (asked) {
+    return (
+      <div className="border-b border-border/30 py-2">
+        <ConfirmRow question={asked.question} isWorking={isWorking} onConfirm={() => void run(asked)} onCancel={() => setAsked(null)} />
+      </div>
+    );
   }
-  return (value.original?.length ?? 0) + (value.modified?.length ?? 0);
+  return (
+    <div className="flex flex-wrap items-center gap-1.5 border-b border-border/30 py-2">
+      {ACTIONS.map((action) => (
+        <Button key={action.label} variant="outline" size="xs" className="h-6" disabled={isWorking} onClick={() => setAsked(action)}>{action.label}</Button>
+      ))}
+      <DropdownMenu>
+        <DropdownMenuTrigger asChild>
+          <Button variant="outline" size="xs" className="h-6" disabled={isWorking}>Reset...</Button>
+        </DropdownMenuTrigger>
+        <DropdownMenuContent align="start" className="min-w-max">
+          {RESETS.map((action) => <DropdownMenuItem key={action.label} onSelect={() => setAsked(action)}>{action.label}</DropdownMenuItem>)}
+        </DropdownMenuContent>
+      </DropdownMenu>
+      {branchName === null ? (
+        <Button variant="outline" size="xs" className="h-6" onClick={() => setBranchName('')}>Create branch here</Button>
+      ) : (
+        <div className="flex items-center gap-1">
+          <input
+            autoFocus
+            value={branchName}
+            onChange={(event) => setBranchName(event.target.value)}
+            onKeyDown={(event) => {
+              if (event.key === 'Enter') createBranch();
+              if (event.key !== 'Escape') return;
+              // Closes the field, not the dialog around it.
+              event.stopPropagation();
+              setBranchName(null);
+            }}
+            placeholder="Branch name"
+            className="h-6 w-32 min-w-0 rounded border border-border/60 bg-background px-2 typography-meta"
+          />
+          <Button variant="outline" size="xs" className="h-6" disabled={!branchName.trim() || isWorking} onClick={createBranch}>
+            {isWorking ? <WorkingMark size="sm" className="size-3" /> : null}
+            Create
+          </Button>
+        </div>
+      )}
+    </div>
+  );
 };
 
-const trimHistoryDiffCache = (cache: Map<string, HistoryDiffCacheValue>): Map<string, HistoryDiffCacheValue> => {
-  if (cache.size <= HISTORY_DIFF_CACHE_MAX_ENTRIES) {
-    let totalSize = 0;
-    for (const value of cache.values()) {
-      totalSize += getHistoryDiffCacheSize(value);
-    }
-    if (totalSize <= HISTORY_DIFF_CACHE_MAX_TOTAL_SIZE_BYTES) {
-      return cache;
-    }
-  }
+const LoadFailed: React.FC<{ what: string; error: string; onRetry: () => void }> = ({ what, error, onRetry }) => (
+  <div className="flex items-center gap-2 px-3 py-2 typography-meta text-muted-foreground">
+    <span className="min-w-0 break-words">{`Failed to load ${what}: ${error}`}</span>
+    <Button type="button" variant="outline" size="xs" className="h-6 shrink-0" onClick={onRetry}>Retry</Button>
+  </div>
+);
 
-  const entries = Array.from(cache.entries()).reverse();
-  const next = new Map<string, HistoryDiffCacheValue>();
-  let totalSize = 0;
-  for (const [key, value] of entries) {
-    if (next.size >= HISTORY_DIFF_CACHE_MAX_ENTRIES) {
-      continue;
-    }
-    const entrySize = getHistoryDiffCacheSize(value);
-    if (totalSize + entrySize > HISTORY_DIFF_CACHE_MAX_TOTAL_SIZE_BYTES && next.size > 0) {
-      continue;
-    }
-    next.set(key, value);
-    totalSize += entrySize;
-  }
+const CommitFileDiff: React.FC<CommitProps & { file: CommitFileEntry }> = ({ hash, repository: { git, directory }, file }) => {
+  const changedLines = file.insertions + file.deletions;
+  const [isWanted, setIsWanted] = React.useState(changedLines <= LARGE_DIFF_LINES);
+  const unavailable = file.changeType === 'R' ? 'Renamed file — diff not supported' : file.isBinary ? 'Binary file — no diff available' : null;
+  const { data: diff, error, reload } = useLoaded(React.useMemo(() => (
+    isWanted && !unavailable ? () => git.getCommitFileDiff(directory, hash, file.path, false) : null
+  ), [directory, file.path, git, hash, isWanted, unavailable]));
 
-  return new Map(Array.from(next.entries()).reverse());
+  if (unavailable) return <p className="px-3 py-2 typography-meta text-muted-foreground">{unavailable}</p>;
+  if (!isWanted) {
+    return (
+      <div className="flex flex-col items-start gap-1 px-3 py-2">
+        <p className="typography-ui-label font-semibold text-foreground">{`Large diff (${changedLines} changed lines)`}</p>
+        <p className="typography-meta text-muted-foreground">Rendering may be slow. You can still view the diff by clicking below.</p>
+        <Button type="button" variant="outline" size="xs" className="h-6" onClick={() => setIsWanted(true)}>Render anyway</Button>
+      </div>
+    );
+  }
+  if (error) return <LoadFailed what="diff" error={error} onRetry={reload} />;
+  if (!diff) return <p className="px-3 py-2 typography-meta text-muted-foreground">Loading diff...</p>;
+  return (
+    <PierreDiffViewer
+      original={diff.original}
+      modified={diff.modified}
+      language={getLanguageFromExtension(file.path) || 'text'}
+      fileName={file.path}
+      renderSideBySide={false}
+    />
+  );
+};
+
+const CommitFile: React.FC<CommitProps & { file: CommitFileEntry }> = ({ file, ...commit }) => {
+  const [isOpen, setIsOpen] = React.useState(false);
+  const { color, description } = describeGitChange({ path: file.path, index: file.changeType, working_dir: ' ' });
+  return (
+    <li>
+      <button
+        type="button"
+        onClick={() => setIsOpen(!isOpen)}
+        aria-expanded={isOpen}
+        className={cn('flex w-full items-center gap-2 rounded px-1 text-left typography-micro transition-colors', isOpen ? 'bg-interactive-active/40' : 'hover:bg-interactive-hover/40')}
+      >
+        <span className="w-3 shrink-0 text-center font-semibold" style={{ color }} title={description}>{file.changeType}</span>
+        <span className="min-w-0 truncate text-foreground" title={file.path}>{file.path}</span>
+        {file.isBinary ? <span className="shrink-0 text-muted-foreground">Binary</span> : (
+          <span className="shrink-0">
+            <span className="text-status-success">+{file.insertions}</span>
+            <span className="mx-0.5 text-muted-foreground">/</span>
+            <span className="text-status-error">-{file.deletions}</span>
+          </span>
+        )}
+        <Icon name={isOpen ? 'arrow-down-s' : 'arrow-right-s'} className="size-3 shrink-0 text-muted-foreground" />
+      </button>
+      {isOpen ? (
+        <div className="mx-2 mb-1 max-h-[400px] overflow-y-auto rounded border border-border/40" data-diff-virtual-root data-diff-virtual-content>
+          <CommitFileDiff file={file} {...commit} />
+        </div>
+      ) : null}
+    </li>
+  );
+};
+
+const CommitFiles: React.FC<CommitProps> = ({ hash, repository }) => {
+  const { git, directory } = repository;
+  const { data, error, reload } = useLoaded(React.useMemo(() => () => git.getCommitFiles(directory, hash), [directory, git, hash]));
+  if (error) return <LoadFailed what="files" error={error} onRetry={reload} />;
+  if (!data) {
+    return (
+      <p className="flex items-center gap-2 py-2 typography-micro text-muted-foreground"><WorkingMark className="size-4" />Loading files...</p>
+    );
+  }
+  if (data.files.length === 0) return <p className="py-2 typography-micro text-muted-foreground">No files</p>;
+  return (
+    <ul className="space-y-0.5 py-2">
+      {data.files.map((file) => <CommitFile key={file.path} hash={hash} repository={repository} file={file} />)}
+    </ul>
+  );
+};
+
+/** The branches and tags at a commit, from git's `HEAD -> main, tag: v1, origin/main`. */
+const RefBadges: React.FC<{ refs: string }> = ({ refs }) => {
+  const names = refs.split(',').map((name) => name.trim()).filter(Boolean);
+  if (names.length === 0) return null;
+  return (
+    <span className="mb-0.5 flex flex-wrap gap-1">
+      {names.map((name) => (
+        <span
+          key={name}
+          className={cn(
+            'rounded px-1.5 typography-micro font-medium',
+            name.startsWith('HEAD ->') ? 'bg-[var(--chart-1)] text-primary-foreground'
+              : name.startsWith('tag: ') ? 'bg-[var(--chart-5)] text-primary-foreground' : 'bg-interactive-hover text-foreground',
+          )}
+        >
+          {name.replace(/^(HEAD ->|tag:) /, '')}
+        </span>
+      ))}
+    </span>
+  );
 };
 
 interface HistoryCommitRowProps {
   entry: GitLogEntry;
-  mode?: 'history' | 'graph';
-  laned?: LanedCommit;
-  totalLanes?: number;
-  isExpanded: boolean;
-  onToggle: () => void;
-  files: CommitFileEntry[];
-  isLoadingFiles: boolean;
-  onCopyHash: (hash: string) => void;
-  directory: string | undefined;
-  onConflict?: (result: { conflict: boolean; conflictFiles?: string[]; operation: 'cherry-pick' | 'revert' | 'merge' | 'rebase' }) => void;
-  onActionSuccess?: () => void;
+  repository: GitRepository;
+  /** In the graph, where the commit is drawn. Its row then offers the commit's actions too. */
+  graph?: { laned: LanedCommit; lanes: number };
+  onDone: () => void;
+  onConflict: (operation: CommitOperation, files: string[]) => void;
 }
 
-function formatCommitDate(date: string, timeFormatPreference: TimeFormatPreference) {
-  const value = new Date(date);
-  if (Number.isNaN(value.getTime())) {
-    return date;
-  }
-
-  return formatDateTimeForPreference(value, timeFormatPreference, {
-    year: 'numeric',
-    month: 'short',
-    day: 'numeric',
-    hour: '2-digit',
-    minute: '2-digit',
+export const HistoryCommitRow: React.FC<HistoryCommitRowProps> = ({ entry, repository, graph, onDone, onConflict }) => {
+  const [isOpen, setIsOpen] = React.useState(false);
+  const timeFormat = useUIStore((state) => state.timeFormatPreference);
+  const time = new Date(entry.date);
+  const date = Number.isNaN(time.getTime()) ? entry.date : formatDateTimeForPreference(time, timeFormat, {
+    year: 'numeric', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit',
   });
-}
-
-function getChangeTypeColor(changeType: string) {
-  switch (changeType) {
-    case 'A':
-      return 'text-[var(--status-success)]';
-    case 'D':
-      return 'text-[var(--status-error)]';
-    case 'M':
-      return 'text-[var(--status-warning)]';
-    case 'R':
-      return 'text-[var(--status-info)]';
-    default:
-      return 'text-muted-foreground';
-  }
-}
-
-interface RefBadge {
-  label: string;
-  isHead: boolean;
-  isTag: boolean;
-}
-
-function parseRefBadges(refs: string): RefBadge[] {
-  if (!refs) return [];
-  return refs
-    .split(',')
-    .map((r) => r.trim())
-    .filter(Boolean)
-    .map((r) => {
-      const isHead = r.startsWith('HEAD ->');
-      const label = isHead ? r.replace('HEAD -> ', '') : r.replace('tag: ', '');
-      return {
-        label,
-        isHead,
-        isTag: r.startsWith('tag: '),
-      };
-    });
-}
-
-export const HistoryCommitRow = React.memo(({
-  entry,
-  mode = 'history',
-  laned,
-  totalLanes,
-  isExpanded,
-  onToggle,
-  files,
-  isLoadingFiles,
-  onCopyHash,
-  directory,
-  onConflict,
-  onActionSuccess,
-}: HistoryCommitRowProps) => {
-  const { git } = useRuntimeAPIs();
-  const timeFormatPreference = useUIStore((state) => state.timeFormatPreference);
-  const isGraphMode = mode === 'graph';
-  type PendingAction =
-    | 'checkout' | 'cherryPick' | 'revert'
-    | 'merge' | 'rebase'
-    | 'resetSoft' | 'resetMixed' | 'resetHard';
-
-  const PENDING_ACTION_CONFIRM_MESSAGES: Record<PendingAction, string> = {
-    checkout: 'Check out this commit as detached HEAD?',
-    cherryPick: 'Cherry-pick this commit onto the current branch?',
-    revert: 'Stage a revert of this commit?',
-    merge: 'Merge this commit into the current branch?',
-    rebase: 'Rebase current branch onto this commit?',
-    resetSoft: 'Soft reset — HEAD moves, staged changes preserved.',
-    resetMixed: 'Mixed reset — HEAD moves, changes unstaged.',
-    resetHard: 'Hard reset — HEAD moves, all uncommitted changes permanently discarded.',
-  };
-
-  const RESET_MODE_LABELS: Record<'soft' | 'mixed' | 'hard', string> = {
-    soft: 'Soft — keep staged',
-    mixed: 'Mixed — unstage changes',
-    hard: 'Hard — discard all changes',
-  };
-
-  const [actionLoading, setActionLoading] = React.useState<string | null>(null);
-  const [showCreateBranch, setShowCreateBranch] = React.useState(false);
-  const [newBranchName, setNewBranchName] = React.useState('');
-  const [pendingAction, setPendingAction] = React.useState<PendingAction | null>(null);
-
-  const [openDiffPaths, setOpenDiffPaths] = React.useState<Set<string>>(new Set());
-  const [diffCache, setDiffCache] = React.useState<Map<string, HistoryDiffCacheValue>>(new Map());
-  const [forceRenderLargePaths, setForceRenderLargePaths] = React.useState<Set<string>>(new Set());
-
-  const handleCheckout = async () => {
-    if (!directory) return;
-    setActionLoading('checkout');
-    try {
-      await git.checkoutCommit(directory, entry.hash);
-      toast.success("Checked out (detached HEAD)");
-      onActionSuccess?.();
-    } catch (e: unknown) {
-      toast.error(String((e as Error).message));
-    } finally {
-      setActionLoading(null);
-    }
-  };
-
-  const handleCreateBranch = async () => {
-    if (!directory || !newBranchName.trim()) return;
-    setActionLoading('createBranch');
-    try {
-      await git.createBranch(directory, newBranchName.trim(), entry.hash);
-      setShowCreateBranch(false);
-      setNewBranchName('');
-      onActionSuccess?.();
-    } catch (e: unknown) {
-      toast.error(String((e as Error).message));
-    } finally {
-      setActionLoading(null);
-    }
-  };
-
-  const handleCherryPick = async () => {
-    if (!directory) return;
-    setActionLoading('cherryPick');
-    try {
-      const result = await git.cherryPick(directory, entry.hash);
-      if (result.conflict) {
-        onConflict?.({ conflict: true, conflictFiles: result.conflictFiles, operation: 'cherry-pick' });
-      } else {
-        onActionSuccess?.();
-      }
-    } catch (e: unknown) {
-      toast.error(String((e as Error).message));
-    } finally {
-      setActionLoading(null);
-    }
-  };
-
-  const handleRevert = async () => {
-    if (!directory) return;
-    setActionLoading('revert');
-    try {
-      const result = await git.revertCommit(directory, entry.hash);
-      if (result.conflict) {
-        onConflict?.({ conflict: true, conflictFiles: result.conflictFiles, operation: 'revert' });
-      } else {
-        onActionSuccess?.();
-      }
-    } catch (e: unknown) {
-      toast.error(String((e as Error).message));
-    } finally {
-      setActionLoading(null);
-    }
-  };
-
-  const handleReset = async (mode: 'soft' | 'mixed' | 'hard', force = false) => {
-    if (!directory || actionLoading !== null) return;
-    setActionLoading('reset');
-    try {
-      await git.resetToCommit(directory, entry.hash, mode, force);
-      onActionSuccess?.();
-    } catch (e: unknown) {
-      toast.error(String((e as Error).message));
-    } finally {
-      setActionLoading(null);
-    }
-  };
-
-  // Single confirm handler dispatches to the right action based on pendingAction
-  const confirmPendingAction = async () => {
-    if (!pendingAction) return;
-    const action = pendingAction;
-    setPendingAction(null);
-    switch (action) {
-      case 'checkout':   return handleCheckout();
-      case 'cherryPick': return handleCherryPick();
-      case 'revert':     return handleRevert();
-      case 'merge':      return handleMerge();
-      case 'rebase':     return handleRebase();
-      case 'resetSoft':  return handleReset('soft');
-      case 'resetMixed': return handleReset('mixed');
-      case 'resetHard':  return handleReset('hard', true); // force=true: user already confirmed
-    }
-  };
-
-  const handleMerge = async () => {
-    if (!directory) return;
-    setActionLoading('merge');
-    try {
-      const result = await git.merge(directory, { branch: entry.hash });
-      if (result.conflict) {
-        onConflict?.({ conflict: true, conflictFiles: result.conflictFiles, operation: 'merge' });
-      } else {
-        onActionSuccess?.();
-      }
-    } catch (e: unknown) {
-      toast.error(String((e as Error).message));
-    } finally {
-      setActionLoading(null);
-    }
-  };
-
-  const handleRebase = async () => {
-    if (!directory) return;
-    setActionLoading('rebase');
-    try {
-      const result = await git.rebase(directory, { onto: entry.hash });
-      if (result.conflict) {
-        onConflict?.({ conflict: true, conflictFiles: result.conflictFiles, operation: 'rebase' });
-      } else {
-        onActionSuccess?.();
-      }
-    } catch (e: unknown) {
-      toast.error(String((e as Error).message));
-    } finally {
-      setActionLoading(null);
-    }
-  };
-
-  const loadFileDiff = React.useCallback(async (file: CommitFileEntry) => {
-    const key = file.path;
-    if (!directory) {
-      setDiffCache(prev => new Map(prev).set(key, 'error'));
-      return;
-    }
-
-    setDiffCache(prev => trimHistoryDiffCache(new Map(prev).set(key, 'loading')));
-    try {
-      const fetchPromise = git.getCommitFileDiff(directory, entry.hash, file.path, false);
-      const timeoutPromise = new Promise<never>((_, reject) => {
-        setTimeout(() => reject(new Error(`Timed out after ${HISTORY_DIFF_REQUEST_TIMEOUT_MS}ms`)), HISTORY_DIFF_REQUEST_TIMEOUT_MS);
-      });
-      const result = await Promise.race([fetchPromise, timeoutPromise]);
-      setDiffCache(prev => trimHistoryDiffCache(new Map(prev).set(key, result)));
-    } catch {
-      setDiffCache(prev => new Map(prev).set(key, 'error'));
-    }
-  }, [directory, entry.hash, git]);
-
-  const toggleFileDiff = React.useCallback(async (file: CommitFileEntry) => {
-    const key = file.path;
-
-    if (file.changeType === 'R' || file.isBinary) {
-      setOpenDiffPaths(prev => {
-        const next = new Set(prev);
-        if (next.has(key)) { next.delete(key); } else { next.add(key); }
-        return next;
-      });
-      return;
-    }
-
-    const cached = diffCache.get(key);
-    const isOpen = openDiffPaths.has(key);
-
-    if (isOpen && cached && cached !== 'error') {
-      // Close it
-      setOpenDiffPaths(prev => { const next = new Set(prev); next.delete(key); return next; });
-      return;
-    }
-
-    // Open it (or re-fetch on error)
-    setOpenDiffPaths(prev => { const next = new Set(prev); next.add(key); return next; });
-
-    if (cached && cached !== 'error') return; // Already loaded
-
-    const changedLines = file.insertions + file.deletions;
-    if (changedLines > HISTORY_DIFF_LARGE_CHANGED_LINES && !forceRenderLargePaths.has(key)) {
-      return;
-    }
-
-    await loadFileDiff(file);
-  }, [diffCache, forceRenderLargePaths, loadFileDiff, openDiffPaths]);
 
   return (
     <li>
-      <div
-        role="button"
-        tabIndex={0}
-        aria-expanded={isExpanded}
-        onClick={onToggle}
-        onKeyDown={(event) => {
-          if (event.key === 'Enter' || event.key === ' ') {
-            event.preventDefault();
-            onToggle();
-          }
-        }}
-        className={cn(
-          'w-full flex items-start gap-3 px-3 py-2 text-left transition-colors',
-          isGraphMode
-            ? 'hover:bg-[var(--interactive-hover)]/40'
-            : isExpanded ? 'bg-sidebar/90' : 'hover:bg-sidebar/40'
-        )}
-      >
-        {isGraphMode && laned && totalLanes !== undefined ? (
-          <div className="-my-2 shrink-0 self-stretch">
-            <GitGraphSegment laned={laned} totalLanes={totalLanes} isExpanded={isExpanded} />
-          </div>
-        ) : (
-          <div
-            className="h-2 w-2 translate-y-2 rounded-full shrink-0"
-            style={{ backgroundColor: 'var(--status-success)' }}
-            aria-hidden
-          />
-        )}
-        <div className="min-w-0 flex-1">
-          {/* Ref badges */}
-          {isGraphMode ? (() => {
-            const badges = parseRefBadges(entry.refs);
-            return badges.length > 0 ? (
-              <div className="flex flex-wrap gap-1 mb-0.5">
-                {badges.map((badge) => (
-                  <span key={badge.label}
-                    className={cn(
-                      'inline-flex items-center px-1.5 py-0 typography-micro rounded font-medium',
-                      badge.isHead
-                        ? 'bg-[var(--chart-1)] text-[var(--primary-foreground)]'
-                        : badge.isTag
-                        ? 'bg-[var(--chart-5)] text-[var(--primary-foreground)]'
-                        : 'bg-[var(--interactive-hover)] text-[var(--foreground)]'
-                    )}>
-                    {badge.label}
-                  </span>
-                ))}
-              </div>
-            ) : null;
-          })() : null}
-
-          <p className="typography-ui-label font-medium text-foreground line-clamp-1">
-            {entry.message}
-          </p>
-          <div className="flex items-center gap-1 typography-meta text-muted-foreground">
-            <div className="flex items-center gap-1 min-w-0 truncate">
-              <span className="truncate min-w-[3ch]" title={entry.author_name}>
-                {entry.author_name}
-              </span>
-              <span className="shrink-0">·</span>
-              <span className="truncate min-w-0" title={formatCommitDate(entry.date, timeFormatPreference)}>
-                {formatCommitDate(entry.date, timeFormatPreference)}
-              </span>
-            </div>
-            <span className="shrink-0">·</span>
-            <code className="shrink-0 font-mono">
-              {entry.hash.slice(0, 8)}
-            </code>
-            <Tooltip>
-              <TooltipTrigger asChild>
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  className="h-5 px-1 shrink-0"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    onCopyHash(entry.hash);
-                  }}
-                >
-                  <Icon name="file-copy" className="size-3" />
-                </Button>
-              </TooltipTrigger>
-              <TooltipContent sideOffset={8}>{"Copy SHA"}</TooltipContent>
-            </Tooltip>
-          </div>
-        </div>
+      <div className={cn('flex items-center pr-2 transition-colors', isOpen && !graph ? 'bg-interactive-active/40' : 'hover:bg-interactive-hover/40')}>
+        <button type="button" aria-expanded={isOpen} onClick={() => setIsOpen(!isOpen)} className="flex min-w-0 flex-1 items-start gap-3 px-3 py-2 text-left">
+          {graph ? <span className="-my-2 shrink-0 self-stretch"><GitGraphSegment laned={graph.laned} totalLanes={graph.lanes} /></span> : null}
+          <span className="block min-w-0 flex-1">
+            {graph ? <RefBadges refs={entry.refs} /> : null}
+            <span className="line-clamp-1 typography-ui-label font-medium text-foreground">{entry.message}</span>
+            <span className="flex items-center gap-1 typography-meta text-muted-foreground">
+              <span className="min-w-[3ch] truncate" title={entry.author_name}>{entry.author_name}</span>
+              <span className="min-w-0 truncate" title={date}>· {date}</span>
+              <span className="shrink-0">· <code className="font-mono">{entry.hash.slice(0, 8)}</code></span>
+            </span>
+          </span>
+        </button>
+        <Button
+          type="button"
+          variant="ghost"
+          size="sm"
+          className="size-7 shrink-0 p-0 text-muted-foreground"
+          aria-label={`Copy hash of ${entry.message}`}
+          title="Copy commit hash"
+          onClick={() => void copyWithToast(entry.hash, 'commit hash')}
+        >
+          <Icon name="file-copy" className="size-3.5" />
+        </Button>
       </div>
-
-      {isExpanded && (
-        <div className="px-3 pb-2 pl-8 border-t border-border/40">
-          {/* Action buttons */}
-          {isGraphMode && pendingAction ? (
-            /* Confirmation banner — replaces the button row while an action is pending */
-            <div className="flex items-center gap-2 py-2 border-b border-border/30 mb-2">
-              <span className="typography-micro text-muted-foreground flex-1 min-w-0">
-                {PENDING_ACTION_CONFIRM_MESSAGES[pendingAction]}
-              </span>
-              <Button
-                variant="destructive" size="xs" className="h-6 shrink-0"
-                disabled={actionLoading !== null}
-                onClick={(e) => { e.stopPropagation(); void confirmPendingAction(); }}
-              >
-                {actionLoading !== null
-                  ? <WorkingMark size="sm" className="size-3 mr-1" />
-                  : null}
-                {"Confirm"}
-              </Button>
-              <Button
-                variant="ghost" size="xs" className="h-6 shrink-0"
-                disabled={actionLoading !== null}
-                onClick={(e) => { e.stopPropagation(); setPendingAction(null); }}
-              >
-                {"Cancel"}
-              </Button>
-            </div>
-          ) : isGraphMode ? (
-            <div className="flex flex-wrap items-center gap-1.5 py-2 border-b border-border/30 mb-2">
-              <Button variant="outline" size="xs" className="h-6"
-                disabled={actionLoading !== null}
-                onClick={(e) => { e.stopPropagation(); setPendingAction('checkout'); }}
-              >
-                {"Checkout"}
-              </Button>
-
-              {showCreateBranch ? (
-                <div className="flex items-center gap-1">
-                  <input
-                    autoFocus value={newBranchName}
-                    onChange={(e) => setNewBranchName(e.target.value)}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter') void handleCreateBranch();
-                      if (e.key === 'Escape') { setShowCreateBranch(false); setNewBranchName(''); }
-                    }}
-                    placeholder={"Branch name"}
-                    className="h-6 text-xs px-2 rounded border border-border/60 bg-background min-w-0 w-32"
-                  />
-                  <Button variant="outline" size="xs" className="h-6"
-                    disabled={!newBranchName.trim() || actionLoading !== null}
-                    onClick={(e) => { e.stopPropagation(); void handleCreateBranch(); }}
-                  >
-                    {actionLoading === 'createBranch'
-                      ? <WorkingMark size="sm" className="size-3 mr-1" />
-                      : null}
-                    {"Create"}
-                  </Button>
-                </div>
-              ) : (
-                <Button variant="outline" size="xs" className="h-6"
-                  onClick={(e) => { e.stopPropagation(); setShowCreateBranch(true); }}
-                >
-                  {"Create branch here"}
-                </Button>
-              )}
-
-              <Button variant="outline" size="xs" className="h-6"
-                disabled={actionLoading !== null}
-                onClick={(e) => { e.stopPropagation(); setPendingAction('cherryPick'); }}
-              >
-                {"Cherry-pick"}
-              </Button>
-
-              <Button variant="outline" size="xs" className="h-6"
-                disabled={actionLoading !== null}
-                onClick={(e) => { e.stopPropagation(); setPendingAction('revert'); }}
-              >
-                {"Revert"}
-              </Button>
-
-              {/* Reset: dropdown first to pick mode, then confirmation banner */}
-              <DropdownMenu>
-                <DropdownMenuTrigger asChild>
-                  <Button
-                    variant="outline"
-                    size="xs"
-                    className="h-6"
-                    disabled={actionLoading !== null}
-                    onClick={(e) => e.stopPropagation()}
-                  >
-                    {actionLoading === 'reset'
-                      ? <WorkingMark size="sm" className="size-3 mr-1" />
-                      : null}
-                    {"Reset..."}
-                  </Button>
-                </DropdownMenuTrigger>
-                <DropdownMenuContent align="start" className="min-w-max">
-                  {(['soft', 'mixed', 'hard'] as const).map((mode) => (
-                    <DropdownMenuItem
-                      key={mode}
-                      disabled={actionLoading !== null}
-                      onSelect={(e) => {
-                        e.stopPropagation();
-                        setPendingAction(`reset${mode.charAt(0).toUpperCase() + mode.slice(1)}` as PendingAction);
-                      }}
-                    >
-                      {RESET_MODE_LABELS[mode]}
-                    </DropdownMenuItem>
-                  ))}
-                </DropdownMenuContent>
-              </DropdownMenu>
-
-              <Button variant="outline" size="xs" className="h-6"
-                disabled={actionLoading !== null}
-                onClick={(e) => { e.stopPropagation(); setPendingAction('merge'); }}
-              >
-                {"Merge into current"}
-              </Button>
-
-              <Button variant="outline" size="xs" className="h-6"
-                disabled={actionLoading !== null}
-                onClick={(e) => { e.stopPropagation(); setPendingAction('rebase'); }}
-              >
-                {"Rebase onto this"}
-              </Button>
-            </div>
-          ) : null}
-
-          {isLoadingFiles ? (
-            <div className="flex items-center gap-2 py-2">
-              <WorkingMark className="size-4 text-muted-foreground" />
-              <span className="typography-micro text-muted-foreground">{"Loading files..."}</span>
-            </div>
-          ) : files.length === 0 ? (
-            <p className="typography-micro text-muted-foreground py-2">{"No files"}</p>
-          ) : (
-            <ul className="space-y-0.5 py-2">
-              {files.map((file) => (
-                <li key={file.path}>
-                  <button
-                    type="button"
-                    onClick={() => toggleFileDiff(file)}
-                    className={cn(
-                      'w-full flex items-center gap-2 typography-micro text-left cursor-pointer transition-colors rounded px-1',
-                      openDiffPaths.has(file.path) ? 'bg-sidebar/90' : 'hover:bg-sidebar/40'
-                    )}
-                  >
-                    <span
-                      className={cn(
-                        'font-semibold w-3 text-center shrink-0',
-                        getChangeTypeColor(file.changeType)
-                      )}
-                    >
-                      {file.changeType}
-                    </span>
-                    <span className="truncate text-foreground min-w-0" title={file.path}>
-                      {file.path}
-                    </span>
-                    {!file.isBinary && (
-                      <span className="shrink-0">
-                        <span style={{ color: 'var(--status-success)' }}>
-                          +{file.insertions}
-                        </span>
-                        <span className="text-muted-foreground mx-0.5">/</span>
-                        <span style={{ color: 'var(--status-error)' }}>
-                          -{file.deletions}
-                        </span>
-                      </span>
-                    )}
-                    {file.isBinary && (
-                      <span className="typography-micro text-muted-foreground shrink-0">
-                        {"Binary"}
-                      </span>
-                    )}
-                    <Icon
-                      name={openDiffPaths.has(file.path) ? 'arrow-down-s' : 'arrow-right-s'}
-                      className="size-3 shrink-0 text-muted-foreground"
-                    />
-                  </button>
-
-                  {openDiffPaths.has(file.path) && (
-                    <div className="max-h-[400px] overflow-y-auto rounded border border-border/40 mx-2 mb-1" data-diff-virtual-root data-diff-virtual-content>
-                      {file.changeType === 'R' ? (
-                        <div className="px-3 py-2 text-sm text-muted-foreground">{"Renamed file — diff not supported"}</div>
-                      ) : file.isBinary ? (
-                        <div className="px-3 py-2 text-sm text-muted-foreground">{"Binary file — no diff available"}</div>
-                      ) : (() => {
-                        const changedLines = file.insertions + file.deletions;
-                        if (!forceRenderLargePaths.has(file.path) && changedLines > HISTORY_DIFF_LARGE_CHANGED_LINES) {
-                          return (
-                            <div className="flex flex-col items-start gap-1 px-3 py-2 text-sm text-muted-foreground">
-                              <div className="typography-ui-label font-semibold text-foreground">
-                                {`Large diff (${changedLines} changed lines)`}
-                              </div>
-                              <div className="typography-meta text-muted-foreground">
-                                {"Rendering may be slow. You can still view the diff by clicking below."}
-                              </div>
-                              <Button
-                                type="button"
-                                variant="ghost"
-                                size="xs"
-                                className="h-6 px-0 text-primary hover:bg-transparent hover:underline"
-                                onClick={() => {
-                                  setForceRenderLargePaths(prev => new Set(prev).add(file.path));
-                                  void loadFileDiff(file);
-                                }}
-                              >
-                                {"Render anyway"}
-                              </Button>
-                            </div>
-                          );
-                        }
-
-                        const cached = diffCache.get(file.path);
-                        if (cached === 'loading' || cached === undefined) {
-                          return <div className="px-3 py-2 text-sm text-muted-foreground">{"Loading diff..."}</div>;
-                        }
-                        if (cached === 'error') {
-                          return (
-                            <button
-                              type="button"
-                              onClick={() => toggleFileDiff(file)}
-                              className="w-full text-left px-3 py-2 text-sm text-muted-foreground hover:bg-[var(--interactive-hover)] transition-colors"
-                            >
-                              {"Failed to load diff. Click to retry."}
-                            </button>
-                          );
-                        }
-                        return (
-                            <PierreDiffViewer
-                             original={cached.original}
-                             modified={cached.modified}
-                             language={getLanguageFromExtension(file.path) || ''}
-                              fileName={file.path}
-                              renderSideBySide={false}
-                            />
-                        );
-                      })()}
-                    </div>
-                  )}
-                </li>
-              ))}
-            </ul>
-          )}
+      {isOpen ? (
+        <div className="border-t border-border/40 pb-2 pl-8 pr-3">
+          {graph ? <CommitActions hash={entry.hash} repository={repository} onDone={onDone} onConflict={onConflict} /> : null}
+          <CommitFiles hash={entry.hash} repository={repository} />
         </div>
-      )}
+      ) : null}
     </li>
   );
-});
+};

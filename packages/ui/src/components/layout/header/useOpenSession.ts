@@ -1,5 +1,5 @@
 import React from 'react';
-import { useLastRequest } from '@/components/session/sidebar/hooks/useLastRequest';
+import { useLastRequest } from '@/hooks/useLastRequest';
 import type { Session } from '@/lib/chat/types';
 import { normalizePath } from '@/lib/pathNormalization';
 import { useProjectsStore } from '@/stores/useProjectsStore';

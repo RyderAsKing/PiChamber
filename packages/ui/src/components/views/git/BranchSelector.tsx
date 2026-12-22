@@ -1,349 +1,149 @@
 import React from 'react';
 import { Button } from '@/components/ui/button';
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuTrigger,
-} from '@/components/ui/dropdown-menu';
-import {
-  Command,
-  CommandEmpty,
-  CommandGroup,
-  CommandInput,
-  CommandItem,
-  CommandList,
-  CommandSeparator,
-} from '@/components/ui/command';
+import { DropdownMenu, DropdownMenuContent, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
+import { CommandItem } from '@/components/ui/command';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
-import { Icon } from "@/components/icon/Icon";
+import { Icon } from '@/components/icon/Icon';
 import { MiddleTruncate } from '@/components/ui/MiddleTruncate';
-import type { GitRemote } from '@/lib/api/types';
 import { WorkingMark } from '@/components/ui/WorkingMark';
+import type { GitRemote } from '@/lib/api/types';
+import { BranchCommand } from './BranchCommand';
+import type { GitActions } from './useGitActions';
+import type { GitRepository } from './useGitRepository';
 
-interface BranchInfo {
-  ahead?: number;
-  behind?: number;
-}
+const toBranchName = (value: string): string => value
+  .trim()
+  .replace(/[^A-Za-z0-9._/-]+/g, '-')
+  .replace(/-+/g, '-')
+  .replace(/-*\/[-/]*/g, '/')
+  .replace(/^[-/]+|[-/]+$/g, '');
 
-interface BranchSelectorProps {
-  currentBranch: string | null | undefined;
-  localBranches: string[];
-  remoteBranches: string[];
-  branchInfo: Record<string, BranchInfo> | undefined;
-  onCheckout: (branch: string) => void;
-  onCreate: (name: string, remote?: GitRemote) => Promise<void>;
-  remotes?: GitRemote[];
-  disabled?: boolean;
-}
+const ICON_BUTTON = 'shrink-0 text-muted-foreground hover:text-foreground disabled:opacity-50';
 
-const sanitizeBranchNameInput = (value: string): string => {
-  return value
-    .trim()
-    .replace(/\s+/g, '-')
-    .replace(/[^A-Za-z0-9._/-]/g, '-')
-    .replace(/-+/g, '-')
-    .replace(/\/{2,}/g, '/')
-    .replace(/\/-+/g, '/')
-    .replace(/-+\//g, '/')
-    .replace(/^[-/]+/, '')
-    .replace(/[-/]+$/, '');
+/** The "Create new branch" row, which becomes a name field and, with several remotes, a choice of where to push it. */
+const CreateBranch: React.FC<{ remotes: GitRemote[]; onCreate: GitActions['createBranch']; onDone: () => void }> = ({ remotes, onCreate, onDone }) => {
+  const [step, setStep] = React.useState<'closed' | 'name' | 'remote'>('closed');
+  const [typed, setTyped] = React.useState('');
+  const [isCreating, setIsCreating] = React.useState(false);
+  const name = toBranchName(typed);
+
+  const create = async (remote: GitRemote | undefined) => {
+    setIsCreating(true);
+    try {
+      await onCreate(name, remote);
+      onDone();
+    } catch {
+      // It has been said why. The name stays, to try again.
+    }
+    setIsCreating(false);
+  };
+  const submit = () => {
+    if (!name || isCreating) return;
+    if (remotes.length > 1) setStep('remote');
+    else void create(remotes[0]);
+  };
+
+  if (step === 'closed') {
+    return (
+      <CommandItem onSelect={() => setStep('name')}>
+        <Icon name="add" className="size-4" />
+        <span>Create new branch...</span>
+      </CommandItem>
+    );
+  }
+  if (step === 'name') {
+    return (
+      <div className="flex items-center gap-2 rounded-lg px-2 py-1.5">
+        <input
+          autoFocus
+          placeholder="New branch name"
+          value={typed}
+          onChange={(event) => setTyped(event.target.value)}
+          onKeyDown={(event) => {
+            // The menu would take letters as a search for its rows.
+            event.stopPropagation();
+            if (event.key === 'Enter') submit();
+            else if (event.key === 'Escape') setStep('closed');
+            else return;
+            event.preventDefault();
+          }}
+          className="min-w-0 flex-1 bg-transparent typography-meta outline-none placeholder:text-muted-foreground"
+        />
+        <button type="button" onClick={submit} disabled={!name || isCreating} className={ICON_BUTTON} aria-label="Create branch">
+          {isCreating ? <WorkingMark className="size-4" /> : <Icon name="add" className="size-4" />}
+        </button>
+        <button type="button" onClick={() => setStep('closed')} disabled={isCreating} className={ICON_BUTTON} aria-label="Cancel">
+          <Icon name="close" className="size-4" />
+        </button>
+      </div>
+    );
+  }
+  return (
+    <div className="px-2 py-1.5">
+      <div className="mb-2 flex items-center gap-2">
+        <button type="button" onClick={() => setStep('name')} disabled={isCreating} className={ICON_BUTTON} aria-label="Back">
+          <Icon name="arrow-left" className="size-4" />
+        </button>
+        <span className="typography-meta text-muted-foreground">
+          Push <span className="font-medium text-foreground">{name}</span> to
+        </span>
+        {isCreating ? <WorkingMark size="sm" className="size-3" /> : null}
+      </div>
+      <div className="flex flex-col gap-1">
+        {remotes.map((remote) => (
+          <button
+            key={remote.name}
+            type="button"
+            onClick={() => void create(remote)}
+            disabled={isCreating}
+            className="flex flex-col items-start gap-0.5 rounded-md px-2 py-1.5 text-left hover:bg-interactive-hover disabled:opacity-50"
+          >
+            <span className="typography-ui-label text-foreground">{remote.name}</span>
+            <span className="max-w-full truncate typography-micro text-muted-foreground">{remote.pushUrl}</span>
+          </button>
+        ))}
+      </div>
+    </div>
+  );
 };
 
-export const BranchSelector: React.FC<BranchSelectorProps> = ({
-  currentBranch,
-  localBranches,
-  remoteBranches,
-  branchInfo,
-  onCheckout,
-  onCreate,
-  remotes = [],
-  disabled = false,
-}) => {
-  
+export const BranchSelector: React.FC<{ repository: GitRepository; actions: GitActions }> = ({ repository, actions }) => {
+  const { currentBranch, localBranches, remoteBranches, remotes, branchInfo } = repository;
   const [isOpen, setIsOpen] = React.useState(false);
-  const [search, setSearch] = React.useState('');
-  const [showCreate, setShowCreate] = React.useState(false);
-  const [showRemoteSelect, setShowRemoteSelect] = React.useState(false);
-  const [newBranchName, setNewBranchName] = React.useState('');
-  const [isCreating, setIsCreating] = React.useState(false);
-  const createInputRef = React.useRef<HTMLInputElement>(null);
-
-  const stopDropdownTypeahead = React.useCallback((event: React.KeyboardEvent<HTMLInputElement>) => {
-    event.stopPropagation();
-  }, []);
-
-  const hasMultipleRemotes = remotes.length > 1;
-
-  const sanitizedNewBranch = React.useMemo(
-    () => sanitizeBranchNameInput(newBranchName),
-    [newBranchName]
-  );
-
-  const filteredLocal = React.useMemo(() => {
-    const term = search.toLowerCase();
-    if (!term) return localBranches;
-    return localBranches.filter((b) => b.toLowerCase().includes(term));
-  }, [search, localBranches]);
-
-  const filteredRemote = React.useMemo(() => {
-    const term = search.toLowerCase();
-    if (!term) return remoteBranches;
-    return remoteBranches.filter((b) => b.toLowerCase().includes(term));
-  }, [search, remoteBranches]);
-
-  const handleCheckout = (branch: string) => {
-    if (branch === currentBranch) {
-      setIsOpen(false);
-      return;
-    }
-    onCheckout(branch);
-    setIsOpen(false);
-    setSearch('');
-  };
-
-  const handleShowCreate = () => {
-    setShowCreate(true);
-    setTimeout(() => createInputRef.current?.focus(), 50);
-  };
-
-  const handleCreate = async () => {
-    if (!sanitizedNewBranch || isCreating) return;
-    
-    // If multiple remotes, show remote selection first
-    if (hasMultipleRemotes) {
-      setShowRemoteSelect(true);
-      return;
-    }
-    
-    // Single or no remote - proceed directly
-    setIsCreating(true);
-    try {
-      await onCreate(sanitizedNewBranch, remotes[0]);
-      setNewBranchName('');
-      setShowCreate(false);
-      setIsOpen(false);
-    } catch {
-      // The caller has said why; the name stays, to try again.
-    } finally {
-      setIsCreating(false);
-    }
-  };
-
-  const handleSelectRemote = async (remote: GitRemote) => {
-    if (!sanitizedNewBranch || isCreating) return;
-    setIsCreating(true);
-    try {
-      await onCreate(sanitizedNewBranch, remote);
-      setNewBranchName('');
-      setShowCreate(false);
-      setShowRemoteSelect(false);
-      setIsOpen(false);
-    } catch {
-      // The caller has said why; the name stays, to try again.
-    } finally {
-      setIsCreating(false);
-    }
-  };
-
-  const handleBackFromRemoteSelect = () => {
-    setShowRemoteSelect(false);
-  };
-
-  const handleCancelCreate = () => {
-    setNewBranchName('');
-    setShowCreate(false);
-    setShowRemoteSelect(false);
-  };
-
-  React.useEffect(() => {
-    if (!isOpen) {
-      setSearch('');
-      setShowCreate(false);
-      setShowRemoteSelect(false);
-      setNewBranchName('');
-    }
-  }, [isOpen]);
 
   return (
     <DropdownMenu open={isOpen} onOpenChange={setIsOpen}>
       <Tooltip>
         <TooltipTrigger asChild>
           <DropdownMenuTrigger asChild>
-            <Button
-              variant="ghost"
-              size="sm"
-              className="h-8 min-w-0 max-w-full justify-start gap-1.5 px-2 py-1"
-              disabled={disabled}
-            >
+            <Button variant="ghost" size="sm" className="h-8 min-w-0 max-w-full justify-start gap-1.5 px-2 py-1">
               <Icon name="git-branch" className="size-4 text-primary" />
               {/* Branch names share long prefixes; keep both ends readable. */}
-              <MiddleTruncate value={currentBranch || "Detached HEAD"} className="min-w-0 font-medium text-left" />
+              <MiddleTruncate value={currentBranch || 'Detached HEAD'} className="min-w-0 font-medium text-left" />
               <Icon name="arrow-down-s" className="size-4 opacity-60" />
             </Button>
           </DropdownMenuTrigger>
         </TooltipTrigger>
-        <TooltipContent sideOffset={8}>
-          {"Current branch"}
-        </TooltipContent>
+        <TooltipContent sideOffset={8}>Current branch</TooltipContent>
       </Tooltip>
-
-      <DropdownMenuContent align="start" className="w-72 p-0 max-h-[60vh] flex flex-col">
-        <Command className="h-full min-h-0">
-          <CommandInput
-            placeholder={"Search branches..."}
-            value={search}
-            onValueChange={setSearch}
-            onKeyDown={stopDropdownTypeahead}
-          />
-          <CommandList
-            scrollbarClassName="overlay-scrollbar--flush overlay-scrollbar--dense overlay-scrollbar--zero"
-            disableHorizontal
-          >
-            <CommandEmpty>{"No branches found."}</CommandEmpty>
-
-            <CommandGroup>
-              {showRemoteSelect ? (
-                // Remote selection step
-                <div className="px-2 py-1.5">
-                  <div className="flex items-center gap-2 mb-2">
-                    <button
-                      type="button"
-                      onClick={handleBackFromRemoteSelect}
-                      disabled={isCreating}
-                      className="shrink-0 text-muted-foreground hover:text-foreground disabled:opacity-50"
-                    >
-                      <Icon name="arrow-left" className="size-4" />
-                    </button>
-                    <span className="typography-meta text-muted-foreground">
-                      {"Push"} <span className="text-foreground font-medium">{sanitizedNewBranch}</span> {"to"}
-                    </span>
-                  </div>
-                  <div className="flex flex-col gap-1">
-                    {remotes.map((remote) => (
-                      <button
-                        key={remote.name}
-                        type="button"
-                        onClick={() => handleSelectRemote(remote)}
-                        disabled={isCreating}
-                        className="flex flex-col items-start gap-0.5 px-2 py-1.5 rounded-md text-left hover:bg-accent disabled:opacity-50"
-                      >
-                        <span className="typography-ui-label text-foreground">
-                          {isCreating ? (
-                            <WorkingMark size="sm" className="size-3 mr-1.5 align-middle" />
-                          ) : null}
-                          {remote.name}
-                        </span>
-                        <span className="typography-micro text-muted-foreground truncate max-w-full">
-                          {remote.pushUrl}
-                        </span>
-                      </button>
-                    ))}
-                  </div>
-                </div>
-              ) : !showCreate ? (
-                <CommandItem onSelect={handleShowCreate}>
-                  <Icon name="add" className="size-4" />
-                  <span>{"Create new branch..."}</span>
-                </CommandItem>
-              ) : (
-                <div className="flex items-center gap-2 px-2 py-1.5 rounded-lg">
-                  <input
-                    ref={createInputRef}
-                    placeholder={"New branch name"}
-                    value={newBranchName}
-                    onChange={(e) => setNewBranchName(e.target.value)}
-                    onClick={(e) => e.stopPropagation()}
-                    onKeyDown={(e) => {
-                      stopDropdownTypeahead(e);
-                      if (e.key === 'Enter') {
-                        e.preventDefault();
-                        handleCreate();
-                      } else if (e.key === 'Escape') {
-                        e.preventDefault();
-                        handleCancelCreate();
-                      }
-                    }}
-                    className="flex-1 min-w-0 bg-transparent typography-meta outline-none placeholder:text-muted-foreground"
-                  />
-                  <button
-                    type="button"
-                    onClick={handleCreate}
-                    disabled={!sanitizedNewBranch || isCreating}
-                    className="shrink-0 text-muted-foreground hover:text-foreground disabled:opacity-50"
-                  >
-                    {isCreating ? (
-                      <WorkingMark className="size-4" />
-                    ) : (
-                      <Icon name="add" className="size-4" />
-                    )}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={handleCancelCreate}
-                    disabled={isCreating}
-                    className="shrink-0 text-muted-foreground hover:text-foreground disabled:opacity-50"
-                  >
-                    <Icon name="close" className="size-4" />
-                  </button>
-                </div>
-              )}
-            </CommandGroup>
-
-            <CommandSeparator />
-
-            <CommandGroup heading={"Local branches"}>
-              {filteredLocal.map((branch) => (
-                <CommandItem
-                  key={`local-${branch}`}
-                  onSelect={() => handleCheckout(branch)}
-                >
-                  <span className="flex flex-1 flex-col">
-                    <span className="typography-ui-label text-foreground">
-                      {branch}
-                    </span>
-                    {(branchInfo?.[branch]?.ahead || branchInfo?.[branch]?.behind) && (
-                      <span className="typography-micro text-muted-foreground">
-                        {branchInfo[branch].ahead || 0} ahead ·{' '}
-                        {branchInfo[branch].behind || 0} behind
-                      </span>
-                    )}
-                  </span>
-                  {currentBranch === branch && (
-                    <span className="typography-micro text-primary">{"Current"}</span>
-                  )}
-                </CommandItem>
-              ))}
-              {filteredLocal.length === 0 && (
-                <CommandItem disabled className="justify-center">
-                  <span className="typography-meta text-muted-foreground">
-                    {"No local branches"}
-                  </span>
-                </CommandItem>
-              )}
-            </CommandGroup>
-
-            <CommandSeparator />
-
-            <CommandGroup heading={"Remote branches"}>
-              {filteredRemote.map((branch) => (
-                <CommandItem
-                  key={`remote-${branch}`}
-                  onSelect={() => handleCheckout(branch)}
-                >
-                  <span className="typography-ui-label text-foreground">{branch}</span>
-                </CommandItem>
-              ))}
-              {filteredRemote.length === 0 && (
-                <CommandItem disabled className="justify-center">
-                  <span className="typography-meta text-muted-foreground">
-                    {"No remote branches"}
-                  </span>
-                </CommandItem>
-              )}
-            </CommandGroup>
-
-          </CommandList>
-        </Command>
+      <DropdownMenuContent align="start" className="flex max-h-[60vh] w-72 flex-col p-0">
+        <BranchCommand
+          localBranches={localBranches}
+          remoteBranches={remoteBranches}
+          onSelect={(branch) => {
+            setIsOpen(false);
+            void actions.checkout(branch);
+          }}
+          describe={(branch) => {
+            const { ahead = 0, behind = 0 } = branchInfo?.[branch] ?? {};
+            return {
+              detail: ahead + behind > 0 ? `${ahead} ahead · ${behind} behind` : undefined,
+              mark: branch === currentBranch ? 'Current' : undefined,
+            };
+          }}
+        >
+          <CreateBranch remotes={remotes} onCreate={actions.createBranch} onDone={() => setIsOpen(false)} />
+        </BranchCommand>
       </DropdownMenuContent>
     </DropdownMenu>
   );

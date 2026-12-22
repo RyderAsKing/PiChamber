@@ -1,158 +1,93 @@
 import React from 'react';
 import { Button } from '@/components/ui/button';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuTrigger,
-} from '@/components/ui/dropdown-menu';
-import { Icon } from "@/components/icon/Icon";
-import type { GitRemote } from '@/lib/api/types';
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
+import { Icon } from '@/components/icon/Icon';
+import { WorkingMark } from '@/components/ui/WorkingMark';
 import { cn } from '@/lib/utils';
 import { useDeviceInfo } from '@/lib/device';
-import { WorkingMark } from '@/components/ui/WorkingMark';
+import type { GitActions } from './useGitActions';
+import type { GitRepository } from './useGitRepository';
 
-type SyncAction = 'fetch' | 'pull' | 'push' | 'sync' | null;
-
-interface SyncActionsProps {
-  syncAction: SyncAction;
-  remotes: GitRemote[];
-  onFetch: (remote: GitRemote) => void;
-  onSync: (remote: GitRemote) => void;
-  disabled: boolean;
-  /** Render the ⋯ fetch menu; hosts with their own overflow menu fold fetch into it instead. */
-  showFetchMenu?: boolean;
-  /** Compact chrome for single-row headers: icon plus ahead/behind counts, no text label. */
-  iconOnly?: boolean;
-  aheadCount?: number;
-  behindCount?: number;
-  trackingRemoteName?: string;
-  hasUncommittedChanges?: boolean;
-  /** Non-tracking upstream target (e.g. "origin/feature"); folded into the tooltip. */
-  upstreamTarget?: string | null;
+interface GitActionProps {
+  repository: GitRepository;
+  actions: GitActions;
 }
 
-export const SyncActions: React.FC<SyncActionsProps> = ({
-  syncAction,
-  remotes = [],
-  onFetch,
-  onSync,
-  disabled,
-  showFetchMenu = true,
-  aheadCount = 0,
-  behindCount = 0,
-  trackingRemoteName,
-  hasUncommittedChanges = false,
-  iconOnly = false,
-  upstreamTarget = null,
-}) => {
+/** "Fetch from <remote>" menu rows. */
+export const FetchRemoteItems: React.FC<GitActionProps> = ({ repository, actions }) => repository.remotes.map((remote) => (
+  <DropdownMenuItem key={remote.name} disabled={actions.syncAction !== null} onSelect={() => void actions.fetchRemote(remote)}>
+    <div className="flex w-full min-w-0 items-center gap-2">
+      <Icon name="refresh" className="size-4 text-muted-foreground" />
+      <div className="flex min-w-0 flex-1 flex-col">
+        <span className="typography-ui-label text-foreground">{`Fetch from ${remote.name}`}</span>
+        <span className="truncate typography-meta text-muted-foreground">{remote.fetchUrl}</span>
+      </div>
+    </div>
+  </DropdownMenuItem>
+));
+
+interface SyncActionsProps extends GitActionProps {
+  /** Only the sync button, without its word, for a header whose own menu has the fetch rows. */
+  compact?: boolean;
+}
+
+export const SyncActions: React.FC<SyncActionsProps> = ({ compact = false, repository, actions }) => {
+  const { status, files, remotes, syncRemote } = repository;
+  const { syncAction, commitAction } = actions;
   const { isMobile, isTablet } = useDeviceInfo();
-  const isTouchSync = isMobile || isTablet;
-  const trackingRemote = remotes.find((remote) => remote.name === trackingRemoteName) ?? remotes[0];
-  const blocksRebaseSync = behindCount > 0 && hasUncommittedChanges;
-  const isPrimaryDisabled = disabled || syncAction !== null || !trackingRemote || blocksRebaseSync;
-  const isDropdownDisabled = disabled || syncAction !== null || remotes.length === 0;
-  const hasKnownSyncWork = aheadCount > 0 || behindCount > 0;
-  const primaryLabel = [
-    "sync",
-    behindCount > 0 ? `↓${behindCount}` : null,
-    aheadCount > 0 ? `↑${aheadCount}` : null,
-  ].filter(Boolean).join(' ');
-  const tooltipLabel = blocksRebaseSync
-    ? "Commit or stash your changes before syncing"
-    : trackingRemote
-    ? [
-        hasKnownSyncWork
-          ? `Sync Changes (${behindCount} down, ${aheadCount} up)`
-          : "Sync changes",
-        upstreamTarget ? `Compared with ${upstreamTarget}` : null,
-      ].filter(Boolean).join('. ')
-    : "No remotes configured";
-
-  const handleSync = () => {
-    if (!trackingRemote) {
-      return;
-    }
-    onSync(trackingRemote);
-  };
-
-  const iconButtonSize = isTouchSync ? 'h-9' : 'h-8';
-  const counts = [behindCount > 0 ? `↓${behindCount}` : null, aheadCount > 0 ? `↑${aheadCount}` : null].filter(Boolean).join(' ');
-  const syncText = iconOnly ? counts : primaryLabel;
+  const isTouch = isMobile || isTablet;
+  const ahead = status?.ahead ?? 0;
+  const behind = status?.behind ?? 0;
+  const mustSaveFirst = behind > 0 && files.length > 0;
+  const isBusy = syncAction !== null || commitAction !== null;
+  const upstream = status?.upstreamComparison;
+  const label = [compact ? null : 'sync', behind > 0 && `↓${behind}`, ahead > 0 && `↑${ahead}`].filter(Boolean).join(' ');
+  const hint = !syncRemote ? 'No remotes configured'
+    : mustSaveFirst ? 'Commit or stash your changes before syncing'
+    : (ahead + behind > 0 ? `Sync Changes (${behind} down, ${ahead} up)` : 'Sync changes') + (compact && upstream ? `. Compared with ${upstream.remote}/${upstream.branch}` : '');
 
   return (
     <div className="inline-flex items-center gap-1">
       <Tooltip>
         <TooltipTrigger asChild>
-          <span className="inline-flex" tabIndex={blocksRebaseSync ? 0 : undefined}>
+          {/* A disabled button gets no hover or focus of its own. */}
+          <span className="inline-flex" tabIndex={mustSaveFirst ? 0 : undefined}>
             <Button
               type="button"
               variant="ghost"
               size="sm"
-              onClick={handleSync}
-              disabled={isPrimaryDisabled}
-              className={cn(
-                iconButtonSize,
-                'flex-shrink-0 gap-1.5 tabular-nums',
-                syncText ? 'px-2' : (isTouchSync ? 'w-9 p-0' : 'w-8 p-0'),
-              )}
-              aria-label={"Sync changes"}
+              onClick={() => { if (syncRemote) void actions.sync(syncRemote); }}
+              disabled={isBusy || !syncRemote || mustSaveFirst}
+              className={cn('shrink-0 gap-1.5 tabular-nums', isTouch ? 'h-9' : 'h-8', label ? 'px-2' : 'aspect-square p-0')}
+              aria-label="Sync changes"
             >
-              {syncAction === 'sync' ? (
-                <WorkingMark className="size-4" />
-              ) : (
-                <Icon name="refresh" className="size-4" />
-              )}
-              {syncText ? <span className="whitespace-nowrap">{syncText}</span> : null}
+              {syncAction === 'sync' ? <WorkingMark className="size-4" /> : <Icon name="refresh" className="size-4" />}
+              {label ? <span className="whitespace-nowrap">{label}</span> : null}
             </Button>
           </span>
         </TooltipTrigger>
-        <TooltipContent sideOffset={8}>{tooltipLabel}</TooltipContent>
+        <TooltipContent sideOffset={8}>{hint}</TooltipContent>
       </Tooltip>
-
-      {showFetchMenu ? (
-      <DropdownMenu>
-        <DropdownMenuTrigger asChild>
-          <Button
-            type="button"
-            variant="ghost"
-            size="sm"
-            className={cn(iconButtonSize, isTouchSync ? 'w-9' : 'w-8', 'flex-shrink-0 p-0')}
-            disabled={isDropdownDisabled}
-            aria-label={"More sync actions"}
-          >
-            <Icon name="more" className="size-4" />
-          </Button>
-        </DropdownMenuTrigger>
-        <DropdownMenuContent align="end" className="w-[min(360px,calc(100vw-2rem))] max-h-[320px] overflow-y-auto">
-          {remotes.map((remote) => (
-            <FetchRemoteMenuItem key={remote.name} remote={remote} onFetch={onFetch} />
-          ))}
-        </DropdownMenuContent>
-      </DropdownMenu>
-      ) : null}
+      {compact ? null : (
+        <DropdownMenu>
+          <DropdownMenuTrigger asChild>
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              className={cn('shrink-0 p-0', isTouch ? 'size-9' : 'size-8')}
+              disabled={isBusy || remotes.length === 0}
+              aria-label="More sync actions"
+            >
+              <Icon name="more" className="size-4" />
+            </Button>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="end" className="max-h-[320px] w-[min(360px,calc(100vw-2rem))] overflow-y-auto">
+            <FetchRemoteItems repository={repository} actions={actions} />
+          </DropdownMenuContent>
+        </DropdownMenu>
+      )}
     </div>
   );
 };
-
-/** "Fetch from <remote>" menu row, shared with hosts that fold fetch into their own menu. */
-export const FetchRemoteMenuItem: React.FC<{
-  remote: GitRemote;
-  onFetch: (remote: GitRemote) => void;
-  disabled?: boolean;
-}> = ({ remote, onFetch, disabled = false }) => (
-  <DropdownMenuItem disabled={disabled} onSelect={() => onFetch(remote)}>
-    <div className="flex w-full min-w-0 items-center gap-2">
-      <Icon name="refresh" className="size-4 text-muted-foreground" />
-      <div className="flex min-w-0 flex-1 flex-col">
-        <span className="typography-ui-label text-foreground">
-          {`Fetch from ${remote.name}`}
-        </span>
-        <span className="typography-meta text-muted-foreground truncate">
-          {remote.fetchUrl}
-        </span>
-      </div>
-    </div>
-  </DropdownMenuItem>
-);

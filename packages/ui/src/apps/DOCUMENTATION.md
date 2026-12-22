@@ -89,7 +89,7 @@
 
 - The desktop `ContextPanel` and the phone's `MobileWorkspaceDrawer` are the only places that mount `GitView`, and both mount it when it is first opened.
 
-- Draft/identity state survives drawer unmount via `gitViewSnapshots` (per-directory LRU in `git/gitViewSnapshots.ts`). Branch integration and commit log/history dialogs live in `git/UpdateBranchDialog.tsx` and `git/GitHistoryDialog.tsx`.
+- `GitView` only lays the panel out. `git/useGitRepository.ts` holds what it shows and keeps it current, `git/useGitActions.ts` syncs, commits and changes branches (unfinished commit messages live there per folder, so they survive the drawer closing), and `git/useGitIndexMoves.ts` stages and unstages one group at a time. A merge or rebase belongs to `git/BranchUpdate.tsx` from start to finish: its dialog, stashing first, conflicts, and the notice of one in progress. History and the graph read the log themselves when `git/GitHistoryDialog.tsx` opens.
 
 - Hidden `useGitStore` selectors and `isActive`-gated effects do not run while the drawer is closed because the component is not mounted. The `GitView` chunk is not requested during initial mobile startup (verified via Network panel: no `GitView` request before the first right-drawer open).
 

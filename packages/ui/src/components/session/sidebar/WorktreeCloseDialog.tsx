@@ -9,7 +9,7 @@ import type { GitStatus, GitWorktree } from '@/lib/api/types';
 import { normalizePath } from '@/lib/pathNormalization';
 import { useWorktreeStore } from '@/stores/useWorktreeStore';
 import { useBusyDirectories } from './hooks/useBusyDirectories';
-import { useLastRequest } from './hooks/useLastRequest';
+import { useLastRequest } from '@/hooks/useLastRequest';
 import { worktreeLabel } from './sidebarSections';
 import type { SidebarProject } from './types';
 

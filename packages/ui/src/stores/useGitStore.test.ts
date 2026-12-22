@@ -1,7 +1,7 @@
 import { afterAll, beforeEach, describe, expect, spyOn, test } from 'bun:test';
 import { pass } from '@/test-kit/clock';
 import { deferred, mountHook, setGlobal, settle } from '@/test-kit/page';
-import type { GitFileDiffResponse, GitLogOptions, GitStatus } from '@/lib/api/types';
+import type { GitFileDiffResponse, GitStatus } from '@/lib/api/types';
 import { getRuntimeKey } from '@/lib/runtime-switch';
 import type { GitAPI } from './git/gitStoreTypes';
 import * as gitStore from './useGitStore';
@@ -20,7 +20,6 @@ const createGit = () => {
     isRepository: true,
     status: { current: 'main', tracking: null, ahead: 0, behind: 0, files: [], isClean: true } as GitStatus,
     branches: ['main'],
-    commits: 1,
     diff: { original: 'old', modified: 'new' },
     broken: new Set<string>(),
     calls,
@@ -40,12 +39,10 @@ const createGit = () => {
     if (git.broken.has(name)) throw new Error(`${name} failed`);
     return result;
   };
-  const log = (options?: GitLogOptions) => Object.entries(options ?? {}).filter(([, value]) => value !== undefined).map(([key, value]) => `${key}=${value}`).join(' ');
   const api: GitAPI = {
     checkIsGitRepository: () => answer('check', '', () => git.isRepository),
     getGitStatus: () => answer('status', '', () => git.status),
     getGitBranches: () => answer('branches', '', () => ({ all: git.branches, current: 'main', branches: {} })),
-    getGitLog: (_directory, options) => answer('log', log(options), () => ({ all: [], latest: null, total: git.commits })),
     getRemotes: () => answer('remotes', '', () => [{ name: 'origin', fetchUrl: '', pushUrl: '' }]),
     getGitFileDiff: (_directory, { path }) => answer('diff', path, () => ({ ...git.diff, path }) as GitFileDiffResponse),
   };
@@ -75,8 +72,8 @@ const load = async (status = git.status, directory = '/repo') => {
 describe('opening the Git panel', () => {
   test('asks once for what is missing, then again as each part gets old', async () => {
     await settle(() => Promise.all([store().ensureAll('/repo', git.api), store().ensureAll('/repo', git.api)]));
-    expect(git.asked()).toEqual(['check', 'status', 'branches', 'log maxCount=25', 'remotes']);
-    expect(at()).toMatchObject({ isGitRepo: true, status: git.status, branches: { all: ['main'] }, log: { total: 1 }, remotes: [{ name: 'origin' }] });
+    expect(git.asked()).toEqual(['check', 'status', 'branches', 'remotes']);
+    expect(at()).toMatchObject({ isGitRepo: true, status: git.status, branches: { all: ['main'] }, remotes: [{ name: 'origin' }] });
 
     const reopen = async (after: number) => {
       await pass(after);
@@ -85,9 +82,8 @@ describe('opening the Git panel', () => {
     };
     expect(await reopen(14 * SECOND)).toEqual([]);
     expect(await reopen(1 * SECOND)).toEqual(['status']);
-    expect(await reopen(15 * SECOND)).toEqual(['status', 'log maxCount=25']);
-    expect(await reopen(30 * SECOND)).toEqual(['check', 'status', 'branches', 'log maxCount=25']);
-    expect(await reopen(4 * MINUTE)).toEqual(['check', 'status', 'branches', 'log maxCount=25', 'remotes']);
+    expect(await reopen(45 * SECOND)).toEqual(['check', 'status', 'branches']);
+    expect(await reopen(4 * MINUTE)).toEqual(['check', 'status', 'branches', 'remotes']);
   });
 
   test('in a plain folder asks nothing more', async () => {
@@ -116,18 +112,17 @@ describe('opening the Git panel', () => {
     await settle(() => store().ensureAll('/repo', git.api));
     const before = at();
     await pass(6 * MINUTE);
-    git.commits = 2;
     const release = git.hold('status');
     await settle(() => { void store().ensureAll('/repo', git.api); });
-    expect(at()).toMatchObject({ status: before?.status, log: before?.log, isLoadingStatus: false, isLoadingLog: false });
-    git.broken = new Set(['status', 'branches', 'log', 'remotes']);
+    expect(at()).toMatchObject({ status: before?.status, isLoadingStatus: false });
+    git.broken = new Set(['status', 'branches', 'remotes']);
     await release();
     expect(git.asked()).toContain('remotes');
     expect(at()).toEqual({ ...before!, lastRepoCheckAt: Date.now() });
 
     git.broken.clear();
     await settle(() => store().ensureAll('/repo', git.api));
-    expect(at()?.log?.total).toBe(2);
+    expect(at()?.lastRemotesFetch).toBe(Date.now());
   });
 });
 
@@ -135,25 +130,15 @@ describe('a refresh', () => {
   test('asks even when nothing is old, and shows that it is loading', async () => {
     await settle(() => store().ensureAll('/repo', git.api));
     git.asked();
-    const releases = [git.hold('status'), git.hold('log')];
+    const release = git.hold('status');
     await settle(() => {
       void store().fetchStatus('/repo', git.api);
-      void store().fetchLog('/repo', git.api, 50);
-      void store().fetchLog('/repo', git.api, 50);
+      void store().fetchStatus('/repo', git.api);
     });
-    expect(git.asked()).toEqual(['status', 'log maxCount=50']);
-    expect(at()).toMatchObject({ isLoadingStatus: true, isLoadingLog: true });
-    for (const release of releases) await release();
-    expect(at()).toMatchObject({ isLoadingStatus: false, isLoadingLog: false, logMaxCount: 50 });
-  });
-
-  test('keeps the newest log when a shorter one answers later', async () => {
-    const release = git.hold('log maxCount=25');
-    await settle(() => { void store().fetchLog('/repo', git.api, 25); });
-    git.commits = 2;
-    await settle(() => store().fetchLog('/repo', git.api, 50));
+    expect(git.asked()).toEqual(['status']);
+    expect(at()).toMatchObject({ isLoadingStatus: true });
     await release();
-    expect(at()).toMatchObject({ log: { total: 2 }, logMaxCount: 50, isLoadingLog: false });
+    expect(at()).toMatchObject({ isLoadingStatus: false });
   });
 
   test('that finds nothing new leaves the status object alone', async () => {
@@ -227,42 +212,6 @@ describe('staging', () => {
     await settle(() => next);
     expect(at()?.status).toEqual(git.status);
     expect(at()?.status).not.toBe(shown);
-  });
-});
-
-describe('log queries', () => {
-  const query = (options: Parameters<ReturnType<typeof store>['fetchLogQuery']>[2], force = false) => settle(() => store().fetchLogQuery('/repo', git.api, options, { force }));
-
-  test('are kept half a minute each, unless asked for again', async () => {
-    expect(await query({ from: 'main', to: 'HEAD', maxCount: 10 })).toMatchObject({ total: 1 });
-    await query({ all: true });
-    git.commits = 2;
-    expect(await query({ from: 'main', to: 'HEAD', maxCount: 10 })).toMatchObject({ total: 1 });
-    expect(git.asked()).toEqual(['log maxCount=10 from=main to=HEAD', 'log all=true']);
-    expect(await query({ all: true }, true)).toMatchObject({ total: 2 });
-    await pass(30 * SECOND);
-    expect(await query({ from: 'main', to: 'HEAD', maxCount: 10 })).toMatchObject({ total: 2 });
-  });
-
-  test('answer from the cache when Git fails, and with nothing when there is none', async () => {
-    await query({ all: true });
-    git.broken.add('log');
-    expect(await query({ all: true }, true)).toMatchObject({ total: 1 });
-    expect(await query({ from: 'main' })).toBeNull();
-  });
-
-  test('run side by side, and only the ten newest are kept', async () => {
-    const release = git.hold('log');
-    const answers = [store().fetchLogQuery('/repo', git.api, { maxCount: 1 }), store().fetchLogQuery('/repo', git.api, { maxCount: 1 }), store().fetchLogQuery('/repo', git.api, { maxCount: 2 })];
-    expect(git.asked()).toHaveLength(2);
-    await release();
-    expect((await Promise.all(answers)).map((log) => log?.total)).toEqual([1, 1, 1]);
-    for (let maxCount = 3; maxCount <= 11; maxCount += 1) await query({ maxCount });
-    git.asked();
-    await query({ maxCount: 2 });
-    expect(git.asked()).toEqual([]);
-    await query({ maxCount: 1 });
-    expect(git.asked()).toEqual(['log maxCount=1']);
   });
 });
 
@@ -357,22 +306,21 @@ describe('diffs', () => {
 
 describe('another server', () => {
   test('gets none of the last one\'s answers, but its own branches from last time', async () => {
-    const release = [git.hold('status'), git.hold('log')];
+    const release = git.hold('status');
     await settle(() => store().fetchBranches('/repo', git.api));
-    await settle(() => { void store().fetchStatus('/repo', git.api); void store().fetchLogQuery('/repo', git.api, { all: true }); });
+    await settle(() => { void store().fetchStatus('/repo', git.api); });
     store().resetForRuntimeSwitch('other');
     expect([store().directories.size, store().runtimeKey]).toEqual([0, 'other']);
     store().setDiff('/repo', 'a.ts', { original: '', modified: '' }, getRuntimeKey());
     store().setDiff('/repo', 'b.ts', { original: '', modified: '' }, 'other');
     expect([...at()!.diffCache.keys()]).toEqual(['b.ts']);
     store().resetForRuntimeSwitch(getRuntimeKey());
-    for (const open of release) await open();
+    await release();
     expect(at()).toMatchObject({ isGitRepo: true, branches: { all: ['main'] }, status: null, lastBranchesFetch: 0, isLoadingStatus: false });
-    expect(at()?.logQueryCache.size).toBe(0);
     expect(at()?.diffCache.size).toBe(0);
   });
 
-  test.each(['check', 'status', 'branches', 'log', 'remotes'])('is not shown a late answer to %s', async (name) => {
+  test.each(['check', 'status', 'branches', 'remotes'])('is not shown a late answer to %s', async (name) => {
     const release = git.hold(name);
     await settle(() => { void store().ensureAll('/repo', git.api); });
     store().resetForRuntimeSwitch('other');
@@ -380,7 +328,7 @@ describe('another server', () => {
     expect(at()).toBeUndefined();
     expect(at('')).toBeUndefined();
     store().resetForRuntimeSwitch(getRuntimeKey());
-    expect(at()?.branches?.all).toEqual(name === 'log' || name === 'remotes' ? ['main'] : undefined);
+    expect(at()?.branches?.all).toEqual(name === 'remotes' ? ['main'] : undefined);
   });
 
   test('has the branches of its fifty latest folders, whatever else is saved', async () => {
@@ -410,21 +358,15 @@ describe('what components read', () => {
   });
 
   test('about many folders stays the same object until a branch changes', async () => {
-    const directories = ['/a', '/b'];
-    const hook = await mountHook(() => ({
-      branches: gitStore.useGitAllBranches(), off: gitStore.useGitAllBranches(false), states: gitStore.useGitRepoStatusMap(directories),
-    }), undefined);
-    expect(hook.current.states.get('/b')).toEqual({ isGitRepo: null, branch: null });
+    const hook = await mountHook(() => ({ branches: gitStore.useGitAllBranches(), off: gitStore.useGitAllBranches(false) }), undefined);
     await load(git.status, '/a');
     await load({ ...git.status, current: 'dev' }, '/b');
     await settle(130);
     const before = hook.current;
     expect([...before.branches]).toEqual([['/a', 'main'], ['/b', 'dev']]);
-    expect(before.states.get('/b')).toEqual({ isGitRepo: true, branch: 'dev' });
     await load({ ...git.status, ahead: 3 }, '/b');
     await settle(130);
     expect(hook.current.branches).toBe(before.branches);
-    expect(hook.current.states).toBe(before.states);
     expect(hook.current.off.size).toBe(0);
   });
 });

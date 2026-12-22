@@ -26,6 +26,10 @@ const { GitView } = await import('./GitView');
 await import('./DiffView');
 const { RuntimeAPIContext } = await import('@/contexts/runtimeAPIContext');
 
+/** Whether the header has little room. */
+let isNarrow = false;
+mock.module('@/hooks/useIsNarrow', () => ({ useIsNarrow: () => isNarrow }));
+
 let repo: FakeRepo;
 let page: Awaited<ReturnType<typeof mount>>;
 type Props = Partial<React.ComponentProps<typeof GitView>>;
@@ -45,10 +49,11 @@ const message = () => (page.find('Commit message') as unknown as HTMLTextAreaEle
 beforeEach(() => {
   repo = new FakeRepo();
   toasts = [];
+  isNarrow = false;
   localStorage.clear();
   useGitStore.getState().resetForRuntimeSwitch(getRuntimeKey());
   useDirectoryStore.setState({ currentDirectory: `/repo-${Math.random()}` });
-  useUIStore.setState({ pendingDiffFile: null, pendingDiffScope: null, diffFileLayout: {} });
+  useUIStore.setState({ pendingDiffFile: null, pendingDiffScope: null, diffFileLayout: {}, gitChangesViewMode: 'flat' });
   spyOn(console, 'error').mockImplementation(() => {});
 });
 
@@ -153,6 +158,9 @@ describe('the changes', () => {
     await open();
     expect(page.has('Select change mode')).toBe(true);
     expect(page.text()).toContain('clean');
+    await click('Select change mode');
+    await click('Last turn');
+    expect(page.text()).toContain('No last turn changes to display');
     await page.unmount();
     repo.isRepository = false;
     useDirectoryStore.setState({ currentDirectory: '/plain' });
@@ -235,7 +243,19 @@ describe('syncing', () => {
     await open();
     await click('Sync changes');
     expect([repo.done, toasts]).toEqual([done, [toast]]);
-    expect(enabled('Sync changes')).toBe(true);
+    // With commits to take in and work in the way, it waits for that to be saved.
+    expect(enabled('Sync changes')).toBe(!toast.startsWith('Commit or stash'));
+  });
+
+  test.each([[0, false], [1, true]])('a narrow header with %d commits to send: keeps its button is %p', async (ahead, keeps) => {
+    isNarrow = true;
+    repo.ahead = ahead;
+    await open();
+    expect(page.has('Sync changes')).toBe(keeps);
+    await click('Repository views');
+    await wholePage.click(wholePage.all('Sync changes').at(-1)!);
+    await settle(20);
+    expect(toasts).toEqual([keeps ? 'Pushed to origin' : 'Already up to date']);
   });
 
   test('fetches from any remote, one it was only told of by a branch too', async () => {
@@ -392,6 +412,18 @@ describe('on a phone', () => {
     expect(repo.done).toEqual(['stage a.ts', 'stage b.ts c.ts', 'unstage d.ts']);
   });
 
+  test('folders of the tree close, and move or show all that is in them', async () => {
+    useUIStore.setState({ gitChangesViewMode: 'tree' });
+    await open({ 'src/a.ts': ' M', 'src/lib/b.ts': ' M', 'top.ts': ' M' }, phone);
+    expect(group('Changes')).toEqual(['a.ts', 'top.ts']);
+    await click('lib');
+    expect(group('Changes')).toEqual(['b.ts', 'a.ts', 'top.ts']);
+    await click('src');
+    expect(group('Changes')).toEqual(['top.ts']);
+    await click('Stage all changes in src');
+    expect([repo.done, group('Changes')]).toEqual([['stage src/a.ts src/lib/b.ts'], ['top.ts']]);
+  });
+
   test('a file git would not stage goes back', async () => {
     repo.broken.set('stage', 'index.lock exists');
     await open({ 'a.ts': ' M', 'b.ts': 'M ' }, phone);
@@ -430,11 +462,117 @@ describe('on a phone', () => {
   });
 });
 
-test('history marks where the branch begins', async () => {
-  await open();
-  await menu('History');
-  const lines = wholePage.lines();
-  const order = ['the newest commit', 'the middle commit', 'feature', 'the base commit'].map((line) => lines.lastIndexOf(line));
-  expect(order).toEqual([...order].sort((a, b) => a - b));
-  expect(order).not.toContain(-1);
+describe('commits', () => {
+  test('history marks where the branch begins', async () => {
+    await open();
+    await menu('History');
+    const lines = wholePage.lines();
+    const order = ['the newest commit', 'the middle commit', 'feature', 'the base commit'].map((line) => lines.lastIndexOf(line));
+    expect(order).toEqual([...order].sort((a, b) => a - b));
+    expect(order).not.toContain(-1);
+  });
+
+  test('show their files and diffs, and say what could not be read', async () => {
+    repo.commitFiles = [{ path: 'a.ts' }, { path: 'long.ts', insertions: 501 }, { path: 'b.ts', changeType: 'R' }, { path: 'c.bin', isBinary: true }];
+    repo.broken = new Map([['commit files', 'bad object'], ['commit diff', 'bad blob']]);
+    await open();
+    await menu('History');
+    await click('the newest commit');
+    expect(wholePage.lines()).toContain('Failed to load files: bad object');
+    repo.broken.delete('commit files');
+    await click('Retry');
+    await click('a.ts');
+    expect(wholePage.lines()).toContain('Failed to load diff: bad blob');
+    repo.broken.clear();
+    await click('Retry');
+    expect(wholePage.lines()).toContain('a.ts in newest');
+    for (const path of ['long.ts', 'b.ts', 'c.bin']) await click(path);
+    expect(wholePage.lines()).toEqual(expect.arrayContaining(['Large diff (502 changed lines)', 'Renamed file — diff not supported', 'Binary file — no diff available']));
+    await click('Render anyway');
+    expect(wholePage.lines()).toContain('long.ts in newest');
+  });
+
+  const act = async (...names: string[]) => {
+    await menu('Graph');
+    await click('the middle commit');
+    for (const name of names) await click(name);
+  };
+
+  test.each([
+    ['Checkout', 'checkout middle'],
+    ['Cherry-pick', 'cherry-pick middle'],
+    ['Revert', 'revert middle'],
+    ['Merge into current', 'merge middle'],
+    ['Rebase onto this', 'rebase middle'],
+    ['Soft — keep staged', 'reset soft middle'],
+    ['Hard — discard all changes', 'reset hard (forced) middle'],
+  ])('can be used from the graph: %s asks first', async (action, done) => {
+    await open();
+    const ask = async () => {
+      if (done.startsWith('reset')) await click('Reset...');
+      await click(action);
+    };
+    await act();
+    await ask();
+    await click('Cancel');
+    expect(repo.done).toEqual([]);
+    await ask();
+    await click('Confirm');
+    expect(repo.done).toEqual([done]);
+  });
+
+  test.each([
+    ['Cherry-pick', ['Conflict'], false],
+    ['Merge into current', [], true],
+  ] as const)('that conflict on %s say what to do', async (action, said, asksPi) => {
+    repo.conflictsWith = { conflictFiles: ['both.ts'] };
+    await open();
+    await act(action, 'Confirm');
+    expect([toasts, wholePage.has('Conflicted files:')]).toEqual([[...said], asksPi]);
+  });
+
+  test('that git refuses to use stay in view, with a branch from one to try again', async () => {
+    await open();
+    repo.broken.set('checkout', 'would be overwritten');
+    await act('Checkout', 'Confirm', 'Create branch here');
+    await wholePage.type('Branch name', 'from-here');
+    await wholePage.press('Branch name', 'Enter');
+    await settle(20);
+    expect([repo.done, toasts]).toEqual([['checkout middle', 'branch from-here from middle'], ['would be overwritten', 'Created branch from-here']]);
+  });
+});
+
+describe('stashes', () => {
+  test.each([
+    ['Apply', 'apply stash@{1}', 'Stash applied', 2],
+    ['Pop', 'pop stash@{1}', 'Stash popped', 1],
+    ['Drop', 'drop stash@{1}', 'Stash dropped', 1],
+  ])('%s', async (action, done, said, left) => {
+    repo.stashes = ['latest work', 'older work'];
+    await open();
+    await menu('Stashes');
+    await wholePage.type('Search stashes', 'older');
+    expect(wholePage.lines()).toEqual(expect.arrayContaining(['older work', '· 2 days ago · 1 file', '#2']));
+    await click(action);
+    if (action === 'Drop') {
+      expect(repo.done).toEqual([]);
+      await click('Drop');
+    }
+    expect([repo.done, toasts, repo.stashes.length]).toEqual([[done], [said], left]);
+  });
+
+  test('are made with a name, and say why they could not be', async () => {
+    await open({ 'a.ts': ' M', 'b.ts': ' M' });
+    repo.broken.set('stashes', 'locked');
+    await menu('Stashes');
+    expect(wholePage.lines()).toContain('Failed to load stashes: locked');
+    repo.broken.clear();
+    await click('Retry');
+    await wholePage.type('Stash name', 'for later');
+    repo.broken.set('stash', 'index.lock exists');
+    await click('Stash 2 files');
+    repo.broken.clear();
+    await click('Stash 2 files');
+    expect([repo.done.at(-1), toasts, wholePage.has('for later')]).toEqual(['stash for later', ['index.lock exists', 'Changes stashed'], true]);
+  });
 });

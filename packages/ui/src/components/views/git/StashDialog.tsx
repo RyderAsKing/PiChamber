@@ -1,126 +1,63 @@
 import React from 'react';
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from '@/components/ui/dialog';
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
 import { toast } from '@/components/ui';
-import { Icon } from "@/components/icon/Icon";
 import { WorkingMark } from '@/components/ui/WorkingMark';
+import { useLastRequest } from '@/hooks/useLastRequest';
+import { errorMessage } from '@/lib/errorMessage';
+import type { BranchUpdateRequest } from './BranchUpdate';
 
 interface StashDialogProps {
-  open: boolean;
-  onOpenChange: (open: boolean) => void;
-  operation: 'merge' | 'rebase';
-  targetBranch: string;
-  onConfirm: (restoreAfter: boolean) => Promise<void>;
+  /** The merge or rebase that unsaved work is in the way of. */
+  request: BranchUpdateRequest | null;
+  /** Throws when nothing came of it, which leaves the dialog open to try again. */
+  onConfirm: (request: BranchUpdateRequest, restoreAfter: boolean) => Promise<void>;
+  onClose: () => void;
 }
 
-export const StashDialog: React.FC<StashDialogProps> = ({
-  open,
-  onOpenChange,
-  operation,
-  targetBranch,
-  onConfirm,
-}) => {
-  
+export const StashDialog: React.FC<StashDialogProps> = ({ request, onConfirm, onClose }) => {
   const [restoreAfter, setRestoreAfter] = React.useState(true);
-  const [isProcessing, setIsProcessing] = React.useState(false);
+  const [isWorking, setIsWorking] = React.useState(false);
+  const shown = useLastRequest(request);
+  if (!shown) return null;
+  const { operation, branch } = shown;
 
-  const operationLabel = operation === 'merge' ? "Merge" : "Rebase";
-
-  const handleConfirm = async () => {
-    setIsProcessing(true);
+  const confirm = async () => {
+    setIsWorking(true);
     try {
-      await onConfirm(restoreAfter);
-      onOpenChange(false);
-    } catch (err) {
-      // Show error to user - parent may also handle it but user should see feedback
-      const message = err instanceof Error ? err.message : `Failed to ${operation}`;
-      toast.error(message);
-    } finally {
-      setIsProcessing(false);
+      await onConfirm(shown, restoreAfter);
+      onClose();
+    } catch (error) {
+      toast.error(errorMessage(error));
     }
-  };
-
-  const handleCancel = () => {
-    if (!isProcessing) {
-      onOpenChange(false);
-    }
+    setIsWorking(false);
   };
 
   return (
-    <Dialog open={open} onOpenChange={isProcessing ? undefined : onOpenChange}>
+    <Dialog open={request !== null} onOpenChange={(open) => { if (!open && !isWorking) onClose(); }}>
       <DialogContent className="max-w-md">
         <DialogHeader>
-          <div className="flex items-center gap-2">
-            <Icon name="alert" className="size-5 text-[var(--status-warning)]" />
-            <DialogTitle>{"Uncommitted changes"}</DialogTitle>
-          </div>
-          <DialogDescription>
-            {`Stash your local changes before starting the ${operation}.`}
-          </DialogDescription>
+          <DialogTitle>Uncommitted changes</DialogTitle>
+          <DialogDescription>{`Stash your local changes before starting the ${operation}.`}</DialogDescription>
         </DialogHeader>
-
         <div className="py-2">
-          <p className="typography-meta text-muted-foreground mb-3">
-            {"This will:"}
-          </p>
-          <ol className="list-decimal list-inside space-y-1 typography-meta text-foreground">
-            <li>{"Stash your uncommitted changes"}</li>
-            <li>
-              {operation === 'merge' ? "Merge" : "Rebase"}{' '}
-              {operation === 'merge' ? "with" : "onto"}{' '}
-              <span className="font-mono text-primary">{targetBranch}</span>
-            </li>
-            {restoreAfter && <li>{"Restore your stashed changes"}</li>}
+          <p className="mb-3 typography-meta text-muted-foreground">This will:</p>
+          <ol className="list-inside list-decimal space-y-1 typography-meta text-foreground">
+            <li>Stash your uncommitted changes</li>
+            <li>{operation === 'merge' ? 'Merge with' : 'Rebase onto'} <span className="font-mono text-primary">{branch}</span></li>
+            {restoreAfter ? <li>Restore your stashed changes</li> : null}
           </ol>
         </div>
-
-        <div className="flex items-center gap-2 py-2">
-          <Checkbox
-            checked={restoreAfter}
-            onChange={setRestoreAfter}
-            disabled={isProcessing}
-            ariaLabel={"Restore stashed changes after operation"}
-          />
-          <span
-            className="typography-ui-label text-foreground cursor-pointer select-none"
-            onClick={() => !isProcessing && setRestoreAfter(!restoreAfter)}
-          >
-            {`Restore stashed changes after ${operation}`}
-          </span>
-        </div>
-
+        <label className="flex cursor-pointer select-none items-center gap-2 py-2 typography-ui-label text-foreground">
+          <Checkbox checked={restoreAfter} onChange={setRestoreAfter} disabled={isWorking} ariaLabel={`Restore stashed changes after ${operation}`} />
+          {`Restore stashed changes after ${operation}`}
+        </label>
         <DialogFooter className="gap-2">
-          <Button
-            variant="ghost"
-            size="sm"
-            onClick={handleCancel}
-            disabled={isProcessing}
-          >
-            {"Cancel"}
-          </Button>
-          <Button
-            variant="default"
-            size="sm"
-            onClick={handleConfirm}
-            disabled={isProcessing}
-            className="gap-1.5"
-          >
-            {isProcessing ? (
-              <>
-                <WorkingMark className="size-4" />
-                {"Processing..."}
-              </>
-            ) : (
-              `${operationLabel}`
-            )}
+          <Button variant="ghost" size="sm" onClick={onClose} disabled={isWorking}>Cancel</Button>
+          <Button variant="default" size="sm" onClick={() => void confirm()} disabled={isWorking}>
+            {isWorking ? <WorkingMark className="size-4" /> : null}
+            {isWorking ? 'Processing...' : operation === 'merge' ? 'Merge' : 'Rebase'}
           </Button>
         </DialogFooter>
       </DialogContent>

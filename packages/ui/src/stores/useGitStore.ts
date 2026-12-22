@@ -1,7 +1,5 @@
-import React from 'react';
 import { create } from 'zustand';
 import { devtools } from 'zustand/middleware';
-import type { GitLogResponse } from '@/lib/api/types';
 import { useThrottledStore } from '@/hooks/useThrottledStore';
 import { getRuntimeKey } from '@/lib/runtime-switch';
 import { type DirectoryGitState, type GitStore, createEmptyDirectoryState } from './git/gitStoreTypes';
@@ -14,11 +12,9 @@ const REPO_CHECK_STALE_MS = 60_000;
 const STATUS_STALE_MS = 5_000;
 // Opening the Git panel again soon after leaving it sends no request.
 const PANEL_STATUS_STALE_MS = 15_000;
-const LOG_STALE_MS = 30_000;
 const BRANCHES_STALE_MS = 60_000;
 // Remotes only change when someone edits them.
 const REMOTES_STALE_MS = 5 * 60_000;
-const LOG_QUERIES_KEPT = 10;
 const PREFETCH_MAX_FILES = 40;
 const PREFETCH_AT_ONCE = 2;
 const PREFETCH_TIMEOUT_MS = 15_000;
@@ -116,43 +112,6 @@ export const useGitStore = create<GitStore>()(
           }
         }),
 
-        fetchLog: (directory, git, maxCount = stateOf(directory).logMaxCount, { silent = false } = {}) => shareRequest(directory, 'log', async (isCurrent) => {
-          if (!silent) update(directory, { isLoadingLog: true });
-          try {
-            const log = await git.getGitLog(directory, { maxCount });
-            if (isCurrent()) update(directory, { log, logMaxCount: maxCount, lastLogFetch: Date.now() });
-          } catch (error) {
-            console.error('Failed to fetch git log:', error);
-          } finally {
-            if (isCurrent() && stateOf(directory).isLoadingLog) update(directory, { isLoadingLog: false });
-          }
-        }, String(maxCount)),
-
-        setLogMaxCount: (directory, logMaxCount) => update(directory, { logMaxCount }),
-
-        fetchLogQuery: async (directory, git, { from, to, all, file, maxCount }, { force = false } = {}) => {
-          const query = { maxCount, from, to, all, file };
-          const key = JSON.stringify(query);
-          const cached = stateOf(directory).logQueryCache.get(key);
-          if (!force && cached && !isOlderThan(cached.fetchedAt, LOG_STALE_MS)) return cached.log;
-          return shareRequest<GitLogResponse | null>(directory, `log-query:${key}`, async (isCurrent) => {
-            try {
-              const log = await git.getGitLog(directory, query);
-              if (!isCurrent()) return cached?.log ?? null;
-              const logQueryCache = new Map(stateOf(directory).logQueryCache);
-              // Written last, so the first one is the oldest.
-              logQueryCache.delete(key);
-              logQueryCache.set(key, { log, fetchedAt: Date.now() });
-              for (const oldest of [...logQueryCache.keys()].slice(0, -LOG_QUERIES_KEPT)) logQueryCache.delete(oldest);
-              update(directory, { logQueryCache });
-              return log;
-            } catch (error) {
-              console.error('Failed to fetch git log query:', error);
-              return cached?.log ?? null;
-            }
-          });
-        },
-
         ensureStatus: async (directory, git) => {
           const { status, lastStatusFetch } = stateOf(directory);
           if (!status || isOlderThan(lastStatusFetch, STATUS_STALE_MS)) await get().fetchStatus(directory, git, { silent: Boolean(status) });
@@ -166,7 +125,6 @@ export const useGitStore = create<GitStore>()(
           if (!state.isGitRepo) return;
           await Promise.all([
             (!state.branches || isOlderThan(state.lastBranchesFetch, BRANCHES_STALE_MS)) && get().fetchBranches(directory, git),
-            (!state.log || isOlderThan(state.lastLogFetch, LOG_STALE_MS)) && get().fetchLog(directory, git, undefined, { silent: Boolean(state.log) }),
             (!state.remotes || isOlderThan(state.lastRemotesFetch, REMOTES_STALE_MS)) && shareRequest(directory, 'remotes', async (isCurrent) => {
               try {
                 const remotes = await git.getRemotes(directory);
@@ -240,12 +198,10 @@ const useDirectory = <T,>(directory: string | null, read: (state: DirectoryGitSt
 
 export const useGitStatus = (directory: string | null) => useDirectory(directory, (state) => state.status, null);
 export const useGitBranches = (directory: string | null) => useDirectory(directory, (state) => state.branches, null);
-export const useGitLog = (directory: string | null) => useDirectory(directory, (state) => state.log, null);
 export const useGitRemotes = (directory: string | null) => useDirectory(directory, (state) => state.remotes, null);
 export const useIsGitRepo = (directory: string | null) => useDirectory(directory, (state) => state.isGitRepo, null);
 export const useGitBranchLabel = (directory: string | null) => useDirectory(directory, (state) => state.status?.current?.trim() ?? null, null);
 export const useGitLoadingStatus = (directory: string | null) => useDirectory(directory, (state) => state.isLoadingStatus, false);
-export const useGitLoadingLog = (directory: string | null) => useDirectory(directory, (state) => state.isLoadingLog, false);
 
 const allBranchesCacheRef = { current: new Map<string, string>() };
 const EMPTY_BRANCHES = new Map<string, string>();
@@ -272,33 +228,8 @@ const selectAllBranches = (state: GitStore): Map<string, string> => {
 };
 const selectNoBranches = () => EMPTY_BRANCHES;
 
-// Startup and background polls report one folder at a time; both map hooks
-// below feed whole lists, so they take a burst of reports as one render.
+// Startup and background polls report one folder at a time; this feeds whole
+// lists, so it takes a burst of reports as one render.
 export const useGitAllBranches = (enabled = true) => (
   useThrottledStore(useGitStore, enabled ? selectAllBranches : selectNoBranches)
 );
-
-export const useGitRepoStatusMap = (directories: string[]) => {
-  const selector = React.useMemo(() => {
-    let prev = new Map<string, { isGitRepo: boolean | null; branch: string | null }>();
-    return (state: GitStore) => {
-      let same = prev.size === directories.length;
-      if (same) {
-        for (const dir of directories) {
-          const d = state.directories.get(dir);
-          const pv = prev.get(dir);
-          if (!pv || (d?.isGitRepo ?? null) !== pv.isGitRepo || (d?.status?.current ?? null) !== pv.branch) { same = false; break; }
-        }
-      }
-      if (same) return prev;
-      const result = new Map<string, { isGitRepo: boolean | null; branch: string | null }>();
-      for (const dir of directories) {
-        const d = state.directories.get(dir);
-        result.set(dir, { isGitRepo: d?.isGitRepo ?? null, branch: d?.status?.current ?? null });
-      }
-      prev = result;
-      return result;
-    };
-  }, [directories]);
-  return useThrottledStore(useGitStore, selector);
-};
