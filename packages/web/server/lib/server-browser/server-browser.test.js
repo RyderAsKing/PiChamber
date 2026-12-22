@@ -1,4 +1,3 @@
-import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -6,956 +5,708 @@ import { Readable } from 'node:stream';
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import { createServerBrowserTab, normalizeServerBrowserUrl } from './browser-tab.js';
+import { afterTest } from '../http.test-kit.js';
 import { findChromeExecutable } from './chrome-executable.js';
-import { chromeVersion, classifyLaunchFailure, pageUserAgent } from './chrome-launch.js';
+import { createFakeChrome, createViewer, settle } from './fake-chrome.test-kit.js';
 import { createNetworkGuard } from './network-guard.js';
 import { createServerBrowser } from './server-browser.js';
-import { createTabInput, editingCommandsForKey } from './tab-input.js';
-import { createTabPrompts } from './tab-prompts.js';
-import { createTabStream } from './tab-stream.js';
-import { createUploadStore, MAX_CHOOSER_BYTES } from './uploads.js';
 
-const settle = () => new Promise((resolve) => setImmediate(resolve));
+const PUBLIC = 'https://public.example/';
+const LOCAL = 'http://127.0.0.1:3000/';
 
-describe('findChromeExecutable', () => {
-  const linux = (files, env = {}) => findChromeExecutable({
-    env: { PATH: '/usr/bin:/usr/local/bin', ...env },
-    platform: 'linux',
-    homedir: '/home/me',
-    exists: (file) => files.includes(file),
-    readdir: (dir) => {
-      if (dir !== '/home/me/.cache/ms-playwright') throw new Error('ENOENT');
-      return ['chromium-1161', 'chromium_headless_shell-1300', 'chromium-1248', 'ffmpeg-1011'];
-    },
+const fakeClock = () => vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+const pass = (ms) => vi.advanceTimersByTimeAsync(ms);
+afterEach(() => { vi.useRealTimers(); });
+
+const folder = () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pichamber-server-browser-'));
+  afterTest(() => fs.rmSync(dir, { recursive: true, force: true }));
+  return dir;
+};
+
+/** The server browser on a fake Chrome. `dns` answers the network rule's lookups; other names are public. */
+const start = (options = {}) => {
+  const chrome = createFakeChrome();
+  const dns = {};
+  const lookup = async (host) => (dns[host] ? dns[host]() : [{ address: '93.184.216.34' }]);
+  const dataDir = folder();
+  const browser = createServerBrowser({
+    dataDir,
+    env: {},
+    isRoot: false,
+    findExecutable: () => ({ path: '/fake/chrome', source: 'env' }),
+    readChromeVersion: async () => '156.0.8078.4',
+    launchChrome: async () => chrome.context,
+    createGuard: (guard) => createNetworkGuard({ ...guard, lookup }),
+    log: () => {},
+    ...options,
+  });
+  afterTest(() => browser.shutdown());
+  return { browser, chrome, dns, dataDir };
+};
+
+/** A tab showing `url` with one viewer. */
+const openTab = async (url = PUBLIC, options) => {
+  const env = start(options);
+  const tab = await env.browser.openTab('tab', { url });
+  const viewer = createViewer();
+  const leave = tab.attachViewer(viewer);
+  const [page] = env.chrome.pages;
+  await settle();
+  viewer.messages.length = 0;
+  return { ...env, tab, viewer, leave, page };
+};
+
+describe('Chrome', () => {
+  it.each([
+    ['one named by the environment', ['/opt/chrome', '/usr/bin/chromium'], { CHROME: '/opt/chrome' }, { path: '/opt/chrome', source: 'env', envKey: 'CHROME' }],
+    ['a missing one named by the environment', ['/usr/bin/chromium'], { CHROME: '/opt/chrome' }, { path: null, source: 'env', envKey: 'CHROME' }],
+    ['an installed one', ['/usr/bin/chromium', '/cache/chromium-1248/chrome-linux64/chrome'], {}, { path: '/usr/bin/chromium', source: 'system' }],
+    ["Playwright's newest full one", ['/cache/chromium-1161/chrome-linux/chrome', '/cache/chromium-1248/chrome-linux64/chrome'], {},
+      { path: '/cache/chromium-1248/chrome-linux64/chrome', source: 'playwright' }],
+    ['never a headless shell', ['/cache/chromium_headless_shell-1300/chrome-linux/chrome'], {}, null],
+  ])('is %s', (_name, files, env, expected) => {
+    const builds = ['chromium-1161', 'chromium_headless_shell-1300', 'chromium-1248', 'ffmpeg-1011'];
+    expect(findChromeExecutable({
+      env: { PATH: '/usr/bin', PLAYWRIGHT_BROWSERS_PATH: '/cache', ...env },
+      platform: 'linux',
+      exists: (file) => files.includes(file),
+      readdir: () => builds,
+    })).toEqual(expected);
   });
 
-  it('prefers an executable named by the environment', () => {
-    expect(linux(['/opt/chrome', '/usr/bin/chromium'], { CHROME: '/opt/chrome' })).toEqual({ path: '/opt/chrome', source: 'env', envKey: 'CHROME' });
-  });
-
-  it("falls back to Playwright's newest full Chromium, never the headless shell", () => {
-    expect(linux([
-      '/home/me/.cache/ms-playwright/chromium-1161/chrome-linux/chrome',
-      '/home/me/.cache/ms-playwright/chromium-1248/chrome-linux64/chrome',
-    ])).toEqual({ path: '/home/me/.cache/ms-playwright/chromium-1248/chrome-linux64/chrome', source: 'playwright' });
-  });
-});
-
-describe('Chrome launch', () => {
-  const launchError = (stderr) => [
-    'browserType.launchPersistentContext: Target page, context or browser has been closed',
-    'Browser logs:',
-    '<launching> /opt/chrome --disable-field-trial-config --no-sandbox --user-data-dir=/data/profile',
-    ...stderr.map((line) => `[pid=42][err] ${line}`),
-    'Call log:',
-    ...stderr.map((line) => `  - [pid=42][err] ${line}`),
-  ].join('\n');
-
-  it('reads the version from --version, but never runs it on Windows, where it opens a browser window', async () => {
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'chrome-version-'));
-    const marker = path.join(dir, 'ran');
+  /** An executable that prints a version and otherwise dies saying `stderr`. */
+  const brokenChrome = (stderr = '') => {
+    const dir = folder();
     const executable = path.join(dir, 'chrome');
-    fs.writeFileSync(executable, `#!/bin/sh\ntouch '${marker}'\necho 'Chromium 148.0.7778.1'\n`, { mode: 0o755 });
-    try {
-      expect(await chromeVersion(executable, { platform: 'win32' })).toBeNull();
-      expect(fs.existsSync(marker)).toBe(false);
-      expect(await chromeVersion(executable, { platform: 'linux' })).toBe('148.0.7778.1');
-    } finally {
-      fs.rmSync(dir, { recursive: true, force: true });
-    }
-  });
-
-  it('names the missing library from Chrome\'s output', () => {
-    const failure = classifyLaunchFailure(launchError(['/opt/chrome: error while loading shared libraries: libnss3.so: cannot open shared object file']));
-    expect(failure).toMatchObject({ kind: 'missing-library', library: 'libnss3.so' });
-    expect(failure.detail).toBe('/opt/chrome: error while loading shared libraries: libnss3.so: cannot open shared object file');
-  });
-
-  it('tells a sandbox Chrome cannot create apart from one refused as root', () => {
-    const playwrightSandbox = 'browserType.launchPersistentContext: Target page, context or browser has been closed\nBrowser logs:\nChromium sandboxing failed!';
-    expect(classifyLaunchFailure(playwrightSandbox).kind).toBe('sandbox-namespaces');
-    expect(classifyLaunchFailure(launchError(['No usable sandbox! Update your kernel'])).kind).toBe('sandbox-namespaces');
-    expect(classifyLaunchFailure(launchError(['Running as root without --no-sandbox is not supported'])).kind).toBe('sandbox-root');
-  });
-
-  it('does not read the quoted command line as a sandbox failure', () => {
-    expect(classifyLaunchFailure(launchError(['Something else broke']), { isRoot: true })).toMatchObject({ kind: 'unknown', detail: 'Something else broke' });
-  });
-
-  it('presents a regular Chrome of the running version to pages', () => {
-    expect(pageUserAgent('Google Chrome for Testing 156.0.8078.4', 'linux')).toBe('Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36');
-    expect(pageUserAgent('156.0.8078.4', 'darwin')).toContain('(Macintosh; Intel Mac OS X 10_15_7)');
-    expect(pageUserAgent(null)).toBeNull();
-    expect(pageUserAgent('Chromium')).toBeNull();
-  });
-});
-
-describe('server browser input', () => {
-  it('sends editing commands Chrome does not map itself', () => {
-    expect(editingCommandsForKey({ key: 'c', modifiers: { ctrl: true } })).toEqual(['copy']);
-    expect(editingCommandsForKey({ key: 'x', modifiers: { meta: true } })).toEqual(['cut']);
-    expect(editingCommandsForKey({ key: 'a', modifiers: { meta: true } })).toEqual(['selectAll']);
-    expect(editingCommandsForKey({ key: 'Z', modifiers: { meta: true, shift: true } })).toEqual(['redo']);
-    // Ctrl+A and Ctrl+Z already work; doubling them would undo twice.
-    expect(editingCommandsForKey({ key: 'a', modifiers: { ctrl: true } })).toEqual([]);
-    expect(editingCommandsForKey({ key: 'z', modifiers: { ctrl: true } })).toEqual([]);
-    expect(editingCommandsForKey({ key: 'c', modifiers: {} })).toEqual([]);
-  });
-
-  it('accepts only http(s) addresses', () => {
-    expect(normalizeServerBrowserUrl('http://localhost:3000')).toBe('http://localhost:3000/');
-    expect(normalizeServerBrowserUrl(' about:blank ')).toBe('about:blank');
-    expect(normalizeServerBrowserUrl('file:///etc/passwd')).toBeNull();
-    expect(normalizeServerBrowserUrl('chrome://settings')).toBeNull();
-    expect(normalizeServerBrowserUrl('javascript:alert(1)')).toBeNull();
-    expect(normalizeServerBrowserUrl('not a url')).toBeNull();
-  });
-
-  const inputWith = (send) => {
-    const input = createTabInput({ onInput: () => {}, cursorAt: async () => 'default', onCursor: () => {}, takeCopy: async () => '', onCopied: () => {} });
-    input.bind(send);
-    return input;
+    fs.writeFileSync(executable, `#!/bin/sh\necho "$1" >> '${dir}/runs'\n[ "$1" = --version ] && echo 'Chromium 148.0.7778.1' && exit\necho '${stderr}' >&2\nexit 1\n`, { mode: 0o755 });
+    return { runs: () => fs.existsSync(path.join(dir, 'runs')), findExecutable: () => ({ path: executable, source: 'env' }) };
   };
+  const real = { launchChrome: undefined, readChromeVersion: undefined };
 
-  it('lets go of the keys and buttons a viewer held when it leaves', async () => {
-    const sent = [];
-    const input = inputWith(async (method, params) => { sent.push({ method, ...params }); });
-    const viewer = {};
-    await input.handleMouse({ action: 'down', x: 5, y: 6, button: 'left', clickCount: 1 }, viewer);
-    await input.handleKey({ action: 'down', key: 'Shift', code: 'ShiftLeft', keyCode: 16 }, viewer);
-    await input.handleKey({ action: 'down', key: 'a', code: 'KeyA', keyCode: 65 }, viewer);
-    await input.handleKey({ action: 'up', key: 'a', code: 'KeyA', keyCode: 65 }, viewer);
-    sent.length = 0;
-    await input.releaseViewer(viewer);
-    expect(sent.map(({ type, code, button }) => [type, code ?? button])).toEqual([['keyUp', 'ShiftLeft'], ['mouseReleased', 'left']]);
-    sent.length = 0;
-    await input.releaseViewer(viewer);
-    expect(sent).toEqual([]);
+  it.skipIf(process.platform === 'win32').each([
+    ['chrome: error while loading shared libraries: libnss3.so: cannot open shared object file', {}, { reason: 'missing-library', library: 'libnss3.so' }],
+    ['No usable sandbox! Update your kernel', {}, { reason: 'sandbox-namespaces' }],
+    ['Running as root without --no-sandbox is not supported', {}, { reason: 'sandbox-root' }],
+    // The command line quoted in the error names --no-sandbox.
+    ['Something else broke', { isRoot: true, env: { PICHAMBER_BROWSER_NO_SANDBOX: '1' } }, { reason: 'unknown' }],
+  ])('says why it did not start: %s', async (stderr, options, problem) => {
+    const { browser } = start({ ...real, ...options, findExecutable: brokenChrome(stderr).findExecutable });
+    await expect(browser.openTab('tab')).rejects.toThrow('failed to start');
+    expect(browser.status()).toMatchObject({ available: false, problem: { kind: 'launch-failed', detail: stderr, ...problem } });
   });
-});
 
-describe('server browser wheel input', () => {
-  // Chrome answers a wheel event only after the page handles it, which can
-  // take longer than a trackpad waits between events.
-  const slowWheelInput = () => {
-    const sent = [];
-    const answers = [];
-    const input = createTabInput({ onInput: () => {}, cursorAt: async () => 'default', onCursor: () => {}, takeCopy: async () => '', onCopied: () => {} });
-    input.bind((method, params) => {
-      sent.push({ method, ...params });
-      if (params?.type !== 'mouseWheel') return Promise.resolve({});
-      return new Promise((resolve) => answers.push(resolve));
+  it.skipIf(process.platform === 'win32').each([
+    // A Chrome asked for its version on Windows opens a window, so it is learned from a first run.
+    ['win32', [null, expect.stringMatching(/Windows.* Chrome\/156\.0\.0\.0 /)], false],
+    ['linux', [expect.stringMatching(/Linux.* Chrome\/148\.0\.0\.0 /)], true],
+    ['darwin', [expect.stringMatching(/Macintosh.* Chrome\/148\.0\.0\.0 /)], true],
+  ])('shows pages a regular user agent of its version on %s', async (platform, expected, asked) => {
+    const agents = [];
+    const { findExecutable, runs } = brokenChrome();
+    const { browser } = start({
+      ...real,
+      platform,
+      findExecutable,
+      launchChrome: async ({ userAgent }) => { agents.push(userAgent); return createFakeChrome().context; },
     });
-    const wheels = () => sent.filter((entry) => entry.type === 'mouseWheel').map(({ x, y, deltaX, deltaY }) => ({ x, y, deltaX, deltaY }));
-    const answerNext = async () => { answers.shift()?.({}); await settle(); };
-    return { input, sent, wheels, answerNext };
-  };
-  const wheel = (deltaY, x = 10) => ({ action: 'wheel', x, y: 20, deltaX: 0, deltaY });
-
-  it('adds up wheel events that arrive while Chrome is busy instead of queueing them', async () => {
-    const { input, wheels, answerNext } = slowWheelInput();
-    // Each call returns before Chrome answers, so later input is never stuck behind it.
-    for (const deltaY of [10, 10, 10, 10]) await input.handleMouse(wheel(deltaY, 10 + deltaY));
-    expect(wheels()).toEqual([{ x: 20, y: 20, deltaX: 0, deltaY: 10 }]);
-    await answerNext();
-    expect(wheels()).toEqual([{ x: 20, y: 20, deltaX: 0, deltaY: 10 }, { x: 20, y: 20, deltaX: 0, deltaY: 30 }]);
-    await answerNext();
-    expect(wheels()).toHaveLength(2);
+    await browser.openTab('tab');
+    expect(agents).toEqual(expected);
+    expect(runs()).toBe(asked);
   });
 
-  it('keeps wheel events with different modifiers apart and in order', async () => {
-    const { input, sent, answerNext } = slowWheelInput();
-    await input.handleMouse(wheel(10));
-    await input.handleMouse({ ...wheel(-5), modifiers: { ctrl: true } });
-    await input.handleMouse(wheel(20));
-    await input.handleMouse(wheel(20));
-    for (let i = 0; i < 3; i++) await answerNext();
-    expect(sent.map(({ modifiers, deltaY }) => [modifiers, deltaY])).toEqual([[0, 10], [2, -5], [0, 40]]);
+  it('runs without its sandbox only once allowed, and keeps that choice', async () => {
+    const launches = [];
+    const root = { isRoot: true, launchChrome: async ({ noSandbox }) => { launches.push(noSandbox); return createFakeChrome().context; } };
+    const { browser, dataDir } = start(root);
+    expect(browser.status().problem).toEqual({ kind: 'sandbox-root' });
+    await expect(browser.openTab('tab')).rejects.toThrow('unavailable');
+    expect(await browser.saveSettings({ allowNoSandbox: true })).toMatchObject({ available: true });
+    expect(fs.statSync(path.join(dataDir, 'server-browser', 'settings.json')).mode & 0o777).toBe(0o600);
+    await start({ ...root, dataDir }).browser.openTab('tab');
+    expect(launches).toEqual([true]);
   });
 
-  it('delivers waiting wheel movement before a click', async () => {
-    const { input, sent, answerNext } = slowWheelInput();
-    await input.handleMouse(wheel(10));
-    await input.handleMouse(wheel(15));
-    const click = input.handleMouse({ action: 'down', x: 30, y: 40, button: 'left', clickCount: 1 });
-    await answerNext();
-    await answerNext();
-    await click;
-    expect(sent.filter((entry) => entry.method === 'Input.dispatchMouseEvent').map((entry) => entry.type)).toEqual(['mouseWheel', 'mouseWheel', 'mousePressed']);
-    expect(sent[1].deltaY).toBe(15);
-  });
-});
-
-describe('server browser frame pacing', () => {
-  afterEach(() => { vi.useRealTimers(); });
-
-  // Chrome sends the next frame only after the last one is acknowledged.
-  const pacedStream = async () => {
-    const acks = [];
-    const stream = createTabStream({ viewport: () => ({ width: 100, height: 100, dpr: 1 }) });
-    await stream.bind(async (method) => {
-      if (method === 'Page.screencastFrameAck') acks.push(Date.now());
-      return {};
-    });
-    await stream.addViewer({ sendFrame: () => {} });
-    // Whether the second of two back-to-back frames is acknowledged within `ms`.
-    const frameAckedAfter = (ms) => {
-      stream.onFrame({ sessionId: 1, data: '', metadata: {} });
-      vi.advanceTimersByTime(0);
-      const start = Date.now();
-      stream.onFrame({ sessionId: 2, data: '', metadata: {} });
-      vi.advanceTimersByTime(ms);
-      return acks.some((at) => at > start);
-    };
-    return { stream, frameAckedAfter };
-  };
-
-  it('streams about 30 frames a second while nobody touches the page', async () => {
-    vi.useFakeTimers({ now: 100_000 });
-    const { frameAckedAfter } = await pacedStream();
-    vi.advanceTimersByTime(1_000);
-    expect(frameAckedAfter(20)).toBe(false);
-    vi.advanceTimersByTime(1_000);
-    expect(frameAckedAfter(34)).toBe(true);
+  it('is stopped when its setup fails', async () => {
+    const { browser, chrome } = start({ createGuard: () => ({ attach: async () => { throw new Error('setup failed'); }, detach: async () => {} }) });
+    await expect(browser.openTab('tab')).rejects.toThrow('setup failed');
+    expect(chrome.closed).toBe(true);
   });
 
-  it('streams about 60 frames a second for a moment after input', async () => {
-    vi.useFakeTimers({ now: 100_000 });
-    const { stream, frameAckedAfter } = await pacedStream();
-    vi.advanceTimersByTime(1_000);
-    stream.noteInput();
-    expect(frameAckedAfter(17)).toBe(true);
-    vi.advanceTimersByTime(2_000);
-    expect(frameAckedAfter(20)).toBe(false);
+  it('tells viewers when it exits, not that the page closed itself', async () => {
+    const { chrome, viewer } = await openTab();
+    fakeClock();
+    chrome.exit();
+    await pass(1_000);
+    expect(viewer.closedWith).toEqual(['browser-exited']);
   });
 
-  it('sends a viewer that falls behind only the newest frame', async () => {
-    const stream = createTabStream({ viewport: () => ({ width: 100, height: 100, dpr: 1 }) });
-    await stream.bind(async () => ({}));
-    const received = [];
-    const viewer = { sendFrame: (frame) => received.push(JSON.parse(frame.subarray(4, 4 + frame.readUInt32BE(0)).toString()).seq) };
-    await stream.addViewer(viewer);
-    for (let i = 0; i < 5; i++) stream.onFrame({ sessionId: i, data: '', metadata: {} });
-    expect(received).toEqual([1, 2]);
-    stream.ack(viewer);
-    stream.ack(viewer);
-    expect(received).toEqual([1, 2, 5]);
-  });
-});
-
-describe('server browser scrolling', () => {
-  afterEach(() => { vi.useRealTimers(); });
-
-  // The screencast settings Chrome was asked for, in order.
-  const scrollStream = async () => {
-    const starts = [];
-    const stream = createTabStream({ viewport: () => ({ width: 400, height: 300, dpr: 2 }) });
-    await stream.bind(async (method, params) => {
-      if (method === 'Page.startScreencast') starts.push({ quality: params.quality, maxWidth: params.maxWidth, maxHeight: params.maxHeight });
-      return {};
-    });
-    await stream.addViewer({ sendFrame: () => {} });
-    const frame = () => stream.onFrame({ sessionId: 1, data: '', metadata: { deviceWidth: 400, deviceHeight: 300 } });
-    return { stream, starts, frame };
-  };
-  const FULL = { quality: 70, maxWidth: 800, maxHeight: 600 };
-  const SMALL = { quality: 50, maxWidth: 400, maxHeight: 300 };
-
-  it('streams smaller frames while the page scrolls and full frames once it stops', async () => {
-    vi.useFakeTimers({ now: 100_000 });
-    const { stream, starts, frame } = await scrollStream();
-    expect(starts).toEqual([FULL]);
-    for (let i = 0; i < 4; i++) {
-      stream.noteScroll();
-      frame();
-      await vi.advanceTimersByTimeAsync(30);
-    }
-    expect(starts).toEqual([FULL, SMALL]);
-    // Still scrolling: the stream stays small.
-    stream.noteScroll();
-    frame();
-    await vi.advanceTimersByTimeAsync(100);
-    expect(starts).toEqual([FULL, SMALL]);
-    // No scroll and no frame for a moment: a sharp frame replaces the last small one.
-    await vi.advanceTimersByTimeAsync(250);
-    expect(starts).toEqual([FULL, SMALL, FULL]);
-  });
-
-  it('keeps full frames for a single wheel step', async () => {
-    vi.useFakeTimers({ now: 100_000 });
-    const { stream, starts, frame } = await scrollStream();
-    stream.noteScroll();
-    frame();
-    frame();
-    await vi.advanceTimersByTimeAsync(1_000);
-    expect(starts).toEqual([FULL]);
-  });
-
-  it('keeps full frames for a page that animates while nobody scrolls', async () => {
-    vi.useFakeTimers({ now: 100_000 });
-    const { starts, frame } = await scrollStream();
-    for (let i = 0; i < 20; i++) {
-      frame();
-      await vi.advanceTimersByTimeAsync(16);
-    }
-    expect(starts).toEqual([FULL]);
-  });
-});
-
-// A browser-level DevTools session that records what the guard answers.
-const fakeBrowserSession = () => {
-  const emitter = new EventEmitter();
-  const sent = [];
-  const session = {
-    on: (event, handler) => emitter.on(event, handler),
-    send: async (method, params) => { sent.push({ method, ...params }); return {}; },
-    detach: async () => {},
-  };
-  const context = { browser: () => ({ newBrowserCDPSession: async () => session }) };
-  return { context, sent, emit: (event, params) => emitter.emit(event, params) };
-};
-
-const fakeOwner = (url) => {
-  const owner = {
-    url,
-    blockedUrls: [],
-    userLoad: null,
-    sourceUrl: () => owner.url,
-    consumeUserLoad: (next) => {
-      if (owner.userLoad !== next) return false;
-      owner.userLoad = null;
-      return true;
-    },
-    blocked: (blocked, { mainFrame }) => owner.blockedUrls.push({ url: blocked, mainFrame }),
-  };
-  return owner;
-};
-
-describe('server browser network guard', () => {
-  afterEach(() => { vi.useRealTimers(); });
-
-  const guarded = async ({ lookup = async () => [{ address: '93.184.216.34', family: 4 }], onPopupTarget } = {}) => {
-    const browser = fakeBrowserSession();
-    const guard = createNetworkGuard({ lookup, onPopupTarget });
-    await guard.attach(browser.context);
-    const page = fakeOwner('https://public.example/');
-    guard.addPage('T', page);
-    const load = async (requestId, url, frameId = 'T', extra = {}) => {
-      browser.emit('Fetch.requestPaused', { requestId, frameId, request: { url }, ...extra });
-      await settle();
-    };
-    const outcome = (requestId) => browser.sent.filter((entry) => entry.requestId === requestId).map(({ method, errorReason }) => (errorReason ? `${method}:${errorReason}` : method));
-    return { browser, guard, page, load, outcome };
-  };
-
-  it('watches every document request in the browser and denies local network access', async () => {
-    const { browser } = await guarded();
-    expect(browser.sent.map(({ method }) => method)).toContain('Fetch.enable');
-    expect(browser.sent.find(({ method }) => method === 'Fetch.enable').patterns).toEqual([{ resourceType: 'Document', requestStage: 'Request' }]);
-    expect(browser.sent.filter(({ method }) => method === 'Browser.setPermission').every(({ setting }) => setting === 'denied')).toBe(true);
-  });
-
-  it('checks the addresses a public page\'s link resolves to', async () => {
-    const answers = { 'rebind.example': '127.0.0.1', 'bench.example': '198.18.0.1', 'nat64.example': '64:ff9b::a00:1' };
-    const { load, outcome, page } = await guarded({ lookup: async (host) => [{ address: answers[host] || '93.184.216.34' }] });
-    await load('a', 'http://rebind.example:6379/');
-    await load('b', 'https://other.example/');
-    await load('c', 'http://bench.example/');
-    await load('d', 'http://nat64.example/');
-    expect(['a', 'b', 'c', 'd'].map(outcome)).toEqual([['Fetch.failRequest:Aborted'], ['Fetch.continueRequest'], ['Fetch.failRequest:Aborted'], ['Fetch.failRequest:Aborted']]);
-    expect(page.blockedUrls).toHaveLength(3);
-    expect(page.blockedUrls[0]).toEqual({ url: 'http://rebind.example:6379/', mainFrame: true });
-    // An IPv4 address written as IPv6 is judged as the IPv4 one, on either end.
-    page.url = 'http://[::ffff:8.8.8.8]/';
-    await load('e', 'http://[::ffff:127.0.0.1]/');
-    expect(outcome('e')).toEqual(['Fetch.failRequest:Aborted']);
-  });
-
-  it('refuses a public page\'s link when its name does not resolve in time', async () => {
-    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
-    const answers = {
-      'gone.example': () => Promise.reject(new Error('ENOTFOUND')),
-      'empty.example': async () => [],
-      'slow.example': () => new Promise(() => {}),
-    };
-    const { load, outcome, page } = await guarded({ lookup: (host) => answers[host]() });
-    await load('a', 'http://gone.example/');
-    await load('b', 'http://empty.example/');
-    await load('c', 'http://slow.example/');
-    expect(outcome('c')).toEqual([]);
-    await vi.advanceTimersByTimeAsync(5_000);
-    expect(['a', 'b', 'c'].map(outcome)).toEqual([['Fetch.failRequest:NameNotResolved'], ['Fetch.failRequest:NameNotResolved'], ['Fetch.failRequest:TimedOut']]);
-    // Not the server network, so no notice says it was.
-    expect(page.blockedUrls).toEqual([]);
-  });
-
-  it('lets the person\'s own load through, and checks where it redirects', async () => {
-    const { load, outcome, page } = await guarded();
-    page.userLoad = 'http://127.0.0.1:3000/';
-    await load('a', 'http://127.0.0.1:3000/');
-    // The redirect is judged by the public address that sent it, not the local page showing.
-    page.url = 'http://127.0.0.1:3000/';
-    page.userLoad = 'https://public.example/go';
-    await load('b', 'https://public.example/go');
-    await load('c', 'http://127.0.0.1:3000/admin', 'T', { redirectedRequestId: 'b' });
-    expect(['a', 'b', 'c'].map(outcome)).toEqual([['Fetch.continueRequest'], ['Fetch.continueRequest'], ['Fetch.failRequest:Aborted']]);
-  });
-
-  it('judges a frame by the page it is nested in', async () => {
-    const { guard, browser, load, outcome, page } = await guarded();
-    guard.frameAttached('F1', 'T');
-    browser.emit('Target.targetCreated', { targetInfo: { type: 'iframe', targetId: 'F2', parentFrameId: 'F1' } });
-    await load('a', 'http://10.0.0.1/', 'F2');
-    expect(outcome('a')).toEqual(['Fetch.failRequest:Aborted']);
-    expect(page.blockedUrls).toEqual([{ url: 'http://10.0.0.1/', mainFrame: false }]);
-    // A local page's frames may load local addresses.
-    page.url = 'http://localhost:3000/';
-    await load('b', 'http://10.0.0.1/', 'F2');
-    expect(outcome('b')).toEqual(['Fetch.continueRequest']);
-  });
-
-  it('waits for a frame Chrome reports late, and judges a frame it never links as public', async () => {
-    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
-    const { browser, load, outcome } = await guarded();
-    await load('a', 'http://10.0.0.1/', 'LATE');
-    expect(outcome('a')).toEqual([]);
-    browser.emit('Target.targetCreated', { targetInfo: { type: 'iframe', targetId: 'LATE', parentFrameId: 'T' } });
+  it('exits some time after its last page closes', async () => {
+    const { browser, chrome, leave } = await openTab();
+    fakeClock();
+    leave();
+    await pass(10 * 60_000);
+    expect(chrome.pages[0].closed).toBe(true);
+    expect(chrome.closed).toBe(false);
+    await pass(5 * 60_000);
+    expect(chrome.closed).toBe(true);
+    // Opening the tab again shows the address it had.
+    chrome.closed = false;
+    (await browser.openTab('tab')).attachViewer(createViewer());
     await settle();
-    expect(outcome('a')).toEqual(['Fetch.failRequest:Aborted']);
-    await load('b', 'http://10.0.0.1/', 'NOBODY');
-    await load('c', 'https://example.com/', 'NOBODY');
-    await vi.advanceTimersByTimeAsync(1_000);
-    expect(['b', 'c'].map(outcome)).toEqual([['Fetch.failRequest:Aborted'], ['Fetch.continueRequest']]);
+    expect(chrome.pages[1].url()).toBe(PUBLIC);
   });
 
-  it('hands a popup to its own owner before its first request', async () => {
-    const popup = { ...fakeOwner('https://public.example/'), admit: vi.fn(() => false) };
-    const onPopupTarget = vi.fn(() => popup);
-    const { browser, load, outcome } = await guarded({ onPopupTarget });
-    browser.emit('Target.targetCreated', { targetInfo: { type: 'page', targetId: 'P', openerId: 'T' } });
-    expect(onPopupTarget).toHaveBeenCalledWith(expect.objectContaining({ targetId: 'P' }));
-    await load('a', 'http://127.0.0.1/', 'P');
-    await load('b', 'https://example.com/next', 'P');
-    expect(['a', 'b'].map(outcome)).toEqual([['Fetch.failRequest:Aborted'], ['Fetch.failRequest:Aborted']]);
-    expect(popup.blockedUrls).toEqual([{ url: 'http://127.0.0.1/', mainFrame: true }]);
-    expect(popup.admit).toHaveBeenCalledWith('https://example.com/next', { mainFrame: true });
-  });
-});
-
-// A Playwright page with one DevTools session, enough for a tab.
-const fakePage = (targetId = 'T') => {
-  const page = new EventEmitter();
-  const session = new EventEmitter();
-  session.sent = [];
-  session.history = { currentIndex: 0, entries: [{ id: 1, url: 'https://public.example/' }] };
-  // Methods Chrome never answers, as for a renderer that was killed mid-command.
-  session.unanswered = new Set();
-  session.send = async (method, params) => {
-    session.sent.push({ method, ...params });
-    if (session.unanswered.has(method)) return new Promise(() => {});
-    if (method === 'Target.getTargetInfo') return { targetInfo: { targetId, title: '' } };
-    if (method === 'Page.getNavigationHistory') return session.history;
-    if (method === 'Page.getFrameTree') return { frameTree: { frame: { id: targetId } } };
-    if (method === 'Page.createIsolatedWorld') return { executionContextId: 1 };
-    if (method === 'Runtime.evaluate') return { result: { value: '' } };
-    return {};
-  };
-  Object.assign(page, {
-    session,
-    context: () => ({ newCDPSession: async () => session }),
-    goto: vi.fn(async () => null),
-    reload: vi.fn(async () => null),
-    goBack: vi.fn(async () => null),
-    goForward: vi.fn(async () => null),
-    closed: false,
-    close: vi.fn(async () => {
-      if (page.closed) return;
-      page.closed = true;
-      page.emit('close');
-    }),
-    isClosed: () => page.closed,
-    url: () => '',
-  });
-  return page;
-};
-
-describe('server browser tab', () => {
-  afterEach(() => { vi.useRealTimers(); });
-
-  const openTab = async ({ openPage } = {}) => {
-    const pages = [];
-    let owner = null;
-    const guard = { addPage: (_id, next) => { owner = next; }, removePage: () => {}, frameAttached: () => {} };
-    const tab = createServerBrowserTab({
-      key: 'k',
-      openPage: openPage ?? (async () => { pages.push(fakePage(`T${pages.length}`)); return pages.at(-1); }),
-      guard,
-      onEmpty: () => {},
-      onClosed: vi.fn(),
-    });
-    await tab.init();
-    const messages = [];
-    const frames = [];
-    tab.attachViewer({ sendJson: (message) => messages.push(message), sendFrame: (frame) => frames.push(frame) });
-    const commit = (url, page = pages.at(-1)) => page.session.emit('Page.frameNavigated', { frame: { id: 'T', url } });
-    return { tab, pages, owner: () => owner, messages, frames, commit };
-  };
-
-  it('treats a typed address as the person\'s until it commits, even as the page changes its own URL', async () => {
-    const { tab, owner, pages } = await openTab();
-    tab.navigate('http://localhost:3000/#top');
-    pages[0].session.emit('Page.navigatedWithinDocument', { frameId: 'T0', url: 'https://public.example/#s2' });
-    expect(owner().consumeUserLoad('http://localhost:3000/')).toBe(true);
-    expect(owner().consumeUserLoad('http://localhost:3000/')).toBe(false);
+  it('keeps 16 pages, and only 6 nobody watches', async () => {
+    const { browser, chrome } = start();
+    const watched = [];
+    for (let index = 0; index < 16; index += 1) watched.push((await browser.openTab(`tab${index}`)).attachViewer(createViewer()));
+    await expect(browser.openTab('one-more')).rejects.toThrow('Too many');
+    for (const leave of watched) leave();
+    await settle();
+    expect(chrome.pages.map((page) => page.closed)).toEqual([...Array(10).fill(true), ...Array(6).fill(false)]);
   });
 
-  it('forgets a reload once it lands, even without a document request', async () => {
-    const { tab, owner, commit } = await openTab();
-    commit('https://public.example/');
-    await tab.reload();
-    // Restored from the back/forward cache: the page commits with no request.
-    commit('https://public.example/');
-    expect(owner().consumeUserLoad('https://public.example/')).toBe(false);
-  });
-
-  it('follows title changes the page\'s title watcher reports', async () => {
-    const { tab, pages, messages } = await openTab();
-    pages[0].session.emit('Runtime.bindingCalled', { name: 'someOtherBinding', payload: 'Ignored' });
-    expect(tab.state.title).toBe('');
-    pages[0].session.emit('Runtime.bindingCalled', { name: 'pichamberTitleChanged', payload: 'Inbox (3)' });
-    expect(tab.state.title).toBe('Inbox (3)');
-    expect(messages.at(-1)).toMatchObject({ type: 'state', title: 'Inbox (3)' });
-    expect(pages[0].session.sent.map(({ method }) => method)).toEqual(expect.arrayContaining(['Runtime.enable', 'Runtime.addBinding']));
-  });
-
-  it('watches a frame again after its process changes and its session closes', async () => {
-    const frameSessions = [];
-    const frame = { parentFrame: () => ({}) };
-    let page;
-    const { pages } = await openTab({
-      openPage: async () => {
-        page = fakePage('T0');
-        const ownContext = page.context();
-        page.context = () => ({
-          newCDPSession: async (target) => {
-            if (target !== frame) return ownContext.newCDPSession(target);
-            const session = new EventEmitter();
-            session.send = async (method) => (method === 'Page.getFrameTree' ? { frameTree: { frame: { id: 'F' } } } : {});
-            frameSessions.push(session);
-            return session;
-          },
-        });
-        return page;
+  it('deletes the profile only after a launch in progress stops, and starts again after', async () => {
+    const chrome = createFakeChrome();
+    const signedIn = [];
+    let finishLaunch;
+    const { browser, dataDir } = start({
+      launchChrome: ({ userDataDir }) => {
+        signedIn.push(fs.existsSync(path.join(userDataDir, 'Cookies')));
+        return signedIn.length > 1 ? createFakeChrome().context : new Promise((resolve) => { finishLaunch = () => resolve(chrome.context); });
       },
     });
-    const navigated = async () => { page.emit('framenavigated', frame); await new Promise((resolve) => setImmediate(resolve)); };
-    await navigated();
-    await navigated();
-    expect(frameSessions).toHaveLength(1);
-    frameSessions[0].emit('close');
-    await navigated();
-    expect(frameSessions).toHaveLength(2);
-  });
-
-  it('judges loads by the committed address while a typed one is still loading', async () => {
-    const { tab, owner, commit } = await openTab();
-    commit('https://public.example/');
-    tab.navigate('http://localhost:3000/');
-    expect(tab.state.url).toBe('http://localhost:3000/');
-    expect(owner().sourceUrl()).toBe('https://public.example/');
-    commit('http://localhost:3000/');
-    expect(owner().sourceUrl()).toBe('http://localhost:3000/');
-  });
-
-  it('shows the last committed address again when a load is blocked', async () => {
-    const { tab, owner, commit, messages } = await openTab();
-    commit('https://public.example/');
-    tab.navigate('https://public.example/redirects');
-    owner().blocked('http://127.0.0.1/', { mainFrame: true });
-    expect(tab.state.url).toBe('https://public.example/');
-    expect(messages.at(-1)).toEqual({ type: 'notice', kind: 'blocked-server-network', url: 'http://127.0.0.1/' });
-  });
-
-  it('replaces a crashed page on reload and keeps its viewers', async () => {
-    const { tab, pages, commit, messages } = await openTab();
-    commit('https://public.example/');
-    pages[0].emit('crash');
-    expect(tab.state.crashed).toBe(true);
-    await tab.reload();
-    expect(pages).toHaveLength(2);
-    expect(pages[0].close).toHaveBeenCalled();
-    expect(pages[1].goto).toHaveBeenCalledWith('https://public.example/', expect.objectContaining({ waitUntil: 'commit' }));
-    commit('https://public.example/');
-    expect(messages.filter((m) => m.type === 'state').at(-1)).toMatchObject({ crashed: false, url: 'https://public.example/' });
-  });
-
-  it('does not wait for a navigation before taking more input', async () => {
-    const { tab, pages } = await openTab();
-    pages[0].goto.mockImplementation(() => new Promise(() => {}));
-    tab.navigate('https://slow.example/');
-    await tab.insertText('typed');
-    expect(pages[0].session.sent.some(({ method, text }) => method === 'Input.insertText' && text === 'typed')).toBe(true);
-  });
-
-  it('lets go of a command the crashed page will never answer', async () => {
-    const { tab, pages } = await openTab();
-    pages[0].session.unanswered.add('Runtime.evaluate');
-    const inspected = tab.inspectAt(10, 10);
-    await settle();
-    expect(pages[0].session.sent.at(-1).method).toBe('Runtime.evaluate');
-    pages[0].emit('crash');
-    await expect(inspected).resolves.toBeNull();
-  });
-
-  it('gives up on a command Chrome never answers, so later input is not held up', async () => {
-    const { tab, pages } = await openTab();
-    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
-    pages[0].session.unanswered.add('Runtime.evaluate');
-    const inspected = tab.inspectAt(10, 10);
-    await vi.advanceTimersByTimeAsync(10_000);
-    await expect(inspected).resolves.toBeNull();
-  });
-
-  it('tries again when a new page never reports ready, and closes it if it turns up', async () => {
-    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
-    const late = fakePage('LATE');
-    let showLate;
-    const pages = [];
-    const openPage = vi.fn(() => {
-      if (openPage.mock.calls.length === 1) return new Promise((resolve) => { showLate = () => resolve(late); });
-      pages.push(fakePage('T1'));
-      return Promise.resolve(pages.at(-1));
-    });
-    const opened = openTab({ openPage });
-    await vi.advanceTimersByTimeAsync(5_000);
-    const { tab } = await opened;
-    expect(openPage).toHaveBeenCalledTimes(2);
-    showLate();
-    await settle();
-    expect(late.close).toHaveBeenCalled();
-    tab.navigate('https://public.example/');
-    expect(pages[0].goto).toHaveBeenCalled();
-  });
-
-  it('never offers Back to the blank page a tab starts on', async () => {
-    const { tab, pages, commit, messages } = await openTab();
-    pages[0].session.history = { currentIndex: 1, entries: [{ id: 1, url: 'about:blank' }, { id: 2, url: 'https://public.example/' }] };
-    commit('https://public.example/');
-    await settle();
-    expect(messages.filter((m) => m.type === 'state').at(-1)).toMatchObject({ canGoBack: false });
-    await tab.goBack();
-    expect(pages[0].goBack).not.toHaveBeenCalled();
-    pages[0].session.history = { currentIndex: 2, entries: [...pages[0].session.history.entries, { id: 3, url: 'https://public.example/next' }] };
-    commit('https://public.example/next');
-    await settle();
-    expect(messages.filter((m) => m.type === 'state').at(-1)).toMatchObject({ canGoBack: true });
-    await tab.goBack();
-    expect(pages[0].goBack).toHaveBeenCalled();
-  });
-
-  it('shows a late viewer, and inspect, the newest frame without a screenshot', async () => {
-    const { tab, pages, frames } = await openTab();
-    pages[0].session.emit('Page.screencastFrame', { sessionId: 1, data: Buffer.from('jpeg').toString('base64'), metadata: { deviceWidth: 640, deviceHeight: 480 } });
-    expect(frames).toHaveLength(1);
-    const late = [];
-    tab.attachViewer({ sendJson: () => {}, sendFrame: (frame) => late.push(frame) });
-    expect(late).toEqual([frames[0]]);
-    expect(tab.captureViewport()).toMatchObject({ base64: Buffer.from('jpeg').toString('base64'), cssWidth: 640, cssHeight: 480 });
-    expect(pages[0].session.sent.some(({ method }) => method === 'Page.captureScreenshot')).toBe(false);
-  });
-});
-
-describe('server browser lifecycle', () => {
-  const dirs = [];
-  afterEach(() => {
-    vi.useRealTimers();
-    for (const dir of dirs.splice(0)) fs.rmSync(dir, { recursive: true, force: true });
-  });
-
-  const fakeContext = () => {
-    const context = new EventEmitter();
-    context.closed = false;
-    context.browser = () => ({ version: () => '156.0.8078.4', newBrowserCDPSession: async () => ({ on: () => {}, send: async () => ({}), detach: async () => {} }) });
-    context.pages = [];
-    context.newPage = async () => { context.pages.push(fakePage()); return context.pages.at(-1); };
-    context.close = vi.fn(async () => { context.closed = true; context.emit('close'); });
-    return context;
-  };
-
-  const create = (launchChrome, options = {}) => {
-    const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pichamber-server-browser-'));
-    dirs.push(dataDir);
-    const profile = path.join(dataDir, 'server-browser', 'profile');
-    const browser = createServerBrowser({
-      dataDir,
-      isRoot: false,
-      findExecutable: () => ({ path: '/fake/chrome', source: 'env' }),
-      readChromeVersion: async () => '156.0.8078.4',
-      launchChrome,
-      log: () => {},
-      ...options,
-    });
-    return { browser, profile };
-  };
-
-  it('stops Chrome when its setup fails', async () => {
-    const context = fakeContext();
-    const { browser } = create(async () => context, {
-      createGuard: () => ({ attach: async () => { throw new Error('setup failed'); }, detach: async () => {} }),
-    });
-    await expect(browser.openTab('k')).rejects.toThrow('setup failed');
-    expect(context.closed).toBe(true);
-  });
-
-  it('starts Chrome with a user agent for its version, learning it from a first run when needed', async () => {
-    const launches = [];
-    const { browser } = create(async (options) => { launches.push(options.userAgent); return fakeContext(); }, { readChromeVersion: async () => null });
-    await browser.openTab('k');
-    expect(launches).toEqual([null, expect.stringContaining('Chrome/156.0.0.0')]);
-  });
-
-  it('reports a launch failure in the status', async () => {
-    const { ChromeLaunchError } = await import('./chrome-launch.js');
-    const { browser } = create(async () => { throw new ChromeLaunchError({ kind: 'missing-library', library: 'libnss3.so', detail: 'libnss3.so missing' }); });
-    await expect(browser.openTab('k')).rejects.toThrow('failed to start');
-    expect(browser.status().problem).toEqual({ kind: 'launch-failed', reason: 'missing-library', library: 'libnss3.so', detail: 'libnss3.so missing' });
-  });
-
-  it('tells viewers when Chrome exits, not that the page closed itself', async () => {
-    const context = fakeContext();
-    const { browser } = create(async () => context);
-    const tab = await browser.openTab('k');
-    const close = vi.fn();
-    tab.attachViewer({ sendJson: () => {}, sendFrame: () => {}, close });
-    // Playwright closes the pages before it reports the browser gone.
-    context.pages[0].emit('close');
-    await new Promise((resolve) => setTimeout(resolve, 50));
-    context.emit('close');
-    await new Promise((resolve) => setTimeout(resolve, 300));
-    expect(close).toHaveBeenCalledWith('browser-exited');
-    expect(close).toHaveBeenCalledTimes(1);
-  });
-
-  it('deletes the profile only after a launch in progress stops, and launches after', async () => {
-    const first = fakeContext();
-    let finishLaunch;
-    const launches = [];
-    const { browser, profile } = create(({ userDataDir }) => {
-      launches.push(fs.existsSync(path.join(userDataDir, 'Cookies')));
-      if (launches.length > 1) return Promise.resolve(fakeContext());
-      return new Promise((resolve) => { finishLaunch = () => resolve(first); });
-    });
-    const opened = browser.openTab('k').catch(() => {});
+    const opened = browser.openTab('tab').catch(() => {});
     await vi.waitFor(() => expect(finishLaunch).toBeTypeOf('function'));
     const cleared = browser.clearData();
-    const reopened = browser.openTab('k2').catch(() => {});
-    fs.writeFileSync(path.join(profile, 'Cookies'), 'signed in');
+    const reopened = browser.openTab('other').catch(() => {});
+    fs.writeFileSync(path.join(dataDir, 'server-browser', 'profile', 'Cookies'), 'signed in');
     finishLaunch();
-    await cleared;
-    await Promise.all([opened, reopened]);
-    expect(first.closed).toBe(true);
-    expect(launches).toEqual([false, false]);
-  });
-
-  const viewer = () => ({ messages: [], sendJson(message) { this.messages.push(message); }, sendFrame: () => {}, close: vi.fn() });
-  const offered = (target) => target.messages.filter((message) => message.type === 'popup').map((message) => message.id);
-
-  it('offers a popup to the device that used its opener last, whose tab then takes the page', async () => {
-    const context = fakeContext();
-    const { browser } = create(async () => context);
-    const opener = await browser.openTab('k');
-    const [first, second] = [viewer(), viewer()];
-    opener.attachViewer(first);
-    opener.attachViewer(second);
-    await opener.insertText('x', second);
-    const popup = fakePage('P');
-    context.pages[0].emit('popup', popup);
-    expect(offered(first)).toEqual([]);
-    const [id] = offered(second);
-    expect(id).toEqual(expect.any(String));
-    const tab = await browser.openTab('k2', { popup: id });
-    expect(tab).not.toBe(opener);
-    expect(context.pages).toHaveLength(1);
-    expect(popup.close).not.toHaveBeenCalled();
-    // One claim per popup.
-    await expect(browser.openTab('k3', { popup: id })).rejects.toMatchObject({ pageClosed: true });
-  });
-
-  it('closes a popup no device can show or claims in time', async () => {
-    const context = fakeContext();
-    const { browser } = create(async () => context);
-    const opener = await browser.openTab('k');
-    const unwatched = fakePage('P1');
-    context.pages[0].emit('popup', unwatched);
-    expect(unwatched.close).toHaveBeenCalled();
-
-    const watcher = viewer();
-    opener.attachViewer(watcher);
-    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
-    const unclaimed = fakePage('P2');
-    context.pages[0].emit('popup', unclaimed);
-    const nested = fakePage('P3');
-    unclaimed.emit('popup', nested);
-    expect(nested.close).toHaveBeenCalled();
-    vi.advanceTimersByTime(30_000);
-    expect(unclaimed.close).toHaveBeenCalled();
-    vi.useRealTimers();
-    await expect(browser.openTab('k2', { popup: offered(watcher)[0] })).rejects.toMatchObject({ pageClosed: true });
-    await expect(browser.openTab('k3', { popup: 'unknown' })).rejects.toMatchObject({ pageClosed: true });
-  });
-
-  it('keeps at most four popups waiting', async () => {
-    const context = fakeContext();
-    const { browser } = create(async () => context);
-    const opener = await browser.openTab('k');
-    const watcher = viewer();
-    opener.attachViewer(watcher);
-    const popups = Array.from({ length: 5 }, (_, index) => fakePage(`P${index}`));
-    for (const popup of popups) context.pages[0].emit('popup', popup);
-    expect(offered(watcher)).toHaveLength(4);
-    expect(popups.map((popup) => popup.close.mock.calls.length > 0)).toEqual([false, false, false, false, true]);
-  });
-
-  it('refuses to reopen a page that closed itself until its tab is closed', async () => {
-    const context = fakeContext();
-    const { browser } = create(async () => context);
-    const tab = await browser.openTab('k', { url: 'https://public.example/' });
-    const watcher = viewer();
-    tab.attachViewer(watcher);
-    await context.pages[0].close();
-    await vi.waitFor(() => expect(watcher.close).toHaveBeenCalledWith('page-closed'));
-    await expect(browser.openTab('k', { url: 'https://public.example/' })).rejects.toMatchObject({ pageClosed: true });
-    expect(context.pages).toHaveLength(1);
-    await browser.closeTab('k');
-    await browser.openTab('k', { url: 'https://public.example/' });
-    expect(context.pages).toHaveLength(2);
-  });
-
-  it('judges a popup\'s first load as its opener\'s link and closes it when blocked', async () => {
-    let guardOptions;
-    let guard;
-    const { browser } = create(async () => fakeContext(), {
-      createGuard: (options) => {
-        guardOptions = options;
-        guard = createNetworkGuard(options);
-        guard.closeTarget = vi.fn(async () => {});
-        return guard;
-      },
-    });
-    await browser.openTab('k');
-    const opener = fakeOwner('https://public.example/');
-    const owner = guardOptions.onPopupTarget({ targetId: 'P', opener });
-    expect(owner.sourceUrl()).toBe('https://public.example/');
-    expect(owner.consumeUserLoad('http://127.0.0.1/')).toBe(false);
-    owner.blocked('http://127.0.0.1/', { mainFrame: true });
-    expect(opener.blockedUrls).toEqual([{ url: 'http://127.0.0.1/', mainFrame: false }]);
-    expect(guard.closeTarget).toHaveBeenCalledWith('P');
+    await Promise.all([cleared, opened, reopened]);
+    expect(chrome.closed).toBe(true);
+    expect(signedIn).toEqual([false, false]);
   });
 });
 
-describe('server browser uploads', () => {
-  afterEach(() => { vi.useRealTimers(); });
-
-  const megabytes = (count) => Readable.from(Array.from({ length: count }, () => Buffer.alloc(1024 * 1024)));
-
-  it('holds a file in memory until one chooser answer takes it', async () => {
-    const uploads = createUploadStore();
-    const { id } = await uploads.save({ name: '../notes.txt', mimeType: 'text/plain', lastModified: 1_700_000_000_000, stream: Readable.from(['hello']) });
-    const [file] = uploads.take([id, 'unknown']);
-    expect(file).toEqual({ name: 'notes.txt', mimeType: 'text/plain', lastModifiedMs: 1_700_000_000_000, buffer: Buffer.from('hello') });
-    expect(uploads.take([id])).toEqual([]);
+describe('server-network rule', () => {
+  it.each([
+    ['a local address', PUBLIC, LOCAL, 'Aborted'],
+    ['a private address', PUBLIC, 'http://10.0.0.1/', 'Aborted'],
+    ['a public address', PUBLIC, 'http://8.8.8.8/', 'loaded'],
+    ['a public name', PUBLIC, 'https://other.example/', 'loaded'],
+    ['a name for this machine', PUBLIC, 'http://loopback.example:6379/', 'Aborted'],
+    ['a name for a benchmarking address', PUBLIC, 'http://bench.example/', 'Aborted'],
+    ['a name for a translated private address', PUBLIC, 'http://nat64.example/', 'Aborted'],
+    ['a name nobody knows', PUBLIC, 'http://gone.example/', 'NameNotResolved'],
+    ['a name without addresses', PUBLIC, 'http://empty.example/', 'NameNotResolved'],
+    // An IPv4 address written as IPv6 is judged as the IPv4 one, on either end.
+    ['a local address written as IPv6', 'http://[::ffff:8.8.8.8]/', 'http://[::ffff:127.0.0.1]/', 'Aborted'],
+    ['a local address from a local page', 'http://localhost:3000/', 'http://10.0.0.1/', 'loaded'],
+    ['a public page that redirects to a local one', PUBLIC, 'https://public.example/go', 'Aborted'],
+  ])('answers a link to %s', async (_name, from, to, answer) => {
+    const { chrome, dns, page, tab, viewer } = await openTab(from);
+    Object.assign(dns, {
+      'loopback.example': async () => [{ address: '127.0.0.1' }],
+      'bench.example': async () => [{ address: '198.18.0.1' }],
+      'nat64.example': async () => [{ address: '93.184.216.34' }, { address: '64:ff9b::a00:1' }],
+      'gone.example': async () => { throw new Error('ENOTFOUND'); },
+      'empty.example': async () => [],
+    });
+    chrome.redirects['https://public.example/go'] = LOCAL;
+    expect(await page.follow(to)).toBe(answer);
+    const normal = new URL(to).href;
+    expect(tab.state.url).toBe(answer === 'loaded' ? normal : new URL(from).href);
+    // Only a refusal names the server network.
+    expect(viewer.all('notice').map(({ kind }) => kind)).toEqual(answer === 'Aborted' ? ['blocked-server-network'] : []);
   });
 
-  it('ignores a type that is not a MIME type', async () => {
-    const uploads = createUploadStore();
-    const { id } = await uploads.save({ name: 'a.txt', mimeType: 'text/html; charset=x\r\nX: y', stream: Readable.from(['a']) });
-    expect(uploads.take([id])[0].mimeType).toBeUndefined();
+  it('gives a name five seconds to resolve', async () => {
+    const { dns, page } = await openTab();
+    dns['slow.example'] = () => new Promise(() => {});
+    fakeClock();
+    const answer = page.follow('http://slow.example/');
+    await pass(5_000);
+    expect(await answer).toBe('TimedOut');
   });
 
-  it('refuses a file of 50 MB, and more waiting than four answers can take', async () => {
-    const uploads = createUploadStore();
-    await expect(uploads.save({ name: 'big.bin', stream: megabytes(50) })).rejects.toMatchObject({ code: 'TOO_LARGE' });
-    for (let index = 0; index < 4; index += 1) await uploads.save({ name: `part${index}`, stream: megabytes(49) });
-    await expect(uploads.save({ name: 'more', stream: megabytes(10) })).rejects.toMatchObject({ code: 'TOO_LARGE' });
+  it('lets a person open a local address, but not where a public one sends them', async () => {
+    const { chrome, tab, viewer, page } = await openTab();
+    chrome.redirects['https://public.example/go'] = LOCAL;
+    tab.navigate(LOCAL);
+    await settle();
+    expect(tab.state.url).toBe(LOCAL);
+    // Judged by the public address that sent it, not the local page showing.
+    tab.navigate('https://public.example/go');
+    await settle();
+    expect(tab.state.url).toBe(LOCAL);
+    expect(viewer.all('notice')).toEqual([{ type: 'notice', kind: 'blocked-server-network', url: LOCAL }]);
+    expect(page.url()).toBe(LOCAL);
   });
 
-  it('counts uploads still arriving against the memory all waiting uploads may take', async () => {
-    const uploads = createUploadStore();
-    let release;
-    const gate = new Promise((resolve) => { release = resolve; });
-    // Each sends 45 MB, then waits: none has finished, so none is held yet.
-    const slow = async function* slow() {
-      for (let index = 0; index < 45; index += 1) yield Buffer.alloc(1024 * 1024);
-      await gate;
+  it('counts a typed address as the person\'s once, and judges the page by what it shows meanwhile', async () => {
+    const { chrome, tab, page } = await openTab();
+    chrome.stalled.add(LOCAL);
+    tab.navigate(LOCAL);
+    expect(tab.state.url).toBe(LOCAL);
+    expect(await page.follow('http://10.0.0.1/')).toBe('Aborted');
+    // The page changing its own address does not use the typed one up.
+    page.session.emit('Page.navigatedWithinDocument', { frameId: page.id, url: `${PUBLIC}#s2` });
+    chrome.stalled.clear();
+    const twice = [await chrome.request(page.id, LOCAL), await chrome.request(page.id, LOCAL)];
+    expect(twice.map(({ answer }) => answer)).toEqual(['loaded', 'Aborted']);
+  });
+
+  it('forgets a reload that lands without a request, as from the back/forward cache', async () => {
+    const { chrome, tab, page } = await openTab(LOCAL);
+    chrome.stalled.add(LOCAL);
+    await tab.reload();
+    page.commit(LOCAL);
+    page.commit(PUBLIC);
+    chrome.stalled.clear();
+    expect(await page.follow(LOCAL)).toBe('Aborted');
+  });
+
+  it('judges a frame by the page it is nested in, also one Chrome reports late or never', async () => {
+    const { chrome, page, viewer, tab } = await openTab();
+    page.session.emit('Page.frameAttached', { frameId: 'child', parentFrameId: page.id });
+    chrome.addFrame('grandchild', 'child');
+    expect((await chrome.request('grandchild', LOCAL)).answer).toBe('Aborted');
+    await settle();
+    expect(viewer.all('notice')).toHaveLength(1);
+    fakeClock();
+    const late = chrome.request('late', LOCAL);
+    await settle();
+    chrome.addFrame('late', page.id);
+    expect((await late).answer).toBe('Aborted');
+    const unknown = [chrome.request('unknown', LOCAL), chrome.request('unknown', PUBLIC)];
+    await pass(1_000);
+    expect((await Promise.all(unknown)).map(({ answer }) => answer)).toEqual(['Aborted', 'loaded']);
+    tab.navigate(LOCAL);
+    await settle();
+    expect((await chrome.request('grandchild', LOCAL)).answer).toBe('loaded');
+  });
+
+  it('keeps linking frames after one moves out of the page\'s process a second time', async () => {
+    const { EventEmitter } = await import('node:events');
+    const { chrome, page } = await openTab();
+    const frame = { parentFrame: () => ({}) };
+    let session;
+    page.context = () => ({
+      newCDPSession: async () => {
+        session = new EventEmitter();
+        session.send = async () => ({ frameTree: { frame: { id: 'moved' }, childFrames: [{ frame: { id: 'inside' } }] } });
+        return session;
+      },
+    });
+    chrome.addFrame('moved', page.id);
+    for (const id of ['first', 'second']) {
+      page.emit('framenavigated', frame);
+      await settle();
+      session.emit('Page.frameAttached', { frameId: id, parentFrameId: 'inside' });
+      fakeClock();
+      // Linked, so it is refused at once instead of after the wait for an unknown frame.
+      expect((await chrome.request(id, LOCAL)).answer).toBe('Aborted');
+      vi.useRealTimers();
+      session.emit('close');
+    }
+  });
+
+  it('keeps pages off the server network for scripts too', async () => {
+    const { chrome } = await openTab();
+    expect(chrome.permissions).toEqual(['denied', 'denied', 'denied']);
+  });
+});
+
+describe('popups', () => {
+  it('open on the device that used the page last, once, and keep their page', async () => {
+    const { browser, chrome, tab, viewer: idle, page } = await openTab();
+    const active = createViewer();
+    tab.attachViewer(active);
+    await tab.insertText('x', active);
+    const popup = page.popup(`${PUBLIC}popup`);
+    await popup.loaded;
+    expect(idle.all('popup')).toEqual([]);
+    const [{ id }] = active.all('popup');
+    const claimed = await browser.openTab('popup', { popup: id });
+    expect(claimed.state.url).toBe(`${PUBLIC}popup`);
+    expect(chrome.pages).toHaveLength(2);
+    expect(popup.closed).toBe(false);
+    for (const used of [id, 'unknown']) await expect(browser.openTab('again', { popup: used })).rejects.toMatchObject({ pageClosed: true });
+  });
+
+  it('close when nobody watches, too many wait, or nobody claims them', async () => {
+    const { browser, viewer, leave, tab, page } = await openTab();
+    leave();
+    expect(page.popup().closed).toBe(true);
+    tab.attachViewer(viewer);
+    fakeClock();
+    const popups = Array.from({ length: 5 }, () => page.popup());
+    expect(popups.map(({ closed }) => closed)).toEqual([false, false, false, false, true]);
+    expect(popups[0].popup().closed).toBe(true);
+    await pass(30_000);
+    expect(popups.every(({ closed }) => closed)).toBe(true);
+    await expect(browser.openTab('late', { popup: viewer.last('popup').id })).rejects.toMatchObject({ pageClosed: true });
+  });
+
+  it('close when their opener\'s link is refused, and say so there', async () => {
+    const { page, viewer, tab } = await openTab();
+    const popup = page.popup(LOCAL);
+    expect(await popup.loaded).toBe('Aborted');
+    await settle();
+    expect(popup.closed).toBe(true);
+    expect(viewer.all('notice')).toEqual([{ type: 'notice', kind: 'blocked-server-network', url: LOCAL }]);
+    expect(tab.state.url).toBe(PUBLIC);
+  });
+
+  it('that close themselves stay closed until their tab is closed', async () => {
+    const { browser, chrome, viewer, page } = await openTab();
+    fakeClock();
+    await page.close();
+    await pass(1_000);
+    expect(viewer.closedWith).toEqual(['page-closed']);
+    await expect(browser.openTab('tab', { url: PUBLIC })).rejects.toMatchObject({ pageClosed: true });
+    expect(chrome.pages).toHaveLength(1);
+    await browser.closeTab('tab');
+    await browser.openTab('tab', { url: PUBLIC });
+    expect(chrome.pages).toHaveLength(2);
+  });
+});
+
+describe('a page', () => {
+  it.each(['file:///etc/passwd', 'chrome://settings', 'javascript:alert(1)', 'not a url'])('refuses the address %s', async (address) => {
+    const { tab, viewer } = await openTab();
+    tab.navigate(address);
+    expect(tab.state.url).toBe(PUBLIC);
+    expect(viewer.last('notice')).toEqual({ type: 'notice', kind: 'unsupported-address', url: address });
+  });
+
+  it('reports its title, and a load that failed', async () => {
+    const { chrome, tab, page, viewer } = await openTab();
+    page.session.emit('Runtime.bindingCalled', { name: 'someOtherBinding', payload: 'Ignored' });
+    page.session.emit('Runtime.bindingCalled', { name: 'pichamberTitleChanged', payload: 'Inbox (3)' });
+    expect(viewer.all('state').map(({ title }) => title)).toEqual(['Inbox (3)']);
+    chrome.failures['http://gone.example/'] = 'NameNotResolved';
+    tab.navigate('http://gone.example/');
+    await settle();
+    expect(viewer.last('notice')).toEqual({ type: 'notice', kind: 'navigation-failed', url: 'http://gone.example/', message: 'net::ERR_NAME_NOT_RESOLVED' });
+  });
+
+  it('goes back and forward, but never back to the blank page it starts on', async () => {
+    const { tab, page } = await openTab();
+    const history = () => [page.url(), tab.state.canGoBack, tab.state.canGoForward];
+    expect(history()).toEqual([PUBLIC, false, false]);
+    await tab.goBack();
+    await page.follow(`${PUBLIC}next`);
+    await settle();
+    expect(history()).toEqual([`${PUBLIC}next`, true, false]);
+    await tab.goBack();
+    await settle();
+    expect(history()).toEqual([PUBLIC, false, true]);
+    await tab.goForward();
+    await settle();
+    expect(history()).toEqual([`${PUBLIC}next`, true, false]);
+  });
+
+  it('is replaced on reload after a crash, for the same viewers', async () => {
+    const { chrome, tab, viewer, page } = await openTab();
+    page.unanswered.add('Runtime.evaluate');
+    const inspected = tab.inspectAt(10, 10);
+    await settle();
+    page.emit('crash');
+    // Whatever Chrome was still asked for is let go.
+    expect(await inspected).toBeNull();
+    expect(viewer.last('state').crashed).toBe(true);
+    await tab.reload();
+    await settle();
+    expect(chrome.pages.map(({ closed }) => closed)).toEqual([true, false]);
+    expect(viewer.last('state')).toMatchObject({ crashed: false, url: PUBLIC });
+    expect(chrome.pages[1].url()).toBe(PUBLIC);
+  });
+
+  it('takes input while a load or a command hangs', async () => {
+    const { chrome, tab, page } = await openTab();
+    chrome.stalled.add('https://slow.example/');
+    tab.navigate('https://slow.example/');
+    await tab.insertText('typed');
+    expect(page.input).toEqual([{ text: 'typed' }]);
+    fakeClock();
+    page.unanswered.add('Runtime.evaluate');
+    const inspected = tab.inspectAt(10, 10);
+    await pass(10_000);
+    expect(await inspected).toBeNull();
+  });
+
+  it('is tried once more when Chrome never reports it, and closed if it turns up', async () => {
+    const { browser, chrome } = start();
+    await browser.openTab('warm-up');
+    let showLate;
+    chrome.openPage = () => {
+      chrome.openPage = async () => chrome.addPage();
+      return new Promise((resolve) => { showLate = resolve; });
     };
-    const settled = [];
-    const saves = Array.from({ length: 5 }, (_, index) => uploads.save({ name: `part${index}`, stream: slow() })
-      .then(() => 'saved', (error) => error.code)
-      .then((outcome) => { settled.push(outcome); return outcome; }));
-    await new Promise((resolve) => setTimeout(resolve, 50));
-    // The fifth is refused while all five are still arriving.
-    expect(settled).toEqual(['TOO_LARGE']);
-    release();
-    expect((await Promise.all(saves)).sort()).toEqual(['TOO_LARGE', 'saved', 'saved', 'saved', 'saved']);
+    fakeClock();
+    const opened = browser.openTab('tab');
+    await pass(5_000);
+    (await opened).navigate(PUBLIC);
+    const late = chrome.addPage();
+    showLate(late);
+    await settle();
+    expect(late.closed).toBe(true);
+    expect(chrome.pages[1].url()).toBe(PUBLIC);
+  });
+});
+
+describe('input', () => {
+  const key = (name, modifiers, action = 'down') => ({ action, key: name, code: `Key${name}`, modifiers });
+  const wheel = (deltaY, modifiers) => ({ action: 'wheel', x: 10, y: 20, deltaX: 0, deltaY, modifiers });
+  const press = { action: 'down', x: 5, y: 6, button: 'left', clickCount: 1 };
+
+  it.each([
+    ['c', { ctrl: true }, ['copy']],
+    ['x', { meta: true }, ['cut']],
+    ['a', { meta: true }, ['selectAll']],
+    ['z', { meta: true }, ['undo']],
+    ['Z', { meta: true, shift: true }, ['redo']],
+    // Chrome already does these; doubling them would undo twice.
+    ['a', { ctrl: true }, undefined],
+    ['z', { ctrl: true }, undefined],
+    ['c', {}, undefined],
+  ])('sends %s with %j as the command %j', async (name, modifiers, commands) => {
+    const { tab, page, viewer } = await openTab();
+    page.copied = 'copied text';
+    await tab.handleKey(key(name, modifiers), viewer);
+    expect(page.input).toEqual([expect.objectContaining({ key: name })]);
+    expect(page.input[0].commands).toEqual(commands);
+    const copies = ['copy', 'cut'].includes(commands?.[0]);
+    expect(viewer.all('clipboard')).toEqual(copies ? [{ type: 'clipboard', text: 'copied text' }] : []);
   });
 
-  it('lets an upload go after ten minutes without an answer', async () => {
-    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
-    const uploads = createUploadStore();
-    const { id } = await uploads.save({ name: 'late.txt', stream: Readable.from(['late']) });
-    vi.advanceTimersByTime(10 * 60 * 1000);
-    expect(uploads.take([id])).toEqual([]);
+  it('lets go of the keys and buttons a viewer held when it leaves', async () => {
+    const { tab, page, viewer, leave } = await openTab();
+    await tab.handleMouse(press, viewer);
+    for (const [name, action] of [['Shift', 'down'], ['a', 'down'], ['a', 'up']]) await tab.handleKey(key(name, {}, action), viewer);
+    page.input.length = 0;
+    leave();
+    leave();
+    await settle();
+    expect(page.input.map(({ type, code, button }) => [type, code ?? button])).toEqual([['keyUp', 'KeyShift'], ['mouseReleased', 'left']]);
   });
 
-  const chooserFor = ({ multiple = false, setFiles = vi.fn(async () => {}) } = {}) => {
-    const page = new EventEmitter();
-    const messages = [];
-    const prompts = createTabPrompts({ broadcast: (message) => messages.push(message), hasViewers: () => true });
-    prompts.bindPage(page);
-    page.emit('filechooser', { isMultiple: () => multiple, setFiles });
-    const chooser = messages.find((message) => message.type === 'file-chooser');
-    return { prompts, messages, chooser, setFiles };
+  it('adds up wheel movement while Chrome is busy, apart per modifier and before a click', async () => {
+    const { tab, page } = await openTab();
+    const answers = [];
+    const send = page.session.send;
+    page.session.send = async (method, params) => {
+      await send(method, params);
+      // Chrome answers a wheel event only after the page handles it.
+      if (params?.type === 'mouseWheel') await new Promise((resolve) => answers.push(resolve));
+      return {};
+    };
+    const events = () => page.input.map(({ type, deltaY, modifiers }) => (type === 'mouseWheel' ? [deltaY, modifiers] : type));
+    // Each call returns before Chrome answers, so later input is never stuck behind it.
+    for (const next of [wheel(10), wheel(10), wheel(20), wheel(-5, { ctrl: true }), wheel(1)]) await tab.handleMouse(next);
+    const click = tab.handleMouse(press);
+    expect(events()).toEqual([[10, 0]]);
+    for (let turn = 0; turn < 4; turn += 1) {
+      answers.shift()();
+      await settle();
+    }
+    await click;
+    expect(events()).toEqual([[10, 0], [30, 0], [-5, 2], [1, 0], 'mousePressed']);
+  });
+
+  it('sends only the newest of several mouse moves', async () => {
+    const { tab, page } = await openTab();
+    for (const x of [1, 2, 3]) await tab.handleMouse({ action: 'move', x, y: 0 });
+    await settle();
+    expect(page.input.map(({ x }) => x)).toEqual([1, 3]);
+  });
+});
+
+describe('frames', () => {
+  const FULL = { quality: 70, maxWidth: 800, maxHeight: 600 };
+  const SMALL = { quality: 50, maxWidth: 400, maxHeight: 300 };
+  const settings = (page) => page.screencasts.map(({ quality, maxWidth, maxHeight }) => ({ quality, maxWidth, maxHeight }));
+  const wheel = { action: 'wheel', x: 1, y: 1, deltaX: 0, deltaY: 1 };
+
+  it.each([
+    ['30 a second while nobody touches the page', null, 20, 34],
+    ['60 a second for a moment after input', 100, 10, 17],
+    ['30 a second again after that', 2_000, 20, 34],
+  ])('come about %s', async (_name, sinceInput, tooSoon, due) => {
+    const { tab, page } = await openTab();
+    fakeClock();
+    await pass(5_000);
+    if (sinceInput !== null) {
+      await tab.insertText('x');
+      await pass(sinceInput);
+    }
+    // Chrome sends the next frame only after the last one is acknowledged.
+    page.frame();
+    await pass(0);
+    page.frame();
+    await pass(tooSoon);
+    expect(page.frameAcks).toHaveLength(1);
+    await pass(due - tooSoon);
+    expect(page.frameAcks).toHaveLength(2);
+  });
+
+  it('skip a viewer that falls behind to the newest', async () => {
+    const { tab, page, viewer } = await openTab();
+    for (let frame = 0; frame < 5; frame += 1) page.frame();
+    const received = () => viewer.frames.map((frame) => JSON.parse(frame.subarray(4, 4 + frame.readUInt32BE(0))).seq);
+    expect(received()).toEqual([1, 2]);
+    tab.ackFrame(viewer);
+    tab.ackFrame(viewer);
+    expect(received()).toEqual([1, 2, 5]);
+  });
+
+  it('show a viewer that comes later, and Inspect, the newest one', async () => {
+    const { tab, page, viewer } = await openTab();
+    page.frame('jpeg');
+    const late = createViewer();
+    tab.attachViewer(late);
+    expect(late.frames).toEqual([viewer.frames[0]]);
+    expect(tab.captureViewport()).toMatchObject({ base64: Buffer.from('jpeg').toString('base64'), cssWidth: 640, cssHeight: 480 });
+  });
+
+  it('are smaller while the page scrolls, and full again once it stops', async () => {
+    const { tab, page } = await openTab();
+    await tab.setViewport({ width: 400, height: 300, dpr: 2 });
+    page.screencasts.splice(0, page.screencasts.length - 1);
+    fakeClock();
+    for (let step = 0; step < 6; step += 1) {
+      await tab.handleMouse(wheel);
+      page.frame();
+      await pass(30);
+    }
+    await pass(100);
+    expect(settings(page)).toEqual([FULL, SMALL]);
+    await pass(250);
+    expect(settings(page)).toEqual([FULL, SMALL, FULL]);
+    // One wheel step, and a page that animates on its own, stay sharp.
+    await pass(1_000);
+    await tab.handleMouse(wheel);
+    page.frame();
+    page.frame();
+    await pass(1_000);
+    for (let frame = 0; frame < 20; frame += 1) {
+      page.frame();
+      await pass(16);
+    }
+    expect(settings(page)).toHaveLength(3);
+  });
+});
+
+describe('dialogs', () => {
+  const dialog = (page, type) => {
+    const answers = [];
+    const answer = (name) => async (text) => { answers.push(text === undefined ? name : `${name} ${text}`); };
+    page.emit('dialog', { type: () => type, message: () => 'Sure?', defaultValue: () => 'default', accept: answer('accept'), dismiss: answer('dismiss') });
+    return answers;
   };
 
-  it('answers a waiting dialog when its last viewer leaves', async () => {
-    const page = new EventEmitter();
-    const messages = [];
-    let watching = true;
-    const prompts = createTabPrompts({ broadcast: (message) => messages.push(message), hasViewers: () => watching });
-    prompts.bindPage(page);
-    page.url = () => 'https://public.example/';
-    const dialog = (type) => ({ type: () => type, message: () => 'Sure?', defaultValue: () => '', accept: vi.fn(async () => {}), dismiss: vi.fn(async () => {}) });
-    const confirm = dialog('confirm');
-    page.emit('dialog', confirm);
-    watching = false;
-    await prompts.viewersLeft();
-    expect(confirm.dismiss).toHaveBeenCalled();
-    const leave = dialog('beforeunload');
-    watching = true;
-    page.emit('dialog', leave);
-    watching = false;
-    await prompts.viewersLeft();
-    expect(leave.accept).toHaveBeenCalled();
-    expect(messages.filter((message) => message.type === 'dialog-closed')).toHaveLength(2);
+  it.each([
+    ['confirm', { accept: true }, 'accept'],
+    ['confirm', { accept: false }, 'dismiss'],
+    ['prompt', { accept: true, text: 'Ada' }, 'accept Ada'],
+    // Nobody left to answer, so the page does not stall on it.
+    ['confirm', null, 'dismiss'],
+    ['beforeunload', null, 'accept'],
+  ])('%s answered with %j gets %s', async (type, answer, expected) => {
+    const { tab, page, viewer, leave } = await openTab();
+    const answers = dialog(page, type);
+    expect(viewer.last('dialog')).toMatchObject({ kind: type, message: 'Sure?', defaultPrompt: type === 'prompt' ? 'default' : '' });
+    if (answer) await tab.respondDialog(answer);
+    else leave();
+    await settle();
+    expect(answers).toEqual([expected]);
+    leave();
+    // With nobody watching, the next one is answered at once.
+    const unseen = dialog(page, 'confirm');
+    await settle();
+    expect(unseen).toEqual(['dismiss']);
   });
 
-  it('gives the page the files a chooser answer names', async () => {
-    const { prompts, chooser, setFiles } = chooserFor();
-    const file = { name: 'a.txt', mimeType: 'text/plain', buffer: Buffer.from('a') };
-    await prompts.respondFileChooser({ id: chooser.id, files: [file, { ...file, name: 'b.txt' }] });
-    expect(setFiles).toHaveBeenCalledWith([file]);
+  it('wait for a viewer that comes later', async () => {
+    const { tab, page } = await openTab();
+    dialog(page, 'alert');
+    const late = createViewer();
+    tab.attachViewer(late);
+    expect(late.last('dialog')).toMatchObject({ kind: 'alert' });
+  });
+});
+
+describe('uploads', () => {
+  const MB = 1024 * 1024;
+  const megabytes = (count) => Readable.from(Array.from({ length: count }, () => Buffer.alloc(MB)));
+
+  /** A page's file chooser, and how a viewer answers it with uploads. */
+  const chooser = async ({ multiple = false, refuses = false } = {}) => {
+    const env = await openTab();
+    const picked = [];
+    const setFiles = async (files) => {
+      if (refuses) throw new Error('Cannot set buffer');
+      picked.push(...files);
+    };
+    env.page.emit('filechooser', { isMultiple: () => multiple, setFiles });
+    const answer = (ids) => env.tab.respondFileChooser({ id: env.viewer.last('file-chooser').id, files: env.browser.takeUploads(ids) });
+    return { ...env, picked, answer };
+  };
+
+  it('reach the page that asked, once, as many as it takes', async () => {
+    const { browser, picked, answer } = await chooser();
+    const upload = (name, mimeType) => browser.saveUpload({ name, mimeType, lastModified: 1_700_000_000_000, stream: Readable.from(['hello']) });
+    const first = await upload('../notes.txt', 'text/plain');
+    const second = await upload('b.txt', 'text/html; charset=x\r\nX: y');
+    await answer(['unknown', first.id, second.id]);
+    expect(picked).toEqual([{ name: 'notes.txt', mimeType: 'text/plain', lastModifiedMs: 1_700_000_000_000, buffer: Buffer.from('hello') }]);
+    const third = await upload('b.txt', 'text/html; charset=x\r\nX: y');
+    const [file] = browser.takeUploads([third.id, first.id]);
+    // Not a type, so the page is not told one.
+    expect(file).toMatchObject({ name: 'b.txt', mimeType: undefined });
+    expect(browser.takeUploads([third.id])).toEqual([]);
   });
 
-  it('tells viewers when files are too large together or the page refuses them', async () => {
-    const tooLarge = chooserFor({ multiple: true });
-    const half = { name: 'half.bin', buffer: Buffer.alloc(Math.ceil(MAX_CHOOSER_BYTES / 2) + 1) };
-    await tooLarge.prompts.respondFileChooser({ id: tooLarge.chooser.id, files: [half, half] });
-    expect(tooLarge.setFiles).not.toHaveBeenCalled();
-    expect(tooLarge.messages.at(-1)).toEqual({ type: 'notice', kind: 'upload-failed', message: 'Files for one upload must be under 50 MB together' });
+  it('say when the page gets none', async () => {
+    const large = await chooser({ multiple: true });
+    const ids = [];
+    for (let file = 0; file < 2; file += 1) ids.push((await large.browser.saveUpload({ name: 'half', stream: megabytes(26) })).id);
+    await large.answer(ids);
+    expect(large.picked).toEqual([]);
+    expect(large.viewer.last('notice')).toMatchObject({ kind: 'upload-failed', message: 'Files for one upload must be under 50 MB together' });
 
-    const refused = chooserFor({ setFiles: vi.fn(async () => { throw new Error('Cannot set buffer'); }) });
-    await refused.prompts.respondFileChooser({ id: refused.chooser.id, files: [{ name: 'a.txt', buffer: Buffer.from('a') }] });
-    expect(refused.messages.at(-1)).toEqual({ type: 'notice', kind: 'upload-failed', message: 'The page did not take the files' });
+    const refusing = await chooser({ refuses: true });
+    await refusing.answer([(await refusing.browser.saveUpload({ name: 'a', stream: megabytes(1) })).id]);
+    expect(refusing.viewer.last('notice')).toMatchObject({ kind: 'upload-failed', message: 'The page did not take the files' });
+  });
+
+  it('refuse 50 MB at once, and more waiting or arriving than four answers can take', async () => {
+    const { browser } = start();
+    await expect(browser.saveUpload({ name: 'big', stream: megabytes(50) })).rejects.toMatchObject({ code: 'TOO_LARGE' });
+    let release;
+    const gate = new Promise((resolve) => { release = resolve; });
+    const slow = async function* slow() {
+      for (let part = 0; part < 45; part += 1) yield Buffer.alloc(MB);
+      await gate;
+    };
+    const outcomes = [];
+    const saves = Array.from({ length: 5 }, () => browser.saveUpload({ name: 'part', stream: slow() })
+      .then(() => 'saved', (error) => error.code).then((outcome) => outcomes.push(outcome)));
+    // The fifth is refused while the other four are still arriving.
+    await vi.waitFor(() => expect(outcomes).toEqual(['TOO_LARGE']));
+    release();
+    await Promise.all(saves);
+    expect(outcomes.slice(1)).toEqual(Array(4).fill('saved'));
+    await expect(browser.saveUpload({ name: 'more', stream: megabytes(21) })).rejects.toMatchObject({ code: 'TOO_LARGE' });
+  });
+
+  it('are let go after ten minutes without an answer', async () => {
+    const { browser } = start();
+    fakeClock();
+    const { id } = await browser.saveUpload({ name: 'late.txt', stream: Readable.from(['late']) });
+    await pass(10 * 60_000);
+    expect(browser.takeUploads([id])).toEqual([]);
   });
 });

@@ -27,7 +27,7 @@ const headerValues = (value) => {
 };
 
 /** The `frame-ancestors` source lists of every CSP policy that has one. */
-export const parseFrameAncestors = (header) => {
+const parseFrameAncestors = (header) => {
   const lists = [];
   // Node joins repeated headers with ", ", which also separates policies.
   for (const policy of headerValues(header)) {
@@ -74,7 +74,7 @@ const sourceMatches = (source, ancestor, target) => {
  * `ancestorOrigin`, following Chrome: frame-ancestors wins over
  * X-Frame-Options. Returns `refused` only for an unambiguous refusal.
  */
-export const frameVerdict = ({ headers, targetUrl, ancestorOrigin }) => {
+const frameVerdict = ({ headers, targetUrl, ancestorOrigin }) => {
   const target = new URL(targetUrl);
   const ancestor = new URL(ancestorOrigin);
   const lists = parseFrameAncestors(headers['content-security-policy']);

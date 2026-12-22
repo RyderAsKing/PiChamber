@@ -31,7 +31,7 @@ const reachableFromLoopback = (hexAddress) => {
  * Listening sockets from a Linux `/proc/net/tcp` or `tcp6` table that a
  * loopback request can reach.
  */
-export const parseProcNetTcp = (text) => {
+const parseProcNetTcp = (text) => {
   const sockets = [];
   for (const line of String(text).split('\n').slice(1)) {
     const fields = line.trim().split(/\s+/);
@@ -46,7 +46,7 @@ export const parseProcNetTcp = (text) => {
 };
 
 /** Listening sockets and their processes from `lsof -nP -iTCP -sTCP:LISTEN -Fpcn`. */
-export const parseLsofListen = (text) => {
+const parseLsofListen = (text) => {
   const sockets = [];
   let pid = null;
   let command = null;
@@ -73,7 +73,7 @@ export const parseLsofListen = (text) => {
 };
 
 /** Parses `lsof -a -d cwd -p <pids> -Fpn` into a pid → cwd map. */
-export const parseLsofCwd = (text) => {
+const parseLsofCwd = (text) => {
   const cwds = new Map();
   let pid = null;
   for (const line of String(text).split('\n')) {

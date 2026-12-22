@@ -1,98 +1,89 @@
 import { describe, expect, it } from 'vitest';
 
-import { createFramePolicyChecker, createPublicLookup, frameVerdict, parseFrameAncestors } from './frame-policy.js';
+import { createFramePolicyChecker, createPublicLookup } from './frame-policy.js';
 
 const ORIGIN = 'http://192.168.0.5:5180';
-const verdict = (headers, targetUrl = 'https://www.example.com/watch') => frameVerdict({ headers, targetUrl, ancestorOrigin: ORIGIN });
 
-describe('frameVerdict', () => {
-  it('reads X-Frame-Options', () => {
-    expect(verdict({ 'x-frame-options': 'SAMEORIGIN' })).toEqual({ framing: 'refused', reason: 'x-frame-options' });
-    expect(verdict({ 'x-frame-options': 'deny' })).toEqual({ framing: 'refused', reason: 'x-frame-options' });
-    expect(verdict({ 'x-frame-options': 'sameorigin' }, `${ORIGIN}/page`).framing).toBe('allowed');
-    expect(verdict({ 'x-frame-options': 'ALLOW-FROM https://a.example' }).framing).toBe('allowed');
-    expect(verdict({ 'x-frame-options': 'deny, sameorigin' }).framing).toBe('refused');
-    expect(verdict({}).framing).toBe('allowed');
+/** A checker over `sites` (address -> response headers), and the addresses it asked. */
+const checkerFor = (sites, options) => {
+  const asked = [];
+  const checker = createFramePolicyChecker({
+    fetchHeaders: async ({ href }) => {
+      asked.push(href);
+      if (!sites[href]) throw new Error('ECONNREFUSED');
+      return { status: sites[href].location ? 302 : 200, headers: sites[href] };
+    },
+    ...options,
+  });
+  return { check: (url, origin = ORIGIN) => checker.check(url, origin), asked };
+};
+
+describe('whether a site refuses to be shown in a frame', () => {
+  it.each([
+    [{}, 'allowed'],
+    [{ 'x-frame-options': 'SAMEORIGIN' }, 'refused', 'x-frame-options'],
+    [{ 'x-frame-options': 'deny' }, 'refused', 'x-frame-options'],
+    [{ 'x-frame-options': 'deny, sameorigin' }, 'refused', 'x-frame-options'],
+    [{ 'x-frame-options': 'ALLOW-FROM https://a.example' }, 'allowed'],
+    // frame-ancestors wins over X-Frame-Options.
+    [{ 'x-frame-options': 'DENY', 'content-security-policy': 'frame-ancestors *' }, 'allowed'],
+    [{ 'content-security-policy': "default-src 'self'; frame-ancestors 'none'" }, 'refused', 'frame-ancestors'],
+    [{ 'content-security-policy': "frame-ancestors 'self' https://*.example.com" }, 'refused', 'frame-ancestors'],
+    // Every policy that has one must allow it.
+    [{ 'content-security-policy': "frame-ancestors *, script-src 'self', frame-ancestors 'none'" }, 'refused', 'frame-ancestors'],
+    [{ 'content-security-policy': 'frame-ancestors http://192.168.0.5:5180' }, 'allowed'],
+    [{ 'content-security-policy': 'frame-ancestors http://192.168.0.5:*' }, 'allowed'],
+    [{ 'content-security-policy': 'frame-ancestors http://192.168.0.5' }, 'refused', 'frame-ancestors'],
+    [{ 'content-security-policy': 'frame-ancestors http:' }, 'allowed'],
+    [{ 'content-security-policy': 'frame-ancestors https:' }, 'refused', 'frame-ancestors'],
+    // Without a scheme a source takes the site's (https), which this http origin is not.
+    [{ 'content-security-policy': 'frame-ancestors 192.168.0.5:*' }, 'refused', 'frame-ancestors'],
+  ])('%j is %s', async (headers, framing, reason) => {
+    const { check } = checkerFor({ 'https://www.example.com/': headers });
+    expect(await check('https://www.example.com/')).toEqual(reason ? { framing, reason } : { framing });
   });
 
-  it('lets frame-ancestors override X-Frame-Options', () => {
-    expect(verdict({ 'x-frame-options': 'DENY', 'content-security-policy': 'frame-ancestors *' }).framing).toBe('allowed');
-    expect(verdict({ 'content-security-policy': "default-src 'self'; frame-ancestors 'none'" })).toEqual({ framing: 'refused', reason: 'frame-ancestors' });
-    expect(verdict({ 'content-security-policy': "frame-ancestors 'self' https://*.example.com" }).framing).toBe('refused');
+  it.each([
+    ['https://app.example.com', { 'x-frame-options': 'sameorigin' }, 'refused'],
+    ['https://www.example.com', { 'x-frame-options': 'sameorigin' }, 'allowed'],
+    ['https://app.example.com', { 'content-security-policy': 'frame-ancestors https://*.example.com' }, 'allowed'],
+    ['https://example.com', { 'content-security-policy': 'frame-ancestors https://*.example.com' }, 'refused'],
+  ])('shown on %s with %j is %s', async (origin, headers, framing) => {
+    expect(await checkerFor({ 'https://www.example.com/': headers }).check('https://www.example.com/', origin)).toMatchObject({ framing });
   });
 
-  it('matches host, scheme, and port sources against the embedding origin', () => {
-    expect(verdict({ 'content-security-policy': 'frame-ancestors http://192.168.0.5:5180' }).framing).toBe('allowed');
-    expect(verdict({ 'content-security-policy': 'frame-ancestors http://192.168.0.5:*' }).framing).toBe('allowed');
-    expect(verdict({ 'content-security-policy': 'frame-ancestors http://192.168.0.5' }).framing).toBe('refused');
-    // Without a scheme a source takes the protected page's (https), which an http origin does not match.
-    expect(verdict({ 'content-security-policy': 'frame-ancestors 192.168.0.5:*' }).framing).toBe('refused');
-    expect(verdict({ 'content-security-policy': 'frame-ancestors 192.168.0.5:5180' }, 'http://site.example/').framing).toBe('allowed');
-    expect(verdict({ 'content-security-policy': 'frame-ancestors http:' }).framing).toBe('allowed');
-    expect(verdict({ 'content-security-policy': 'frame-ancestors https:' }).framing).toBe('refused');
-  });
-
-  it('needs every policy with frame-ancestors to allow it', () => {
-    expect(parseFrameAncestors("frame-ancestors *, script-src 'self', frame-ancestors 'none'")).toEqual([['*'], ["'none'"]]);
-    expect(verdict({ 'content-security-policy': "frame-ancestors *, frame-ancestors 'none'" }).framing).toBe('refused');
-  });
-});
-
-describe('createPublicLookup', () => {
-  const lookupWith = (addresses) => createPublicLookup((_host, _options, callback) => callback(null, addresses));
-
-  it('passes public addresses and refuses the server network', async () => {
-    const run = (lookup, options) => new Promise((resolve) => lookup('site.example', options, (error, address) => resolve(error ? error.code : address)));
-    expect(await run(lookupWith([{ address: '93.184.216.34', family: 4 }]), {})).toBe('93.184.216.34');
-    expect(await run(lookupWith([{ address: '93.184.216.34', family: 4 }, { address: '10.0.0.2', family: 4 }]), {})).toBe('ESERVERNETWORK');
-    expect(await run(lookupWith([{ address: '::1', family: 6 }]), { all: true })).toBe('ESERVERNETWORK');
-  });
-});
-
-describe('createFramePolicyChecker', () => {
-  it('follows redirects to the page that loads', async () => {
-    const seen = [];
-    const checker = createFramePolicyChecker({
-      fetchHeaders: async (url) => {
-        seen.push(url.toString());
-        return url.hostname === 'youtube.com'
-          ? { status: 301, headers: { location: 'https://www.youtube.com/' } }
-          : { status: 200, headers: { 'x-frame-options': 'SAMEORIGIN' } };
-      },
+  it('is asked of the page that loads after redirects', async () => {
+    const { check } = checkerFor({
+      'https://video.example/': { location: 'https://www.video.example/' },
+      'https://www.video.example/': { 'x-frame-options': 'SAMEORIGIN' },
     });
-    expect(await checker.check('https://youtube.com/', ORIGIN)).toEqual({ framing: 'refused', reason: 'x-frame-options' });
-    expect(seen).toEqual(['https://youtube.com/', 'https://www.youtube.com/']);
+    expect(await check('https://video.example/')).toEqual({ framing: 'refused', reason: 'x-frame-options' });
   });
 
-  it('never checks the server network and reports failures as unknown', async () => {
-    let calls = 0;
-    const checker = createFramePolicyChecker({
-      fetchHeaders: async (url) => {
-        calls += 1;
-        if (url.hostname === 'down.example') throw new Error('ECONNREFUSED');
-        return { status: 302, headers: { location: 'http://127.0.0.1:8080/' } };
-      },
-    });
-    expect(await checker.check('http://localhost:5173/', ORIGIN)).toEqual({ framing: 'unknown' });
-    expect(await checker.check('http://10.1.2.3/', ORIGIN)).toEqual({ framing: 'unknown' });
-    expect(calls).toBe(0);
-    expect(await checker.check('https://redirects.example/', ORIGIN)).toEqual({ framing: 'unknown' });
-    expect(await checker.check('https://down.example/', ORIGIN)).toEqual({ framing: 'unknown' });
-    expect(await checker.check('not a url', ORIGIN)).toEqual({ framing: 'unknown' });
+  it('is unknown for the server network, a site that is down, or a bad address', async () => {
+    const { check, asked } = checkerFor({ 'https://redirects.example/': { location: 'http://127.0.0.1:8080/' } });
+    const addresses = ['http://localhost:5173/', 'http://10.1.2.3/', 'file:///etc/passwd', 'not a url', 'https://redirects.example/', 'https://down.example/'];
+    for (const address of addresses) expect(await check(address), address).toEqual({ framing: 'unknown' });
+    expect(asked).toEqual(['https://redirects.example/', 'https://down.example/']);
   });
 
-  it('caches answers for a minute', async () => {
-    let calls = 0;
+  it('is remembered for a minute', async () => {
     let time = 0;
-    const checker = createFramePolicyChecker({
-      fetchHeaders: async () => { calls += 1; return { status: 200, headers: {} }; },
-      now: () => time,
-    });
-    await checker.check('https://a.example/', ORIGIN);
-    await checker.check('https://a.example/', ORIGIN);
-    expect(calls).toBe(1);
-    time = 61_000;
-    await checker.check('https://a.example/', ORIGIN);
-    expect(calls).toBe(2);
+    const { check, asked } = checkerFor({ 'https://a.example/': {} }, { now: () => time });
+    for (const at of [0, 59_000, 61_000]) {
+      time = at;
+      await check('https://a.example/');
+    }
+    expect(asked).toHaveLength(2);
   });
+});
+
+it.each([
+  [['93.184.216.34'], {}, '93.184.216.34'],
+  [['93.184.216.34', '10.0.0.2'], {}, 'ESERVERNETWORK'],
+  [['::1'], { all: true }, 'ESERVERNETWORK'],
+  [[], {}, 'ESERVERNETWORK'],
+])('connects to a name for %j with %j as %s', async (addresses, options, expected) => {
+  const lookup = createPublicLookup((_host, _options, done) => done(null, addresses.map((address) => ({ address, family: 4 }))));
+  expect(await new Promise((resolve) => lookup('site.example', options, (error, address) => resolve(error?.code ?? address)))).toBe(expected);
 });

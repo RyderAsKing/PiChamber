@@ -1,152 +1,84 @@
-import http from 'node:http';
+import express from 'express';
+import { expect, it } from 'vitest';
 
-import { afterEach, describe, expect, it } from 'vitest';
+import { serve } from '../http.test-kit.js';
+import { createDevServerFinder } from './dev-servers.js';
 
-import {
-  createDevServerFinder,
-  parseLsofCwd,
-  parseLsofListen,
-  parseProcNetTcp,
-} from './dev-servers.js';
+// A made-up machine: a table of listening ports, and the processes behind them.
+const listening = (address, port, inode, state = '0A') => `0: ${address}:${port.toString(16).padStart(4, '0').toUpperCase()} 0:0 ${state} 0:0 0:0 0 1000 0 ${inode} 1`;
+const table = (...rows) => ['sl local_address rem_address st', ...rows].join('\n');
+const linux = ({ files = {}, links = {}, folders = {} }) => {
+  const from = (entries) => async (name) => {
+    if (name in entries) return entries[name];
+    throw new Error('ENOENT');
+  };
+  return { platform: 'linux', readFile: from(files), readlink: from(links), readdir: from(folders), ownPid: 1 };
+};
+const V4 = { loopback: '0100007F', any: '00000000', lan: '0100A8C0' };
+const V6 = { loopback: '00000000000000000000000001000000', mapped: '0000000000000000FFFF00000100007F', public: 'B80D0120000000000000000001000000' };
 
-const HEADER = '  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode';
-const row = (local, state, inode) => `   0: ${local} 00000000:0000 ${state} 00000000:00000000 00:00000000 00000000  1000        0 ${inode} 1 0 100 0 0 10 0`;
-
-describe('parseProcNetTcp', () => {
-  it('keeps listening sockets a loopback request can reach', () => {
-    const v4 = [
-      HEADER,
-      row('0100007F:1435', '0A', '11'), // 127.0.0.1:5173
-      row('00000000:0BB8', '0A', '12'), // 0.0.0.0:3000
-      row('0100A8C0:1F90', '0A', '13'), // 192.168.0.1:8080, not loopback
-      row('0100007F:1F91', '01', '14'), // established, not listening
-    ].join('\n');
-    expect(parseProcNetTcp(v4)).toEqual([
-      { host: '127.0.0.1', port: 5173, inode: '11' },
-      { host: '127.0.0.1', port: 3000, inode: '12' },
-    ]);
-
-    const v6 = [
-      HEADER,
-      row('00000000000000000000000001000000:2328', '0A', '21'), // [::1]:9000
-      row('0000000000000000FFFF00000100007F:2329', '0A', '22'), // ::ffff:127.0.0.1:9001
-      row('B80D0120000000000000000001000000:232A', '0A', '23'), // 2001:db8::1, not loopback
-    ].join('\n');
-    expect(parseProcNetTcp(v6)).toEqual([
-      { host: '::1', port: 9000, inode: '21' },
-      { host: '127.0.0.1', port: 9001, inode: '22' },
-    ]);
-  });
-});
-
-describe('lsof parsing', () => {
-  it('reads listening sockets and working directories', () => {
-    const listen = ['p101', 'cnode', 'n*:5173', 'n[::1]:5173', 'p202', 'cpostgres', 'n10.0.0.2:5432', ''].join('\n');
-    expect(parseLsofListen(listen)).toEqual([
-      { host: '127.0.0.1', port: 5173, pid: 101, command: 'node' },
-      { host: '::1', port: 5173, pid: 101, command: 'node' },
-    ]);
-    expect(parseLsofCwd(['p101', 'fcwd', 'n/Users/me/app', ''].join('\n'))).toEqual(new Map([[101, '/Users/me/app']]));
-  });
-});
-
-describe('createDevServerFinder', () => {
-  const linuxFs = (files, links, dirs) => ({
-    platform: 'linux',
-    readFile: async (file) => {
-      if (file in files) return files[file];
-      throw new Error('ENOENT');
-    },
-    readlink: async (file) => {
-      if (file in links) return links[file];
-      throw new Error('ENOENT');
-    },
-    readdir: async (dir) => {
-      if (dir in dirs) return dirs[dir];
-      throw new Error('ENOENT');
-    },
-  });
-
-  it('lists web servers with their project first and skips PiChamber and non-HTTP ports', async () => {
-    const tcp = [
-      HEADER,
-      row('0100007F:1435', '0A', '11'), // 5173, owned by pid 50 in the project
-      row('00000000:0BB8', '0A', '12'), // 3000, owned by pid 60 elsewhere
-      row('00000000:18EB', '0A', '13'), // 6379, not HTTP
-      row('00000000:0016', '0A', '14'), // 22, below 1024
-      row('00000000:2710', '0A', '15'), // 10000, PiChamber's own port
-    ].join('\n');
-    const probes = [];
-    const finder = createDevServerFinder({
-      ...linuxFs(
-        { '/proc/net/tcp': tcp, '/proc/50/comm': 'MainThread\n', '/proc/60/comm': 'python3\n' },
-        {
-          '/proc/50/fd/3': 'socket:[11]',
-          '/proc/60/fd/4': 'socket:[12]',
-          '/proc/50/exe': '/usr/bin/node',
-          '/proc/50/cwd': '/repo/app/web',
-          '/proc/60/cwd': '/tmp',
-        },
-        { '/proc': ['50', '60', 'self'], '/proc/50/fd': ['3'], '/proc/60/fd': ['4'] },
-      ),
-      probe: async ({ port }) => {
-        probes.push(port);
-        return { 5173: 'Vite App', 3000: null, 6379: undefined, 10000: 'PiChamber' }[port];
+it("lists the server's own web servers, the project's first", async () => {
+  const probed = [];
+  const finder = createDevServerFinder({
+    ...linux({
+      files: {
+        '/proc/net/tcp': table(
+          listening(V4.any, 3000, 12),
+          listening(V4.loopback, 5173, 11),
+          listening(V4.any, 6379, 13), // not HTTP
+          listening(V4.any, 22, 14), // a system port
+          listening(V4.any, 10000, 15), // PiChamber's own port
+          listening(V4.any, 10001, 16), // PiChamber's own process
+          listening(V4.lan, 8080, 17), // not reachable on loopback
+          listening(V4.loopback, 8081, 18, '01'), // a connection, not a listener
+        ),
+        '/proc/net/tcp6': table(listening(V6.loopback, 5173, 21), listening(V6.loopback, 9000, 22), listening(V6.mapped, 9001, 23), listening(V6.public, 9002, 24)),
+        '/proc/50/comm': 'MainThread\n',
+        '/proc/60/comm': 'python3\n',
       },
-      ownPid: 1,
-    });
-
-    const result = await finder.find({ directory: '/repo/app', excludePorts: [10000] });
-    expect(result).toEqual({
-      supported: true,
-      servers: [
-        { url: 'http://localhost:5173/', port: 5173, title: 'Vite App', process: 'node', inProject: true },
-        { url: 'http://localhost:3000/', port: 3000, title: null, process: 'python3', inProject: false },
-      ],
-    });
-    expect(probes).not.toContain(22);
+      links: {
+        '/proc/50/fd/3': 'socket:[11]', '/proc/50/exe': '/usr/bin/node', '/proc/50/cwd': '/repo/app/web',
+        '/proc/60/fd/4': 'socket:[12]', '/proc/60/cwd': '/tmp',
+        '/proc/1/fd/5': 'socket:[16]',
+      },
+      folders: { '/proc': ['1', '50', '60', 'self'], '/proc/1/fd': ['5'], '/proc/50/fd': ['3'], '/proc/60/fd': ['4'] },
+    }),
+    probe: async ({ host, port }) => {
+      probed.push(`${host}:${port}`);
+      return port === 6379 ? undefined : (port === 5173 ? 'Vite App' : null);
+    },
   });
-
-  it('reuses a recent scan', async () => {
-    let scans = 0;
-    let time = 0;
-    const finder = createDevServerFinder({
-      ...linuxFs({ '/proc/net/tcp': [HEADER, row('0100007F:1435', '0A', '11')].join('\n') }, {}, { '/proc': [] }),
-      probe: async () => { scans += 1; return 'App'; },
-      now: () => time,
-    });
-    await finder.find();
-    await finder.find();
-    expect(scans).toBe(1);
-    time = 10_000;
-    await finder.find();
-    expect(scans).toBe(2);
+  const other = (port, process = null) => ({ url: `http://localhost:${port}/`, port, title: null, process, inProject: false });
+  expect(await finder.find({ directory: '/repo/app', excludePorts: [10000] })).toEqual({
+    supported: true,
+    servers: [{ url: 'http://localhost:5173/', port: 5173, title: 'Vite App', process: 'node', inProject: true }, other(3000, 'python3'), other(9000), other(9001)],
   });
+  expect(probed.sort()).toEqual(['127.0.0.1:10000', '127.0.0.1:3000', '127.0.0.1:5173', '127.0.0.1:6379', '127.0.0.1:9001', '::1:9000']);
 });
 
-describe('dev server probe', () => {
-  let server = null;
-  afterEach(async () => {
-    await new Promise((resolve) => (server ? server.close(resolve) : resolve()));
-    server = null;
-  });
+it('reads them from lsof on macOS, and says other systems are unsupported', async () => {
+  const execFile = async (_file, args) => (args.includes('cwd')
+    ? 'p101\nfcwd\nn/Users/me/app\n'
+    : 'p101\ncnode\nn*:5173\nn[::1]:5173\np202\ncpostgres\nn10.0.0.2:5432\n');
+  const finder = createDevServerFinder({ platform: 'darwin', execFile, probe: async () => 'App' });
+  expect((await finder.find({ directory: '/Users/me/app' })).servers).toEqual([
+    { url: 'http://localhost:5173/', port: 5173, title: 'App', process: 'node', inProject: true },
+  ]);
+  expect(await createDevServerFinder({ platform: 'win32' }).find()).toEqual({ supported: false, servers: [] });
+});
 
-  it('reads the title from a real loopback server', async () => {
-    server = http.createServer((_req, res) => {
-      res.setHeader('content-type', 'text/html');
-      res.end('<!doctype html><title>Fixture</title><p>hi</p>');
-    });
-    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
-    const { port } = server.address();
-    const finder = createDevServerFinder({
-      platform: 'linux',
-      readFile: async (file) => (file === '/proc/net/tcp'
-        ? [HEADER, row(`0100007F:${port.toString(16).toUpperCase().padStart(4, '0')}`, '0A', '1')].join('\n')
-        : ''),
-      readdir: async () => [],
-      readlink: async () => { throw new Error('ENOENT'); },
-    });
-    const { servers } = await finder.find();
-    expect(servers).toEqual([{ url: `http://localhost:${port}/`, port, title: 'Fixture', process: null, inProject: false }]);
+it('reads titles from the servers themselves, and scans again only after a few seconds', async () => {
+  let requests = 0;
+  const app = express().get('/', (_req, res) => {
+    requests += 1;
+    res.send('<!doctype html><title>\n Tom &amp; Jerry </title><p>hi</p>');
   });
+  const port = Number(new URL(await serve(app)).port);
+  let time = 0;
+  const finder = createDevServerFinder({ ...linux({ files: { '/proc/net/tcp': table(listening(V4.loopback, port, 1)) } }), now: () => time });
+  for (const at of [0, 2_000, 10_000]) {
+    time = at;
+    expect((await finder.find()).servers).toEqual([{ url: `http://localhost:${port}/`, port, title: 'Tom & Jerry', process: null, inProject: false }]);
+  }
+  expect(requests).toBe(2);
 });
