@@ -2,7 +2,6 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
   compareReleaseVersions,
-  isReleaseCandidateVersion,
   resolveDesktopUpdateChannel,
   resolveUpdaterChannel,
   resolveUpdaterChecks,
@@ -29,8 +28,6 @@ test('the persisted update subscription defaults invalid and missing values to s
 });
 
 test('rc subscribers probe both stable and rc channels', () => {
-  assert.equal(isReleaseCandidateVersion('0.9.9-rc.1'), true);
-  assert.equal(isReleaseCandidateVersion('0.9.9-beta.1'), false);
   assert.deepEqual(resolveUpdaterChecks({
     updateChannel: 'rc',
     platform: 'win32',

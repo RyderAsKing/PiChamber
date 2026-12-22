@@ -9,7 +9,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createServerBrowserTab, normalizeServerBrowserUrl } from './browser-tab.js';
 import { findChromeExecutable } from './chrome-executable.js';
 import { chromeVersion, classifyLaunchFailure, pageUserAgent } from './chrome-launch.js';
-import { createNetworkGuard, isBlockedServerNetworkLoad } from './network-guard.js';
+import { createNetworkGuard } from './network-guard.js';
 import { createServerBrowser } from './server-browser.js';
 import { createTabInput, editingCommandsForKey } from './tab-input.js';
 import { createTabPrompts } from './tab-prompts.js';
@@ -303,24 +303,6 @@ describe('server browser scrolling', () => {
   });
 });
 
-describe('isBlockedServerNetworkLoad', () => {
-  it('blocks public pages from loading server-network addresses', () => {
-    expect(isBlockedServerNetworkLoad({ url: 'http://127.0.0.1:6379/', from: 'https://example.com/' })).toBe(true);
-    expect(isBlockedServerNetworkLoad({ url: 'http://192.168.1.1/', from: 'https://example.com/' })).toBe(true);
-    expect(isBlockedServerNetworkLoad({ url: 'http://169.254.169.254/latest', from: 'https://example.com/' })).toBe(true);
-    // A page at a public IPv4-mapped address is a public page.
-    expect(isBlockedServerNetworkLoad({ url: 'http://127.0.0.1/', from: 'http://[::ffff:8.8.8.8]/' })).toBe(true);
-    expect(isBlockedServerNetworkLoad({ url: 'http://[::ffff:8.8.8.8]/', from: 'https://example.com/' })).toBe(true);
-  });
-
-  it('allows what the person asked for, local pages, and public destinations', () => {
-    expect(isBlockedServerNetworkLoad({ url: 'http://127.0.0.1:6379/', from: null })).toBe(false);
-    expect(isBlockedServerNetworkLoad({ url: 'http://localhost:3000/b', from: 'http://localhost:3000/a' })).toBe(false);
-    expect(isBlockedServerNetworkLoad({ url: 'http://localhost:3000/', from: 'about:blank' })).toBe(false);
-    expect(isBlockedServerNetworkLoad({ url: 'https://example.com/', from: 'http://localhost:3000/' })).toBe(false);
-  });
-});
-
 // A browser-level DevTools session that records what the guard answers.
 const fakeBrowserSession = () => {
   const emitter = new EventEmitter();
@@ -384,6 +366,10 @@ describe('server browser network guard', () => {
     expect(['a', 'b', 'c', 'd'].map(outcome)).toEqual([['Fetch.failRequest:Aborted'], ['Fetch.continueRequest'], ['Fetch.failRequest:Aborted'], ['Fetch.failRequest:Aborted']]);
     expect(page.blockedUrls).toHaveLength(3);
     expect(page.blockedUrls[0]).toEqual({ url: 'http://rebind.example:6379/', mainFrame: true });
+    // An IPv4 address written as IPv6 is judged as the IPv4 one, on either end.
+    page.url = 'http://[::ffff:8.8.8.8]/';
+    await load('e', 'http://[::ffff:127.0.0.1]/');
+    expect(outcome('e')).toEqual(['Fetch.failRequest:Aborted']);
   });
 
   it('refuses a public page\'s link when its name does not resolve in time', async () => {

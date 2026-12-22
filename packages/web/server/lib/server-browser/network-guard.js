@@ -26,19 +26,6 @@ const isPublicPage = (url) => {
   return Boolean(host) && !isServerNetworkSource(host);
 };
 
-/**
- * Whether a page load to `url` must be refused because it would reach the
- * server's own network from a public page. `from` is the address that caused
- * the load: the page showing, or the page that redirected. Loads the person
- * asked for (typed, back, forward, reload) pass `from = null`.
- */
-export const isBlockedServerNetworkLoad = ({ url, from }) => {
-  const host = hostOf(url);
-  if (!host || !isServerNetworkHost(host)) return false;
-  if (from === null) return false;
-  return isPublicPage(from);
-};
-
 const lookupAll = (host) => dns.promises.lookup(host, { all: true });
 
 const remember = (map, key, value) => {

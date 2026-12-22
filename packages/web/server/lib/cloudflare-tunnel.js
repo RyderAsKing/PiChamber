@@ -9,9 +9,6 @@ import {
   resolveExecutableLaunchTarget,
 } from './tunnels/executable-search.js';
 
-const __filename = fileURLToPath(import.meta.url);
-const __dirname = path.dirname(__filename);
-
 const MANAGED_TUNNEL_STARTUP_TIMEOUT_MS = 20000;
 const MANAGED_TUNNEL_LIVENESS_FALLBACK_MS = 6000;
 const TUNNEL_MODE_MANAGED_REMOTE = 'managed-remote';
@@ -196,58 +193,7 @@ function extractHostnameFromCloudflaredConfigDetailed(configPath) {
   return { hostname: null, parseError: null };
 }
 
-const extractHostnameFromCloudflaredConfig = (configPath) => {
-  return extractHostnameFromCloudflaredConfigDetailed(configPath).hostname;
-};
-
 const getDefaultCloudflaredConfigPath = () => path.join(os.homedir(), '.cloudflared', 'config.yml');
-
-export function inspectManagedLocalCloudflareConfig({ configPath, hostname } = {}) {
-  const requestedPath = typeof configPath === 'string' ? configPath.trim() : '';
-  const effectiveConfigPath = requestedPath || getDefaultCloudflaredConfigPath();
-
-  try {
-    if (requestedPath) {
-      assertReadableFile(effectiveConfigPath, 'Managed local tunnel config');
-    } else {
-      assertReadableFile(effectiveConfigPath, 'Managed local tunnel default config');
-    }
-  } catch (error) {
-    return {
-      ok: false,
-      effectiveConfigPath,
-      resolvedHostname: null,
-      error: error instanceof Error ? error.message : String(error),
-    };
-  }
-
-  const configHostnameResult = extractHostnameFromCloudflaredConfigDetailed(effectiveConfigPath);
-  if (configHostnameResult.parseError) {
-    return {
-      ok: false,
-      effectiveConfigPath,
-      resolvedHostname: null,
-      error: configHostnameResult.parseError.message,
-    };
-  }
-
-  const resolvedHostname = normalizeHostname(hostname) || configHostnameResult.hostname;
-  if (!resolvedHostname) {
-    return {
-      ok: false,
-      effectiveConfigPath,
-      resolvedHostname: null,
-      error: 'Managed local tunnel hostname is required (set --hostname or include ingress hostname in config).',
-    };
-  }
-
-  return {
-    ok: true,
-    effectiveConfigPath,
-    resolvedHostname,
-    error: null,
-  };
-}
 
 async function waitForManagedTunnelReady(child, { modeLabel }) {
   await new Promise((resolve, reject) => {
