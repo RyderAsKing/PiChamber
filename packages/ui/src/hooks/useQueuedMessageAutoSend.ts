@@ -147,16 +147,14 @@ export const resolveSessionSendConfig = (sessionId: string) => {
     ? selection.getAgentModelForSession(sessionId, selectedAgent)
     : null;
 
-  const providerID =
-    agentModel?.providerId
-    ?? sessionModel?.providerId
-    ?? config.currentProviderId
-    ?? selection.lastUsedProvider?.providerID;
-  const modelID =
-    agentModel?.modelId
-    ?? sessionModel?.modelId
-    ?? config.currentModelId
-    ?? selection.lastUsedProvider?.modelID;
+  // The config store holds '' while no model is selected. The provider and
+  // the model always come from the same choice.
+  const chosen = agentModel ?? sessionModel;
+  const { providerID, modelID } = chosen
+    ? { providerID: chosen.providerId, modelID: chosen.modelId }
+    : config.currentProviderId && config.currentModelId
+      ? { providerID: config.currentProviderId, modelID: config.currentModelId }
+      : selection.lastUsedProvider ?? {};
 
   const variant =
     selectedAgent && providerID && modelID

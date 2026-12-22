@@ -255,10 +255,16 @@ describe('saving and loading', () => {
   });
 });
 
-test('a queued message uses the agent\'s model, then the session\'s, then the current one', () => {
+test('a queued message uses the agent\'s model, then the session\'s, then the current one, then the last used one', () => {
   const initial = useConfigStore.getState();
   try {
     store().saveSessionModelSelection('other', 'p', 'last');
+    const last = { providerID: 'p', modelID: 'last', agent: undefined, variant: undefined };
+    // The composer has no model selected, or only half of one.
+    useConfigStore.setState({ currentProviderId: '', currentModelId: '' });
+    expect(resolveSessionSendConfig('s1')).toEqual(last);
+    useConfigStore.setState({ currentProviderId: 'q', currentModelId: '' });
+    expect(resolveSessionSendConfig('s1')).toEqual(last);
     useConfigStore.setState({ currentProviderId: 'p', currentModelId: 'current' });
     expect(resolveSessionSendConfig('s1')).toEqual({ providerID: 'p', modelID: 'current', agent: undefined, variant: undefined });
     store().saveSessionModelSelection('s1', 'p', 'session');
