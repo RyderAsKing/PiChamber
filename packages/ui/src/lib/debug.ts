@@ -124,8 +124,6 @@ export const debugUtils = {
         piDirectory,
         homeDirectory: directoryState.homeDirectory || null,
         isHomeReady: directoryState.isHomeReady,
-        hasPersistedDirectory: directoryState.hasPersistedDirectory,
-        isSwitchingDirectory: directoryState.isSwitchingDirectory,
       },
       projects: {
         total: projectsState.projects.length,

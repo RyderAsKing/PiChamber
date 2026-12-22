@@ -26,7 +26,6 @@ describe("useProjectsStore settings synchronization", () => {
     useProjectsStore.setState({
       projects,
       activeProjectId: first.id,
-      manualProjectOrder: [first.id, second.id],
     })
 
     useProjectsStore.getState().setActiveProjectIdOnly(second.id)
@@ -44,24 +43,21 @@ describe("useProjectsStore settings synchronization", () => {
     useProjectsStore.setState({
       projects: [project],
       activeProjectId: project.id,
-      manualProjectOrder: [project.id],
     })
 
     useProjectsStore.getState().synchronizeFromSettings({ projects: [] } as DesktopSettings)
 
     expect(useProjectsStore.getState().projects).toEqual([])
     expect(useProjectsStore.getState().activeProjectId).toBe(null)
-    expect(useProjectsStore.getState().manualProjectOrder).toEqual([])
   })
 
-  test("adopts the server folder order over a stale local manual order", () => {
+  test("adopts the server folder order over the local one", () => {
     const first = entry("/repo-a", "Repo A")
     const second = entry("/repo-b", "Repo B")
     const third = entry("/repo-c", "Repo C")
     useProjectsStore.setState({
       projects: [first, second, third],
       activeProjectId: first.id,
-      manualProjectOrder: [first.id, second.id, third.id],
     })
 
     // Another client reordered the folders and closed one.
@@ -71,10 +67,9 @@ describe("useProjectsStore settings synchronization", () => {
     } as DesktopSettings)
 
     expect(useProjectsStore.getState().projects.map((project) => project.id)).toEqual([third.id, first.id])
-    expect(useProjectsStore.getState().manualProjectOrder).toEqual([third.id, first.id])
   })
 
-  test("repairs a stale manual order even when the folder list already matches", () => {
+  test("keeps the folder list as it is when it already matches", () => {
     const first = entry("/repo-a", "Repo A")
     const second = entry("/repo-b", "Repo B")
     useProjectsStore.getState().synchronizeFromSettings({
@@ -82,14 +77,12 @@ describe("useProjectsStore settings synchronization", () => {
       activeProjectId: first.id,
     } as DesktopSettings)
     const projects = useProjectsStore.getState().projects
-    useProjectsStore.setState({ manualProjectOrder: [first.id, second.id] })
 
     useProjectsStore.getState().synchronizeFromSettings({
       projects: [second, first],
       activeProjectId: first.id,
     } as DesktopSettings)
 
-    expect(useProjectsStore.getState().manualProjectOrder).toEqual([second.id, first.id])
     // Unchanged folders keep their identity: no unrelated re-render.
     expect(useProjectsStore.getState().projects).toBe(projects)
   })
@@ -101,13 +94,11 @@ describe("useProjectsStore settings synchronization", () => {
     useProjectsStore.setState({
       projects: [first, second],
       activeProjectId: second.id,
-      manualProjectOrder: [first.id, second.id],
     })
 
     useProjectsStore.getState().synchronizeFromSettings({ projects: [added, first, second] } as DesktopSettings)
 
     expect(useProjectsStore.getState().activeProjectId).toBe(second.id)
-    expect(useProjectsStore.getState().manualProjectOrder).toEqual([added.id, first.id, second.id])
   })
 
   test("clears the open folder when a refresh shows it was closed elsewhere", () => {
@@ -116,29 +107,25 @@ describe("useProjectsStore settings synchronization", () => {
     useProjectsStore.setState({
       projects: [first, second],
       activeProjectId: second.id,
-      manualProjectOrder: [first.id, second.id],
     })
 
     useProjectsStore.getState().synchronizeFromSettings({ projects: [first] } as DesktopSettings)
 
     expect(useProjectsStore.getState().projects.map((project) => project.id)).toEqual([first.id])
     expect(useProjectsStore.getState().activeProjectId).toBe(null)
-    expect(useProjectsStore.getState().manualProjectOrder).toEqual([first.id])
   })
 
-  test("reorders folders by index and keeps the manual order in step", () => {
+  test("reorders folders by index", () => {
     const first = entry("/repo-a", "Repo A")
     const second = entry("/repo-b", "Repo B")
     const third = entry("/repo-c", "Repo C")
     useProjectsStore.setState({
       projects: [first, second, third],
       activeProjectId: first.id,
-      manualProjectOrder: [],
     })
 
     useProjectsStore.getState().reorderProjects(2, 0)
     expect(useProjectsStore.getState().projects.map((project) => project.id)).toEqual([third.id, first.id, second.id])
-    expect(useProjectsStore.getState().manualProjectOrder).toEqual([third.id, first.id, second.id])
 
     // Out-of-range and no-op moves leave the order untouched.
     useProjectsStore.getState().reorderProjects(0, 5)
@@ -151,13 +138,11 @@ describe("useProjectsStore settings synchronization", () => {
     useProjectsStore.setState({
       projects: [project],
       activeProjectId: project.id,
-      manualProjectOrder: [project.id],
     })
 
     useProjectsStore.getState().resetForRuntimeSwitch()
 
     expect(useProjectsStore.getState().projects).toEqual([])
     expect(useProjectsStore.getState().activeProjectId).toBe(null)
-    expect(useProjectsStore.getState().manualProjectOrder).toEqual([])
   })
 })

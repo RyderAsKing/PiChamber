@@ -146,7 +146,6 @@ const setProjects = (...paths: string[]): void => {
   useProjectsStore.setState({
     projects: paths.map((path) => ({ id: `p${path}`, path, label: path })),
     activeProjectId: paths[0] ? `p${paths[0]}` : null,
-    manualProjectOrder: [],
   });
 };
 
@@ -156,7 +155,7 @@ const setRetention = ({ archiveDays = 7, deleteDays = 0, currentSessionId = null
 };
 
 const resetWorkspace = (): void => {
-  useProjectsStore.setState({ projects: [], activeProjectId: null, manualProjectOrder: [] });
+  useProjectsStore.setState({ projects: [], activeProjectId: null });
   useWorktreeStore.setState({ projects: new Map() });
   try {
     useDirectoryStore.setState({ homeDirectory: '' });

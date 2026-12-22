@@ -26,7 +26,7 @@ const originalListSessions = piClient.listSessions;
 
 beforeEach(() => {
   getPiSessionStore().clear();
-  useProjectsStore.setState({ projects: [], activeProjectId: null, manualProjectOrder: [] });
+  useProjectsStore.setState({ projects: [], activeProjectId: null });
   useNotificationStore.setState({
     list: [],
     index: { session: { unseenCount: {}, unseenHasError: {} }, project: { unseenCount: {}, unseenHasError: {} } },
@@ -38,7 +38,7 @@ beforeEach(() => {
 afterEach(() => {
   piClient.listSessions = originalListSessions;
   getPiSessionStore().clear();
-  useProjectsStore.setState({ projects: [], activeProjectId: null, manualProjectOrder: [] });
+  useProjectsStore.setState({ projects: [], activeProjectId: null });
   useNotificationStore.setState({
     list: [],
     index: { session: { unseenCount: {}, unseenHasError: {} }, project: { unseenCount: {}, unseenHasError: {} } },
@@ -71,7 +71,6 @@ describe('buildMobileWidgetSnapshot', () => {
     useProjectsStore.setState({
       projects: [{ id: 'p-a', path: '/proj-a', label: 'Alpha' }],
       activeProjectId: 'p-a',
-      manualProjectOrder: [],
     });
     useNotificationStore.setState({
       list: [

@@ -780,7 +780,6 @@ const SessionSidebarComponent: React.FC<SessionSidebarProps> = ({
     lastRepoStatusRef.current = Boolean(projectRepoStatus.get(activeProjectId));
   }
 
-  const manualProjectOrder = useProjectsStore((state) => state.manualProjectOrder);
   const projectExpandedParentsRef = React.useRef<Set<string>>(new Set());
   const projectExpandedParents = selectExpandedParentKeysForContext(
     projectExpandedParentsRef.current,
@@ -801,7 +800,6 @@ const SessionSidebarComponent: React.FC<SessionSidebarProps> = ({
     archivedSessions,
     projects,
     activeProjectId,
-    manualProjectOrder,
     currentDirectory,
     availableWorktreesByProject,
     pinnedSessionIds,
@@ -848,13 +846,6 @@ const SessionSidebarComponent: React.FC<SessionSidebarProps> = ({
   }
   previousSidebarRenderSourcesRef.current = sidebarRenderSources;
 
-  const sortedProjects = React.useMemo(() => {
-    const orderMap = new Map(manualProjectOrder.map((id, index) => [id, index]));
-    return [...normalizedProjects].sort((a, b) => (
-      (orderMap.get(a.id) ?? Infinity) - (orderMap.get(b.id) ?? Infinity)
-    ));
-  }, [manualProjectOrder, normalizedProjects]);
-
   const {
     projectSections,
     groupSearchDataByGroup,
@@ -862,7 +853,7 @@ const SessionSidebarComponent: React.FC<SessionSidebarProps> = ({
     flatSectionsForRender,
     searchMatchCount,
   } = useSessionSidebarSections({
-    normalizedProjects: sortedProjects,
+    normalizedProjects,
     getSessionsForProject,
     getArchivedSessionsForProject,
     availableWorktreesByProject,
@@ -925,7 +916,7 @@ const SessionSidebarComponent: React.FC<SessionSidebarProps> = ({
   const archivedShelfItems = useArchivedShelfItems({
     viewMode: sidebarViewMode,
     enabled: !hasSessionSearchQuery && !showOnlyMainWorkspace,
-    projects: sortedProjects,
+    projects: normalizedProjects,
     archivedSessions,
     getArchivedSessionsForProject,
     isGlobalSession,
@@ -982,7 +973,7 @@ const SessionSidebarComponent: React.FC<SessionSidebarProps> = ({
   const folderFilterEnabled = sidebarViewMode !== 'workspace' && !hideDirectoryControls;
   const [storedFolderFilter, setStoredFolderFilter] = React.useState(readFolderFilter);
   const folderFilterOptions = React.useMemo(() => buildFolderFilterOptions(
-    sortedProjects
+    normalizedProjects
       .filter((project) => (
         getSessionsForProject(project.id).length > 0 || getArchivedSessionsForProject(project.id).length > 0
       ))
@@ -992,7 +983,7 @@ const SessionSidebarComponent: React.FC<SessionSidebarProps> = ({
         directory: project.normalizedPath,
       })),
     persistenceSessions.some(isGlobalSession),
-  ), [getArchivedSessionsForProject, getSessionsForProject, homeDirectory, isGlobalSession, persistenceSessions, sortedProjects]);
+  ), [getArchivedSessionsForProject, getSessionsForProject, homeDirectory, isGlobalSession, persistenceSessions, normalizedProjects]);
   const folderFilter = folderFilterEnabled
     ? resolveFolderFilter(storedFolderFilter, folderFilterOptions)
     : FOLDER_FILTER_ALL;

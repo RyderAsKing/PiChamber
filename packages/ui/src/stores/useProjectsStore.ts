@@ -7,26 +7,20 @@ import { normalizeDefaultModel, normalizeFolderPath, normalizeIconBackground, re
 import { createProjectIdFromPath } from '@/lib/projectId';
 import { getDeferredSafeStorage } from './utils/safeStorage';
 import { useDirectoryStore } from './useDirectoryStore';
-import { streamDebugEnabled } from '@/stores/utils/streamDebug';
+import { expandTilde } from '@/lib/directoryPathKey';
 import { runtimeFetch } from '@/lib/runtime-fetch';
 import { getRuntimeApiBaseUrl } from '@/lib/runtime-switch';
 
-interface ProjectPathValidationResult {
-  ok: boolean;
-  normalizedPath?: string;
-  reason?: string;
-}
+type IconResult = { ok: boolean; error?: string };
 
 interface ProjectsStore {
   projects: ProjectEntry[];
   activeProjectId: string | null;
-  manualProjectOrder: string[];
 
-  addProject: (path: string, options?: { label?: string; id?: string }) => ProjectEntry | null;
+  addProject: (path: string) => ProjectEntry | null;
   removeProject: (id: string) => void;
   setActiveProject: (id: string) => void;
   setActiveProjectIdOnly: (id: string) => void;
-  renameProject: (id: string, label: string) => void;
   updateProjectMeta: (id: string, meta: {
     label?: string;
     icon?: string | null;
@@ -34,231 +28,117 @@ interface ProjectsStore {
     iconBackground?: string | null;
     defaultModel?: string | null;
   }) => void;
-  uploadProjectIcon: (id: string, file: File) => Promise<{ ok: boolean; error?: string }>;
-  removeProjectIcon: (id: string) => Promise<{ ok: boolean; error?: string }>;
-  discoverProjectIcon: (id: string, options?: { force?: boolean }) => Promise<{ ok: boolean; skipped?: boolean; reason?: string; error?: string }>;
+  uploadProjectIcon: (id: string, file: File) => Promise<IconResult>;
+  removeProjectIcon: (id: string) => Promise<IconResult>;
   reorderProjects: (fromIndex: number, toIndex: number) => void;
   resetForRuntimeSwitch: () => void;
-  validateProjectPath: (path: string) => ProjectPathValidationResult;
   synchronizeFromSettings: (settings: DesktopSettings) => void;
   getActiveProject: () => ProjectEntry | null;
 }
 
 const safeStorage = getDeferredSafeStorage();
-const PROJECTS_STORAGE_KEY = 'projects';
-const ACTIVE_PROJECT_STORAGE_KEY = 'activeProjectId';
 
-const getLocalRuntimeOrigin = (): string => {
-  if (typeof window === 'undefined') return '';
-  const value = (window as typeof window & { __PICHAMBER_LOCAL_ORIGIN__?: string }).__PICHAMBER_LOCAL_ORIGIN__;
-  return typeof value === 'string' ? value.trim().replace(/\/+$/, '') : '';
+const serverAddress = (value: unknown): string => (typeof value === 'string' ? value.trim().replace(/\/+$/, '') : '');
+
+const runtimeStorageKey = (name: 'projects' | 'activeProjectId'): string => {
+  const server = serverAddress(getRuntimeApiBaseUrl());
+  return server ? `${name}:${encodeURIComponent(server)}` : name;
 };
 
-const getProjectsStorageNamespace = (): string => {
-  const apiBaseUrl = getRuntimeApiBaseUrl().trim().replace(/\/+$/, '');
-  if (!apiBaseUrl) return '';
-  return apiBaseUrl;
+/** The entry without an address in its key belonged to the app's own local server. */
+const readCached = (name: 'projects' | 'activeProjectId'): string | null => {
+  const localOrigin = typeof window === 'undefined'
+    ? ''
+    : serverAddress((window as typeof window & { __PICHAMBER_LOCAL_ORIGIN__?: string }).__PICHAMBER_LOCAL_ORIGIN__);
+  return safeStorage.getItem(runtimeStorageKey(name))
+    || (localOrigin && serverAddress(getRuntimeApiBaseUrl()) === localOrigin ? safeStorage.getItem(name) : null);
 };
 
-const getProjectsStorageKey = (): string => {
-  const namespace = getProjectsStorageNamespace();
-  return namespace ? `${PROJECTS_STORAGE_KEY}:${encodeURIComponent(namespace)}` : PROJECTS_STORAGE_KEY;
-};
-
-const getActiveProjectStorageKey = (): string => {
-  const namespace = getProjectsStorageNamespace();
-  return namespace ? `${ACTIVE_PROJECT_STORAGE_KEY}:${encodeURIComponent(namespace)}` : ACTIVE_PROJECT_STORAGE_KEY;
-};
-
-const shouldReadLegacyProjectsCache = (): boolean => {
-  const namespace = getProjectsStorageNamespace();
-  if (!namespace) return true;
-  const localOrigin = getLocalRuntimeOrigin();
-  return Boolean(localOrigin && namespace === localOrigin);
-};
-
-const resolveTildePath = (value: string, homeDir?: string | null): string => {
-  const trimmed = value.trim();
-  if (!trimmed.startsWith('~')) {
-    return trimmed;
-  }
-  if (!homeDir) {
-    return trimmed;
-  }
-  if (trimmed === '~') {
-    return homeDir;
-  }
-  if (trimmed.startsWith('~/') || trimmed.startsWith('~\\')) {
-    return `${homeDir}${trimmed.slice(1)}`;
-  }
-  return trimmed;
-};
-
-const normalizeProjectPath = (value: string): string => {
-  const trimmed = value.trim();
-  if (!trimmed) {
-    return '';
-  }
-
-  const homeDirectory = safeStorage.getItem('homeDirectory') || useDirectoryStore.getState().homeDirectory || '';
-  return normalizeFolderPath(resolveTildePath(trimmed, homeDirectory));
-};
+const normalizeProjectPath = (value: string): string => normalizeFolderPath(
+  expandTilde(value, safeStorage.getItem('homeDirectory') || useDirectoryStore.getState().homeDirectory),
+);
 
 const deriveProjectLabel = (path: string): string => {
-  const normalized = normalizeProjectPath(path);
-  if (!normalized || normalized === '/') {
-    return 'Root';
-  }
-  const segments = normalized.split('/').filter(Boolean);
-  const raw = segments[segments.length - 1] || normalized;
-  return raw.replace(/[-_]/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase());
+  const name = path.split('/').filter(Boolean).at(-1);
+  return name ? name.replace(/[-_]/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase()) : 'Root';
 };
 
-const resolveUploadMime = (file: File): 'image/png' | 'image/jpeg' | 'image/svg+xml' | null => {
-  const rawType = typeof file.type === 'string' ? file.type.trim().toLowerCase() : '';
-  if (rawType === 'image/png' || rawType === 'image/jpeg' || rawType === 'image/svg+xml') {
-    return rawType;
-  }
-
-  const lowerName = file.name.toLowerCase();
-  if (lowerName.endsWith('.png')) return 'image/png';
-  if (lowerName.endsWith('.jpg') || lowerName.endsWith('.jpeg')) return 'image/jpeg';
-  if (lowerName.endsWith('.svg')) return 'image/svg+xml';
-
-  return null;
+const ICON_MIME_BY_EXTENSION: Record<string, string> = {
+  png: 'image/png',
+  jpg: 'image/jpeg',
+  jpeg: 'image/jpeg',
+  svg: 'image/svg+xml',
 };
 
-const readFileAsDataUrl = async (file: File): Promise<string> => {
-  return await new Promise<string>((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onerror = () => {
-      reject(new Error('Failed to read icon file'));
-    };
-    reader.onload = () => {
-      const result = typeof reader.result === 'string' ? reader.result : '';
-      if (!result) {
-        reject(new Error('Failed to read icon file'));
-        return;
-      }
-      resolve(result);
-    };
-    reader.readAsDataURL(file);
-  });
+const resolveUploadMime = (file: File): string | undefined => {
+  const type = file.type.trim().toLowerCase();
+  const isSupported = Object.values(ICON_MIME_BY_EXTENSION).includes(type);
+  return isSupported ? type : ICON_MIME_BY_EXTENSION[file.name.toLowerCase().split('.').at(-1) ?? ''];
 };
+
+const readFileAsDataUrl = (file: File): Promise<string> => new Promise((resolve, reject) => {
+  const reader = new FileReader();
+  const fail = () => reject(new Error('Failed to read icon file'));
+  reader.onerror = fail;
+  reader.onload = () => (typeof reader.result === 'string' && reader.result ? resolve(reader.result) : fail());
+  reader.readAsDataURL(file);
+});
 
 const readPersistedProjects = (): ProjectEntry[] => {
   try {
-    const raw = safeStorage.getItem(getProjectsStorageKey())
-      || (shouldReadLegacyProjectsCache() ? safeStorage.getItem(PROJECTS_STORAGE_KEY) : null);
-    if (!raw) {
-      return [];
-    }
-    return readProjectEntries(JSON.parse(raw), normalizeProjectPath);
+    return readProjectEntries(JSON.parse(readCached('projects') || '[]'), normalizeProjectPath);
   } catch {
     return [];
   }
-};
-
-const readPersistedManualOrder = (): string[] => {
-  try {
-    const raw = safeStorage.getItem(getProjectsStorageKey() + ':manualOrder');
-    if (!raw) return [];
-    const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? parsed.filter((id): id is string => typeof id === 'string') : [];
-  } catch {
-    return [];
-  }
-};
-
-const readPersistedActiveProjectId = (): string | null => {
-  try {
-    const raw = safeStorage.getItem(getActiveProjectStorageKey())
-      || (shouldReadLegacyProjectsCache() ? safeStorage.getItem(ACTIVE_PROJECT_STORAGE_KEY) : null);
-    if (typeof raw === 'string' && raw.trim().length > 0) {
-      return raw.trim();
-    }
-  } catch {
-    return null;
-  }
-  return null;
 };
 
 const cacheActiveProjectId = (activeProjectId: string | null) => {
-  try {
-    const activeProjectStorageKey = getActiveProjectStorageKey();
-    if (activeProjectId) {
-      safeStorage.setItem(activeProjectStorageKey, activeProjectId);
-    } else {
-      safeStorage.removeItem(activeProjectStorageKey);
-    }
-  } catch {
-    // ignored
-  }
+  const key = runtimeStorageKey('activeProjectId');
+  if (activeProjectId) safeStorage.setItem(key, activeProjectId);
+  else safeStorage.removeItem(key);
 };
 
 const cacheProjects = (projects: ProjectEntry[], activeProjectId: string | null) => {
-  try {
-    safeStorage.setItem(getProjectsStorageKey(), JSON.stringify(projects));
-  } catch {
-    // ignored
-  }
+  safeStorage.setItem(runtimeStorageKey('projects'), JSON.stringify(projects));
   cacheActiveProjectId(activeProjectId);
 };
 
-const persistActiveProjectId = (activeProjectId: string) => {
-  cacheActiveProjectId(activeProjectId);
-  void updateDesktopSettings({ activeProjectId });
-};
-
-const persistProjects = (projects: ProjectEntry[], activeProjectId: string | null, manualOrder?: string[]) => {
+const persistProjects = (projects: ProjectEntry[], activeProjectId: string | null) => {
   cacheProjects(projects, activeProjectId);
-  if (manualOrder) {
-    persistManualProjectOrder(manualOrder);
-  }
   void updateDesktopSettings({ projects, activeProjectId: activeProjectId ?? undefined });
 };
 
-const persistManualProjectOrder = (manualOrder: string[]) => {
+const initialProjects = readPersistedProjects();
+const persistedActiveProjectId = readCached('activeProjectId')?.trim();
+
+const requestIcon = async (
+  id: string,
+  failure: string,
+  request: () => RequestInit | Promise<RequestInit>,
+): Promise<IconResult> => {
   try {
-    safeStorage.setItem(getProjectsStorageKey() + ':manualOrder', JSON.stringify(manualOrder));
-  } catch {
-    // ignored
+    const init = await request();
+    const response = await runtimeFetch(`/api/projects/${encodeURIComponent(id)}/icon`, {
+      ...init,
+      headers: { ...init.headers, Accept: 'application/json' },
+    });
+    const payload = (await response.json().catch(() => null)) as { error?: string; settings?: DesktopSettings } | null;
+    if (!response.ok) return { ok: false, error: payload?.error || failure };
+    if (payload?.settings) useProjectsStore.getState().synchronizeFromSettings(payload.settings);
+    return { ok: true };
+  } catch (error) {
+    return { ok: false, error: (error instanceof Error ? error.message : String(error)) || failure };
   }
 };
-
-const initialProjects = readPersistedProjects();
-
-const initialActiveProjectId = initialProjects.some((project) => project.id === readPersistedActiveProjectId())
-  ? readPersistedActiveProjectId()
-  : initialProjects[0]?.id ?? null;
 
 export const useProjectsStore = create<ProjectsStore>()(
   devtools((set, get) => ({
     projects: initialProjects,
-    activeProjectId: initialActiveProjectId,
-    manualProjectOrder: readPersistedManualOrder(),
+    activeProjectId: (initialProjects.find(({ id }) => id === persistedActiveProjectId) ?? initialProjects[0])?.id ?? null,
 
-    validateProjectPath: (path: string): ProjectPathValidationResult => {
-      if (typeof path !== 'string' || path.trim().length === 0) {
-        return { ok: false, reason: 'Provide a directory path.' };
-      }
-
-      const normalized = normalizeProjectPath(path);
-      if (!normalized) {
-        return { ok: false, reason: 'Directory path cannot be empty.' };
-      }
-
-      return { ok: true, normalizedPath: normalized };
-    },
-
-    addProject: (path: string, options?: { label?: string; id?: string }) => {
-      const { validateProjectPath } = get();
-      const validation = validateProjectPath(path);
-      if (!validation.ok || !validation.normalizedPath) {
-        return null;
-      }
-
-      const normalizedPath = validation.normalizedPath;
+    addProject: (path) => {
+      const normalizedPath = normalizeProjectPath(path);
+      if (!normalizedPath) return null;
       const existing = get().projects.find((project) => project.path === normalizedPath);
       if (existing) {
         get().setActiveProject(existing.id);
@@ -266,69 +146,39 @@ export const useProjectsStore = create<ProjectsStore>()(
       }
 
       const now = Date.now();
-      const label = options?.label?.trim() || deriveProjectLabel(normalizedPath);
-      const id = createProjectIdFromPath(normalizedPath);
       const entry: ProjectEntry = {
-        id,
+        id: createProjectIdFromPath(normalizedPath),
         path: normalizedPath,
-        label,
+        label: deriveProjectLabel(normalizedPath),
         addedAt: now,
         lastOpenedAt: now,
       };
-
-      const nextProjects = [...get().projects, entry];
-      set({ projects: nextProjects });
-
-      if (streamDebugEnabled()) {
-        console.info('[ProjectsStore] Added project', entry);
-      }
-
+      set({ projects: [...get().projects, entry] });
       get().setActiveProject(entry.id);
       return entry;
     },
 
-    removeProject: (id: string) => {
-      const current = get();
-      const nextProjects = current.projects.filter((project) => project.id !== id);
-      let nextActiveId = current.activeProjectId;
+    removeProject: (id) => {
+      const { activeProjectId, projects } = get();
+      const nextProjects = projects.filter((project) => project.id !== id);
+      const nextActive = nextProjects.find((project) => project.id === activeProjectId)
+        ?? (activeProjectId === id ? nextProjects[0] : undefined);
+      set({ projects: nextProjects, activeProjectId: nextActive?.id ?? null });
+      persistProjects(nextProjects, nextActive?.id ?? null);
 
-      if (current.activeProjectId === id) {
-        nextActiveId = nextProjects[0]?.id ?? null;
-      }
-
-      const nextManualOrder = get().manualProjectOrder.filter((oid) => oid !== id);
-      set({ projects: nextProjects, activeProjectId: nextActiveId, manualProjectOrder: nextManualOrder });
-      persistProjects(nextProjects, nextActiveId, nextManualOrder);
-
-      if (nextActiveId) {
-        const nextActive = nextProjects.find((project) => project.id === nextActiveId);
-        if (nextActive) {
-          useDirectoryStore.getState().setDirectory(nextActive.path, { showOverlay: false });
-        }
-      } else {
-        void useDirectoryStore.getState().goHome();
-      }
+      if (nextActive) useDirectoryStore.getState().setDirectory(nextActive.path);
+      else void useDirectoryStore.getState().goHome();
     },
 
-    setActiveProject: (id: string) => {
+    setActiveProject: (id) => {
       const { projects, activeProjectId } = get();
-      if (activeProjectId === id) {
-        return;
-      }
       const target = projects.find((project) => project.id === id);
-      if (!target) {
-        return;
-      }
+      if (!target || activeProjectId === id) return;
 
-      const now = Date.now();
-      const nextProjects = projects.map((project) =>
-        project.id === id ? { ...project, lastOpenedAt: now } : project
-      );
-
+      const nextProjects = projects.map((project) => (project === target ? { ...project, lastOpenedAt: Date.now() } : project));
       set({ projects: nextProjects, activeProjectId: id });
-      persistProjects(nextProjects, id, get().manualProjectOrder);
-
-      useDirectoryStore.getState().setDirectory(target.path, { showOverlay: false });
+      persistProjects(nextProjects, id);
+      useDirectoryStore.getState().setDirectory(target.path);
     },
 
     setActiveProjectIdOnly: (id: string) => {
@@ -341,151 +191,50 @@ export const useProjectsStore = create<ProjectsStore>()(
       // the project list reference stable prevents every project-wide sidebar,
       // Git, and catalog selector from rebuilding on each switch.
       set({ activeProjectId: id });
-      persistActiveProjectId(id);
+      cacheActiveProjectId(id);
+      void updateDesktopSettings({ activeProjectId: id });
     },
 
-    renameProject: (id: string, label: string) => {
-      const trimmed = label.trim();
-      if (!trimmed) {
-        return;
-      }
-
-      const { projects, activeProjectId } = get();
-      const nextProjects = projects.map((project) =>
-        project.id === id ? { ...project, label: trimmed } : project
-      );
-      set({ projects: nextProjects });
-      persistProjects(nextProjects, activeProjectId, get().manualProjectOrder);
-    },
-
-    updateProjectMeta: (id: string, meta: {
-      label?: string;
-      icon?: string | null;
-      color?: string | null;
-      iconBackground?: string | null;
-      defaultModel?: string | null;
-    }) => {
-      const { projects, activeProjectId } = get();
-      const nextProjects = projects.map((project) => {
+    updateProjectMeta: (id, { label, icon, color, iconBackground, defaultModel }) => {
+      const nextProjects = get().projects.map((project) => {
         if (project.id !== id) return project;
         const updated = { ...project };
-        if (meta.label !== undefined) {
-          const trimmed = meta.label.trim();
-          if (trimmed) updated.label = trimmed;
-        }
-        if (meta.icon !== undefined) updated.icon = meta.icon;
-        if (meta.color !== undefined) updated.color = meta.color;
-        if (meta.iconBackground !== undefined) {
-          updated.iconBackground = normalizeIconBackground(meta.iconBackground);
-        }
-        if (meta.defaultModel !== undefined) {
-          const normalized = normalizeDefaultModel(meta.defaultModel);
-          if (normalized) {
-            updated.defaultModel = normalized;
-          } else {
-            delete updated.defaultModel;
-          }
+        if (label?.trim()) updated.label = label.trim();
+        if (icon !== undefined) updated.icon = icon;
+        if (color !== undefined) updated.color = color;
+        if (iconBackground !== undefined) updated.iconBackground = normalizeIconBackground(iconBackground);
+        if (defaultModel !== undefined) {
+          updated.defaultModel = normalizeDefaultModel(defaultModel);
+          if (!updated.defaultModel) delete updated.defaultModel;
         }
         return updated;
       });
       set({ projects: nextProjects });
-      persistProjects(nextProjects, activeProjectId, get().manualProjectOrder);
+      persistProjects(nextProjects, get().activeProjectId);
     },
 
-    uploadProjectIcon: async (id: string, file: File) => {
-
+    uploadProjectIcon: async (id, file) => {
       const mime = resolveUploadMime(file);
-      if (!mime) {
-        return { ok: false, error: 'Only PNG, JPEG, and SVG are supported' };
-      }
-      if (!Number.isFinite(file.size) || file.size <= 0) {
-        return { ok: false, error: 'Icon file is empty' };
-      }
-      if (file.size > 5 * 1024 * 1024) {
-        return { ok: false, error: 'Icon exceeds size limit (5 MB)' };
-      }
+      if (!mime) return { ok: false, error: 'Only PNG, JPEG, and SVG are supported' };
+      if (file.size <= 0) return { ok: false, error: 'Icon file is empty' };
+      if (file.size > 5 * 1024 * 1024) return { ok: false, error: 'Icon exceeds size limit (5 MB)' };
 
-      try {
-        const dataUrl = await readFileAsDataUrl(file);
-        const normalizedDataUrl = dataUrl.replace(/^data:[^;]+;/i, `data:${mime};`);
-
-        const response = await runtimeFetch(`/api/projects/${encodeURIComponent(id)}/icon`, {
-          method: 'PUT',
-          headers: {
-            'Content-Type': 'application/json',
-            Accept: 'application/json',
-          },
-          body: JSON.stringify({ dataUrl: normalizedDataUrl }),
-        });
-
-        if (!response.ok) {
-          const payload = (await response.json().catch(() => null)) as { error?: string } | null;
-          return { ok: false, error: payload?.error || 'Failed to upload project icon' };
-        }
-
-        const payload = (await response.json().catch(() => null)) as { settings?: DesktopSettings } | null;
-        if (payload?.settings) {
-          get().synchronizeFromSettings(payload.settings);
-        }
-        return { ok: true };
-      } catch (error) {
-        const message = error instanceof Error ? error.message : String(error);
-        return { ok: false, error: message || 'Failed to upload project icon' };
-      }
+      return requestIcon(id, 'Failed to upload project icon', async () => {
+        const dataUrl = (await readFileAsDataUrl(file)).replace(/^data:[^;]+;/i, `data:${mime};`);
+        return { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ dataUrl }) };
+      });
     },
 
-    removeProjectIcon: async (id: string) => {
+    removeProjectIcon: (id) => requestIcon(id, 'Failed to remove project icon', () => ({ method: 'DELETE' })),
 
-      try {
-        const response = await runtimeFetch(`/api/projects/${encodeURIComponent(id)}/icon`, {
-          method: 'DELETE',
-          headers: {
-            Accept: 'application/json',
-          },
-        });
-
-        if (!response.ok) {
-          const payload = (await response.json().catch(() => null)) as { error?: string } | null;
-          return { ok: false, error: payload?.error || 'Failed to remove project icon' };
-        }
-
-        const payload = (await response.json().catch(() => null)) as { settings?: DesktopSettings } | null;
-        if (payload?.settings) {
-          get().synchronizeFromSettings(payload.settings);
-        }
-        return { ok: true };
-      } catch (error) {
-        const message = error instanceof Error ? error.message : String(error);
-        return { ok: false, error: message || 'Failed to remove project icon' };
-      }
-    },
-
-    discoverProjectIcon: async () => {
-      // Automatic project-icon discovery belonged to the removed PiChamber
-      // configuration backend. Keep the caller contract as an intentional
-      // unsupported no-op rather than probing a route that does not exist.
-      return { ok: true, skipped: true, reason: 'unsupported' };
-    },
-
-    reorderProjects: (fromIndex: number, toIndex: number) => {
+    reorderProjects: (fromIndex, toIndex) => {
       const { projects, activeProjectId } = get();
-      if (
-        fromIndex < 0 ||
-        fromIndex >= projects.length ||
-        toIndex < 0 ||
-        toIndex >= projects.length ||
-        fromIndex === toIndex
-      ) {
-        return;
-      }
-
-      const nextProjects = [...projects];
-      const [moved] = nextProjects.splice(fromIndex, 1);
+      const moved = projects[fromIndex];
+      if (!moved || !projects[toIndex] || fromIndex === toIndex) return;
+      const nextProjects = projects.filter((project) => project !== moved);
       nextProjects.splice(toIndex, 0, moved);
-
-      const newOrder = nextProjects.map((p) => p.id);
-      set({ projects: nextProjects, manualProjectOrder: newOrder });
-      persistProjects(nextProjects, activeProjectId, newOrder);
+      set({ projects: nextProjects });
+      persistProjects(nextProjects, activeProjectId);
     },
 
     resetForRuntimeSwitch: () => {
@@ -494,7 +243,7 @@ export const useProjectsStore = create<ProjectsStore>()(
       // storage while being unusable by a Linux/WSL daemon. The authenticated
       // settings snapshot for the new runtime is the authority and will
       // repopulate this store.
-      set({ projects: [], activeProjectId: null, manualProjectOrder: [] });
+      set({ projects: [], activeProjectId: null });
     },
 
     synchronizeFromSettings: (settings: DesktopSettings) => {
@@ -508,46 +257,22 @@ export const useProjectsStore = create<ProjectsStore>()(
           ? settings.activeProjectId.trim()
           : null;
 
-      // The settings document owns folder order: its array order replaces any
-      // locally remembered manual order, so a reorder made on another client
-      // is not overridden by this client's stale copy.
-      const incomingOrder = incomingProjects.map((project) => project.id);
-
       const projectsChanged = JSON.stringify(current.projects) !== JSON.stringify(incomingProjects);
       const activeChanged = current.activeProjectId !== incomingActive;
-      const orderChanged = current.manualProjectOrder.length !== incomingOrder.length
-        || current.manualProjectOrder.some((id, index) => id !== incomingOrder[index]);
+      if (!projectsChanged && !activeChanged) return;
 
-      if (!projectsChanged && !activeChanged) {
-        if (orderChanged) {
-          set({ manualProjectOrder: incomingOrder });
-          persistManualProjectOrder(incomingOrder);
-        }
-        return;
-      }
-
-      set({ projects: incomingProjects, activeProjectId: incomingActive, manualProjectOrder: incomingOrder });
+      set({ projects: incomingProjects, activeProjectId: incomingActive });
       cacheProjects(incomingProjects, incomingActive);
-      persistManualProjectOrder(incomingOrder);
 
       // A pointer-less refresh that kept the open folder must not move the
       // current directory back to the folder root.
       if (incomingActive && (activeChanged || settings.activeProjectId !== undefined)) {
         const activeProject = incomingProjects.find((project) => project.id === incomingActive);
-        if (activeProject) {
-          useDirectoryStore.getState().setDirectory(activeProject.path, { showOverlay: false });
-        }
+        if (activeProject) useDirectoryStore.getState().setDirectory(activeProject.path);
       }
     },
 
-    getActiveProject: () => {
-      const { projects, activeProjectId } = get();
-      if (!activeProjectId) {
-        return null;
-      }
-      return projects.find((project) => project.id === activeProjectId) ?? null;
-    },
-
+    getActiveProject: () => get().projects.find((project) => project.id === get().activeProjectId) ?? null,
   }), { name: 'projects-store' })
 );
 
