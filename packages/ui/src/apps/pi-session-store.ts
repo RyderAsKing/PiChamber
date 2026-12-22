@@ -4894,10 +4894,13 @@ export class PiSessionStore {
       // can move it, e.g. retry clearing on first output). A cold session's
       // reducer entry may be a skeleton created by a content delta with a
       // default idle lifecycle; only a lifecycle-bearing event may move its
-      // row, so an accurate busy row is not overwritten mid-stream.
+      // row, so an accurate busy row is not overwritten mid-stream. A retry
+      // ends with the first output, which is not such an event: the reducer
+      // then turns busy, and the row follows.
+      const retryEnded = reducerLifecycle === 'busy' && catalog.byId.get(event.sessionId)?.lifecycle === 'retry';
       if (
         reducerLifecycle !== undefined
-        && (this.hydratedSessionIds.has(event.sessionId) || affectsCatalogLifecycle(event))
+        && (this.hydratedSessionIds.has(event.sessionId) || affectsCatalogLifecycle(event) || retryEnded)
       ) {
         catalog = applyLifecycleChange(
           catalog,

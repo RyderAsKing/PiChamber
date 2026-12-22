@@ -116,11 +116,11 @@ describe('creating a session', () => {
 });
 
 describe('session rows from events', () => {
-  test('a retry shows until the next request produces output, and other rows are untouched', async () => {
+  for (const opened of [true, false]) test(`a retry of a chat ${opened ? 'opened' : 'never opened'} here shows until the next request produces output, and other rows are untouched`, async () => {
     pi.add('b1', { directory: '/repo-b', updatedAt: 10 });
     const store = await attach();
     await store.refreshDirectoryCatalog('/repo-b');
-    await store.ensureHydrated('b1');
+    if (opened) await store.ensureHydrated('b1');
     const untouched = rowOf(store, 'open');
     const retry = { attempt: 2, next: 5_000, message: 'provider unavailable' };
     await pi.emit('session.lifecycle', 'b1', { state: 'busy' });
