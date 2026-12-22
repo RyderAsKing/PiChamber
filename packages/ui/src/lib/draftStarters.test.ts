@@ -2,14 +2,10 @@ import { describe, expect, test } from 'bun:test';
 
 import {
   BUILTIN_TEXT_STARTERS,
-  buildPromptWinnerMap,
-  dedupeStarterInvocations,
   DEFAULT_GLOBAL_STARTERS,
-  normalizeStarterLabel,
-  pickPromptWinner,
-  sameStarter,
   sanitizeStarterRefs,
   starterKey,
+  starterLabel,
 } from './draftStarters';
 
 describe('draftStarters — prompts plus one-time built-in text defaults', () => {
@@ -36,7 +32,7 @@ describe('draftStarters — prompts plus one-time built-in text defaults', () =>
       ]),
     ).toEqual([
       { type: 'prompt', name: 'review' },
-      { type: 'prompt', name: 'plan-feature', scope: 'project' },
+      { type: 'prompt', name: 'plan-feature' },
     ]);
   });
 
@@ -107,37 +103,6 @@ describe('draftStarters — prompts plus one-time built-in text defaults', () =>
   test('starter identity helpers use prompt and text types', () => {
     expect(starterKey({ type: 'prompt', name: 'review' })).toBe('prompt:review');
     expect(starterKey({ type: 'text', key: 'review' })).toBe('text:review');
-    expect(
-      sameStarter({ type: 'prompt', name: 'review' }, { type: 'prompt', name: 'review' }),
-    ).toBe(true);
-    expect(
-      sameStarter({ type: 'text', key: 'review' }, { type: 'text', key: 'review' }),
-    ).toBe(true);
-    expect(
-      sameStarter({ type: 'prompt', name: 'review' }, { type: 'text', key: 'review' }),
-    ).toBe(false);
-    expect(normalizeStarterLabel('review-code')).toBe('Review code');
-  });
-
-  test('project prompts override globals for starter resolution', () => {
-    const winners = buildPromptWinnerMap([
-      { name: 'review', location: 'global', editable: true },
-      { name: 'review', location: 'project', editable: true },
-      { name: 'solo', location: 'global', editable: true },
-    ]);
-    expect(winners.get('review')?.location).toBe('project');
-    expect(winners.get('solo')?.location).toBe('global');
-    expect(pickPromptWinner([
-      { name: 'x', location: 'package', editable: false },
-      { name: 'x', location: 'global', editable: true },
-    ])?.location).toBe('global');
-  });
-
-  test('never shows two chips with the same invocation (project wins)', () => {
-    const project = [{ insertText: '/review ' }];
-    const global = [{ insertText: '/review ' }, { insertText: '/plan ' }];
-    const deduped = dedupeStarterInvocations(project, global);
-    expect(deduped.project).toEqual([{ insertText: '/review ' }]);
-    expect(deduped.global).toEqual([{ insertText: '/plan ' }]);
+    expect(starterLabel('review-code')).toBe('Review code');
   });
 });

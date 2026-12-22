@@ -1,525 +1,201 @@
 import React from 'react';
-
-import { useSessionUIStore } from '@/sync/session-ui-store';
-import { useTerminalStore } from '@/stores/useTerminalStore';
-import { useEffectiveDirectory } from '@/hooks/useEffectiveDirectory';
+import { createPortal } from 'react-dom';
+import { MobileSurfaceHeader } from '@/apps/MobileSurfaceHeader';
+import { Icon } from '@/components/icon/Icon';
+import type { TerminalController } from '@/components/terminal/TerminalViewport';
+import { Button } from '@/components/ui/button';
 import { useThemeSystem } from '@/contexts/useThemeSystem';
+import { useEffectiveDirectory } from '@/hooks/useEffectiveDirectory';
 import { useFontPreferences } from '@/hooks/useFontPreferences';
+import { useRuntimeAPIs } from '@/hooks/useRuntimeAPIs';
+import { useDeviceInfo } from '@/lib/device';
 import { CODE_FONT_OPTION_MAP, DEFAULT_MONO_FONT } from '@/lib/fontOptions';
 import { convertThemeToXterm } from '@/lib/terminalTheme';
-import { TerminalTabPane } from './terminal/TerminalTabPane';
-import { cn } from '@/lib/utils';
 import { useUIStore } from '@/stores/useUIStore';
-import { Button } from '@/components/ui/button';
-import { Icon } from '@/components/icon/Icon';
-import { TerminalTabDropdown } from './terminal/TerminalTabDropdown';
-import { MobileSurfaceHeader } from '@/apps/MobileSurfaceHeader';
-import { useDeviceInfo } from '@/lib/device';
-import { useRuntimeAPIs } from '@/hooks/useRuntimeAPIs';
-import { PROJECT_ACTION_ICON_MAP, type ProjectActionIconKey } from '@/lib/projectActions';
+import { useSessionUIStore } from '@/sync/session-ui-store';
 import { TerminalQuickKeys } from './terminal/TerminalQuickKeys';
-import { useTerminalSessionStream } from './terminal/useTerminalSessionStream';
-import { useTerminalInputHandling } from './terminal/useTerminalInputHandling';
-import { useTerminalTabsManager } from './terminal/useTerminalTabsManager';
-import { createPortal } from 'react-dom';
-import { TerminalSandboxNote } from '@/components/views/terminal/TerminalSandboxNote';
+import { TerminalSandboxNote } from './terminal/TerminalSandboxNote';
+import { TerminalTabDropdown } from './terminal/TerminalTabDropdown';
+import { TerminalTabPane } from './terminal/TerminalTabPane';
+import { useQuickKeys } from './terminal/useQuickKeys';
+import { useShells } from './terminal/useShells';
 
 type TerminalViewProps = {
   visible: boolean;
-  /** Main-view host only: shows a close button that exits the full-page terminal overlay. */
-  /**
-   * Panel host only: element in the host header that owns the tab
-   * controls. When provided, the dropdown + action buttons portal there
-   * instead of rendering TerminalView's own header row.
-   */
+  /** Where the tab controls go when the host has a header of its own. */
   terminalHeaderSlot?: HTMLDivElement | null;
 };
 
-export const TerminalView: React.FC<TerminalViewProps> = ({ visible, terminalHeaderSlot }) => {
-  const { terminal, runtime } = useRuntimeAPIs();
+const monoFontStack = (font: string): string => (
+  getComputedStyle(document.documentElement).getPropertyValue('--font-family-mono').trim()
+  || (CODE_FONT_OPTION_MAP[font as keyof typeof CODE_FONT_OPTION_MAP] ?? CODE_FONT_OPTION_MAP[DEFAULT_MONO_FONT]).stack
+);
+
+/** The shells of the open session's folder. */
+export const TerminalView = ({ visible, terminalHeaderSlot }: TerminalViewProps) => {
+  const { runtime } = useRuntimeAPIs();
   const { currentTheme } = useThemeSystem();
-  const terminalAppearanceRef = React.useRef<{
-    themeMode: 'light' | 'dark';
-    terminalBackground: string;
-    terminalForeground: string;
-  }>({
-    themeMode: 'dark',
-    terminalBackground: '',
-    terminalForeground: '',
-  });
-  terminalAppearanceRef.current = {
-    themeMode: currentTheme.metadata.variant === 'light' ? 'light' : 'dark',
-    terminalBackground: currentTheme.colors.surface.background,
-    terminalForeground: currentTheme.colors.syntax.base.foreground,
-  };
+  const theme = React.useMemo(() => convertThemeToXterm(currentTheme), [currentTheme]);
   const { monoFont } = useFontPreferences();
-  const terminalFontSize = useUIStore((state) => state.terminalFontSize);
-  const terminalShell = useUIStore((state) => state.terminalShell);
-  const terminalLoginShell = useUIStore((state) => state.terminalLoginShells.includes(state.terminalShell));
+  const fontFamily = React.useMemo(() => monoFontStack(monoFont), [monoFont]);
+  const fontSize = useUIStore((state) => state.terminalFontSize);
   const { isMobile, isTablet, hasTouchOnlyPointer } = useDeviceInfo();
-  const isTouchTerminal = isMobile || isTablet;
-  const useTouchTerminalInput = (isTouchTerminal || hasTouchOnlyPointer) && runtime.platform === 'web';
-  const enableTabs = true;
-  const showTerminalQuickKeysOnDesktop = useUIStore((state) => state.showTerminalQuickKeysOnDesktop);
-  const showQuickKeys = isTouchTerminal || showTerminalQuickKeysOnDesktop;
+  const isTouch = isMobile || isTablet;
+  // A touch keyboard opens on a tap, never by itself.
+  const takesFocus = !((isTouch || hasTouchOnlyPointer) && runtime.platform === 'web');
+  const showQuickKeysOnDesktop = useUIStore((state) => state.showTerminalQuickKeysOnDesktop);
+  const showQuickKeys = isTouch || showQuickKeysOnDesktop;
 
-  const currentSessionId = useSessionUIStore((s) => s.currentSessionId);
-  const newSessionDraft = useSessionUIStore((s) => s.newSessionDraft);
-  const hasActiveContext = currentSessionId !== null || newSessionDraft?.open === true;
+  const hasSession = useSessionUIStore((state) => state.currentSessionId !== null || state.newSessionDraft?.open === true);
+  const directory = useEffectiveDirectory() ?? null;
+  // No shell starts before the terminal is first looked at.
+  const [wasShown, setWasShown] = React.useState(visible);
+  if (visible && !wasShown) setWasShown(true);
 
-  const effectiveDirectory = useEffectiveDirectory() ?? null;
-  const directoryTerminalState = useTerminalStore((s) =>
-    effectiveDirectory ? s.sessions.get(effectiveDirectory) : undefined,
-  );
+  const controller = React.useRef<TerminalController | null>(null);
+  const focus = React.useCallback(() => {
+    if (takesFocus && document.hasFocus()) controller.current?.focus();
+  }, [takesFocus]);
+  const shells = useShells({ directory, isOpen: wasShown && hasSession, onReady: focus });
+  const { activeTab, trouble } = shells;
+  const activeTabId = activeTab?.id;
+  const sessionId = activeTab?.terminalSessionId;
+  const quickKeys = useQuickKeys({ enabled: showQuickKeys && Boolean(sessionId), send: shells.send, focus });
 
-  const openContextPreview = useUIStore((state) => state.openContextPreview);
-
-  const activeTabId = React.useMemo(() => {
-    if (!directoryTerminalState) return null;
-    if (enableTabs) {
-      return directoryTerminalState.activeTabId ?? directoryTerminalState.tabs[0]?.id ?? null;
-    }
-    return directoryTerminalState.tabs[0]?.id ?? null;
-  }, [directoryTerminalState, enableTabs]);
-
-  const activeTab = React.useMemo(() => {
-    if (!directoryTerminalState) return undefined;
-    if (!activeTabId) return directoryTerminalState.tabs[0];
-    return directoryTerminalState.tabs.find((tab) => tab.id === activeTabId) ?? directoryTerminalState.tabs[0];
-  }, [directoryTerminalState, activeTabId]);
-
-  const terminalTabItems = React.useMemo(() => {
-    return (directoryTerminalState?.tabs ?? []).map((tab) => ({
-      icon: (() => {
-        const tabIconName = tab.iconKey
-          ? PROJECT_ACTION_ICON_MAP[tab.iconKey as ProjectActionIconKey] ?? 'terminal'
-          : 'terminal';
-        return <Icon name={tabIconName} className="h-4 w-4" />;
-      })(),
-      id: tab.id,
-      label: tab.label,
-      title: tab.label,
-      closeLabel: 'Close tab',
-    }));
-  }, [directoryTerminalState?.tabs]);
-
-  const terminalSessionId = activeTab?.terminalSessionId ?? null;
-  const terminalLifecycle = activeTab?.lifecycle ?? 'idle';
-  const streamTabs = React.useMemo(
-    () =>
-      (directoryTerminalState?.tabs ?? []).map((tab) => ({
-        id: tab.id,
-        terminalSessionId: tab.terminalSessionId,
-        label: tab.label,
-      })),
-    [directoryTerminalState?.tabs],
-  );
-  const isConnecting = activeTab?.isConnecting ?? false;
-  const previewUrl = activeTab?.previewUrl ?? null;
-
-  const isTerminalVisible = visible;
-  const [hasOpenedTerminalViewport, setHasOpenedTerminalViewport] = React.useState(isTerminalVisible);
-
+  // Measured again while the panel around it opens.
   React.useEffect(() => {
-    if (isTerminalVisible) {
-      setHasOpenedTerminalViewport(true);
-    }
-  }, [isTerminalVisible]);
-
-  const {
-    connectionError,
-    setConnectionError,
-    isFatalError,
-    setIsFatalError,
-    isReconnectPending,
-    setIsReconnectPending,
-    terminalIdRef,
-    lastViewportSizeRef,
-    directoryRef,
-    activeTabIdRef,
-    resetTerminalPreviewScan,
-    startFresh,
-    startStream,
-  } = useTerminalSessionStream({
-    terminal,
-    effectiveDirectory,
-    activeTabId,
-    terminalSessionId,
-    terminalLifecycle,
-    hasOpenedTerminalViewport,
-    terminalShell,
-    terminalLoginShell,
-    terminalAppearanceRef,
-    enableTabs,
-    hasActiveContext,
-    tabs: streamTabs,
-    focusTerminalWhenWindowActive: () => {
-      if (!useTouchTerminalInput && typeof document !== 'undefined' && document.hasFocus()) {
-        terminalControllerRef.current?.focus();
-      }
-    },
-  });
-
-  const {
-    activeModifier,
-    terminalControllerRef,
-    focusTerminalWhenWindowActive,
-    handleViewportInput,
-    handleModifierToggle,
-    handleMobileKeyPress,
-  } = useTerminalInputHandling({
-    terminal,
-    terminalIdRef,
-    isReconnectPending,
-    setConnectionError,
-    showQuickKeys,
-    terminalSessionId,
-    useTouchTerminalInput,
-  });
-
-  const { isRestarting, handleRestart, handleCreateTab, handleSelectTab, handleCloseTab } =
-    useTerminalTabsManager({
-      terminal,
-      effectiveDirectory,
-      activeTabId,
-      enableTabs,
-      terminalShell,
-      terminalLoginShell,
-      terminalAppearanceRef,
-      lastViewportSizeRef,
-      directoryRef,
-      activeTabIdRef,
-      terminalIdRef,
-      resetTerminalPreviewScan,
-      startFresh,
-      startStream,
-      setConnectionError,
-      setIsFatalError,
-      setIsReconnectPending,
+    if (!visible || !takesFocus) return;
+    const fit = () => controller.current?.fit();
+    const frame = requestAnimationFrame(() => {
+      fit();
+      focus();
     });
-
-  React.useEffect(() => {
-    if (!isTerminalVisible || useTouchTerminalInput) {
-      return;
-    }
-
-    if (typeof window === 'undefined') {
-      focusTerminalWhenWindowActive();
-      return;
-    }
-
-    const rafId = window.requestAnimationFrame(() => {
-      focusTerminalWhenWindowActive();
-    });
-
+    const timers = [220, 400].map((delay) => setTimeout(fit, delay));
     return () => {
-      window.cancelAnimationFrame(rafId);
+      cancelAnimationFrame(frame);
+      timers.forEach(clearTimeout);
     };
-  }, [activeTabId, focusTerminalWhenWindowActive, isTerminalVisible, useTouchTerminalInput]);
-
-  const resolvedFontStack = React.useMemo(() => {
-    const defaultStack = CODE_FONT_OPTION_MAP[DEFAULT_MONO_FONT].stack;
-    if (typeof window === 'undefined') {
-      const fallbackDefinition = CODE_FONT_OPTION_MAP[monoFont] ?? CODE_FONT_OPTION_MAP[DEFAULT_MONO_FONT];
-      return fallbackDefinition.stack;
-    }
-
-    const root = window.getComputedStyle(document.documentElement);
-    const cssStack = root.getPropertyValue('--font-family-mono');
-    if (cssStack && cssStack.trim().length > 0) {
-      return cssStack.trim();
-    }
-
-    const definition = CODE_FONT_OPTION_MAP[monoFont] ?? CODE_FONT_OPTION_MAP[DEFAULT_MONO_FONT];
-    return definition.stack ?? defaultStack;
-  }, [monoFont]);
-
-  const xtermTheme = React.useMemo(() => convertThemeToXterm(currentTheme), [currentTheme]);
-  const activeViewportKey = `${effectiveDirectory ?? 'no-dir'}::${activeTabId ?? 'no-tab'}`;
-
+  }, [activeTabId, focus, sessionId, takesFocus, visible]);
   React.useEffect(() => {
-    if (!isTerminalVisible || useTouchTerminalInput) {
-      return;
-    }
-    const controller = terminalControllerRef.current;
-    if (!controller) {
-      return;
-    }
-    const fitOnce = () => {
-      controller.fit();
+    if (!visible || takesFocus) return;
+    let frame = 0;
+    const fit = () => {
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(() => controller.current?.fit());
     };
-    if (typeof window !== 'undefined') {
-      const rafId = window.requestAnimationFrame(() => {
-        fitOnce();
-        focusTerminalWhenWindowActive();
-      });
-      const timeoutIds = [220, 400].map((delay) => window.setTimeout(fitOnce, delay));
-      return () => {
-        window.cancelAnimationFrame(rafId);
-        timeoutIds.forEach((id) => window.clearTimeout(id));
-      };
-    }
-    fitOnce();
-  }, [focusTerminalWhenWindowActive, isTerminalVisible, useTouchTerminalInput, terminalControllerRef, activeViewportKey, terminalSessionId]);
-
-  React.useEffect(() => {
-    if (!isTerminalVisible || !useTouchTerminalInput) return;
-    let fitFrame: number | null = null;
-    const handleKeyboardSettled = () => {
-      if (fitFrame !== null) window.cancelAnimationFrame(fitFrame);
-      fitFrame = window.requestAnimationFrame(() => {
-        fitFrame = null;
-        terminalControllerRef.current?.fit();
-      });
-    };
-    window.addEventListener('oc:keyboard-settled', handleKeyboardSettled);
+    window.addEventListener('oc:keyboard-settled', fit);
     return () => {
-      window.removeEventListener('oc:keyboard-settled', handleKeyboardSettled);
-      if (fitFrame !== null) window.cancelAnimationFrame(fitFrame);
+      window.removeEventListener('oc:keyboard-settled', fit);
+      cancelAnimationFrame(frame);
     };
-  }, [isTerminalVisible, terminalControllerRef, activeViewportKey, useTouchTerminalInput]);
+  }, [takesFocus, visible]);
 
-  if (!hasActiveContext) {
+  if (!hasSession || !directory) {
     return (
       <div className="flex h-full items-center justify-center p-4 text-center text-sm text-muted-foreground">
-        {'Select a session to open the terminal.'}
+        {hasSession ? 'No working directory available for this session.' : 'Select a session to open the terminal.'}
       </div>
     );
   }
 
-  if (!effectiveDirectory) {
-    return (
-      <div className="flex h-full flex-col items-center justify-center gap-2 p-4 text-center text-sm text-muted-foreground">
-        <p>{'No working directory available for this session.'}</p>
-        <button
-          onClick={handleRestart}
-          className="rounded-lg bg-primary px-3 py-1.5 text-xs font-medium text-primary-foreground hover:bg-primary/90"
-        >
-          {'Retry'}
-        </button>
-      </div>
-    );
-  }
-
-  const quickKeysDisabled = !terminalSessionId || isConnecting || isRestarting || isReconnectPending;
-  const shouldRenderViewport = hasOpenedTerminalViewport;
-
-  // Single header row: tab dropdown + view actions. Hosts with their own
-  // chrome (ContextPanel) portal these into their header via
-  // terminalHeaderSlot instead of rendering this row.
-  const headerControls =
-    enableTabs && directoryTerminalState ? (
-      <>
-        <div className="min-w-0 flex-1">
-          <TerminalTabDropdown
-            items={terminalTabItems}
-            activeId={activeTabId}
-            onSelect={handleSelectTab}
-            onClose={handleCloseTab}
-            onCreate={handleCreateTab}
-          />
-        </div>
-
-        <Button
-          type="button"
-          size="xs"
-          variant="ghost"
-          className="h-8 w-8 shrink-0 p-0"
-          onClick={handleCreateTab}
-          title={'New tab'}
-          aria-label={'New tab'}
-        >
-          <Icon name="add" className="h-4 w-4" />
-        </Button>
-
-        <div className="flex shrink-0 items-center gap-1 overflow-visible">
-          <Button
-            type="button"
-            size="xs"
-            variant="ghost"
-            className="h-8 w-8 p-0"
-            onClick={() => void handleRestart()}
-            disabled={isRestarting}
-            title={'Restart terminal'}
-            aria-label={'Restart terminal'}
-          >
-            <Icon name="restart" className="h-4 w-4" />
-          </Button>
-          {previewUrl ? (
-            <Button
-              type="button"
-              size="xs"
-              variant="outline"
-              className="h-6 shrink-0 gap-1 px-2"
-              onClick={() => {
-                if (!effectiveDirectory) return;
-                openContextPreview(effectiveDirectory, previewUrl);
-              }}
-              title={'Open preview pane'}
-            >
-              <Icon name="global" className="h-3.5 w-3.5 shrink-0" />
-              <span className="whitespace-nowrap">{'Preview'}</span>
-            </Button>
-          ) : null}
-        </div>
-      </>
-    ) : null;
-  const quickKeysControls = (
-    <TerminalQuickKeys
-      isTouchTerminal={isTouchTerminal}
-      activeModifier={activeModifier}
-      disabled={quickKeysDisabled}
-      onKeyPress={handleMobileKeyPress}
-      onModifierToggle={handleModifierToggle}
+  const tabPicker = (
+    <TerminalTabDropdown
+      tabs={shells.tabs}
+      activeTab={activeTab}
+      onSelect={shells.selectTab}
+      onClose={(tab) => void shells.closeTab(tab)}
+      onCreate={shells.addTab}
     />
   );
-
-  // Panel hosts portal the tab dropdown + action buttons into their own
-  // header row, leaving this wrapper without local content when desktop
-  // quick keys are off (the default). Skip it then so no empty padded strip
-  // separates the panel header from the viewport; touch layouts always keep
-  // their wrapper untouched.
-  const renderChromeWrapper = !terminalHeaderSlot || isTouchTerminal || showQuickKeys;
+  const iconButton = isTouch
+    ? { type: 'button', variant: 'ghost', size: 'icon' } as const
+    : { type: 'button', variant: 'ghost', size: 'xs', className: 'h-8 w-8 shrink-0 p-0' } as const;
+  const previewUrl = activeTab?.previewUrl;
+  const actions = (
+    <>
+      <Button {...iconButton} onClick={shells.addTab} title="New tab" aria-label="New tab">
+        <Icon name="add" className="size-4" />
+      </Button>
+      <Button {...iconButton} onClick={() => void shells.restart()} disabled={shells.isRestarting} title="Restart terminal" aria-label="Restart terminal">
+        <Icon name="restart" className="size-4" />
+      </Button>
+      {previewUrl ? (
+        <Button
+          type="button"
+          size={isTouch ? 'sm' : 'xs'}
+          variant="outline"
+          className="shrink-0 gap-1 px-2"
+          onClick={() => useUIStore.getState().openContextPreview(directory, previewUrl)}
+          title="Open preview pane"
+        >
+          <Icon name="global" className="size-3.5 shrink-0" />
+          Preview
+        </Button>
+      ) : null}
+    </>
+  );
+  const header = (
+    <>
+      <div className="min-w-0 flex-1">{tabPicker}</div>
+      {actions}
+    </>
+  );
+  const keys = showQuickKeys ? (
+    <TerminalQuickKeys
+      isTouch={isTouch}
+      modifier={quickKeys.modifier}
+      disabled={!shells.canType}
+      onKey={quickKeys.pressKey}
+      onModifier={quickKeys.toggleModifier}
+    />
+  ) : null;
 
   return (
     <div className="flex h-full flex-col overflow-hidden bg-background">
-      {headerControls && terminalHeaderSlot
-        ? createPortal(
-            <div className="flex min-w-0 flex-1 items-center gap-1.5">{headerControls}</div>,
-            terminalHeaderSlot,
-          )
-        : null}
-      {isTouchTerminal && headerControls && !terminalHeaderSlot && directoryTerminalState ? (
-        <MobileSurfaceHeader
-          leading={
-            <div className="min-w-0 flex-1 -ml-2">
-              <TerminalTabDropdown
-                items={terminalTabItems}
-                activeId={activeTabId}
-                onSelect={handleSelectTab}
-                onClose={handleCloseTab}
-                onCreate={handleCreateTab}
-              />
-            </div>
-          }
-          actions={
-            <>
-              <Button
-                type="button"
-                variant="ghost"
-                size="icon"
-                onClick={handleCreateTab}
-                title={'New tab'}
-                aria-label={'New tab'}
-              >
-                <Icon name="add" className="size-4" />
-              </Button>
-              <Button
-                type="button"
-                variant="ghost"
-                size="icon"
-                onClick={() => void handleRestart()}
-                disabled={isRestarting}
-                title={'Restart terminal'}
-                aria-label={'Restart terminal'}
-              >
-                <Icon name="restart" className="size-4" />
-              </Button>
-              {previewUrl ? (
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  className="h-8 shrink-0 gap-1 px-2"
-                  onClick={() => {
-                    if (!effectiveDirectory) return;
-                    openContextPreview(effectiveDirectory, previewUrl);
-                  }}
-                  title={'Open preview pane'}
-                >
-                  <Icon name="global" className="size-3.5 shrink-0" />
-                  <span className="whitespace-nowrap">{'Preview'}</span>
-                </Button>
-              ) : null}
-            </>
-          }
-        />
-      ) : null}
-      {!isTouchTerminal && renderChromeWrapper ? (
-      <div
-        className={cn(
-          'app-region-no-drag sticky top-0 z-20 shrink-0 bg-background text-xs',
-          'px-3 py-2',
-        )}
-      >
-        {headerControls && !terminalHeaderSlot ? (
-            <div className="flex items-center gap-2 pl-1 pr-1">
-              {headerControls}
-            </div>
-        ) : null}
+      {terminalHeaderSlot
+        ? createPortal(<div className="flex min-w-0 flex-1 items-center gap-1.5">{header}</div>, terminalHeaderSlot)
+        : isTouch
+          ? <MobileSurfaceHeader leading={<div className="-ml-2 min-w-0 flex-1">{tabPicker}</div>} actions={actions} />
+          : <div className="app-region-no-drag flex shrink-0 items-center gap-2 px-4 py-2 text-xs">{header}</div>}
+      {keys && !isTouch ? <div className="app-region-no-drag flex shrink-0 flex-wrap items-center gap-1 px-4 pb-2 pt-1 text-xs">{keys}</div> : null}
 
-        {!isTouchTerminal && showQuickKeys && enableTabs && directoryTerminalState ? (
-          <div className="mt-2 flex flex-wrap items-center gap-1 pl-1 pr-1">{quickKeysControls}</div>
-        ) : null}
-
-        {!isTouchTerminal && showQuickKeys && (!enableTabs || !directoryTerminalState) ? (
-          <div className="mt-2 flex flex-wrap items-center gap-1">{quickKeysControls}</div>
-        ) : null}
-      </div>
-      ) : null}
-
-      <TerminalSandboxNote directory={effectiveDirectory} />
-      <div className="relative flex-1 overflow-hidden" style={{ backgroundColor: xtermTheme.background }}>
-        <div className="h-full w-full box-border pl-4 pr-1.5 pt-3 pb-4">
-          {shouldRenderViewport && effectiveDirectory && directoryTerminalState
-            ? directoryTerminalState.tabs.map((tab) => {
-                const paneActive = tab.id === activeTabId;
-                return (
-                  <TerminalTabPane
-                    key={tab.id}
-                    directory={effectiveDirectory}
-                    tabId={tab.id}
-                    sessionId={tab.terminalSessionId}
-                    sessionKey={`${effectiveDirectory}::${tab.id}`}
-                    isActive={paneActive}
-                    isTerminalVisible={isTerminalVisible}
-                    terminal={terminal}
-                    theme={xtermTheme}
-                    fontFamily={resolvedFontStack}
-                    fontSize={terminalFontSize}
-                    enableTouchScroll={useTouchTerminalInput}
-                    lastViewportSizeRef={lastViewportSizeRef}
-                    onInput={handleViewportInput}
-                    controllerRef={terminalControllerRef}
-                  />
-                );
-              })
-            : null}
+      <TerminalSandboxNote directory={directory} />
+      <div className="relative flex-1 overflow-hidden" style={{ backgroundColor: theme.background }}>
+        <div className="box-border h-full w-full pb-4 pl-4 pr-1.5 pt-3">
+          {wasShown ? shells.tabs.map((tab) => (
+            <TerminalTabPane
+              key={`${directory}::${tab.id}`}
+              directory={directory}
+              tab={tab}
+              isActive={tab === activeTab}
+              isVisible={visible}
+              theme={theme}
+              fontFamily={fontFamily}
+              fontSize={fontSize}
+              enableTouchScroll={!takesFocus}
+              onInput={quickKeys.type}
+              onResize={shells.resize}
+              controllerRef={controller}
+            />
+          )) : null}
         </div>
-        {!isReconnectPending && connectionError && (
-          <div className="absolute inset-x-0 bottom-0 border-t border-[var(--status-error-border)] bg-[var(--status-error-background)] px-3 py-2 text-xs text-foreground flex items-center justify-between gap-2">
-            <span>{connectionError}</span>
-            {isFatalError && isTouchTerminal && (
-              <Button
-                size="sm"
-                variant="secondary"
-                className="h-6 px-2 py-0 text-xs"
-                onClick={() => void handleRestart()}
-                disabled={isRestarting}
-                type="button"
-              >
-                {'Start a new shell'}
+        {trouble?.message ? (
+          <div className="absolute inset-x-0 bottom-0 flex items-center justify-between gap-2 border-t border-[var(--status-error-border)] bg-[var(--status-error-background)] px-3 py-2 text-xs text-foreground">
+            <span>{trouble.message}</span>
+            {trouble.isLost && isTouch ? (
+              <Button type="button" size="xs" variant="secondary" onClick={() => void shells.restart()} disabled={shells.isRestarting}>
+                Start a new shell
               </Button>
-            )}
+            ) : null}
           </div>
-        )}
+        ) : null}
       </div>
-      {isTouchTerminal && showQuickKeys ? (
+      {keys && isTouch ? (
         <div
           className="shrink-0 overflow-x-auto border-t border-border/40 bg-[var(--surface-background)] px-2 pt-1.5 pb-[max(0.375rem,calc(var(--oc-app-bottom-safe,0px)-var(--oc-keyboard-inset,0px)))] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
           data-no-drawer-swipe="true"
         >
-          <div className="flex min-w-max items-center gap-1.5">{quickKeysControls}</div>
+          <div className="flex min-w-max items-center gap-1.5">{keys}</div>
         </div>
       ) : null}
     </div>

@@ -1,44 +1,8 @@
 import { mount, setGlobal, settle, wholePage } from '@/test-kit/page';
 import { beforeEach, expect, mock, test } from 'bun:test';
 import React from 'react';
-import type { TerminalAPI, TerminalError, TerminalHandlers, TerminalStreamEvent } from '@/lib/api/types';
 import { getDefaultTheme } from '@/lib/theme/themes';
-
-/** A server's shells: each session has a sequence of output and whoever is listening to it. */
-class FakeShells implements TerminalAPI {
-  listeners = new Map<string, TerminalHandlers>();
-  open: string[] = [];
-  log: string[] = [];
-  failing: string | null = null;
-  held: Promise<void> | undefined;
-  private started = 0;
-
-  private async start() {
-    await this.held;
-    if (this.failing) throw new Error(this.failing);
-    const sessionId = `shell-${(this.started += 1)}`;
-    this.open.push(sessionId);
-    return { sessionId, cols: 80, rows: 24, status: 'running' as const };
-  }
-  createSession = async ({ cwd }: { cwd: string }) => { this.log.push(`start in ${cwd}`); return this.start(); };
-  restartSession = async (old: string) => { const next = await this.start(); await this.close(old); return next; };
-  connect = (sessionId: string, handlers: TerminalHandlers) => {
-    this.listeners.set(sessionId, handlers);
-    return { close: () => { if (this.listeners.get(sessionId) === handlers) this.listeners.delete(sessionId); } };
-  };
-  sendInput = async (sessionId: string, data: string) => { this.log.push(`${sessionId} < ${JSON.stringify(data)}`); };
-  resize = async ({ sessionId, cols, rows }: { sessionId: string; cols: number; rows: number }) => { this.log.push(`${sessionId} ${cols}x${rows}`); };
-  listShells = async () => [];
-  updateAppearance = async () => undefined;
-  forceKill = async () => undefined;
-  close = async (sessionId: string) => { this.open = this.open.filter((open) => open !== sessionId); };
-
-  send = (sessionId: string, event: TerminalStreamEvent) => settle(() => this.listeners.get(sessionId)!.onEvent(event));
-  fail = (sessionId: string, message: string, code?: string) =>
-    settle(() => this.listeners.get(sessionId)!.onError!(Object.assign(new Error(message), { code }) as TerminalError, true));
-  /** What was asked since the last look. */
-  asked = () => this.log.splice(0);
-}
+import { FakeShells } from './terminal/__tests__/fake-shells';
 
 let shells: FakeShells;
 /** The terminal itself needs a real browser; this one shows its text and counts how often each was built. */

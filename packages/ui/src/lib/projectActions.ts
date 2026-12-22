@@ -1,27 +1,7 @@
 import type { IconName } from "@/components/icon/icons";
 
-export type ProjectActionIconKey =
-  | 'play'
-  | 'build'
-  | 'lint'
-  | 'terminal'
-  | 'tools'
-  | 'bug'
-  | 'flask'
-  | 'rocket'
-  | 'code'
-  | 'server'
-  | 'branch'
-  | 'search'
-  | 'settings'
-  | 'brain'
-  | 'stack'
-  | 'robot'
-  | 'command'
-  | 'file';
-
 export const PROJECT_ACTION_ICONS: Array<{
-  key: ProjectActionIconKey;
+  key: string;
   label: string;
   Icon: IconName;
 }> = [
@@ -45,23 +25,10 @@ export const PROJECT_ACTION_ICONS: Array<{
   { key: 'file', label: 'File', Icon: 'file-text' },
 ];
 
-export const PROJECT_ACTION_ICON_MAP = Object.fromEntries(
-  PROJECT_ACTION_ICONS.map((entry) => [entry.key, entry.Icon])
-) as Record<ProjectActionIconKey, IconName>;
+const ICONS = new Map<string, IconName>(PROJECT_ACTION_ICONS.map(({ key, Icon }) => [key, Icon]));
+
+/** `scan-2` marks Auto-discover, which is no action of the project's own. */
+export const projectActionIcon = (key: string | null | undefined): IconName =>
+  (key === 'scan-2' ? key : ICONS.get(key ?? '') ?? 'play');
 
 export const PROJECT_ACTIONS_UPDATED_EVENT = 'pichamber:project-actions-updated';
-
-export const normalizeProjectActionDirectory = (value: string): string => {
-  const trimmed = (value || '').trim().replace(/\\/g, '/');
-  if (!trimmed) {
-    return '';
-  }
-  if (trimmed === '/') {
-    return '/';
-  }
-  return trimmed.length > 1 ? trimmed.replace(/\/+$/, '') : trimmed;
-};
-
-export const toProjectActionRunKey = (directory: string, actionId: string): string => {
-  return `${normalizeProjectActionDirectory(directory)}::${actionId}`;
-};

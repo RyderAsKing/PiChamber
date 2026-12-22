@@ -67,7 +67,7 @@ export const TabletHeader: React.FC<TabletHeaderProps> = ({ openTab, onSelectTab
             onOpenChange={setMetadataOpen}
             sessionId={isDraft ? null : sessionId}
           />
-          {projectActions ? <ProjectActionsButton {...projectActions} compact className="h-9" /> : null}
+          {projectActions ? <ProjectActionsButton {...projectActions} compact /> : null}
         </div>
       </div>
     </header>

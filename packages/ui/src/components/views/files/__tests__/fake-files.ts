@@ -68,8 +68,9 @@ export class FakeFiles implements FilesAPI {
     const { content, version } = this.read(path);
     return { path, isFile: true, size: content.length, mtimeMs: version, revision: `${path}@${version}` };
   };
-  readFile = async (path: string) => {
+  readFile = async (path: string, options: { optional?: boolean } = {}) => {
     await this.answer('readFile', path);
+    if (options.optional && !this.entries.has(path)) return { path, content: '', revision: null, exists: false };
     const { content, version } = this.read(path);
     return { path, content, revision: `${path}@${version}`, exists: true };
   };

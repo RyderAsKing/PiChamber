@@ -1,0 +1,217 @@
+import { toast } from '@/components/ui';
+import { useTerminalStore } from '@/stores/useTerminalStore';
+import { useUIStore } from '@/stores/useUIStore';
+import type { CreateTerminalOptions, TerminalAPI } from './api/types';
+import { findDevServer } from './detectDevServer';
+import { normalizePath } from './pathNormalization';
+import type { ProjectAction } from './pichamberConfig';
+import { openExternalUrl } from './url';
+
+/**
+ * Project actions run in a terminal tab of their own. A run lasts until it is
+ * stopped, its shell ends, or its tab goes. It lives here and not in the button
+ * that started it, so its address opens once however often the button is drawn.
+ */
+
+export const AUTO_DISCOVER: ProjectAction = { id: '__pichamber_auto_discover_preview__', name: 'Auto-discover', command: '', icon: 'scan-2', autoOpenUrl: true };
+
+const PREVIEW_WAIT_MS = 15_000;
+const STOP_WAIT_MS = 1_000;
+
+const starting = new Set<string>();
+/** The tab each action last ran in, for its next run. */
+const tabs = new Map<string, string>();
+/** Lets go of what a live run holds. */
+const cleanups = new Map<string, () => void>();
+
+export const actionRunKey = (directory: string, actionId: string): string => `${normalizePath(directory) ?? ''}::${actionId}`;
+
+const endRun = (key: string): void => {
+  const cleanup = cleanups.get(key);
+  cleanups.delete(key);
+  cleanup?.();
+  useTerminalStore.getState().removeProjectActionRun(key);
+};
+
+const tabOf = (directory: string, tabId: string | undefined) =>
+  useTerminalStore.getState().getDirectoryState(directory)?.tabs.find(({ id }) => id === tabId);
+
+const revealTerminal = (directory: string, tabId: string): void => {
+  useTerminalStore.getState().setActiveTab(directory, tabId);
+  useUIStore.getState().openContextPanelTab(directory, { mode: 'terminal' });
+};
+
+const parseUrl = (value: string): URL | null => {
+  try {
+    const url = new URL(/^https?:\/\//i.test(value) ? value : `http://${value}`);
+    return url.hostname ? url : null;
+  } catch {
+    return null;
+  }
+};
+
+const ANSI_SEQUENCE = new RegExp(`${String.fromCharCode(27)}\\[[0-9;?]*[ -/]*[@-~]`, 'g');
+const LOCAL_HOSTS = ['localhost', '127.0.0.1', '0.0.0.0', '[::1]'];
+
+/** The address a server most likely answers at: one with a port, on this machine, with the shortest path. */
+const findPrintedUrl = (output: string): string | null => {
+  const printed = (output.replace(ANSI_SEQUENCE, '').match(/https?:\/\/[^\s<>'"`]+/gi) ?? []).map((url) => url.replace(/[),.;]+$/, ''));
+  const extraLength = ({ hostname, pathname, search, hash }: URL) =>
+    (LOCAL_HOSTS.includes(hostname) ? 0 : 10_000) + pathname.length + search.length + hash.length;
+  const [server] = printed.flatMap((url) => parseUrl(url) ?? []).filter(({ port }) => port).sort((a, b) => extraLength(a) - extraLength(b));
+  return server?.origin ?? printed[0] ?? null;
+};
+
+/** Finds the address in output that arrives in pieces: only lines that are complete are read. */
+const createUrlFinder = () => {
+  let rest = '';
+  return (output: string): string | null => {
+    const lines = `${rest}${output}`.split(/[\r\n]+/);
+    rest = (lines.pop() ?? '').slice(-4096);
+    return findPrintedUrl(lines.join('\n'));
+  };
+};
+
+type StartOptions = {
+  /** The project's actions, of which Auto-discover picks a development server. */
+  actions: ProjectAction[];
+  directory: string;
+  terminal: TerminalAPI;
+  shell: Omit<CreateTerminalOptions, 'cwd' | 'sessionId'>;
+};
+
+const start = async (key: string, chosen: ProjectAction, { actions, directory, terminal, shell }: StartOptions): Promise<void> => {
+  const store = useTerminalStore.getState();
+  const ui = useUIStore.getState();
+  const isDiscovered = chosen.id === AUTO_DISCOVER.id;
+  const found = isDiscovered ? await findDevServer(directory, actions) : null;
+  if (isDiscovered && !found) {
+    throw new Error('No dev server command found. Configure a project action or add a "dev" script to package.json.');
+  }
+  const { command, openUrl } = found ?? chosen;
+  const customUrl = chosen.autoOpenUrl ? openUrl?.trim() : '';
+  const previewUrl = customUrl ? parseUrl(customUrl)?.href ?? null : null;
+
+  store.ensureDirectory(directory);
+  const tabId = tabOf(directory, tabs.get(key))?.id ?? store.createTab(directory);
+  tabs.set(key, tabId);
+  store.setTabLabel(directory, tabId, `Action: ${chosen.name}`);
+  store.setTabIconKey(directory, tabId, chosen.icon ?? 'play');
+  store.setActiveTab(directory, tabId);
+  if (!customUrl && !isDiscovered) revealTerminal(directory, tabId);
+
+  store.setConnecting(directory, tabId, true);
+  const tab = tabOf(directory, tabId);
+  let sessionId = tab?.lifecycle === 'running' ? tab.terminalSessionId : null;
+  if (!sessionId) {
+    try {
+      ({ sessionId } = await terminal.createSession({ cwd: directory, sessionId: tabId, ...shell }));
+    } catch (error) {
+      store.setConnecting(directory, tabId, false);
+      throw error;
+    }
+    store.setTabSessionId(directory, tabId, sessionId);
+  }
+
+  let findUrl: ((output: string) => string | null) | null = null;
+  const openFoundUrl = (url: string) => {
+    findUrl = null;
+    if (isDiscovered) {
+      clearTimeout(previewTimer);
+      store.setTabPreviewUrl(directory, tabId, url, { locked: false });
+      store.updateProjectActionRunStatus(key, 'running');
+      ui.openContextPreview(directory, url);
+    } else {
+      void openExternalUrl(url);
+      toast.success('Opened URL from action output');
+    }
+  };
+
+  const isWaiting = isDiscovered && !customUrl;
+  const previewTimer = isWaiting ? setTimeout(() => {
+    store.updateProjectActionRunStatus(key, 'running');
+    revealTerminal(directory, tabId);
+  }, PREVIEW_WAIT_MS) : undefined;
+  const connection = terminal.connect(sessionId, {
+    onEvent: ({ type, data, sequence, replayData }) => {
+      if (type === 'snapshot') {
+        store.replaceBuffer(directory, tabId, data ?? '', sequence ?? 0);
+        store.setConnecting(directory, tabId, false);
+      } else if (type === 'data' && data) {
+        store.appendToBuffer(directory, tabId, data, sequence, replayData);
+        const url = findUrl?.(data);
+        if (url) openFoundUrl(url);
+      } else if (type === 'exit') {
+        store.setTabLifecycle(directory, tabId, 'exited');
+        endRun(key);
+      }
+    },
+    onError: (_error, fatal) => {
+      store.setConnecting(directory, tabId, false);
+      if (fatal) store.setTabSessionId(directory, tabId, null);
+    },
+  });
+  store.setProjectActionRun({ key, directory, actionId: chosen.id, tabId, sessionId, status: isWaiting ? 'waiting-for-preview' : 'running' });
+  const stopWatching = useTerminalStore.subscribe(({ projectActionRuns }) => {
+    if (!projectActionRuns[key] || tabOf(directory, tabId)?.terminalSessionId !== sessionId) endRun(key);
+  });
+  cleanups.set(key, () => {
+    clearTimeout(previewTimer);
+    stopWatching();
+    connection.close();
+  });
+
+  store.setTabPreviewUrl(directory, tabId, previewUrl, { locked: Boolean(customUrl) });
+  // Read from here on, so an address from the tab's last run is not opened again.
+  if (chosen.autoOpenUrl && !customUrl) findUrl = createUrlFinder();
+  const typed = command.trim().replace(/\r\n?/g, '\n').replace(/(?![\t\n])\p{Cc}/gu, '');
+  await terminal.sendInput(sessionId, `${typed}\r`);
+
+  if (previewUrl) {
+    ui.openContextPreview(directory, previewUrl);
+    toast.success('Opened action URL');
+  } else if (customUrl) {
+    toast.error('Invalid custom URL format');
+  }
+};
+
+/** Throws when the action could not be started. One that already runs is left alone. */
+export const startProjectAction = async (action: ProjectAction, options: StartOptions): Promise<void> => {
+  const key = actionRunKey(options.directory, action.id);
+  if (starting.has(key) || useTerminalStore.getState().projectActionRuns[key]) return;
+  starting.add(key);
+  try {
+    await start(key, action, options);
+  } catch (error) {
+    endRun(key);
+    throw error;
+  } finally {
+    starting.delete(key);
+  }
+};
+
+/** Interrupts the run, and ends its shell when that does not. */
+export const stopProjectAction = async (key: string, terminal: TerminalAPI): Promise<void> => {
+  const store = useTerminalStore.getState();
+  const run = store.projectActionRuns[key];
+  if (!run || run.status === 'stopping') return;
+  store.updateProjectActionRunStatus(key, 'stopping');
+
+  await new Promise<void>((resolve) => {
+    const finish = () => {
+      clearTimeout(timer);
+      stopWatching();
+      resolve();
+    };
+    const timer = setTimeout(finish, STOP_WAIT_MS);
+    const stopWatching = useTerminalStore.subscribe(({ projectActionRuns }) => {
+      if (projectActionRuns[key]?.sessionId !== run.sessionId) finish();
+    });
+    terminal.sendInput(run.sessionId, '\x03').catch(() => undefined);
+  });
+
+  if (useTerminalStore.getState().projectActionRuns[key]?.sessionId !== run.sessionId) return;
+  await terminal.forceKill({ sessionId: run.sessionId }).catch(() => undefined);
+  if (tabOf(run.directory, run.tabId)?.terminalSessionId === run.sessionId) store.setTabSessionId(run.directory, run.tabId, null);
+  endRun(key);
+};

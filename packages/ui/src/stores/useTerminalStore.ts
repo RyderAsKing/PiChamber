@@ -30,7 +30,7 @@ export const EMPTY_TERMINAL_BUFFER: TerminalBuffer = Object.freeze({
 
 type TerminalTabLifecycle = 'idle' | 'running' | 'exited';
 
-type TerminalTab = {
+export type TerminalTab = {
   id: string;
   terminalSessionId: string | null;
   lifecycle: TerminalTabLifecycle;

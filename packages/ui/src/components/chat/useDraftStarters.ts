@@ -1,315 +1,131 @@
 import React from 'react';
 import { arrayMove } from '@dnd-kit/sortable';
-import { useUIStore } from '@/stores/useUIStore';
-import {
-    promptTemplatesCacheKey,
-    usePromptTemplatesStore,
-} from '@/stores/usePromptTemplatesStore';
-import { useProjectsStore } from '@/stores/useProjectsStore';
-import { useEffectiveDirectory } from '@/hooks/useEffectiveDirectory';
-import { getRuntimeKey, subscribeRuntimeEndpointChanged } from '@/lib/runtime-switch';
-import { updateDesktopSettings } from '@/lib/persistence';
-import { getProjectDraftStarters, saveProjectDraftStarters } from '@/lib/pichamberConfig';
 import type { IconName } from '@/components/icon/icons';
+import { toast } from '@/components/ui';
+import { useEffectiveDirectory } from '@/hooks/useEffectiveDirectory';
 import {
-    BUILTIN_TEXT_STARTERS,
-    DEFAULT_GLOBAL_STARTERS,
-    PROMPT_FALLBACK_ICON,
-    buildPromptWinnerMap,
-    dedupeStarterInvocations,
-    normalizeStarterLabel,
-    sameStarter,
-    starterKey,
-    type DraftStarterRef,
+  BUILTIN_TEXT_STARTERS,
+  DEFAULT_GLOBAL_STARTERS,
+  sanitizeStarterRefs,
+  starterKey,
+  starterLabel,
+  type DraftStarterRef,
 } from '@/lib/draftStarters';
+import { errorMessage } from '@/lib/errorMessage';
+import { getProjectDraftStarters } from '@/lib/pichamberConfig';
+import { changePinnedStarters, type StarterScope } from '@/lib/pinnedStarters';
+import { getRuntimeKey, subscribeRuntimeEndpointChanged } from '@/lib/runtime-switch';
+import { useProjectsStore } from '@/stores/useProjectsStore';
+import { promptTemplatesCacheKey, usePromptTemplatesStore, type PromptTemplate } from '@/stores/usePromptTemplatesStore';
+import { useUIStore } from '@/stores/useUIStore';
 
-type StarterGroup = 'global' | 'project';
-const EMPTY_PROMPTS: never[] = [];
-
-export type ResolvedStarter = {
-    id: string;
-    ref: DraftStarterRef;
-    group: StarterGroup;
-    label: string;
-    icon: IconName;
-    /**
-     * Text to insert into the composer. Prompt starters use the native
-     * `/name ` invocation; built-in text starters use literal prompt text.
-     */
-    insertText: string;
-    /** Bare prompt name for `/name` starters; empty for built-in text. */
-    promptName: string;
+export type Starter = {
+  id: string;
+  scope: StarterScope;
+  label: string;
+  icon: IconName;
+  /** What it puts in the composer. */
+  text: string;
 };
 
-export type PinnableSection = 'prompt';
+export type PinnablePrompt = { name: string; label: string; scope: StarterScope };
 
-export type PinnableItem = {
-    type: 'prompt';
-    name: string;
-    label: string;
-    icon: IconName;
-    section: PinnableSection;
-    scope: 'user' | 'project';
-};
-
-const chipId = (group: StarterGroup, ref: DraftStarterRef): string => `${group}:${starterKey(ref)}`;
-
-export type UseDraftStartersResult = {
-    global: ResolvedStarter[];
-    project: ResolvedStarter[];
-    pinnable: PinnableItem[];
-    hasProject: boolean;
-    ensureLoaded: () => void;
-    addStarter: (item: PinnableItem) => void;
-    removeStarter: (group: StarterGroup, ref: DraftStarterRef) => void;
-    reorder: (group: StarterGroup, fromId: string, toId: string) => void;
-};
+const NO_PROMPTS: PromptTemplate[] = [];
 
 /**
- * Draft starters for the effective new-session directory: pinned Pi
- * prompt-template starters plus built-in text starters.
- *
- * - Lists editable, invokable native prompts from the authoritative
- *   prompt-template store (never snippets, never skills, never files).
- * - Built-in text starters resolve locally without a catalog lookup.
- * - Global starters persist in PiChamber global settings; project starters in
- *   project config, resolved against the effective draft directory (not merely
- *   the sidebar selection).
- * - A project prompt may override a same-named global prompt; resolution
- *   matches Pi's `/name` execution and never shows two chips with the same
- *   invocation.
- * - Only a successful authoritative catalog marks a prompt starter
- *   unresolved; fetch failure preserves the last known resolution.
+ * The starters of the new session's project and the global ones, and the
+ * prompts that can still be pinned. A pinned prompt is left out only when a
+ * list that did load does not have it: a failed read hides nothing.
  */
-export function useDraftStarters(): UseDraftStartersResult {
-    const globalRaw = useUIStore((s) => s.globalDraftStarters);
-    const prompts = usePromptTemplatesStore((s) => s.prompts);
-    const activePromptCacheKey = usePromptTemplatesStore((s) => s.activeCacheKey);
-    const loadPrompts = usePromptTemplatesStore((s) => s.loadPrompts);
-    const activeProjectId = useProjectsStore((s) => s.activeProjectId);
-    const projects = useProjectsStore((s) => s.projects);
-    const effectiveDirectory = useEffectiveDirectory();
+export const useDraftStarters = () => {
+  const globalStarters = useUIStore((state) => state.globalDraftStarters) ?? DEFAULT_GLOBAL_STARTERS;
+  const activeProject = useProjectsStore((state) => state.projects.find(({ id }) => id === state.activeProjectId));
+  const { id: projectId, path: projectPath } = activeProject ?? {};
+  const project = React.useMemo(
+    () => (projectId && projectPath ? { id: projectId, path: projectPath } : null),
+    [projectId, projectPath],
+  );
+  const runtimeKey = React.useSyncExternalStore(subscribeRuntimeEndpointChanged, getRuntimeKey);
 
-    const projectRef = React.useMemo(() => {
-        if (!activeProjectId) return null;
-        const found = projects.find((p) => p.id === activeProjectId);
-        if (!found?.path) return null;
-        return { id: found.id, path: found.path };
-    }, [activeProjectId, projects]);
+  const [projectStarters, setProjectStarters] = React.useState<DraftStarterRef[]>([]);
+  React.useEffect(() => {
+    let isCurrent = true;
+    setProjectStarters([]);
+    if (project) {
+      getProjectDraftStarters(project).then((starters) => { if (isCurrent) setProjectStarters(starters); }, () => undefined);
+    }
+    return () => { isCurrent = false; };
+  }, [project, runtimeKey]);
 
-    const [projectStarters, setProjectStarters] = React.useState<DraftStarterRef[]>([]);
-    // Tracks directories with at least one successful authoritative prompt
-    // fetch. Only those may mark a starter unresolved (deletion); failures
-    // and never-loaded scopes preserve the last known resolution.
-    const authoritativeDirsRef = React.useRef<Set<string>>(new Set());
-    const [authoritativeTick, setAuthoritativeTick] = React.useState(0);
+  const directory = useEffectiveDirectory();
+  const loadPrompts = usePromptTemplatesStore((state) => state.loadPrompts);
+  const promptsKey = promptTemplatesCacheKey(runtimeKey, directory);
+  const listed = usePromptTemplatesStore((state) => (state.activeCacheKey === promptsKey ? state.prompts : NO_PROMPTS));
+  const [loadedKey, setLoadedKey] = React.useState<string | null>(null);
+  const refreshPrompts = React.useCallback(async () => {
+    if (directory && await loadPrompts(directory)) setLoadedKey(promptsKey);
+  }, [directory, loadPrompts, promptsKey]);
+  React.useEffect(() => { void refreshPrompts(); }, [refreshPrompts]);
 
-    React.useEffect(() => {
-        let cancelled = false;
-        if (!projectRef) {
-            setProjectStarters([]);
-            return;
-        }
-        getProjectDraftStarters(projectRef)
-            .then((refs) => { if (!cancelled) setProjectStarters(refs); })
-            .catch(() => { if (!cancelled) setProjectStarters([]); });
-        return () => { cancelled = true; };
-    }, [projectRef]);
+  /** What `/name` runs: the project's own prompt before a global one. */
+  const promptByName = React.useMemo(() => {
+    const rank = ({ location }: PromptTemplate) => ['global', 'project'].indexOf(location);
+    const winners = new Map<string, PromptTemplate>();
+    for (const prompt of listed) {
+      const other = winners.get(prompt.name);
+      if (!other || rank(prompt) > rank(other)) winners.set(prompt.name, prompt);
+    }
+    return winners;
+  }, [listed]);
 
-    // Runtime switches clear resolved catalogs; project starters reload from
-    // the new server on next projectRef change (or clear until then).
-    React.useEffect(() => {
-        const unsubscribe = subscribeRuntimeEndpointChanged(() => {
-            authoritativeDirsRef.current.clear();
-            setAuthoritativeTick((t) => t + 1);
-            setProjectStarters([]);
-        });
-        return unsubscribe;
-    }, []);
+  const shown = React.useMemo(() => {
+    const texts = new Set<string>();
+    const resolve = (scope: StarterScope, starters: readonly DraftStarterRef[]) => starters.flatMap((ref): Starter[] => {
+      const isGone = ref.type === 'prompt' && loadedKey === promptsKey && !promptByName.has(ref.name);
+      const starter = ref.type === 'text'
+        ? BUILTIN_TEXT_STARTERS[ref.key]
+        : { label: starterLabel(ref.name), icon: 'book-open' as const, text: `/${ref.name} ` };
+      // The project's is what `/name` would run, so a global twin is not shown.
+      if (isGone || texts.has(starter.text)) return [];
+      texts.add(starter.text);
+      return [{ ...starter, id: `${scope}:${starterKey(ref)}`, scope }];
+    });
+    const own = resolve('project', projectStarters);
+    return { project: own, global: resolve('global', globalStarters) };
+  }, [globalStarters, loadedKey, projectStarters, promptByName, promptsKey]);
 
-    const ensureLoaded = React.useCallback(() => {
-        if (effectiveDirectory) void loadPrompts(effectiveDirectory);
-    }, [effectiveDirectory, loadPrompts]);
+  const pinnable = React.useMemo(() => {
+    const pinned = new Set([...globalStarters, ...projectStarters].map(starterKey));
+    return [...promptByName.values()].flatMap(({ name, location, editable }): PinnablePrompt[] => (
+      editable && (location === 'global' || location === 'project') && !pinned.has(`prompt:${name}`)
+        ? [{ name, label: starterLabel(name), scope: location }]
+        : []
+    ));
+  }, [globalStarters, projectStarters, promptByName]);
 
-    React.useEffect(() => {
-        if (!effectiveDirectory) return;
-        let cancelled = false;
-        const runtimeKey = getRuntimeKey();
-        void loadPrompts(effectiveDirectory).then((ok) => {
-            if (cancelled) return;
-            if (getRuntimeKey() !== runtimeKey) return;
-            if (ok) {
-                authoritativeDirsRef.current.add(effectiveDirectory);
-                setAuthoritativeTick((t) => t + 1);
-            }
-        });
-        return () => { cancelled = true; };
-    }, [effectiveDirectory, loadPrompts]);
-
-    const expectedPromptCacheKey = promptTemplatesCacheKey(
-        getRuntimeKey(),
-        effectiveDirectory,
+  const change = (scope: StarterScope, update: (starters: DraftStarterRef[]) => DraftStarterRef[]) => {
+    const apply = (starters: DraftStarterRef[]) => sanitizeStarterRefs(update(starters));
+    const before = projectStarters;
+    if (scope === 'project') setProjectStarters(apply(before));
+    changePinnedStarters(scope, project, apply).then(
+      (saved) => { if (scope === 'project') setProjectStarters(saved); },
+      (error) => {
+        setProjectStarters(before);
+        toast.error('Could not save the starters', { description: errorMessage(error) });
+      },
     );
-    const activePromptScopeMatches = activePromptCacheKey === expectedPromptCacheKey;
-    // Never resolve or offer prompts from the previous directory while the
-    // effective directory's catalog is loading.
-    const scopedPrompts = activePromptScopeMatches ? prompts : EMPTY_PROMPTS;
+  };
+  const idIn = (scope: StarterScope) => (ref: DraftStarterRef) => `${scope}:${starterKey(ref)}`;
 
-    // Authoritative prompt index for the effective directory: prefer project
-    // override for same-named prompts (matching Pi `/name` resolution).
-    const promptByName = React.useMemo(
-        () => buildPromptWinnerMap(scopedPrompts),
-        [scopedPrompts],
-    );
-
-    const isAuthoritative = effectiveDirectory
-        ? activePromptScopeMatches && authoritativeDirsRef.current.has(effectiveDirectory)
-        : false;
-    // Touch the tick so authoritative updates re-resolve even when the Set
-    // identity is stable.
-    void authoritativeTick;
-
-    const resolve = React.useCallback((ref: DraftStarterRef, group: StarterGroup): ResolvedStarter | null => {
-        if (ref.type === 'text') {
-            const builtin = BUILTIN_TEXT_STARTERS[ref.key];
-            if (!builtin) return null;
-            return {
-                id: chipId(group, ref),
-                ref,
-                group,
-                label: builtin.label,
-                icon: builtin.icon,
-                insertText: builtin.text,
-                promptName: '',
-            };
-        }
-        const prompt = promptByName.get(ref.name);
-        if (!prompt) {
-            // Only an authoritative catalog may mark unresolved (deletion).
-            // Failures and never-loaded scopes preserve the chip.
-            if (!isAuthoritative) {
-                return {
-                    id: chipId(group, ref),
-                    ref,
-                    group,
-                    label: normalizeStarterLabel(ref.name),
-                    icon: PROMPT_FALLBACK_ICON,
-                    insertText: `/${ref.name} `,
-                    promptName: ref.name,
-                };
-            }
-            return null;
-        }
-        return {
-            id: chipId(group, ref),
-            ref,
-            group,
-            label: normalizeStarterLabel(ref.name),
-            icon: PROMPT_FALLBACK_ICON,
-            insertText: `/${ref.name} `,
-            promptName: ref.name,
-        };
-    }, [promptByName, isAuthoritative]);
-
-    const globalRefs = React.useMemo<readonly DraftStarterRef[]>(
-        () => globalRaw ?? DEFAULT_GLOBAL_STARTERS,
-        [globalRaw],
-    );
-
-    const globalResolved = React.useMemo(
-        () => globalRefs.map((r) => resolve(r, 'global')).filter((x): x is ResolvedStarter => x !== null),
-        [globalRefs, resolve],
-    );
-    const projectResolved = React.useMemo(
-        () => projectStarters.map((r) => resolve(r, 'project')).filter((x): x is ResolvedStarter => x !== null),
-        [projectStarters, resolve],
-    );
-
-    // Never show two chips that insert the same invocation. Project override
-    // wins (it is what `/name` would invoke); global duplicate is hidden.
-    const { global, project } = React.useMemo(
-        () => dedupeStarterInvocations(projectResolved, globalResolved),
-        [projectResolved, globalResolved],
-    );
-
-    const pinnedKeys = React.useMemo(() => {
-        const set = new Set<string>();
-        for (const r of globalRefs) set.add(starterKey(r));
-        for (const r of projectStarters) set.add(starterKey(r));
-        return set;
-    }, [globalRefs, projectStarters]);
-
-    const pinnable = React.useMemo<PinnableItem[]>(() => {
-        // Starter picker lists editable, invokable native prompts from the
-        // effective directory only. Skills and snippets are never pinnable.
-        // Dedupe same-named global/project rows to the Pi winner (project).
-        const byName = new Map<string, PinnableItem>();
-        for (const prompt of scopedPrompts) {
-            if (prompt.editable !== true) continue;
-            if (prompt.location !== 'global' && prompt.location !== 'project') continue;
-            const existing = byName.get(prompt.name);
-            const scope: 'user' | 'project' = prompt.location === 'project' ? 'project' : 'user';
-            const item: PinnableItem = {
-                type: 'prompt',
-                name: prompt.name,
-                label: normalizeStarterLabel(prompt.name),
-                icon: PROMPT_FALLBACK_ICON,
-                section: 'prompt',
-                scope,
-            };
-            if (!existing) {
-                byName.set(prompt.name, item);
-                continue;
-            }
-            if (scope === 'project' && existing.scope !== 'project') {
-                byName.set(prompt.name, item);
-            }
-        }
-        return [...byName.values()].filter(
-            (item) => !pinnedKeys.has(`${item.type}:${item.name}`),
-        );
-    }, [scopedPrompts, pinnedKeys]);
-
-    const persistGlobal = React.useCallback((next: DraftStarterRef[]) => {
-        useUIStore.getState().setGlobalDraftStarters(next);
-        void updateDesktopSettings({ draftStarters: next });
-    }, []);
-
-    const persistProject = React.useCallback((next: DraftStarterRef[]) => {
-        setProjectStarters(next);
-        if (projectRef) void saveProjectDraftStarters(projectRef, next);
-    }, [projectRef]);
-
-    const addStarter = React.useCallback((item: PinnableItem) => {
-        if (item.type !== 'prompt') return;
-        const ref: DraftStarterRef = { type: 'prompt', name: item.name };
-        if (item.scope === 'project') {
-            if (!projectRef || projectStarters.some((r) => sameStarter(r, ref))) return;
-            persistProject([...projectStarters, ref]);
-        } else {
-            const base = globalRaw ?? DEFAULT_GLOBAL_STARTERS;
-            if (base.some((r) => sameStarter(r, ref))) return;
-            persistGlobal([...base, ref]);
-        }
-    }, [projectRef, projectStarters, globalRaw, persistProject, persistGlobal]);
-
-    const removeStarter = React.useCallback((group: StarterGroup, ref: DraftStarterRef) => {
-        if (group === 'project') {
-            persistProject(projectStarters.filter((r) => !sameStarter(r, ref)));
-        } else {
-            const base = globalRaw ?? DEFAULT_GLOBAL_STARTERS;
-            persistGlobal(base.filter((r) => !sameStarter(r, ref)));
-        }
-    }, [projectStarters, globalRaw, persistProject, persistGlobal]);
-
-    const reorder = React.useCallback((group: StarterGroup, fromId: string, toId: string) => {
-        const base = group === 'project' ? projectStarters : (globalRaw ?? DEFAULT_GLOBAL_STARTERS);
-        const from = base.findIndex((r) => chipId(group, r) === fromId);
-        const to = base.findIndex((r) => chipId(group, r) === toId);
-        if (from < 0 || to < 0 || from === to) return;
-        const next = arrayMove([...base], from, to);
-        if (group === 'project') persistProject(next); else persistGlobal(next);
-    }, [projectStarters, globalRaw, persistProject, persistGlobal]);
-
-    return { global, project, pinnable, hasProject: !!projectRef, ensureLoaded, addStarter, removeStarter, reorder };
-}
+  return {
+    ...shown,
+    pinnable,
+    refreshPrompts,
+    pin: ({ name, scope }: PinnablePrompt) => change(scope, (starters) => [...starters, { type: 'prompt', name }]),
+    remove: ({ id, scope }: Starter) => change(scope, (starters) => starters.filter((ref) => idIn(scope)(ref) !== id)),
+    move: ({ id, scope }: Starter, toId: string) => change(scope, (starters) => {
+      const ids = starters.map(idIn(scope));
+      return ids.includes(toId) ? arrayMove(starters, ids.indexOf(id), ids.indexOf(toId)) : starters;
+    }),
+  };
+};

@@ -98,7 +98,7 @@ export const Header: React.FC = () => {
         )}
         <div className="ml-auto flex shrink-0 items-center gap-1">
           <BackgroundTasksMenu />
-          {projectActions ? <ProjectActionsButton {...projectActions} className="mr-1" /> : null}
+          {projectActions ? <ProjectActionsButton {...projectActions} /> : null}
           {canUseElectronDesktopIPC() && (isDraft || sessionId) ? (
             <Tooltip>
               <TooltipTrigger asChild>

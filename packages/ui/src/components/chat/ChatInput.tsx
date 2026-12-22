@@ -1794,88 +1794,27 @@ const ChatInputComponent: React.FC<ChatInputProps> = ({
     [inputMode],
   );
 
-  // Shared composer focus helper for starter insertion. Keeps the
-  // text-and-selection transaction in one place.
-  const focusComposerAt = React.useCallback((caret: number) => {
-    const focusEditor = () => {
-      try {
-        composerRef.current?.focus({ preventScroll: true });
-      } catch {
-        composerRef.current?.focus();
-      }
-      composerRef.current?.setSelection(caret);
+  // A starter goes before what is already written, so that becomes the
+  // arguments of a `/name ` starter, and waits there to be edited.
+  const insertStarter = React.useCallback((text: string) => {
+    const editor = composerRef.current;
+    const current = editor?.getValue() ?? messageRef.current;
+    const written = current.trimStart();
+    const start = written ? `${text.trimEnd()} ` : text;
+    if (editor) editor.replaceRange(0, current.length, `${start}${written}`, start.length);
+    else setMessage(`${start}${written}`);
+    closeAutocomplete();
+    // Focus settles late when the starter came from a closing dialog or another screen.
+    const focus = () => {
+      composerRef.current?.focus({ preventScroll: true });
+      composerRef.current?.setSelection(start.length);
     };
     requestAnimationFrame(() => {
-      focusEditor();
-      requestAnimationFrame(focusEditor);
+      focus();
+      requestAnimationFrame(focus);
     });
-    setTimeout(focusEditor, 60);
-  }, []);
-
-  // Pinned prompt starters insert `/name ` for editing (never submit
-  // immediately, never expand in PiChamber). Pi expands natively on send.
-  // Preserves attachments and draft config; focuses the composer with the
-  // caret after the trailing space so `$1`/`$@`/args can be typed.
-  const insertStarterPrompt = React.useCallback(
-    (promptName: string) => {
-      const clean = promptName.trim();
-      if (!clean) return;
-      const prefix = `/${clean} `;
-      const editor = composerRef.current;
-      const current = editor?.getValue() ?? messageRef.current ?? "";
-      // If the composer already holds text, prepend the prompt command so
-      // existing draft text becomes trailing arguments; otherwise just the
-      // command. One text-and-selection transaction where supported.
-      const nextValue = current.trim().length > 0 ? `${prefix}${current.replace(/^\s+/, "")}` : prefix;
-      const caret = prefix.length;
-      if (editor) {
-        try {
-          editor.replaceRange(0, current.length, nextValue, caret);
-        } catch {
-          setMessage(nextValue);
-          requestAnimationFrame(() => editor.setSelection(caret));
-        }
-      } else {
-        setMessage(nextValue);
-      }
-      updateAutocompleteState(nextValue, caret, "manual", prefix);
-      closeAutocomplete();
-      focusComposerAt(caret);
-    },
-    [closeAutocomplete, focusComposerAt, setMessage, updateAutocompleteState],
-  );
-
-  // Built-in text starters insert literal prompt text for editing (never
-  // submit immediately). Preserves attachments and draft config; focuses the
-  // composer at the end of the inserted text (or before existing draft text
-  // when prepending so the draft becomes trailing context).
-  const insertStarterText = React.useCallback(
-    (text: string) => {
-      const clean = text.trim();
-      if (!clean) return;
-      const editor = composerRef.current;
-      const current = editor?.getValue() ?? messageRef.current ?? "";
-      const hasExisting = current.trim().length > 0;
-      const nextValue = hasExisting
-        ? `${clean} ${current.replace(/^\s+/, "")}`
-        : clean;
-      const caret = hasExisting ? clean.length + 1 : clean.length;
-      if (editor) {
-        try {
-          editor.replaceRange(0, current.length, nextValue, caret);
-        } catch {
-          setMessage(nextValue);
-          requestAnimationFrame(() => editor.setSelection(caret));
-        }
-      } else {
-        setMessage(nextValue);
-      }
-      updateAutocompleteState(nextValue, caret, "manual");
-      closeAutocomplete();
-      focusComposerAt(caret);
-    },
-    [closeAutocomplete, focusComposerAt, setMessage, updateAutocompleteState],
-  );
+    setTimeout(focus, 60);
+  }, [closeAutocomplete, setMessage]);
 
   // Starter chips rendered outside this component (welcome screen) request
   // insertion via the input store; consume here so focus/caret stay with the
@@ -1884,9 +1823,8 @@ const ChatInputComponent: React.FC<ChatInputProps> = ({
     if (pendingStarterInsert == null) return;
     const pending = useInputStore.getState().consumePendingStarterInsert();
     if (!pending) return;
-    if ("text" in pending) insertStarterText(pending.text);
-    else insertStarterPrompt(pending.name);
-  }, [pendingStarterInsert, insertStarterPrompt, insertStarterText]);
+    insertStarter("text" in pending ? pending.text : `/${pending.name} `);
+  }, [pendingStarterInsert, insertStarter]);
 
   const handleKeyDown = useComposerKeyNavigation({
     inputMode,
@@ -2728,11 +2666,7 @@ const ChatInputComponent: React.FC<ChatInputProps> = ({
         !isMobile &&
         !isMiniChatSurface ? (
           <DraftPresetChips
-            onInsert={(starter) =>
-              starter.ref.type === 'text'
-                ? insertStarterText(starter.insertText)
-                : insertStarterPrompt(starter.promptName)
-            }
+            onInsert={insertStarter}
             className="chat-input-column mt-3"
           />
         ) : null}

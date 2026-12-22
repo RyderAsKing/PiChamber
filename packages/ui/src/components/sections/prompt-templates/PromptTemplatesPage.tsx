@@ -5,16 +5,14 @@ import {
   ResourceEditorPage,
   ResourceListPage,
 } from '@/components/sections/shared/ResourceLibrary';
-import { freeResourceName, type ResourceForm, type ResourceScope } from '@/components/sections/shared/resourceItems';
+import { freeResourceName, type ResourceForm } from '@/components/sections/shared/resourceItems';
 import { SettingsSection } from '@/components/sections/shared/SettingsSection';
 import { toast } from '@/components/ui';
 import { useEffectiveDirectory } from '@/hooks/useEffectiveDirectory';
-import { updateDesktopSettings } from '@/lib/persistence';
 import { busySettingsMessage, deferredSettingsMessage } from '@/lib/pi/mutation-status';
-import { getProjectDraftStarters, saveProjectDraftStarters } from '@/lib/pichamberConfig';
+import { movePinnedPrompt } from '@/lib/pinnedStarters';
 import { useProjectsStore } from '@/stores/useProjectsStore';
 import { invalidatePromptTemplatesLoadCache, usePromptTemplatesStore } from '@/stores/usePromptTemplatesStore';
-import { useUIStore } from '@/stores/useUIStore';
 import { promptVariableChips } from './promptVariables';
 
 const KIND = {
@@ -26,68 +24,6 @@ const KIND = {
   settingsItem: 'prompt-templates.create',
   contentSettingsItem: 'prompt-templates.content',
 } as const;
-
-const updatePinnedPromptReference = async ({
-  previousName,
-  nextName,
-  previousLocation,
-  nextLocation,
-}: {
-  previousName: string;
-  nextName: string;
-  previousLocation: ResourceScope;
-  nextLocation: ResourceScope;
-}): Promise<boolean> => {
-  const projectsState = useProjectsStore.getState();
-  const activeProject = projectsState.projects.find(
-    (project) => project.id === projectsState.activeProjectId,
-  );
-  const projectRef = activeProject?.path
-    ? { id: activeProject.id, path: activeProject.path }
-    : null;
-  const globalStarters = useUIStore.getState().globalDraftStarters ?? [];
-  const projectStarters = projectRef
-    ? await getProjectDraftStarters(projectRef)
-    : [];
-  const source = previousLocation === "project" ? projectStarters : globalStarters;
-  const wasPinned = source.some(
-    (starter) => starter.type === "prompt" && starter.name === previousName,
-  );
-  if (!wasPinned) return true;
-  if (nextLocation === "project" && !projectRef) return false;
-
-  const removePrevious = (starters: typeof globalStarters) =>
-    starters.filter(
-      (starter) => !(starter.type === "prompt" && starter.name === previousName),
-    );
-  let nextGlobal = previousLocation === "global"
-    ? removePrevious(globalStarters)
-    : globalStarters;
-  let nextProject = previousLocation === "project"
-    ? removePrevious(projectStarters)
-    : projectStarters;
-  const replacement = {
-    type: "prompt" as const,
-    name: nextName,
-    scope: nextLocation,
-  };
-  if (nextLocation === "project") {
-    if (!nextProject.some((starter) => starter.type === "prompt" && starter.name === nextName)) {
-      nextProject = [...nextProject, replacement];
-    }
-  } else if (!nextGlobal.some((starter) => starter.type === "prompt" && starter.name === nextName)) {
-    nextGlobal = [...nextGlobal, replacement];
-  }
-
-  if (JSON.stringify(nextGlobal) !== JSON.stringify(globalStarters)) {
-    useUIStore.getState().setGlobalDraftStarters(nextGlobal);
-    await updateDesktopSettings({ draftStarters: nextGlobal });
-  }
-  if (projectRef && JSON.stringify(nextProject) !== JSON.stringify(projectStarters)) {
-    return saveProjectDraftStarters(projectRef, nextProject);
-  }
-  return true;
-};
 
 /** Pi-owned prompt templates. Pi expands their native `/name` commands. */
 export const PromptTemplatesPage: React.FC = () => {
@@ -128,13 +64,14 @@ export const PromptTemplatesPage: React.FC = () => {
       if (result === 'deferred') toast.info(deferredSettingsMessage(`Prompt /${name}`));
       else toast.success(`Prompt /${name} ${selected ? 'updated' : 'created'}`);
       if (selected && (name !== saved.name || scope !== saved.scope)) {
-        const startersUpdated = await updatePinnedPromptReference({
-          previousName: saved.name,
-          nextName: name,
-          previousLocation: saved.scope,
-          nextLocation: scope,
-        }).catch(() => false);
-        if (!startersUpdated) {
+        const { activeProjectId, projects } = useProjectsStore.getState();
+        try {
+          await movePinnedPrompt(
+            { name: saved.name, scope: saved.scope },
+            { name, scope },
+            projects.find(({ id }) => id === activeProjectId) ?? null,
+          );
+        } catch {
           toast.warning('The prompt was updated, but one or more pinned starters could not be updated.');
         }
       }

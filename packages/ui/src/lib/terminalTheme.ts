@@ -118,3 +118,10 @@ export function getXtermTerminalOptions(
     },
   };
 }
+
+/** What a shell is told about the page's colours, so that programs in it can match them. */
+export const terminalAppearance = ({ colors, metadata }: Theme) => ({
+  themeMode: metadata.variant === 'light' ? 'light' as const : 'dark' as const,
+  terminalBackground: colors.surface.background,
+  terminalForeground: colors.syntax.base.foreground,
+});

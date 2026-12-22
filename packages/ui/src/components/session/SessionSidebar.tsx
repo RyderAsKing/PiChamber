@@ -229,10 +229,8 @@ const SessionSidebarComponent: React.FC<SessionSidebarProps> = ({
           {mobileVariant ? null : <SidebarFooter onOpenSettings={openSettings} />}
 
           <ProjectEditDialog
-            open={editingFolder !== null}
-            onOpenChange={(open) => { if (!open) setEditingFolderId(null); }}
             project={editingFolder}
-            onSave={({ label, defaultModel }) => useProjectsStore.getState().updateProjectMeta(editingFolderId!, { label, defaultModel: defaultModel ?? null })}
+            onClose={() => setEditingFolderId(null)}
           />
           <SessionDeleteDialog request={deleteRequest} onClose={() => setDeleteRequest(null)} />
           <WorktreeCloseDialog
