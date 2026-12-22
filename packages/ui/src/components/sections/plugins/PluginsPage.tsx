@@ -379,7 +379,8 @@ export const PluginsPage: React.FC = () => {
   const [installName, setInstallName] = React.useState<string | null>(null);
   // What a live session in this folder loaded says whether a plugin that is
   // on gave way to one of the user's extensions.
-  const config = useExtensionConfig(directory)?.config ?? null;
+  const configEntry = useExtensionConfig(directory);
+  const config = configEntry?.config ?? null;
   // Whether this folder can take a project install.
   const projectTrusted = directory && config ? config.project.trusted : undefined;
 
@@ -388,6 +389,7 @@ export const PluginsPage: React.FC = () => {
       name={installName}
       directory={directory}
       projectTrusted={projectTrusted}
+      projectError={configEntry?.error}
       onClose={() => setInstallName(null)}
     />
   );

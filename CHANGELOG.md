@@ -77,6 +77,7 @@ Release notes from before 0.1.0 are in [docs/legacy-changelog.md](docs/legacy-ch
 - **Terminal and preview connections are sturdier.** Terminals were pinged about a thousand times a second, and a client that dropped its connection during sign-in could stop the server.
 - **Add folder says what is wrong.** A folder that does not exist or cannot be read looked empty. It now says so, and offers to create a missing one.
 - **Update dialogs can be closed** after you switch servers during an update.
+- **Extension settings name the sandbox** when a sandboxed project that cannot start is why they do not load. The Install dialog said "Checking this project…" forever.
 
 ## [1.1.3] - 2026-12-11
 

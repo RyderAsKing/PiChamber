@@ -27,6 +27,7 @@ export function InstallPackageDialog({
   name,
   directory,
   projectTrusted,
+  projectError,
   onClose,
 }: {
   /** The npm package to install; `null` keeps the dialog closed. */
@@ -35,6 +36,8 @@ export function InstallPackageDialog({
   directory: string | null;
   /** Whether Pi trusts that folder; `undefined` while unknown. */
   projectTrusted: boolean | undefined;
+  /** Why that is unknown, once the check has failed. */
+  projectError?: string | null;
   onClose: () => void;
 }) {
   const installPackage = useExtensionConfigStore((state) => state.installPackage);
@@ -60,7 +63,7 @@ export function InstallPackageDialog({
 
   let projectNote: string | undefined;
   if (directory && projectTrusted === false) projectNote = 'Pi does not trust this project, so it cannot install here.';
-  else if (directory && projectTrusted === undefined) projectNote = 'Checking this project…';
+  else if (directory && projectTrusted === undefined) projectNote = projectError || 'Checking this project…';
 
   return (
     <Dialog open={name !== null} onOpenChange={(open) => { if (!open) onClose(); }}>
