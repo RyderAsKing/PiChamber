@@ -229,6 +229,18 @@ describe('reconnecting to the same daemon', () => {
     });
   }
 
+  test('after an error happens at once when the chat after a deleted one is shown', async () => {
+    const store = await attach();
+    pi.unavailable = 'DAEMON_UNAVAILABLE';
+    await pi.closeStreams();
+    expect(store.getState().connection).toBe('error');
+    pi.unavailable = null;
+    await store.remove('open');
+    await settle();
+    expect(store.getState().selectedSessionId).toBe('side');
+    expect([store.getState().connection, store.getState().error]).toEqual(['ready', null]);
+  });
+
   test('that no longer accepts the login says so, and stops trying', async () => {
     const store = await attach();
     pi.unauthorized = true;
@@ -250,5 +262,11 @@ describe('reconnecting to the same daemon', () => {
     expect(store.getState().reducer.bySession.size).toBe(0);
     expect(store.getState()).toMatchObject({ selectedSessionId: null, syncReadiness: 'ready', error: null });
     expect(pi.streams.slice(opened).filter((stream) => stream.open)).toEqual([]);
+
+    // The other server has its own daemon.
+    pi.epoch = 'other-1';
+    await store.open('/repo', 'open');
+    expect(await store.refreshDirectoryCatalog('/other')).toEqual({ ok: true });
+    expect(store.getState().catalog.listStatusByDirectory.get('/other')).toBe('ready');
   });
 });

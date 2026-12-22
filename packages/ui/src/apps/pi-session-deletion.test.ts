@@ -50,6 +50,8 @@ describe('a deleted session', () => {
     await deleteElsewhere('s1', { sequence: 6 });
     await pi.emit('session.lifecycle', 's1', { state: 'busy' }, { sequence: 4 });
     await pi.emit('assistant.message.start', 's1', { messageId: 'm1', role: 'user', startedAt: 1 }, { sequence: 5 });
+    await pi.reconnect();
+    expect(pi.streams.at(-1)!.url.searchParams.get('fromSequence')).toBe('5');
     for (const store of [here, elsewhere]) {
       expect(tracesOf(store, 's1')).toEqual([]);
       expect(store.isDeleted('s1')).toBe(true);

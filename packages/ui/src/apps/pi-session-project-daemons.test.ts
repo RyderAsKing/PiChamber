@@ -15,6 +15,7 @@ afterEach(() => pi.dispose());
 
 const user = (id: string): FakeMessage => ({ id, role: 'user', text: id });
 const chat = (store: PiSessionStore, id: string) => store.getState().reducer.bySession.get(id);
+const rowOf = (store: PiSessionStore, id: string) => store.getState().catalog.byId.get(id);
 const position = (store: PiSessionStore, id: string) => chat(store, id)?.lastSequence;
 const shown = (store: PiSessionStore, id: string) => [...(chat(store, id)?.messages.keys() ?? [])];
 /** The daemon lifetime a send to this session is bound to. */
@@ -73,11 +74,28 @@ describe('a project daemon', () => {
     await store.refreshDirectoryCatalog('/box');
     expect(chat(store, 'unseen')).toBeUndefined();
     expect(store.getState().catalog.listStatusByDirectory.get('/box')).toBe('failed');
+    pi.boxes.delete('/box');
+    pi.epoch = 'epoch-0';
+    pi.sessions.get('boxed')!.messages = [user('stale')];
+    await store.reloadSession('boxed');
+    expect(daemonOf('boxed')).toBe('box-1');
+    expect(shown(store, 'boxed')).not.toContain('stale');
+    pi.boxes.set('/box', box);
     box.epoch = 'box-1';
     await store.ensureHydrated('unseen');
     await store.refreshDirectoryCatalog('/box');
     expect(position(store, 'unseen')).toBe(0);
     expect(store.getState().catalog.listStatusByDirectory.get('/box')).toBe('ready');
+  });
+
+  test('is told apart in a list that names a daemon per session', async () => {
+    const live = { lifecycle: 'busy', sequence: 50 };
+    const store = await attach();
+    pi.add('older', { directory: '/box', row: { stream: 'main', streamEpoch: 'epoch-1', live } });
+    pi.add('ended', { directory: '/box', row: { stream: 'main', streamEpoch: 'epoch-0', live } });
+    await store.refreshDirectoryCatalog('/box');
+    expect(['older', 'ended'].map((id) => [rowOf(store, id)?.lifecycle, daemonOf(id)]))
+      .toEqual([['busy', 'epoch-1'], ['idle', 'epoch-1']]);
   });
 
   test('is told apart while the first chat is still loading', async () => {
@@ -166,6 +184,42 @@ describe('a session that changes daemons', () => {
       expect([position(store, 'boxed'), daemonOf('boxed')]).toEqual([next(), after]);
     });
   }
+});
+
+describe('a session that is not open and changes daemons', () => {
+  test('stops working and asking, unless a prompt is on its way, and its folder is listed again', async () => {
+    const store = await attach();
+    pi.add('sending', { directory: '/box' });
+    await store.refreshDirectoryCatalog('/box');
+    const alerts: unknown[] = [];
+    store.subscribePendingInputTransitions(({ type, sessionId }) => alerts.push([type, sessionId]));
+    const pending = { count: 1, kind: 'input', since: 1_000 };
+    await pi.emit('session.input', 'boxed', { pending });
+    await pi.emit('session.lifecycle', 'boxed', { state: 'busy' });
+    const send = pi.hold('sendPrompt');
+    const sending = store.prompt('sending', 'hello', 'prompt');
+    await settle();
+    pi.requests = [];
+    const list = pi.hold('listSessions:/box');
+    await pi.move('/box');
+    expect(['boxed', 'sending'].map((id) => rowOf(store, id)?.lifecycle)).toEqual(['idle', 'busy']);
+    expect(alerts).toEqual([['opened', 'boxed'], ['cleared', 'boxed']]);
+    expect(pi.requests).toContain('listSessions:/box');
+    await list.release();
+    await send.release();
+    await sending;
+  });
+
+  test('means nothing here when it was never listed', async () => {
+    const store = await attach();
+    pi.sessions.delete('boxed');
+    pi.add('unseen', { directory: '/box' });
+    const alerts: unknown[] = [];
+    store.subscribePendingInputTransitions((alert) => alerts.push(alert));
+    pi.requests = [];
+    await pi.move('/box');
+    expect([alerts, pi.requests]).toEqual([[], []]);
+  });
 });
 
 describe('a project whose daemon cannot run', () => {

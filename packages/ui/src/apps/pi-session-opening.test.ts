@@ -109,6 +109,7 @@ describe('opening a session in the middle of a reply', () => {
     ['from a link that does not name the folder', async () => {
       const store = pi.newStore();
       await store.start({ sessionId: 'live' });
+      expect(pi.requests).not.toContain('listSessions:/alpha');
       return store;
     }],
     ['from a link while another folder is active', () => pi.attach('/alpha', 'live')],
@@ -119,7 +120,7 @@ describe('opening a session in the middle of a reply', () => {
     }],
   ] as const) {
     test(`${situation} shows the reply as still being written`, async () => {
-      pi.projects = [{ directory: '/repo' }];
+      pi.projects = [{ directory: '/alpha' }, { directory: '/repo' }];
       pi.add('other', { directory: '/alpha' });
       pi.add('live', {
         lifecycle: 'busy', messages: [user('u1'), { id: 'a1', role: 'assistant', parentId: 'u1', text: 'word1' }],
