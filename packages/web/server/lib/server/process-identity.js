@@ -1,5 +1,6 @@
 import * as childProcess from 'node:child_process';
 import { readFile } from 'node:fs/promises';
+import path from 'node:path';
 
 // Linux reports process start times in USER_HZ ticks, 100 a second on every
 // architecture Node runs on.
@@ -8,6 +9,11 @@ const USER_HZ = 100;
 // room for wall-clock adjustments between the two readings.
 const RECORD_SLACK_MS = 5_000;
 const PS_TIMEOUT_MS = 2_000;
+// Windows PowerShell cold start can exceed 2 s on loaded hosts.
+const WIN32_PS_TIMEOUT_MS = 5_000;
+// Windows FILETIME ticks (100 ns intervals) between 1601-01-01 and 1970-01-01 UTC.
+const WIN32_EPOCH_OFFSET_TICKS = 116_444_736_000_000_000n;
+const WIN32_TICKS_PER_MS = 10_000n;
 // This process's wall-clock start, taken once when the module loads: later
 // readings of the wall clock could have been stepped since.
 const OWN_START_WALL_MS = Date.now() - process.uptime() * 1_000;
@@ -123,6 +129,88 @@ export const createDarwinStartReader = (execFileImpl = (...args) => childProcess
 
 const readDarwinStart = createDarwinStartReader();
 
+/**
+ * Parses the stdout of the Windows process start probe: either `gone` (when
+ * the process has exited) or a 64-bit UTC FILETIME integer (100 ns ticks since
+ * 1601-01-01 UTC). Returns `{ gone: true }`, `{ id, startedAtMs }`, or null.
+ */
+export const parseWin32Start = (output) => {
+  const trimmed = String(output ?? '').trim();
+  if (!trimmed) return null;
+  if (trimmed === 'gone') return { gone: true };
+  if (!/^\d+$/.test(trimmed)) return null;
+  let ticks;
+  try {
+    ticks = BigInt(trimmed);
+  } catch {
+    return null;
+  }
+  if (ticks < WIN32_EPOCH_OFFSET_TICKS) return null;
+  const startedAtMs = Number((ticks - WIN32_EPOCH_OFFSET_TICKS) / WIN32_TICKS_PER_MS);
+  if (!Number.isSafeInteger(startedAtMs) || startedAtMs < 0) return null;
+  return { id: `win32-${trimmed}`, startedAtMs };
+};
+
+const resolveWindowsPowerShell = (env = process.env) => {
+  const systemRoot = typeof env?.SystemRoot === 'string' && env.SystemRoot.trim().length > 0
+    ? env.SystemRoot.trim()
+    : (typeof env?.windir === 'string' && env.windir.trim().length > 0 ? env.windir.trim() : '');
+  return systemRoot
+    ? path.win32.join(systemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe')
+    : 'powershell.exe';
+};
+
+/**
+ * Reads a process's UTC FILETIME creation timestamp on Windows through a
+ * hidden PowerShell invocation (`windowsHide: true`, no console flash). If
+ * spawning PowerShell is refused or unavailable, the start is unknown and
+ * PowerShell is not tried again in this process.
+ */
+export const createWin32StartReader = (
+  execFileImpl = (...args) => childProcess.execFile(...args),
+  { executable = resolveWindowsPowerShell(), isPidPresent } = {},
+) => {
+  let refused = false;
+  return (pid) => new Promise((resolveStart) => {
+    if (refused || !Number.isInteger(pid) || pid <= 0) {
+      resolveStart(null);
+      return;
+    }
+    if (typeof isPidPresent === 'function' && !isPidPresent(pid)) {
+      resolveStart(null);
+      return;
+    }
+    const done = (error, stdout) => {
+      if (error?.code === 'ENOENT' || error?.code === 'EPERM' || error?.code === 'EACCES') {
+        refused = true;
+      }
+      resolveStart(error ? null : parseWin32Start(stdout));
+    };
+    const script = `try { $p = [System.Diagnostics.Process]::GetProcessById(${pid}); if ($p.HasExited) { 'gone' } else { $p.StartTime.ToUniversalTime().ToFileTimeUtc() } } catch { '' }`;
+    try {
+      execFileImpl(
+        executable,
+        ['-NoProfile', '-NonInteractive', '-WindowStyle', 'Hidden', '-Command', script],
+        { timeout: WIN32_PS_TIMEOUT_MS, windowsHide: true },
+        done,
+      );
+    } catch (error) {
+      done(error);
+    }
+  });
+};
+
+const isOsPidPresent = (pid) => {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return error?.code === 'EPERM';
+  }
+};
+
+const readWin32Start = createWin32StartReader(undefined, { isPidPresent: isOsPidPresent });
+
 // This process's own start never changes, and every lock and lease records
 // it, so it is read once.
 let ownStart = null;
@@ -130,16 +218,18 @@ let ownStart = null;
 /**
  * Which process holds a pid now, as far as this platform can tell:
  *
- * - null: unknown (Windows, `/proc` hidden, the pid gone between reads);
- * - `{ gone: true }`: a zombie, finished but not yet reaped;
+ * - null: unknown (`/proc` hidden, access denied on another user's/elevated
+ *   Windows process, or the pid gone between reads);
+ * - `{ gone: true }`: a zombie or exited Windows process handle, finished but
+ *   not yet reaped;
  * - `{ id, startedAtMs }`: `id` names the process, `startedAtMs` is its
  *   wall-clock start, or null. On Linux the id is the start tick and the
  *   host's boot id (`<ticks>@<boot id>`); on macOS it is the start second
- *   from `ps`, so a pid reused within the same second is not told apart.
+ *   from `ps`, so a pid reused within the same second is not told apart; on
+ *   Windows it is the 100 ns UTC FILETIME (`win32-<ticks>`).
  *
- * A pid can be handed to a later process, and in a container that is the
- * rule rather than the exception: a new pid namespace numbers from 1 on every
- * start. A pid plus this id names one process.
+ * A pid can be handed to a later process, and in a container (or on Windows
+ * across restarts) that is common. A pid plus this id names one process.
  */
 export const readProcessStart = async (pid) => {
   if (!Number.isInteger(pid) || pid <= 0) return null;
@@ -147,6 +237,7 @@ export const readProcessStart = async (pid) => {
   let start = null;
   if (process.platform === 'linux') start = await readLinuxStart(pid);
   else if (process.platform === 'darwin') start = await readDarwinStart(pid);
+  else if (process.platform === 'win32') start = await readWin32Start(pid);
   if (pid === process.pid && start?.id) ownStart = start;
   return start;
 };
