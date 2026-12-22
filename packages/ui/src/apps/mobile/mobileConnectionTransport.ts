@@ -13,9 +13,7 @@ import { recordMobileDiagnostic } from '@/lib/mobile-error-log';
 import type { PairingEndpointCandidate } from '@/lib/connectionPayload';
 import {
   CANDIDATE_REFRESH_DELAY_MS,
-  MOBILE_CONNECT_TIMEOUT_MS,
   MOBILE_FAST_PROBE_TIMEOUT_MS,
-  MOBILE_NATIVE_HTTP_TIMEOUT_MS,
   RELAY_CONNECT_TIMEOUT_MS,
   RELAY_FAST_PROBE_TIMEOUT_MS,
   RELAY_RACE_HEADSTART_MS,
@@ -43,160 +41,15 @@ import {
   migrateLegacyInlineTokens,
   __resetMobileTokenCacheForTests,
 } from './mobileConnectionStorage';
-import { errorMessage } from '@/lib/errorMessage';
-
-export const logConnect = (
-  step: string,
-  detail: { status?: number | string | null; reason?: string; result?: string } & Record<string, unknown> = {}
-): void => {
-  console.info('[mobile-connect]', step, JSON.stringify(detail));
-  recordMobileDiagnostic('connect', {
-    code: step,
-    status: typeof detail.status === 'number' ? detail.status : undefined,
-    detail: detail.reason ?? detail.result,
-  });
-};
-
-const logRequestFailure = (via: string, url: string, error: unknown): void => {
-  const reason = errorMessage(error);
-  console.warn('[mobile-connect]', `${via} failed`, JSON.stringify({ url, error: reason }));
-};
-
-const parseMaybeJson = (value: unknown): unknown => {
-  if (typeof value !== 'string') return value;
-  try {
-    return JSON.parse(value) as unknown;
-  } catch {
-    return value;
-  }
-};
-
-const nativeHttpRequest = async (
-  url: string,
-  init: RequestInit | undefined,
-  timeoutMs: number
-): Promise<MobileFetchResponse | null> => {
-  if (!isCapacitorApp()) return null;
-  try {
-    const { CapacitorHttp } = await import('@capacitor/core');
-    const response = await CapacitorHttp.request({
-      url,
-      method: init?.method || 'GET',
-      headers: Object.fromEntries(new Headers(init?.headers).entries()),
-      data: parseMaybeJson(init?.body ?? undefined),
-      connectTimeout: timeoutMs,
-      readTimeout: timeoutMs,
-    });
-    return {
-      ok: response.status >= 200 && response.status < 300,
-      status: response.status,
-      json: async () => parseMaybeJson(response.data),
-    };
-  } catch (error) {
-    logRequestFailure('native-http', url, error);
-    return null;
-  }
-};
-
-/** Asks through the phone's own HTTP first, then through the page's fetch with the time that is left. */
-const requestWithTimeout = async (
-  url: string,
-  init?: RequestInit,
-  totalTimeoutMs = MOBILE_CONNECT_TIMEOUT_MS
-): Promise<MobileFetchResponse | null> => {
-  const startedAt = Date.now();
-  const nativeTimeoutMs = Math.min(MOBILE_NATIVE_HTTP_TIMEOUT_MS, totalTimeoutMs);
-  const native = await raceWithTimeout(
-    nativeTimeoutMs,
-    nativeHttpRequest(url, init, nativeTimeoutMs)
-  );
-  if (native) return native;
-
-  const controller = new AbortController();
-  return raceWithTimeout<MobileFetchResponse>(
-    Math.max(500, totalTimeoutMs - (Date.now() - startedAt)),
-    fetch(url, { ...init, signal: controller.signal }).catch((error) => {
-      logRequestFailure('browser-fetch', url, error);
-      return null;
-    }),
-    () => controller.abort()
-  );
-};
-
-/** Posts JSON to the server a live transport was just opened to. */
-export const postJson = (
-  transport: LiveTransport,
-  path: string,
-  body: Record<string, unknown>,
-  credentials?: RequestCredentials
-): Promise<MobileFetchResponse | null> => {
-  const init: RequestInit = {
-    method: 'POST',
-    credentials,
-    headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-    body: JSON.stringify(body),
-  };
-  return transport.kind === 'relay'
-    ? raceWithTimeout<MobileFetchResponse>(RELAY_CONNECT_TIMEOUT_MS, transport.tunnel.fetch(path, init))
-    : requestWithTimeout(`${transport.url}${path}`, init);
-};
-
-const bearerHeaders = (token: string | undefined): HeadersInit | undefined =>
-  token ? { Authorization: `Bearer ${token}` } : undefined;
-
-const fetchDirectSession = (
-  url: string,
-  token: string | undefined,
-  timeoutMs?: number
-): Promise<MobileFetchResponse | null> =>
-  requestWithTimeout(
-    `${url}/auth/session`,
-    { method: 'GET', credentials: token ? 'omit' : 'include', headers: bearerHeaders(token) },
-    timeoutMs
-  );
-
-/**
- * Outcome of a session check. 'needs-login' means the server answered and
- * refused the credential (401, or `authenticated: false` with auth enabled);
- * 'unreachable' covers no answer, a timeout, or any other failure.
- */
-type SessionCheck = {
-  result: 'valid' | 'needs-login' | 'unreachable';
-  /** Set when the server says it asks nobody to sign in. */
-  authDisabled?: boolean;
-  scope?: unknown;
-};
-
-const checkSession = async (response: MobileFetchResponse | null): Promise<SessionCheck> => {
-  if (response?.status === 401) return { result: 'needs-login' };
-  if (!response || (!response.ok && response.status !== 404)) return { result: 'unreachable' };
-  const payload = (await response.json().catch(() => null)) as {
-    authenticated?: unknown;
-    disabled?: unknown;
-    scope?: unknown;
-  } | null;
-  const authDisabled = payload?.disabled === true;
-  return {
-    result: payload?.authenticated === false && !authDisabled ? 'needs-login' : 'valid',
-    authDisabled,
-    scope: payload?.scope,
-  };
-};
-
-type ServerIdentity = { reachable: boolean; status: number | null; serverId?: string };
-
-/** Asks a direct address which server it is, without any credential. */
-const identifyServer = async (url: string, timeoutMs?: number): Promise<ServerIdentity> => {
-  const health = await requestWithTimeout(`${url}/health`, { method: 'GET' }, timeoutMs);
-  if (!health?.ok) return { reachable: false, status: health?.status ?? null };
-  const payload = (await health.json().catch(() => null)) as { serverId?: unknown } | null;
-  const serverId = typeof payload?.serverId === 'string' ? payload.serverId.trim() : '';
-  return { reachable: true, status: health.status, ...(serverId && { serverId }) };
-};
-
-/** Older servers omit serverId from /health: only an explicit mismatch rejects, so old records keep working. */
-const isOtherServer = ({ serverId }: ServerIdentity, expected: string | null | undefined): boolean =>
-  Boolean(serverId && expected && serverId !== expected);
+import {
+  bearerHeaders,
+  checkSession,
+  fetchDirectSession,
+  identifyServer,
+  isOtherServer,
+  logConnect,
+  type SessionCheck,
+} from './mobileServerRequests';
 
 export const closeTransport = (transport: LiveTransport | null): void => {
   if (transport?.kind === 'relay') transport.tunnel.close();
@@ -453,21 +306,10 @@ const findActiveConnection = (): MobileSavedConnection | null =>
   readConnections().find(isActiveRuntimeConnection) ?? null;
 
 // ---------------------------------------------------------------------------
-// Late-probe safety: endpoint selection generation + runtime identity.
-//
-// `reprobeActiveConnection` captures its selection, then awaits secure reads
-// and network probes. An explicit disconnect, a host switch, or a
-// disconnect/reconnect flap back to the SAME runtime key while a probe is
-// pending must not be undone by that probe's late `upsert`/`switchToTransport`.
-// The controller (`MobileConnectionRecovery`) drops late results AFTER the
-// switch — too late. The owning core therefore rejects stale selections BEFORE
-// every side effect: secure-token use, network sends with old credentials,
-// storage upserts, and transport switches.
-//
-// The saved row's identity and candidates cover storage refreshes that changed
-// the row without switching endpoints (a stale upsert must not clobber newer
-// candidates). Stale relay winners are closed, never adopted, so
-// cancel/dispose cannot leak probe tunnels or close the live winner.
+// A check takes a while, and what it finds must not undo what happened since: a
+// disconnect, another server, or saved addresses that changed. So the
+// selection is compared before each step that uses a token, sends anything,
+// saves, or switches, and a relay tunnel that is no longer wanted is closed.
 // ---------------------------------------------------------------------------
 
 /** What is selected now, as one comparable value. It names the credential by its storage key and holds no token. */
@@ -519,7 +361,7 @@ const runReprobeActiveConnection = async (): Promise<ReprobeOutcome> => {
   const saved = await readSavedToken(active);
   // Secure read resolved after a disconnect/switch: never use the old
   // credential and never commit — the selection is gone.
-  if (isStale()) return 'no-connection';
+  if (isStale()) return 'superseded';
   // Read failure/timeout is temporary: let the recovery controller retry. An
   // authoritatively absent token on a row that saved one can never recover by
   // retrying — enter the re-pair flow.
@@ -539,7 +381,7 @@ const runReprobeActiveConnection = async (): Promise<ReprobeOutcome> => {
     });
     if (isStale()) {
       closeProbeResultTunnel(result);
-      return 'no-connection';
+      return 'superseded';
     }
     if (result.status !== 'ok') return result.status;
     adoptTransport(active, result.transport, token);
@@ -550,7 +392,7 @@ const runReprobeActiveConnection = async (): Promise<ReprobeOutcome> => {
   if (currentIndex < 0) return moveToFirstOf(active.candidates);
 
   const better = await moveToFirstOf(active.candidates.slice(0, currentIndex));
-  if (better === 'switched' || better === 'no-connection') return better;
+  if (better === 'switched' || better === 'superseded') return better;
 
   // A preferred address that wants a login doesn't mean the current one does:
   // a password login's session cookie belongs to the address it was made on.
@@ -560,7 +402,7 @@ const runReprobeActiveConnection = async (): Promise<ReprobeOutcome> => {
   // the current URL: after a host switch the current URL is a different host
   // and the old credential must not be sent there.
   const check = await checkActiveRuntimeSession(apiBaseUrl, token);
-  if (isStale()) return 'no-connection';
+  if (isStale()) return 'superseded';
   if (check === 'valid') {
     // A cold launch restores the persisted endpoint but not the bearer,
     // which lives only in memory. `restoreColdLaunchCredential` normally

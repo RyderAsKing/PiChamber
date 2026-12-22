@@ -1,24 +1,16 @@
 import { Button } from '@/components/ui/button';
 import { PiChamberLogo } from '@/components/ui/PiChamberLogo';
-
-type MobileConnectionRecoveryBannerState = 'reconnecting' | 'unreachable';
+import type { RecoveryStatus } from './mobileConnectionRecovery';
 
 type MobileConnectionRecoveryBannerProps = {
-  state: MobileConnectionRecoveryBannerState;
+  state: Exclude<RecoveryStatus, 'idle'>;
   /** Saved server label; empty when unknown. */
   label: string;
   onRetry: () => void;
   onUseAnotherServer: () => void;
 };
 
-/**
- * Status for temporary-unreachable recovery over the retained shell.
- *
- * 'reconnecting' is a passive pill for the first paced retries (resume races,
- * delayed Wi-Fi). 'unreachable' says the saved server cannot be reached from
- * this network and offers a manual retry or a way back to the server list;
- * the recovery controller keeps retrying in the background either way.
- */
+/** Sits over the app while its server is being recovered. Retries go on whatever it says. */
 export function MobileConnectionRecoveryBanner({
   state,
   label,

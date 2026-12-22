@@ -40,14 +40,13 @@ import {
   getAutoConnectTargetLabel,
   isActiveRuntimeConnection,
   learnedServerId,
-  logConnect,
   pairingCandidatesToMobile,
-  postJson,
   probeConnectionCandidates,
   reprobeActiveConnection,
   restoreColdLaunchCredential,
   switchToTransport,
 } from './mobile/mobileConnectionTransport';
+import { logConnect, postJson } from './mobile/mobileServerRequests';
 
 // Re-export public API
 export {
@@ -83,7 +82,7 @@ const readIssuedToken = (answer: { clientToken?: unknown } | null): string =>
 const directAddressesKey = (candidates: MobileTransportCandidate[]): string =>
   [...new Set(directCandidates({ candidates }).map((c) => getConnectionStorageKey(c.url)))].sort().join('\n');
 
-export const useMobileConnection = (onConnected: () => void): UseMobileConnection => {
+export const useMobileConnection = (onConnected?: () => void): UseMobileConnection => {
   const [connections, setConnections] = React.useState<MobileSavedConnection[]>(() =>
     readConnections()
   );
@@ -139,7 +138,7 @@ export const useMobileConnection = (onConnected: () => void): UseMobileConnectio
     (draft: MobileConnectionDraft, transport: LiveTransport) => {
       persistMetadata({ ...draft, pinnedServerId: learnedServerId(transport) });
       switchToTransport(transport, draft.clientToken ?? null, secureTokenKeyOf(draft));
-      onConnected();
+      onConnected?.();
     },
     [onConnected, persistMetadata]
   );

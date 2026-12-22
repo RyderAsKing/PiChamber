@@ -109,7 +109,7 @@ export const ServerBrowserPane: React.FC<Props> = ({ initialUrl, directory, page
     void attachElement(target, lastUrlRef.current, { width, height }, async () => screenshot && {
       viewport: { width: screenshot.cssWidth, height: screenshot.cssHeight },
       devicePixelRatio: screenshot.cssWidth > 0 ? screenshot.width / screenshot.cssWidth : 1,
-      screenshot: await desktopAnnotationToFile(screenshot.base64, screenshot.width, screenshot.height, screenshot.cssWidth, screenshot.cssHeight, target),
+      screenshot: await desktopAnnotationToFile(screenshot.base64, screenshot.cssWidth, screenshot.cssHeight, target),
     });
   };
 

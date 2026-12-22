@@ -1,180 +1,114 @@
 import * as React from 'react';
-import { isDesktopShell, } from '@/lib/desktop';
-import {
-  desktopHostProbe,
-  desktopHostsGet,
-  desktopHostsSet,
-  desktopLocalClientTokenGet,
-  desktopOpenNewWindowAtUrl,
-  desktopOpenNewWindowForHost,
-  getDesktopHostApiUrl,
-  importDesktopHostPairing,
-  normalizeHostUrl,
-  probeRelayDesktopHost,
-  redactSensitiveUrl,
-  resolveDesktopHostUrl,
-  withEditedDesktopHostUrl,
-  type DesktopHost,
-  type HostProbeResult,
-} from '@/lib/desktopHosts';
 import {
   LOCAL_HOST_ID,
   buildLocalDesktopHost,
   getLocalDesktopOrigin,
   resolveCurrentDesktopHost,
-  runtimeKeyForDesktopHost,
 } from '@/lib/desktopCurrentHost';
-import { scheduleDesktopHostCandidateRefresh } from '@/lib/desktopRelayRestore';
-import { sharedProbeDeduper } from '@/lib/servers/probeDedupe';
 import {
-  desktopHostToServerListItem,
-  sortServerListItems,
-  type ServerListItem,
-} from '@/lib/servers/serverViewModel';
-import { buildRequestHeaders } from './serverHeaderDrafts';
-import type { HeaderDraft } from './serverHeaderDrafts';
-import { adoptRelayTunnel } from '@/lib/relay/runtime-tunnel';
-import type { createRelayTunnelClient } from '@/lib/relay/tunnel-client';
-import { subscribeRuntimeEndpointChanged, switchRuntimeEndpoint } from '@/lib/runtime-switch';
-import { toast } from '@/components/ui';
+  connectDirect,
+  connectRelay,
+  isHostReached,
+  probeDesktopHost,
+  reachDesktopHost,
+  type HostProbeResult,
+} from '@/lib/desktopHostConnection';
+import { redeemDesktopHostPairing, withPairedDesktopHost } from '@/lib/desktopHostPairing';
+import {
+  desktopHostsGet,
+  desktopLocalClientTokenGet,
+  desktopOpenNewWindowAtUrl,
+  desktopOpenNewWindowForHost,
+  getDesktopHostApiUrl,
+  redactSensitiveUrl,
+  resolveDesktopHostUrl,
+  updateDesktopHosts,
+  withEditedDesktopHostUrl,
+  type DesktopHost,
+} from '@/lib/desktopHosts';
 import { errorMessage } from '@/lib/errorMessage';
+import { getRuntimeEndpointGeneration, subscribeRuntimeEndpointChanged } from '@/lib/runtime-switch';
+import { serverListItem, sortServerListItems, type ServerStatus } from '@/lib/servers/serverViewModel';
+import { shareInFlight } from '@/lib/shareInFlight';
+import { createBrowserUuid } from '@/lib/uuid';
+import { toast } from '@/components/ui';
+import { buildRequestHeaders, type HeaderDraft } from './serverHeaderDrafts';
 
-export type DesktopProbeSnapshot = {
-  status: HostProbeResult['status'];
-  latencyMs: number;
-  /** Which transport the successful probe used (multi-transport hosts). */
-  via?: 'relay';
+const PROBE_STATUS: Record<HostProbeResult['status'], ServerStatus> = {
+  ok: 'connected',
+  auth: 'sign-in-required',
+  'update-recommended': 'update-recommended',
+  incompatible: 'incompatible',
+  'wrong-service': 'wrong-service',
+  unreachable: 'offline',
 };
 
 /**
- * Status cache shared by every desktop server surface. Rows show the cached
- * result immediately and refresh it quietly, instead of flashing "Unknown"
- * while a probe runs. Survives unmounting (the switcher dropdown remounts on
- * every open) so one probe cycle serves both the switcher and settings.
+ * The last answer of each server, for every server list: the switcher mounts
+ * again on every open, and shows these while it asks again.
  */
-const sharedStatusCache = new Map<string, DesktopProbeSnapshot>();
+let lastProbes: Record<string, HostProbeResult> = {};
 
-const readSharedStatusCache = (): Record<string, DesktopProbeSnapshot> =>
-  Object.fromEntries(sharedStatusCache);
-
-const UNREACHABLE: DesktopProbeSnapshot = { status: 'unreachable', latencyMs: 0 };
-
-const isBlockedHostStatus = (status: HostProbeResult['status']): boolean => {
-  return status === 'unreachable' || status === 'wrong-service' || status === 'incompatible';
-};
-
-const toNavigationUrl = (rawUrl: string): string => {
-  const normalized = normalizeHostUrl(rawUrl);
-  if (!normalized) return rawUrl.trim();
-  try {
-    const url = new URL(normalized);
-    if (!url.pathname.endsWith('/')) url.pathname = `${url.pathname}/`;
-    return url.toString();
-  } catch {
-    return normalized;
-  }
-};
-
-const getLocalClientToken = async (): Promise<string> => {
-  if (!isDesktopShell()) return '';
-  return desktopLocalClientTokenGet().catch(() => '');
-};
-
-const navigateToUrl = (rawUrl: string): void => {
-  const target = rawUrl.trim();
-  if (!target) return;
-  try {
-    window.location.assign(target);
-  } catch {
-    window.location.href = target;
-  }
-};
-
-export type ImportServerResult = { ok: true; hostId: string } | { ok: false; error: string };
-export type SaveServerResult = { ok: true } | { ok: false; error: string };
-
-const INVALID_LINK_ERROR = 'Invalid PiChamber connection link.';
-const INVALID_URL_ERROR = 'Invalid URL (must be http/https)';
-
-const pairingErrorMessage = (err: unknown): string => {
-  const code = errorMessage(err);
-  if (code === 'invalid-connect-link') return INVALID_LINK_ERROR;
-  return INVALID_URL_ERROR;
-};
-
-export type ManualServerInput = {
+type ManualServerInput = {
   label: string;
   url: string;
   token: string;
   headers: HeaderDraft[];
 };
+type SaveServerResult = { ok: boolean };
+type HostsChange = Parameters<typeof updateDesktopHosts>[0];
 
-export function useDesktopServers(options?: { autoLoad?: boolean }) {
-  const autoLoad = options?.autoLoad !== false;
+/** This computer's own token is not on its record; every other server's is. */
+const withToken = async (host: DesktopHost): Promise<DesktopHost> =>
+  host.id === LOCAL_HOST_ID ? { ...host, clientToken: await desktopLocalClientTokenGet() } : host;
+
+/** The desktop app's saved servers, for the Servers page and the switcher. */
+export function useDesktopServers({ autoLoad = true }: { autoLoad?: boolean } = {}) {
   const [remoteHosts, setRemoteHosts] = React.useState<DesktopHost[]>([]);
   const [defaultHostId, setDefaultHostId] = React.useState<string | null>(null);
-  const [localOrigin, setLocalOrigin] = React.useState<string>(() => getLocalDesktopOrigin());
-  const [statusById, setStatusById] = React.useState<Record<string, DesktopProbeSnapshot>>(() =>
-    readSharedStatusCache(),
-  );
+  const [localOrigin, setLocalOrigin] = React.useState(getLocalDesktopOrigin);
+  const [probes, setProbes] = React.useState(lastProbes);
   const [probing, setProbing] = React.useState(false);
   const [loading, setLoading] = React.useState(false);
   const [saving, setSaving] = React.useState(false);
   const [switchingHostId, setSwitchingHostId] = React.useState<string | null>(null);
   const [error, setError] = React.useState<string | null>(null);
-  const [runtimeEndpointEpoch, setRuntimeEndpointEpoch] = React.useState(0);
+  const endpointGeneration = React.useSyncExternalStore(subscribeRuntimeEndpointChanged, getRuntimeEndpointGeneration);
 
-  React.useEffect(() => {
-    return subscribeRuntimeEndpointChanged(() => setRuntimeEndpointEpoch((epoch) => epoch + 1));
-  }, []);
-
-  const allHosts = React.useMemo(() => {
-    const local = buildLocalDesktopHost(localOrigin);
-    const normalizedRemote = remoteHosts.map((host) => ({
-      ...host,
-      url: normalizeHostUrl(host.url) || host.url,
-    }));
-    return [local, ...normalizedRemote];
-  }, [remoteHosts, localOrigin]);
-
+  const defaultId = defaultHostId || LOCAL_HOST_ID;
+  const allHosts = React.useMemo(() => [buildLocalDesktopHost(localOrigin), ...remoteHosts], [remoteHosts, localOrigin]);
   const current = React.useMemo(() => {
-    void runtimeEndpointEpoch;
+    void endpointGeneration;
     return resolveCurrentDesktopHost(allHosts);
-  }, [allHosts, runtimeEndpointEpoch]);
+  }, [allHosts, endpointGeneration]);
 
-  const currentDefaultLabel = React.useMemo(() => {
-    const id = defaultHostId || LOCAL_HOST_ID;
-    return allHosts.find((host) => host.id === id)?.label || 'Local';
-  }, [allHosts, defaultHostId]);
-
-  const items = React.useMemo<ServerListItem[]>(() => {
-    const resolved = allHosts.map((host) =>
-      desktopHostToServerListItem(host, {
-        isCurrent: host.id === current.id,
-        isDefault: (defaultHostId || LOCAL_HOST_ID) === host.id,
-        isLocal: host.id === LOCAL_HOST_ID,
-        probe: statusById[host.id] || null,
-        probing,
-        localOrigin,
-        redactUrl: redactSensitiveUrl,
-      }),
-    );
-    return sortServerListItems(resolved);
-  }, [allHosts, current, defaultHostId, statusById, probing, localOrigin]);
+  const items = React.useMemo(() => sortServerListItems(allHosts.map((host) => {
+    const probe = probes[host.id] as HostProbeResult | undefined;
+    const isRelayOnly = Boolean(host.relay) && !host.apiUrl;
+    return serverListItem({
+      id: host.id,
+      label: redactSensitiveUrl(host.label),
+      isCurrent: host.id === current.id,
+      isDefault: host.id === defaultId,
+      isLocal: host.id === LOCAL_HOST_ID,
+      addresses: isRelayOnly ? [] : [redactSensitiveUrl(getDesktopHostApiUrl(host))],
+      hasRelay: Boolean(host.relay),
+      // A known answer stays while the server is asked again.
+      status: probe ? PROBE_STATUS[probe.status] : probing ? 'checking' : 'unknown',
+      ...(probe?.status === 'ok' && { via: probe.via ?? 'direct', latencyMs: probe.latencyMs }),
+    });
+  })), [allHosts, current, defaultId, probes, probing]);
 
   const load = React.useCallback(async () => {
-    if (!isDesktopShell()) return;
     setLoading(true);
     setError(null);
     try {
       const config = await desktopHostsGet();
       if (config.localOrigin) setLocalOrigin(config.localOrigin);
-      setRemoteHosts(config.hosts || []);
-      setDefaultHostId(config.defaultHostId ?? null);
+      setRemoteHosts(config.hosts);
+      setDefaultHostId(config.defaultHostId);
     } catch (err) {
       setError(errorMessage(err, 'Failed to load'));
-      setRemoteHosts([]);
-      setDefaultHostId(null);
     } finally {
       setLoading(false);
     }
@@ -184,379 +118,123 @@ export function useDesktopServers(options?: { autoLoad?: boolean }) {
     if (autoLoad) void load();
   }, [autoLoad, load]);
 
-  const persist = React.useCallback(
-    async (nextRemote: DesktopHost[], nextDefaultHostId: string | null) => {
-      setSaving(true);
-      setError(null);
-      try {
-        await desktopHostsSet({
-          hosts: nextRemote,
-          defaultHostId: nextDefaultHostId,
-          initialHostChoiceCompleted: true,
-        });
-        setRemoteHosts(nextRemote);
-        setDefaultHostId(nextDefaultHostId);
-      } catch (err) {
-        setError(errorMessage(err, 'Failed to save'));
-        throw err;
-      } finally {
-        setSaving(false);
-      }
-    },
-    [],
-  );
-
-  const probeOne = React.useCallback(
-    async (host: DesktopHost, localClientToken: string): Promise<DesktopProbeSnapshot> => {
-      // Dedupe concurrent probes per host so the switcher and the settings
-      // page share one probe cycle instead of firing parallel probes.
-      return sharedProbeDeduper(host.id, async (): Promise<DesktopProbeSnapshot> => {
-        const clientToken = host.id === LOCAL_HOST_ID ? localClientToken : host.clientToken || '';
-        const headers = host.requestHeaders || null;
-        const probeRelayLeg = async (): Promise<DesktopProbeSnapshot> => {
-          const res = await probeRelayDesktopHost(host.relay!, { clientToken, requestHeaders: headers }).catch(
-            (): HostProbeResult => ({ status: 'unreachable', latencyMs: 0 }),
-          );
-          return {
-            status: res.status,
-            latencyMs: res.latencyMs,
-            ...(res.status === 'ok' ? { via: 'relay' as const } : {}),
-          };
-        };
-        // Relay-only host: no HTTP address — probe through the E2EE tunnel.
-        if (host.relay && !host.apiUrl) return probeRelayLeg();
-        const url = normalizeHostUrl(isDesktopShell() ? getDesktopHostApiUrl(host) : host.url);
-        if (!url) return { ...UNREACHABLE };
-        const res = await desktopHostProbe(url, {
-          clientToken: clientToken || null,
-          requestHeaders: headers,
-          // Pinned direct identity (or the relay serverId for multi-transport
-          // hosts): a mismatch never sends the bearer (enforced main-side).
-          expectedServerId: host.serverId ?? host.relay?.serverId ?? null,
-        }).catch((): HostProbeResult => ({ status: 'unreachable', latencyMs: 0 }));
-        // Multi-transport host away from its network: the direct leg fails
-        // but the relay may still reach it.
-        if (isBlockedHostStatus(res.status) && host.relay) {
-          const relayStatus = await probeRelayLeg();
-          if (relayStatus.status === 'ok') return relayStatus;
-        }
-        return { status: res.status, latencyMs: res.latencyMs };
-      });
-    },
-    [],
-  );
-
-  /**
-   * Probe every host (direct first, relay fallback). Cached results stay
-   * visible until the whole cycle settles, so rows never flash intermediate
-   * failures while a fallback leg is still running.
-   */
-  const probeAll = React.useCallback(
-    async (hosts: DesktopHost[]): Promise<Record<string, DesktopProbeSnapshot>> => {
-      if (!isDesktopShell()) return {};
-      setProbing(true);
-      try {
-        const localClientToken = await getLocalClientToken();
-        const entries = await Promise.all(
-          hosts.map(async (host) => [host.id, await probeOne(host, localClientToken)] as const),
-        );
-        for (const [id, snapshot] of entries) sharedStatusCache.set(id, snapshot);
-        setStatusById((prev) => ({ ...prev, ...Object.fromEntries(entries) }));
-        return Object.fromEntries(entries);
-      } finally {
-        setProbing(false);
-      }
-    },
-    [probeOne],
-  );
-
-  const importPairingLink = React.useCallback(
-    async (link: string): Promise<ImportServerResult> => {
-      setSaving(true);
-      setError(null);
-      try {
-        const { hosts, hostId } = await importDesktopHostPairing(link, remoteHosts);
-        await desktopHostsSet({
-          hosts,
-          defaultHostId,
-          initialHostChoiceCompleted: true,
-        });
-        setRemoteHosts(hosts);
-        return { ok: true, hostId };
-      } catch (err) {
-        const message = pairingErrorMessage(err);
-        setError(message);
-        return { ok: false, error: message };
-      } finally {
-        setSaving(false);
-      }
-    },
-    [remoteHosts, defaultHostId],
-  );
-
-  const addManualServer = React.useCallback(
-    async (input: ManualServerInput): Promise<SaveServerResult> => {
-      const resolved = resolveDesktopHostUrl(input.url);
-      if (!resolved) {
-        setError(INVALID_URL_ERROR);
-        return { ok: false, error: INVALID_URL_ERROR };
-      }
-      const url = resolved.persistedUrl;
-      const id =
-        typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
-          ? crypto.randomUUID()
-          : `host-${Date.now()}-${Math.random().toString(16).slice(2)}`;
-      const host: DesktopHost = {
-        id,
-        label: input.label.trim() || redactSensitiveUrl(url),
-        url,
-        apiUrl: url,
-        ...(input.token.trim() ? { clientToken: input.token.trim() } : {}),
-        ...(buildRequestHeaders(input.headers)
-          ? { requestHeaders: buildRequestHeaders(input.headers) }
-          : {}),
-      };
-      try {
-        await persist([host, ...remoteHosts], defaultHostId);
-      } catch {
-        return { ok: false, error: 'Failed to save' };
-      }
-      if (resolved.redeemUrl) navigateToUrl(resolved.redeemUrl);
+  const save = React.useCallback(async (pending: HostsChange | Promise<HostsChange>): Promise<SaveServerResult> => {
+    setSaving(true);
+    setError(null);
+    try {
+      const change = await pending;
+      const config = await updateDesktopHosts((saved) => ({ initialHostChoiceCompleted: true, ...change(saved) }));
+      setRemoteHosts(config.hosts);
+      setDefaultHostId(config.defaultHostId);
       return { ok: true };
-    },
-    [remoteHosts, defaultHostId, persist],
-  );
+    } catch (err) {
+      setError(errorMessage(err, 'Failed to save'));
+      return { ok: false };
+    } finally {
+      setSaving(false);
+    }
+  }, []);
 
-  const updateServer = React.useCallback(
-    async (id: string, input: ManualServerInput): Promise<SaveServerResult> => {
-      const resolved = resolveDesktopHostUrl(input.url);
-      if (!resolved) {
-        setError(INVALID_URL_ERROR);
-        return { ok: false, error: INVALID_URL_ERROR };
-      }
-      const url = resolved.persistedUrl;
-      const nextRemote = remoteHosts.map((host) =>
-        host.id === id
-          ? {
-              ...withEditedDesktopHostUrl(host, url),
-              label: input.label.trim() || redactSensitiveUrl(url),
-              clientToken: input.token.trim() || undefined,
-              requestHeaders: buildRequestHeaders(input.headers),
-            }
-          : host,
-      );
-      try {
-        await persist(nextRemote, defaultHostId);
-      } catch {
-        return { ok: false, error: 'Failed to save' };
-      }
-      if (resolved.redeemUrl) navigateToUrl(resolved.redeemUrl);
-      return { ok: true };
-    },
-    [remoteHosts, defaultHostId, persist],
-  );
+  const importPairingLink = React.useCallback((link: string) => save(
+    redeemDesktopHostPairing(link).then((paired) => ({ hosts }) => ({ hosts: withPairedDesktopHost(hosts, paired) })),
+  ), [save]);
 
-  const removeServer = React.useCallback(
-    async (id: string): Promise<void> => {
-      const nextRemote = remoteHosts.filter((host) => host.id !== id);
-      const nextDefault = defaultHostId === id ? LOCAL_HOST_ID : defaultHostId;
-      try {
-        await persist(nextRemote, nextDefault);
-      } catch {
-        // persist already surfaced the error.
-      }
-    },
-    [remoteHosts, defaultHostId, persist],
-  );
+  /** Saves what was typed on the given server, or on a new one. */
+  const saveManualServer = React.useCallback(async (id: string | null, input: ManualServerInput): Promise<SaveServerResult> => {
+    const address = resolveDesktopHostUrl(input.url);
+    if (!address) {
+      setError('Invalid URL (must be http/https)');
+      return { ok: false };
+    }
+    const url = address.persistedUrl;
+    const withInput = (host: DesktopHost): DesktopHost => ({
+      ...withEditedDesktopHostUrl(host, url),
+      label: input.label.trim() || redactSensitiveUrl(url),
+      clientToken: input.token.trim() || undefined,
+      requestHeaders: buildRequestHeaders(input.headers),
+    });
+    const result = await save(({ hosts }) => ({
+      hosts: id
+        ? hosts.map((host) => (host.id === id ? withInput(host) : host))
+        : [withInput({ id: createBrowserUuid(), label: '', url }), ...hosts],
+    }));
+    if (result.ok && address.redeemUrl) window.location.assign(address.redeemUrl);
+    return result;
+  }, [save]);
 
-  const setDefaultServer = React.useCallback(
-    async (id: string): Promise<void> => {
-      try {
-        await persist(remoteHosts, id);
-      } catch {
-        // persist already surfaced the error.
-      }
-    },
-    [remoteHosts, persist],
-  );
+  const addManualServer = React.useCallback((input: ManualServerInput) => saveManualServer(null, input), [saveManualServer]);
 
-  const switchToHost = React.useCallback(
-    async (hostId: string, options?: { onSwitched?: () => void }): Promise<void> => {
-      const host = allHosts.find((entry) => entry.id === hostId);
-      if (!host) return;
-      // Relay legs ride the E2EE tunnel activated in-renderer via
-      // switchRuntimeEndpoint({ relay }); the runtime fetch/socket layers
-      // route through the tunnel from the singleton registry.
-      const activateRelay = (
-        relay: NonNullable<DesktopHost['relay']>,
-        liveTunnel?: ReturnType<typeof createRelayTunnelClient>,
-      ) => {
-        // Adopt the probe's live tunnel (when it kept one) BEFORE the switch:
-        // the activate call inside switchRuntimeEndpoint sees an equal
-        // descriptor and reuses it — no second WebSocket connect + handshake.
-        if (liveTunnel) {
-          adoptRelayTunnel(
-            { relayUrl: relay.relayUrl, serverId: relay.serverId, hostEncPubJwk: relay.hostEncPubJwk },
-            liveTunnel,
-          );
-        }
-        switchRuntimeEndpoint({
-          apiBaseUrl: typeof window !== 'undefined' ? window.location.origin : '',
-          clientToken: host.clientToken || null,
-          runtimeKey: runtimeKeyForDesktopHost(host),
-          relay,
-        });
-        // On the relay: learn the server's current LAN address in the
-        // background and hot-switch back to direct if the stored one moved.
-        scheduleDesktopHostCandidateRefresh(host.id);
-      };
+  const removeServer = React.useCallback((id: string) => save((saved) => ({
+    hosts: saved.hosts.filter((host) => host.id !== id),
+    defaultHostId: saved.defaultHostId === id ? LOCAL_HOST_ID : saved.defaultHostId,
+  })), [save]);
 
-      const origin = host.id === LOCAL_HOST_ID ? localOrigin : normalizeHostUrl(host.url) || '';
-      const apiOrigin =
-        host.id === LOCAL_HOST_ID ? localOrigin : normalizeHostUrl(getDesktopHostApiUrl(host)) || '';
-      const relayOnly = Boolean(host.relay) && !host.apiUrl && host.id !== LOCAL_HOST_ID;
-      if (!origin && !relayOnly) return;
+  const setDefaultServer = React.useCallback((id: string) => save(() => ({ defaultHostId: id })), [save]);
 
-      if (isDesktopShell()) {
-        if (!apiOrigin && !host.relay) return;
-        setSwitchingHostId(host.id);
-        try {
-          const clientToken = host.id === LOCAL_HOST_ID ? await getLocalClientToken() : host.clientToken || '';
+  const rememberProbes = React.useCallback((answers: Record<string, HostProbeResult>) => {
+    lastProbes = { ...lastProbes, ...answers };
+    setProbes(lastProbes);
+  }, []);
 
-          // Act on the cached probe result instead of re-probing (re-probes
-          // doubled the switch latency and flashed transient Unreachable
-          // states over a known-good host).
-          const cached = statusById[host.id];
-          if (cached?.status === 'ok') {
-            if (cached.via === 'relay' && host.relay) {
-              activateRelay(host.relay);
-            } else if (apiOrigin) {
-              switchRuntimeEndpoint({
-                apiBaseUrl: apiOrigin,
-                clientToken: clientToken || null,
-                requestHeaders: host.requestHeaders || null,
-                runtimeKey: runtimeKeyForDesktopHost(host),
-              });
-            } else if (host.relay) {
-              activateRelay(host.relay);
-            }
-            options?.onSwitched?.();
-            return;
-          }
+  /** Shows the answers together, once every server gave one, so no row jumps between them. */
+  const probeAll = React.useCallback(async (hosts: DesktopHost[]): Promise<void> => {
+    setProbing(true);
+    try {
+      const answers = await Promise.all(hosts.map(async (host) => [
+        host.id,
+        await shareInFlight(`desktop-host:${host.id}`, async () => probeDesktopHost(await withToken(host))),
+      ] as const));
+      rememberProbes(Object.fromEntries(answers));
+    } finally {
+      setProbing(false);
+    }
+  }, [rememberProbes]);
 
-          // No usable probe result — probe now: direct first, relay fallback.
-          // Statuses are written once, with the final outcome, so the row
-          // never flashes intermediate failures while fallback runs.
-          let finalStatus: DesktopProbeSnapshot = { ...UNREACHABLE };
-          let transport: 'direct' | 'relay' | null = null;
-          if (apiOrigin) {
-            const probe = await desktopHostProbe(apiOrigin, {
-              clientToken: clientToken || null,
-              requestHeaders: host.requestHeaders || null,
-              expectedServerId: host.serverId ?? host.relay?.serverId ?? null,
-            }).catch((): HostProbeResult => ({ status: 'unreachable', latencyMs: 0 }));
-            finalStatus = { status: probe.status, latencyMs: probe.latencyMs };
-            if (!isBlockedHostStatus(probe.status)) transport = 'direct';
-          }
-          let relayProbeTunnel: ReturnType<typeof createRelayTunnelClient> | undefined;
-          if (!transport && host.relay) {
-            const probe = await probeRelayDesktopHost(host.relay, {
-              keepTunnel: true,
-              clientToken: clientToken || null,
-              requestHeaders: host.requestHeaders || null,
-            }).catch((): HostProbeResult => ({ status: 'unreachable', latencyMs: 0 }));
-            if (probe.status === 'ok') {
-              finalStatus = { status: probe.status, latencyMs: probe.latencyMs, via: 'relay' };
-              transport = 'relay';
-              relayProbeTunnel = 'tunnel' in probe ? probe.tunnel : undefined;
-            }
-          }
-          const settled = finalStatus;
-          sharedStatusCache.set(host.id, settled);
-          setStatusById((prev) => ({ ...prev, [host.id]: settled }));
-
-          if (!transport) {
-            toast.error(`Server "${redactSensitiveUrl(host.label)}" is unreachable`);
-            return;
-          }
-          if (transport === 'relay' && host.relay) {
-            activateRelay(host.relay, relayProbeTunnel);
-          } else {
-            switchRuntimeEndpoint({
-              apiBaseUrl: apiOrigin,
-              clientToken: clientToken || null,
-              requestHeaders: host.requestHeaders || null,
-              runtimeKey: runtimeKeyForDesktopHost(host),
-            });
-          }
-          options?.onSwitched?.();
-        } finally {
-          setSwitchingHostId(null);
-        }
+  const switchToHost = React.useCallback(async (hostId: string, { onSwitched }: { onSwitched?: () => void } = {}): Promise<void> => {
+    const saved = allHosts.find((entry) => entry.id === hostId);
+    if (!saved) return;
+    setSwitchingHostId(hostId);
+    try {
+      const host = await withToken(saved);
+      // A server that just answered is not asked again: that doubles the wait.
+      const known = probes[hostId];
+      const reached = known?.status === 'ok' ? { result: known } : await reachDesktopHost(host);
+      rememberProbes({ [hostId]: reached.result });
+      if (reached.result.via === 'relay') {
+        connectRelay(host, 'tunnel' in reached ? reached.tunnel : undefined);
+      } else if (isHostReached(reached.result) && !(host.relay && !host.apiUrl)) {
+        connectDirect(host);
+      } else {
+        const label = redactSensitiveUrl(host.label);
+        toast.error(reached.result.status === 'auth'
+          ? `"${label}" no longer accepts this app. Pair it again.`
+          : `Server "${label}" is unreachable`);
         return;
       }
+      onSwitched?.();
+    } finally {
+      setSwitchingHostId(null);
+    }
+  }, [allHosts, probes, rememberProbes]);
 
-      if (host.id !== LOCAL_HOST_ID && isDesktopShell()) {
-        setSwitchingHostId(host.id);
-        try {
-          const probe = await desktopHostProbe(origin, {
-            clientToken: host.clientToken || null,
-            requestHeaders: host.requestHeaders || null,
-            expectedServerId: host.serverId ?? host.relay?.serverId ?? null,
-          }).catch((): HostProbeResult => ({ status: 'unreachable', latencyMs: 0 }));
-          const settled: DesktopProbeSnapshot = { status: probe.status, latencyMs: probe.latencyMs };
-          sharedStatusCache.set(host.id, settled);
-          setStatusById((prev) => ({ ...prev, [host.id]: settled }));
-
-          if (isBlockedHostStatus(probe.status)) {
-            toast.error(`Server "${redactSensitiveUrl(host.label)}" is unreachable`);
-            return;
-          }
-        } finally {
-          setSwitchingHostId(null);
-        }
-      }
-
-      options?.onSwitched?.();
-      navigateToUrl(toNavigationUrl(origin));
-    },
-    [allHosts, localOrigin, statusById],
-  );
-
-  const openInNewWindow = React.useCallback(
-    (hostId: string): void => {
-      const host = allHosts.find((entry) => entry.id === hostId);
-      if (!host) return;
-      const reportFailure = (err: unknown) => {
-        toast.error('Failed to open new window', {
-          description: errorMessage(err),
+  const openInNewWindow = React.useCallback((hostId: string): void => {
+    const host = allHosts.find((entry) => entry.id === hostId);
+    if (!host) return;
+    const opening = host.relay
+      ? desktopOpenNewWindowForHost(host.id)
+      : desktopOpenNewWindowAtUrl(getDesktopHostApiUrl(host), {
+          clientToken: host.clientToken,
+          requestHeaders: host.requestHeaders,
         });
-      };
-      // Relay-capable hosts can't be expressed as a fixed window URL — the new
-      // window boots the local UI and picks direct-vs-tunnel itself.
-      if (host.relay && host.id !== LOCAL_HOST_ID) {
-        desktopOpenNewWindowForHost(host.id).catch(reportFailure);
-        return;
-      }
-      const origin = host.id === LOCAL_HOST_ID ? localOrigin : getDesktopHostApiUrl(host);
-      if (!origin) return;
-      desktopOpenNewWindowAtUrl(toNavigationUrl(origin), {
-        clientToken: host.clientToken || null,
-        requestHeaders: host.requestHeaders || null,
-      }).catch(reportFailure);
-    },
-    [allHosts, localOrigin],
-  );
+    opening.catch((err: unknown) => toast.error('Failed to open new window', { description: errorMessage(err) }));
+  }, [allHosts]);
 
   return {
     remoteHosts,
     allHosts,
-    defaultHostId,
-    localOrigin,
     current,
-    currentDefaultLabel,
+    currentDefaultLabel: allHosts.find((host) => host.id === defaultId)?.label || 'Local',
     items,
-    statusById,
     probing,
     loading,
     saving,
@@ -567,10 +245,10 @@ export function useDesktopServers(options?: { autoLoad?: boolean }) {
     probeAll,
     importPairingLink,
     addManualServer,
-    updateServer,
+    updateServer: saveManualServer,
     removeServer,
     setDefaultServer,
     switchToHost,
     openInNewWindow,
   };
-};
+}

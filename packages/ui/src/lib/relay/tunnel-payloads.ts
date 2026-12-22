@@ -1,14 +1,9 @@
-// JSON payload guards and HTTP request normalization for the relay tunnel client.
-// Protocol: PiChamber private relay (Layer 3).
-
 import type {
   TunnelHttpResponsePayload,
   TunnelStreamAbortPayload,
   TunnelWsClosePayload,
 } from './protocol';
-
-const isRecord = (value: unknown): value is Record<string, unknown> =>
-  typeof value === 'object' && value !== null && !Array.isArray(value);
+import { isRecord } from '../isRecord';
 
 const isStringRecord = (value: unknown): value is Record<string, string> =>
   isRecord(value) && Object.values(value).every((entry) => typeof entry === 'string');
@@ -22,122 +17,71 @@ export const isStreamAbortPayload = (value: unknown): value is TunnelStreamAbort
 export const isWsClosePayload = (value: unknown): value is TunnelWsClosePayload =>
   isRecord(value) && typeof value.code === 'number' && typeof value.reason === 'string';
 
-const ABSOLUTE_URL_PATTERN = /^[a-z][a-z\d+.-]*:\/\//i;
-
-// Placeholder base for parsing origin-relative request paths; never fetched.
-// Throwaway base for parsing relative runtime paths — only pathname+search are
-// ever read, the host is discarded. Shared so relay modules don't diverge on it.
+/** A base for parsing origin-relative URLs. Only the path and query are read; it is never fetched. */
 export const TUNNEL_PARSE_BASE = 'http://tunnel.invalid';
 
 /** Extracts `pathname?search` from an absolute or relative WS/HTTP URL. */
 export const wsUrlToTunnelPath = (url: string): string => {
   try {
-    const parsed = ABSOLUTE_URL_PATTERN.test(url) ? new URL(url) : new URL(url, TUNNEL_PARSE_BASE);
+    const parsed = new URL(url, TUNNEL_PARSE_BASE);
     return `${parsed.pathname}${parsed.search}`;
   } catch {
     return url;
   }
 };
 
-export interface NormalizedTunnelRequest {
+interface NormalizedTunnelRequest {
   method: string;
   path: string;
   query: string;
   headers: Record<string, string>;
-  body: AsyncIterable<Uint8Array> | null;
+  body: AsyncIterable<Uint8Array> | Uint8Array[] | null;
   signal?: AbortSignal;
 }
 
-const singleChunk = (bytes: Uint8Array): AsyncIterable<Uint8Array> => ({
-  async *[Symbol.asyncIterator]() {
-    yield bytes;
-  },
-});
-
-const streamChunks = (stream: ReadableStream<Uint8Array>): AsyncIterable<Uint8Array> => ({
-  async *[Symbol.asyncIterator]() {
-    const reader = stream.getReader();
-    try {
-      for (;;) {
-        const { done, value } = await reader.read();
-        if (done) return;
-        if (value) yield value;
-      }
-    } finally {
-      reader.releaseLock();
+// A ReadableStream cannot be iterated directly in Safari.
+async function* streamChunks(stream: ReadableStream<Uint8Array>): AsyncGenerator<Uint8Array> {
+  const reader = stream.getReader();
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) return;
+      yield value;
     }
-  },
-});
+  } finally {
+    reader.releaseLock();
+  }
+}
 
-const copyBytes = (view: ArrayBufferView): Uint8Array => {
-  const copy = new Uint8Array(view.byteLength);
-  copy.set(new Uint8Array(view.buffer, view.byteOffset, view.byteLength));
-  return copy;
-};
-
-const resolveBody = async (
-  body: BodyInit | ReadableStream<Uint8Array> | null,
-): Promise<{ body: AsyncIterable<Uint8Array> | null; contentType?: string }> => {
-  if (body === null || body === undefined) return { body: null };
-  if (body instanceof ReadableStream) return { body: streamChunks(body) };
-  if (typeof body === 'string') return { body: singleChunk(new TextEncoder().encode(body)) };
-  if (body instanceof ArrayBuffer) return { body: singleChunk(new Uint8Array(body.slice(0))) };
-  if (ArrayBuffer.isView(body)) return { body: singleChunk(copyBytes(body)) };
-  // Blob / FormData / URLSearchParams: let Response serialize the body exactly
-  // like a native fetch would, and surface the content-type it derives
-  // (e.g. the multipart boundary for FormData).
-  const probe = new Response(body);
-  const contentType = probe.headers.get('content-type') ?? undefined;
-  const bytes = new Uint8Array(await probe.arrayBuffer());
-  return { body: singleChunk(bytes), contentType };
-};
-
-/**
- * Flattens a fetch-style (input, init) pair into the tunnel HttpRequest shape,
- * preserving method, headers, body bytes/stream, and abort signal.
- */
+/** Flattens `fetch`'s arguments into what a tunnel request carries. */
 export const normalizeTunnelRequest = async (
   input: string | URL | Request,
-  init?: RequestInit,
+  init: RequestInit = {},
 ): Promise<NormalizedTunnelRequest> => {
-  let urlValue: string;
-  const headers = new Headers();
-  let method = 'GET';
-  let bodySource: BodyInit | ReadableStream<Uint8Array> | null = null;
-  let signal: AbortSignal | undefined;
+  const request = input instanceof Request ? input : null;
+  const headers = new Headers(request?.headers);
+  new Headers(init.headers).forEach((value, key) => headers.set(key, value));
 
-  if (input instanceof Request) {
-    urlValue = input.url;
-    method = input.method;
-    input.headers.forEach((value, key) => headers.set(key, value));
-    signal = input.signal;
-    bodySource = input.body;
-  } else {
-    urlValue = input.toString();
+  const source = init.body !== undefined ? init.body : request?.body ?? null;
+  let body: NormalizedTunnelRequest['body'] = null;
+  if (source instanceof ReadableStream) {
+    body = streamChunks(source);
+  } else if (source !== null) {
+    // Response writes a body the way fetch would, and names the content type
+    // it chose (FormData's boundary). For a string that is only a guess.
+    const written = new Response(source);
+    const contentType = typeof source === 'string' ? null : written.headers.get('content-type');
+    if (contentType && !headers.has('content-type')) headers.set('content-type', contentType);
+    body = [new Uint8Array(await written.arrayBuffer())];
   }
 
-  if (init) {
-    if (init.method) method = init.method;
-    if (init.headers) new Headers(init.headers).forEach((value, key) => headers.set(key, value));
-    if (init.body !== undefined) bodySource = init.body;
-    if (init.signal) signal = init.signal;
-  }
-
-  const url = ABSOLUTE_URL_PATTERN.test(urlValue) ? new URL(urlValue) : new URL(urlValue, TUNNEL_PARSE_BASE);
-  const { body, contentType } = await resolveBody(bodySource);
-  if (contentType && !headers.has('content-type')) headers.set('content-type', contentType);
-
-  const headerRecord: Record<string, string> = {};
-  headers.forEach((value, key) => {
-    headerRecord[key] = value;
-  });
-
+  const url = new URL(request?.url ?? input.toString(), TUNNEL_PARSE_BASE);
   return {
-    method: method.toUpperCase(),
+    method: (init.method || request?.method || 'GET').toUpperCase(),
     path: url.pathname,
-    query: url.search.startsWith('?') ? url.search.slice(1) : url.search,
-    headers: headerRecord,
+    query: url.search.slice(1),
+    headers: Object.fromEntries(headers.entries()),
     body,
-    signal,
+    signal: init.signal ?? request?.signal,
   };
 };

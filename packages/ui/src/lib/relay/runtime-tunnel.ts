@@ -1,7 +1,6 @@
-// Module-level singleton holding the active relay tunnel client, if the runtime
-// is in relay mode. Kept in its own module so runtime-switch, runtime-fetch,
-// runtime-url, and the event pipeline can all read it without an import cycle
-// (runtime-switch <-> runtime-url).
+// The active relay tunnel, if the runtime is in relay mode. Its own module so
+// runtime-switch, runtime-fetch, runtime-url, and the event pipeline can all
+// read it without an import cycle (runtime-switch <-> runtime-url).
 
 import { createRelayTunnelClient, type RelayTunnelClient } from './tunnel-client';
 
@@ -12,32 +11,22 @@ export interface RelayRuntimeDescriptor {
   grant?: string;
 }
 
-let activeTunnel: RelayTunnelClient | null = null;
-let activeDescriptor: RelayRuntimeDescriptor | null = null;
+let active: { descriptor: RelayRuntimeDescriptor; client: RelayTunnelClient } | null = null;
 
-const descriptorsEqual = (a: RelayRuntimeDescriptor, b: RelayRuntimeDescriptor): boolean =>
-  a.relayUrl === b.relayUrl &&
-  a.serverId === b.serverId &&
-  a.grant === b.grant &&
-  JSON.stringify(a.hostEncPubJwk) === JSON.stringify(b.hostEncPubJwk);
+export const getActiveRelayTunnel = (): RelayTunnelClient | null => active?.client ?? null;
 
-export const getActiveRelayTunnel = (): RelayTunnelClient | null => activeTunnel;
+/** Where the active tunnel goes, without its grant (a credential). */
 export const getActiveRelayDescriptor = (): Omit<RelayRuntimeDescriptor, 'grant'> | null => {
-  if (!activeTunnel || !activeDescriptor) return null;
-  return {
-    relayUrl: activeDescriptor.relayUrl,
-    serverId: activeDescriptor.serverId,
-    hostEncPubJwk: { ...activeDescriptor.hostEncPubJwk },
-  };
+  if (!active) return null;
+  const { relayUrl, serverId, hostEncPubJwk } = active.descriptor;
+  return { relayUrl, serverId, hostEncPubJwk: { ...hostEncPubJwk } };
 };
 
-export const isRelayModeActive = (): boolean => activeTunnel !== null;
+export const isRelayModeActive = (): boolean => active !== null;
 
-// Render-time readers (e.g. the mobile server list's Direct/Relay label)
-// subscribe here so a tunnel opening or closing re-renders them instead of
-// leaving a stale snapshot. Notified only when relay mode flips.
 const relayModeListeners = new Set<() => void>();
 
+/** Calls back when relay mode turns on or off, for components that draw it. */
 export const subscribeRelayMode = (listener: () => void): (() => void) => {
   relayModeListeners.add(listener);
   return () => {
@@ -45,47 +34,34 @@ export const subscribeRelayMode = (listener: () => void): (() => void) => {
   };
 };
 
-const notifyRelayModeChange = (wasActive: boolean): void => {
-  if (wasActive === isRelayModeActive()) return;
-  for (const listener of [...relayModeListeners]) listener();
+const setActive = (next: typeof active): void => {
+  const previous = active;
+  previous?.client.close();
+  active = next;
+  if (Boolean(previous) !== Boolean(next)) [...relayModeListeners].forEach((listener) => listener());
 };
 
-/**
- * Activates relay mode with the given descriptor, replacing any previous tunnel.
- * Reuses the existing client when the descriptor is unchanged so a redundant
- * runtime switch does not tear down a live tunnel.
- */
+const sameDescriptor = (a: RelayRuntimeDescriptor, b: RelayRuntimeDescriptor): boolean =>
+  a.relayUrl === b.relayUrl
+  && a.serverId === b.serverId
+  && a.grant === b.grant
+  && JSON.stringify(a.hostEncPubJwk) === JSON.stringify(b.hostEncPubJwk);
+
+/** Turns relay mode on. A live tunnel to the same place is kept. */
 export const activateRelayTunnel = (descriptor: RelayRuntimeDescriptor): RelayTunnelClient => {
-  if (activeTunnel && activeDescriptor && descriptorsEqual(activeDescriptor, descriptor)) {
-    return activeTunnel;
-  }
-  const wasActive = isRelayModeActive();
-  activeTunnel?.close();
-  activeDescriptor = descriptor;
-  activeTunnel = createRelayTunnelClient(descriptor);
-  notifyRelayModeChange(wasActive);
-  return activeTunnel;
+  if (active && sameDescriptor(active.descriptor, descriptor)) return active.client;
+  const client = createRelayTunnelClient(descriptor);
+  setActive({ descriptor, client });
+  return client;
 };
 
 /**
- * Adopts an ALREADY-OPEN tunnel client (e.g. the connect flow's probe tunnel)
- * as the active runtime tunnel, so the immediately following
- * `activateRelayTunnel` with an equal descriptor reuses it instead of paying a
- * second WebSocket connect + E2EE handshake. Replaces any previous tunnel.
+ * Makes an already open tunnel (the connect flow's probe) the active one, so
+ * the `activateRelayTunnel` that follows reuses it instead of paying for a
+ * second connection and handshake.
  */
 export const adoptRelayTunnel = (descriptor: RelayRuntimeDescriptor, client: RelayTunnelClient): void => {
-  if (activeTunnel === client) return;
-  const wasActive = isRelayModeActive();
-  activeTunnel?.close();
-  activeDescriptor = descriptor;
-  activeTunnel = client;
-  notifyRelayModeChange(wasActive);
+  if (active?.client !== client) setActive({ descriptor, client });
 };
 
-export const deactivateRelayTunnel = (): void => {
-  const wasActive = isRelayModeActive();
-  activeTunnel?.close();
-  activeTunnel = null;
-  activeDescriptor = null;
-  notifyRelayModeChange(wasActive);
-};
+export const deactivateRelayTunnel = (): void => setActive(null);

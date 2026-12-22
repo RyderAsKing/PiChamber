@@ -17,6 +17,8 @@ test.each<[string, unknown]>([
   ['https://oc.example', { url: 'https://oc.example' }],
   ['  http://192.168.1.10:2606 ', { url: 'http://192.168.1.10:2606' }],
   [link, { pairing: expect.objectContaining({ pairingId: 'pair_abc', secret: 'one-time', candidates: pairing.candidates }) }],
+  [link.replace('pichamber://connect', 'PiChamber://CONNECT/'), { pairing: expect.objectContaining({ pairingId: 'pair_abc' }) }],
+  [`pichamber://connect?v=2&p=${'A'.repeat(20_000)}`, null],
   ['', null],
   ['hello world', null],
   ['pichamber://connect', null],
@@ -62,8 +64,7 @@ beforeEach(() => {
 
 test.each<[string, () => void, object, unknown]>([
   ['an address', () => see('https://oc.example'), { status: 'ok', url: 'https://oc.example' }, ['QR_CODE']],
-  // Old WebViews cannot parse the link as a URL; this spelling fails the same way here.
-  ['a pairing link the URL parser refuses', () => see(link.replace('pichamber://connect', 'PiChamber://CONNECT')), { status: 'pairing', pairing: { pairingId: 'pair_abc' } }, ['QR_CODE']],
+  ['a pairing link', () => see(link), { status: 'pairing', pairing: { pairingId: 'pair_abc' } }, ['QR_CODE']],
   ['something else', () => see('hello'), { status: 'invalid' }, ['QR_CODE']],
   ['a camera error', () => camera.listeners.get('scanError')?.({}), { status: 'failed' }, ['QR_CODE']],
   ['no permission', () => {}, { status: 'permission-denied' }, undefined],

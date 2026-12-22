@@ -1,7 +1,5 @@
-// Tunnel mux frame codec (Layer 3 of the protocol spec). Pure functions, no I/O.
+// Tunnel frames, mirrored by packages/web/server/lib/relay/tunnel-codec.js.
 // Frame layout: [1 byte frameType (high bit = fragment-continues)][4 byte BE streamId][payload].
-// Client-initiated streams use odd streamIds starting at 1; even ids are reserved.
-// Protocol: PiChamber private relay (Layer 3).
 
 import {
   BATCH_CONTAINER_TAG_BATCH,
@@ -17,6 +15,18 @@ import {
 } from './protocol';
 
 const MAX_STREAM_ID = 0xffffffff;
+
+export const EMPTY_PAYLOAD = new Uint8Array(0);
+
+const concat = (chunks: Uint8Array[]): Uint8Array => {
+  const joined = new Uint8Array(chunks.reduce((total, chunk) => total + chunk.length, 0));
+  let offset = 0;
+  for (const chunk of chunks) {
+    joined.set(chunk, offset);
+    offset += chunk.length;
+  }
+  return joined;
+};
 
 export class TunnelCodecError extends Error {
   constructor(message: string) {
@@ -47,10 +57,7 @@ export const encodeTunnelFrame = (
   }
   const frame = new Uint8Array(TUNNEL_FRAME_HEADER_BYTES + payload.length);
   frame[0] = hasMoreFragments ? frameType | TUNNEL_FRAGMENT_FLAG : frameType;
-  frame[1] = (streamId >>> 24) & 0xff;
-  frame[2] = (streamId >>> 16) & 0xff;
-  frame[3] = (streamId >>> 8) & 0xff;
-  frame[4] = streamId & 0xff;
+  new DataView(frame.buffer).setUint32(1, streamId);
   frame.set(payload, TUNNEL_FRAME_HEADER_BYTES);
   return frame;
 };
@@ -65,10 +72,9 @@ export const decodeTunnelFrame = (frame: Uint8Array): TunnelFrame => {
   if (!isTunnelFrameType(frameType)) {
     throw new TunnelCodecError(`unknown tunnel frame type ${frameType}`);
   }
-  const streamId = ((frame[1] << 24) | (frame[2] << 16) | (frame[3] << 8) | frame[4]) >>> 0;
   return {
     frameType,
-    streamId,
+    streamId: new DataView(frame.buffer, frame.byteOffset).getUint32(1),
     payload: frame.slice(TUNNEL_FRAME_HEADER_BYTES),
     hasMoreFragments,
   };
@@ -146,13 +152,7 @@ export const createFragmentAssembler = (maxMessageBytes = 16 * 1024 * 1024) => {
         return null;
       }
       pending.delete(key);
-      const message = new Uint8Array(totalBytes);
-      let offset = 0;
-      for (const chunk of chunks) {
-        message.set(chunk, offset);
-        offset += chunk.length;
-      }
-      return message;
+      return concat(chunks);
     },
     dropStream(streamId: number): void {
       for (const key of pending.keys()) {
@@ -163,48 +163,26 @@ export const createFragmentAssembler = (maxMessageBytes = 16 * 1024 * 1024) => {
 };
 
 /**
- * Batch envelope encoder (Layer 2 plaintext container). Only used when both
- * peers negotiated `batch`. One encrypted WS message still equals one
- * encrypt() call — this only changes how many tunnel frames it carries.
- *
- * - 1 frame  -> [0x00][frame bytes]                (single, 1-byte overhead)
- * - N frames -> [0x01]([4B BE length][frame])×N    (batch)
- *
- * Callers must keep the encoded size within MAX_PLAINTEXT_FRAME_BYTES; the
- * outbound batcher flushes before an add would exceed the budget.
+ * Puts tunnel frames in the container one encrypted message carries once both
+ * peers negotiated `batch`:
+ * - 1 frame  -> [0x00][frame bytes]
+ * - N frames -> [0x01]([4B BE length][frame])xN
  */
 export const encodeFrameBatch = (frames: Uint8Array[]): Uint8Array => {
   if (frames.length === 0) {
     throw new TunnelCodecError('cannot encode an empty frame batch');
   }
-  if (frames.length === 1) {
-    const frame = frames[0];
-    const out = new Uint8Array(1 + frame.length);
-    out[0] = BATCH_CONTAINER_TAG_SINGLE;
-    out.set(frame, 1);
-    if (out.length > MAX_PLAINTEXT_FRAME_BYTES) {
-      throw new TunnelCodecError('frame batch exceeds maximum plaintext size');
-    }
-    return out;
-  }
-  let total = 1;
-  for (const frame of frames) total += BATCH_FRAME_LENGTH_BYTES + frame.length;
-  if (total > MAX_PLAINTEXT_FRAME_BYTES) {
+  const encoded = frames.length === 1
+    ? concat([Uint8Array.of(BATCH_CONTAINER_TAG_SINGLE), frames[0]])
+    : concat([Uint8Array.of(BATCH_CONTAINER_TAG_BATCH), ...frames.flatMap((frame) => {
+      const length = new Uint8Array(BATCH_FRAME_LENGTH_BYTES);
+      new DataView(length.buffer).setUint32(0, frame.length);
+      return [length, frame];
+    })]);
+  if (encoded.length > MAX_PLAINTEXT_FRAME_BYTES) {
     throw new TunnelCodecError('frame batch exceeds maximum plaintext size');
   }
-  const out = new Uint8Array(total);
-  out[0] = BATCH_CONTAINER_TAG_BATCH;
-  let offset = 1;
-  for (const frame of frames) {
-    out[offset] = (frame.length >>> 24) & 0xff;
-    out[offset + 1] = (frame.length >>> 16) & 0xff;
-    out[offset + 2] = (frame.length >>> 8) & 0xff;
-    out[offset + 3] = frame.length & 0xff;
-    offset += BATCH_FRAME_LENGTH_BYTES;
-    out.set(frame, offset);
-    offset += frame.length;
-  }
-  return out;
+  return encoded;
 };
 
 /** Decodes a batch-envelope plaintext into its ordered tunnel frames. */
@@ -219,18 +197,14 @@ export const decodeFrameBatch = (plaintext: Uint8Array): Uint8Array[] => {
   if (tag !== BATCH_CONTAINER_TAG_BATCH) {
     throw new TunnelCodecError(`unknown batch container tag ${tag}`);
   }
+  const view = new DataView(plaintext.buffer, plaintext.byteOffset);
   const frames: Uint8Array[] = [];
   let offset = 1;
   while (offset < plaintext.length) {
     if (offset + BATCH_FRAME_LENGTH_BYTES > plaintext.length) {
       throw new TunnelCodecError('truncated batch frame length');
     }
-    const length =
-      ((plaintext[offset] << 24) |
-        (plaintext[offset + 1] << 16) |
-        (plaintext[offset + 2] << 8) |
-        plaintext[offset + 3]) >>>
-      0;
+    const length = view.getUint32(offset);
     offset += BATCH_FRAME_LENGTH_BYTES;
     if (offset + length > plaintext.length) {
       throw new TunnelCodecError('truncated batch frame body');
@@ -244,139 +218,64 @@ export const decodeFrameBatch = (plaintext: Uint8Array): Uint8Array[] => {
   return frames;
 };
 
-// Only high-volume body/stream data is buffered; setup/teardown/keepalive
-// frames flush immediately so TTFT, terminal echo, and liveness stay snappy.
+// Only body and message data waits; opening, ending and keepalive frames go at
+// once, so first tokens, terminal echo, and liveness stay quick.
 const BUFFERED_FRAME_TYPES = new Set<number>([
   TunnelFrameType.HttpBody,
   TunnelFrameType.WsText,
   TunnelFrameType.WsBinary,
 ]);
 
-// 150ms: chat tolerates updates 200ms apart under backpressure, so this window is
-// not visible while it cuts DO messages by about a third compared to 100ms.
-// Leading-edge flush keeps time-to-first-token and terminal echo instant regardless of this value.
-export const DEFAULT_BATCH_WINDOW_MS = 150;
-export const DEFAULT_BATCH_MAX_BYTES = 24 * 1024;
-export const DEFAULT_BATCH_MAX_FRAMES = 32;
-
-export interface OutboundFrameBatcherOptions {
-  /** Trailing flush window in ms. Buffered frames flush no later than this. */
-  windowMs?: number;
-  maxBatchBytes?: number;
-  maxBatchFrames?: number;
-  /** Encrypt + write one batched plaintext to the wire. Called in enqueue order. */
-  sendBatch: (plaintext: Uint8Array) => void;
-  // Injectable clock/timer so tests can drive timing deterministically.
-  now?: () => number;
-  setTimer?: (fn: () => void, ms: number) => ReturnType<typeof setTimeout>;
-  clearTimer?: (handle: ReturnType<typeof setTimeout>) => void;
-}
-
-export interface OutboundFrameBatcher {
-  /** Buffer or immediately flush a tunnel frame per the batching policy. */
-  enqueue(frame: Uint8Array): void;
-  /** Force-flush any buffered frames now. */
-  flush(): void;
-  /** Stop the batcher; drops any un-flushed frames (channel is being torn down). */
-  dispose(): void;
-}
+// Chat tolerates updates 200ms apart, so this is not visible, and it cuts the
+// messages the relay counts by about a third compared to 100ms.
+const DEFAULT_BATCH_WINDOW_MS = 150;
+const MAX_BATCH_BYTES = 24 * 1024;
+const MAX_BATCH_FRAMES = 32;
 
 /**
- * Outbound batching buffer shared by the client and (mirrored in JS) the host
- * send paths. Policy:
- *  - Leading edge: if nothing flushed within windowMs, the frame ships now
- *    (batch of 1) — keeps time-to-first-token and keystroke echo instant.
- *  - Trailing window: subsequent body frames buffer and flush when the timer
- *    fires, buffered bytes >= maxBatchBytes, buffered frames >= maxBatchFrames,
- *    or the plaintext budget would be exceeded.
- *  - Non-buffered frame types (setup/teardown/keepalive) flush immediately, and
- *    flush any pending buffer first so per-stream ordering is preserved.
+ * Collects outbound tunnel frames into batches (the host has the same policy):
+ * - after a quiet window a frame goes at once, alone;
+ * - body frames after it wait for the window's end, or for a full batch;
+ * - any other frame goes at once and takes the waiting ones with it, so
+ *   frames never overtake each other.
  */
-export const createOutboundFrameBatcher = (
-  options: OutboundFrameBatcherOptions,
-): OutboundFrameBatcher => {
-  const windowMs = options.windowMs ?? DEFAULT_BATCH_WINDOW_MS;
-  const maxBatchBytes = options.maxBatchBytes ?? DEFAULT_BATCH_MAX_BYTES;
-  const maxBatchFrames = options.maxBatchFrames ?? DEFAULT_BATCH_MAX_FRAMES;
-  const now = options.now ?? (() => Date.now());
-  const setTimer = options.setTimer ?? ((fn, ms) => setTimeout(fn, ms));
-  const clearTimer = options.clearTimer ?? ((handle) => clearTimeout(handle));
-
-  let buffer: Uint8Array[] = [];
-  let bufferedBytes = 0; // conservative multi-envelope size estimate
+export const createOutboundFrameBatcher = ({ windowMs = DEFAULT_BATCH_WINDOW_MS, sendBatch }: {
+  windowMs?: number;
+  /** Encrypts and writes one batch. Called in the order frames were added. */
+  sendBatch: (plaintext: Uint8Array) => void;
+}) => {
+  let waiting: Uint8Array[] = [];
+  let waitingBytes = 0;
   let timer: ReturnType<typeof setTimeout> | null = null;
-  let lastFlushAt = 0; // 0 => idle, so the first frame takes the leading edge
-  let disposed = false;
+  let lastFlushAt = 0;
 
-  const clearPendingTimer = (): void => {
-    if (timer !== null) {
-      clearTimer(timer);
-      timer = null;
-    }
+  const clear = (): void => {
+    if (timer !== null) clearTimeout(timer);
+    timer = null;
+    waiting = [];
+    waitingBytes = 0;
   };
 
   const flush = (): void => {
-    clearPendingTimer();
-    if (buffer.length === 0) return;
-    const frames = buffer;
-    buffer = [];
-    bufferedBytes = 0;
-    lastFlushAt = now();
-    options.sendBatch(encodeFrameBatch(frames));
-  };
-
-  const enqueue = (frame: Uint8Array): void => {
-    if (disposed) return;
-    const frameType = frame[0] & ~TUNNEL_FRAGMENT_FLAG;
-    if (!BUFFERED_FRAME_TYPES.has(frameType)) {
-      // Immediate frame: append then flush so it never overtakes buffered body.
-      buffer.push(frame);
-      flush();
-      return;
-    }
-    const at = now();
-    if (buffer.length === 0 && at - lastFlushAt >= windowMs) {
-      // Leading edge: nothing flushed recently, ship this one right away.
-      buffer.push(frame);
-      flush();
-      return;
-    }
-    const frameCost = BATCH_FRAME_LENGTH_BYTES + frame.length;
-    if (buffer.length > 0 && 1 + bufferedBytes + frameCost > MAX_PLAINTEXT_FRAME_BYTES) {
-      flush();
-    }
-    buffer.push(frame);
-    bufferedBytes += frameCost;
-    if (bufferedBytes >= maxBatchBytes || buffer.length >= maxBatchFrames) {
-      flush();
-      return;
-    }
-    if (timer === null) timer = setTimer(flush, windowMs);
+    const frames = waiting;
+    clear();
+    if (frames.length === 0) return;
+    lastFlushAt = Date.now();
+    sendBatch(encodeFrameBatch(frames));
   };
 
   return {
-    enqueue,
-    flush,
-    dispose(): void {
-      disposed = true;
-      clearPendingTimer();
-      buffer = [];
-      bufferedBytes = 0;
+    enqueue(frame: Uint8Array): void {
+      const cost = BATCH_FRAME_LENGTH_BYTES + frame.length;
+      if (1 + waitingBytes + cost > MAX_PLAINTEXT_FRAME_BYTES) flush();
+      const wasQuiet = waiting.length === 0 && Date.now() - lastFlushAt >= windowMs;
+      waiting.push(frame);
+      waitingBytes += cost;
+      const canWait = BUFFERED_FRAME_TYPES.has(frame[0] & ~TUNNEL_FRAGMENT_FLAG);
+      if (!canWait || wasQuiet || waitingBytes >= MAX_BATCH_BYTES || waiting.length >= MAX_BATCH_FRAMES) flush();
+      else timer ??= setTimeout(flush, windowMs);
     },
-  };
-};
-
-/** Allocates client-initiated stream ids: odd, starting at 1. */
-export const createStreamIdAllocator = () => {
-  let next = 1;
-  return {
-    next(): number {
-      if (next > MAX_STREAM_ID) {
-        throw new TunnelCodecError('stream id space exhausted');
-      }
-      const id = next;
-      next += 2;
-      return id;
-    },
+    /** Drops the frames still waiting: the connection ended. */
+    dispose: clear,
   };
 };

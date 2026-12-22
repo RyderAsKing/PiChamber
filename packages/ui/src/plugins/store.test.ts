@@ -136,6 +136,35 @@ describe('usePluginsStore', () => {
     expect(pluginsOf('/b')[0]?.state.on).toBe(false);
   });
 
+  test('the answer to one switch leaves another still on its way alone', async () => {
+    await usePluginsStore.getState().load();
+    const answers = [deferred<PiPluginView>(), deferred<PiPluginView>()];
+    let sent = 0;
+    stateImpl = () => answers[sent++].promise;
+    const first = usePluginsStore.getState().setState('visuals', 'on', false);
+    const second = usePluginsStore.getState().setState('visuals', 'allowNetwork', true);
+    answers[0].resolve(visuals({ state: { on: false, allowNetwork: false } }));
+    await first;
+    expect(pluginsOf()[0]?.state).toEqual({ on: false, allowNetwork: true });
+    answers[1].resolve(visuals({ state: { on: false, allowNetwork: true } }));
+    await second;
+    expect(pluginsOf()[0]?.state).toEqual({ on: false, allowNetwork: true });
+  });
+
+  test('a global write reads a folder again even while an older read of it runs', async () => {
+    await usePluginsStore.getState().load('/a');
+    const old = deferred<PiPluginListResponse>();
+    listImpl = () => old.promise;
+    const loading = usePluginsStore.getState().load('/b');
+    listImpl = async () => ({ plugins: [visuals({ state: { on: false, allowNetwork: false } })] });
+    stateImpl = async () => visuals({ state: { on: false, allowNetwork: false } });
+    await usePluginsStore.getState().setState('visuals', 'on', false, '/a');
+    old.resolve({ plugins: [visuals()] });
+    await loading;
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(pluginsOf('/b')[0]?.state.on).toBe(false);
+  });
+
   test('a project state write needs a directory and sends it', async () => {
     await usePluginsStore.getState().load('/a');
     expect(await usePluginsStore.getState().setState('visuals', 'style', 'b')).toBe(false);

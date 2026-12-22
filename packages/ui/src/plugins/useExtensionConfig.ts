@@ -1,5 +1,6 @@
 import React from 'react';
 
+import { onWindowReturn } from '@/lib/onWindowReturn';
 import { useExtensionConfigStore, type ExtensionConfigEntry } from './extensionConfigStore';
 
 /**
@@ -14,17 +15,7 @@ export function useExtensionConfig(directory?: string | null): ExtensionConfigEn
 
   React.useEffect(() => {
     void load(directory);
-    if (typeof window === 'undefined' || typeof document === 'undefined') return;
-    const refresh = () => {
-      if (document.visibilityState === 'hidden') return;
-      void load(directory);
-    };
-    document.addEventListener('visibilitychange', refresh);
-    window.addEventListener('focus', refresh);
-    return () => {
-      document.removeEventListener('visibilitychange', refresh);
-      window.removeEventListener('focus', refresh);
-    };
+    return onWindowReturn(() => void load(directory));
   }, [directory, load]);
 
   // A write to another view, or `invalidate`, ages this one while it is

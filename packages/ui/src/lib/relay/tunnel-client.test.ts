@@ -1,12 +1,13 @@
 import { afterEach, describe, expect, test } from 'bun:test';
+// @ts-expect-error The real host is plain JavaScript.
+import { createHostHandshake } from '../../../../web/server/lib/relay/e2ee.js';
 import { page } from '@/test-kit/dom';
 import { exportPublicKeyJwk, generateEcdhKeyPair, type FrameDecryptor, type FrameEncryptor } from './crypto';
-import { createHostHandshake } from './handshake';
-import { RelayCloseCode, TunnelFrameType as Frame, type TunnelFrameTypeValue } from './protocol';
+import { TunnelFrameType as Frame, type TunnelFrameTypeValue } from './protocol';
 import {
   createFragmentAssembler, decodeFrameBatch, decodeTunnelFrame, encodeFragmentedMessage, encodeFrameBatch, encodeJsonPayload, encodeTunnelFrame,
 } from './tunnel-codec';
-import { createRelayTunnelClient, type RelayTunnelClient, type RelayTunnelClientOptions, type RelayTunnelWebSocket, type TunnelWireSocket } from './tunnel-client';
+import { createRelayTunnelClient, type RelayTunnelClient, type RelayTunnelClientOptions, type RelayTunnelWebSocket } from './tunnel-client';
 
 const bytes = (text: string) => new TextEncoder().encode(text);
 const text = (data: Uint8Array) => new TextDecoder().decode(data);
@@ -44,7 +45,7 @@ const connect = async (host: HostOptions = {}, options: Partial<RelayTunnelClien
   const keys = await generateEcdhKeyPair();
   const connections: Connection[] = [];
 
-  const dial = (url: string): TunnelWireSocket => {
+  const dial = (url: string): RelayTunnelWebSocket => {
     const handshake = createHostHandshake(keys.privateKey, { batch: host.batch });
     const assembler = createFragmentAssembler();
     let encryptor: FrameEncryptor | undefined;
@@ -55,7 +56,9 @@ const connect = async (host: HostOptions = {}, options: Partial<RelayTunnelClien
     let answered: Promise<unknown> | undefined;
     const requests = new Map<number, { path: string; body: string }>();
     const open = () => wire.readyState === 1;
-    const deliver = (data: unknown) => queueMicrotask(() => { if (open()) wire.onmessage?.({ data }); });
+    const deliver = (data: string | Uint8Array) => queueMicrotask(() => {
+      if (open()) wire.onmessage?.({ data: typeof data === 'string' ? data : data.slice().buffer as ArrayBuffer });
+    });
     const drop = (code: number) => {
       if (!open()) return;
       (wire as { readyState: number }).readyState = 3;
@@ -98,13 +101,13 @@ const connect = async (host: HostOptions = {}, options: Partial<RelayTunnelClien
         for (const part of encodeFragmentedMessage(seen.type, id, whole)) send(part);
       }
     };
-    const wire: TunnelWireSocket = {
+    const wire: RelayTunnelWebSocket = {
       readyState: 1, onopen: null, onmessage: null, onclose: null, onerror: null,
       close: () => drop(1000),
       send: (data) => {
         if (!open() || host.deaf) return;
         if (typeof data !== 'string') it.messages += 1;
-        const copy = typeof data === 'string' ? data : new Uint8Array(data).slice();
+        const copy = typeof data === 'string' ? data : new Uint8Array(data as ArrayBuffer).slice();
         reading = reading.then(async () => {
           if (typeof copy !== 'string') {
             const plain = await decryptor!.decrypt(copy);
@@ -235,6 +238,17 @@ describe('sockets through the tunnel', () => {
     expect([first.events, second.events]).toEqual([['open', [4001, 'bye']], ['open', 'error', [1006, 'refused']]]);
   });
 
+  test('one closed while the server is still opening it is closed there too', async () => {
+    const { client, connections, connected } = await connect({ silent: true });
+    await connected();
+    const socket = client.openWebSocket('/events');
+    const events = watch(socket);
+    await until(() => frames(connections[0], Frame.WsOpen).length);
+    socket.close();
+    await until(() => frames(connections[0], Frame.WsClose).length);
+    expect(events).toEqual([[1000, '']]);
+  });
+
   test.each([true, false])('a burst keeps its order (batching: %p)', async (batch) => {
     const { client, connections } = await connect({ batch }, { batchWindowMs: 100 });
     const { socket, events } = await openSocket(client);
@@ -283,9 +297,9 @@ describe('losing the relay', () => {
   });
 
   test.each([
-    [RelayCloseCode.AuthFailed, 'relay authentication failed'],
-    [RelayCloseCode.DuplicateClient, 'relay connection replaced by another client'],
-    [RelayCloseCode.LimitExceeded, 'relay connection limit reached'],
+    [4010, 'relay authentication failed'],
+    [4002, 'relay connection replaced by another client'],
+    [4029, 'relay connection limit reached'],
   ])('is final when the relay refuses with %p', async (code, lastError) => {
     const { client, connections } = await connect({ deaf: true });
     await until(() => connections.length);
@@ -381,6 +395,17 @@ describe('a tunnel that has gone quiet', () => {
     expect(connections).toHaveLength(1);
     wake();
     await until(() => connections.length === 2);
+  });
+
+  test('closed while the greeting is being answered, stays closed', async () => {
+    const { client, connections } = await connect({ deaf: true });
+    await until(() => connections.length);
+    connections[0].sendText(JSON.stringify({ t: 'ready', v: 1 }));
+    await Promise.resolve();
+    await Promise.resolve();
+    client.close();
+    await wait(20);
+    expect(client.getStatus().state).toBe('idle');
   });
 
   test('stays closed once closed', async () => {

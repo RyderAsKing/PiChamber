@@ -12,11 +12,9 @@
  * it is turned off: they are part of the session.
  */
 
-const PLUGIN_RESULT_KEY = 'pichamberPlugin';
+import { isRecord } from '@/lib/isRecord';
 
-const isRecord = (value: unknown): value is Record<string, unknown> => (
-  typeof value === 'object' && value !== null && !Array.isArray(value)
-);
+const PLUGIN_RESULT_KEY = 'pichamberPlugin';
 
 /** The plugin that stamped a tool result, or null. */
 const resultPluginId = (metadata: unknown): string | null => {
@@ -30,7 +28,7 @@ export const hasOnlyKeys = (metadata: unknown, allowed: readonly string[]): meta
   isRecord(metadata) && Object.keys(metadata).every((key) => allowed.includes(key))
 );
 
-export interface PluginCall {
+interface PluginCall {
   pluginId: string;
   metadata: unknown;
   /** The plugin's own details from before it stamped them. */

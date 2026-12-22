@@ -105,7 +105,7 @@ export const WebviewBrowserPane: React.FC<BrowserPaneProps> = ({ initialUrl, dir
       );
       const viewport = await webview.executeJavaScript('({ width: window.innerWidth, height: window.innerHeight })', true)
         .catch(() => null) as { width: number; height: number } | null ?? { width: capture.width, height: capture.height };
-      return { viewport, screenshot: await desktopAnnotationToFile(capture.base64, capture.width, capture.height, viewport.width, viewport.height, target) };
+      return { viewport, screenshot: await desktopAnnotationToFile(capture.base64, viewport.width, viewport.height, target) };
     });
   };
 

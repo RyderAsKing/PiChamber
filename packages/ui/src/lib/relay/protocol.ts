@@ -1,7 +1,5 @@
-// PiChamber private relay protocol constants and shared types.
-// Protocol: PiChamber private relay
-// Three layers: relay routing (Layer 1), E2EE channel (Layer 2), tunnel mux (Layer 3).
-// This module is isomorphic: browser, Node, and Cloudflare Workers.
+// Constants and message shapes of the private relay protocol. They must match
+// packages/web/server/lib/relay (e2ee.js and tunnel-codec.js).
 
 export const RELAY_PROTOCOL_VERSION = 1;
 
@@ -30,7 +28,7 @@ export const BATCH_FRAME_LENGTH_BYTES = 4;
 // Worst-case per-frame envelope overhead inside a batch (tag + length prefix).
 // Reserved from the tunnel payload budget so any single frame — even at the
 // maximum size — still fits inside one 64 KiB encrypted plaintext once wrapped.
-export const BATCH_ENVELOPE_RESERVED_BYTES = 1 + BATCH_FRAME_LENGTH_BYTES;
+const BATCH_ENVELOPE_RESERVED_BYTES = 1 + BATCH_FRAME_LENGTH_BYTES;
 export const MAX_TUNNEL_PAYLOAD_BYTES =
   MAX_PLAINTEXT_FRAME_BYTES - TUNNEL_FRAME_HEADER_BYTES - BATCH_ENVELOPE_RESERVED_BYTES;
 
@@ -83,37 +81,13 @@ export interface TunnelWsClosePayload {
   reason: string;
 }
 
-// Layer 2 handshake messages (plaintext JSON text frames, before encryption starts).
+/** The client's greeting: plain JSON text, sent before encryption starts. The host answers `ready`. */
 export interface E2eeHelloMessage {
   t: 'hello';
   v: typeof RELAY_PROTOCOL_VERSION;
   clientPubJwk: JsonWebKey;
-  nonce: string; // base64url, 16 bytes
-  // Capability advertisement: the client can pack multiple tunnel frames into
-  // one encrypted WS message. Missing/false = legacy (one frame per message).
+  /** base64url, 16 bytes. */
+  nonce: string;
+  /** The client can put several tunnel frames in one encrypted message. Used only if `ready` says so too. */
   batch?: boolean;
 }
-
-export interface E2eeReadyMessage {
-  t: 'ready';
-  v: typeof RELAY_PROTOCOL_VERSION;
-  // Host echoes `batch: true` only when it also supports batching AND the client
-  // advertised it. Batching is enabled for the session only if both agree.
-  batch?: boolean;
-}
-
-// Layer 1 control messages (relay <-> host control socket).
-
-// Relay-assigned WebSocket close codes.
-export const RelayCloseCode = {
-  ControlReplaced: 4001,
-  DuplicateClient: 4002,
-  StuckControlReset: 4003,
-  HostUnavailable: 4008,
-  AuthFailed: 4010,
-  LimitExceeded: 4029,
-  HostWentAway: 1012,
-  RekeyMismatch: 1008,
-  ChannelFailure: 1011,
-} as const;
-

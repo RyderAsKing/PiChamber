@@ -5,15 +5,12 @@ import { Button } from '@/components/ui/button';
 import { PiChamberLogo } from '@/components/ui/PiChamberLogo';
 import { cn } from '@/lib/utils';
 
-import { connectionDisplayUrl, useMobileConnection } from './mobileConnections';
-import { isQrScanSupported, parseConnectionPayload, scanConnectionQr } from './mobileQrScan';
+import { useMobileServers } from './mobile/useMobileServers';
+import { MobilePasswordForm } from './MobilePasswordForm';
+import { parseConnectionPayload } from './mobileQrScan';
+import { useMobileQrConnect } from './useMobileQrConnect';
 import { ServerList } from '@/components/servers/ServerList';
-import {
-  mobileConnectionToServerListItem,
-} from '@/lib/servers/mobileServerViewModel';
-import { sortServerListItems } from '@/lib/servers/serverViewModel';
 import { mobileConnectionInputClass, mobileInputKeyboardProps } from './mobileConnectionUi';
-import { MobileQrConnectionLoading, MobileQrScannerOverlay } from './MobileQrScannerOverlay';
 import { useNativeAndroidBackButton } from './mobileNativeChrome';
 
 export type MobileConnectionNotice = {
@@ -22,157 +19,40 @@ export type MobileConnectionNotice = {
 };
 
 export const MobileConnectionWelcome: React.FC<{
-  onConnected: () => void;
-  /** Why the user landed here (failed cold-launch auto-connect) — shown as a banner. */
+  /** Why this shows instead of the server that was open. */
   notice?: MobileConnectionNotice | null;
-}> = ({ onConnected, notice = null }) => {
-  const conn = useMobileConnection(onConnected);
-  const { connections, isBusy, isPasswordBusy, error, pendingConnection } = conn;
+}> = ({ notice = null }) => {
+  const { conn, items, connectingId, connectServer } = useMobileServers();
+  const { isBusy, error, pendingConnection } = conn;
   const [serverUrl, setServerUrl] = React.useState('');
   const [connectionName, setConnectionName] = React.useState('');
   const [clientToken, setClientToken] = React.useState('');
-  const [isScanning, setIsScanning] = React.useState(false);
-  const [isCompletingScan, setIsCompletingScan] = React.useState(false);
-  const scanAbortRef = React.useRef<AbortController | null>(null);
-  const qrScanSupported = React.useMemo(() => isQrScanSupported(), []);
-  // QR pairing is the primary flow; the manual URL form stays collapsed unless
-  // scanning is unavailable (web build) or the user asks for it.
-  const [manualOpen, setManualOpen] = React.useState(() => !isQrScanSupported());
-  // Which saved connection is being connected to, for the per-row spinner.
-  const [connectingId, setConnectingId] = React.useState<string | null>(null);
-  const [password, setPassword] = React.useState('');
+  const qr = useMobileQrConnect(conn, { onAddress: setServerUrl });
+  // Pairing by QR code is the main way in; the address form starts folded where there is a camera.
+  const [manualOpen, setManualOpen] = React.useState(!qr.isSupported);
 
-  const handleSubmit = React.useCallback((event: React.FormEvent) => {
+  const handleSubmit = (event: React.FormEvent) => {
     event.preventDefault();
     void conn.connect({ url: serverUrl, clientToken, label: connectionName });
-  }, [clientToken, conn, connectionName, serverUrl]);
+  };
 
-  // Accept a pasted pairing link (pichamber://connect?...) in the URL field and
-  // split it back into the server URL + token.
-  const handleUrlChange = React.useCallback((value: string) => {
-    if (/^pichamber:\/\//i.test(value.trim())) {
-      const payload = parseConnectionPayload(value);
-      if (payload) {
-        if ('pairing' in payload) {
-          void conn.redeemPairingConnection(payload.pairing);
-          return;
-        }
-        setServerUrl(payload.url);
-        if (payload.label) setConnectionName(payload.label);
-        if (payload.clientToken) setClientToken(payload.clientToken);
-        return;
-      }
-    }
-    setServerUrl(value);
-  }, [conn]);
+  // A pairing link pasted into the address field pairs right away.
+  const handleUrlChange = (value: string) => {
+    const payload = parseConnectionPayload(value);
+    if (payload && 'pairing' in payload) void conn.redeemPairingConnection(payload.pairing);
+    else setServerUrl(value);
+  };
 
-  const handleScanQr = React.useCallback(async () => {
-    if (scanAbortRef.current || isBusy) return;
-    conn.setError(null);
-    setIsScanning(true);
-    const controller = new AbortController();
-    scanAbortRef.current = controller;
-    try {
-      const result = await scanConnectionQr({ signal: controller.signal });
-      if (scanAbortRef.current === controller) {
-        scanAbortRef.current = null;
-        setIsScanning(false);
-      }
-      switch (result.status) {
-        case 'ok':
-          setIsCompletingScan(true);
-          setServerUrl(result.url);
-          if (result.label) setConnectionName(result.label);
-          if (result.clientToken) setClientToken(result.clientToken);
-          await conn.connect({ url: result.url, clientToken: result.clientToken, label: result.label });
-          break;
-        case 'pairing':
-          setIsCompletingScan(true);
-          await conn.redeemPairingConnection(result.pairing);
-          break;
-        case 'permission-denied':
-          conn.setError("Camera access is off. Enable it in Settings to scan a QR code.");
-          break;
-        case 'invalid':
-          conn.setError("That QR code is not an PiChamber connection code.");
-          break;
-        case 'unsupported':
-          conn.setError("QR scanning is only available in the installed mobile app.");
-          break;
-        case 'failed':
-          conn.setError("Could not scan that QR code. Try again or enter the URL manually.");
-          break;
-        case 'cancelled':
-        default:
-          break;
-      }
-    } finally {
-      setIsCompletingScan(false);
-      if (scanAbortRef.current === controller) {
-        scanAbortRef.current = null;
-        setIsScanning(false);
-      }
-    }
-  }, [conn, isBusy]);
-
-  React.useEffect(() => () => scanAbortRef.current?.abort(), []);
-
-  const handlePasswordSubmit = React.useCallback((event: React.FormEvent) => {
-    event.preventDefault();
-    void conn.submitPassword(password);
-  }, [conn, password]);
-
-  // Saved servers render through the shared ServerList (touch layout); rows
-  // are never current here (the welcome screen means no live endpoint) and
-  // stay unprobed until the user taps one.
-  const savedServerItems = React.useMemo(() => sortServerListItems(
-    connections.map((connection) => mobileConnectionToServerListItem(connection, {
-      isCurrent: false,
-      status: connectingId === connection.id ? { kind: 'connecting' } : { kind: 'unknown' },
-      probing: connectingId === connection.id,
-    })),
-  ), [connections, connectingId]);
-
-  const handleSavedServerConnect = React.useCallback((id: string) => {
-    const target = connections.find((connection) => connection.id === id) ?? null;
-    if (!target) return;
-    setConnectingId(id);
-    void conn.connect({
-      id: target.id,
-      candidates: target.candidates,
-      clientToken: target.clientToken,
-      label: target.label,
-    }).finally(() => setConnectingId(null));
-  }, [conn, connections]);
-
-  const cancelPassword = React.useCallback(() => {
-    setPassword('');
-    conn.cancelPassword();
-  }, [conn]);
-
-  const handleNativeBack = React.useCallback(() => {
-    if (isScanning) {
-      scanAbortRef.current?.abort();
-      setIsScanning(false);
-      return true;
-    }
-    if (pendingConnection) {
-      cancelPassword();
-      return true;
-    }
-    if (manualOpen && qrScanSupported) {
-      setManualOpen(false);
-      return true;
-    }
-    return false;
-  }, [cancelPassword, isScanning, manualOpen, pendingConnection, qrScanSupported]);
-
-  useNativeAndroidBackButton(handleNativeBack);
+  useNativeAndroidBackButton(() => {
+    if (pendingConnection) conn.cancelPassword();
+    else if (manualOpen && qr.isSupported) setManualOpen(false);
+    else return false;
+    return true;
+  });
 
   return (
     <>
-    {isScanning ? <MobileQrScannerOverlay onCancel={() => scanAbortRef.current?.abort()} /> : null}
-    {isCompletingScan ? <MobileQrConnectionLoading /> : null}
+    {qr.overlay}
     <main className="oc-keyboard-fill-screen flex min-h-dvh flex-col overflow-y-auto bg-background px-6 pb-[calc(var(--safe-area-inset-bottom,env(safe-area-inset-bottom,0px))+28px)] pt-[calc(var(--safe-area-inset-top,env(safe-area-inset-top,0px))+28px)] text-foreground">
       <div className="m-auto flex w-full max-w-[360px] shrink-0 flex-col items-center gap-9 py-8">
         <div className="flex flex-col items-center gap-5 text-center">
@@ -197,55 +77,20 @@ export const MobileConnectionWelcome: React.FC<{
         ) : null}
 
         {pendingConnection ? (
-          <form className="flex w-full flex-col gap-3" onSubmit={handlePasswordSubmit}>
-            <div className="flex items-center gap-3 rounded-[18px] border border-border/70 bg-surface-elevated px-3.5 py-3">
-              <span className="flex size-9 shrink-0 items-center justify-center rounded-[12px] bg-interactive-hover text-foreground">
-                <Icon name="lock" className="size-[18px]" />
-              </span>
-              <div className="min-w-0 text-left">
-                <p className="truncate typography-ui-label text-foreground">{pendingConnection.label}</p>
-                <p className="truncate typography-small text-muted-foreground">
-                  {pendingConnection.candidates.some((c) => c.kind === 'direct') ? connectionDisplayUrl(pendingConnection) : "via PiChamber Relay"}
-                </p>
-              </div>
-            </div>
-            <input
-              {...mobileInputKeyboardProps}
-              value={password}
-              onChange={(event) => setPassword(event.target.value)}
-              placeholder={"PiChamber password"}
-              aria-label={"Password"}
-              type="password"
-              autoFocus
-              className={mobileConnectionInputClass}
-            />
-            {error ? <p className="px-1 text-center typography-small text-[var(--status-error)]">{error}</p> : null}
-            <Button type="submit" size="lg" className="mt-1 h-12 w-full" disabled={isPasswordBusy || !password.trim()}>
-              {isPasswordBusy ? "Connecting..." : "Unlock and connect"}
-            </Button>
-            <Button
-              type="button"
-              variant="ghost"
-              size="sm"
-              className="w-full"
-              onClick={cancelPassword}
-            >
-              {"Use another server"}
-            </Button>
-          </form>
+          <MobilePasswordForm conn={conn} pendingConnection={pendingConnection} />
         ) : (
           <div className="flex w-full flex-col gap-6">
             {/* Primary path: scan the pairing QR from "Add a device" on the server. */}
-            {qrScanSupported ? (
+            {qr.isSupported ? (
               <div className="flex w-full flex-col gap-2">
                 <Button
                   type="button"
                   size="lg"
                   className="h-12 w-full"
-                  onClick={() => void handleScanQr()}
-                  disabled={isScanning || isBusy}
+                  onClick={() => void qr.scan()}
+                  disabled={qr.isScanning || isBusy}
                 >
-                  <Icon name="scan-2" className={cn('size-[18px]', isScanning && 'animate-pulse')} />
+                  <Icon name="scan-2" className={cn('size-[18px]', qr.isScanning && 'animate-pulse')} />
                   {isBusy ? "Connecting..." : "Scan QR code"}
                 </Button>
                 <p className="px-2 text-center typography-small text-muted-foreground">
@@ -256,26 +101,25 @@ export const MobileConnectionWelcome: React.FC<{
 
             {error && !manualOpen ? <p className="px-1 text-center typography-small text-[var(--status-error)]">{error}</p> : null}
 
-            {connections.length > 0 ? (
+            {items.length > 0 ? (
               <section className="flex w-full flex-col gap-2.5">
                 <h2 className="text-center typography-micro uppercase tracking-[0.14em] text-muted-foreground">
                   {"Saved servers"}
                 </h2>
                 <ServerList
-                  items={savedServerItems}
+                  items={items}
                   layout="touch"
                   switchLabel="Connect"
                   pendingId={connectingId}
                   actionsDisabled={isBusy}
-                  onSwitch={(item) => handleSavedServerConnect(item.id)}
-                  emptyMessage="No saved servers yet."
+                  onSwitch={(item) => void connectServer(item.id)}
                 />
               </section>
             ) : null}
 
             {/* Manual URL entry, collapsed by default — most people pair by QR. */}
             <div className="flex w-full flex-col">
-              {qrScanSupported ? (
+              {qr.isSupported ? (
                 <button
                   type="button"
                   onClick={() => setManualOpen((value) => !value)}
@@ -328,7 +172,7 @@ export const MobileConnectionWelcome: React.FC<{
                     />
                     <p className="px-1 text-center typography-micro text-muted-foreground">{"Only needed if your server requires a token instead of a password."}</p>
                     {error ? <p className="px-1 text-center typography-small text-[var(--status-error)]">{error}</p> : null}
-                    <Button type="submit" variant={qrScanSupported ? 'outline' : 'default'} size="lg" className="h-12 w-full" disabled={isBusy || isScanning || !serverUrl.trim()}>
+                    <Button type="submit" variant={qr.isSupported ? 'outline' : 'default'} size="lg" className="h-12 w-full" disabled={isBusy || qr.isScanning || !serverUrl.trim()}>
                       {isBusy ? "Connecting..." : "Connect"}
                     </Button>
                   </form>

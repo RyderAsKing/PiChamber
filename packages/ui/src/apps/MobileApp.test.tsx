@@ -7,7 +7,7 @@ import { create } from 'zustand';
 import { initialCatalog } from '@/sync/pi-session-catalog';
 import { clearLastActiveSession, persistLastActiveSession, readLastActiveSession } from '@/sync/last-session-cache';
 import { getRuntimeApiBaseUrl, switchRuntimeEndpoint } from '@/lib/runtime-switch';
-import type { RecoveryProbeOutcome } from './mobile/mobileConnectionRecovery';
+import type { ReprobeOutcome } from './mobile/mobileConnectionTypes';
 import type { AutoConnectOutcome } from './mobileConnections';
 
 // ---- The phone and the saved server ----------------------------------------
@@ -15,7 +15,7 @@ import type { AutoConnectOutcome } from './mobileConnections';
 let native: boolean;
 let resume: () => void;
 /** How the saved server answers when the app checks on it, and how often it was asked. */
-let answer: RecoveryProbeOutcome | Promise<RecoveryProbeOutcome> | 'crash';
+let answer: ReprobeOutcome | Promise<ReprobeOutcome> | 'crash';
 let probes: number;
 let token: Promise<void>;
 /** What connecting to the last saved server comes to, and how often that was tried. */
@@ -111,7 +111,7 @@ const sees = () => [...(page.select('svg[width=120]').length > 0 ? ['Logo'] : []
 const event = (type: string, target: EventTarget = window) => settle(() => target.dispatchEvent(new Event(type)));
 const setOnline = (online: boolean) => setGlobal('navigator', { onLine: online });
 const setVisible = (visible: boolean) => Object.assign(document, { visibilityState: visible ? 'visible' : 'hidden' });
-const comeBack = () => settle(() => resume());
+const comeBack = () => settle(() => { resume(); });
 const connected = (isConnected: boolean) => config.setState({ isConnected, connectionPhase: isConnected ? 'connected' : 'connecting' });
 
 const shell = ['Shell'];
@@ -139,7 +139,7 @@ beforeEach(() => {
 
 // ---- Starting ---------------------------------------------------------------
 
-test.each<[string, RecoveryProbeOutcome, AutoConnectOutcome, string[], number]>([
+test.each<[string, ReprobeOutcome, AutoConnectOutcome, string[], number]>([
   ['is out of reach', 'unreachable', { status: 'no-candidate' }, reconnecting, 0],
   ['wants a new sign-in', 'needs-login', { status: 'no-candidate' }, ['Pick a server: auth-expired Studio'], 0],
   ['answers', 'unchanged', { status: 'no-candidate' }, ['Logo'], 0],
@@ -190,7 +190,7 @@ test('nothing is asked of the server before the saved token is back; a bootstrap
 
 test('a slow check holds the logo; a server that answers but never connects gets an error and a way out', async () => {
   connected(false);
-  const gate = deferred<RecoveryProbeOutcome>();
+  const gate = deferred<ReprobeOutcome>();
   answer = gate.promise;
   await launch();
   await pass(60_000);
@@ -250,7 +250,7 @@ test('retries wait 1, 2, 4, 8, 15, then 30 seconds, then every minute, until the
   expect(probes).toBe(12);
 });
 
-test.each<[RecoveryProbeOutcome, string]>([
+test.each<[ReprobeOutcome, string]>([
   ['needs-login', 'Pick a server: auth-expired Studio'],
   ['no-connection', 'Pick a server'],
 ])('a retry that ends in %s goes to the server list, during the retries and after', async (outcome, expected) => {
@@ -264,6 +264,42 @@ test.each<[RecoveryProbeOutcome, string]>([
     expect([sees(), getRuntimeApiBaseUrl()]).toEqual([[expected], '']);
     await page.unmount();
   }
+});
+
+test('an outage ends when a retry finds another route; one that was overtaken is asked again', async () => {
+  answer = 'unreachable';
+  await launch();
+  answer = 'superseded';
+  await pass(1000);
+  expect([probes, sees()]).toEqual([2, reconnecting]);
+  const gate = deferred<ReprobeOutcome>();
+  answer = gate.promise;
+  await pass(1000);
+  log = [];
+  await settle(() => {
+    switchRuntimeEndpoint({ apiBaseUrl: 'https://relay.example', runtimeKey: 'studio' });
+    gate.resolve('switched');
+  });
+  expect([sees(), log]).toEqual([shell, ['rebind', 'bootstrap']]);
+});
+
+test('starting offline keeps the server and asks once there is a network', async () => {
+  setOnline(false);
+  await launch();
+  expect([probes, sees()]).toEqual([0, reconnecting]);
+  setOnline(true);
+  await event('online');
+  expect([probes, sees()]).toEqual([1, shell]);
+});
+
+test('the reason for the server list goes with the next server', async () => {
+  answer = 'needs-login';
+  await launch();
+  expect(sees()).toEqual(['Pick a server: auth-expired Studio']);
+  answer = 'unchanged';
+  await settle(() => switchRuntimeEndpoint({ apiBaseUrl: saved, runtimeKey: 'studio' }));
+  await page.click('Shell');
+  expect(sees()).toEqual(['Pick a server']);
 });
 
 test('nothing is asked while offline or in the background, and a return asks at once', async () => {
@@ -311,7 +347,7 @@ test('Retry and coming back ask at once, during the retries and after; Use anoth
   expect(probes).toBe(4);
   await pass(300_000);
   const before = probes;
-  const gate = deferred<RecoveryProbeOutcome>();
+  const gate = deferred<ReprobeOutcome>();
   answer = gate.promise;
   await page.click('Retry');
   expect([probes, sees()]).toEqual([before + 1, reconnecting]);
@@ -333,18 +369,19 @@ test('coming back to the app checks the server once, and says so to the live con
   let resumed = 0;
   window.addEventListener('pichamber:system-resume', () => { resumed += 1; });
   log = [];
-  const gate = deferred<RecoveryProbeOutcome>();
+  const gate = deferred<ReprobeOutcome>();
   answer = gate.promise;
   await comeBack();
   await comeBack();
   expect([probes, resumed]).toEqual([2, 1]);
+  // The answer counts however often the app came back while it was awaited.
   await settle(() => gate.resolve('unchanged'));
-  expect(log).toEqual([]);
+  expect(log).toEqual(['bootstrap']);
 
   answer = 'unchanged';
   await pass(1000);
   await comeBack();
-  expect([probes, resumed, log]).toEqual([3, 2, ['bootstrap']]);
+  expect([probes, resumed, log]).toEqual([3, 2, ['bootstrap', 'bootstrap']]);
 
   // A new network is given a moment, and a flapping one counts once.
   await event('online');
@@ -364,7 +401,7 @@ test.each<[string, () => unknown, string[]]>([
   persistLastActiveSession('studio', { sessionId: 's1', directory: '/repo' });
   await launch();
   await pass(6000);
-  const gate = deferred<RecoveryProbeOutcome>();
+  const gate = deferred<ReprobeOutcome>();
   answer = gate.promise;
   await comeBack();
   await leave();

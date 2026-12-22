@@ -272,14 +272,6 @@ const buildPageDocument = ({ html, theme, allowNetwork, extension }: VisualDocum
 };
 
 /**
- * The outer document's policy. Its `frame-src 'none'` blocks the inner
- * frame's navigation while network is off. A srcdoc frame inherits this
- * policy on top of its own, so it is the page's own policy: anything
- * narrower here would block the page's data: images, fonts and media.
- */
-export const visualOuterPolicy = (allowNetwork: boolean): string => visualContentSecurityPolicy(allowNetwork);
-
-/**
  * Forwards the inner page's own messages, and nothing else, to the app, each
  * marked with whether the user acted in the page just now
  * (`VISUAL_ACTIVE_KEY`). For an extension's page it also forwards the app's
@@ -295,10 +287,15 @@ ${twoWay ? "if(e.source===parent&&f.contentWindow){try{f.contentWindow.postMessa
 
 const escapeAttribute = (value: string): string => value.replace(/&/g, '&amp;').replace(/"/g, '&quot;');
 
-/** The `srcdoc` for the app's frame: the outer document holding the page. */
+/**
+ * The `srcdoc` for the app's frame: the outer document holding the page. A
+ * srcdoc frame inherits its parent's policy on top of its own, so the outer
+ * document has the page's own policy: anything narrower would block the
+ * page's data: images, fonts and media.
+ */
 export const buildVisualDocument = (options: VisualDocumentOptions): string => (
   '<!doctype html>'
-    + `<meta http-equiv="Content-Security-Policy" content="${visualOuterPolicy(options.allowNetwork)}">`
+    + `<meta http-equiv="Content-Security-Policy" content="${visualContentSecurityPolicy(options.allowNetwork)}">`
     + '<meta charset="utf-8">'
     + `<style>:root{color-scheme:${options.theme.colorScheme}}html,body{margin:0;height:100%;overflow:hidden;background:transparent}`
     + 'iframe{display:block;border:0;width:100%;height:100%}</style>'

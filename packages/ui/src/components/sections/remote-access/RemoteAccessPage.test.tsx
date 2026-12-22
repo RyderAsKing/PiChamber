@@ -1,4 +1,4 @@
-import { mount, setGlobal, settle, wholePage } from '@/test-kit/page';
+import { mount, setGlobal, settle, until, wholePage } from '@/test-kit/page';
 import { pass } from '@/test-kit/clock';
 import type { ClientAuthAPI, PairingTransports, RemoteClientRecord, RuntimeAPIs } from '@/lib/api/types';
 import type { TailscaleConfig, TailscaleStatus } from '@/lib/tailscale';
@@ -442,7 +442,7 @@ describe('adding a device', () => {
     expect(wholePage.has('Creating secure code…')).toBe(true);
     await click('Cancel');
     await settle(release);
-    await settle(20);
+    await until(() => server.made === 1 && server.pairings.length === 0);
     expect([server.made, server.pairings]).toEqual([1, []]);
   });
 

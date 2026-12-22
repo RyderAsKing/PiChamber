@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 
 import type { PiComposerControl } from '@/lib/pi/protocol';
-import { isRememberedControl, readRememberedControls, rememberControls } from './rememberedControls';
+import { readRememberedControls, rememberControls } from './rememberedControls';
 
 const memory = new Map<string, string>();
 const fakeStorage = {
@@ -51,9 +51,19 @@ describe('remembered composer controls', () => {
 
   test('drops malformed stored controls and unreadable storage', () => {
     memory.set('pichamber:remembered-composer-controls:v1', JSON.stringify({
-      'runtime-1\n/repo': { controls: [plan, { id: 'bad', kind: 'cycle', label: 'Bad', options: [] }, 'nonsense'], at: 1 },
+      'runtime-1\n/repo': {
+        controls: [
+          plan,
+          mode,
+          { id: 'bad', kind: 'cycle', label: 'Bad', options: [] },
+          { id: 'go', kind: 'action', label: 'Go' },
+          { ...plan, value: 'yes' },
+          'nonsense',
+        ],
+        at: 1,
+      },
     }));
-    expect(readRememberedControls('runtime-1', '/repo')).toEqual([plan]);
+    expect(readRememberedControls('runtime-1', '/repo')).toEqual([plan, mode]);
     memory.set('pichamber:remembered-composer-controls:v1', '{not json');
     expect(readRememberedControls('runtime-1', '/repo')).toEqual([]);
   });
@@ -64,12 +74,5 @@ describe('remembered composer controls', () => {
     }
     const stored = JSON.parse(memory.get('pichamber:remembered-composer-controls:v1') ?? '{}');
     expect(Object.keys(stored)).toHaveLength(40);
-  });
-
-  test('validates the shape the composer draws', () => {
-    expect(isRememberedControl(mode)).toBe(true);
-    expect(isRememberedControl({ id: 'go', kind: 'action', label: 'Go', command: 'go' })).toBe(true);
-    expect(isRememberedControl({ id: 'go', kind: 'action', label: 'Go' })).toBe(false);
-    expect(isRememberedControl({ ...plan, value: 'yes' })).toBe(false);
   });
 });

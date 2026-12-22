@@ -34,13 +34,13 @@ const reachableFromLoopback = (hexAddress) => {
  */
 const parseProcNetTcp = (text) => {
   const sockets = [];
-  for (const line of String(text).split('\n').slice(1)) {
+  for (const line of text.split('\n').slice(1)) {
     const fields = line.trim().split(/\s+/);
     if (fields.length < 10 || fields[3] !== LISTEN_STATE) continue;
     const [hexAddress, hexPort] = fields[1].split(':');
-    const host = reachableFromLoopback(hexAddress || '');
-    const port = Number.parseInt(hexPort || '', 16);
-    if (!host || !Number.isInteger(port) || port <= 0) continue;
+    const host = reachableFromLoopback(hexAddress);
+    const port = Number.parseInt(hexPort, 16);
+    if (!host || !port) continue;
     sockets.push({ host, port, inode: fields[9] });
   }
   return sockets;
@@ -60,14 +60,9 @@ const parseLsofListen = (text) => {
     } else if (tag === 'c') {
       command = value;
     } else if (tag === 'n') {
-      const match = /^(.*):(\d+)$/.exec(value);
-      if (!match) continue;
-      const address = match[1];
-      const port = Number.parseInt(match[2], 10);
-      let host = null;
-      if (address === '*' || address === '127.0.0.1' || address.startsWith('127.')) host = '127.0.0.1';
-      else if (address === '[::1]' || address === '[::]') host = '::1';
-      if (host) sockets.push({ host, port, pid, command });
+      const [, address, port] = /^(.*):(\d+)$/.exec(value) ?? [];
+      if (address === '*' || address?.startsWith('127.')) sockets.push({ host: '127.0.0.1', port: Number(port), pid, command });
+      else if (address === '[::1]' || address === '[::]') sockets.push({ host: '::1', port: Number(port), pid, command });
     }
   }
   return sockets;
@@ -86,9 +81,7 @@ const parseLsofCwd = (text) => {
 
 /** The `<title>` of an HTML document, trimmed and collapsed. */
 const extractTitle = (html) => {
-  const match = /<title[^>]*>([\s\S]*?)<\/title>/i.exec(String(html));
-  if (!match) return null;
-  const title = match[1]
+  const title = (/<title[^>]*>([\s\S]*?)<\/title>/i.exec(html)?.[1] ?? '')
     .replace(/&amp;/g, '&')
     .replace(/&lt;/g, '<')
     .replace(/&gt;/g, '>')
@@ -96,17 +89,11 @@ const extractTitle = (html) => {
     .replace(/&#39;/g, "'")
     .replace(/\s+/g, ' ')
     .trim();
-  return title ? title.slice(0, 120) : null;
+  return title.slice(0, 120) || null;
 };
 
 /** Sends `GET /` and resolves with the page title, or `undefined` when the port does not speak HTTP. */
 const probeHttp = ({ host, port }) => new Promise((resolve) => {
-  let settled = false;
-  const finish = (value) => {
-    if (settled) return;
-    settled = true;
-    resolve(value);
-  };
   const request = http.request({
     host,
     port,
@@ -115,10 +102,9 @@ const probeHttp = ({ host, port }) => new Promise((resolve) => {
     headers: { accept: 'text/html,*/*;q=0.8', 'user-agent': 'PiChamber dev server discovery' },
     timeout: PROBE_TIMEOUT_MS,
   }, (response) => {
-    const isHtml = /text\/html/i.test(String(response.headers['content-type'] || ''));
-    if (!isHtml) {
+    if (!/text\/html/i.test(response.headers['content-type'])) {
+      resolve(null);
       response.destroy();
-      finish(null);
       return;
     }
     let body = '';
@@ -126,15 +112,15 @@ const probeHttp = ({ host, port }) => new Promise((resolve) => {
     response.on('data', (chunk) => {
       body += chunk;
       if (body.length >= PROBE_MAX_BYTES || /<\/title>/i.test(body)) {
+        resolve(extractTitle(body));
         response.destroy();
-        finish(extractTitle(body));
       }
     });
-    response.on('end', () => finish(extractTitle(body)));
-    response.on('error', () => finish(extractTitle(body)));
+    response.on('end', () => resolve(extractTitle(body)));
+    response.on('error', () => resolve(extractTitle(body)));
   });
-  request.on('timeout', () => { request.destroy(); finish(undefined); });
-  request.on('error', () => finish(undefined));
+  request.on('timeout', () => { resolve(undefined); request.destroy(); });
+  request.on('error', () => resolve(undefined));
   request.end();
 });
 
@@ -176,34 +162,27 @@ const linuxListeners = async ({ readFile, readdir, readlink }) => {
     }
   });
 
-  const processInfo = new Map();
-  const infoFor = async (pid) => {
-    if (!processInfo.has(pid)) {
-      // The executable's name: runtimes such as Node rename their main
-      // thread, so `comm` often reads "MainThread".
-      processInfo.set(pid, Promise.all([
-        readlink(`/proc/${pid}/exe`).then((exe) => path.basename(exe.replace(/ \(deleted\)$/, ''))).catch(() => null),
-        readFile(`/proc/${pid}/comm`, 'utf8').then((text) => text.trim()).catch(() => null),
-        readlink(`/proc/${pid}/cwd`).catch(() => null),
-      ]).then(([exe, comm, cwd]) => ({ command: exe || comm, cwd })));
-    }
-    return processInfo.get(pid);
-  };
-
-  return Promise.all(sockets.map(async (socket) => {
-    const pid = owners.get(socket.inode) ?? null;
-    const info = pid === null ? { command: null, cwd: null } : await infoFor(pid);
-    return { host: socket.host, port: socket.port, pid, command: info.command, cwd: info.cwd };
+  return Promise.all(sockets.map(async ({ host, port, inode }) => {
+    const pid = owners.get(inode);
+    if (!pid) return { host, port };
+    // The executable's name: runtimes such as Node rename their main
+    // thread, so `comm` often reads "MainThread".
+    const [exe, comm, cwd] = await Promise.all([
+      readlink(`/proc/${pid}/exe`).then((file) => path.basename(file.replace(/ \(deleted\)$/, ''))).catch(() => null),
+      readFile(`/proc/${pid}/comm`, 'utf8').then((text) => text.trim()).catch(() => null),
+      readlink(`/proc/${pid}/cwd`).catch(() => null),
+    ]);
+    return { host, port, pid, command: exe || comm, cwd };
   }));
 };
 
 const macListeners = async ({ execFile }) => {
   const sockets = parseLsofListen(await execFile('lsof', ['-nP', '-iTCP', '-sTCP:LISTEN', '-Fpcn']));
-  const pids = [...new Set(sockets.map((socket) => socket.pid).filter(Number.isInteger))];
+  const pids = [...new Set(sockets.map((socket) => socket.pid))];
   const cwds = pids.length > 0
     ? parseLsofCwd(await execFile('lsof', ['-a', '-d', 'cwd', '-p', pids.join(','), '-Fpn']))
     : new Map();
-  return sockets.map((socket) => ({ ...socket, cwd: cwds.get(socket.pid) ?? null }));
+  return sockets.map((socket) => ({ ...socket, cwd: cwds.get(socket.pid) }));
 };
 
 /**
@@ -224,40 +203,29 @@ export const createDevServerFinder = ({
 } = {}) => {
   let cache = null;
 
-  const listListeners = async () => {
-    if (platform === 'linux') return linuxListeners({ readFile, readdir, readlink });
-    if (platform === 'darwin') return macListeners({ execFile });
-    return null;
-  };
-
   const scan = async () => {
-    const listeners = await listListeners();
-    if (!listeners) return { supported: false, listeners: [] };
+    const listeners = platform === 'linux' ? await linuxListeners({ readFile, readdir, readlink }) : await macListeners({ execFile });
     // One entry per port; an IPv4 listener answers the loopback probe most reliably.
     const byPort = new Map();
     for (const listener of listeners) {
       if (listener.port < MIN_PORT || listener.pid === ownPid) continue;
-      const existing = byPort.get(listener.port);
-      if (!existing || (existing.host !== '127.0.0.1' && listener.host === '127.0.0.1') || (!existing.pid && listener.pid)) {
-        byPort.set(listener.port, { ...listener, pid: listener.pid ?? existing?.pid ?? null, command: listener.command ?? existing?.command ?? null, cwd: listener.cwd ?? existing?.cwd ?? null });
-      }
+      const known = byPort.get(listener.port);
+      const host = known?.host === '127.0.0.1' ? known.host : listener.host;
+      byPort.set(listener.port, { ...(known?.pid ? known : listener), host });
     }
     // Ports a visible process owns first; others are usually system services.
     const candidates = [...byPort.values()]
       .sort((a, b) => Number(Boolean(b.pid)) - Number(Boolean(a.pid)) || a.port - b.port)
       .slice(0, MAX_CANDIDATES);
-    const titles = await mapLimit(candidates, PROBE_CONCURRENCY, (candidate) => probe(candidate));
-    return {
-      supported: true,
-      listeners: candidates
-        .map((candidate, index) => ({ ...candidate, title: titles[index] }))
-        .filter((candidate) => candidate.title !== undefined),
-    };
+    const titles = await mapLimit(candidates, PROBE_CONCURRENCY, probe);
+    return candidates
+      .map((candidate, index) => ({ ...candidate, title: titles[index] }))
+      .filter((candidate) => candidate.title !== undefined);
   };
 
   const listeners = () => {
     if (cache && now() - cache.at < CACHE_MS) return cache.promise;
-    const promise = scan().catch(() => ({ supported: true, listeners: [] }));
+    const promise = scan().catch(() => []);
     cache = { at: now(), promise };
     return promise;
   };
@@ -265,19 +233,18 @@ export const createDevServerFinder = ({
   return {
     /** Web servers for a project, its own first. `excludePorts` hides PiChamber's own ports. */
     async find({ directory = null, excludePorts = [] } = {}) {
-      const { supported, listeners: found } = await listeners();
-      const excluded = new Set(excludePorts);
-      const servers = found
-        .filter((listener) => !excluded.has(listener.port))
+      if (platform !== 'linux' && platform !== 'darwin') return { supported: false, servers: [] };
+      const servers = (await listeners())
+        .filter((listener) => !excludePorts.includes(listener.port))
         .map((listener) => ({
           url: `http://localhost:${listener.port}/`,
           port: listener.port,
-          title: listener.title || null,
+          title: listener.title,
           process: listener.command || null,
           inProject: Boolean(listener.cwd && directory) && isPathInside(directory, listener.cwd),
         }))
         .sort((a, b) => Number(b.inProject) - Number(a.inProject) || a.port - b.port);
-      return { supported, servers };
+      return { supported: true, servers };
     },
   };
 };

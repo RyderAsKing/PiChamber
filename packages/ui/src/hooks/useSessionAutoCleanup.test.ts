@@ -1,10 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
-import type { Session } from '@/lib/chat/types';
-import {
-  partitionCleanupCandidates,
-  runSessionAutoCleanupNow,
-  __resetSessionAutoCleanupForTests,
-} from './useSessionAutoCleanup';
+import { runSessionAutoCleanupNow } from './useSessionAutoCleanup';
 import { getPiSessionStore } from '@/apps/pi-session-store';
 import { piClient, PiRequestError } from '@/lib/pi/client';
 import type { PiSessionShelfEntry } from '@/lib/pi/protocol';
@@ -25,28 +20,6 @@ import { useUIStore } from '@/stores/useUIStore';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 const NOW = 1_700_000_000_000;
-
-describe('partitionCleanupCandidates', () => {
-  const withDir = (id: string, directory: string | undefined): Session =>
-    ({ id, title: id, directory, time: { created: NOW, updated: NOW } }) as Session;
-
-  test('only ready directories are actionable; failed scopes stay unready', () => {
-    const byId = new Map([
-      ['a', withDir('a', '/ready')],
-      ['b', withDir('b', '/failed')],
-    ]);
-    const { actionable, unready } = partitionCleanupCandidates(['a', 'b'], byId, new Set(['/ready']));
-    expect(actionable).toEqual(['a']);
-    expect(unready).toEqual(['b']);
-  });
-
-  test('missing directory metadata is never actionable', () => {
-    const byId = new Map([['orphan', withDir('orphan', undefined)]]);
-    const { actionable, unready } = partitionCleanupCandidates(['orphan'], byId, new Set(['/ready']));
-    expect(actionable).toEqual([]);
-    expect(unready).toEqual(['orphan']);
-  });
-});
 
 // --- Owning run routine: async orchestration without mounting DOM ---------
 
@@ -167,7 +140,6 @@ const resetWorkspace = (): void => {
 let restoreShelf: () => void = () => undefined;
 
 beforeEach(() => {
-  __resetSessionAutoCleanupForTests();
   getPiSessionStore().clear();
   resetWorkspace();
   setRetention();
@@ -176,7 +148,6 @@ beforeEach(() => {
 
 afterEach(() => {
   restoreShelf();
-  __resetSessionAutoCleanupForTests();
   getPiSessionStore().clear();
   resetWorkspace();
   setRetention({ archiveDays: 0, deleteDays: 0 });
@@ -193,7 +164,6 @@ describe('archive pass', () => {
       expect(result.skippedReason).toBeUndefined();
       expect(result.archive.completedIds.sort()).toEqual(['old-1', 'old-2']);
       expect(archive.calls.sort()).toEqual(['old-1', 'old-2']);
-      expect(result.delete.skippedReason).toBe('disabled');
     } finally {
       archive.restore();
       restoreList();
@@ -245,7 +215,6 @@ describe('archive pass', () => {
     try {
       const result = await runSessionAutoCleanupNow({ now: NOW });
       expect(archive.calls).toEqual([]);
-      expect(result.archive.skippedReason).toBe('partial');
       expect(remove.calls).toEqual(['gone']);
       expect(result.delete.completedIds).toEqual(['gone']);
       expect(result.skippedReason).toBe('partial');
@@ -321,7 +290,6 @@ describe('delete pass', () => {
       const result = await runSessionAutoCleanupNow({ now: NOW });
       expect(remove.calls).toEqual(['archived-long-ago']);
       expect(result.delete.completedIds).toEqual(['archived-long-ago']);
-      expect(result.archive.skippedReason).toBe('disabled');
       expect(archive.calls).toEqual([]);
       expect(result.skippedReason).toBeUndefined();
     } finally {
@@ -434,12 +402,14 @@ describe('runSessionAutoCleanupNow', () => {
       await startedP;
       switchRuntimeEndpoint({ apiBaseUrl: 'http://auto-cleanup-stale.test' });
       getPiSessionStore().clear();
+      seedLive('elsewhere', '/a', { archived: true, archivedAt: 1 });
       release();
       const result = await pending;
       expect(result.skippedReason).toBe('stale');
       expect(archive.calls).toHaveLength(1);
       expect(result.archive.completedIds).toEqual([]);
       expect(result.archive.failedIds).toHaveLength(2);
+      expect(result.delete.failedIds).toEqual([]);
       expect(remove.calls).toEqual([]);
     } finally {
       remove.restore();
@@ -453,6 +423,8 @@ describe('runSessionAutoCleanupNow', () => {
   test('one failed directory does not block a ready one; the result is partial', async () => {
     setProjects('/ready', '/failed');
     setRetention({ archiveDays: 7, deleteDays: 30 });
+    // Known from before, but not read now.
+    seedLive('unread', '/failed', { archived: true, archivedAt: 1 });
     const restoreList = stubListSessions(async (scope) => {
       if (scope.directory === '/failed') throw new PiRequestError('DAEMON_UNAVAILABLE', 'boom');
       return { sessions: [idle('old', '/ready', 30), archived('gone', '/ready', 60)] };
@@ -462,7 +434,7 @@ describe('runSessionAutoCleanupNow', () => {
     try {
       const result = await runSessionAutoCleanupNow({ now: NOW });
       expect(result.archive.completedIds).toEqual(['old']);
-      expect(result.delete.completedIds).toEqual(['gone']);
+      expect(result.delete).toEqual({ completedIds: ['gone'], failedIds: ['unread'] });
       expect(result.skippedReason).toBe('partial');
     } finally {
       remove.restore();

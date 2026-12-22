@@ -51,13 +51,10 @@ export const createUploadStore = () => {
       try {
         for await (const data of stream) {
           const chunk = Buffer.isBuffer(data) ? data : Buffer.from(data);
-          if (received + chunk.length > MAX_CHOOSER_BYTES) {
+          const isTooLarge = received + chunk.length > MAX_CHOOSER_BYTES;
+          if (isTooLarge || heldBytes + arrivingBytes + chunk.length > MAX_HELD_BYTES) {
             release();
-            throw tooLarge('Files for one upload must be under 50 MB together');
-          }
-          if (heldBytes + arrivingBytes + chunk.length > MAX_HELD_BYTES) {
-            release();
-            throw tooLarge('Too many uploads are waiting for a page');
+            throw tooLarge(isTooLarge ? 'Files for one upload must be under 50 MB together' : 'Too many uploads are waiting for a page');
           }
           received += chunk.length;
           arrivingBytes += chunk.length;
@@ -67,14 +64,13 @@ export const createUploadStore = () => {
         release();
       }
       const buffer = Buffer.concat(chunks);
-      if (heldBytes + arrivingBytes + buffer.byteLength > MAX_HELD_BYTES) throw tooLarge('Too many uploads are waiting for a page');
       const id = crypto.randomUUID();
       const timer = setTimeout(() => drop(id), UPLOAD_HOLD_MS);
       timer.unref?.();
       heldBytes += buffer.byteLength;
       uploads.set(id, {
         name: safeFileName(name),
-        mimeType: typeof mimeType === 'string' && MIME_TYPE.test(mimeType) ? mimeType : undefined,
+        mimeType: MIME_TYPE.test(mimeType) ? mimeType : undefined,
         lastModifiedMs: Number.isFinite(lastModified) && lastModified > 0 ? lastModified : undefined,
         buffer,
         timer,
@@ -87,7 +83,7 @@ export const createUploadStore = () => {
      * once. Unknown and expired ids are left out.
      */
     take: (ids) => (Array.isArray(ids) ? ids : [])
-      .map((id) => drop(id))
+      .map(drop)
       .filter(Boolean)
       .map(({ name, mimeType, lastModifiedMs, buffer }) => ({ name, mimeType, lastModifiedMs, buffer })),
 

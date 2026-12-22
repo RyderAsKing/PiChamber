@@ -2,7 +2,7 @@ import { describe, expect, test } from 'bun:test';
 
 import { formatRunUsage, isOwnSubagentCall, parseSubagentDetails, runsFromInput, summarizeRuns } from './details';
 
-const usage = { input: 1200, output: 300, cacheRead: 0, cacheWrite: 0, cost: 0.01, contextTokens: 900, turns: 2 };
+const usage = { input: 1200, output: 300, cacheRead: 0, cacheWrite: 0, cost: 0.01, turns: 2 };
 
 describe('parseSubagentDetails: PiChamber shape', () => {
   test('reads runs as sent', () => {
@@ -15,7 +15,7 @@ describe('parseSubagentDetails: PiChamber shape', () => {
     }, 'running');
     expect(details?.mode).toBe('parallel');
     expect(details?.runs.map((run) => run.status)).toEqual(['running', 'done']);
-    expect(details?.runs[0]?.activity[0]).toEqual({ kind: 'tool', name: 'bash', text: '$ rg token' });
+    expect(details?.runs[0]?.activity[0]).toEqual({ kind: 'tool', text: '$ rg token' });
     expect(details?.runs[1]?.output).toBe('1. Do it');
   });
 
@@ -45,15 +45,6 @@ describe('isOwnSubagentCall', () => {
     // A management call with no runs.
     expect(isOwnSubagentCall({ mode: 'management', agentScope: 'user', results: [] })).toBe(false);
   });
-
-  test('a running call with no details yet is the plugin\'s only while it is on', () => {
-    expect(isOwnSubagentCall(undefined, { pluginOn: true })).toBe(true);
-    expect(isOwnSubagentCall({}, { pluginOn: true })).toBe(true);
-    expect(isOwnSubagentCall(undefined, { pluginOn: false })).toBe(false);
-    expect(isOwnSubagentCall(undefined)).toBe(false);
-    // Unstamped details while running are another extension's, even with the plugin on.
-    expect(isOwnSubagentCall({ mode: 'single', runId: 'r1', results: [] }, { pluginOn: true })).toBe(false);
-  });
 });
 
 test('other details are not sub-agent calls', () => {
@@ -69,8 +60,8 @@ test('runsFromInput queues the requested runs', () => {
 });
 
 test('summaries', () => {
-  expect(formatRunUsage({ turns: 1, input: 9000, output: 1000, cost: 0, contextTokens: 0 })).toBe('1 turn · 10k tokens');
-  const done = { agent: 'a', source: 'x', task: '', status: 'done' as const, usage: { turns: 0, input: 0, output: 0, cost: 0, contextTokens: 0 }, activity: [], output: '' };
+  expect(formatRunUsage({ turns: 1, input: 9000, output: 1000, cost: 0 })).toBe('1 turn · 10k tokens');
+  const done = { agent: 'a', task: '', status: 'done' as const, usage: { turns: 0, input: 0, output: 0, cost: 0 }, activity: [], output: '' };
   expect(summarizeRuns([done, { ...done, status: 'failed' }, { ...done, status: 'running' }])).toBe('1 of 3 done, 1 failed');
   expect(summarizeRuns([done, { ...done, status: 'aborted' }, { ...done, status: 'failed' }])).toBe('1 of 3 done, 1 failed, 1 stopped');
 });

@@ -8,7 +8,6 @@ import {
 import {
   chunkPayload,
   createFragmentAssembler,
-  createStreamIdAllocator,
   decodeFrameBatch,
   decodeJsonPayload,
   decodeTunnelFrame,
@@ -128,11 +127,6 @@ describe('tunnel codec', () => {
     assembler.dropStream(1);
     // After drop, a terminal fragment stands alone rather than joining stale chunks.
     expect(assembler.push(fragment(new Uint8Array([2]), false))).toEqual(new Uint8Array([2]));
-  });
-
-  test('stream id allocator yields odd ascending ids', () => {
-    const allocator = createStreamIdAllocator();
-    expect([allocator.next(), allocator.next(), allocator.next()]).toEqual([1, 3, 5]);
   });
 
   test('frame batch round-trips N frames byte-identically, in order', () => {

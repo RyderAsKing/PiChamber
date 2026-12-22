@@ -27,6 +27,13 @@ const windowsCandidates = (env) => {
   ]);
 };
 
+const installedCandidates = ({ env, platform, homedir }) => {
+  if (platform === 'darwin') return macCandidates(homedir);
+  if (platform === 'win32') return windowsCandidates(env);
+  const folders = getExecutableSearchDirectories({ env, platform });
+  return [...folders.flatMap((dir) => LINUX_COMMANDS.map((name) => path.join(dir, name))), '/snap/bin/chromium'];
+};
+
 const playwrightCacheDir = ({ env, platform, homedir }) => {
   if (env.PLAYWRIGHT_BROWSERS_PATH) return env.PLAYWRIGHT_BROWSERS_PATH;
   if (platform === 'darwin') return path.join(homedir, 'Library', 'Caches', 'ms-playwright');
@@ -44,11 +51,11 @@ const playwrightCandidates = ({ env, platform, homedir, readdir }) => {
   } catch {
     return [];
   }
+  const buildNumber = (name) => Number(name.slice('chromium-'.length));
   const builds = entries
-    .map((name) => /^chromium-(\d+)$/.exec(name))
-    .filter(Boolean)
-    .sort((a, b) => Number(b[1]) - Number(a[1]))
-    .map((match) => path.join(cache, match[0]));
+    .filter((name) => /^chromium-\d+$/.test(name))
+    .sort((a, b) => buildNumber(b) - buildNumber(a))
+    .map((name) => path.join(cache, name));
   return builds.flatMap((build) => {
     if (platform === 'darwin') {
       return [
@@ -79,18 +86,11 @@ export const findChromeExecutable = ({
   readdir = (dir) => fs.readdirSync(dir),
 } = {}) => {
   for (const key of CHROME_ENV_KEYS) {
-    const value = typeof env[key] === 'string' ? env[key].trim() : '';
-    if (!value) continue;
-    return exists(value) ? { path: value, source: 'env', envKey: key } : { path: null, source: 'env', envKey: key };
+    const value = env[key]?.trim();
+    if (value) return { path: exists(value) ? value : null, source: 'env', envKey: key };
   }
 
-  const installed = platform === 'darwin'
-    ? macCandidates(homedir)
-    : platform === 'win32'
-      ? windowsCandidates(env)
-      : getExecutableSearchDirectories({ env, platform }).flatMap((dir) => LINUX_COMMANDS.map((name) => path.join(dir, name)))
-        .concat(['/snap/bin/chromium']);
-  const system = installed.find((candidate) => exists(candidate));
+  const system = installedCandidates({ env, platform, homedir }).find((candidate) => exists(candidate));
   if (system) return { path: system, source: 'system' };
 
   const cached = playwrightCandidates({ env, platform, homedir, readdir }).find((candidate) => exists(candidate));

@@ -2,7 +2,6 @@ import React from 'react';
 
 import { Icon } from '@/components/icon/Icon';
 import { Button } from '@/components/ui/button';
-import { Dialog, DialogContent, DialogTitle } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
 import { cn } from '@/lib/utils';
 import type { PluginQuestion, TurnArtifactProps } from '@/plugins/types';
@@ -17,106 +16,14 @@ import {
   type ChoiceOption,
 } from './choices';
 import { useAllowNetwork } from './useAllowNetwork';
-import { useNearViewport, usePageDocument } from './frameHooks';
-import { pageHeightKey, rememberPageHeight, rememberedPageHeight } from './frameHeights';
-import { PageFrame, VisualDrawing, VisualExpandDialog, type FrameView } from './VisualFrame';
+import { ChoicesDrawing, ExpandDialog, FittedPage } from './VisualFrame';
 
 /**
  * A variant's page is as tall as it asks for, within these bounds. One
  * variant shows at a time at the chat's full width.
  */
-const MIN_PAGE_HEIGHT = 120;
-const MAX_PAGE_HEIGHT = 560;
-const PLACEHOLDER_HEIGHT = 240;
+const PAGE_BOUNDS = { min: 120, max: 560 };
 const MAX_NOTE_CHARS = 2_000;
-
-const clamp = (value: number, min: number, max: number) => Math.min(max, Math.max(min, value));
-
-const optionName = (option: ChoiceOption): string => `${choiceLetter(option.id)}: ${option.label}`;
-
-/** A variant written as a page, in the same sandboxed frame `render_html` uses. */
-function OptionPage({
-  option,
-  allowNetwork,
-  expanded,
-  onExpandedChange,
-}: {
-  option: ChoiceOption & { html: string };
-  allowNetwork: boolean;
-  expanded: boolean;
-  onExpandedChange: (expanded: boolean) => void;
-}) {
-  const srcDoc = usePageDocument(option.html, allowNetwork);
-  const hostRef = React.useRef<HTMLDivElement | null>(null);
-  const mounted = useNearViewport(hostRef);
-  const [view, setView] = React.useState<FrameView>('page');
-  // Null until the page reports its height.
-  const [fitted, setFitted] = React.useState<number | null>(null);
-  // Until then, the height the page had last time it was shown.
-  const heightKey = React.useMemo(() => pageHeightKey(option.html), [option.html]);
-  const height = fitted ?? rememberedPageHeight(heightKey) ?? PLACEHOLDER_HEIGHT;
-  const name = optionName(option);
-  const handleHeight = React.useCallback((next: number) => {
-    const clamped = clamp(next, MIN_PAGE_HEIGHT, MAX_PAGE_HEIGHT);
-    rememberPageHeight(heightKey, clamped);
-    setFitted(clamped);
-  }, [heightKey]);
-
-  return (
-    <div ref={hostRef} style={{ height }} data-choice-page={fitted === null ? 'loading' : 'fitted'}>
-      {mounted ? <PageFrame title={name} srcDoc={srcDoc} style={{ height }} onHeight={handleHeight} /> : null}
-      <VisualExpandDialog
-        details={{ title: name, html: option.html }}
-        srcDoc={srcDoc}
-        open={expanded}
-        onOpenChange={onExpandedChange}
-        view={view}
-        onViewChange={setView}
-      />
-    </div>
-  );
-}
-
-/** A variant given as an image file. */
-function OptionImage({
-  option,
-  expanded,
-  onExpandedChange,
-}: {
-  option: ChoiceOption & { image: string };
-  expanded: boolean;
-  onExpandedChange: (expanded: boolean) => void;
-}) {
-  const name = optionName(option);
-  return (
-    <>
-      <img
-        src={option.image}
-        alt={option.description ? `${name}. ${option.description}` : name}
-        className="block w-full bg-[var(--surface-muted)] object-contain"
-        style={{ maxHeight: MAX_PAGE_HEIGHT }}
-      />
-      <Dialog open={expanded} onOpenChange={onExpandedChange}>
-        <DialogContent
-          showCloseButton={false}
-          className="h-[calc(100dvh-2rem)] w-[min(1200px,calc(100vw-2rem))] max-w-none gap-0 overflow-hidden bg-background p-0"
-        >
-          <div className="flex h-11 shrink-0 items-center gap-2 border-b border-border/60 pl-4 pr-2">
-            <DialogTitle className="min-w-0 flex-1 truncate typography-ui-header font-medium leading-normal">
-              {name}
-            </DialogTitle>
-            <Button variant="ghost" size="xs" className="text-muted-foreground" onClick={() => onExpandedChange(false)} aria-label="Close" title="Close">
-              <Icon name="close" className="size-3.5" />
-            </Button>
-          </div>
-          <div className="flex min-h-0 flex-1 items-center justify-center overflow-auto bg-[var(--surface-muted)] p-4">
-            <img src={option.image} alt={name} className="max-h-full max-w-full object-contain" />
-          </div>
-        </DialogContent>
-      </Dialog>
-    </>
-  );
-}
 
 /** What one variant shows: its page, its image, or a note that neither was sent. */
 function OptionBody({
@@ -130,11 +37,13 @@ function OptionBody({
   expanded: boolean;
   onExpandedChange: (expanded: boolean) => void;
 }) {
+  const name = `${choiceLetter(option.id)}: ${option.label}`;
   if (option.html !== undefined) {
     return (
-      <OptionPage
-        option={option as ChoiceOption & { html: string }}
+      <FittedPage
+        details={{ title: name, html: option.html }}
         allowNetwork={allowNetwork}
+        bounds={PAGE_BOUNDS}
         expanded={expanded}
         onExpandedChange={onExpandedChange}
       />
@@ -142,17 +51,25 @@ function OptionBody({
   }
   if (option.image !== undefined) {
     return (
-      <OptionImage
-        option={option as ChoiceOption & { image: string }}
-        expanded={expanded}
-        onExpandedChange={onExpandedChange}
-      />
+      <>
+        <img
+          src={option.image}
+          alt={option.description ? `${name}. ${option.description}` : name}
+          className="block w-full bg-[var(--surface-muted)] object-contain"
+          style={{ maxHeight: PAGE_BOUNDS.max }}
+        />
+        <ExpandDialog title={name} open={expanded} onOpenChange={onExpandedChange}>
+          <div className="flex min-h-0 flex-1 items-center justify-center overflow-auto bg-[var(--surface-muted)] p-4">
+            <img src={option.image} alt={name} className="max-h-full max-w-full object-contain" />
+          </div>
+        </ExpandDialog>
+      </>
     );
   }
   // A file whose content this client was not sent (the session was opened
   // while the question waited). The choice still works.
   return (
-    <div className="flex h-full flex-col items-center justify-center gap-1 px-4 py-8 text-center text-muted-foreground" style={{ minHeight: MIN_PAGE_HEIGHT }}>
+    <div className="flex h-full flex-col items-center justify-center gap-1 px-4 py-8 text-center text-muted-foreground" style={{ minHeight: PAGE_BOUNDS.min }}>
       <span className="typography-meta">{'Preview not loaded'}</span>
       {option.path ? <span className="max-w-full truncate font-mono typography-micro text-subtle-foreground">{option.path}</span> : null}
     </div>
@@ -364,7 +281,7 @@ export default function ChoicesArtifact({ part, directory, question }: TurnArtif
 
   if (working && !details) {
     const title = (input as { title?: unknown } | undefined)?.title;
-    return <VisualDrawing title={typeof title === 'string' ? title : undefined} size={choicesInputSize(input)} label="Drawing options" />;
+    return <ChoicesDrawing title={typeof title === 'string' ? title : undefined} size={choicesInputSize(input)} />;
   }
   if (!details || (!working && status !== 'completed')) return null;
   return <ChoiceView details={details} question={working ? question : undefined} allowNetwork={allowNetwork} />;

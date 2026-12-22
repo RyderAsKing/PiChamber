@@ -222,6 +222,7 @@ export class PageElement extends PageNode {
   setAttribute(name: string, value: unknown) { this.attributes.set(name, String(value)); }
   setAttributeNS(_: string, name: string, value: unknown) { this.setAttribute(name, value); }
   removeAttribute(name: string) { this.attributes.delete(name); }
+  toggleAttribute(name: string, on = !this.hasAttribute(name)) { if (on) this.attributes.set(name, ""); else this.removeAttribute(name); return on; }
   getAttribute(name: string) { return this.attributes.get(name) ?? null; }
   hasAttribute(name: string) { return this.attributes.has(name); }
   getAttributeNames() { return [...this.attributes.keys()]; }

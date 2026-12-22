@@ -42,15 +42,15 @@ function TaskText({ task }: { task: string }) {
 export function SubagentRunDetail({ run }: { run: SubagentRun }) {
   const model = splitRunModel(run.model);
   const modelName = useRunModelName(model);
-  const usage = formatRunUsage(run.usage);
   const facts = [
-    usage,
+    modelName || 'Session model',
+    formatRunUsage(run.usage),
     run.usage.cost > 0 ? `$${run.usage.cost.toFixed(4)}` : '',
   ].filter(Boolean);
 
   return (
     <div className="space-y-5">
-      <ItemDetailHeader item={runItem(run, 'run')} facts={[modelName || 'Session model', ...facts].join(' · ')} />
+      <ItemDetailHeader item={runItem(run, 'run')} facts={facts.join(' · ')} />
 
       <DetailSection title="Task">
         <TaskText task={run.task || 'No task given'} />

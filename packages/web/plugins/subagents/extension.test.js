@@ -131,6 +131,11 @@ describe('runs', () => {
     expect((await run({ agent: 'scout', task: 'greet' })).text).toBe('你好');
   });
 
+  test('a very long answer is cut to 50 KB between characters', async () => {
+    const { run } = await setup({ script: { long: { events: [{ text: `x${'😀'.repeat(13_000)}` }] } } });
+    expect((await run({ agent: 'scout', task: 'long' })).runs[0].output === `x${'😀'.repeat(12_799)}`).toBe(true);
+  });
+
   test('one agent runs in its own Pi and answers with a compact record', async () => {
     const usage = { input: 10, output: 5, cacheRead: 1, cacheWrite: 2, cost: { total: 0.01 }, totalTokens: 18 };
     const { run, calls, cwd, leftInTemp } = await setup({

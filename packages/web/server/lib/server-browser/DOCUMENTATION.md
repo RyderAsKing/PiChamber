@@ -35,7 +35,8 @@ preview proxy (`../preview/proxy-runtime.js`); this module does not.
     editing commands, and keys and buttons a viewer still holds;
   - `tab-prompts.js`: dialogs and file choosers, replayed to late viewers; a
     waiting dialog is answered when its last viewer leaves (Leave for a
-    leave-page dialog, dismissed otherwise);
+    leave-page dialog, dismissed otherwise), and forgotten when another
+    document loads;
   - `page-scripts.js`: scripts in an isolated world (copy recording, title
     watching, inspect, cursor).
 - `downloads.js`: downloads: progress, files in the temp directory, cancel,
@@ -228,9 +229,11 @@ reopens the tab at its last address.
   `chrome-error://`.
 - **Keyboard.** Paste uses the device's clipboard (sent as `text`); a copy in
   the page sends `clipboard` to the device, since headless Chrome has none.
-- **Lifecycle.** A tab with no viewers stays open for 10 minutes; at most 6
+- **Lifecycle.** A tab with no viewers, also one whose viewer left before it
+  opened, stays open for 10 minutes; at most 6
   such pages stay open and 16 in total. Chrome exits 5 minutes after its last
-  page closes and restarts on demand, and is stopped if its setup after launch
+  page closes and restarts on demand, once the last one has let go of the
+  profile, and is stopped if its setup after launch
   fails. Reopened tabs load their remembered address.
 - **Sandbox.** Chrome runs without its sandbox only after the person allows
   it in the setup panel (`settings.json`) or `PICHAMBER_BROWSER_NO_SANDBOX=1`
