@@ -1,5 +1,8 @@
 import { EventEmitter } from 'node:events';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 // Detection must not run this machine's package managers.
 vi.mock('node:child_process', () => ({ spawn: vi.fn(), spawnSync: vi.fn() }));
@@ -21,6 +24,11 @@ const {
 } = await import('./package-manager.js');
 
 const FOUND = { status: 0, stdout: '/usr/local/bin', stderr: '' };
+/** A made-up global folder that links to this checkout, so that this copy looks installed there. */
+const GLOBAL_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'pichamber-global-'));
+fs.mkdirSync(path.join(GLOBAL_DIR, 'node_modules', '@pi-chamber'), { recursive: true });
+fs.symlinkSync(path.resolve(import.meta.dirname, '../..'), path.join(GLOBAL_DIR, 'node_modules', '@pi-chamber', 'web'), 'junction');
+afterAll(() => fs.rmSync(GLOBAL_DIR, { recursive: true, force: true }));
 const MISSING = { status: 1, stdout: '' };
 
 /** What every package manager command answers, run at once or in the background. */
@@ -206,35 +214,51 @@ describe('running an update', () => {
 });
 
 describe('finding the package manager', () => {
-  it('reaches the same answer without blocking the server, once for everyone who asks', async () => {
-    const expected = detectPackageManagerDetails();
-    spawnSync.mockClear();
-    const answers = await Promise.all([detectPackageManagerDetailsAsync(), detectPackageManagerDetailsAsync()]);
-    const { length } = spawn.mock.calls;
-    answers.push(await detectPackageManagerDetailsAsync());
-    expect(answers).toEqual([expected, expected, expected]);
-    expect([spawn.mock.calls.length, spawnSync.mock.calls.length]).toEqual([length, 0]);
-  });
+  const npm = { packageManager: 'npm', reason: 'default-fallback' };
+  const unavailable = { packageManager: 'npm', reason: 'package-manager-unavailable' };
 
-  it('asks a helper process, and does the work itself when that answer is unusable', async () => {
+  it('asks one helper process for everyone, never running a command in the server', async () => {
     const found = { packageManager: 'pnpm', reason: 'global-root-owner', packagePath: '/opt/pnpm/global/node_modules/@pi-chamber/web', packageManagerCommand: 'pnpm', globalNodeModulesRoot: '/opt/pnpm/global/node_modules' };
     commandsAnswer({ status: 0, stdout: JSON.stringify(found) });
-    expect(await detectPackageManagerDetailsAsync()).toEqual(found);
+    const answers = await Promise.all([detectPackageManagerDetailsAsync(), detectPackageManagerDetailsAsync()]);
+    answers.push(await detectPackageManagerDetailsAsync());
+    expect(answers).toEqual([found, found, found]);
     expect(spawn.mock.calls).toEqual([[process.execPath, [expect.stringContaining('package-manager-detect-child.js')], expect.anything()]]);
-    resetPackageManagerDetectionCacheForTests();
-    commandsAnswer({ status: 0, stdout: 'not json' });
-    expect(await detectPackageManagerDetailsAsync()).toMatchObject({ packageManager: 'npm' });
-    expect(spawn.mock.calls.length).toBeGreaterThan(1);
+    expect(spawnSync).not.toHaveBeenCalled();
   });
 
   it.each([
-    ['fail', () => commandsAnswer(MISSING)],
-    ['cannot start', () => { for (const run of [spawn, spawnSync]) run.mockImplementation(() => { throw new Error('ENOENT'); }); }],
-    ['never appear', () => { for (const run of [spawn, spawnSync]) run.mockImplementation(() => undefined); }],
-  ])('says none works when the commands %s', async (_how, arrange) => {
+    ['gives no answer', () => commandsAnswer({ status: 0, stdout: 'not json' })],
+    ['fails', () => commandsAnswer(MISSING)],
+    ['cannot start', () => spawn.mockImplementation(() => { throw new Error('ENOENT'); })],
+  ])('asks the helper again when it %s', async (_how, arrange) => {
     arrange();
-    const none = { packageManager: 'npm', reason: 'package-manager-unavailable' };
-    expect(await detectPackageManagerDetailsAsync()).toMatchObject(none);
+    expect(await detectPackageManagerDetailsAsync()).toMatchObject(unavailable);
+    commandsAnswer({ status: 0, stdout: JSON.stringify(npm) });
+    expect(await detectPackageManagerDetailsAsync()).toEqual(npm);
+  });
+
+  /** Answers per command line. Any other command fails. */
+  const machine = (answers) => spawnSync.mockReset().mockImplementation((command, args) => (
+    { status: 0, stdout: answers[[command, ...args].join(' ')], ...(answers[[command, ...args].join(' ')] === undefined ? MISSING : {}) }
+  ));
+
+  it.each([
+    ['trusts the one whose folder holds this copy', { 'yarn --version': '1', 'yarn global dir': GLOBAL_DIR }, { packageManager: 'yarn', reason: 'global-root-owner', globalNodeModulesRoot: `${GLOBAL_DIR}/node_modules` }],
+    ['only guesses the one that lists the package', { 'pnpm --version': '1', 'pnpm list -g --depth=0 @pi-chamber/web': '@pi-chamber/web 1.0.0' }, { packageManager: 'pnpm', reason: 'last-resort-visible-install' }],
+    ['guesses npm when none knows the package', { 'npm --version': '1' }, npm],
+    ['says so when none runs', {}, unavailable],
+  ])('%s', (_what, answers, expected) => {
+    vi.stubEnv('npm_config_user_agent', undefined);
+    vi.stubEnv('npm_execpath', undefined);
+    vi.stubEnv('PICHAMBER_PACKAGE_MANAGER', undefined);
+    machine(answers);
+    expect(detectPackageManagerDetails()).toMatchObject(expected);
+  });
+
+  it('says none works when commands cannot start', () => {
+    spawnSync.mockImplementation(() => { throw new Error('ENOENT'); });
+    expect(detectPackageManagerDetails()).toMatchObject(unavailable);
   });
 
   it('knows the desktop app without running anything', async () => {
@@ -243,7 +267,7 @@ describe('finding the package manager', () => {
     expect(spawn).not.toHaveBeenCalled();
   });
 
-  it('runs .cmd files through cmd.exe on Windows, every part quoted', async () => {
+  it('runs .cmd files through cmd.exe on Windows, every part quoted', () => {
     const probe = (command, args) => getPackageManagerProbeSpawn(command, args, { windowsHide: true });
     vi.spyOn(process, 'platform', 'get').mockReturnValue('linux');
     expect(probe('npm', ['root', '-g'])).toEqual({ command: 'npm', args: ['root', '-g'], options: { windowsHide: true } });
@@ -262,9 +286,6 @@ describe('finding the package manager', () => {
     vi.stubEnv('ComSpec', undefined);
     commandsAnswer(MISSING);
     detectPackageManagerDetails();
-    await detectPackageManagerDetailsAsync();
-    for (const run of [spawnSync, spawn]) {
-      expect(run).toHaveBeenCalledWith('cmd.exe', ['/d', '/s', '/c', '""npm" "--version""'], expect.objectContaining({ windowsHide: true, windowsVerbatimArguments: true }));
-    }
+    expect(spawnSync).toHaveBeenCalledWith('cmd.exe', ['/d', '/s', '/c', '""npm" "--version""'], expect.objectContaining({ windowsHide: true, windowsVerbatimArguments: true }));
   });
 });

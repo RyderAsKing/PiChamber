@@ -30,9 +30,6 @@ export function normalizeServerUpdateChannel(value) {
   return value === 'rc' ? 'rc' : 'stable';
 }
 
-function getSpawnSyncBaseOptions() {
-  return process.platform === 'win32' ? { windowsHide: true } : {};
-}
 // The hosted update API is intentionally opt-in. When PICHAMBER_UPDATE_API_URL
 // is absent or blank the web/CLI surface MUST NOT contact a hosted API and
 // MUST NOT substitute a placeholder host; the npm-registry fallback in
@@ -45,38 +42,16 @@ function getConfiguredUpdateCheckUrl() {
   return override.length > 0 ? override : null;
 }
 
-function mapPlatform(value) {
-  if (value === 'darwin') return 'macos';
-  if (value === 'win32') return 'windows';
-  if (value === 'linux') return 'linux';
-  return 'web';
-}
+const HOST_PLATFORMS = { darwin: 'macos', win32: 'windows', linux: 'linux' };
+const HOST_ARCHES = { arm64: 'arm64', x64: 'x64' };
+const oneOf = (values, value, fallback) => (values.includes(value) ? value : fallback);
 
-function mapArch(value) {
-  if (value === 'arm64' || value === 'aarch64') return 'arm64';
-  if (value === 'x64' || value === 'amd64') return 'x64';
-  return 'unknown';
-}
-
-function normalizeAppType(value) {
-  if (value === 'web' || value === 'desktop-electron' || value === 'mobile-capacitor') return value;
-  return 'web';
-}
-
-function normalizeDeviceClass(value) {
-  if (value === 'mobile' || value === 'tablet' || value === 'desktop' || value === 'unknown') return value;
-  return 'unknown';
-}
-
-function normalizePlatform(value) {
-  if (value === 'macos' || value === 'windows' || value === 'linux' || value === 'web' || value === 'android' || value === 'ios') return value;
-  return mapPlatform(process.platform);
-}
-
-function normalizeArch(value) {
-  if (value === 'arm64' || value === 'x64' || value === 'unknown') return value;
-  return mapArch(process.arch);
-}
+const normalizeAppType = (value) => oneOf(['web', 'desktop-electron', 'mobile-capacitor'], value, 'web');
+const hostPlatform = () => HOST_PLATFORMS[process.platform] ?? 'web';
+const hostArch = () => HOST_ARCHES[process.arch] ?? 'unknown';
+const normalizePlatform = (value) => (
+  oneOf(['macos', 'windows', 'linux', 'web', 'android', 'ios'], value, hostPlatform())
+);
 
 async function resolveAndroidApkUrl(version) {
   try {
@@ -112,16 +87,12 @@ async function checkForUpdatesFromApi(currentVersion, options = {}) {
   }
   try {
     const appType = normalizeAppType(options.appType);
-    const hostPlatform = mapPlatform(process.platform);
-    const hostArch = mapArch(process.arch);
-    const shouldTrustClientPlatform = appType === 'desktop-electron' || appType === 'mobile-capacitor';
-    const platform = shouldTrustClientPlatform ? normalizePlatform(options.platform) : hostPlatform;
-    const arch = shouldTrustClientPlatform ? normalizeArch(options.arch) : hostArch;
+    const isApp = appType !== 'web';
     const payload = {
       appType,
-      deviceClass: normalizeDeviceClass(options.deviceClass),
-      platform,
-      arch,
+      deviceClass: oneOf(['mobile', 'tablet', 'desktop'], options.deviceClass, 'unknown'),
+      platform: isApp ? normalizePlatform(options.platform) : hostPlatform(),
+      arch: isApp ? oneOf(['arm64', 'x64', 'unknown'], options.arch, hostArch()) : hostArch(),
       channel: normalizeServerUpdateChannel(options.channel),
       currentVersion,
       instanceMode: options.instanceMode || 'unknown',
@@ -141,19 +112,10 @@ async function checkForUpdatesFromApi(currentVersion, options = {}) {
     const data = await response.json();
     if (typeof data?.latestVersion !== 'string') return null;
 
-    const versionComparison = compareVersions(data.latestVersion, currentVersion);
-    if (versionComparison < 0) return null;
-
-    const updateAvailable = Boolean(data.updateAvailable) && versionComparison > 0;
     return {
-      available: updateAvailable,
       version: data.latestVersion,
-      currentVersion,
       body: typeof data.releaseNotes === 'string' ? data.releaseNotes : undefined,
-      nextSuggestedCheckInSec:
-        typeof data.nextSuggestedCheckInSec === 'number' && Number.isFinite(data.nextSuggestedCheckInSec)
-          ? data.nextSuggestedCheckInSec
-          : undefined,
+      nextSuggestedCheckInSec: Number.isFinite(data.nextSuggestedCheckInSec) ? data.nextSuggestedCheckInSec : undefined,
     };
   } catch {
     return null;
@@ -185,13 +147,9 @@ function getComparablePaths(filePath) {
   return paths;
 }
 
-function pathSetContains(a, b) {
-  for (const value of a) {
-    if (b.has(value)) {
-      return true;
-    }
-  }
-  return false;
+function isSamePath(left, right) {
+  const known = getComparablePaths(right);
+  return [...getComparablePaths(left)].some((value) => known.has(value));
 }
 
 function getCurrentPackagePath() {
@@ -199,7 +157,6 @@ function getCurrentPackagePath() {
 }
 
 function getPackagePathForGlobalRoot(rootPath) {
-  if (!rootPath) return null;
   return path.join(rootPath, ...PACKAGE_PATH_SEGMENTS);
 }
 
@@ -242,557 +199,203 @@ export function getPackageManagerProbeSpawn(command, args, baseOptions = {}) {
   };
 }
 
-function runSpawnSyncRequest({ command, args, timeout }) {
+/** What a package manager command printed, or null when it could not run or failed. */
+function readCommandOutput(command, args, timeout = 10_000) {
   try {
     const probe = getPackageManagerProbeSpawn(command, args, {
       encoding: 'utf8',
       stdio: ['ignore', 'pipe', 'pipe'],
       timeout,
-      ...getSpawnSyncBaseOptions(),
+      windowsHide: true,
     });
-    if (!probe) {
-      return { status: 1, stdout: '' };
-    }
-    const result = spawnSync(probe.command, probe.args, probe.options);
-
-    if (!result || result.status !== 0) {
-      return { status: result?.status ?? 1, stdout: '' };
-    }
-
-    const stdout = typeof result.stdout === 'string' ? result.stdout : '';
-    return { status: result.status, stdout };
-  } catch {
-    return { status: 1, stdout: '' };
-  }
-}
-
-function runSpawnGeneratorSync(generator) {
-  let step = generator.next();
-  while (!step.done) {
-    step = generator.next(runSpawnSyncRequest(step.value));
-  }
-  return step.value;
-}
-
-function spawnAsyncRequest({ command, args, timeout }) {
-  return new Promise((resolve) => {
-    let child;
-    try {
-      // stderr is ignored so a chatty package manager cannot fill an unread pipe.
-      const probe = getPackageManagerProbeSpawn(command, args, {
-        stdio: ['ignore', 'pipe', 'ignore'],
-        ...getSpawnSyncBaseOptions(),
-      });
-      if (!probe) {
-        resolve({ status: 1, stdout: '' });
-        return;
-      }
-      child = spawn(probe.command, probe.args, probe.options);
-    } catch {
-      resolve({ status: 1, stdout: '' });
-      return;
-    }
-
-    if (!child || typeof child.on !== 'function') {
-      resolve({ status: 1, stdout: '' });
-      return;
-    }
-
-    let stdout = '';
-    let settled = false;
-    let timer = null;
-    const finish = (status) => {
-      if (settled) return;
-      settled = true;
-      if (timer) {
-        clearTimeout(timer);
-        timer = null;
-      }
-      resolve({ status: typeof status === 'number' ? status : 1, stdout });
-    };
-
-    try {
-      if (timeout && timeout > 0) {
-        timer = setTimeout(() => {
-          try {
-            child.kill?.('SIGKILL');
-          } catch {
-          }
-          finish(1);
-        }, timeout);
-        try {
-          timer.unref?.();
-        } catch {
-        }
-      }
-
-      const stdoutStream = child.stdout;
-      if (stdoutStream && typeof stdoutStream.on === 'function') {
-        stdoutStream.setEncoding?.('utf8');
-        stdoutStream.on('data', (chunk) => {
-          try {
-            stdout += String(chunk);
-          } catch {
-          }
-        });
-      }
-      child.on('error', () => finish(1));
-      child.on('close', (code) => finish(typeof code === 'number' ? code : 1));
-    } catch {
-      finish(1);
-    }
-  });
-}
-
-async function runSpawnGeneratorAsync(generator) {
-  let step = generator.next();
-  while (!step.done) {
-    let result;
-    try {
-      result = await spawnAsyncRequest(step.value);
-    } catch {
-      result = { status: 1, stdout: '' };
-    }
-    step = generator.next(result);
-  }
-  return step.value;
-}
-
-function* getCommandOutputGen(command, args) {
-  let result;
-  try {
-    result = yield { command, args, timeout: 10000 };
+    const result = probe && spawnSync(probe.command, probe.args, probe.options);
+    return result?.status === 0 ? String(result.stdout ?? '').trim() : null;
   } catch {
     return null;
   }
-  if (!result || result.status !== 0) {
-    return null;
-  }
-  const stdout = typeof result.stdout === 'string' ? result.stdout.trim() : '';
-  return stdout || null;
 }
 
-function getCommandOutput(command, args) {
-  return runSpawnGeneratorSync(getCommandOutputGen(command, args));
+/** The command that runs a package manager here, or null when none does. */
+function findPackageManagerCommand(pm) {
+  return getPackageManagerCommandCandidates(pm)
+    .find((candidate) => readCommandOutput(candidate, ['--version'], 5000) !== null) ?? null;
 }
 
-function* isCommandAvailableGen(command) {
-  let result;
-  try {
-    result = yield { command, args: ['--version'], timeout: 5000 };
-  } catch {
-    return false;
-  }
-  return !!result && result.status === 0;
-}
+const onWindows = () => process.platform === 'win32';
+const prefixDirs = (prefix) => ({
+  bin: prefix && (onWindows() ? prefix : path.join(prefix, 'bin')),
+  root: prefix && (onWindows() ? path.join(prefix, 'node_modules') : path.join(prefix, 'lib', 'node_modules')),
+});
 
-function* resolvePackageManagerCommandGen(pm) {
-  const candidates = getPackageManagerCommandCandidates(pm);
-  for (const candidate of candidates) {
-    if (yield* isCommandAvailableGen(candidate)) {
-      return candidate;
-    }
-  }
-  return pm;
-}
-
-function* getGlobalBinDirsGen(pm) {
-  const pmCommand = yield* resolvePackageManagerCommandGen(pm);
-  if (!(yield* isCommandAvailableGen(pmCommand))) {
-    return [];
-  }
-
-  const dirs = [];
-  switch (pm) {
-    case 'pnpm': {
-      const pnpmBin = yield* getCommandOutputGen(pmCommand, ['bin', '-g']);
-      if (pnpmBin) dirs.push(pnpmBin);
-      const pnpmPrefix = yield* getCommandOutputGen(pmCommand, ['prefix', '-g']);
-      if (pnpmPrefix) dirs.push(process.platform === 'win32' ? pnpmPrefix : path.join(pnpmPrefix, 'bin'));
-      break;
-    }
-    case 'yarn': {
-      const yarnBin = yield* getCommandOutputGen(pmCommand, ['global', 'bin']);
-      if (yarnBin) dirs.push(yarnBin);
-      break;
-    }
-    case 'bun': {
-      const bunBin = yield* getCommandOutputGen(pmCommand, ['pm', 'bin', '-g']);
-      if (bunBin) dirs.push(bunBin);
-      break;
-    }
-    default: {
-      const npmPrefix = yield* getCommandOutputGen(pmCommand, ['prefix', '-g']);
-      if (npmPrefix) dirs.push(process.platform === 'win32' ? npmPrefix : path.join(npmPrefix, 'bin'));
-      break;
-    }
-  }
-
-  return getUniquePaths(dirs);
-}
-
-function getGlobalBinDirs(pm) {
-  return runSpawnGeneratorSync(getGlobalBinDirsGen(pm));
-}
-
-function* getGlobalNodeModulesRootsGen(pm) {
-  try {
-    const pmCommand = yield* resolvePackageManagerCommandGen(pm);
-    if (!(yield* isCommandAvailableGen(pmCommand))) {
-      return [];
-    }
-
-    const roots = [];
-
-    switch (pm) {
-      case 'pnpm': {
-        const pnpmRoot = yield* getCommandOutputGen(pmCommand, ['root', '-g']);
-        if (pnpmRoot) roots.push(pnpmRoot);
-        const pnpmPrefix = yield* getCommandOutputGen(pmCommand, ['prefix', '-g']);
-        if (pnpmPrefix) roots.push(process.platform === 'win32' ? path.join(pnpmPrefix, 'node_modules') : path.join(pnpmPrefix, 'lib', 'node_modules'));
-        break;
-      }
-      case 'yarn': {
-        const yarnDir = yield* getCommandOutputGen(pmCommand, ['global', 'dir']);
-        if (yarnDir) roots.push(path.join(yarnDir, 'node_modules'));
-        break;
-      }
-      case 'bun': {
-        const bunBinDir = yield* getCommandOutputGen(pmCommand, ['pm', 'bin', '-g']);
-        if (bunBinDir) {
-          roots.push(path.resolve(bunBinDir, '..', 'install', 'global', 'node_modules'));
-          roots.push(path.resolve(bunBinDir, '..', '..', 'node_modules'));
-        }
-        break;
-      }
-      default:
-      {
-        const npmRoot = yield* getCommandOutputGen(pmCommand, ['root', '-g']);
-        if (npmRoot) roots.push(npmRoot);
-        const npmPrefix = yield* getCommandOutputGen(pmCommand, ['prefix', '-g']);
-        if (npmPrefix) roots.push(process.platform === 'win32' ? path.join(npmPrefix, 'node_modules') : path.join(npmPrefix, 'lib', 'node_modules'));
-        break;
-      }
-    }
-
-    return getUniquePaths(roots);
-  } catch {
-    return [];
-  }
-}
-
-function getGlobalNodeModulesRoots(pm) {
-  return runSpawnGeneratorSync(getGlobalNodeModulesRootsGen(pm));
-}
-
-function* getOwnedPackagePathsFromGlobalBinsGen(pm) {
-  const packagePaths = [];
-  const binDirs = yield* getGlobalBinDirsGen(pm);
-  for (const binDir of binDirs) {
-    const binaryName = process.platform === 'win32' ? 'pichamber.cmd' : 'pichamber';
-    const binaryPath = path.join(binDir, binaryName);
-    if (!fs.existsSync(binaryPath)) continue;
-
-    try {
-      const realBinaryPath = fs.realpathSync.native ? fs.realpathSync.native(binaryPath) : fs.realpathSync(binaryPath);
-      packagePaths.push(path.resolve(realBinaryPath, '..', '..'));
-    } catch {
-    }
-  }
-
-  return getUniquePaths(packagePaths);
-}
-
-function getOwnedPackagePathsFromGlobalBins(pm) {
-  return runSpawnGeneratorSync(getOwnedPackagePathsFromGlobalBinsGen(pm));
-}
-
-function detectPackageManagerFromCurrentInstallPath() {
-  return detectPackageManagerFromInstallPath(getCurrentPackagePath());
-}
-
-function* packageManagerOwnsCurrentInstallGen(pm) {
-  const currentPackagePaths = getComparablePaths(getCurrentPackagePath());
-  const roots = yield* getGlobalNodeModulesRootsGen(pm);
-  const owned = yield* getOwnedPackagePathsFromGlobalBinsGen(pm);
-  const candidatePackagePaths = [
-    ...roots.map(getPackagePathForGlobalRoot),
-    ...owned,
-  ];
-
-  for (const candidatePath of candidatePackagePaths) {
-    if (!candidatePath) continue;
-    if (pathSetContains(currentPackagePaths, getComparablePaths(candidatePath))) {
-      return true;
-    }
-  }
-
-  return false;
-}
-
-function packageManagerOwnsCurrentInstall(pm) {
-  return runSpawnGeneratorSync(packageManagerOwnsCurrentInstallGen(pm));
-}
-
-function* detectionResultGen(packageManager, reason) {
-  return {
-    packageManager,
-    reason,
-    packagePath: getCurrentPackagePath(),
-    packageManagerCommand: yield* resolvePackageManagerCommandGen(packageManager),
-    globalNodeModulesRoot: (yield* getGlobalNodeModulesRootsGen(packageManager))[0] || null,
-  };
-}
-
-function detectionResult(packageManager, reason) {
-  return runSpawnGeneratorSync(detectionResultGen(packageManager, reason));
-}
-
-function* cacheTrustedDetectionGen(packageManager, reason) {
-  cachedDetectedPm = packageManager;
-  return yield* detectionResultGen(packageManager, reason);
-}
-
-function cacheTrustedDetection(packageManager, reason) {
-  return runSpawnGeneratorSync(cacheTrustedDetectionGen(packageManager, reason));
-}
-
-function* detectPackageManagerDetailsGen() {
-  // In desktop (Electron) runtime, package-manager detection is worthless —
-  // the app ships as a .app bundle, not installed via npm/pnpm/yarn/bun, and
-  // updates are handled by electron-updater. The detection path does up to a
-  // dozen spawn(pm, ['bin', '-g']) calls with 10s timeouts each; under
-  // the in-process server every sync one blocks the event loop and
-  // manifests as a multi-second UI freeze. Short-circuit here.
-  if (process.env.PICHAMBER_RUNTIME === 'desktop') {
+/** Where each package manager keeps global commands and packages. `ask` returns what it prints, or null. */
+const GLOBAL_DIRS = {
+  npm(ask) {
+    const prefix = prefixDirs(ask(['prefix', '-g']));
+    return { bins: [prefix.bin], roots: [ask(['root', '-g']), prefix.root] };
+  },
+  pnpm(ask) {
+    const prefix = prefixDirs(ask(['prefix', '-g']));
+    return { bins: [ask(['bin', '-g']), prefix.bin], roots: [ask(['root', '-g']), prefix.root] };
+  },
+  yarn(ask) {
+    const dir = ask(['global', 'dir']);
+    return { bins: [ask(['global', 'bin'])], roots: [dir && path.join(dir, 'node_modules')] };
+  },
+  bun(ask) {
+    const bin = ask(['pm', 'bin', '-g']);
     return {
-      packageManager: 'electron',
-      reason: 'desktop-runtime',
-      packagePath: null,
-      packageManagerCommand: null,
-      globalNodeModulesRoot: null,
+      bins: [bin],
+      roots: bin ? [path.resolve(bin, '..', 'install', 'global', 'node_modules'), path.resolve(bin, '..', '..', 'node_modules')] : [],
     };
-  }
+  },
+};
 
-  if (cachedDetectedPm) {
-      return {
-        packageManager: cachedDetectedPm,
-        reason: 'cached',
-        packagePath: getCurrentPackagePath(),
-        packageManagerCommand: yield* resolvePackageManagerCommandGen(cachedDetectedPm),
-        globalNodeModulesRoot: (yield* getGlobalNodeModulesRootsGen(cachedDetectedPm))[0] || null,
-      };
+function readGlobalDirs(pm) {
+  const command = findPackageManagerCommand(pm);
+  if (!command) return { bins: [], roots: [] };
+  const { bins, roots } = GLOBAL_DIRS[pm]((args) => readCommandOutput(command, args) || null);
+  return { bins: getUniquePaths(bins), roots: getUniquePaths(roots) };
+}
+
+/** Every folder where this package manager could have put PiChamber. */
+function getGlobalPackagePaths(pm) {
+  const { bins, roots } = readGlobalDirs(pm);
+  const packagePaths = [];
+  for (const bin of bins) {
+    const binaryPath = path.join(bin, onWindows() ? 'pichamber.cmd' : 'pichamber');
+    if (!fs.existsSync(binaryPath)) continue;
+    try {
+      packagePaths.push(path.resolve(fs.realpathSync.native(binaryPath), '..', '..'));
+    } catch {
+    }
   }
+  return getUniquePaths([...packagePaths, ...roots.map(getPackagePathForGlobalRoot)]);
+}
+
+const ownsCurrentInstall = (pm) => (
+  getGlobalPackagePaths(pm).some((candidate) => isSamePath(getCurrentPackagePath(), candidate))
+);
+
+const detectionDetails = (packageManager, reason) => ({
+  packageManager,
+  reason,
+  packagePath: getCurrentPackagePath(),
+  packageManagerCommand: findPackageManagerCommand(packageManager) ?? packageManager,
+  globalNodeModulesRoot: readGlobalDirs(packageManager).roots[0] || null,
+});
+
+const cacheTrustedDetection = (packageManager, reason) => {
+  cachedDetectedPm = packageManager;
+  return detectionDetails(packageManager, reason);
+};
+
+/** The package manager that started this process, when it says so. */
+function detectInvokingPackageManager() {
+  const userAgent = process.env.npm_config_user_agent || '';
+  const execPath = process.env.npm_execpath || '';
+  const names = ['pnpm', 'yarn', 'bun', 'npm'];
+  return names.find((name) => userAgent.startsWith(name)) ?? names.find((name) => execPath.includes(name));
+}
+
+/** Runs dozens of commands and waits for each: the server asks `detectPackageManagerDetailsAsync` instead. */
+export function detectPackageManagerDetails() {
+  if (process.env.PICHAMBER_RUNTIME === 'desktop') return DESKTOP_DETAILS;
+  if (cachedDetectedPm) return detectionDetails(cachedDetectedPm, 'cached');
 
   const forcedPm = process.env.PICHAMBER_PACKAGE_MANAGER?.trim();
-  if (forcedPm && UPDATE_PACKAGE_MANAGERS.has(forcedPm)) {
-    const forcedPmCommand = yield* resolvePackageManagerCommandGen(forcedPm);
-    if (yield* isCommandAvailableGen(forcedPmCommand)) {
-      return yield* cacheTrustedDetectionGen(forcedPm, 'forced-env');
-    }
+  if (UPDATE_PACKAGE_MANAGERS.has(forcedPm) && findPackageManagerCommand(forcedPm)) {
+    return cacheTrustedDetection(forcedPm, 'forced-env');
   }
 
   // First prefer the package manager that demonstrably owns the current install.
-  const installPathPm = detectPackageManagerFromCurrentInstallPath();
-  if (installPathPm && (yield* packageManagerOwnsCurrentInstallGen(installPathPm))) {
-    return yield* cacheTrustedDetectionGen(installPathPm, 'install-path-owner');
+  const installPathPm = detectPackageManagerFromInstallPath(getCurrentPackagePath());
+  if (installPathPm && ownsCurrentInstall(installPathPm)) {
+    return cacheTrustedDetection(installPathPm, 'install-path-owner');
   }
+  const owner = ['pnpm', 'yarn', 'bun', 'npm'].find(ownsCurrentInstall);
+  if (owner) return cacheTrustedDetection(owner, 'global-root-owner');
 
-  const ownershipCandidates = ['pnpm', 'yarn', 'bun', 'npm'];
-  for (const candidate of ownershipCandidates) {
-    if (yield* packageManagerOwnsCurrentInstallGen(candidate)) {
-      return yield* cacheTrustedDetectionGen(candidate, 'global-root-owner');
-    }
-  }
-
-  // Fall back to weaker hints only when ownership cannot be established.
-  const userAgent = process.env.npm_config_user_agent || '';
-  let hintedPm = null;
-  if (userAgent.startsWith('pnpm')) hintedPm = 'pnpm';
-  else if (userAgent.startsWith('yarn')) hintedPm = 'yarn';
-  else if (userAgent.startsWith('bun')) hintedPm = 'bun';
-  else if (userAgent.startsWith('npm')) hintedPm = 'npm';
-
-  // Check execpath.
-  const execPath = process.env.npm_execpath || '';
-  if (!hintedPm) {
-    if (execPath.includes('pnpm')) hintedPm = 'pnpm';
-    else if (execPath.includes('yarn')) hintedPm = 'yarn';
-    else if (execPath.includes('bun')) hintedPm = 'bun';
-    else if (execPath.includes('npm')) hintedPm = 'npm';
-  }
-
-  // Detect from invoked binary path.
-  const invokedPm = detectPackageManagerFromInvocationPath(process.argv?.[1]);
-  if (!hintedPm) {
-    hintedPm = invokedPm;
-  }
-
-  if (!hintedPm) {
-    hintedPm = installPathPm;
-  }
-
-  // Validate the hint against package visibility, but only after ownership checks failed.
-  if (hintedPm) {
-    const hintedCommand = yield* resolvePackageManagerCommandGen(hintedPm);
-    if ((yield* isCommandAvailableGen(hintedCommand)) && (yield* isPackageInstalledWithGen(hintedPm))) {
-      return yield* detectionResultGen(hintedPm, 'hinted-visible-install');
-    }
-  }
-
+  // Fall back to weaker hints only when ownership cannot be established. A
+  // hint still counts only if that package manager lists the package.
+  const hintedPm = detectInvokingPackageManager()
+    ?? detectPackageManagerFromInvocationPath(process.argv?.[1])
+    ?? installPathPm;
+  if (hintedPm && isPackageInstalledWith(hintedPm)) return detectionDetails(hintedPm, 'hinted-visible-install');
   const runtimePm = detectPackageManagerFromRuntimePath(process.execPath);
-  if (runtimePm) {
-    const runtimeCommand = yield* resolvePackageManagerCommandGen(runtimePm);
-    if ((yield* isCommandAvailableGen(runtimeCommand)) && (yield* isPackageInstalledWithGen(runtimePm))) {
-      return yield* detectionResultGen(runtimePm, 'runtime-visible-install');
-    }
-  }
-
-  const pmNames = ['pnpm', 'yarn', 'bun', 'npm'];
-  let anyPackageManagerRan = false;
-  for (const name of pmNames) {
-    const candidateCommand = yield* resolvePackageManagerCommandGen(name);
-    if (!(yield* isCommandAvailableGen(candidateCommand))) continue;
-    anyPackageManagerRan = true;
-    if (yield* isPackageInstalledWithGen(name)) {
-      return yield* detectionResultGen(name, 'last-resort-visible-install');
-    }
-  }
+  if (runtimePm && isPackageInstalledWith(runtimePm)) return detectionDetails(runtimePm, 'runtime-visible-install');
+  const visiblePm = ['pnpm', 'yarn', 'bun', 'npm'].find(isPackageInstalledWith);
+  if (visiblePm) return detectionDetails(visiblePm, 'last-resort-visible-install');
 
   // Not one package manager answered `--version`: report that instead of
   // implying the install itself is unsupported.
-  return yield* detectionResultGen('npm', anyPackageManagerRan ? 'default-fallback' : 'package-manager-unavailable');
+  const anyRuns = [...UPDATE_PACKAGE_MANAGERS].some(findPackageManagerCommand);
+  return detectionDetails('npm', anyRuns ? 'default-fallback' : 'package-manager-unavailable');
 }
 
-let cachedAsyncDetectionDetails = null;
-let inFlightAsyncDetection = null;
+// The desktop app is a bundle that updates itself, and probing from its
+// in-process server would freeze the UI.
+const DESKTOP_DETAILS = {
+  packageManager: 'electron',
+  reason: 'desktop-runtime',
+  packagePath: null,
+  packageManagerCommand: null,
+  globalNodeModulesRoot: null,
+};
+let detectionPromise = null;
 
-// The in-process PiChamber server must never block its event loop on
-// package-manager probing: the sync detection above fans out to dozens of
-// `spawnSync` calls (each with multi-second timeouts), which once stalled
-// every HTTP request for ~36s after UI boot. The async variant below reuses
-// the exact same generator decision logic with a non-blocking `spawn` driver,
-// memoizes the final details for the process lifetime (install ownership
-// cannot change while the server runs), and shares one in-flight detection
-// across concurrent update-checks.
-//
-// Detection normally runs as one child process (`package-manager-detect-child.js`)
-// so the server forks once; its sync probes then fork from that small child.
-// If the child cannot run or returns malformed output, the in-process async
-// generator driver is the fallback, so a detection failure never degrades to a
-// blocking path.
+// The server must never block its event loop on package-manager probing: the
+// detection above runs dozens of commands with multi-second timeouts, which
+// once stalled every HTTP request for ~36s after UI boot. One child process
+// (`package-manager-detect-child.js`) runs it for the server, so the server
+// forks once. The answer is kept for the process lifetime (install ownership
+// cannot change while the server runs) and shared by concurrent update checks.
 const DETECTION_CHILD_PATH = path.join(__dirname, 'package-manager-detect-child.js');
 const DETECTION_CHILD_TIMEOUT_MS = 180000;
 
-function isDetectionDetails(value) {
-  return Boolean(value)
-    && typeof value === 'object'
-    && typeof value.packageManager === 'string'
-    && typeof value.reason === 'string';
-}
-
+/** The helper's answer, or null when it could not run or gave none. */
 function runDetectionChild() {
   return new Promise((resolve) => {
-    if (!fs.existsSync(DETECTION_CHILD_PATH)) {
-      resolve(null);
-      return;
-    }
-    let child;
-    try {
-      child = spawn(process.execPath, [DETECTION_CHILD_PATH], {
-        stdio: ['ignore', 'pipe', 'ignore'],
-        env: { ...process.env, PICHAMBER_DETECT_INVOKED_PATH: process.argv?.[1] || '' },
-        ...getSpawnSyncBaseOptions(),
-      });
-    } catch {
-      resolve(null);
-      return;
-    }
-    if (!child || typeof child.on !== 'function') {
-      resolve(null);
-      return;
-    }
-
+    const child = spawn(process.execPath, [DETECTION_CHILD_PATH], {
+      stdio: ['ignore', 'pipe', 'ignore'],
+      env: { ...process.env, PICHAMBER_DETECT_INVOKED_PATH: process.argv?.[1] || '' },
+      timeout: DETECTION_CHILD_TIMEOUT_MS,
+      killSignal: 'SIGKILL',
+      windowsHide: true,
+    });
     let stdout = '';
-    let settled = false;
-    const finish = (value) => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      resolve(value);
-    };
-    const timer = setTimeout(() => {
-      try {
-        child.kill?.('SIGKILL');
-      } catch {
-      }
-      finish(null);
-    }, DETECTION_CHILD_TIMEOUT_MS);
-    timer.unref?.();
-
-    child.stdout?.setEncoding?.('utf8');
-    child.stdout?.on?.('data', (chunk) => {
-      stdout += String(chunk);
-    });
-    child.on('error', () => finish(null));
+    child.stdout.on('data', (chunk) => { stdout += String(chunk); });
+    child.on('error', () => resolve(null));
     child.on('close', (code) => {
-      if (code !== 0) {
-        finish(null);
-        return;
-      }
       try {
-        const parsed = JSON.parse(stdout);
-        finish(isDetectionDetails(parsed) ? parsed : null);
+        const details = code === 0 ? JSON.parse(stdout) : null;
+        resolve(typeof details?.packageManager === 'string' && typeof details.reason === 'string' ? details : null);
       } catch {
-        finish(null);
+        resolve(null);
       }
     });
+  }).catch(() => null);
+}
+
+export function detectPackageManagerDetailsAsync() {
+  if (process.env.PICHAMBER_RUNTIME === 'desktop') return Promise.resolve(DESKTOP_DETAILS);
+  detectionPromise ??= runDetectionChild().then((details) => {
+    if (details) return details;
+    // Asked again next time: the machine may only have been busy.
+    detectionPromise = null;
+    return {
+      packageManager: 'npm',
+      reason: 'package-manager-unavailable',
+      packagePath: getCurrentPackagePath(),
+      packageManagerCommand: 'npm',
+      globalNodeModulesRoot: null,
+    };
   });
-}
-
-async function detectPackageManagerDetailsOffThread() {
-  if (process.env.PICHAMBER_RUNTIME === 'desktop') {
-    return runSpawnGeneratorAsync(detectPackageManagerDetailsGen());
-  }
-  const fromChild = await runDetectionChild();
-  if (fromChild) {
-    if (TRUSTED_UPDATE_REASONS.has(fromChild.reason) && fromChild.reason !== 'cached') {
-      cachedDetectedPm = fromChild.packageManager;
-    }
-    return fromChild;
-  }
-  return runSpawnGeneratorAsync(detectPackageManagerDetailsGen());
-}
-
-export async function detectPackageManagerDetailsAsync() {
-  if (cachedAsyncDetectionDetails) return cachedAsyncDetectionDetails;
-  if (inFlightAsyncDetection) return inFlightAsyncDetection;
-  inFlightAsyncDetection = detectPackageManagerDetailsOffThread().then(
-    (details) => {
-      cachedAsyncDetectionDetails = details;
-      inFlightAsyncDetection = null;
-      return details;
-    },
-    (error) => {
-      inFlightAsyncDetection = null;
-      throw error;
-    },
-  );
-  return inFlightAsyncDetection;
+  return detectionPromise;
 }
 
 export function resetPackageManagerDetectionCacheForTests() {
   cachedDetectedPm = null;
-  cachedAsyncDetectionDetails = null;
-  inFlightAsyncDetection = null;
-}
-
-export function detectPackageManagerDetails() {
-  return runSpawnGeneratorSync(detectPackageManagerDetailsGen());
-}
-
-export function detectPackageManager() {
-  return detectPackageManagerDetails().packageManager;
+  detectionPromise = null;
 }
 
 export function resolveTrustedUpdatePackageManager(details = detectPackageManagerDetails()) {
@@ -867,14 +470,13 @@ function customSystemdGuidance(context) {
   return `PiChamber is running inside ${context.unit}, but PiChamber cannot verify that this is the server's owning unit. From a normal terminal, run: pichamber update. Then restart PiChamber using your deployment configuration. Do not restart ${context.unit} unless you have verified that it is your PiChamber unit.`;
 }
 
+const runsInContainer = (env) => (
+  fs.existsSync('/.dockerenv') || fs.existsSync('/run/.containerenv') || Boolean(env.CONTAINER) || Boolean(env.container)
+);
+
 export function getUpdateCapability(options = {}) {
   const env = options.env || process.env;
-  const isContainer = options.isContainer ?? (
-    fs.existsSync('/.dockerenv')
-    || fs.existsSync('/run/.containerenv')
-    || Boolean(env.CONTAINER)
-    || Boolean(env.container)
-  );
+  const isContainer = options.isContainer ?? runsInContainer(env);
   if (isContainer) {
     return {
       supported: false,
@@ -951,7 +553,6 @@ function detectPackageManagerFromInstallPath(pkgPath) {
 }
 
 function detectPackageManagerFromRuntimePath(runtimePath) {
-  if (!runtimePath || typeof runtimePath !== 'string') return null;
   const normalized = runtimePath.replace(/\\/g, '/').toLowerCase();
   if (normalized.includes('/.bun/bin/bun') || normalized.endsWith('/bun') || normalized.endsWith('/bun.exe')) {
     return 'bun';
@@ -988,10 +589,6 @@ function getPackageManagerCommandCandidates(pm) {
   return [...new Set(candidates.filter(Boolean))];
 }
 
-function resolvePackageManagerCommand(pm) {
-  return runSpawnGeneratorSync(resolvePackageManagerCommandGen(pm));
-}
-
 function quoteCommand(command) {
   if (!command) return command;
   if (!/\s/.test(command)) return command;
@@ -1001,65 +598,28 @@ function quoteCommand(command) {
   return `'${command.replace(/'/g, "'\\''")}'`;
 }
 
-function isCommandAvailable(command) {
-  return runSpawnGeneratorSync(isCommandAvailableGen(command));
-}
-
-function* isPackageInstalledWithGen(pm) {
-  try {
-    const pmCommand = yield* resolvePackageManagerCommandGen(pm);
-    let args;
-    switch (pm) {
-      case 'pnpm':
-        args = ['list', '-g', '--depth=0', PACKAGE_NAME];
-        break;
-      case 'yarn':
-        args = ['global', 'list', '--depth=0'];
-        break;
-      case 'bun':
-        args = ['pm', 'ls', '-g'];
-        break;
-      default:
-        args = ['list', '-g', '--depth=0', PACKAGE_NAME];
-    }
-
-    let result;
-    try {
-      result = yield { command: pmCommand, args, timeout: 10000 };
-    } catch {
-      return false;
-    }
-
-    if (!result || result.status !== 0) return false;
-    return typeof result.stdout === 'string' && result.stdout.includes(PACKAGE_NAME);
-  } catch {
-    return false;
-  }
-}
+const LIST_ARGS = {
+  npm: ['list', '-g', '--depth=0', PACKAGE_NAME],
+  pnpm: ['list', '-g', '--depth=0', PACKAGE_NAME],
+  yarn: ['global', 'list', '--depth=0'],
+  bun: ['pm', 'ls', '-g'],
+};
 
 function isPackageInstalledWith(pm) {
-  return runSpawnGeneratorSync(isPackageInstalledWithGen(pm));
+  const command = findPackageManagerCommand(pm);
+  return Boolean(command && readCommandOutput(command, LIST_ARGS[pm])?.includes(PACKAGE_NAME));
 }
 
 /**
  * Get the update command for the detected package manager
  */
-export function getUpdateCommand(pm = detectPackageManager(), targetVersion) {
+function getUpdateCommand(pm, targetVersion) {
   if (!SEMVER_PATTERN.test(String(targetVersion))) {
     throw new Error('Update target version is invalid.');
   }
-  const packageSpec = `${PACKAGE_NAME}@${targetVersion}`;
-  const pmCommand = quoteCommand(resolvePackageManagerCommand(pm));
-  switch (pm) {
-    case 'pnpm':
-      return `${pmCommand} add -g ${packageSpec}`;
-    case 'yarn':
-      return `${pmCommand} global add ${packageSpec}`;
-    case 'bun':
-      return `${pmCommand} add -g ${packageSpec}`;
-    default:
-      return `${pmCommand} install -g ${packageSpec}`;
-  }
+  const pmCommand = quoteCommand(findPackageManagerCommand(pm) ?? pm);
+  const install = { npm: 'install -g', yarn: 'global add' }[pm] ?? 'add -g';
+  return `${pmCommand} ${install} ${PACKAGE_NAME}@${targetVersion}`;
 }
 
 /**
@@ -1076,11 +636,7 @@ export function getCurrentVersion() {
 }
 
 export function getInstalledVersion(pm) {
-  const candidates = [
-    ...getOwnedPackagePathsFromGlobalBins(pm),
-    ...getGlobalNodeModulesRoots(pm).map(getPackagePathForGlobalRoot),
-  ];
-  for (const packagePath of getUniquePaths(candidates)) {
+  for (const packagePath of getGlobalPackagePaths(pm)) {
     try {
       const pkg = JSON.parse(fs.readFileSync(path.join(packagePath, 'package.json'), 'utf8'));
       if (pkg?.name === PACKAGE_NAME && typeof pkg.version === 'string') return pkg.version;
@@ -1113,7 +669,7 @@ function isOfficialPiChamberRegistryPackage(data) {
  * Fetch latest version from npm only when `@pi-chamber/web` is this project's package.
  * Dist-tag alone is not enough if an unrelated package occupies the name.
  */
-async function getRegistryUpdateTarget(currentVersion, channel) {
+async function getRegistryUpdateTarget(channel) {
   try {
     const response = await fetch(NPM_REGISTRY_URL, {
       headers: { Accept: 'application/json' },
@@ -1254,15 +810,10 @@ export async function checkForUpdates(options = {}) {
   const channel = normalizeServerUpdateChannel(options.channel);
   const appType = normalizeAppType(options.appType);
   const platform = normalizePlatform(options.platform);
-  // Run package-manager detection concurrently with the registry lookup.
-  // Detection is non-blocking (memoized async spawn) so the in-process
-  // server event loop stays responsive to other requests while both settle.
-  const detectionPromise = detectPackageManagerDetailsAsync().catch(() => null);
-  const targetPromise = currentVersion === 'unknown'
-    ? Promise.resolve(null)
-    : getRegistryUpdateTarget(currentVersion, channel);
-  const [details, target] = await Promise.all([detectionPromise, targetPromise]);
-  const pm = details?.packageManager || 'npm';
+  const [details, target] = await Promise.all([
+    detectPackageManagerDetailsAsync(),
+    currentVersion === 'unknown' ? null : getRegistryUpdateTarget(channel),
+  ]);
   const latestVersion = target?.version;
 
   if (!latestVersion || currentVersion === 'unknown') {
@@ -1300,7 +851,7 @@ export async function checkForUpdates(options = {}) {
     releaseUrl: `${GITHUB_RELEASES_URL}/tag/v${latestVersion}`,
     downloadUrl,
     nextSuggestedCheckInSec: trustedRemote?.nextSuggestedCheckInSec,
-    packageManager: pm,
+    packageManager: details.packageManager,
     // Show our CLI command, not raw package manager command
     updateCommand: 'pichamber update',
   };
@@ -1340,12 +891,7 @@ function systemdRunArgs(cliPath, jobId, options = {}) {
 }
 
 export async function launchUpdateCommand(options = {}) {
-  const isContainer = options.isContainer ?? (
-    fs.existsSync('/.dockerenv')
-    || fs.existsSync('/run/.containerenv')
-    || Boolean(process.env.CONTAINER)
-    || Boolean(process.env.container)
-  );
+  const isContainer = options.isContainer ?? runsInContainer(process.env);
   if (isContainer) {
     return {
       success: false,
@@ -1414,17 +960,17 @@ export async function launchUpdateCommand(options = {}) {
   }
 }
 
-export function executeUpdate(pm = detectPackageManager(), options = {}) {
+export function executeUpdate(pm, options) {
   const command = getUpdateCommand(pm, options.targetVersion);
-  if (!options?.silent) {
+  if (!options.silent) {
     console.log(`Updating ${PACKAGE_NAME} using ${pm}...`);
     console.log(`Running: ${command}`);
   }
 
   const result = spawnSync(command, {
-    stdio: options?.silent === true ? 'ignore' : 'inherit',
+    stdio: options.silent ? 'ignore' : 'inherit',
     shell: true,
-    ...getSpawnSyncBaseOptions(),
+    windowsHide: true,
   });
 
   return {
