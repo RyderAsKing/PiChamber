@@ -74,6 +74,8 @@ export const useChatAutoFollow = ({
   const entryStickCapTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
   const entryStickLastHeightRef = React.useRef(0);
 
+  const lastWidthRef = React.useRef(0);
+
   const pendingInitialRestoreRef = React.useRef<string | null>(null);
 
   // Detect container DOM element changes across mounts/remounts.
@@ -360,10 +362,19 @@ export const useChatAutoFollow = ({
         return;
       }
       const el = scrollRef.current;
+      const previousWidth = lastWidthRef.current;
+      if (el) lastWidthRef.current = el.clientWidth;
       if (el && !canScroll(el)) {
         setStateValue('following');
         updateOverflowAndButton();
         return;
+      }
+      // A side panel, the sidebar or a rotation changed the width, so every
+      // row wraps anew over the next frames. A reader at the end stays there.
+      // From or to zero the chat was hidden, not resized.
+      if (el && previousWidth > 0 && el.clientWidth > 0 && el.clientWidth !== previousWidth && stateRef.current === 'following') {
+        scrollToBottom(true);
+        beginEntryStick();
       }
       updateOverflowAndButton();
       if (entryStickRef.current && el) {
@@ -383,7 +394,7 @@ export const useChatAutoFollow = ({
       observer.observe(inner);
     }
     return () => observer.disconnect();
-  }, [armEntryStickQuiet, containerEl, isActive, scrollToBottom, setStateValue, updateOverflowAndButton]);
+  }, [armEntryStickQuiet, beginEntryStick, containerEl, isActive, scrollToBottom, setStateValue, updateOverflowAndButton]);
 
   React.useEffect(() => {
     updateOverflowAndButton();

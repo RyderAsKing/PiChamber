@@ -1,323 +1,152 @@
-import React, { act } from 'react';
-import { createRoot, type Root } from 'react-dom/client';
-import { afterEach, describe, expect, test } from 'bun:test';
+import { act, mountHook, setGlobal } from '@/test-kit/page';
+import { holdWaitsFrom, pass, pendingWaits } from '@/test-kit/clock';
+import { describe, expect, test } from 'bun:test';
 
 import { useChatAutoFollow } from './useChatAutoFollow';
-import type {
-  UseChatAutoFollowOptions,
-  UseChatAutoFollowResult,
-} from './autoFollow/autoFollowTypes';
 
+holdWaitsFrom(100);
 
-// ---------------------------------------------------------------------------
-// Real-hook harness (useQueuedMessageAutoSend.test.ts / AppEffects.test.tsx
-// precedent). Self-contained: simulated scroll element, no extra deps.
-// The turn observer is disabled (no onActiveTurnChange) and ResizeObserver is
-// left undefined so those effects early-return. This exercises real hook
-// state transitions, not browser layout proof.
-// ---------------------------------------------------------------------------
-
-type ScrollListener = () => void;
-
-interface FakeScrollElement {
-  scrollTop: number;
-  scrollHeight: number;
-  clientHeight: number;
-  firstElementChild: null;
-  scrollTo: (init: { top: number }) => void;
-  addEventListener: (type: string, listener: EventListenerOrEventListenerObject) => void;
-  removeEventListener: (type: string, listener: EventListenerOrEventListenerObject) => void;
-  querySelectorAll: () => [];
-  listeners: Map<string, Set<() => void>>;
-}
-
-const createFakeScrollElement = (): FakeScrollElement => {
-  const listeners = new Map<string, Set<() => void>>();
-  const el: FakeScrollElement = {
-    scrollTop: 0,
-    scrollHeight: 800,
-    clientHeight: 600,
-    firstElementChild: null,
-    scrollTo: (init) => {
-      el.scrollTop = init.top;
-    },
-    addEventListener: (type, listener) => {
-      const fn = listener as unknown as () => void;
-      if (!listeners.has(type)) listeners.set(type, new Set());
-      listeners.get(type)?.add(fn);
-    },
-    removeEventListener: (type, listener) => {
-      listeners.get(type)?.delete(listener as unknown as () => void);
-    },
-    querySelectorAll: () => [],
-    listeners,
-  };
-  return el;
-};
-
-const installMinimalDom = (): (() => void) => {
-  const descriptors = new Map<string, PropertyDescriptor | undefined>();
-  const setGlobal = (name: string, value: unknown) => {
-    descriptors.set(name, Object.getOwnPropertyDescriptor(globalThis, name));
-    Object.defineProperty(globalThis, name, { configurable: true, writable: true, value });
-  };
-  class ElementStub {}
-  const documentStub: Record<string, unknown> = {
-    nodeType: 9,
-    defaultView: globalThis,
-    activeElement: null,
-    addEventListener: () => undefined,
-    removeEventListener: () => undefined,
-  };
-  const container = {
-    nodeType: 1,
-    tagName: 'DIV',
-    nodeName: 'DIV',
-    namespaceURI: 'http://www.w3.org/1999/xhtml',
-    ownerDocument: documentStub,
-    addEventListener: () => undefined,
-    removeEventListener: () => undefined,
-  };
-  documentStub.documentElement = container;
-  documentStub.body = container;
-  setGlobal('document', documentStub);
-  setGlobal('window', globalThis);
-  setGlobal('location', { search: '', protocol: 'http:', hostname: 'localhost' });
-  setGlobal('Element', ElementStub);
-  setGlobal('HTMLElement', ElementStub);
-  setGlobal('HTMLIFrameElement', ElementStub);
-  setGlobal('IS_REACT_ACT_ENVIRONMENT', true);
-  return () => {
-    for (const [name, descriptor] of descriptors) {
-      if (descriptor) Object.defineProperty(globalThis, name, descriptor);
-      else Reflect.deleteProperty(globalThis, name);
-    }
-  };
-};
-
-const roots: Root[] = [];
-const domRestores: Array<() => void> = [];
-
-afterEach(async () => {
-  for (const root of roots.splice(0)) {
-    await act(async () => root.unmount());
-  }
-  for (const restore of domRestores.splice(0)) restore();
+let resized = () => {};
+setGlobal('ResizeObserver', class {
+  constructor(run: () => void) { resized = run; }
+  observe() {}
+  disconnect() {}
 });
 
-function Probe({
-  fakeEl,
-  options,
-  onResult,
-}: {
-  fakeEl: FakeScrollElement;
-  options: UseChatAutoFollowOptions;
-  onResult: (result: UseChatAutoFollowResult) => void;
-}) {
-  const result = useChatAutoFollow(options);
-  onResult(result);
-  // Simulated container: assign before the hook's layout effect observes it.
-  if (result.scrollRef.current !== (fakeEl as unknown as HTMLDivElement)) {
-    result.scrollRef.current = fakeEl as unknown as HTMLDivElement;
-  }
-  return null;
-}
+type Props = { sessionMessageCount: number; latestTailEntryId?: string; sessionIsWorking: boolean; isMobile: boolean };
+/** A session opened at its end, in a scroller with a size: 600 px of a 2,000 px chat. */
+const openSession = async (options: Partial<Props> = {}) => {
+  const box = { height: 2000, width: 900, view: 600, top: 0 };
+  const end = () => Math.max(0, box.height - box.view);
+  const scroller = Object.defineProperties(document.createElement('div'), {
+    scrollHeight: { get: () => Math.max(box.height, box.view) },
+    clientHeight: { get: () => box.view },
+    clientWidth: { get: () => box.width },
+    scrollTop: { get: () => box.top, set: (top: number) => { box.top = Math.min(Math.max(0, top), end()); } },
+    scrollTo: { value: ({ top }: { top: number }) => { scroller.scrollTop = top; } },
+  }) as HTMLDivElement;
+  document.body.append(scroller);
+  const hook = await mountHook((props: Props) => {
+    const follow = useChatAutoFollow({ currentSessionId: 's1', currentSessionKey: 's1-key', ...props });
+    follow.scrollRef.current = scroller;
+    return follow;
+  }, { sessionMessageCount: 2, sessionIsWorking: false, isMobile: false, ...options } as Props);
+  const chat = {
+    hook,
+    fromEnd: () => end() - box.top,
+    scrollTo: (top: number) => act(async () => { scroller.scrollTop = top; scroller.dispatchEvent(new Event('scroll')); }),
+    /** The rows or the view change size and the browser says so; the position stays. */
+    resize: (change: Partial<typeof box>) => act(async () => { Object.assign(box, change); box.top = Math.min(box.top, end()); resized(); }),
+    gesture: (type: string, detail: object) => act(async () => { scroller.dispatchEvent(Object.assign(new Event(type, { bubbles: true }), detail)); }),
+  };
+  await act(async () => { await hook.current.restoreSnapshot(); });
+  await chat.resize({});
+  return chat;
+};
+const settled = () => pass(10_000);
 
-const baseOptions = (overrides?: Partial<UseChatAutoFollowOptions>): UseChatAutoFollowOptions => ({
-  currentSessionId: 's1',
-  currentSessionKey: 's1-key',
-  sessionMessageCount: 2,
-  sessionIsWorking: false,
-  isMobile: false,
-  ...overrides,
+describe('a reader at the end stays there', () => {
+  test.each([
+    ['rows that finish drawing right after opening', {}, async (chat) => { await chat.resize({ height: 2600 }); }],
+    ['a reply being written', { sessionIsWorking: true }, async (chat) => { await settled(); await chat.resize({ height: 2600 }); }],
+    ['the last rows just after the turn', { sessionIsWorking: true }, async (chat) => {
+      await settled(); await chat.hook.rerender({ sessionIsWorking: false }); await chat.resize({ height: 2600 });
+    }],
+    ['a row added while idle', {}, async (chat) => {
+      await settled(); await chat.resize({ height: 2600 }); await chat.hook.rerender({ sessionMessageCount: 3 });
+    }],
+    ['a newest row replaced in a full list', {}, async (chat) => {
+      await settled(); await chat.resize({ height: 2600 }); await chat.hook.rerender({ latestTailEntryId: 'notice-1' });
+    }],
+    ['a side panel that opens and wraps every row anew', {}, async (chat) => {
+      await settled(); await chat.resize({ width: 500, height: 2600 }); await chat.resize({ height: 3000 });
+    }],
+  ] as Array<[string, { sessionIsWorking?: boolean }, (chat: Awaited<ReturnType<typeof openSession>>) => Promise<void>]>)('through %s', async (_what, options, happen) => {
+    const chat = await openSession(options);
+    expect(chat.fromEnd()).toBe(0);
+    await happen(chat);
+    expect(chat.fromEnd()).toBe(0);
+    expect(chat.hook.current).toMatchObject({ isPinned: true, showScrollButton: false, isOverflowing: true });
+  });
 });
 
-async function mountAutoFollow(options: UseChatAutoFollowOptions, fakeEl: FakeScrollElement) {
-  domRestores.push(installMinimalDom());
-  const container = (globalThis as unknown as { document: { body: Element } }).document.body;
-  const root = createRoot(container);
-  roots.push(root);
-  let latest: UseChatAutoFollowResult | null = null;
-  const renderOptions = (next: UseChatAutoFollowOptions) =>
-    act(async () => {
-      root.render(React.createElement(Probe, { fakeEl, options: next, onResult: (r) => { latest = r; } }));
-    });
-  await renderOptions(options);
-  // Flush the container-attach layout effect + gesture subscription.
-  await act(async () => {});
-  const get = (): UseChatAutoFollowResult => {
-    if (!latest) throw new Error('hook did not render');
-    return latest;
-  };
-  return { root, get, renderOptions };
-}
-
-const getScrollHandler = (fakeEl: FakeScrollElement): ScrollListener => {
-  const handlers = fakeEl.listeners.get('scroll');
-  if (!handlers || handlers.size === 0) throw new Error('no scroll listener subscribed');
-  return [...handlers][0] as ScrollListener;
-};
-
-describe('useChatAutoFollow real hook transitions (simulated scroll element)', () => {
-  test('restoreSnapshot pins to following and scrolls to bottom', async () => {
-    const fakeEl = createFakeScrollElement();
-    fakeEl.scrollTop = 0;
-    const { get } = await mountAutoFollow(baseOptions(), fakeEl);
-
-    let restored: boolean | undefined;
-    await act(async () => {
-      restored = await get().restoreSnapshot();
-    });
-
-    expect(restored).toBe(false);
-    expect(get().state).toBe('following');
-    expect(get().isPinned).toBe(true);
-    expect(fakeEl.scrollTop).toBe(fakeEl.scrollHeight + 4096);
-    expect(get().isOverflowing).toBe(true);
+describe('a reader who scrolled up stays there', () => {
+  test.each([
+    ['a longer reply', (chat) => chat.resize({ height: 2600 })],
+    ['a new row', (chat) => chat.hook.rerender({ sessionMessageCount: 3, latestTailEntryId: 'notice-1' })],
+    ['a side panel', (chat) => chat.resize({ width: 500, height: 2600 })],
+    ['a row that says it changed', (chat) => act(async () => chat.hook.current.notifyContentChange())],
+  ] as Array<[string, (chat: Awaited<ReturnType<typeof openSession>>) => Promise<unknown>]>)('through %s', async (_what, happen) => {
+    const chat = await openSession({ sessionIsWorking: true });
+    await chat.scrollTo(300);
+    expect(chat.hook.current).toMatchObject({ isPinned: false, showScrollButton: true });
+    await happen(chat);
+    await settled();
+    expect(chat.hook.current.isPinned).toBe(false);
+    await chat.resize({ height: 3000 });
+    expect(chat.fromEnd()).toBe(3000 - 600 - 300);
   });
 
-  test('user scroll upward releases and does not snap back', async () => {
-    const fakeEl = createFakeScrollElement();
-    const { get } = await mountAutoFollow(baseOptions(), fakeEl);
-    await act(async () => {
-      await get().restoreSnapshot();
-    });
-    expect(get().state).toBe('following');
-
-    fakeEl.scrollTop = 0;
-    await act(async () => {
-      getScrollHandler(fakeEl)();
-    });
-
-    expect(get().state).toBe('released');
-    expect(get().isPinned).toBe(false);
-    expect(fakeEl.scrollTop).toBe(0);
-  });
-
-  test('unrelated message-count rerender does not restore saved position', async () => {
-    const fakeEl = createFakeScrollElement();
-    const { get, renderOptions } = await mountAutoFollow(baseOptions(), fakeEl);
-    await act(async () => {
-      await get().restoreSnapshot();
-    });
-    fakeEl.scrollTop = 0;
-    await act(async () => {
-      getScrollHandler(fakeEl)();
-    });
-    expect(get().state).toBe('released');
-
-    await renderOptions(baseOptions({ sessionMessageCount: 3 }));
-    await act(async () => {});
-
-    expect(get().state).toBe('released');
-    expect(get().isPinned).toBe(false);
-    expect(fakeEl.scrollTop).toBe(0);
-  });
-
-  test('idle append follows to the bottom while following', async () => {
-    const fakeEl = createFakeScrollElement();
-    const { get, renderOptions } = await mountAutoFollow(baseOptions(), fakeEl);
-    await act(async () => {
-      await get().restoreSnapshot();
-    });
-    // A row lands while idle: the content grows, the scroll position does not.
-    fakeEl.scrollHeight = 1400;
-    fakeEl.scrollTop = 200;
-
-    await renderOptions(baseOptions({ sessionMessageCount: 3 }));
-    expect(get().state).toBe('following');
-    expect(fakeEl.scrollTop).toBe(1400 + 4096);
-
-    // A capped notice list keeps its length; a new newest id still follows.
-    fakeEl.scrollHeight = 1800;
-    fakeEl.scrollTop = 200;
-    await renderOptions(baseOptions({ sessionMessageCount: 3, latestTailEntryId: 'notice-1' }));
-    expect(fakeEl.scrollTop).toBe(1800 + 4096);
-  });
-
-  test('idle append does not move a reader who scrolled up', async () => {
-    const fakeEl = createFakeScrollElement();
-    const { get, renderOptions } = await mountAutoFollow(baseOptions(), fakeEl);
-    await act(async () => {
-      await get().restoreSnapshot();
-    });
-    fakeEl.scrollTop = 0;
-    await act(async () => {
-      getScrollHandler(fakeEl)();
-    });
-    expect(get().state).toBe('released');
-
-    fakeEl.scrollHeight = 1400;
-    await renderOptions(baseOptions({ sessionMessageCount: 3, latestTailEntryId: 'notice-1' }));
-    expect(get().state).toBe('released');
-    expect(fakeEl.scrollTop).toBe(0);
-  });
-
-  test('a scroll that releases following also ends the entry stick', async () => {
-    const fakeEl = createFakeScrollElement();
-    const { get, renderOptions } = await mountAutoFollow(baseOptions(), fakeEl);
-    await act(async () => {
-      await get().restoreSnapshot();
-    });
-    // The idle append starts an entry stick.
-    fakeEl.scrollHeight = 1400;
-    await renderOptions(baseOptions({ sessionMessageCount: 3 }));
-    expect(fakeEl.scrollTop).toBe(1400 + 4096);
-
-    // The reader scrolls up by a path the gesture helper did not see first.
-    fakeEl.scrollTop = 0;
-    await act(async () => {
-      getScrollHandler(fakeEl)();
-    });
-    expect(get().state).toBe('released');
-
-    // Later growth must not pull them back down.
-    fakeEl.scrollHeight = 1800;
-    await act(async () => {
-      get().notifyContentChange();
-    });
-    expect(get().state).toBe('released');
-    expect(fakeEl.scrollTop).toBe(0);
-  });
-
-  test('unmount clears queued timers', async () => {
-    const originalSetTimeout = globalThis.setTimeout;
-    const originalClearTimeout = globalThis.clearTimeout;
-    const pending = new Map<unknown, () => void>();
-    const trackTimeout = ((callback: () => void, delay?: number, ...args: unknown[]) => {
-      const id = originalSetTimeout(() => {
-        pending.delete(id);
-        callback();
-      }, delay, ...args);
-      pending.set(id, callback);
-      return id;
-    }) as unknown as typeof setTimeout;
-    const trackClear = ((id: unknown) => {
-      pending.delete(id);
-      return originalClearTimeout(id as ReturnType<typeof setTimeout>);
-    }) as unknown as typeof clearTimeout;
-    globalThis.setTimeout = trackTimeout;
-    globalThis.clearTimeout = trackClear;
-    try {
-      const fakeEl = createFakeScrollElement();
-      const mounted = await mountAutoFollow(baseOptions(), fakeEl);
-      await act(async () => {
-        await mounted.get().restoreSnapshot();
-      });
-      expect(pending.size).toBeGreaterThan(0);
-      await act(async () => {
-        await new Promise((resolve) => originalSetTimeout(resolve, 0));
-      });
-      const queuedBeforeUnmount = pending.size;
-      expect(queuedBeforeUnmount).toBeGreaterThan(0);
-
-      const index = roots.indexOf(mounted.root);
-      if (index >= 0) roots.splice(index, 1);
-      await act(async () => mounted.root.unmount());
-      expect(pending.size).toBe(0);
-    } finally {
-      globalThis.setTimeout = originalSetTimeout;
-      globalThis.clearTimeout = originalClearTimeout;
+  test('until they scroll back, press the button, or send', async () => {
+    const chat = await openSession({ sessionIsWorking: true });
+    for (const back of [
+      () => chat.scrollTo(1400),
+      () => act(async () => chat.hook.current.goToBottom('smooth')),
+      () => act(async () => chat.hook.current.scrollToBottomOnSend()),
+    ]) {
+      await chat.scrollTo(300);
+      expect(chat.hook.current.isPinned).toBe(false);
+      await back();
+      expect(chat.fromEnd()).toBe(0);
+      expect(chat.hook.current).toMatchObject({ isPinned: true, isFollowingProgrammatically: true });
     }
   });
+});
+
+test.each([
+  ['wheel', { deltaY: -5 }, false],
+  ['wheel', { deltaY: 5 }, true],
+  ['keydown', { key: 'PageUp' }, false],
+  ['keydown', { key: 'PageUp', ctrlKey: true }, true],
+  ['keydown', { key: 'PageDown' }, true],
+])('%s %p while a reply is written keeps following: %p', async (type, detail, follows) => {
+  const chat = await openSession({ sessionIsWorking: true });
+  await chat.gesture(type, detail);
+  await chat.resize({ height: 2600 });
+  expect(chat.hook.current.isPinned).toBe(follows);
+  expect(chat.fromEnd()).toBe(follows ? 0 : 600);
+});
+
+test('a finger pulling the chat down stops the follow; a small slip does not', async () => {
+  const chat = await openSession({ sessionIsWorking: true, isMobile: true });
+  const finger = (type: string, clientY: number) => chat.gesture(type, { touches: { item: () => ({ clientY }) } });
+  await finger('touchstart', 100);
+  await finger('touchmove', 101);
+  expect(chat.hook.current.isPinned).toBe(true);
+  await finger('touchmove', 110);
+  expect(chat.hook.current.isPinned).toBe(false);
+});
+
+test('the phone keyboard moves the chat once, when it has settled', async () => {
+  const chat = await openSession({ isMobile: true });
+  await settled();
+  await act(async () => { window.dispatchEvent(Object.assign(new Event('oc:keyboard-anim'), { detail: { durationMs: 250 } })); });
+  await chat.resize({ view: 300 });
+  expect(chat.fromEnd()).toBe(300);
+  await act(async () => { window.dispatchEvent(new Event('oc:keyboard-settled')); });
+  expect(chat.fromEnd()).toBe(0);
+});
+
+test('a chat that fits is always at its end, also after it was scrolled up', async () => {
+  const chat = await openSession();
+  await chat.scrollTo(300);
+  await chat.resize({ height: 400 });
+  expect(chat.hook.current).toMatchObject({ isPinned: true, isOverflowing: false, showScrollButton: false });
+});
+
+test('leaving the chat leaves no wait behind', async () => {
+  const chat = await openSession();
+  expect(pendingWaits()).toBeGreaterThan(0);
+  await chat.hook.unmount();
+  expect(pendingWaits()).toBe(0);
 });
