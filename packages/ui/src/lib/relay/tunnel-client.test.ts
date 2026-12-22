@@ -1,809 +1,399 @@
-// Unit tests for the relay tunnel client against an in-memory wire pair whose
-// responder side is built from the SAME protocol modules (createHostHandshake +
-// the tunnel codec). No network, no real WebSocket.
-
 import { afterEach, describe, expect, test } from 'bun:test';
-import {
-  exportPublicKeyJwk,
-  generateEcdhKeyPair,
-  type FrameDecryptor,
-  type FrameEncryptor,
-} from './crypto';
+import { page } from '@/test-kit/dom';
+import { exportPublicKeyJwk, generateEcdhKeyPair, type FrameDecryptor, type FrameEncryptor } from './crypto';
 import { createHostHandshake } from './handshake';
-import { TunnelFrameType } from './protocol';
+import { RelayCloseCode, TunnelFrameType as Frame, type TunnelFrameTypeValue } from './protocol';
 import { isAmbiguousTransportFailure } from './transport-error';
 import {
-  createFragmentAssembler,
-  decodeFrameBatch,
-  decodeJsonPayload,
-  decodeTunnelFrame,
-  encodeFrameBatch,
-  encodeJsonPayload,
-  encodeTunnelFrame,
-  type TunnelFrame,
+  createFragmentAssembler, decodeFrameBatch, decodeTunnelFrame, encodeFragmentedMessage, encodeFrameBatch, encodeJsonPayload, encodeTunnelFrame,
 } from './tunnel-codec';
-import {
-  createRelayTunnelClient,
-  type RelayTunnelClient,
-  type TunnelWireSocket,
-} from './tunnel-client';
+import { createRelayTunnelClient, type RelayTunnelClient, type RelayTunnelClientOptions, type RelayTunnelWebSocket, type TunnelWireSocket } from './tunnel-client';
 
-const WS_OPEN = 1;
-const WS_CLOSED = 3;
-const textEncoder = new TextEncoder();
-const textDecoder = new TextDecoder();
-
-const isWsOpenPayload = (
-  value: unknown,
-): value is { path: string; query: string; protocols?: string[] } =>
-  typeof value === 'object' && value !== null && typeof (value as { path?: unknown }).path === 'string';
-
-const isHttpRequestPayload = (
-  value: unknown,
-): value is { method: string; path: string; query: string; headers: Record<string, string> } =>
-  typeof value === 'object' && value !== null && typeof (value as { path?: unknown }).path === 'string';
-
-class FakeEndpoint implements TunnelWireSocket {
-  readyState = WS_OPEN;
-  onopen: (() => void) | null = null;
-  onmessage: ((event: { data: unknown }) => void) | null = null;
-  onclose: ((event: { code: number; reason: string }) => void) | null = null;
-  onerror: (() => void) | null = null;
-  peer: FakeEndpoint | null = null;
-  closed = false;
-  // Count binary (encrypted) WS messages that cross this endpoint's send path —
-  // the billable unit the batching optimization is designed to reduce.
-  binarySent = 0;
-
-  send(data: string | ArrayBuffer | Uint8Array): void {
-    if (this.closed) return;
-    if (typeof data !== 'string') this.binarySent += 1;
-    const peer = this.peer;
-    if (!peer) return;
-    // Copy bytes so the receiver can't observe later mutation.
-    const payload = typeof data === 'string' ? data : data instanceof Uint8Array ? data.slice() : new Uint8Array(data.slice(0));
-    queueMicrotask(() => {
-      if (peer.closed) return;
-      peer.onmessage?.({ data: payload });
-    });
+const bytes = (text: string) => new TextEncoder().encode(text);
+const text = (data: Uint8Array) => new TextDecoder().decode(data);
+const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+const until = async (what: () => unknown) => {
+  for (let tries = 0; !what(); tries += 1) {
+    if (tries > 200) throw new Error(`Still waiting for: ${what}`);
+    await wait(5);
   }
-
-  close(code = 1000, reason = ''): void {
-    if (this.closed) return;
-    this.closed = true;
-    this.readyState = WS_CLOSED;
-    const peer = this.peer;
-    queueMicrotask(() => this.onclose?.({ code, reason }));
-    if (peer && !peer.closed) {
-      peer.closed = true;
-      peer.readyState = WS_CLOSED;
-      queueMicrotask(() => peer.onclose?.({ code, reason }));
-    }
-  }
-}
-
-type MiniHostOptions = {
-  silent?: boolean;
-  onConnect?: () => void;
-  // Delay handling of the first inbound text frame: with a delay longer than
-  // the client's helloRetryMs this reproduces the first-connect race where the
-  // client retries `hello` and the host answers every retry with `ready`.
-  firstHelloDelayMs?: number;
-  // Advertise batching from the host (default true = matches production).
-  batch?: boolean;
-  // Records every tunnel frame the host received, in arrival order.
-  recordFrame?: (frame: TunnelFrame) => void;
 };
 
-// A minimal host responder wired to one endpoint. Answers a few routes so the
-// client's HTTP/WS/abort paths can be exercised end to end.
-const attachMiniHost = (endpoint: FakeEndpoint, hostPrivateKey: CryptoKey, options: MiniHostOptions = {}): void => {
-  const handshake = createHostHandshake(hostPrivateKey, { batch: options.batch });
-  let encryptor: FrameEncryptor | null = null;
-  let decryptor: FrameDecryptor | null = null;
-  let batchNegotiated = false;
-  const assembler = createFragmentAssembler();
-  const httpBodies = new Map<number, Uint8Array[]>();
-  const aborted = new Set<number>();
-  let sendChain: Promise<void> = Promise.resolve();
-  let recvChain: Promise<void> = Promise.resolve();
-
-  const sendFrame = (frame: Uint8Array): void => {
-    sendChain = sendChain.then(async () => {
-      if (!encryptor || endpoint.closed) return;
-      // When batching is negotiated the client always expects a container tag,
-      // so wrap even single frames (tag 0x00). The host here does not coalesce.
-      const plaintext = batchNegotiated ? encodeFrameBatch([frame]) : frame;
-      endpoint.send(await encryptor.encrypt(plaintext));
-    });
-  };
-
-  const respondJson = (streamId: number, status: number, body: unknown): void => {
-    sendFrame(encodeTunnelFrame(TunnelFrameType.HttpResponse, streamId, encodeJsonPayload({ status, headers: { 'content-type': 'application/json' } })));
-    sendFrame(encodeTunnelFrame(TunnelFrameType.HttpBody, streamId, textEncoder.encode(JSON.stringify(body))));
-    sendFrame(encodeTunnelFrame(TunnelFrameType.StreamEnd, streamId, new Uint8Array(0)));
-  };
-
-  const handleTunnelFrame = (frame: TunnelFrame): void => {
-    options.recordFrame?.(frame);
-    if (options.silent) return;
-    if (frame.frameType === TunnelFrameType.Ping) {
-      sendFrame(encodeTunnelFrame(TunnelFrameType.Pong, frame.streamId, new Uint8Array(0)));
-      return;
-    }
-    if (frame.frameType === TunnelFrameType.HttpRequest) {
-      const req = decodeJsonPayload(frame.payload, isHttpRequestPayload);
-      httpBodies.set(frame.streamId, []);
-      (endpoint as FakeEndpoint & { pendingPath?: Map<number, string> }).pendingPath ??= new Map();
-      (endpoint as FakeEndpoint & { pendingPath: Map<number, string> }).pendingPath.set(frame.streamId, req.path);
-      return;
-    }
-    if (frame.frameType === TunnelFrameType.HttpBody) {
-      httpBodies.get(frame.streamId)?.push(frame.payload);
-      return;
-    }
-    if (frame.frameType === TunnelFrameType.StreamAbort) {
-      aborted.add(frame.streamId);
-      return;
-    }
-    if (frame.frameType === TunnelFrameType.StreamEnd) {
-      const paths = (endpoint as FakeEndpoint & { pendingPath?: Map<number, string> }).pendingPath;
-      const path = paths?.get(frame.streamId) ?? '';
-      const bodyChunks = httpBodies.get(frame.streamId) ?? [];
-      const total = bodyChunks.reduce((sum, c) => sum + c.length, 0);
-      const body = new Uint8Array(total);
-      let off = 0;
-      for (const c of bodyChunks) {
-        body.set(c, off);
-        off += c.length;
-      }
-      const streamId = frame.streamId;
-      if (path === '/health') {
-        respondJson(streamId, 200, { ok: true });
-      } else if (path === '/echo-body') {
-        sendFrame(encodeTunnelFrame(TunnelFrameType.HttpResponse, streamId, encodeJsonPayload({ status: 200, headers: {} })));
-        sendFrame(encodeTunnelFrame(TunnelFrameType.HttpBody, streamId, body));
-        sendFrame(encodeTunnelFrame(TunnelFrameType.StreamEnd, streamId, new Uint8Array(0)));
-      } else if (path === '/stream') {
-        sendFrame(encodeTunnelFrame(TunnelFrameType.HttpResponse, streamId, encodeJsonPayload({ status: 200, headers: {} })));
-        const emit = (index: number): void => {
-          if (aborted.has(streamId)) return;
-          if (index >= 3) {
-            sendFrame(encodeTunnelFrame(TunnelFrameType.StreamEnd, streamId, new Uint8Array(0)));
-            return;
-          }
-          sendFrame(encodeTunnelFrame(TunnelFrameType.HttpBody, streamId, textEncoder.encode(`chunk${index};`)));
-          setTimeout(() => emit(index + 1), 10);
-        };
-        emit(0);
-      } else if (path === '/never-ends') {
-        sendFrame(encodeTunnelFrame(TunnelFrameType.HttpResponse, streamId, encodeJsonPayload({ status: 200, headers: {} })));
-        const pump = (): void => {
-          if (aborted.has(streamId) || endpoint.closed) return;
-          sendFrame(encodeTunnelFrame(TunnelFrameType.HttpBody, streamId, textEncoder.encode('tick;')));
-          setTimeout(pump, 10);
-        };
-        pump();
-      } else {
-        respondJson(streamId, 404, { error: 'not found' });
-      }
-      return;
-    }
-    if (frame.frameType === TunnelFrameType.WsOpen) {
-      const open = decodeJsonPayload(frame.payload, isWsOpenPayload);
-      sendFrame(encodeTunnelFrame(TunnelFrameType.WsOpened, frame.streamId, encodeJsonPayload(open.protocols?.length ? { protocol: open.protocols[0] } : {})));
-      return;
-    }
-    if (frame.frameType === TunnelFrameType.WsText) {
-      const complete = assembler.push(frame);
-      if (!complete) return;
-      const text = textDecoder.decode(complete);
-      sendFrame(encodeTunnelFrame(TunnelFrameType.WsText, frame.streamId, textEncoder.encode(`echo:${text}`)));
-      return;
-    }
-    if (frame.frameType === TunnelFrameType.WsClose) {
-      sendFrame(encodeTunnelFrame(TunnelFrameType.WsClose, frame.streamId, frame.payload));
-    }
-  };
-
-  let firstHelloDelayed = false;
-  endpoint.onmessage = (event) => {
-    const data = event.data;
-    recvChain = recvChain.then(async () => {
-      if (typeof data === 'string') {
-        if (options.firstHelloDelayMs && !firstHelloDelayed) {
-          firstHelloDelayed = true;
-          await new Promise((resolve) => setTimeout(resolve, options.firstHelloDelayMs));
-        }
-        const action = await handshake.handleText(data);
-        if (action.type === 'established') {
-          encryptor = action.channel.encryptor;
-          decryptor = action.channel.decryptor;
-          batchNegotiated = action.batch;
-          if (action.replyText) endpoint.send(action.replyText);
-          options.onConnect?.();
-        } else if (action.type === 'send-text' && action.text) {
-          endpoint.send(action.text);
-        }
-        return;
-      }
-      if (!decryptor) return;
-      const bytes = data instanceof Uint8Array ? data : new Uint8Array(data as ArrayBuffer);
-      const plaintext = await decryptor.decrypt(bytes);
-      const frames = batchNegotiated ? decodeFrameBatch(plaintext) : [plaintext];
-      for (const frame of frames) handleTunnelFrame(decodeTunnelFrame(frame));
-    });
-  };
+type Seen = { type: number; id: number; text: string };
+type Connection = {
+  url: URL;
+  /** Tunnel frames the host read, in order. */
+  seen: Seen[];
+  /** Encrypted messages from the client. The relay bills by these. */
+  messages: number;
+  reply: (type: TunnelFrameTypeValue, id: number, payload?: string | object) => void;
+  sendText: (data: string) => void;
+  sendRaw: (data: Uint8Array) => void;
+  drop: (code: number) => void;
 };
+type HostOptions = { silent?: boolean; deaf?: boolean; batch?: boolean; answerHelloAfter?: number };
 
-const wait = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
-
-const setupClient = async (
-  hostOptions: MiniHostOptions = {},
-  clientOverrides: Partial<Parameters<typeof createRelayTunnelClient>[0]> = {},
-): Promise<{
-  client: RelayTunnelClient;
-  connectionCount: () => number;
-  killWire: () => void;
-  sendTextToClient: (text: string) => void;
-  clientBinaryCount: () => number;
-  wireUrls: () => string[];
-}> => {
-  const hostKeyPair = await generateEcdhKeyPair();
-  const hostPubJwk = await exportPublicKeyJwk(hostKeyPair.publicKey);
-  let count = 0;
-  const urls: string[] = [];
-  let lastClientEndpoint: FakeEndpoint | null = null;
-  let lastHostEndpoint: FakeEndpoint | null = null;
-  const client = createRelayTunnelClient({
-    relayUrl: 'wss://relay.test/ws',
-    serverId: 'server-1',
-    hostEncPubJwk: hostPubJwk,
-    helloRetryMs: 20,
-    pingIntervalMs: 40,
-    pingTimeoutMs: 120,
-    reconnectBaseDelayMs: 20,
-    reconnectMaxDelayMs: 80,
-    ...clientOverrides,
-    createWireSocket: (url) => {
-      count += 1;
-      urls.push(url);
-      const clientEndpoint = new FakeEndpoint();
-      const hostEndpoint = new FakeEndpoint();
-      clientEndpoint.peer = hostEndpoint;
-      hostEndpoint.peer = clientEndpoint;
-      lastClientEndpoint = clientEndpoint;
-      lastHostEndpoint = hostEndpoint;
-      attachMiniHost(hostEndpoint, hostKeyPair.privateKey, hostOptions);
-      queueMicrotask(() => clientEndpoint.onopen?.());
-      return clientEndpoint;
-    },
-  });
-  return {
-    client,
-    connectionCount: () => count,
-    killWire: () => lastClientEndpoint?.close(1006, 'killed'),
-    sendTextToClient: (text: string) => lastHostEndpoint?.send(text),
-    clientBinaryCount: () => lastClientEndpoint?.binarySent ?? 0,
-    wireUrls: () => [...urls],
-  };
-};
-
-let openClients: RelayTunnelClient[] = [];
+let clients: RelayTunnelClient[] = [];
 afterEach(() => {
-  for (const client of openClients) client.close();
-  openClients = [];
+  clients.forEach((client) => client.close());
+  clients = [];
+  page.visibilityState = 'visible';
 });
 
-const track = (client: RelayTunnelClient): RelayTunnelClient => {
-  openClients.push(client);
-  return client;
-};
+/** A client and the host at the other end of its relay, speaking the real protocol over memory. */
+const connect = async (host: HostOptions = {}, options: Partial<RelayTunnelClientOptions> = {}) => {
+  const keys = await generateEcdhKeyPair();
+  const connections: Connection[] = [];
 
-describe('createRelayTunnelClient', () => {
-  test('adds relay routing and authentication parameters to the wire URL', async () => {
-    const { client, wireUrls } = await setupClient({}, {
-      relayUrl: 'wss://relay.test/ws?existing=kept',
-      serverId: 'server/routing id',
-      grant: 'pairing grant',
-    });
-    track(client);
-
-    for (let attempt = 0; wireUrls().length === 0 && attempt < 20; attempt += 1) {
-      await wait(5);
-    }
-    const url = new URL(wireUrls()[0]);
-    expect(url.searchParams.get('existing')).toBe('kept');
-    expect(url.searchParams.get('v')).toBeTruthy();
-    expect(url.searchParams.get('role')).toBe('client');
-    expect(url.searchParams.get('serverId')).toBe('server/routing id');
-    expect(url.searchParams.get('grant')).toBe('pairing grant');
-  });
-
-  test('reconnects after a handshake timeout', async () => {
-    const hostKeyPair = await generateEcdhKeyPair();
-    const hostPubJwk = await exportPublicKeyJwk(hostKeyPair.publicKey);
-    let connectionCount = 0;
-    const client = createRelayTunnelClient({
-      relayUrl: 'wss://relay.test/ws',
-      serverId: 'server-1',
-      hostEncPubJwk: hostPubJwk,
-      helloRetryMs: 5,
-      helloTimeoutMs: 15,
-      reconnectBaseDelayMs: 5,
-      reconnectMaxDelayMs: 10,
-      createWireSocket: () => {
-        connectionCount += 1;
-        const endpoint = new FakeEndpoint();
-        queueMicrotask(() => endpoint.onopen?.());
-        return endpoint;
-      },
-    });
-    track(client);
-
-    await wait(60);
-    expect(connectionCount).toBeGreaterThan(1);
-    expect(client.getStatus().state).not.toBe('idle');
-  });
-
-  test('performs concurrent fetches over one tunnel', async () => {
-    const { client } = await setupClient();
-    track(client);
-    const [a, b, c] = await Promise.all([
-      client.fetch('/health'),
-      client.fetch('/health'),
-      client.fetch('/echo-body', { method: 'POST', body: 'payload-xyz' }),
-    ]);
-    expect(a.status).toBe(200);
-    expect(await a.json()).toEqual({ ok: true });
-    expect(b.status).toBe(200);
-    expect(await b.text()).toBe(await new Response('{"ok":true}').text());
-    expect(await c.text()).toBe('payload-xyz');
-  });
-
-  test('streams a response body incrementally', async () => {
-    const { client } = await setupClient();
-    track(client);
-    const response = await client.fetch('/stream');
-    expect(response.body).not.toBeNull();
-    const reader = response.body!.getReader();
-    const chunks: string[] = [];
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      if (value) chunks.push(textDecoder.decode(value));
-    }
-    expect(chunks.join('')).toBe('chunk0;chunk1;chunk2;');
-    // The body arrived as multiple frames, not one buffered blob.
-    expect(chunks.length).toBeGreaterThan(1);
-  });
-
-  test('propagates abort to the host and errors the stream', async () => {
-    const { client } = await setupClient();
-    track(client);
-    const controller = new AbortController();
-    const response = await client.fetch('/never-ends', { signal: controller.signal });
-    const reader = response.body!.getReader();
-    await reader.read();
-    controller.abort();
-    await expect(reader.read()).rejects.toThrow();
-  });
-
-  // A POST that dies after dispatch may already have been processed by the
-  // server. Callers must be able to tell that apart from a definite failure —
-  // a prompt re-sent on this error produces a second AI response (#2425).
-  test('tags an in-flight request killed by reconnect as an ambiguous failure', async () => {
-    const { client, killWire } = await setupClient({ silent: true });
-    track(client);
-    const pending = client.fetch('/api/session/s1/prompt_async', { method: 'POST', body: '{}' });
-    let caught: unknown = null;
-    const settled = pending.catch((error: unknown) => {
-      caught = error;
-    });
-    await wait(20);
-    killWire();
-    await settled;
-    expect(caught).toBeInstanceOf(Error);
-    expect(isAmbiguousTransportFailure(caught)).toBe(true);
-  });
-
-  test('opens, echoes, and closes a tunneled WebSocket', async () => {
-    const { client } = await setupClient();
-    track(client);
-    const socket = client.openWebSocket('/api/global/event/ws?x=1');
-    const opened = new Promise<void>((resolve) => {
-      socket.onopen = () => resolve();
-    });
-    await opened;
-    expect(socket.readyState).toBe(WS_OPEN);
-    const message = new Promise<string>((resolve) => {
-      socket.onmessage = (event) => {
-        if (typeof event.data === 'string') resolve(event.data);
-      };
-    });
-    socket.send('hello');
-    expect(await message).toBe('echo:hello');
-    const closed = new Promise<number>((resolve) => {
-      socket.onclose = (event) => resolve(event.code);
-    });
-    socket.close(1000, 'done');
-    await closed;
-    expect(socket.readyState).toBe(WS_CLOSED);
-  });
-
-  test('fails open streams on reconnect and recovers on retry', async () => {
-    const { client, connectionCount, killWire } = await setupClient();
-    track(client);
-    const response = await client.fetch('/never-ends');
-    const reader = response.body!.getReader();
-    await reader.read();
-    const socket = client.openWebSocket('/api/event/ws');
-    const socketClosed = new Promise<number>((resolve) => {
-      socket.onclose = (event) => resolve(event.code);
-    });
-    const firstConnections = connectionCount();
-
-    // Kill the relay socket: all open streams must fail so callers' retry
-    // machinery recovers. Tunnel-killed sockets close with 1012.
-    killWire();
-    await expect(reader.read()).rejects.toThrow();
-    expect(await socketClosed).toBe(1012);
-
-    // The client reconnects a fresh wire and works again.
-    const health = await client.fetch('/health');
-    expect(health.status).toBe(200);
-    expect(connectionCount()).toBeGreaterThan(firstConnections);
-  });
-
-  test('reconnects when keepalive times out against a silent host', async () => {
-    const { client, connectionCount } = await setupClient({ silent: true });
-    track(client);
-    // Wait for the first handshake to establish, then for the keepalive timeout
-    // to fire and trigger a reconnect (a new wire connection).
-    await wait(400);
-    expect(connectionCount()).toBeGreaterThan(1);
-    const status = client.getStatus();
-    expect(['reconnecting', 'connecting', 'connected', 'error']).toContain(status.state);
-  });
-
-  test('survives duplicate ready frames from a slow first handshake (first-request 500 regression)', async () => {
-    // firstHelloDelayMs > helloRetryMs (20ms): the client retries `hello`
-    // several times, and the host answers every retry with `ready`. The
-    // duplicate `ready` frames arrive after the client established and must
-    // NOT reset the channel or fail the first in-flight request.
-    const { client, connectionCount, sendTextToClient } = await setupClient({ firstHelloDelayMs: 70 });
-    track(client);
-    // First request in flight with a streamed response...
-    const response = await client.fetch('/stream');
-    const reader = response.body!.getReader();
-    await reader.read();
-    // ...when a straggler duplicate `ready` (the host's answer to a retried
-    // hello) lands on the established channel. Real-world timing: the retry
-    // answer crosses the relay ~helloRetryMs after the first `ready`.
-    sendTextToClient(JSON.stringify({ t: 'ready', v: 1 }));
-    const chunks: string[] = [];
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      if (value) chunks.push(textDecoder.decode(value));
-    }
-    expect(chunks.join('')).toContain('chunk');
-    expect(connectionCount()).toBe(1);
-    expect(client.getStatus().state).toBe('connected');
-    const again = await client.fetch('/health');
-    expect(again.status).toBe(200);
-    expect(connectionCount()).toBe(1);
-  });
-
-  test('fails closed on non-ready plaintext after establishment', async () => {
-    const { client, connectionCount, sendTextToClient } = await setupClient();
-    track(client);
-    await client.fetch('/health');
-    expect(connectionCount()).toBe(1);
-    sendTextToClient('{"anything":"plaintext"}');
-    // The channel must reset (fail closed) and the client reconnect a new wire.
-    await wait(150);
-    expect(connectionCount()).toBeGreaterThan(1);
-  });
-
-  test('publishes status transitions to subscribers', async () => {
-    const { client } = await setupClient();
-    track(client);
-    const seen: string[] = [];
-    client.subscribeStatus((status) => seen.push(status.state));
-    await client.fetch('/health');
-    expect(seen).toContain('connected');
-  });
-
-  test('packs a burst of WS messages into far fewer wire messages, preserving order', async () => {
-    const received: TunnelFrame[] = [];
-    const { client, clientBinaryCount } = await setupClient(
-      { recordFrame: (frame) => received.push(frame) },
-      { batchWindowMs: 100 },
-    );
-    track(client);
-    const socket = client.openWebSocket('/api/event/ws');
-    await new Promise<void>((resolve) => {
-      socket.onopen = () => resolve();
-    });
-
-    const echoes: string[] = [];
-    socket.onmessage = (event) => {
-      if (typeof event.data === 'string') echoes.push(event.data);
+  const dial = (url: string): TunnelWireSocket => {
+    const handshake = createHostHandshake(keys.privateKey, { batch: host.batch });
+    const assembler = createFragmentAssembler();
+    let encryptor: FrameEncryptor | undefined;
+    let decryptor: FrameDecryptor | undefined;
+    let batched = false;
+    let sending = Promise.resolve();
+    let reading = Promise.resolve();
+    let answered: Promise<unknown> | undefined;
+    const requests = new Map<number, { path: string; body: string }>();
+    const open = () => wire.readyState === 1;
+    const deliver = (data: unknown) => queueMicrotask(() => { if (open()) wire.onmessage?.({ data }); });
+    const drop = (code: number) => {
+      if (!open()) return;
+      (wire as { readyState: number }).readyState = 3;
+      queueMicrotask(() => wire.onclose?.({ code, reason: '' }));
     };
+    const send = (frame: Uint8Array) => {
+      sending = sending.then(async () => deliver(await encryptor!.encrypt(batched ? encodeFrameBatch([frame]) : frame)));
+    };
+    const it: Connection = {
+      url: new URL(url), seen: [], messages: 0, drop, sendText: deliver, sendRaw: deliver,
+      reply: (type, id, payload = '') => send(encodeTunnelFrame(type, id, typeof payload === 'string' ? bytes(payload) : encodeJsonPayload(payload))),
+    };
+    connections.push(it);
 
-    const BURST = 50;
-    const baseline = clientBinaryCount(); // WsOpen etc. before the burst
-    for (let i = 0; i < BURST; i += 1) socket.send(`m${i}`);
-
-    // Wait for the trailing window to flush and echoes to round-trip.
-    await wait(250);
-
-    const bodyFrames = received.filter((f) => f.frameType === TunnelFrameType.WsText);
-    expect(bodyFrames.length).toBe(BURST);
-    // Order preserved: the host saw m0..m49 in sequence.
-    expect(bodyFrames.map((f) => textDecoder.decode(f.payload))).toEqual(
-      Array.from({ length: BURST }, (_, i) => `m${i}`),
-    );
-    // Echoes arrived in order too.
-    expect(echoes).toEqual(Array.from({ length: BURST }, (_, i) => `echo:m${i}`));
-
-    // The 50 frames crossed the wire as a handful of encrypted messages, not 50.
-    const burstWireMessages = clientBinaryCount() - baseline;
-    expect(burstWireMessages).toBeLessThan(BURST / 3);
-    expect(burstWireMessages).toBeGreaterThan(0);
-  });
-
-  test('leading edge: a single frame after idle is delivered immediately, not a window later', async () => {
-    const WINDOW = 300;
-    let firstWsTextAt = 0;
-    const { client } = await setupClient(
-      {
-        recordFrame: (frame) => {
-          if (frame.frameType === TunnelFrameType.WsText && firstWsTextAt === 0) {
-            firstWsTextAt = Date.now();
+    const respond = (id: number, { path, body }: { path: string; body: string }) => {
+      if (path === '/silent') return;
+      if (path === '/aborts') return it.reply(Frame.StreamAbort, id, { reason: 'upstream gone' });
+      if (path === '/no-head') return it.reply(Frame.StreamEnd, id);
+      if (path === '/bad-head') return it.reply(Frame.HttpResponse, id, { status: 'fine' });
+      it.reply(Frame.HttpResponse, id, { status: path === '/empty' ? 204 : 200, headers: { 'x-path': path } });
+      if (path === '/empty') return;
+      if (path === '/stays-open') return it.reply(Frame.HttpBody, id, 'first;');
+      for (const part of path === '/parts' ? ['a;', 'b;', 'c;'] : [body || 'ok']) it.reply(Frame.HttpBody, id, part);
+      it.reply(Frame.StreamEnd, id);
+    };
+    const read = (raw: Uint8Array) => {
+      const frame = decodeTunnelFrame(raw);
+      const whole = frame.frameType === Frame.WsText || frame.frameType === Frame.WsBinary ? assembler.push(frame) : frame.payload;
+      if (!whole) return;
+      const id = frame.streamId;
+      const seen = { type: frame.frameType, id, text: text(whole) };
+      it.seen.push(seen);
+      if (host.silent) return;
+      if (seen.type === Frame.Ping) it.reply(Frame.Pong, id);
+      if (seen.type === Frame.HttpRequest) requests.set(id, { path: JSON.parse(seen.text).path, body: '' });
+      if (seen.type === Frame.HttpBody) requests.get(id)!.body += seen.text;
+      if (seen.type === Frame.StreamEnd) respond(id, requests.get(id)!);
+      if (seen.type === Frame.WsOpen) it.reply(Frame.WsOpened, id, {});
+      if (seen.type === Frame.WsText || seen.type === Frame.WsBinary) {
+        for (const part of encodeFragmentedMessage(seen.type, id, whole)) send(part);
+      }
+    };
+    const wire: TunnelWireSocket = {
+      readyState: 1, onopen: null, onmessage: null, onclose: null, onerror: null,
+      close: () => drop(1000),
+      send: (data) => {
+        if (!open() || host.deaf) return;
+        if (typeof data !== 'string') it.messages += 1;
+        const copy = typeof data === 'string' ? data : new Uint8Array(data).slice();
+        reading = reading.then(async () => {
+          if (typeof copy !== 'string') {
+            const plain = await decryptor!.decrypt(copy);
+            return (batched ? decodeFrameBatch(plain) : [plain]).forEach(read);
           }
-        },
+          await (answered ??= wait(host.answerHelloAfter ?? 0));
+          const action = await handshake.handleText(copy);
+          if (action.type === 'established') {
+            ({ encryptor, decryptor } = action.channel);
+            batched = action.batch;
+            if (action.replyText) deliver(action.replyText);
+          } else if (action.type === 'send-text' && action.text) deliver(action.text);
+        });
       },
-      { batchWindowMs: WINDOW },
-    );
-    track(client);
-    const socket = client.openWebSocket('/api/event/ws');
-    await new Promise<void>((resolve) => {
-      socket.onopen = () => resolve();
-    });
-    // Stay idle beyond the window so the next frame takes the leading edge.
-    await wait(WINDOW + 50);
-    const sentAt = Date.now();
-    socket.send('solo');
-    await wait(WINDOW / 2);
-    expect(firstWsTextAt).toBeGreaterThan(0);
-    // Delivered well within a full window (leading-edge flush), not delayed.
-    expect(firstWsTextAt - sentAt).toBeLessThan(WINDOW / 2);
-  });
-
-  test('boundary frame (StreamEnd) flushes buffered body immediately', async () => {
-    // A large batch window would stall a POST body if StreamEnd did not force a
-    // flush; the request completing quickly proves the boundary flush.
-    const { client } = await setupClient({}, { batchWindowMs: 1_000 });
-    track(client);
-    const start = Date.now();
-    const response = await client.fetch('/echo-body', { method: 'POST', body: 'boundary-body' });
-    expect(await response.text()).toBe('boundary-body');
-    expect(Date.now() - start).toBeLessThan(500);
-  });
-
-  test('keepalive: no ping while frames flow, ping fires after idle', async () => {
-    const pings: number[] = [];
-    const { client } = await setupClient(
-      {
-        recordFrame: (frame) => {
-          if (frame.frameType === TunnelFrameType.Ping) pings.push(Date.now());
-        },
-      },
-      { pingIntervalMs: 40, pingTimeoutMs: 5_000, batchWindowMs: 20 },
-    );
-    track(client);
-    const socket = client.openWebSocket('/api/event/ws');
-    await new Promise<void>((resolve) => {
-      socket.onopen = () => resolve();
-    });
-
-    // Keep traffic flowing faster than the ping interval for a few intervals.
-    const busyUntil = Date.now() + 200;
-    while (Date.now() < busyUntil) {
-      socket.send('keepbusy');
-      await wait(10);
-    }
-    expect(pings.length).toBe(0);
-
-    // Now go idle: a ping must appear once we exceed the interval.
-    await wait(150);
-    expect(pings.length).toBeGreaterThan(0);
-  });
-
-  test('negotiates legacy (no batch) when the host does not advertise batching', async () => {
-    // Host advertises batch:false -> both directions fall back to one frame per
-    // encrypted message. Everything still works end to end.
-    const { client } = await setupClient({ batch: false });
-    track(client);
-    const socket = client.openWebSocket('/api/event/ws');
-    await new Promise<void>((resolve) => {
-      socket.onopen = () => resolve();
-    });
-    const message = new Promise<string>((resolve) => {
-      socket.onmessage = (event) => {
-        if (typeof event.data === 'string') resolve(event.data);
-      };
-    });
-    socket.send('legacy');
-    expect(await message).toBe('echo:legacy');
-    const health = await client.fetch('/health');
-    expect(health.status).toBe(200);
-  });
-
-  const withFakeDom = async (
-    run: (dom: {
-      window: EventTarget;
-      document: EventTarget & { visibilityState: 'visible' | 'hidden' };
-      dispatchResume: () => void;
-      dispatchOnline: () => void;
-      setVisibility: (state: 'visible' | 'hidden') => void;
-    }) => Promise<void>,
-  ) => {
-    const originalWindow = globalThis.window;
-    const originalDocument = globalThis.document;
-    const originalNavigator = globalThis.navigator;
-
-    const fakeWindow = new EventTarget();
-    const fakeDocument = Object.assign(new EventTarget(), { visibilityState: 'visible' as 'visible' | 'hidden' });
-    const fakeNavigator = { onLine: true };
-
-    Object.defineProperty(globalThis, 'window', { configurable: true, value: fakeWindow });
-    Object.defineProperty(globalThis, 'document', { configurable: true, value: fakeDocument });
-    Object.defineProperty(globalThis, 'navigator', { configurable: true, value: fakeNavigator });
-
-    try {
-      await run({
-        window: fakeWindow,
-        document: fakeDocument,
-        dispatchResume: () => fakeWindow.dispatchEvent(new Event('pichamber:system-resume')),
-        dispatchOnline: () => fakeWindow.dispatchEvent(new Event('online')),
-        setVisibility: (state) => {
-          fakeDocument.visibilityState = state;
-          fakeDocument.dispatchEvent(new Event('visibilitychange'));
-        },
-      });
-    } finally {
-      Object.defineProperty(globalThis, 'window', { configurable: true, value: originalWindow });
-      Object.defineProperty(globalThis, 'document', { configurable: true, value: originalDocument });
-      Object.defineProperty(globalThis, 'navigator', { configurable: true, value: originalNavigator });
-    }
+    };
+    queueMicrotask(() => wire.onopen?.());
+    return wire;
   };
 
-  test('resume probe against a silent host fails fast and reconnects', async () => {
-    await withFakeDom(async ({ dispatchResume }) => {
-      const received: TunnelFrame[] = [];
-      const { client, connectionCount } = await setupClient(
-        {
-          silent: true,
-          recordFrame: (f) => received.push(f),
-        },
-        {
-          pingIntervalMs: 60_000,
-          resumeProbeTimeoutMs: 40,
-          reconnectBaseDelayMs: 10,
-          reconnectMaxDelayMs: 20,
-        },
-      );
-      track(client);
+  const client = createRelayTunnelClient({
+    relayUrl: 'wss://relay.test/ws', serverId: 'server-1', hostEncPubJwk: await exportPublicKeyJwk(keys.publicKey),
+    helloRetryMs: 20, pingIntervalMs: 60_000, reconnectBaseDelayMs: 10, reconnectMaxDelayMs: 20, hiddenOrOfflineMaxDelayMs: 20,
+    batchWindowMs: 20, ...options, createWireSocket: dial,
+  });
+  clients.push(client);
+  return { client, connections, connected: () => until(() => client.getStatus().state === 'connected') };
+};
 
-      for (let i = 0; client.getStatus().state !== 'connected' && i < 20; i++) {
-        await wait(5);
-      }
-      expect(client.getStatus().state).toBe('connected');
+const frames = (connection: Connection, type: number) => connection.seen.filter((frame) => frame.type === type);
+/** Records what happens on a tunnelled socket. */
+const watch = (socket: RelayTunnelWebSocket) => {
+  const events: unknown[] = [];
+  socket.onopen = () => events.push('open');
+  socket.onerror = () => events.push('error');
+  socket.onclose = ({ code, reason }) => events.push([code, reason]);
+  socket.onmessage = ({ data }) => events.push(data);
+  return events;
+};
+const openSocket = async (client: RelayTunnelClient, protocols?: string[]) => {
+  const socket = client.openWebSocket('/events?x=1', protocols);
+  const events = watch(socket);
+  await until(() => events.length > 0);
+  return { socket, events };
+};
+const wake = (type = 'pichamber:system-resume') => window.dispatchEvent(new Event(type));
 
-      const pendingFetch = client.fetch('/health');
-      let fetchError: Error | null = null;
-      pendingFetch.catch((err) => {
-        fetchError = err;
-      });
-
-      dispatchResume();
-
-      await wait(15);
-      const pings = received.filter((f) => f.frameType === TunnelFrameType.Ping);
-      expect(pings.length).toBe(1);
-
-      await wait(100);
-      expect(connectionCount()).toBeGreaterThan(1);
-      expect(fetchError).toBeInstanceOf(Error);
-      expect(fetchError!.message).toContain('relay resume probe timeout');
-    });
+describe('requests through the tunnel', () => {
+  test('dials the relay as this server’s client', async () => {
+    const { connections } = await connect({}, { relayUrl: 'wss://relay.test/ws?kept=1', serverId: 'server/a b', grant: 'pair me' });
+    await until(() => connections.length);
+    expect(Object.fromEntries(connections[0].url.searchParams)).toEqual({ kept: '1', v: '1', role: 'client', serverId: 'server/a b', grant: 'pair me' });
   });
 
-  test('resume probe against a responsive host succeeds without reconnect', async () => {
-    await withFakeDom(async ({ dispatchResume }) => {
-      const received: TunnelFrame[] = [];
-      const { client, connectionCount } = await setupClient(
-        {
-          recordFrame: (f) => received.push(f),
-        },
-        {
-          pingIntervalMs: 60_000,
-          resumeProbeTimeoutMs: 50,
-        },
-      );
-      track(client);
-
-      const first = await client.fetch('/health');
-      expect(first.status).toBe(200);
-      expect(connectionCount()).toBe(1);
-
-      dispatchResume();
-
-      await wait(20);
-      const pings = received.filter((f) => f.frameType === TunnelFrameType.Ping);
-      expect(pings.length).toBe(1);
-
-      await wait(70);
-      expect(connectionCount()).toBe(1);
-
-      const second = await client.fetch('/health');
-      expect(second.status).toBe(200);
-      expect(connectionCount()).toBe(1);
-    });
+  test('several at once each get their own answer', async () => {
+    const { client, connections } = await connect();
+    const answers = await Promise.all([
+      client.fetch('/health?deep=1', { headers: { 'x-a': 'b' } }), client.fetch('/parts'),
+      client.fetch('/echo', { method: 'POST', body: 'payload' }), client.fetch('/empty'),
+    ]);
+    expect(await Promise.all(answers.map(async (answer) => [answer.status, answer.headers.get('x-path'), await answer.text()])))
+      .toEqual([[200, '/health', 'ok'], [200, '/parts', 'a;b;c;'], [200, '/echo', 'payload'], [204, '/empty', '']]);
+    const [head] = frames(connections[0], Frame.HttpRequest).map((frame) => JSON.parse(frame.text));
+    expect(head).toMatchObject({ method: 'GET', path: '/health', query: 'deep=1', headers: { 'x-a': 'b' } });
   });
 
-  test('close() removes resume listeners so wakes after close do nothing and do not throw', async () => {
-    await withFakeDom(async ({ dispatchResume, dispatchOnline, setVisibility }) => {
-      const { client, connectionCount } = await setupClient();
-      track(client);
+  test('a body arrives as it is sent, until the caller gives up', async () => {
+    const { client, connections } = await connect();
+    const giveUp = new AbortController();
+    const reader = (await client.fetch('/stays-open', { signal: giveUp.signal })).body!.getReader();
+    expect(text((await reader.read()).value!)).toBe('first;');
+    giveUp.abort();
+    await expect(reader.read()).rejects.toThrow(/abort/);
 
-      const first = await client.fetch('/health');
-      expect(first.status).toBe(200);
-
-      client.close();
-      expect(client.getStatus().state).toBe('idle');
-
-      // Dispatching wake events after close must not throw and must not connect
-      dispatchResume();
-      dispatchOnline();
-      setVisibility('hidden');
-      setVisibility('visible');
-
-      await wait(30);
-      expect(connectionCount()).toBe(1);
-      expect(client.getStatus().state).toBe('idle');
-    });
+    await (await client.fetch('/stays-open')).body!.cancel();
+    await until(() => frames(connections[0], Frame.StreamAbort).length === 2);
+    expect(frames(connections[0], Frame.StreamAbort).map((frame) => JSON.parse(frame.text).reason)).toEqual(['aborted', 'response body cancelled']);
   });
 
-  test('repeated wakes while a probe is pending send only one Ping', async () => {
-    await withFakeDom(async ({ dispatchResume, dispatchOnline, setVisibility }) => {
-      const received: TunnelFrame[] = [];
-      const { client } = await setupClient(
-        {
-          silent: true,
-          recordFrame: (f) => received.push(f),
-        },
-        {
-          pingIntervalMs: 60_000,
-          resumeProbeTimeoutMs: 200,
-        },
-      );
-      track(client);
-
-      await wait(30);
-
-      dispatchResume();
-      dispatchResume();
-      dispatchOnline();
-      setVisibility('visible');
-
-      await wait(30);
-      const pings = received.filter((f) => f.frameType === TunnelFrameType.Ping);
-      expect(pings.length).toBe(1);
-    });
+  test('one given up before the tunnel is up is never sent', async () => {
+    const { client, connections, connected } = await connect({ answerHelloAfter: 30 });
+    const giveUp = new AbortController();
+    const waiting = client.fetch('/health', { signal: giveUp.signal });
+    const tooLate = client.fetch('/health', { signal: AbortSignal.abort() });
+    await Promise.all([expect(tooLate).rejects.toThrow(/abort/), (giveUp.abort(), expect(waiting).rejects.toThrow(/abort/))]);
+    await connected();
+    await client.fetch('/health');
+    expect(frames(connections[0], Frame.HttpRequest)).toHaveLength(1);
   });
 
+  // The server may have run it, so sending a prompt again could start a second reply (#2425).
+  test.each([['/silent', /closed/], ['/aborts', /upstream gone/], ['/no-head', /ended before/], ['/bad-head', /./]] as Array<[string, RegExp]>)(
+    'a sent request lost to %s is reported as maybe done', async (path, message) => {
+      const { client, connections } = await connect();
+      const lost = client.fetch(path, { method: 'POST', body: '{}' }).then(() => null, (error: Error) => error);
+      await until(() => connections[0] && frames(connections[0], Frame.StreamEnd).length);
+      if (path === '/silent') connections[0].drop(1006);
+      const error = await lost;
+      expect(error?.message).toMatch(message);
+      expect(isAmbiguousTransportFailure(error)).toBe(true);
+    });
+});
+
+describe('sockets through the tunnel', () => {
+  test('carry text and bytes of any size, and close', async () => {
+    const { client, connections } = await connect();
+    const { socket, events } = await openSocket(client, ['v2']);
+    expect(JSON.parse(frames(connections[0], Frame.WsOpen)[0].text)).toEqual({ path: '/events', query: 'x=1', protocols: ['v2'] });
+    const long = 'x'.repeat(200_000);
+    socket.send(long);
+    socket.send(bytes('raw'));
+    socket.send(bytes('buffer').buffer as ArrayBuffer);
+    await until(() => events.length === 4);
+    expect(events.map((event) => (event instanceof ArrayBuffer ? text(new Uint8Array(event)) : event))).toEqual(['open', long, 'raw', 'buffer']);
+    socket.close(1000, 'done');
+    socket.close();
+    expect([socket.readyState, events[4], events.length]).toEqual([3, [1000, 'done'], 5]);
+    expect(() => socket.send('late')).toThrow(/not open/);
+    await until(() => frames(connections[0], Frame.WsClose).length);
+  });
+
+  test('close when the server says so', async () => {
+    const { client, connections } = await connect();
+    const first = await openSocket(client);
+    const second = await openSocket(client);
+    const [one, two] = frames(connections[0], Frame.WsOpen).map((frame) => frame.id);
+    connections[0].reply(Frame.WsClose, one, { code: 4001, reason: 'bye' });
+    connections[0].reply(Frame.StreamAbort, two, { reason: 'refused' });
+    await until(() => second.events.length === 3);
+    expect([first.events, second.events]).toEqual([['open', [4001, 'bye']], ['open', 'error', [1006, 'refused']]]);
+  });
+
+  test.each([true, false])('a burst keeps its order (batching: %p)', async (batch) => {
+    const { client, connections } = await connect({ batch }, { batchWindowMs: 100 });
+    const { socket, events } = await openSocket(client);
+    const before = connections[0].messages;
+    const burst = Array.from({ length: 50 }, (_, index) => `m${index}`);
+    burst.forEach((message) => socket.send(message));
+    await until(() => events.length === 51);
+    expect(events.slice(1)).toEqual(burst);
+    // Batched, fifty frames cross the relay as a handful of messages.
+    if (batch) expect(connections[0].messages - before).toBeLessThan(10);
+    else expect(connections[0].messages - before).toBe(50);
+  });
+
+  test('after a quiet moment a message goes at once, as does the end of a request', async () => {
+    const { client, connections } = await connect({}, { batchWindowMs: 400 });
+    const { socket } = await openSocket(client);
+    await wait(420);
+    const sentAt = Date.now();
+    socket.send('solo');
+    await until(() => frames(connections[0], Frame.WsText).length);
+    expect(await (await client.fetch('/echo', { method: 'POST', body: 'x' })).text()).toBe('x');
+    expect(Date.now() - sentAt).toBeLessThan(300);
+  });
+});
+
+describe('losing the relay', () => {
+  test('ends what was open, says so, and connects again', async () => {
+    const { client, connections, connected } = await connect();
+    await connected();
+    const states: string[] = [];
+    const stop = client.subscribeStatus(({ state }) => states.push(state));
+    const reader = (await client.fetch('/stays-open')).body!.getReader();
+    await reader.read();
+    const { events } = await openSocket(client);
+    connections[0].drop(1006);
+    await expect(reader.read()).rejects.toThrow(/closed/);
+    // 1012 tells the event stream that the server went away and to try again.
+    expect(events.slice(1)).toEqual(['error', [1012, 'relay socket closed (code 1006)']]);
+    expect((await client.fetch('/health')).status).toBe(200);
+    expect([connections.length, [...new Set(states)]]).toEqual([2, ['reconnecting', 'connected']]);
+    states.length = 0;
+    stop();
+    connections[1].drop(1006);
+    await until(() => connections.length === 3);
+    expect(states).toEqual([]);
+  });
+
+  test.each([
+    [RelayCloseCode.AuthFailed, 'relay authentication failed'],
+    [RelayCloseCode.DuplicateClient, 'relay connection replaced by another client'],
+    [RelayCloseCode.LimitExceeded, 'relay connection limit reached'],
+  ])('is final when the relay refuses with %p', async (code, lastError) => {
+    const { client, connections } = await connect({ deaf: true });
+    await until(() => connections.length);
+    const waiting = client.fetch('/health');
+    await wait(5);
+    connections[0].drop(code);
+    await expect(waiting).rejects.toThrow(lastError);
+    wake();
+    await wait(40);
+    expect([client.getStatus(), connections.length]).toEqual([{ state: 'error', lastError }, 1]);
+  });
+
+  test('a host that never answers the greeting is tried again', async () => {
+    const { client, connections } = await connect({ deaf: true }, { helloTimeoutMs: 20 });
+    const waiting = client.fetch('/health');
+    await expect(waiting).rejects.toThrow('relay handshake timeout');
+    await until(() => connections.length > 1);
+  });
+
+  test('extra answers to a repeated greeting change nothing', async () => {
+    const { client, connections } = await connect({ answerHelloAfter: 70 });
+    const reader = (await client.fetch('/stays-open')).body!.getReader();
+    await reader.read();
+    connections[0].sendText(JSON.stringify({ t: 'ready', v: 1 }));
+    expect((await client.fetch('/health')).status).toBe(200);
+    expect(connections).toHaveLength(1);
+  });
+
+  test.each<[what: string, send: (connection: Connection) => void]>([
+    ['plain text', (connection) => connection.sendText('{"anything":"plaintext"}')],
+    ['a message it cannot decrypt', (connection) => connection.sendRaw(new Uint8Array(64))],
+    ['a frame of no known kind', (connection) => connection.reply(99 as TunnelFrameTypeValue, 1, 'x')],
+  ])('%s on an open tunnel resets it', async (_, send) => {
+    const { client, connections, connected } = await connect();
+    await connected();
+    send(connections[0]);
+    await until(() => connections.length === 2);
+    expect((await client.fetch('/health')).status).toBe(200);
+  });
+});
+
+describe('a tunnel that has gone quiet', () => {
+  test('is checked only when idle, and replaced when nothing comes back', async () => {
+    const { client, connections } = await connect({}, { pingIntervalMs: 60, pingTimeoutMs: 40 });
+    const { socket } = await openSocket(client);
+    for (let round = 0; round < 15; round += 1) {
+      socket.send('busy');
+      await wait(10);
+    }
+    expect(frames(connections[0], Frame.Ping)).toHaveLength(0);
+    await until(() => frames(connections[0], Frame.Ping).length > 1);
+    expect(connections).toHaveLength(1);
+
+    const dead = await connect({ silent: true }, { pingIntervalMs: 30, pingTimeoutMs: 20 });
+    await dead.connected();
+    await until(() => dead.connections.length > 1);
+    expect(frames(dead.connections[0], Frame.Ping).length).toBeGreaterThan(0);
+  });
+
+  test('is checked once after the device wakes, and replaced fast if dead', async () => {
+    const { client, connections, connected } = await connect({ silent: true }, { resumeProbeTimeoutMs: 60 });
+    await connected();
+    const lost = client.fetch('/health');
+    wake();
+    wake('online');
+    page.dispatchEvent(new Event('visibilitychange'));
+    await expect(lost).rejects.toThrow('relay resume probe timeout');
+    expect(frames(connections[0], Frame.Ping)).toHaveLength(1);
+    await until(() => connections.length === 2);
+  });
+
+  test('stays when it answers the check', async () => {
+    const { client, connections } = await connect({}, { resumeProbeTimeoutMs: 40 });
+    await client.fetch('/health');
+    page.visibilityState = 'hidden';
+    page.dispatchEvent(new Event('visibilitychange'));
+    await wait(10);
+    expect(frames(connections[0], Frame.Ping)).toHaveLength(0);
+    page.visibilityState = 'visible';
+    page.dispatchEvent(new Event('visibilitychange'));
+    await until(() => frames(connections[0], Frame.Ping).length);
+    await wait(60);
+    wake();
+    await until(() => frames(connections[0], Frame.Ping).length === 2);
+    expect(connections).toHaveLength(1);
+  });
+
+  test('waking does not wait out the pause before the next attempt', async () => {
+    const { connections, connected } = await connect({}, { reconnectBaseDelayMs: 60_000, reconnectMaxDelayMs: 60_000 });
+    await connected();
+    connections[0].drop(1006);
+    await wait(10);
+    expect(connections).toHaveLength(1);
+    wake();
+    await until(() => connections.length === 2);
+  });
+
+  test('stays closed once closed', async () => {
+    const { client, connections } = await connect();
+    await client.fetch('/health');
+    client.close();
+    wake();
+    wake('online');
+    page.dispatchEvent(new Event('visibilitychange'));
+    await expect(client.fetch('/health')).rejects.toThrow('relay tunnel closed');
+    await wait(30);
+    expect([connections.length, client.getStatus().state]).toEqual([1, 'idle']);
+  });
 });
