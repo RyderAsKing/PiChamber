@@ -10,7 +10,7 @@ import {
   getLatestInstance,
   inspectTunnelAttachability,
   isDesktopRuntimeForPort,
-  resolveDoctorPortStatuses,
+  resolveDoctorPorts,
   resolveTunnelProviders,
 } from './cli-lifecycle.js';
 import {
@@ -123,27 +123,129 @@ function shouldDisplayTunnelQr(options) {
 }
 
 
-function isValidTunnelDoctorResponse(body) {
-  if (!body || typeof body !== 'object') {
-    return false;
+/** What keeps each tunnel mode from starting with these options, as `[{ mode, ready, blockers }]`. */
+function checkTunnelModes(options, profiles) {
+  const wanted = typeof options.mode === 'string' ? options.mode.trim().toLowerCase() : '';
+  const hasProfile = profiles.some((entry) => entry.mode === 'managed-remote');
+  const hasHostname = typeof options.hostname === 'string' && options.hostname.trim().length > 0;
+  const configPath = options.configPath || getDefaultCloudflaredConfigPath();
+  const blockers = {
+    'managed-remote': hasProfile ? [] : [
+      ...(hasHostname ? [] : ['No hostname. Pass --hostname <host> or save a tunnel profile.']),
+      ...(resolveToken(options) ? [] : ['No token. Pass --token-file <path> or save a tunnel profile.']),
+    ],
+    'managed-local': isReadableRegularFile(configPath) ? [] : [`Config file not found: ${configPath}. Pass --config <path>.`],
+  };
+  return Object.entries(blockers)
+    .filter(([mode]) => !wanted || mode === wanted)
+    .map(([mode, found]) => ({ mode, ready: found.length === 0, blockers: found }));
+}
+
+async function doctorCommand(options, { boldText, ensureTunnelProfilesMigrated }) {
+  const spinner = createSpinner(options);
+  spinner?.start('Running tunnel diagnostics...');
+
+  const provider = normalizeProfileProvider(options.provider);
+  let { profiles } = ensureTunnelProfilesMigrated();
+  if (options.profile) {
+    const { profile, error } = resolveProfileByName(profiles, options.profile, provider);
+    if (!profile) throw new Error(error);
+    profiles = [profile];
+  } else if (provider) {
+    profiles = profiles.filter((entry) => entry.provider === provider);
   }
-  if (body.ok !== true) {
-    return false;
+  const modes = checkTunnelModes(options, profiles);
+
+  const ports = await resolveDoctorPorts(options);
+  const cliPorts = ports.filter((entry) => entry.kind === 'cli');
+  let check = null;
+  let doctorError = null;
+  for (const { port } of cliPorts) {
+    try {
+      const { response, body } = await requestJson(port, '/api/pichamber/tunnel/check', { timeoutMs: 10000 });
+      if (response.ok && typeof body?.available === 'boolean') {
+        check = body;
+        break;
+      }
+      doctorError ??= `port ${port}: ${body?.error || `check ${response.status}`}`;
+    } catch (error) {
+      doctorError ??= `port ${port}: ${error instanceof Error ? error.message : String(error)}`;
+    }
   }
-  if (!Array.isArray(body.providerChecks)) {
-    return false;
+  if (check) doctorError = null;
+  spinner?.clear();
+
+  if (isJsonMode(options)) {
+    printJson({
+      ports: ports.map(({ port, kind }) => ({ port, type: kind === 'cli' ? 'cli' : 'desktop', available: kind === 'cli' })),
+      provider: check ? {
+        id: check.provider,
+        checks: [{ id: 'dependency', label: check.dependency, status: check.available ? 'pass' : 'fail', detail: check.available ? check.version : check.message }],
+      } : null,
+      modes: check ? modes : [],
+      error: doctorError || undefined,
+    });
+    return;
   }
-  if (!Array.isArray(body.modes)) {
-    return false;
+
+  if (isQuietMode(options)) {
+    process.stdout.write(`cli-ports ${cliPorts.map((entry) => entry.port).join(',') || 'none'}\n`);
+    if (doctorError) {
+      process.stderr.write(`doctor-error ${doctorError}\n`);
+      return;
+    }
+    if (!check) {
+      process.stdout.write('doctor unavailable\n');
+      return;
+    }
+    process.stdout.write(`provider ${check.provider}\n`);
+    if (!check.available) process.stdout.write(`blocker ${check.provider} ${check.message}\n`);
+    for (const { mode, ready, blockers } of modes) {
+      process.stdout.write(ready ? `mode ${mode} ready\n` : `mode ${mode} not-ready ${blockers.length}\n`);
+      for (const blocker of blockers) process.stdout.write(`blocker ${mode} ${blocker}\n`);
+    }
+    return;
   }
-  return body.modes.every((entry) => {
-    if (!entry || typeof entry.mode !== 'string') return false;
-    // Accept new shape: { ready: boolean, blockers: [] }
-    if (typeof entry.ready === 'boolean' && Array.isArray(entry.blockers)) return true;
-    // Accept server shape: { checks: [], summary: { ready: boolean } }
-    if (Array.isArray(entry.checks) && entry.summary && typeof entry.summary.ready === 'boolean') return true;
-    return false;
-  });
+
+  clackIntro(boldText('Ports'));
+  for (const { port, kind } of ports) {
+    if (kind === 'cli') logStatus('success', `port ${port} — CLI (available)`);
+    else logStatus('error', `port ${port} — ${kind === 'desktop' ? 'Desktop (tunneling not supported)' : 'No running instance'}`);
+  }
+  if (ports.some((entry) => entry.kind === 'desktop')) {
+    clackLog.message('Only CLI instances (pichamber serve) support tunneling.');
+  }
+  if (cliPorts.length === 0) {
+    logStatus('warning', ports.length === 0 ? 'No running instances found' : 'No CLI instances available for tunneling', 'Start one with `pichamber serve`.');
+    clackOutro(ports.length === 0 ? 'No ports available' : 'No CLI ports available');
+    return;
+  }
+  clackOutro(`${cliPorts.length} CLI ${cliPorts.length === 1 ? 'port' : 'ports'} available`);
+  console.log('');
+
+  if (!check) {
+    clackIntro(boldText('Provider'));
+    logStatus('error', 'Provider diagnostics failed', doctorError);
+    clackOutro('Failed');
+    return;
+  }
+  clackIntro(boldText(`Provider: ${clackFormatProviderWithIcon(check.provider)}`));
+  if (!check.available) {
+    logStatus('error', check.dependency, check.message);
+    clackOutro('1 blocker — resolve before checking modes');
+    return;
+  }
+  logStatus('success', `${check.dependency} — ${check.version}`);
+  clackOutro('1 check passed');
+  console.log('');
+
+  clackIntro(boldText('Modes'));
+  for (const { mode, ready, blockers } of modes) {
+    logStatus(ready ? 'success' : 'error', `${mode} — ${ready ? 'Ready' : 'Not ready'}`);
+    for (const blocker of blockers) clackLog.message(`  ${blocker}`);
+  }
+  const issues = modes.flatMap((entry) => entry.blockers).length;
+  clackOutro(issues > 0 ? `Done (${issues} ${issues === 1 ? 'issue' : 'issues'})` : 'All modes ready');
 }
 
 async function resolveTargetInstance({
@@ -804,355 +906,9 @@ async function tunnelCommand(options, subcommand, action, deps) {
         clackOutro(`${results.length} instance(s)`);
         return;
       }
-      case 'doctor': {
-        const doctorSpin = createSpinner(options);
-        doctorSpin?.start('Running tunnel diagnostics...');
-
-        // Phase 1: Port discovery
-        const { statuses: portStatuses, availableEntries } = await resolveDoctorPortStatuses(options);
-
-        // Phase 2: Provider diagnostics via the doctor endpoint
-        doctorSpin?.message('Checking provider...');
-        let providerOption = typeof options.provider === 'string' && options.provider.trim().length > 0
-          ? options.provider.trim().toLowerCase()
-          : '';
-
-        let doctorProfile = null;
-        let doctorHostnameOverride = typeof options.hostname === 'string' ? options.hostname.trim() : '';
-        const explicitHostnameProvided = doctorHostnameOverride.length > 0;
-        const explicitTokenProvided = Boolean(options.tokenStdin)
-          || (typeof options.token === 'string' && options.token.trim().length > 0)
-          || (typeof options.tokenFile === 'string' && options.tokenFile.trim().length > 0);
-        let doctorTokenValue = resolveToken(options);
-        let hasSavedManagedRemoteProfile = false;
-        const normalizedMode = typeof options.mode === 'string' ? options.mode.trim().toLowerCase() : '';
-
-        if (typeof options.profile === 'string' && options.profile.trim().length > 0) {
-          const store = ensureTunnelProfilesMigrated();
-          const resolved = resolveProfileByName(store.profiles, options.profile, providerOption || options.provider);
-          if (!resolved.profile) {
-            throw new Error(resolved.error);
-          }
-          doctorProfile = resolved.profile;
-        } else if (!doctorHostnameOverride && !explicitTokenProvided && (!normalizedMode || normalizedMode === 'managed-remote')) {
-          const store = ensureTunnelProfilesMigrated();
-          const remoteProfiles = store.profiles.filter((entry) => {
-            if (entry.mode !== 'managed-remote') return false;
-            if (!providerOption) return true;
-            return entry.provider === providerOption;
-          });
-          hasSavedManagedRemoteProfile = remoteProfiles.some((entry) => {
-            const savedHostname = normalizeProfileHostname(entry.hostname);
-            const savedToken = normalizeProfileToken(entry.token);
-            return Boolean(savedHostname && savedToken);
-          });
-          if (remoteProfiles.length === 1) {
-            doctorProfile = remoteProfiles[0];
-          }
-        }
-
-        if (doctorProfile) {
-          providerOption = providerOption || doctorProfile.provider;
-          if (!doctorHostnameOverride && typeof doctorProfile.hostname === 'string') {
-            doctorHostnameOverride = doctorProfile.hostname.trim();
-          }
-          if ((!doctorTokenValue || doctorTokenValue.trim().length === 0) && typeof doctorProfile.token === 'string') {
-            doctorTokenValue = doctorProfile.token.trim();
-          }
-        }
-
-        let doctorResult = null;
-        let doctorError = null;
-        const diagnosticsEntries = [...availableEntries].sort((a, b) => b.mtime - a.mtime);
-        if (diagnosticsEntries.length > 0) {
-          const query = new URLSearchParams();
-          if (providerOption) query.set('provider', providerOption);
-          if (typeof options.mode === 'string' && options.mode.trim().length > 0) {
-            query.set('mode', options.mode.trim().toLowerCase());
-          }
-          if (typeof options.configPath === 'string') query.set('configPath', options.configPath);
-          if (doctorHostnameOverride.length > 0) {
-            query.set('managedRemoteTunnelHostname', doctorHostnameOverride);
-          }
-          if (hasSavedManagedRemoteProfile) {
-            query.set('hasSavedManagedRemoteProfile', '1');
-          }
-          const doctorBody = {};
-          doctorBody.managedRemoteTunnelTokenProvided = explicitTokenProvided;
-          doctorBody.managedRemoteTunnelHostnameProvided = explicitHostnameProvided;
-          if (typeof doctorTokenValue === 'string' && doctorTokenValue.trim().length > 0) {
-            doctorBody.managedRemoteTunnelToken = doctorTokenValue;
-          }
-
-          const failedPorts = [];
-          for (const diagnosticsEntry of diagnosticsEntries) {
-            try {
-              doctorSpin?.message(`Diagnosing provider on port ${diagnosticsEntry.port}...`);
-              const doctorFetchOptions = { timeoutMs: 10000 };
-              if (Object.keys(doctorBody).length > 0) {
-                doctorFetchOptions.method = 'POST';
-                doctorFetchOptions.body = JSON.stringify(doctorBody);
-              }
-              const { response, body } = await requestJson(
-                diagnosticsEntry.port,
-                `/api/pichamber/tunnel/doctor?${query.toString()}`,
-                doctorFetchOptions,
-              );
-              if (response.ok && body?.ok && isValidTunnelDoctorResponse(body)) {
-                doctorResult = body;
-                doctorError = null;
-                break;
-              }
-
-              const looksIncompatible = response.ok && (!body || typeof body !== 'object' || !body.ok);
-              const fallbackError = looksIncompatible
-                ? `port ${diagnosticsEntry.port}: doctor endpoint unavailable or incompatible (restart this CLI instance)`
-                : `port ${diagnosticsEntry.port}: ${body?.error || `doctor ${response.status}`}`;
-              failedPorts.push(fallbackError);
-            } catch (error) {
-              const message = error instanceof Error ? error.message : String(error);
-              failedPorts.push(`port ${diagnosticsEntry.port}: ${message}`);
-            }
-          }
-
-          if (!doctorResult) {
-            doctorError = failedPorts.length > 0
-              ? failedPorts[0]
-              : 'No compatible CLI instance found for tunnel doctor.';
-          }
-        }
-
-        doctorSpin?.clear();
-
-        // JSON output
-        if (isJsonMode(options)) {
-          const cliPorts = portStatuses
-            .filter((s) => s.available)
-            .map((s) => ({ port: s.port, type: 'cli', available: true }));
-          const desktopPorts = portStatuses
-            .filter((s) => !s.available)
-            .map((s) => ({ port: s.port, type: 'desktop', available: false }));
-          printJson({
-            ports: [...cliPorts, ...desktopPorts],
-            provider: doctorResult ? {
-              id: doctorResult.provider,
-              checks: doctorResult.providerChecks || [],
-            } : null,
-            modes: doctorResult?.modes || [],
-            error: doctorError || undefined,
-          });
-          return;
-        }
-
-        if (isQuietMode(options)) {
-          const cliPorts = portStatuses.filter((s) => s.available).map((s) => s.port);
-          process.stdout.write(`cli-ports ${cliPorts.join(',') || 'none'}\n`);
-          if (doctorError) {
-            process.stderr.write(`doctor-error ${doctorError}\n`);
-            return;
-          }
-          if (!doctorResult) {
-            process.stdout.write('doctor unavailable\n');
-            return;
-          }
-
-          const providerLabel = doctorResult.provider || providerOption || 'unknown';
-          process.stdout.write(`provider ${providerLabel}\n`);
-          const modes = Array.isArray(doctorResult.modes) ? doctorResult.modes : [];
-          for (const modeEntry of modes) {
-            const ready = modeEntry.ready === true || modeEntry.summary?.ready === true;
-            if (ready) {
-              process.stdout.write(`mode ${modeEntry.mode} ready\n`);
-              continue;
-            }
-
-            const blockers = Array.isArray(modeEntry.blockers)
-              ? modeEntry.blockers
-              : (Array.isArray(modeEntry.checks)
-                ? modeEntry.checks
-                  .filter((c) => c?.status === 'fail' && c?.id !== 'startup_readiness')
-                  .map((c) => c.detail || c.label || c.id)
-                : []);
-            process.stdout.write(`mode ${modeEntry.mode} not-ready ${blockers.length || 0}\n`);
-            for (const blocker of blockers) {
-              process.stdout.write(`blocker ${modeEntry.mode} ${String(blocker)}\n`);
-            }
-          }
-          return;
-        }
-
-        // ── Section 1: Ports ──────────────────────────────────────
-        const cliPorts = portStatuses.filter((s) => s.available);
-        const unavailablePorts = portStatuses.filter((s) => !s.available);
-
-        clackIntro(boldText('Ports'));
-        for (const entry of cliPorts) {
-          logStatus('success', `port ${entry.port} — CLI (available)`);
-        }
-        const desktopUnavailablePorts = [];
-        for (const entry of unavailablePorts) {
-          const isDesktop = typeof entry?.line === 'string' && entry.line.includes('desktop runtime');
-          if (isDesktop) {
-            desktopUnavailablePorts.push(entry.port);
-            logStatus('error', `port ${entry.port} — Desktop (tunneling not supported)`);
-            continue;
-          }
-          logStatus('error', `port ${entry.port} — No running instance`);
-        }
-        if (desktopUnavailablePorts.length > 0) {
-          clackLog.message('Only CLI instances (pichamber serve) support tunneling.');
-        }
-
-        if (cliPorts.length === 0 && unavailablePorts.length === 0) {
-          logStatus('warning', 'No running instances found', 'Start one with `pichamber serve`.');
-          clackOutro('No ports available');
-          return;
-        }
-        if (cliPorts.length === 0) {
-          logStatus('warning', 'No CLI instances available for tunneling', 'Start one with `pichamber serve`.');
-          clackOutro('No CLI ports available');
-          return;
-        }
-        clackOutro(`${cliPorts.length} CLI ${cliPorts.length === 1 ? 'port' : 'ports'} available`);
-        console.log('');
-
-        if (doctorProfile) {
-          logStatus('info', 'Using saved profile for managed-remote checks', `${doctorProfile.name} (${doctorProfile.provider}/${doctorProfile.mode})`);
-          console.log('');
-        }
-
-        // ── Section 2: Provider ─────────────────────────────────
-        if (doctorError) {
-          clackIntro(boldText('Provider'));
-          logStatus('error', 'Provider diagnostics failed', doctorError);
-          clackOutro('Failed');
-          return;
-        }
-        if (!doctorResult) {
-          clackIntro(boldText('Provider'));
-          logStatus('warning', 'Could not reach a running instance for diagnostics');
-          clackOutro('Unavailable');
-          return;
-        }
-
-        const providerLabel = clackFormatProviderWithIcon(doctorResult.provider || 'unknown');
-        clackIntro(boldText(`Provider: ${providerLabel}`));
-
-        let providerPassCount = 0;
-        for (const check of (doctorResult.providerChecks || [])) {
-          const passed = check.status === 'pass';
-          if (passed) {
-            providerPassCount++;
-            logStatus('success', `${check.label}${check.detail ? ` — ${check.detail}` : ''}`);
-          } else {
-            logStatus('error', check.label, check.detail || undefined);
-          }
-        }
-
-        const depCheck = (doctorResult.providerChecks || []).find(
-          (c) => c.id === 'dependency' || c.id === 'provider_dependency',
-        );
-        if (depCheck && depCheck.status !== 'pass') {
-          clackOutro('1 blocker — resolve before checking modes');
-          return;
-        }
-        clackOutro(`${providerPassCount} ${providerPassCount === 1 ? 'check' : 'checks'} passed`);
-        console.log('');
-
-        // ── Section 3: Modes ────────────────────────────────────
-        const DOCTOR_NOISE_CHECK_IDS = new Set(['startup_readiness']);
-        const modes = doctorResult.modes || [];
-        if (modes.length === 0) {
-          return;
-        }
-
-        clackIntro(boldText('Modes'));
-        let totalBlockers = 0;
-        const troubleshootingHints = [];
-        for (const modeEntry of modes) {
-          const isReady = modeEntry.ready === true || modeEntry.summary?.ready === true;
-          if (isReady) {
-            const passDetail = Array.isArray(modeEntry.checks)
-              ? modeEntry.checks.find((c) => c?.status === 'pass' && !DOCTOR_NOISE_CHECK_IDS.has(c?.id))?.detail
-              : null;
-            logStatus('success', `${modeEntry.mode} — Ready${passDetail ? ` (${passDetail})` : ''}`);
-          } else {
-            const blockers = Array.isArray(modeEntry.blockers)
-              ? modeEntry.blockers
-              : (Array.isArray(modeEntry.checks)
-                ? modeEntry.checks
-                  .filter((c) => c?.status === 'fail' && c?.id !== 'startup_readiness')
-                  .map((c) => c.detail || c.label || c.id)
-                : []);
-            totalBlockers += blockers.length;
-            const blockerCount = blockers.length;
-            const blockerWord = blockerCount === 1 ? 'blocker' : 'blockers';
-            logStatus('error', `${modeEntry.mode} — Not ready${blockerCount > 0 ? ` (${blockerCount} ${blockerWord})` : ''}`);
-            for (const blocker of blockers) {
-              clackLog.message(`  ${blocker}`);
-            }
-
-            const normalizedBlockers = blockers.map((blocker) => String(blocker).toLowerCase());
-            const isManagedRemote = modeEntry.mode === 'managed-remote';
-            const hasTokenIssue = normalizedBlockers.some((line) => line.includes('token')
-              || line.includes('unauthorized')
-              || line.includes('forbidden')
-              || line.includes('authentication')
-              || line.includes('auth'));
-            const hasPortOrOriginIssue = normalizedBlockers.some((line) => line.includes('port')
-              || line.includes('localhost')
-              || line.includes('127.0.0.1')
-              || line.includes('connection refused')
-              || line.includes('dial tcp'));
-
-            if (isManagedRemote && (hasPortOrOriginIssue || hasTokenIssue)) {
-              troubleshootingHints.push({
-                key: 'managed-remote-port',
-                code: '[PORT_MISMATCH]',
-                lines: [
-                  'Cloudflare target must match the active PiChamber CLI port.',
-                  'Example: `http://127.0.0.1:<port>`',
-                  'If CLI picked a different port, update Cloudflare or run `pichamber serve --port <port>`.',
-                ],
-              });
-            }
-
-            if (isManagedRemote && hasTokenIssue) {
-              troubleshootingHints.push({
-                key: 'managed-remote-token',
-                code: '[QR_PREFETCH_TOKEN]',
-                lines: [
-                  'Some QR readers pre-fetch scanned URLs.',
-                  'Pre-fetch can consume one-time bootstrap tokens.',
-                  'If validation fails, generate a fresh token/QR and use it immediately in one browser/device.',
-                ],
-              });
-            }
-          }
-        }
-        clackOutro(totalBlockers > 0 ? `Done (${totalBlockers} ${totalBlockers === 1 ? 'issue' : 'issues'})` : 'All modes ready');
-
-        const dedupedHints = [];
-        const seenHintKeys = new Set();
-        for (const hint of troubleshootingHints) {
-          if (!seenHintKeys.has(hint.key)) {
-            seenHintKeys.add(hint.key);
-            dedupedHints.push(hint);
-          }
-        }
-
-        if (dedupedHints.length > 0) {
-          console.log('');
-          clackIntro(boldText('Suggestion notes'));
-          for (const hint of dedupedHints) {
-            const lines = Array.isArray(hint.lines) ? hint.lines : [];
-            const detail = lines.length > 0 ? lines.map((line) => `  ${line}`).join('\n') : undefined;
-            logStatus('info', hint.code || '[NOTE]', detail);
-          }
-          clackOutro(`${dedupedHints.length} ${dedupedHints.length === 1 ? 'suggestion' : 'suggestions'}`);
-        }
+      case 'doctor':
+        await doctorCommand(options, { boldText, ensureTunnelProfilesMigrated });
         return;
-      }
       case 'start': {
         const interactiveWizard = canPrompt(options)
           && !(typeof options.profile === 'string' && options.profile.trim().length > 0)
@@ -1590,22 +1346,6 @@ async function tunnelCommand(options, subcommand, action, deps) {
           healthProgress?.stop(`Instance ${instance.port} is healthy`);
         }
 
-        if (selectedProfile && mode === 'managed-remote') {
-          const tokenSyncPayload = {
-            presetId: selectedProfile.id,
-            presetName: selectedProfile.name,
-            managedRemoteTunnelHostname: hostname,
-            managedRemoteTunnelToken: token,
-          };
-          const { response: presetResponse, body: presetBody } = await requestJson(instance.port, '/api/pichamber/tunnel/managed-remote-token', {
-            method: 'PUT',
-            body: JSON.stringify(tokenSyncPayload),
-          });
-          if (!presetResponse.ok || !presetBody?.ok) {
-            throw new Error(presetBody?.error || `Failed to sync tunnel profile token (${presetResponse.status})`);
-          }
-        }
-
         const payload = {
           provider,
           mode,
@@ -1615,10 +1355,6 @@ async function tunnelCommand(options, subcommand, action, deps) {
           ...(typeof options.configPath === 'string' ? { configPath: options.configPath } : {}),
           ...(typeof token === 'string' ? { token } : {}),
           ...(typeof hostname === 'string' ? { hostname } : {}),
-          ...(selectedProfile ? {
-            managedRemoteTunnelPresetId: selectedProfile.id,
-            managedRemoteTunnelPresetName: selectedProfile.name,
-          } : {}),
         };
 
         const spin = createSpinner(options);
@@ -1817,6 +1553,5 @@ async function tunnelCommand(options, subcommand, action, deps) {
 
 export {
   createTunnelCommand,
-  isValidTunnelDoctorResponse,
   shouldDisplayTunnelQr,
 };

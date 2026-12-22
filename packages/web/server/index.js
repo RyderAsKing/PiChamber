@@ -226,7 +226,6 @@ export async function startWebUiServer(options = {}) {
       : {},
   });
   const tunnelService = createTunnelService({
-    dataDir: PICHAMBER_DATA_DIR,
     getPort: boundPort,
     tunnelAuthController,
   });
@@ -317,8 +316,6 @@ export async function startWebUiServer(options = {}) {
     remoteClientAuthRuntime,
     clientPairingRuntime,
     liveRevocation,
-    readSettingsFromDiskMigrated: async () => ({}),
-    normalizeTunnelSessionTtlMs: () => 8 * 60 * 60 * 1000,
     getPairingTransports: () => pairingTransports.getPairingTransports(),
     getDirectCandidateUrls: () => pairingTransports.getDirectCandidateUrls(),
     getTailscalePairingCandidate: () => tailscaleService.getPairingCandidate(),
@@ -436,27 +433,21 @@ export async function startWebUiServer(options = {}) {
   });
   // Cloudflare Tunnel external access (managed-remote and managed-local modes).
   const requireTunnelAuth = (req, res, next) => uiAuthController.requireAuth(req, res, next);
-  app.get('/api/pichamber/tunnel/status', requireTunnelAuth, async (_req, res) => {
-    try { res.json(await tunnelService.getStatus()); } catch (error) { res.status(500).json({ error: error?.message || 'Failed to get tunnel status' }); }
-  });
-  app.get('/api/pichamber/tunnel/check', requireTunnelAuth, async (req, res) => {
-    try { res.json(await tunnelService.check(req.query?.provider)); } catch (error) { res.status(500).json({ error: error?.message || 'Tunnel check failed' }); }
-  });
-  app.get('/api/pichamber/tunnel/providers', requireTunnelAuth, async (_req, res) => {
-    res.json({ providers: [{ provider: 'cloudflare', modes: [{ key: 'managed-remote' }, { key: 'managed-local' }] }] });
-  });
-  app.post('/api/pichamber/tunnel/start', express.json({ limit: '64kb' }), requireTunnelAuth, async (req, res) => {
-    try { const result = await tunnelService.start(req.body ?? {}); res.json(result); } catch (error) { const code = error?.code === 'missing_dependency' ? 400 : error?.code === 'quick_tunnel_removed' ? 410 : error?.code === 'validation_error' ? 422 : 500; res.status(code).json({ ok: false, error: error?.message || 'Failed to start tunnel', code: error?.code }); }
-  });
-  app.post('/api/pichamber/tunnel/stop', requireTunnelAuth, async (_req, res) => {
-    try { res.json(await tunnelService.stop()); } catch (error) { res.status(500).json({ error: error?.message || 'Failed to stop tunnel' }); }
-  });
-  app.put('/api/pichamber/tunnel/managed-remote-token', express.json({ limit: '64kb' }), requireTunnelAuth, async (req, res) => {
-    try { res.json(await tunnelService.saveManagedRemoteToken(req.body ?? {})); } catch (error) { const code = error?.code === 'validation_error' ? 400 : 500; res.status(code).json({ ok: false, error: error?.message || 'Failed to save token' }); }
-  });
-  app.get('/api/pichamber/tunnel/doctor', requireTunnelAuth, async (req, res) => {
-    try { const status = await tunnelService.getStatus(); const checkResult = await tunnelService.check(); res.json({ ok: true, status, check: checkResult, query: req.query }); } catch (error) { res.status(500).json({ ok: false, error: error?.message || 'Doctor failed' }); }
-  });
+  const TUNNEL_ERROR_STATUS = { missing_dependency: 400, quick_tunnel_removed: 410, validation_error: 422 };
+  const tunnelRoute = (run) => async (req, res) => {
+    try {
+      res.json(await run(req));
+    } catch (error) {
+      res.status(TUNNEL_ERROR_STATUS[error?.code] ?? 500).json({ ok: false, error: error?.message || 'Tunnel request failed', code: error?.code });
+    }
+  };
+  app.get('/api/pichamber/tunnel/status', requireTunnelAuth, tunnelRoute(() => tunnelService.getStatus()));
+  app.get('/api/pichamber/tunnel/check', requireTunnelAuth, tunnelRoute(() => tunnelService.check()));
+  app.get('/api/pichamber/tunnel/providers', requireTunnelAuth, tunnelRoute(() => (
+    { providers: [{ provider: 'cloudflare', modes: [{ key: 'managed-remote' }, { key: 'managed-local' }] }] }
+  )));
+  app.post('/api/pichamber/tunnel/start', express.json({ limit: '64kb' }), requireTunnelAuth, tunnelRoute((req) => tunnelService.start(req.body ?? {})));
+  app.post('/api/pichamber/tunnel/stop', requireTunnelAuth, tunnelRoute(() => tunnelService.stop()));
   registerTailscaleRoutes(app, { express, tailscaleService, uiAuthController });
   const workspaceRuntime = registerWorkspaceIntegrations({ app, server, express, uiAuthController, dataDir: PICHAMBER_DATA_DIR, liveRevocation, security: requestSecurity });
   registerStaticRoutes(app, { apiOnly });

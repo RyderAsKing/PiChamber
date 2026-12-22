@@ -20,8 +20,6 @@ const createApp = (overrides = {}) => {
     clientPairingRuntime: {
       createPairingSession: async () => ({ pairing: { id: 'p1', secret: 's', expiresAt: null } }),
     },
-    readSettingsFromDiskMigrated: async () => ({}),
-    normalizeTunnelSessionTtlMs: () => 1000,
     ...overrides,
   });
   return app;

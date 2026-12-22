@@ -246,9 +246,7 @@ export const createTunnelAuth = ({ getPublicUrl = () => null } = {}) => {
     if (bootstrapRecord.revokedAt) {
       return 0;
     }
-    if (!bootstrapRecord.revokedAt) {
-      bootstrapRecord.revokedAt = nowTs();
-    }
+    bootstrapRecord.revokedAt = nowTs();
     return 1;
   };
 
@@ -284,28 +282,27 @@ export const createTunnelAuth = ({ getPublicUrl = () => null } = {}) => {
     }
   };
 
+  /** Ends the tunnel's sessions and its unused connect link, and counts both. */
   const clearActiveTunnel = () => {
-    if (activeTunnelId) {
-      revokeTunnelArtifacts(activeTunnelId);
-    }
+    const revoked = activeTunnelId
+      ? revokeTunnelArtifacts(activeTunnelId)
+      : { revokedBootstrapCount: 0, invalidatedSessionCount: 0 };
     activeTunnelId = null;
     activeTunnelHost = null;
     activeTunnelMode = null;
     activeTunnelPublicUrl = null;
     bootstrapRecord = null;
+    return revoked;
   };
 
   const isBootstrapRecordUsable = (record) => {
     if (!record || record.revokedAt || record.usedAt) {
       return false;
     }
-    if (typeof record.expiresAt === 'number' && nowTs() >= record.expiresAt) {
-      return false;
-    }
-    return true;
+    return nowTs() < record.expiresAt;
   };
 
-  const issueBootstrapToken = ({ ttlMs }) => {
+  const issueBootstrapToken = ({ ttlMs, sessionTtlMs }) => {
     if (!activeTunnelId) {
       throw new Error('Tunnel is not active');
     }
@@ -313,14 +310,13 @@ export const createTunnelAuth = ({ getPublicUrl = () => null } = {}) => {
     revokeBootstrapToken();
 
     const token = crypto.randomBytes(BOOTSTRAP_TOKEN_COOKIE_SAFE_BYTES).toString('base64url');
-    const issuedAt = nowTs();
-    const expiresAt = Number.isFinite(ttlMs) && ttlMs > 0 ? issuedAt + ttlMs : null;
+    const expiresAt = nowTs() + ttlMs;
 
     bootstrapRecord = {
       id: crypto.randomUUID(),
       tunnelId: activeTunnelId,
       tokenHash: hashToken(token),
-      issuedAt,
+      sessionTtlMs,
       expiresAt,
       usedAt: null,
       revokedAt: null,
@@ -455,7 +451,7 @@ export const createTunnelAuth = ({ getPublicUrl = () => null } = {}) => {
     });
   };
 
-  const exchangeBootstrapToken = ({ req, res, token, sessionTtlMs }) => {
+  const exchangeBootstrapToken = ({ req, res, token }) => {
     const rateLimit = checkConnectRateLimit(req);
     if (!rateLimit.allowed) {
       return {
@@ -500,6 +496,7 @@ export const createTunnelAuth = ({ getPublicUrl = () => null } = {}) => {
 
     const sessionId = crypto.randomBytes(32).toString('base64url');
     const createdAt = nowTs();
+    const { sessionTtlMs } = bootstrapRecord;
     const expiresAt = createdAt + sessionTtlMs;
 
     tunnelSessions.set(sessionId, {
@@ -517,10 +514,7 @@ export const createTunnelAuth = ({ getPublicUrl = () => null } = {}) => {
 
     setTunnelSessionCookie(req, res, sessionId, sessionTtlMs);
 
-    return {
-      ok: true,
-      sessionExpiresAt: expiresAt,
-    };
+    return { ok: true };
   };
 
   const listTunnelSessions = () => {
@@ -559,7 +553,6 @@ export const createTunnelAuth = ({ getPublicUrl = () => null } = {}) => {
     classifyRequestScope,
     setActiveTunnel,
     clearActiveTunnel,
-    revokeTunnelArtifacts,
     issueBootstrapToken,
     getBootstrapStatus,
     requireTunnelSession,
@@ -567,8 +560,5 @@ export const createTunnelAuth = ({ getPublicUrl = () => null } = {}) => {
     exchangeBootstrapToken,
     listTunnelSessions,
     clearTunnelSessionCookie,
-    getActiveTunnelId: () => activeTunnelId,
-    getActiveTunnelHost: () => activeTunnelHost,
-    getActiveTunnelMode: () => activeTunnelMode,
   };
 };

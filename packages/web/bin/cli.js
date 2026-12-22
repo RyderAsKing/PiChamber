@@ -38,9 +38,8 @@ import { createUpdateCommand } from './lib/commands-update.js';
 import { createConnectUrlCommand } from './lib/commands-connect-url.js';
 import { createLifecycleCommands } from './lib/commands-lifecycle.js';
 import { createServeCommand } from './lib/commands-serve.js';
-import { createTunnelCommand, isValidTunnelDoctorResponse, shouldDisplayTunnelQr } from './lib/commands-tunnel.js';
+import { createTunnelCommand, shouldDisplayTunnelQr } from './lib/commands-tunnel.js';
 import {
-  resolveDoctorPortStatuses,
   discoverRunningInstances,
   discoverPiChamberInstanceOnPort,
   discoverLifecycleInstances,
@@ -361,7 +360,6 @@ export {
   generateUiPassword,
   resolveServeUiPassword,
   shouldDisplayTunnelQr,
-  isValidTunnelDoctorResponse,
   readDesktopLocalPortFromSettings,
   getPidFilePath,
   getInstanceFilePath,

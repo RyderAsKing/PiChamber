@@ -229,13 +229,11 @@ export const registerAuthAndAccessRoutes = (app, dependencies) => {
     uiAuthController,
     remoteClientAuthRuntime,
     clientPairingRuntime,
-    readSettingsFromDiskMigrated,
     // Live-revocation coordinator: closes the revoked principal's tracked
     // live connections (SSE, terminal/dictation WebSocket) in this process
     // immediately after the store write commits. Cross-process convergence
     // is the coordinator's bounded poll, not this emitter.
     liveRevocation = null,
-    normalizeTunnelSessionTtlMs,
     // Returns the relay pairing candidate ({ type:'relay', relayUrl, serverId,
     // hostEncPubJwk, priority }) when the host relay is enabled, else null.
     // Injected lazily because the relay service is constructed after these routes.
@@ -941,15 +939,7 @@ export const registerAuthAndAccessRoutes = (app, dependencies) => {
   app.get('/connect', async (req, res) => {
     try {
       const token = typeof req.query?.t === 'string' ? req.query.t : '';
-      const settings = await readSettingsFromDiskMigrated();
-      const tunnelSessionTtlMs = normalizeTunnelSessionTtlMs(settings?.tunnelSessionTtlMs);
-
-      const exchange = tunnelAuthController.exchangeBootstrapToken({
-        req,
-        res,
-        token,
-        sessionTtlMs: tunnelSessionTtlMs,
-      });
+      const exchange = tunnelAuthController.exchangeBootstrapToken({ req, res, token });
 
       res.setHeader('Cache-Control', 'no-store');
 
