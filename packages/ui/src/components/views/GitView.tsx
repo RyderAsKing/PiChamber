@@ -15,7 +15,6 @@ import {
   useGitLoadingStatus,
   useGitLoadingLog,
   useGitRemotes,
-  useGitRemoteUrl,
 } from '@/stores/useGitStore';
 import { toast } from '@/components/ui';
 import { Icon } from "@/components/icon/Icon";
@@ -92,12 +91,10 @@ export const GitView: React.FC<GitViewProps> = ({
   const log = useGitLog(currentDirectory ?? null);
   const storedRemotes = useGitRemotes(currentDirectory ?? null);
   const remotes = storedRemotes ?? [];
-  const remoteUrl = useGitRemoteUrl(currentDirectory ?? null);
   const isLoading = useGitLoadingStatus(currentDirectory ?? null);
   const isLogLoading = useGitLoadingLog(currentDirectory ?? null);
   const {
     setActiveDirectory,
-    fetchAll,
     ensureAll,
     fetchStatus,
     fetchBranches,
@@ -108,10 +105,9 @@ export const GitView: React.FC<GitViewProps> = ({
     clearDiffCache,
     moveStatusPathsOptimistically,
     restoreStatus,
-    bumpIndexRevision,
+    dropRunningStatus,
   } = useGitStore(useShallow((state) => ({
     setActiveDirectory: state.setActiveDirectory,
-    fetchAll: state.fetchAll,
     ensureAll: state.ensureAll,
     fetchStatus: state.fetchStatus,
     fetchBranches: state.fetchBranches,
@@ -122,7 +118,7 @@ export const GitView: React.FC<GitViewProps> = ({
     clearDiffCache: state.clearDiffCache,
     moveStatusPathsOptimistically: state.moveStatusPathsOptimistically,
     restoreStatus: state.restoreStatus,
-    bumpIndexRevision: state.bumpIndexRevision,
+    dropRunningStatus: state.dropRunningStatus,
   })));
 
   const previousBootstrapStatusRef = React.useRef<'pending' | 'ready' | 'failed' | null>(null);
@@ -199,12 +195,12 @@ export const GitView: React.FC<GitViewProps> = ({
   const gitIndexMutationQueue = React.useMemo<GitIndexMutationQueue>(() => createGitIndexMutationQueue({
     runMutation: ({ directory, direction, paths }) => runGitIndexMutation(directory, direction, paths),
     onMutationComplete: ({ directory }) => {
-      bumpIndexRevision(directory);
+      dropRunningStatus(directory);
       scheduleGitReconcile(directory);
     },
     onMutationError: ({ directory, direction, rollback }, error) => {
       rollback?.();
-      bumpIndexRevision(directory);
+      dropRunningStatus(directory);
       scheduleGitReconcile(directory);
       const fallback = direction === 'stage'
         ? "Failed to stage changes"
@@ -219,7 +215,7 @@ export const GitView: React.FC<GitViewProps> = ({
       });
     },
     scheduleFlush: scheduleGitMutationFlush,
-  }), [bumpIndexRevision, runGitIndexMutation, scheduleGitMutationFlush, scheduleGitReconcile]);
+  }), [dropRunningStatus, runGitIndexMutation, scheduleGitMutationFlush, scheduleGitReconcile]);
 
   React.useEffect(() => {
     flushQueuedGitMutationsRef.current = gitIndexMutationQueue.flush;
@@ -304,10 +300,6 @@ export const GitView: React.FC<GitViewProps> = ({
     });
   }, [commitMessage, currentDirectory]);
 
-  // Remotes + remote URL live in useGitStore (5 min TTL, runtime-keyed) and
-  // are ensured by ensureAll below, so a remount serves cache with zero
-  // requests when fresh. Remote-changing mutations must call
-  // invalidateRemotes so the next ensure refetches.
   React.useEffect(() => {
     if (!isActive) return;
     if (currentDirectory) {
@@ -547,7 +539,7 @@ export const GitView: React.FC<GitViewProps> = ({
         files: filesToCommit,
         stageFiles: [],
       });
-      bumpIndexRevision(currentDirectory);
+      dropRunningStatus(currentDirectory);
       toast.success("Commit created");
       setCommitMessage('');
 
@@ -701,7 +693,6 @@ export const GitView: React.FC<GitViewProps> = ({
     branches,
     status,
     remotes,
-    remoteUrl,
     git,
   });
 
@@ -891,7 +882,7 @@ export const GitView: React.FC<GitViewProps> = ({
         }));
 
         if (touchesStagedIndex && failed.length < uniquePaths.length) {
-          bumpIndexRevision(currentDirectory);
+          dropRunningStatus(currentDirectory);
         }
 
         await refreshStatusAndBranches(false);
@@ -923,7 +914,7 @@ export const GitView: React.FC<GitViewProps> = ({
         }
       }
     },
-    [bumpIndexRevision, currentDirectory, git, isRevertingAll, refreshStatusAndBranches, revertingPaths, stagedChangeEntries]
+    [dropRunningStatus, currentDirectory, git, isRevertingAll, refreshStatusAndBranches, revertingPaths, stagedChangeEntries]
   );
 
   const handleRevertAll = React.useCallback(
@@ -1235,7 +1226,7 @@ export const GitView: React.FC<GitViewProps> = ({
           includeUntracked: true,
         });
         if (hadStagedChanges) {
-          bumpIndexRevision(currentDirectory);
+          dropRunningStatus(currentDirectory);
         }
       } catch (stashErr) {
         const msg = stashErr instanceof Error ? stashErr.message : 'Failed to stash changes';
@@ -1276,7 +1267,7 @@ export const GitView: React.FC<GitViewProps> = ({
         if (restoreAfter && operationSucceeded) {
           try {
             await git.stashPop(currentDirectory);
-            bumpIndexRevision(currentDirectory);
+            dropRunningStatus(currentDirectory);
             toast.success("Stashed changes restored");
           } catch (popErr) {
             const popMessage = popErr instanceof Error ? popErr.message : "Failed to restore stash";
@@ -1293,7 +1284,7 @@ export const GitView: React.FC<GitViewProps> = ({
         if (restoreAfter) {
           try {
             await git.stashPop(currentDirectory);
-            bumpIndexRevision(currentDirectory);
+            dropRunningStatus(currentDirectory);
           } catch {
             // Ignore stash pop errors in this case
           }
@@ -1301,7 +1292,7 @@ export const GitView: React.FC<GitViewProps> = ({
         throw err;
       }
     },
-    [bumpIndexRevision, currentDirectory, git, status, stashDialogOperation, stashDialogBranch, refreshStatusAndBranches, refreshLog]
+    [dropRunningStatus, currentDirectory, git, status, stashDialogOperation, stashDialogBranch, refreshStatusAndBranches, refreshLog]
   );
 
   const handleLogMaxCountChange = React.useCallback(
@@ -1628,7 +1619,7 @@ export const GitView: React.FC<GitViewProps> = ({
         uncommittedFileCount={status?.files?.length ?? 0}
         onStashesChanged={async (change) => {
           if (currentDirectory && change?.affectsIndex) {
-            bumpIndexRevision(currentDirectory);
+            dropRunningStatus(currentDirectory);
           }
           await refreshStatusAndBranches(false);
           await refreshLog();
