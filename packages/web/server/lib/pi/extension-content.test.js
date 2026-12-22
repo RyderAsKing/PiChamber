@@ -3,7 +3,15 @@ import { describe, expect, it } from 'vitest';
 import { normalizeBlocks } from './extension-blocks.js';
 import { cardEntryAnchor, collapseCardEntries, normalizeExtensionCard } from './extension-card.js';
 import { normalizeExtensionCommandArgs, parseExtensionCommandName, parseExtensionCommandText } from './extension-commands.js';
-import { isValidCustomInputItems, sanitizeExtensionFormFields, validateExtensionFormValues } from './extension-protocol.js';
+import {
+  isValidCustomInputItems,
+  projectCustomDismiss,
+  projectCustomFrame,
+  projectCustomSurface,
+  sanitizeExtensionFormFields,
+  validateExtensionChoiceAnswer,
+  validateExtensionFormValues,
+} from './extension-protocol.js';
 
 // What extensions may put on screen, and what may come back from it.
 
@@ -215,4 +223,60 @@ it.each([
   ['abc', false],
 ])('limits what is typed into an extension\'s surface at once (%#)', (typed, valid) => {
   expect(isValidCustomInputItems(typed)).toBe(valid);
+});
+
+it.each([
+  ['a', undefined, { id: 'a' }],
+  ['a', '  because ', { id: 'a', note: 'because' }],
+  ['a', '  ', { id: 'a' }],
+  ['a', 'x'.repeat(100_000), null],
+  ['a', 3, null],
+  ['c', undefined, null],
+  [undefined, undefined, null],
+])('takes the choice %j', (value, note, answer) => {
+  const choices = [{ id: 'a' }, { id: 'b' }];
+  expect(validateExtensionChoiceAnswer({ choices, allowNote: true }, value, note)).toEqual(answer);
+  expect(validateExtensionChoiceAnswer({ choices }, value, note)).toEqual(note === undefined ? answer : null);
+  expect(validateExtensionChoiceAnswer({}, value, note)).toBeNull();
+});
+
+// What a daemon says about a surface is checked again before a browser gets it.
+describe('an extension\'s surface', () => {
+  const place = { row: 0, col: 2, width: 40, height: 2 };
+  const frame = {
+    surfaceId: 's', version: 2, length: 2, cursor: { row: 1, col: 3 }, layout: place, visible: true, columns: 80, screenColumns: 100, rows: 24,
+    lines: ['one', '日本'], cells: { 1: { 0: 2, 1: 2 } },
+  };
+  const { lines: _lines, cells: _cells, ...common } = frame;
+  const patch = { ...common, base: 1, changes: [{ index: 0, line: 'uno' }, { index: 1, line: '本', cells: { 0: 2 } }] };
+  const surface = { surfaceId: 's', title: 'Ask', mode: 'overlay', capturing: true, hidden: true, focused: true, z: 0 };
+
+  it('reaches the browser as sent, without what no browser should see', () => {
+    for (const sent of [frame, patch, { ...frame, visible: false }]) expect(projectCustomFrame({ ...sent, path: '/secret' })).toEqual(sent);
+    expect(projectCustomFrame({ ...frame, cursor: { row: -1, col: 0 }, layout: { row: 0 }, cells: { 1: { 0: 9 }, 2: { 0: 1 } } }))
+      .toEqual({ ...common, cursor: null, layout: null, lines: frame.lines });
+    const full = { ...surface, parentId: 'p', revealed: true, blocked: { kind: 'permission', message: 'Run it?' } };
+    for (const sent of [surface, full]) expect(projectCustomSurface({ ...sent, path: '/secret' })).toEqual(sent);
+    expect(projectCustomSurface({ surfaceId: 's', mode: 'inline', z: 1, title: '\n', blocked: { kind: 'other' } }))
+      .toEqual({ surfaceId: 's', title: 'Extension', mode: 'inline', capturing: false, hidden: false, focused: false, z: 1 });
+    expect(projectCustomDismiss({ surfaceId: 's', reason: 'done', path: '/secret' })).toEqual({ surfaceId: 's', reason: 'done' });
+  });
+
+  it.each([
+    ['frame', { surfaceId: '' }], ['frame', { version: 0 }], ['frame', { length: 201 }], ['frame', { length: 1 }], ['frame', { columns: 401 }],
+    ['frame', { lines: ['one', 2] }], ['frame', { lines: ['one', 'x'.repeat(16_385)] }],
+    ['patch', { base: 0 }], ['patch', { base: 2 }], ['patch', { changes: 'all' }], ['patch', { changes: [null] }],
+    ['patch', { changes: [{ index: 2, line: '' }] }], ['patch', { changes: [{ index: -1, line: '' }] }], ['patch', { changes: [{ index: 0 }] }],
+    ['surface', { surfaceId: 'x'.repeat(129) }], ['surface', { mode: 'window' }], ['surface', { z: -1 }],
+    ['dismiss', { surfaceId: 3 }], ['dismiss', { reason: 'other' }],
+  ])('is dropped when its %s has %j', (kind, change) => {
+    const [project, sent] = {
+      frame: [projectCustomFrame, frame],
+      patch: [projectCustomFrame, patch],
+      surface: [projectCustomSurface, surface],
+      dismiss: [projectCustomDismiss, { surfaceId: 's', reason: 'done' }],
+    }[kind];
+    expect(project(null)).toBeNull();
+    expect(project({ ...sent, ...change })).toBeNull();
+  });
 });
