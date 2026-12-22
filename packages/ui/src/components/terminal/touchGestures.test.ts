@@ -26,7 +26,7 @@ const setup = () => {
   attachTouchGestures(container as unknown as HTMLElement, terminal as unknown as Terminal);
   const touch = (type: string, clientX: number, clientY: number) =>
     container.dispatchEvent(Object.assign(new Event(type), { pointerType: 'touch', pointerId: 1, clientX, clientY }));
-  return { did, touch };
+  return { did, touch, container };
 };
 
 test.each<[string, Array<[string, number, number] | 'hold'>, string[]]>([
@@ -44,4 +44,13 @@ test.each<[string, Array<[string, number, number] | 'hold'>, string[]]>([
     else touch(...step);
   }
   expect(did).toEqual(expected);
+});
+
+test.each([['a tap', 0, false], ['holding', 400, true]] as const)('after %s, is the mouse press a browser sends next held back?', async (_name, held, isHeldBack) => {
+  const { touch, container } = setup();
+  holdWaitsFrom(200);
+  touch('pointerdown', 55, 5);
+  await pass(held);
+  touch('pointerup', 55, 5);
+  expect(container.dispatchEvent(new Event('touchend', { cancelable: true }))).toBe(!isHeldBack);
 });

@@ -96,16 +96,22 @@ export function attachTouchGestures(container: HTMLElement, terminal: Terminal):
       setSoftKeyboard(true);
     }
   };
+  /** Browsers follow a touch with a mouse press, which would take the selection away again. */
+  const keepSelection = (event: TouchEvent) => {
+    if (word && event.cancelable) event.preventDefault();
+  };
 
   container.addEventListener('pointerdown', down);
   container.addEventListener('pointermove', move, { passive: false });
   container.addEventListener('pointerup', end);
   container.addEventListener('pointercancel', end);
+  container.addEventListener('touchend', keepSelection, { passive: false });
   return () => {
     clearTimeout(hold);
     container.removeEventListener('pointerdown', down);
     container.removeEventListener('pointermove', move);
     container.removeEventListener('pointerup', end);
     container.removeEventListener('pointercancel', end);
+    container.removeEventListener('touchend', keepSelection);
   };
 }
