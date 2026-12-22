@@ -1,0 +1,200 @@
+import type { GitAPI, GitBranch, GitLogEntry, GitRemote, GitStatus } from '@/lib/api/types';
+
+type Conflicted = { conflictFiles: string[] };
+
+const patchOf = (path: string, before: string, after: string) => [
+  `diff --git a/${path} b/${path}`, `--- a/${path}`, `+++ b/${path}`, '@@ -1 +1 @@', `-${before}`, `+${after}`, '',
+].join('\n');
+
+/** A repository that remembers what was done to it. `files` holds git's two status letters per path. */
+export class FakeRepo {
+  files: Record<string, string>;
+  current = 'feature';
+  branches = ['feature', 'main', 'remotes/origin/main', 'remotes/origin/feature'];
+  remotes: GitRemote[] = [{ name: 'origin', fetchUrl: 'git@host:repo', pushUrl: 'git@host:repo' }];
+  tracking: string | null = 'origin/feature';
+  ahead = 0;
+  behind = 0;
+  /** Commits the remote has that a fetch brings to light. */
+  unfetched = 0;
+  log = ['newest', 'middle', 'base'];
+  onlyOnBranch = ['newest', 'middle'];
+  stashed: Record<string, string> | null = null;
+  inProgress: 'merge' | 'rebase' | null = null;
+  conflictsWith: Conflicted | null = null;
+  /** Files git calls binary. */
+  binary: string[] = [];
+  isRepository = true;
+  /** What was done, in order; reading is not listed. */
+  done: string[] = [];
+  /** An action by name, and the error it answers with. */
+  broken = new Map<string, string>();
+  /** An action by name, and what it waits for. */
+  held = new Map<string, Promise<void>>();
+
+  constructor(files: Record<string, string> = {}) {
+    this.files = files;
+  }
+
+  async #act(name: string, detail = '') {
+    this.done.push(detail ? `${name} ${detail}` : name);
+    await this.held.get(name);
+    const message = this.broken.get(name);
+    if (message) throw new Error(message);
+    return { success: true };
+  }
+
+  #each(paths: string[], change: (letters: string) => string) {
+    for (const path of paths) {
+      const next = change(this.files[path] ?? '  ');
+      if (next.trim()) this.files[path] = next;
+      else delete this.files[path];
+    }
+  }
+
+  async #integrate(operation: 'merge' | 'rebase', branch: string) {
+    if (Object.keys(this.files).length > 0) {
+      this.done.push(`${operation} ${branch}, refused`);
+      throw new Error('Your local changes would be overwritten');
+    }
+    await this.#act(operation, branch);
+    if (!this.conflictsWith) return { success: true, conflict: false };
+    this.inProgress = operation;
+    for (const path of this.conflictsWith.conflictFiles) this.files[path] = 'UU';
+    return { success: false, conflict: true, ...this.conflictsWith };
+  }
+
+  async #continue(operation: 'merge' | 'rebase') {
+    await this.#act(`continue ${operation}`);
+    if (this.conflictsWith) return { success: false, conflict: true, ...this.conflictsWith };
+    this.inProgress = null;
+    this.files = {};
+    return { success: true, conflict: false };
+  }
+
+  async #abort(operation: 'merge' | 'rebase') {
+    this.inProgress = null;
+    this.files = {};
+    return this.#act(`abort ${operation}`);
+  }
+
+  readonly api: GitAPI = {
+    checkIsGitRepository: async () => this.isRepository,
+    getGitStatus: async (): Promise<GitStatus> => ({
+      current: this.current,
+      tracking: this.tracking,
+      ahead: this.ahead,
+      behind: this.behind,
+      files: Object.entries(this.files).map(([path, letters]) => ({ path, index: letters[0]!, working_dir: letters[1]! })),
+      isClean: Object.keys(this.files).length === 0,
+      diffStats: Object.fromEntries(Object.keys(this.files).map((path) => [path, { insertions: 1, deletions: 1 }])),
+      mergeInProgress: this.inProgress === 'merge' ? { head: 'main', message: 'main' } : null,
+      rebaseInProgress: this.inProgress === 'rebase' ? { headName: 'feature', onto: 'main' } : null,
+    } as GitStatus),
+    getGitBranches: async (): Promise<GitBranch> => ({ all: this.branches, current: this.current, branches: {}, defaultBranches: { origin: 'main' } } as GitBranch),
+    getRemotes: async () => this.remotes,
+    getGitLog: async (_directory, options) => {
+      const all = (options?.from ? this.onlyOnBranch : this.log).map((hash) => ({
+        hash, parents: [], refs: '', message: `the ${hash} commit`, date: '2026-01-01T00:00:00Z', body: '', author_name: 'Someone', author_email: '', filesChanged: 0, insertions: 0, deletions: 0,
+      } as GitLogEntry));
+      return { all, latest: all[0] ?? null, total: all.length };
+    },
+    getGitDiff: async (_directory, { path, source }) => {
+      const message = this.broken.get('diff');
+      if (message) throw new Error(message);
+      return { diff: this.binary.includes(path) ? `Binary files a/${path} and b/${path} differ` : patchOf(path, 'before', `${source} change`) };
+    },
+    getGitFileDiff: async (_directory, { path, staged }) => {
+      const message = this.broken.get('diff');
+      if (message) throw new Error(message);
+      return { original: 'before', modified: staged ? 'staged change' : 'full change', isBinary: this.binary.includes(path), path };
+    },
+    getGitRangeDiff: async (_directory, { base }) => ({ diff: patchOf('committed.ts', 'before', `since ${base}`) }),
+    getCommitFiles: async () => ({ files: [] } as never),
+    getCommitFileDiff: async () => ({ original: '', modified: '' } as never),
+    stageGitFiles: async (_directory, paths) => {
+      await this.#act('stage', paths.join(' '));
+      this.#each(paths, (letters) => `${letters === '??' ? 'A' : letters[1] === ' ' ? letters[0] : letters[1]} `);
+    },
+    unstageGitFiles: async (_directory, paths) => {
+      await this.#act('unstage', paths.join(' '));
+      this.#each(paths, (letters) => (letters[0] === 'A' ? '??' : ` ${letters[0]}`));
+    },
+    stageGitFile: (directory, path) => this.api.stageGitFiles!(directory, [path]),
+    unstageGitFile: (directory, path) => this.api.unstageGitFiles!(directory, [path]),
+    revertGitFile: async (_directory, path, options) => {
+      await this.#act('revert', `${path} (${options?.scope})`);
+      if (this.broken.has(`revert ${path}`)) throw new Error(this.broken.get(`revert ${path}`));
+      this.#each([path], (letters) => (options?.scope === 'working' && letters !== '??' ? `${letters[0]} ` : '  '));
+    },
+    createGitCommit: async (_directory, message, options) => {
+      await this.#act('commit', `"${message}" ${options?.files?.join(' ')}`);
+      this.#each(options?.files ?? [], (letters) => ` ${letters[1]}`);
+      this.log.unshift(message);
+      this.ahead += 1;
+      return { success: true, commit: 'c0ffee', branch: this.current, summary: { changes: 1, insertions: 1, deletions: 1 } };
+    },
+    gitFetch: async (_directory, options) => {
+      await this.#act('fetch', [options?.remote, options?.branch].filter(Boolean).join('/'));
+      this.behind += this.unfetched;
+      this.unfetched = 0;
+      return { success: true };
+    },
+    gitPull: async (_directory, options) => {
+      await this.#act('pull', `${options?.remote}/${options?.branch}${options?.rebase ? ' (rebase)' : ''}`);
+      const files = Array.from({ length: this.behind }, (_, index) => `pulled-${index}.ts`);
+      this.behind = 0;
+      return { success: true, summary: { changes: files.length, insertions: 0, deletions: 0 }, files, insertions: 0, deletions: 0 };
+    },
+    gitPush: async (_directory, options) => {
+      await this.#act('push', options?.branch ? `${options.remote}/${options.branch} ${String(options.options)}` : '');
+      this.ahead = 0;
+      if (options?.branch) this.tracking = `${options.remote}/${options.branch}`;
+      return { success: true, pushed: [{ local: this.current, remote: 'origin' }], repo: '', ref: null };
+    },
+    checkoutBranch: async (_directory, branch) => {
+      await this.#act('checkout', branch);
+      const previousBranch = this.current;
+      this.current = branch.replace(/^origin\//, '');
+      return { success: true, branch, previousBranch, currentBranch: this.current };
+    },
+    createBranch: async (_directory, name, from) => {
+      await this.#act('branch', `${name} from ${from}`);
+      this.branches = [...this.branches, name];
+      return { success: true, branch: name };
+    },
+    renameBranch: async (_directory, from, to) => {
+      await this.#act('rename', `${from} to ${to}`);
+      return { success: true, branch: to };
+    },
+    merge: (_directory, { branch }) => this.#integrate('merge', branch),
+    rebase: (_directory, { onto }) => this.#integrate('rebase', onto),
+    abortMerge: () => this.#abort('merge'),
+    abortRebase: () => this.#abort('rebase'),
+    continueMerge: () => this.#continue('merge'),
+    continueRebase: () => this.#continue('rebase'),
+    getConflictDetails: async () => ({ statusPorcelain: '', unmergedFiles: Object.keys(this.files).filter((path) => /[UD]{2}|AA|A?U/.test(this.files[path]!)), diff: 'the conflicting diff', headInfo: 'HEAD at newest', operation: this.inProgress ?? 'merge' }),
+    stash: async (_directory, options) => {
+      await this.#act('stash', options?.includeUntracked ? '(with new files)' : '');
+      this.stashed = this.files;
+      this.files = {};
+      return { success: true };
+    },
+    stashPop: async () => {
+      await this.#act('restore stash');
+      this.files = { ...this.stashed, ...this.files };
+      this.stashed = null;
+      return { success: true };
+    },
+    listGitStashes: async () => ({ stashes: [] }),
+    countGitStashFiles: async () => ({ counts: {} }),
+    stashGitChanges: async () => ({ success: true, created: true, message: '', output: '' }),
+    applyGitStash: async (_directory, { ref }) => ({ success: true, ref }),
+    popGitStash: async (_directory, { ref }) => ({ success: true, ref }),
+    dropGitStash: async (_directory, { ref }) => ({ success: true, ref }),
+    checkoutCommit: async () => ({ success: true } as never),
+    cherryPick: async () => ({ success: true, conflict: false } as never),
+    revertCommit: async () => ({ success: true, conflict: false } as never),
+    resetToCommit: async () => ({ success: true } as never),
+  };
+}

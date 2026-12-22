@@ -1,29 +1,21 @@
-export type GitViewSnapshot = {
-  directory?: string;
+type GitViewSnapshot = {
   commitMessage: string;
 };
 
-export const GIT_VIEW_SNAPSHOTS_CAP = 20;
+/** Folders whose unfinished commit message is kept. */
+const MAX_SNAPSHOTS = 20;
 
 const gitViewSnapshots = new Map<string, GitViewSnapshot>();
 
-export function getGitViewSnapshot(key: string): GitViewSnapshot | null {
-  return gitViewSnapshots.get(key) ?? null;
+export function getGitViewSnapshot(directory: string): GitViewSnapshot | null {
+  return gitViewSnapshots.get(directory) ?? null;
 }
 
-export function rememberGitViewSnapshot(key: string, snapshot: GitViewSnapshot): void {
-  // Touch-on-write LRU: deleting before re-inserting promotes the key to
-  // the Map's insertion order, so the oldest key falls off the end.
-  gitViewSnapshots.delete(key);
-  gitViewSnapshots.set(key, snapshot);
-  if (gitViewSnapshots.size > GIT_VIEW_SNAPSHOTS_CAP) {
-    const oldest = gitViewSnapshots.keys().next().value;
-    if (oldest !== undefined) {
-      gitViewSnapshots.delete(oldest);
-    }
+export function rememberGitViewSnapshot(directory: string, snapshot: GitViewSnapshot): void {
+  // Last written, last in the map: the first one is the oldest.
+  gitViewSnapshots.delete(directory);
+  gitViewSnapshots.set(directory, snapshot);
+  if (gitViewSnapshots.size > MAX_SNAPSHOTS) {
+    gitViewSnapshots.delete(gitViewSnapshots.keys().next().value!);
   }
-}
-
-export function clearGitViewSnapshots(): void {
-  gitViewSnapshots.clear();
 }

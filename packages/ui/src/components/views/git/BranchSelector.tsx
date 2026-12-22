@@ -122,6 +122,8 @@ export const BranchSelector: React.FC<BranchSelectorProps> = ({
       setNewBranchName('');
       setShowCreate(false);
       setIsOpen(false);
+    } catch {
+      // The caller has said why; the name stays, to try again.
     } finally {
       setIsCreating(false);
     }
@@ -136,6 +138,8 @@ export const BranchSelector: React.FC<BranchSelectorProps> = ({
       setShowCreate(false);
       setShowRemoteSelect(false);
       setIsOpen(false);
+    } catch {
+      // The caller has said why; the name stays, to try again.
     } finally {
       setIsCreating(false);
     }

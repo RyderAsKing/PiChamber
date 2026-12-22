@@ -102,7 +102,8 @@ export const MultiFileDiffEntry = React.memo<MultiFileDiffEntryProps>(function M
 
   const descriptor = React.useMemo(() => describeGitChange(file), [file]);
   const renderSideBySide = layout === 'side-by-side';
-  const desiredContextMode: DiffContextMode = loadFullFiles ? 'full' : 'patch';
+  // An image has no patch: asking for one would load it again on every answer.
+  const desiredContextMode: DiffContextMode = loadFullFiles || isImageFile(file.path) ? 'full' : 'patch';
   const fileStatusKey = `${file.index}:${file.working_dir}:${file.insertions}:${file.deletions}`;
 
   const diffData = React.useMemo<DiffData | null>(() => {

@@ -3,14 +3,14 @@ import React from 'react';
 import type { GitBranch, GitRemote, GitStatus, RuntimeAPIs } from '@/lib/api/types';
 import { deriveBaseBranch, hasResolvableBaseBranch } from './baseBranch';
 
-export const deriveLocalBranches = (allBranches: string[] | undefined): string[] => {
+const deriveLocalBranches = (allBranches: string[] | undefined): string[] => {
   if (!allBranches) return [];
   return allBranches
     .filter((branchName) => !branchName.startsWith('remotes/'))
     .sort();
 };
 
-export const deriveRemoteBranches = (allBranches: string[] | undefined): string[] => {
+const deriveRemoteBranches = (allBranches: string[] | undefined): string[] => {
   if (!allBranches) return [];
   return allBranches
     .filter((branchName) => branchName.startsWith('remotes/'))
@@ -18,7 +18,7 @@ export const deriveRemoteBranches = (allBranches: string[] | undefined): string[
     .sort();
 };
 
-export const deriveEffectiveRemotes = (
+const deriveEffectiveRemotes = (
   remotes: GitRemote[],
   remoteBranches: string[],
   tracking: string | null | undefined
@@ -43,7 +43,7 @@ export const deriveEffectiveRemotes = (
   return Array.from(inferredNames).map((name) => ({ name, fetchUrl: '', pushUrl: '' }));
 };
 
-export const deriveDefaultBranch = (
+const deriveDefaultBranch = (
   defaultBranches: Record<string, string> | undefined,
   tracking: string | null | undefined
 ): string | undefined => {
@@ -52,7 +52,7 @@ export const deriveDefaultBranch = (
     ?? defaultBranches?.origin;
 };
 
-export const deriveUpdateTargetBranch = (
+const deriveUpdateTargetBranch = (
   effectiveRemotes: GitRemote[],
   remoteBranches: string[],
   baseBranch: string | null
@@ -63,7 +63,7 @@ export const deriveUpdateTargetBranch = (
   return remoteCandidates.find((candidate) => remoteBranches.includes(candidate)) ?? baseBranch;
 };
 
-export interface UseGitBranchScopeParams {
+interface UseGitBranchScopeParams {
   branches: GitBranch | null | undefined;
   status: GitStatus | null | undefined;
   remotes: GitRemote[];

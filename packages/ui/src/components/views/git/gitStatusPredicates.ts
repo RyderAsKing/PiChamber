@@ -20,3 +20,8 @@ export function isNewStatusFile(file: GitStatusFile): boolean {
   const working = file.working_dir?.trim();
   return index === 'A' || working === 'A' || index === '?' || working === '?';
 }
+
+/** A file a merge or rebase left for you to resolve. */
+export function isConflictedStatusFile(file: GitStatusFile): boolean {
+  return ['DD', 'AU', 'UD', 'UA', 'DU', 'AA', 'UU'].includes(`${file.index}${file.working_dir}`);
+}
