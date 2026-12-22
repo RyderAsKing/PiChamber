@@ -1,8 +1,6 @@
 import React from 'react';
 
-import { MessageFreshnessDetector } from '@/lib/messageFreshness';
 import type {
-  AnimationHandlers,
   AutoFollowState,
   ContentChangeReason,
   UseChatAutoFollowOptions,
@@ -24,7 +22,6 @@ import { useAutoFollowTurnObserver } from './autoFollow/useAutoFollowTurnObserve
 import { useAutoFollowKeyboardGestures } from './autoFollow/useAutoFollowKeyboardGestures';
 
 export type {
-  AnimationHandlers,
   AutoFollowState,
   ContentChangeReason,
   UseChatAutoFollowOptions,
@@ -266,7 +263,6 @@ export const useChatAutoFollow = ({
       return;
     }
     lastSessionKeyRef.current = currentSessionKey;
-    MessageFreshnessDetector.getInstance().recordSessionStart(currentSessionId);
     autoRef.current = null;
     if (pendingInitialRestoreRef.current && pendingInitialRestoreRef.current !== currentSessionKey) {
       pendingInitialRestoreRef.current = null;
@@ -436,35 +432,6 @@ export const useChatAutoFollow = ({
     [armEntryStickQuiet, scrollToBottom, updateOverflowAndButton],
   );
 
-  const animationHandlersRef = React.useRef<Map<string, AnimationHandlers>>(new Map());
-
-  const getAnimationHandlers = React.useCallback(
-    (messageId: string): AnimationHandlers => {
-      const cached = animationHandlersRef.current.get(messageId);
-      if (cached) return cached;
-
-      const kick = () => {
-        if (stateRef.current === 'following') {
-          scrollToBottom(false);
-        }
-      };
-
-      const handlers: AnimationHandlers = {
-        onChunk: kick,
-        onComplete: () => {
-          updateOverflowAndButton();
-        },
-        onStreamingCandidate: () => {},
-        onAnimationStart: () => {},
-        onAnimatedHeightChange: kick,
-        onReservationCancelled: () => {},
-      };
-      animationHandlersRef.current.set(messageId, handlers);
-      return handlers;
-    },
-    [scrollToBottom, updateOverflowAndButton],
-  );
-
   React.useEffect(() => {
     return () => {
       if (autoTimerRef.current) {
@@ -489,7 +456,6 @@ export const useChatAutoFollow = ({
     isFollowingProgrammatically,
     showScrollButton,
     notifyContentChange,
-    getAnimationHandlers,
     goToBottom,
     scrollToBottomOnSend,
     releaseAutoFollow,

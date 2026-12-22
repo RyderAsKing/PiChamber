@@ -432,19 +432,7 @@ const MarkdownRendererImpl: React.FC<MarkdownRendererProps> = ({
   return markdownContent;
 };
 
-export const MarkdownRenderer = React.memo(MarkdownRendererImpl, (prev, next) => {
-  return prev.content === next.content
-    && prev.isStreaming === next.isStreaming
-    && prev.disableStreamAnimation === next.disableStreamAnimation
-    && prev.variant === next.variant
-    && prev.isAnimated === next.isAnimated
-    && prev.skipFadeIn === next.skipFadeIn
-    && prev.className === next.className
-    && prev.messageId === next.messageId
-    && prev.onShowPopup === next.onShowPopup
-    && prev.enableFileReferences === next.enableFileReferences
-    && prev.part?.id === next.part?.id;
-});
+export const MarkdownRenderer = React.memo(MarkdownRendererImpl);
 
 const SimpleMarkdownRendererImpl: React.FC<{
   content: string;

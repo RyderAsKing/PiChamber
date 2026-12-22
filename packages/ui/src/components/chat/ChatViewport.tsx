@@ -4,7 +4,7 @@ import MessageList, { type MessageListHandle } from './MessageList';
 import { StatusRowContainer } from './StatusRowContainer';
 import { PromptNavigatorRail } from './components/PromptNavigatorRail';
 import { ScrollShadow } from '@/components/ui/ScrollShadow';
-import type { AnimationHandlers, ContentChangeReason } from '@/hooks/useChatAutoFollow';
+import type { ContentChangeReason } from '@/hooks/useChatAutoFollow';
 import { OverlayScrollbar } from '@/components/ui/OverlayScrollbar';
 import { cn } from '@/lib/utils';
 import type { StreamPhase } from './message/types';
@@ -23,7 +23,6 @@ export type ChatViewportProps = {
   directory?: string;
   scrollRef: React.RefObject<HTMLDivElement | null>;
   messageListRef: React.RefObject<MessageListHandle | null>;
-  pendingRevealWork: boolean;
   renderedMessages: SessionMessageRecord[];
   sessionIsWorking: boolean;
   sessionAwaitingRecovery: boolean;
@@ -42,8 +41,6 @@ export type ChatViewportProps = {
     compaction: PiCompactionInfo;
   } | null;
   handleMessageContentChange: (reason?: ContentChangeReason) => void;
-  getAnimationHandlers: (messageId: string) => AnimationHandlers;
-  scrollToBottom: () => void;
   isProgrammaticFollowActive: boolean;
   turnIds: string[];
   activeTurnId: string | null;
@@ -84,7 +81,6 @@ export const ChatViewport = React.memo(
     directory,
     scrollRef,
     messageListRef,
-    pendingRevealWork,
     renderedMessages,
     sessionIsWorking,
     sessionAwaitingRecovery,
@@ -94,8 +90,6 @@ export const ChatViewport = React.memo(
     retryOverlay,
     compactionOverlay,
     handleMessageContentChange,
-    getAnimationHandlers,
-    scrollToBottom,
     isProgrammaticFollowActive,
     turnIds,
     activeTurnId,
@@ -198,7 +192,6 @@ export const ChatViewport = React.memo(
                 key={currentSessionKey}
                 ref={messageListRef}
                 sessionKey={currentSessionId}
-                disableStaging={pendingRevealWork}
                 messages={renderedMessages}
                 sessionIsWorking={sessionIsWorking}
                 sessionAwaitingRecovery={sessionAwaitingRecovery}
@@ -208,8 +201,6 @@ export const ChatViewport = React.memo(
                 retryOverlay={retryOverlay}
                 compactionOverlay={compactionOverlay}
                 onMessageContentChange={handleMessageContentChange}
-                getAnimationHandlers={getAnimationHandlers}
-                scrollToBottom={scrollToBottom}
                 scrollRef={scrollRef}
                 directory={directory}
               />
@@ -266,37 +257,6 @@ export const ChatViewport = React.memo(
           ) : null}
         </div>
       </div>
-    );
-  },
-  (prev, next) => {
-    return (
-      prev.currentSessionId === next.currentSessionId &&
-      prev.currentSessionKey === next.currentSessionKey &&
-      prev.isDesktopExpandedInput === next.isDesktopExpandedInput &&
-      prev.isMobile === next.isMobile &&
-      prev.directory === next.directory &&
-      prev.scrollRef === next.scrollRef &&
-      prev.messageListRef === next.messageListRef &&
-      prev.pendingRevealWork === next.pendingRevealWork &&
-      prev.renderedMessages === next.renderedMessages &&
-      prev.sessionIsWorking === next.sessionIsWorking &&
-      prev.sessionAwaitingRecovery === next.sessionAwaitingRecovery &&
-      prev.awaitingPromptEcho === next.awaitingPromptEcho &&
-      prev.streamingMessageId === next.streamingMessageId &&
-      prev.activeStreamingPhase === next.activeStreamingPhase &&
-      prev.retryOverlay === next.retryOverlay &&
-      prev.compactionOverlay === next.compactionOverlay &&
-      prev.handleMessageContentChange === next.handleMessageContentChange &&
-      prev.getAnimationHandlers === next.getAnimationHandlers &&
-      prev.scrollToBottom === next.scrollToBottom &&
-      prev.isProgrammaticFollowActive === next.isProgrammaticFollowActive &&
-      prev.turnIds === next.turnIds &&
-      prev.activeTurnId === next.activeTurnId &&
-      prev.onSelectTurn === next.onSelectTurn &&
-      prev.showPromptNavigator === next.showPromptNavigator &&
-      prev.canLoadEarlierPrompts === next.canLoadEarlierPrompts &&
-      prev.isLoadingOlderPrompts === next.isLoadingOlderPrompts &&
-      prev.onLoadEarlierPrompts === next.onLoadEarlierPrompts
     );
   }
 );

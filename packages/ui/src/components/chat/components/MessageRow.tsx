@@ -1,6 +1,6 @@
 import React from 'react';
 
-import type { AnimationHandlers, ContentChangeReason } from '@/hooks/useChatAutoFollow';
+import type { ContentChangeReason } from '@/hooks/useChatAutoFollow';
 import ChatMessage from '../ChatMessage';
 import { ExtensionMessageCard } from '../message/parts/extension/ExtensionMessageCard';
 import { ExtensionNoteRow } from '../message/parts/extension/ExtensionNoteRow';
@@ -28,8 +28,6 @@ export interface MessageRowProps {
   animateUserOnMount?: boolean;
   onUserAnimationConsumed?: (messageId: string) => void;
   onContentChange: (reason?: ContentChangeReason) => void;
-  animationHandlers: AnimationHandlers;
-  scrollToBottom?: () => void;
 }
 
 export const MessageRow = React.memo<MessageRowProps>(
@@ -43,8 +41,6 @@ export const MessageRow = React.memo<MessageRowProps>(
     animateUserOnMount,
     onUserAnimationConsumed,
     onContentChange,
-    animationHandlers,
-    scrollToBottom,
   }) => {
     const info = message.info as {
       role?: string;
@@ -135,8 +131,6 @@ export const MessageRow = React.memo<MessageRowProps>(
         animateUserOnMount={animateUserOnMount}
         onUserAnimationConsumed={onUserAnimationConsumed}
         onContentChange={onContentChange}
-        animationHandlers={animationHandlers}
-        scrollToBottom={scrollToBottom}
         turnGroupingContext={turnGroupingContext}
         isInActiveTurn={isInActiveTurn}
         activeStreamingPhase={activeStreamingPhase}
@@ -151,19 +145,9 @@ export const MessageRow = React.memo<MessageRowProps>(
       prev.animateUserOnMount === next.animateUserOnMount &&
       prev.onUserAnimationConsumed === next.onUserAnimationConsumed &&
       prev.onContentChange === next.onContentChange &&
-      prev.scrollToBottom === next.scrollToBottom &&
       areTurnGroupingContextsEqual(prev.turnGroupingContext, next.turnGroupingContext) &&
       prev.isInActiveTurn === next.isInActiveTurn &&
-      prev.activeStreamingPhase === next.activeStreamingPhase &&
-      prev.animationHandlers?.onChunk === next.animationHandlers?.onChunk &&
-      prev.animationHandlers?.onComplete === next.animationHandlers?.onComplete &&
-      prev.animationHandlers?.onStreamingCandidate ===
-        next.animationHandlers?.onStreamingCandidate &&
-      prev.animationHandlers?.onAnimationStart === next.animationHandlers?.onAnimationStart &&
-      prev.animationHandlers?.onReservationCancelled ===
-        next.animationHandlers?.onReservationCancelled &&
-      prev.animationHandlers?.onAnimatedHeightChange ===
-        next.animationHandlers?.onAnimatedHeightChange
+      prev.activeStreamingPhase === next.activeStreamingPhase
     );
   },
 );

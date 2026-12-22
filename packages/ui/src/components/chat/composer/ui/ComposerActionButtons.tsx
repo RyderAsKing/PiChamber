@@ -128,20 +128,4 @@ export const ComposerActionButtons = React.memo(function ComposerActionButtons(p
             </button>
         </div>
     );
-}, (prev, next) => (
-    prev.isMobile === next.isMobile
-    && prev.footerIconButtonClass === next.footerIconButtonClass
-    && prev.sendIconSizeClass === next.sendIconSizeClass
-    && prev.stopIconSizeClass === next.stopIconSizeClass
-    && prev.canSend === next.canSend
-    && prev.disabledReason === next.disabledReason
-    && prev.canAbort === next.canAbort
-    && prev.hasContent === next.hasContent
-    && prev.currentSessionId === next.currentSessionId
-    && prev.newSessionDraftOpen === next.newSessionDraftOpen
-    && prev.isSending === next.isSending
-    && prev.isShellMode === next.isShellMode
-    && prev.onPrimaryAction === next.onPrimaryAction
-    && prev.onQueueMessage === next.onQueueMessage
-    && prev.onAbort === next.onAbort
-));
+});

@@ -5,7 +5,7 @@ import FoldedHistoryGate from './components/FoldedHistoryGate';
 import { TurnBlock } from './components/TurnBlock';
 import { UngroupedMessageRow } from './components/UngroupedMessageRow';
 import { HISTORY_FOLD_REVEAL_BATCH, HISTORY_GATE_ESTIMATED_SIZE, nextRevealedOlderCount, revealedCountForTurn, shouldFoldHistoryTurn } from './lib/turns/foldHistoryTurns';
-import type { AnimationHandlers, ContentChangeReason } from '@/hooks/useChatAutoFollow';
+import type { ContentChangeReason } from '@/hooks/useChatAutoFollow';
 import type { ChatMessageEntry, TurnRecord } from './lib/turns/types';
 import { useTurnRecords } from './hooks/useTurnRecords';
 import { useOlderHistoryDemand } from './hooks/useOlderHistoryDemand';
@@ -142,7 +142,6 @@ const useStableEvent = <TArgs extends unknown[], TResult>(handler: (...args: TAr
 
 interface MessageListProps {
     sessionKey: string;
-    disableStaging?: boolean;
     messages: ChatMessageEntry[];
     sessionIsWorking?: boolean;
     /** Latest turn was last seen working while the transport is unverified. */
@@ -162,8 +161,6 @@ interface MessageListProps {
         compaction: PiCompactionInfo;
     } | null;
     onMessageContentChange: (reason?: ContentChangeReason) => void;
-    getAnimationHandlers: (messageId: string) => AnimationHandlers;
-    scrollToBottom?: () => void;
     scrollRef?: React.RefObject<HTMLDivElement | null>;
     directory?: string;
 }
@@ -177,8 +174,6 @@ export interface MessageListHandle {
 interface MessageListEntryProps {
     entry: RenderEntry;
     onMessageContentChange: (reason?: ContentChangeReason) => void;
-    getAnimationHandlers: (messageId: string) => AnimationHandlers;
-    scrollToBottom?: () => void;
     sessionIsWorking: boolean;
     sessionAwaitingRecovery?: boolean;
     awaitingPromptEcho?: boolean;
@@ -193,8 +188,6 @@ interface MessageListEntryProps {
 const MessageListEntry = React.memo(({
     entry,
     onMessageContentChange,
-    getAnimationHandlers,
-    scrollToBottom,
     sessionIsWorking,
     sessionAwaitingRecovery = false,
     awaitingPromptEcho = false,
@@ -213,8 +206,6 @@ const MessageListEntry = React.memo(({
                 previousMessage={entry.previousMessage}
                 nextMessage={entry.nextMessage}
                 onMessageContentChange={onMessageContentChange}
-                getAnimationHandlers={getAnimationHandlers}
-                scrollToBottom={scrollToBottom}
                 shouldAnimateUserMessage={shouldAnimateUserMessage}
                 onUserAnimationConsumed={onUserAnimationConsumed}
                 activeStreamingMessageId={activeStreamingMessageId}
@@ -246,8 +237,6 @@ const MessageListEntry = React.memo(({
             activeStreamingMessageId={activeStreamingMessageId}
             activeStreamingPhase={activeStreamingPhase}
             onMessageContentChange={onMessageContentChange}
-            getAnimationHandlers={getAnimationHandlers}
-            scrollToBottom={scrollToBottom}
         />
     );
 });
@@ -261,8 +250,6 @@ type StaticHistoryListProps = {
     registerTanstackVirtualizer?: (virtualizer: TanstackVirtualizerInstance | null) => void;
     virtualizerKey: string;
     onMessageContentChange: (reason?: ContentChangeReason) => void;
-    getAnimationHandlers: (messageId: string) => AnimationHandlers;
-    scrollToBottom?: () => void;
     shouldAnimateUserMessage: (message: ChatMessageEntry) => boolean;
     onUserAnimationConsumed: (messageId: string) => void;
     onLoadOlderHistory: (foldedCount: number) => void;
@@ -278,7 +265,7 @@ type RevealViewportSnapshot = {
     } | null;
 };
 
-const StaticHistoryList = React.memo(({ entries, scrollRef, registerTanstackVirtualizer, virtualizerKey, onMessageContentChange, getAnimationHandlers, scrollToBottom, shouldAnimateUserMessage, onUserAnimationConsumed, onLoadOlderHistory, onLoadAllHistory, }: StaticHistoryListProps) => {
+const StaticHistoryList = React.memo(({ entries, scrollRef, registerTanstackVirtualizer, virtualizerKey, onMessageContentChange, shouldAnimateUserMessage, onUserAnimationConsumed, onLoadOlderHistory, onLoadAllHistory, }: StaticHistoryListProps) => {
     // --- Quiet-window prepend (mobile) --------------------------------------
     // Gesture tracking for the deferred-prepend decision. Refs only: reading
     // them never re-renders, and the render-phase reconcile below needs them.
@@ -481,8 +468,6 @@ const StaticHistoryList = React.memo(({ entries, scrollRef, registerTanstackVirt
                 key={entry.key}
                 entry={entry}
                 onMessageContentChange={onMessageContentChange}
-                getAnimationHandlers={getAnimationHandlers}
-                scrollToBottom={scrollToBottom}
                 sessionIsWorking={false}
                 shouldAnimateUserMessage={shouldAnimateUserMessage}
                 onUserAnimationConsumed={onUserAnimationConsumed}
@@ -492,7 +477,7 @@ const StaticHistoryList = React.memo(({ entries, scrollRef, registerTanstackVirt
                 onLoadAllHistory={onLoadAllHistory}
                 />
         );
-    }, [getAnimationHandlers, onLoadAllHistory, onLoadOlderHistory, onMessageContentChange, onUserAnimationConsumed, scrollToBottom, shouldAnimateUserMessage]);
+    }, [onLoadAllHistory, onLoadOlderHistory, onMessageContentChange, onUserAnimationConsumed, shouldAnimateUserMessage]);
 
     // Until the scroller has a size (its first commit) every row is drawn, in
     // the same tree, so the rows are kept when the virtualizer takes over.
@@ -537,8 +522,6 @@ const StreamingTailContent: React.FC<{
     sessionId: string | null;
     directory?: string;
     onMessageContentChange: (reason?: ContentChangeReason) => void;
-    getAnimationHandlers: (messageId: string) => AnimationHandlers;
-    scrollToBottom?: () => void;
     sessionIsWorking: boolean;
     sessionAwaitingRecovery?: boolean;
     awaitingPromptEcho?: boolean;
@@ -551,8 +534,6 @@ const StreamingTailContent: React.FC<{
     sessionId,
     directory,
     onMessageContentChange,
-    getAnimationHandlers,
-    scrollToBottom,
     sessionIsWorking,
     sessionAwaitingRecovery = false,
     awaitingPromptEcho = false,
@@ -577,8 +558,6 @@ const StreamingTailContent: React.FC<{
         <MessageListEntry
             entry={liveEntry}
             onMessageContentChange={onMessageContentChange}
-            getAnimationHandlers={getAnimationHandlers}
-            scrollToBottom={scrollToBottom}
             sessionIsWorking={sessionIsWorking}
             sessionAwaitingRecovery={sessionAwaitingRecovery}
             awaitingPromptEcho={awaitingPromptEcho}
@@ -603,8 +582,6 @@ const MessageList = React.forwardRef<MessageListHandle, MessageListProps>(({
     retryOverlay = null,
     compactionOverlay = null,
     onMessageContentChange,
-    getAnimationHandlers,
-    scrollToBottom,
     scrollRef,
     directory,
 }, ref) => {
@@ -674,10 +651,6 @@ const MessageList = React.forwardRef<MessageListHandle, MessageListProps>(({
         previousOrder: string[];
         animatedIds: Set<string>;
     }>({ sessionKey: undefined, previousOrder: [], animatedIds: new Set() });
-    const stableGetAnimationHandlers = useStableEvent(getAnimationHandlers);
-    const stableScrollToBottom = useStableEvent(() => {
-        scrollToBottom?.();
-    });
 
     const baseDisplayMessages = React.useMemo(
         () => streamPerfMeasure('ui.message_list.base_display_ms', () => dedupeMessagesById(messages)),
@@ -1133,8 +1106,6 @@ const MessageList = React.forwardRef<MessageListHandle, MessageListProps>(({
                     registerTanstackVirtualizer={registerTanstackVirtualizer}
                     virtualizerKey={sessionKey}
                     onMessageContentChange={stableHistoryContentChange}
-                    getAnimationHandlers={stableGetAnimationHandlers}
-                    scrollToBottom={stableScrollToBottom}
                     shouldAnimateUserMessage={shouldAnimateUserMessage}
                     onUserAnimationConsumed={onUserAnimationConsumed}
                     onLoadOlderHistory={loadOlderHistory}
@@ -1147,8 +1118,6 @@ const MessageList = React.forwardRef<MessageListHandle, MessageListProps>(({
                     sessionId={sessionKey ?? null}
                     directory={directory}
                     onMessageContentChange={stableTailContentChange}
-                    getAnimationHandlers={stableGetAnimationHandlers}
-                    scrollToBottom={stableScrollToBottom}
                     sessionIsWorking={sessionIsWorking}
                     sessionAwaitingRecovery={sessionAwaitingRecovery}
                     awaitingPromptEcho={awaitingPromptEcho}
@@ -1163,8 +1132,6 @@ const MessageList = React.forwardRef<MessageListHandle, MessageListProps>(({
                     key={entry.key}
                     entry={entry}
                     onMessageContentChange={stableTailContentChange}
-                    getAnimationHandlers={stableGetAnimationHandlers}
-                    scrollToBottom={stableScrollToBottom}
                     sessionIsWorking={sessionIsWorking}
                     shouldAnimateUserMessage={shouldAnimateUserMessage}
                     onUserAnimationConsumed={onUserAnimationConsumed}

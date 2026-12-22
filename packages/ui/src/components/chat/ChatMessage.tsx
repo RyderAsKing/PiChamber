@@ -5,7 +5,7 @@ import { useDeviceInfo } from '@/lib/device';
 import { useThemeSystem } from '@/contexts/useThemeSystem';
 import { cn } from '@/lib/utils';
 
-import type { AnimationHandlers, ContentChangeReason } from '@/hooks/useChatAutoFollow';
+import type { ContentChangeReason } from '@/hooks/useChatAutoFollow';
 import MessageBody from './message/MessageBody';
 import { isUserBubbleContentPart } from './message/partUtils';
 import type { StreamPhase } from './message/types';
@@ -18,14 +18,8 @@ import type { TurnGroupingContext } from './lib/turns/types';
 import { copyMarkdownToClipboard, copyTextToClipboard } from '@/lib/clipboard';
 import { FadeInOnReveal } from './message/FadeInOnReveal';
 import { streamPerfCount } from '@/stores/utils/streamDebug';
-import {
-  areOptionalNeighborMessagesEqual,
-  areRenderRelevantMessagesEqual,
-  areTurnGroupingContextsEqual,
-} from './message/renderCompare';
 import { getAssistantError, extractMessageTextContent } from './message/chatMessageTextContent';
 import { useChatMessageModelMetadata } from './message/useChatMessageModelMetadata';
-import { useChatMessageAnimation } from './message/useChatMessageAnimation';
 import { useChatMessagePopupState } from './message/useChatMessagePopupState';
 import { LazyToolOutputDialog } from './message/LazyToolOutputDialog';
 
@@ -43,8 +37,6 @@ interface ChatMessageProps {
     parts: Part[];
   };
   onContentChange?: (reason?: ContentChangeReason) => void;
-  animationHandlers?: AnimationHandlers;
-  scrollToBottom?: () => void;
   turnGroupingContext?: TurnGroupingContext;
   isInActiveTurn?: boolean;
   activeStreamingPhase?: StreamPhase | null;
@@ -57,7 +49,6 @@ const ChatMessage: React.FC<ChatMessageProps> = ({
   previousMessage,
   nextMessage,
   onContentChange,
-  animationHandlers,
   turnGroupingContext,
   isInActiveTurn = false,
   activeStreamingPhase = null,
@@ -67,7 +58,6 @@ const ChatMessage: React.FC<ChatMessageProps> = ({
   const { isMobile, isTablet, hasTouchInput } = useDeviceInfo();
   const alwaysShowMessageActions = isMobile || isTablet;
   const { currentTheme } = useThemeSystem();
-  const messageContainerRef = React.useRef<HTMLDivElement | null>(null);
 
   streamPerfCount('ui.chat_message.render');
   if (isInActiveTurn) {
@@ -136,20 +126,6 @@ const ChatMessage: React.FC<ChatMessageProps> = ({
   // files but no text skips the bubble box instead of leaving an empty pill.
   const hasUserBubbleContent = isUser && displayParts.some(isUserBubbleContentPart);
 
-  const assistantTextParts = React.useMemo(() => {
-    if (isUser) {
-      return [];
-    }
-    return displayParts.filter((part) => part.type === 'text');
-  }, [displayParts, isUser]);
-
-  const toolParts = React.useMemo(() => {
-    if (isUser) {
-      return [];
-    }
-    return message.parts.filter((part) => part.type === 'tool');
-  }, [isUser, message.parts]);
-
   const {
     popupContent,
     handleShowPopup,
@@ -157,18 +133,6 @@ const ChatMessage: React.FC<ChatMessageProps> = ({
   } = useChatMessagePopupState();
 
   const shouldHideUserMessage = isUser && displayParts.length === 0;
-
-  const hasOpenStep = !isMessageCompleted && typeof messageFinish !== 'string';
-
-  const shouldCoordinateRendering = React.useMemo(() => {
-    if (isUser) {
-      return false;
-    }
-    if (assistantTextParts.length === 0 || toolParts.length === 0) {
-      return hasOpenStep;
-    }
-    return true;
-  }, [assistantTextParts.length, toolParts.length, hasOpenStep, isUser]);
 
   const themeVariant = currentTheme?.metadata.variant;
   const isDarkTheme = React.useMemo(() => {
@@ -206,17 +170,6 @@ const ChatMessage: React.FC<ChatMessageProps> = ({
     }
     return 'completed';
   }, [activeStreamingPhase, isInActiveTurn, isMessageCompleted]);
-
-  useChatMessageAnimation({
-    message,
-    isUser,
-    sessionId,
-    streamPhase,
-    assistantTextParts,
-    shouldCoordinateRendering,
-    animationHandlers,
-    messageContainerRef,
-  });
 
   React.useEffect(() => {
     if (!isUser || !animateUserOnMount) {
@@ -308,7 +261,6 @@ const ChatMessage: React.FC<ChatMessageProps> = ({
         )}
         id={`message-${message.info.id}`}
         data-message-id={message.info.id}
-        ref={messageContainerRef}
       >
         <div className="chat-message-column relative">
           {isUser ? (
@@ -386,15 +338,4 @@ const ChatMessage: React.FC<ChatMessageProps> = ({
   );
 };
 
-export default React.memo(ChatMessage, (prev, next) => {
-  return (
-    areRenderRelevantMessagesEqual(prev.message, next.message) &&
-    areOptionalNeighborMessagesEqual(prev.previousMessage, next.previousMessage) &&
-    areOptionalNeighborMessagesEqual(prev.nextMessage, next.nextMessage) &&
-    prev.isInActiveTurn === next.isInActiveTurn &&
-    prev.activeStreamingPhase === next.activeStreamingPhase &&
-    prev.animateUserOnMount === next.animateUserOnMount &&
-    prev.onUserAnimationConsumed === next.onUserAnimationConsumed &&
-    areTurnGroupingContextsEqual(prev.turnGroupingContext, next.turnGroupingContext)
-  );
-});
+export default ChatMessage;

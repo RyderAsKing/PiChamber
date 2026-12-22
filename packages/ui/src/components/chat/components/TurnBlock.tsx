@@ -1,6 +1,6 @@
 import React from 'react';
 
-import type { AnimationHandlers, ContentChangeReason } from '@/hooks/useChatAutoFollow';
+import type { ContentChangeReason } from '@/hooks/useChatAutoFollow';
 import {
   isTurnAssistantWorking,
   resolveTurnStreamingAssistantId,
@@ -31,8 +31,6 @@ export interface TurnBlockProps {
   /** The session was last seen working while the transport is unverified. */
   sessionAwaitingRecovery?: boolean;
   onMessageContentChange: (reason?: ContentChangeReason) => void;
-  getAnimationHandlers: (messageId: string) => AnimationHandlers;
-  scrollToBottom?: () => void;
   shouldAnimateUserMessage: (message: ChatMessageEntry) => boolean;
   onUserAnimationConsumed: (messageId: string) => void;
   activeStreamingMessageId?: string | null;
@@ -48,8 +46,6 @@ export const TurnBlock = React.memo(
     sessionAwaitingRecovery = false,
     awaitingPromptEcho = false,
     onMessageContentChange,
-    getAnimationHandlers,
-    scrollToBottom,
     shouldAnimateUserMessage,
     onUserAnimationConsumed,
     activeStreamingMessageId,
@@ -128,17 +124,13 @@ export const TurnBlock = React.memo(
             animateUserOnMount={shouldAnimateUserMessage(message)}
             onUserAnimationConsumed={onUserAnimationConsumed}
             onContentChange={onMessageContentChange}
-            animationHandlers={getAnimationHandlers(message.info.id)}
-            scrollToBottom={scrollToBottom}
           />
         );
       },
       [
-        getAnimationHandlers,
         nextEntryFirstMessage,
         turn.assistantMessages,
         onMessageContentChange,
-        scrollToBottom,
         turn.userMessage,
         revealedPartIds,
         userMessageVariant,

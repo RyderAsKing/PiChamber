@@ -252,7 +252,6 @@ export const ChatContainer: React.FC<ChatContainerProps> = ({ active = true, aut
     const {
         scrollRef,
         notifyContentChange: handleMessageContentChange,
-        getAnimationHandlers,
         goToBottom,
         scrollToBottomOnSend,
         releaseAutoFollow,
@@ -626,7 +625,6 @@ export const ChatContainer: React.FC<ChatContainerProps> = ({ active = true, aut
                 directory={effectiveSessionDirectory}
                 scrollRef={scrollRef}
                 messageListRef={messageListRef}
-                pendingRevealWork={timelineController.pendingRevealWork}
                 renderedMessages={timelineController.renderedMessages}
                 sessionIsWorking={sessionIsWorking}
                 sessionAwaitingRecovery={sessionAwaitingRecovery}
@@ -636,8 +634,6 @@ export const ChatContainer: React.FC<ChatContainerProps> = ({ active = true, aut
                 retryOverlay={retryOverlay}
                 compactionOverlay={compactionOverlay}
                 handleMessageContentChange={handleMessageContentChange}
-                getAnimationHandlers={getAnimationHandlers}
-                scrollToBottom={resumeToLatestInstant}
                 isProgrammaticFollowActive={isFollowingProgrammatically}
                 turnIds={timelineController.turnIds}
                 activeTurnId={timelineController.activeTurnId}

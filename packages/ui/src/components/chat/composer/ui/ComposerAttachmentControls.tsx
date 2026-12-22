@@ -130,14 +130,4 @@ export const ComposerAttachmentControls = React.memo(function ComposerAttachment
             ) : null}
         </div>
     );
-}, (prev, next) => (
-    prev.footerIconButtonClass === next.footerIconButtonClass
-    && prev.iconSizeClass === next.iconSizeClass
-    && prev.handlePickLocalFiles === next.handlePickLocalFiles
-    && prev.onOpenSettings === next.onOpenSettings
-    && prev.onMenuOpenChange === next.onMenuOpenChange
-    && prev.onOpenMobileSheet === next.onOpenMobileSheet
-    && prev.isAttachmentDisabled === next.isAttachmentDisabled
-    && prev.disabled === next.disabled
-    && prev.onLinkGitHub === next.onLinkGitHub
-));
+});
