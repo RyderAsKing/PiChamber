@@ -8,8 +8,7 @@ export const normalizeTerminalShell = (value) => {
 };
 
 const shellIdFromPath = (value) => {
-  const filename = String(value || '').replace(/\\/g, '/').split('/').pop()?.toLowerCase() || '';
-  const id = filename.endsWith('.exe') ? filename.slice(0, -4) : filename;
+  const id = value.split(/[\\/]/).pop().toLowerCase().replace(/\.exe$/, '');
   return TERMINAL_SHELL_ID_SET.has(id) ? id : null;
 };
 
@@ -24,13 +23,12 @@ export const getTerminalShellLoginArgs = (executable, platform = process.platfor
   return null;
 };
 
-export const createTerminalShellResolver = ({ fs, path, searchPathFor, isExecutable, buildAugmentedPath = () => env.PATH || '', platform = process.platform, env = process.env }) => {
+/** `findExecutable` looks a bare name up on PATH; candidates that are paths are used as they are. */
+export const createTerminalShellResolver = ({ fs, path, findExecutable, isExecutable, platform = process.platform, env = process.env }) => {
   const resolveExecutable = (candidate) => {
     if (!candidate) return null;
-    const value = String(candidate);
-    const found = value.includes('/') || value.includes('\\') ? value : searchPathFor(value, buildAugmentedPath());
-    if (found && isExecutable(found)) return found;
-    return isExecutable(value) ? value : null;
+    if (!/[\\/]/.test(candidate)) return findExecutable(candidate);
+    return isExecutable(candidate) ? candidate : null;
   };
 
   const defaultCandidates = () => platform === 'win32'
@@ -45,12 +43,7 @@ export const createTerminalShellResolver = ({ fs, path, searchPathFor, isExecuta
       ]
     : [env.PICHAMBER_TERMINAL_SHELL, env.SHELL, '/bin/zsh', '/bin/bash', '/bin/sh', 'zsh', 'bash', 'sh'];
 
-  const resolveCandidates = (candidates) => {
-    const seen = new Set();
-    return candidates
-      .map(resolveExecutable)
-      .filter((candidate) => candidate && !seen.has(candidate) && seen.add(candidate));
-  };
+  const resolveCandidates = (candidates) => [...new Set(candidates.map(resolveExecutable).filter(Boolean))];
 
   const list = async () => {
     let configuredShells = [];

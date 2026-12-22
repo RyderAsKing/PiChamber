@@ -3,18 +3,16 @@ import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { createProxyMiddleware, responseInterceptor } from 'http-proxy-middleware';
 import { registerFsRoutes } from '../fs/routes.js';
 import { registerGitRoutes } from '../git/routes.js';
 import { registerGitHubRoutes } from '../github/index.js';
 import { createPreviewProxyRuntime } from '../preview/proxy-runtime.js';
 import { createServerBrowserRuntime } from '../server-browser/runtime.js';
-import { createRequestSecurityRuntime } from '../security/request-security.js';
 import { mergePathValues } from '../server/path-utils.js';
 import { createTerminalRuntime } from '../terminal/runtime.js';
 import { createSttRuntime } from '../stt/runtime.js';
 import { parseSpeechModelsUrl } from '../stt/local/model-catalog.js';
-import { getExecutableSearchDirectories } from '../tunnels/executable-search.js';
+import { findExecutableOnPath, isExecutableFile } from '../tunnels/executable-search.js';
 
 export const normalizeDirectoryPath = (value) => {
   if (typeof value !== 'string') return '';
@@ -23,23 +21,6 @@ export const normalizeDirectoryPath = (value) => {
 };
 
 const buildAugmentedPath = () => mergePathValues(process.env.PATH || '', process.env.Path || '', path.delimiter);
-
-const searchPathFor = (name) => {
-  for (const directory of getExecutableSearchDirectories()) {
-    const candidate = path.join(directory, name);
-    if (fs.existsSync(candidate)) return candidate;
-  }
-  return name;
-};
-
-const isExecutable = (filePath) => {
-  try {
-    fs.accessSync(filePath, fs.constants.X_OK);
-    return true;
-  } catch {
-    return fs.existsSync(filePath);
-  }
-};
 
 const resolveProjectDirectory = async (req) => {
   const header = typeof req.get === 'function' ? req.get('x-pichamber-directory') : null;
@@ -57,8 +38,7 @@ const resolveProjectDirectory = async (req) => {
 };
 
 export const registerWorkspaceIntegrations = ({
-  app, server, express, uiAuthController, dataDir, liveRevocation = null,
-  security = createRequestSecurityRuntime(),
+  app, server, express, uiAuthController, dataDir, liveRevocation, security,
 }) => {
   registerGitRoutes(app);
   registerGitHubRoutes(app);
@@ -71,23 +51,20 @@ export const registerWorkspaceIntegrations = ({
     normalizeDirectoryPath,
     resolveProjectDirectory,
     buildAugmentedPath,
-    resolveGitBinaryForSpawn: () => searchPathFor(process.platform === 'win32' ? 'git.exe' : 'git'),
+    resolveGitBinaryForSpawn: () => findExecutableOnPath('git') ?? 'git',
     pichamberUserConfigRoot: path.join(os.homedir(), '.config'),
   });
   const terminalRuntime = createTerminalRuntime({
     app,
     server,
-    express,
     fs,
     path,
     uiAuthController,
     liveRevocation,
     buildAugmentedPath,
-    searchPathFor,
-    isExecutable,
-    isRequestOriginAllowed: security.isRequestOriginAllowed,
-    isCrossSiteRequest: security.isCrossSiteRequest,
-    rejectWebSocketUpgrade: security.rejectWebSocketUpgrade,
+    findExecutable: findExecutableOnPath,
+    isExecutable: isExecutableFile,
+    security,
   });
   // An unusable mirror address is not replaced by the default host: local
   // model downloads fail with the same message, shown in Settings.
@@ -99,28 +76,14 @@ export const registerWorkspaceIntegrations = ({
     express,
     uiAuthController,
     liveRevocation,
-    isRequestOriginAllowed: security.isRequestOriginAllowed,
-    isCrossSiteRequest: security.isCrossSiteRequest,
-    rejectWebSocketUpgrade: security.rejectWebSocketUpgrade,
+    security,
     modelsDir: path.join(dataDir, 'speech-models'),
     // A mirror serving Hugging Face's /<repo>/resolve/<revision>/<file> paths;
     // downloads are still checked against the pinned sizes and checksums.
     modelsUrl: process.env.PICHAMBER_SPEECH_MODELS_URL || undefined,
     configFile: path.join(dataDir, 'stt', 'config.json'),
   });
-  createPreviewProxyRuntime({
-    crypto,
-    URL,
-    createProxyMiddleware,
-    responseInterceptor,
-  }).attach(app, {
-    server,
-    express,
-    uiAuthController,
-    isRequestOriginAllowed: security.isRequestOriginAllowed,
-    isCrossSiteRequest: security.isCrossSiteRequest,
-    rejectWebSocketUpgrade: security.rejectWebSocketUpgrade,
-  });
+  createPreviewProxyRuntime({ app, server, express, uiAuthController, security });
   const serverBrowserRuntime = createServerBrowserRuntime({
     app,
     server,
@@ -128,9 +91,7 @@ export const registerWorkspaceIntegrations = ({
     dataDir,
     uiAuthController,
     liveRevocation,
-    isRequestOriginAllowed: security.isRequestOriginAllowed,
-    isCrossSiteRequest: security.isCrossSiteRequest,
-    rejectWebSocketUpgrade: security.rejectWebSocketUpgrade,
+    security,
   });
   return {
     shutdown: async () => {

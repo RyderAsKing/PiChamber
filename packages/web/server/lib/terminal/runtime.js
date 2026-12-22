@@ -1,23 +1,37 @@
 import { randomUUID } from 'node:crypto';
-import { WebSocketServer } from 'ws';
+
+import { resolveLinuxPtyLaunch } from '../inherited-env.js';
+import { serveAuthenticatedWebSocket } from '../security/authenticated-websocket.js';
+import { sanitizeTerminalHistoryChunk } from './history.js';
+import { createTerminalShellResolver, getTerminalShellLoginArgs, normalizeTerminalShell } from './shells.js';
 import {
   TERMINAL_WS_MAX_PAYLOAD_BYTES,
   TERMINAL_WS_PATH,
   createTerminalWsControlFrame,
-  parseRequestPathname,
   readTerminalWsControlFrame,
 } from './terminal-ws-protocol.js';
-import { sanitizeTerminalHistoryChunk } from './history.js';
 import { consumeTerminalThemeQueries, terminalThemeModeReport } from './theme-response.js';
-import { createTerminalShellResolver, getTerminalShellLoginArgs, normalizeTerminalShell } from './shells.js';
-import { stripAppImageArgv0Leak, resolveLinuxPtyLaunch } from '../inherited-env.js';
 
 const MAX_SESSIONS = 20;
 const MAX_HISTORY_BYTES = 512 * 1024;
 const MAX_INPUT_CHARS = 65_536;
+const MAX_COLS = 1000;
+const MAX_ROWS = 500;
 const IDLE_TIMEOUT_MS = 30 * 60 * 1000;
+const IDLE_SWEEP_MS = 5 * 60 * 1000;
 const TERMINATION_GRACE_MS = 1000;
-const validateSize = (value, max) => Number.isInteger(value) && value >= 1 && value <= max;
+const RUNTIME = typeof globalThis.Bun === 'undefined' ? 'node' : 'bun';
+// Variables of the server's own process that must not reach a person's shell.
+// AppImage exports ARGV0, which zsh would use as argv[0] for every command.
+const PRIVATE_VARIABLES = ['ARGV0', 'BASH_XTRACEFD', 'BASH_ENV', 'ENV', 'ELECTRON_RUN_AS_NODE'];
+
+const httpError = (status, message) => Object.assign(new Error(message), { status });
+
+const checkSize = (cols, rows) => {
+  const fits = (value, max) => Number.isInteger(value) && value >= 1 && value <= max;
+  if (!fits(cols, MAX_COLS) || !fits(rows, MAX_ROWS)) throw httpError(400, 'Invalid terminal dimensions');
+};
+
 const trimHistory = (history) => {
   const bytes = Buffer.from(history);
   if (bytes.byteLength <= MAX_HISTORY_BYTES) return history;
@@ -26,415 +40,302 @@ const trimHistory = (history) => {
   return bytes.subarray(start).toString('utf8');
 };
 
+const importPtyProvider = async () => {
+  if (RUNTIME === 'bun') {
+    try {
+      return { spawn: (await import('bun-pty')).spawn, backend: 'bun-pty' };
+    } catch { /* node-pty below */ }
+  }
+  return { spawn: (await import('node-pty')).spawn, backend: 'node-pty' };
+};
+
+const killProcess = (pty, force) => {
+  // The group first, so what the shell started ends with it.
+  if (process.platform !== 'win32' && pty.pid > 0) {
+    try { process.kill(-pty.pid, force ? 'SIGKILL' : 'SIGTERM'); } catch { /* already gone */ }
+  }
+  try { pty.kill(force ? 'SIGKILL' : undefined); } catch { /* already gone */ }
+};
+
 export function createTerminalRuntime({
-  app, server, fs, path, uiAuthController, buildAugmentedPath, searchPathFor, isExecutable,
-  isRequestOriginAllowed, isCrossSiteRequest, rejectWebSocketUpgrade, TERMINAL_INPUT_WS_HEARTBEAT_INTERVAL_MS,
-  // Live-revocation owner for this transport: upgrades are tracked under the
-  // authenticated principal so a later revocation or global invalidation
-  // closes the socket. Lifetime is not tied to the 60-second URL token TTL
-  // used to establish the connection.
-  liveRevocation = null, loadPtyProvider, terminalTerminationGraceMs = TERMINATION_GRACE_MS,
+  app, server, fs, path, uiAuthController, liveRevocation, security, buildAugmentedPath, findExecutable, isExecutable,
+  loadPtyProvider = importPtyProvider, terminalTerminationGraceMs = TERMINATION_GRACE_MS,
 }) {
   const sessions = new Map();
-  const pendingSessionCreates = new Map();
-  const pendingSessionRestarts = new Map();
-  const connections = new Set();
+  const pendingCreates = new Map();
+  const pendingRestarts = new Map();
   const pendingTerminations = new Set();
-  const runtime = typeof globalThis.Bun === 'undefined' ? 'node' : 'bun';
-  let ptyProviderPromise = null;
-  let wsServer = new WebSocketServer({ noServer: true, maxPayload: TERMINAL_WS_MAX_PAYLOAD_BYTES });
-  const shellResolver = createTerminalShellResolver({ fs, path, searchPathFor, isExecutable, buildAugmentedPath });
-
-  const getPtyProvider = async () => {
-    if (!ptyProviderPromise) {
-      ptyProviderPromise = loadPtyProvider ? loadPtyProvider() : (async () => {
-        if (typeof globalThis.Bun !== 'undefined') {
-          try { const pty = await import('bun-pty'); return { spawn: pty.spawn, backend: 'bun-pty' }; } catch { /* fall through */ }
-        }
-        const pty = await import('node-pty');
-        return { spawn: pty.spawn, backend: 'node-pty' };
-      })();
-    }
-    return ptyProviderPromise;
-  };
+  // Each connected socket, with the ids of the terminals it watches.
+  const attachments = new Map();
+  let ptyProvider = null;
+  const shellResolver = createTerminalShellResolver({ fs, path, findExecutable, isExecutable });
 
   const spawnPty = async ({ cwd, cols, rows, themeMode, shell, loginShell }) => {
-    const provider = await getPtyProvider();
-    const resolvedShell = await shellResolver.resolve(shell);
-    let lastError = null;
-    for (const executable of resolvedShell.executables) {
+    ptyProvider ??= loadPtyProvider();
+    const provider = await ptyProvider;
+    const { id, executables } = await shellResolver.resolve(shell);
+    let lastError = new Error('No executable shell found');
+    for (const executable of executables) {
       const args = loginShell ? getTerminalShellLoginArgs(executable) : [];
-      if (!args) throw new Error(`Terminal shell "${resolvedShell.id}" does not support login mode`);
-      try {
-        const env = { ...process.env, PATH: buildAugmentedPath(), TERM: 'xterm-256color', COLORTERM: 'truecolor', COLORFGBG: themeMode === 'light' ? '0;15' : '15;0', PICHAMBER_SERVER_TERMINAL: '1' };
+      if (!args) throw new Error(`Terminal shell "${id}" does not support login mode`);
+      const env = {
+        ...process.env,
+        PATH: buildAugmentedPath(),
+        TERM: 'xterm-256color',
+        COLORTERM: 'truecolor',
+        COLORFGBG: themeMode === 'light' ? '0;15' : '15;0',
+        PICHAMBER_SERVER_TERMINAL: '1',
         // The daemon's IPC fd is closed inside the PTY. An explicit override is
         // required because bun-pty also inherits Bun's native process environment.
-        env.NODE_CHANNEL_FD = '';
-        delete env.BASH_XTRACEFD; delete env.BASH_ENV; delete env.ENV; delete env.ELECTRON_RUN_AS_NODE;
-        // AppImage exports ARGV0; zsh would otherwise rewrite argv[0] for every command (#2588).
-        // bun-pty also merges the native OS environ, so wrap with `env -u ARGV0` on Linux.
-        stripAppImageArgv0Leak(env);
-        const launch = resolveLinuxPtyLaunch(executable, args);
-        const options = { name: 'xterm-256color', cwd, cols, rows, env, ...(process.platform === 'win32' ? { useConpty: true } : {}) };
-        return { process: provider.spawn(launch.executable, launch.args, options), backend: provider.backend, shell: resolvedShell.id, loginShell };
-      } catch (error) { lastError = error; }
-    }
-    throw lastError ?? new Error('No executable shell found');
-  };
-
-  const killProcess = (ptyProcess, force = false) => {
-    if (!ptyProcess) return;
-    if (process.platform !== 'win32' && Number.isInteger(ptyProcess.pid) && ptyProcess.pid > 0) {
-      try { process.kill(-ptyProcess.pid, force ? 'SIGKILL' : 'SIGTERM'); } catch { /* already gone */ }
-    }
-    try { ptyProcess.kill(force ? 'SIGKILL' : undefined); } catch { /* already gone */ }
-  };
-
-  const terminateProcess = (ptyProcess, force = false) => {
-    if (!ptyProcess) return Promise.resolve();
-    if (force) { killProcess(ptyProcess, true); return Promise.resolve(); }
-    let termination;
-    termination = new Promise((resolve) => {
-      let settled = false;
-      let disposable = null;
-      const finish = () => {
-        if (settled) return;
-        settled = true;
-        clearTimeout(timeout);
-        disposable?.dispose?.();
-        resolve();
+        NODE_CHANNEL_FD: '',
       };
-      const timeout = setTimeout(() => { killProcess(ptyProcess, true); finish(); }, terminalTerminationGraceMs);
-      try { disposable = ptyProcess.onExit(() => finish()); } catch { /* backend is already gone */ }
-      killProcess(ptyProcess, false);
+      for (const name of PRIVATE_VARIABLES) delete env[name];
+      const launch = resolveLinuxPtyLaunch(executable, args);
+      const options = { name: 'xterm-256color', cwd, cols, rows, env, ...(process.platform === 'win32' ? { useConpty: true } : {}) };
+      try {
+        return { process: provider.spawn(launch.executable, launch.args, options), backend: provider.backend };
+      } catch (error) {
+        lastError = error;
+      }
+    }
+    throw lastError;
+  };
+
+  /** Ends a process: at once with `force`, else after it had a moment to exit by itself. */
+  const terminate = (pty, { force = false } = {}) => {
+    if (!pty) return;
+    if (force) return killProcess(pty, true);
+    const termination = new Promise((resolve) => {
+      const timeout = setTimeout(() => { killProcess(pty, true); resolve(); }, terminalTerminationGraceMs);
+      pty.onExit(() => { clearTimeout(timeout); resolve(); });
+      killProcess(pty, false);
     }).finally(() => pendingTerminations.delete(termination));
     pendingTerminations.add(termination);
     return termination;
   };
 
   const send = (socket, message) => {
-    if (socket?.readyState !== 1) return false;
-    try { socket.send(createTerminalWsControlFrame(message), { binary: true }); return true; } catch { return false; }
+    if (socket.readyState === 1) socket.send(createTerminalWsControlFrame({ ...message, v: 3 }), { binary: true });
   };
-
-  const closeAttachments = (sessionId, code, message) => {
-    for (const connection of connections) {
-      if (!connection.attachments.delete(sessionId)) continue;
-      send(connection.socket, { t: 'error', v: 3, s: sessionId, code, message, fatal: true });
-    }
-  };
-
-  const snapshot = (session) => ({
-    t: 'snapshot', v: 3, s: session.id, q: session.sequence, history: session.history,
-    status: session.status, exitCode: session.exitCode, signal: session.signal,
-    runtime, ptyBackend: session.backend,
-  });
 
   const publish = (session, event) => {
     session.sequence += 1;
-    const message = { ...event, v: 3, s: session.id, q: session.sequence };
-    for (const connection of connections) {
-      const attachment = connection.attachments.get(session.id);
-      if (!attachment) continue;
-      if (attachment.initializing) attachment.pending.push(message);
-      else send(connection.socket, message);
+    for (const [socket, ids] of attachments) {
+      if (ids.has(session.id)) send(socket, { ...event, s: session.id, q: session.sequence });
     }
   };
 
-  const drainEvents = (session) => {
-    if (session.draining) return;
-    session.draining = true;
-    try {
-      while (session.eventQueue.length > 0) {
-        const event = session.eventQueue.shift();
-        if (event.process !== session.process) continue;
-        if (event.type === 'output') {
-          const theme = consumeTerminalThemeQueries(session.pendingThemeControlSequence, event.data, {
-            themeMode: session.themeMode,
-            background: session.terminalBackground,
-            foreground: session.terminalForeground,
-            modeEnabled: session.themeModeEnabled,
-          });
-          session.pendingThemeControlSequence = theme.pending;
-          session.themeModeEnabled = theme.modeEnabled;
-          for (const response of theme.responses) session.process?.write(response);
-          const sanitized = sanitizeTerminalHistoryChunk(session.pendingHistoryControlSequence, event.data);
-          session.pendingHistoryControlSequence = sanitized.pending;
-          session.history = trimHistory(session.history + sanitized.visible);
-          session.lastActivity = Date.now();
-          publish(session, { t: 'output', d: event.data, ...(sanitized.visible !== event.data ? { r: sanitized.visible } : {}) });
-        } else {
-          session.status = 'exited';
-          session.exitCode = Number.isInteger(event.exitCode) ? event.exitCode : null;
-          session.signal = Number.isInteger(event.signal) ? event.signal : null;
-          session.process = null;
-          publish(session, { t: 'exit', exitCode: session.exitCode, signal: session.signal });
-        }
-      }
-    } finally { session.draining = false; }
+  /** Forgets a terminal and tells whoever watches it why. The caller ends its process. */
+  const remove = (session, code, message) => {
+    sessions.delete(session.id);
+    for (const [socket, ids] of attachments) {
+      if (ids.delete(session.id)) send(socket, { t: 'error', s: session.id, code, message, fatal: true });
+    }
   };
 
-  const wire = (session, ptyProcess) => {
-    ptyProcess.onData((data) => { session.eventQueue.push({ type: 'output', process: ptyProcess, data }); drainEvents(session); });
-    ptyProcess.onExit(({ exitCode, signal }) => { session.eventQueue.push({ type: 'exit', process: ptyProcess, exitCode, signal }); drainEvents(session); });
+  const onOutput = (session, data) => {
+    const theme = consumeTerminalThemeQueries(session.pendingThemeControlSequence, data, {
+      themeMode: session.themeMode,
+      background: session.terminalBackground,
+      foreground: session.terminalForeground,
+      modeEnabled: session.themeModeEnabled,
+    });
+    const history = sanitizeTerminalHistoryChunk(session.pendingHistoryControlSequence, data);
+    session.pendingThemeControlSequence = theme.pending;
+    session.themeModeEnabled = theme.modeEnabled;
+    session.pendingHistoryControlSequence = history.pending;
+    session.history = trimHistory(session.history + history.visible);
+    session.lastActivity = Date.now();
+    publish(session, { t: 'output', d: data, ...(history.visible !== data ? { r: history.visible } : {}) });
+    for (const response of theme.responses) session.process.write(response);
   };
 
-  const validateCwd = async (cwd) => {
-    if (typeof cwd !== 'string' || !cwd.trim()) throw new Error('cwd is required');
-    const stats = await fs.promises.stat(cwd).catch(() => null);
-    if (!stats?.isDirectory()) throw new Error('Invalid working directory');
+  const onExit = (session, { exitCode, signal }) => {
+    session.status = 'exited';
+    session.exitCode = Number.isInteger(exitCode) ? exitCode : null;
+    session.signal = Number.isInteger(signal) ? signal : null;
+    session.process = null;
+    publish(session, { t: 'exit', exitCode: session.exitCode, signal: session.signal });
   };
 
   const applyAppearance = (session, { themeMode, terminalBackground, terminalForeground }) => {
-    const previous = [session.themeMode, session.terminalBackground, session.terminalForeground];
+    const before = [session.themeMode, session.terminalBackground, session.terminalForeground].join();
     if (themeMode === 'light' || themeMode === 'dark') session.themeMode = themeMode;
     if (typeof terminalBackground === 'string') session.terminalBackground = terminalBackground;
     if (typeof terminalForeground === 'string') session.terminalForeground = terminalForeground;
-    const changed = previous[0] !== session.themeMode || previous[1] !== session.terminalBackground || previous[2] !== session.terminalForeground;
-    if (changed && session.themeModeEnabled) {
-      try { session.process?.write(terminalThemeModeReport(session.themeMode)); } catch { /* process exited */ }
-    }
+    const changed = before !== [session.themeMode, session.terminalBackground, session.terminalForeground].join();
+    if (changed && session.themeModeEnabled) session.process?.write(terminalThemeModeReport(session.themeMode));
   };
 
-  const startSession = async (session, { cwd, cols, rows, themeMode = 'dark', terminalBackground, terminalForeground, shell, loginShell }, clear = true) => {
-    await validateCwd(cwd);
-    const spawned = await spawnPty({ cwd, cols, rows, themeMode, shell, loginShell });
-    if (clear) { session.history = ''; session.pendingHistoryControlSequence = ''; session.pendingThemeControlSequence = ''; session.themeModeEnabled = false; }
-    session.cwd = cwd; session.cols = cols; session.rows = rows; session.process = spawned.process;
-    session.backend = spawned.backend; session.shell = spawned.shell; session.loginShell = spawned.loginShell; session.status = 'running'; session.exitCode = null; session.signal = null;
-    session.themeMode = themeMode === 'light' ? 'light' : 'dark'; session.terminalBackground = terminalBackground; session.terminalForeground = terminalForeground;
-    session.lastActivity = Date.now(); session.eventQueue.length = 0;
-    wire(session, spawned.process);
-  };
-
-  const createSession = async ({ sessionId, cwd, cols = 80, rows = 24, themeMode, terminalBackground, terminalForeground, shell = 'auto', loginShell = false }) => {
-    if (!validateSize(cols, 1000) || !validateSize(rows, 500)) throw new Error('Invalid terminal dimensions');
+  /** Starts a process for `session` in place of the one it has, which keeps running when this throws. */
+  const startProcess = async (session, { cwd, cols, rows, themeMode, terminalBackground, terminalForeground, shell, loginShell }) => {
+    if (typeof cwd !== 'string' || !cwd.trim()) throw new Error('cwd is required');
+    if (!(await fs.promises.stat(cwd).catch(() => null))?.isDirectory()) throw new Error('Invalid working directory');
+    checkSize(cols, rows);
     if (typeof loginShell !== 'boolean') throw new Error('Invalid terminal login mode');
+    const { process: pty, backend } = await spawnPty({ cwd, cols, rows, themeMode, shell, loginShell });
+    Object.assign(session, {
+      cwd, cols, rows, backend, process: pty, status: 'running', exitCode: null, signal: null,
+      history: '', pendingHistoryControlSequence: '', pendingThemeControlSequence: '', themeModeEnabled: false,
+      themeMode: themeMode === 'light' ? 'light' : 'dark', terminalBackground, terminalForeground,
+      lastActivity: Date.now(),
+    });
+    // A replaced process may still print or end; that is no longer this terminal's.
+    pty.onData((data) => { if (session.process === pty) onOutput(session, data); });
+    pty.onExit((exit) => { if (session.process === pty) onExit(session, exit); });
+  };
+
+  const createSession = async ({ sessionId, cwd, cols = 80, rows = 24, shell = 'auto', loginShell = false, ...appearance }) => {
     const normalizedShell = normalizeTerminalShell(shell);
     if (!normalizedShell) throw new Error('Invalid terminal shell');
+    if (typeof cwd !== 'string') throw new Error('cwd is required');
     const id = typeof sessionId === 'string' && sessionId.trim() ? sessionId.trim() : randomUUID();
     if (id.length > 128) throw new Error('Invalid terminal session id');
+
     const existing = sessions.get(id);
-    const resolvedCwd = path.resolve(cwd);
-    if (existing?.status === 'running') {
-      if (path.resolve(existing.cwd) !== resolvedCwd) throw new Error('Terminal session belongs to a different working directory');
-      applyAppearance(existing, { themeMode, terminalBackground, terminalForeground });
-      return existing;
-    }
-    const pending = pendingSessionCreates.get(id);
-    if (pending) {
-      if (pending.cwd !== resolvedCwd) throw new Error('Terminal session belongs to a different working directory');
-      if (pending.shell !== normalizedShell) throw new Error('Terminal session is already being created with a different shell');
-      if (pending.loginShell !== loginShell) throw new Error('Terminal session is already being created with a different login mode');
-      const session = await pending.promise;
-      applyAppearance(session, { themeMode, terminalBackground, terminalForeground });
+    const pending = pendingCreates.get(id);
+    const running = existing?.status === 'running' ? existing : pending;
+    if (running) {
+      if (path.resolve(running.cwd) !== path.resolve(cwd)) throw new Error('Terminal session belongs to a different working directory');
+      if (pending && pending.shell !== normalizedShell) throw new Error('Terminal session is already being created with a different shell');
+      if (pending && pending.loginShell !== loginShell) throw new Error('Terminal session is already being created with a different login mode');
+      const session = pending ? await pending.promise : existing;
+      applyAppearance(session, appearance);
       return session;
     }
-    if (!existing && sessions.size + pendingSessionCreates.size >= MAX_SESSIONS) throw new Error('Maximum terminal sessions reached');
-    const creation = (async () => {
-      const session = existing ?? { id, sequence: 0, history: '', pendingHistoryControlSequence: '', pendingThemeControlSequence: '', eventQueue: [], draining: false };
-      await startSession(session, { cwd, cols, rows, themeMode, terminalBackground, terminalForeground, shell: normalizedShell, loginShell });
-      sessions.set(id, session);
-      return session;
-    })();
-    const pendingEntry = { cwd: resolvedCwd, shell: normalizedShell, loginShell, promise: creation };
-    pendingSessionCreates.set(id, pendingEntry);
-    try { return await creation; }
-    finally { if (pendingSessionCreates.get(id) === pendingEntry) pendingSessionCreates.delete(id); }
+
+    if (!existing && sessions.size + pendingCreates.size >= MAX_SESSIONS) throw httpError(429, 'Maximum terminal sessions reached');
+    const session = existing ?? { id, sequence: 0 };
+    const promise = startProcess(session, { ...appearance, cwd, cols, rows, shell: normalizedShell, loginShell })
+      .then(() => { sessions.set(id, session); return session; })
+      .finally(() => pendingCreates.delete(id));
+    pendingCreates.set(id, { cwd, shell: normalizedShell, loginShell, promise });
+    return promise;
   };
 
-  wsServer.on('connection', (socket) => {
-    const connection = { socket, attachments: new Map() };
-    connections.add(connection);
-    send(socket, { t: 'hello', v: 3 });
-    const heartbeat = setInterval(() => { try { socket.ping(); } catch { /* closed */ } }, TERMINAL_INPUT_WS_HEARTBEAT_INTERVAL_MS);
-    socket.on('message', (raw, isBinary) => {
-      if (!isBinary) { send(socket, { t: 'error', v: 3, code: 'BAD_FRAME', message: 'Binary control frame required', fatal: false }); return; }
-      const message = readTerminalWsControlFrame(raw);
-      if (!message || message.v !== 3 || typeof message.t !== 'string') { send(socket, { t: 'error', v: 3, code: 'BAD_FRAME', message: 'Invalid terminal frame', fatal: false }); return; }
-      if (message.t === 'ping') { send(socket, { t: 'pong', v: 3 }); return; }
-      if (message.t === 'hello') return;
-      const id = typeof message.s === 'string' ? message.s : '';
-      if (!id) { send(socket, { t: 'error', v: 3, code: 'BAD_FRAME', message: 'Session id required', fatal: false }); return; }
-      if (message.t === 'detach') { connection.attachments.delete(id); return; }
-      const session = sessions.get(id);
-      if (!session) { send(socket, { t: 'error', v: 3, s: id, code: 'SESSION_NOT_FOUND', message: 'Terminal session not found', fatal: true }); return; }
-      if (message.t === 'attach') {
-        const attachment = { initializing: true, pending: [] };
-        connection.attachments.set(id, attachment);
-        const initial = snapshot(session);
-        send(socket, initial);
-        for (const event of attachment.pending) if (event.q > initial.q) send(socket, event);
-        attachment.pending.length = 0; attachment.initializing = false;
-        return;
-      }
-      if (message.t === 'write') {
-        if (typeof message.d !== 'string' || !message.d || message.d.length > MAX_INPUT_CHARS) { send(socket, { t: 'error', v: 3, s: id, code: 'BAD_INPUT', message: 'Invalid terminal input', fatal: false }); return; }
-        if (session.status !== 'running' || !session.process) { send(socket, { t: 'error', v: 3, s: id, code: 'NOT_RUNNING', message: 'Terminal is not running', fatal: false }); return; }
-        try { session.process.write(message.d); session.lastActivity = Date.now(); } catch { send(socket, { t: 'error', v: 3, s: id, code: 'WRITE_FAILED', message: 'Failed to write to terminal', fatal: false }); }
-      }
-    });
-    const cleanup = () => { clearInterval(heartbeat); connection.attachments.clear(); connections.delete(connection); };
-    socket.on('close', cleanup); socket.on('error', () => {});
-  });
-
-  const trackUpgradePrincipal = (socket, principal, generation) => {
-    if (!principal || typeof liveRevocation?.trackLiveConnection !== 'function') return null;
-    let tracked;
-    try {
-      tracked = liveRevocation.trackLiveConnection({
-        principal,
-        close: () => {
-          if (!socket.destroyed) socket.destroy();
-        },
-        generation,
-      });
-    } catch {
-      try { if (!socket.destroyed) socket.destroy(); } catch {}
-      // A throwing tracker already destroyed the socket above; return an
-      // inactive entry so the caller skips handleUpgrade like any other
-      // rejected registration instead of upgrading a destroyed socket.
-      return { active: false, end: () => {}, revoke: () => false };
-    }
-    // Covers the pending window (gates passed, upgrade not yet handled), a
-    // failed upgrade, and the natural close after the WebSocket is live.
-    // Rejected registrations (revoked/stale-generation/over-limit/disposed)
-    // already destroyed the socket via close(); the inactive entry keeps the
-    // close handler safe and signals the caller to skip handleUpgrade.
-    socket.once('close', () => tracked.end());
-    return tracked;
-  };
-
-  const upgradeHandler = (req, socket, head) => {
-    if (parseRequestPathname(req.url) !== TERMINAL_WS_PATH) return;
-    void (async () => {
-      try {
-        let principal = null;
-        let generation;
-        try {
-          if (typeof liveRevocation?.getGeneration === 'function') generation = liveRevocation.getGeneration();
-        } catch {
-          generation = undefined;
-        }
-        if (uiAuthController?.enabled) {
-          principal = await uiAuthController.ensureSessionToken(req, null);
-          if (!principal) { rejectWebSocketUpgrade(socket, 401, 'UI authentication required'); return; }
-          if (!await isRequestOriginAllowed(req)) { rejectWebSocketUpgrade(socket, 403, 'Invalid origin'); return; }
-        } else if (await isCrossSiteRequest(req)) {
-          // Without UI auth, another site's page must not open this socket.
-          rejectWebSocketUpgrade(socket, 403, 'Invalid origin'); return;
-        }
-        if (!wsServer) { rejectWebSocketUpgrade(socket, 500, 'Terminal WebSocket unavailable'); return; }
-        // Deterministic verify-registration barrier: generation was captured
-        // before the auth/origin awaits, so a revocation or global
-        // invalidation racing verification reject-closes here without trusting
-        // the principal. An inactive entry means the socket is already
-        // destroyed — never call handleUpgrade for it.
-        const tracked = trackUpgradePrincipal(socket, principal, generation);
-        if (principal && tracked && tracked.active === false) return;
-        wsServer.handleUpgrade(req, socket, head, (ws) => wsServer.emit('connection', ws, req));
-      } catch { rejectWebSocketUpgrade(socket, 500, 'Upgrade failed'); }
-    })();
-  };
-  server.on('upgrade', upgradeHandler);
-
-  app.get('/api/terminal/shells', async (_req, res) => {
-    try {
-      const shells = await shellResolver.list();
-      res.json(shells.map(({ id, name, supportsLogin }) => ({ id, name, supportsLogin })));
-    } catch (error) {
-      res.status(500).json({ error: error?.message || 'Failed to list terminal shells' });
-    }
-  });
-  app.post('/api/terminal/create', async (req, res) => {
-    try { const session = await createSession(req.body ?? {}); res.json({ sessionId: session.id, cols: session.cols, rows: session.rows, status: session.status }); }
-    catch (error) { res.status(error?.message === 'Maximum terminal sessions reached' ? 429 : 400).json({ error: error?.message || 'Failed to create terminal session' }); }
-  });
-  app.post('/api/terminal/:sessionId/resize', (req, res) => {
-    const session = sessions.get(req.params.sessionId);
-    if (!session) return res.status(404).json({ error: 'Terminal session not found' });
-    const { cols, rows } = req.body ?? {};
-    if (!validateSize(cols, 1000) || !validateSize(rows, 500)) return res.status(400).json({ error: 'Invalid terminal dimensions' });
-    try { if (session.status === 'running') session.process?.resize(cols, rows); session.cols = cols; session.rows = rows; res.json({ success: true, cols, rows }); }
-    catch (error) { res.status(500).json({ error: error?.message || 'Failed to resize terminal' }); }
-  });
-  app.post('/api/terminal/:sessionId/appearance', (req, res) => {
-    const session = sessions.get(req.params.sessionId);
-    if (!session) return res.status(404).json({ error: 'Terminal session not found' });
-    applyAppearance(session, req.body ?? {});
-    res.json({ success: true });
-  });
-  app.post('/api/terminal/:sessionId/restart', async (req, res) => {
-    const session = sessions.get(req.params.sessionId);
-    if (!session) return res.status(404).json({ error: 'Terminal session not found' });
-    const cwd = req.body?.cwd ?? session.cwd;
-    const cols = req.body?.cols ?? session.cols;
-    const rows = req.body?.rows ?? session.rows;
-    const themeMode = req.body?.themeMode ?? session.themeMode;
-    const terminalBackground = req.body?.terminalBackground ?? session.terminalBackground;
-    const terminalForeground = req.body?.terminalForeground ?? session.terminalForeground;
-    const shell = req.body?.shell ?? 'auto';
-    const loginShell = req.body?.loginShell ?? false;
-    const previousRestart = pendingSessionRestarts.get(session.id) ?? Promise.resolve();
-    const restart = previousRestart.catch(() => {}).then(async () => {
-      await validateCwd(cwd);
-      if (!validateSize(cols, 1000) || !validateSize(rows, 500)) throw new Error('Invalid terminal dimensions');
-      if (typeof loginShell !== 'boolean') throw new Error('Invalid terminal login mode');
+  const restartSession = (session, requested) => {
+    const previous = pendingRestarts.get(session.id) ?? Promise.resolve();
+    const restart = previous.catch(() => {}).then(async () => {
       const oldProcess = session.process;
-      const spawned = await spawnPty({ cwd, cols, rows, themeMode, shell, loginShell });
-      session.process = spawned.process; session.backend = spawned.backend; session.shell = spawned.shell; session.loginShell = spawned.loginShell; session.cwd = cwd; session.cols = cols; session.rows = rows;
-      session.history = ''; session.pendingHistoryControlSequence = ''; session.pendingThemeControlSequence = ''; session.themeModeEnabled = false; session.status = 'running'; session.exitCode = null; session.signal = null; session.eventQueue.length = 0;
-      session.themeMode = themeMode === 'light' ? 'light' : 'dark'; session.terminalBackground = terminalBackground; session.terminalForeground = terminalForeground;
-       wire(session, spawned.process); void terminateProcess(oldProcess); publish(session, { t: 'restarted', history: '' });
-    });
-    pendingSessionRestarts.set(session.id, restart);
-    try {
-      await restart;
-      res.json({ sessionId: session.id, cols, rows, status: session.status });
-    } catch (error) { res.status(400).json({ error: error?.message || 'Failed to restart terminal' }); }
-    finally { if (pendingSessionRestarts.get(session.id) === restart) pendingSessionRestarts.delete(session.id); }
-  });
-  app.delete('/api/terminal/:sessionId', async (req, res) => {
-    const session = sessions.get(req.params.sessionId);
-    if (!session) return res.status(404).json({ error: 'Terminal session not found' });
-    sessions.delete(session.id);
-    closeAttachments(session.id, 'CLOSED', 'Terminal closed');
-    await terminateProcess(session.process);
-    res.json({ success: true });
-  });
-  app.post('/api/terminal/force-kill', (req, res) => {
-    const { sessionId, cwd } = req.body ?? {}; let killedCount = 0;
-    const killedSessionIds = [];
-    for (const [id, session] of sessions) {
-      if ((sessionId && id !== sessionId) || (!sessionId && cwd && session.cwd !== cwd)) continue;
-      sessions.delete(id); closeAttachments(id, 'KILLED', 'Terminal was killed'); void terminateProcess(session.process, true); killedSessionIds.push(id); killedCount += 1;
+      const { cwd, cols, rows, themeMode, terminalBackground, terminalForeground } = session;
+      const kept = { cwd, cols, rows, themeMode, terminalBackground, terminalForeground, shell: 'auto', loginShell: false };
+      const given = Object.fromEntries(Object.entries(requested).filter(([, value]) => value != null));
+      await startProcess(session, { ...kept, ...given });
+      void terminate(oldProcess);
+      if (sessions.get(session.id) !== session) {
+        terminate(session.process, { force: true });
+        throw new Error('Terminal was closed while it restarted');
+      }
+      publish(session, { t: 'restarted', history: '' });
+      return { sessionId: session.id, cols: session.cols, rows: session.rows, status: session.status };
+    }).finally(() => { if (pendingRestarts.get(session.id) === restart) pendingRestarts.delete(session.id); });
+    pendingRestarts.set(session.id, restart);
+    return restart;
+  };
+
+  const onFrame = (socket, raw, isBinary) => {
+    const refuse = (code, message, { s, fatal = false } = {}) => send(socket, { t: 'error', s, code, message, fatal });
+    if (!isBinary) return refuse('BAD_FRAME', 'Binary control frame required');
+    const message = readTerminalWsControlFrame(raw);
+    if (message?.v !== 3 || typeof message.t !== 'string') return refuse('BAD_FRAME', 'Invalid terminal frame');
+    if (message.t === 'ping') return send(socket, { t: 'pong' });
+    if (message.t === 'hello') return;
+    const s = message.s;
+    if (typeof s !== 'string' || !s) return refuse('BAD_FRAME', 'Session id required');
+    if (message.t === 'detach') return void attachments.get(socket).delete(s);
+    const session = sessions.get(s);
+    if (!session) return refuse('SESSION_NOT_FOUND', 'Terminal session not found', { s, fatal: true });
+    if (message.t === 'attach') {
+      attachments.get(socket).add(s);
+      send(socket, {
+        t: 'snapshot', s, q: session.sequence, history: session.history,
+        status: session.status, exitCode: session.exitCode, signal: session.signal,
+        runtime: RUNTIME, ptyBackend: session.backend,
+      });
+    } else if (message.t === 'write') {
+      if (typeof message.d !== 'string' || !message.d || message.d.length > MAX_INPUT_CHARS) return refuse('BAD_INPUT', 'Invalid terminal input', { s });
+      if (!session.process) return refuse('NOT_RUNNING', 'Terminal is not running', { s });
+      try {
+        session.process.write(message.d);
+        session.lastActivity = Date.now();
+      } catch {
+        refuse('WRITE_FAILED', 'Failed to write to terminal', { s });
+      }
     }
-    res.json({ success: true, killedCount, killedSessionIds });
+  };
+
+  const webSocket = serveAuthenticatedWebSocket({
+    server, path: TERMINAL_WS_PATH, maxPayload: TERMINAL_WS_MAX_PAYLOAD_BYTES, security, uiAuthController, liveRevocation,
+    onConnection: (socket) => {
+      attachments.set(socket, new Set());
+      socket.on('close', () => attachments.delete(socket));
+      socket.on('message', (raw, isBinary) => onFrame(socket, raw, isBinary));
+      send(socket, { t: 'hello' });
+    },
   });
+
+  const answer = (run, failureStatus = 400) => async (req, res) => {
+    try {
+      res.json(await run(req));
+    } catch (error) {
+      res.status(error.status ?? failureStatus).json({ error: error.message });
+    }
+  };
+  const answerFor = (run, failureStatus) => answer((req) => {
+    const session = sessions.get(req.params.sessionId);
+    if (!session) throw httpError(404, 'Terminal session not found');
+    return run(session, req.body ?? {});
+  }, failureStatus);
+
+  app.get('/api/terminal/shells', answer(async () => (
+    (await shellResolver.list()).map(({ id, name, supportsLogin }) => ({ id, name, supportsLogin }))
+  ), 500));
+  app.post('/api/terminal/create', answer(async (req) => {
+    const { id, cols, rows, status } = await createSession(req.body ?? {});
+    return { sessionId: id, cols, rows, status };
+  }));
+  app.post('/api/terminal/:sessionId/resize', answerFor((session, { cols, rows }) => {
+    checkSize(cols, rows);
+    session.process?.resize(cols, rows);
+    Object.assign(session, { cols, rows });
+    return { success: true, cols, rows };
+  }, 500));
+  app.post('/api/terminal/:sessionId/appearance', answerFor((session, appearance) => {
+    applyAppearance(session, appearance);
+    return { success: true };
+  }));
+  app.post('/api/terminal/:sessionId/restart', answerFor(restartSession));
+  app.delete('/api/terminal/:sessionId', answerFor(async (session) => {
+    remove(session, 'CLOSED', 'Terminal closed');
+    await terminate(session.process);
+    return { success: true };
+  }));
+  app.post('/api/terminal/force-kill', answer((req) => {
+    const { sessionId, cwd } = req.body ?? {};
+    const doomed = [...sessions.values()].filter((session) => (sessionId ? session.id === sessionId : !cwd || session.cwd === cwd));
+    for (const session of doomed) {
+      remove(session, 'KILLED', 'Terminal was killed');
+      terminate(session.process, { force: true });
+    }
+    return { success: true, killedCount: doomed.length, killedSessionIds: doomed.map(({ id }) => id) };
+  }));
 
   const idleSweep = setInterval(() => {
-    const now = Date.now();
-    for (const [id, session] of sessions) {
-      const attached = [...connections].some((connection) => connection.attachments.has(id));
-      if (!attached && now - session.lastActivity > IDLE_TIMEOUT_MS) {
-        sessions.delete(id); closeAttachments(id, 'IDLE_TIMEOUT', 'Terminal expired after being idle'); void terminateProcess(session.process, true);
-      }
+    for (const session of sessions.values()) {
+      const watched = [...attachments.values()].some((ids) => ids.has(session.id));
+      if (watched || Date.now() - session.lastActivity <= IDLE_TIMEOUT_MS) continue;
+      remove(session, 'IDLE_TIMEOUT', 'Terminal expired after being idle');
+      terminate(session.process, { force: true });
     }
-  }, 5 * 60 * 1000);
+  }, IDLE_SWEEP_MS);
 
   const shutdown = async () => {
-    server.off('upgrade', upgradeHandler); clearInterval(idleSweep);
-    await Promise.allSettled([...pendingSessionRestarts.values()]);
-    for (const session of sessions.values()) void terminateProcess(session.process, true);
+    clearInterval(idleSweep);
+    await Promise.allSettled([...pendingCreates.values()].map(({ promise }) => promise).concat([...pendingRestarts.values()]));
+    for (const session of sessions.values()) terminate(session.process, { force: true });
     sessions.clear();
     await Promise.allSettled([...pendingTerminations]);
-    if (!wsServer) return;
-    for (const client of wsServer.clients) client.terminate();
-    await Promise.race([
-      new Promise((resolve) => wsServer.close(resolve)),
-      new Promise((resolve) => setTimeout(resolve, 1000)),
-    ]);
-    wsServer = null;
+    await webSocket.close();
   };
   return { shutdown };
 }

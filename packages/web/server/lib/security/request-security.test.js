@@ -4,95 +4,96 @@ import { createRequestSecurityRuntime } from './request-security.js';
 const createRuntime = (deps = {}) => createRequestSecurityRuntime(deps);
 
 describe('request security runtime', () => {
-  test('allows the configured public URL behind a proxy that rewrites Host', async () => {
+  test('allows the configured public URL behind a proxy that rewrites Host', () => {
     const request = {
       headers: { origin: 'https://pichamber.example.com', host: 'pichamber:3000', 'x-forwarded-proto': 'https' },
       socket: {},
     };
-    await expect(createRuntime().isRequestOriginAllowed(request)).resolves.toBe(false);
+    expect(createRuntime().isRequestOriginAllowed(request)).toBe(false);
     const runtime = createRuntime({ getPublicUrl: () => 'https://pichamber.example.com' });
-    await expect(runtime.isRequestOriginAllowed(request)).resolves.toBe(true);
-    await expect(runtime.isRequestOriginAllowed({
+    expect(runtime.isRequestOriginAllowed(request)).toBe(true);
+    expect(runtime.isRequestOriginAllowed({
       ...request,
       headers: { ...request.headers, origin: 'https://evil.example.com' },
-    })).resolves.toBe(false);
+    })).toBe(false);
   });
 
-  test('allows packaged client origins for remote client transports', async () => {
+  test('allows packaged client origins for remote client transports', () => {
     const runtime = createRuntime();
 
-    await expect(runtime.isRequestOriginAllowed({
+    expect(runtime.isRequestOriginAllowed({
       headers: {
         origin: 'pichamber-ui://app',
         host: '192.168.1.130:1202',
       },
       socket: {},
-    })).resolves.toBe(true);
+    })).toBe(true);
 
-    await expect(runtime.isRequestOriginAllowed({
+    expect(runtime.isRequestOriginAllowed({
       headers: {
         origin: 'capacitor://localhost',
         host: '192.168.1.130:1202',
       },
       socket: {},
-    })).resolves.toBe(true);
+    })).toBe(true);
 
     // Android Capacitor WebView (androidScheme 'https') reports this origin.
-    await expect(runtime.isRequestOriginAllowed({
+    expect(runtime.isRequestOriginAllowed({
       headers: {
         origin: 'https://localhost',
         host: '192.168.1.130:1202',
       },
       socket: {},
-    })).resolves.toBe(true);
+    })).toBe(true);
 
-    await expect(runtime.isRequestOriginAllowed({
+    expect(runtime.isRequestOriginAllowed({
       headers: {
         origin: 'http://localhost',
         host: '192.168.1.130:1202',
       },
       socket: {},
-    })).resolves.toBe(true);
+    })).toBe(true);
   });
 
-  test('rejects unknown origins', async () => {
+  test('rejects unknown origins', () => {
     const runtime = createRuntime();
 
-    await expect(runtime.isRequestOriginAllowed({
+    expect(runtime.isRequestOriginAllowed({
       headers: {
         origin: 'https://evil.example.com',
         host: '192.168.1.130:1202',
       },
       socket: {},
-    })).resolves.toBe(false);
+    })).toBe(false);
   });
 
   describe('cross-site requests', () => {
     const request = (headers, extra = {}) => ({ headers: { host: '127.0.0.1:3001', ...headers }, socket: {}, ...extra });
 
-    test('allows requests without an Origin', async () => {
-      await expect(createRuntime().isCrossSiteRequest(request({}))).resolves.toBe(false);
+    test('allows requests without an Origin', () => {
+      expect(createRuntime().isCrossSiteRequest(request({}))).toBe(false);
     });
 
-    test('allows PiChamber itself, packaged clients, and loopback pages', async () => {
+    test('allows PiChamber itself, packaged clients, and loopback pages', () => {
       const runtime = createRuntime();
+      expect(runtime.isRequestOriginAllowed({ headers: { host: '[::1]:3001', origin: 'http://[::1]:3001' }, socket: {} })).toBe(true);
       for (const origin of ['http://127.0.0.1:3001', 'http://localhost:3001', 'pichamber-ui://app', 'capacitor://localhost', 'http://localhost:5180', 'http://127.0.0.1:4000']) {
-        await expect(runtime.isCrossSiteRequest(request({ origin }))).resolves.toBe(false);
+        expect(runtime.isCrossSiteRequest(request({ origin }))).toBe(false);
       }
     });
 
-    test('allows a request the browser marks same-origin behind a proxy that rewrote Host', async () => {
-      await expect(createRuntime().isCrossSiteRequest(request({
+    test('allows a request the browser marks same-origin behind a proxy that rewrote Host', () => {
+      expect(createRuntime().isCrossSiteRequest(request({
         origin: 'http://192.168.1.20:5180',
         'sec-fetch-site': 'same-origin',
-      }))).resolves.toBe(false);
+      }))).toBe(false);
     });
 
-    test('refuses other sites, opaque origins, and a forged same-site claim', async () => {
+    test('refuses other sites, opaque origins, and a forged same-site claim', () => {
       const runtime = createRuntime();
-      await expect(runtime.isCrossSiteRequest(request({ origin: 'https://evil.example.com' }))).resolves.toBe(true);
-      await expect(runtime.isCrossSiteRequest(request({ origin: 'null' }))).resolves.toBe(true);
-      await expect(runtime.isCrossSiteRequest(request({ origin: 'https://evil.example.com', 'sec-fetch-site': 'same-site' }))).resolves.toBe(true);
+      expect(runtime.isCrossSiteRequest(request({ origin: 'https://evil.example.com' }))).toBe(true);
+      expect(runtime.isCrossSiteRequest(request({ origin: 'null' }))).toBe(true);
+      expect(runtime.isCrossSiteRequest(request({ origin: 'https://evil.example.com', 'sec-fetch-site': 'same-site' }))).toBe(true);
     });
 
     const runGuard = async (req) => {

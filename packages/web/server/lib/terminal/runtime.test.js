@@ -65,20 +65,16 @@ const start = async ({ shells = ['sh', 'bash', 'zsh'], ignoresTerm = false, ...o
   const app = express().use(express.json());
   const server = http.createServer(app);
   const executables = shells.map((name) => `/bin/${name}`);
-  const security = createRequestSecurityRuntime();
   const runtime = createTerminalRuntime({
     app,
     server,
-    fs: { promises: { stat: fs.promises.stat, readFile: async () => '# shells\n/bin/false\n' } },
+    fs: { promises: { stat: (file) => fs.promises.stat(file), readFile: async () => '# shells\n/bin/false\n' } },
     path,
     uiAuthController: null,
     buildAugmentedPath: () => '/bin',
-    searchPathFor: (name, searchPath) => executables.find((file) => file === `${searchPath}/${name}`) ?? null,
+    findExecutable: (name) => executables.find((file) => file === `/bin/${name}`) ?? null,
     isExecutable: (file) => executables.includes(file),
-    isRequestOriginAllowed: security.isRequestOriginAllowed,
-    isCrossSiteRequest: security.isCrossSiteRequest,
-    rejectWebSocketUpgrade: (socket, status) => socket.end(`HTTP/1.1 ${status} Refused\r\n\r\n`),
-    TERMINAL_INPUT_WS_HEARTBEAT_INTERVAL_MS: 30_000,
+    security: createRequestSecurityRuntime(),
     loadPtyProvider: async () => ({ backend: 'fake-pty', spawn }),
     terminalTerminationGraceMs: 10,
     ...options,
@@ -328,6 +324,20 @@ describe('ending a terminal', () => {
     expect(processes.map(({ kills }) => kills)).toEqual([[]]);
   });
 
+  it('leaves no process behind when it is closed while it restarts', async () => {
+    let load;
+    const { create, post, close, processes } = await start();
+    await create();
+    const folderIsThere = vi.spyOn(fs.promises, 'stat').mockImplementationOnce(() => new Promise((resolve) => { load = () => resolve({ isDirectory: () => true }); }));
+    afterTest(() => folderIsThere.mockRestore());
+    const restarting = post('term/restart', {});
+    await vi.waitFor(() => expect(load).toBeTruthy());
+    await close();
+    load();
+    expect((await restarting).status).toBe(400);
+    expect(processes.map(({ kills }) => kills.length > 0)).toEqual([true, true]);
+  });
+
   it('kills a process that ignores being closed', async () => {
     const { create, close, processes } = await start({ ignoresTerm: true });
     await create();
@@ -362,6 +372,28 @@ describe('ending a terminal', () => {
 
 describe('who may open the terminal socket', () => {
   const signedIn = (principal) => ({ enabled: true, ensureSessionToken: async () => principal });
+
+  it('survives a client that drops the connection while its sign-in is checked', async () => {
+    let upgrading;
+    let finish;
+    const uiAuthController = { enabled: true, ensureSessionToken: (req) => { upgrading = req.socket; return new Promise((resolve) => { finish = resolve; }); } };
+    const { base, shells } = await start({ uiAuthController });
+    const client = http.get(`${base}/api/terminal/ws`, { headers: { connection: 'Upgrade', upgrade: 'websocket', origin: base } }).on('error', () => {});
+    await vi.waitFor(() => expect(upgrading).toBeTruthy());
+    client.socket.resetAndDestroy();
+    await new Promise((resolve) => upgrading.once('close', resolve));
+    finish('client');
+    expect(await shells()).toHaveLength(4);
+  });
+
+  it('is pinged every half minute, not all the time', async () => {
+    const { base } = await start();
+    const { socket } = await connect(base);
+    let pings = 0;
+    socket.on('ping', () => { pings += 1; });
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    expect(pings).toBe(0);
+  });
   const refusedByTracker = { getGeneration: () => 1, trackLiveConnection: ({ close }) => { close(); return { active: false, end: () => {} }; } };
   const brokenTracker = { getGeneration: () => 1, trackLiveConnection: () => { throw new Error('tracker failed'); } };
 
@@ -372,7 +404,7 @@ describe('who may open the terminal socket', () => {
     ['another site with a session', () => 'https://evil.example.com', { uiAuthController: signedIn('client') }, 403],
     ['someone not signed in', (base) => base, { uiAuthController: signedIn(null) }, 401],
     ['a session revoked meanwhile', (base) => base, { uiAuthController: signedIn('client'), liveRevocation: refusedByTracker }, 'dropped'],
-    ['a session that cannot be tracked', (base) => base, { uiAuthController: signedIn('client'), liveRevocation: brokenTracker }, 'dropped'],
+    ['a session that cannot be tracked', (base) => base, { uiAuthController: signedIn('client'), liveRevocation: brokenTracker }, 500],
   ])('%s', async (_name, originFor, options, expected) => {
     const { base } = await start(options);
     const origin = originFor(base);

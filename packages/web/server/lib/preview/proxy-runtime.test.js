@@ -1,9 +1,7 @@
-import crypto from 'node:crypto';
 import http from 'node:http';
 import vm from 'node:vm';
 
 import express from 'express';
-import { createProxyMiddleware, responseInterceptor } from 'http-proxy-middleware';
 import { describe, expect, it, vi } from 'vitest';
 
 import { afterTest } from '../http.test-kit.js';
@@ -34,7 +32,7 @@ const send = (url, { method = 'GET', headers = {}, body } = {}) => new Promise((
   req.end(body);
 });
 
-const setup = async ({ auth, originAllowed } = {}) => {
+const setup = async ({ auth } = {}) => {
   // What the dev server was asked, and what it answers per path.
   const seen = [];
   const answers = {};
@@ -52,15 +50,7 @@ const setup = async ({ auth, originAllowed } = {}) => {
   const app = express();
   const server = http.createServer(app);
   const origin = await listen(server);
-  const security = createRequestSecurityRuntime();
-  createPreviewProxyRuntime({ crypto, URL, createProxyMiddleware, responseInterceptor }).attach(app, {
-    server,
-    express,
-    uiAuthController: auth ?? null,
-    isRequestOriginAllowed: originAllowed ?? security.isRequestOriginAllowed,
-    isCrossSiteRequest: security.isCrossSiteRequest,
-    rejectWebSocketUpgrade: security.rejectWebSocketUpgrade,
-  });
+  createPreviewProxyRuntime({ app, server, express, uiAuthController: auth ?? null, security: createRequestSecurityRuntime() });
   const register = async (body, headers = {}) => {
     const answer = await send(`${origin}/api/preview/targets`, {
       method: 'POST', headers: { 'content-type': 'application/json', ...headers }, body: JSON.stringify(body),
@@ -161,7 +151,7 @@ describe('the dev server', () => {
 
   it('is told when another site calls it, and never sees a PiChamber page outside the preview', async () => {
     const { open, origin, seen } = await setup();
-    const { get } = await open();
+    const { base, get } = await open();
     const foreign = { origin: 'https://evil.example', referer: 'https://evil.example/x' };
     await get('/', foreign);
     await get('/', { referer: `${origin}/api/preview/proxy/other/` });
@@ -169,14 +159,9 @@ describe('the dev server', () => {
     expect(seen[1].headers.referer).toBeUndefined();
     // Another site cannot open a WebSocket at all.
     expect((await get('/', { ...foreign, ...upgrade })).status).toBe(403);
+    // Nor can anyone without this preview's token.
+    expect((await send(`${origin}${base}/`, { headers: { origin, ...upgrade } })).status).toBe(403);
     expect(seen).toHaveLength(2);
-  });
-
-  it('gets the request as it came when its origin cannot be checked', async () => {
-    const { open, origin, seen } = await setup({ originAllowed: () => { throw new Error('settings unavailable'); } });
-    const { get } = await open();
-    expect((await get('/', { origin })).status).toBe(200);
-    expect(seen[0].headers.origin).toBe(origin);
   });
 
   it('that cannot be reached is a 502', async () => {
@@ -271,6 +256,7 @@ describe('the script inside a previewed page', () => {
     class Xhr { open(_method, url) { requested.push(url); } }
     const root = { style: {}, dataset: {}, hasAttribute: () => true };
     const quiet = Object.fromEntries(['log', 'info', 'warn', 'error', 'debug'].map((level) => [level, () => {}]));
+    const document = { referrer: '', title: 'Docs', documentElement: root, querySelector: () => null };
     const window = {
       location: Object.assign(new URL(href), { ancestorOrigins: [origin] }),
       parent,
@@ -282,12 +268,12 @@ describe('the script inside a previewed page', () => {
     };
     const context = vm.createContext({
       window, console: quiet, URL, Request, Node: { ELEMENT_NODE: 1 },
-      document: { referrer: '', title: 'Docs', documentElement: root, querySelector: () => null },
+      document, CSS: { escape: (text) => text.replace(/[^\w-]/g, '\\$&') },
     });
     for (const code of scripts) vm.runInContext(code, context);
     const emit = (type, event) => { for (const listener of listeners[type]) listener(event); };
     const take = () => posted.splice(0).map(({ source: _source, version: _version, ts: _ts, to: _to, ...message }) => message);
-    return { window, console: quiet, root, parent, base, token, origin, devOrigin, requested, posted, emit, take };
+    return { window, document, console: quiet, root, parent, base, token, origin, devOrigin, requested, posted, emit, take };
   };
 
   it('tells PiChamber, and only PiChamber, that the page is ready', async () => {
@@ -363,6 +349,30 @@ describe('the script inside a previewed page', () => {
       `${ws}${base}/socket?${token}`, `${ws}${base}/?${token}`, 'wss://example.com/socket',
       `${base}/next?${token}`, `${base}/next?${token}`,
     ]);
+  });
+
+  it('names a picked element so that its selector finds it', async () => {
+    const { document, emit, parent, take, window } = await page();
+    const element = (tagName, attributes = {}, ...children) => {
+      const node = {
+        nodeType: 1, tagName, id: attributes.id ?? '', className: attributes.class ?? '', classList: (attributes.class ?? '').split(' ').filter(Boolean),
+        children, parentElement: null, getAttribute: (name) => attributes[name] ?? null, getBoundingClientRect: () => ({ x: 0, y: 0, width: 10, height: 20 }),
+      };
+      for (const child of children) child.parentElement = node;
+      return node;
+    };
+    const buttons = [{ 'data-cy': 'save' }, { class: 'bg-[#fff] wide' }].map((attributes) => element('BUTTON', attributes));
+    element('MAIN', { id: 'app' }, ...buttons);
+    window.getComputedStyle = () => ({ display: 'block' });
+    emit('message', { source: parent, data: { source: 'pichamber-preview-parent', version: 1, type: 'set-inspect-mode', enabled: true } });
+    take();
+    const pick = (node) => {
+      document.elementFromPoint = () => node;
+      emit('click', { clientX: 3, clientY: 4, preventDefault: () => {}, stopPropagation: () => {} });
+      return take()[0];
+    };
+    expect(pick(buttons[0])).toMatchObject({ type: 'select', pointer: { x: 3, y: 4 }, target: { selector: 'main#app > button[data-cy="save"]', path: 'main > button', center: { x: 5, y: 10 } } });
+    expect(pick(buttons[1]).target.selector).toBe('main#app > button.bg-\\[\\#fff\\].wide:nth-of-type(2)');
   });
 
   it('takes its colour scheme from PiChamber alone', async () => {

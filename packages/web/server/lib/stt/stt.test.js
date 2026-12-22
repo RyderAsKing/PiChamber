@@ -81,9 +81,7 @@ const startStt = async ({ modelsUrl, auth, liveRevocation } = {}) => {
   const runtime = createSttRuntime({
     app, server, express, modelsDir, modelsUrl, configFile, liveRevocation,
     uiAuthController: auth ?? null,
-    isRequestOriginAllowed: security.isRequestOriginAllowed,
-    isCrossSiteRequest: security.isCrossSiteRequest,
-    rejectWebSocketUpgrade: security.rejectWebSocketUpgrade,
+    security,
   });
   const base = await listen(server);
   afterTest(() => runtime.shutdown());
@@ -300,7 +298,7 @@ describe('the WebSocket connection', () => {
     ['nobody signed in', { auth: { enabled: true, ensureSessionToken: async () => null } }, 'own', 401],
     ['another site with a session', { auth: signedIn }, 'https://evil.example.com', 403],
     ['its own page with a session', { auth: signedIn }, 'own', 'open'],
-    ['a session revoked meanwhile', { auth: signedIn, liveRevocation: { trackLiveConnection: () => { throw new Error('gone'); } } }, 'own', 'closed'],
+    ['a session revoked meanwhile', { auth: signedIn, liveRevocation: { getGeneration: () => 1, trackLiveConnection: ({ close }) => { close(); return { active: false, end: () => {} }; } } }, 'own', 'closed'],
   ])('%s', async (_case, options, origin, expected) => {
     const { base } = await startStt(options);
     expect(await outcome(connect(base, { origin: origin === 'own' ? base : origin }))).toBe(expected);

@@ -17,8 +17,9 @@ revoked or globally invalidated.
   tracking, relay-demand signals, revocation, and principal validation.
 - `pairing.js`: short-lived Pairing v2 sessions and one-time secret redemption
   into trusted-device client tokens.
-- `principal-tracker.js`: live connection tracking by principal plus the
-  revocation coordinator that closes tracked connections on revocation.
+- `principal-tracker.js`: the revocation coordinator, which knows the live
+  connections by principal and closes them on revocation. WebSockets register
+  with it through `../security/authenticated-websocket.js`.
 
 ## Principal model
 
@@ -128,16 +129,10 @@ never happened.
 
 ### Resource bounds
 
-- `MAX_LIVE_CONNECTIONS_PER_PRINCIPAL = 50`, `MAX_LIVE_CONNECTIONS_GLOBAL =
-  1000`: a new registration beyond either bound is reject-closed synchronously
-  with `close('over-limit')` without evicting unrelated entries. Memory is
-  O(global) entries (each a small id/principal/closure triple).
-- `MAX_REMEMBERED_REVOKED_CLIENTS = 2000`: revoked-ID memory for the
-  verify-registration barrier is a bounded FIFO; beyond it the oldest ID is
-  evicted and falls back to establishment-time store checks plus the next
-  poll.
-- After `dispose()` (shutdown) every new registration is reject-closed with
-  `close('shutdown')`.
+- At most 50 live connections per principal and 1000 in all. One more is
+  refused with `close('over-limit')`; the others stay.
+- 2000 revoked client IDs are remembered. An older one falls back to the
+  store check at establishment and the next poll.
 
 ## Tracking lifecycle and cleanup
 
@@ -151,10 +146,8 @@ never happened.
 - Entries are removed when the transport ends by itself (`res.once('close')`
   for SSE, `socket.once('close')` for upgrades — this also covers failed
   upgrades), so the index never accumulates dead entries.
-- `close` callbacks are synchronous destroys wrapped idempotently; a failing
-  close is isolated (reported via `onCloseError`) and cannot strand other
-  connections. Reject-close paths (`over-limit`, `credential-revoked`,
-  `global-invalidation`, `shutdown`) use the same isolation.
+- `close` callbacks end the transport at once. One that throws does not keep
+  the other connections open.
 - Shutdown: `dispose()` stops the poll timer and closes remaining tracked
   connections synchronously (bounded cleanup); later registrations are
   reject-closed. The terminal/STT runtimes' own shutdown terminates their
@@ -230,16 +223,14 @@ like a network bind.
 ## Verification
 
 ```sh
-bun test packages/web/server/lib/client-auth/principal-tracker.test.js
-bun test packages/web/server/lib/ui-auth/ui-auth.test.js
-bun test packages/web/server/lib/client-auth/live-revocation.test.js
+cd packages/web && npx vitest run server/lib/client-auth server/lib/ui-auth
 ```
 
 `live-revocation.test.js` exercises the real auth and origin gates (no
 stubbed upgrades) with synthetic credentials over direct and
 relay-classified SSE (header only — NOT a true tunnel), terminal and
 dictation WebSocket upgrades with trusted/untrusted origins, another-device
-isolation, the verify-registration race during the origin gate, the
+isolation, the race between a revocation and the sign-in check, the
 cross-process second-runtime revocation, and shutdown cleanup. A disposable
 true-tunnel integration dispatches authenticated HTTP through
 `createTunnelHost` to loopback, proving bearer auth and loopback-origin

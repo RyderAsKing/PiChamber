@@ -492,7 +492,7 @@ export const createUiAuth = ({
       // bound to the new generation. Single-server topology: rotation is
       // in-process only (the pairing CLI never rotates the JWT secret), so
       // no cross-process poll is involved.
-      liveRevocation?.revokeAllLive?.('signout-everywhere');
+      liveRevocation?.revokeAllLive();
       const passkeyResult = passkeyController.clearAllPasskeys();
       rotateJwtSecret();
       clearSessionCookie(req, res);
