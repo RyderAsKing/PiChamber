@@ -5,7 +5,7 @@ import { piProjectedToRecords } from '@/lib/chat/pi-to-renderable';
 import { applyPiEvent, createReducerState, projectSession, type PiProjectedSession, type PiReducerSessionState } from '@/lib/pi/event-reducer';
 import type { PiBashExecution, PiSessionEvent } from '@/lib/pi/protocol';
 import type { PiExtensionNotice } from '@/lib/pi/reducers/reducerTypes';
-import { selectStreamingAssistantMessageId, shouldReuseSuspendedRecords } from '@/sync/suspend-live-tail-records';
+import { isOnlyLiveTailChanged, selectStreamingAssistantMessageId } from '@/sync/suspend-live-tail-records';
 import { dedupeMessagesById } from '../messageListHelpers';
 import { getMessagePreview } from '../messagePreview';
 import { applyBashExecutionOverlay } from './applyBashExecutionOverlay';
@@ -475,8 +475,7 @@ test('a turn stays live across tool rounds and settles when the session is idle'
         } as Extract<PiSessionEvent, { name: T }>).state;
         const session = state.bySession.get('s1')!;
         const activeId = selectStreamingAssistantMessageId(session);
-        const suspended = activeId ?? (kept && selectStreamingAssistantMessageId(kept.session));
-        const reused = Boolean(kept && suspended && shouldReuseSuspendedRecords(kept.session, session, suspended));
+        const reused = Boolean(kept && isOnlyLiveTailChanged(kept.session, session));
         if (!reused) kept = { session, projection: projectSession(session, kept ?? undefined) };
 
         const isWorking = (projection: PiProjectedSession) => {

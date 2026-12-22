@@ -121,10 +121,10 @@ const ChatPane: React.FC<ChatContainerProps> = ({ active = true, autoOpenDraft =
     const reducerStreamingMessageId = useSessionStreamingMessageId(currentSessionId ?? '');
     const transportVerified = connection === 'ready' && !transportUncertain;
     const streamingMessageId = transportVerified ? reducerStreamingMessageId : null;
-    const sessionMessageCount = useSessionMessageCount(currentSessionId ?? '', effectiveSessionDirectory);
-    const hasRenderableSessionSnapshot = useSessionRenderable(currentSessionId ?? '', effectiveSessionDirectory);
+    const sessionMessageCount = useSessionMessageCount(currentSessionId ?? '');
+    const hasRenderableSessionSnapshot = useSessionRenderable(currentSessionId ?? '');
     // Messages from sync system
-    const sessionMessageRecords = useSessionMessageRecords(currentSessionId ?? '', effectiveSessionDirectory);
+    const sessionMessageRecords = useSessionMessageRecords(currentSessionId ?? '');
     const overlayDims = useExtensionOverlayDims(currentSessionId);
     const sessionMessages = currentSessionId ? sessionMessageRecords : EMPTY_MESSAGES;
     // Live-only extension notices render as inline transcript rows (see the
@@ -132,10 +132,7 @@ const ChatPane: React.FC<ChatContainerProps> = ({ active = true, autoOpenDraft =
     // out of the composer-first branch below, or a notice in a fresh session
     // would have no transcript to render in.
     const sessionNotices = useSessionExtensionNotices(currentSessionId ?? '');
-    const sessionMessageLoadState = useSessionMessageLoadState(
-        currentSessionId ?? '',
-        effectiveSessionDirectory,
-    );
+    const sessionMessageLoadState = useSessionMessageLoadState(currentSessionId ?? '');
     const [firstVisiblePerformance] = React.useState(createFirstVisibleSessionPerformanceTracker);
 
     React.useEffect(() => {
@@ -146,7 +143,7 @@ const ChatPane: React.FC<ChatContainerProps> = ({ active = true, autoOpenDraft =
 
 
     // Session status from sync system
-    const sessionStatusForCurrent = useSessionStatus(currentSessionId ?? '', effectiveSessionDirectory) ?? IDLE_SESSION_STATUS;
+    const sessionStatusForCurrent = useSessionStatus(currentSessionId ?? '') ?? IDLE_SESSION_STATUS;
     // An extension command with no agent turn keeps the session busy so new
     // messages wait, but nothing is thinking: Pi shows no loader for it.
     const runningCommand = useSessionRunningCommand(currentSessionId ?? '');
@@ -620,7 +617,6 @@ const ChatPane: React.FC<ChatContainerProps> = ({ active = true, autoOpenDraft =
                 currentSessionKey={currentSessionKey ?? currentSessionId}
                 isDesktopExpandedInput={isDesktopExpandedInput}
                 isMobile={isMobile}
-                directory={effectiveSessionDirectory}
                 scrollRef={scrollRef}
                 messageListRef={messageListRef}
                 renderedMessages={timelineController.renderedMessages}

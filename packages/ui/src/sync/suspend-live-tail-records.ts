@@ -43,131 +43,47 @@ export const hasSameTranscriptInputs = (
   && previous.thinking === next.thinking
   && previous.queue === next.queue;
 
-/** Latest user message id in insertion order, or null when there is none. */
-const latestUserMessageId = (
-  session: PiReducerSessionState,
-): string | null => {
-  let latest: string | null = null;
-  for (const message of session.messages.values()) {
-    if (message.role === 'user') latest = message.id;
-  }
-  return latest;
-};
-
 /**
- * True while a plain prompt send is still waiting for the server to echo
- * its user message. The marker self-resolves: the moment the echoed user
- * message is inserted, the latest user id moves past the baseline and this
- * returns false with no explicit clear needed.
+ * True while a plain prompt waits for the server to echo its user message.
+ * Nothing has to clear the marker: the echo makes another message the latest.
  */
 export const selectAwaitingPromptEcho = (
   session: PiReducerSessionState | null | undefined,
 ): boolean => {
-  const baseline = session?.awaitingPromptEcho?.baselineUserMessageId;
-  if (!session || session.awaitingPromptEcho === undefined) return false;
-  return latestUserMessageId(session) === baseline;
+  if (!session?.awaitingPromptEcho) return false;
+  let latestUserMessageId: string | null = null;
+  for (const message of session.messages.values()) {
+    if (message.role === 'user') latestUserMessageId = message.id;
+  }
+  return latestUserMessageId === session.awaitingPromptEcho.baselineUserMessageId;
 };
 
-/**
- * True when `next` only changed a non-user message's parts. Composer arrow
- * history must not walk 200 user turns on every assistant token.
- */
+/** True when nothing the user sent changed, so arrow history can stay as it is. */
 export const shouldReuseUserHistory = (
   previous: PiReducerSessionState,
   next: PiReducerSessionState,
 ): boolean => {
-  if (previous === next) return true;
-  if (
-    previous.messages === next.messages
-    && previous.parts === next.parts
-    && previous.partOrder === next.partOrder
-  ) return true;
-  if (previous.messages.size !== next.messages.size) return false;
-  if (next.lastMutationKind === 'structure') return false;
-  if (next.lastMutationKind === 'part' && next.lastMutatedMessageId) {
-    return next.messages.get(next.lastMutatedMessageId)?.role !== 'user';
-  }
-  const streamingId = selectStreamingAssistantMessageId(next);
-  if (streamingId) {
-    return shouldReuseSuspendedRecords(previous, next, streamingId);
-  }
-  return false;
+  if (previous.messages === next.messages && previous.parts === next.parts && previous.partOrder === next.partOrder) return true;
+  return previous.messages.size === next.messages.size
+    && next.lastMutationKind === 'part'
+    && next.messages.get(next.lastMutatedMessageId ?? '')?.role !== 'user';
 };
 
 /**
- * True when `next` only changed the suspended message's live parts.
+ * True when `next` only changed parts of the message that is streaming.
  *
- * `useSessionMessageRecords` freezes transcript records while a message
- * streams; the live tail overlays parts from `useSessionParts`. Rebuilding
- * every token delta walks and re-projects the whole session (100–200 turns)
- * on the main thread.
- *
- * Prefer the reducer's `lastMutatedMessageId` / `lastMutationKind` so a
- * token does not scan every historical part. Fall back to a reference walk
- * when those fields are missing (tests, older snapshots).
- *
- * New messages, historical part edits, and part-order changes on
- * non-suspended messages bust the freeze. New parts on the suspended
- * message itself do not: the tail overlay already mounts them.
+ * Relies on the mutation the reducer notes with every event, so a token does
+ * not walk every historical part. A new message, a change to an earlier one,
+ * and the end of the stream all return false.
  */
-export const shouldReuseSuspendedRecords = (
+export const isOnlyLiveTailChanged = (
   previous: PiReducerSessionState,
   next: PiReducerSessionState,
-  suspendMessageId: string,
 ): boolean => {
   if (previous === next) return true;
-  if (previous.messages.size !== next.messages.size) return false;
-  if (previous.messages !== next.messages) return false;
-
-  if (next.lastMutationKind === 'structure') return false;
-  if (
-    next.lastMutationKind === 'part'
-    && next.lastMutatedMessageId === suspendMessageId
-  ) {
-    return true;
-  }
-  if (
-    next.lastMutationKind === 'part'
-    && next.lastMutatedMessageId
-    && next.lastMutatedMessageId !== suspendMessageId
-  ) {
-    return false;
-  }
-
-  return historicalPartsUnchanged(previous, next, suspendMessageId);
-};
-
-const sameIds = (left: readonly string[], right: readonly string[]): boolean => {
-  if (left === right) return true;
-  if (left.length !== right.length) return false;
-  for (let index = 0; index < left.length; index += 1) {
-    if (left[index] !== right[index]) return false;
-  }
-  return true;
-};
-
-const historicalPartsUnchanged = (
-  previous: PiReducerSessionState,
-  next: PiReducerSessionState,
-  suspendMessageId: string,
-): boolean => {
-  for (const [messageId, message] of next.messages) {
-    const previousMessage = previous.messages.get(messageId);
-    if (!previousMessage || previousMessage.id !== message.id) return false;
-    if (messageId === suspendMessageId) continue;
-    if (previousMessage !== message) return false;
-
-    const previousOrder = previous.partOrder.get(messageId) ?? [];
-    const nextOrder = next.partOrder.get(messageId) ?? [];
-    if (!sameIds(previousOrder, nextOrder)) return false;
-    for (const partId of nextOrder) {
-      if (previous.parts.get(partId) !== next.parts.get(partId)) return false;
-    }
-  }
-
-  for (const messageId of previous.messages.keys()) {
-    if (!next.messages.has(messageId)) return false;
-  }
-
-  return true;
+  const streamingId = selectStreamingAssistantMessageId(next);
+  return streamingId !== null
+    && previous.messages === next.messages
+    && next.lastMutationKind === 'part'
+    && next.lastMutatedMessageId === streamingId;
 };

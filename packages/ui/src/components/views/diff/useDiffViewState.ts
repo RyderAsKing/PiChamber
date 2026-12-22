@@ -68,7 +68,7 @@ export function useDiffViewState({ diffScope, branchBase, branchHead }: {
   const setDiffWrapLines = useUIStore((state) => state.setDiffWrapLines);
   const openContextFileAtLine = useUIStore((state) => state.openContextFileAtLine);
   const currentSessionId = useSessionUIStore((state) => state.currentSessionId);
-  const sessionMessageRecords = useSessionMessageRecords(currentSessionId ?? '', effectiveDirectory ?? undefined);
+  const sessionMessageRecords = useSessionMessageRecords(currentSessionId ?? '');
   const diffWrapLines = diffWrapLinesOverride ?? wrapLinesByDefault;
   const forcedStaged = activeDiffScope === 'staged' ? true : activeDiffScope === 'working' ? false : null;
   const activeDiffStaged = forcedStaged ?? displayFileStaged;

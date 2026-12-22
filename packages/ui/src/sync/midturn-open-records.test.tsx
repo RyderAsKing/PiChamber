@@ -89,7 +89,7 @@ const frame = (name: string, sequence: number, payload: Record<string, unknown>)
 
 let latest: ReturnType<typeof useSessionMessageRecords> = [];
 const Probe = () => {
-  latest = useSessionMessageRecords('live', DIR);
+  latest = useSessionMessageRecords('live');
   return null;
 };
 

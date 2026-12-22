@@ -141,7 +141,6 @@ interface MessageListProps {
         compaction: PiCompactionInfo;
     } | null;
     scrollRef?: React.RefObject<HTMLDivElement | null>;
-    directory?: string;
 }
 
 export interface MessageListHandle {
@@ -419,14 +418,13 @@ HistoryList.displayName = 'HistoryList';
 const LastTurn: React.FC<{
     turn: TurnRecord;
     sessionId: string;
-    directory?: string;
     activity: SessionActivity;
-}> = ({ turn, sessionId, directory, activity }) => {
+}> = ({ turn, sessionId, activity }) => {
     // The turn's own parts stop at the start of the live message. While the
     // connection is unverified no message counts as streaming, but what
     // arrived before stays on screen.
     const messageId = useSessionStreamingMessageId(sessionId);
-    const parts = useSessionParts(sessionId, messageId ?? '', directory);
+    const parts = useSessionParts(sessionId, messageId ?? '');
     const revealAll = useUIStore((state) => state.showAllAgentResponses);
     const liveTurn = React.useMemo(
         () => withLiveParts(turn, { messageId, parts, revealAll }),
@@ -442,7 +440,6 @@ const MessageList = React.forwardRef<MessageListHandle, MessageListProps>(({
     retryOverlay = null,
     compactionOverlay = null,
     scrollRef,
-    directory,
 }, ref) => {
     streamPerfMark('react.message_list_render');
     streamPerfCount('ui.message_list.render');
@@ -733,7 +730,6 @@ const MessageList = React.forwardRef<MessageListHandle, MessageListProps>(({
                     key={lastTurn.turnId}
                     turn={lastTurn}
                     sessionId={sessionKey}
-                    directory={directory}
                     activity={activity}
                 />
             ) : null}

@@ -82,6 +82,13 @@ export const useConfigStore = create<ConfigStore>()(devtools(persist((set, get) 
         (modelsMetadata: Map<string, ModelMetadata>) => set({ modelsMetadata }),
     ] as const;
 
+    if (typeof window !== "undefined") {
+        useDirectoryStore.subscribe(({ currentDirectory }, previous) => {
+            if (toDirectoryKey(currentDirectory) === toDirectoryKey(previous.currentDirectory)) return;
+            void get().activateDirectory(currentDirectory);
+        });
+    }
+
     const loadFolderProviders = async (key: string): Promise<void> => {
         let lastError: unknown;
         for (let attempt = 1; attempt <= PROVIDER_LOAD_ATTEMPTS; attempt += 1) {
@@ -274,11 +281,3 @@ export const useConfigStore = create<ConfigStore>()(devtools(persist((set, get) 
     merge: (saved, current) => ({ ...current, ...readSavedConfig(saved) }),
     partialize: toSavedConfig,
 })));
-
-if (typeof window !== "undefined") {
-    useDirectoryStore.subscribe(({ currentDirectory }, previous) => {
-        if (toDirectoryKey(currentDirectory) !== toDirectoryKey(previous.currentDirectory)) {
-            void useConfigStore.getState().activateDirectory(currentDirectory);
-        }
-    });
-}
