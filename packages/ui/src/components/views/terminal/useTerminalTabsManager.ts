@@ -16,6 +16,7 @@ export function useTerminalTabsManager({
   activeTabIdRef,
   terminalIdRef,
   resetTerminalPreviewScan,
+  startFresh,
   startStream,
   setConnectionError,
   setIsFatalError,
@@ -33,6 +34,7 @@ export function useTerminalTabsManager({
   activeTabIdRef: React.MutableRefObject<string | null>;
   terminalIdRef: React.MutableRefObject<string | null>;
   resetTerminalPreviewScan: () => void;
+  startFresh: (directory: string, tabId: string) => void;
   startStream: (directory: string, tabId: string, terminalId: string) => void;
   setConnectionError: React.Dispatch<React.SetStateAction<string | null>>;
   setIsFatalError: React.Dispatch<React.SetStateAction<boolean>>;
@@ -56,7 +58,11 @@ export function useTerminalTabsManager({
       : state?.tabs[0]?.id ?? null;
     if (!tabId) return;
     const originalSessionId = state?.tabs.find((tab) => tab.id === tabId)?.terminalSessionId ?? null;
-    if (!originalSessionId || !terminal.restartSession) return;
+    if (!originalSessionId) {
+      startFresh(effectiveDirectory, tabId);
+      return;
+    }
+    if (!terminal.restartSession) return;
 
     setIsRestarting(true);
     setConnectionError(null);
@@ -117,6 +123,7 @@ export function useTerminalTabsManager({
     setIsReconnectPending,
     setTabLifecycle,
     setTabSessionId,
+    startFresh,
     startStream,
     terminal,
     terminalAppearanceRef,
@@ -124,10 +131,6 @@ export function useTerminalTabsManager({
     terminalLoginShell,
     terminalShell,
   ]);
-
-  const handleHardRestart = React.useCallback(async () => {
-    await handleRestart();
-  }, [handleRestart]);
 
   const handleCreateTab = React.useCallback(() => {
     if (!effectiveDirectory) return;
@@ -177,7 +180,6 @@ export function useTerminalTabsManager({
   return {
     isRestarting,
     handleRestart,
-    handleHardRestart,
     handleCreateTab,
     handleSelectTab,
     handleCloseTab,

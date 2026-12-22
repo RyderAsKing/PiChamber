@@ -52,6 +52,8 @@ export function useTerminalSessionStream({
   const [connectionError, setConnectionError] = React.useState<string | null>(null);
   const [isFatalError, setIsFatalError] = React.useState(false);
   const [isReconnectPending, setIsReconnectPending] = React.useState(false);
+  // Counts requests for a new shell in a tab whose old one never started or is gone.
+  const [freshStarts, setFreshStarts] = React.useState(0);
 
   const subscriptionsRef = React.useRef(new Map<string, () => void>());
   const activeTerminalIdRef = React.useRef<string | null>(null);
@@ -91,6 +93,12 @@ export function useTerminalSessionStream({
   React.useEffect(() => {
     directoryRef.current = effectiveDirectory;
   }, [effectiveDirectory]);
+
+  /** Starts a new shell in a tab that has none. */
+  const startFresh = React.useCallback((directory: string, tabId: string) => {
+    setTabLifecycle(directory, tabId, 'idle');
+    setFreshStarts((count) => count + 1);
+  }, [setTabLifecycle]);
 
   const disconnectStream = React.useCallback(() => {
     for (const unsubscribe of subscriptionsRef.current.values()) {
@@ -163,7 +171,6 @@ export function useTerminalSessionStream({
               break;
             }
             case 'reconnecting': {
-              void event;
               if (activeTabIdRef.current === tabId) {
                 setConnectionError(null);
                 setIsFatalError(false);
@@ -189,9 +196,9 @@ export function useTerminalSessionStream({
               appendToBuffer(
                 directory,
                 tabId,
-                `\\r\\n[Process exited${exitCode !== null ? ` with code ${exitCode}` : ''}${
+                `\r\n[Process exited${exitCode !== null ? ` with code ${exitCode}` : ''}${
                   signal !== null ? ` (signal ${signal})` : ''
-                }]\\r\\n`,
+                }]\r\n`,
               );
               setTabLifecycle(directory, tabId, 'exited');
               if (activeTabIdRef.current === tabId) {
@@ -328,16 +335,7 @@ export function useTerminalSessionStream({
   React.useEffect(() => {
     let cancelled = false;
 
-    if (!terminalHydrated || !hasOpenedTerminalViewport) {
-      return;
-    }
-
-    if (!effectiveDirectory) {
-      setConnectionError(
-        hasActiveContext ? 'No working directory available for terminal.' : 'Select a session to open the terminal.',
-      );
-      return;
-    }
+    if (!terminalHydrated || !hasOpenedTerminalViewport || !hasActiveContext || !effectiveDirectory) return;
 
     const ensureSession = async () => {
       const directory = effectiveDirectory;
@@ -471,6 +469,7 @@ export function useTerminalSessionStream({
     terminalLoginShell,
     terminalShell,
     terminalAppearanceRef,
+    freshStarts,
   ]);
 
   return {
@@ -484,8 +483,8 @@ export function useTerminalSessionStream({
     lastViewportSizeRef,
     directoryRef,
     activeTabIdRef,
-    disconnectStream,
     resetTerminalPreviewScan,
+    startFresh,
     startStream,
   };
 }

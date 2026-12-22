@@ -18,8 +18,6 @@ export function useTerminalInputHandling({
   isReconnectPending,
   setConnectionError,
   showQuickKeys,
-  isTerminalVisible,
-  lastViewportSizeRef,
   terminalSessionId,
   useTouchTerminalInput,
 }: {
@@ -28,8 +26,6 @@ export function useTerminalInputHandling({
   isReconnectPending: boolean;
   setConnectionError: React.Dispatch<React.SetStateAction<string | null>>;
   showQuickKeys: boolean;
-  isTerminalVisible: boolean;
-  lastViewportSizeRef: React.MutableRefObject<{ cols: number; rows: number } | null>;
   terminalSessionId: string | null;
   useTouchTerminalInput: boolean;
 }) {
@@ -96,22 +92,6 @@ export function useTerminalInputHandling({
     [activeModifier, focusTerminalController, isReconnectPending, setConnectionError, terminal, terminalIdRef],
   );
 
-  const handleViewportResize = React.useCallback(
-    (cols: number, rows: number) => {
-      const previous = lastViewportSizeRef.current;
-      if (!previous || previous.cols !== cols || previous.rows !== rows) {
-        lastViewportSizeRef.current = { cols, rows };
-      }
-      if (!isTerminalVisible) {
-        return;
-      }
-      const terminalId = terminalIdRef.current;
-      if (!terminalId) return;
-      void terminal.resize({ sessionId: terminalId, cols, rows }).catch(() => {});
-    },
-    [isTerminalVisible, lastViewportSizeRef, terminal, terminalIdRef],
-  );
-
   const handleModifierToggle = React.useCallback(
     (modifier: Modifier) => {
       setActiveModifier((current) => (current === modifier ? null : modifier));
@@ -167,12 +147,9 @@ export function useTerminalInputHandling({
 
   return {
     activeModifier,
-    setActiveModifier,
     terminalControllerRef,
-    focusTerminalController,
     focusTerminalWhenWindowActive,
     handleViewportInput,
-    handleViewportResize,
     handleModifierToggle,
     handleMobileKeyPress,
   };

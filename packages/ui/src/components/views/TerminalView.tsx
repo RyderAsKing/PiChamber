@@ -142,6 +142,7 @@ export const TerminalView: React.FC<TerminalViewProps> = ({ visible, onCloseView
     directoryRef,
     activeTabIdRef,
     resetTerminalPreviewScan,
+    startFresh,
     startStream,
   } = useTerminalSessionStream({
     terminal,
@@ -177,13 +178,11 @@ export const TerminalView: React.FC<TerminalViewProps> = ({ visible, onCloseView
     isReconnectPending,
     setConnectionError,
     showQuickKeys,
-    isTerminalVisible,
-    lastViewportSizeRef,
     terminalSessionId,
     useTouchTerminalInput,
   });
 
-  const { isRestarting, handleRestart, handleHardRestart, handleCreateTab, handleSelectTab, handleCloseTab } =
+  const { isRestarting, handleRestart, handleCreateTab, handleSelectTab, handleCloseTab } =
     useTerminalTabsManager({
       terminal,
       effectiveDirectory,
@@ -197,6 +196,7 @@ export const TerminalView: React.FC<TerminalViewProps> = ({ visible, onCloseView
       activeTabIdRef,
       terminalIdRef,
       resetTerminalPreviewScan,
+      startFresh,
       startStream,
       setConnectionError,
       setIsFatalError,
@@ -534,12 +534,11 @@ export const TerminalView: React.FC<TerminalViewProps> = ({ visible, onCloseView
                 size="sm"
                 variant="secondary"
                 className="h-6 px-2 py-0 text-xs"
-                onClick={handleHardRestart}
+                onClick={() => void handleRestart()}
                 disabled={isRestarting}
-                title={'Force kill and create fresh session'}
                 type="button"
               >
-                {'Hard restart'}
+                {'Start a new shell'}
               </Button>
             )}
           </div>

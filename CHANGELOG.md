@@ -22,6 +22,7 @@ Release notes from before 0.1.0 are in [docs/legacy-changelog.md](docs/legacy-ch
 - **Replies stream without missing letters.** While a reply was being written, text could lose a character, bracket, digit, or blank line that repeated the one before it (`1000` showed as `100`), and snapped into place only when the reply finished.
 - **HTML files show their page again.** In the Files panel, Show page preview switched between two views of the source instead of opening the page.
 - **Saving a file asks once.** With automatic saving on, a file that could not be saved, or that had changed on disk, showed its error or question again every second and a half. It now waits for your next edit. Opening a folder's path shows the folder in the tree instead of an error.
+- **Restart works in a terminal that never started.** After a shell failed to start or its connection failed, Restart did nothing. It now starts a new shell. The note under an exited shell no longer shows a literal `\r\n`.
 - **Add to chat keeps the spaces** around bold, code, and linked words in the text you selected.
 - **The Git panel stays usable and current.** Its buttons no longer stay disabled when you stage something during a refresh, and the branch it shows is right immediately after a checkout, merge, or stash.
 - **"Update the server" shows again.** An app connected to a server too old for it kept reconnecting instead of saying so.
