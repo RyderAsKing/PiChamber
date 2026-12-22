@@ -20,8 +20,6 @@ import {
 
 import {
   isValidCustomInputItems,
-  sanitizeExtensionFormFields,
-  validateExtensionFormValues,
 } from '../extension-protocol.js';
 import { createPiModelConfigStore } from '../model-config-store.js';
 import {
@@ -385,7 +383,10 @@ export function createSessionDaemon({
       return { released: false };
     }
   };
-  let runtimeRegistry;
+  // Resident Pi runtimes, by folder and session.
+  const runtimeRegistry = createSessionRuntimeRegistry({
+    onSessionEvent: ({ cwd: eventCwd, sessionId }, event) => publishSessionEvent(sessionId, event, eventCwd),
+  });
   // Session engine registry. Created in `start()` (empty when no factories
   // are registered); every routing branch guards on `size > 0` so the
   // zero-engine path runs exactly the Pi-only code.
@@ -393,7 +394,6 @@ export function createSessionDaemon({
   const runtimeStartPromises = new Map();
   // Fresh Pi sessions started implicitly by `startRuntime` (see there).
   const implicitSessions = new WeakSet();
-  let idleDisposeTimer;
   let dormantSession;
   let sequence = 0;
   // Opaque, random, public stream-lifetime identifier. It regenerates on every
@@ -890,7 +890,7 @@ export function createSessionDaemon({
     const command = runningCommandBySession.get(sessionId)?.name;
     return command ? `/${command}` : undefined;
   };
-  const findRuntimeForSession = (sessionId) => runtimeRegistry?.findBySessionId(sessionId)
+  const findRuntimeForSession = (sessionId) => runtimeRegistry.findBySessionId(sessionId)
     || (runtime?.session?.sessionId === sessionId ? runtime : undefined);
   // Sessions `activateSession` is starting, as `{ session, cwd }`, from when
   // Pi binds their extensions until the activation settles. Pi runs
@@ -928,7 +928,7 @@ export function createSessionDaemon({
     resolveDirectory,
     redactAttachmentPaths: (value) => redactAttachmentPaths(value),
     redactAttachmentValues: (value) => redactAttachmentValues(value),
-    findRuntimeBySessionId: (sessionId) => runtimeRegistry?.findBySessionId(sessionId)
+    findRuntimeBySessionId: (sessionId) => runtimeRegistry.findBySessionId(sessionId)
       || (runtime?.session?.sessionId === sessionId ? runtime : undefined),
     findStartingSession,
     getDefaultDirectory: () => defaultDirectory(),
@@ -1081,7 +1081,7 @@ export function createSessionDaemon({
       });
       return;
     }
-    const targetRuntime = requestedSessionId ? runtimeRegistry?.findBySessionId(requestedSessionId) : runtime;
+    const targetRuntime = requestedSessionId ? runtimeRegistry.findBySessionId(requestedSessionId) : runtime;
     const session = targetRuntime?.session
       ? { sessionId: targetRuntime.session.sessionId, isStreaming: targetRuntime.session.isStreaming }
       : getSessionState();
@@ -1241,27 +1241,11 @@ export function createSessionDaemon({
     if (recreate) for (const sessionId of draftSessionIds) clearExtensionPanels(sessionId);
     clearExtensionState(undefined, recreate ? 'recreate' : undefined);
     pendingInput.clear();
-    const leased = [];
-    try {
-      for (const tracked of runtimeRegistry?.listAll?.() ?? []) {
-        if (typeof tracked?.session?.sessionId === 'string') {
-          leased.push({ cwd: tracked.cwd || defaultDirectory(), sessionId: tracked.session.sessionId });
-        }
-      }
-    } catch {
-      // Registry enumeration must never block teardown.
-    }
-    if (runtime && typeof runtime.session?.sessionId === 'string') {
-      leased.push({ cwd: runtime.cwd || defaultDirectory(), sessionId: runtime.session.sessionId });
-    }
-    if (runtimeRegistry) {
-      const hadTrackedRuntime = runtimeRegistry.size > 0;
-      await runtimeRegistry.disposeAll();
-      if (!hadTrackedRuntime) await runtime?.dispose?.();
-      runtimeRegistry = undefined;
-    } else {
-      await runtime?.dispose?.();
-    }
+    const leased = activeRuntimes().filter((resident) => typeof resident.session?.sessionId === 'string')
+      .map((resident) => ({ cwd: resident.cwd || defaultDirectory(), sessionId: resident.session.sessionId }));
+    const hadTrackedRuntime = runtimeRegistry.size > 0;
+    await runtimeRegistry.disposeAll();
+    if (!hadTrackedRuntime) await runtime?.dispose?.();
     runtime = undefined;
     // Drafts die with their runtimes. Announce each while it is still marked,
     // so the event carries `draft: true` and only the drafting client hears
@@ -1316,11 +1300,6 @@ export function createSessionDaemon({
     if (!newRuntime.cwd) {
       newRuntime.cwd = canonicalRuntimeCwd;
     }
-    if (!runtimeRegistry) {
-      runtimeRegistry = createSessionRuntimeRegistry({
-        onSessionEvent: ({ cwd: eventCwd, sessionId: eventSessionId }, event) => publishSessionEvent(eventSessionId, event, eventCwd),
-      });
-    }
     runtimeRegistry.register(newRuntime, { cwd: canonicalRuntimeCwd });
     // With no JSONL to reopen, Pi starts a fresh empty session that only
     // answers catalog reads (models, resources, extensions) for this folder.
@@ -1348,7 +1327,7 @@ export function createSessionDaemon({
     // directory is answered by a runtime resident in that directory, never by
     // the active runtime of a different project, whose loaded extensions,
     // skills, prompts, and models would then be reported for the wrong project.
-    const resident = runtimeRegistry?.listByDirectory?.(requestedCwd) ?? [];
+    const resident = runtimeRegistry.listByDirectory(requestedCwd);
     // A draft session never answers as a folder's general runtime: its
     // events are tagged `draft` and only the drafting client reads them.
     const general = resident.filter((entry) => !draftSessionIds.has(entry?.session?.sessionId));
@@ -1443,7 +1422,7 @@ export function createSessionDaemon({
   };
 
   const activeRuntimes = () => {
-    const runtimes = new Set(runtimeRegistry?.listAll?.() ?? []);
+    const runtimes = new Set(runtimeRegistry.listAll());
     if (runtime) runtimes.add(runtime);
     return [...runtimes];
   };
@@ -1551,8 +1530,8 @@ export function createSessionDaemon({
     const affectsGlobal = locations.includes('global');
     const candidates = new Set(
       affectsGlobal
-        ? (runtimeRegistry?.listAll?.() ?? [])
-        : (runtimeRegistry?.listByDirectory?.(targetDir) ?? [])
+        ? runtimeRegistry.listAll()
+        : runtimeRegistry.listByDirectory(targetDir)
     );
     if (runtime && (affectsGlobal || resolve(runtime.cwd || defaultDirectory()) === resolve(targetDir))) {
       candidates.add(runtime);
@@ -1604,7 +1583,7 @@ export function createSessionDaemon({
 
   const disposeIdleSessionRuntime = (sessionId) => {
     if (disposingSessionIds.has(sessionId)) return disposingSessionPromises.get(sessionId) ?? Promise.resolve();
-    const targetRuntime = runtimeRegistry?.findBySessionId(sessionId);
+    const targetRuntime = runtimeRegistry.findBySessionId(sessionId);
     if (!targetRuntime) {
       shutdownRequestedBySession.delete(sessionId);
       return Promise.resolve();
@@ -1681,7 +1660,7 @@ export function createSessionDaemon({
       } finally {
         disposingSessionIds.delete(sessionId);
         // A draft that idled out is gone; its deletion went out marked.
-        if (!runtimeRegistry?.findBySessionId(sessionId)) draftSessionIds.delete(sessionId);
+        if (!runtimeRegistry.findBySessionId(sessionId)) draftSessionIds.delete(sessionId);
       }
     })();
     disposingSessionPromises.set(sessionId, tracked);
@@ -1705,7 +1684,7 @@ export function createSessionDaemon({
     const owns = (directory) => roots.some((root) => directory === root || directory.startsWith(root.endsWith(sep) ? root : `${root}${sep}`));
     const released = [];
     const pending = [];
-    for (const target of runtimeRegistry?.listAll() ?? []) {
+    for (const target of runtimeRegistry.listAll()) {
       const sessionId = target.session?.sessionId;
       const directory = typeof target.cwd === 'string' && target.cwd.length > 0 ? resolve(target.cwd) : null;
       if (!isValidIdleSessionId(sessionId) || !directory || !owns(directory)) continue;
@@ -1717,7 +1696,7 @@ export function createSessionDaemon({
     // Sessions disposed earlier whose lease could not be released then.
     for (const lease of [...unreleasedLeases.values()]) {
       const directory = typeof lease.cwd === 'string' && lease.cwd.length > 0 ? resolve(lease.cwd) : null;
-      if (!directory || !owns(directory) || runtimeRegistry?.findBySessionId(lease.sessionId)) continue;
+      if (!directory || !owns(directory) || runtimeRegistry.findBySessionId(lease.sessionId)) continue;
       if (released.some((item) => item.sessionId === lease.sessionId) || pending.some((item) => item.sessionId === lease.sessionId)) continue;
       // Skipped means the session is being opened here again: still this
       // daemon's, so not released.
@@ -1741,7 +1720,7 @@ export function createSessionDaemon({
   // `ctx.shutdown()`, deletion and daemon stop go ahead as before, and a
   // draft stays always disposable.
   const isHeldByExtensionWork = (sessionId) => {
-    const targetRuntime = runtimeRegistry?.findBySessionId(sessionId);
+    const targetRuntime = runtimeRegistry.findBySessionId(sessionId);
     if (!isIdleDisposalSafe(sessionId, targetRuntime)) return false;
     return extensionWorkHoldsRuntime(targetRuntime);
   };
@@ -1773,7 +1752,7 @@ export function createSessionDaemon({
     clearIdleDisposal(sessionId);
     if (!isValidIdleSessionId(sessionId)) return;
     if (disposingSessionIds.has(sessionId)) return;
-    const targetRuntime = runtimeRegistry?.findBySessionId(sessionId);
+    const targetRuntime = runtimeRegistry.findBySessionId(sessionId);
     if (!isIdleDisposalSafe(sessionId, targetRuntime)) return;
     scheduleIdleDisposal(sessionId);
   };
@@ -1972,8 +1951,8 @@ export function createSessionDaemon({
    * runs one. A title written after its runtime was disposed persists through
    * the JSONL log instead, so generation never loses a name to a disposal.
    */
-  const residentRuntimeFor = (sessionId, directory) => runtimeRegistry?.get({ cwd: directory, sessionId })
-    || runtimeRegistry?.findBySessionId(sessionId)
+  const residentRuntimeFor = (sessionId, directory) => runtimeRegistry.get({ cwd: directory, sessionId })
+    || runtimeRegistry.findBySessionId(sessionId)
     || (runtime?.session?.sessionId === sessionId ? runtime : undefined);
 
   /**
@@ -2295,11 +2274,6 @@ export function createSessionDaemon({
     // runtime that disposal is about to tear down.
     const racingDisposal = disposingSessionPromises.get(sessionId);
     if (racingDisposal) await racingDisposal.catch(() => {});
-    if (!runtimeRegistry) {
-      runtimeRegistry = createSessionRuntimeRegistry({
-        onSessionEvent: ({ cwd: eventCwd, sessionId: eventSessionId }, event) => publishSessionEvent(eventSessionId, event, eventCwd),
-      });
-    }
     if (requestedDirectory) {
       try {
         const targetDir = await resolveDirectory(requestedDirectory);
@@ -2780,25 +2754,6 @@ export function createSessionDaemon({
     };
   };
 
-  const writeDetailResponse = (socket, requestId, detail) => {
-    const frame = {
-      protocolVersion: PROTOCOL_VERSION,
-      kind: 'response',
-      requestId,
-      // Stamp the stream lifetime so a client can reject a detail response
-      // that was generated by a previous daemon process (stale sequence
-      // space) after observing an epoch change.
-      result: { ...detail, streamEpoch },
-    };
-    if (Buffer.byteLength(JSON.stringify(frame)) > MAX_FRAME_BYTES) {
-      throw new SessionDaemonProtocolError(
-        'DAEMON_RESPONSE_TOO_LARGE',
-        'The daemon response exceeds the IPC frame limit.',
-      );
-    }
-    writeFrame(socket, frame);
-  };
-
   const projectActiveSession = (
     activeRuntime = runtime,
     targetDir = activeRuntime?.cwd || defaultDirectory(),
@@ -2925,7 +2880,7 @@ export function createSessionDaemon({
   const adoptDraftSession = async (payload, targetCwd, parent) => {
     const sessionId = payload.draftSessionId;
     if (!draftSessionIds.has(sessionId)) return null;
-    const draftRuntime = runtimeRegistry?.findBySessionId(sessionId);
+    const draftRuntime = runtimeRegistry.findBySessionId(sessionId);
     if (!draftRuntime || parent || draftRuntime.cwd !== targetCwd || disposingSessionIds.has(sessionId)) {
       void discardDraftSession(sessionId).catch(() => {});
       return null;
@@ -2939,7 +2894,7 @@ export function createSessionDaemon({
     await waitForControlRuns(sessionId);
     // Only one send adopts a draft; another (or a discard during the wait)
     // leaves this send to create as usual.
-    if (!draftSessionIds.has(sessionId) || runtimeRegistry?.findBySessionId(sessionId) !== draftRuntime
+    if (!draftSessionIds.has(sessionId) || runtimeRegistry.findBySessionId(sessionId) !== draftRuntime
       || disposingSessionIds.has(sessionId)) {
       return null;
     }
@@ -2988,12 +2943,12 @@ export function createSessionDaemon({
    */
   const discardDraftSession = async (sessionId) => {
     if (!draftSessionIds.has(sessionId)) return { discarded: false };
-    if (!runtimeRegistry?.findBySessionId(sessionId)) {
+    if (!runtimeRegistry.findBySessionId(sessionId)) {
       draftSessionIds.delete(sessionId);
       return { discarded: true };
     }
     await disposeIdleSessionRuntime(sessionId);
-    const gone = !runtimeRegistry?.findBySessionId(sessionId);
+    const gone = !runtimeRegistry.findBySessionId(sessionId);
     if (gone) draftSessionIds.delete(sessionId);
     return { discarded: gone };
   };
@@ -3028,11 +2983,6 @@ export function createSessionDaemon({
     if (payload.draftSessionId !== undefined) {
       const adopted = await adoptDraftSession(payload, targetCwd, parent);
       if (adopted) return adopted;
-    }
-    if (!runtimeRegistry) {
-      runtimeRegistry = createSessionRuntimeRegistry({
-        onSessionEvent: ({ cwd: eventCwd, sessionId: eventSessionId }, event) => publishSessionEvent(eventSessionId, event, eventCwd),
-      });
     }
     refuseSandboxedRuntime(targetCwd);
     // A draft's sessions are marked from the moment Pi assigns their ids:
@@ -3222,7 +3172,7 @@ export function createSessionDaemon({
       const target = resolve(directory);
       return roots.some((root) => target === root || target.startsWith(root.endsWith(sep) ? root : `${root}${sep}`));
     };
-    const residents = [...(runtime ? [runtime] : []), ...(runtimeRegistry?.listAll?.() ?? [])];
+    const residents = [...(runtime ? [runtime] : []), ...runtimeRegistry.listAll()];
     const resident = residents.find((candidate) => typeof candidate?.cwd === 'string' && candidate.cwd.length > 0 && !excluded(candidate.cwd));
     if (resident) return resident;
     const target = [defaultDirectory(), agentDir].find((directory) => typeof directory === 'string' && directory.length > 0 && !excluded(directory));
@@ -3282,7 +3232,7 @@ export function createSessionDaemon({
       if (target?.services?.modelRuntime) runtimes.add(target.services.modelRuntime);
       if (runtime?.session?.modelRuntime) runtimes.add(runtime.session.modelRuntime);
       if (runtime?.services?.modelRuntime) runtimes.add(runtime.services.modelRuntime);
-      if (runtimeRegistry?.listAll) {
+      if (runtimeRegistry.listAll) {
         try {
           for (const tracked of runtimeRegistry.listAll()) {
             const mr = tracked?.session?.modelRuntime ?? tracked?.services?.modelRuntime;
@@ -3789,7 +3739,7 @@ export function createSessionDaemon({
   // recreation, the answer is unknown and the field is left out.
   const liveExtensionReplacements = (target) => {
     if (pendingRuntimeRecreation) return undefined;
-    const resident = (runtimeRegistry?.listByDirectory?.(resolve(target.directory ?? target.cwd)) ?? [])
+    const resident = runtimeRegistry.listByDirectory(resolve(target.directory ?? target.cwd))
       .filter((entry) => !draftSessionIds.has(entry?.session?.sessionId));
     const entry = resident.includes(runtime) ? runtime : resident[0];
     if (!entry) return undefined;
@@ -4239,7 +4189,7 @@ export function createSessionDaemon({
     // only when it will not: an unchanged level (the caller still gets its
     // echo) or a runtime not yet registered (a session being created).
     const changed = effective !== previous;
-    const subscribed = runtimeRegistry?.findBySessionId?.(sessionId) === runtime;
+    const subscribed = runtimeRegistry.findBySessionId(sessionId) === runtime;
     if (changed && subscribed) return;
     publish('session.thinking', { thinking: effective }, sessionId, directory);
   };
@@ -4966,7 +4916,7 @@ export function createSessionDaemon({
     if (resolved.error === 'CONTROL_NOT_FOUND') return { ran: false };
     if (resolved.error) throw new SessionDaemonProtocolError('INVALID_ARGUMENT', 'The control value is invalid.');
     if (resolved.command === null) return { ran: false };
-    const target = runtimeRegistry?.findBySessionId(sessionId)
+    const target = runtimeRegistry.findBySessionId(sessionId)
       || (runtime?.session?.sessionId === sessionId ? runtime : undefined);
     const registered = target?.session?.extensionRunner?.getRegisteredCommands?.();
     const name = commandName(resolved.command);
@@ -5010,7 +4960,7 @@ export function createSessionDaemon({
       throw new SessionDaemonProtocolError('INVALID_ARGUMENT', 'The command request is invalid.');
     }
     const args = normalizeExtensionCommandArgs(payload.args);
-    const target = runtimeRegistry?.findBySessionId(sessionId)
+    const target = runtimeRegistry.findBySessionId(sessionId)
       || (runtime?.session?.sessionId === sessionId ? runtime : undefined)
       || await activateSession(sessionId, payload.directory);
     const registered = target?.session?.extensionRunner?.getRegisteredCommands?.();
@@ -5083,7 +5033,7 @@ export function createSessionDaemon({
         }
         start = activateInflightBySessionId.get(sessionId);
       }
-      const active = runtimeRegistry?.findBySessionId(sessionId);
+      const active = runtimeRegistry.findBySessionId(sessionId);
       let targetDir = requestedDirectory ? await resolveSessionStoreDirectory(requestedDirectory) : active?.cwd || defaultDirectory();
       const activeSessionFile = active?.session?.sessionManager?.getSessionFile?.();
       automaticTitleTried.delete(sessionId);
@@ -5091,7 +5041,7 @@ export function createSessionDaemon({
       if (active) {
         if (active.session?.isStreaming) await active.session.abort();
         clearExtensionState(sessionId);
-        await runtimeRegistry?.dispose(active);
+        await runtimeRegistry.dispose(active);
         if (runtime === active) runtime = undefined;
       }
       if (active && typeof activeSessionFile === 'string' && activeSessionFile.length > 0) {
@@ -5142,7 +5092,7 @@ export function createSessionDaemon({
   };
 
   const publishSessionEvent = (sessionId, event, directory = defaultDirectory()) => {
-    const owningRuntime = runtimeRegistry?.get({ cwd: directory, sessionId })
+    const owningRuntime = runtimeRegistry.get({ cwd: directory, sessionId })
       || (runtime?.session?.sessionId === sessionId ? runtime : undefined);
     switch (event.type) {
       case 'message_start': {
@@ -5206,7 +5156,7 @@ export function createSessionDaemon({
         break;
       }
       case 'message_end': {
-        const eventRuntime = runtimeRegistry?.get({ cwd: directory, sessionId });
+        const eventRuntime = runtimeRegistry.get({ cwd: directory, sessionId });
         const syntheticMessageId = event.message?.role === 'assistant'
           ? streamingMessageIds.get(sessionId) ?? latestAssistantMessageIds.get(sessionId)
           : event.message?.role === 'user'
@@ -5271,7 +5221,7 @@ export function createSessionDaemon({
         }
         const messageId = streamingMessageIds.get(sessionId) ?? latestAssistantMessageIds.get(sessionId) ?? `assistant-${sessionId}`;
         const startedAt = Date.now();
-        const activeRuntime = runtimeRegistry?.get({ cwd: directory, sessionId }) || runtime;
+        const activeRuntime = runtimeRegistry.get({ cwd: directory, sessionId }) || runtime;
         const metadata = mergeToolPresentationMetadata(undefined, activeRuntime, directory, event.toolName, event.args);
         toolStartedAt.set(toolTimingKey(sessionId, event.toolCallId), startedAt);
         rememberToolInput(sessionId, event.toolCallId, event.args);
@@ -5309,7 +5259,7 @@ export function createSessionDaemon({
         const messageId = streamingMessageIds.get(sessionId) ?? latestAssistantMessageIds.get(sessionId) ?? `assistant-${sessionId}`;
         const startedAt = toolStartedAt.get(toolTimingKey(sessionId, event.toolCallId));
         const serverNow = Date.now();
-        const activeRuntime = runtimeRegistry?.get({ cwd: directory, sessionId }) || runtime;
+        const activeRuntime = runtimeRegistry.get({ cwd: directory, sessionId }) || runtime;
         const toolArgs = event.args ?? getToolInput(sessionId, event.toolCallId);
         const projected = projectToolResult(event.partialResult, false);
         rememberToolPartial(sessionId, event.toolCallId, projected);
@@ -5371,7 +5321,7 @@ export function createSessionDaemon({
         rememberCompletedToolTiming(sessionId, event.toolCallId, startedAt, endedAt);
         toolStartedAt.delete(timingKey);
         forgetToolInput(sessionId, event.toolCallId);
-        const activeRuntime = runtimeRegistry?.get({ cwd: directory, sessionId }) || runtime;
+        const activeRuntime = runtimeRegistry.get({ cwd: directory, sessionId }) || runtime;
         const projected = projectToolResult(event.result, event.isError === true);
         const metadata = mergeToolPresentationMetadata(projected.metadata, activeRuntime, directory, event.toolName, toolArgs);
         const definition = extensionToolRenderer.resolve(activeRuntime?.session, event.toolName);
@@ -5591,784 +5541,467 @@ export function createSessionDaemon({
     redact: (value) => redactAttachmentValues(value),
     createError: (code, message) => new SessionDaemonProtocolError(code, message),
     logEngineError: (engineId, event, error) => logSessionEngineError(undefined, engineId, event, error),
-    writeFrame,
-    writeDetail: writeDetailResponse,
     publish,
     getStreamEpoch: () => streamEpoch,
     allocateSequence: () => ++sequence,
-    protocolVersion: PROTOCOL_VERSION,
     pendingInput,
     getSequence: () => sequence,
-    // What `pi.appendEntry` does, for `pichamber.card(ctx, ...)`, which has
-    // the session but not the extension's `pi`. It writes through the
-    // extension's own session, as `pi.appendEntry` does, so a card made in
-    // `session_start` (before the runtime is registered) is saved too.
-    appendSessionEntry: (session, customType, data) => {
-      const manager = session?.sessionManager;
-      if (!manager) throw new Error('The session is no longer available.');
-      const entry = manager.getEntry(manager.appendCustomEntry(customType, data));
-      if (entry) publishSessionEvent(session.sessionId, { type: 'entry_appended', entry }, manager.getCwd?.());
-    },
   });
+
+  const requireNoCommand = (sessionId, session) => {
+    if (commandOnlyRun(sessionId, session)) {
+      throw new SessionDaemonProtocolError('SESSION_BUSY', 'An extension command is still running.');
+    }
+  };
+
+  const describeHealth = () => ({
+    state: 'ready',
+    sessionId: getSessionState().sessionId,
+    lastSequence: sequence,
+    streamEpoch,
+    // Resident Pi runtimes, starting ones included. A server stops an
+    // idle project daemon only when this is zero. A session open
+    // can answer before its start ends (a question in
+    // `session_start`, #332), so starts not registered yet count too.
+    residentSessions: runtimeRegistry.size
+      + runtimeStartPromises.size
+      + [...activateInflightBySessionId.keys()].filter((id) => !findRuntimeForSession(id)).length,
+    // `events.streamEpoch`: every event, snapshot, and health result carries
+    // `streamEpoch`, and session read responses stamp it so clients can
+    // reject stale-epoch data.
+    capabilities: ['events.streamEpoch', ...Object.keys(commands).filter((command) => command !== 'runtime.health')],
+    ...(Number.isInteger(healthMetadata.daemonPid) ? { daemonPid: healthMetadata.daemonPid } : {}),
+    ...(profileKey ? { profileKey } : {}),
+    ...(daemonId ? { daemonId } : {}),
+    ...(ownerServerInstanceId ? { serverInstanceId: ownerServerInstanceId } : {}),
+    ...(ownerServerPid > 0 ? { serverPid: ownerServerPid } : {}),
+    ...(daemonRuntime ? { runtime: daemonRuntime } : {}),
+    ...(buildId ? { buildId } : {}),
+  });
+
+  const claimRuntime = async ({ serverInstanceId, serverPid }) => {
+    if (typeof serverInstanceId !== 'string' || serverInstanceId.length === 0
+      || !Number.isInteger(serverPid) || serverPid <= 0) {
+      throw new SessionDaemonProtocolError('INVALID_ARGUMENT', 'The claiming server instance is invalid.');
+    }
+    if (ownerServerInstanceId !== null && serverInstanceId !== ownerServerInstanceId
+      && ownerServerPid !== null && isServerProcessAlive(ownerServerPid)) {
+      throw new SessionDaemonProtocolError('OWNERSHIP_CONFLICT', 'The current server still owns this daemon.');
+    }
+    await onOwnershipClaim?.({ serverInstanceId, serverPid });
+    ownerServerInstanceId = serverInstanceId;
+    ownerServerPid = serverPid;
+    return { claimed: true, serverInstanceId, serverPid };
+  };
+
+  const shutDownRuntime = (payload) => {
+    if (typeof payload.serverInstanceId !== 'string' || payload.serverInstanceId.length === 0) {
+      throw new SessionDaemonProtocolError('INVALID_ARGUMENT', 'The shutting-down server instance is invalid.');
+    }
+    if ((ownerServerInstanceId !== null && payload.serverInstanceId !== ownerServerInstanceId)
+      || (daemonId && payload.daemonId !== daemonId)) {
+      throw new SessionDaemonProtocolError('OWNERSHIP_MISMATCH', 'The daemon is owned by another server instance.');
+    }
+    // After the response has been written.
+    if (onShutdown) {
+      setImmediate(() => {
+        try {
+          onShutdown();
+        } catch {
+          // Shutdown hooks own their own error handling.
+        }
+      });
+    }
+    return { shutdown: true };
+  };
+
+  const resolvePalette = async ({ terminal }) => {
+    if (!isTerminalColors(terminal)) {
+      throw new SessionDaemonProtocolError('INVALID_ARGUMENT', 'The terminal colours are invalid.');
+    }
+    // Pi's theme setting is global; a project's own setting is not read.
+    const settings = createSettingsManager({ cwd: defaultDirectory(), agentDir, projectTrusted: false });
+    // Unreadable settings are a failure, not the system theme: the
+    // browser keeps PiChamber's colours instead of caching a wrong answer.
+    if (settings.drainErrors().length > 0) throw new SessionDaemonProtocolError('PI_SETTINGS_INVALID', 'Pi settings could not be read.');
+    return resolveExtensionPalette({ themeSetting: settings.getThemeSetting(), terminal });
+  };
+
+  const listExtensions = async (directory) => {
+    const activeRuntime = await ensureRuntime(directory ? outsideSandbox(await resolveDirectory(directory)) : undefined);
+    const runner = activeRuntime.session?.extensionRunner;
+    return {
+      directory: activeRuntime.cwd,
+      // Opaque id only: server filesystem paths must never reach the
+      // browser (see DOCUMENTATION.md route invariants).
+      extensions: (runner?.getExtensionPaths?.() ?? []).map((extensionPath) => ({
+        id: createHash('sha256').update(extensionPath).digest('hex').slice(0, 16),
+        name: resolveExtensionName(activeRuntime.session, extensionPath),
+      })),
+      commands: (runner?.getRegisteredCommands?.() ?? [])
+        .filter((command) => typeof command?.invocationName === 'string')
+        .map((command) => ({
+          name: command.invocationName,
+          ...(typeof command.description === 'string' ? { description: command.description } : {}),
+          source: 'extension',
+          ...(typeof command.sourceInfo?.scope === 'string' ? { scope: command.sourceInfo.scope } : {}),
+        })),
+    };
+  };
+
+  // The PiChamber server changed a session's archive mark (its own metadata,
+  // not Pi state). Publishing it on the session's stream tells every device
+  // to re-list that folder; the server's archive store stays the authority.
+  const publishArchive = ({ sessionId, archived, directory }) => {
+    if (typeof sessionId !== 'string' || sessionId.length === 0 || sessionId.length > 256 || typeof archived !== 'boolean') {
+      throw new SessionDaemonProtocolError('INVALID_ARGUMENT', 'A session id and an archived flag are required.');
+    }
+    const requested = typeof directory === 'string' && directory.length <= 4096 ? directory : '';
+    publish('session.archive', { archived }, sessionId, requested || findRuntimeForSession(sessionId)?.cwd);
+    return { published: true };
+  };
+
+  // An Open request from the PiChamber server's intake. Not session-scoped on
+  // input: the daemon attributes it and publishes a `session.openUrl` event.
+  // It is never stored in a transcript; the replay log may resend it, and
+  // devices ignore stale ones by age.
+  const publishOpenUrl = (payload) => {
+    const url = normalizeOpenRequestUrl(payload.url);
+    if (!url) throw new SessionDaemonProtocolError('INVALID_ARGUMENT', 'An http(s) URL is required.');
+    // Drafts are no target: no client shows them.
+    const isDraft = (sessionId) => draftSessionIds.has(sessionId);
+    const residents = [...new Set([runtime, ...runtimeRegistry.listAll()])]
+      .filter((tracked) => tracked?.session?.sessionId && !isDraft(tracked.session.sessionId))
+      .map((tracked) => ({
+        sessionId: tracked.session.sessionId,
+        directory: tracked.cwd || defaultDirectory(),
+        busy: tracked.session.isStreaming === true
+          || tracked.session.isCompacting === true
+          || activeSessionInputs.has(tracked),
+      }));
+    const target = resolveOpenRequestSession({
+      requestedSessionId: typeof payload.sessionId === 'string' && !isDraft(payload.sessionId) ? payload.sessionId : undefined,
+      residents,
+      recent: lastPublishedSession,
+    });
+    if (!target) return { published: false };
+    publish('session.openUrl', {
+      id: `open-${randomUUID()}`,
+      url,
+      attributed: target.attributed,
+      createdAt: Date.now(),
+    }, target.sessionId, target.directory);
+    return { published: true, sessionId: target.sessionId, attributed: target.attributed };
+  };
+
+  const navigateSession = async (payload, directory) => {
+    const activeRuntime = await activateSession(payload.sessionId, directory);
+    const { session } = activeRuntime;
+    if (typeof payload.messageId !== 'string' || payload.messageId.length === 0) throw new SessionDaemonProtocolError('INVALID_ARGUMENT', 'The requested tree entry is invalid.');
+    const targetEntryId = messageEntryAliases.resolve({
+      cwd: activeRuntime.cwd,
+      sessionId: payload.sessionId,
+      requestedId: payload.messageId,
+      sessionManager: session.sessionManager,
+    });
+    const leafId = () => session.sessionManager?.getLeafId?.() ?? null;
+    const previousLeafId = leafId();
+    const result = await session.navigateTree(targetEntryId);
+    if (result?.cancelled) throw new SessionDaemonProtocolError('SESSION_TREE_NOT_FOUND', 'Pi cancelled tree navigation.');
+    return {
+      ...projectActiveSession(activeRuntime, activeRuntime.cwd),
+      navigation: {
+        targetEntryId,
+        previousLeafId,
+        newLeafId: leafId(),
+        ...(typeof result?.editorText === 'string' && result.editorText.length > 0 ? { editorText: result.editorText } : {}),
+      },
+    };
+  };
+
+  /** Fork at an entry, or at the current leaf (a clone) when none is asked for. */
+  const forkSession = async (payload, directory, { atLeaf }) => {
+    const activeRuntime = await activateSession(payload.sessionId, directory);
+    const { sessionManager } = activeRuntime.session;
+    const requestedId = atLeaf ? sessionManager?.getLeafId?.() : payload.messageId;
+    if (typeof requestedId !== 'string' || requestedId.length === 0) throw new SessionDaemonProtocolError('SESSION_TREE_NOT_FOUND', 'The Pi session has no fork point.');
+    const entryId = atLeaf
+      ? requestedId
+      : messageEntryAliases.resolve({ cwd: activeRuntime.cwd, sessionId: payload.sessionId, requestedId, sessionManager });
+    const result = await activeRuntime.fork(entryId, { position: 'at' });
+    if (result.cancelled) throw new SessionDaemonProtocolError('SESSION_CREATE_CANCELLED', 'Pi cancelled session creation.');
+    const forkedId = activeRuntime.session?.sessionId;
+    if (typeof forkedId === 'string') await acquireResidentLease({ cwd: activeRuntime.cwd, sessionId: forkedId });
+    rememberRuntimeSession();
+    const detail = projectActiveSession(activeRuntime, activeRuntime.cwd);
+    // The guard re-arms the source session on release; arm the forked
+    // identity explicitly since it was created inside this dispatch.
+    touchIdleDisposal(forkedId);
+    return detail;
+  };
+
+  /**
+   * Exact read-only receipt lookup for an uncertain send. Requires the full
+   * `kind + sessionId + operationId + streamEpoch` identity; never invokes
+   * Pi. Answers `accepted` (retained receipt), `pending` (still-accepting
+   * claim), `expired` (seen but retention gone: outcome unknown, never assume
+   * success), or `unknown` (never seen in this retention window, tombstone
+   * pressure, post-restart, or rejected before Pi ran so nothing executed).
+   */
+  const findSendReceipt = ({ kind, sessionId, operationId, streamEpoch: requestedEpoch }) => {
+    if ((kind !== 'prompt' && kind !== 'steer' && kind !== 'followUp')
+      || typeof sessionId !== 'string' || sessionId.length === 0
+      || !isValidSendOperationId(operationId)
+      || (requestedEpoch !== undefined && !isValidStreamEpoch(requestedEpoch))) {
+      throw new SessionDaemonProtocolError('INVALID_ARGUMENT', 'The send receipt lookup is invalid.');
+    }
+    const { status, receipt } = sendOperations.query({ kind, sessionId, operationId, streamEpoch: requestedEpoch });
+    return status === 'accepted' ? { status, receipt } : { status };
+  };
+
+  const abortSession = async ({ sessionId }, directory) => {
+    const { session, cwd: sessionCwd } = await activateSession(sessionId, directory);
+    const streaming = session.isStreaming;
+    await session.abort();
+    if (streaming) publish('session.interrupted', { reason: 'user-abort', streaming: true }, sessionId, sessionCwd);
+  };
+
+  const startUserBash = async (payload, directory) => {
+    // A user_bash failure carries its own code; the daemon error is what
+    // reaches the client.
+    const reported = (run) => {
+      try {
+        return run();
+      } catch (error) {
+        if (error instanceof UserBashError) throw new SessionDaemonProtocolError(error.code, error.message);
+        throw error;
+      }
+    };
+    const request = reported(() => validateUserBashRequest(payload));
+    const activeRuntime = await activateSession(payload.sessionId, directory);
+    // Held like every other input while an extension command runs.
+    requireNoCommand(payload.sessionId, activeRuntime.session);
+    // A `!command` is input too: an extension's user_bash handler can
+    // open custom() surfaces, drawn at the size of the tab that ran it.
+    recordInputClient(payload.sessionId, payload.clientId);
+    const started = reported(() => userBash.start({
+      sessionId: payload.sessionId,
+      directory: activeRuntime.cwd,
+      session: activeRuntime.session,
+      ...request,
+    }));
+    return { accepted: true, id: started.id };
+  };
+
+  const compactSession = async (payload, directory) => {
+    const { sessionId, model, thinking, customInstructions } = payload;
+    if (thinking !== undefined) validateThinking(thinking);
+    if (customInstructions !== undefined && (typeof customInstructions !== 'string' || customInstructions.length > 20_000)) {
+      throw new SessionDaemonProtocolError('INVALID_ARGUMENT', 'Compaction instructions must be a string no longer than 20,000 characters.');
+    }
+    const activeRuntime = await activateSession(sessionId, directory);
+    const { session, cwd: sessionCwd } = activeRuntime;
+    const earlier = compactionStateBySession.get(sessionId);
+    if (session.isCompacting || earlier?.phase === 'running' || earlier?.phase === 'retrying') {
+      throw new SessionDaemonProtocolError('SESSION_BUSY', 'This session is already compacting.');
+    }
+    requireNoCommand(sessionId, session);
+    if (model !== undefined) {
+      await setSessionModel(activeRuntime, model);
+      publishSessionModel(session, sessionId, sessionCwd);
+    }
+    if (thinking !== undefined) applyThinking(activeRuntime, thinking, sessionId, sessionCwd);
+    // Again after the model await, which a command dispatch can overtake.
+    requireNoCommand(sessionId, session);
+    Promise.resolve(session.compact(customInstructions)).catch((error) => {
+      const latest = compactionStateBySession.get(sessionId);
+      // The outcome of an earlier compaction says nothing about this failure.
+      const current = latest === earlier ? undefined : latest;
+      // Pi already published how this one ended.
+      if (['completed', 'failed', 'aborted'].includes(current?.phase)) return;
+      const compaction = {
+        phase: 'failed',
+        reason: 'manual',
+        ...(current?.startedAt ? { startedAt: current.startedAt } : {}),
+        completedAt: Date.now(),
+        message: redactAttachmentPaths(error instanceof Error ? error.message : 'Compaction failed.'),
+        willRetry: false,
+      };
+      compactionStateBySession.set(sessionId, compaction);
+      publish('session.compaction', compaction, sessionId, sessionCwd);
+      touchIdleDisposal(sessionId);
+    });
+    return { accepted: true };
+  };
+
+  // Stamp the stream lifetime so a client can reject a detail or listing that
+  // a previous daemon process generated (stale sequence space) after
+  // observing an epoch change.
+  const inThisEpoch = (result) => ({ ...result, streamEpoch });
+
+  const send = (delivery) => (payload) => sessionInput(
+    payload.sessionId ? payload : { ...payload, sessionId: getSessionState().sessionId },
+    delivery,
+  );
+  const customCommand = (command) => (payload) => handleCustomCommand(command, payload);
+
+  // Every daemon command: `(payload, directory) => result`, where `directory`
+  // is the folder the payload names, if any. `runtime.health` announces them.
+  const commands = {
+    'runtime.health': describeHealth,
+    'runtime.claim': claimRuntime,
+    'runtime.shutdown': shutDownRuntime,
+    'projects.list': () => ({
+      projects: Array.from(knownDirectories).map((directory) => ({ directory, selected: directory === activeDirectory })),
+    }),
+    'projects.select': async (payload) => {
+      activeDirectory = await resolveDirectory(payload.directory);
+      return { directory: activeDirectory };
+    },
+    'engines.list': () => engineRouter.describe(),
+    'providers.list': async (payload) => engineRouter.mergeProviders(await listProviders(payload.directory)),
+    'providers.refresh': (payload) => refreshProviders(payload.directory),
+    'providers.config.get': (payload) => getProviderConfiguration(payload.providerId),
+    'providers.models.set': setProviderModels,
+    'providers.models.add': addProviderModel,
+    'providers.oauth.refresh': refreshOAuthTokens,
+    'providers.hosts': listProviderHosts,
+    'providers.status': (payload) => providerStatus(payload.providerId),
+    'providers.login': startProviderLogin,
+    'providers.login.respond': respondProviderLogin,
+    'providers.login.status': ({ providerId, loginId }) => {
+      if (typeof providerId !== 'string' || typeof loginId !== 'string') {
+        throw new SessionDaemonProtocolError('INVALID_ARGUMENT', 'The provider login identifier is invalid.');
+      }
+      return { login: projectLoginAttempt(getLoginAttempt(providerId, loginId)) };
+    },
+    'providers.logout': (payload) => logoutProvider(payload.providerId),
+    'settings.get': (payload) => readPiSettings(payload.directory),
+    'settings.set': setPiSettings,
+    // Private, server-only. A changed enabled set recreates runtimes at
+    // the next safe edge; a state-only change reaches live runtimes
+    // through their `pichamber.onStateChange` listeners.
+    'plugins.configure': async (payload) => {
+      const { enabledChanged, plugins } = await pluginHost.configure(payload);
+      const deferred = enabledChanged ? await scheduleRuntimeRecreation() : false;
+      return { plugins, enabledChanged, deferred };
+    },
+    // Private, server-only: the title settings from the PiChamber sidecar.
+    'titles.configure': configureTitleSettings,
+    'resources.list': async (payload) => publicResources(await resourceCatalog(payload.directory)),
+    'resources.update': updateResource,
+    'resources.prompts.create': createPrompt,
+    'resources.prompts.update': updatePrompt,
+    'resources.prompts.delete': deletePrompt,
+    'extensions.config.list': listExtensionConfig,
+    'extensions.config.set': (payload) => mutateExtensionConfig(payload, (target) => extensionConfigService.set(target, payload)),
+    'extensions.packages.remove': (payload) => mutateExtensionConfig(payload, (target) => extensionConfigService.removePackage(target, payload)),
+    'extensions.packages.install': installExtensionPackage,
+    'extensions.packages.update': updateExtensionPackage,
+    'extensions.list': (_payload, directory) => listExtensions(directory),
+    'extensions.respond': resolveExtensionDialog,
+    'extensions.control': runComposerControl,
+    'extensions.command': runExtensionCommand,
+    'extensions.custom.input': customCommand('extensions.custom.input'),
+    'extensions.custom.viewport': customCommand('extensions.custom.viewport'),
+    'extensions.custom.close': customCommand('extensions.custom.close'),
+    'extensions.custom.focus': customCommand('extensions.custom.focus'),
+    'extensions.custom.reveal': customCommand('extensions.custom.reveal'),
+    'extensions.custom.refresh': customCommand('extensions.custom.refresh'),
+    'extensions.draft': ({ sessionId, text, revision }) => {
+      if (typeof sessionId !== 'string' || sessionId.length === 0 || typeof text !== 'string' || !Number.isSafeInteger(revision) || revision < 0) {
+        throw new SessionDaemonProtocolError('INVALID_ARGUMENT', 'The draft payload is invalid.');
+      }
+      return updateExtensionDraft(sessionId, text, revision);
+    },
+    'extensions.palette': resolvePalette,
+    'archive.publish': publishArchive,
+    'openUrl.publish': publishOpenUrl,
+    'sessions.release': releaseDirectories,
+    // Pending-input state for every session with an open request. No
+    // arguments, not session-scoped, never routed to engines: engine
+    // summaries are already folded into the index.
+    'sessions.pendingInput': () => inThisEpoch({
+      sessions: pendingInput.list().filter((entry) => !draftSessionIds.has(entry?.sessionId)),
+      sequence,
+    }),
+    'sessions.list': async (_payload, directory) => {
+      const sessions = await listSessionItems(directory);
+      if (!engineRouter.hasEngines()) return inThisEpoch({ sessions });
+      return inThisEpoch(await engineRouter.mergeSessionList(sessions, await resolveSessionStoreDirectory(directory)));
+    },
+    'sessions.create': async (payload) => inThisEpoch(await engineRouter.create(payload) ?? await createSession(payload)),
+    'sessions.open': async (payload, directory) => inThisEpoch(await openSessionDetail(payload.sessionId, directory, { limit: payload.limit })),
+    'sessions.messages': async ({ sessionId, before, limit }, directory) => {
+      const detail = await openSessionDetail(sessionId, directory, { before, limit });
+      return inThisEpoch({ ...detail, hasMoreBefore: detail.hasMoreBefore === true });
+    },
+    'sessions.readPersisted': readPersistedSession,
+    'sessions.rename': renameSession,
+    'sessions.generateTitle': generateTitleForSession,
+    // Not in the session-access guard: holding access would make the
+    // disposal it asks for unsafe.
+    'sessions.discardDraft': ({ sessionId }) => {
+      if (!isValidIdleSessionId(sessionId)) throw new SessionDaemonProtocolError('INVALID_ARGUMENT', 'The draft session is invalid.');
+      return discardDraftSession(sessionId);
+    },
+    'sessions.delete': (payload, directory) => deleteSession(payload.sessionId, directory),
+    'sessions.tree': (payload, directory) => treeForSession(payload.sessionId, directory),
+    'sessions.navigate': async (payload, directory) => inThisEpoch(await navigateSession(payload, directory)),
+    'sessions.fork': async (payload, directory) => inThisEpoch(await forkSession(payload, directory, { atLeaf: false })),
+    'sessions.clone': async (payload, directory) => inThisEpoch(await forkSession(payload, directory, { atLeaf: true })),
+    'sessions.prompt': send(undefined),
+    'sessions.steer': send('steer'),
+    'sessions.followUp': send('followUp'),
+    'sessions.sendReceipt': findSendReceipt,
+    'sessions.abort': abortSession,
+    'sessions.setModel': async (payload, directory) => {
+      const activeRuntime = await activateSession(payload.sessionId, directory);
+      noteClientModelChange(payload.sessionId);
+      await setSessionModel(activeRuntime, payload.model);
+      publishSessionModel(activeRuntime.session, payload.sessionId, activeRuntime.cwd);
+    },
+    'sessions.setThinking': async (payload, directory) => {
+      const activeRuntime = await activateSession(payload.sessionId, directory);
+      noteClientModelChange(payload.sessionId);
+      applyThinking(activeRuntime, payload.thinking, payload.sessionId, activeRuntime.cwd);
+    },
+    'sessions.compact': compactSession,
+    'sessions.bash': startUserBash,
+    'sessions.abortBash': async (payload, directory) => {
+      userBash.abort((await activateSession(payload.sessionId, directory)).session);
+    },
+  };
 
   const handleRequest = async (socket, message) => {
     if (message.protocolVersion !== PROTOCOL_VERSION || message.kind !== 'request' || typeof message.requestId !== 'string') {
       throw new SessionDaemonProtocolError('INVALID_REQUEST', 'The daemon request is invalid.');
     }
+    const respond = (result) => {
+      const line = `${JSON.stringify({ protocolVersion: PROTOCOL_VERSION, kind: 'response', requestId: message.requestId, result })}\n`;
+      if (Buffer.byteLength(line) > MAX_FRAME_BYTES) {
+        throw new SessionDaemonProtocolError('DAEMON_RESPONSE_TOO_LARGE', 'The daemon response exceeds the IPC frame limit.');
+      }
+      writeLine(socket, line);
+    };
 
-    if (engineRouter.hasEngines() && await engineRouter.dispatch(socket, message)) return;
+    const engineResult = await engineRouter.dispatch(message);
+    if (engineResult !== undefined) {
+      respond(engineResult);
+      return;
+    }
+    if (!Object.hasOwn(commands, message.command)) {
+      throw new SessionDaemonProtocolError('UNKNOWN_COMMAND', 'The daemon command is not supported.');
+    }
     // Central idle-lifetime guard: hold one session refcount across the
     // whole dispatch so a concurrent short read cannot re-arm (or a timer
     // fire and dispose) while a longer operation on the same session is
     // still using its runtime. The release re-arms when idle-safe even
     // after failure, so failed reads cannot leak. Invalid ids never clear.
-    const guardedSessionId = sessionIdForIdleGuard(message);
-    const guard = acquireSessionAccess(guardedSessionId);
+    const guard = acquireSessionAccess(sessionIdForIdleGuard(message));
     try {
-      switch (message.command) {
-      case 'runtime.health':
-        writeFrame(socket, {
-          protocolVersion: PROTOCOL_VERSION,
-          kind: 'response',
-          requestId: message.requestId,
-          result: {
-            state: 'ready',
-            sessionId: getSessionState().sessionId,
-            lastSequence: sequence,
-            streamEpoch,
-            // Resident Pi runtimes, starting ones included. A server stops an
-            // idle project daemon only when this is zero. A session open
-            // can answer before its start ends (a question in
-            // `session_start`, #332), so starts not registered yet count too.
-            residentSessions: (runtimeRegistry?.size ?? 0)
-              + runtimeStartPromises.size
-              + [...activateInflightBySessionId.keys()].filter((id) => !runtimeRegistry?.findBySessionId(id)).length,
-            capabilities: [
-              // Public stream-lifetime identification: every event, snapshot,
-              // and health result carries `streamEpoch`, and session read
-              // responses stamp it so clients can reject stale-epoch data.
-              'events.streamEpoch',
-              'runtime.claim', 'runtime.shutdown',
-              'projects.list', 'projects.select', 'sessions.list', 'sessions.create', 'sessions.open', 'sessions.messages', 'sessions.readPersisted', 'sessions.rename', 'sessions.generateTitle', 'sessions.delete',
-              'sessions.tree', 'sessions.navigate', 'sessions.fork', 'sessions.clone', 'sessions.prompt',
-              'sessions.steer', 'sessions.followUp', 'sessions.sendReceipt', 'sessions.pendingInput', 'sessions.abort', 'sessions.setModel',
-              'sessions.setThinking', 'sessions.discardDraft', 'sessions.compact', 'sessions.bash', 'sessions.abortBash', 'sessions.release', 'engines.list', 'providers.list', 'providers.refresh', 'providers.config.get', 'providers.models.set', 'providers.models.add', 'providers.status', 'providers.hosts', 'providers.oauth.refresh', 'providers.login',
-              'providers.login.respond', 'providers.login.status', 'providers.logout', 'settings.get', 'settings.set',
-              'resources.list', 'resources.update', 'resources.prompts.create', 'resources.prompts.update', 'resources.prompts.delete',
-              'extensions.list', 'extensions.respond', 'extensions.control', 'extensions.command', 'extensions.draft', 'extensions.palette',
-              'extensions.config.list', 'extensions.config.set', 'extensions.packages.remove',
-              'extensions.packages.install', 'extensions.packages.update',
-              'openUrl.publish', 'archive.publish', 'plugins.configure', 'titles.configure',
-              'extensions.custom.input', 'extensions.custom.viewport', 'extensions.custom.close', 'extensions.custom.focus', 'extensions.custom.reveal', 'extensions.custom.refresh',
-            ],
-            ...(Number.isInteger(healthMetadata.daemonPid) ? { daemonPid: healthMetadata.daemonPid } : {}),
-            ...(typeof profileKey === 'string' && profileKey.length > 0 ? { profileKey } : {}),
-            ...(typeof daemonId === 'string' && daemonId.length > 0 ? { daemonId } : {}),
-            ...(typeof ownerServerInstanceId === 'string' && ownerServerInstanceId.length > 0 ? { serverInstanceId: ownerServerInstanceId } : {}),
-            ...(Number.isInteger(ownerServerPid) && ownerServerPid > 0 ? { serverPid: ownerServerPid } : {}),
-            ...(typeof daemonRuntime === 'string' && daemonRuntime.length > 0 ? { runtime: daemonRuntime } : {}),
-            ...(typeof buildId === 'string' && buildId.length > 0 ? { buildId } : {}),
-          },
-        });
-        return;
-      case 'runtime.claim': {
-        const nextOwner = message.payload?.serverInstanceId;
-        const nextServerPid = message.payload?.serverPid;
-        if (typeof nextOwner !== 'string' || nextOwner.length === 0
-          || !Number.isInteger(nextServerPid) || nextServerPid <= 0) {
-          throw new SessionDaemonProtocolError('INVALID_ARGUMENT', 'The claiming server instance is invalid.');
-        }
-        if (ownerServerInstanceId !== null && nextOwner !== ownerServerInstanceId
-          && ownerServerPid !== null && isServerProcessAlive(ownerServerPid)) {
-          throw new SessionDaemonProtocolError('OWNERSHIP_CONFLICT', 'The current server still owns this daemon.');
-        }
-        await onOwnershipClaim?.({ serverInstanceId: nextOwner, serverPid: nextServerPid });
-        ownerServerInstanceId = nextOwner;
-        ownerServerPid = nextServerPid;
-        writeFrame(socket, {
-          protocolVersion: PROTOCOL_VERSION,
-          kind: 'response',
-          requestId: message.requestId,
-          result: { claimed: true, serverInstanceId: ownerServerInstanceId, serverPid: ownerServerPid },
-        });
-        return;
-      }
-      case 'runtime.shutdown': {
-        const caller = message.payload?.serverInstanceId;
-        const callerDaemon = message.payload?.daemonId;
-        if (typeof caller !== 'string' || caller.length === 0) {
-          throw new SessionDaemonProtocolError('INVALID_ARGUMENT', 'The shutting-down server instance is invalid.');
-        }
-        if ((ownerServerInstanceId !== null && caller !== ownerServerInstanceId)
-          || (typeof daemonId === 'string' && daemonId.length > 0 && callerDaemon !== daemonId)) {
-          throw new SessionDaemonProtocolError('OWNERSHIP_MISMATCH', 'The daemon is owned by another server instance.');
-        }
-        writeFrame(socket, {
-          protocolVersion: PROTOCOL_VERSION,
-          kind: 'response',
-          requestId: message.requestId,
-          result: { shutdown: true },
-        });
-        if (typeof onShutdown === 'function') {
-          const shutdownHook = onShutdown;
-          setImmediate(() => {
-            try {
-              shutdownHook();
-            } catch {
-              // Shutdown hooks own their own error handling; the response
-              // has already been delivered.
-            }
-          });
-        }
-        return;
-      }
-      case 'projects.list':
-        writeFrame(socket, {
-          protocolVersion: PROTOCOL_VERSION,
-          kind: 'response',
-          requestId: message.requestId,
-          result: {
-            projects: Array.from(knownDirectories).map((dir) => ({
-              directory: dir,
-              selected: dir === activeDirectory,
-            })),
-          },
-        });
-        return;
-      case 'projects.select': {
-        const targetDir = await resolveDirectory(message.payload?.directory);
-        activeDirectory = targetDir;
-        writeFrame(socket, { protocolVersion: PROTOCOL_VERSION, kind: 'response', requestId: message.requestId, result: { directory: targetDir } });
-        return;
-      }
-      case 'engines.list': {
-        writeFrame(socket, {
-          protocolVersion: PROTOCOL_VERSION,
-          kind: 'response',
-          requestId: message.requestId,
-          result: engineRouter.describe(),
-        });
-        return;
-      }
-      case 'providers.list': {
-        const result = await listProviders(message.payload?.directory);
-        if (!engineRouter.hasEngines()) {
-          writeFrame(socket, { protocolVersion: PROTOCOL_VERSION, kind: 'response', requestId: message.requestId, result });
-          return;
-        }
-        const merged = await engineRouter.mergeProviders(result);
-        writeFrame(socket, {
-          protocolVersion: PROTOCOL_VERSION,
-          kind: 'response',
-          requestId: message.requestId,
-          result: {
-            providers: merged.providers,
-            ...(merged.incompleteEngines ? { incompleteEngines: merged.incompleteEngines } : {}),
-          },
-        });
-        return;
-      }
-      case 'providers.refresh': {
-        const result = await refreshProviders(message.payload?.directory);
-        writeFrame(socket, { protocolVersion: PROTOCOL_VERSION, kind: 'response', requestId: message.requestId, result });
-        return;
-      }
-      case 'providers.config.get': {
-        const result = await getProviderConfiguration(message.payload?.providerId);
-        writeFrame(socket, { protocolVersion: PROTOCOL_VERSION, kind: 'response', requestId: message.requestId, result });
-        return;
-      }
-      case 'providers.models.set': {
-        const result = await setProviderModels(message.payload);
-        writeFrame(socket, { protocolVersion: PROTOCOL_VERSION, kind: 'response', requestId: message.requestId, result });
-        return;
-      }
-      case 'providers.models.add': {
-        const result = await addProviderModel(message.payload);
-        writeFrame(socket, { protocolVersion: PROTOCOL_VERSION, kind: 'response', requestId: message.requestId, result });
-        return;
-      }
-      case 'providers.oauth.refresh': {
-        const result = await refreshOAuthTokens(message.payload);
-        writeFrame(socket, { protocolVersion: PROTOCOL_VERSION, kind: 'response', requestId: message.requestId, result });
-        return;
-      }
-      case 'providers.hosts': {
-        const result = await listProviderHosts(message.payload);
-        writeFrame(socket, { protocolVersion: PROTOCOL_VERSION, kind: 'response', requestId: message.requestId, result });
-        return;
-      }
-      case 'providers.status': {
-        const result = await providerStatus(message.payload?.providerId);
-        writeFrame(socket, { protocolVersion: PROTOCOL_VERSION, kind: 'response', requestId: message.requestId, result });
-        return;
-      }
-      case 'providers.login': {
-        const result = await startProviderLogin(message.payload);
-        writeFrame(socket, { protocolVersion: PROTOCOL_VERSION, kind: 'response', requestId: message.requestId, result });
-        return;
-      }
-      case 'providers.login.respond': {
-        const result = respondProviderLogin(message.payload);
-        writeFrame(socket, { protocolVersion: PROTOCOL_VERSION, kind: 'response', requestId: message.requestId, result });
-        return;
-      }
-      case 'providers.login.status': {
-        const providerId = message.payload?.providerId;
-        const loginId = message.payload?.loginId;
-        if (typeof providerId !== 'string' || typeof loginId !== 'string') {
-          throw new SessionDaemonProtocolError('INVALID_ARGUMENT', 'The provider login identifier is invalid.');
-        }
-        writeFrame(socket, { protocolVersion: PROTOCOL_VERSION, kind: 'response', requestId: message.requestId, result: { login: projectLoginAttempt(getLoginAttempt(providerId, loginId)) } });
-        return;
-      }
-      case 'providers.logout': {
-        const result = await logoutProvider(message.payload?.providerId);
-        writeFrame(socket, { protocolVersion: PROTOCOL_VERSION, kind: 'response', requestId: message.requestId, result });
-        return;
-      }
-      case 'settings.get': {
-        const result = readPiSettings(message.payload?.directory);
-        writeFrame(socket, { protocolVersion: PROTOCOL_VERSION, kind: 'response', requestId: message.requestId, result });
-        return;
-      }
-      case 'settings.set': {
-        const result = await setPiSettings(message.payload);
-        writeFrame(socket, { protocolVersion: PROTOCOL_VERSION, kind: 'response', requestId: message.requestId, result });
-        return;
-      }
-      case 'plugins.configure': {
-        // Private, server-only. A changed enabled set recreates runtimes at
-        // the next safe edge; a state-only change reaches live runtimes
-        // through their `pichamber.onStateChange` listeners.
-        const { enabledChanged, plugins } = await pluginHost.configure(message.payload);
-        const deferred = enabledChanged ? await scheduleRuntimeRecreation() : false;
-        writeFrame(socket, { protocolVersion: PROTOCOL_VERSION, kind: 'response', requestId: message.requestId, result: { plugins, enabledChanged, deferred } });
-        return;
-      }
-      case 'titles.configure': {
-        // Private, server-only: the title settings from the PiChamber sidecar.
-        const result = configureTitleSettings(message.payload);
-        writeFrame(socket, { protocolVersion: PROTOCOL_VERSION, kind: 'response', requestId: message.requestId, result });
-        return;
-      }
-      case 'resources.list': {
-        const result = publicResources(await resourceCatalog(message.payload?.directory));
-        writeFrame(socket, { protocolVersion: PROTOCOL_VERSION, kind: 'response', requestId: message.requestId, result });
-        return;
-      }
-      case 'resources.update': {
-        const result = await updateResource(message.payload);
-        writeFrame(socket, { protocolVersion: PROTOCOL_VERSION, kind: 'response', requestId: message.requestId, result });
-        return;
-      }
-      case 'resources.prompts.create': {
-        const result = await createPrompt(message.payload);
-        writeFrame(socket, { protocolVersion: PROTOCOL_VERSION, kind: 'response', requestId: message.requestId, result });
-        return;
-      }
-      case 'resources.prompts.update': {
-        const result = await updatePrompt(message.payload);
-        writeFrame(socket, { protocolVersion: PROTOCOL_VERSION, kind: 'response', requestId: message.requestId, result });
-        return;
-      }
-      case 'resources.prompts.delete': {
-        const result = await deletePrompt(message.payload);
-        writeFrame(socket, { protocolVersion: PROTOCOL_VERSION, kind: 'response', requestId: message.requestId, result });
-        return;
-      }
-      case 'extensions.config.list': {
-        const result = await listExtensionConfig(message.payload);
-        writeFrame(socket, { protocolVersion: PROTOCOL_VERSION, kind: 'response', requestId: message.requestId, result });
-        return;
-      }
-      case 'extensions.config.set': {
-        const result = await mutateExtensionConfig(message.payload, (target) => extensionConfigService.set(target, message.payload));
-        writeFrame(socket, { protocolVersion: PROTOCOL_VERSION, kind: 'response', requestId: message.requestId, result });
-        return;
-      }
-      case 'extensions.packages.remove': {
-        const result = await mutateExtensionConfig(message.payload, (target) => extensionConfigService.removePackage(target, message.payload));
-        writeFrame(socket, { protocolVersion: PROTOCOL_VERSION, kind: 'response', requestId: message.requestId, result });
-        return;
-      }
-      case 'extensions.packages.install': {
-        const result = await installExtensionPackage(message.payload);
-        writeFrame(socket, { protocolVersion: PROTOCOL_VERSION, kind: 'response', requestId: message.requestId, result });
-        return;
-      }
-      case 'extensions.packages.update': {
-        const result = await updateExtensionPackage(message.payload);
-        writeFrame(socket, { protocolVersion: PROTOCOL_VERSION, kind: 'response', requestId: message.requestId, result });
-        return;
-      }
-      case 'extensions.respond': {
-        const resolution = await resolveExtensionDialog(message.payload);
-        writeFrame(socket, { protocolVersion: PROTOCOL_VERSION, kind: 'response', requestId: message.requestId, result: resolution });
-        return;
-      }
-      case 'extensions.control': {
-        const result = await runComposerControl(message.payload);
-        writeFrame(socket, { protocolVersion: PROTOCOL_VERSION, kind: 'response', requestId: message.requestId, result });
-        return;
-      }
-      case 'extensions.command': {
-        const result = await runExtensionCommand(message.payload);
-        writeFrame(socket, { protocolVersion: PROTOCOL_VERSION, kind: 'response', requestId: message.requestId, result });
-        return;
-      }
-      case 'extensions.custom.input':
-      case 'extensions.custom.viewport':
-      case 'extensions.custom.close':
-      case 'extensions.custom.focus':
-      case 'extensions.custom.reveal':
-      case 'extensions.custom.refresh': {
-        const result = handleCustomCommand(message.command, message.payload);
-        writeFrame(socket, { protocolVersion: PROTOCOL_VERSION, kind: 'response', requestId: message.requestId, result });
-        return;
-      }
-      case 'extensions.draft': {
-        const sessionId = message.payload?.sessionId;
-        const text = message.payload?.text;
-        const revision = message.payload?.revision;
-        if (typeof sessionId !== 'string' || sessionId.length === 0 || typeof text !== 'string' || !Number.isSafeInteger(revision) || revision < 0) {
-          throw new SessionDaemonProtocolError('INVALID_ARGUMENT', 'The draft payload is invalid.');
-        }
-        const result = updateExtensionDraft(sessionId, text, revision);
-        writeFrame(socket, { protocolVersion: PROTOCOL_VERSION, kind: 'response', requestId: message.requestId, result });
-        return;
-      }
-      case 'extensions.palette': {
-        const terminal = message.payload?.terminal;
-        if (!isTerminalColors(terminal)) {
-          throw new SessionDaemonProtocolError('INVALID_ARGUMENT', 'The terminal colours are invalid.');
-        }
-        // Pi's theme setting is global; a project's own setting is not read.
-        const settings = createSettingsManager({ cwd: defaultDirectory(), agentDir, projectTrusted: false });
-        // Unreadable settings are a failure, not the system theme: the
-        // browser keeps PiChamber's colours instead of caching a wrong answer.
-        if (settings.drainErrors().length > 0) throw new SessionDaemonProtocolError('PI_SETTINGS_INVALID', 'Pi settings could not be read.');
-        const themeSetting = settings.getThemeSetting();
-        const result = await resolveExtensionPalette({ themeSetting, terminal });
-        writeFrame(socket, { protocolVersion: PROTOCOL_VERSION, kind: 'response', requestId: message.requestId, result });
-        return;
-      }
-      case 'extensions.list': {
-        const requestedExtensionsDir = message.payload?.directory || message.payload?.cwd;
-        const activeRuntime = await ensureRuntime(requestedExtensionsDir ? outsideSandbox(await resolveDirectory(requestedExtensionsDir)) : undefined);
-        const extensionSession = activeRuntime.session;
-        const extensionPaths = typeof extensionSession?.extensionRunner?.getExtensionPaths === 'function'
-          ? extensionSession.extensionRunner.getExtensionPaths()
-          : [];
-        const registeredCommands = typeof extensionSession?.extensionRunner?.getRegisteredCommands === 'function'
-          ? extensionSession.extensionRunner.getRegisteredCommands()
-          : [];
-        writeFrame(socket, {
-          protocolVersion: PROTOCOL_VERSION,
-          kind: 'response',
-          requestId: message.requestId,
-          result: {
-            directory: activeRuntime.cwd,
-            extensions: (Array.isArray(extensionPaths) ? extensionPaths : [])
-              .filter((extensionPath) => typeof extensionPath === 'string' && extensionPath.length > 0)
-              // Opaque id only: server filesystem paths must never reach the
-              // browser (see DOCUMENTATION.md route invariants).
-              .map((extensionPath) => ({
-                id: createHash('sha256').update(extensionPath).digest('hex').slice(0, 16),
-                name: resolveExtensionName(extensionSession, extensionPath),
-              })),
-            commands: (Array.isArray(registeredCommands) ? registeredCommands : [])
-              .filter((command) => command && typeof command.invocationName === 'string')
-              .map((command) => ({
-                name: command.invocationName,
-                ...(typeof command.description === 'string' ? { description: command.description } : {}),
-                source: 'extension',
-                ...(typeof command.sourceInfo?.scope === 'string' ? { scope: command.sourceInfo.scope } : {}),
-              })),
-          },
-        });
-        return;
-      }
-      case 'archive.publish': {
-        // The PiChamber server changed a session's archive mark (its own
-        // metadata, not Pi state). Publishing it on the session's stream
-        // tells every device to re-list that folder; the server's archive
-        // store stays the authority.
-        const sessionId = message.payload?.sessionId;
-        if (typeof sessionId !== 'string' || sessionId.length === 0 || sessionId.length > 256 || typeof message.payload?.archived !== 'boolean') {
-          throw new SessionDaemonProtocolError('INVALID_ARGUMENT', 'A session id and an archived flag are required.');
-        }
-        const requestedDirectory = typeof message.payload?.directory === 'string' && message.payload.directory.length > 0 && message.payload.directory.length <= 4096
-          ? message.payload.directory
-          : undefined;
-        const residentCwd = runtimeRegistry?.findBySessionId?.(sessionId)?.cwd;
-        const directory = requestedDirectory ?? (typeof residentCwd === 'string' && residentCwd.length > 0 ? residentCwd : undefined);
-        publish('session.archive', { archived: message.payload.archived }, sessionId, directory);
-        writeFrame(socket, {
-          protocolVersion: PROTOCOL_VERSION,
-          kind: 'response',
-          requestId: message.requestId,
-          result: { published: true },
-        });
-        return;
-      }
-      case 'openUrl.publish': {
-        // An Open request from the PiChamber server's intake. Not
-        // session-scoped on input: the daemon attributes it and publishes a
-        // `session.openUrl` event. It is never stored in a transcript; the
-        // replay log may resend it, and devices ignore stale ones by age.
-        const url = normalizeOpenRequestUrl(message.payload?.url);
-        if (!url) throw new SessionDaemonProtocolError('INVALID_ARGUMENT', 'An http(s) URL is required.');
-        const residentRuntimes = new Set();
-        if (runtime?.session?.sessionId) residentRuntimes.add(runtime);
-        for (const tracked of runtimeRegistry?.listAll?.() ?? []) residentRuntimes.add(tracked);
-        // Drafts are no target: no client shows them.
-        const residents = [...residentRuntimes]
-          .filter((tracked) => !draftSessionIds.has(tracked?.session?.sessionId))
-          .map((tracked) => ({
-            sessionId: tracked?.session?.sessionId,
-            directory: typeof tracked?.cwd === 'string' && tracked.cwd.length > 0 ? tracked.cwd : (defaultDirectory()),
-            busy: tracked?.session?.isStreaming === true
-              || tracked?.session?.isCompacting === true
-              || activeSessionInputs.has(tracked),
-          }));
-        const target = resolveOpenRequestSession({
-          requestedSessionId: typeof message.payload?.sessionId === 'string' && !draftSessionIds.has(message.payload.sessionId)
-            ? message.payload.sessionId
-            : undefined,
-          residents,
-          recent: lastPublishedSession,
-        });
-        if (target) {
-          publish('session.openUrl', {
-            id: `open-${randomUUID()}`,
-            url,
-            attributed: target.attributed,
-            createdAt: Date.now(),
-          }, target.sessionId, target.directory);
-        }
-        writeFrame(socket, {
-          protocolVersion: PROTOCOL_VERSION,
-          kind: 'response',
-          requestId: message.requestId,
-          result: target
-            ? { published: true, sessionId: target.sessionId, attributed: target.attributed }
-            : { published: false },
-        });
-        return;
-      }
-      case 'sessions.release': {
-        writeFrame(socket, {
-          protocolVersion: PROTOCOL_VERSION,
-          kind: 'response',
-          requestId: message.requestId,
-          result: await releaseDirectories(message.payload),
-        });
-        return;
-      }
-      case 'sessions.pendingInput': {
-        // Daemon-level pending-input state for every session with an open
-        // request. No arguments, not session-scoped, never routed to
-        // engines: engine summaries are already folded into the index.
-        writeFrame(socket, {
-          protocolVersion: PROTOCOL_VERSION,
-          kind: 'response',
-          requestId: message.requestId,
-          result: { sessions: pendingInput.list().filter((entry) => !draftSessionIds.has(entry?.sessionId)), sequence, streamEpoch },
-        });
-        return;
-      }
-      case 'sessions.list': {
-        const sessions = await listSessionItems(message.payload?.directory || message.payload?.cwd);
-        if (!engineRouter.hasEngines()) {
-          writeFrame(socket, {
-            protocolVersion: PROTOCOL_VERSION,
-            kind: 'response',
-            requestId: message.requestId,
-            // Stamp the stream lifetime so clients can reject a listing that a
-            // previous daemon process generated after an epoch change.
-            result: { sessions, streamEpoch },
-          });
-          return;
-        }
-        const listDir = message.payload?.directory || message.payload?.cwd;
-        const listTargetDir = await resolveSessionStoreDirectory(listDir);
-        const merged = await engineRouter.mergeSessionList(sessions, listTargetDir);
-        writeFrame(socket, {
-          protocolVersion: PROTOCOL_VERSION,
-          kind: 'response',
-          requestId: message.requestId,
-          result: {
-            sessions: merged.sessions,
-            streamEpoch,
-            ...(merged.incompleteEngines ? { incompleteEngines: merged.incompleteEngines } : {}),
-          },
-        });
-        return;
-      }
-      case 'sessions.open': {
-        const detail = await openSessionDetail(message.payload?.sessionId, message.payload?.directory || message.payload?.cwd, { limit: message.payload?.limit });
-        writeDetailResponse(socket, message.requestId, detail);
-        return;
-      }
-      case 'sessions.messages': {
-        const detail = await openSessionDetail(message.payload?.sessionId, message.payload?.directory || message.payload?.cwd, {
-          before: message.payload?.before,
-          limit: message.payload?.limit,
-        });
-        writeDetailResponse(socket, message.requestId, {
-          ...detail,
-          hasMoreBefore: detail.hasMoreBefore === true,
-        });
-        return;
-      }
-      case 'sessions.readPersisted': {
-        const detail = await readPersistedSession(message.payload);
-        const frame = { protocolVersion: PROTOCOL_VERSION, kind: 'response', requestId: message.requestId, result: detail };
-        if (Buffer.byteLength(JSON.stringify(frame)) > MAX_FRAME_BYTES) {
-          throw new SessionDaemonProtocolError('DAEMON_RESPONSE_TOO_LARGE', 'The daemon response exceeds the IPC frame limit.');
-        }
-        writeFrame(socket, frame);
-        return;
-      }
-      case 'sessions.rename': {
-        await renameSession(message.payload);
-        writeFrame(socket, { protocolVersion: PROTOCOL_VERSION, kind: 'response', requestId: message.requestId, result: {} });
-        return;
-      }
-      case 'sessions.generateTitle': {
-        const result = await generateTitleForSession(message.payload);
-        writeFrame(socket, { protocolVersion: PROTOCOL_VERSION, kind: 'response', requestId: message.requestId, result });
-        return;
-      }
-      case 'sessions.discardDraft': {
-        // Not in the session-access guard: holding access would make the
-        // disposal it asks for unsafe.
-        const sessionId = message.payload?.sessionId;
-        if (!isValidIdleSessionId(sessionId)) throw new SessionDaemonProtocolError('INVALID_ARGUMENT', 'The draft session is invalid.');
-        const result = await discardDraftSession(sessionId);
-        writeFrame(socket, { protocolVersion: PROTOCOL_VERSION, kind: 'response', requestId: message.requestId, result });
-        return;
-      }
-      case 'sessions.delete': {
-        await deleteSession(message.payload?.sessionId, message.payload?.directory || message.payload?.cwd);
-        writeFrame(socket, { protocolVersion: PROTOCOL_VERSION, kind: 'response', requestId: message.requestId, result: {} });
-        return;
-      }
-      case 'sessions.tree': {
-        const result = await treeForSession(message.payload?.sessionId, message.payload?.directory || message.payload?.cwd);
-        writeFrame(socket, { protocolVersion: PROTOCOL_VERSION, kind: 'response', requestId: message.requestId, result });
-        return;
-      }
-      case 'sessions.navigate': {
-        const activeRuntime = await activateSession(message.payload?.sessionId, message.payload?.directory || message.payload?.cwd);
-        const requestedId = message.payload?.messageId;
-        if (typeof requestedId !== 'string' || requestedId.length === 0) throw new SessionDaemonProtocolError('INVALID_ARGUMENT', 'The requested tree entry is invalid.');
-        const messageId = messageEntryAliases.resolve({
-          cwd: activeRuntime.cwd,
-          sessionId: message.payload.sessionId,
-          requestedId,
-          sessionManager: activeRuntime.session.sessionManager,
-        });
-        const previousLeafId = activeRuntime.session.sessionManager?.getLeafId?.() ?? null;
-        const result = await activeRuntime.session.navigateTree(messageId);
-        if (result?.cancelled) throw new SessionDaemonProtocolError('SESSION_TREE_NOT_FOUND', 'Pi cancelled tree navigation.');
-        const newLeafId = activeRuntime.session.sessionManager?.getLeafId?.() ?? null;
-        const navigation = {
-          targetEntryId: messageId,
-          previousLeafId: typeof previousLeafId === 'string' ? previousLeafId : null,
-          newLeafId: typeof newLeafId === 'string' ? newLeafId : null,
-          ...(typeof result?.editorText === 'string' && result.editorText.length > 0 ? { editorText: result.editorText } : {}),
-        };
-        const navigateDetail = projectActiveSession(activeRuntime, activeRuntime.cwd);
-        writeDetailResponse(socket, message.requestId, { ...navigateDetail, navigation });
-        return;
-      }
-      case 'sessions.fork':
-      case 'sessions.clone': {
-        const activeRuntime = await activateSession(message.payload?.sessionId, message.payload?.directory || message.payload?.cwd);
-        const requestedId = message.command === 'sessions.fork' ? message.payload?.messageId : activeRuntime.session.sessionManager?.getLeafId?.();
-        if (typeof requestedId !== 'string' || requestedId.length === 0) throw new SessionDaemonProtocolError('SESSION_TREE_NOT_FOUND', 'The Pi session has no fork point.');
-        const entryId = message.command === 'sessions.fork'
-          ? messageEntryAliases.resolve({
-            cwd: activeRuntime.cwd,
-            sessionId: message.payload.sessionId,
-            requestedId,
-            sessionManager: activeRuntime.session.sessionManager,
-          })
-          : requestedId;
-        const result = await activeRuntime.fork(entryId, { position: 'at' });
-        if (result.cancelled) throw new SessionDaemonProtocolError('SESSION_CREATE_CANCELLED', 'Pi cancelled session creation.');
-        if (typeof activeRuntime.session?.sessionId === 'string') {
-          await acquireResidentLease({ cwd: activeRuntime.cwd, sessionId: activeRuntime.session.sessionId });
-        }
-        rememberRuntimeSession();
-        const forkedDetail = projectActiveSession(activeRuntime, activeRuntime.cwd);
-        // The guard re-arms the source session on release; arm the forked
-        // identity explicitly since it was created inside this dispatch.
-        touchIdleDisposal(activeRuntime.session?.sessionId);
-        writeDetailResponse(socket, message.requestId, forkedDetail);
-        return;
-      }
-      case 'sessions.create': {
-        if ((engineRouter.hasEngines() || message.payload?.engine !== undefined) && await engineRouter.create(socket, message)) return;
-        const result = await createSession(message.payload);
-        writeDetailResponse(socket, message.requestId, result);
-        return;
-      }
-      case 'sessions.prompt':
-      case 'sessions.steer':
-      case 'sessions.followUp': {
-        const payload = message.payload?.sessionId ? message.payload : { ...message.payload, sessionId: getSessionState().sessionId };
-        const result = await sessionInput(payload, message.command === 'sessions.steer' ? 'steer' : message.command === 'sessions.followUp' ? 'followUp' : undefined);
-        writeFrame(socket, { protocolVersion: PROTOCOL_VERSION, kind: 'response', requestId: message.requestId, result });
-        return;
-      }
-      case 'sessions.sendReceipt': {
-        // Exact read-only receipt lookup for an uncertain send. Requires the
-        // full `kind + sessionId + operationId + streamEpoch` identity; never invokes Pi,
-        // never mutates the registry except bounded expiry eviction inside
-        // `query()`. Returns `accepted` (retained receipt), `pending`
-        // (still-accepting claim), `expired` (seen but retention gone —
-        // outcome unknown, never assume success), or `unknown` (never seen
-        // in this retention window, tombstone pressure, post-restart, or
-        // rejected before Pi ran so nothing executed).
-        const payload = message.payload ?? {};
-        const kind = payload.kind;
-        const sessionId = payload.sessionId;
-        const operationId = payload.operationId;
-        const requestedEpoch = payload.streamEpoch;
-        if ((kind !== 'prompt' && kind !== 'steer' && kind !== 'followUp')
-          || typeof sessionId !== 'string' || sessionId.length === 0
-          || !isValidSendOperationId(operationId)
-          || (requestedEpoch !== undefined && !isValidStreamEpoch(requestedEpoch))) {
-          throw new SessionDaemonProtocolError('INVALID_ARGUMENT', 'The send receipt lookup is invalid.');
-        }
-        const lookup = sendOperations.query({ kind, sessionId, operationId, streamEpoch: requestedEpoch });
-        if (lookup.status === 'accepted') {
-          writeFrame(socket, {
-            protocolVersion: PROTOCOL_VERSION,
-            kind: 'response',
-            requestId: message.requestId,
-            result: { status: 'accepted', receipt: lookup.receipt },
-          });
-          return;
-        }
-        writeFrame(socket, {
-          protocolVersion: PROTOCOL_VERSION,
-          kind: 'response',
-          requestId: message.requestId,
-          result: { status: lookup.status },
-        });
-        return;
-      }
-      case 'sessions.abort': {
-        const activeRuntime = await activateSession(message.payload?.sessionId, message.payload?.directory || message.payload?.cwd);
-        const streaming = activeRuntime.session.isStreaming;
-        await activeRuntime.session.abort();
-        if (streaming) publish('session.interrupted', { reason: 'user-abort', streaming: true }, message.payload.sessionId, activeRuntime.cwd);
-        writeFrame(socket, { protocolVersion: PROTOCOL_VERSION, kind: 'response', requestId: message.requestId, result: {} });
-        return;
-      }
-      case 'sessions.setModel': {
-        const activeRuntime = await activateSession(message.payload?.sessionId, message.payload?.directory || message.payload?.cwd);
-        noteClientModelChange(message.payload.sessionId);
-        await setSessionModel(activeRuntime, message.payload?.model);
-        publishSessionModel(activeRuntime.session, message.payload.sessionId, activeRuntime.cwd);
-        writeFrame(socket, { protocolVersion: PROTOCOL_VERSION, kind: 'response', requestId: message.requestId, result: {} });
-        return;
-      }
-      case 'sessions.setThinking': {
-        const activeRuntime = await activateSession(message.payload?.sessionId, message.payload?.directory || message.payload?.cwd);
-        noteClientModelChange(message.payload.sessionId);
-        applyThinking(activeRuntime, message.payload?.thinking, message.payload.sessionId, activeRuntime.cwd);
-        writeFrame(socket, { protocolVersion: PROTOCOL_VERSION, kind: 'response', requestId: message.requestId, result: {} });
-        return;
-      }
-      case 'sessions.bash': {
-        let request;
-        try {
-          request = validateUserBashRequest(message.payload);
-        } catch (error) {
-          throw new SessionDaemonProtocolError(error.code ?? 'INVALID_ARGUMENT', error.message);
-        }
-        const activeRuntime = await activateSession(message.payload?.sessionId, message.payload?.directory || message.payload?.cwd);
-        // Held like every other input while an extension command runs.
-        if (commandOnlyRun(message.payload.sessionId, activeRuntime.session)) {
-          throw new SessionDaemonProtocolError('SESSION_BUSY', 'An extension command is still running.');
-        }
-        // A `!command` is input too: an extension's user_bash handler can
-        // open custom() surfaces, drawn at the size of the tab that ran it.
-        recordInputClient(message.payload.sessionId, message.payload.clientId);
-        let started;
-        try {
-          started = userBash.start({
-            sessionId: message.payload.sessionId,
-            directory: activeRuntime.cwd,
-            session: activeRuntime.session,
-            ...request,
-          });
-        } catch (error) {
-          if (error instanceof UserBashError) throw new SessionDaemonProtocolError(error.code, error.message);
-          throw error;
-        }
-        writeFrame(socket, { protocolVersion: PROTOCOL_VERSION, kind: 'response', requestId: message.requestId, result: { accepted: true, id: started.id } });
-        return;
-      }
-      case 'sessions.abortBash': {
-        const activeRuntime = await activateSession(message.payload?.sessionId, message.payload?.directory || message.payload?.cwd);
-        userBash.abort(activeRuntime.session);
-        writeFrame(socket, { protocolVersion: PROTOCOL_VERSION, kind: 'response', requestId: message.requestId, result: {} });
-        return;
-      }
-      case 'sessions.compact': {
-        if (message.payload?.thinking !== undefined) validateThinking(message.payload.thinking);
-        if (message.payload?.customInstructions !== undefined
-          && (typeof message.payload.customInstructions !== 'string' || message.payload.customInstructions.length > 20_000)) {
-          throw new SessionDaemonProtocolError('INVALID_ARGUMENT', 'Compaction instructions must be a string no longer than 20,000 characters.');
-        }
-        const activeRuntime = await activateSession(message.payload?.sessionId, message.payload?.directory || message.payload?.cwd);
-        const currentCompaction = compactionStateBySession.get(message.payload.sessionId);
-        if (activeRuntime.session.isCompacting || currentCompaction?.phase === 'running' || currentCompaction?.phase === 'retrying') {
-          throw new SessionDaemonProtocolError('SESSION_BUSY', 'This session is already compacting.');
-        }
-        if (commandOnlyRun(message.payload.sessionId, activeRuntime.session)) {
-          throw new SessionDaemonProtocolError('SESSION_BUSY', 'An extension command is still running.');
-        }
-        if (message.payload?.model !== undefined) {
-          await setSessionModel(activeRuntime, message.payload.model);
-          publishSessionModel(activeRuntime.session, message.payload.sessionId, activeRuntime.cwd);
-        }
-        if (message.payload?.thinking !== undefined) {
-          applyThinking(activeRuntime, message.payload.thinking, message.payload.sessionId, activeRuntime.cwd);
-        }
-        // Again after the model await, which a command dispatch can overtake.
-        if (commandOnlyRun(message.payload.sessionId, activeRuntime.session)) {
-          throw new SessionDaemonProtocolError('SESSION_BUSY', 'An extension command is still running.');
-        }
-        Promise.resolve(activeRuntime.session.compact(message.payload?.customInstructions)).catch((error) => {
-          const current = compactionStateBySession.get(message.payload.sessionId);
-          // Pi already published how this one ended. The outcome of an earlier
-          // compaction says nothing about this failure.
-          if (current !== currentCompaction && (current?.phase === 'completed' || current?.phase === 'failed' || current?.phase === 'aborted')) return;
-          const compaction = {
-            phase: 'failed',
-            reason: 'manual',
-            ...(current !== currentCompaction && current?.startedAt ? { startedAt: current.startedAt } : {}),
-            completedAt: Date.now(),
-            message: redactAttachmentPaths(error instanceof Error ? error.message : 'Compaction failed.'),
-            willRetry: false,
-          };
-          compactionStateBySession.set(message.payload.sessionId, compaction);
-          publish('session.compaction', compaction, message.payload.sessionId, activeRuntime.cwd);
-          touchIdleDisposal(message.payload.sessionId);
-        });
-        writeFrame(socket, { protocolVersion: PROTOCOL_VERSION, kind: 'response', requestId: message.requestId, result: { accepted: true } });
-        return;
-      }
-      default:
-        throw new SessionDaemonProtocolError('UNKNOWN_COMMAND', 'The daemon command is not supported.');
-    }
+      const payload = message.payload ?? {};
+      respond(await commands[message.command](payload, payload.directory || payload.cwd) ?? {});
     } finally {
       if (guard !== undefined) releaseSessionAccess(guard);
     }
@@ -6479,9 +6112,6 @@ export function createSessionDaemon({
       if (started) return;
       stopping = false;
       await validatePiSessionJsonlDirectory({ cwd, agentDir });
-      runtimeRegistry = createSessionRuntimeRegistry({
-        onSessionEvent: ({ cwd: eventCwd, sessionId: eventSessionId }, event) => publishSessionEvent(eventSessionId, event, eventCwd),
-      });
       engineRegistry = await createSessionEngineRegistry({
         factories: engines,
         host: {

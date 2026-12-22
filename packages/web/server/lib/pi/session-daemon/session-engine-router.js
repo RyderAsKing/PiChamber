@@ -35,10 +35,6 @@ const deliveryOf = (command) => (
   command === 'sessions.steer' ? 'steer' : command === 'sessions.followUp' ? 'followUp' : undefined
 );
 
-const invalidArgument = (createError, message) => {
-  throw createError('INVALID_ARGUMENT', message);
-};
-
 /**
  * @param {{
  *   getRegistry: () => ({ size: number } | undefined),
@@ -48,12 +44,9 @@ const invalidArgument = (createError, message) => {
  *   redact: (value: unknown) => unknown,
  *   createError: (code: string, message: string) => Error,
  *   logEngineError?: (engineId: string, event: string, error: unknown) => void,
- *   writeFrame: (socket: object, frame: object) => void,
- *   writeDetail: (socket: object, requestId: string, detail: object) => void,
  *   publish: (event: string, payload: object, sessionId: string, directory?: string) => void,
  *   getStreamEpoch: () => string,
  *   allocateSequence: () => number,
- *   protocolVersion: number,
  *   pendingInput?: { applyEngineSummary: (sessionId: string, directory: string, summary: object | null) => void, summaryFor: (sessionId: string) => object | null, forgetSession: (sessionId: string) => void },
  *   getSequence?: () => number,
  * }} deps
@@ -67,12 +60,9 @@ export const createSessionEngineRouter = ({
   redact,
   createError,
   logEngineError,
-  writeFrame,
-  writeDetail,
   publish,
   getStreamEpoch,
   allocateSequence,
-  protocolVersion,
   pendingInput,
   getSequence,
 } = {}) => {
@@ -89,6 +79,14 @@ export const createSessionEngineRouter = ({
   };
 
   const ownerOfSession = (sessionId, directory) => getRegistry?.()?.ownerOfSession?.(sessionId, directory);
+
+  // The input a session waits for. An engine MAY carry it on a snapshot,
+  // detail or list row; otherwise the last `session.input` summary from the
+  // daemon's index applies.
+  const pendingFor = (sessionId, inputState) => {
+    const reported = normalizePendingInputSummary(inputState?.pending);
+    return reported === undefined ? (pendingInput?.summaryFor(sessionId) ?? null) : reported;
+  };
 
   const publishEngineEvent = (event, payload, sessionId, directory, publishingEngineId) => {
     if (typeof event !== 'string' || event.length === 0 || event === 'session.snapshot') {
@@ -171,11 +169,6 @@ export const createSessionEngineRouter = ({
     if (typeof safeFields?.directory !== 'string' || safeFields.directory.length === 0
       || !isAbsolute(safeFields.directory)) return undefined;
     const nextSequence = allocateSequence();
-    // Daemon-owned pending input: the engine MAY carry
-    // `inputState: { pending }` on snapshot fields; otherwise the last
-    // `session.input` summary from the index applies. Placed after spreading
-    // safeFields so the engine cannot inject a malformed value.
-    const snapshotPending = normalizePendingInputSummary(safeFields?.inputState?.pending);
     return {
       sequence: nextSequence,
       payload: {
@@ -183,9 +176,8 @@ export const createSessionEngineRouter = ({
         lifecycle: 'idle',
         queue: { steering: 0, followUp: 0 },
         ...safeFields,
-        inputState: {
-          pending: snapshotPending === undefined ? (pendingInput?.summaryFor(sessionId) ?? null) : snapshotPending,
-        },
+        // After the engine's fields, so it cannot inject a malformed value.
+        inputState: { pending: pendingFor(sessionId, safeFields.inputState) },
         sessionId,
         directory: safeFields.directory,
         ...(resync ? { resync: true } : {}),
@@ -195,22 +187,19 @@ export const createSessionEngineRouter = ({
     };
   };
 
+  /** An engine's session detail as the daemon answers it. */
   const stampDetail = (detail, engineId) => {
-    if (!detail || typeof detail !== 'object') return detail;
-    const safe = applyRedact(detail);
-    const detailPending = normalizePendingInputSummary(safe?.inputState?.pending);
-    const sessionId = safe?.session && typeof safe.session === 'object' ? safe.session.id : undefined;
-    const withInput = {
-      inputState: {
-        pending: detailPending === undefined
-          ? (typeof sessionId === 'string' ? (pendingInput?.summaryFor(sessionId) ?? null) : null)
-          : detailPending,
-      },
-    };
-    if (safe.session && typeof safe.session === 'object') {
-      return { ...safe, ...withInput, session: { ...safe.session, engine: engineId } };
+    if (!detail || typeof detail !== 'object') {
+      return fail('MALFORMED_DAEMON_RESPONSE', 'The session engine returned an invalid response.');
     }
-    return { ...safe, ...withInput };
+    const safe = applyRedact(detail);
+    const session = safe.session && typeof safe.session === 'object' ? safe.session : undefined;
+    return {
+      ...safe,
+      inputState: { pending: pendingFor(session?.id, safe.inputState) },
+      ...(session ? { session: { ...session, engine: engineId } } : {}),
+      streamEpoch: getStreamEpoch(),
+    };
   };
 
   const runHandler = async (engine, command, payload) => {
@@ -221,60 +210,29 @@ export const createSessionEngineRouter = ({
     return handler(payload);
   };
 
-  const dispatch = async (socket, message) => {
-    const registry = getRegistry?.();
-    if (!registry || registry.size === 0) return false;
-    if (ENGINE_SESSION_COMMANDS.has(message?.command)) {
-      const engineSessionId = message?.payload?.sessionId;
-      if (typeof engineSessionId === 'string' && engineSessionId.length > 0) {
-        const owner = registry.ownerOfSession(engineSessionId, message.payload?.directory || message.payload?.cwd);
-        if (owner) {
-          const payload = message.payload ?? {};
-          const requestedDir = payload.directory || payload.cwd;
-          const resolve = message.command === 'sessions.delete' ? resolveSessionStoreDirectory : resolveDirectory;
-          const enginePayload = requestedDir !== undefined
-            ? { ...payload, directory: await resolve(requestedDir) }
-            : payload;
-          if (PROMPT_COMMANDS.has(message.command)) {
-            const delivery = deliveryOf(message.command);
-            const result = await sessionInput(enginePayload, delivery, (promptPayload) => Promise.resolve()
-              .then(() => runHandler(owner, message.command, promptPayload))
-              .then((engineResult) => {
-                if (!engineResult || typeof engineResult !== 'object'
-                  || typeof engineResult.messageId !== 'string' || engineResult.messageId.length === 0) {
-                  return fail('MALFORMED_DAEMON_RESPONSE', 'The session engine returned an invalid response.');
-                }
-                return { ...applyRedact(engineResult), accepted: true };
-              }));
-            writeFrame(socket, {
-              protocolVersion, kind: 'response', requestId: message.requestId, result,
-            });
-            return true;
-          }
-          const engineResult = await runHandler(owner, message.command, enginePayload);
-          if (DETAIL_COMMANDS.has(message.command)) {
-            if (!engineResult || typeof engineResult !== 'object') {
-              return fail('MALFORMED_DAEMON_RESPONSE', 'The session engine returned an invalid response.');
-            }
-            writeDetail(socket, message.requestId, stampDetail(engineResult, owner.id));
-            return true;
-          }
-          writeFrame(socket, {
-            protocolVersion, kind: 'response', requestId: message.requestId, result: applyRedact(engineResult ?? {}),
-          });
-          return true;
+  /** Answer a session command whose session an engine owns; `undefined` leaves it to Pi. */
+  const dispatch = async ({ command, payload = {} }) => {
+    if (!hasEngines() || (!ENGINE_SESSION_COMMANDS.has(command) && command !== 'extensions.draft')) return undefined;
+    if (typeof payload?.sessionId !== 'string' || payload.sessionId.length === 0) return undefined;
+    const requestedDir = payload.directory || payload.cwd;
+    const owner = ownerOfSession(payload.sessionId, requestedDir);
+    if (!owner) return undefined;
+    if (command === 'extensions.draft') {
+      return fail(ENGINE_UNSUPPORTED_OPERATION, 'The session engine does not support drafts.');
+    }
+    const resolve = command === 'sessions.delete' ? resolveSessionStoreDirectory : resolveDirectory;
+    const enginePayload = requestedDir !== undefined ? { ...payload, directory: await resolve(requestedDir) } : payload;
+    if (PROMPT_COMMANDS.has(command)) {
+      return sessionInput(enginePayload, deliveryOf(command), async (promptPayload) => {
+        const result = await runHandler(owner, command, promptPayload);
+        if (!result || typeof result !== 'object' || typeof result.messageId !== 'string' || result.messageId.length === 0) {
+          return fail('MALFORMED_DAEMON_RESPONSE', 'The session engine returned an invalid response.');
         }
-      }
-      return false;
+        return { ...applyRedact(result), accepted: true };
+      });
     }
-    if (message?.command === 'extensions.draft') {
-      const engineSessionId = message?.payload?.sessionId;
-      if (typeof engineSessionId === 'string' && engineSessionId.length > 0
-        && registry.ownerOfSession(engineSessionId, message.payload?.directory || message.payload?.cwd)) {
-        return fail(ENGINE_UNSUPPORTED_OPERATION, 'The session engine does not support drafts.');
-      }
-    }
-    return false;
+    const result = await runHandler(owner, command, enginePayload);
+    return DETAIL_COMMANDS.has(command) ? stampDetail(result, owner.id) : applyRedact(result ?? {});
   };
 
   const resolveCreateOwner = (createPayload) => {
@@ -299,27 +257,18 @@ export const createSessionEngineRouter = ({
     return owner;
   };
 
-  const create = async (socket, message) => {
-    const createPayload = message?.payload;
-    const owner = resolveCreateOwner(createPayload);
-    if (!owner) return false;
+  /** Create a session an engine owns; `undefined` leaves it to Pi. */
+  const create = async (payload) => {
+    const owner = resolveCreateOwner(payload);
+    if (!owner) return undefined;
     // Draft sessions are Pi-native (`sessions.create` with `draft` or
     // `draftSessionId`); an engine knows nothing of them and would create a
     // visible session. Refuse rather than route.
-    if (createPayload && typeof createPayload === 'object'
-      && (createPayload.draft === true || createPayload.draftSessionId !== undefined)) {
+    if (payload.draft === true || payload.draftSessionId !== undefined) {
       return fail(ENGINE_UNSUPPORTED_OPERATION, 'The session engine does not support draft sessions.');
     }
-    if (!createPayload || typeof createPayload !== 'object') {
-      return invalidArgument(createError, 'The requested session creation options are invalid.');
-    }
-    const createTargetCwd = await resolveDirectory(createPayload.cwd);
-    const created = await runHandler(owner, 'sessions.create', { ...createPayload, cwd: createTargetCwd });
-    if (!created || typeof created !== 'object') {
-      return fail('MALFORMED_DAEMON_RESPONSE', 'The session engine returned an invalid response.');
-    }
-    writeDetail(socket, message.requestId, stampDetail(created, owner.id));
-    return true;
+    const created = await runHandler(owner, 'sessions.create', { ...payload, cwd: await resolveDirectory(payload.cwd) });
+    return stampDetail(created, owner.id);
   };
 
   const mergeSessionList = async (piSessions, targetDir) => {
@@ -338,19 +287,9 @@ export const createSessionEngineRouter = ({
         continue;
       }
       seenSessionIds.add(item?.session?.id);
-      // Engines MAY carry `inputState: { pending }` on list rows; a missing
-      // or malformed value falls back to the index without failing the row.
-      // The redaction step above never breaks this: the summary carries only
-      // count/kind/since, never paths.
-      const rowPending = normalizePendingInputSummary(item?.inputState?.pending);
       mergedSessions.push({
         ...item,
-        inputState: {
-          pending: rowPending === undefined
-            ? (pendingInput?.summaryFor(item?.session?.id) ?? null)
-            : rowPending,
-          sequence: observedSequence,
-        },
+        inputState: { pending: pendingFor(item?.session?.id, item?.inputState), sequence: observedSequence },
       });
     }
     return {
@@ -361,7 +300,7 @@ export const createSessionEngineRouter = ({
 
   const mergeProviders = async (piResult) => {
     const registry = getRegistry?.();
-    if (!registry || registry.size === 0) return { providers: piResult.providers };
+    if (!registry || registry.size === 0) return piResult;
     const engineProviders = await registry.listProviders();
     const seenProviderIds = new Set(piResult.providers.map((provider) => provider.id));
     const mergedProviders = [...piResult.providers];

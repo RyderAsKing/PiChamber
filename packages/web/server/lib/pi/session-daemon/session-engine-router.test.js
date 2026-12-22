@@ -14,7 +14,6 @@ const pendingOf = (count, kind = 'input') => ({ count, kind, since: 50 });
 
 /** A router over real engines. Each engine is given by what differs from an empty one. */
 const createRouter = async (engines = [], options = {}) => {
-  const answers = [];
   const published = [];
   const publishAs = {};
   let sequence = 0;
@@ -25,13 +24,10 @@ const createRouter = async (engines = [], options = {}) => {
     sessionInput: (payload, _delivery, execute) => execute(payload),
     redact,
     createError,
-    writeFrame: (_socket, frame) => answers.push(frame.result),
-    writeDetail: (_socket, _requestId, detail) => answers.push(detail),
     publish,
     getStreamEpoch: () => 'epoch',
     allocateSequence: () => sequence += 1,
     getSequence: () => sequence,
-    protocolVersion: 1,
     pendingInput: createPendingInputIndex({ publish, now: () => 50 }),
     ...options,
   });
@@ -52,9 +48,9 @@ const createRouter = async (engines = [], options = {}) => {
     }),
   });
   return {
-    router, answers, published, publishAs,
-    dispatch: (command, payload) => router.dispatch({}, { command, requestId: 'r', payload }),
-    create: (payload) => router.create({}, { command: 'sessions.create', requestId: 'r', payload: { cwd: '/work', ...payload } }),
+    router, published, publishAs,
+    dispatch: (command, payload) => router.dispatch({ command, payload }),
+    create: (payload) => router.create({ cwd: '/work', ...payload }),
   };
 };
 const row = (id, extra) => ({ session: { id, directory: '/work', createdAt: 10, updatedAt: 20 }, updatedAt: 20, ...extra });
@@ -67,8 +63,8 @@ it('leaves everything to Pi before the engines are loaded, and with none', async
   for (const options of [{ getRegistry: () => undefined }, {}]) {
     const { router, dispatch, create } = await createRouter([], options);
     expect(router.hasEngines()).toBe(false);
-    expect(await dispatch('sessions.open', { sessionId: 's1' })).toBe(false);
-    expect(await create({})).toBe(false);
+    expect(await dispatch('sessions.open', { sessionId: 's1' })).toBeUndefined();
+    expect(await create({})).toBeUndefined();
     await expect(create({ engine: 'nope' })).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' });
     expect(router.snapshotEvent('s1')).toBeUndefined();
     expect(router.describe()).toEqual({ engines: [] });
@@ -84,14 +80,13 @@ it('deletes a session of a folder that is gone, but runs nothing else there', as
     ran.push([name, directory]);
     return { note: ATTACHMENT };
   };
-  const { dispatch, answers } = await createRouter([{ id: 'fake', owns: ['s1'], handlers: { 'sessions.delete': handler('delete'), 'sessions.rename': handler('rename') } }], {
+  const { dispatch } = await createRouter([{ id: 'fake', owns: ['s1'], handlers: { 'sessions.delete': handler('delete'), 'sessions.rename': handler('rename') } }], {
     resolveDirectory: async () => { throw createError('INVALID_ARGUMENT', 'missing'); },
     resolveSessionStoreDirectory: async (directory) => `store:${directory}`,
   });
-  expect(await dispatch('sessions.delete', { sessionId: 's1', directory: '/gone' })).toBe(true);
+  expect(await dispatch('sessions.delete', { sessionId: 's1', directory: '/gone' })).toEqual({ note: '[attachment]' });
   await expect(dispatch('sessions.rename', { sessionId: 's1', directory: '/gone', title: 'x' })).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' });
   expect(ran).toEqual([['delete', 'store:/gone']]);
-  expect(answers).toEqual([{ note: '[attachment]' }]);
 });
 
 // A draft is a hidden Pi session; an engine would create a visible one.
@@ -102,7 +97,7 @@ it('refuses drafts on an engine without creating anything', async () => {
   for (const payload of [{ draft: true, model }, { draft: true, engine: 'fake' }, { draftSessionId: 'draft-1', model }]) {
     await expect(create(payload)).rejects.toMatchObject({ code: ENGINE_UNSUPPORTED_OPERATION });
   }
-  expect(await create({ draft: true })).toBe(false);
+  expect(await create({ draft: true })).toBeUndefined();
   expect(created).toBe(0);
 });
 
@@ -110,9 +105,8 @@ it.each([
   ['no session details', 'sessions.open', undefined],
   ['a send without a message id', 'sessions.steer', { accepted: true }],
 ])('reports %s from an engine as a malformed response', async (_name, command, result) => {
-  const { dispatch, answers } = await createRouter([{ id: 'fake', owns: ['s1'], handlers: { [command]: async () => result } }]);
+  const { dispatch } = await createRouter([{ id: 'fake', owns: ['s1'], handlers: { [command]: async () => result } }]);
   await expect(dispatch(command, { sessionId: 's1' })).rejects.toMatchObject({ code: 'MALFORMED_DAEMON_RESPONSE' });
-  expect(answers).toEqual([]);
 });
 
 it('keeps Pi\'s session and provider when an engine lists the same id, and names that engine', async () => {
@@ -176,7 +170,7 @@ describe('waiting for the user', () => {
       silent: {},
     };
     const ids = Object.keys(said);
-    const { router, dispatch, answers, publishAs } = await createRouter([{
+    const { router, dispatch, publishAs } = await createRouter([{
       id: 'fake',
       owns: ids,
       listSessions: async () => ids.map((id) => row(id, said[id])),
@@ -184,8 +178,7 @@ describe('waiting for the user', () => {
       handlers: { 'sessions.open': async ({ sessionId }) => ({ session: { id: sessionId }, messages: [], ...said[sessionId] }) },
     }]);
     const views = async () => {
-      answers.length = 0;
-      for (const sessionId of ids) await dispatch('sessions.open', { sessionId });
+      const answers = await Promise.all(ids.map((sessionId) => dispatch('sessions.open', { sessionId })));
       const { sessions } = await router.mergeSessionList([], '/work');
       return [sessions, ids.map((id) => router.snapshotEvent(id).payload), answers].map((list) => list.map((item) => item.inputState.pending));
     };
