@@ -37,7 +37,7 @@ export const runtimeKeyForDesktopHost = (host: DesktopHost): string => {
 
 const DESKTOP_HOST_RUNTIME_KEY_PREFIX = 'host:';
 
-export type DesktopHostIdentity =
+type DesktopHostIdentity =
   | { kind: 'local' }
   | { kind: 'host'; host: DesktopHost };
 

@@ -62,14 +62,18 @@ describe('opening a session as the app starts', () => {
     expect(reads('s1')).toBe(1);
   });
 
-  test('says the daemon failed when the session cannot be read', async () => {
+  test('that cannot be read says so in its chat, and leaves the rest of the app alone', async () => {
     pi.add('s1');
     pi.fail('getSession', new PiRequestError('DAEMON_REQUEST_FAILED', 'boom'));
-    const store = pi.newStore();
-    await store.open('/repo', 's1');
-    expect(store.getState().connection).toBe('error');
-    expect(store.getState().error?.message).toContain('boom');
+    const store = await pi.attach('/repo', 's1');
+    expect(store.getState()).toMatchObject({ connection: 'ready', error: null, selectedSessionId: 's1', focusPending: false });
+    expect(store.getState().sessionLoadErrorById.get('s1')?.message).toContain('boom');
     expect(isHydrated(store, 's1')).toBe(false);
+    await settle();
+    expect(pi.requests).toEqual([]);
+    pi.recover('getSession');
+    await store.select('s1');
+    expect(isHydrated(store, 's1')).toBe(true);
   });
 
   test('leaves nothing behind when the server is switched first', async () => {

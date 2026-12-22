@@ -1,4 +1,4 @@
-import { getRuntimeExtraHeadersSync, refreshLocalRuntimeUrlAuthToken, refreshRuntimeUrlAuthToken, setRuntimeBearerToken, setRuntimeExtraHeaders } from '@pichamber/ui/lib/runtime-auth';
+import { refreshRuntimeUrlAuthToken, setRuntimeBearerToken, setRuntimeExtraHeaders } from '@pichamber/ui/lib/runtime-auth';
 import { installRuntimeFetchBridge } from '@pichamber/ui/lib/runtime-fetch';
 import { getRuntimeApiBaseUrl, initializeRuntimeEndpoint, switchRuntimeEndpoint } from '@pichamber/ui/lib/runtime-switch';
 import { restoreDesktopRelayRuntime } from '@pichamber/ui/lib/desktopRelayRestore';
@@ -92,9 +92,6 @@ export const createConfiguredWebAPIs = (bootstrap?: RuntimeBootstrapConfig | nul
   // endpoint with the active credential instead of producing a startup 401.
   void desktopRelayRestoreReady.then(() => {
     void refreshRuntimeUrlAuthToken(getRuntimeApiBaseUrl() || undefined).catch(() => {});
-    if (localOrigin && !sameOrigin(apiBaseUrl, localOrigin) && Object.keys(getRuntimeExtraHeadersSync()).length > 0) {
-      void refreshLocalRuntimeUrlAuthToken(localOrigin).catch(() => {});
-    }
   });
   return createWebAPIs({ urls });
 };

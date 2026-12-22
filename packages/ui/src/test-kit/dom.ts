@@ -278,7 +278,17 @@ export class PageElement extends PageNode {
   getClientRects() { return [this.getBoundingClientRect()]; }
 }
 
-class PageInputElement extends PageElement {}
+class PageInputElement extends PageElement {
+  dispatchEvent(event: Event): boolean {
+    // A tick box has changed by the time anyone hears of the click, unless one of them refuses it.
+    const ticks = event.type === 'click' && ['checkbox', 'radio'].includes(this.getAttribute('type') ?? '');
+    const before = this.checked;
+    if (ticks) this.checked = this.getAttribute('type') === 'radio' || !before;
+    const wasAccepted = super.dispatchEvent(event);
+    if (ticks && !wasAccepted) this.checked = before;
+    return wasAccepted;
+  }
+}
 class PageTextAreaElement extends PageElement {}
 class PageIFrameElement extends PageElement {}
 const tagClasses: Record<string, typeof PageElement> = {

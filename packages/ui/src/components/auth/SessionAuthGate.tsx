@@ -7,7 +7,7 @@ import {
 } from './AuthScreens';
 import { useSessionAuthGateController } from './useSessionAuthGateController';
 
-export interface SessionAuthGateProps {
+interface SessionAuthGateProps {
   children: React.ReactNode;
 }
 

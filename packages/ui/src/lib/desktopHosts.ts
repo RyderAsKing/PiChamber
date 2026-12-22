@@ -32,7 +32,7 @@ const sanitizeRequestHeaders = (headers: unknown): Record<string, string> | unde
  * intentionally NOT persisted — steady-state relay connections route by
  * `serverId` alone.
  */
-export type DesktopHostRelay = {
+type DesktopHostRelay = {
   relayUrl: string;
   serverId: string;
   hostEncPubJwk: JsonWebKey;
@@ -60,7 +60,7 @@ export type DesktopHost = {
 };
 
 /** Display-only pseudo-URL for a relay host (never fetched). */
-export const relayHostDisplayUrl = (serverId: string): string => `relay://${serverId}`;
+const relayHostDisplayUrl = (serverId: string): string => `relay://${serverId}`;
 
 const parseHostRelay = (value: unknown): DesktopHostRelay | null => {
   if (!isRecord(value)) return null;
@@ -79,7 +79,7 @@ export type DesktopHostsConfig = {
 };
 
 /** Backward-compatible input type — callers may omit `initialHostChoiceCompleted`. */
-export type DesktopHostsConfigInput = {
+type DesktopHostsConfigInput = {
   hosts: DesktopHost[];
   defaultHostId: string | null;
   initialHostChoiceCompleted?: boolean;
@@ -96,17 +96,11 @@ const desktopPlatformName = (): string | undefined => {
 };
 
 /** Bounded timeout for the credential-free /health pin read during pairing import. */
-export const DESKTOP_HOST_HEALTH_PIN_TIMEOUT_MS = 5_000;
-
-export type ImportDesktopHostPairingOptions = {
-  /** Override for the /health pin-read timeout (used by tests). Defaults to DESKTOP_HOST_HEALTH_PIN_TIMEOUT_MS. */
-  healthTimeoutMs?: number;
-};
+const DESKTOP_HOST_HEALTH_PIN_TIMEOUT_MS = 5_000;
 
 export const importDesktopHostPairing = async (
   link: string,
   hosts: DesktopHost[],
-  options?: ImportDesktopHostPairingOptions,
 ): Promise<{ hosts: DesktopHost[]; hostId: string }> => {
   const payload = parsePairingConnectionPayload(link);
   if (!payload) throw new Error('invalid-connect-link');
@@ -197,9 +191,8 @@ export const importDesktopHostPairing = async (
   // not adopted yet, so no bearer or ambient credentials may be sent.
   let reportedServerId: string | null = null;
   if (redeemed.directUrl) {
-    const timeoutMs = options?.healthTimeoutMs ?? DESKTOP_HOST_HEALTH_PIN_TIMEOUT_MS;
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    const timer = setTimeout(() => controller.abort(), DESKTOP_HOST_HEALTH_PIN_TIMEOUT_MS);
     try {
       const health = await fetch(`${redeemed.directUrl}/health`, {
         headers: { Accept: 'application/json' },
@@ -276,7 +269,7 @@ export type HostProbeResult = {
   reportedServerId?: string;
 };
 
-export type DesktopHostUrlResolution = {
+type DesktopHostUrlResolution = {
   persistedUrl: string;
   redeemUrl: string | null;
   kind: 'normal-host' | 'tunnel-connect-link';
@@ -491,7 +484,7 @@ export const desktopLocalClientTokenGet = async (): Promise<string> => {
  * record on a server instead of piling up duplicates. Empty string when not in
  * the desktop shell.
  */
-export const desktopInstallIdGet = async (): Promise<string> => {
+const desktopInstallIdGet = async (): Promise<string> => {
   const invoke = getInvoke();
   if (!invoke) return '';
   const raw = await invoke('desktop_install_id_get').catch(() => null);

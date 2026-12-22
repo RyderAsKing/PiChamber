@@ -44,6 +44,25 @@ const moveOn = () => {
   pi.sessions.get('side')!.messages = [user('s2')];
 };
 
+test('a daemon that answers but cannot list sessions is asked less and less often, until it can', async () => {
+  clock.install();
+  pi.add('s1');
+  pi.fail('listSessions', new PiRequestError('DAEMON_REQUEST_FAILED', 'boom'));
+  const store = pi.newStore();
+  await store.start({ directory: '/repo', sessionId: 's1' });
+  const asked = () => pi.requests.filter((request) => request === 'listSessions:/repo').length;
+  await clock.advance(0);
+  expect([asked(), store.getState().connection]).toEqual([2, 'error']);
+  await clock.advance(1_000);
+  expect(asked()).toBe(3);
+  await clock.advance(6_000);
+  expect(asked()).toBe(5);
+  pi.recover('listSessions');
+  await clock.advance(8_000);
+  expect(store.getState()).toMatchObject({ connection: 'ready', selectedSessionId: 's1' });
+  expect(asked()).toBe(6);
+});
+
 describe('a restarted daemon', () => {
   for (const [situation, notice] of [
     ['its first snapshot', () => pi.restart('open')],

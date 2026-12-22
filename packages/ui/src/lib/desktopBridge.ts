@@ -1,10 +1,9 @@
 import type { RuntimeAPIs } from '@/lib/api/types';
-import { getInjectedBootOutcome } from '@/lib/desktopBoot';
 import { getRuntimeApiBaseUrl, getRuntimeKey } from '@/lib/runtime-switch';
 import { getRegisteredRuntimeAPIs } from '@/contexts/runtimeAPIRegistry';
 import type { DesktopBridgeGlobal, ElectronRuntimeGlobal } from './desktopTypes';
 
-export const getElectronRuntime = (): ElectronRuntimeGlobal | null => {
+const getElectronRuntime = (): ElectronRuntimeGlobal | null => {
   if (typeof window === 'undefined') return null;
   return (window as unknown as { __PICHAMBER_ELECTRON__?: ElectronRuntimeGlobal }).__PICHAMBER_ELECTRON__ ?? null;
 };
@@ -48,7 +47,7 @@ export const normalizeOrigin = (raw: string): string | null => {
   }
 };
 
-export const parseUrl = (raw: string): URL | null => {
+const parseUrl = (raw: string): URL | null => {
   const trimmed = raw.trim();
   if (!trimmed) return null;
   try {
@@ -62,9 +61,9 @@ export const parseUrl = (raw: string): URL | null => {
   }
 };
 
-export const normalizeHost = (rawHost: string): string => rawHost.replace(/^\[|\]$/g, '').toLowerCase();
+const normalizeHost = (rawHost: string): string => rawHost.replace(/^\[|\]$/g, '').toLowerCase();
 
-export const isLoopbackHost = (host: string): boolean => {
+const isLoopbackHost = (host: string): boolean => {
   const normalized = normalizeHost(host);
   return normalized === 'localhost' || normalized === '127.0.0.1' || normalized === '::1';
 };
@@ -86,7 +85,7 @@ export const isDesktopLocalOriginActive = (): boolean => {
   const localUrl = parseUrl(local);
   const runtimeApiUrl = parseUrl(getRuntimeApiBaseUrl());
 
-  if (!runtimeApiUrl && localUrl && getInjectedBootOutcome()?.target === 'local') {
+  if (!runtimeApiUrl && localUrl && window.__PICHAMBER_DESKTOP_BOOT_OUTCOME__?.target === 'local') {
     return true;
   }
 

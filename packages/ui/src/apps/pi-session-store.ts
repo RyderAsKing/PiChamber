@@ -1609,6 +1609,7 @@ export class PiSessionStore {
     this.streamGeneration = streamGeneration;
     const fromSequence = this.streamCursor();
     let recoveryStream: PiStreamHandle | null = null;
+    let restartTimer: ReturnType<typeof setTimeout> | undefined;
     const isCurrentRecovery = () => expected === this.runtimeGeneration
       && runtimeKey === getRuntimeKey()
       && streamGeneration === this.streamGeneration
@@ -1623,16 +1624,24 @@ export class PiSessionStore {
         if (isCurrentRecovery()) void this.recheckDaemonStarting(isCurrentRecovery);
       },
       onReconnect: () => {
-        if (!isCurrentRecovery()) return;
-        recoveryStream?.dispose();
-        this.stream = null;
-        this.streamGeneration += 1;
-        this.streamReadyRevision += 1;
-        const { directory, selectedSessionId } = this.state;
-        void this.start({
-          ...(directory ? { directory } : {}),
-          ...(selectedSessionId ? { sessionId: selectedSessionId } : {}),
-        });
+        clearTimeout(restartTimer);
+        const restart = () => {
+          if (!isCurrentRecovery()) return;
+          this.recoveryRestarts += 1;
+          recoveryStream?.dispose();
+          this.stream = null;
+          this.streamGeneration += 1;
+          this.streamReadyRevision += 1;
+          const { directory, selectedSessionId } = this.state;
+          void this.start({
+            ...(directory ? { directory } : {}),
+            ...(selectedSessionId ? { sessionId: selectedSessionId } : {}),
+          });
+        };
+        // The stream opens whenever the server runs, even if the request that
+        // failed always fails. Without a wait that restarts in a tight loop.
+        if (this.recoveryRestarts === 0) restart();
+        else restartTimer = setTimeout(restart, Math.min(1_000 * 2 ** (this.recoveryRestarts - 1), 30_000));
       },
     }, {
       ...(fromSequence !== undefined ? { fromSequence } : {}),
@@ -1640,6 +1649,8 @@ export class PiSessionStore {
     });
     this.stream = recoveryStream;
   }
+  /** Restarts in a row that ended in another failure. */
+  private recoveryRestarts = 0;
   private daemonStartingRecheckInFlight = false;
   /** While the cluster reports DAEMON_STARTING, ask health again and adopt
    *  any other failure it reports. A ready answer changes nothing here: the
@@ -2695,6 +2706,7 @@ export class PiSessionStore {
           ...(initialDetail ? { initialDetail } : {}),
         });
       }
+      if (expected === this.runtimeGeneration && this.state.connection === 'ready') this.recoveryRestarts = 0;
     } catch (error) { if (expected === this.runtimeGeneration) this.reportError(error); }
   }
 
@@ -3924,9 +3936,10 @@ export class PiSessionStore {
             this.handleInvalidSession(sessionId, directory, expected, buffered);
             return;
           }
-          if (expected === this.runtimeGeneration && isSessionScopedRefusal(error)) {
+          if (expected === this.runtimeGeneration && (isSessionScopedRefusal(error) || asError(error).code === 'DAEMON_REQUEST_FAILED')) {
             // Another owner holds this session, its project's sandbox cannot
-            // start, or its transcript cannot be read: keep the id selected
+            // start, its transcript cannot be read, or reading it failed in a
+            // daemon that has just answered the list: keep the id selected
             // so the chat surfaces its load error instead of navigating
             // away, and keep the cluster stream. Buffered live events for unrelated sessions still apply.
             if (buffered.length > 0) this.commitEvents(buffered);

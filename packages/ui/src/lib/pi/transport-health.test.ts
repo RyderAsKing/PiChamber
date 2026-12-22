@@ -20,7 +20,8 @@ beforeEach(() => {
   answer = ready('epoch-1');
   globalThis.fetch = ((url: string, init?: RequestInit) => {
     // Pointing the app at a server also makes it ask for other things.
-    if (String(url).includes('/api/pi/runtime')) requests += 1;
+    if (!String(url).includes('/api/pi/runtime')) return Promise.resolve(new Response('', { status: 404 }));
+    requests += 1;
     return Promise.race([answer(), new Promise((_, reject) => {
       const abort = () => reject(new DOMException('Aborted', 'AbortError'));
       if (init?.signal?.aborted) abort();

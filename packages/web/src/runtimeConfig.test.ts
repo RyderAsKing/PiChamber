@@ -1,9 +1,6 @@
 import { afterAll, beforeEach, describe, expect, test, vi } from 'vitest';
 
 vi.mock('@pichamber/ui/lib/runtime-auth', () => ({
-  getRuntimeBearerTokenSync: vi.fn(() => ''),
-  getRuntimeExtraHeadersSync: vi.fn(() => ({})),
-  refreshLocalRuntimeUrlAuthToken: vi.fn(() => Promise.resolve()),
   refreshRuntimeUrlAuthToken: vi.fn(() => Promise.resolve()),
   setRuntimeBearerToken: vi.fn(),
   setRuntimeExtraHeaders: vi.fn(),

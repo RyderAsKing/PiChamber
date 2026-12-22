@@ -17,175 +17,38 @@ import type {
   UpdateProgress,
 } from './desktopTypes';
 
-export const getDesktopLaunchAtLogin = async (): Promise<LaunchAtLoginStatus | null> => {
-  if (!canUseElectronDesktopIPC()) {
-    return null;
-  }
+type SystemStatus = { supported: boolean; enabled: boolean; active?: boolean };
 
+/** Reads one of the app's system settings, or changes it. Null when the app cannot say how it stands. */
+const askStatus = async <Status extends SystemStatus>(
+  verb: 'get' | 'set', setting: string, args?: { enabled: boolean }, tellsIfActive = false,
+): Promise<Status | null> => {
+  if (!canUseElectronDesktopIPC()) return null;
   try {
-    const result = await invokeDesktop<LaunchAtLoginStatus>('desktop_get_launch_at_login');
-    if (!result || typeof result.supported !== 'boolean' || typeof result.enabled !== 'boolean') {
-      return null;
-    }
-    return result;
+    const status = await invokeDesktop<Status>(`desktop_${verb}_${setting}`, args);
+    const isComplete = typeof status?.supported === 'boolean' && typeof status.enabled === 'boolean'
+      && (!tellsIfActive || typeof status.active === 'boolean');
+    return isComplete ? status : null;
   } catch (error) {
-    console.warn('Failed to get launch at login status', error);
+    console.warn(`Failed to ${verb} ${setting.replaceAll('_', ' ')}`, error);
     return null;
   }
 };
 
-export const setDesktopLaunchAtLogin = async (enabled: boolean): Promise<LaunchAtLoginStatus | null> => {
-  if (!canUseElectronDesktopIPC()) {
-    return null;
-  }
+export const getDesktopLaunchAtLogin = () => askStatus<LaunchAtLoginStatus>('get', 'launch_at_login');
+export const setDesktopLaunchAtLogin = (enabled: boolean) => askStatus<LaunchAtLoginStatus>('set', 'launch_at_login', { enabled });
 
-  try {
-    const result = await invokeDesktop<LaunchAtLoginStatus>('desktop_set_launch_at_login', { enabled });
-    if (!result || typeof result.supported !== 'boolean' || typeof result.enabled !== 'boolean') {
-      return null;
-    }
-    return result;
-  } catch (error) {
-    console.warn('Failed to set launch at login status', error);
-    return null;
-  }
-};
+export const getDesktopMinimizeToTray = () => askStatus<MinimizeToTrayStatus>('get', 'minimize_to_tray');
+export const setDesktopMinimizeToTray = (enabled: boolean) => askStatus<MinimizeToTrayStatus>('set', 'minimize_to_tray', { enabled });
 
-export const getDesktopMinimizeToTray = async (): Promise<MinimizeToTrayStatus | null> => {
-  if (!canUseElectronDesktopIPC()) {
-    return null;
-  }
+export const getDesktopCloseToTray = () => askStatus<CloseToTrayStatus>('get', 'close_to_tray');
+export const setDesktopCloseToTray = (enabled: boolean) => askStatus<CloseToTrayStatus>('set', 'close_to_tray', { enabled });
 
-  try {
-    const result = await invokeDesktop<MinimizeToTrayStatus>('desktop_get_minimize_to_tray');
-    if (!result || typeof result.supported !== 'boolean' || typeof result.enabled !== 'boolean') {
-      return null;
-    }
-    return result;
-  } catch (error) {
-    console.warn('Failed to get minimize to tray status', error);
-    return null;
-  }
-};
+export const getDesktopKeepAwake = () => askStatus<KeepAwakeStatus>('get', 'keep_awake', undefined, true);
+export const setDesktopKeepAwake = (enabled: boolean) => askStatus<KeepAwakeStatus>('set', 'keep_awake', { enabled }, true);
 
-export const setDesktopMinimizeToTray = async (enabled: boolean): Promise<MinimizeToTrayStatus | null> => {
-  if (!canUseElectronDesktopIPC()) {
-    return null;
-  }
-
-  try {
-    const result = await invokeDesktop<MinimizeToTrayStatus>('desktop_set_minimize_to_tray', { enabled });
-    if (!result || typeof result.supported !== 'boolean' || typeof result.enabled !== 'boolean') {
-      return null;
-    }
-    return result;
-  } catch (error) {
-    console.warn('Failed to set minimize to tray status', error);
-    return null;
-  }
-};
-
-export const getDesktopCloseToTray = async (): Promise<CloseToTrayStatus | null> => {
-  if (!canUseElectronDesktopIPC()) {
-    return null;
-  }
-
-  try {
-    const result = await invokeDesktop<CloseToTrayStatus>('desktop_get_close_to_tray');
-    if (!result || typeof result.supported !== 'boolean' || typeof result.enabled !== 'boolean') {
-      return null;
-    }
-    return result;
-  } catch (error) {
-    console.warn('Failed to get close to tray status', error);
-    return null;
-  }
-};
-
-export const setDesktopCloseToTray = async (enabled: boolean): Promise<CloseToTrayStatus | null> => {
-  if (!canUseElectronDesktopIPC()) {
-    return null;
-  }
-
-  try {
-    const result = await invokeDesktop<CloseToTrayStatus>('desktop_set_close_to_tray', { enabled });
-    if (!result || typeof result.supported !== 'boolean' || typeof result.enabled !== 'boolean') {
-      return null;
-    }
-    return result;
-  } catch (error) {
-    console.warn('Failed to set close to tray status', error);
-    return null;
-  }
-};
-
-export const getDesktopKeepAwake = async (): Promise<KeepAwakeStatus | null> => {
-  if (!canUseElectronDesktopIPC()) {
-    return null;
-  }
-
-  try {
-    const result = await invokeDesktop<KeepAwakeStatus>('desktop_get_keep_awake');
-    if (!result || typeof result.supported !== 'boolean' || typeof result.enabled !== 'boolean' || typeof result.active !== 'boolean') {
-      return null;
-    }
-    return result;
-  } catch (error) {
-    console.warn('Failed to get keep awake status', error);
-    return null;
-  }
-};
-
-export const setDesktopKeepAwake = async (enabled: boolean): Promise<KeepAwakeStatus | null> => {
-  if (!canUseElectronDesktopIPC()) {
-    return null;
-  }
-
-  try {
-    const result = await invokeDesktop<KeepAwakeStatus>('desktop_set_keep_awake', { enabled });
-    if (!result || typeof result.supported !== 'boolean' || typeof result.enabled !== 'boolean' || typeof result.active !== 'boolean') {
-      return null;
-    }
-    return result;
-  } catch (error) {
-    console.warn('Failed to set keep awake status', error);
-    return null;
-  }
-};
-
-export const getDesktopProcessPerformanceRecording = async (): Promise<ProcessPerformanceRecordingStatus | null> => {
-  if (!canUseElectronDesktopIPC()) {
-    return null;
-  }
-
-  try {
-    const result = await invokeDesktop<ProcessPerformanceRecordingStatus>('desktop_get_process_performance_recording');
-    if (!result || typeof result.supported !== 'boolean' || typeof result.enabled !== 'boolean' || typeof result.active !== 'boolean') {
-      return null;
-    }
-    return result;
-  } catch (error) {
-    console.warn('Failed to get process performance recording status', error);
-    return null;
-  }
-};
-
-export const setDesktopProcessPerformanceRecording = async (enabled: boolean): Promise<ProcessPerformanceRecordingStatus | null> => {
-  if (!canUseElectronDesktopIPC()) {
-    return null;
-  }
-
-  try {
-    const result = await invokeDesktop<ProcessPerformanceRecordingStatus>('desktop_set_process_performance_recording', { enabled });
-    if (!result || typeof result.supported !== 'boolean' || typeof result.enabled !== 'boolean' || typeof result.active !== 'boolean') {
-      return null;
-    }
-    return result;
-  } catch (error) {
-    console.warn('Failed to set process performance recording status', error);
-    return null;
-  }
-};
+export const getDesktopProcessPerformanceRecording = () => askStatus<ProcessPerformanceRecordingStatus>('get', 'process_performance_recording', undefined, true);
+export const setDesktopProcessPerformanceRecording = (enabled: boolean) => askStatus<ProcessPerformanceRecordingStatus>('set', 'process_performance_recording', { enabled }, true);
 
 export const canRequestNativeDirectoryAccess = (): boolean => (
   isDesktopShell() && hasDesktopInvoke() && isDesktopLocalOriginActive()
