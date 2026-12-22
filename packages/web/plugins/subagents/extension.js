@@ -403,15 +403,17 @@ export const createSubagentsExtension = ({
           }
           if (applyChildEvent(run, event)) changed();
         };
+        proc.stdout.setEncoding('utf8');
+        proc.stderr.setEncoding('utf8');
         proc.stdout.on('data', (data) => {
-          buffer += data.toString();
+          buffer += data;
           const lines = buffer.split('\n');
           buffer = lines.pop() || '';
           for (const line of lines) processLine(line);
         });
         proc.stderr.on('data', (data) => {
           // Keep a bounded tail; only the first ERROR_CAP chars are reported.
-          if (run.stderr.length < ERROR_CAP * 4) run.stderr += data.toString();
+          if (run.stderr.length < ERROR_CAP * 4) run.stderr += data;
         });
         let killTimer = null;
         const onAbort = () => {
@@ -506,12 +508,14 @@ export const createSubagentsExtension = ({
         const mode = hasChain ? 'chain' : hasTasks ? 'parallel' : 'single';
         // `pichamberPlugin` says these runs are this plugin's: PiChamber draws
         // only its own `subagent` calls, never another extension's.
-        const details = (runs) => ({ pichamberPlugin: 'subagents', mode, agentScope, results: runs.map(publicRun) });
+        const runs = [];
+        const details = () => ({ pichamberPlugin: 'subagents', mode, agentScope, results: runs.map(publicRun) });
+        const answer = (text) => ({ content: [{ type: 'text', text }], details: details() });
 
         if (Number(hasChain) + Number(hasTasks) + Number(hasSingle) !== 1) {
           return {
-            content: [{ type: 'text', text: `Invalid parameters. Provide exactly one mode.\nAvailable agents: ${available}` }],
-            details: { pichamberPlugin: 'subagents', mode: 'single', agentScope, results: [] },
+            ...answer(`Invalid parameters. Provide exactly one mode.\nAvailable agents: ${available}`),
+            details: { ...details(), mode: 'single' },
           };
         }
 
@@ -526,20 +530,14 @@ export const createSubagentsExtension = ({
               'Run project-local agents?',
               `Agents: ${projectAgents.map((a) => a.name).join(', ')}\nSource: ${projectAgentsDir ?? '(unknown)'}\n\nProject agents are repo-controlled. Only continue for trusted repositories.`,
             );
-            if (!ok) {
-              return { content: [{ type: 'text', text: 'Canceled: project-local agents not approved.' }], details: details([]) };
-            }
+            if (!ok) return answer('Canceled: project-local agents not approved.');
           }
         }
 
         if (hasTasks && params.tasks.length > MAX_PARALLEL_TASKS) {
-          return {
-            content: [{ type: 'text', text: `Too many parallel tasks (${params.tasks.length}). Max is ${MAX_PARALLEL_TASKS}.` }],
-            details: details([]),
-          };
+          return answer(`Too many parallel tasks (${params.tasks.length}). Max is ${MAX_PARALLEL_TASKS}.`);
         }
 
-        const runs = [];
         const progressText = () => {
           if (mode === 'parallel') {
             const done = runs.filter((r) => r.status !== 'queued' && r.status !== 'running').length;
@@ -548,7 +546,7 @@ export const createSubagentsExtension = ({
           }
           return runs[runs.length - 1]?.lastText || '(running...)';
         };
-        const snapshot = () => ({ content: [{ type: 'text', text: progressText() }], details: details(runs) });
+        const snapshot = () => answer(progressText());
         const throttle = onUpdate ? createThrottle(onUpdate, updateIntervalMs) : null;
         const changed = () => throttle?.push(snapshot);
 
@@ -573,15 +571,11 @@ export const createSubagentsExtension = ({
               changed();
               await start(entry, step);
               if (isFailed(entry.run)) {
-                return {
-                  content: [{ type: 'text', text: `Chain stopped at step ${i + 1} (${step.agent}): ${runOutputForModel(entry.run)}` }],
-                  details: details(runs),
-                  isError: true,
-                };
+                return { ...answer(`Chain stopped at step ${i + 1} (${step.agent}): ${runOutputForModel(entry.run)}`), isError: true };
               }
               previous = entry.run.lastText;
             }
-            return { content: [{ type: 'text', text: runs[runs.length - 1].lastText || '(no output)' }], details: details(runs) };
+            return answer(runs[runs.length - 1].lastText || '(no output)');
           }
 
           if (mode === 'parallel') {
@@ -597,10 +591,7 @@ export const createSubagentsExtension = ({
               const status = isFailed(r) ? `failed${r.stopReason && r.stopReason !== 'end' ? ` (${r.stopReason})` : ''}` : 'completed';
               return `### [${r.agent}] ${status}\n\n${truncateForModel(runOutputForModel(r))}`;
             });
-            return {
-              content: [{ type: 'text', text: `Parallel: ${ok}/${runs.length} succeeded\n\n${summaries.join('\n\n---\n\n')}` }],
-              details: details(runs),
-            };
+            return answer(`Parallel: ${ok}/${runs.length} succeeded\n\n${summaries.join('\n\n---\n\n')}`);
           }
 
           const entry = newRun(requested[0]);
@@ -608,13 +599,9 @@ export const createSubagentsExtension = ({
           await start(entry, requested[0]);
           if (isFailed(entry.run)) {
             const reason = entry.run.status === 'aborted' ? 'aborted' : entry.run.stopReason || 'failed';
-            return {
-              content: [{ type: 'text', text: `Agent ${reason}: ${runOutputForModel(entry.run)}` }],
-              details: details(runs),
-              isError: true,
-            };
+            return { ...answer(`Agent ${reason}: ${runOutputForModel(entry.run)}`), isError: true };
           }
-          return { content: [{ type: 'text', text: entry.run.lastText || '(no output)' }], details: details(runs) };
+          return answer(entry.run.lastText || '(no output)');
         } finally {
           // Always send the final state, even if the last change was throttled.
           if (runs.length > 0) throttle?.flush(snapshot);
