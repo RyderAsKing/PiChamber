@@ -13,6 +13,8 @@ export interface FakeMessage {
   id: string;
   role: 'user' | 'assistant' | 'extension';
   text: string;
+  /** What it is made of, when that is more than its text. */
+  parts?: Array<Record<string, unknown>>;
   [field: string]: unknown;
 }
 
@@ -28,7 +30,7 @@ export interface FakeSession {
   thinking?: string;
   /** The branch a detail request returns. */
   messages: FakeMessage[];
-  /** Messages before `messages`, served as one older page. */
+  /** Messages before `messages`, served fifty at a time as the daemon does. */
   older: FakeMessage[];
   lifecycle: 'idle' | 'busy' | 'retry' | 'error';
   lastSequence: number;
@@ -58,7 +60,7 @@ interface HeldAnswer {
 
 const answered = [
   'selectProject', 'listProjects', 'listSessions', 'listPendingInput', 'getSession', 'getSessionMessages',
-  'health', 'getSettings', 'createSession', 'renameSession', 'archiveSession', 'deleteSession',
+  'health', 'getSettings', 'getSessionTree', 'createSession', 'renameSession', 'archiveSession', 'deleteSession',
   'navigateSession', 'sendPrompt', 'sendSteer', 'sendFollowUp',
   'forkSession', 'setSessionModel', 'setSessionThinking', 'uploadAttachment', 'deleteAttachment',
   'runBash', 'abortSession', 'compactSession', 'updateExtensionDraft',
@@ -363,7 +365,15 @@ export class FakePi {
         return this.detailOf(this.find(input as string));
       case 'getSessionMessages': {
         const session = this.find(input as string);
-        return { ...this.detailOf({ ...session, messages: session.older, older: [] }), hasMoreBefore: false };
+        const { before } = args[1] as { before?: string };
+        const at = session.older.findIndex((message) => message.id === before);
+        const end = at < 0 ? session.older.length : at;
+        const start = Math.max(0, end - 50);
+        return this.detailOf({ ...session, messages: session.older.slice(start, end), older: session.older.slice(0, start) });
+      }
+      case 'getSessionTree': {
+        const nodes = this.find(input as string).messages.map(({ id, label }) => ({ entryId: id, parentId: null, label, updatedAt: 1, children: [] }));
+        return { rootId: input, nodes };
       }
       case 'navigateSession':
         return this.navigate(this.find(input as string), args[1] as string);
@@ -453,8 +463,9 @@ export class FakePi {
     return {
       session: this.sessionOf(session),
       messages: session.messages.map((message, index) => ({
-        message: { sessionId: session.id, directory: session.directory, createdAt: index + 1, ...message },
-        parts: [{ id: `${message.id}:text`, index: 0, type: 'text', text: message.text }],
+        message: { sessionId: session.id, directory: session.directory, createdAt: index + 1, ...message, parts: undefined },
+        parts: (message.parts ?? [{ type: 'text', text: message.text }])
+          .map((part, position) => ({ id: `${message.id}:${position}`, index: position, ...part })),
       })),
       lastSequence: session.lastSequence,
       lifecycle: session.lifecycle,

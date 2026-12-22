@@ -1,76 +1,23 @@
-import { describe, expect, test } from 'bun:test';
-
+import { expect, test } from 'bun:test';
 import { classifyAuthoritativeComposerSelection } from './model-selection-sync';
 
-describe('classifyAuthoritativeComposerSelection', () => {
-  test('does not restore the old authoritative model when its thinking echo follows a manual model pick', () => {
-    expect(classifyAuthoritativeComposerSelection({
-      authoritative: { providerId: 'provider', modelId: 'model-b', thinking: 'high' },
-      observed: { providerId: 'provider', modelId: 'model-b', thinking: 'low' },
-      composer: { providerId: 'provider', modelId: 'model-a', thinking: 'high' },
-    })).toBe('observe');
-  });
+type Selection = Parameters<typeof classifyAuthoritativeComposerSelection>[0]['composer'];
+/** `a high` is model a, thinking high. */
+const pick = (text: string) => {
+  const [modelId, thinking] = text.split(' ');
+  return { providerId: 'p', modelId, thinking } as Selection;
+};
 
-  test('applies a genuinely changed authoritative model', () => {
-    expect(classifyAuthoritativeComposerSelection({
-      authoritative: { providerId: 'provider', modelId: 'model-b', thinking: 'high' },
-      observed: { providerId: 'provider', modelId: 'model-a', thinking: 'high' },
-      composer: { providerId: 'provider', modelId: 'model-a', thinking: 'high' },
-    })).toBe('apply');
-  });
-
-  test('ignores an already observed authoritative selection', () => {
-    expect(classifyAuthoritativeComposerSelection({
-      authoritative: { providerId: 'provider', modelId: 'model-b', thinking: 'high' },
-      observed: { providerId: 'provider', modelId: 'model-b', thinking: 'high' },
-      composer: { providerId: 'provider', modelId: 'model-a', thinking: 'low' },
-    })).toBe('ignore');
-  });
-
-  test('keeps pending composer thinking when the committed session has not changed', () => {
-    expect(classifyAuthoritativeComposerSelection({
-      authoritative: { providerId: 'provider', modelId: 'model-a', thinking: 'xhigh' },
-      observed: { providerId: 'provider', modelId: 'model-a', thinking: 'xhigh' },
-      composer: { providerId: 'provider', modelId: 'model-a', thinking: 'low' },
-    })).toBe('ignore');
-  });
-
-  test('applies an external thinking change on the same already-observed model', () => {
-    expect(classifyAuthoritativeComposerSelection({
-      authoritative: { providerId: 'provider', modelId: 'model-a', thinking: 'max' },
-      observed: { providerId: 'provider', modelId: 'model-a', thinking: 'xhigh' },
-      composer: { providerId: 'provider', modelId: 'model-a', thinking: 'low' },
-    })).toBe('apply');
-  });
-
-  test('replaces an unsent model pick with an extension\'s thinking-only choice', () => {
-    // The session stays on model-a; a mode command changes only its
-    // thinking while the composer holds an unsent model-b.
-    expect(classifyAuthoritativeComposerSelection({
-      authoritative: { providerId: 'provider', modelId: 'model-a', thinking: 'high' },
-      observed: { providerId: 'provider', modelId: 'model-a', thinking: 'medium' },
-      composer: { providerId: 'provider', modelId: 'model-b', thinking: 'medium' },
-      extensionChoice: true,
-    })).toBe('apply');
-  });
-
-  test('applies an extension choice the composer had already observed', () => {
-    // The thinking event arrives first and is observed; the extension's own
-    // event that follows carries the same values but still wins.
-    expect(classifyAuthoritativeComposerSelection({
-      authoritative: { providerId: 'provider', modelId: 'model-a', thinking: 'high' },
-      observed: { providerId: 'provider', modelId: 'model-a', thinking: 'high' },
-      composer: { providerId: 'provider', modelId: 'model-b', thinking: 'medium' },
-      extensionChoice: true,
-    })).toBe('apply');
-  });
-
-  test('only observes an extension choice the composer already shows', () => {
-    expect(classifyAuthoritativeComposerSelection({
-      authoritative: { providerId: 'provider', modelId: 'model-a', thinking: 'high' },
-      observed: { providerId: 'provider', modelId: 'model-a', thinking: 'medium' },
-      composer: { providerId: 'provider', modelId: 'model-a', thinking: 'high' },
-      extensionChoice: true,
-    })).toBe('observe');
-  });
+test.each<[string, session: string, before: string, composer: string, 'ignore' | 'observe' | 'apply', byExtension?: boolean]>([
+  ['a changed model is taken over', 'b high', 'a high', 'a high', 'apply'],
+  ['a changed thinking level is taken over', 'a max', 'a xhigh', 'a low', 'apply'],
+  ['nothing new leaves an unsent model alone', 'b high', 'b high', 'a low', 'ignore'],
+  ['nothing new leaves an unsent thinking level alone', 'a xhigh', 'a xhigh', 'a low', 'ignore'],
+  ['a thinking echo does not bring back the model before an unsent one', 'b high', 'b low', 'a high', 'observe'],
+  ['what the composer shows already is only noted', 'b high', 'a high', 'b high', 'observe'],
+  ['an extension\'s choice replaces an unsent model', 'a high', 'a medium', 'b medium', 'apply', true],
+  ['an extension\'s choice that was seen before still does', 'a high', 'a high', 'b medium', 'apply', true],
+  ['an extension\'s choice the composer shows is only noted', 'a high', 'a medium', 'a high', 'observe', true],
+])('%s', (_, session, before, composer, action, ...[extensionChoice]) => {
+  expect(classifyAuthoritativeComposerSelection({ authoritative: pick(session), observed: pick(before), composer: pick(composer), extensionChoice })).toBe(action);
 });

@@ -26,6 +26,7 @@ export class PageNode {
   }
 
   get ownerDocument() { return page; }
+  getRootNode(): PageNode { return this.parentNode?.getRootNode() ?? this; }
   get parentElement(): PageElement | null { return this.parentNode instanceof PageElement ? this.parentNode : null; }
   get firstChild() { return this.childNodes[0] ?? null; }
   get lastChild() { return this.childNodes.at(-1) ?? null; }

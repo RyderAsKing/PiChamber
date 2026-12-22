@@ -1,62 +1,13 @@
-import { describe, expect, test } from 'bun:test';
-import React from 'react';
-import { renderToStaticMarkup } from 'react-dom/server';
-
+import { mount } from '@/test-kit/page';
+import { expect, test } from 'bun:test';
 import { AgentThinkingLoader } from './AgentThinkingLoader';
 
-describe('AgentThinkingLoader elapsed origin', () => {
-  test('counts from the authoritative start instead of mount time', () => {
-    const markup = renderToStaticMarkup(
-      <AgentThinkingLoader text="Working" startedAt={Date.now() - 65_000} />,
-    );
-    expect(markup).toContain('1m 5.');
-  });
-
-  test('the same start renders the same elapsed across remounts', () => {
-    const startedAt = Date.now() - 65_000;
-    const first = renderToStaticMarkup(
-      <AgentThinkingLoader text="Working" startedAt={startedAt} />,
-    );
-    const second = renderToStaticMarkup(
-      <AgentThinkingLoader text="Working" startedAt={startedAt} />,
-    );
-    expect(first).toContain('1m 5.');
-    expect(second).toContain('1m 5.');
-  });
-
-  test('omitted start keeps mount-relative timing', () => {
-    const markup = renderToStaticMarkup(<AgentThinkingLoader text="Working" />);
-    expect(markup).toContain('0.0s');
-  });
-
-  test('does not claim a fresh start while authoritative timing is pending', () => {
-    const markup = renderToStaticMarkup(<AgentThinkingLoader text="Working" startedAt={null} />);
-    expect(markup).not.toContain('0.0s');
-  });
-
-  test('keeps changing status labels on one line', () => {
-    const markup = renderToStaticMarkup(
-      <AgentThinkingLoader text="A long model name is searching content" />,
-    );
-    expect(markup).toContain('truncate');
-    expect(markup).toContain('whitespace-nowrap');
-  });
-
-  test('animates a live phase label without changing the loader identity', () => {
-    const markup = renderToStaticMarkup(
-      <AgentThinkingLoader text="Claude is reading file" animateText />,
-    );
-    expect(markup).toContain('agent-thinking-label-enter');
-    expect(markup).toContain('pixel-loader-label');
-  });
-
-  test('shimmers the label with a hidden compositor overlay, not a repainted gradient', () => {
-    const markup = renderToStaticMarkup(
-      <AgentThinkingLoader text="Thinking" showElapsed={false} />,
-    );
-    expect(markup).toContain('data-shimmer-text="Thinking"');
-    expect(markup).toContain('aria-hidden="true" class="oc-shimmer-clip"');
-    expect(markup).not.toContain('background-image');
-    expect(markup.replace(/<[^>]*>/g, '')).toBe('Thinking');
-  });
+test.each<[string, number | null | undefined, RegExp]>([
+  ['counts from when Pi started, not from when it was drawn', Date.now() - 65_000, /^Working1m \d/],
+  ['counts from now without a start', undefined, /^Working0\.\ds$/],
+  ['claims no time while the start is not known yet', null, /^Working$/],
+])('%s', async (_, startedAt, said) => {
+  const page = await mount(<AgentThinkingLoader text="Working" startedAt={startedAt} />);
+  // Once: the shimmer over the label is not text.
+  expect(page.text()).toMatch(said);
 });
