@@ -37,7 +37,7 @@ describe.each(Object.values(LISTS).map((list, index) => ({ name: Object.keys(LIS
     await symlink(project, join(dataDir, 'alias'));
     const isListed = createReader();
     const places = ['project', 'project/src', 'alias', 'alias/src', 'project-2', 'elsewhere'].map((place) => join(dataDir, place));
-    expect(places.map(isListed)).toEqual([false, false, false, false, false, false]);
+    expect(places.map(isListed)).toEqual(places.map(() => false));
     await record([project]);
     expect(places.map(isListed)).toEqual([true, true, true, true, false, false]);
   });
@@ -78,6 +78,12 @@ describe('folders whose trust is asked again', () => {
     expect(await store.list()).toEqual(['/work/a', '/work/b']);
     await store.remove('/work/a');
     expect(await store.list()).toEqual(['/work/b']);
+  });
+
+  it('include one that is not there yet, by a linked spelling', async () => {
+    await symlink(dataDir, join(dataDir, 'alias'));
+    await createTrustAskStore({ dataDir }).add([join(dataDir, 'project')]);
+    expect(createTrustAskReader({ dataDir })(join(dataDir, 'alias', 'project', 'new'))).toBe(true);
   });
 
   it('are not written over a record that cannot be read', async () => {

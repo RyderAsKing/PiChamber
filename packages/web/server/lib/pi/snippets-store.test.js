@@ -50,8 +50,9 @@ it('shows and changes a project\'s snippets only from its folder', async () => {
     await expect(store.remove(id, directory)).rejects.toMatchObject(missing);
   }
   await expect(store.list('relative/path')).rejects.toMatchObject(refused);
+  expect((await store.update(id, { content: 'After' }, '/work')).at(-1)).toMatchObject({ scope: 'project', directory: '/work', content: 'After' });
   // Moved out of the project and back in.
-  await store.update(id, { scope: 'global' }, '/work');
+  expect((await store.update(id, { scope: 'global' }, '/work')).at(-1)).toMatchObject({ scope: 'global', directory: null });
   expect(await names('/other')).toEqual(['everywhere', 'here']);
   await expect(store.update(id, { scope: 'project' })).rejects.toMatchObject(refused);
   await store.update(id, inWork);

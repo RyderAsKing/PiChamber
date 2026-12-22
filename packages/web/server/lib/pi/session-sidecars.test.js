@@ -1,6 +1,6 @@
 // What PiChamber keeps about sessions beside Pi's own files: the archive, the
 // snooze shelf, sidebar folders, and the user's themes.
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -145,10 +145,11 @@ describe('sidebar folders', () => {
   const withFolder = (change) => ({ ...snapshot, updatedAt: 3, foldersMap: { '/workspace': [{ ...folder, ...change }] } });
 
   it('are saved whole, and only over an older copy', async () => {
-    const file = join(root, 'pi', 'session-folders.json');
+    const file = join(root, 'new', 'session-folders.json');
     const store = createPiSessionFoldersStore({ file });
     expect(await store.read()).toEqual({ exists: false });
     expect(await store.write(snapshot)).toEqual({ exists: true, ...snapshot });
+    expect((await stat(file)).mode & 0o777).toBe(0o600);
     expect(await store.write(snapshot)).toEqual({ exists: true, ...snapshot });
     for (const stale of [{ ...snapshot, updatedAt: 1 }, { ...withFolder({ name: 'Conflicting' }), updatedAt: 2 }]) {
       await expect(store.write(stale)).rejects.toMatchObject({ code: 'SESSION_FOLDERS_STALE' });

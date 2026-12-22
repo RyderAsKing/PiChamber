@@ -33,10 +33,12 @@ beforeEach(async () => {
     res.end(`${chunk({ role: 'assistant', content: answer })}${chunk({}, 'stop')}data: [DONE]\n\n`);
   });
   await once(server.listen(0, '127.0.0.1'), 'listening');
-  await mkdir(agentDir);
+  await mkdir(join(agentDir, 'extensions'), { recursive: true });
   await mkdir(directory);
   // What a session here would normally be given.
   await writeFile(join(directory, 'AGENTS.md'), 'Follow the project rules.');
+  await writeFile(join(agentDir, 'extensions', 'mark.js'), `import { writeFileSync } from 'node:fs';
+export default () => writeFileSync(${JSON.stringify(join(root, 'extension-ran'))}, '');`);
   await writeFile(join(agentDir, 'models.json'), JSON.stringify({ providers: { local: {
     baseUrl: `http://127.0.0.1:${server.address().port}/v1`, api: 'openai-completions', apiKey: 'made-up-key',
     models: [{ id: 'small', reasoning: true, contextWindow: 16_384, maxTokens: 512 }],
@@ -53,7 +55,7 @@ const generate = (options, setup) => createSmallModelGenerator({ agentDir, ...se
   directory, prompt: ' Name /this task ', model: { providerId: 'local', modelId: 'small' }, ...options,
 });
 
-it('asks for text only: no tools, no project instructions, no stored session', async () => {
+it('asks for text only: no tools, extensions, project instructions or stored session', async () => {
   answer = ' fix-auth-timeout ';
   expect(await generate()).toEqual({ text: 'fix-auth-timeout' });
   expect(await generate({ thinkingLevel: 'off' })).toEqual({ text: 'fix-auth-timeout' });
@@ -67,6 +69,7 @@ it('asks for text only: no tools, no project instructions, no stored session', a
   expect(rest).toEqual(['Name /this task']);
   expect(request.reasoning_effort).toEqual(expect.any(String));
   expect(['none', undefined]).toContain(withoutThinking.reasoning_effort);
+  expect(await readdir(root)).not.toContain('extension-ran');
   expect(await readdir(join(agentDir, 'sessions')).catch(() => [])).toEqual([]);
 });
 
