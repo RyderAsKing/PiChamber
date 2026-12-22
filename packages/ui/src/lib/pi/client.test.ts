@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import { getRuntimeKey, switchRuntimeEndpoint } from '@/lib/runtime-switch';
 
 import { FakeClock } from './__tests__/fake-clock';
-import { createScopedPiClient, invalidateResourcesCache, PiRequestError, PiSendUnconfirmedError, PiService, type PiClientScope } from './client';
+import { invalidateResourcesCache, PiRequestError, PiSendUnconfirmedError, PiService, type PiClientScope } from './client';
 import { observePiStreamEpoch, resetPiRuntimeHealthCache } from './transport';
 
 interface Request { method: string; url: string; body: unknown }
@@ -95,7 +95,6 @@ const rows: Row[] = [
   { call: (scope) => client.getSessionTree('s1', scope), sends: ['GET', '/sessions/s1/tree'] },
   { call: (scope) => client.navigateSession('s1', 'm1', scope), sends: ['POST', '/sessions/s1/navigate', { messageId: 'm1' }] },
   { call: (scope) => client.forkSession({ sessionId: 's1', messageId: 'm1' }, scope), sends: ['POST', '/sessions/s1/fork', { sessionId: 's1', messageId: 'm1' }] },
-  { call: (scope) => client.cloneSession({ sessionId: 's1' }, scope), sends: ['POST', '/sessions/s1/clone', { sessionId: 's1' }] },
   { call: (scope) => client.abortSession({ sessionId: 's1' }, scope), sends: ['POST', '/sessions/s1/abort'], result: undefined },
   { call: (scope) => client.setSessionModel({ sessionId: 's1', model }, scope), sends: ['POST', '/sessions/s1/model', { sessionId: 's1', model }], result: undefined },
   { call: (scope) => client.setSessionThinking({ sessionId: 's1', thinking: 'high' }, scope), sends: ['POST', '/sessions/s1/thinking', { sessionId: 's1', thinking: 'high' }], result: undefined },
@@ -106,7 +105,6 @@ const rows: Row[] = [
   { call: (scope) => client.listEngines(scope), sends: ['GET', '/engines'] },
   { call: (scope) => client.listProviders(scope), sends: ['GET', '/providers'] },
   { call: (scope) => client.refreshProviders({ ...here, ...scope }), sends: ['POST', '/providers/refresh', { directory: '/a b' }] },
-  { call: (scope) => client.getProviderStatus('p/1', scope), sends: ['GET', '/providers/p%2F1/status'] },
   { call: (scope) => client.loginProvider({ providerId: 'p1', type: 'api_key', apiKey: 'not-a-key' }, scope), sends: ['POST', '/providers/p1/login', { providerId: 'p1', type: 'api_key', apiKey: 'not-a-key' }] },
   { call: (scope) => client.getProviderLogin('p1', 'l1', scope), sends: ['GET', '/providers/p1/login/l1'] },
   { call: (scope) => client.respondProviderLogin('p1', 'l1', 'code', scope), sends: ['POST', '/providers/p1/login/l1/respond', { value: 'code' }] },
@@ -133,7 +131,7 @@ const rows: Row[] = [
   { call: (scope) => client.createSnippet(snippet as never, scope), sends: ['POST', '/snippets', snippet] },
   { call: (scope) => client.updateSnippet('n1', { content: 'New' } as never, '/work', scope), sends: ['PUT', '/snippets/n1?directory=%2Fwork', { content: 'New' }] },
   { call: (scope) => client.deleteSnippet('n1', '/work', scope), sends: ['DELETE', '/snippets/n1?directory=%2Fwork'] },
-  { call: (scope) => client.listResources('/work', scope), sends: ['GET', '/resources?directory=%2Fwork'] },
+  { call: (scope) => client.listResources({ directory: '/work', ...scope }), sends: ['GET', '/resources?directory=%2Fwork'] },
   { call: (scope) => client.updateResource({ resourceId: 'r1', content: 'New' }, { ...here, ...scope }), sends: ['PUT', '/resources/r1?directory=%2Fa+b', { resourceId: 'r1', content: 'New' }] },
   { call: (scope) => client.createPromptTemplate(prompt, '/work', scope), sends: ['POST', '/resources/prompts?directory=%2Fwork', prompt] },
   { call: (scope) => client.updatePromptTemplate('r1', { name: 'two' }, '/work', scope), sends: ['PUT', '/resources/prompts/r1?directory=%2Fwork', { name: 'two' }] },
@@ -146,7 +144,6 @@ const rows: Row[] = [
   { call: (scope) => client.getPluginSessionState('s1', scope), sends: ['GET', '/plugins/sessions/s1'] },
   { call: (scope) => client.setPluginSessionState('visuals', 's1', { key: 'k', value: null } as never, scope), sends: ['PUT', '/plugins/visuals/sessions/s1', { key: 'k', value: null }] },
 
-  { call: (scope) => client.listExtensions('/work', scope), sends: ['GET', '/extensions?directory=%2Fwork'] },
   { call: (scope) => client.getExtensionConfig('/work', scope), sends: ['GET', '/extensions/config?directory=%2Fwork'] },
   { call: (scope) => client.setExtensionConfig('x', { enabled: true } as never, scope), sends: ['PUT', '/extensions/config/x', { enabled: true }] },
   { call: (scope) => client.removeExtensionPackage('x', '/work', scope), sends: ['DELETE', '/extensions/packages/x?directory=%2Fwork'] },
@@ -278,7 +275,9 @@ describe('an answer', () => {
 });
 
 test('a client made for a folder asks about that folder', async () => {
-  await outcomeOf(createScopedPiClient('/scoped').listSessions());
+  const scoped = new PiService();
+  scoped.setDirectory('/scoped');
+  await outcomeOf(scoped.listSessions());
   expect(requests[0].url).toBe('/sessions?directory=%2Fscoped');
 });
 
@@ -400,11 +399,11 @@ describe('sending a message', () => {
 
 describe('skills and prompts', () => {
   const catalog = (name: string) => json({ skills: [{ id: 's', name }], prompts: [], agents: [] });
-  const read = async (scope?: PiClientScope, directory = '/work') => (await outcomeOf(client.listResources(directory, scope))).value?.skills[0].name;
+  const read = async (scope?: PiClientScope, directory = '/work') => (await outcomeOf(client.listResources({ directory, ...scope }))).value?.skills[0].name;
 
   test('are read once for everyone who asks within five seconds, per folder and server', async () => {
     replies = [catalog('one'), catalog('two'), catalog('three'), catalog('four')];
-    const [first, second] = await Promise.all([client.listResources('/work'), client.listResources('/work')]);
+    const [first, second] = await Promise.all([client.listResources({ directory: '/work' }), client.listResources({ directory: '/work' })]);
     // Each caller has its own copy.
     first.skills[0].name = 'changed';
     expect(second.skills[0].name).toBe('one');
@@ -445,7 +444,7 @@ describe('skills and prompts', () => {
   test('read before a change do not come back after it', async () => {
     let answerOld: (response: Response) => void = () => undefined;
     replies = [() => new Promise((resolve) => { answerOld = resolve; }), json({}), catalog('new')];
-    const old = client.listResources('/work');
+    const old = client.listResources({ directory: '/work' });
     await outcomeOf(client.deletePromptTemplate('r'));
     answerOld(await catalog('old')({} as Request));
     expect((await old).skills[0].name).toBe('old');

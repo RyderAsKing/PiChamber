@@ -3026,13 +3026,6 @@ export class PiSessionStore {
       void this.rename(detail.session.id, forkTitle).catch(() => {});
     }
   }
-  async clone(sessionId: string) {
-    const expected = this.runtimeGeneration;
-    const runtimeKey = getRuntimeKey();
-    const detail = await piClient.cloneSession({ sessionId }, this.scope());
-    if (expected !== this.runtimeGeneration || runtimeKey !== getRuntimeKey()) return;
-    this.upsertAndHydrate(detail);
-  }
   async navigate(sessionId: string, messageId: string) {
     // Capture the pre-navigation active branch for the dock. Use the
     // reducer's current messages so we preserve ordering without
@@ -3428,8 +3421,6 @@ export class PiSessionStore {
   setModel = (sessionId: string, providerId: string, modelId: string) => piClient.setSessionModel({ sessionId, model: { providerId, modelId } }, this.scope());
   setThinking = (sessionId: string, thinking: PiThinkingLevel) => piClient.setSessionThinking({ sessionId, thinking }, this.scope());
   tree = (sessionId: string) => piClient.getSessionTree(sessionId, this.scope());
-  providers = () => piClient.listProviders({ runtimeKey: getRuntimeKey() });
-  upload = (input: { filename: string; mime: string; base64: string }) => piClient.createAttachment(input, this.scope());
   uploadFile = (file: Blob, input: { filename: string; mime: string; signal?: AbortSignal }) => piClient.uploadAttachment(file, input, this.scope());
   deleteUpload = (id: string) => piClient.deleteAttachment(id, this.scope());
   selected(): PiProjectedSession | null { const id = this.state.selectedSessionId; const session = id ? this.state.reducer.bySession.get(id) : undefined; return session ? projectSession(session) : null; }

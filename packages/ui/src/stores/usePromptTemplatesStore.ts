@@ -175,11 +175,10 @@ export const usePromptTemplatesStore = create<PromptTemplatesStore>()(
         const requestRevision = revisionByKey.get(cacheKey) ?? 0;
         const request = (async () => {
           try {
-            const response = normalizedDirectory
-              ? await piClient.listResources(normalizedDirectory, {
-                  runtimeKey,
-                })
-              : await piClient.listResources({ runtimeKey });
+            const response = await piClient.listResources({
+              directory: normalizedDirectory ?? undefined,
+              runtimeKey,
+            });
             if (getRuntimeKey() !== runtimeKey) return false;
             if ((revisionByKey.get(cacheKey) ?? 0) !== requestRevision) {
               set((state) =>
