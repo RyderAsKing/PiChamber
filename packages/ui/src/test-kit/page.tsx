@@ -45,7 +45,9 @@ const screen = (scope: PageNode) => {
     const elements = scope.descendants();
     const labelled = elements.filter((element) => named(element, name));
     const withText = elements.filter((element) => [ownText(element), element.textContent.trim()].includes(name));
-    const pressable = [...labelled, ...withText].filter((element) => element.matches(controls));
+    const fields = withText.map((element) => element.getAttribute('for'))
+      .flatMap((id) => (id ? elements.filter((element) => element.getAttribute('id') === id) : []));
+    const pressable = [...labelled, ...fields, ...withText].filter((element) => element.matches(controls));
     if (pressable.length > 0) return [...new Set(pressable)];
     return labelled.length > 0 ? labelled : withText.slice(-1);
   };
