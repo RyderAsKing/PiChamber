@@ -57,11 +57,8 @@ automatically, see above); its `config.New` also understands a `workspaceRoots`
 initialization option, but `HandleInitialize` does not wire that option in, so
 it is kept here only as forward-compatible configuration. Do not set `dbPath`:
 php-etymon defaults to `<user cache>/php-etymon/<sha1(root)>/php-etymon.db`,
-which is the right per-project location already.
-
-Do not set `dbPath`: php-etymon defaults to
-`<user cache>/php-etymon/<sha1(root)>/php-etymon.db`, so no override is needed.
-`stubPaths` and `multiRootMode` also keep the server's own defaults.
+so no override is needed. `stubPaths` and `multiRootMode` also keep the
+server's own defaults.
 
 ## Routes
 
