@@ -3,17 +3,14 @@ import { Menu as BaseMenu } from '@base-ui/react/menu';
 
 import { Icon } from '@/components/icon/Icon';
 import { useSessionUIStore } from '@/sync/session-ui-store';
-import { useGlobalSessionStatus, useSessionPendingInput } from '@/sync/sync-context';
-import { formatNeedsInputLabel, resolveSessionAttention } from './sidebar/sessionAttention';
-import { SessionNeedsInputIndicator } from './sidebar/SessionNeedsInputIndicator';
+import { useSessionAttention } from './sidebar/hooks/useSessionAttention';
+import { SessionNeedsInputIndicator, SessionUnreadDot } from './sidebar/SessionDots';
 import { useSwitcherItems, type SwitcherItem } from '@/components/session/sidebar/hooks/useSwitcherItems';
 import { resolveGlobalSessionDirectory } from '@/lib/chat/sessionDirectory';
 import { formatSessionCompactDateLabel } from './sidebar/utils';
 import { getSessionDisplayTitle } from '@/lib/chat/sessionTitle';
 import { GeneratedSessionTitle } from '@/components/session/GeneratedSessionTitle';
 import { SessionActivityDuration } from '@/components/session/SessionActivityDuration';
-import { SessionUnreadDot } from './sidebar/SessionUnreadDot';
-import { useSessionUnseenCount } from '@/sync/notification-store';
 import { cn } from '@/lib/utils';
 
 export default function SwitcherContent({ onSelect }: { onSelect: () => void }): React.ReactElement {
@@ -99,19 +96,8 @@ function SwitcherRow({ item, depth, expandedParents, toggleParent, closeDropdown
   const currentSessionId = useSessionUIStore((state) => state.currentSessionId);
   const setCurrentSession = useSessionUIStore((state) => state.setCurrentSession);
 
-  const sessionStatus = useGlobalSessionStatus(session.id);
-  const unseenCount = useSessionUnseenCount(session.id);
-  const pendingInput = useSessionPendingInput(session.id);
   const isActive = currentSessionId === session.id;
-  const sessionTitle = getSessionDisplayTitle(session);
-  const statusType = sessionStatus?.type ?? 'idle';
-  const isStreaming = statusType === 'busy' || statusType === 'retry';
-  const attention = resolveSessionAttention({ pendingInput, isStreaming, unseenCount, isActive });
-  const showNeedsInput = attention === 'needs-input';
-  const needsInputLabel = showNeedsInput && pendingInput
-    ? formatNeedsInputLabel(pendingInput.kind, pendingInput.count)
-    : null;
-  const showUnreadCompleteDot = attention === 'unread';
+  const { isWorking, isUnread, needsInput } = useSessionAttention(session.id, isActive);
 
   const timestamp = session.time?.updated || session.time?.created || Date.now();
   const timeLabel = formatSessionCompactDateLabel(timestamp);
@@ -140,7 +126,7 @@ function SwitcherRow({ item, depth, expandedParents, toggleParent, closeDropdown
       <div className="flex min-w-0 flex-1 flex-col gap-0.5">
         <GeneratedSessionTitle
           sessionId={session.id}
-          title={sessionTitle}
+          title={getSessionDisplayTitle(session)}
           className="truncate typography-ui-label font-normal leading-tight text-foreground"
         />
         <div className="flex min-w-0 items-center gap-1.5 truncate text-subtle-foreground leading-tight typography-micro">
@@ -161,7 +147,7 @@ function SwitcherRow({ item, depth, expandedParents, toggleParent, closeDropdown
             </span>
           ) : null}
           <span className="flex-shrink-0">
-            {isStreaming ? <SessionActivityDuration sessionId={session.id} running={true} /> : showUnreadCompleteDot ? <SessionUnreadDot label="Session complete" /> : timeLabel}
+            {isWorking ? <SessionActivityDuration sessionId={session.id} running={true} /> : isUnread ? <SessionUnreadDot /> : timeLabel}
           </span>
           {projectLabel ? <span className="truncate">{projectLabel}</span> : null}
           {branchLabel ? (
@@ -173,11 +159,11 @@ function SwitcherRow({ item, depth, expandedParents, toggleParent, closeDropdown
         </div>
       </div>
 
-      {showNeedsInput ? (
+      {needsInput ? (
         <span className="flex h-3 w-3 flex-shrink-0 items-center justify-center self-center">
-          <SessionNeedsInputIndicator label={needsInputLabel ?? 'Needs input'} />
+          <SessionNeedsInputIndicator label={needsInput} />
         </span>
-      ) : isStreaming ? (
+      ) : isWorking ? (
         <span className="flex h-3 w-3 flex-shrink-0 items-center justify-center self-center">
           <span className="h-1.5 w-1.5 rounded-full bg-primary animate-busy-pulse" aria-label="Session active" title="Session active" />
         </span>

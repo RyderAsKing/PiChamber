@@ -4,7 +4,7 @@ import { usePiSessionSnapshot } from '@/sync/pi-session-context';
 import { liveSessionRecordToUiSession, selectSessionsNeedingInput } from '@/sync/pi-session-catalog';
 import { useSessionUIStore } from '@/sync/session-ui-store';
 import { getSessionDisplayTitle } from '@/lib/chat/sessionTitle';
-import { SessionNeedsInputIndicator } from '@/components/session/sidebar/SessionNeedsInputIndicator';
+import { SessionNeedsInputIndicator } from '@/components/session/sidebar/SessionDots';
 import { formatNeedsInputLabel } from '@/components/session/sidebar/sessionAttention';
 import type { PiExtensionDialogPayload, PiPendingInputSummary } from '@/lib/pi/protocol';
 import { stripAnsi } from '@/lib/pi/ansi';

@@ -1,7 +1,6 @@
 import React from 'react';
 
-export type ChatSurfaceMode = 'default' | 'mini-chat';
+/** True inside the desktop app's Mini Chat window. */
+export const MiniChatContext = React.createContext(false);
 
-export const ChatSurfaceContext = React.createContext<ChatSurfaceMode>('default');
-
-export const useChatSurfaceMode = (): ChatSurfaceMode => React.useContext(ChatSurfaceContext);
+export const useIsMiniChat = (): boolean => React.useContext(MiniChatContext);

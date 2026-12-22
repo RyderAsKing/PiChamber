@@ -68,7 +68,7 @@ import type { SnippetAutocompleteHandle } from "./SnippetAutocomplete";
 import { cn } from "@/lib/utils";
 import { ModelControls } from "./ModelControls";
 import { PendingChangesBar } from "./PendingChangesBar";
-import { useChatSurfaceMode } from "./chatSurfaceContext";
+import { useIsMiniChat } from "./chatSurfaceContext";
 import { useCurrentSessionActivity } from "@/hooks/useSessionActivity";
 import { toast } from "@/components/ui";
 import { isMobileConnectionUncertain, useMobileConnectionUncertain } from "@/apps/mobile/mobileRecoveryStatus";
@@ -556,8 +556,7 @@ const ChatInputComponent: React.FC<ChatInputProps> = ({
     dictation.state === "recording" ||
     dictation.state === "reconnecting" ||
     dictation.state === "transcribing";
-  const chatSurfaceMode = useChatSurfaceMode();
-  const isMiniChatSurface = chatSurfaceMode === "mini-chat";
+  const isMiniChatSurface = useIsMiniChat();
   const hasHardwareKeyboard = useHardwareKeyboard();
   const { enabled: isTabletLayout } = useTabletLayout();
   const isMobileForDraft = isMobile && !isTabletLayout;

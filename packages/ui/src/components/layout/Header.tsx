@@ -120,7 +120,7 @@ export const Header: React.FC = () => {
           <OpenInAppButton directory={workingDirectory} className="mr-1" />
           <ServerMenu open={isServerMenuOpen} onOpenChange={setServerMenuOpen} />
           <DesktopGitHubControl />
-          <WindowsWindowControls visible={isFrameless} />
+          {isFrameless ? <WindowsWindowControls /> : null}
         </div>
       </div>
     </header>

@@ -1,12 +1,8 @@
-import React, { useEffect } from 'react';
+import React from 'react';
 
 import { Icon } from '@/components/icon/Icon';
 import { cn } from '@/lib/utils';
 import { invokeDesktop } from '@/lib/desktop';
-
-type WindowsWindowControlsProps = {
-  visible: boolean;
-};
 
 /**
  * Fixed right-side classic controls for frameless Windows/Linux desktop
@@ -15,16 +11,10 @@ type WindowsWindowControlsProps = {
  * macOS keeps native OS-owned traffic lights and never renders this cluster.
  * Web and mobile render no window chrome.
  */
-export const WindowsWindowControls = React.memo(function WindowsWindowControls({
-  visible,
-}: WindowsWindowControlsProps) {
+export const WindowsWindowControls = React.memo(function WindowsWindowControls() {
   const [isMaximized, setIsMaximized] = React.useState(false);
 
-  useEffect(() => {
-    if (!visible) {
-      return;
-    }
-
+  React.useEffect(() => {
     let disposed = false;
     void invokeDesktop<{ maximized?: boolean }>('desktop_get_current_window_state')
       .then((state) => {
@@ -44,11 +34,7 @@ export const WindowsWindowControls = React.memo(function WindowsWindowControls({
       disposed = true;
       window.removeEventListener('pichamber:window-maximized-changed', handleMaximizedChange);
     };
-  }, [visible]);
-
-  if (!visible) {
-    return null;
-  }
+  }, []);
 
   // Classic Windows-style square buttons with a taller h-12 hit target.
   const buttonClassName =

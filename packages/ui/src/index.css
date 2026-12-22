@@ -1612,6 +1612,29 @@ input[aria-label="Terminal input"] {
   animation: message-footer-in 220ms cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 
+/* Panels opened from the phone header. */
+@keyframes mobile-popover-in {
+  from {
+    opacity: 0;
+    transform: translateY(-8px) scale(0.985);
+  }
+}
+
+@keyframes mobile-popover-out {
+  to {
+    opacity: 0;
+    transform: translateY(-6px) scale(0.985);
+  }
+}
+
+.mobile-popover-in {
+  animation: mobile-popover-in 170ms cubic-bezier(0.32, 0.72, 0, 1);
+}
+
+.mobile-popover-out {
+  animation: mobile-popover-out 140ms cubic-bezier(0.32, 0.72, 0, 1) forwards;
+}
+
 /* Arriving tool rows fade in place. Opacity-only:
    a slide or mask sweep would fight the live autoscroll, and WAAPI-only
    reveals leave no observable hook. Applied in render so the first paint

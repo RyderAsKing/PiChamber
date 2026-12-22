@@ -16,7 +16,7 @@ import { useChatTimelineController } from './hooks/useChatTimelineController';
 import { useLoadOlderHistory } from './hooks/useLoadOlderHistory';
 import { TimelineDialog } from './TimelineDialog';
 import { useChatTurnNavigation } from './hooks/useChatTurnNavigation';
-import { useChatSurfaceMode } from './chatSurfaceContext';
+import { useIsMiniChat } from './chatSurfaceContext';
 import { useDeviceInfo } from '@/lib/device';
 import { Button } from '@/components/ui/button';
 import { Icon } from "@/components/icon/Icon";
@@ -233,12 +233,12 @@ const ChatPane: React.FC<ChatContainerProps> = ({ active = true, autoOpenDraft =
     }, [activeRetryStatus, retryFallbackTimestamp]);
 
     const { isMobile } = useDeviceInfo();
-    const chatSurfaceMode = useChatSurfaceMode();
     const draftOpen = Boolean(newSessionDraft?.open);
     // Despite the historical name, this now covers mobile fullscreen composer
     // (drag-handle swipe-up). Desktop focus mode is gone.
     const isDesktopExpandedInput = isMobile && isExpandedInput;
-    const useCompactDraftLayout = isMobile || chatSurfaceMode === 'mini-chat';
+    const isMiniChat = useIsMiniChat();
+    const useCompactDraftLayout = isMobile || isMiniChat;
 
     const messageListRef = React.useRef<MessageListHandle | null>(null);
 

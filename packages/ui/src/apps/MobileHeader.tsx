@@ -1,72 +1,34 @@
 import React from 'react';
 
 import { Icon } from '@/components/icon/Icon';
-import { cn } from '@/lib/utils';
-import { useDirectoryStore } from '@/stores/useDirectoryStore';
-import { useSessionUIStore } from '@/sync/session-ui-store';
-import { useSession } from '@/sync/sync-context';
-
-import { MobileSessionMetadataButton } from './MobileSessionMetadata';
-import { MobileSessionSwitcher } from './MobileSessionSwitcher';
-import { getSessionDisplayTitle } from '@/lib/chat/sessionTitle';
 import { GeneratedSessionTitle } from '@/components/session/GeneratedSessionTitle';
 import { SessionSandboxMark } from '@/components/session/SessionSandboxMark';
+import { getSessionDisplayTitle } from '@/lib/chat/sessionTitle';
+import { cn } from '@/lib/utils';
+import { useSessionUIStore } from '@/sync/session-ui-store';
+import { useSession } from '@/sync/sync-context';
+import { MobileHeaderPopover } from './MobileHeaderPopover';
+import { MobileSessionMetadataButton } from './MobileSessionMetadata';
+import { MobileSessionSwitcher } from './MobileSessionSwitcher';
 
+const iconButtonClass = 'flex size-10 shrink-0 touch-manipulation items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-interactive-hover hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary';
+
+/** The phone header: the sessions drawer, the session's title, context usage and the workspace. */
 export const MobileHeader: React.FC<{
   onOpenSessions: () => void;
-  /** Opens the right workspace drawer (Changes / Files / Terminal / Notes / MCP). */
   onOpenWorkspace: () => void;
-  /** Tablet: size the title trigger to its text instead of the free width, so
-      a wide header doesn't turn the switcher into a full-width tap target. */
 }> = ({ onOpenSessions, onOpenWorkspace }) => {
-  
-  const [metadataOpen, setMetadataOpen] = React.useState(false);
-  const [switcherOpen, setSwitcherOpen] = React.useState(false);
+  const [popover, setPopover] = React.useState<'usage' | 'sessions' | null>(null);
   const titleRef = React.useRef<HTMLButtonElement>(null);
-  const currentDirectory = useDirectoryStore((state) => state.currentDirectory);
   const currentSessionId = useSessionUIStore((state) => state.currentSessionId);
-  const currentSessionDirectory = useSessionUIStore(
-    React.useCallback((state) => (currentSessionId ? state.getDirectoryForSession(currentSessionId) : null), [currentSessionId]),
-  );
-  const effectiveDirectory = currentSessionDirectory || currentDirectory;
-  const currentSession = useSession(currentSessionId, effectiveDirectory || undefined);
-  const isNewSessionDraftOpen = useSessionUIStore((state) => Boolean(state.newSessionDraft?.open));
-
-  const sessionTitle = currentSession?.title?.trim();
-  // Single-line title, desktop-style: session title, or the "New session"
-  // placeholder on the draft screen. No project/branch metadata line.
-  const primaryLabel = sessionTitle
-    || (currentSessionId
-      ? getSessionDisplayTitle(currentSession, "Untitled session")
-      : "New session");
-
-  React.useEffect(() => {
-    setMetadataOpen(false);
-    setSwitcherOpen(false);
-  }, [currentSessionId, effectiveDirectory]);
-
-  const handleOpenSessions = React.useCallback(() => {
-    setMetadataOpen(false);
-    setSwitcherOpen(false);
-    onOpenSessions();
-  }, [onOpenSessions]);
-
-  // The two header popovers are mutually exclusive.
-  const handleMetadataOpenChange = React.useCallback((value: boolean | ((open: boolean) => boolean)) => {
-    setMetadataOpen((current) => {
-      const next = typeof value === 'function' ? value(current) : value;
-      if (next) setSwitcherOpen(false);
-      return next;
-    });
-  }, []);
-
-  const toggleSwitcher = React.useCallback(() => {
-    setSwitcherOpen((current) => {
-      const next = !current;
-      if (next) setMetadataOpen(false);
-      return next;
-    });
-  }, []);
+  const isDraft = useSessionUIStore((state) => Boolean(state.newSessionDraft?.open));
+  const sessionId = isDraft ? null : currentSessionId;
+  const session = useSession(sessionId);
+  const [shownFor, setShownFor] = React.useState(sessionId);
+  if (shownFor !== sessionId) {
+    setShownFor(sessionId);
+    setPopover(null);
+  }
 
   return (
     <>
@@ -77,76 +39,71 @@ export const MobileHeader: React.FC<{
         <div className="flex h-[var(--oc-header-height,56px)] w-full items-center gap-1 px-2">
           <button
             type="button"
-            className="flex size-10 shrink-0 items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-interactive-hover hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
-            aria-label={"Open sessions and projects"}
-            onClick={handleOpenSessions}
-            style={{ touchAction: 'manipulation' }}
+            className={iconButtonClass}
+            aria-label="Open sessions and projects"
+            onClick={() => {
+              setPopover(null);
+              onOpenSessions();
+            }}
           >
             <Icon name="list-unordered" className="size-5" />
           </button>
 
-          {/* Session title doubles as the recent-sessions switcher trigger. */}
           <button
             ref={titleRef}
             type="button"
-            className="flex h-10 min-w-0 flex-1 items-center rounded-lg px-2 py-1.5 text-left transition-colors active:bg-interactive-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
-            aria-label={"Open session switcher"}
+            className="flex h-10 min-w-0 flex-1 touch-manipulation items-center gap-1 rounded-lg px-2 py-1.5 text-left transition-colors active:bg-interactive-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
+            aria-label="Open session switcher"
             aria-haspopup="dialog"
-            aria-expanded={switcherOpen}
-            onClick={toggleSwitcher}
-            style={{ touchAction: 'manipulation' }}
+            aria-expanded={popover === 'sessions'}
+            onClick={() => setPopover(popover === 'sessions' ? null : 'sessions')}
           >
-            <span className="flex min-w-0 items-center gap-1">
-              {currentSessionId && !isNewSessionDraftOpen ? (
+            {sessionId ? (
+              <>
                 <GeneratedSessionTitle
-                  sessionId={currentSessionId}
-                  title={primaryLabel}
+                  sessionId={sessionId}
+                  title={getSessionDisplayTitle(session, 'Untitled session')}
                   className="block min-w-0 truncate typography-ui-label text-foreground"
                 />
-              ) : (
-                <span className="block min-w-0 truncate typography-ui-label text-foreground">{primaryLabel}</span>
-              )}
-              {currentSessionId && !isNewSessionDraftOpen ? <SessionSandboxMark sessionId={currentSessionId} /> : null}
-              {/* Discoverability: the chevron marks the title as a disclosure
-                  trigger and flips while the switcher is open. */}
-              <Icon
-                name="arrow-down-s"
-                className={cn(
-                  'size-4 shrink-0 text-muted-foreground transition-transform duration-150',
-                  switcherOpen && 'rotate-180',
-                )}
-              />
-            </span>
+                <SessionSandboxMark sessionId={sessionId} />
+              </>
+            ) : (
+              <span className="block min-w-0 truncate typography-ui-label text-foreground">New session</span>
+            )}
+            <Icon
+              name="arrow-down-s"
+              className={cn('size-4 shrink-0 text-muted-foreground transition-transform duration-150', popover === 'sessions' && 'rotate-180')}
+            />
           </button>
 
           <MobileSessionMetadataButton
-            open={metadataOpen}
-            onOpenChange={handleMetadataOpenChange}
-            currentSessionId={currentSessionId}
-            effectiveDirectory={effectiveDirectory}
-            isNewSessionDraftOpen={isNewSessionDraftOpen}
+            open={popover === 'usage'}
+            onOpenChange={(open) => setPopover(open ? 'usage' : null)}
+            sessionId={sessionId}
           />
 
           <button
             type="button"
-            className="flex size-10 shrink-0 items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-interactive-hover hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
-            aria-label={"Open workspace panel"}
+            className={iconButtonClass}
+            aria-label="Open workspace panel"
             onClick={() => {
-              setMetadataOpen(false);
-              setSwitcherOpen(false);
+              setPopover(null);
               onOpenWorkspace();
             }}
-            style={{ touchAction: 'manipulation' }}
           >
             <Icon name="layout-right" className="size-5" />
           </button>
         </div>
       </header>
-      <MobileSessionSwitcher
-        open={switcherOpen}
-        onClose={() => setSwitcherOpen(false)}
+      <MobileHeaderPopover
+        open={popover === 'sessions'}
+        onClose={() => setPopover(null)}
         anchorRef={titleRef}
-      />
+        role="dialog"
+        label="Recent sessions"
+      >
+        <MobileSessionSwitcher onSelect={() => setPopover(null)} />
+      </MobileHeaderPopover>
     </>
   );
 };

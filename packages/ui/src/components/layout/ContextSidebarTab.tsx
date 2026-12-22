@@ -1,602 +1,219 @@
 import React from 'react';
-import type { Message, Part } from '@/lib/chat/types';
-import { WorkerHighlightedCode } from '@/components/code/WorkerHighlightedCode';
 
-import { Icon } from "@/components/icon/Icon";
+import { WorkerHighlightedCode } from '@/components/code/WorkerHighlightedCode';
+import { Icon } from '@/components/icon/Icon';
+import { GeneratedSessionTitle } from '@/components/session/GeneratedSessionTitle';
+import { useContextUsage } from '@/hooks/useContextUsage';
+import { useTransientValue } from '@/hooks/useTransientValue';
+import { getSessionDisplayTitle } from '@/lib/chat/sessionTitle';
+import type { Part, SessionMessageRecord } from '@/lib/chat/types';
+import { copyTextToClipboard } from '@/lib/clipboard';
+import { formatDateTimeForPreference } from '@/lib/timeFormat';
 import { useConfigStore } from '@/stores/useConfigStore';
 import { useUIStore } from '@/stores/useUIStore';
+import { usePiSessionSnapshot } from '@/sync/pi-session-context';
 import { useSessionUIStore } from '@/sync/session-ui-store';
-import {
-  computeCacheHitRate,
-  computePiContextWindowTokens,
-  extractSessionMessageBreakdown,
-  type DetailedTokenBreakdown,
-  type PiUsageLike,
-} from '@/stores/utils/tokenUtils';
-import { useSessions, useSessionMessageRecords } from '@/sync/sync-context';
-import { copyTextToClipboard } from '@/lib/clipboard';
-import { getSessionDisplayTitle } from '@/lib/chat/sessionTitle';
-import { GeneratedSessionTitle } from '@/components/session/GeneratedSessionTitle';
-import { useTransientValue } from '@/hooks/useTransientValue';
-import {
-  derivePartsLabel,
-  deriveUserSnippet,
-  formatAssistantTokens,
-  formatMessagePreviewTime,
-} from './rawMessagePreview';
-import type { TimeFormatPreference } from '@/stores/useUIStore';
-import { formatDateTimeForPreference } from '@/lib/timeFormat';
+import { useSession, useSessionMessageRecords } from '@/sync/sync-context';
 
-type SessionMessage = { info: Message; parts: Part[] };
+const cardClass = 'rounded-lg bg-[var(--surface-elevated)]/70';
+const JSON_STYLE = { margin: 0, padding: '0.75rem', background: 'transparent', fontSize: 'var(--text-micro)', lineHeight: '1.35' };
 
-type ProviderModelLike = {
-  id?: string;
-  name?: string;
-  limit?: { context?: number };
+const count = (value: number): string => value.toLocaleString('en-US');
+
+const money = (value: number): string => {
+  const digits = value > 0 && value < 0.01 ? 4 : 2;
+  return value.toLocaleString('en-US', { style: 'currency', currency: 'USD', minimumFractionDigits: digits, maximumFractionDigits: digits });
 };
 
-type ProviderLike = {
-  id?: string;
-  name?: string;
-  models?: ProviderModelLike[];
+const lengthOf = (value: unknown): number => {
+  if (value === undefined || value === null) return 0;
+  return typeof value === 'string' ? value.length : JSON.stringify(value).length;
 };
 
-type TokenBreakdown = DetailedTokenBreakdown;
+const textOf = (parts: Part[]): string => parts
+  .map((part) => ((part.type === 'text' || part.type === 'reasoning') && typeof part.text === 'string' ? part.text : ''))
+  .join('');
 
-type ContextBuckets = {
-  user: number;
-  assistant: number;
-  tool: number;
-  other: number;
-};
-
-const EMPTY_BREAKDOWN: TokenBreakdown = {
-  input: 0,
-  output: 0,
-  reasoning: 0,
-  cacheRead: 0,
-  cacheWrite: 0,
-  total: 0,
-};
-
-const EMPTY_BUCKETS: ContextBuckets = {
-  user: 0,
-  assistant: 0,
-  tool: 0,
-  other: 0,
-};
-
-const toNonNegativeNumber = (value: unknown): number => {
-  if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) {
-    return 0;
+/** What a raw message is, on one line. */
+const summarize = ({ info, parts }: SessionMessageRecord): string => {
+  if (info.role === 'user') {
+    const text = textOf(parts).replace(/\s+/g, ' ').trim();
+    return text || `${parts.length} ${parts.length === 1 ? 'attachment' : 'attachments'}`;
   }
-  return value;
+  const kinds = new Set(parts.map((part) => (part.type === 'tool' ? String(part.tool ?? 'tool').toLowerCase() : part.type)));
+  return [...kinds].join(' + ') || '—';
 };
 
-const extractTokenBreakdown = (message: SessionMessage): TokenBreakdown => extractSessionMessageBreakdown(message);
+const Stat: React.FC<{ label: string; value: string; className?: string }> = ({ label, value, className }) => (
+  <div className={className}>
+    <div className="typography-micro text-subtle-foreground">{label}</div>
+    <div className="mt-0.5 typography-ui-label tabular-nums text-foreground">{value}</div>
+  </div>
+);
 
-const pickString = (...values: unknown[]): string => {
-  for (const value of values) {
-    if (typeof value === 'string' && value.trim().length > 0) {
-      return value;
-    }
-  }
-  return '';
-};
+const RawMessage: React.FC<{ record: SessionMessageRecord }> = ({ record }) => {
+  const { info, parts } = record;
+  const timeFormat = useUIStore((state) => state.timeFormatPreference);
+  const [open, setOpen] = React.useState(false);
+  const { value: copied, show: showCopied } = useTransientValue(false, 2000);
+  const json = open ? JSON.stringify({ info, parts }, null, 2) : '';
+  const usage = info.usage as { input: number; output: number } | undefined;
 
-const estimateTextLength = (value: unknown): number => {
-  if (typeof value === 'string') {
-    return value.length;
-  }
-  if (typeof value === 'number' || typeof value === 'boolean') {
-    return String(value).length;
-  }
-  if (Array.isArray(value)) {
-    return value.reduce((sum, item) => sum + estimateTextLength(item), 0);
-  }
-  if (value && typeof value === 'object') {
-    return Object.values(value as Record<string, unknown>).reduce<number>((sum, item) => sum + estimateTextLength(item), 0);
-  }
-  return 0;
-};
-
-const estimatePartChars = (part: Part, role: 'user' | 'assistant' | 'other'): ContextBuckets => {
-  const partRecord = part as Record<string, unknown>;
-  const type = typeof partRecord.type === 'string' ? partRecord.type : '';
-
-  if (type === 'reasoning') {
-    return {
-      ...EMPTY_BUCKETS,
-      assistant: estimateTextLength(partRecord.text) + estimateTextLength(partRecord.content),
-    };
-  }
-
-  const directText = pickString(
-    partRecord.text,
-    partRecord.content,
-    partRecord.value,
-    (partRecord.source as { value?: unknown; text?: { value?: unknown } } | undefined)?.value,
-    (partRecord.source as { value?: unknown; text?: { value?: unknown } } | undefined)?.text?.value,
+  return (
+    <div className={`overflow-hidden ${cardClass}`}>
+      <button
+        type="button"
+        className="flex w-full items-center gap-3 whitespace-nowrap px-3 py-1.5 text-left typography-micro text-muted-foreground hover:bg-[var(--interactive-hover)]"
+        aria-expanded={open}
+        onClick={() => setOpen(!open)}
+      >
+        <span className="min-w-0 flex-1 truncate">
+          {info.role === 'assistant' ? null : <span className="typography-ui-label text-foreground">{info.role}: </span>}
+          {summarize(record)}
+        </span>
+        {usage ? <span className="tabular-nums">{count(usage.input)} / {count(usage.output)}</span> : null}
+        <span className="tabular-nums">
+          {info.time?.created ? formatDateTimeForPreference(info.time.created, timeFormat, { month: 'numeric', day: 'numeric', hour: 'numeric', minute: '2-digit' }) : '-'}
+        </span>
+      </button>
+      {open ? (
+        <div className="group relative border-t border-[var(--surface-subtle)] bg-[var(--surface-background)]">
+          <button
+            type="button"
+            className="absolute right-3 top-1 z-10 rounded p-1 text-muted-foreground opacity-0 transition-opacity hover:bg-interactive-hover/60 hover:text-foreground focus-visible:opacity-100 group-hover:opacity-100"
+            onClick={() => { void copyTextToClipboard(json).then((result) => { if (result.ok) showCopied(true); }); }}
+            aria-label={copied ? 'Copied' : 'Copy JSON'}
+            title={copied ? 'Copied' : 'Copy'}
+          >
+            <Icon name={copied ? 'check' : 'file-copy'} className="size-3.5" />
+          </button>
+          <div className="max-h-[26rem] overflow-auto">
+            <WorkerHighlightedCode language="json" code={json} style={JSON_STYLE} wrap />
+          </div>
+        </div>
+      ) : null}
+    </div>
   );
-
-  if (type === 'tool') {
-    const toolInputOutputLength =
-      estimateTextLength(partRecord.input)
-      + estimateTextLength(partRecord.output)
-      + estimateTextLength(partRecord.error)
-      + estimateTextLength((partRecord.call as { input?: unknown; output?: unknown; error?: unknown } | undefined)?.input)
-      + estimateTextLength((partRecord.call as { input?: unknown; output?: unknown; error?: unknown } | undefined)?.output)
-      + estimateTextLength((partRecord.call as { input?: unknown; output?: unknown; error?: unknown } | undefined)?.error);
-
-    const toolPayloadLength =
-      toolInputOutputLength
-      + estimateTextLength(partRecord.raw)
-      + Math.round(estimateTextLength(partRecord.metadata) * 0.25)
-      + Math.round(estimateTextLength(partRecord.state) * 0.1);
-
-    return { user: 0, assistant: 0, tool: toolPayloadLength, other: 0 };
-  }
-
-  if (role === 'user') {
-    return { user: directText.length, assistant: 0, tool: 0, other: 0 };
-  }
-
-  if (role === 'assistant') {
-    return { user: 0, assistant: directText.length, tool: 0, other: 0 };
-  }
-
-  return { user: 0, assistant: 0, tool: 0, other: directText.length };
 };
 
-const addBuckets = (target: ContextBuckets, value: ContextBuckets): ContextBuckets => ({
-  user: target.user + value.user,
-  assistant: target.assistant + value.assistant,
-  tool: target.tool + value.tool,
-  other: target.other + value.other,
-});
-
-const deriveRoleBucket = (message: SessionMessage): 'user' | 'assistant' | 'other' => {
-  const { role } = message.info;
-  if (role === 'user' || role === 'assistant') return role;
-  return 'other';
-};
-
-const computeContextBreakdown = (
-  sessionMessages: SessionMessage[],
-): ContextBuckets => {
-  if (sessionMessages.length === 0) {
-    return { ...EMPTY_BUCKETS };
-  }
-
-  const totalChars = sessionMessages.reduce<ContextBuckets>((acc, message) => {
-    const role = deriveRoleBucket(message);
-    let bucket = { ...EMPTY_BUCKETS };
-    for (const part of message.parts) {
-      bucket = addBuckets(bucket, estimatePartChars(part, role));
+/** Characters sent and received by each side of the conversation, the only measure Pi gives of what fills the window. */
+const useMakeup = (sessionId: string, records: readonly SessionMessageRecord[]) => {
+  // Records leave long tool output out, so tools are measured on the session itself.
+  const parts = usePiSessionSnapshot((state) => state.reducer.bySession.get(sessionId)?.parts, undefined, `session:${sessionId}`);
+  return React.useMemo(() => {
+    const sizeFrom = (role: string) => records.reduce((sum, { info, parts: own }) => sum + (info.role === role ? textOf(own).length : 0), 0);
+    let tools = 0;
+    for (const { tool } of parts?.values() ?? []) {
+      if (tool) tools += lengthOf(tool.input) + lengthOf(tool.output ?? tool.error);
     }
-    return addBuckets(acc, bucket);
-  }, { ...EMPTY_BUCKETS });
-
-  return {
-    user: Math.ceil(totalChars.user / 4),
-    assistant: Math.ceil(totalChars.assistant / 4),
-    tool: Math.ceil(totalChars.tool / 4),
-    other: Math.ceil(totalChars.other / 4),
-  };
+    const sides = [
+      { label: 'User', size: sizeFrom('user'), color: 'var(--status-success)' },
+      { label: 'Assistant', size: sizeFrom('assistant'), color: 'var(--primary-base)' },
+      { label: 'Tool calls', size: tools, color: 'var(--status-warning)' },
+    ];
+    const total = sides.reduce((sum, side) => sum + side.size, 0) || 1;
+    return sides.map((side) => ({ ...side, percent: (side.size / total) * 100 }));
+  }, [parts, records]);
 };
 
-const formatNumber = (value: number): string => value.toLocaleString('en-US');
-
-const formatMoney = (value: number): string => {
-  if (!Number.isFinite(value) || value <= 0) return new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD', minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(0);
-  return new Intl.NumberFormat('en-US', {
-    style: 'currency',
-    currency: 'USD',
-    minimumFractionDigits: value < 0.01 ? 4 : 2,
-    maximumFractionDigits: value < 0.01 ? 4 : 2,
-  }).format(value);
-};
-
-const formatDateTime = (timestamp: number | null, timeFormatPreference: TimeFormatPreference): string => {
-  if (!timestamp || !Number.isFinite(timestamp)) return '-';
-  return formatDateTimeForPreference(timestamp, timeFormatPreference, {
-    month: 'short',
-    day: 'numeric',
-    year: 'numeric',
-    hour: 'numeric',
-    minute: '2-digit',
-  });
-};
-
-const resolveProviderAndModel = (
-  providers: ProviderLike[],
-  providerID: string,
-  modelID: string,
-): { providerName: string; modelName: string; contextLimit: number | null } => {
-  const provider = providers.find((entry) => entry.id === providerID);
-  const model = provider?.models?.find((entry) => entry.id === modelID);
-
-  return {
-    providerName: provider?.name || providerID || '-',
-    modelName: model?.name || modelID || '-',
-    contextLimit: typeof model?.limit?.context === 'number' ? model.limit.context : null,
-  };
-};
-
-export const ContextPanelContent: React.FC = () => {
-  const timeFormatPreference = useUIStore((state) => state.timeFormatPreference);
-  const [expandedRawMessages, setExpandedRawMessages] = React.useState<Record<string, boolean>>({});
-  const { value: copiedRawMessageId, show: showCopiedRawMessageId, clear: clearCopiedRawMessageId } = useTransientValue<string | null>(null, 2000);
-  const currentSessionId = useSessionUIStore((state) => state.currentSessionId);
-  const currentSessionDirectory = useSessionUIStore((state) => state.currentSessionDirectory);
-  const sessions = useSessions();
-  const sessionMessages = useSessionMessageRecords(
-    currentSessionId ?? '',
-    currentSessionDirectory ?? undefined,
-  );
+const SessionContext: React.FC<{ sessionId: string }> = ({ sessionId }) => {
+  const timeFormat = useUIStore((state) => state.timeFormatPreference);
+  const session = useSession(sessionId);
+  const records = useSessionMessageRecords(sessionId);
+  const context = useContextUsage(sessionId);
+  const makeup = useMakeup(sessionId, records);
   const providers = useConfigStore((state) => state.providers);
-
-  React.useEffect(() => {
-    setExpandedRawMessages((prev) => (Object.keys(prev).length > 0 ? {} : prev));
-    clearCopiedRawMessageId();
-  }, [clearCopiedRawMessageId, currentSessionDirectory, currentSessionId]);
-
-  const handleCopyRawMessage = React.useCallback(async (messageId: string, value: string) => {
-    const result = await copyTextToClipboard(value);
-    if (result.ok) showCopiedRawMessageId(messageId);
-    else clearCopiedRawMessageId();
-  }, [clearCopiedRawMessageId, showCopiedRawMessageId]);
-
-  const viewModel = React.useMemo(() => {
-    const currentSession = currentSessionId ? sessions.find((session) => session.id === currentSessionId) ?? null : null;
-
-    const assistantMessages = sessionMessages.filter((entry) => entry.info.role === 'assistant');
-    const userMessages = sessionMessages.filter((entry) => entry.info.role === 'user');
-
-    // Prefer the most recent assistant message that carries Pi usage. Pi
-    // owns the token contract, so we only fall back to legacy token
-    // extraction when no usage is present (e.g. older daemon builds).
-    let contextMessage: SessionMessage | null = null;
-    for (let i = assistantMessages.length - 1; i >= 0; i -= 1) {
-      const message = assistantMessages[i];
-      if (extractTokenBreakdown(message).total > 0) {
-        contextMessage = message;
-        break;
-      }
-    }
-
-    const tokenBreakdown = contextMessage ? extractTokenBreakdown(contextMessage) : EMPTY_BREAKDOWN;
-    const contextUsage = (contextMessage?.info as { usage?: PiUsageLike } | undefined)?.usage;
-
-    // Cache hit rate for the last assistant message. `input` is the non-cached portion
-    // (total input - cache.read - cache.write per Pi usage semantics),
-    // so hit rate = cache.read / (input + cache.read + cache.write).
-    const cacheHitRate = computeCacheHitRate({
-      input: tokenBreakdown.input,
-      cache: { read: tokenBreakdown.cacheRead, write: tokenBreakdown.cacheWrite },
-    });
-
-    const totalAssistantCost = assistantMessages.reduce((sum, message) => {
-      const cost = toNonNegativeNumber((message.info as { cost?: unknown }).cost);
-      return sum + cost;
-    }, 0);
-
-    const latestModel = (contextMessage?.info?.model as { providerID?: string; modelID?: string } | undefined) ?? null;
-    const providerModel = resolveProviderAndModel(
-      providers as ProviderLike[],
-      latestModel?.providerID || '',
-      latestModel?.modelID || '',
-    );
-
-    const contextLimit = providerModel.contextLimit;
-    // Pi resets the context-bar numerator to "tokens in the window"
-    // (input + cacheRead + cacheWrite) so the bar reflects what the model
-    // actually consumed, not the turn's own output. When usage is absent
-    // we keep the legacy total so the bar still matches the chart.
-    const contextWindowTokens = contextUsage
-      ? computePiContextWindowTokens(contextUsage)
-      : tokenBreakdown.total;
-    const usagePercent = contextLimit && contextLimit > 0
-      ? Math.min(999, (contextWindowTokens / contextLimit) * 100)
-      : 0;
-
-    const computedBreakdown = computeContextBreakdown(sessionMessages);
-
-    const userTokens = computedBreakdown.user;
-    const assistantTokens = computedBreakdown.assistant;
-    const toolTokens = computedBreakdown.tool;
-    // When Pi usage is present, the char/4 estimate is informational only; we
-    // never subtract a synthetic total from real Pi input to invent an "Other"
-    // bucket. The legacy fallback still derives "Other" from any leftover
-    // input that the role estimate did not cover.
-    const otherTokens = contextUsage
-      ? 0
-      : Math.max(0, tokenBreakdown.input - userTokens - assistantTokens - toolTokens);
-    const breakdownTotal = userTokens + assistantTokens + toolTokens + otherTokens;
-
-    const firstMessageTs = sessionMessages[0]?.info?.time?.created;
-    const lastMessageTs = sessionMessages.length > 0
-      ? sessionMessages[sessionMessages.length - 1]?.info?.time?.created
-      : null;
-
-    return {
-      sessionTitle: getSessionDisplayTitle(currentSession),
-      messagesCount: sessionMessages.length,
-      userMessagesCount: userMessages.length,
-      assistantMessagesCount: assistantMessages.length,
-      createdAt: (currentSession?.time?.created ?? firstMessageTs ?? null) as number | null,
-      lastActivityAt: (lastMessageTs ?? currentSession?.time?.created ?? null) as number | null,
-      providerModel,
-      tokenBreakdown,
-      usagePercent,
-      cacheHitRate,
-      totalAssistantCost,
-      contextLimit,
-      contextWindowTokens,
-      hasUsage: contextUsage !== undefined,
-      breakdown: {
-        user: userTokens,
-        assistant: assistantTokens,
-        tool: toolTokens,
-        other: otherTokens,
-      },
-      breakdownTotal,
-    };
-  }, [currentSessionId, providers, sessionMessages, sessions]);
-
-  if (!currentSessionId) {
-    return (
-        <div className="flex h-full items-center justify-center p-6 text-center typography-ui-label text-muted-foreground">
-        {"Open a session to inspect context."}
-      </div>
-    );
-  }
-
-  const segments: Array<{ key: string; label: string; value: number; color: string }> = [
-    { key: 'user', label: "User", value: viewModel.breakdown.user, color: 'var(--status-success)' },
-    { key: 'assistant', label: "Assistant", value: viewModel.breakdown.assistant, color: 'var(--primary-base)' },
-    { key: 'tool', label: "Tool calls", value: viewModel.breakdown.tool, color: 'var(--status-warning)' },
-    ...(viewModel.hasUsage ? [] : [{ key: 'other', label: "Other", value: viewModel.breakdown.other, color: 'var(--surface-muted-foreground)' }]),
-  ];
+  const provider = providers.find((entry) => entry.id === context?.model?.providerID);
+  const model = provider?.models.find((entry) => entry.id === context?.model?.modelID);
+  const created = session?.time?.created ?? records[0]?.info.time?.created;
+  const usage = context?.usage;
+  const percentage = context?.percentage ?? 0;
+  const byRole = (role: string) => records.filter(({ info }) => info.role === role);
 
   return (
     <div className="h-full overflow-y-auto bg-background">
-      <div className="mx-auto w-full max-w-[52rem] px-5 py-6">
-
-        {/* ── Session header ── */}
-        <div className="mb-6">
-          <h2 className="typography-ui-header font-semibold text-foreground truncate">
-            {currentSessionId ? (
-              <GeneratedSessionTitle sessionId={currentSessionId} title={viewModel.sessionTitle} />
-            ) : viewModel.sessionTitle}
+      <div className="mx-auto w-full max-w-[52rem] space-y-5 px-5 py-6">
+        <div>
+          <h2 className="truncate typography-ui-header font-semibold text-foreground">
+            <GeneratedSessionTitle sessionId={sessionId} title={getSessionDisplayTitle(session)} />
           </h2>
-          <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 typography-micro text-subtle-foreground">
-            <span>{viewModel.providerModel.providerName} / {viewModel.providerModel.modelName}</span>
-            {viewModel.createdAt && (
-              <>
-                <span>&middot;</span>
-                <span>{formatDateTime(viewModel.createdAt, timeFormatPreference)}</span>
-              </>
-            )}
+          <div className="mt-1 typography-micro text-subtle-foreground">
+            {[
+              context?.model ? `${provider?.name ?? context.model.providerID} / ${model?.name ?? context.model.modelID}` : null,
+              created ? formatDateTimeForPreference(created, timeFormat, { month: 'short', day: 'numeric', year: 'numeric', hour: 'numeric', minute: '2-digit' }) : null,
+            ].filter(Boolean).join(' · ')}
           </div>
         </div>
 
-        {/* ── Context usage ── */}
-        <div className="mb-5 rounded-lg bg-[var(--surface-elevated)]/70 px-4 py-3.5">
-          <div className="flex items-baseline justify-between">
-            <span className="typography-micro text-muted-foreground">{"Context"}</span>
-            <span className="typography-micro tabular-nums text-subtle-foreground">
-              {formatNumber(viewModel.contextWindowTokens)}
-              {viewModel.contextLimit ? ` / ${formatNumber(viewModel.contextLimit)}` : ''}
+        <div className={`px-4 py-3.5 ${cardClass}`}>
+          <div className="flex items-baseline justify-between typography-micro">
+            <span className="text-muted-foreground">Context</span>
+            <span className="tabular-nums text-subtle-foreground">
+              {count(context?.tokens ?? 0)}{context?.contextLimit ? ` / ${count(context.contextLimit)}` : ''}
             </span>
           </div>
-          <div className="mt-2.5 flex h-1 w-full overflow-hidden rounded-full bg-[var(--surface-subtle)]">
-            {viewModel.usagePercent > 0 && (
-              <div
-                className="rounded-full transition-all duration-300"
-                style={{
-                  width: `${Math.max(0.5, viewModel.usagePercent)}%`,
-                  backgroundColor: viewModel.usagePercent > 80 ? 'var(--status-warning)' : 'var(--primary-base)',
-                }}
-              />
-            )}
+          <div className="mt-2.5 h-1 overflow-hidden rounded-full bg-[var(--surface-subtle)]">
+            <div
+              className="h-full rounded-full transition-[width] duration-300"
+              style={{ width: `${percentage}%`, backgroundColor: percentage > 80 ? 'var(--status-warning)' : 'var(--primary-base)' }}
+            />
           </div>
           <div className="mt-1.5 typography-micro font-medium tabular-nums text-foreground/80">
-            {`${viewModel.usagePercent.toFixed(1)}% used`}
+            {context && context.percentage === null ? 'Limit unknown for this model' : `${percentage.toFixed(1)}% used`}
           </div>
         </div>
 
-        {/* ── Stat grid ── */}
-        <div className="mb-5 grid grid-cols-2 gap-2">
-          {([
-            { label: "Messages", value: formatNumber(viewModel.messagesCount) },
-            { label: "User", value: formatNumber(viewModel.userMessagesCount) },
-            { label: "Assistant", value: formatNumber(viewModel.assistantMessagesCount) },
-            { label: "Cost", value: formatMoney(viewModel.totalAssistantCost) },
-          ] as const).map((item) => (
-            <div key={item.label} className="rounded-lg bg-[var(--surface-elevated)]/70 px-3 py-2.5">
-              <div className="typography-micro text-subtle-foreground">{item.label}</div>
-              <div className="mt-0.5 typography-ui-label tabular-nums text-foreground">{item.value}</div>
-            </div>
-          ))}
+        <div className="grid grid-cols-2 gap-2">
+          {[
+            ['Messages', count(records.length)],
+            ['User', count(byRole('user').length)],
+            ['Assistant', count(byRole('assistant').length)],
+            ['Cost', money(records.reduce((sum, { info }) => sum + (typeof info.cost === 'number' ? info.cost : 0), 0))],
+          ].map(([label, value]) => <Stat key={label} label={label} value={value} className={`px-3 py-2.5 ${cardClass}`} />)}
         </div>
 
-        {/* ── Last turn tokens ── */}
-        <div className="mb-5 rounded-lg bg-[var(--surface-elevated)]/70 px-4 py-3.5">
-          <div className="typography-micro text-muted-foreground mb-2.5">{"Last assistant message"}</div>
+        <div className={`px-4 py-3.5 ${cardClass}`}>
+          <div className="mb-2.5 typography-micro text-muted-foreground">Last assistant message</div>
           <div className="grid grid-cols-3 gap-x-4 gap-y-2.5">
-            {([
-              { label: "Input", value: viewModel.tokenBreakdown.input, format: 'count' },
-              { label: "Output", value: viewModel.tokenBreakdown.output, format: 'count' },
-              { label: "Reasoning", value: viewModel.tokenBreakdown.reasoning, format: 'count' },
-              { label: "Cache read", value: viewModel.tokenBreakdown.cacheRead, format: 'count' },
-              { label: "Cache write", value: viewModel.tokenBreakdown.cacheWrite, format: 'count' },
-              {
-                label: "Cache hit",
-                value: viewModel.cacheHitRate.hasInput ? viewModel.cacheHitRate.percent : null,
-                format: 'percent',
-              },
-            ] as const).map((item) => (
-              <div key={item.label}>
-                <div className="typography-micro text-subtle-foreground">{item.label}</div>
-                <div className="mt-0.5 typography-ui-label tabular-nums text-foreground">
-                  {item.value !== null && item.value !== undefined
-                    ? item.format === 'percent'
-                      ? `${item.value.toFixed(1)}%`
-                      : formatNumber(item.value)
-                    : '—'}
-                </div>
-              </div>
+            <Stat label="Input" value={count(usage?.input ?? 0)} />
+            <Stat label="Output" value={count(usage?.output ?? 0)} />
+            <Stat label="Cache read" value={count(usage?.cacheRead ?? 0)} />
+            <Stat label="Cache write" value={count(usage?.cacheWrite ?? 0)} />
+            <Stat label="Cache hit" value={context ? `${context.cacheHitPercent.toFixed(1)}%` : '—'} />
+          </div>
+        </div>
+
+        <div>
+          <div className="flex h-1 overflow-hidden rounded-full bg-[var(--surface-subtle)]">
+            {makeup.map((side) => <div key={side.label} style={{ width: `${side.percent}%`, backgroundColor: side.color }} />)}
+          </div>
+          <div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1 typography-micro text-subtle-foreground">
+            {makeup.map((side) => (
+              <span key={side.label} className="inline-flex items-center gap-1.5">
+                <span className="h-1.5 w-1.5 rounded-full" style={{ backgroundColor: side.color }} />
+                {side.label} <span className="tabular-nums">{side.percent.toFixed(0)}%</span>
+              </span>
             ))}
           </div>
         </div>
 
-        {/* ── Context breakdown ── */}
-        <div className="mb-6">
-          <div className="flex h-1 w-full overflow-hidden rounded-full bg-[var(--surface-subtle)]">
-            {segments.map((segment) => {
-              if (segment.value <= 0 || viewModel.breakdownTotal <= 0) return null;
-              return (
-                <div
-                  key={segment.key}
-                  style={{
-                    width: `${(segment.value / viewModel.breakdownTotal) * 100}%`,
-                    backgroundColor: segment.color,
-                  }}
-                />
-              );
-            })}
-          </div>
-          <div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1">
-            {segments.map((segment) => {
-              const pct = viewModel.breakdownTotal > 0 ? (segment.value / viewModel.breakdownTotal) * 100 : 0;
-              return (
-                <div key={segment.key} className="inline-flex items-center gap-1.5">
-                  <span className="h-1.5 w-1.5 rounded-full" style={{ backgroundColor: segment.color }} />
-                  <span className="typography-micro text-subtle-foreground">
-                    {segment.label} <span className="tabular-nums">{pct.toFixed(0)}%</span>
-                  </span>
-                </div>
-              );
-            })}
-          </div>
-        </div>
-
-        {/* ── Raw messages ── */}
         <div>
-          <div className="typography-micro text-muted-foreground">{"Raw messages"}</div>
+          <div className="typography-micro text-muted-foreground">Raw messages</div>
           <div className="mt-2.5 space-y-1">
-            {[...sessionMessages].reverse().map((message) => {
-              const { role } = message.info;
-              const isAssistant = role === 'assistant';
-              const isUser = role === 'user';
-              const isExpanded = expandedRawMessages[message.info.id] === true;
-              const isCopied = copiedRawMessageId === message.info.id;
-              const messageCreatedAt = (message.info.time?.created ?? null) as number | null;
-              const partsLabel = derivePartsLabel(message.parts);
-              const tokens = isAssistant ? extractTokenBreakdown({ info: message.info, parts: message.parts }) : null;
-              const userSnippet = isUser ? deriveUserSnippet(message.parts) : '';
-              const previewTime = formatMessagePreviewTime(messageCreatedAt, timeFormatPreference);
-              // Keep token/time columns stable; the message label owns all
-              // remaining space and truncates before it can push metrics.
-              const assistantLeft = partsLabel || '\u2014';
-              const assistantMiddle = tokens
-                ? formatAssistantTokens(tokens.input, tokens.output, formatNumber)
-                : '';
-              const otherLeft = role || 'unknown';
-              const otherLabel = partsLabel ? `${otherLeft}: ${partsLabel}` : otherLeft;
-
-              const jsonValue = isExpanded
-                ? JSON.stringify({ info: message.info, parts: message.parts }, null, 2)
-                : '';
-
-              return (
-                <div
-                  key={message.info.id}
-                  className="overflow-hidden rounded-lg bg-[var(--surface-elevated)]/70"
-                >
-                  <button
-                    type="button"
-                    className="w-full cursor-pointer px-3 py-1.5 text-left hover:bg-[var(--interactive-hover)]"
-                    aria-expanded={isExpanded}
-                    onClick={() => {
-                      setExpandedRawMessages((prev) => ({
-                        ...prev,
-                        [message.info.id]: !(prev[message.info.id] === true),
-                      }));
-                    }}
-                  >
-                    <div
-                      className="grid items-center gap-x-2 whitespace-nowrap typography-micro"
-                      style={{ gridTemplateColumns: isAssistant ? 'minmax(0, 1fr) 7.5rem max-content' : 'minmax(0, 1fr) max-content' }}
-                    >
-                      {isUser ? (
-                        <span
-                          className="min-w-0 truncate text-muted-foreground"
-                        >
-                          <span className="typography-ui-label text-foreground">user:</span>{' '}
-                          {userSnippet}
-                        </span>
-                      ) : (
-                        <>
-                          <span
-                            className={
-                              isAssistant
-                                ? 'min-w-0 truncate text-muted-foreground'
-                                : 'min-w-0 truncate text-muted-foreground'
-                            }
-                          >
-                            {isAssistant ? assistantLeft : otherLabel}
-                          </span>
-                          {isAssistant && (
-                            <span className="text-right text-muted-foreground tabular-nums">
-                              {assistantMiddle}
-                            </span>
-                          )}
-                        </>
-                      )}
-                      <span className="text-right text-muted-foreground">{previewTime}</span>
-                    </div>
-                  </button>
-
-                  {isExpanded && (
-                    <div className="border-t border-[var(--surface-subtle)] p-0">
-                      <div className="group relative max-h-[26rem] w-full overflow-auto bg-[var(--surface-background)]">
-                        <div className="absolute top-1 right-2 z-10 opacity-0 transition-opacity group-hover:opacity-100">
-                          <button
-                            type="button"
-                            className="rounded p-1 text-muted-foreground transition-colors hover:bg-interactive-hover/60 hover:text-foreground"
-                            onClick={(event) => {
-                              event.stopPropagation();
-                              void handleCopyRawMessage(message.info.id, jsonValue);
-                            }}
-                            aria-label={isCopied ? "Copied" : "Copy JSON"}
-                            title={isCopied ? "Copied" : "Copy"}
-                          >
-                            {isCopied ? <Icon name="check" className="size-3.5" /> : <Icon name="file-copy" className="size-3.5" />}
-                          </button>
-                        </div>
-                        <WorkerHighlightedCode
-                          language="json"
-                          code={jsonValue}
-                          style={{
-                            margin: 0,
-                            padding: '0.75rem',
-                            background: 'transparent',
-                            fontSize: 'var(--text-micro)',
-                            lineHeight: '1.35',
-                          }}
-                          wrap
-                        />
-                      </div>
-                    </div>
-                  )}
-                </div>
-              );
-            })}
+            {[...records].reverse().map((record) => <RawMessage key={record.info.id} record={record} />)}
           </div>
         </div>
       </div>
+    </div>
+  );
+};
+
+/** The Context panel: how full the model's window is, what fills it, and the messages as Pi has them. */
+export const ContextPanelContent: React.FC = () => {
+  const sessionId = useSessionUIStore((state) => state.currentSessionId);
+  return sessionId ? <SessionContext key={sessionId} sessionId={sessionId} /> : (
+    <div className="flex h-full items-center justify-center p-6 text-center typography-ui-label text-muted-foreground">
+      Open a session to inspect context.
     </div>
   );
 };

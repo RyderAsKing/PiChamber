@@ -1,342 +1,178 @@
-import React, { Suspense } from 'react';
-import { Button } from '@/components/ui/button';
+import React from 'react';
+
 import { ChatContainer } from '@/components/chat/ChatContainer';
-import { ChatSurfaceProvider } from '@/components/chat/chatSurfaceProvider';
-import { ContextUsageDisplay } from '@/components/ui/ContextUsageDisplay';
+import { MiniChatContext } from '@/components/chat/chatSurfaceContext';
 import { WindowsWindowControls } from '@/components/desktop/WindowsWindowControls';
+import { Icon } from '@/components/icon/Icon';
 import { SessionSwitcherDropdown } from '@/components/session/SessionSwitcherDropdown';
-
-import { cn } from '@/lib/utils';
-import { invokeDesktop, isElectronShell, usesFramelessElectronChrome } from '@/lib/desktop';
-import { useSessionUIStore } from '@/sync/session-ui-store';
-import { useSessionMessages, useSessions } from '@/sync/sync-context';
-import { useDirectoryStore } from '@/stores/useDirectoryStore';
-import { useProjectsStore } from '@/stores/useProjectsStore';
-import { useGitBranchLabel, useGitStore } from '@/stores/useGitStore';
-import { useConfigStore } from '@/stores/useConfigStore';
-import { Icon } from "@/components/icon/Icon";
+import { Button } from '@/components/ui/button';
+import { ContextGauge, ContextUsageDetails } from '@/components/ui/ContextUsageDisplay';
+import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
+import { useContextUsage } from '@/hooks/useContextUsage';
 import { useRuntimeAPIs } from '@/hooks/useRuntimeAPIs';
-import type { SessionContextUsage } from '@/stores/types/sessionTypes';
+import { invokeDesktop, isElectronShell, usesFramelessElectronChrome } from '@/lib/desktop';
+import { isFilePathWithinDirectory } from '@/lib/path-utils';
+import { normalizePath } from '@/lib/pathNormalization';
+import { getProjectDisplayLabel } from '@/lib/projectDisplayLabel';
+import { cn, formatPathForDisplay } from '@/lib/utils';
+import { useDirectoryStore } from '@/stores/useDirectoryStore';
+import { useGitBranchLabel, useGitStore } from '@/stores/useGitStore';
+import { useProjectsStore } from '@/stores/useProjectsStore';
+import { useSessionUIStore } from '@/sync/session-ui-store';
+import { useSession } from '@/sync/sync-context';
 
-type MiniChatMode = 'session' | 'draft';
+const noDrag = { WebkitAppRegion: 'no-drag' } as React.CSSProperties;
 
-type MiniChatLayoutProps = {
-  mode: MiniChatMode;
-  autoOpenDraft?: boolean;
-  unavailable?: boolean;
+/** Room for the traffic lights, and the title bar height of each macOS. */
+const macHeaderClass = (): string | null => {
+  const major = window.__PICHAMBER_MACOS_MAJOR__ ?? 0;
+  if (!(major > 0)) return null;
+  return cn('pl-[5.5rem]', major >= 26 ? 'h-12' : major <= 15 ? 'h-14' : 'min-h-14');
 };
 
-const compactPath = (value: string | null | undefined): string => {
-  const path = typeof value === 'string' ? value.trim() : '';
-  if (!path) return '';
-  const home = typeof window !== 'undefined' ? window.__PICHAMBER_HOME__ : '';
-  if (home && path === home) return '~';
-  if (home && path.startsWith(`${home}/`)) return `~/${path.slice(home.length + 1)}`;
-  const segments = path.split('/').filter(Boolean);
-  if (segments.length <= 3) return path;
-  return `.../${segments.slice(-3).join('/')}`;
-};
-
-const normalizePath = (value: string | null | undefined): string => {
-  const raw = typeof value === 'string' ? value.trim() : '';
-  if (!raw) return '';
-  const normalized = raw.replace(/\\/g, '/');
-  return normalized === '/' ? '/' : normalized.replace(/\/+$/, '');
-};
-
-const MiniChatHeader: React.FC<{ mode: MiniChatMode }> = ({ mode }) => {
-  
-  const currentSessionId = useSessionUIStore((state) => state.currentSessionId);
-  const draftOpen = useSessionUIStore((state) => Boolean(state.newSessionDraft?.open));
-  const draftProjectId = useSessionUIStore((state) => state.newSessionDraft?.selectedProjectId ?? null);
-  const currentDirectory = useDirectoryStore((state) => state.currentDirectory);
-  const projects = useProjectsStore((state) => state.projects);
-  const activeProject = useProjectsStore((state) => state.getActiveProject());
-  const getCurrentModel = useConfigStore((state) => state.getCurrentModel);
-  const providers = useConfigStore((state) => state.providers);
-  const sessions = useSessions();
-  const currentSessionMessages = useSessionMessages(currentSessionId ?? '');
-  const runtimeApis = useRuntimeAPIs();
-  const ensureGitStatus = useGitStore((state) => state.ensureStatus);
-  const draftDirectory = useSessionUIStore((state) => {
-    if (!state.newSessionDraft?.open) return '';
-    return normalizePath(state.newSessionDraft.directoryOverride ?? '');
-  });
-  const [pinned, setPinned] = React.useState(false);
-  const macosMajor = typeof window !== 'undefined' ? window.__PICHAMBER_MACOS_MAJOR__ ?? 0 : 0;
-  const hasMacTrafficLights = Number.isFinite(macosMajor) && macosMajor > 0;
-  const usesFramelessChrome = usesFramelessElectronChrome();
-  const macosHeaderSizeClass = hasMacTrafficLights
-    ? macosMajor >= 26
-      ? 'h-12'
-      : macosMajor <= 15
-        ? 'h-14'
-        : ''
-    : '';
-
-  const session = React.useMemo(
-    () => currentSessionId ? sessions.find((entry) => entry.id === currentSessionId) ?? null : null,
-    [currentSessionId, sessions],
+const ContextUsage: React.FC<{ sessionId: string | null }> = ({ sessionId }) => {
+  const usage = useContextUsage(sessionId);
+  if (!usage || usage.percentage === null) return null;
+  const { percentage } = usage;
+  return (
+    <Tooltip>
+      <TooltipTrigger asChild>
+        <div
+          className="flex h-9 shrink-0 select-none items-center gap-1.5 px-1 typography-ui-label font-semibold leading-none text-foreground"
+          aria-label="Context usage"
+          style={noDrag}
+        >
+          <ContextGauge percentage={percentage} />
+          {percentage.toFixed(1)}%
+        </div>
+      </TooltipTrigger>
+      <TooltipContent><ContextUsageDetails usage={{ ...usage, percentage }} className="w-48 py-1" /></TooltipContent>
+    </Tooltip>
   );
+};
+
+const MiniChatHeader: React.FC<{ mode: 'session' | 'draft' }> = ({ mode }) => {
+  const sessionId = useSessionUIStore((state) => state.currentSessionId);
+  const session = useSession(sessionId);
+  const draft = useSessionUIStore((state) => (state.newSessionDraft?.open ? state.newSessionDraft : null));
+  const currentDirectory = useDirectoryStore((state) => state.currentDirectory);
+  const homeDirectory = useDirectoryStore((state) => state.homeDirectory);
+  const directory = normalizePath(session?.directory || draft?.directoryOverride || currentDirectory) ?? '';
+  const project = useProjectsStore((state) => (
+    state.projects
+      .filter((entry) => isFilePathWithinDirectory(directory, entry.path))
+      .sort((left, right) => right.path.length - left.path.length)[0]
+    ?? state.getActiveProject()
+  ));
+  const branch = useGitBranchLabel(directory || null);
+  const { git } = useRuntimeAPIs();
+  const [pinned, setPinned] = React.useState(false);
+  const frameless = usesFramelessElectronChrome();
+
+  React.useEffect(() => {
+    if (directory) void useGitStore.getState().ensureStatus(directory, git).catch(() => {});
+  }, [directory, git]);
 
   React.useEffect(() => {
     if (!isElectronShell()) return;
-    void invokeDesktop<{ pinned?: boolean }>('desktop_get_window_pinned').then((result) => {
-      if (typeof result?.pinned === 'boolean') setPinned(result.pinned);
-    });
+    void invokeDesktop<{ pinned?: boolean }>('desktop_get_window_pinned')
+      .then((result) => setPinned(result?.pinned === true))
+      .catch(() => {});
   }, []);
 
-  const title = session?.title?.trim()
-    || (draftOpen || mode === 'draft' ? "New session" : "Session");
-  const sessionDirectory = normalizePath((session as { directory?: string | null } | null)?.directory ?? null);
-  const currentDirectoryNormalized = normalizePath(currentDirectory);
-  const openDirectory = sessionDirectory || draftDirectory || currentDirectoryNormalized;
-  const directoryLabel = compactPath(openDirectory);
+  const togglePinned = () => {
+    setPinned(!pinned);
+    void invokeDesktop('desktop_set_window_pinned', { pinned: !pinned }).catch(() => setPinned(pinned));
+  };
 
-  React.useEffect(() => {
-    if (!openDirectory) return;
-    void ensureGitStatus(openDirectory, runtimeApis.git).catch(() => {});
-  }, [ensureGitStatus, openDirectory, runtimeApis.git]);
-
-  const pathMatchedProject = React.useMemo(() => {
-    const candidateDirectory = openDirectory;
-    if (!candidateDirectory) return null;
-    return projects
-      .map((entry) => ({ ...entry, normalizedPath: normalizePath(entry.path) }))
-      .filter((entry) => entry.normalizedPath && (entry.normalizedPath === candidateDirectory || candidateDirectory.startsWith(`${entry.normalizedPath}/`)))
-      .sort((left, right) => right.path.length - left.path.length)[0] ?? null;
-  }, [openDirectory, projects]);
-  const projectLabel = React.useMemo(() => {
-    const project = pathMatchedProject ?? activeProject;
-    if (!project) return directoryLabel || 'PiChamber';
-    const label = project.label?.trim();
-    if (label) return label;
-    const segments = project.path.split(/[\\/]/).filter(Boolean);
-    return segments.at(-1) ?? project.path;
-  }, [activeProject, directoryLabel, pathMatchedProject]);
-  const gitBranchForDirectory = useGitBranchLabel(openDirectory || null);
-  const rawBranchLabel = gitBranchForDirectory;
-  const branchLabel = rawBranchLabel && rawBranchLabel !== 'HEAD' ? rawBranchLabel : null;
-  const currentModel = getCurrentModel();
-  const latestAssistantModel = React.useMemo(() => {
-    for (let i = currentSessionMessages.length - 1; i >= 0; i -= 1) {
-      const message = currentSessionMessages[i] as { role?: unknown; providerID?: unknown; modelID?: unknown };
-      if (message.role !== 'assistant') continue;
-      if (typeof message.providerID !== 'string' || typeof message.modelID !== 'string') continue;
-      const provider = providers.find((entry) => entry.id === message.providerID);
-      const model = provider?.models.find((entry) => entry.id === message.modelID);
-      if (model) return model;
-    }
-    return undefined;
-  }, [currentSessionMessages, providers]);
-  const modelForLimits = currentModel?.limit ? currentModel : latestAssistantModel;
-  const limit = modelForLimits && typeof modelForLimits.limit === 'object' && modelForLimits.limit !== null
-    ? (modelForLimits.limit as Record<string, unknown>)
-    : null;
-  const contextLimit = limit && typeof limit.context === 'number' ? limit.context : 0;
-  const outputLimit = limit && typeof limit.output === 'number' ? limit.output : 0;
-  const contextUsage = React.useMemo<SessionContextUsage | null>(() => {
-    if (!currentSessionId || currentSessionMessages.length === 0) {
-      return null;
-    }
-
-    type AssistantTokens = { input: number; output: number; reasoning: number; cache: { read: number; write: number } };
-    let lastTokens: AssistantTokens | undefined;
-    let lastMessageId: string | undefined;
-
-    for (let i = currentSessionMessages.length - 1; i >= 0; i -= 1) {
-      const message = currentSessionMessages[i];
-      if (message.role !== 'assistant') continue;
-      const tokens = (message as { tokens?: AssistantTokens }).tokens;
-      if (!tokens) continue;
-      const total = tokens.input + tokens.output + tokens.reasoning + (tokens.cache?.read ?? 0) + (tokens.cache?.write ?? 0);
-      if (total > 0) {
-        lastTokens = tokens;
-        lastMessageId = message.id;
-        break;
-      }
-    }
-
-    if (!lastTokens) {
-      return null;
-    }
-
-    const totalTokens = lastTokens.input + lastTokens.output + lastTokens.reasoning + (lastTokens.cache?.read ?? 0) + (lastTokens.cache?.write ?? 0);
-    const thresholdLimit = contextLimit > 0 ? contextLimit : 200000;
-    const percentage = contextLimit > 0 ? Math.round((totalTokens / contextLimit) * 100) : 0;
-    const normalizedOutput = outputLimit > 0 ? Math.round((lastTokens.output / outputLimit) * 100) : undefined;
-
-    return {
-      totalTokens,
-      percentage,
-      contextLimit: contextLimit || 0,
-      outputLimit: outputLimit || undefined,
-      normalizedOutput,
-      thresholdLimit,
-      lastMessageId,
-    };
-  }, [contextLimit, currentSessionId, currentSessionMessages, outputLimit]);
-  const [stableContextUsage, setStableContextUsage] = React.useState<SessionContextUsage | null>(null);
-  const dragRegionStyle = { WebkitAppRegion: 'drag' } as React.CSSProperties;
-  const noDragRegionStyle = { WebkitAppRegion: 'no-drag' } as React.CSSProperties;
-
-  React.useEffect(() => {
-    if (!currentSessionId) {
-      setStableContextUsage((prev) => (prev === null ? prev : null));
-      return;
-    }
-
-    if (contextUsage && contextUsage.totalTokens > 0) {
-      setStableContextUsage((prev) => {
-        if (
-          prev
-          && prev.totalTokens === contextUsage.totalTokens
-          && prev.percentage === contextUsage.percentage
-          && prev.contextLimit === contextUsage.contextLimit
-          && (prev.outputLimit ?? 0) === (contextUsage.outputLimit ?? 0)
-          && (prev.normalizedOutput ?? 0) === (contextUsage.normalizedOutput ?? 0)
-          && prev.thresholdLimit === contextUsage.thresholdLimit
-          && prev.lastMessageId === contextUsage.lastMessageId
-        ) {
-          return prev;
-        }
-        return contextUsage;
-      });
-      return;
-    }
-
-    setStableContextUsage((prev) => (prev === null ? prev : null));
-  }, [contextUsage, currentSessionId]);
-
-  const displayContextPercentage = stableContextUsage && stableContextUsage.contextLimit > 0
-    ? Math.min(999, (stableContextUsage.totalTokens / stableContextUsage.contextLimit) * 100)
-    : 0;
-
-  const handleTogglePinned = React.useCallback(() => {
-    const nextPinned = !pinned;
-    setPinned(nextPinned);
-    void invokeDesktop('desktop_set_window_pinned', { pinned: nextPinned }).catch(() => {
-      setPinned(!nextPinned);
-    });
-  }, [pinned]);
-
-  const handleOpenMainApp = React.useCallback(() => {
-    const payload = currentSessionId
-      ? { sessionId: currentSessionId, directory: (session as { directory?: string | null } | null)?.directory ?? currentDirectory ?? '' }
-      : { mode: 'draft', directory: openDirectory || currentDirectory || '', projectId: draftProjectId };
-    void invokeDesktop<{ focused?: boolean }>('desktop_focus_main_window', payload)
-      .then((result) => {
-        if (result?.focused === true) {
-          return invokeDesktop('desktop_close_current_window');
-        }
-        return null;
-      });
-  }, [currentDirectory, currentSessionId, draftProjectId, openDirectory, session]);
+  const openInMainWindow = async () => {
+    const result = await invokeDesktop<{ focused?: boolean }>('desktop_focus_main_window', sessionId
+      ? { sessionId, directory }
+      : { mode: 'draft', directory, projectId: draft?.selectedProjectId ?? null });
+    if (result?.focused) await invokeDesktop('desktop_close_current_window');
+  };
 
   return (
     <header
-      className={cn(
-        'flex items-center gap-3 bg-background pr-3',
-        hasMacTrafficLights ? 'pl-[5.5rem]' : 'pl-3',
-        usesFramelessChrome ? 'h-12' : macosHeaderSizeClass || 'min-h-14',
-      )}
-      style={dragRegionStyle}
+      className={cn('flex items-center gap-3 bg-background pr-3', frameless ? 'h-12 pl-3' : macHeaderClass() ?? 'min-h-14 pl-3')}
+      style={{ WebkitAppRegion: 'drag' } as React.CSSProperties}
     >
-      <Suspense
-        fallback={
-          <button
-            type="button"
-            aria-label="Open session switcher"
-            style={noDragRegionStyle}
-            className="flex min-w-0 max-w-full flex-col items-start rounded-md px-1 py-0.5 text-left transition-colors hover:bg-interactive-hover/60 focus-visible:outline-none focus-visible:bg-interactive-hover/60"
-          >
-            <span className="truncate typography-ui-label font-normal leading-tight text-foreground max-w-full">{title}</span>
-            <span className="flex min-w-0 max-w-full items-center gap-1.5 truncate typography-micro font-normal leading-tight text-subtle-foreground">
-              <span className="truncate">{projectLabel}</span>
-              {branchLabel ? (
-                <span className="inline-flex min-w-0 items-center gap-0.5">
-                  <Icon name="git-branch" className="h-3 w-3 flex-shrink-0 text-subtle-foreground" />
-                  <span className="truncate">{branchLabel}</span>
-                </span>
-              ) : null}
+      <SessionSwitcherDropdown>
+        <button
+          type="button"
+          aria-label="Open session switcher"
+          style={noDrag}
+          className="flex min-w-0 max-w-full flex-col items-start rounded-md px-1 py-0.5 text-left transition-colors hover:bg-interactive-hover/60 focus-visible:outline-none focus-visible:bg-interactive-hover/60"
+        >
+          <span className="max-w-full truncate typography-ui-label font-normal leading-tight text-foreground">
+            {session?.title?.trim() || (draft || mode === 'draft' ? 'New session' : 'Session')}
+          </span>
+          <span className="flex min-w-0 max-w-full items-center gap-1.5 truncate typography-micro font-normal leading-tight text-subtle-foreground">
+            <span className="truncate">
+              {project ? getProjectDisplayLabel(project, homeDirectory) : formatPathForDisplay(directory, homeDirectory) || 'PiChamber'}
             </span>
-          </button>
-        }
-      >
-        <SessionSwitcherDropdown>
-          <button
-            type="button"
-            aria-label="Open session switcher"
-            style={noDragRegionStyle}
-            className="flex min-w-0 max-w-full flex-col items-start rounded-md px-1 py-0.5 text-left transition-colors hover:bg-interactive-hover/60 focus-visible:outline-none focus-visible:bg-interactive-hover/60"
-          >
-            <span className="truncate typography-ui-label font-normal leading-tight text-foreground max-w-full">{title}</span>
-            <span className="flex min-w-0 max-w-full items-center gap-1.5 truncate typography-micro font-normal leading-tight text-subtle-foreground">
-              <span className="truncate">{projectLabel}</span>
-              {branchLabel ? (
-                <span className="inline-flex min-w-0 items-center gap-0.5">
-                  <Icon name="git-branch" className="h-3 w-3 flex-shrink-0 text-subtle-foreground" />
-                  <span className="truncate">{branchLabel}</span>
-                </span>
-              ) : null}
-            </span>
-          </button>
-        </SessionSwitcherDropdown>
-      </Suspense>
+            {branch && branch !== 'HEAD' ? (
+              <span className="inline-flex min-w-0 items-center gap-0.5">
+                <Icon name="git-branch" className="h-3 w-3 flex-shrink-0" />
+                <span className="truncate">{branch}</span>
+              </span>
+            ) : null}
+          </span>
+        </button>
+      </SessionSwitcherDropdown>
       <div className="min-w-0 flex-1" />
-      {stableContextUsage && stableContextUsage.totalTokens > 0 ? (
-        <ContextUsageDisplay
-          totalTokens={stableContextUsage.totalTokens}
-          percentage={displayContextPercentage}
-          contextLimit={stableContextUsage.contextLimit}
-          outputLimit={stableContextUsage.outputLimit ?? 0}
-        />
-      ) : null}
+      <ContextUsage sessionId={draft ? null : sessionId} />
       <Button
         type="button"
         variant="ghost"
         size="icon"
-        onClick={handleTogglePinned}
-        aria-label={pinned ? "Unpin Mini Chat window" : "Pin Mini Chat window"}
-        title={pinned ? "Unpin window" : "Pin above other windows"}
-        style={noDragRegionStyle}
+        onClick={togglePinned}
+        aria-label={pinned ? 'Unpin Mini Chat window' : 'Pin Mini Chat window'}
+        title={pinned ? 'Unpin window' : 'Pin above other windows'}
+        style={noDrag}
       >
-        {pinned ? <Icon name="pushpin-2-fill" className="h-4 w-4" /> : <Icon name="pushpin-2" className="h-4 w-4" />}
+        <Icon name={pinned ? 'pushpin-2-fill' : 'pushpin-2'} className="h-4 w-4" />
       </Button>
       <Button
         type="button"
         variant="ghost"
         size="icon"
-        onClick={handleOpenMainApp}
-        aria-label={"Open session in main window"}
-        title={"Open in main window"}
-        style={noDragRegionStyle}
+        onClick={() => { void openInMainWindow().catch(() => {}); }}
+        aria-label="Open session in main window"
+        title="Open in main window"
+        style={noDrag}
       >
         <Icon name="external-link" className="h-4 w-4" />
       </Button>
-      <WindowsWindowControls visible={usesFramelessChrome} />
+      {frameless ? <WindowsWindowControls /> : null}
     </header>
   );
 };
 
-export const MiniChatLayout: React.FC<MiniChatLayoutProps> = ({ mode, autoOpenDraft = false, unavailable = false }) => {
-  const currentSessionId = useSessionUIStore((state) => state.currentSessionId);
-
+/** The Mini Chat window: one conversation under a header that can pin the window or hand it to the main one. */
+export const MiniChatLayout: React.FC<{
+  mode: 'session' | 'draft';
+  /** The session asked for could not be loaded. */
+  unavailable: boolean;
+}> = ({ mode, unavailable }) => {
+  const sessionId = useSessionUIStore((state) => state.currentSessionId);
   return (
     <div className="flex h-full min-h-0 flex-col bg-background text-foreground">
       <MiniChatHeader mode={mode} />
       <main className="min-h-0 flex-1">
         {unavailable ? (
-          <div className="flex h-full items-center justify-center px-6 text-center typography-ui-label text-muted-foreground">
-            <div className="max-w-sm rounded-lg border border-[var(--interactive-border)] bg-[var(--surface-elevated)] px-4 py-3">
-              <div className="font-medium text-foreground">{"Session unavailable"}</div>
-              <div className="mt-1 typography-small text-muted-foreground">{"This session could not be loaded. It may have been deleted, archived, or opened from a different project context."}</div>
+          <div className="flex h-full items-center justify-center px-6 text-center">
+            <div className="max-w-sm text-pretty">
+              <div className="typography-ui-label font-medium text-foreground">Session unavailable</div>
+              <div className="mt-1 typography-small text-muted-foreground">
+                This session could not be loaded. It may have been deleted, archived, or opened from a different project context.
+              </div>
             </div>
           </div>
         ) : (
-          <ChatSurfaceProvider mode="mini-chat">
-            <ChatContainer key={currentSessionId ?? 'no-session'} autoOpenDraft={autoOpenDraft} />
-          </ChatSurfaceProvider>
+          <MiniChatContext value>
+            <ChatContainer key={sessionId ?? 'no-session'} autoOpenDraft={mode === 'draft'} />
+          </MiniChatContext>
         )}
       </main>
     </div>

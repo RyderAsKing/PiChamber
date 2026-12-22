@@ -22,7 +22,7 @@ export const TabletHeader: React.FC<TabletHeaderProps> = ({ openTab, onSelectTab
   const headerRef = React.useRef<HTMLElement>(null);
   useTitlebarMetrics(headerRef);
   const [metadataOpen, setMetadataOpen] = React.useState(false);
-  const { isDraft, sessionId, directory, projectActions } = useOpenSession();
+  const { isDraft, sessionId, projectActions } = useOpenSession();
 
   return (
     <header
@@ -65,9 +65,7 @@ export const TabletHeader: React.FC<TabletHeaderProps> = ({ openTab, onSelectTab
           <MobileSessionMetadataButton
             open={metadataOpen}
             onOpenChange={setMetadataOpen}
-            currentSessionId={sessionId}
-            effectiveDirectory={directory || null}
-            isNewSessionDraftOpen={isDraft}
+            sessionId={isDraft ? null : sessionId}
           />
           {projectActions ? <ProjectActionsButton {...projectActions} compact className="h-9" /> : null}
         </div>

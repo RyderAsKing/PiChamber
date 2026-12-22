@@ -27,20 +27,18 @@ import { useSessionMultiSelectStore } from '@/stores/useSessionMultiSelectStore'
 import { isSessionPinned, useSessionPinnedStore } from '@/stores/useSessionPinnedStore';
 import { useSessionShelfStore } from '@/stores/useSessionShelfStore';
 import { streamPerfCount } from '@/stores/utils/streamDebug';
-import { useSessionUnseenCount } from '@/sync/notification-store';
 import { useHasSessionActivityDuration } from '@/sync/session-activity-timing';
 import { useSessionUIStore } from '@/sync/session-ui-store';
-import { useGlobalSessionStatus, useSessionPendingInput, useSessionTitleGenerating } from '@/sync/sync-context';
+import { useSessionTitleGenerating } from '@/sync/sync-context';
 import { getForkBackgroundColor, getForkColor } from './forkColor';
 import { renderHighlightedText } from './highlightedText';
 import { updateSessionShelf } from './hooks/useSessionShelves';
-import { formatNeedsInputLabel, resolveSessionAttention } from './sessionAttention';
 import { DraggableSessionRow } from './DraggableSessionRow';
-import { SessionNeedsInputIndicator } from './SessionNeedsInputIndicator';
 import { holdSessionRowPosition } from './sessionRowAnchor';
 import { SessionRowVariantContext, treeRowGapClassName, treeRowSpacingClassName } from './sessionRowVariant';
 import { SessionShelfRowContext } from './sessionShelfRowContext';
-import { SessionUnreadDot } from './SessionUnreadDot';
+import { SessionNeedsInputIndicator, SessionUnreadDot } from './SessionDots';
+import { useSessionAttention } from './hooks/useSessionAttention';
 import { useSidebar } from './sidebarContext';
 import { HOME_PROJECT_ID, type SessionNode, type SidebarProject } from './types';
 import { formatSessionCompactDateLabel } from './utils';
@@ -188,16 +186,9 @@ const SessionRowComponent: React.FC<SessionRowProps> = ({ node, project, showFol
   const pr = usePrVisualSummary(branch && prDirectory ? getGitHubPrStatusKey(prDirectory, branch) : null);
   useEnsureGitHubPrStatus(prDirectory, branch);
 
-  const status = useGlobalSessionStatus(id)?.type;
-  const isWorking = status === 'busy' || status === 'retry';
+  const { isWorking, isUnread, needsInput } = useSessionAttention(id, isActive);
   const showTurnTime = useHasSessionActivityDuration(id, isWorking) && isWorking;
-  const unseenCount = useSessionUnseenCount(id);
-  const pendingInput = useSessionPendingInput(id);
-  const attention = resolveSessionAttention({ pendingInput, isStreaming: isWorking, unseenCount, isActive });
-  const needsInput = attention === 'needs-input';
-  const needsInputDot = needsInput ? (
-    <SessionNeedsInputIndicator label={pendingInput ? formatNeedsInputLabel(pendingInput.kind, pendingInput.count) : 'Needs input'} />
-  ) : null;
+  const needsInputDot = needsInput ? <SessionNeedsInputIndicator label={needsInput} /> : null;
 
   const shelfRows = React.useContext(SessionShelfRowContext);
   const shelf = archived ? null : shelfRows?.sectionById.get(id) ?? null;
@@ -337,9 +328,9 @@ const SessionRowComponent: React.FC<SessionRowProps> = ({ node, project, showFol
                         the row so the details line can use the full width. */}
                     <span
                       aria-hidden="true"
-                      className={cn('invisible ml-1 min-w-6 shrink-0 whitespace-nowrap typography-micro', snoozeLabel && attention !== 'unread' && 'pl-4')}
+                      className={cn('invisible ml-1 min-w-6 shrink-0 whitespace-nowrap typography-micro', snoozeLabel && !isUnread && 'pl-4')}
                     >
-                      {attention === 'unread' ? null : snoozeLabel ?? time}
+                      {isUnread ? null : snoozeLabel ?? time}
                     </span>
                   </div>
 
@@ -371,8 +362,8 @@ const SessionRowComponent: React.FC<SessionRowProps> = ({ node, project, showFol
               // holds where touch layouts set the row's height (see mobile.css).
               <div className={cn('absolute right-3 flex h-5 min-w-6 items-center justify-end', isTree ? 'top-1/2 -translate-y-1/2' : 'top-2.5')}>
                 <div className={cn('flex items-center justify-end', quickActionPinned ? 'opacity-0' : hasQuickAction && 'group-hover:opacity-0 group-focus-within:opacity-0')}>
-                  {needsInputDot && !showWorkingOverlay ? needsInputDot : attention === 'unread' ? (
-                    <SessionUnreadDot label="Session complete" />
+                  {needsInputDot && !showWorkingOverlay ? needsInputDot : isUnread ? (
+                    <SessionUnreadDot />
                   ) : snoozeLabel ? (
                     <span
                       className="inline-flex items-center gap-1 whitespace-nowrap typography-micro text-muted-foreground"

@@ -1,6 +1,6 @@
 import React from 'react';
 import type { Message, TextPart } from '@/lib/chat/types';
-import { useChatSurfaceMode } from '@/components/chat/chatSurfaceContext';
+import { useIsMiniChat } from '@/components/chat/chatSurfaceContext';
 import { Icon } from '@/components/icon/Icon';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
 import { useThemeSystem } from '@/contexts/useThemeSystem';
@@ -55,7 +55,7 @@ const Footer: React.FC<Pick<AssistantMessageProps, 'message' | 'isLatest' | 'thi
   contentRef: React.RefObject<HTMLDivElement | null>;
 }> = ({ message: { info, parts }, isLatest, thinkingLevel, contentRef }) => {
   const { isMobile, isTablet, hasTouchInput } = useDeviceInfo();
-  const isMiniChat = useChatSurfaceMode() === 'mini-chat';
+  const isMiniChat = useIsMiniChat();
   const isDarkTheme = useThemeSystem().currentTheme.metadata.variant === 'dark';
   const directory = useEffectiveDirectory();
   const timeFormatPreference = useUIStore((state) => state.timeFormatPreference);
