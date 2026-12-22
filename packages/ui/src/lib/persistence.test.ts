@@ -280,6 +280,18 @@ describe('reading', () => {
     expect(shared()).toEqual(['dawn', null, null, null, null, 'false', null]);
   });
 
+  test('text size and spacing saved in this browser are drawn when the page loads', async () => {
+    const { storage } = useUIStore.persist.getOptions();
+    storage?.setItem('ui-store', { state: { fontSize: 200, padding: 50 }, version: 22 });
+    await settle(() => useUIStore.persist.rehydrate());
+    const drawn = () => ['--text-ui-label', '--line-height-normal'].map((name) => document.documentElement.style.getPropertyValue(name));
+    expect(drawn()).toEqual(['1.75rem', '1.388']);
+
+    useUIStore.getState().setFontSize(100);
+    useUIStore.getState().setPadding(100);
+    expect(drawn()).toEqual(['', '']);
+  });
+
   test('model defaults come from the same request, with fields the UI does not keep', async () => {
     const host = await read({ defaultModel: 'acme/a', defaultVariant: 'high' });
     expect(await fetchPiChamberDefaults()).toMatchObject({ defaultModel: 'acme/a', defaultVariant: 'high' });

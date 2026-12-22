@@ -943,6 +943,13 @@ export const useUIStore = create<UIStore>()(
       storage: createDeferredSafeJSONStorage(),
       version: 22,
       migrate,
+      // A saved size that matches the server's settings goes through no setter,
+      // so the page has to be drawn with it here.
+      onRehydrateStorage: () => (state) => {
+        if (!state || typeof document === 'undefined') return;
+        applyTypography(state.fontSize);
+        applyPadding(state.padding);
+      },
       partialize: (state) => Object.fromEntries(PERSISTED_VALUES.map((key) => [key, state[key]])),
     }),
     { name: 'ui-store' },
