@@ -56,6 +56,8 @@ mock.module('@/hooks/useRuntimeAPIs', () => ({ useRuntimeAPIs: () => ({ git }) }
 /** The open menu, if any, with one choice each. */
 let menu: ComposerAutocompletePopupsProps;
 let menuKeys: string[];
+/** Whether the menu has something to pick. */
+let menuTakesKeys = true;
 mock.module('@/components/ui/dropdown-menu', () => ({
   DropdownMenu: ({ children }: React.PropsWithChildren) => children,
   DropdownMenuTrigger: ({ children }: React.PropsWithChildren) => children,
@@ -65,10 +67,7 @@ mock.module('@/components/ui/dropdown-menu', () => ({
 mock.module('./composer/ui/ComposerAutocompletePopups', () => ({
   ComposerAutocompletePopups: (props: ComposerAutocompletePopupsProps) => {
     menu = props;
-    const keys = { handleKeyDown: (key: string) => { menuKeys.push(key); } } as never;
-    React.useImperativeHandle(props.commandRef, () => keys);
-    React.useImperativeHandle(props.snippetRef, () => keys);
-    React.useImperativeHandle(props.mentionRef, () => keys);
+    React.useImperativeHandle(props.ref, () => ({ handleKeyDown: (key) => { menuKeys.push(key); return menuTakesKeys; } }));
     return props.open ? <p>{`Menu ${props.open}: ${props.query}`}</p> : null;
   },
 }));
@@ -455,7 +454,7 @@ test('a menu opens for what is typed, takes the keys, and puts the choice in', a
   await type('#he');
   expect([menu.open, menu.query]).toEqual(['snippet', 'he']);
   await press('Enter');
-  await settle(() => menu.onSnippetSelect({} as never, 'header'));
+  await settle(() => menu.onSnippetSelect('header'));
   await settle();
   expect(shown()).toBe('see @lib/b.ts #header |');
   await write('/re');
@@ -464,6 +463,12 @@ test('a menu opens for what is typed, takes the keys, and puts the choice in', a
   await settle(() => menu.onCommandSelect({ name: 'review', invocationName: 'skill:review' } as never));
   await settle(80);
   expect([shown(), menu.open, menuKeys.length]).toEqual(['/skill:review |', null, 6]);
+
+  menuTakesKeys = false;
+  await write('fix #123');
+  await press('Enter');
+  menuTakesKeys = true;
+  expect(sent()).toEqual(['prompt fix #123']);
 });
 
 test('a snippet is written out in the message that is sent', async () => {

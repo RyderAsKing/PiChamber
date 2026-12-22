@@ -38,7 +38,7 @@ mock.module("@/lib/pi/client", () => ({
     deletePromptTemplate: (...args: unknown[]) => deleteImpl(...args),
   },
 }));
-mock.module("@/lib/runtime-switch", () => ({
+mock.module("@/lib/runtime-switch", () => ({ subscribeRuntimeEndpointChanged: () => () => {},
   getRuntimeKey: () => runtimeKey,
 }));
 

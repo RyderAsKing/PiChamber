@@ -20,7 +20,7 @@ import { PiRequestError, piClient, type PiClientScope } from '@/lib/pi/client';
 import { isSessionSwitchingError } from '@/lib/pi/sandboxText';
 import { reconnectPiSession } from '@/lib/pi/reconnect';
 import { PiStreamCadence } from '@/lib/pi/stream-cadence';
-import { invalidateCommandCatalogCache } from '@/lib/pi/commandCatalog';
+import { invalidateCommandCatalog } from '@/stores/useCommandCatalogStore';
 import { createPiEventStream, setPiSessionStreamEpochResolver, type PiStreamHandle, type PiStreamHandlers } from '@/lib/pi/transport';
 import type { PiEvent, PiEventPayloads, PiSessionDetailResponse, PiSessionEvent, PiSessionListItem, PiPendingInputListResponse, PiPendingInputSummary } from '@/lib/pi/protocol';
 import type { PiExtensionSurfaceState } from '@/lib/pi/reducers/customSurfaceReducers';
@@ -3678,7 +3678,7 @@ export class PiSessionStore {
     }
     for (const [directory, change] of extensionCatalogChanges) {
       if (change.providers) this.requestProviderCatalogRefresh(directory);
-      if (change.commands) invalidateCommandCatalogCache(directory);
+      if (change.commands) invalidateCommandCatalog(directory);
       if (change.resources) {
         invalidateSkillsLoadCache();
         if (normalizePath(directory) === normalizePath(this.state.directory ?? '')) {

@@ -1,15 +1,13 @@
 import { getRuntimeKey } from '@/lib/runtime-switch';
 
-const CACHE_TTL_MS = 5_000;
-
 export const directoryListKey = (runtimeKey: string, directory?: string): string =>
   `${runtimeKey}\n${directory?.trim() ?? ''}`;
 
 /**
- * A list the server answers per folder, kept per server and folder. A load reuses a list younger than a few seconds
+ * A list the server answers per folder, kept per server and folder. A load reuses a list younger than `freshMs`
  * and joins a request already on its way; an answer that a save or an invalidation overtook is thrown away.
  */
-export const createDirectoryListCache = <Item>() => {
+export const createDirectoryListCache = <Item>(freshMs = 5_000) => {
   const lists = new Map<string, Item[]>();
   const loadedAt = new Map<string, number>();
   const inFlight = new Map<string, Promise<boolean>>();
@@ -51,7 +49,7 @@ export const createDirectoryListCache = <Item>() => {
 
     /** `settle` gets the new list, or nothing when the shown one stays. It is not called after a server switch. */
     load: async (key: string, fetchItems: () => Promise<Item[]>, settle: (items?: Item[]) => void): Promise<boolean> => {
-      if (Date.now() - (loadedAt.get(key) ?? 0) < CACHE_TTL_MS) {
+      if (Date.now() - (loadedAt.get(key) ?? 0) < freshMs) {
         settle();
         return true;
       }

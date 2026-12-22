@@ -1,10 +1,9 @@
 import React from 'react';
 
 import { isIMECompositionEvent } from '@/lib/ime';
-import type { CommandAutocompleteHandle } from '../../CommandAutocomplete';
-import type { FileMentionHandle } from '../../FileMentionAutocomplete';
-import type { SnippetAutocompleteHandle } from '../../SnippetAutocomplete';
 import type { ComposerEditorHandle } from '../editor/ComposerEditor';
+import type { AutocompleteKind } from '../language/triggers';
+import type { ComposerPickerHandle } from '../ui/ComposerPicker';
 
 export interface UseComposerKeyNavigationOptions {
   inputMode: 'normal' | 'shell';
@@ -14,10 +13,8 @@ export interface UseComposerKeyNavigationOptions {
   setShellExcludeFromContext?: (value: boolean) => void;
   message: string;
   setMessage: (message: string) => void;
-  openAutocomplete: 'command' | 'snippet' | 'mention' | null;
-  commandRef: React.RefObject<CommandAutocompleteHandle | null>;
-  snippetRef: React.RefObject<SnippetAutocompleteHandle | null>;
-  mentionRef: React.RefObject<FileMentionHandle | null>;
+  openAutocomplete: AutocompleteKind | null;
+  pickerRef: React.RefObject<ComposerPickerHandle | null>;
   composerRef: React.RefObject<ComposerEditorHandle | null>;
   messageHistory: { older: (current: string) => string | null; newer: () => string | null };
   isMobile: boolean;
@@ -30,6 +27,8 @@ export interface UseComposerKeyNavigationOptions {
   handleSubmit: (options?: { delivery?: 'steer' }) => void | Promise<void>;
   handleQueueMessage: () => Promise<void>;
 }
+
+const PICKER_KEYS = new Set(['Enter', 'Tab', 'Escape', 'ArrowUp', 'ArrowDown']);
 
 const WRAP_PAIRS: Record<string, [string, string]> = {
   '`': ['`', '`'],
@@ -62,9 +61,7 @@ export function useComposerKeyNavigation({
   message,
   setMessage,
   openAutocomplete,
-  commandRef,
-  snippetRef,
-  mentionRef,
+  pickerRef,
   composerRef,
   messageHistory,
   isMobile,
@@ -95,49 +92,10 @@ export function useComposerKeyNavigation({
         return;
       }
 
-      if (openAutocomplete === 'command' && commandRef.current) {
-        if (
-          e.key === 'Enter' ||
-          e.key === 'ArrowUp' ||
-          e.key === 'ArrowDown' ||
-          e.key === 'Escape' ||
-          e.key === 'Tab'
-        ) {
-          e.preventDefault();
-          e.stopPropagation();
-          commandRef.current.handleKeyDown(e.key);
-          return;
-        }
-      }
-
-      if (openAutocomplete === 'snippet' && snippetRef.current) {
-        if (
-          e.key === 'Enter' ||
-          e.key === 'ArrowUp' ||
-          e.key === 'ArrowDown' ||
-          e.key === 'Escape' ||
-          e.key === 'Tab'
-        ) {
-          e.preventDefault();
-          e.stopPropagation();
-          snippetRef.current.handleKeyDown(e.key);
-          return;
-        }
-      }
-
-      if (openAutocomplete === 'mention' && mentionRef.current) {
-        if (
-          e.key === 'Enter' ||
-          e.key === 'ArrowUp' ||
-          e.key === 'ArrowDown' ||
-          e.key === 'Escape' ||
-          e.key === 'Tab'
-        ) {
-          e.preventDefault();
-          e.stopPropagation();
-          mentionRef.current.handleKeyDown(e.key);
-          return;
-        }
+      if (openAutocomplete && PICKER_KEYS.has(e.key) && pickerRef.current?.handleKeyDown(e.key)) {
+        e.preventDefault();
+        e.stopPropagation();
+        return;
       }
 
       // Handle ArrowUp/ArrowDown for message history navigation
@@ -212,7 +170,6 @@ export function useComposerKeyNavigation({
       }
     },
     [
-      commandRef,
       commandRunning,
       composerRef,
       currentSessionId,
@@ -222,16 +179,15 @@ export function useComposerKeyNavigation({
       hasContent,
       inputMode,
       isMobile,
-      mentionRef,
       message,
       messageHistory,
       openAutocomplete,
+      pickerRef,
       sessionPhase,
       setInputMode,
       setMessage,
       setShellExcludeFromContext,
       shellExcludeFromContext,
-      snippetRef,
     ]
   );
 }

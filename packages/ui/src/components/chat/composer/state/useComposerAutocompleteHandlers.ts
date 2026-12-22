@@ -1,7 +1,7 @@
 import React from 'react';
 
 import type { ComposerEditorHandle } from '../editor/ComposerEditor';
-import type { CommandInfo } from '../../CommandAutocomplete';
+import type { CatalogCommand } from '@/stores/useCommandCatalogStore';
 
 export interface UseComposerAutocompleteHandlersOptions {
   composerRef: React.RefObject<ComposerEditorHandle | null>;
@@ -15,8 +15,8 @@ export interface UseComposerAutocompleteHandlersOptions {
 
 export interface UseComposerAutocompleteHandlersReturn {
   handleFileSelect: (file: { name: string; path: string; relativePath?: string }) => void;
-  handleSnippetSelect: (_snippet: unknown, trigger: string) => void;
-  handleCommandSelect: (command: CommandInfo) => void;
+  handleSnippetSelect: (trigger: string) => void;
+  handleCommandSelect: (command: CatalogCommand) => void;
 }
 
 /** Puts the picked name in place of the token being typed, or at the caret when there is none. */
@@ -64,7 +64,7 @@ export function useComposerAutocompleteHandlers({
   );
 
   const handleSnippetSelect = React.useCallback(
-    (_snippet: unknown, trigger: string) => {
+    (trigger: string) => {
       const cursorPosition = composerRef.current?.getSelection().start ?? message.length;
       const { newMessage, nextCursor } = replaceToken(message, cursorPosition, '#', trigger);
       setMessage(newMessage);
@@ -81,12 +81,11 @@ export function useComposerAutocompleteHandlers({
   );
 
   const handleCommandSelect = React.useCallback(
-    (command: CommandInfo) => {
+    (command: CatalogCommand) => {
       // Insert the executable invocation Pi resolves (`review`,
       // `skill:code-review`, or a registered extension name). Keyboard and
       // mouse selection share this path so they produce identical text.
-      const invocation = command.invocationName ?? command.name;
-      setMessage(`/${invocation} `);
+      setMessage(`/${command.invocationName} `);
       closeAutocomplete();
 
       const refocus = () => {

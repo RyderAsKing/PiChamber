@@ -57,13 +57,10 @@ copy.
   active, with precedence `command > snippet > mention`. Slash autocomplete
   opens only when `/` is the first character of the message; a `/` after any
   other text (including whitespace or a newline) never opens a picker.
-  The command palette (`../../CommandAutocomplete.tsx`) renders the rich
-  categorized list on desktop and a compact one-line-per-command list on
-  mobile with the same catalog, tap-vs-scroll guards, and listbox semantics.
-  While it is open the focused composer editor owns the command-combobox
-  linkage (`role=combobox`, `aria-expanded`, `aria-controls`,
-  `aria-activedescendant`); the palette listbox itself carries no
-  `aria-activedescendant`.
+  `../ui/ComposerAutocompletePopups.tsx` lists the choices of each and
+  `../ui/ComposerPicker.tsx` draws them all: selection, keys, the phone's
+  height limit. The editor keeps the focus and announces the list as its
+  combobox. A picker with nothing to pick gives Enter back to the message.
 - `tokenize.ts` — one pass producing every highlight range. Adding a construct
   to the language means adding it here, once.
 

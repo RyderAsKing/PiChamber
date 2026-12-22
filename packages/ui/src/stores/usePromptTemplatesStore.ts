@@ -6,7 +6,7 @@ import type { PiPromptTemplateUpdateInput, PiResourceListResponse } from "@/lib/
 import type { PiResource } from "@/lib/pi/types";
 import { getRuntimeKey } from "@/lib/runtime-switch";
 import { isSessionBusyError } from "@/lib/pi/mutation-status";
-import { invalidateCommandCatalogCache } from "@/lib/pi/commandCatalog";
+import { invalidateCommandCatalog } from "./useCommandCatalogStore";
 import { createDirectoryListCache, directoryListKey } from "./utils/directoryListCache";
 
 export interface PromptTemplate {
@@ -88,7 +88,7 @@ export const usePromptTemplatesStore = create<PromptTemplatesStore>()(
             ? { prompts, isLoading: false, ...changes(prompts, state) }
             : state);
           // A global prompt is a command in every folder; a project's only in its own.
-          invalidateCommandCatalogCache(locations.includes("global") ? null : directory);
+          invalidateCommandCatalog(locations.includes("global") ? null : directory);
           return result;
         } catch (error) {
           return isSessionBusyError(error) ? 'busy' : false;

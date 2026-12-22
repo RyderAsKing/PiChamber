@@ -5,6 +5,7 @@ import { piClient } from '@/lib/pi/client';
 import type { PiResourceListResponse } from '@/lib/pi/protocol';
 import type { PiResource } from '@/lib/pi/types';
 import { getRuntimeKey } from '@/lib/runtime-switch';
+import { invalidateCommandCatalog } from './useCommandCatalogStore';
 import { createDirectoryListCache, directoryListKey } from './utils/directoryListCache';
 import { createDeferredSafeJSONStorage } from './utils/safeStorage';
 
@@ -69,6 +70,7 @@ export const useSkillsStore = create<SkillsStore>()(
             if (getRuntimeKey() !== runtimeKey) return true;
             cache.replace(directoryListKey(runtimeKey), skills);
             set({ skills, isLoading: false });
+            invalidateCommandCatalog();
             return true;
           } catch {
             return false;

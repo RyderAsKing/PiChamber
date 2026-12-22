@@ -18,7 +18,7 @@ import { useExtensionConfigStore } from '@/plugins/extensionConfigStore';
 import { useMarketplaceStore } from '@/plugins/marketplaceStore';
 import { usePluginsStore } from '@/plugins/store';
 import { usePluginSessionStore } from '@/plugins/sessionStore';
-import { clearCommandCatalogForRuntimeSwitch } from '@/lib/pi/commandCatalog';
+import { resetCommandCatalogForRuntimeSwitch } from '@/stores/useCommandCatalogStore';
 import { resetFilesystemHomeCache } from '@/lib/fsApi';
 import { resetSttStatusCache } from '@/lib/dictation/stt-status';
 import { resetPiRuntimeHealthCache } from '@/lib/pi/transport';
@@ -47,9 +47,7 @@ export const resetAppForRuntimeEndpointChange = (detail: RuntimeEndpointChangedD
   useDirectoryStore.getState().resetForRuntimeSwitch();
   useSnippetsStore.getState().resetForRuntimeSwitch();
   usePromptTemplatesStore.getState().resetForRuntimeSwitch();
-  // Command and starter catalogs are runtime-scoped; stale previous-server
-  // rows must never render for the new runtime.
-  clearCommandCatalogForRuntimeSwitch();
+  resetCommandCatalogForRuntimeSwitch();
   // Boot-read memos are runtime-scoped: the previous host's home directory,
   // daemon health, and dictation status must never serve the new runtime.
   resetFilesystemHomeCache();

@@ -59,13 +59,6 @@ import { AttachedFilesList } from "./FileAttachment";
 import { lazyWithChunkRecovery } from "@/lib/chunkLoadRecovery";
 import { QueuedMessageChips } from "./QueuedMessageChips";
 import { useExtensionDraftSync } from "./hooks/useExtensionDraftSync";
-import type { FileMentionHandle } from "./FileMentionAutocomplete";
-import type {
-  CommandAutocompleteHandle,
-  CommandComboboxState,
-  CommandInfo,
-} from "./CommandAutocomplete";
-import type { SnippetAutocompleteHandle } from "./SnippetAutocomplete";
 import { cn } from "@/lib/utils";
 import { ModelControls, type MobileControlsPanel } from "./ModelControls";
 import { PendingChangesBar } from "./PendingChangesBar";
@@ -79,7 +72,6 @@ import { useThemeSystem } from "@/contexts/useThemeSystem";
 import { Icon } from "@/components/icon/Icon";
 import { Button } from "@/components/ui/button";
 import { DraftPresetChips } from "./DraftPresetChips";
-import { useChatSearchDirectory } from "@/hooks/useChatSearchDirectory";
 import { useGitStore, useIsGitRepo } from "@/stores/useGitStore";
 import { useDirectoryStore } from "@/stores/useDirectoryStore";
 import {
@@ -89,7 +81,7 @@ import {
 import { useDialogPresence } from "@/hooks/useDialogPresence";
 import { useRuntimeAPIs } from "@/hooks/useRuntimeAPIs";
 import { useEffectiveDirectory } from "@/hooks/useEffectiveDirectory";
-import { useCommandCatalog } from "@/hooks/useCommandCatalog";
+import { useCommandCatalog } from "@/stores/useCommandCatalogStore";
 import { sessionEvents } from "@/lib/sessionEvents";
 import {
   eventMatchesShortcut,
@@ -152,6 +144,7 @@ import {
 import { ExtensionStatusStrip } from "./ExtensionStatusWidgets";
 import { DraftBranchCheckoutDialog } from "./composer/ui/DraftBranchCheckoutDialog";
 import { ComposerAutocompletePopups } from "./composer/ui/ComposerAutocompletePopups";
+import type { ComposerPickerHandle, PickerListbox } from "./composer/ui/ComposerPicker";
 import { useExtensionOverlayDims } from "./extension/custom/useOverlayDims";
 import { ComposerFooter } from "./composer/ui/ComposerFooter";
 import { ComposerPluginToggles } from "./composer/ui/ComposerPluginToggles";
@@ -265,28 +258,11 @@ const ChatInputComponent: React.FC<ChatInputProps> = ({
   const [openAutocomplete, setOpenAutocomplete] =
     React.useState<AutocompleteKind | null>(null);
   const [autocompleteQuery, setAutocompleteQuery] = React.useState("");
-  // Slash-palette combobox linkage the focused editor owns while open.
-  const [commandComboboxState, setCommandComboboxState] =
-    React.useState<CommandComboboxState | null>(null);
+  const [pickerListbox, setPickerListbox] = React.useState<PickerListbox | null>(null);
   const closeAutocomplete = React.useCallback(
     () => setOpenAutocomplete(null),
     [],
   );
-  // Drop a stale listbox target when the command palette is not open so the
-  // next open never claims expanded with a detached ID.
-  React.useEffect(() => {
-    if (openAutocomplete !== "command") {
-      setCommandComboboxState((previous) =>
-        previous === null ? previous : null,
-      );
-    }
-  }, [openAutocomplete]);
-  // Only claim expanded with a valid aria-controls target.
-  const commandComboboxListboxId =
-    openAutocomplete === "command"
-      ? commandComboboxState?.listboxId
-      : undefined;
-  const commandComboboxExpanded = Boolean(commandComboboxListboxId);
   const [mobileControlsPanel, setMobileControlsPanel] =
     React.useState<MobileControlsPanel>(null);
   const [mobileDraftPicker, setMobileDraftPicker] = React.useState<
@@ -315,9 +291,7 @@ const ChatInputComponent: React.FC<ChatInputProps> = ({
     typeof setTimeout
   > | null>(null);
   const canAcceptDropRef = React.useRef(false);
-  const mentionRef = React.useRef<FileMentionHandle>(null);
-  const commandRef = React.useRef<CommandAutocompleteHandle>(null);
-  const snippetRef = React.useRef<SnippetAutocompleteHandle>(null);
+  const pickerRef = React.useRef<ComposerPickerHandle>(null);
   // Ref to track current message value without triggering re-renders in effects
   const messageRef = React.useRef(message);
   const currentChatDraftIdentityRef = React.useRef<ChatDraftIdentity | null>(
@@ -568,7 +542,6 @@ const ChatInputComponent: React.FC<ChatInputProps> = ({
   );
   const { git: runtimeGit } = useRuntimeAPIs();
   const { currentTheme } = useThemeSystem();
-  const chatSearchDirectory = useChatSearchDirectory();
   const isGitRepo = useIsGitRepo(currentDirectory);
   const currentGitStatus = useGitStore((state) =>
     currentDirectory
@@ -1923,9 +1896,7 @@ const ChatInputComponent: React.FC<ChatInputProps> = ({
     message,
     setMessage,
     openAutocomplete,
-    commandRef,
-    snippetRef,
-    mentionRef,
+    pickerRef,
     composerRef,
     messageHistory,
     isMobile,
@@ -2134,8 +2105,8 @@ const ChatInputComponent: React.FC<ChatInputProps> = ({
   // Mention paths are shown relative to the project the chat searches.
   const toMentionPath = React.useCallback(
     (absolutePath: string) =>
-      toProjectRelativeMentionPath(absolutePath, chatSearchDirectory || ""),
-    [chatSearchDirectory],
+      toProjectRelativeMentionPath(absolutePath, currentDirectory || ""),
+    [currentDirectory],
   );
 
   const {
@@ -2496,14 +2467,12 @@ const ChatInputComponent: React.FC<ChatInputProps> = ({
                 <ComposerAutocompletePopups
                   open={openAutocomplete}
                   query={autocompleteQuery}
-                  commandRef={commandRef}
-                  snippetRef={snippetRef}
-                  mentionRef={mentionRef}
+                  ref={pickerRef}
                   onCommandSelect={handleCommandSelect}
                   onSnippetSelect={handleSnippetSelect}
                   onFileSelect={handleFileSelect}
                   onClose={closeAutocomplete}
-                  onCommandComboboxStateChange={setCommandComboboxState}
+                  onListboxChange={setPickerListbox}
                 />
                 <ComposerFooter
                   isMobile={isMobile}
@@ -2712,13 +2681,7 @@ const ChatInputComponent: React.FC<ChatInputProps> = ({
                             isMobile ? "[data-composer-bound]" : undefined
                           }
                           boundGapPx={MOBILE_COMPOSER_BOUND_GAP_PX}
-                          commandComboboxExpanded={commandComboboxExpanded}
-                          commandComboboxListboxId={commandComboboxListboxId}
-                          commandComboboxActiveOptionId={
-                            commandComboboxExpanded
-                              ? commandComboboxState?.activeOptionId
-                              : undefined
-                          }
+                          listbox={pickerListbox}
                           className={cn(
                             "relative z-10",
                             isInlineComposer

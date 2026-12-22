@@ -2,8 +2,6 @@ import { describe, expect, spyOn, test } from 'bun:test';
 import { toast } from '@/components/ui/toast';
 import type { AttachedFile } from '@/stores/types/sessionTypes';
 import { assignImageAttachmentFilenames, buildAttachmentCitationText } from '../attachmentCitations';
-import { commandInvocationName, filterAndSortCommands, mergeCommandAutocompleteItems, type CommandAutocompleteCategory } from '../commandAutocompleteItems';
-import { commandListboxId, commandOptionId, resolveCommandActiveOptionId, sanitizeComboboxIdSegment } from '../commandComboboxAria';
 import { toProjectRelativeMentionPath } from './attachments/filePaths';
 import { attachmentsForSend } from './submit/buildOutgoingMessage';
 import { isLocalSlashCommand, parseSlashCommand, tryExecuteLocalSlashCommand } from './submit/slashCommands';
@@ -105,59 +103,6 @@ describe('slash commands', () => {
     shown.mockRestore();
     expect(handled ? done : null).toEqual(expected);
     expect(isLocalSlashCommand(command.name)).toBe(command.name !== 'custom');
-  });
-});
-
-describe('the command list', () => {
-  type Item = Parameters<typeof commandInvocationName>[0] & { source?: 'pichamber' | 'pi' | 'skill' | 'extension' | 'prompt'; description?: string; searchAliases?: string[]; isBuiltIn?: boolean; isSkill?: boolean };
-  const item = (source: Item['source'], description: string, more: Partial<Item> = {}): Item => ({ name: 'review', source, description, ...more });
-  const builtIn = item('pichamber', 'built-in', { isBuiltIn: true });
-  const piBuiltIn = item('pi', 'pi built-in', { isBuiltIn: true });
-  const extension = item('extension', 'extension');
-  const skill = item('skill', 'skill', { isSkill: true });
-  const piSkill = item('pi', 'pi skill', { isSkill: true });
-  const prompt = item('prompt', 'prompt');
-  const custom = item('pi', 'custom');
-
-  // The row that stays is the one Pi runs; it is still found by the others' words.
-  test.each([
-    ['PiChamber before all', [builtIn], [custom, extension], [skill], [prompt], builtIn, ['custom', 'extension', 'skill', 'prompt']],
-    ['Pi before a skill', [], [piBuiltIn], [skill], [], piBuiltIn, ['skill']],
-    ['an extension before a skill and a prompt', [], [extension], [skill], [prompt], extension, ['skill', 'prompt']],
-    ['a skill before Pi\'s own row for it', [], [custom, piSkill], [skill], [prompt], skill, ['pi skill', 'custom', 'prompt']],
-    ['a prompt before a custom command', [], [custom], [], [prompt], prompt, ['custom']],
-    ['the first of two alike', [], [custom, item('pi', 'second')], [], [], custom, ['second']],
-  ])('one name: %s', (_name, builtIns, commands, skills, prompts, winner, searchAliases) => {
-    expect(mergeCommandAutocompleteItems(builtIns, commands, skills, prompts)).toEqual([{ ...winner, searchAliases }]);
-    expect(winner.searchAliases).toBeUndefined();
-  });
-
-  const catalog: Item[] = mergeCommandAutocompleteItems<Item>(
-    [{ name: 'undo', source: 'pichamber', isBuiltIn: true }],
-    [{ name: 'deploy', source: 'extension' }, { name: 'Undo', source: 'pi' }],
-    [{ name: 'review', invocationName: 'skill:review', source: 'skill', isSkill: true, description: 'Read the code' }],
-    [{ name: 'review', source: 'prompt' }],
-  );
-  test.each<[string, CommandAutocompleteCategory, string[]]>([
-    ['', 'all', ['deploy', 'review', 'skill:review', 'undo', 'Undo']],
-    ['', 'system', ['undo']],
-    ['', 'skills', ['skill:review']],
-    ['', 'extensions', ['deploy']],
-    ['', 'prompts', ['review']],
-    ['re', 'all', ['review', 'skill:review']],
-    [' skill:re ', 'all', ['skill:review']],
-    ['read the', 'all', ['skill:review']],
-    ['#sig', 'all', []],
-  ])('for %j in %s shows %j', (query, category, expected) => {
-    expect(filterAndSortCommands(catalog, query, category).map(commandInvocationName)).toEqual(expected);
-  });
-
-  test('names its rows for screen readers', () => {
-    const list = commandListboxId(sanitizeComboboxIdSegment(':r0:'));
-    const active = { loading: false, hasSelectedCommand: true, selectedIndex: 1, listboxId: list };
-    expect([list, resolveCommandActiveOptionId(active)]).toEqual(['command-listbox-r0', commandOptionId(list, 1)]);
-    expect([{ loading: true }, { hasSelectedCommand: false }].map((change) => resolveCommandActiveOptionId({ ...active, ...change }))).toEqual([undefined, undefined]);
-    expect(commandListboxId('')).toBe('command-listbox-commands');
   });
 });
 

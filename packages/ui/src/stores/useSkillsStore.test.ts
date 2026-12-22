@@ -5,7 +5,7 @@ let resourcesImpl: () => Promise<{ skills: Array<{ id: string; name: string; des
 mock.module('@/lib/pi/client', () => ({
   piClient: { listResources: () => resourcesImpl() },
 }));
-mock.module('@/lib/runtime-switch', () => ({ getRuntimeKey: () => 'runtime-1' }));
+mock.module('@/lib/runtime-switch', () => ({ getRuntimeKey: () => 'runtime-1', subscribeRuntimeEndpointChanged: () => () => {} }));
 mock.module('./utils/safeStorage', () => ({
   createDeferredSafeJSONStorage: () => ({ getItem: async () => null, setItem: async () => undefined, removeItem: async () => undefined }),
 }));
