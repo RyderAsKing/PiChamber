@@ -7,32 +7,26 @@ interface CheckboxProps {
   checked: boolean;
   onChange: (checked: boolean) => void;
   disabled?: boolean;
-  indeterminate?: boolean;
   ariaLabel?: string;
   className?: string;
   iconClassName?: string;
-  /** @deprecated size is fixed; prop retained for backwards compatibility */
-  size?: 'sm' | 'default';
 }
 
 export const Checkbox = React.memo<CheckboxProps>(function Checkbox({
   checked,
   onChange,
   disabled = false,
-  indeterminate,
   ariaLabel,
   className,
   iconClassName,
 }) {
   const boxSize = 'h-[14px] w-[14px] min-h-[14px] min-w-[14px]';
   const iconSize = 'h-[10px] w-[10px] min-h-[10px] min-w-[10px]';
-  const isOn = checked || indeterminate;
   return (
     <BaseCheckbox.Root
       checked={checked}
       onCheckedChange={(next) => onChange(Boolean(next))}
       disabled={disabled}
-      indeterminate={indeterminate}
       aria-label={ariaLabel}
       className={cn(
         // AlignUI-style rounded box. Use a real border so press/hover states never lose the outline.
@@ -41,7 +35,7 @@ export const Checkbox = React.memo<CheckboxProps>(function Checkbox({
         'transition-[background-color,border-color,box-shadow] duration-200 ease-out',
         // Drive fill directly from React props so the initial paint matches
         // the final state without waiting for Base UI to hydrate data attrs.
-        isOn
+        checked
           ? 'border-[color:color-mix(in_srgb,var(--primary-base)_65%,var(--interactive-border))] bg-transparent shadow-none hover:bg-[var(--interactive-hover)] hover:border-[color:color-mix(in_srgb,var(--primary-base)_75%,var(--interactive-border))]'
           : 'border-[var(--interactive-border-hover)] bg-transparent shadow-none hover:bg-[var(--interactive-hover)] hover:border-[var(--interactive-border-hover)]',
         // focus: transparent offset so parent bg (e.g. sidebar) doesn't create a visible gap
@@ -60,11 +54,7 @@ export const Checkbox = React.memo<CheckboxProps>(function Checkbox({
           iconClassName,
         )}
       >
-        {indeterminate ? (
-          <Icon name="subtract" className={cn(iconSize, 'text-[var(--primary-base)]')} />
-        ) : (
-          <Icon name="check" className={cn(iconSize, 'text-[var(--primary-base)]')} />
-        )}
+        <Icon name="check" className={cn(iconSize, 'text-[var(--primary-base)]')} />
       </BaseCheckbox.Indicator>
     </BaseCheckbox.Root>
   );

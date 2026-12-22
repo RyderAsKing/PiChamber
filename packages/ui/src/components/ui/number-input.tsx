@@ -11,7 +11,6 @@ interface NumberInputProps
   min?: number
   max?: number
   step?: number
-  containerClassName?: string
   fallbackValue?: number
   onClear?: () => void
   emptyLabel?: string
@@ -47,7 +46,6 @@ const NumberInput = React.forwardRef<HTMLInputElement, NumberInputProps>(
       max = Infinity,
       step = 1,
       className,
-      containerClassName,
       onBlur,
       onKeyDown,
       disabled,
@@ -204,7 +202,6 @@ const NumberInput = React.forwardRef<HTMLInputElement, NumberInputProps>(
             "flex h-8 shrink-0 items-stretch overflow-x-hidden overflow-y-hidden rounded-lg border border-border bg-transparent select-none overscroll-contain",
             "[-webkit-user-select:none] [-webkit-touch-callout:none]",
             "disabled:pointer-events-none disabled:opacity-50",
-            containerClassName
           )}
         >
           <button
@@ -259,7 +256,6 @@ const NumberInput = React.forwardRef<HTMLInputElement, NumberInputProps>(
           "flex h-8 shrink-0 items-stretch overflow-x-hidden overflow-y-hidden rounded-md border border-border bg-transparent",
           "disabled:pointer-events-none disabled:opacity-50",
           "transition-[background-color,border-color,box-shadow] duration-150 ease-in-out",
-          containerClassName
         )}
       >
         <button

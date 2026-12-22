@@ -4,7 +4,6 @@ import { cn } from '@/lib/utils';
 interface CommitInputProps {
   value: string;
   onChange: (value: string) => void;
-  placeholder?: string;
   disabled?: boolean;
   hasTouchInput?: boolean;
   isMobile?: boolean;
@@ -16,12 +15,10 @@ const MAX_HEIGHT = 200;
 export const CommitInput: React.FC<CommitInputProps> = ({
   value,
   onChange,
-  placeholder,
   disabled = false,
   hasTouchInput = false,
   isMobile = false,
 }) => {
-  
   const textareaRef = React.useRef<HTMLTextAreaElement>(null);
 
   // Auto-resize based on content (layout phase to avoid mount flicker)
@@ -55,7 +52,7 @@ export const CommitInput: React.FC<CommitInputProps> = ({
       ref={textareaRef}
       value={value}
       onChange={(e) => onChange(e.target.value)}
-      placeholder={placeholder ?? "Commit message"}
+      placeholder="Commit message"
       rows={1}
       disabled={disabled}
       autoCorrect={hasTouchInput ? 'on' : 'off'}

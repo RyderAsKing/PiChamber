@@ -4,14 +4,12 @@ import { STACKED_DIFF_MOUNT_MARGIN } from './diffTurnUtils';
 import type { FileEntry } from './diffTypes';
 
 export function useDiffScrollManager({
-  pinSelectedFileHeaderToTopOnNavigate,
   scrollRequestNonce,
   changedFiles,
   expandedFiles,
   setMountedStackedFiles,
   fileDiffRefreshNonce,
 }: {
-  pinSelectedFileHeaderToTopOnNavigate: boolean;
   scrollRequestNonce: number;
   changedFiles: FileEntry[];
   expandedFiles: Set<string>;
@@ -20,10 +18,8 @@ export function useDiffScrollManager({
 }) {
   const diffScrollRef = React.useRef<HTMLElement | null>(null);
   const fileSectionRefs = React.useRef(new Map<string, HTMLDivElement | null>());
-  const [pinnedStackedTarget, setPinnedStackedTarget] = React.useState<string | null>(null);
   const pendingScrollTargetRef = React.useRef<string | null>(null);
   const pendingScrollFrameRef = React.useRef<number | null>(null);
-  const shouldPinAfterAlignRef = React.useRef(false);
   const visibleSyncFrameRef = React.useRef<number | null>(null);
   const expandedFilesRef = React.useRef(expandedFiles);
   const lastScrollAnchorRef = React.useRef<DiffScrollAnchor | null>(null);
@@ -46,8 +42,6 @@ export function useDiffScrollManager({
 
   const cancelPendingScrollAlignment = React.useCallback(() => {
     pendingScrollTargetRef.current = null;
-    shouldPinAfterAlignRef.current = false;
-    setPinnedStackedTarget(null);
     if (pendingScrollFrameRef.current !== null) {
       window.cancelAnimationFrame(pendingScrollFrameRef.current);
       pendingScrollFrameRef.current = null;
@@ -157,84 +151,38 @@ export function useDiffScrollManager({
   }, []);
 
   React.useEffect(() => {
-    const target = pendingScrollTargetRef.current;
-    if (!target) return;
+    if (!pendingScrollTargetRef.current) return;
 
-    let attempts = 0;
-    const maxAttempts = 20;
-    let cancelled = false;
-
-    const cancelPending = (clearPinnedTarget = true) => {
-      if (cancelled) {
-        return;
-      }
-      cancelled = true;
-      pendingScrollTargetRef.current = null;
-      shouldPinAfterAlignRef.current = false;
-      if (clearPinnedTarget) {
-        setPinnedStackedTarget(null);
-      }
-      if (pendingScrollFrameRef.current !== null) {
-        window.cancelAnimationFrame(pendingScrollFrameRef.current);
-        pendingScrollFrameRef.current = null;
-      }
-    };
-
+    // The section may not be drawn yet, so give it a few frames to appear.
+    let framesLeft = 20;
     const tryAlign = () => {
-      if (cancelled) {
-        pendingScrollFrameRef.current = null;
+      const target = pendingScrollTargetRef.current;
+      framesLeft -= 1;
+      if (target && !scrollToFile(target) && framesLeft > 0) {
+        pendingScrollFrameRef.current = window.requestAnimationFrame(tryAlign);
         return;
       }
-      const currentTarget = pendingScrollTargetRef.current;
-      if (!currentTarget) {
-        cancelPending();
-        pendingScrollFrameRef.current = null;
-        return;
-      }
-
-      const result = scrollToFile(currentTarget);
-      if (!result) {
-        attempts += 1;
-        if (attempts < maxAttempts) {
-          pendingScrollFrameRef.current = window.requestAnimationFrame(tryAlign);
-        } else {
-          cancelPending();
-          pendingScrollFrameRef.current = null;
-        }
-        return;
-      }
-
-      if (pinSelectedFileHeaderToTopOnNavigate && shouldPinAfterAlignRef.current) {
-        setPinnedStackedTarget(currentTarget);
-        cancelPending(false);
-        return;
-      }
-      cancelPending();
+      pendingScrollTargetRef.current = null;
+      pendingScrollFrameRef.current = null;
     };
-
     pendingScrollFrameRef.current = window.requestAnimationFrame(tryAlign);
 
     return () => {
-      cancelled = true;
       if (pendingScrollFrameRef.current !== null) {
         window.cancelAnimationFrame(pendingScrollFrameRef.current);
         pendingScrollFrameRef.current = null;
       }
     };
-  }, [pinSelectedFileHeaderToTopOnNavigate, scrollRequestNonce, scrollToFile]);
+  }, [scrollRequestNonce, scrollToFile]);
 
   return {
     diffScrollRef,
-    fileSectionRefs,
-    pinnedStackedTarget,
     pendingScrollTargetRef,
-    shouldPinAfterAlignRef,
     pendingScrollAnchorRestoreRef,
     lastScrollAnchorRef,
     captureScrollAnchor,
     cancelPendingScrollAlignment,
     queueVisibleStackedFilesSync,
     registerSectionRef,
-    scrollToFile,
   };
 }

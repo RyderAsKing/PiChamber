@@ -20,7 +20,7 @@ export const FireworksProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   return (
     <FireworksContext.Provider value={value}>
       {children}
-      <FireworksAnimation isActive={isActive} burstKey={burstKey} />
+      {isActive ? <FireworksAnimation key={burstKey} /> : null}
     </FireworksContext.Provider>
   );
 };

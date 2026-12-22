@@ -16,7 +16,6 @@ import { ChangesPanel, type ChangesGroupConfig } from './ChangesPanel';
 import { CommitSection } from './CommitSection';
 import { SyncActions } from './SyncActions';
 import { BranchSelector } from './BranchSelector';
-import { WorktreeBranchDisplay } from './WorktreeBranchDisplay';
 import { PierreDiffViewer } from '../PierreDiffViewer';
 import { WorkingMark } from '@/components/ui/WorkingMark';
 
@@ -42,10 +41,8 @@ type MobileGitChromeProps = {
   localBranches: string[];
   remoteBranches: string[];
   branchInfo: Record<string, { ahead?: number; behind?: number }> | undefined;
-  isWorktreeMode: boolean;
   onCheckoutBranch: (branch: string) => void;
   onCreateBranch: (name: string, remote?: GitRemote) => Promise<void>;
-  onRenameBranch?: (oldName: string, newName: string) => Promise<void>;
   commitAction: CommitAction;
   commitMessage: string;
   hasPendingIndexMutation: boolean;
@@ -80,10 +77,8 @@ export const MobileGitChrome: React.FC<MobileGitChromeProps> = ({
   localBranches,
   remoteBranches,
   branchInfo,
-  isWorktreeMode,
   onCheckoutBranch,
   onCreateBranch,
-  onRenameBranch,
   commitAction,
   commitMessage,
   hasPendingIndexMutation,
@@ -191,6 +186,12 @@ export const MobileGitChrome: React.FC<MobileGitChromeProps> = ({
     return groups;
   }, [handleViewChangeDiff, onMoveChangePaths, onRevertFile, stagedChangeEntries, unstagedChangeEntries]);
 
+  const commit = (pushAfter: boolean) => {
+    if (!commitMessage.trim()) toast.error('Enter a commit message');
+    else if (stagedChangeEntries.length === 0) toast.error('Select at least one file to commit');
+    else onCommit({ pushAfter });
+  };
+
   const { label: surfaceLabel, icon: surfaceIcon } = getGitRailPresentation(isGitRepo);
 
   const renderListState = React.useCallback((state: React.ReactNode) => (
@@ -216,12 +217,7 @@ export const MobileGitChrome: React.FC<MobileGitChromeProps> = ({
   if (isGitRepo === false) {
     return renderListState(
       <React.Suspense fallback={<MobileGitState loading message="Loading last turn changes..." />}>
-        <DiffView
-          diffScope="turn"
-          hideStackedFileSidebar
-          stackedDefaultCollapsedAll
-          flushContent
-        />
+        <DiffView diffScope="turn" />
       </React.Suspense>,
     );
   }
@@ -244,22 +240,15 @@ export const MobileGitChrome: React.FC<MobileGitChromeProps> = ({
       <MobileSurfaceHeader
         leading={
           <div className="min-w-0 flex-1 -ml-2">
-            {isWorktreeMode ? (
-              <WorktreeBranchDisplay
-                currentBranch={status?.current}
-                onRename={onRenameBranch}
-              />
-            ) : (
-              <BranchSelector
-                currentBranch={status?.current}
-                localBranches={localBranches}
-                remoteBranches={remoteBranches}
-                branchInfo={branchInfo}
-                onCheckout={onCheckoutBranch}
-                onCreate={onCreateBranch}
-                remotes={effectiveRemotes}
-              />
-            )}
+            <BranchSelector
+              currentBranch={status?.current}
+              localBranches={localBranches}
+              remoteBranches={remoteBranches}
+              branchInfo={branchInfo}
+              onCheckout={onCheckoutBranch}
+              onCreate={onCreateBranch}
+              remotes={effectiveRemotes}
+            />
           </div>
         }
         actions={
@@ -285,7 +274,6 @@ export const MobileGitChrome: React.FC<MobileGitChromeProps> = ({
               revertingPaths={revertingPaths}
               onRevertAll={onRevertAll}
               isRevertingAll={isRevertingAll}
-              headerBackgroundClassName="bg-transparent"
               onVisiblePathsChange={onVisiblePathsChange}
             />
           </div>
@@ -294,28 +282,8 @@ export const MobileGitChrome: React.FC<MobileGitChromeProps> = ({
               stagedCount={stagedChangeEntries.length}
               commitMessage={commitMessage}
               onCommitMessageChange={onCommitMessageChange}
-              onCommit={() => {
-                if (!commitMessage.trim()) {
-                  toast.error('Enter a commit message');
-                  return;
-                }
-                if (stagedChangeEntries.length === 0) {
-                  toast.error('Select at least one file to commit');
-                  return;
-                }
-                onCommit({ pushAfter: false });
-              }}
-              onCommitAndPush={() => {
-                if (!commitMessage.trim()) {
-                  toast.error('Enter a commit message');
-                  return;
-                }
-                if (stagedChangeEntries.length === 0) {
-                  toast.error('Select at least one file to commit');
-                  return;
-                }
-                onCommit({ pushAfter: true });
-              }}
+              onCommit={() => commit(false)}
+              onCommitAndPush={() => commit(true)}
               commitAction={commitAction}
               hasPendingIndexMutation={hasPendingIndexMutation}
             />
@@ -407,7 +375,6 @@ const MobileDiffDetail: React.FC<{
               fileName={path}
               renderSideBySide={false}
               wrapLines
-              layout="inline"
             />
           </ScrollShadow>
         )}

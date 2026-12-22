@@ -628,7 +628,6 @@ export const useUIStore = create<UIStore>()(
         // mode, opens a fresh singleton tab when none exists, and toggles the
         // panel closed when the requested mode is already active and visible.
         openContextSurface: (directory, mode) => {
-          const requestedMode = mode === 'diff' ? 'git' : mode;
           const normalizedDirectory = normalizeDirectoryPathKey((directory || '').trim());
           if (!normalizedDirectory) {
             return;
@@ -639,12 +638,12 @@ export const useUIStore = create<UIStore>()(
           const tabs = panelState?.tabs ?? [];
           const activeTab = tabs.find((tab) => tab.id === panelState?.activeTabId) ?? null;
 
-          if (panelState?.isOpen && activeTab?.mode === requestedMode) {
+          if (panelState?.isOpen && activeTab?.mode === mode) {
             state.closeContextPanel(normalizedDirectory);
             return;
           }
 
-          const tabsOfMode = tabs.filter((tab) => tab.mode === requestedMode);
+          const tabsOfMode = tabs.filter((tab) => tab.mode === mode);
           if (tabsOfMode.length > 0) {
             // `>=` so equal timestamps (same-millisecond opens) resolve to the
             // later tab in insertion order.
@@ -656,11 +655,11 @@ export const useUIStore = create<UIStore>()(
           // Content-driven modes need a payload (a preview URL or session);
           // the rail renders them disabled until content exists. 'file' opens
           // an empty editor whose embedded tree picks the first file.
-          if (requestedMode === 'preview') {
+          if (mode === 'preview') {
             return;
           }
 
-          state.openContextPanelTab(normalizedDirectory, { mode: requestedMode });
+          state.openContextPanelTab(normalizedDirectory, { mode: mode });
         },
 
         openContextRailPanel: (directory, railId, label, options) => {

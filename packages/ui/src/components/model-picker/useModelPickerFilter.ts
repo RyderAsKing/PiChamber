@@ -8,15 +8,12 @@ const STICKY_FADE_MAX_SIZE = 48;
 const STICKY_FADE_MIN_SIZE = 32;
 const STICKY_FADE_CLEAR_MAX_SIZE = 24;
 
-export interface UseModelPickerFilterOptions {
+interface UseModelPickerFilterOptions {
   providers: ModelPickerProvider[];
   favoriteModels: ModelPickerEntry[];
   recentModels: ModelPickerEntry[];
   searchQuery: string;
   hiddenModels?: HiddenModel[];
-  allowedProviderIds?: string[];
-  isModelAllowed?: (providerID: string, modelID: string) => boolean;
-  stickyHeaders?: boolean;
   scrollRef: React.MutableRefObject<HTMLElement | null>;
   collapsedSections: Set<string>;
 }
@@ -27,18 +24,10 @@ export function useModelPickerFilter({
   recentModels,
   searchQuery,
   hiddenModels = [],
-  allowedProviderIds,
-  isModelAllowed,
-  stickyHeaders = true,
   scrollRef,
   collapsedSections,
 }: UseModelPickerFilterOptions) {
   const stickyFadeSizeRef = React.useRef(0);
-
-  const allowedProviderSet = React.useMemo(() => {
-    if (!allowedProviderIds) return null;
-    return new Set(allowedProviderIds);
-  }, [allowedProviderIds]);
 
   const providerById = React.useMemo(
     () => new Map(providers.map((provider) => [provider.id, provider])),
@@ -61,46 +50,27 @@ export function useModelPickerFilter({
     [searchQuery]
   );
 
-  const filteredFavorites = React.useMemo(
-    () =>
-      favoriteModels.filter(({ model, providerID, modelID }) => {
-        if (allowedProviderSet && !allowedProviderSet.has(providerID)) return false;
-        if (isModelAllowed && !isModelAllowed(providerID, modelID)) return false;
-        if (isHidden(providerID, modelID)) return false;
-        const providerName = providerById.get(providerID)?.name || providerID;
-        return matchesQuery(getModelDisplayName(model), providerName);
-      }),
-    [allowedProviderSet, favoriteModels, isHidden, isModelAllowed, matchesQuery, providerById]
+  const isListed = React.useCallback(
+    ({ model, providerID, modelID }: ModelPickerEntry) => !isHidden(providerID, modelID)
+      && matchesQuery(getModelDisplayName(model), providerById.get(providerID)?.name || providerID),
+    [isHidden, matchesQuery, providerById]
   );
 
-  const filteredRecents = React.useMemo(
-    () =>
-      recentModels.filter(({ model, providerID, modelID }) => {
-        if (allowedProviderSet && !allowedProviderSet.has(providerID)) return false;
-        if (isModelAllowed && !isModelAllowed(providerID, modelID)) return false;
-        if (isHidden(providerID, modelID)) return false;
-        const providerName = providerById.get(providerID)?.name || providerID;
-        return matchesQuery(getModelDisplayName(model), providerName);
-      }),
-    [allowedProviderSet, isHidden, isModelAllowed, matchesQuery, providerById, recentModels]
-  );
+  const filteredFavorites = React.useMemo(() => favoriteModels.filter(isListed), [favoriteModels, isListed]);
+  const filteredRecents = React.useMemo(() => recentModels.filter(isListed), [isListed, recentModels]);
 
   const filteredProviders = React.useMemo(
     () =>
       providers
-        .filter((provider) => !allowedProviderSet || allowedProviderSet.has(provider.id))
-        .map((provider) => {
-          const models = Array.isArray(provider.models) ? provider.models : [];
-          const filteredModels = models.filter((model) => {
-            const modelID = typeof model.id === 'string' ? model.id : '';
-            if (!modelID || isHidden(provider.id, modelID)) return false;
-            if (isModelAllowed && !isModelAllowed(provider.id, modelID)) return false;
-            return matchesQuery(getModelDisplayName(model), provider.name || provider.id);
-          });
-          return { ...provider, models: filteredModels };
-        })
+        .map((provider) => ({
+          ...provider,
+          models: (Array.isArray(provider.models) ? provider.models : []).filter((model) => (
+            typeof model.id === 'string' && model.id !== ''
+              && isListed({ model, providerID: provider.id, modelID: model.id })
+          )),
+        }))
         .filter((provider) => provider.models.length > 0),
-    [allowedProviderSet, isHidden, isModelAllowed, matchesQuery, providers]
+    [isListed, providers]
   );
 
   const visibleSectionKeys = React.useMemo(
@@ -139,8 +109,8 @@ export function useModelPickerFilter({
   );
 
   React.useLayoutEffect(() => {
-    if (stickyHeaders && scrollRef.current) syncStickyFade(scrollRef.current);
-  }, [scrollRef, stickyHeaders, syncStickyFade, visibleSectionKeys]);
+    if (scrollRef.current) syncStickyFade(scrollRef.current);
+  }, [scrollRef, syncStickyFade, visibleSectionKeys]);
 
   const flatModelList = React.useMemo(() => {
     const items: ModelPickerEntry[] = [];
@@ -164,12 +134,9 @@ export function useModelPickerFilter({
   );
 
   return {
-    allowedProviderSet,
-    providerById,
     filteredFavorites,
     filteredRecents,
     filteredProviders,
-    visibleSectionKeys,
     flatModelList,
     favoriteLookup,
     syncStickyFade,

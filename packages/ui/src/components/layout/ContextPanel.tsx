@@ -6,16 +6,15 @@ import { FilesEmptyState } from './context-panel/FilesEmptyState';
 import { PreviewPane } from './context-panel/PreviewPane';
 
 import { FileTypeIcon } from '@/components/icons/FileTypeIcon';
-import { DiffViewIcon } from '@/components/icons/DiffIcon';
 import { Button } from '@/components/ui/button';
 import { SortableTabsStrip } from '@/components/ui/sortable-tabs-strip';
 import { TerminalView } from '@/components/views/TerminalView';
-import { DiffView, FilesView, GitView, IssuesSurface, PullRequestsSurface } from '@/lib/lazyViews';
+import { FilesView, GitView, IssuesSurface, PullRequestsSurface } from '@/lib/lazyViews';
 
 import { useEffectiveDirectory } from '@/hooks/useEffectiveDirectory';
 import { cn } from '@/lib/utils';
 import { useFilesViewTabsStore } from '@/stores/useFilesViewTabsStore';
-import { useUIStore, type ContextPanelMode, type PendingDiffScope } from '@/stores/useUIStore';
+import { useUIStore, type ContextPanelMode } from '@/stores/useUIStore';
 import { getGitRailPresentation } from '@/lib/surfaces/registry';
 import { useIsGitRepo } from '@/stores/useGitStore';
 import { ContextPanelContent } from './ContextSidebarTab';
@@ -70,7 +69,6 @@ const getRelativePathLabel = (filePath: string | null, directory: string): strin
 
 const getModeLabel = (mode: ContextPanelMode, isGitRepo: boolean | null = null): string => {
   if (mode === 'file') return "Files";
-  if (mode === 'diff') return "Changes";
   if (mode === 'preview') return "Preview";
   if (mode === 'browser') return "Browser";
   if (mode === 'git') return getGitRailPresentation(isGitRepo).label;
@@ -101,7 +99,7 @@ const getFileNameFromPath = (path: string | null): string | null => {
 };
 
 const getTabLabel = (
-  tab: { mode: ContextPanelMode; label: string | null; targetPath: string | null; stagedDiff?: boolean },
+  tab: { mode: ContextPanelMode; label: string | null; targetPath: string | null },
   isGitRepo: boolean | null = null,
 ): string => {
 
@@ -126,10 +124,6 @@ const getTabLabel = (
     return "Preview";
   }
 
-  if (tab.mode === 'diff') {
-    return "Changes";
-  }
-
   return getModeLabel(tab.mode, isGitRepo);
 };
 
@@ -142,10 +136,6 @@ const getTabIcon = (
     return tab.targetPath
       ? <FileTypeIcon filePath={tab.targetPath} className="h-3.5 w-3.5" />
       : undefined;
-  }
-
-  if (tab.mode === 'diff') {
-    return <DiffViewIcon className="h-3.5 w-3.5" />;
   }
 
   if (tab.mode === 'git') {
@@ -203,7 +193,6 @@ export const ContextPanel: React.FC = () => {
   const panelState = useUIStore((state) => (directoryKey ? state.contextPanelByDirectory[directoryKey] : undefined));
   const closeContextPanel = useUIStore((state) => state.closeContextPanel);
   const closeContextPanelTab = useUIStore((state) => state.closeContextPanelTab);
-  const openContextPanelTab = useUIStore((state) => state.openContextPanelTab);
   const toggleContextPanelExpanded = useUIStore((state) => state.toggleContextPanelExpanded);
   const setContextPanelWidth = useUIStore((state) => state.setContextPanelWidth);
   const setActiveContextPanelTab = useUIStore((state) => state.setActiveContextPanelTab);
@@ -235,10 +224,6 @@ export const ContextPanel: React.FC = () => {
   // views) when the git surface is active. GitView owns the git state and
   // portals its single header row here so the panel keeps a single header.
   const [gitHeaderSlot, setGitHeaderSlot] = React.useState<HTMLDivElement | null>(null);
-  // Slot that hosts the diff toolbar (change-scope picker plus view actions)
-  // when a diff surface is active. DiffView owns the diff state and portals
-  // its toolbar here so the panel keeps a single header.
-  const [diffHeaderSlot, setDiffHeaderSlot] = React.useState<HTMLDivElement | null>(null);
   // Slot that hosts the pull-requests/issues list actions (Refresh + the
   // primary action such as New issue) when those singleton surfaces show
   // their list route. The lists own the action state and portal it here so
@@ -447,19 +432,6 @@ export const ContextPanel: React.FC = () => {
 
   }, [activeTab, directoryKey, setSelectedFilePath]);
 
-  const handleDiffScopeChange = React.useCallback((nextScope: PendingDiffScope) => {
-    if (!directoryKey || activeTab?.mode !== 'diff') {
-      return;
-    }
-
-    openContextPanelTab(directoryKey, {
-      mode: 'diff',
-      targetPath: activeTab.targetPath,
-      stagedDiff: nextScope === 'staged',
-      diffScope: nextScope,
-    });
-  }, [activeTab, directoryKey, openContextPanelTab]);
-
   // The rail switches between surfaces. The in-panel strip lists instances of
   // the active multi-instance surface, such as open files and preview targets.
   const isMultiInstanceMode = activeTab?.mode === 'file' || activeTab?.mode === 'preview';
@@ -521,10 +493,6 @@ export const ContextPanel: React.FC = () => {
 
   const browserTabs = React.useMemo(
     () => tabs.filter((tab) => tab.mode === 'browser'),
-    [tabs],
-  );
-  const diffTabs = React.useMemo(
-    () => tabs.filter((tab) => tab.mode === 'diff'),
     [tabs],
   );
   const hasTerminalTab = React.useMemo(
@@ -590,7 +558,6 @@ export const ContextPanel: React.FC = () => {
   }, [activeTab?.mode, clearGitReturnToFile, directoryKey, gitReturnToFile, isOpen]);
   const isTerminalPanelActive = activeTab?.mode === 'terminal';
   const isGitPanelActive = activeTab?.mode === 'git';
-  const isDiffPanelActive = activeTab?.mode === 'diff';
 
   const header = (
     <header className="flex h-10 items-stretch border-b border-border">
@@ -621,8 +588,6 @@ export const ContextPanel: React.FC = () => {
             }
             reorderContextPanelTabs(directoryKey, activeTabID, overTabID);
           }}
-          layoutMode="scrollable"
-          variant="default"
         />
       ) : isTerminalPanelActive ? (
         <div
@@ -635,13 +600,6 @@ export const ContextPanel: React.FC = () => {
         <div
           ref={(node) => {
             setGitHeaderSlot(node);
-          }}
-          className="flex min-w-0 flex-1 items-center overflow-hidden px-1"
-        />
-      ) : isDiffPanelActive ? (
-        <div
-          ref={(node) => {
-            setDiffHeaderSlot(node);
           }}
           className="flex min-w-0 flex-1 items-center overflow-hidden px-1"
         />
@@ -825,26 +783,6 @@ export const ContextPanel: React.FC = () => {
             <ContextPanelBrowserPane directory={directoryKey} browser={tab.browser} onScreen={isOpen && activeTab?.id === tab.id} />
           </div>
         ))}
-        {isOpen ? diffTabs.filter((tab) => activeTab?.id === tab.id).map((tab) => (
-          <div
-            key={tab.id}
-            className="absolute inset-0"
-          >
-            <React.Suspense fallback={null}>
-              <DiffView
-                hideStackedFileSidebar
-                stackedDefaultCollapsedAll
-                pinSelectedFileHeaderToTopOnNavigate
-                showOpenInEditorAction
-                diffScope={tab.diffScope ?? (tab.stagedDiff ? 'staged' : 'working')}
-                onDiffScopeChange={handleDiffScopeChange}
-                targetFilePath={tab.targetPath}
-                flushContent
-                toolbarSlot={isDiffPanelActive ? diffHeaderSlot : null}
-              />
-            </React.Suspense>
-          </div>
-        )) : null}
         {hasTerminalTab ? (
           <div className={cn('absolute inset-0', activeTab?.mode === 'terminal' ? 'block' : 'hidden')}>
             <TerminalView
@@ -885,7 +823,7 @@ export const ContextPanel: React.FC = () => {
             ) : null}
             <div className="relative min-h-0 flex-1">{activeContent}</div>
           </div>
-        ) : isOpen && !isFileTabActive && activeTab?.mode !== 'browser' && activeTab?.mode !== 'diff' && activeTab?.mode !== 'terminal' ? activeContent : null}
+        ) : isOpen && !isFileTabActive && activeTab?.mode !== 'browser' && activeTab?.mode !== 'terminal' ? activeContent : null}
       </div>
       </div>
     </aside>

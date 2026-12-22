@@ -152,13 +152,10 @@ export const ModelControls: React.FC<ModelControlsProps> = ({
         closeMobilePanel();
     }, [setSelectedProvider, setSettingsPage, setSettingsDialogOpen, setModelSelectorOpen, closeMobilePanel]);
     const [desktopModelQuery, setDesktopModelQuery] = React.useState('');
-    const keyboardOwnsModelSelectionRef = React.useRef(false);
     const lastModelPointerPositionRef = React.useRef<{ x: number; y: number } | null>(null);
-    const activeModelPickerEntryRef = React.useRef<ModelPickerEntry | undefined>(undefined);
     const lastModelPickerKeyRef = React.useRef<{ category: 'printable' | 'navigation' | 'other'; modifiers: boolean } | null>(null);
     const [pendingThinkingVariants, setPendingThinkingVariants] = React.useState<Map<string, string | undefined>>(new Map());
     const [adjustedThinkingModels, setAdjustedThinkingModels] = React.useState<Set<string>>(new Set());
-    const [modelPickerRenderVersion, setModelPickerRenderVersion] = React.useState(0);
 
     React.useEffect(() => {
         if (activeMobilePanel === 'model') {
@@ -207,7 +204,6 @@ export const ModelControls: React.FC<ModelControlsProps> = ({
 
         if (!isModelSelectorOpen) {
             setDesktopModelQuery('');
-            keyboardOwnsModelSelectionRef.current = false;
             lastModelPointerPositionRef.current = null;
             setPendingThinkingVariants(new Map());
             setAdjustedThinkingModels(new Set());
@@ -986,7 +982,6 @@ export const ModelControls: React.FC<ModelControlsProps> = ({
                         nextSet.add(rowKey);
                         return nextSet;
                     });
-                    setModelPickerRenderVersion((v) => v + 1);
                 }}
                 isFavoriteModel={isFavoriteModel}
                 onToggleFavoriteModel={toggleFavoriteModel}
@@ -1028,7 +1023,6 @@ export const ModelControls: React.FC<ModelControlsProps> = ({
 
     const renderModelSelector = () => {
         const handleThinkingVariantKey = (e: React.KeyboardEvent, selectedItem: ModelPickerEntry) => {
-            keyboardOwnsModelSelectionRef.current = true;
             if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return false;
 
             const { providerID, modelID } = selectedItem;
@@ -1058,12 +1052,7 @@ export const ModelControls: React.FC<ModelControlsProps> = ({
                 next.add(mapKey);
                 return next;
             });
-            setModelPickerRenderVersion((version) => version + 1);
             return true;
-        };
-
-        const handleModelPickerKeyDown = (e: React.KeyboardEvent, selectedItem: ModelPickerEntry | undefined) => {
-            if (selectedItem) handleThinkingVariantKey(e, selectedItem);
         };
 
         const handleSharedModelSelect = (entry: ModelPickerEntry) => {
@@ -1103,21 +1092,6 @@ export const ModelControls: React.FC<ModelControlsProps> = ({
                 });
             }
             setModelSelectorOpen(nextOpen);
-        };
-
-        const modelPickerLabels = {
-            searchPlaceholder: "Search models",
-            noResults: "No models found",
-            favorites: "Favorites",
-            recent: "Recent",
-            favorite: "Favorite",
-            unfavorite: "Unfavorite",
-            capabilities: "Capabilities",
-            capabilityToolCalling: "Tool calling",
-            capabilityReasoning: "Reasoning",
-            input: "Input",
-            output: "Output",
-            costPerMillion: "Cost ($/1M tokens)",
         };
 
         const renderThinkingSlot = (entry: ModelPickerEntry, { isHighlighted, isSelected }: { isHighlighted: boolean; isSelected: boolean }) => {
@@ -1224,24 +1198,18 @@ export const ModelControls: React.FC<ModelControlsProps> = ({
                                 searchQuery={desktopModelQuery}
                                 onSearchQueryChange={setDesktopModelQuery}
                                 onSelect={handleSharedModelSelect}
-                                labels={modelPickerLabels}
                                 selectedModel={currentProviderId && currentModelId ? { providerID: currentProviderId, modelID: currentModelId } : null}
                                 hiddenModels={hiddenModels}
-                                onActiveKeyDown={handleModelPickerKeyDown}
-                                onActiveEntryChange={(entry) => { activeModelPickerEntryRef.current = entry; }}
                                 onVariantKey={handleThinkingVariantKey}
                                 isFavorite={(entry) => isFavoriteModel(entry.providerID, entry.modelID)}
                                 onToggleFavorite={(entry) => toggleFavoriteModel(entry.providerID, entry.modelID)}
                                 renderRowEnd={renderThinkingSlot}
-                                renderVersion={modelPickerRenderVersion}
                                 onReorderFavorite={(active, over) => reorderFavoriteModel(
                                     active.providerID,
                                     active.modelID,
                                     over.providerID,
                                     over.modelID,
                                 )}
-                                reorderFavoriteAriaLabel={"Reorder favorite"}
-                                reorderFavoriteTitle={"Drag to reorder favorite"}
                                 tooltipsEnabled={isModelSelectorOpen}
                                 onEscape={() => setModelSelectorOpen(false)}
                             />

@@ -10,10 +10,10 @@ import {
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
 import { Icon } from "@/components/icon/Icon";
 import { BranchSelector } from './BranchSelector';
-import { WorktreeBranchDisplay } from './WorktreeBranchDisplay';
 import { FetchRemoteMenuItem, SyncActions } from './SyncActions';
 import { ChangeScopeSelector } from '../diff/ChangeScopeSelector';
-import type { DiffHeaderControlsState, DiffHeaderScope } from '../DiffView';
+import type { DiffHeaderControlsState } from '../DiffView';
+import type { DiffScope } from '../diff/diffTypes';
 import type {
   GitStatus,
   GitRemote,
@@ -35,16 +35,13 @@ interface GitUnifiedHeaderProps {
   onSync: (remote: GitRemote) => void;
   onCheckoutBranch: (branch: string) => void;
   onCreateBranch: (name: string, remote?: GitRemote) => Promise<void>;
-  onRenameBranch?: (oldName: string, newName: string) => Promise<void>;
-  isWorktreeMode: boolean;
   upstreamTarget: string | null;
   onOpenHistory?: () => void;
   onOpenGraph?: () => void;
   onOpenStashes?: () => void;
   onOpenUpdateBranch?: () => void;
-  onOpenReintegrateCommits?: () => void;
-  diffScope: DiffHeaderScope;
-  onDiffScopeChange: (scope: DiffHeaderScope) => void;
+  diffScope: DiffScope;
+  onDiffScopeChange: (scope: DiffScope) => void;
   allCount: number;
   workingCount: number;
   stagedCount: number;
@@ -69,14 +66,11 @@ export const GitUnifiedHeader: React.FC<GitUnifiedHeaderProps> = ({
   onSync,
   onCheckoutBranch,
   onCreateBranch,
-  onRenameBranch,
-  isWorktreeMode,
   upstreamTarget,
   onOpenHistory,
   onOpenGraph,
   onOpenStashes,
   onOpenUpdateBranch,
-  onOpenReintegrateCommits,
   diffScope,
   onDiffScopeChange,
   allCount,
@@ -89,8 +83,7 @@ export const GitUnifiedHeader: React.FC<GitUnifiedHeaderProps> = ({
     onOpenHistory ||
     onOpenGraph ||
     onOpenStashes ||
-    onOpenUpdateBranch ||
-    onOpenReintegrateCommits;
+    onOpenUpdateBranch;
   const hasDiffFiles = (diffHeaderState?.totalCount ?? 0) > 0;
   const isCollapsibleScope = diffScope !== 'turn' && diffScope !== 'branch';
   const hasFetchItems = remotes.length > 0;
@@ -117,22 +110,15 @@ export const GitUnifiedHeader: React.FC<GitUnifiedHeaderProps> = ({
   return (
     <div ref={headerRef} className="flex min-w-0 flex-1 items-center gap-1">
       <div className="min-w-0 flex-shrink">
-        {isWorktreeMode ? (
-          <WorktreeBranchDisplay
-            currentBranch={status.current}
-            onRename={onRenameBranch}
-          />
-        ) : (
-          <BranchSelector
-            currentBranch={status.current}
-            localBranches={localBranches}
-            remoteBranches={remoteBranches}
-            branchInfo={branchInfo}
-            onCheckout={onCheckoutBranch}
-            onCreate={onCreateBranch}
-            remotes={remotes}
-          />
-        )}
+        <BranchSelector
+          currentBranch={status.current}
+          localBranches={localBranches}
+          remoteBranches={remoteBranches}
+          branchInfo={branchInfo}
+          onCheckout={onCheckoutBranch}
+          onCreate={onCreateBranch}
+          remotes={remotes}
+        />
       </div>
       <div className="min-w-0 shrink-0">
         <ChangeScopeSelector
@@ -226,12 +212,6 @@ export const GitUnifiedHeader: React.FC<GitUnifiedHeaderProps> = ({
                 <DropdownMenuItem onSelect={onOpenUpdateBranch}>
                   <Icon name="git-merge" className="size-4" />
                   {"Update branch"}
-                </DropdownMenuItem>
-              ) : null}
-              {onOpenReintegrateCommits ? (
-                <DropdownMenuItem onSelect={onOpenReintegrateCommits}>
-                  <Icon name="split-cells-horizontal" className="size-4" />
-                  {"Re-integrate commits"}
                 </DropdownMenuItem>
               ) : null}
               {hasViewsMenu && diffHeaderState !== null ? (

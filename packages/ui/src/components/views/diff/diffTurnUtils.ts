@@ -7,13 +7,6 @@ import type { TurnSnapshotDiff } from './diffTypes';
 export const SIDE_BY_SIDE_MIN_WIDTH = 1100;
 export const STACKED_DIFF_MOUNT_MARGIN = 300;
 
-export const getStackedViewDefaultExpandedCount = (fileCount: number): number => {
-  if (fileCount <= 6) return fileCount;
-  if (fileCount <= 12) return 6;
-  if (fileCount <= 25) return 4;
-  return 2;
-};
-
 export const getFirstChangedModifiedLine = (original: string, modified: string): number => {
   const originalLines = original.split('\n');
   const modifiedLines = modified.split('\n');

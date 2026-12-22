@@ -6,23 +6,16 @@ import {
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
 import { useUIStore } from '@/stores/useUIStore';
-import { cn } from '@/lib/utils';
 
 const LazySwitcherContent = React.lazy(() => import('./SessionSwitcherContent'));
 
-type SwitcherVariant = 'default' | 'compact';
-
 type SessionSwitcherDropdownProps = {
   children: React.ReactNode;
-  variant?: SwitcherVariant;
-  scopeProjectId?: string | null;
   align?: 'start' | 'center' | 'end';
 };
 
 export function SessionSwitcherDropdown({
   children,
-  variant = 'default',
-  scopeProjectId = null,
   align = 'start',
 }: SessionSwitcherDropdownProps): React.ReactElement {
   const isOpen = useUIStore((state) => state.isSessionDropdownOpen);
@@ -34,19 +27,14 @@ export function SessionSwitcherDropdown({
       <DropdownMenuContent
         align={align}
         sideOffset={6}
-        className={cn(
-          'overflow-hidden p-1 max-w-[calc(100vw-32px)]',
-          variant === 'compact' ? 'w-[280px]' : 'w-[360px]',
-        )}
+        className="w-[360px] max-w-[calc(100vw-32px)] overflow-hidden p-1"
       >
         {isOpen ? (
           <Suspense fallback={<div className="px-3 py-4 text-center typography-meta text-muted-foreground">Loading…</div>}>
-            <LazySwitcherContent onSelect={() => setOpen(false)} variant={variant} scopeProjectId={scopeProjectId} />
+            <LazySwitcherContent onSelect={() => setOpen(false)} />
           </Suspense>
         ) : null}
       </DropdownMenuContent>
     </DropdownMenu>
   );
 }
-
-

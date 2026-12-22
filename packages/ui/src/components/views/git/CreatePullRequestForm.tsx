@@ -35,7 +35,6 @@ import {
   createPrSubmitLabel,
   deriveBaseBranchOptions,
   readCreatePrDraft,
-  resolveCreatePrDefaultBase,
   writeCreatePrDraft,
   type CreatePrMode,
 } from './createPullRequestLogic';
@@ -58,15 +57,13 @@ export const CreatePullRequestForm: React.FC<{
   directory: string;
   headBranch: string;
   defaultBranch: string | null;
-  isFork: boolean;
-  upstreamDefaultBranch: string | null;
   hasUpstream: boolean;
   onCollapse: () => void;
   onCreated?: (number: number) => void;
-}> = ({ directory, headBranch, defaultBranch, isFork, upstreamDefaultBranch, hasUpstream, onCollapse, onCreated }) => {
+}> = ({ directory, headBranch, defaultBranch, hasUpstream, onCollapse, onCreated }) => {
   const apis = useRuntimeAPIs();
   const repo = useGitHubSelectedRepo(directory);
-  const resolvedDefault = resolveCreatePrDefaultBase({ isFork, upstreamDefaultBranch, defaultBranch });
+  const resolvedDefault = defaultBranch?.trim() || 'main';
   const draftKey = createPrDraftKey(directory, headBranch);
   const saved = readCreatePrDraft(draftKey);
 

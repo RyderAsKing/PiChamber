@@ -15,14 +15,11 @@ import {
 } from '@pierre/diffs';
 
 import { useOptionalThemeSystem } from '@/contexts/useThemeSystem';
-import { ScrollableOverlay } from '@/components/ui/ScrollableOverlay';
 import { PIERRE_STICKY_SCROLLBAR_HIDE_CSS } from './pierreScrollSync';
 import { StickyHorizontalScrollbar } from './StickyHorizontalScrollbar';
 import { useWorkerPool } from '@/contexts/DiffWorkerProvider';
 import { ensurePierreThemeRegistered, getResolvedShikiTheme } from '@/lib/shiki/appThemeRegistry';
 import { getDefaultTheme } from '@/lib/theme/themes';
-
-import { cn } from '@/lib/utils';
 
 
 // Threshold (bytes) above which syntax highlighting is degraded for performance
@@ -36,7 +33,6 @@ interface PierreDiffViewerProps {
   fileName?: string;
   renderSideBySide: boolean;
   wrapLines?: boolean;
-  layout?: 'fill' | 'inline';
   /**
    * Opt-in line interaction for review surfaces (default off so every other
    * call site is unaffected). When enabled, hovering a line shows Pierre's
@@ -66,12 +62,12 @@ interface PierreDiffViewerProps {
 }
 
 /**
- * Base CSS injected into Pierre's Shadow DOM. Pins font-family/size to the
- * app tokens (so Files view and Diff view render at the same scale on mobile)
- * and enables touch-friendly line interactions. Re-exported so plain
- * <PierreFile> consumers (e.g. the mobile `FilesView` chrome) can inject the same.
+ * CSS injected into Pierre's Shadow DOM: the app's font family and size, touch
+ * selection, thin separators, and no native per-file scrollbar (the sticky
+ * proxy bar below replaces it). Avoid will-change and contain:paint here: they
+ * break resizing.
  */
-export const PIERRE_RUNTIME_BASE_CSS = `
+const DIFF_CSS = `
   :host {
     font-family: var(--font-mono);
     font-size: var(--text-code);
@@ -105,13 +101,6 @@ export const PIERRE_RUNTIME_BASE_CSS = `
   [data-overflow="wrap"] [data-line]:before {
     text-indent: 0;
   }
-`;
-
-// CSS injected into Pierre's Shadow DOM for WebKit scroll optimization +
-// diff-specific separator height. Note: avoid will-change and contain:paint
-// as they break resize behavior.
-const WEBKIT_SCROLL_FIX_CSS = `
-  ${PIERRE_RUNTIME_BASE_CSS}
 
   :host {
     --diffs-bg-separator-override: var(--surface-elevated);
@@ -221,7 +210,8 @@ const WEBKIT_SCROLL_FIX_CSS = `
       text-decoration: underline;
     }
   }
-  `;
+  ${PIERRE_STICKY_SCROLLBAR_HIDE_CSS}
+`;
 
 // Fast cache key - use length + samples instead of full hash
 function fnv1a32(input: string): string {
@@ -469,7 +459,6 @@ export const PierreDiffViewer: React.FC<PierreDiffViewerProps> = ({
   fileName,
   renderSideBySide,
   wrapLines,
-  layout = 'fill',
   enableGutterUtility = false,
   enableLineSelection = false,
   onGutterUtilityClick,
@@ -586,68 +575,36 @@ export const PierreDiffViewer: React.FC<PierreDiffViewerProps> = ({
     const container = root.querySelector('diffs-container') as HTMLElement | null;
     if (!container) return;
 
-    const currentResolved = isDark ? darkResolvedTheme : lightResolvedTheme;
-
-    const getColor = (
-      resolved: typeof currentResolved,
-      key: string,
-    ): string | undefined => {
-      const colors = resolved.colors as Record<string, string> | undefined;
-      return colors?.[key];
+    const colorVars = (scheme: 'light' | 'dark', { colors, fg, bg }: typeof lightResolvedTheme) => {
+      const ansi = (name: string) => (colors as Record<string, string> | undefined)?.[`terminal.ansi${name}`];
+      return {
+        [`--shiki-${scheme}`]: fg,
+        [`--shiki-${scheme}-bg`]: bg,
+        [`--shiki-${scheme}-addition-color`]: ansi('Green'),
+        [`--shiki-${scheme}-deletion-color`]: ansi('Red'),
+        [`--shiki-${scheme}-modified-color`]: ansi('Blue'),
+      };
+    };
+    const light = colorVars('light', lightResolvedTheme);
+    const dark = colorVars('dark', darkResolvedTheme);
+    const scheme = isDark ? 'dark' : 'light';
+    const current = isDark ? dark : light;
+    const vars = {
+      ...light,
+      ...dark,
+      '--diffs-bg': current[`--shiki-${scheme}-bg`],
+      '--diffs-fg': current[`--shiki-${scheme}`],
+      '--diffs-addition-color-override': current[`--shiki-${scheme}-addition-color`],
+      '--diffs-deletion-color-override': current[`--shiki-${scheme}-deletion-color`],
+      '--diffs-modified-color-override': current[`--shiki-${scheme}-modified-color`],
     };
 
-    const lightAdd = getColor(lightResolvedTheme, 'terminal.ansiGreen');
-    const lightDel = getColor(lightResolvedTheme, 'terminal.ansiRed');
-    const lightMod = getColor(lightResolvedTheme, 'terminal.ansiBlue');
-
-    const darkAdd = getColor(darkResolvedTheme, 'terminal.ansiGreen');
-    const darkDel = getColor(darkResolvedTheme, 'terminal.ansiRed');
-    const darkMod = getColor(darkResolvedTheme, 'terminal.ansiBlue');
-
-    // Apply on host; vars inherit into shadow root.
-    container.style.setProperty('--shiki-light', lightResolvedTheme.fg);
-    container.style.setProperty('--shiki-light-bg', lightResolvedTheme.bg);
-    if (lightAdd) container.style.setProperty('--shiki-light-addition-color', lightAdd);
-    if (lightDel) container.style.setProperty('--shiki-light-deletion-color', lightDel);
-    if (lightMod) container.style.setProperty('--shiki-light-modified-color', lightMod);
-
-    container.style.setProperty('--shiki-dark', darkResolvedTheme.fg);
-    container.style.setProperty('--shiki-dark-bg', darkResolvedTheme.bg);
-    if (darkAdd) container.style.setProperty('--shiki-dark-addition-color', darkAdd);
-    if (darkDel) container.style.setProperty('--shiki-dark-deletion-color', darkDel);
-    if (darkMod) container.style.setProperty('--shiki-dark-modified-color', darkMod);
-
-    container.style.setProperty('--diffs-bg', currentResolved.bg);
-    container.style.setProperty('--diffs-fg', currentResolved.fg);
-
-    const currentAdd = isDark ? darkAdd : lightAdd;
-    const currentDel = isDark ? darkDel : lightDel;
-    const currentMod = isDark ? darkMod : lightMod;
-    if (currentAdd) container.style.setProperty('--diffs-addition-color-override', currentAdd);
-    if (currentDel) container.style.setProperty('--diffs-deletion-color-override', currentDel);
-    if (currentMod) container.style.setProperty('--diffs-modified-color-override', currentMod);
-
-    // Pierre also inlines theme styles on <pre> inside shadow root.
-    // Patch it too so already-expanded diffs switch instantly.
-    const pre = container.shadowRoot?.querySelector('pre') as HTMLPreElement | null;
-    if (pre) {
-      pre.style.setProperty('--shiki-light', lightResolvedTheme.fg);
-      pre.style.setProperty('--shiki-light-bg', lightResolvedTheme.bg);
-      if (lightAdd) pre.style.setProperty('--shiki-light-addition-color', lightAdd);
-      if (lightDel) pre.style.setProperty('--shiki-light-deletion-color', lightDel);
-      if (lightMod) pre.style.setProperty('--shiki-light-modified-color', lightMod);
-
-      pre.style.setProperty('--shiki-dark', darkResolvedTheme.fg);
-      pre.style.setProperty('--shiki-dark-bg', darkResolvedTheme.bg);
-      if (darkAdd) pre.style.setProperty('--shiki-dark-addition-color', darkAdd);
-      if (darkDel) pre.style.setProperty('--shiki-dark-deletion-color', darkDel);
-      if (darkMod) pre.style.setProperty('--shiki-dark-modified-color', darkMod);
-
-      pre.style.setProperty('--diffs-bg', currentResolved.bg);
-      pre.style.setProperty('--diffs-fg', currentResolved.fg);
-      if (currentAdd) pre.style.setProperty('--diffs-addition-color-override', currentAdd);
-      if (currentDel) pre.style.setProperty('--diffs-deletion-color-override', currentDel);
-      if (currentMod) pre.style.setProperty('--diffs-modified-color-override', currentMod);
+    // On the host the variables inherit into the shadow root. Pierre also
+    // inlines them on its <pre>, so already-open diffs need both to switch at once.
+    for (const element of [container, container.shadowRoot?.querySelector('pre')]) {
+      for (const [name, value] of Object.entries(vars)) {
+        if (value) element?.style.setProperty(name, value);
+      }
     }
   }, [darkResolvedTheme, diffThemeKey, isDark, lightResolvedTheme]);
 
@@ -677,14 +634,8 @@ export const PierreDiffViewer: React.FC<PierreDiffViewerProps> = ({
     ...(onGutterUtilityClick ? { onGutterUtilityClick } : {}),
     ...(onLineSelectionEnd ? { onLineSelectionEnd } : {}),
     renderAnnotation: bridgedRenderAnnotation,
-    // Inline diffs hide Pierre's native per-file bar (it sits at the bottom
-    // of each file's diff) in favor of the sticky proxy bar mounted below.
-    // `fill` keeps its native pane-height bar. Wrap mode is unaffected: the
-    // hide rule only matches `[data-overflow="scroll"]` and no proxy mounts.
-    unsafeCSS: layout === 'inline'
-      ? `${WEBKIT_SCROLL_FIX_CSS}\n${PIERRE_STICKY_SCROLLBAR_HIDE_CSS}`
-      : WEBKIT_SCROLL_FIX_CSS,
-  }), [bridgedRenderAnnotation, darkTheme.metadata.id, enableGutterUtility, enableLineSelection, isDark, isLargeContent, layout, lightTheme.metadata.id, onGutterUtilityClick, onLineSelectionEnd, renderSideBySide, wrapLines]);
+    unsafeCSS: DIFF_CSS,
+  }), [bridgedRenderAnnotation, darkTheme.metadata.id, enableGutterUtility, enableLineSelection, isDark, isLargeContent, lightTheme.metadata.id, onGutterUtilityClick, onLineSelectionEnd, renderSideBySide, wrapLines]);
 
   useEffect(() => {
     const container = diffContainerRef.current;
@@ -857,36 +808,14 @@ export const PierreDiffViewer: React.FC<PierreDiffViewerProps> = ({
     return null;
   }
 
-  if (layout === 'fill') {
-    return (
-      <div className={cn("flex flex-col relative", "size-full")} data-diff-virtual-root>
-        <div className="flex-1 relative min-h-0">
-          <ScrollableOverlay
-            outerClassName="pierre-diff-wrapper size-full"
-            disableHorizontal={false}
-            fillContainer={true}
-            data-diff-virtual-content
-          >
-            <div ref={diffRootRef} className="size-full relative">
-              <div ref={diffContainerRef} className="size-full" />
-            </div>
-          </ScrollableOverlay>
-        </div>
-      </div>
-    );
-  }
-
-  // Fallback for 'inline' layout.
   // The wrapper intentionally creates no scroll container (no auto/scroll/
   // hidden overflow on either axis): horizontal overflow lives inside
   // Pierre's shadow `[data-code]` scroller, and keeping this box out of the
   // sticky chain lets the proxy bar below stick to the outer vertical pane.
   return (
-    <div className={cn("relative", "w-full")}>
-      <div ref={diffRootRef} className="pierre-diff-wrapper w-full relative" data-no-drawer-swipe="true">
+    <div ref={diffRootRef} className="pierre-diff-wrapper w-full relative" data-no-drawer-swipe="true">
       <div ref={diffContainerRef} className="w-full" />
       <StickyHorizontalScrollbar hostRef={diffContainerRef} enabled={!wrapLines} />
     </div>
-  </div>
   );
 };

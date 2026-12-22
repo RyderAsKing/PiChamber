@@ -108,7 +108,6 @@ export const InlineDiffViewer = React.memo<InlineDiffViewerProps>(function Inlin
         fileName={filePath}
         renderSideBySide={renderSideBySide}
         wrapLines={wrapLines}
-        layout="inline"
       />
     </div>
   );

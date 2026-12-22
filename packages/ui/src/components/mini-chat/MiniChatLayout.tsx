@@ -288,14 +288,8 @@ const MiniChatHeader: React.FC<{ mode: MiniChatMode }> = ({ mode }) => {
         <ContextUsageDisplay
           totalTokens={stableContextUsage.totalTokens}
           percentage={displayContextPercentage}
-          colorPercentage={stableContextUsage.percentage}
           contextLimit={stableContextUsage.contextLimit}
           outputLimit={stableContextUsage.outputLimit ?? 0}
-          className="h-9 shrink-0 pl-1 pr-1 typography-ui-label"
-          valueClassName="font-semibold leading-none"
-          hideIcon
-          showPercentIcon
-          percentIconClassName="h-4.5 w-4.5"
         />
       ) : null}
       <Button

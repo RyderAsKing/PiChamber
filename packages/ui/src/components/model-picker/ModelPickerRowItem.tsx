@@ -7,11 +7,9 @@ import { mergeModelMetadataWithLiveModel } from '@/lib/modelMetadata';
 import { cn } from '@/lib/utils';
 import type { ModelMetadata } from '@/types';
 import type { IndexSelectionStore } from './indexSelectionStore';
-import {
-  ModelPickerRowTooltip,
-  type ModelPickerRowTooltipLabels,
-} from './ModelPickerRowTooltip';
-import { formatModelContextTokens, getModelDisplayName } from './modelPickerRowHelpers';
+import { ModelPickerRowTooltip } from './ModelPickerRowTooltip';
+import { formatTokens } from '@/components/chat/modelControlsMetadata';
+import { getModelDisplayName } from './modelPickerRowHelpers';
 
 export type ProviderModel = Record<string, unknown> & { id?: string; name?: string };
 
@@ -27,23 +25,6 @@ export type ModelPickerEntry = {
   modelID: string;
 };
 
-export const ModelPickerRowHighlight: React.FC<{
-  store: IndexSelectionStore;
-  index: number;
-  renderVersion?: number;
-  children: (isHighlighted: boolean) => React.ReactNode;
-}> = React.memo(({ store, index, children }) => {
-  const [isHighlighted, setIsHighlighted] = React.useState(() => store.getSnapshot() === index);
-
-  React.useEffect(() => {
-    const sync = () => setIsHighlighted(store.getSnapshot() === index);
-    sync();
-    return store.subscribeIndex(index, sync);
-  }, [index, store]);
-
-  return <>{children(isHighlighted)}</>;
-});
-
 export type SortableFavoriteHandleProps = {
   attributes: ReturnType<typeof useSortable>['attributes'];
   listeners: ReturnType<typeof useSortable>['listeners'];
@@ -53,9 +34,8 @@ export type SortableFavoriteHandleProps = {
 
 export const SortableFavoriteModelRow: React.FC<{
   id: string;
-  disabled?: boolean;
   children: (dragHandleProps: SortableFavoriteHandleProps) => React.ReactNode;
-}> = ({ id, disabled = false, children }) => {
+}> = ({ id, children }) => {
   const {
     attributes,
     listeners,
@@ -64,7 +44,7 @@ export const SortableFavoriteModelRow: React.FC<{
     transform,
     transition,
     isDragging,
-  } = useSortable({ id, disabled });
+  } = useSortable({ id });
 
   return (
     <div
@@ -80,24 +60,15 @@ export const SortableFavoriteModelRow: React.FC<{
   );
 };
 
-export interface ModelPickerRowItemProps {
+interface ModelPickerRowItemProps {
   entry: ModelPickerEntry;
-  keyPrefix: string;
   showProviderLogo: boolean;
   rowIndex: number;
   dragHandleProps?: SortableFavoriteHandleProps | null;
   selectionStore: IndexSelectionStore;
   modelsMetadata: Map<string, ModelMetadata>;
   selectedModel?: { providerID: string; modelID: string } | null;
-  disabled?: boolean;
-  rowClassName?: string;
-  renderVersion?: number;
   tooltipsEnabled?: boolean;
-  labels: ModelPickerRowTooltipLabels & {
-    favorite?: string;
-    unfavorite?: string;
-  };
-  selectionCount?: (entry: ModelPickerEntry) => number;
   isFavorite?: (entry: ModelPickerEntry) => boolean;
   onToggleFavorite?: (entry: ModelPickerEntry) => void;
   onSelect: (entry: ModelPickerEntry) => void;
@@ -105,26 +76,18 @@ export interface ModelPickerRowItemProps {
   itemRefs: React.MutableRefObject<(HTMLDivElement | null)[]>;
   lastMousePositionRef: React.MutableRefObject<{ x: number; y: number } | null>;
   keyboardOwnsSelectionRef: React.MutableRefObject<boolean>;
-  reorderFavoriteAriaLabel?: string;
-  reorderFavoriteTitle?: string;
   renderRowEnd?: (entry: ModelPickerEntry, state: { isHighlighted: boolean; isSelected: boolean }) => React.ReactNode;
 }
 
 export const ModelPickerRowItem: React.FC<ModelPickerRowItemProps> = ({
   entry,
-  keyPrefix,
   showProviderLogo,
   rowIndex,
   dragHandleProps,
   selectionStore,
   modelsMetadata,
   selectedModel,
-  disabled = false,
-  rowClassName,
-  renderVersion,
   tooltipsEnabled = true,
-  labels,
-  selectionCount,
   isFavorite,
   onToggleFavorite,
   onSelect,
@@ -132,8 +95,6 @@ export const ModelPickerRowItem: React.FC<ModelPickerRowItemProps> = ({
   itemRefs,
   lastMousePositionRef,
   keyboardOwnsSelectionRef,
-  reorderFavoriteAriaLabel,
-  reorderFavoriteTitle,
   renderRowEnd,
 }) => {
   const metadata = mergeModelMetadataWithLiveModel(
@@ -141,10 +102,16 @@ export const ModelPickerRowItem: React.FC<ModelPickerRowItemProps> = ({
     entry.model,
     modelsMetadata.get(`${entry.providerID}/${entry.modelID}`)
   );
-  const contextTokens = formatModelContextTokens(metadata?.limit?.context);
-  const count = selectionCount?.(entry) ?? 0;
+  const contextTokens = metadata?.limit?.context === undefined ? '' : formatTokens(metadata.limit.context);
   const isSelected = selectedModel?.providerID === entry.providerID && selectedModel.modelID === entry.modelID;
   const favorite = isFavorite?.(entry) ?? false;
+  const favoriteLabel = favorite ? 'Unfavorite' : 'Favorite';
+
+  // Only the two rows the highlight moves between redraw, not the whole list.
+  const isHighlighted = React.useSyncExternalStore(
+    React.useCallback((notify) => selectionStore.subscribeIndex(rowIndex, notify), [rowIndex, selectionStore]),
+    () => selectionStore.getSnapshot() === rowIndex,
+  );
 
   const handleMouseActivity = (event: React.MouseEvent) => {
     const nextPosition = { x: event.clientX, y: event.clientY };
@@ -152,88 +119,65 @@ export const ModelPickerRowItem: React.FC<ModelPickerRowItemProps> = ({
     const pointerMoved = !previousPosition || previousPosition.x !== nextPosition.x || previousPosition.y !== nextPosition.y;
     lastMousePositionRef.current = nextPosition;
 
-    if (keyboardOwnsSelectionRef.current && !previousPosition) return;
-    if (keyboardOwnsSelectionRef.current && !pointerMoved) return;
-    if (keyboardOwnsSelectionRef.current && pointerMoved) keyboardOwnsSelectionRef.current = false;
+    if (keyboardOwnsSelectionRef.current && (!previousPosition || !pointerMoved)) return;
+    keyboardOwnsSelectionRef.current = false;
     selectIndex(rowIndex);
   };
 
   return (
-    <ModelPickerRowHighlight
-      key={`${keyPrefix}-${entry.providerID}-${entry.modelID}`}
-      store={selectionStore}
-      index={rowIndex}
-      renderVersion={renderVersion}
-    >
-      {(isHighlighted) => {
-        const rowElement = (
-          <div
-            ref={(el) => { itemRefs.current[rowIndex] = el; }}
-            role="option"
-            aria-selected={isSelected}
-            aria-disabled={disabled || undefined}
-            tabIndex={-1}
-            onClick={() => { if (!disabled) onSelect(entry); }}
-            onKeyDown={(event) => {
-              if (disabled) return;
-              if (event.key === 'Enter' || event.key === ' ') {
-                event.preventDefault();
-                onSelect(entry);
-              }
-            }}
-            onMouseEnter={handleMouseActivity}
-            onMouseMove={handleMouseActivity}
-            className={cn(
-              'w-full text-left px-2 py-1.5 rounded-md typography-meta flex items-center gap-2 cursor-pointer',
-              !disabled && (isHighlighted ? 'bg-interactive-selection' : 'hover:bg-interactive-hover/50'),
-              disabled && 'cursor-not-allowed opacity-60',
-              rowClassName,
-            )}
+    <ModelPickerRowTooltip metadata={metadata} active={tooltipsEnabled && isHighlighted}>
+      <div
+        ref={(el) => { itemRefs.current[rowIndex] = el; }}
+        role="option"
+        aria-selected={isSelected}
+        tabIndex={-1}
+        onClick={() => onSelect(entry)}
+        onKeyDown={(event) => {
+          if (event.key === 'Enter' || event.key === ' ') {
+            event.preventDefault();
+            onSelect(entry);
+          }
+        }}
+        onMouseEnter={handleMouseActivity}
+        onMouseMove={handleMouseActivity}
+        className={cn(
+          'w-full text-left px-2 py-1.5 rounded-md typography-meta flex items-center gap-2 cursor-pointer',
+          isHighlighted ? 'bg-interactive-selection' : 'hover:bg-interactive-hover/50',
+        )}
+      >
+        <div className="flex items-center gap-1.5 flex-1 min-w-0">
+          {dragHandleProps ? (
+            <button
+              type="button"
+              ref={dragHandleProps.setActivatorNodeRef}
+              {...dragHandleProps.attributes}
+              {...dragHandleProps.listeners}
+              onClick={(event) => { event.preventDefault(); event.stopPropagation(); }}
+              className="model-favorite-drag-handle flex size-4 flex-shrink-0 items-center justify-center text-muted-foreground hover:text-foreground"
+              aria-label="Reorder favorite"
+              title="Drag to reorder favorite"
+            >
+              <Icon name="draggable" className="size-3.5" />
+            </button>
+          ) : null}
+          {showProviderLogo ? <ProviderLogo providerId={entry.providerID} className="h-3.5 w-3.5 flex-shrink-0" /> : null}
+          <span className="font-medium truncate">{getModelDisplayName(entry.model)}</span>
+          {contextTokens ? <span className="typography-micro text-muted-foreground flex-shrink-0">{contextTokens}</span> : null}
+        </div>
+        {renderRowEnd?.(entry, { isHighlighted, isSelected })}
+        {isSelected ? <Icon name="check" className="h-4 w-4 text-primary flex-shrink-0" /> : null}
+        {onToggleFavorite ? (
+          <button
+            type="button"
+            onClick={(event) => { event.preventDefault(); event.stopPropagation(); onToggleFavorite(entry); }}
+            className={cn('model-favorite-button flex h-4 w-4 items-center justify-center hover:text-primary/80 flex-shrink-0', favorite ? 'text-primary' : 'text-muted-foreground')}
+            aria-label={favoriteLabel}
+            title={favoriteLabel}
           >
-            <div className="flex items-center gap-1.5 flex-1 min-w-0">
-              {dragHandleProps ? (
-                <button
-                  type="button"
-                  ref={dragHandleProps.setActivatorNodeRef}
-                  {...dragHandleProps.attributes}
-                  {...dragHandleProps.listeners}
-                  disabled={disabled}
-                  onClick={(event) => { event.preventDefault(); event.stopPropagation(); }}
-                  className="model-favorite-drag-handle flex size-4 flex-shrink-0 items-center justify-center text-muted-foreground hover:text-foreground disabled:pointer-events-none"
-                  aria-label={reorderFavoriteAriaLabel}
-                  title={reorderFavoriteTitle}
-                >
-                  <Icon name="draggable" className="size-3.5" />
-                </button>
-              ) : null}
-              {showProviderLogo ? <ProviderLogo providerId={entry.providerID} className="h-3.5 w-3.5 flex-shrink-0" /> : null}
-              <span className="font-medium truncate">{getModelDisplayName(entry.model)}</span>
-              {contextTokens ? <span className="typography-micro text-muted-foreground flex-shrink-0">{contextTokens}</span> : null}
-            </div>
-            {count > 0 ? <span className="typography-micro text-muted-foreground flex-shrink-0">x{count}</span> : null}
-            {renderRowEnd?.(entry, { isHighlighted, isSelected })}
-            {isSelected ? <Icon name="check" className="h-4 w-4 text-primary flex-shrink-0" /> : null}
-            {onToggleFavorite ? (
-              <button
-                type="button"
-                disabled={disabled}
-                onClick={(event) => { event.preventDefault(); event.stopPropagation(); onToggleFavorite(entry); }}
-                className={cn('model-favorite-button flex h-4 w-4 items-center justify-center hover:text-primary/80 flex-shrink-0 disabled:pointer-events-none', favorite ? 'text-primary' : 'text-muted-foreground')}
-                aria-label={favorite ? labels.unfavorite : labels.favorite}
-                title={favorite ? labels.unfavorite : labels.favorite}
-              >
-                <Icon name={favorite ? 'star-fill' : 'star'} className="h-3.5 w-3.5" />
-              </button>
-            ) : null}
-          </div>
-        );
-
-        return (
-          <ModelPickerRowTooltip metadata={metadata} active={tooltipsEnabled && isHighlighted} labels={labels}>
-            {rowElement}
-          </ModelPickerRowTooltip>
-        );
-      }}
-    </ModelPickerRowHighlight>
+            <Icon name={favorite ? 'star-fill' : 'star'} className="h-3.5 w-3.5" />
+          </button>
+        ) : null}
+      </div>
+    </ModelPickerRowTooltip>
   );
 };

@@ -424,7 +424,6 @@ export interface GitAPI {
   dropGitStash(directory: string, options: { ref: string }): Promise<{ success: boolean; ref: string }>;
   checkoutBranch(directory: string, branch: string, options?: CheckoutBranchOptions): Promise<CheckoutBranchResponse>;
   createBranch(directory: string, name: string, startPoint?: string): Promise<{ success: boolean; branch: string }>;
-  renameBranch(directory: string, oldName: string, newName: string): Promise<{ success: boolean; branch: string }>;
   getGitLog(directory: string, options?: GitLogOptions): Promise<GitLogResponse>;
   getCommitFiles(directory: string, hash: string): Promise<GitCommitFilesResponse>;
   getCommitFileDiff(directory: string, hash: string, filePath: string, isBinary: boolean): Promise<CommitFileDiffResponse>;

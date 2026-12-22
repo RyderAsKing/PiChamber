@@ -54,7 +54,6 @@ test.each<[string, () => Promise<unknown>, ...unknown[]]>([
   ['fetch', () => git.gitFetch('/repo'), 'POST fetch?directory=/repo', {}],
   ['checkout', () => git.checkoutBranch('/repo', 'dev', { expectedCurrent: 'main', localOnly: true }), 'POST checkout?directory=/repo', { branch: 'dev', expectedCurrent: 'main', localOnly: true }],
   ['new branch', () => git.createBranch('/repo', 'dev', 'main'), 'POST branches?directory=/repo', { name: 'dev', startPoint: 'main' }],
-  ['rename branch', () => git.renameBranch('/repo', 'a', 'b'), 'PUT branches/rename?directory=/repo', { oldName: 'a', newName: 'b' }],
   ['checkout commit', () => git.checkoutCommit('/repo', 'abc'), 'POST checkout-commit?directory=/repo', { hash: 'abc' }],
   ['cherry-pick', () => git.cherryPick('/repo', 'abc'), 'POST cherry-pick?directory=/repo', { hash: 'abc' }],
   ['revert commit', () => git.revertCommit('/repo', 'abc'), 'POST revert-commit?directory=/repo', { hash: 'abc' }],

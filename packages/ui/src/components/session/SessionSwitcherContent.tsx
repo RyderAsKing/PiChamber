@@ -21,16 +21,8 @@ import { cn } from '@/lib/utils';
 
 type SecondaryMeta = SwitcherItem['secondaryMeta'];
 
-type SwitcherVariant = 'default' | 'compact';
-
-type SwitcherContentProps = {
-  onSelect: () => void;
-  variant: SwitcherVariant;
-  scopeProjectId: string | null;
-};
-
-export default function SwitcherContent({ onSelect, variant, scopeProjectId }: SwitcherContentProps): React.ReactElement {
-  const items = useSwitcherItems(true, { scopeProjectId });
+export default function SwitcherContent({ onSelect }: { onSelect: () => void }): React.ReactElement {
+  const items = useSwitcherItems(true);
   const openNewSessionDraft = useSessionUIStore((state) => state.openNewSessionDraft);
   const setActiveMainTab = useUIStore((state) => state.setActiveMainTab);
 
@@ -76,7 +68,6 @@ export default function SwitcherContent({ onSelect, variant, scopeProjectId }: S
               key={item.node.session.id}
               item={item}
               depth={0}
-              variant={variant}
               expandedParents={expandedParents}
               toggleParent={toggleParent}
               closeDropdown={onSelect}
@@ -91,13 +82,12 @@ export default function SwitcherContent({ onSelect, variant, scopeProjectId }: S
 type SwitcherNodeProps = {
   item: { node: SessionNode; projectId: string | null; groupDirectory: string | null; secondaryMeta: SecondaryMeta };
   depth: number;
-  variant: SwitcherVariant;
   expandedParents: Set<string>;
   toggleParent: (sessionId: string) => void;
   closeDropdown: () => void;
 };
 
-function SwitcherNode({ item, depth, variant, expandedParents, toggleParent, closeDropdown }: SwitcherNodeProps): React.ReactElement {
+function SwitcherNode({ item, depth, expandedParents, toggleParent, closeDropdown }: SwitcherNodeProps): React.ReactElement {
   const { node, secondaryMeta } = item;
   const session = node.session;
   const hasChildren = node.children.length > 0;
@@ -108,7 +98,6 @@ function SwitcherNode({ item, depth, variant, expandedParents, toggleParent, clo
       <SwitcherRow
         session={session}
         depth={depth}
-        variant={variant}
         secondaryMeta={secondaryMeta}
         hasChildren={hasChildren}
         isExpanded={isExpanded}
@@ -121,7 +110,6 @@ function SwitcherNode({ item, depth, variant, expandedParents, toggleParent, clo
               key={childNode.session.id}
               item={{ node: childNode, projectId: item.projectId, groupDirectory: item.groupDirectory, secondaryMeta }}
               depth={depth + 1}
-              variant={variant}
               expandedParents={expandedParents}
               toggleParent={toggleParent}
               closeDropdown={closeDropdown}
@@ -135,7 +123,6 @@ function SwitcherNode({ item, depth, variant, expandedParents, toggleParent, clo
 type SwitcherRowProps = {
   session: Session;
   depth: number;
-  variant: SwitcherVariant;
   secondaryMeta: SecondaryMeta;
   hasChildren: boolean;
   isExpanded: boolean;
@@ -143,7 +130,7 @@ type SwitcherRowProps = {
   closeDropdown: () => void;
 };
 
-function SwitcherRow({ session, depth, variant, secondaryMeta, hasChildren, isExpanded, onToggleExpand, closeDropdown }: SwitcherRowProps): React.ReactElement {
+function SwitcherRow({ session, depth, secondaryMeta, hasChildren, isExpanded, onToggleExpand, closeDropdown }: SwitcherRowProps): React.ReactElement {
   const currentSessionId = useSessionUIStore((state) => state.currentSessionId);
   const setCurrentSession = useSessionUIStore((state) => state.setCurrentSession);
 
@@ -195,8 +182,13 @@ function SwitcherRow({ session, depth, variant, secondaryMeta, hasChildren, isEx
       style={{ paddingLeft: 8 + depth * 12 }}
     >
       <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-        <div className="flex min-w-0 items-center gap-1.5">
-          {variant === 'compact' && hasChildren ? (
+        <GeneratedSessionTitle
+          sessionId={session.id}
+          title={sessionTitle}
+          className="truncate typography-ui-label font-normal leading-tight text-foreground"
+        />
+        <div className="flex min-w-0 items-center gap-1.5 truncate text-subtle-foreground leading-tight typography-micro">
+          {hasChildren ? (
             <span
               role="button"
               tabIndex={-1}
@@ -206,48 +198,23 @@ function SwitcherRow({ session, depth, variant, secondaryMeta, hasChildren, isEx
                 event.stopPropagation();
                 onToggleExpand?.();
               }}
-              className="inline-flex h-3.5 w-3.5 flex-shrink-0 items-center justify-center rounded text-subtle-foreground hover:text-foreground"
+              className="inline-flex h-3 w-3 flex-shrink-0 items-center justify-center rounded text-subtle-foreground hover:text-foreground"
               aria-label={isExpanded ? 'Collapse subsessions' : 'Expand subsessions'}
             >
-              {isExpanded ? <Icon name="arrow-down-s" className="h-3.5 w-3.5" /> : <Icon name="arrow-right-s" className="h-3.5 w-3.5" />}
+              {isExpanded ? <Icon name="arrow-down-s" className="h-3 w-3" /> : <Icon name="arrow-right-s" className="h-3 w-3" />}
             </span>
           ) : null}
-          <GeneratedSessionTitle
-            sessionId={session.id}
-            title={sessionTitle}
-            className="truncate typography-ui-label font-normal leading-tight text-foreground"
-          />
-        </div>
-        {variant === 'default' ? (
-          <div className="flex min-w-0 items-center gap-1.5 truncate text-subtle-foreground leading-tight typography-micro">
-            {hasChildren ? (
-              <span
-                role="button"
-                tabIndex={-1}
-                data-switcher-expand
-                onClick={(event) => {
-                  event.preventDefault();
-                  event.stopPropagation();
-                  onToggleExpand?.();
-                }}
-                className="inline-flex h-3 w-3 flex-shrink-0 items-center justify-center rounded text-subtle-foreground hover:text-foreground"
-                aria-label={isExpanded ? 'Collapse subsessions' : 'Expand subsessions'}
-              >
-                {isExpanded ? <Icon name="arrow-down-s" className="h-3 w-3" /> : <Icon name="arrow-right-s" className="h-3 w-3" />}
-              </span>
-            ) : null}
-            <span className="flex-shrink-0">
-              {isStreaming ? <SessionActivityDuration sessionId={session.id} running={true} /> : showUnreadCompleteDot ? <SessionUnreadDot label="Session complete" /> : timeLabel}
+          <span className="flex-shrink-0">
+            {isStreaming ? <SessionActivityDuration sessionId={session.id} running={true} /> : showUnreadCompleteDot ? <SessionUnreadDot label="Session complete" /> : timeLabel}
+          </span>
+          {projectLabel ? <span className="truncate">{projectLabel}</span> : null}
+          {branchLabel ? (
+            <span className="inline-flex min-w-0 items-center gap-0.5">
+              <Icon name="git-branch" className="h-3 w-3 flex-shrink-0 text-subtle-foreground" />
+              <span className="truncate">{branchLabel}</span>
             </span>
-            {projectLabel ? <span className="truncate">{projectLabel}</span> : null}
-            {branchLabel ? (
-              <span className="inline-flex min-w-0 items-center gap-0.5">
-                <Icon name="git-branch" className="h-3 w-3 flex-shrink-0 text-subtle-foreground" />
-                <span className="truncate">{branchLabel}</span>
-              </span>
-            ) : null}
-          </div>
-        ) : null}
+          ) : null}
+        </div>
       </div>
 
       {showNeedsInput ? (

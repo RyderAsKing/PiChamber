@@ -99,8 +99,6 @@ export const GitHistoryDialog = React.memo<GitHistoryDialogProps>(function GitHi
             loadingCommitHashes={loadingCommitHashes}
             onCopyHash={onCopyHash}
             directory={directory}
-            showHeader={false}
-            contentMaxHeightClassName="h-full max-h-none"
             branchDivider={mode === 'graph' ? null : branchDivider}
             onConflict={mode === 'graph' ? onConflict : undefined}
             onActionSuccess={mode === 'graph' ? onActionSuccess : undefined}

@@ -6,17 +6,6 @@
  * offers the branches, validation, and submit labels derived here.
  */
 
-/** Fork-aware default base: the upstream default on forks, else the repo default, else `main`. */
-export const resolveCreatePrDefaultBase = (input: {
-  isFork: boolean;
-  upstreamDefaultBranch: string | null | undefined;
-  defaultBranch: string | null | undefined;
-}): string => {
-  if (input.isFork && input.upstreamDefaultBranch?.trim()) return input.upstreamDefaultBranch.trim();
-  if (input.defaultBranch?.trim()) return input.defaultBranch.trim();
-  return 'main';
-};
-
 /** In-memory draft key for typed text that survives collapsing the form. */
 export const createPrDraftKey = (directory: string, branch: string): string => `${directory}\n${branch}`;
 

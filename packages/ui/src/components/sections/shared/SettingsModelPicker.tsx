@@ -11,30 +11,13 @@ import { cn } from '@/lib/utils';
 import { useConfigStore } from '@/stores/useConfigStore';
 import { useUIStore } from '@/stores/useUIStore';
 
-const MODEL_PICKER_LABELS = {
-  searchPlaceholder: 'Search models',
-  noResults: 'No models found',
-  favorites: 'Favorites',
-  recent: 'Recent',
-  favorite: 'Favorite',
-  unfavorite: 'Unfavorite',
-  capabilities: 'Capabilities',
-  capabilityToolCalling: 'Tool calling',
-  capabilityReasoning: 'Reasoning',
-  input: 'Input',
-  output: 'Output',
-  costPerMillion: 'Cost ($/1M tokens)',
-};
-
 type SettingsModelPickerValue = { providerId: string; modelId: string };
 
 type SettingsModelPickerProps = {
   value?: SettingsModelPickerValue | null;
   noneLabel: string;
   ariaLabel: string;
-  disabled?: boolean;
   className?: string;
-  isModelAllowed?: (providerID: string, modelID: string) => boolean;
   onChange: (model: SettingsModelPickerValue | null) => void;
 };
 
@@ -43,9 +26,7 @@ export const SettingsModelPicker: React.FC<SettingsModelPickerProps> = ({
   value,
   noneLabel,
   ariaLabel,
-  disabled = false,
   className,
-  isModelAllowed,
   onChange,
 }) => {
   const providers = useConfigStore((state) => state.providers);
@@ -86,12 +67,11 @@ export const SettingsModelPicker: React.FC<SettingsModelPickerProps> = ({
   }, [onChange]);
 
   return (
-    <DropdownMenu modal={false} open={open} onOpenChange={(nextOpen) => { if (!disabled) setOpen(nextOpen); }}>
-      <DropdownMenuTrigger asChild disabled={disabled}>
+    <DropdownMenu modal={false} open={open} onOpenChange={setOpen}>
+      <DropdownMenuTrigger asChild>
         <button
           type="button"
           aria-label={ariaLabel}
-          disabled={disabled}
           className={cn(
             dropdownTriggerVariants({ size: 'default' }),
             SETTINGS_SELECT_ROW_TRIGGER_CLASS,
@@ -124,17 +104,13 @@ export const SettingsModelPicker: React.FC<SettingsModelPickerProps> = ({
           searchQuery={searchQuery}
           onSearchQueryChange={setSearchQuery}
           onSelect={handleSelect}
-          labels={{ ...MODEL_PICKER_LABELS, notSelected: noneLabel }}
+          noneLabel={noneLabel}
           selectedModel={value ? { providerID: value.providerId, modelID: value.modelId } : null}
           hiddenModels={pickerHiddenModels}
-          isModelAllowed={isModelAllowed}
-          includeNotSelected
           onSelectNone={() => {
             onChange(null);
             setOpen(false);
           }}
-          disabled={disabled}
-          autoFocus
           onEscape={() => setOpen(false)}
           isFavorite={(entry) => isFavoriteModel(entry.providerID, entry.modelID)}
           onToggleFavorite={(entry) => toggleFavoriteModel(entry.providerID, entry.modelID)}
@@ -144,8 +120,6 @@ export const SettingsModelPicker: React.FC<SettingsModelPickerProps> = ({
             over.providerID,
             over.modelID,
           )}
-          reorderFavoriteAriaLabel="Reorder favorite"
-          reorderFavoriteTitle="Drag to reorder favorite"
         />
       </DropdownMenuContent>
     </DropdownMenu>

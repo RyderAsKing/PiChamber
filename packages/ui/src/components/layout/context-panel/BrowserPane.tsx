@@ -676,8 +676,6 @@ export const ContextPanelBrowserPane: React.FC<ContextPanelBrowserPaneProps> = (
           activeId={activePageId}
           onSelect={(pageId) => activateBrowserPage(directory, pageId)}
           onClose={closePage}
-          layoutMode="scrollable"
-          variant="default"
         />
         <Button
           type="button"

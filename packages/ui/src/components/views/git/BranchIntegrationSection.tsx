@@ -1,14 +1,6 @@
 import React from 'react';
 import { Button } from '@/components/ui/button';
 import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from '@/components/ui/dialog';
-import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuTrigger,
@@ -22,13 +14,17 @@ import {
   CommandList,
   CommandSeparator,
 } from '@/components/ui/command';
-import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
 import { Icon } from "@/components/icon/Icon";
 import { cn } from '@/lib/utils';
 import { dropdownTriggerVariants } from '@/components/ui/dropdown-trigger';
 import { WorkingMark } from '@/components/ui/WorkingMark';
 
 type OperationType = 'merge' | 'rebase';
+
+const OPERATIONS = [
+  { id: 'merge', icon: 'git-merge', label: 'Merge', description: 'Create a merge commit and preserve branch history.' },
+  { id: 'rebase', icon: 'git-branch', label: 'Rebase', description: 'Replay your commits on top of the selected branch.' },
+] as const;
 
 export interface OperationLogEntry {
   message: string;
@@ -46,12 +42,6 @@ interface BranchIntegrationSectionProps {
   isOperating?: boolean;
   operationLogs?: OperationLogEntry[];
   onOperationComplete?: () => void;
-  /**
-   * 'dialog' renders its own trigger button + dialog, 'inline' renders a
-   * titled section, 'bare' renders just the form body for embedding in an
-   * externally-owned dialog.
-   */
-  mode?: 'dialog' | 'inline' | 'bare';
   defaultTargetBranch?: string;
 }
 
@@ -65,11 +55,9 @@ export const BranchIntegrationSection: React.FC<BranchIntegrationSectionProps> =
   isOperating = false,
   operationLogs = [],
   onOperationComplete,
-  mode = 'dialog',
   defaultTargetBranch,
 }) => {
   
-  const [dialogOpen, setDialogOpen] = React.useState(false);
   const [operation, setOperation] = React.useState<OperationType>('merge');
   const [selectedBranch, setSelectedBranch] = React.useState<string | null>(null);
   const [branchDropdownOpen, setBranchDropdownOpen] = React.useState(false);
@@ -118,13 +106,6 @@ export const BranchIntegrationSection: React.FC<BranchIntegrationSectionProps> =
     return null;
   }, [defaultTargetBranch, localBranches, remoteBranches]);
 
-  const handleOpenDialog = () => {
-    setDialogOpen(true);
-    setSelectedBranch(resolveDefaultBranch());
-    setOperation('merge');
-    setBranchSearch('');
-  };
-
   const handleSelectBranch = (branch: string) => {
     setSelectedBranch(branch);
     setBranchDropdownOpen(false);
@@ -142,27 +123,10 @@ export const BranchIntegrationSection: React.FC<BranchIntegrationSectionProps> =
     }
   };
 
-  const handleCancel = () => {
-    // Don't allow cancel during operation
-    if (isOperating) return;
-    
+  const handleReset = () => {
     setSelectedBranch(null);
     setOperation('merge');
     setBranchSearch('');
-    setDialogOpen(false);
-  };
-
-  const handleClose = () => {
-    // Only allow closing when operation is complete or not started
-    if (isOperating && !operationCompleted) return;
-    
-    if (operationCompleted) {
-      onOperationComplete?.();
-    }
-    setSelectedBranch(null);
-    setOperation('merge');
-    setBranchSearch('');
-    setDialogOpen(false);
   };
 
   React.useEffect(() => {
@@ -172,9 +136,9 @@ export const BranchIntegrationSection: React.FC<BranchIntegrationSectionProps> =
   }, [branchDropdownOpen]);
 
   React.useEffect(() => {
-    if (mode === 'dialog' || selectedBranch) return;
+    if (selectedBranch) return;
     setSelectedBranch(resolveDefaultBranch());
-  }, [mode, resolveDefaultBranch, selectedBranch]);
+  }, [resolveDefaultBranch, selectedBranch]);
 
   const renderOperating = () => (
     <div className="space-y-3">
@@ -216,19 +180,18 @@ export const BranchIntegrationSection: React.FC<BranchIntegrationSectionProps> =
       </div>
 
       {operationCompleted ? (
-        mode === 'dialog' ? (
-          <DialogFooter>
-            <Button variant="default" size="sm" onClick={handleClose}>
-              {hasError ? "Close" : "Done"}
-            </Button>
-          </DialogFooter>
-        ) : (
-          <div className="flex justify-end">
-            <Button variant="default" size="sm" onClick={handleClose}>
-              {hasError ? "Close" : "Done"}
-            </Button>
-          </div>
-        )
+        <div className="flex justify-end">
+          <Button
+            variant="default"
+            size="sm"
+            onClick={() => {
+              onOperationComplete?.();
+              handleReset();
+            }}
+          >
+            {hasError ? "Close" : "Done"}
+          </Button>
+        </div>
       ) : null}
     </div>
   );
@@ -239,61 +202,29 @@ export const BranchIntegrationSection: React.FC<BranchIntegrationSectionProps> =
       <div className="space-y-3">
         <p className="typography-meta text-muted-foreground">{"Operation"}</p>
         <div className="grid grid-cols-2 gap-3">
-          <button
-            type="button"
-            onClick={() => setOperation('merge')}
-            className={cn(
-              'flex flex-col items-start gap-1 rounded-lg border p-3 text-left transition-colors',
-              operation === 'merge'
-                ? 'border-primary bg-primary/5'
-                : 'border-border hover:border-border/80 hover:bg-muted/50'
-            )}
-          >
-            <div className="flex items-center gap-2">
-              <Icon name="git-merge"
-                className={cn('size-4', operation === 'merge' ? 'text-primary' : 'text-muted-foreground')}
-              />
-              <span
+          {OPERATIONS.map(({ id, icon, label, description }) => {
+            const active = operation === id;
+            return (
+              <button
+                key={id}
+                type="button"
+                aria-pressed={active}
+                onClick={() => setOperation(id)}
                 className={cn(
-                  'typography-ui-label',
-                  operation === 'merge' ? 'text-foreground' : 'text-muted-foreground'
+                  'flex flex-col items-start gap-1 rounded-lg border p-3 text-left transition-colors',
+                  active ? 'border-primary bg-primary/5' : 'border-border hover:border-border/80 hover:bg-muted/50',
                 )}
               >
-                {"Merge"}
-              </span>
-            </div>
-            <p className="typography-micro text-muted-foreground">
-              {"Create a merge commit and preserve branch history."}
-            </p>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setOperation('rebase')}
-            className={cn(
-              'flex flex-col items-start gap-1 rounded-lg border p-3 text-left transition-colors',
-              operation === 'rebase'
-                ? 'border-primary bg-primary/5'
-                : 'border-border hover:border-border/80 hover:bg-muted/50'
-            )}
-          >
-            <div className="flex items-center gap-2">
-              <Icon name="git-branch"
-                className={cn('size-4', operation === 'rebase' ? 'text-primary' : 'text-muted-foreground')}
-              />
-              <span
-                className={cn(
-                  'typography-ui-label',
-                  operation === 'rebase' ? 'text-foreground' : 'text-muted-foreground'
-                )}
-              >
-                {"Rebase"}
-              </span>
-            </div>
-                    <p className="typography-micro text-muted-foreground">
-                      {"Replay your commits on top of the selected branch."}
-                    </p>
-                  </button>
+                <div className="flex items-center gap-2">
+                  <Icon name={icon} className={cn('size-4', active ? 'text-primary' : 'text-muted-foreground')} />
+                  <span className={cn('typography-ui-label', active ? 'text-foreground' : 'text-muted-foreground')}>
+                    {label}
+                  </span>
+                </div>
+                <p className="typography-micro text-muted-foreground">{description}</p>
+              </button>
+            );
+          })}
         </div>
       </div>
 
@@ -376,122 +307,16 @@ export const BranchIntegrationSection: React.FC<BranchIntegrationSectionProps> =
         </div>
       ) : null}
 
-      {mode === 'dialog' ? (
-        <DialogFooter className="gap-2 pt-1">
-          <Button variant="ghost" size="sm" onClick={handleCancel}>
-            {"Cancel"}
-          </Button>
-          <Button
-            variant="default"
-            size="sm"
-            onClick={handleConfirm}
-            disabled={!selectedBranch}
-            className="gap-1.5"
-          >
-            {operation === 'merge' ? (
-              <>
-                <Icon name="git-merge" className="size-4" />
-                {"Merge"}
-              </>
-            ) : (
-              <>
-                <Icon name="git-branch" className="size-4" />
-                {"Rebase"}
-              </>
-            )}
-          </Button>
-        </DialogFooter>
-      ) : (
-        <div className="flex items-center gap-2 pt-1">
-          <Button variant="destructive" size="sm" onClick={handleCancel} disabled={isDisabled}>
-            {"Reset"}
-          </Button>
-          <div className="flex-1" />
-          <Button variant="default" size="sm" onClick={handleConfirm} disabled={isDisabled || !selectedBranch}>
-            {operation === 'merge' ? "Merge" : "Rebase"}
-          </Button>
-        </div>
-      )}
+      <div className="flex items-center justify-between gap-2 pt-1">
+        <Button variant="destructive" size="sm" onClick={handleReset} disabled={isDisabled}>
+          {"Reset"}
+        </Button>
+        <Button variant="default" size="sm" onClick={handleConfirm} disabled={isDisabled || !selectedBranch}>
+          {operation === 'merge' ? "Merge" : "Rebase"}
+        </Button>
+      </div>
     </div>
   );
 
-  const body = isOperating ? renderOperating() : renderForm();
-
-  if (mode === 'bare') {
-    return body;
-  }
-
-  if (mode === 'inline') {
-    return (
-      <section className="border-0 bg-transparent rounded-none">
-        <header className="border-b border-border/40 px-0 py-3">
-          <div className="space-y-1">
-            <div className="typography-ui-header font-semibold text-foreground">{"Update branch"}</div>
-            <div className="typography-micro text-muted-foreground">
-              {"Bring the latest changes into"}{' '}
-              <span className="font-mono text-foreground">{targetBranchLabel}</span>.
-            </div>
-          </div>
-        </header>
-        <div className="pt-3">{body}</div>
-      </section>
-    );
-  }
-
-  return (
-    <>
-      <Tooltip>
-        <TooltipTrigger asChild>
-          <Button
-            variant="outline"
-            size="sm"
-            className="gap-1.5"
-            onClick={handleOpenDialog}
-            disabled={isDisabled}
-          >
-            {isOperating ? (
-              <WorkingMark className="size-4" />
-            ) : (
-              <Icon name="git-merge" className="size-4" />
-            )}
-            <span>{"Merge/Rebase"}</span>
-          </Button>
-        </TooltipTrigger>
-        <TooltipContent sideOffset={8}>
-          {"Update this branch from another branch."}
-        </TooltipContent>
-      </Tooltip>
-
-      <Dialog open={dialogOpen} onOpenChange={(open) => {
-        if (!open) {
-          handleClose();
-        } else {
-          setDialogOpen(true);
-        }
-      }}>
-          <DialogContent className="max-w-md">
-            <DialogHeader>
-              <DialogTitle>{"Update branch"}</DialogTitle>
-              <DialogDescription>
-              {isOperating ? (
-                operationCompleted ? (
-                  hasError ? "Operation failed" : "Operation completed"
-                ) : (
-                  operation === 'merge' ? "Merging in progress" : "Rebasing in progress"
-                )
-              ) : (
-                <>
-                  {"Choose how to bring another branch into"}{' '}
-                  <span className="font-mono text-foreground">{targetBranchLabel}</span>
-                  .
-                </>
-              )}
-            </DialogDescription>
-          </DialogHeader>
-
-          {body}
-        </DialogContent>
-      </Dialog>
-    </>
-  );
+  return isOperating ? renderOperating() : renderForm();
 };

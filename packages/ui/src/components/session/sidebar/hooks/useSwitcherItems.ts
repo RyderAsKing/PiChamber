@@ -39,13 +39,7 @@ export type SwitcherItem = {
   };
 };
 
-type SwitcherItemsOptions = {
-  scopeProjectId?: string | null;
-  maxParents?: number;
-};
-
-export const useSwitcherItems = (enabled: boolean, options: SwitcherItemsOptions = {}): SwitcherItem[] => {
-  const { scopeProjectId = null, maxParents = MAX_PARENT_SESSIONS } = options;
+export const useSwitcherItems = (enabled: boolean, maxParents = MAX_PARENT_SESSIONS): SwitcherItem[] => {
   const activeSessions = useCatalogUiSessions({ archived: false });
   const projects = useProjectsStore((state) => state.projects);
   const homeDirectory = useDirectoryStore((state) => state.homeDirectory);
@@ -98,11 +92,6 @@ export const useSwitcherItems = (enabled: boolean, options: SwitcherItemsOptions
     const parents = activeSessions
       .filter((session) => !session.time?.archived)
       .filter((session) => !(session as Session & { parentID?: string | null }).parentID)
-      .filter((session) => {
-        if (!scopeProjectId) return true;
-        const directory = resolveGlobalSessionDirectory(session);
-        return findProjectForDirectory(directory)?.id === scopeProjectId;
-      })
       .sort(createSessionLifecycleComparator(pinnedSessionIds, sessionOrderRanks))
       .slice(0, maxParents);
 
@@ -130,7 +119,7 @@ export const useSwitcherItems = (enabled: boolean, options: SwitcherItemsOptions
         },
       };
     });
-  }, [activeSessions, branchesByDirectory, enabled, findProjectForDirectory, maxParents, pinnedSessionIds, scopeProjectId, sessionOrderRanks]);
+  }, [activeSessions, branchesByDirectory, enabled, findProjectForDirectory, maxParents, pinnedSessionIds, sessionOrderRanks]);
 
   return items;
 };

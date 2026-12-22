@@ -5,7 +5,6 @@ import {
   clampContextPanelRoots,
   clampContextPanelWidth,
   closeContextPanelTab,
-  collapseDiffTabsToGit,
   createContextPanelTab,
   normalizeContextTabLabel,
   normalizeContextTargetPath,
@@ -100,7 +99,6 @@ describe('contextPanel domain logic', () => {
       expect(tab.id).toBe('file:src/index.ts');
       expect(tab.mode).toBe('file');
       expect(tab.targetPath).toBe('src/index.ts');
-      expect(tab.diffScope).toBe('working');
       expect(tab.readOnly).toBe(false);
     });
   });
@@ -198,17 +196,12 @@ describe('contextPanel domain logic', () => {
     });
   });
 
-  describe('collapseDiffTabsToGit', () => {
-    test('collapses legacy diff tabs to single git tab', () => {
-      const tabs = [
-        createContextPanelTab({ mode: 'diff' }),
-        createContextPanelTab({ mode: 'git' }),
-        createContextPanelTab({ mode: 'file', targetPath: 'a.ts' }),
-      ];
-      const collapsed = collapseDiffTabsToGit(tabs);
-      expect(collapsed).toHaveLength(2);
-      expect(collapsed.map((t) => t.mode)).toEqual(['git', 'file']);
+  test('a saved diff tab opens the Git panel that now holds the diffs', () => {
+    const restored = sanitizeContextPanelByDirectory({
+      '/repo': { isOpen: true, activeTabId: 'diff', tabs: [{ mode: 'file', targetPath: 'a.ts' }, { mode: 'diff', targetPath: 'a.ts' }, { mode: 'git' }] },
     });
+    expect(restored['/repo']?.tabs.map((tab) => tab.id)).toEqual(['file:a.ts', 'git']);
+    expect(restored['/repo']?.activeTabId).toBe('git');
   });
 
   describe('clampContextPanelRoots', () => {

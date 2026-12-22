@@ -1,26 +1,14 @@
 import React from 'react';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
 import type { ModelMetadata } from '@/types';
-import {
-  formatCost,
-  hasTooltipMetadata,
-} from './modelPickerRowHelpers';
-
-export interface ModelPickerRowTooltipLabels {
-  capabilityToolCalling?: string;
-  capabilityReasoning?: string;
-  capabilities?: string;
-  input?: string;
-  output?: string;
-  costPerMillion?: string;
-}
+import { formatCost } from '@/components/chat/modelControlsMetadata';
+import { hasTooltipMetadata } from './modelPickerRowHelpers';
 
 export const ModelPickerRowTooltip: React.FC<{
   metadata?: ModelMetadata;
   active: boolean;
-  labels: ModelPickerRowTooltipLabels;
   children: React.ReactElement;
-}> = ({ metadata, active, labels, children }) => {
+}> = ({ metadata, active, children }) => {
   const [delayedActive, setDelayedActive] = React.useState(false);
 
   React.useEffect(() => {
@@ -37,8 +25,8 @@ export const ModelPickerRowTooltip: React.FC<{
   const inputModalities = metadata?.modalities?.input ?? [];
   const outputModalities = metadata?.modalities?.output ?? [];
   const capabilities = [
-    metadata?.tool_call ? labels.capabilityToolCalling : null,
-    metadata?.reasoning ? labels.capabilityReasoning : null,
+    metadata?.tool_call ? 'Tool calling' : null,
+    metadata?.reasoning ? 'Reasoning' : null,
   ].filter(Boolean);
 
   return (
@@ -53,7 +41,7 @@ export const ModelPickerRowTooltip: React.FC<{
         >
           {capabilities.length > 0 ? (
             <div>
-              <span className="text-muted-foreground">{labels.capabilities || 'Capabilities'}: </span>
+              <span className="text-muted-foreground">Capabilities: </span>
               <span className="font-medium">{capabilities.join(', ')}</span>
             </div>
           ) : null}
@@ -61,13 +49,13 @@ export const ModelPickerRowTooltip: React.FC<{
             <div className="space-y-0.5">
               {inputModalities.length > 0 ? (
                 <div>
-                  <span className="text-muted-foreground">{labels.input || 'Input'}: </span>
+                  <span className="text-muted-foreground">Input: </span>
                   <span className="font-medium">{inputModalities.join(', ')}</span>
                 </div>
               ) : null}
               {outputModalities.length > 0 ? (
                 <div>
-                  <span className="text-muted-foreground">{labels.output || 'Output'}: </span>
+                  <span className="text-muted-foreground">Output: </span>
                   <span className="font-medium">{outputModalities.join(', ')}</span>
                 </div>
               ) : null}
@@ -75,7 +63,7 @@ export const ModelPickerRowTooltip: React.FC<{
           ) : null}
           {metadata?.cost?.input !== undefined || metadata?.cost?.output !== undefined ? (
             <div>
-              <span className="text-muted-foreground">{labels.costPerMillion || 'Cost / 1M tokens'}: </span>
+              <span className="text-muted-foreground">Cost ($/1M tokens): </span>
               <span className="font-medium">
                 {formatCost(metadata?.cost?.input)} / {formatCost(metadata?.cost?.output)}
               </span>

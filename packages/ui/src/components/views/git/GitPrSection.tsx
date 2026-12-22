@@ -141,12 +141,6 @@ export const GitPrSection: React.FC<{
           directory={directory}
           headBranch={branch}
           defaultBranch={entry.defaultBranch ?? selectedEntry?.defaultBranch ?? null}
-          isFork={(selectedEntry?.fork ?? false) === true}
-          // The scope entry's `parent` is `{ owner, repo }` only (see
-          // `GitHubScopedRepository` / `parseParentFullName`) — the parent's
-          // default branch is not sent, so there is nothing better to offer
-          // than the fork default until the server enriches it.
-          upstreamDefaultBranch={null}
           hasUpstream={hasUpstream}
           onCollapse={() => setExpanded(false)}
           onCreated={() => {

@@ -138,7 +138,6 @@ export const gitApiHttp: Required<GitAPI> = {
 
   checkoutBranch: (directory, branch, options) => change('POST', directory, 'checkout', 'checkout branch', { branch, ...options }),
   createBranch: (directory, name, startPoint) => change('POST', directory, 'branches', 'create branch', { name, startPoint }),
-  renameBranch: (directory, oldName, newName) => change('PUT', directory, 'branches/rename', 'rename branch', { oldName, newName }),
   checkoutCommit: (directory, hash) => change('POST', directory, 'checkout-commit', 'checkout commit', { hash }),
   cherryPick: (directory, hash) => change('POST', directory, 'cherry-pick', 'cherry-pick', { hash }),
   revertCommit: (directory, hash) => change('POST', directory, 'revert-commit', 'revert commit', { hash }),

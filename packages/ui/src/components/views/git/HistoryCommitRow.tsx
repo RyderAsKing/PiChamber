@@ -686,7 +686,6 @@ export const HistoryCommitRow = React.memo(({
                              language={getLanguageFromExtension(file.path) || ''}
                               fileName={file.path}
                               renderSideBySide={false}
-                              layout="inline"
                             />
                         );
                       })()}

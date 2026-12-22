@@ -23,7 +23,8 @@ import { useRuntimeAPIs } from '@/hooks/useRuntimeAPIs';
 
 import { GitUnifiedHeader } from './git/GitUnifiedHeader';
 import { GitPrSection } from './git/GitPrSection';
-import type { DiffHeaderControlsState, DiffHeaderScope } from './DiffView';
+import type { DiffHeaderControlsState } from './DiffView';
+import type { DiffScope } from './diff/diffTypes';
 import { GitViewDialogs } from './git/GitViewDialogs';
 import { getGitViewSnapshot, rememberGitViewSnapshot } from './git/gitViewSnapshots';
 import { CommitSection } from './git/CommitSection';
@@ -622,21 +623,6 @@ const GitDirectoryView: React.FC<GitViewProps & { currentDirectory: string | und
     }
   };
 
-  const handleRenameBranch = async (oldName: string, newName: string) => {
-    if (!currentDirectory) return;
-
-    try {
-      await git.renameBranch(currentDirectory, oldName, newName);
-      toast.success(`Renamed ${oldName} to ${newName}`);
-      await refreshStatusAndBranches();
-      await refreshLog();
-    } catch (err) {
-      const message =
-        err instanceof Error ? err.message : `Failed to rename ${oldName} to ${newName}`;
-      toast.error(message);
-    }
-  };
-
   const handleCheckoutBranch = async (branch: string) => {
     if (!currentDirectory) return;
 
@@ -1138,7 +1124,7 @@ const GitDirectoryView: React.FC<GitViewProps & { currentDirectory: string | und
   // drive; turn/branch counts and view actions arrive from the DiffView via
   // onHeaderControlsStateChange, and internally-originated scope changes
   // (pending-file navigation) mirror back through onDiffScopeChange.
-  const [diffScope, setDiffScope] = React.useState<DiffHeaderScope>(() => (changeEntries.length > 0 ? 'all' : 'branch'));
+  const [diffScope, setDiffScope] = React.useState<DiffScope>(() => (changeEntries.length > 0 ? 'all' : 'branch'));
   const [diffHeaderState, setDiffHeaderState] = React.useState<DiffHeaderControlsState | null>(null);
   const diffScopeBoundaryKey = `${currentDirectory ?? ''}:${changeEntries.length > 0 ? 'nonempty' : 'empty'}`;
   const prevDiffScopeBoundaryRef = React.useRef(diffScopeBoundaryKey);
@@ -1150,7 +1136,7 @@ const GitDirectoryView: React.FC<GitViewProps & { currentDirectory: string | und
     setDiffScope(changeEntries.length > 0 ? 'all' : 'branch');
   }, [changeEntries.length, diffScopeBoundaryKey]);
 
-  const handleDiffScopeChange = React.useCallback((scope: DiffHeaderScope) => {
+  const handleDiffScopeChange = React.useCallback((scope: DiffScope) => {
     setDiffScope(scope);
   }, []);
 
@@ -1173,8 +1159,6 @@ const GitDirectoryView: React.FC<GitViewProps & { currentDirectory: string | und
       onSync={(remote) => handleSyncAction('sync', remote)}
       onCheckoutBranch={handleCheckoutBranch}
       onCreateBranch={handleCreateBranch}
-      onRenameBranch={handleRenameBranch}
-      isWorktreeMode={false}
       upstreamTarget={status.upstreamComparison ? `${status.upstreamComparison.remote}/${status.upstreamComparison.branch}` : null}
       onOpenHistory={() => setGitLogDialogMode('history')}
       onOpenGraph={() => setGitLogDialogMode('graph')}
@@ -1217,10 +1201,8 @@ const GitDirectoryView: React.FC<GitViewProps & { currentDirectory: string | und
         localBranches={localBranches}
         remoteBranches={remoteBranches}
         branchInfo={branches?.branches}
-        isWorktreeMode={false}
         onCheckoutBranch={handleCheckoutBranch}
         onCreateBranch={handleCreateBranch}
-        onRenameBranch={handleRenameBranch}
         commitAction={commitAction}
         commitMessage={commitMessage}
         hasPendingIndexMutation={hasPendingIndexMutation}
@@ -1267,9 +1249,6 @@ const GitDirectoryView: React.FC<GitViewProps & { currentDirectory: string | und
         <React.Suspense fallback={null}>
           <DiffView
             diffScope="turn"
-            hideStackedFileSidebar
-            stackedDefaultCollapsedAll
-            flushContent
             toolbarSlot={gitHeaderSlot}
           />
         </React.Suspense>
@@ -1314,9 +1293,6 @@ const GitDirectoryView: React.FC<GitViewProps & { currentDirectory: string | und
                     branchBase={branchScopeAvailable ? baseBranch : null}
                     branchHead={branchScopeAvailable ? currentBranch : null}
                     showOpenInEditorAction
-                    hideStackedFileSidebar
-                    stackedDefaultCollapsedAll
-                    flushContent
                     hideToolbar
                     onlyFilePath={onlyFilePath}
                     onHeaderControlsStateChange={handleDiffHeaderStateChange}

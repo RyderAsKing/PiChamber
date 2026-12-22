@@ -632,7 +632,6 @@ const FileCardInner: React.FC<{
                 language={languageForFile(file.filename)}
                 fileName={file.filename}
                 renderSideBySide={false}
-                layout="inline"
                 enableGutterUtility={commentGate.allowed && draft === null}
                 enableLineSelection={commentGate.allowed && draft === null}
                 onGutterUtilityClick={beginCommentFromRange}

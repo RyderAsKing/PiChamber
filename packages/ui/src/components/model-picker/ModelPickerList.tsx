@@ -12,7 +12,6 @@ import { Icon } from '@/components/icon/Icon';
 import { Input } from '@/components/ui/input';
 import { ProviderLogo } from '@/components/ui/ProviderLogo';
 import { ScrollableOverlay } from '@/components/ui/ScrollableOverlay';
-import { cn } from '@/lib/utils';
 import { useModelPickerSectionsStore } from '@/stores/useModelPickerSectionsStore';
 import type { ModelMetadata } from '@/types';
 import {
@@ -27,7 +26,6 @@ import {
   useModelPickerFilter,
   type HiddenModel,
 } from './useModelPickerFilter';
-import type { ModelPickerRowTooltipLabels } from './ModelPickerRowTooltip';
 
 export type {
   HiddenModel,
@@ -60,16 +58,6 @@ const scrollIntoView = (container: HTMLElement | null, node: HTMLElement | null)
   container.scrollTop = Math.max(0, Math.min(target, max));
 };
 
-export interface ModelPickerListLabels extends ModelPickerRowTooltipLabels {
-  searchPlaceholder: string;
-  noResults: string;
-  favorites: string;
-  recent: string;
-  notSelected?: string;
-  favorite?: string;
-  unfavorite?: string;
-}
-
 export interface ModelPickerListProps {
   providers: ModelPickerProvider[];
   favoriteModels: ModelPickerEntry[];
@@ -78,32 +66,17 @@ export interface ModelPickerListProps {
   searchQuery: string;
   onSearchQueryChange: (value: string) => void;
   onSelect: (entry: ModelPickerEntry) => void;
-  labels: ModelPickerListLabels;
   selectedModel?: { providerID: string; modelID: string } | null;
   hiddenModels?: HiddenModel[];
-  allowedProviderIds?: string[];
-  isModelAllowed?: (providerID: string, modelID: string) => boolean;
-  includeNotSelected?: boolean;
+  /** Adds a first row that clears the choice, under this label. */
+  noneLabel?: string;
   onSelectNone?: () => void;
-  selectionCount?: (entry: ModelPickerEntry) => number;
-  disabled?: boolean;
-  maxHeightClassName?: string;
-  maxHeightStyle?: React.CSSProperties;
-  sectionHeaderClassName?: string;
-  rowClassName?: string;
-  stickyHeaders?: boolean;
-  autoFocus?: boolean;
   onEscape?: () => void;
   isFavorite?: (entry: ModelPickerEntry) => boolean;
   onToggleFavorite?: (entry: ModelPickerEntry) => void;
   renderRowEnd?: (entry: ModelPickerEntry, state: { isHighlighted: boolean; isSelected: boolean }) => React.ReactNode;
-  onActiveKeyDown?: (event: React.KeyboardEvent, entry: ModelPickerEntry | undefined) => void;
-  onActiveEntryChange?: (entry: ModelPickerEntry | undefined) => void;
   onVariantKey?: (event: React.KeyboardEvent, entry: ModelPickerEntry) => boolean;
   onReorderFavorite?: (active: ModelPickerEntry, over: ModelPickerEntry) => void;
-  reorderFavoriteAriaLabel?: string;
-  reorderFavoriteTitle?: string;
-  renderVersion?: number;
   tooltipsEnabled?: boolean;
 }
 
@@ -115,32 +88,16 @@ export const ModelPickerList: React.FC<ModelPickerListProps> = ({
   searchQuery,
   onSearchQueryChange,
   onSelect,
-  labels,
   selectedModel,
   hiddenModels = [],
-  allowedProviderIds,
-  isModelAllowed,
-  includeNotSelected = false,
+  noneLabel,
   onSelectNone,
-  selectionCount,
-  disabled = false,
-  maxHeightClassName = 'max-h-[min(400px,calc(100dvh-12rem))] flex-1',
-  maxHeightStyle,
-  sectionHeaderClassName,
-  rowClassName,
-  stickyHeaders = true,
-  autoFocus = true,
   onEscape,
   isFavorite,
   onToggleFavorite,
   renderRowEnd,
-  onActiveKeyDown,
-  onActiveEntryChange,
   onVariantKey,
   onReorderFavorite,
-  reorderFavoriteAriaLabel,
-  reorderFavoriteTitle,
-  renderVersion,
   tooltipsEnabled = true,
 }) => {
   const selectionStoreRef = React.useRef<IndexSelectionStore | null>(null);
@@ -174,9 +131,6 @@ export const ModelPickerList: React.FC<ModelPickerListProps> = ({
     recentModels,
     searchQuery,
     hiddenModels,
-    allowedProviderIds,
-    isModelAllowed,
-    stickyHeaders,
     scrollRef,
     collapsedSections,
   });
@@ -188,11 +142,6 @@ export const ModelPickerList: React.FC<ModelPickerListProps> = ({
     selectionStore.set(0);
   }, [searchQuery, selectionStore]);
 
-  const selectIndex = React.useCallback((index: number) => {
-    selectionStore.set(index);
-    onActiveEntryChange?.(flatModelList[index]);
-  }, [flatModelList, onActiveEntryChange, selectionStore]);
-
   const moveSelection = React.useCallback((direction: 1 | -1) => {
     const total = flatModelList.length;
     if (total === 0) return;
@@ -201,13 +150,8 @@ export const ModelPickerList: React.FC<ModelPickerListProps> = ({
     const currentIndex = selectionStore.getSnapshot();
     const nextIndex = (currentIndex + direction + total) % total;
     selectionStore.set(nextIndex);
-    onActiveEntryChange?.(flatModelList[nextIndex]);
     requestAnimationFrame(() => scrollIntoView(scrollRef.current, itemRefs.current[nextIndex]));
-  }, [flatModelList, onActiveEntryChange, selectionStore]);
-
-  React.useEffect(() => {
-    onActiveEntryChange?.(flatModelList[selectionStore.getSnapshot()]);
-  }, [flatModelList, onActiveEntryChange, selectionStore]);
+  }, [flatModelList, selectionStore]);
 
   const handleKeyDown = React.useCallback((event: React.KeyboardEvent) => {
     if (event.defaultPrevented) return;
@@ -216,8 +160,6 @@ export const ModelPickerList: React.FC<ModelPickerListProps> = ({
       const selected = flatModelList[selectionStore.getSnapshot()];
       if (selected && onVariantKey?.(event, selected)) return;
     }
-    onActiveKeyDown?.(event, flatModelList[selectionStore.getSnapshot()]);
-    if (event.defaultPrevented) return;
     if (event.key === 'ArrowDown') {
       event.preventDefault();
       moveSelection(1);
@@ -231,20 +173,14 @@ export const ModelPickerList: React.FC<ModelPickerListProps> = ({
     if (event.key === 'Enter') {
       event.preventDefault();
       const selected = flatModelList[selectionStore.getSnapshot()];
-      if (selected && !disabled) onSelect(selected);
+      if (selected) onSelect(selected);
       return;
     }
     if (event.key === 'Escape') {
       event.preventDefault();
       onEscape?.();
     }
-  }, [disabled, flatModelList, moveSelection, onActiveKeyDown, onEscape, onSelect, onVariantKey, selectionStore]);
-
-  const headerClassName = cn(
-    'typography-micro font-semibold text-muted-foreground uppercase tracking-wider flex items-center gap-2 px-2 py-1.5',
-    stickyHeaders && 'sticky top-0 z-20',
-    sectionHeaderClassName,
-  );
+  }, [flatModelList, moveSelection, onEscape, onSelect, onVariantKey, selectionStore]);
 
   let currentFlatIndex = 0;
 
@@ -258,28 +194,20 @@ export const ModelPickerList: React.FC<ModelPickerListProps> = ({
     <ModelPickerRowItem
       key={`${keyPrefix}-${entry.providerID}-${entry.modelID}`}
       entry={entry}
-      keyPrefix={keyPrefix}
       showProviderLogo={showProviderLogo}
       rowIndex={rowIndex}
       dragHandleProps={dragHandleProps}
       selectionStore={selectionStore}
       modelsMetadata={modelsMetadata}
       selectedModel={selectedModel}
-      disabled={disabled}
-      rowClassName={rowClassName}
-      renderVersion={renderVersion}
       tooltipsEnabled={tooltipsEnabled}
-      labels={labels}
-      selectionCount={selectionCount}
       isFavorite={isFavorite}
       onToggleFavorite={onToggleFavorite}
       onSelect={onSelect}
-      selectIndex={selectIndex}
+      selectIndex={selectionStore.set}
       itemRefs={itemRefs}
       lastMousePositionRef={lastMousePositionRef}
       keyboardOwnsSelectionRef={keyboardOwnsSelectionRef}
-      reorderFavoriteAriaLabel={reorderFavoriteAriaLabel}
-      reorderFavoriteTitle={reorderFavoriteTitle}
       renderRowEnd={renderRowEnd}
     />
   );
@@ -296,74 +224,64 @@ export const ModelPickerList: React.FC<ModelPickerListProps> = ({
     onReorderFavorite(activeFavorite, overFavorite);
   };
 
-  const isSectionCollapsed = (key: string) => collapsedSections.has(key);
-  const toggleSectionCollapsed = (key: string) => toggleSection(key);
-
-  const renderSectionHeader = (key: string, icon: React.ReactNode, label: React.ReactNode) => {
-    const collapsed = isSectionCollapsed(key);
-    const toggleKeyDown = (event: React.KeyboardEvent) => {
-      if (event.key === 'Enter' || event.key === ' ') {
-        event.preventDefault();
-        toggleSectionCollapsed(key);
-      }
-    };
-
+  /** One collapsible group; `rows` only runs, and only takes row numbers, while it is open. */
+  const renderSection = (key: string, icon: React.ReactNode, label: React.ReactNode, rows: () => React.ReactNode) => {
+    const collapsed = collapsedSections.has(key);
     return (
-      <button
-        type="button"
-        aria-expanded={!collapsed}
-        data-model-picker-sticky-header={stickyHeaders ? 'true' : undefined}
-        className={cn(headerClassName, 'w-full text-left')}
-        onClick={() => toggleSectionCollapsed(key)}
-        onKeyDown={toggleKeyDown}
-      >
-        {icon}
-        <span className="min-w-0 truncate">{label}</span>
-        <span className="ml-auto flex size-4 flex-shrink-0 items-center justify-center text-muted-foreground">
-          <Icon name={collapsed ? 'arrow-right-s' : 'arrow-down-s'} className="size-4" />
-        </span>
-      </button>
+      <div key={key} className="relative overflow-hidden">
+        <button
+          type="button"
+          aria-expanded={!collapsed}
+          data-model-picker-sticky-header="true"
+          className="typography-micro sticky top-0 z-20 flex w-full items-center gap-2 px-2 py-1.5 text-left font-semibold uppercase tracking-wider text-muted-foreground"
+          onClick={() => toggleSection(key)}
+        >
+          {icon}
+          <span className="min-w-0 truncate">{label}</span>
+          <span className="ml-auto flex size-4 flex-shrink-0 items-center justify-center text-muted-foreground">
+            <Icon name={collapsed ? 'arrow-right-s' : 'arrow-down-s'} className="size-4" />
+          </span>
+        </button>
+        {collapsed ? null : rows()}
+      </div>
     );
   };
 
-  const renderProviderSections = () => {
-    return filteredProviders.map((provider) => {
-      const isCollapsed = isSectionCollapsed(`provider:${provider.id}`);
+  const renderRows = (entries: ModelPickerEntry[], keyPrefix: string, showProviderLogo: boolean) => (
+    <div className="space-y-0.5 mt-0.5">
+      {entries.map((entry) => renderRow(entry, keyPrefix, showProviderLogo, currentFlatIndex++))}
+    </div>
+  );
 
-      return (
-        <div
-          key={provider.id}
-          className="relative overflow-hidden"
-        >
-          {renderSectionHeader(
-            `provider:${provider.id}`,
-            <ProviderLogo providerId={provider.id} className="h-3.5 w-3.5 flex-shrink-0" />,
-            provider.name || provider.id,
-          )}
-          {!isCollapsed ? (
-            <div className="space-y-0.5 mt-0.5">
-              {provider.models.map((model) => {
-                const entry: ModelPickerEntry = { model, providerID: provider.id, modelID: model.id as string };
-                const rowIndex = currentFlatIndex;
-                currentFlatIndex += 1;
-                return renderRow(entry, provider.id, false, rowIndex);
-              })}
-            </div>
-          ) : null}
-        </div>
-      );
-    });
+  const renderSortableFavorites = () => {
+    const favoriteId = (entry: ModelPickerEntry) => `${entry.providerID}:${entry.modelID}`;
+    return (
+      <DndContext sensors={favoriteRowSensors} collisionDetection={closestCenter} onDragEnd={handleFavoriteDragEnd}>
+        <SortableContext items={filteredFavorites.map(favoriteId)} strategy={verticalListSortingStrategy}>
+          <div className="space-y-0.5 mt-0.5">
+            {filteredFavorites.map((entry) => {
+              const rowIndex = currentFlatIndex++;
+              return (
+                <SortableFavoriteModelRow key={favoriteId(entry)} id={favoriteId(entry)}>
+                  {(dragHandleProps) => renderRow(entry, 'favorite', true, rowIndex, dragHandleProps)}
+                </SortableFavoriteModelRow>
+              );
+            })}
+          </div>
+        </SortableContext>
+      </DndContext>
+    );
   };
 
   return (
     <div className="flex flex-col min-h-0">
       <div className="p-2 border-b">
         <Input
-          placeholder={labels.searchPlaceholder}
+          placeholder="Search models"
           value={searchQuery}
           onChange={(event) => onSearchQueryChange(event.target.value)}
           onKeyDown={handleKeyDown}
-          autoFocus={autoFocus}
+          autoFocus
           className="h-8 typography-meta"
         />
       </div>
@@ -375,87 +293,50 @@ export const ModelPickerList: React.FC<ModelPickerListProps> = ({
       >
         <ScrollableOverlay
           ref={scrollRef}
-          className={cn(maxHeightClassName, 'p-2 space-y-3 min-h-0')}
-          style={maxHeightStyle}
-          onScroll={(event) => {
-            if (stickyHeaders) syncStickyFade(event.currentTarget);
-          }}
+          className="max-h-[min(400px,calc(100dvh-12rem))] flex-1 p-2 space-y-3 min-h-0"
+          onScroll={(event) => syncStickyFade(event.currentTarget)}
         >
-          {includeNotSelected && onSelectNone ? (
+          {onSelectNone ? (
             <div className="pb-1 border-b mb-1">
               <button
                 type="button"
-                disabled={disabled}
                 onClick={onSelectNone}
-                className={cn(
-                  'w-full text-left px-2 py-1.5 rounded-md typography-meta flex items-center gap-2 cursor-pointer',
-                  !disabled && 'hover:bg-interactive-hover/50',
-                  disabled && 'cursor-not-allowed opacity-60',
-                  rowClassName,
-                )}
+                className="w-full text-left px-2 py-1.5 rounded-md typography-meta flex items-center gap-2 cursor-pointer hover:bg-interactive-hover/50"
               >
-                <span className="font-medium text-muted-foreground">{labels.notSelected || 'Not selected'}</span>
+                <span className="font-medium text-muted-foreground">{noneLabel}</span>
                 {!selectedModel ? <Icon name="check" className="h-4 w-4 text-primary ml-auto flex-shrink-0" /> : null}
               </button>
             </div>
           ) : null}
 
-          {filteredFavorites.length > 0 ? (
-            <div className="relative overflow-hidden">
-
-              {renderSectionHeader('favorites', <Icon name="star-fill" className="h-3.5 w-3.5 text-primary flex-shrink-0" />, labels.favorites)}
-              {!isSectionCollapsed('favorites') ? (
-                favoriteSortingEnabled ? (
-                  <DndContext sensors={favoriteRowSensors} collisionDetection={closestCenter} onDragEnd={handleFavoriteDragEnd}>
-                    <SortableContext items={filteredFavorites.map((entry) => `${entry.providerID}:${entry.modelID}`)} strategy={verticalListSortingStrategy}>
-                      <div className="space-y-0.5 mt-0.5">
-                        {filteredFavorites.map((entry) => {
-                          const id = `${entry.providerID}:${entry.modelID}`;
-                          const rowIndex = currentFlatIndex;
-                          currentFlatIndex += 1;
-                          return (
-                            <SortableFavoriteModelRow key={`favorite-${id}`} id={id} disabled={disabled}>
-                              {(dragHandleProps) => renderRow(entry, 'favorite', true, rowIndex, dragHandleProps)}
-                            </SortableFavoriteModelRow>
-                          );
-                        })}
-                      </div>
-                    </SortableContext>
-                  </DndContext>
-                ) : (
-                  <div className="space-y-0.5 mt-0.5">
-                    {filteredFavorites.map((entry) => {
-                      const rowIndex = currentFlatIndex;
-                      currentFlatIndex += 1;
-                      return renderRow(entry, 'favorite', true, rowIndex);
-                    })}
-                  </div>
-                )
-              ) : null}
-            </div>
+          {filteredFavorites.length > 0 ? renderSection(
+            'favorites',
+            <Icon name="star-fill" className="h-3.5 w-3.5 text-primary flex-shrink-0" />,
+            'Favorites',
+            () => (favoriteSortingEnabled ? renderSortableFavorites() : renderRows(filteredFavorites, 'favorite', true)),
           ) : null}
 
-          {filteredRecents.length > 0 ? (
-            <div className="relative overflow-hidden">
-
-              {renderSectionHeader('recent', <Icon name="history" className="h-3.5 w-3.5 flex-shrink-0" />, labels.recent)}
-              {!isSectionCollapsed('recent') ? (
-                <div className="space-y-0.5 mt-0.5">
-                  {filteredRecents.map((entry) => {
-                    const rowIndex = currentFlatIndex;
-                    currentFlatIndex += 1;
-                    return renderRow(entry, 'recent', true, rowIndex);
-                  })}
-                </div>
-              ) : null}
-            </div>
+          {filteredRecents.length > 0 ? renderSection(
+            'recent',
+            <Icon name="history" className="h-3.5 w-3.5 flex-shrink-0" />,
+            'Recent',
+            () => renderRows(filteredRecents, 'recent', true),
           ) : null}
 
-          {renderProviderSections()}
+          {filteredProviders.map((provider) => renderSection(
+            `provider:${provider.id}`,
+            <ProviderLogo providerId={provider.id} className="h-3.5 w-3.5 flex-shrink-0" />,
+            provider.name || provider.id,
+            () => renderRows(
+              provider.models.map((model) => ({ model, providerID: provider.id, modelID: model.id as string })),
+              provider.id,
+              false,
+            ),
+          ))}
 
           {!hasResults ? (
             <div className="p-4 text-center typography-meta text-muted-foreground">
-              {labels.noResults}
+              No models found
             </div>
           ) : null}
         </ScrollableOverlay>

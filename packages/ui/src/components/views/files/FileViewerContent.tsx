@@ -234,7 +234,7 @@ export const FileViewerContent: React.FC<FileViewerContentProps> = ({
           }
         >
           <div className="h-full overflow-auto">
-            <JsonTreeView jsonString={fileContent} maxHeight="100%" initiallyExpandedDepth={2} />
+            <JsonTreeView jsonString={fileContent} />
           </div>
         </ErrorBoundary>
       ) : isMarkdown && markdownViewMode === 'preview' ? (

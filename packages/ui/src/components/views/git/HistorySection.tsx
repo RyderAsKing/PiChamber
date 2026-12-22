@@ -1,16 +1,4 @@
 import React from 'react';
-import {
-  Collapsible,
-  CollapsibleContent,
-  CollapsibleTrigger,
-} from '@/components/ui/collapsible';
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from '@/components/ui/select';
 import { Button } from '@/components/ui/button';
 import { ScrollableOverlay } from '@/components/ui/ScrollableOverlay';
 import { Icon } from "@/components/icon/Icon";
@@ -19,12 +7,6 @@ import type { GitLogEntry, CommitFileEntry } from '@/lib/api/types';
 import { assignLanes } from './gitGraph';
 import type { LanedCommit } from './gitGraph';
 import { WorkingMark } from '@/components/ui/WorkingMark';
-
-const LOG_SIZE_OPTIONS = [
-  { label: "25 commits", value: 25 },
-  { label: "50 commits", value: 50 },
-  { label: "100 commits", value: 100 },
-];
 
 interface HistorySectionProps {
   mode?: 'history' | 'graph';
@@ -38,8 +20,6 @@ interface HistorySectionProps {
   loadingCommitHashes: Set<string>;
   onCopyHash: (hash: string) => void;
   directory: string | undefined;
-  showHeader?: boolean;
-  contentMaxHeightClassName?: string;
   branchDivider?: {
     insertBeforeIndex: number;
     branchName: string;
@@ -61,13 +41,10 @@ export const HistorySection: React.FC<HistorySectionProps> = ({
   loadingCommitHashes,
   onCopyHash,
   directory,
-  showHeader = true,
-  contentMaxHeightClassName = 'max-h-[50vh]',
   branchDivider = null,
   onConflict,
   onActionSuccess,
 }) => {
-    const [isOpen, setIsOpen] = React.useState(true);
   const isGraphMode = mode === 'graph';
 
   const laned: LanedCommit[] = React.useMemo(
@@ -153,7 +130,7 @@ export const HistorySection: React.FC<HistorySectionProps> = ({
   ) : null;
 
   const content = (
-    <ScrollableOverlay outerClassName={`min-h-0 ${contentMaxHeightClassName}`} className="h-full w-full">
+    <ScrollableOverlay outerClassName="h-full min-h-0 max-h-none" className="h-full w-full">
       {log.all.length === 0 ? (
         <div className="flex h-full items-center justify-center p-4">
           <p className="typography-ui-label text-muted-foreground">
@@ -195,62 +172,13 @@ export const HistorySection: React.FC<HistorySectionProps> = ({
     </ScrollableOverlay>
   );
 
-  if (!showHeader) {
-    if (hasSplitHistory) {
-      return <section className="h-full min-h-0">{content}</section>;
-    }
-    return (
-      <section className="h-full min-h-0 rounded-xl border border-border/60 bg-background/70 overflow-hidden">
-        {content}
-      </section>
-    );
-  }
-
   return (
-    <Collapsible
-      open={isOpen}
-      onOpenChange={setIsOpen}
-      className="rounded-xl border border-border/60 bg-background/70 overflow-hidden"
+    <section
+      className={hasSplitHistory
+        ? 'h-full min-h-0'
+        : 'h-full min-h-0 rounded-xl border border-border/60 bg-background/70 overflow-hidden'}
     >
-      <CollapsibleTrigger className="flex w-full items-center justify-between px-3 h-10 hover:bg-transparent">
-        <h3 className="typography-ui-header font-semibold text-foreground">{"History"}</h3>
-        <div className="flex items-center gap-2">
-          {isOpen && (
-            <div
-              onClick={(e) => e.stopPropagation()}
-              onPointerDown={(e) => e.stopPropagation()}
-            >
-              <Select
-                value={String(logMaxCount)}
-                onValueChange={(value) => onLogMaxCountChange(Number(value))}
-                disabled={isLogLoading}
-              >
-                <SelectTrigger
-                  size="sm"
-                  className="w-auto"
-                  disabled={isLogLoading}
-                >
-                  <SelectValue placeholder={"Commits"} />
-                </SelectTrigger>
-                <SelectContent>
-                  {LOG_SIZE_OPTIONS.map((option) => (
-                    <SelectItem key={option.value} value={String(option.value)}>
-                      {option.label}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            </div>
-          )}
-          {isOpen ? (
-            <Icon name="arrow-up-s" className="size-4 text-muted-foreground" />
-          ) : (
-            <Icon name="arrow-down-s" className="size-4 text-muted-foreground" />
-          )}
-        </div>
-      </CollapsibleTrigger>
-
-      <CollapsibleContent>{content}</CollapsibleContent>
-    </Collapsible>
+      {content}
+    </section>
   );
 };

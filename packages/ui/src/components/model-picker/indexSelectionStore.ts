@@ -1,13 +1,11 @@
 export type IndexSelectionStore = {
   getSnapshot: () => number;
-  subscribe: (listener: () => void) => () => void;
   subscribeIndex: (index: number, listener: () => void) => () => void;
   set: (value: number) => void;
 };
 
 export const createIndexSelectionStore = (initialValue = 0): IndexSelectionStore => {
   let value = initialValue;
-  const listeners = new Set<() => void>();
   const indexListeners = new Map<number, Set<() => void>>();
 
   const notify = (index: number) => {
@@ -18,10 +16,6 @@ export const createIndexSelectionStore = (initialValue = 0): IndexSelectionStore
 
   return {
     getSnapshot: () => value,
-    subscribe: (listener) => {
-      listeners.add(listener);
-      return () => { listeners.delete(listener); };
-    },
     subscribeIndex: (index, listener) => {
       let set = indexListeners.get(index);
       if (!set) {
@@ -40,7 +34,6 @@ export const createIndexSelectionStore = (initialValue = 0): IndexSelectionStore
       value = nextValue;
       notify(previousValue);
       notify(nextValue);
-      for (const listener of listeners) listener();
     },
   };
 };

@@ -163,10 +163,6 @@ export class FakeRepo {
       this.branches = [...this.branches, name];
       return { success: true, branch: name };
     },
-    renameBranch: async (_directory, from, to) => {
-      await this.#act('rename', `${from} to ${to}`);
-      return { success: true, branch: to };
-    },
     merge: (_directory, { branch }) => this.#integrate('merge', branch),
     rebase: (_directory, { onto }) => this.#integrate('rebase', onto),
     abortMerge: () => this.#abort('merge'),

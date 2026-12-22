@@ -20,37 +20,20 @@ import type {
 } from './diffTypes';
 import {
   SIDE_BY_SIDE_MIN_WIDTH,
-  getStackedViewDefaultExpandedCount,
   statusToGitCode,
 } from './diffTurnUtils';
 import { useBranchAndTurnDiffs } from './useBranchAndTurnDiffs';
 import { useDiffScrollManager } from './useDiffScrollManager';
 import { useDiffEditorOpener } from './useDiffEditorOpener';
 
-export interface UseDiffViewStateOptions {
-  hideStackedFileSidebar?: boolean;
-  stackedDefaultCollapsedAll?: boolean;
-  pinSelectedFileHeaderToTopOnNavigate?: boolean;
-  diffScope?: DiffScope;
-  branchBase?: string | null;
-  branchHead?: string | null;
-  targetFilePath?: string | null;
-}
-
-export function useDiffViewState(options: UseDiffViewStateOptions) {
-  const {
-    hideStackedFileSidebar = false,
-    stackedDefaultCollapsedAll = false,
-    pinSelectedFileHeaderToTopOnNavigate = false,
-    diffScope = 'all',
-    branchBase = null,
-    branchHead = null,
-    targetFilePath = null,
-  } = options;
-
+export function useDiffViewState({ diffScope, branchBase, branchHead }: {
+  diffScope: DiffScope;
+  branchBase: string | null;
+  branchHead: string | null;
+}) {
   const { git, files } = useRuntimeAPIs();
   const effectiveDirectory = useEffectiveDirectory();
-  const { screenWidth, isMobile } = useDeviceInfo();
+  const { screenWidth } = useDeviceInfo();
 
   const isGitRepo = useIsGitRepo(effectiveDirectory ?? null);
   const status = useGitStatus(effectiveDirectory ?? null);
@@ -90,8 +73,6 @@ export function useDiffViewState(options: UseDiffViewStateOptions) {
   const forcedStaged = activeDiffScope === 'staged' ? true : activeDiffScope === 'working' ? false : null;
   const activeDiffStaged = forcedStaged ?? displayFileStaged;
 
-  const isMobileLayout = isMobile || screenWidth <= 768;
-  const showFileSidebar = !hideStackedFileSidebar && !isMobileLayout && screenWidth >= 1024;
   const stackedStateScopeRef = React.useRef<string | null>(null);
 
   const {
@@ -162,18 +143,14 @@ export function useDiffViewState(options: UseDiffViewStateOptions) {
 
   const {
     diffScrollRef,
-    pinnedStackedTarget,
     pendingScrollTargetRef,
-    shouldPinAfterAlignRef,
     pendingScrollAnchorRestoreRef,
     lastScrollAnchorRef,
     captureScrollAnchor,
     cancelPendingScrollAlignment,
     queueVisibleStackedFilesSync,
     registerSectionRef,
-    scrollToFile,
   } = useDiffScrollManager({
-    pinSelectedFileHeaderToTopOnNavigate,
     scrollRequestNonce,
     changedFiles,
     expandedFiles,
@@ -192,7 +169,7 @@ export function useDiffViewState(options: UseDiffViewStateOptions) {
     });
   }, []);
 
-  // A file asked for from outside (a pending diff, a target path) stays
+  // A file asked for from outside (a pending diff) stays
   // requested until it is in the current list. Opening one usually switches
   // the scope too, and a scope switch re-initializes expansion to collapsed;
   // without this the requested file would be collapsed again straight away.
@@ -206,9 +183,7 @@ export function useDiffViewState(options: UseDiffViewStateOptions) {
   React.useEffect(() => {
     const paths = changedFilePathsKey ? changedFilePathsKey.split('\0') : [];
     const pathSet = new Set(paths);
-    const scopeKey = `${effectiveDirectory ?? ''}:${activeDiffScope}:${
-      stackedDefaultCollapsedAll ? 'collapsed' : 'default'
-    }`;
+    const scopeKey = `${effectiveDirectory ?? ''}:${activeDiffScope}`;
     const shouldInitialize = stackedStateScopeRef.current !== scopeKey;
     stackedStateScopeRef.current = scopeKey;
     const requested = requestedExpandRef.current;
@@ -217,12 +192,7 @@ export function useDiffViewState(options: UseDiffViewStateOptions) {
 
     setExpandedFiles((previous) => {
       if (shouldInitialize) {
-        const defaultExpandedCount = stackedDefaultCollapsedAll
-          ? 0
-          : getStackedViewDefaultExpandedCount(paths.length);
-        const initial = new Set(paths.slice(0, defaultExpandedCount));
-        if (keepExpanded) initial.add(keepExpanded);
-        return initial;
+        return new Set(keepExpanded ? [keepExpanded] : []);
       }
 
       let changed = false;
@@ -257,27 +227,17 @@ export function useDiffViewState(options: UseDiffViewStateOptions) {
       }
       return changed ? next : previous;
     });
-  }, [activeDiffScope, changedFilePathsKey, effectiveDirectory, setMountedStackedFiles, stackedDefaultCollapsedAll]);
+  }, [activeDiffScope, changedFilePathsKey, effectiveDirectory, setMountedStackedFiles]);
 
   const getLayoutForFile = React.useCallback(
     (file: FileEntry): 'inline' | 'side-by-side' => {
       const override = diffFileLayout[file.path];
       if (override) return override;
 
-      if (diffLayoutPreference === 'inline') {
-        return 'inline';
+      if (diffLayoutPreference === 'inline' || diffLayoutPreference === 'side-by-side') {
+        return diffLayoutPreference;
       }
-
-      if (diffLayoutPreference === 'side-by-side') {
-        return 'side-by-side';
-      }
-
-      const isNarrow = screenWidth < SIDE_BY_SIDE_MIN_WIDTH;
-      if (file.isNew || isNarrow) {
-        return 'inline';
-      }
-
-      return 'side-by-side';
+      return file.isNew || screenWidth < SIDE_BY_SIDE_MIN_WIDTH ? 'inline' : 'side-by-side';
     },
     [diffFileLayout, diffLayoutPreference, screenWidth],
   );
@@ -340,7 +300,6 @@ export function useDiffViewState(options: UseDiffViewStateOptions) {
       setDisplayFile(pendingDiffFile);
       setDisplayFileStaged(pendingDiffScope === 'staged' || (!pendingDiffScope && pendingDiffStaged));
       setPendingDiffFile(null);
-      shouldPinAfterAlignRef.current = true;
       pendingScrollTargetRef.current = pendingDiffFile;
       requestedExpandRef.current = pendingDiffFile;
       expandStackedFile(pendingDiffFile);
@@ -354,28 +313,7 @@ export function useDiffViewState(options: UseDiffViewStateOptions) {
     pendingDiffStaged,
     pendingScrollTargetRef,
     setPendingDiffFile,
-    shouldPinAfterAlignRef,
   ]);
-
-  React.useEffect(() => {
-    if (activeDiffScope === 'all') {
-      return;
-    }
-
-    const normalizedTarget = targetFilePath?.trim();
-    if (!normalizedTarget) {
-      return;
-    }
-
-    setDisplayFile(normalizedTarget);
-    setDisplayFileStaged(activeDiffScope === 'staged');
-
-    shouldPinAfterAlignRef.current = true;
-    pendingScrollTargetRef.current = normalizedTarget;
-    requestedExpandRef.current = normalizedTarget;
-    expandStackedFile(normalizedTarget);
-    setScrollRequestNonce((value) => value + 1);
-  }, [activeDiffScope, expandStackedFile, pendingScrollTargetRef, shouldPinAfterAlignRef, targetFilePath]);
 
   React.useEffect(() => {
     if (!displayFile) {
@@ -392,71 +330,26 @@ export function useDiffViewState(options: UseDiffViewStateOptions) {
   const handleStackedEntryExpandedChange = React.useCallback(
     (path: string, expanded: boolean) => {
       cancelPendingScrollAlignment();
-      setExpandedFiles((previous) => {
-        const hasPath = previous.has(path);
-        if (expanded === hasPath) {
-          return previous;
-        }
+      const apply = (previous: Set<string>) => {
+        if (previous.has(path) === expanded) return previous;
         const next = new Set(previous);
-        if (expanded) {
-          next.add(path);
-        } else {
-          next.delete(path);
-        }
+        if (expanded) next.add(path);
+        else next.delete(path);
         return next;
-      });
-      setMountedStackedFiles((previous) => {
-        const hasPath = previous.has(path);
-        if (expanded === hasPath) return previous;
-        const next = new Set(previous);
-        if (expanded) {
-          next.add(path);
-        } else {
-          next.delete(path);
-        }
-        return next;
-      });
+      };
+      setExpandedFiles(apply);
+      setMountedStackedFiles(apply);
       queueVisibleStackedFilesSync();
     },
-    [cancelPendingScrollAlignment, queueVisibleStackedFilesSync, setMountedStackedFiles],
+    [cancelPendingScrollAlignment, queueVisibleStackedFilesSync],
   );
 
   const handleExpandOrCollapseAll = React.useCallback(() => {
     cancelPendingScrollAlignment();
-    setExpandedFiles((previous) => {
-      if (previous.size > 0) {
-        return new Set();
-      }
-      return new Set(changedFiles.map((file) => file.path));
-    });
+    setExpandedFiles((previous) => new Set(previous.size > 0 ? [] : changedFiles.map((file) => file.path)));
     setMountedStackedFiles(new Set());
     queueVisibleStackedFilesSync();
   }, [cancelPendingScrollAlignment, changedFiles, queueVisibleStackedFilesSync, setMountedStackedFiles]);
-
-  const handleSelectFile = React.useCallback((value: string) => {
-    void value;
-  }, []);
-
-  const handleSelectFileAndScroll = React.useCallback(
-    (value: string) => {
-      cancelPendingScrollAlignment();
-
-      setDisplayFile(value);
-      setDisplayFileStaged(false);
-      shouldPinAfterAlignRef.current = true;
-      pendingScrollTargetRef.current = value;
-      expandStackedFile(value);
-      setScrollRequestNonce((nonce) => nonce + 1);
-      scrollToFile(value);
-    },
-    [
-      cancelPendingScrollAlignment,
-      expandStackedFile,
-      pendingScrollTargetRef,
-      scrollToFile,
-      shouldPinAfterAlignRef,
-    ],
-  );
 
   const handleHeaderLayoutChange = React.useCallback(
     (mode: DiffViewMode) => {
@@ -479,30 +372,23 @@ export function useDiffViewState(options: UseDiffViewStateOptions) {
   });
 
   return {
-    git,
-    files,
     effectiveDirectory,
-    screenWidth,
-    isMobile,
     isGitRepo,
     status,
     isLoadingStatus,
     activeDiffScope,
     setActiveDiffScope,
-    branchDiffs,
     branchDiffError,
     branchDiffLoading,
     diffWrapLines,
     setDiffWrapLines,
     displayFileStaged,
     displayFile,
-    pinnedStackedTarget,
     expandedFiles,
     mountedStackedFiles,
     loadFullFiles,
     setLoadFullFiles,
     fileDiffRefreshNonce,
-    showFileSidebar,
     diffScrollRef,
     lastTurnDiffData,
     branchDiffData,
@@ -517,8 +403,6 @@ export function useDiffViewState(options: UseDiffViewStateOptions) {
     registerSectionRef,
     handleStackedEntryExpandedChange,
     handleExpandOrCollapseAll,
-    handleSelectFile,
-    handleSelectFileAndScroll,
     handleHeaderLayoutChange,
     openFileInEditorAtChange,
     getLayoutForFile,

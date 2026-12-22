@@ -1,7 +1,3 @@
-:root {
-  --fireworks-duration-ms: 900ms;
-}
-
 .fireworks-overlay {
   position: fixed;
   inset: 0;
@@ -13,10 +9,6 @@
 
 .dark .fireworks-overlay {
   mix-blend-mode: screen;
-}
-
-.fireworks-overlay[data-muted="true"] {
-  display: none;
 }
 
 .firework-burst {
@@ -35,7 +27,7 @@
   background: var(--firework-color, var(--status-success));
   opacity: 0;
   transform: translate(-50%, -50%) scale(0.4);
-  animation: firework-pop var(--firework-duration, var(--fireworks-duration-ms)) ease-out forwards;
+  animation: firework-pop 900ms ease-out forwards;
   animation-delay: calc(var(--burst-delay, 0ms) + var(--particle-delay, 0ms));
 }
 

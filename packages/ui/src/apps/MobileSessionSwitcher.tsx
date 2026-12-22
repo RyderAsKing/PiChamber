@@ -109,7 +109,7 @@ export const MobileSessionSwitcher: React.FC<{
   const setCurrentSession = useSessionUIStore((state) => state.setCurrentSession);
   const setActiveProjectIdOnly = useProjectsStore((state) => state.setActiveProjectIdOnly);
 
-  const items = useSwitcherItems(open || shouldRender, { maxParents: RECENT_SESSIONS_LIMIT });
+  const items = useSwitcherItems(open || shouldRender, RECENT_SESSIONS_LIMIT);
 
   const handleSelect = React.useCallback((session: Session) => {
     void setCurrentSession(session.id, resolveGlobalSessionDirectory(session));

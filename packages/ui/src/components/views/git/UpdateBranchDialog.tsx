@@ -62,7 +62,6 @@ export const UpdateBranchDialog = React.memo<UpdateBranchDialogProps>(function U
         </DialogHeader>
         {canShowBranchWorkflows ? (
           <BranchIntegrationSection
-            mode="bare"
             currentBranch={currentBranch}
             localBranches={localBranches}
             remoteBranches={remoteBranches}

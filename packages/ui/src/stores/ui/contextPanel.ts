@@ -6,10 +6,11 @@ export type MainTab = 'chat' | 'git' | 'diff' | 'terminal' | 'files' | 'context'
 export type PendingDiffScope = 'all' | 'working' | 'staged' | 'turn' | 'branch';
 // `extension-panel` tabs show one rail panel (an extension's, or a native
 // plugin's); their `targetPath` is the rail id (`ext:<id>`, `plugin:<id>/<id>`).
-export type ContextPanelMode = 'diff' | 'file' | 'context' | 'preview' | 'browser' | 'git' | 'terminal' | 'pull-requests' | 'issues' | 'extensions' | 'extension-panel';
+export type ContextPanelMode = 'file' | 'context' | 'preview' | 'browser' | 'git' | 'terminal' | 'pull-requests' | 'issues' | 'extensions' | 'extension-panel';
 
 /** Where the Sub-agents plugin's Agents panel lived before panels were generic. */
 export const LEGACY_AGENTS_MODE = 'agents';
+const LEGACY_DIFF_MODE = 'diff';
 export const AGENTS_PANEL_RAIL_ID = 'plugin:subagents/agents';
 // Where a PiChamber browser page runs: in the server's Chrome, streamed to
 // the device, or on the device itself (a webview or iframe).
@@ -23,8 +24,6 @@ export interface ContextPanelTab {
   label: string | null;
   sessionTitleFallback: string | null;
   readOnly: boolean;
-  stagedDiff: boolean;
-  diffScope: PendingDiffScope | null;
   // Browser tabs only: the pages in the browser's tab strip. Browser tabs
   // keep `targetPath` null; each page has its own address and route.
   browser: BrowserPages | null;
@@ -38,8 +37,6 @@ export interface ContextPanelTabDescriptor {
   label?: string | null;
   sessionTitleFallback?: string | null;
   readOnly?: boolean;
-  stagedDiff?: boolean;
-  diffScope?: PendingDiffScope | null;
   // Browser tabs only: the first page's route; `targetPath` is its address.
   browserRoute?: BrowserRoute | null;
 }
@@ -64,7 +61,6 @@ export const CONTEXT_PANEL_MAX_LABEL_LENGTH = 120;
 export const CONTEXT_PANEL_SHARED_WIDTH_FALLBACK_MODES: ContextPanelMode[] = [
   'git',
   'file',
-  'diff',
   'context',
   'terminal',
   'browser',
@@ -173,10 +169,6 @@ export const normalizeContextPanelTabDedupeKey = (
   targetPath: string | null,
   dedupeKey: string | null | undefined,
 ): string => {
-  if (mode === 'diff') {
-    return mode;
-  }
-
   // One Browser tab per project, however it was opened (the rail or a link).
   if (mode === 'browser') {
     return BROWSER_TAB_DEDUPE_KEY;
@@ -234,8 +226,6 @@ export const createContextPanelTab = (descriptor: ContextPanelTabDescriptor): Co
     label: normalizeContextTabLabel(descriptor.label),
     sessionTitleFallback: normalizeContextTabLabel(descriptor.sessionTitleFallback),
     readOnly: descriptor.readOnly === true,
-    stagedDiff: descriptor.stagedDiff === true,
-    diffScope: normalizePendingDiffScope(descriptor.diffScope) ?? (descriptor.stagedDiff === true ? 'staged' : 'working'),
     browser: isBrowser
       ? createBrowserPages({ url: normalizedTargetPath, route: normalizeBrowserRoute(descriptor.browserRoute) })
       : null,
@@ -283,8 +273,6 @@ export const sanitizeContextPanelTabs = (tabs: unknown): ContextPanelTab[] => {
       label?: unknown;
       sessionTitleFallback?: unknown;
       readOnly?: unknown;
-      stagedDiff?: unknown;
-      diffScope?: unknown;
       browserRoute?: unknown;
       browser?: unknown;
       touchedAt?: unknown;
@@ -296,9 +284,14 @@ export const sanitizeContextPanelTabs = (tabs: unknown): ContextPanelTab[] => {
       candidate.targetPath = AGENTS_PANEL_RAIL_ID;
       candidate.dedupeKey = null;
     }
+    // Diff tabs saved before the Git panel held the diffs open that panel.
+    if (candidate.mode === LEGACY_DIFF_MODE) {
+      candidate.mode = 'git';
+      candidate.targetPath = null;
+      candidate.dedupeKey = null;
+    }
 
     if (
-      candidate.mode !== 'diff' &&
       candidate.mode !== 'file' &&
       candidate.mode !== 'context' &&
       candidate.mode !== 'preview' &&
@@ -345,10 +338,6 @@ export const sanitizeContextPanelTabs = (tabs: unknown): ContextPanelTab[] => {
         typeof candidate.sessionTitleFallback === 'string' ? candidate.sessionTitleFallback : null,
       ),
       readOnly: candidate.readOnly === true,
-      stagedDiff: candidate.stagedDiff === true,
-      diffScope:
-        normalizePendingDiffScope(candidate.diffScope) ??
-        (candidate.stagedDiff === true ? 'staged' : 'working'),
       // A browser tab saved before pages existed kept its address and route
       // on the tab itself; they become its first page.
       browser: isBrowser
@@ -431,8 +420,6 @@ export const upsertContextPanelTab = (
                 dedupeKey: nextTab.dedupeKey,
                 label: nextTab.label,
                 sessionTitleFallback: nextTab.sessionTitleFallback || tab.sessionTitleFallback,
-                stagedDiff: nextTab.stagedDiff,
-                diffScope: nextTab.diffScope,
                 // Reopening the browser keeps its pages; callers change them
                 // through the page actions.
                 browser: tab.browser ?? nextTab.browser,
@@ -528,23 +515,6 @@ export const setContextPanelTabTargetPath = (
   tabs: current.tabs.map((tab) => (tab.id === tabID ? { ...tab, targetPath } : tab)),
 });
 
-export const collapseDiffTabsToGit = (tabs: ContextPanelTab[]): ContextPanelTab[] => {
-  const next: ContextPanelTab[] = [];
-  let hasGit = false;
-  for (const tab of tabs) {
-    if (tab.mode !== 'diff' && tab.mode !== 'git') {
-      next.push(tab);
-      continue;
-    }
-    if (hasGit) {
-      continue;
-    }
-    hasGit = true;
-    next.push(tab.mode === 'git' ? tab : createContextPanelTab({ mode: 'git' }));
-  }
-  return next;
-};
-
 export const sanitizeContextPanelByDirectory = (
   value: unknown,
 ): Record<string, ContextPanelDirectoryState> => {
@@ -575,21 +545,22 @@ export const sanitizeContextPanelByDirectory = (
       label?: unknown;
     };
 
-    let tabs = collapseDiffTabsToGit(sanitizeContextPanelTabs(candidate.tabs));
+    let tabs = sanitizeContextPanelTabs(candidate.tabs);
     let activeTabId = typeof candidate.activeTabId === 'string' ? candidate.activeTabId : null;
     // An active Agents tab saved before panels were generic stays active
     // under the panel tab's id.
     if (activeTabId === LEGACY_AGENTS_MODE || activeTabId?.startsWith(`${LEGACY_AGENTS_MODE}:`)) {
       activeTabId = buildContextPanelTabID('extension-panel', AGENTS_PANEL_RAIL_ID);
     }
+    if (activeTabId === LEGACY_DIFF_MODE) activeTabId = 'git';
 
     if (
       tabs.length === 0 &&
-      (candidate.mode === 'diff' || candidate.mode === 'file' || candidate.mode === 'context')
+      (candidate.mode === LEGACY_DIFF_MODE || candidate.mode === 'file' || candidate.mode === 'context')
     ) {
       tabs = [
         createContextPanelTab({
-          mode: candidate.mode,
+          mode: candidate.mode === LEGACY_DIFF_MODE ? 'git' : candidate.mode,
           targetPath: typeof candidate.targetPath === 'string' ? candidate.targetPath : null,
           dedupeKey: typeof candidate.dedupeKey === 'string' ? candidate.dedupeKey : null,
           label: typeof candidate.label === 'string' ? candidate.label : null,

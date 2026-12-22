@@ -3,7 +3,7 @@ import type { GitLogEntry } from '@/lib/api/types';
 import { findDiffScrollAnchor, getRestoredDiffScrollTop } from '../diffScrollAnchor';
 import { getFirstChangedModifiedLineFromPatch } from '../diffPatchUtils';
 import { deriveBaseBranch, hasResolvableBaseBranch } from './baseBranch';
-import { deriveBaseBranchOptions, resolveCreatePrDefaultBase } from './createPullRequestLogic';
+import { deriveBaseBranchOptions } from './createPullRequestLogic';
 import { describeGitChange } from './gitChangeDescriptors';
 import { assignLanes } from './gitGraph';
 
@@ -58,15 +58,6 @@ describe('the branch to compare with', () => {
 });
 
 describe('a new pull request', () => {
-  test.each([
-    [true, 'upstream-main', 'main', 'upstream-main'],
-    [true, '  ', '', 'main'],
-    [false, 'upstream-main', 'develop', 'develop'],
-    [false, null, null, 'main'],
-  ])('from a fork: %p, with defaults %p and %p, goes to %s', (isFork, upstreamDefaultBranch, defaultBranch, expected) => {
-    expect(resolveCreatePrDefaultBase({ isFork, upstreamDefaultBranch, defaultBranch })).toBe(expected);
-  });
-
   test.each([
     ['once each, never its own', ['main', 'mine', 'remotes/origin/main', 'remotes/origin/develop', 'remotes/fork/main', 'remotes/origin/mine'], 'main', ['main', 'develop']],
     ['with the default first', ['remotes/origin/a', 'remotes/origin/z'], 'z', ['z', 'a']],
