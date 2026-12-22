@@ -50,13 +50,6 @@ const textByName: Read<Record<string, string>> = (value) =>
     )
     : undefined;
 
-const effortsByModel: Read<Record<string, string[]>> = (value) =>
-  isRecord(value)
-    ? Object.fromEntries(
-      Object.entries(value).map(([model, efforts]) => [model, texts(5)(efforts) ?? []] as const).filter(([model, efforts]) => model && efforts.length),
-    )
-    : undefined;
-
 /** Records whose named fields are all filled in, without repeats of any `unique` key. */
 const rows = <Name extends string>(
   names: Name[],
@@ -128,10 +121,7 @@ const STORE_FIELDS = {
   // not push other providers' entries past the cap; the server's 2 MB
   // document limit is the real bound.
   hiddenModels: models(10_000),
-  collapsedModelProviders: texts(),
   recentModels: models(10),
-  recentAgents: texts(10),
-  recentEfforts: effortsByModel,
   diffLayoutPreference: oneOf('dynamic', 'inline', 'side-by-side'),
   showAllAgentResponses: flag,
   gitChangesViewMode: oneOf('flat', 'tree'),

@@ -70,7 +70,7 @@ const { useUIStore } = await import('@/stores/useUIStore');
 const a = '/repo/a.drawio';
 const b = '/repo/b.drawio';
 const saveButton = 'Save diagram';
-const open = (path: string) => settle(() => useUIStore.getState().setPendingDiagramFile(path));
+const open = (path: string) => settle(() => useUIStore.setState({ pendingDiagramFile: path }));
 
 beforeEach(() => {
   disk = {};

@@ -101,7 +101,6 @@ describe('contextPanel domain logic', () => {
       expect(tab.mode).toBe('file');
       expect(tab.targetPath).toBe('src/index.ts');
       expect(tab.diffScope).toBe('working');
-      expect(tab.readOnly).toBe(false);
     });
   });
 
@@ -161,9 +160,9 @@ describe('contextPanel domain logic', () => {
 
     test('updates existing tab without duplicate ID', () => {
       const state1 = upsertContextPanelTab(initialState, { mode: 'file', targetPath: 'a.ts' });
-      const state2 = upsertContextPanelTab(state1, { mode: 'file', targetPath: 'a.ts', readOnly: true });
+      const state2 = upsertContextPanelTab(state1, { mode: 'file', targetPath: 'a.ts', label: 'A' });
       expect(state2.tabs).toHaveLength(1);
-      expect(state2.tabs[0].readOnly).toBe(true);
+      expect(state2.tabs[0].label).toBe('A');
     });
 
     test('closes tab and activates remaining tab of same mode if available', () => {

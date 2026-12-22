@@ -9,7 +9,7 @@ import { normalizeDirectoryPathKey } from '@/lib/directoryPathKey';
  * normalized directory paths; values are `host/owner/repo` refs.
  */
 
-export const GITHUB_SELECTION_MAX_ROOTS = 50;
+const GITHUB_SELECTION_MAX_ROOTS = 50;
 
 export const normalizeGitHubRepoRef = (value: unknown): string | null => {
   if (typeof value !== 'string') return null;
@@ -38,15 +38,10 @@ export const sanitizeGitHubSelectionByDirectory = (value: unknown): Record<strin
 
 export const clampGitHubSelectionRoots = (
   byDirectory: Record<string, string>,
-  maxRoots: number,
 ): Record<string, string> => {
   const entries = Object.entries(byDirectory);
-  if (entries.length <= maxRoots) return byDirectory;
+  if (entries.length <= GITHUB_SELECTION_MAX_ROOTS) return byDirectory;
   // Keep insertion order tail (most recently written last). Callers always
   // rewrite the touched directory last, so the slice preserves fresh picks.
-  const next: Record<string, string> = {};
-  for (const [directory, ref] of entries.slice(-maxRoots)) {
-    next[directory] = ref;
-  }
-  return next;
+  return Object.fromEntries(entries.slice(-GITHUB_SELECTION_MAX_ROOTS));
 };
