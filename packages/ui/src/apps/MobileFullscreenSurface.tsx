@@ -21,18 +21,11 @@ const ensureSurfaceRoot = (): HTMLElement | null => {
   return root;
 };
 
-export type MobileFullscreenSurfaceProps = {
-  open: boolean;
+type MobileFullscreenSurfaceProps = {
   onClose: () => void;
-  title?: React.ReactNode;
-  subtitle?: React.ReactNode;
-  trailing?: React.ReactNode;
-  /** If true, leave Escape available to nested content instead of dismissing the surface. */
-  disableEscapeDismiss?: boolean;
+  title?: string;
   /** If true, render no header and let the child render its own (with its own back button). */
   headerless?: boolean;
-  /** Drop the header's bottom divider (quiet single-page surfaces). */
-  noHeaderBorder?: boolean;
   ariaLabel?: string;
   /**
    * `dialog` packs the same surface into a centered card over a scrim instead
@@ -41,11 +34,6 @@ export type MobileFullscreenSurfaceProps = {
    * an app-level page is a heavier context switch than the content deserves.
    */
   variant?: 'fullscreen' | 'dialog';
-  /**
-   * What the dialog centers on. App-level pages (settings, instances) belong to
-   * the whole window; content that came out of the chat column stays with it.
-   */
-  dialogAlign?: 'chat' | 'app';
   children: React.ReactNode;
 };
 
@@ -53,26 +41,19 @@ export type MobileFullscreenSurfaceProps = {
     (including the header), slides in from the right like a navigation push,
     and closes via the header back arrow, Escape, or the Android back button. */
 export const MobileFullscreenSurface: React.FC<MobileFullscreenSurfaceProps> = ({
-  open,
   onClose,
   title,
-  subtitle,
-  trailing,
-  disableEscapeDismiss = false,
   headerless = false,
-  noHeaderBorder = false,
   ariaLabel,
   variant = 'fullscreen',
-  dialogAlign = 'chat',
   children,
 }) => {
-  
   const rootRef = React.useRef<HTMLElement | null>(null);
   const [entered, setEntered] = React.useState(false);
   const [contentReady, setContentReady] = React.useState(false);
   const surfaceRef = React.useRef<HTMLElement | null>(null);
   const previousFocusRef = React.useRef<HTMLElement | null>(null);
-  // Keep onClose in a ref so the focus/keydown effect below depends only on `open`.
+  // Keep onClose in a ref so the focus/keydown effect below runs once.
   // The parent passes a fresh inline onClose on every render; if the effect depended
   // on it, each parent re-render (e.g. an SSE store update) would re-run it and
   // refocus the first element — stealing focus from whatever input the user is in
@@ -87,29 +68,20 @@ export const MobileFullscreenSurface: React.FC<MobileFullscreenSurfaceProps> = (
   }
 
   React.useEffect(() => {
-    if (!open) {
-      setEntered(false);
-      return;
-    }
     const id = window.setTimeout(() => setEntered(true), ENTER_DELAY_MS);
     return () => window.clearTimeout(id);
-  }, [open]);
+  }, []);
 
   // Defer mounting heavy children until the enter slide finishes, so the
   // animation stays smooth instead of competing with a large content render.
   // Primary trigger is the slide's transitionend (below); this is just a
   // fallback in case it never fires (reduced motion / interrupted transition).
   React.useEffect(() => {
-    if (!open) {
-      setContentReady(false);
-      return;
-    }
     const id = window.setTimeout(() => setContentReady(true), ENTER_DELAY_MS + ENTER_DURATION_MS + 80);
     return () => window.clearTimeout(id);
-  }, [open]);
+  }, []);
 
   React.useEffect(() => {
-    if (!open) return;
     const previousOverflow = document.body.style.overflow;
     previousFocusRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     document.body.style.overflow = 'hidden';
@@ -123,7 +95,7 @@ export const MobileFullscreenSurface: React.FC<MobileFullscreenSurfaceProps> = (
     };
     const focusTimer = window.setTimeout(focusFirstElement, ENTER_DELAY_MS);
     const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape' && !disableEscapeDismiss) {
+      if (event.key === 'Escape') {
         onCloseRef.current();
         return;
       }
@@ -157,9 +129,9 @@ export const MobileFullscreenSurface: React.FC<MobileFullscreenSurfaceProps> = (
       previousFocusRef.current?.focus?.({ preventScroll: true });
       previousFocusRef.current = null;
     };
-  }, [disableEscapeDismiss, open]);
+  }, []);
 
-  if (!open || !rootRef.current) return null;
+  if (!rootRef.current) return null;
 
   const isDialog = variant === 'dialog';
 
@@ -199,12 +171,7 @@ export const MobileFullscreenSurface: React.FC<MobileFullscreenSurfaceProps> = (
       }}
     >
       {!headerless ? (
-        <header
-          className={cn(
-            'flex h-[var(--oc-header-height,56px)] shrink-0 items-center gap-2 px-3',
-            !noHeaderBorder && 'border-b border-border/70',
-          )}
-        >
+        <header className="flex h-[var(--oc-header-height,56px)] shrink-0 items-center gap-2 border-b border-border/70 px-3">
           <button
             type="button"
             className="-ml-1 flex size-10 shrink-0 items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-interactive-hover hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
@@ -215,22 +182,8 @@ export const MobileFullscreenSurface: React.FC<MobileFullscreenSurfaceProps> = (
             <Icon name="close" className="size-5" />
           </button>
           <div className="min-w-0 flex-1 px-1">
-            {title ? (
-              typeof title === 'string' ? (
-                <h2 className="truncate typography-ui-label text-foreground">{title}</h2>
-              ) : (
-                title
-              )
-            ) : null}
-            {subtitle ? (
-              typeof subtitle === 'string' ? (
-                <p className="truncate typography-micro text-muted-foreground">{subtitle}</p>
-              ) : (
-                subtitle
-              )
-            ) : null}
+            {title ? <h2 className="truncate typography-ui-label text-foreground">{title}</h2> : null}
           </div>
-          {trailing ? <div className="flex shrink-0 items-center gap-1.5">{trailing}</div> : null}
         </header>
       ) : null}
       <div className="min-h-0 flex-1 overflow-hidden">
@@ -252,10 +205,6 @@ export const MobileFullscreenSurface: React.FC<MobileFullscreenSurfaceProps> = (
       style={{
         background: 'rgb(0 0 0 / 0.45)',
         opacity: entered ? 1 : 0,
-        // 'chat' matches every other mobile overlay (the sessions sidebar keeps
-        // its width); 'app' ignores the panels and centers on the window.
-        paddingLeft: dialogAlign === 'chat' ? 'max(1rem, var(--oc-chat-inset-left, 0px))' : '1rem',
-        paddingRight: dialogAlign === 'chat' ? 'max(1rem, var(--oc-chat-inset-right, 0px))' : '1rem',
         paddingTop: 'max(1rem, var(--oc-safe-area-top, 0px))',
       }}
       onClick={onClose}

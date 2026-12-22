@@ -10,12 +10,7 @@ import {
 import type { PiThinkingLevel } from '@/lib/pi/types';
 import { cn } from '@/lib/utils';
 
-const thinkingOptions = (
-  levels: readonly PiThinkingLevel[],
-  allowUnset: boolean,
-): Array<PiThinkingLevel | undefined> => (
-  allowUnset ? [undefined, ...levels] : [...levels]
-);
+const thinkingOptions = (levels: readonly PiThinkingLevel[]): Array<PiThinkingLevel | undefined> => [undefined, ...levels];
 
 const optionKey = (option: PiThinkingLevel | undefined) => option ?? 'default';
 
@@ -75,16 +70,14 @@ function ThinkingLevelSlider({
   value,
   onChange,
   onCommit,
-  allowUnset = true,
 }: {
   levels: readonly PiThinkingLevel[];
   value: PiThinkingLevel | undefined;
   onChange: (next: PiThinkingLevel | undefined) => void;
   onCommit?: (next: PiThinkingLevel | undefined) => void;
-  allowUnset?: boolean;
 }) {
   const trackRef = React.useRef<HTMLDivElement>(null);
-  const options = thinkingOptions(levels, allowUnset);
+  const options = thinkingOptions(levels);
   const [dragValue, setDragValue] = React.useState<PiThinkingLevel | undefined | null>(null);
   const [dragFraction, setDragFraction] = React.useState<number | null>(null);
   const displayValue = dragValue !== null ? dragValue : value;
@@ -258,15 +251,13 @@ export function ThinkingLevelPicker({
   value,
   onChange,
   onCommit,
-  allowUnset = true,
 }: {
   levels: readonly PiThinkingLevel[];
   value: PiThinkingLevel | undefined;
   onChange: (next: PiThinkingLevel | undefined) => void;
   onCommit?: (next: PiThinkingLevel | undefined) => void;
-  allowUnset?: boolean;
 }) {
-  const options = thinkingOptions(levels, allowUnset);
+  const options = thinkingOptions(levels);
 
   return (
     <div className="w-full px-4 pt-3.5 pb-2" data-no-drawer-swipe="true">
@@ -275,7 +266,6 @@ export function ThinkingLevelPicker({
         value={value}
         onChange={onChange}
         onCommit={onCommit}
-        allowUnset={allowUnset}
       />
       <div className="mt-1.5 flex justify-between px-4 typography-micro text-muted-foreground">
         <span>{thinkingLevelLabel(options[0])}</span>
@@ -314,7 +304,7 @@ export function ThinkingLevelControl({
   const displayLabel = thinkingLevelLabel(value);
   const isDefault = !value;
   const colorClass = isDefault ? 'text-muted-foreground' : 'text-foreground';
-  const labelOptions = thinkingOptions(levels, true);
+  const labelOptions = thinkingOptions(levels);
   const variantTruncateAt = isMobile ? 10 : undefined;
 
   const trigger = (

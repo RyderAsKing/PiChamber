@@ -18,8 +18,7 @@ export const MobileHeader: React.FC<{
   onOpenWorkspace: () => void;
   /** Tablet: size the title trigger to its text instead of the free width, so
       a wide header doesn't turn the switcher into a full-width tap target. */
-  compactTitle?: boolean;
-}> = ({ onOpenSessions, onOpenWorkspace, compactTitle = false }) => {
+}> = ({ onOpenSessions, onOpenWorkspace }) => {
   
   const [metadataOpen, setMetadataOpen] = React.useState(false);
   const [switcherOpen, setSwitcherOpen] = React.useState(false);
@@ -90,10 +89,7 @@ export const MobileHeader: React.FC<{
           <button
             ref={titleRef}
             type="button"
-            className={cn(
-              'flex h-10 min-w-0 items-center rounded-lg px-2 py-1.5 text-left transition-colors active:bg-interactive-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary',
-              compactTitle ? 'shrink' : 'flex-1',
-            )}
+            className="flex h-10 min-w-0 flex-1 items-center rounded-lg px-2 py-1.5 text-left transition-colors active:bg-interactive-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
             aria-label={"Open session switcher"}
             aria-haspopup="dialog"
             aria-expanded={switcherOpen}
@@ -122,10 +118,6 @@ export const MobileHeader: React.FC<{
               />
             </span>
           </button>
-
-          {/* Compact title: this takes the leftover width so the trailing
-              controls stay pinned to the right edge. */}
-          {compactTitle ? <div className="min-w-0 flex-1" /> : null}
 
           <MobileSessionMetadataButton
             open={metadataOpen}

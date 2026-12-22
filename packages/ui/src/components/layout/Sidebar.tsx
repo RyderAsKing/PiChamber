@@ -12,13 +12,9 @@ interface SidebarProps {
     isOpen: boolean;
     isMobile: boolean;
     children: React.ReactNode;
-    className?: string;
-    /** Optional fixed strip above the scrollable sidebar content. */
-    topBar?: React.ReactNode;
 }
 
-export const Sidebar: React.FC<SidebarProps> = ({ isOpen, isMobile, children, className, topBar }) => {
-    
+export const Sidebar: React.FC<SidebarProps> = ({ isOpen, isMobile, children }) => {
     const sidebarWidth = useUIStore((state) => state.sidebarWidth);
     const setSidebarWidth = useUIStore((state) => state.setSidebarWidth);
     const [isResizing, setIsResizing] = React.useState(false);
@@ -131,7 +127,6 @@ export const Sidebar: React.FC<SidebarProps> = ({ isOpen, isMobile, children, cl
             className={cn(
                 'relative flex h-full overflow-hidden motion-reduce:transition-none',
                 'bg-sidebar',
-                className,
             )}
             style={{
                 width: `${layoutWidth}px`,
@@ -174,7 +169,6 @@ export const Sidebar: React.FC<SidebarProps> = ({ isOpen, isMobile, children, cl
                 style={{ width: 'var(--oc-left-sidebar-width)', overflowX: 'hidden' }}
                 aria-hidden={!isOpen}
             >
-                {topBar}
                 <div className="min-h-0 flex-1 overflow-y-auto">
                     <ErrorBoundary>{children}</ErrorBoundary>
                 </div>

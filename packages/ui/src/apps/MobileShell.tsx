@@ -681,9 +681,7 @@ export const MobileShell: React.FC<MobileShellProps> = ({ onActiveConnectionDele
 
         {activeSurface === 'instances' && showCapacitorOnlyFeatures ? (
           <MobileFullscreenSurface
-            open
             variant={surfaceVariant}
-            dialogAlign="app"
             onClose={closeSurface}
             ariaLabel={"Servers"}
             title={"Servers"}
@@ -697,9 +695,7 @@ export const MobileShell: React.FC<MobileShellProps> = ({ onActiveConnectionDele
 
         {activeSurface === 'settings' ? (
           <MobileFullscreenSurface
-            open
             variant={surfaceVariant}
-            dialogAlign="app"
             onClose={closeSurface}
             ariaLabel={"Settings"}
             headerless
@@ -718,9 +714,7 @@ export const MobileShell: React.FC<MobileShellProps> = ({ onActiveConnectionDele
 
         {activeSurface === 'update' ? (
           <MobileFullscreenSurface
-            open
             variant={surfaceVariant}
-            dialogAlign="app"
             onClose={closeSurface}
             ariaLabel={"Update"}
             title={"Update"}

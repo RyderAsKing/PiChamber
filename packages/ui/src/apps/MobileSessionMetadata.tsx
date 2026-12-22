@@ -53,7 +53,6 @@ const SessionMetadataOverlay: React.FC<{
   onClose: () => void;
   anchorRef: React.RefObject<HTMLElement | null>;
   contextDisplay: ContextDisplay;
-  cacheSubtitle?: string | null;
 }> = ({ open, onClose, anchorRef, contextDisplay }) => {
   const { panelRef, wrapperRef, shouldRender, isExiting, anchorLeft, isPopover } = useMobileHeaderOverlay({
     open,
