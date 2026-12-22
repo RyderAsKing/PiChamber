@@ -19,7 +19,7 @@ import { askServerSettings, hasServerSettings } from './server-setup-prompts.js'
 import { assertCurrentRuntimeSupported, resolveServerExecutable as findServerExecutable } from '../../server/lib/server/runtime-requirements.js';
 import { isNetworkExposedBindHost, isUnsafeUnauthenticatedLanAllowed } from '../../server/lib/security/bind-host.js';
 import { checkTailscaleAuthGate } from '../../server/lib/tailscale/tailscale.js';
-import { persistTailscaleConfigForStartup } from '../../server/lib/tailscale/service.js';
+import { persistTailscaleConfigForStartup } from '../../server/lib/tailscale/config.js';
 import { resolvePiChamberDataDir } from '../../server/lib/pichamber-data-dir.js';
 import {
   intro,
@@ -67,7 +67,7 @@ async function assertPortIsFree(port, host) {
 async function saveTailscaleConfig(options, uiPasswordConfigured, notify) {
   const mode = options.public ? 'public' : 'private';
   const protection = { uiPasswordConfigured, unsafeUnauthenticatedLanAllowed: isUnsafeUnauthenticatedLanAllowed() };
-  const gate = checkTailscaleAuthGate({ enabled: true, mode, ...protection });
+  const gate = checkTailscaleAuthGate({ mode, ...protection });
   if (!gate.allowed) throw new TunnelCliError(gate.message, EXIT_CODE.AUTH_CONFIG_ERROR);
   const config = await persistTailscaleConfigForStartup({
     dataDir: resolvePiChamberDataDir(),

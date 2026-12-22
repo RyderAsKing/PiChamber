@@ -241,13 +241,9 @@ export async function startWebUiServer(options = {}) {
     getServerId: serverIdResolver.getServerId,
     getPort: boundPort,
     isUiAuthEnabled: hasUiPasswordConfigured,
-    isUnsafeUnauthenticatedLanAllowed: () => isUnsafeUnauthenticatedLanAllowed(process.env),
+    isUnsafeUnauthenticatedLanAllowed,
   });
-  try {
-    await tailscaleService.loadConfig();
-  } catch (error) {
-    console.warn(`[tailscale] Failed to load persisted config: ${error?.message || error}`);
-  }
+  await tailscaleService.loadConfig();
   const pairingTransports = createPairingTransportResolvers({
     getPort: boundPort,
     bindHost: host,
@@ -441,16 +437,9 @@ export async function startWebUiServer(options = {}) {
   registerStaticRoutes(app, { apiOnly });
 
   await listen(server, port, host);
-  // Tailscale mappings apply only after the server is listening (they front
-  // the bound loopback port). Reconcile runs in the background so an
-  // approval wait (up to 5 minutes) never blocks server-ready; status
-  // reports starting/needs-approval meanwhile. A failure never stops
-  // startup: the status model carries the error and
-  // `POST /api/pichamber/tailscale/retry` (or a config change) reconciles
-  // again. Rejections are caught and logged — never unhandled.
-  void tailscaleService.reconcile().catch((error) => {
-    console.warn(`[tailscale] Failed to apply mapping on startup: ${error?.message || error}`);
-  });
+  // A mapping leads to the bound port. Applying it can wait minutes for
+  // approval, so nothing here waits for it; its status carries any failure.
+  void tailscaleService.reconcile();
   const resolvedPort = boundPort();
   piSessionDaemonRuntime = createPiSessionDaemonSupervisor({
     dataDir: PICHAMBER_DATA_DIR,
