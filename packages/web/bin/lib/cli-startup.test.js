@@ -23,6 +23,13 @@ test('a root service is a system one', () => {
   expect(getStartupServicePaths().servicePath).toBe('/etc/systemd/system/pichamber.service');
 });
 
+// `test/data-dir-setup.ts` stops this, or a broken refusal would replace the service of an installed PiChamber.
+test.skipIf(process.platform === 'win32')('no test can install the real service', () => {
+  const uid = process.getuid();
+  setPlatform('linux', uid);
+  expect(() => enableStartupService({ port: 3002 }, { assertCurrentRuntime() {} })).toThrow(/^A test tried to change/);
+});
+
 // A made-up systemctl on PATH records its calls, and HOME is a temp folder.
 describe.skipIf(process.platform === 'win32')('starting with the machine, as a user', () => {
   let servicePath;
