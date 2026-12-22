@@ -14,7 +14,6 @@ import {
     getFallbackProjectDirectory,
     resolveConfigDirectory,
     resolveInitialDirectoryKey,
-    toConfigDirectoryKey,
     toDirectoryKey,
 } from "./config/directoryScope";
 import { ADD_PROVIDER_SENTINEL, resolveProviderModelSelection, type ProviderWithModelList } from "./config/selection";
@@ -32,7 +31,6 @@ const DAEMON_STARTING_POLL_MS = 500;
 const DAEMON_STARTING_WAIT_MS = 120_000;
 /** How long a folder's providers are shown without looking them up again. */
 const PROVIDERS_FRESH_MS = 30_000;
-const PROJECT_CONFIG_PREWARM_DELAY_MS = 1_000;
 
 const providersLoadedAt = new Map<string, number>();
 const providerLoads = new Map<string, Promise<void>>();
@@ -104,7 +102,7 @@ export const useConfigStore = create<ConfigStore>()(devtools(persist((set, get) 
         let lastError: unknown;
         for (let attempt = 1; attempt <= PROVIDER_LOAD_ATTEMPTS; attempt += 1) {
             try {
-                const providers = await fetchProviders();
+                const providers = await fetchProviders(fromDirectoryKey(key));
                 set(offerProviders(key, providers));
                 providersLoadedAt.set(key, Date.now());
                 return;
@@ -117,18 +115,6 @@ export const useConfigStore = create<ConfigStore>()(devtools(persist((set, get) 
         // The ones known before stay. They can still supply a model when none was chosen.
         const { providers } = folderConfig(get(), key);
         if (providers.length > 0) set(offerProviders(key, providers));
-    };
-
-    /** Loads the other projects' providers one by one, so switching to them shows models at once. */
-    const prewarmProjects = async (openKey: string): Promise<void> => {
-        const keys = new Set(useProjectsStore.getState().projects.map((project) => toConfigDirectoryKey(project.path)));
-        keys.delete(openKey);
-        const isMissing = (key: string) => !get().directoryScoped[key]?.providers.length;
-        for (const key of [...keys].filter(isMissing)) {
-            await sleep(PROJECT_CONFIG_PREWARM_DELAY_MS);
-            if (!get().isConnected) return;
-            if (isMissing(key)) await get().loadProviders({ directory: fromDirectoryKey(key) });
-        }
     };
 
     const startApp = async (): Promise<void> => {
@@ -156,7 +142,6 @@ export const useConfigStore = create<ConfigStore>()(devtools(persist((set, get) 
                 ...CONNECTED,
             });
             scheduleModelMetadataLoad(...metadataAccess);
-            void prewarmProjects(activeDirectoryKey);
         } catch (error) {
             console.error("Failed to initialize app:", error);
             set({ isInitialized: false, ...disconnected("init_error")(get()) });
@@ -182,13 +167,24 @@ export const useConfigStore = create<ConfigStore>()(devtools(persist((set, get) 
             const configDirectory = resolveConfigDirectory(directory);
             if (!configDirectory && directory?.trim()) return;
             const key = toDirectoryKey(configDirectory);
+            const shown = get().providers;
             set((state) => ({ activeDirectoryKey: key, ...(state.directoryScoped[key] ?? NO_CONFIG) }));
             set(startWith(startModel));
             if (!get().isConnected) return;
 
             const load = () => get().loadProviders({ directory: configDirectory });
-            if (get().providers.length === 0) await load();
-            else if (Date.now() - (providersLoadedAt.get(key) ?? 0) >= PROVIDERS_FRESH_MS) void load();
+            if (get().providers.length > 0) {
+                if (Date.now() - (providersLoadedAt.get(key) ?? 0) >= PROVIDERS_FRESH_MS) void load();
+                return;
+            }
+            // Nearly every model is offered in all folders, so until this one
+            // answers it shows those of the folder just left.
+            if (shown.length > 0) set(offerProviders(key, shown));
+            const { currentProviderId, currentModelId } = get();
+            await load();
+            const now = get();
+            if (now.activeDirectoryKey !== key || now.currentProviderId !== currentProviderId || now.currentModelId !== currentModelId) return;
+            set(startWith(startModel));
         },
 
         invalidateProviderCache: () => set((state) => ({

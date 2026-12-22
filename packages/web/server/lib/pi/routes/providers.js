@@ -2,11 +2,14 @@ import { isOptional, isRecord, nonEmptyString, requireInput } from '../public-fi
 import {
   projectEngines, projectProviderConfig, projectProviderLogin, projectProviders, projectProviderStatus,
 } from '../public-projections.js';
-import { bodyOf } from './http.js';
+import { bodyOf, queryDirectory } from './http.js';
 
 /** Model providers and engines. They live in Pi's own config, so only the main daemon serves them. */
 export const registerProviderRoutes = (route, { mainDaemon, piConfigChanged }) => {
-  route('get', '/providers', async () => projectProviders(await mainDaemon().request('providers.list')));
+  // A project's own extensions can add models, so the answer is for one folder.
+  route('get', '/providers', async (req) => (
+    projectProviders(await mainDaemon().request('providers.list', { directory: queryDirectory(req) }))
+  ));
   route('get', '/engines', async () => projectEngines(await mainDaemon().request('engines.list')));
   route('post', '/providers/refresh', async (req) => (
     projectProviders(await mainDaemon().request('providers.refresh', { directory: nonEmptyString(req.body?.directory) }))

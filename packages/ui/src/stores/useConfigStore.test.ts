@@ -20,6 +20,8 @@ type Provider = { id: string; models: Model[]; authenticated?: boolean };
 let server: {
   health: 'ready' | 'starting' | 'down';
   providers: Provider[] | 'down';
+  /** Offered in this folder alone, by its own extension. */
+  only?: { folder: string; provider: Provider };
   settings: Record<string, unknown>;
   pi?: Record<string, unknown>;
   modelsDev: unknown;
@@ -39,10 +41,12 @@ setGlobal('fetch', async (input: string | URL) => {
   if (path === 'providers') {
     await server.hold;
     if (server.providers === 'down') return Response.json({ error: { code: 'DAEMON_UNAVAILABLE' } }, { status: 503 });
-    const [first] = server.providers;
+    const { only } = server;
+    const providers = only?.folder === url.searchParams.get('directory') ? [only.provider, ...server.providers] : server.providers;
+    const [first] = providers;
     return Response.json({
       default: first && { providerId: first.id, modelId: first.models[0]?.id },
-      providers: server.providers.map(({ id, models, authenticated = true }) => ({
+      providers: providers.map(({ id, models, authenticated = true }) => ({
         id, label: id.toUpperCase(), authenticated,
         models: models.map((model) => ({ id: model.id, providerId: id, supportsThinking: Boolean(model.levels), thinkingLevels: model.levels ?? [], contextWindow: 1000 })),
       })),
@@ -104,14 +108,10 @@ describe('starting', () => {
     expect(names(store().directoryScoped.__global__.providers)).toEqual(['acme']);
   });
 
-  test('twice at once starts once, then looks ahead at the other folders', async () => {
+  test('twice at once starts once, and asks only for the open folder', async () => {
     await settle(() => Promise.all([store().initializeApp(), store().initializeApp()]));
-    expect(count('providers')).toBe(1);
-    await pass(1_000);
-    expect(count('providers')).toBe(2);
-    expect(names(store().directoryScoped[SITE].providers)).toEqual(['acme']);
     await pass(5_000);
-    expect(count('providers')).toBe(2);
+    expect(count('providers')).toBe(1);
   });
 
   test('in a folder that is no project opens the active project’s models', async () => {
@@ -272,6 +272,28 @@ describe('choosing', () => {
     }
     await settle(() => store().activateDirectory(SITE, 'acme/gone'));
     expect(selected()).toEqual(['acme', 'fast', undefined]);
+  });
+
+  test('a model one folder offers is not offered in the next', async () => {
+    server.only = { folder: APP, provider: { id: 'own', models: [{ id: 'local' }] } };
+    await load();
+    store().selectModel('own', 'local');
+    const gate = deferred();
+    server.hold = gate.promise;
+    const arrived = store().activateDirectory(SITE, 'acme/deep');
+    // Until the folder answers, the models of the one just left.
+    expect([names(), selected()]).toEqual([['own', 'acme'], ['acme', 'deep', undefined]]);
+    await settle(() => gate.resolve());
+    await arrived;
+    expect([names(), selected()]).toEqual([['acme'], ['acme', 'deep', undefined]]);
+    await settle(() => store().activateDirectory(APP));
+    expect(selected()).toEqual(['own', 'local', undefined]);
+
+    // The other way round, a project's default model its own extension adds.
+    useConfigStore.setState({ ...blank, activeDirectoryKey: SITE });
+    await load(SITE);
+    await settle(() => store().activateDirectory(APP, 'own/local'));
+    expect(selected()).toEqual(['own', 'local', undefined]);
   });
 
   test('offline, a folder shows what it had', async () => {

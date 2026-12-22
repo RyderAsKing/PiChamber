@@ -103,7 +103,7 @@ const rows: Row[] = [
   { call: (scope) => client.abortBash('s1', scope), sends: ['POST', '/sessions/s1/bash/abort'], result: undefined },
 
   { call: (scope) => client.listEngines(scope), sends: ['GET', '/engines'] },
-  { call: (scope) => client.listProviders(scope), sends: ['GET', '/providers'] },
+  { call: (scope) => client.listProviders({ ...here, ...scope }), sends: ['GET', '/providers?directory=%2Fa+b'] },
   { call: (scope) => client.refreshProviders({ ...here, ...scope }), sends: ['POST', '/providers/refresh', { directory: '/a b' }] },
   { call: (scope) => client.loginProvider({ providerId: 'p1', type: 'api_key', apiKey: 'not-a-key' }, scope), sends: ['POST', '/providers/p1/login', { providerId: 'p1', type: 'api_key', apiKey: 'not-a-key' }] },
   { call: (scope) => client.getProviderLogin('p1', 'l1', scope), sends: ['GET', '/providers/p1/login/l1'] },

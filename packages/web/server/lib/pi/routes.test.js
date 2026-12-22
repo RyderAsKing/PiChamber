@@ -42,7 +42,7 @@ describe('Pi routes', () => {
       { engines: [{ id: 'example', label: 'Example', commands: ['sessions.open', 'bogus', 42], ...secret }] }, 200,
       { engines: [{ id: 'example', label: 'Example', commands: ['sessions.open'] }] }],
 
-    [['GET', '/providers'], ['providers.list', undefined],
+    [['GET', '/providers?directory=/w'], ['providers.list', { directory: '/w' }],
       { providers: [{ id: 'custom', label: 'Custom', authenticated: true, ...secret, models: [{ ...model, contextWindow: 100, supportsThinking: true, thinkingLevels: ['low', 'bad', 'max'] }] }] }, 200,
       { providers: [{ id: 'custom', label: 'Custom', authenticated: true, models: [{ ...model, contextWindow: 100, supportsThinking: true, thinkingLevels: ['low', 'max'] }] }] }],
     [['GET', '/providers/custom/config'], ['providers.config.get', { providerId: 'custom' }], { config: null }, 200, { config: null }],

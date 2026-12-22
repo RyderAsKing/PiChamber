@@ -10,8 +10,9 @@ export const readPiHealth = async (): Promise<'ready' | 'starting' | 'unavailabl
   return health.error?.code === 'DAEMON_STARTING' ? 'starting' : 'unavailable';
 };
 
-export const fetchProviders = async (): Promise<ProviderWithModelList[]> => {
-  const response = await piClient.listProviders({ runtimeKey: getRuntimeKey() });
+/** The models a folder's sessions can use. A project's own extensions can add some. */
+export const fetchProviders = async (directory: string | null): Promise<ProviderWithModelList[]> => {
+  const response = await piClient.listProviders({ runtimeKey: getRuntimeKey(), directory: directory ?? undefined });
   return configuredProviders(response.providers).map((provider) => ({
     id: provider.id,
     name: provider.label ?? provider.id,

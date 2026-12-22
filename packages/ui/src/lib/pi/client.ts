@@ -384,7 +384,7 @@ export class PiService {
   // ----- Providers --------------------------------------------------------
 
   listProviders(scope?: PiClientScope): Promise<PiProviderListResponse> {
-    return request('GET', '/providers', scope);
+    return request('GET', '/providers', scope, { query: { directory: scope?.directory } });
   }
 
   listEngines(scope?: PiClientScope): Promise<PiEngineListResponse> {

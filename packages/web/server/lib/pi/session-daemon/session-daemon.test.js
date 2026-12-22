@@ -1032,6 +1032,8 @@ describe('sandboxed folders', () => {
     await daemon.request('providers.list');
     await daemon.request('extensions.list', { directory: pi.project });
     await daemon.request('providers.refresh', { directory: pi.project });
+    // The composer asks for the open folder's models, whichever it is.
+    await daemon.request('providers.list', { directory: pi.project });
     await expect(daemon.create({ cwd: pi.project })).rejects.toThrow();
     const started = () => pi.runtimes.map((runtime) => runtime.cwd);
     expect(started()).toEqual([pi.agentDir]);

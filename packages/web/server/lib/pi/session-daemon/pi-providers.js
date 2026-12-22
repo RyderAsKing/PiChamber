@@ -25,7 +25,8 @@ const publicHostOf = ({ baseUrl }) => {
 export const createPiProviders = ({ agentDir, directories, residency, refresh, modelConfig }) => {
   const list = async (requestedDirectory) => {
     await refresh.applyPending();
-    const { session: { modelRuntime } } = await residency.runtimeFor(await directories.resolveDirectory(requestedDirectory));
+    const directory = directories.outsideSandbox(await directories.resolveDirectory(requestedDirectory));
+    const { session: { modelRuntime } } = await residency.runtimeFor(directory);
     const providers = new Map();
     for (const { id, provider: providerId, name, contextWindow, ...model } of modelRuntime.getModels()) {
       if (!providers.has(providerId)) {
