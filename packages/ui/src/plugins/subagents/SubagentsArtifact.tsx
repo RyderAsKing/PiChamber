@@ -1,5 +1,6 @@
 import React from 'react';
 
+import { ItemCard } from '@/components/extensions/ExtensionItems';
 import { Button } from '@/components/ui/button';
 import { MobileOverlayPanel } from '@/components/ui/MobileOverlayPanel';
 import type { TurnArtifactProps } from '@/plugins/types';
@@ -7,8 +8,8 @@ import { AGENTS_PANEL_RAIL_ID } from '@/stores/ui/contextPanel';
 import { useUIStore } from '@/stores/useUIStore';
 import { MODE_LABEL, parseSubagentDetails, runsFromInput, summarizeRuns } from './details';
 import { SubagentRunDetail } from './RunDetail';
+import { runItem } from './runItem';
 import { useSubagentSelection } from './selection';
-import { SubagentRunGrid } from './SubagentRuns';
 
 /**
  * A `subagent` call: one card per run with its model, task, and status, live
@@ -47,7 +48,11 @@ export default function SubagentsArtifact({ part, directory }: TurnArtifactProps
           </Button>
         ) : null}
       </header>
-      <SubagentRunGrid runs={details.runs} onOpen={openRun} />
+      <div className="grid grid-cols-[repeat(auto-fill,minmax(15rem,1fr))] gap-2">
+        {details.runs.map((run, index) => (
+          <ItemCard key={index} item={runItem(run, 'run')} onOpen={openRun ? () => openRun(index) : undefined} />
+        ))}
+      </div>
       {isMobile ? (
         <MobileOverlayPanel
           open={Boolean(sheetRun)}

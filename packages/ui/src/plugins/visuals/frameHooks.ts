@@ -1,7 +1,8 @@
 import React from 'react';
 
 import { useThemeSystem } from '@/contexts/useThemeSystem';
-import { buildVisualDocument, readVisualTheme } from './document';
+import { buildVisualDocument, readVisualTheme, type VisualDetails } from './document';
+import { pageHeightKey, rememberPageHeight, rememberedPageHeight } from './frameHeights';
 
 /** Mount the frame a little before it scrolls into view. */
 const MOUNT_MARGIN = '600px 0px';
@@ -39,4 +40,30 @@ export function useNearViewport(hostRef: React.RefObject<HTMLElement | null>): b
     return () => observer.disconnect();
   }, [hostRef, near]);
   return near;
+}
+
+export interface PageHeightBounds {
+  min: number;
+  max: number;
+}
+
+const PLACEHOLDER_HEIGHT = 240;
+
+const clamp = (value: number, min: number, max: number) => Math.min(max, Math.max(min, value));
+
+/**
+ * The height a page's frame gets: what the page reported, within `bounds`.
+ * Until it reports, the height it had last time it was shown, or the call's
+ * own height, holds the space.
+ */
+export function usePageHeight({ html, height: asked }: VisualDetails, { min, max }: PageHeightBounds) {
+  const [reported, setReported] = React.useState<number | null>(null);
+  const key = React.useMemo(() => pageHeightKey(html), [html]);
+  const onHeight = (next: number) => {
+    const height = clamp(next, min, max);
+    rememberPageHeight(key, height);
+    setReported(height);
+  };
+  const waiting = rememberedPageHeight(key) ?? (asked === undefined ? PLACEHOLDER_HEIGHT : clamp(asked, 120, 2000));
+  return { height: reported ?? waiting, fitted: reported !== null, onHeight };
 }

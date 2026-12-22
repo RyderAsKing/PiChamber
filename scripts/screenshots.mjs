@@ -359,8 +359,8 @@ const CHOICES_DETAILS = {
 // together once it nears the viewport; each has fitted to its page.
 const CHOICES_DRAWN = `(() => {
   const artifacts = document.querySelectorAll('[data-plugin-artifact="visuals-choices"]');
-  const pages = [...(artifacts[artifacts.length - 1]?.querySelectorAll('[data-choice-page]') ?? [])].filter((page) => page.querySelector('iframe'));
-  return pages.length > 0 && pages.every((page) => page.dataset.choicePage === 'fitted');
+  const pages = [...(artifacts[artifacts.length - 1]?.querySelectorAll('[data-visual-page]') ?? [])].filter((page) => page.querySelector('iframe'));
+  return pages.length > 0 && pages.every((page) => page.dataset.visualPage === 'fitted');
 })()`;
 // The question waits and its options have drawn. On a used seed the session
 // has earlier turns and a phone can open above the newest one, so bring that
