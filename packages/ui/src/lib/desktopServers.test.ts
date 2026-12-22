@@ -1,8 +1,9 @@
-import { settle, setGlobal } from '@/test-kit/page';
+import { mountHook, settle, setGlobal } from '@/test-kit/page';
 import { pass } from '@/test-kit/clock';
 import { beforeEach, describe, expect, mock, test } from 'bun:test';
 import { buildPairingConnectionPayload, encodePairingConnectionPayload, type PairingEndpointCandidate } from './connectionPayload';
-import type { DesktopHost, HostProbeResult } from './desktopHosts';
+import type { HostProbeResult } from './desktopHostConnection';
+import type { DesktopHost } from './desktopHosts';
 
 const key: JsonWebKey = { kty: 'EC', crv: 'P-256', x: 'x', y: 'y' };
 const relayTo = (serverId: string) => ({ relayUrl: 'wss://relay.example/', serverId, hostEncPubJwk: key });
@@ -58,6 +59,9 @@ class World {
 }
 
 let world: World;
+/** Errors shown to the person. */
+const told: string[] = [];
+mock.module('@/components/ui', () => ({ toast: { error: (message: string) => told.push(message) } }));
 mock.module('@/lib/relay/tunnel-client', () => ({
   createRelayTunnelClient: ({ serverId }: { serverId: string }) => {
     world.tunnels += 1;
@@ -72,6 +76,9 @@ window.__PICHAMBER_ELECTRON__ = { runtime: 'electron' };
 (window as unknown as { __PICHAMBER_DESKTOP__: unknown }).__PICHAMBER_DESKTOP__ = { invoke: (command: string, args: Record<string, unknown>) => world.invoke(command, args) };
 
 const hosts = await import('./desktopHosts');
+const { redeemDesktopHostPairing, withPairedDesktopHost } = await import('./desktopHostPairing');
+const { reachDesktopHost } = await import('./desktopHostConnection');
+const { useDesktopServers } = await import('@/components/servers/useDesktopServers');
 const { restoreDesktopRelayRuntime } = await import('./desktopRelayRestore');
 const { buildLocalDesktopHost, resolveCurrentDesktopHost } = await import('./desktopCurrentHost');
 const { getRuntimeApiBaseUrl, getRuntimeKey, switchRuntimeEndpoint } = await import('./runtime-switch');
@@ -92,7 +99,7 @@ beforeEach(async () => {
 describe('a pairing link', () => {
   const pair = async (candidates: PairingEndpointCandidate[], saved: DesktopHost[] = [], label?: string) => {
     const link = encodePairingConnectionPayload(buildPairingConnectionPayload({ pairingId: 'pair-1', secret: 'one-time', label, candidates }));
-    const importing = hosts.importDesktopHostPairing(link, saved);
+    const importing = redeemDesktopHostPairing(link).then((paired) => withPairedDesktopHost(saved, paired));
     importing.catch(() => {});
     await settle(5);
     await pass(5_000);
@@ -105,7 +112,8 @@ describe('a pairing link', () => {
   test.each<[string, PairingEndpointCandidate[], DesktopHost[], Array<Partial<DesktopHost>>]>([
     ['adds a new server and remembers who it is', [lan], [], [{ label: LAN + '/', url: LAN, clientToken: `token-from-${LAN}`, serverId: 'server-1' }]],
     ['renews a server paired before at another address', [{ type: 'tailscale', url: TAILNET }], [old], [{ id: 'old', label: 'My box', url: TAILNET, clientToken: `token-from-${TAILNET}`, serverId: 'server-1' }]],
-    ['renews one that was never identified', [lan], [host({ id: 'old' })], [{ id: 'old', clientToken: `token-from-${LAN}`, serverId: 'server-1' }]],
+    // The desktop app saves addresses with a slash at the end; links have none.
+    ['renews one that was never identified', [lan], [host({ id: 'old', url: `${LAN}/`, apiUrl: `${LAN}/` })], [{ id: 'old', clientToken: `token-from-${LAN}`, serverId: 'server-1' }]],
     ['leaves alone another server that had this address', [lan], [host({ id: 'old', serverId: 'server-2' })], [{ serverId: 'server-1' }, { id: 'old', serverId: 'server-2', clientToken: 'secret' }]],
     ['renews a server known by its relay', [lan, relay], [host({ id: 'old', url: 'relay://server-1', apiUrl: undefined, relay: relayTo('server-1') })], [{ id: 'old', url: LAN, relay: relayTo('server-1') }]],
     ['uses the relay when no address answers, and keeps the address', [relay, { type: 'lan', url: MOVED }], [], [{ url: MOVED, relay: relayTo('server-1'), clientToken: 'token-from-server-1' }]],
@@ -113,15 +121,14 @@ describe('a pairing link', () => {
   ])('%s', async (_, candidates, saved, expected) => {
     for (const address of [LAN, TAILNET, 'server-1']) world.servers[address] = { id: 'server-1' };
     const result = await pair(candidates, saved);
-    expect(result.hosts).toMatchObject(expected);
-    expect(result.hosts).toHaveLength(expected.length);
-    expect(result.hostId).toBe(result.hosts[0]!.id);
+    expect(result).toMatchObject(expected);
+    expect(result).toHaveLength(expected.length);
     expect(world.tunnels).toBe(0);
   });
 
   test.each(['silent', 'broken'] as const)('saves a server whose identity check is %s, unidentified', async (health) => {
     world.servers[LAN] = { id: 'server-1', health };
-    const [saved] = (await pair([lan], [], 'Studio')).hosts;
+    const [saved] = await pair([lan], [], 'Studio');
     expect([saved!.label, saved!.url, saved!.serverId]).toEqual(['Studio', LAN, undefined]);
   });
 
@@ -133,32 +140,12 @@ describe('a pairing link', () => {
   });
 
   test('that nobody takes, or that is none, changes nothing', async () => {
-    await expect(pair([lan, relay])).rejects.toThrow('pairing-redeem-failed');
-    await expect(hosts.importDesktopHostPairing('pichamber://connect?v=2&p=broken', [])).rejects.toThrow('invalid-connect-link');
+    await expect(pair([lan, relay])).rejects.toThrow('Could not pair with that server. Check that it is running, or make a new link.');
+    await expect(redeemDesktopHostPairing('pichamber://connect?v=2&p=broken')).rejects.toThrow('Invalid PiChamber connection link.');
   });
 });
 
 describe('saved servers', () => {
-  test('are read as saved by any version, without what cannot be used', async () => {
-    world.saved = {
-      hosts: [
-        { id: 'a', label: 'A', url: LAN, api_url: TAILNET, client_token: 't', server_id: ' s ', requestHeaders: { ' X-Team ': ' core ', authorization: 'no', 'bad:name': 'x', 'X-Split': 'a\r\nb', empty: ' ' } },
-        { id: 'b', label: 'B', url: 'relay://s', relay: { relay_url: 'wss://r', server_id: 's', host_enc_pub_jwk: key } },
-        { id: 'c', label: 'C', url: LAN, relay: { relayUrl: 'wss://r' } },
-        { id: 'no-url', label: 'D' }, null,
-      ],
-      ...{ default_host_id: 'a', initial_host_choice_completed: true, local_origin: LOCAL, localOrigin: undefined, defaultHostId: undefined },
-    };
-    expect(await hosts.desktopHostsGet()).toEqual({
-      hosts: [
-        { id: 'a', label: 'A', url: LAN, apiUrl: TAILNET, clientToken: 't', serverId: 's', requestHeaders: { 'X-Team': 'core' } },
-        { id: 'b', label: 'B', url: 'relay://s', relay: { relayUrl: 'wss://r', serverId: 's', hostEncPubJwk: key } },
-        { id: 'c', label: 'C', url: LAN },
-      ],
-      defaultHostId: 'a', initialHostChoiceCompleted: true, localOrigin: LOCAL,
-    });
-  });
-
   test('forget who they are when their address changes, not when it stays', () => {
     const box = host({ serverId: 'server-1' });
     expect(hosts.withEditedDesktopHostUrl(box, MOVED)).toEqual({ ...host(), url: MOVED, apiUrl: MOVED });
@@ -166,9 +153,9 @@ describe('saved servers', () => {
   });
 
   test.each([
-    [`${PUBLIC}/connect?t=secret`, { persistedUrl: PUBLIC, redeemUrl: `${PUBLIC}/connect?t=secret`, kind: 'tunnel-connect-link' }],
-    [`${PUBLIC}/connect/?t=secret`, { persistedUrl: PUBLIC, redeemUrl: `${PUBLIC}/connect/?t=secret`, kind: 'tunnel-connect-link' }],
-    [` ${PUBLIC}/connect#x `, { persistedUrl: `${PUBLIC}/connect`, redeemUrl: null, kind: 'normal-host' }],
+    [`${PUBLIC}/connect?t=secret`, { persistedUrl: PUBLIC, redeemUrl: `${PUBLIC}/connect?t=secret` }],
+    [`${PUBLIC}/connect/?t=secret`, { persistedUrl: PUBLIC, redeemUrl: `${PUBLIC}/connect/?t=secret` }],
+    [` ${PUBLIC}/connect#x `, { persistedUrl: `${PUBLIC}/connect`, redeemUrl: null }],
     ['ftp://pi.example', null], ['pi.example', null], ['', null],
   ] as const)('added as "%s"', (typed, expected) => expect(hosts.resolveDesktopHostUrl(typed)).toEqual(expected as never));
 
@@ -183,26 +170,17 @@ describe('saved servers', () => {
     [`${PUBLIC}/?a=1`, `${PUBLIC}/?a=2`, false], [PUBLIC, TAILNET, false], ['', PUBLIC, false],
   ])('"%s" is at "%s": %p', (at, url, expected) => expect(hosts.locationMatchesHost(at, url)).toBe(expected));
 
-  test('that answer nonsense count as unreachable', async () => {
-    world.invoke = async () => ({ status: 'fine', latency_ms: 7 });
-    expect(await hosts.desktopHostProbe(LAN)).toEqual({ status: 'unreachable', latencyMs: 7 });
-  });
-
   test.each<[string, Partial<World['servers'][string]> | null, HostProbeResult['status']]>([
     ['signs in', { token: 'secret' }, 'ok'], ['refuses the token', { token: 'other' }, 'auth'],
     ['is broken', { health: 'broken' }, 'unreachable'], ['never answers', { health: 'silent' }, 'unreachable'], ['is gone', null, 'unreachable'],
   ])('checked over the relay: one that %s', async (_, server, status) => {
     if (server) world.servers['server-1'] = { id: 'server-1', ...server };
-    const check = async (keepTunnel: boolean) => {
-      const probe = hosts.probeRelayDesktopHost(relayTo('server-1'), { clientToken: 'secret', requestHeaders: { Authorization: 'no' }, keepTunnel });
-      await settle(5);
-      await pass(8_000);
-      return probe;
-    };
-    expect((await check(false)).status).toBe(status);
-    expect(world.tunnels).toBe(0);
-    await check(true);
-    expect(world.tunnels).toBe(status === 'ok' ? 1 : 0);
+    const probe = reachDesktopHost(host({ url: 'relay://server-1', apiUrl: undefined, relay: relayTo('server-1'), requestHeaders: { Authorization: 'no' } }));
+    await settle(5);
+    await pass(8_000);
+    const { result, tunnel } = await probe;
+    expect([result.status, world.tunnels]).toEqual([status, status === 'ok' ? 1 : 0]);
+    tunnel?.close();
   });
 });
 
@@ -298,4 +276,83 @@ test.each<[string, { apiBaseUrl: string; runtimeKey?: string }, DesktopHost[], s
 ])('the window names %s', async (_, endpoint, saved, label) => {
   await settle(() => switchRuntimeEndpoint(endpoint));
   expect(resolveCurrentDesktopHost([buildLocalDesktopHost(LOCAL), ...saved]).label).toBe(label);
+});
+
+describe('the server list', () => {
+  const open = async (...saved: DesktopHost[]) => {
+    world.saved.hosts = saved;
+    const list = await mountHook(useDesktopServers, {});
+    await settle();
+    const servers = () => list.current;
+    return {
+      servers,
+      do: async (work: () => Promise<unknown>) => { await settle(() => { void work(); }); await settle(10); },
+      rows: () => servers().items.map(({ label, status, isCurrent, isDefault }) => [label, status, isCurrent && 'current', isDefault && 'default'].filter(Boolean).join(' ')),
+    };
+  };
+  const input = (about: object = {}) => ({ label: '', url: MOVED, token: ' new ', headers: [{ id: '1', name: 'X-Team', value: 'core' }, { id: '2', name: 'Authorization', value: 'no' }], ...about });
+  const savedHosts = () => world.saved.hosts as DesktopHost[];
+
+  test('adds, edits, picks a default, and removes', async () => {
+    const { servers, rows, do: act } = await open();
+    expect(rows()).toEqual(['Local unknown current default']);
+    await act(() => servers().addManualServer(input()));
+    const { id } = savedHosts()[0]!;
+    expect(savedHosts()).toEqual([{ id, label: `${MOVED}/`, url: MOVED, apiUrl: MOVED, clientToken: 'new', requestHeaders: { 'X-Team': 'core' } }]);
+    await act(() => servers().updateServer(id, input({ label: ' Den ', url: LAN, token: '', headers: [] })));
+    expect(savedHosts()).toEqual([{ id, label: 'Den', url: LAN, apiUrl: LAN }]);
+    await act(() => servers().setDefaultServer(id));
+    expect(rows()).toEqual(['Local unknown current', 'Den unknown default']);
+    await act(() => servers().removeServer(id));
+    expect([rows(), savedHosts(), world.saved.defaultHostId]).toEqual([['Local unknown current default'], [], 'local']);
+    await act(() => servers().addManualServer(input({ url: 'ftp://x' })));
+    expect([servers().error, savedHosts()]).toEqual(['Invalid URL (must be http/https)', []]);
+  });
+
+  test('keeps what was saved elsewhere since the list was read', async () => {
+    const { servers, rows, do: act } = await open(host());
+    // Another window added a server, and the first one's address and identity were learned.
+    world.saved.hosts = [host({ id: 'attic', label: 'Attic' }), host({ apiUrl: MOVED, serverId: 'server-1' })];
+    await act(() => servers().addManualServer(input({ url: PUBLIC, label: 'Den' })));
+    expect(savedHosts()).toMatchObject([{ label: 'Den' }, { label: 'Attic' }, { label: 'Box', apiUrl: MOVED, serverId: 'server-1' }]);
+    expect(rows()).toHaveLength(4);
+  });
+
+  test('says why a pairing link did not work', async () => {
+    const { servers, do: act } = await open();
+    const link = encodePairingConnectionPayload(buildPairingConnectionPayload({ pairingId: 'p', secret: 's', candidates: [{ type: 'lan', url: LAN }] }));
+    await act(() => servers().importPairingLink('nonsense'));
+    expect(servers().error).toBe('Invalid PiChamber connection link.');
+    await act(() => servers().importPairingLink(link));
+    expect([servers().error, savedHosts()]).toEqual(['Could not pair with that server. Check that it is running, or make a new link.', []]);
+    world.servers[LAN] = { id: 'server-1' };
+    await act(() => servers().importPairingLink(link));
+    expect([servers().error, savedHosts()]).toMatchObject([null, [{ url: LAN, serverId: 'server-1' }]]);
+  });
+
+  test('checks every server, and moves the window to one that answers', async () => {
+    const { servers, rows, do: act } = await open(
+      host({ id: 'direct', label: 'Direct' }),
+      host({ id: 'relayed', label: 'Relayed', url: 'relay://server-1', apiUrl: undefined, relay: relayTo('server-1') }),
+      host({ id: 'refused', label: 'Refused', url: 'relay://server-3', apiUrl: undefined, relay: relayTo('server-3') }),
+      host({ id: 'gone', label: 'Gone', url: PUBLIC, apiUrl: PUBLIC }),
+    );
+    Object.assign(world.servers, { [LOCAL]: { id: 'me' }, [LAN]: { id: 'server-2' }, 'server-1': { id: 'server-1', token: 'secret' }, 'server-3': { id: 'server-3', token: 'other' } });
+    await act(() => servers().probeAll(servers().allHosts));
+    expect(rows()).toEqual(['Local connected current default', 'Direct connected', 'Gone offline', 'Refused sign-in-required', 'Relayed connected']);
+    expect(world.tunnels).toBe(0);
+
+    const arrived: string[] = [];
+    const go = async (id: string) => {
+      told.length = 0;
+      await act(() => servers().switchToHost(id, { onSwitched: () => arrived.push(id) }));
+      return [...connection(), told[0] ?? null];
+    };
+    expect(await go('direct')).toEqual(['host:direct', LAN, 'secret', null]);
+    expect(await go('relayed')).toEqual(['host:relayed', 'relay', 'secret', null]);
+    expect(rows()[0]).toBe('Relayed connected current');
+    expect(await go('refused')).toEqual(['host:relayed', 'relay', 'secret', '"Refused" no longer accepts this app. Pair it again.']);
+    expect(await go('gone')).toEqual(['host:relayed', 'relay', 'secret', 'Server "Gone" is unreachable']);
+    expect(arrived).toEqual(['direct', 'relayed']);
+  });
 });

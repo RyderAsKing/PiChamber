@@ -4,21 +4,13 @@
 // scan() activity, this path bundles the barcode model in the app and does not need
 // Google Play Services. iOS keeps the native ready-made scanner.
 
-import { parsePairingConnectionPayload, parsePairingConnectionPayloadString, type PairingConnectionPayload } from '@/lib/connectionPayload';
+import { parsePairingConnectionPayload, type PairingConnectionPayload } from '@/lib/connectionPayload';
 
-export type MobileConnectionPayload = {
-  url: string;
-  clientToken?: string;
-  label?: string;
-};
-
-export type MobilePairingPayload = {
-  pairing: PairingConnectionPayload;
-};
+type ConnectionPayload = { url: string } | { pairing: PairingConnectionPayload };
 
 export type QrScanResult =
-  | ({ status: 'ok' } & MobileConnectionPayload)
-  | ({ status: 'pairing' } & MobilePairingPayload)
+  | { status: 'ok'; url: string }
+  | { status: 'pairing'; pairing: PairingConnectionPayload }
   | { status: 'cancelled' }
   | { status: 'unsupported' }
   | { status: 'permission-denied' }
@@ -52,7 +44,7 @@ const isAndroid = (): boolean => {
   return capacitor?.getPlatform?.() === 'android';
 };
 
-export const parseConnectionPayload = (raw: string): MobileConnectionPayload | MobilePairingPayload | null => {
+export const parseConnectionPayload = (raw: string): ConnectionPayload | null => {
   const trimmed = raw.trim();
   if (!trimmed) return null;
 
@@ -65,18 +57,10 @@ export const parseConnectionPayload = (raw: string): MobileConnectionPayload | M
   return null;
 };
 
-const resultFromRawValue = (raw: string, options?: { pairingStringFallback?: boolean }): QrScanResult => {
+const resultFromRawValue = (raw: string): QrScanResult => {
   const payload = parseConnectionPayload(raw);
-  if (!payload && options?.pairingStringFallback) {
-    // Old Android WebViews resolve pichamber://… with hostname "" / pathname "//connect",
-    // so the URL-based parse above fails even though the scanned string is intact. Retry
-    // with the URL-API-free string parser before declaring the scan invalid.
-    const pairing = parsePairingConnectionPayloadString(raw);
-    if (pairing) return { status: 'pairing', pairing };
-  }
   if (!payload) return { status: 'invalid' };
-  if ('pairing' in payload) return { status: 'pairing', ...payload };
-  return { status: 'ok', ...payload };
+  return 'pairing' in payload ? { status: 'pairing', ...payload } : { status: 'ok', ...payload };
 };
 
 const scanWithBundledAndroidScanner = async (
@@ -107,7 +91,7 @@ const scanWithBundledAndroidScanner = async (
       Promise.resolve(plugin.addListener('barcodesScanned', ({ barcodes }) => {
         const barcode = barcodes?.[0];
         const raw = (barcode?.rawValue ?? barcode?.displayValue ?? '').trim();
-        if (raw) finish(resultFromRawValue(raw, { pairingStringFallback: true }));
+        if (raw) finish(resultFromRawValue(raw));
       })).then((handle) => { barcodeListener = handle; }),
       Promise.resolve(plugin.addListener('scanError', () => finish({ status: 'failed' })))
         .then((handle) => { errorListener = handle; }),

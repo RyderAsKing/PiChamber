@@ -1,8 +1,8 @@
 import { beforeEach, expect, mock, test } from 'bun:test';
-import { deferred, mount, mountHook, setGlobal, settle } from '@/test-kit/page';
+import { deferred, mount, mountHook, setGlobal, settle, until, wholePage } from '@/test-kit/page';
 import { pass, pendingWaits } from '@/test-kit/clock';
 
-import { buildPairingConnectionPayload } from '@/lib/connectionPayload';
+import { buildPairingConnectionPayload, encodePairingConnectionPayload } from '@/lib/connectionPayload';
 import { getRuntimeBearerTokenSync, setRuntimeBearerToken } from '@/lib/runtime-auth';
 
 // Saved servers on the phone, from the hook the screens use down to the
@@ -210,7 +210,7 @@ test.each<[string, Partial<Server> | null, object, string | null, string | null]
   const app = await open();
   await app.connect(input);
   expect([app.error(), app.asks(), on(), connected]).toEqual([error, asks, nowhere, 0]);
-  expect(app.hook.current.isBusy).toBe(false);
+  expect(app.hook.current.conn.isBusy).toBe(false);
 });
 
 test('a different server at a known address never sees the token, the password, or the pairing secret', async () => {
@@ -272,11 +272,11 @@ test('giving up on a password while it is checked leaves nothing behind', async 
   await app.connect({ url: home });
   servers[home]!.hold = { path: '/auth/session', until: gate.promise };
   const unlocking = await begin(() => app.hook.current.conn.submitPassword('pw'));
-  expect(app.hook.current.isPasswordBusy).toBe(true);
+  expect(app.hook.current.conn.isPasswordBusy).toBe(true);
   await settle(() => app.hook.current.conn.cancelPassword());
   gate.resolve();
   await unlocking.done();
-  expect([on(), connected, app.asks(), app.hook.current.isBusy]).toEqual([nowhere, 0, null, false]);
+  expect([on(), connected, app.asks(), app.hook.current.conn.isBusy]).toEqual([nowhere, 0, null, false]);
   expect(stored()[0]?.clientToken).toBeUndefined();
 });
 
@@ -340,14 +340,15 @@ test('removing the open server or the last one leaves the app; removing another 
     await app.connect({ url, clientToken: 'good', label: url });
   }
   const id = (url: string) => stored().find(({ label }) => label === url)!.id;
-  expect(await settle(() => app.hook.current.removeServer(id(home)))).toBe(true);
+  await settle(() => app.hook.current.removeServer(id(home)));
   expect([dropped, keystore.size]).toEqual([0, 2]);
   await settle(() => app.hook.current.removeServer(id('http://10.0.0.5:1')));
   expect(dropped).toBe(1);
   leave();
   await settle(() => app.hook.current.removeServer(id(away)));
   expect([dropped, keystore.size, stored()]).toEqual([2, 0, []]);
-  expect([await settle(() => app.hook.current.removeServer('gone')), dropped]).toEqual([false, 2]);
+  await settle(() => app.hook.current.removeServer('gone'));
+  expect(dropped).toBe(2);
 });
 
 test('a server reached another way joins its saved row, and a different relay server gets its own', async () => {
@@ -374,7 +375,6 @@ test('two taps on one server ask it once, and its row says it is being checked',
   gate.resolve();
   await taps.done();
   expect([sent.length, on(), connected]).toEqual([2, [home, null], 1]);
-  expect(await app.hook.current.connectServer('gone')).toBe(false);
 });
 
 test('the screen names each server and how it is reached, never the relay\'s own address', async () => {
@@ -397,6 +397,69 @@ test('the screen names each server and how it is reached, never the relay\'s own
   store();
   const empty = await mount(<MobileServersManager onConnect={() => {}} onActiveConnectionDeleted={() => {}} />);
   expect(empty.lines()).toContain('No saved servers yet.');
+});
+
+test('both screens scan a code, take a pasted link, and ask for a password in place', async () => {
+  const studio = server(home, { id: 'srv', password: 'pw', issues: 'issued' });
+  const link = encodePairingConnectionPayload(buildPairingConnectionPayload({ pairingId: 'pair_1', secret: 'one-time', candidates: [{ type: 'lan', url: home }] }));
+  let seen: string | undefined;
+  setGlobal('Capacitor', { getPlatform: () => 'ios', Plugins: { BarcodeScanner: { scan: async () => ({ barcodes: seen ? [{ rawValue: seen }] : [] }) } } });
+  try {
+    for (const screen of ['welcome', 'manager'] as const) {
+      leave();
+      store();
+      const page = await mount(screen === 'welcome'
+        ? <MobileConnectionWelcome onConnected={() => {}} />
+        : <MobileServersManager onConnect={() => {}} onActiveConnectionDeleted={() => {}} />);
+      const scan = async (code?: string) => {
+        seen = code;
+        if (screen === 'manager') await page.click('Add server');
+        await wholePage.click('Scan QR code');
+        await settle();
+      };
+      await scan('hello');
+      expect(page.lines()).toContain('That QR code is not a PiChamber connection code.');
+      await scan(home);
+      await until(() => page.has('Unlock and connect'));
+      expect(page.lines()).toEqual(expect.arrayContaining(['192.168.1.10:2606', home]));
+      await page.type('PiChamber password', 'nope');
+      await page.click('Unlock and connect');
+      await settle();
+      expect(page.lines()).toContain('Could not unlock that server. Check the password.');
+      await page.click('Use another server');
+
+      if (screen === 'welcome') {
+        await page.type('Server URL', link);
+      } else {
+        await page.click('Add server');
+        await wholePage.click('Paste a pairing link');
+        await wholePage.type('pichamber://connect?...', link);
+        await wholePage.click('Import link');
+      }
+      await until(() => on()[1] === 'paired');
+      expect(on()).toEqual([home, 'paired']);
+      studio.tokens = [];
+      await page.unmount();
+    }
+  } finally {
+    setGlobal('Capacitor', undefined);
+  }
+});
+
+test('a server is edited in place, and the list changing meanwhile keeps what was typed', async () => {
+  store(row(), row({ id: 'cabin', label: 'Cabin', candidates: [viaRelay] }));
+  const page = await mount(<MobileServersManager onConnect={() => {}} onActiveConnectionDeleted={() => {}} />);
+  await page.click('Actions for Studio');
+  await wholePage.click('Edit');
+  await page.type('Optional display name', 'Den');
+  await page.click('Actions for Cabin');
+  await wholePage.click('Remove');
+  await page.click('Remove');
+  await settle();
+  await page.click('Save server');
+  await settle();
+  expect(stored()).toMatchObject([{ id: 'studio', label: 'Den', candidates: [direct(home)] }]);
+  expect(page.has('Save server')).toBe(false);
 });
 
 test('rows from older versions still load; broken ones are dropped', async () => {
@@ -651,7 +714,7 @@ test('the phone\'s own request gets 2.5 seconds, then the page\'s gets the rest 
   await pass(2500);
   expect(sent).toHaveLength(1);
   await pass(5499);
-  expect(app.hook.current.isBusy).toBe(true);
+  expect(app.hook.current.conn.isBusy).toBe(true);
   await pass(1);
   await connecting.done();
   expect(app.error()).toBe('Could not reach that PiChamber server.');

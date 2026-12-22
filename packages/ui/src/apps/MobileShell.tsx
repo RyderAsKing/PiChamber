@@ -13,7 +13,7 @@ import { useUpdateStore } from '@/stores/useUpdateStore';
 import type { ViewTarget } from './deepLinks';
 
 import { MobileHeader } from './MobileHeader';
-import { MobileInstancesSurface } from './MobileInstancesSurface';
+import { MobileServersManager } from './MobileServersManager';
 import { MobileSessionsSheet } from './MobileSessionsSheet';
 import { MobileFullscreenSurface } from './MobileFullscreenSurface';
 import { MobileWorkspaceDrawer } from './MobileWorkspaceDrawer';
@@ -680,7 +680,7 @@ export const MobileShell: React.FC<MobileShellProps> = ({ onActiveConnectionDele
             ariaLabel={"Servers"}
             title={"Servers"}
           >
-            <MobileInstancesSurface
+            <MobileServersManager
               onConnect={closeSurface}
               onActiveConnectionDeleted={onActiveConnectionDeleted}
             />
