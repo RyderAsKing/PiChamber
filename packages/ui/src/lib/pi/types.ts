@@ -8,7 +8,7 @@
  * The data model deliberately keeps a small, stable surface:
  *
  * - `PiSession` is what projects/sidebar/message-load code reads.
- * - `PiMessage` and `PiMessagePart` are the unit of streaming; deltas assemble
+ * - Messages and their parts are the unit of streaming; deltas assemble
  *   into finalized messages once the daemon publishes `assistant.message.end`.
  * - `PiAssistantMessage` and `PiUserMessage` keep the metadata Pi persists.
  * - `PiSnapshot` is the reconnect baseline; it carries the last sequence so
@@ -85,9 +85,6 @@ export interface PiModelRef {
 
 /** Pi thinking levels; PiChamber does not introduce a new vocabulary. */
 export type PiThinkingLevel = 'off' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max';
-
-/** Common message envelope. Use a discriminant in UI code that switches on role. */
-export type PiMessage = PiUserMessage | PiAssistantMessage | PiExtensionMessage;
 
 interface PiMessageBase {
   id: string;
@@ -214,13 +211,6 @@ export interface PiAttachment {
    */
   path?: string;
 }
-
-/**
- * Message parts. Pi streams deltas with `contentIndex` against the running
- * message; the reducer assembles those into a finalized `text`/`thinking`
- * value when the daemon publishes `assistant.message.end`.
- */
-export type PiMessagePart = PiTextPart | PiThinkingPart | PiToolPart | PiAttachmentPart;
 
 export type PiPartId = string;
 

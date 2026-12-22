@@ -1,8 +1,7 @@
 import type {
   PiComposerControl,
   PiExtensionDialogPayload,
-  PiExtensionEntryEvent,
-  PiExtensionMessageEvent,
+  PiEventPayloads,
 } from '../protocol';
 import type {
   PiExtensionEditorOp,
@@ -24,7 +23,7 @@ export const reduceExtensionEntry = (
   session: PiReducerSessionState,
   directory: string,
   sessionId: PiSessionId,
-  payload: PiExtensionEntryEvent['payload'],
+  payload: PiEventPayloads['extension.entry'],
 ): void => {
   if (!payload.customType) return;
   const extensionMessage: PiReducerMessage = {
@@ -48,7 +47,7 @@ export const reduceExtensionMessage = (
   session: PiReducerSessionState,
   directory: string,
   sessionId: PiSessionId,
-  payload: PiExtensionMessageEvent['payload'],
+  payload: PiEventPayloads['extension.message'],
 ): void => {
   if (!payload.customType) return;
   const render = sanitizeExtensionMessageRender(payload.render);

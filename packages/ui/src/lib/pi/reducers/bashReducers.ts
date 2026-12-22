@@ -2,8 +2,7 @@ import {
   PI_BASH_CUSTOM_TYPE,
   PI_BASH_OUTPUT_MAX_CHARS,
   type PiBashExecution,
-  type PiSessionBashOutputEvent,
-  type PiSessionBashRecordedEvent,
+  type PiEventPayloads,
 } from '../protocol';
 import type { PiReducerMessage, PiReducerSessionState } from './reducerTypes';
 import { markMutation } from './reducerHelpers';
@@ -74,7 +73,7 @@ export const reduceBash = (session: PiReducerSessionState, bash: PiBashExecution
 /** `session.bash.output`: append a coalesced delta or replace on reset. */
 export const reduceBashOutput = (
   session: PiReducerSessionState,
-  payload: PiSessionBashOutputEvent['payload'],
+  payload: PiEventPayloads['session.bash.output'],
 ): void => {
   const current = session.bashExecutions;
   if (!current) return;
@@ -96,7 +95,7 @@ export const reduceBashRecorded = (
   session: PiReducerSessionState,
   directory: string,
   sessionId: PiSessionId,
-  payload: PiSessionBashRecordedEvent['payload'],
+  payload: PiEventPayloads['session.bash.recorded'],
 ): void => {
   if (payload.id && session.bashExecutions?.some((execution) => execution.id === payload.id)) {
     const remaining = session.bashExecutions.filter((execution) => execution.id !== payload.id);
