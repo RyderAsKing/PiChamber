@@ -1,5 +1,4 @@
-import type { DraftStarterRef } from '@/lib/draftStarters';
-import type { Wallpaper } from '@/lib/wallpaper';
+import type { DesktopSettings } from '@/lib/desktopTypes';
 
 type RuntimePlatform = 'web' | 'desktop';
 
@@ -568,56 +567,8 @@ export interface ProjectEntry {
   sidebarCollapsed?: boolean;
 }
 
-export interface SettingsPayload {
-  themeId?: string;
-  useSystemTheme?: boolean;
-  themeVariant?: 'light' | 'dark';
-  lightThemeId?: string;
-  darkThemeId?: string;
-  lastDirectory?: string;
-  homeDirectory?: string;
-  projects?: ProjectEntry[];
-  activeProjectId?: string;
-  securityScopedBookmarks?: string[];
-  pinnedDirectories?: string[];
-  showDeletionDialog?: boolean;
-  nativeNotificationsEnabled?: boolean;
-  notificationMode?: 'always' | 'hidden-only';
-  desktopUpdateChannel?: 'stable' | 'rc';
-  serverUpdateChannel?: 'stable' | 'rc';
-  autoDeleteEnabled?: boolean;
-  autoSaveEnabled?: boolean;
-  autoDeleteAfterDays?: number;
-  sessionRetentionAction?: 'archive' | 'delete';
-  followUpBehavior?: 'steer' | 'queue';
-  queueModeEnabled?: boolean;
-  fontSize?: number;
-  terminalFontSize?: number;
-  terminalShell?: TerminalShell;
-  terminalLoginShells?: TerminalShell[];
-  editorFontSize?: number;
-  uiFont?: string;
-  monoFont?: string;
-  padding?: number;
-  cornerRadius?: number;
-  inputBarOffset?: number;
-  shortcutOverrides?: Record<string, string>;
-  diffLayoutPreference?: 'dynamic' | 'inline' | 'side-by-side';
-  gitChangesViewMode?: 'flat' | 'tree';
-  filesViewShowGitignored?: boolean;
-  openInAppId?: string;
-  pwaAppName?: string;
-  mobileKeyboardMode?: 'native' | 'resize-content';
-  draftStarters?: DraftStarterRef[];
-  draftStartersVisible?: boolean;
-  draftWallpaper?: Wallpaper;
-  draftWallpaperMotion?: boolean;
-  draftWallpaperPicture?: boolean;
-  draftWallpaperInSessions?: boolean;
-  draftWallpaperImageVersion?: string | null;
-
-  [key: string]: unknown;
-}
+/** The settings document as saved; it can hold fields this version does not know. */
+export type SettingsPayload = DesktopSettings & Record<string, unknown>;
 
 export interface SettingsLoadResult {
   settings: SettingsPayload;

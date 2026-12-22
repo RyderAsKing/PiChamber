@@ -1,11 +1,8 @@
 import React from 'react';
-import { updateDesktopSettings } from '@/lib/persistence';
 import { useUIStore } from '@/stores/useUIStore';
-import { getRegisteredRuntimeAPIs } from '@/contexts/runtimeAPIRegistry';
 import { useRuntimeAPIs } from '@/hooks/useRuntimeAPIs';
 import { useGitHubStatusStore } from '@/stores/useGitHubStatusStore';
 import { setFilesViewShowGitignored, useFilesViewShowGitignored } from '@/lib/filesViewShowGitignored';
-import { runtimeFetch } from '@/lib/runtime-fetch';
 import { Button } from '@/components/ui/button';
 import { Icon } from '@/components/icon/Icon';
 import { copyTextToClipboard } from '@/lib/clipboard';
@@ -21,90 +18,15 @@ import {
   SETTINGS_FIELDS_STACK_CLASS,
 } from '@/components/sections/shared/SettingsSection';
 
+const CHANGES_VIEWS = [
+  { id: 'flat', label: 'Flat list' },
+  { id: 'tree', label: 'Tree view' },
+] as const;
+
 export const GitSettings: React.FC = () => {
   const showGitignored = useFilesViewShowGitignored();
-  const gitChangesViewMode = useUIStore((state) => state.gitChangesViewMode);
-  const setGitChangesViewMode = useUIStore((state) => state.setGitChangesViewMode);
-
-  const [isLoading, setIsLoading] = React.useState(true);
-  const viewOptions = React.useMemo(
-    () => [
-      { id: 'flat' as const, label: "Flat list" },
-      { id: 'tree' as const, label: "Tree view" },
-    ],
-    []
-  );
-
-  type GitSettingsPayload = {
-    gitChangesViewMode?: 'flat' | 'tree';
-  };
-
-  // Load current settings
-  React.useEffect(() => {
-    const loadSettings = async () => {
-      try {
-        let data: GitSettingsPayload | null = null;
-
-        // 1. Runtime settings API (desktop/embedded surfaces)
-        if (!data) {
-          const runtimeSettings = getRegisteredRuntimeAPIs()?.settings;
-          if (runtimeSettings) {
-            try {
-              const result = await runtimeSettings.load();
-              const settings = result?.settings;
-              if (settings) {
-                data = {
-                  gitChangesViewMode:
-                    (settings as Record<string, unknown>).gitChangesViewMode === 'flat'
-                    || (settings as Record<string, unknown>).gitChangesViewMode === 'tree'
-                      ? ((settings as Record<string, unknown>).gitChangesViewMode as 'flat' | 'tree')
-                      : undefined,
-                };
-              }
-            } catch {
-              // fall through
-            }
-          }
-        }
-
-        // 2. Fetch API (Web/server)
-        if (!data) {
-          const response = await runtimeFetch('/api/pi/ui-settings', {
-            method: 'GET',
-            headers: { Accept: 'application/json' },
-          });
-          if (response.ok) {
-            data = await response.json();
-          }
-        }
-
-        if (data) {
-          if (data.gitChangesViewMode === 'flat' || data.gitChangesViewMode === 'tree') {
-            setGitChangesViewMode(data.gitChangesViewMode);
-          }
-        }
-
-      } catch (error) {
-        console.warn('Failed to load git settings:', error);
-      } finally {
-        setIsLoading(false);
-      }
-    };
-    loadSettings();
-  }, [setGitChangesViewMode]);
-
-  const handleGitChangesViewModeChange = React.useCallback((mode: 'flat' | 'tree') => {
-    if (mode === gitChangesViewMode) {
-      return;
-    }
-
-    setGitChangesViewMode(mode);
-    void updateDesktopSettings({ gitChangesViewMode: mode });
-  }, [gitChangesViewMode, setGitChangesViewMode]);
-
-  if (isLoading) {
-    return null;
-  }
+  const changesView = useUIStore((state) => state.gitChangesViewMode);
+  const setChangesView = useUIStore((state) => state.setGitChangesViewMode);
 
   return (
     <>
@@ -115,13 +37,11 @@ export const GitSettings: React.FC = () => {
             title={"Changes view"}
           >
             <SettingsRadioGroup aria-label={"Git changes view mode"}>
-              {viewOptions.map((option) => (
+              {CHANGES_VIEWS.map((option) => (
                 <SettingsRadioOption
                   key={option.id}
-                  selected={gitChangesViewMode === option.id}
-                  onSelect={() => {
-                    handleGitChangesViewModeChange(option.id);
-                  }}
+                  selected={changesView === option.id}
+                  onSelect={() => setChangesView(option.id)}
                   label={option.label}
                   ariaLabel={`Git changes view mode: ${option.label}`}
                 />

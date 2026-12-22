@@ -21,7 +21,10 @@ const DOCKER_WORKSPACE = '/home/pichamber/workspaces';
 // userMessageRenderingMode, collapsibleUserMessages, stickyUserHeader,
 // promptNavigatorEnabled, wideChatLayoutEnabled,
 // showSplitAssistantMessageActions, directoryShowHidden, gitmojiEnabled,
-// notifyOnSubtasks, notifyOnQuestion, notificationTemplates,
+// notifyOnSubtasks, notifyOnQuestion, notificationTemplates, cornerRadius,
+// summarizeLastMessage, summaryThreshold, summaryLength, maxLastMessageLength,
+// zenModel, gitProviderId, gitModelId, autoCreateWorktree,
+// securityScopedBookmarks,
 // desktopWindowControlsPosition/Style (local). persistChatDraft was local-only
 // UI state and was never part of the server allowlists.
 const PORTABLE_FIELDS = new Set([
@@ -29,12 +32,9 @@ const PORTABLE_FIELDS = new Set([
   'splashBgLight', 'splashFgLight', 'splashBgDark', 'splashFgDark',
   'showDeletionDialog', 'nativeNotificationsEnabled', 'notificationMode',
   'notifyOnCompletion', 'notifyOnError', 'notifyOnInputNeeded',
-  'summarizeLastMessage', 'summaryThreshold', 'summaryLength',
-  'maxLastMessageLength',
   'autoDeleteEnabled', 'autoSaveEnabled', 'autoDeleteAfterDays', 'sessionRetentionAction',
   'defaultModel', 'defaultVariant', 'smallModelUseDefault', 'smallModelOverride',
   'followUpBehavior', 'queueModeEnabled',
-  'zenModel', 'gitProviderId', 'gitModelId',
   'timeFormatPreference',
   'weekStartPreference',
   'sidebarViewMode',
@@ -42,13 +42,14 @@ const PORTABLE_FIELDS = new Set([
   'expandedEditorToolbar',
   'wrapLinesByDefault',
   'fontSize', 'terminalFontSize', 'editorFontSize', 'uiFont', 'monoFont', 'padding',
-  'cornerRadius', 'inputBarOffset', 'shortcutOverrides', 'commandTriggers',
+  'inputBarOffset', 'shortcutOverrides', 'commandTriggers',
   'favoriteModels', 'hiddenModels', 'collapsedModelProviders', 'recentModels',
   'recentAgents', 'recentEfforts', 'diffLayoutPreference', 'showAllAgentResponses', 'gitChangesViewMode',
   'filesViewShowGitignored',
   'draftStarters', 'draftStartersVisible', 'draftStartersScheduleTaskAdded', 'draftWallpaper', 'draftWallpaperMotion',
   'draftWallpaperPicture', 'draftWallpaperInSessions', 'draftWallpaperImageVersion',
-  'autoCreateWorktree', 'globalBehaviorPrompt', 'skillCatalogs',
+  // No longer read; kept because they hold what somebody wrote.
+  'globalBehaviorPrompt', 'skillCatalogs',
 ]);
 
 // These values describe one host or device. Secrets are local too, so they can
@@ -56,7 +57,7 @@ const PORTABLE_FIELDS = new Set([
 // portable file.
 const LOCAL_FIELDS = new Set([
   'lastDirectory', 'homeDirectory', 'projects', 'activeProjectId', 'sandboxDefaults',
-  'securityScopedBookmarks', 'pinnedDirectories', 'openInAppId',
+  'pinnedDirectories', 'openInAppId',
   'terminalShell', 'terminalLoginShells', 'desktopLanAccessEnabled',
   'desktopKeepAwakeEnabled', 'desktopProcessPerformanceRecordingEnabled',
   'desktopMinimizeToTrayEnabled', 'desktopCloseToTrayEnabled', 'desktopMacMenuBarEnabled',

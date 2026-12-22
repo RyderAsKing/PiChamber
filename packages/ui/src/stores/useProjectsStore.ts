@@ -3,6 +3,7 @@ import { devtools } from 'zustand/middleware';
 import type { ProjectEntry } from '@/lib/api/types';
 import type { DesktopSettings } from '@/lib/desktop';
 import { updateDesktopSettings } from '@/lib/persistence';
+import { normalizeDefaultModel, normalizeFolderPath, normalizeIconBackground, readProjectEntries } from '@/lib/projectEntries';
 import { createProjectIdFromPath } from '@/lib/projectId';
 import { getDeferredSafeStorage } from './utils/safeStorage';
 import { useDirectoryStore } from './useDirectoryStore';
@@ -93,34 +94,6 @@ const resolveTildePath = (value: string, homeDir?: string | null): string => {
   return trimmed;
 };
 
-const HEX_COLOR_PATTERN = /^#(?:[\da-fA-F]{3}|[\da-fA-F]{6})$/;
-
-const normalizeDefaultModel = (value: unknown): string | undefined => {
-  if (typeof value !== 'string') {
-    return undefined;
-  }
-  const trimmed = value.trim();
-  if (!trimmed) {
-    return undefined;
-  }
-  const separatorIndex = trimmed.indexOf('/');
-  if (separatorIndex <= 0 || separatorIndex >= trimmed.length - 1) {
-    return undefined;
-  }
-  return trimmed;
-};
-
-const normalizeIconBackground = (value: unknown): string | null => {
-  if (typeof value !== 'string') {
-    return null;
-  }
-  const trimmed = value.trim();
-  if (!trimmed) {
-    return null;
-  }
-  return HEX_COLOR_PATTERN.test(trimmed) ? trimmed.toLowerCase() : null;
-};
-
 const normalizeProjectPath = (value: string): string => {
   const trimmed = value.trim();
   if (!trimmed) {
@@ -128,13 +101,7 @@ const normalizeProjectPath = (value: string): string => {
   }
 
   const homeDirectory = safeStorage.getItem('homeDirectory') || useDirectoryStore.getState().homeDirectory || '';
-  const expanded = resolveTildePath(trimmed, homeDirectory);
-
-  const normalized = expanded.replace(/\\/g, '/');
-  if (normalized === '/') {
-    return '/';
-  }
-  return normalized.length > 1 ? normalized.replace(/\/+$/, '') : normalized;
+  return normalizeFolderPath(resolveTildePath(trimmed, homeDirectory));
 };
 
 const deriveProjectLabel = (path: string): string => {
@@ -145,27 +112,6 @@ const deriveProjectLabel = (path: string): string => {
   const segments = normalized.split('/').filter(Boolean);
   const raw = segments[segments.length - 1] || normalized;
   return raw.replace(/[-_]/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase());
-};
-
-const sanitizeProjectIconImage = (value: unknown): ProjectEntry['iconImage'] | undefined => {
-  if (!value || typeof value !== 'object') {
-    return undefined;
-  }
-
-  const candidate = value as Record<string, unknown>;
-  const mime = typeof candidate.mime === 'string' ? candidate.mime.trim() : '';
-  const updatedAt = typeof candidate.updatedAt === 'number' && Number.isFinite(candidate.updatedAt)
-    ? Math.max(0, Math.round(candidate.updatedAt))
-    : 0;
-  const source = candidate.source === 'custom' || candidate.source === 'auto'
-    ? candidate.source
-    : null;
-
-  if (!mime || !updatedAt || !source) {
-    return undefined;
-  }
-
-  return { mime, updatedAt, source };
 };
 
 const resolveUploadMime = (file: File): 'image/png' | 'image/jpeg' | 'image/svg+xml' | null => {
@@ -200,81 +146,6 @@ const readFileAsDataUrl = async (file: File): Promise<string> => {
   });
 };
 
-const sanitizeProjects = (value: unknown): ProjectEntry[] => {
-  if (!Array.isArray(value)) {
-    return [];
-  }
-
-  const result: ProjectEntry[] = [];
-  const seenIds = new Set<string>();
-  const seenPaths = new Set<string>();
-
-  for (const entry of value) {
-    if (!entry || typeof entry !== 'object') continue;
-    const candidate = entry as Record<string, unknown>;
-
-    const rawPath = typeof candidate.path === 'string' ? candidate.path.trim() : '';
-    if (!rawPath) continue;
-
-    const normalizedPath = normalizeProjectPath(rawPath);
-    if (!normalizedPath) continue;
-
-    const id = createProjectIdFromPath(normalizedPath);
-    if (!id) continue;
-
-    if (seenIds.has(id) || seenPaths.has(normalizedPath)) continue;
-    seenIds.add(id);
-    seenPaths.add(normalizedPath);
-
-    const project: ProjectEntry = {
-      id,
-      path: normalizedPath,
-    };
-
-    if (typeof candidate.label === 'string' && candidate.label.trim().length > 0) {
-      project.label = candidate.label.trim();
-    }
-    if (typeof candidate.icon === 'string' && candidate.icon.trim().length > 0) {
-      project.icon = candidate.icon.trim();
-    }
-    if (candidate.iconImage === null) {
-      project.iconImage = null;
-    } else {
-      const iconImage = sanitizeProjectIconImage(candidate.iconImage);
-      if (iconImage) {
-        project.iconImage = iconImage;
-      }
-    }
-    if (typeof candidate.color === 'string' && candidate.color.trim().length > 0) {
-      project.color = candidate.color.trim();
-    }
-    const defaultModel = normalizeDefaultModel(candidate.defaultModel);
-    if (defaultModel) {
-      project.defaultModel = defaultModel;
-    }
-    if (candidate.iconBackground === null) {
-      project.iconBackground = null;
-    } else {
-      const iconBackground = normalizeIconBackground(candidate.iconBackground);
-      if (iconBackground) {
-        project.iconBackground = iconBackground;
-      }
-    }
-    if (typeof candidate.addedAt === 'number' && Number.isFinite(candidate.addedAt) && candidate.addedAt >= 0) {
-      project.addedAt = candidate.addedAt;
-    }
-    if (typeof candidate.lastOpenedAt === 'number' && Number.isFinite(candidate.lastOpenedAt) && candidate.lastOpenedAt >= 0) {
-      project.lastOpenedAt = candidate.lastOpenedAt;
-    }
-    if (typeof candidate.sidebarCollapsed === 'boolean') {
-      project.sidebarCollapsed = candidate.sidebarCollapsed;
-    }
-    result.push(project);
-  }
-
-  return result;
-};
-
 const readPersistedProjects = (): ProjectEntry[] => {
   try {
     const raw = safeStorage.getItem(getProjectsStorageKey())
@@ -282,7 +153,7 @@ const readPersistedProjects = (): ProjectEntry[] => {
     if (!raw) {
       return [];
     }
-    return sanitizeProjects(JSON.parse(raw));
+    return readProjectEntries(JSON.parse(raw), normalizeProjectPath);
   } catch {
     return [];
   }
@@ -627,7 +498,7 @@ export const useProjectsStore = create<ProjectsStore>()(
     },
 
     synchronizeFromSettings: (settings: DesktopSettings) => {
-      const incomingProjects = sanitizeProjects(settings.projects ?? []);
+      const incomingProjects = readProjectEntries(settings.projects, normalizeProjectPath);
       const current = get();
       // A document without the pointer (a post-boot settings refresh) keeps
       // this client's open folder while it still exists.

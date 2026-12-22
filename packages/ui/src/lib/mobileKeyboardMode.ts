@@ -2,10 +2,6 @@ import { MOBILE_KEYBOARD_MODE_STORAGE_KEY, normalizeMobileKeyboardMode as normal
 
 export type MobileKeyboardMode = SharedMobileKeyboardMode;
 
-export const supportsMobileKeyboardResizeContent = (): boolean => {
-  return true;
-};
-
 export function normalizeMobileKeyboardMode(value: unknown): MobileKeyboardMode;
 export function normalizeMobileKeyboardMode(value: unknown, fallback: MobileKeyboardMode): MobileKeyboardMode;
 export function normalizeMobileKeyboardMode(value: unknown, fallback: undefined): MobileKeyboardMode | undefined;

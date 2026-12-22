@@ -185,7 +185,6 @@ interface UIStore {
   uiFont: UiFontOption;
   monoFont: MonoFontOption;
   padding: number;
-  cornerRadius: number;
   inputBarOffset: number;
   mobileKeyboardMode: MobileKeyboardMode;
 
@@ -219,12 +218,6 @@ interface UIStore {
   notifyOnCompletion: boolean;
   notifyOnError: boolean;
   notifyOnInputNeeded: boolean;
-
-  // Summarization settings
-  summarizeLastMessage: boolean;
-  summaryThreshold: number;   // chars — messages longer than this get summarized
-  summaryLength: number;      // chars — target length for summary
-  maxLastMessageLength: number; // chars — truncate {last_message} when summarization is off
 
   showTerminalQuickKeysOnDesktop: boolean;
   timeFormatPreference: TimeFormatPreference;
@@ -345,7 +338,6 @@ interface UIStore {
   setUiFont: (font: UiFontOption) => void;
   setMonoFont: (font: MonoFontOption) => void;
   setPadding: (size: number) => void;
-  setCornerRadius: (radius: number) => void;
   setInputBarOffset: (offset: number) => void;
   setMobileKeyboardMode: (mode: MobileKeyboardMode) => void;
   applyTypography: () => void;
@@ -384,10 +376,6 @@ interface UIStore {
   setNotifyOnCompletion: (value: boolean) => void;
   setNotifyOnError: (value: boolean) => void;
   setNotifyOnInputNeeded: (value: boolean) => void;
-  setSummarizeLastMessage: (value: boolean) => void;
-  setSummaryThreshold: (value: number) => void;
-  setSummaryLength: (value: number) => void;
-  setMaxLastMessageLength: (value: number) => void;
   setTimeFormatPreference: (value: TimeFormatPreference) => void;
   setWeekStartPreference: (value: WeekStartPreference) => void;
   setSidebarViewMode: (value: SidebarViewMode) => void;
@@ -398,9 +386,7 @@ interface UIStore {
   setViewPagerPage: (page: 'left' | 'center' | 'right') => void;
   toggleExpandedInput: () => void;
   setExpandedInput: (value: boolean) => void;
-  setShortcutOverride: (actionId: string, combo: ShortcutCombo) => void;
-  clearShortcutOverride: (actionId: string) => void;
-  resetAllShortcutOverrides: () => void;
+  setShortcutOverrides: (overrides: Record<string, ShortcutCombo>) => void;
   setFileEditorKeymap: (value: FileEditorKeymap) => void;
 }
 
@@ -483,7 +469,6 @@ export const useUIStore = create<UIStore>()(
         uiFont: DEFAULT_UI_FONT,
         monoFont: DEFAULT_MONO_FONT,
         padding: 100,
-        cornerRadius: 18,
         inputBarOffset: 0,
         mobileKeyboardMode: getStoredMobileKeyboardMode(),
         favoriteModels: [],
@@ -509,12 +494,6 @@ export const useUIStore = create<UIStore>()(
         notifyOnCompletion: true,
         notifyOnError: true,
         notifyOnInputNeeded: true,
-
-        // Summarization settings
-        summarizeLastMessage: false,
-        summaryThreshold: 200,
-        summaryLength: 100,
-        maxLastMessageLength: 250,
 
         showTerminalQuickKeysOnDesktop: false,
         timeFormatPreference: 'auto',
@@ -1327,10 +1306,6 @@ export const useUIStore = create<UIStore>()(
           get().applyPadding();
         },
 
-        setCornerRadius: (radius) => {
-          set({ cornerRadius: radius });
-        },
-
         applyTypography: () => {
           const { fontSize } = get();
           const root = document.documentElement;
@@ -1667,10 +1642,6 @@ export const useUIStore = create<UIStore>()(
         setNotifyOnCompletion: (value) => { set({ notifyOnCompletion: value }); },
         setNotifyOnError: (value) => { set({ notifyOnError: value }); },
         setNotifyOnInputNeeded: (value) => { set({ notifyOnInputNeeded: value }); },
-        setSummarizeLastMessage: (value) => { set({ summarizeLastMessage: value }); },
-        setSummaryThreshold: (value) => { set({ summaryThreshold: value }); },
-        setSummaryLength: (value) => { set({ summaryLength: value }); },
-        setMaxLastMessageLength: (value) => { set({ maxLastMessageLength: value }); },
         setTimeFormatPreference: (value) => {
           set({ timeFormatPreference: value });
         },
@@ -1698,25 +1669,8 @@ export const useUIStore = create<UIStore>()(
           set({ isSessionSwitcherOpen: page === 'left' });
         },
 
-        setShortcutOverride: (actionId, combo) => {
-          set((state) => ({
-            shortcutOverrides: {
-              ...state.shortcutOverrides,
-              [actionId]: combo,
-            },
-          }));
-        },
-
-        clearShortcutOverride: (actionId) => {
-          set((state) => {
-            const rest = { ...state.shortcutOverrides };
-            delete rest[actionId];
-            return { shortcutOverrides: rest };
-          });
-        },
-
-        resetAllShortcutOverrides: () => {
-          set({ shortcutOverrides: {} });
+        setShortcutOverrides: (overrides) => {
+          set({ shortcutOverrides: overrides });
         },
 
         setFileEditorKeymap: (value) => {
@@ -2018,7 +1972,6 @@ export const useUIStore = create<UIStore>()(
           uiFont: state.uiFont,
           monoFont: state.monoFont,
           padding: state.padding,
-          cornerRadius: state.cornerRadius,
           favoriteModels: state.favoriteModels,
           hiddenModels: state.hiddenModels,
           collapsedModelProviders: state.collapsedModelProviders,
@@ -2036,10 +1989,6 @@ export const useUIStore = create<UIStore>()(
           notifyOnCompletion: state.notifyOnCompletion,
           notifyOnError: state.notifyOnError,
           notifyOnInputNeeded: state.notifyOnInputNeeded,
-          summarizeLastMessage: state.summarizeLastMessage,
-          summaryThreshold: state.summaryThreshold,
-          summaryLength: state.summaryLength,
-          maxLastMessageLength: state.maxLastMessageLength,
           timeFormatPreference: state.timeFormatPreference,
           weekStartPreference: state.weekStartPreference,
           sidebarViewMode: state.sidebarViewMode,

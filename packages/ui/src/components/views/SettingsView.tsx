@@ -5,7 +5,6 @@ import { useUIStore } from "@/stores/useUIStore";
 import { useProjectsStore } from "@/stores/useProjectsStore";
 import { useSkillsStore } from "@/stores/useSkillsStore";
 import { ErrorBoundary } from "@/components/ui/ErrorBoundary";
-import type { PiChamberSection } from "@/components/sections/pichamber/types";
 import { useMobileAppActions } from "@/apps/mobileAppContext";
 import { useDeviceInfo } from "@/lib/device";
 import { isDesktopLocalOriginActive, isDesktopShell } from "@/lib/desktop";
@@ -176,21 +175,6 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     return getSettingsPageMeta(settingsSlug);
   }, [settingsSlug]);
 
-  const openChamberSectionBySlug: Partial<
-    Record<SettingsPageSlug, PiChamberSection>
-  > = React.useMemo(
-    () => ({
-      general: "general",
-      appearance: "visual",
-      chat: "chat",
-      shortcuts: "shortcuts",
-      sessions: "sessions",
-      notifications: "notifications",
-      tunnel: "tunnel",
-    }),
-    [],
-  );
-
   const searchRuntimeCtx = React.useMemo(
     () => ({
       ...runtimeCtx,
@@ -331,7 +315,6 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             slug={settingsSlug}
             isMobile={isMobile}
             runtimeCtx={runtimeCtx}
-            openChamberSectionBySlug={openChamberSectionBySlug}
             onActiveConnectionDeleted={onActiveConnectionDeleted}
           />
         );
@@ -359,7 +342,6 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             slug={settingsSlug}
             isMobile={isMobile}
             runtimeCtx={runtimeCtx}
-            openChamberSectionBySlug={openChamberSectionBySlug}
             onActiveConnectionDeleted={onActiveConnectionDeleted}
           />
         </ErrorBoundary>
@@ -391,7 +373,6 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 slug={settingsSlug}
                 isMobile={isMobile}
                 runtimeCtx={runtimeCtx}
-                openChamberSectionBySlug={openChamberSectionBySlug}
                 onActiveConnectionDeleted={onActiveConnectionDeleted}
               />
             </ErrorBoundary>
@@ -407,7 +388,6 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             slug={settingsSlug}
             isMobile={isMobile}
             runtimeCtx={runtimeCtx}
-            openChamberSectionBySlug={openChamberSectionBySlug}
             onActiveConnectionDeleted={onActiveConnectionDeleted}
           />
         </ErrorBoundary>

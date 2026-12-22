@@ -16,7 +16,6 @@ import { toast } from '@/components/ui';
 import { Button } from '@/components/ui/button';
 import { useThemeSystem } from '@/contexts/useThemeSystem';
 import { useWallpaperPicture } from '@/hooks/useWallpaperPicture';
-import { updateDesktopSettings } from '@/lib/persistence';
 import { isSoftwareRendering } from '@/lib/softwareRendering';
 import { parseColor } from '@/lib/theme/contrast';
 import { wallpaperCanMove, type Wallpaper } from '@/lib/wallpaper';
@@ -25,7 +24,14 @@ import { useUIStore } from '@/stores/useUIStore';
 import { SettingsInfoHint } from '@/components/sections/shared/SettingsInfoHint';
 import { cn } from '@/lib/utils';
 
-import { WALLPAPER_OPTIONS } from './visualSettingsConstants';
+const WALLPAPERS: Array<{ value: Wallpaper; label: string }> = [
+  { value: 'none', label: 'None' },
+  { value: 'dither', label: 'Dither' },
+  { value: 'ascii', label: 'ASCII' },
+  { value: 'halftone', label: 'Halftone' },
+  { value: 'strands', label: 'Strands' },
+  { value: 'grain', label: 'Grain' },
+];
 
 const WALLPAPER_GRID_CLASS = 'grid max-w-[48rem] grid-cols-3 gap-2 space-y-0 @xl:gap-3 @3xl:grid-cols-6';
 /** The theme tiles' shape, so the two rows line up as one page. */
@@ -113,18 +119,12 @@ export const WallpaperSettings: React.FC = () => {
   const fileInputRef = React.useRef<HTMLInputElement | null>(null);
   const [busy, setBusy] = React.useState<'upload' | 'remove' | null>(null);
 
-  const choose = React.useCallback((value: Wallpaper) => {
-    setWallpaper(value);
-    void updateDesktopSettings({ draftWallpaper: value });
-  }, [setWallpaper]);
-
   const handlePictureFile = React.useCallback(async (file: File) => {
     setBusy('upload');
     try {
       const { version } = await uploadWallpaperPicture(file);
       setPictureVersion(version);
       setShowPicture(true);
-      void updateDesktopSettings({ draftWallpaperImageVersion: version, draftWallpaperPicture: true });
     } catch (error) {
       toast.error(errorMessage(error, 'The picture could not be saved'));
     } finally {
@@ -138,7 +138,6 @@ export const WallpaperSettings: React.FC = () => {
       await removeWallpaperPicture();
       setPictureVersion(null);
       setShowPicture(false);
-      void updateDesktopSettings({ draftWallpaperImageVersion: null, draftWallpaperPicture: false });
     } catch (error) {
       toast.error(errorMessage(error, 'The picture could not be removed'));
     } finally {
@@ -166,11 +165,11 @@ export const WallpaperSettings: React.FC = () => {
           : undefined}
       >
         <SettingsRadioGroup aria-label={'Wallpaper'} className={WALLPAPER_GRID_CLASS}>
-          {WALLPAPER_OPTIONS.map((option) => (
+          {WALLPAPERS.map((option) => (
             <SettingsPreviewOption
               key={option.value}
               selected={wallpaper === option.value}
-              onSelect={() => choose(option.value)}
+              onSelect={() => setWallpaper(option.value)}
               label={option.label}
               ariaLabel={option.label}
               previewClassName={WALLPAPER_TILE_CLASS}
@@ -220,10 +219,7 @@ export const WallpaperSettings: React.FC = () => {
         </div>
         <SettingsCheckboxRow
           checked={showPicture && pictureVersion !== null}
-          onChange={(enabled) => {
-            setShowPicture(enabled);
-            void updateDesktopSettings({ draftWallpaperPicture: enabled });
-          }}
+          onChange={setShowPicture}
           disabled={!pictureVersion || busy !== null}
           label={'Show behind the pattern'}
           ariaLabel={'Show picture behind the pattern'}
@@ -235,10 +231,7 @@ export const WallpaperSettings: React.FC = () => {
         <SettingsInset settingsItem="appearance.wallpaper-sessions" className="pt-0">
           <SettingsCheckboxRow
             checked={inSessions}
-            onChange={(enabled) => {
-              setInSessions(enabled);
-              void updateDesktopSettings({ draftWallpaperInSessions: enabled });
-            }}
+            onChange={setInSessions}
             disabled={wallpaper === 'none' && !(showPicture && pictureVersion)}
             label={'Show in open sessions'}
             info={'Also show the wallpaper at the top of open sessions: fainter, faded out above the messages, and always still.'}
@@ -250,10 +243,7 @@ export const WallpaperSettings: React.FC = () => {
         <SettingsInset settingsItem="appearance.wallpaper-motion" className="pt-0">
           <SettingsCheckboxRow
             checked={motion}
-            onChange={(enabled) => {
-              setMotion(enabled);
-              void updateDesktopSettings({ draftWallpaperMotion: enabled });
-            }}
+            onChange={setMotion}
             disabled={!wallpaperCanMove(wallpaper)}
             label={'Moving wallpaper'}
             info={'Patterns drift slowly, over your picture too. Grain and the picture itself stay still, and so does everything when your system asks for reduced motion.'}

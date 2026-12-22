@@ -1,194 +1,100 @@
 import React from 'react';
-import { PiChamberVisualSettings } from './PiChamberVisualSettings';
-import { AboutSettings } from './AboutSettings';
-import { BrowserSettings } from './BrowserSettings';
-import { SessionRetentionSettings } from './SessionRetentionSettings';
-import { DefaultsSettings } from './DefaultsSettings';
-import { GitSettings } from './GitSettings';
-import { NotificationSettings } from './NotificationSettings';
-import { TunnelSettings } from './TunnelSettings';
-import { DesktopNetworkSettings } from './DesktopNetworkSettings';
-import { KeyboardShortcutsSettings } from './KeyboardShortcutsSettings';
-import { CommandTriggersSettings } from './CommandTriggersSettings';
+
 import { SettingsPageLayout } from '@/components/sections/shared/SettingsPageLayout';
-import { useDeviceInfo } from '@/lib/device';
 import { isDesktopShell, isWebRuntime } from '@/lib/desktop';
-import type { PiChamberSection } from './types';
+import { useDeviceInfo } from '@/lib/device';
+import { BrowserSettings } from './BrowserSettings';
+import { ChatSettings } from './ChatSettings';
+import { CommandTriggersSettings } from './CommandTriggersSettings';
+import { DefaultsSettings } from './DefaultsSettings';
+import { DesktopAppSettings } from './DesktopAppSettings';
+import { DiagnosticsSettings } from './DiagnosticsSettings';
+import { EditorAndTerminalSettings } from './EditorAndTerminalSettings';
+import { KeyboardShortcutsSettings } from './KeyboardShortcutsSettings';
+import { NotificationSettings } from './NotificationSettings';
+import { SessionRetentionSettings } from './SessionRetentionSettings';
+import { TunnelSettings } from './TunnelSettings';
+import { AppInstallSection } from './visual/AppInstallSection';
+import { DensityAndTypeSection } from './visual/DensityAndTypeSection';
+import { LocalizationSection } from './visual/LocalizationSection';
+import { SidebarViewSection } from './visual/SidebarViewSection';
+import { ThemeSection } from './visual/ThemeSection';
 
-interface PiChamberPageProps {
-    /** Which section to display. If undefined, shows all sections (mobile/legacy behavior) */
-    section?: PiChamberSection;
-}
-
-export const PiChamberPage: React.FC<PiChamberPageProps> = ({ section }) => {
-    
-    const { isMobile } = useDeviceInfo();
-    const showAbout = isMobile && isWebRuntime();
-    const showDesktopNetworkSettings = isDesktopShell();
-
-    // If no section specified, show all (mobile/legacy behavior)
-    if (!section) {
-        return (
-            <SettingsPageLayout className="pichamber-page-body space-y-3 sm:space-y-6">
-                <PiChamberVisualSettings />
-                <DefaultsSettings />
-                {showDesktopNetworkSettings && <DesktopNetworkSettings />}
-                <SessionRetentionSettings />
-                {showAbout && <AboutSettings />}
-            </SettingsPageLayout>
-        );
-    }
-
-    // Show specific section content
-    const renderSectionContent = () => {
-        switch (section) {
-            case 'general':
-                return <GeneralSectionContent />;
-            case 'visual':
-                return <VisualSectionContent />;
-            case 'chat':
-                return <ChatSectionContent />;
-            case 'sessions':
-                return <SessionsSectionContent />;
-            case 'shortcuts':
-                return <ShortcutsSectionContent />;
-            case 'git':
-                return <GitSectionContent />;
-            case 'github':
-                return <GitHubSectionContent />;
-            case 'notifications':
-                return <NotificationSectionContent />;
-            case 'tunnel':
-                return <TunnelSectionContent />;
-            default:
-                return null;
-        }
-    };
-
-    const pageTitle = {
-        general: "General",
-        visual: "Appearance",
-        chat: "Chat",
-        sessions: "Sessions",
-        shortcuts: "Shortcuts",
-        git: "Git",
-        github: "Git",
-        notifications: "Notifications",
-        tunnel: "External tunnel",
-    }[section];
-
-    const pageDescription = {
-        general: "App startup, security, connection, privacy, and diagnostics.",
-        visual: "Customize how PiChamber looks and feels.",
-        chat: "Configure how messages and tools are displayed.",
-        sessions: "Set defaults and retention for sessions.",
-        shortcuts: "Customize keyboard shortcuts.",
-        git: undefined,
-        github: undefined,
-        notifications: "Choose when and how you get notified.",
-        tunnel: "Expose this instance over a remote tunnel.",
-    }[section];
-
-    return (
-        <SettingsPageLayout
-            // The mobile header already shows the page title.
-            title={isMobile ? undefined : pageTitle}
-            description={isMobile ? undefined : pageDescription}
-            className="pichamber-page-body"
-        >
-            {renderSectionContent()}
-        </SettingsPageLayout>
-    );
+/** The settings pages made of plain sections, by page slug. Each section reads and saves its own values. */
+const PAGES = {
+  general: {
+    title: 'General',
+    description: 'App startup, security, connection, privacy, and diagnostics.',
+    content: () => (
+      <>
+        {isDesktopShell() ? <DesktopAppSettings /> : null}
+        <EditorAndTerminalSettings divider={isDesktopShell()} />
+        <DiagnosticsSettings />
+        <BrowserSettings />
+      </>
+    ),
+  },
+  appearance: {
+    title: 'Appearance',
+    description: 'Customize how PiChamber looks and feels.',
+    content: () => (
+      <>
+        <ThemeSection />
+        <SidebarViewSection />
+        <LocalizationSection />
+        <DensityAndTypeSection />
+        {isWebRuntime() && !isDesktopShell() ? <AppInstallSection /> : null}
+      </>
+    ),
+  },
+  chat: {
+    title: 'Chat',
+    description: 'Configure how messages and tools are displayed.',
+    content: () => <ChatSettings />,
+  },
+  sessions: {
+    title: 'Sessions',
+    description: 'Set defaults and retention for sessions.',
+    content: () => (
+      <>
+        <DefaultsSettings />
+        <SessionRetentionSettings />
+      </>
+    ),
+  },
+  shortcuts: {
+    title: 'Shortcuts',
+    description: 'Customize keyboard shortcuts.',
+    content: () => (
+      <>
+        <KeyboardShortcutsSettings />
+        <CommandTriggersSettings />
+      </>
+    ),
+  },
+  notifications: {
+    title: 'Notifications',
+    description: 'Choose when and how you get notified.',
+    content: () => <NotificationSettings />,
+  },
+  tunnel: {
+    title: 'External tunnel',
+    description: 'Expose this instance over a remote tunnel.',
+    content: () => <TunnelSettings />,
+  },
 };
 
-const ShortcutsSectionContent: React.FC = () => {
-    return (
-        <>
-            <KeyboardShortcutsSettings />
-            <CommandTriggersSettings />
-        </>
-    );
-};
-
-// General section: app-level settings — startup/tray, terminal, privacy,
-// diagnostics. Remote-access controls (LAN access, UI password, passkeys)
-// live on the Remote Access page.
-const GeneralSectionContent: React.FC = () => {
-    const showDesktopNetworkSettings = isDesktopShell();
-    return (
-        <>
-            {showDesktopNetworkSettings && <DesktopNetworkSettings />}
-            <PiChamberVisualSettings visibleSettings={[
-                'fileEditorKeymap',
-                'autoSaveEnabled',
-                'expandedEditorToolbar',
-                'terminalQuickKeys',
-                'terminalShell',
-                'terminalLoginShell',
-                'perfHud',
-            ]} />
-            <BrowserSettings />
-        </>
-    );
-};
-
-// Visual section: Theme Mode, Font Size, Spacing, Input Bar Offset (mobile), Nav Rail
-const VisualSectionContent: React.FC = () => {
-    return <PiChamberVisualSettings visibleSettings={[
-        'theme',
-        'pwaInstallName',
-        'pwaOrientation',
-        'mobileKeyboardMode',
-        'timeFormat',
-        'weekStart',
-        'sidebarViewMode',
-        'fontSize',
-        'terminalFontSize',
-        'editorFontSize',
-        'wrapLinesByDefault',
-        'spacing',
-        'inputBarOffset',
-    ]} />;
-};
-
-// Chat section: Diff layout, Follow-up behavior, Show all agent responses, draft starters (Features)
-const ChatSectionContent: React.FC = () => {
-    return (
-        <PiChamberVisualSettings
-            visibleSettings={[
-                'diffLayout',
-                'followUpBehavior',
-                'showAllAgentResponses',
-            ]}
-        />
-    );
-};
-
-// Sessions section: default/small models, thinking, session retention
-const SessionsSectionContent: React.FC = () => {
-    return (
-        <>
-            <DefaultsSettings />
-            <SessionRetentionSettings />
-        </>
-    );
-};
-
-// Git section: Commit message model
-const GitSectionContent: React.FC = () => {
-    return <GitSettings />;
-};
-
-// Git & GitHub section fallback
-const GitHubSectionContent: React.FC = () => {
-    return <GitSettings />;
-};
-
-// Notifications section: Native browser notifications
-const NotificationSectionContent: React.FC = () => {
-    return <NotificationSettings />;
-};
-
-const TunnelSectionContent: React.FC = () => {
-    return <TunnelSettings />;
+export const PiChamberPage: React.FC<{ page: keyof typeof PAGES }> = ({ page }) => {
+  const { isMobile } = useDeviceInfo();
+  const { title, description, content } = PAGES[page];
+  return (
+    // The mobile header already shows the page title.
+    <SettingsPageLayout
+      title={isMobile ? undefined : title}
+      description={isMobile ? undefined : description}
+      className="pichamber-page-body"
+    >
+      {content()}
+    </SettingsPageLayout>
+  );
 };

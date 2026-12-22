@@ -60,7 +60,7 @@ export const sanitizeCommandTriggers = (value: unknown): CommandTrigger[] | unde
       ...(combo !== undefined ? { combo } : {}),
     });
   }
-  return triggers.length > 0 ? triggers : undefined;
+  return triggers;
 };
 
 export const normalizeCommandArgs = (args?: string): string => (

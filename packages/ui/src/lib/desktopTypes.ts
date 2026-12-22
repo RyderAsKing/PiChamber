@@ -53,7 +53,6 @@ export type DesktopSettings = {
   desktopUiPassword?: string;
   projects?: ProjectEntry[];
   activeProjectId?: string;
-  securityScopedBookmarks?: string[];
   pinnedDirectories?: string[];
   showDeletionDialog?: boolean;
   nativeNotificationsEnabled?: boolean;
@@ -61,12 +60,6 @@ export type DesktopSettings = {
   notifyOnCompletion?: boolean;
   notifyOnError?: boolean;
   notifyOnInputNeeded?: boolean;
-
-  summarizeLastMessage?: boolean;
-  summaryThreshold?: number;
-  summaryLength?: number;
-  maxLastMessageLength?: number;
-
   autoDeleteEnabled?: boolean;
   autoSaveEnabled?: boolean;
   autoDeleteAfterDays?: number;
@@ -109,7 +102,6 @@ export type DesktopSettings = {
   uiFont?: string;
   monoFont?: string;
   padding?: number;
-  cornerRadius?: number;
   inputBarOffset?: number;
   shortcutOverrides?: Record<string, string>;
   commandTriggers?: CommandTrigger[];

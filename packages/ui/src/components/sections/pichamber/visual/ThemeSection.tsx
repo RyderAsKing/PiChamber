@@ -12,39 +12,27 @@ import {
 } from '@/components/sections/shared/SettingsSection';
 import { SettingsInfoHint } from '@/components/sections/shared/SettingsInfoHint';
 import { cn } from '@/lib/utils';
-import type { MobileLayoutPreference } from '@/lib/mobileLayoutPreference';
-import type { Theme, ThemeMode } from '@/types/theme';
-import {
-  COLLAPSED_THEME_COUNT,
-  MOBILE_LAYOUT_OPTIONS,
-  THEME_MODE_OPTIONS,
-  type ThemeFamily,
-  collapsedFamilies,
-  familyOf,
-  themeFamilies,
-} from './visualSettingsConstants';
+import { useThemeSystem } from '@/contexts/useThemeSystem';
+import { isDesktopShell, isWebRuntime } from '@/lib/desktop';
+import { useDeviceInfo } from '@/lib/device';
+import { getStoredMobileLayoutPreference, setStoredMobileLayoutPreference, type MobileLayoutPreference } from '@/lib/mobileLayoutPreference';
+import { useUIStore } from '@/stores/useUIStore';
+import type { ThemeMode } from '@/types/theme';
+import { COLLAPSED_THEME_COUNT, type ThemeFamily, collapsedFamilies, familyOf, themeFamilies } from './themeFamilies';
 import { WallpaperSettings } from './WallpaperSettings';
 import { ThemeSwatch } from './ThemeSwatch';
 import { WorkingMark } from '@/components/ui/WorkingMark';
 
-export interface ThemeSectionProps {
-  themes: Theme[];
-  /** The theme on screen, which picks the selected family and the half each tile shows. */
-  currentTheme: Theme;
-  themeMode: ThemeMode;
-  onThemeModeChange: (mode: ThemeMode) => void;
-  onSelectFamily: (family: ThemeFamily) => void;
-  showMobileLayoutSetting: boolean;
-  mobileLayoutPreference: MobileLayoutPreference;
-  onMobileLayoutPreferenceChange: (pref: MobileLayoutPreference) => void;
-  customThemesLoading: boolean;
-  themesReloading: boolean;
-  setThemesReloading: (reloading: boolean) => void;
-  reloadCustomThemes: () => Promise<void>;
-  dockBadgeSupported: boolean;
-  dockBadgeEnabled: boolean;
-  setDockBadgeEnabled: (enabled: boolean) => void;
-}
+const MODES: Array<{ value: ThemeMode; label: string }> = [
+  { value: 'system', label: 'System' },
+  { value: 'light', label: 'Light' },
+  { value: 'dark', label: 'Dark' },
+];
+
+const MOBILE_LAYOUTS: Array<{ value: MobileLayoutPreference; label: string }> = [
+  { value: 'default', label: 'Old' },
+  { value: 'new', label: 'New' },
+];
 
 /** One theme family as a radio pill: its swatch, in the half the mode shows, and its name. */
 const ThemePill: React.FC<{
@@ -92,23 +80,20 @@ const ThemePill: React.FC<{
  * one pill per family (PiChamber covers PiChamber Light and Dark), then the
  * wallpaper. Each pill shows the half the current mode uses.
  */
-export const ThemeSection: React.FC<ThemeSectionProps> = ({
-  themes,
-  currentTheme,
-  themeMode,
-  onThemeModeChange,
-  onSelectFamily,
-  showMobileLayoutSetting,
-  mobileLayoutPreference,
-  onMobileLayoutPreferenceChange,
-  customThemesLoading,
-  themesReloading,
-  setThemesReloading,
-  reloadCustomThemes,
-  dockBadgeSupported,
-  dockBadgeEnabled,
-  setDockBadgeEnabled,
-}) => {
+export const ThemeSection: React.FC = () => {
+  const {
+    availableThemes: themes,
+    currentTheme,
+    themeMode,
+    setThemeMode,
+    setThemeFamily,
+    customThemesLoading,
+    reloadCustomThemes,
+  } = useThemeSystem();
+  const { isMobile } = useDeviceInfo();
+  const dockBadge = useUIStore((state) => state.dockBadgeEnabled);
+  const setDockBadge = useUIStore((state) => state.setDockBadgeEnabled);
+  const [themesReloading, setThemesReloading] = React.useState(false);
   const [showAll, setShowAll] = React.useState(false);
   const families = React.useMemo(() => themeFamilies(themes), [themes]);
   const currentFamily = familyOf(families, currentTheme.metadata.id);
@@ -130,8 +115,8 @@ export const ThemeSection: React.FC<ThemeSectionProps> = ({
       <SettingsStackedField label={'Mode'} settingsItem="appearance.color-mode">
         <SettingsChipGroup
           value={themeMode}
-          options={THEME_MODE_OPTIONS.map((option) => ({ value: option.value, label: option.label }))}
-          onChange={onThemeModeChange}
+          options={MODES}
+          onChange={setThemeMode}
           aria-label={'Mode'}
         />
       </SettingsStackedField>
@@ -147,7 +132,7 @@ export const ThemeSection: React.FC<ThemeSectionProps> = ({
               family={family}
               variant={variant}
               selected={family.key === currentFamily?.key}
-              onSelect={() => onSelectFamily(family)}
+              onSelect={() => setThemeFamily(family.light?.metadata.id, family.dark?.metadata.id)}
             />
           ))}
         </SettingsRadioGroup>
@@ -177,15 +162,16 @@ export const ThemeSection: React.FC<ThemeSectionProps> = ({
         </div>
       </SettingsControlGroup>
 
-      {showMobileLayoutSetting && (
+      {isMobile && isWebRuntime() && !isDesktopShell() && (
         <SettingsStackedField label={'Mobile layout'}>
           <SettingsChipGroup
-            value={mobileLayoutPreference}
-            options={MOBILE_LAYOUT_OPTIONS.map((option) => ({
-              value: option.value,
-              label: option.label,
-            }))}
-            onChange={onMobileLayoutPreferenceChange}
+            value={getStoredMobileLayoutPreference()}
+            options={MOBILE_LAYOUTS}
+            onChange={(layout) => {
+              if (layout === getStoredMobileLayoutPreference()) return;
+              setStoredMobileLayoutPreference(layout);
+              window.location.reload();
+            }}
             aria-label={'Mobile layout'}
           />
         </SettingsStackedField>
@@ -193,11 +179,12 @@ export const ThemeSection: React.FC<ThemeSectionProps> = ({
 
       <WallpaperSettings />
 
-      {dockBadgeSupported && (
+      {/* The app counts unseen chats for its menu bar item, which only macOS has. */}
+      {isDesktopShell() && window.__PICHAMBER_PLATFORM__ === 'darwin' && (
         <SettingsInset settingsItem="appearance.dock-badge">
           <SettingsCheckboxRow
-            checked={dockBadgeEnabled}
-            onChange={setDockBadgeEnabled}
+            checked={dockBadge}
+            onChange={setDockBadge}
             label={'Dock badge'}
             info={'Show a count of chats with unseen activity on the macOS dock icon.'}
             ariaLabel={'Dock badge'}

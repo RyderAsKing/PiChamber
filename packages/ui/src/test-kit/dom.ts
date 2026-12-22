@@ -291,8 +291,13 @@ class PageInputElement extends PageElement {
 }
 class PageTextAreaElement extends PageElement {}
 class PageIFrameElement extends PageElement {}
+/** Nothing is drawn, as in a browser that has run out of contexts. */
+class PageCanvasElement extends PageElement {
+  getContext() { return null; }
+}
 const tagClasses: Record<string, typeof PageElement> = {
   input: PageInputElement, textarea: PageTextAreaElement, iframe: PageIFrameElement,
+  canvas: PageCanvasElement,
 };
 
 class PageMouseEvent extends Event {
@@ -313,6 +318,7 @@ class PageDocument extends PageNode {
   activeElement: PageElement = this.body;
   defaultView = globalThis;
   visibilityState = 'visible';
+  referrer = '';
   hidden = false;
   readyState = 'complete';
   title = '';

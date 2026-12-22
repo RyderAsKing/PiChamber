@@ -20,14 +20,12 @@ import {
   persistToLocalStorage,
   dispatchSettingsSynced,
 } from './persistence/settingsMirror';
-import {
-  materializeAuthoritativeUiSettings,
-  sanitizeWebSettings,
-} from './persistence/settingsSanitizers';
+import { areSettingsValuesEqual } from './persistence/settingsEquality';
 import {
   applyDesktopUiPreferences,
-  isUiAuthenticationError,
-} from './persistence/settingsStoreSync';
+  sanitizeWebSettings,
+  withDefaultSettings,
+} from './persistence/settingsFields';
 
 export {
   applyPersistedHomeDirectoryToWindow,
@@ -183,34 +181,24 @@ const SETTINGS_INITIAL_LOAD_TIMEOUT_MS = 3_000;
 // sends as if no image existed.
 let _isStartingSettingsLoad = false;
 
-const isSettingsRecord = (value: unknown): value is Record<string, unknown> =>
-  typeof value === 'object' && value !== null && !Array.isArray(value);
-
-const areSettingsValuesEqual = (left: unknown, right: unknown): boolean => {
-  if (Object.is(left, right)) return true;
-  if (Array.isArray(left) || Array.isArray(right)) {
-    if (!Array.isArray(left) || !Array.isArray(right)) return false;
-    return (
-      left.length === right.length &&
-      left.every((entry, index) => areSettingsValuesEqual(entry, right[index]))
-    );
+const isUiAuthenticationError = (error: unknown): boolean => {
+  if (!error || typeof error !== 'object') {
+    return false;
   }
-  if (isSettingsRecord(left) || isSettingsRecord(right)) {
-    if (!isSettingsRecord(left) || !isSettingsRecord(right)) return false;
-    // Match the JSON-file merge: keys with `undefined` values serialize away,
-    // so treat them as absent on both sides.
-    const leftEntries = Object.entries(left).filter(([, value]) => value !== undefined);
-    const rightEntries = Object.entries(right).filter(([, value]) => value !== undefined);
-    return (
-      leftEntries.length === rightEntries.length &&
-      leftEntries.every(([key, value]) => {
-        if (!Object.prototype.hasOwnProperty.call(right, key)) return false;
-        const other = right[key];
-        return other !== undefined && areSettingsValuesEqual(value, other);
-      })
-    );
+  const candidate = error as {
+    status?: unknown;
+    response?: { status?: unknown };
+    message?: unknown;
+  };
+  if (candidate.status === 401 || candidate.response?.status === 401) {
+    return true;
   }
-  return false;
+  return (
+    typeof candidate.message === 'string' &&
+    /(?:ui )?authentication required|unauthorized|\b401\b/i.test(
+      candidate.message
+    )
+  );
 };
 
 const cloneSettingsSnapshot = (settings: DesktopSettings): DesktopSettings =>
@@ -487,8 +475,7 @@ const runSettingsSync = async (mode: 'load' | 'refresh'): Promise<void> => {
       context.runtimeKey === 'local'
       && settings.sessionRetentionAction !== 'archive'
       && settings.sessionRetentionAction !== 'delete';
-    const authoritativeSettings =
-      materializeAuthoritativeUiSettings(settings);
+    const authoritativeSettings = withDefaultSettings(settings);
     if (mode === 'refresh') {
       // Which folder is open is this client's own navigation state once it
       // has booted. A refresh adopts shared preferences and the folder list,
@@ -721,8 +708,6 @@ async function _runSettingsFlush(
         const updated = await runtimeSettings.save(changes);
         if (!isSettingsRuntimeContextCurrent(context)) return;
         if (updated) {
-          // Snapshot the pristine response first: `applyDesktopUiPreferences`
-          // mutates it in place (drops the starter-migration sentinel).
           recordSuccessfulPutResponse(updated, changes, context);
           applyDesktopUiPreferences(updated);
           dispatchSettingsSynced(updated);
@@ -769,8 +754,6 @@ async function _runSettingsFlush(
       )) as DesktopSettings | null;
       if (!isSettingsRuntimeContextCurrent(context)) return;
       if (updated) {
-        // Snapshot the pristine response first: `applyDesktopUiPreferences`
-        // mutates it in place (drops the starter-migration sentinel).
         recordSuccessfulPutResponse(updated, changes, context);
         applyDesktopUiPreferences(updated);
         dispatchSettingsSynced(updated);

@@ -7,11 +7,9 @@ import { SessionAuthGate } from '@/components/auth/SessionAuthGate';
 import { ThemeSystemProvider } from '@/contexts/ThemeSystemContext';
 import { getRegisteredRuntimeAPIs } from '@/contexts/runtimeAPIRegistry';
 import type { RuntimeAPIs } from '@/lib/api/types';
-import { startAppearanceAutoSave } from '@/lib/appearanceAutoSave';
 import { applyPersistedDirectoryPreferences } from '@/lib/directoryPersistence';
 import { syncDesktopSettings } from '@/lib/persistence';
-import { startModelPrefsAutoSave } from '@/lib/modelPrefsAutoSave';
-import { startSettingsResumeSync } from '@/lib/settingsResumeSync';
+import { startSettingsSync } from '@/lib/settingsSync';
 import { startTypographyWatcher } from '@/lib/typographyWatcher';
 import { ElectronMiniChatApp } from './ElectronMiniChatApp';
 
@@ -26,9 +24,7 @@ const initializeSharedPreferences = () => {
       console.error('[mini-chat-main] settings init failed:', err);
     }
 
-    startAppearanceAutoSave();
-    startModelPrefsAutoSave();
-    startSettingsResumeSync();
+    startSettingsSync();
     startTypographyWatcher();
   })();
 };

@@ -1,58 +1,30 @@
-import type { DesktopSettings } from '@/lib/desktop';
+const isSettingsRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === 'object' && value !== null && !Array.isArray(value);
 
-export const areStringRecordsEqual = (
-  left: Record<string, string>,
-  right: Record<string, string>
-): boolean => {
-  const leftEntries = Object.entries(left);
-  const rightEntries = Object.entries(right);
-  if (leftEntries.length !== rightEntries.length) return false;
-  return leftEntries.every(([key, value]) => right[key] === value);
-};
-
-export const areCommandTriggerListsEqual = (
-  left: NonNullable<DesktopSettings['commandTriggers']>,
-  right: NonNullable<DesktopSettings['commandTriggers']>
-): boolean =>
-  left.length === right.length &&
-  left.every((trigger, index) => {
-    const other = right[index];
+/** Whether two settings values are the same once saved, however deep the difference. */
+export const areSettingsValuesEqual = (left: unknown, right: unknown): boolean => {
+  if (Object.is(left, right)) return true;
+  if (Array.isArray(left) || Array.isArray(right)) {
+    if (!Array.isArray(left) || !Array.isArray(right)) return false;
     return (
-      Boolean(other) &&
-      trigger.id === other?.id &&
-      trigger.label === other.label &&
-      trigger.command === other.command &&
-      trigger.args === other.args &&
-      trigger.combo === other.combo
+      left.length === right.length &&
+      left.every((entry, index) => areSettingsValuesEqual(entry, right[index]))
     );
-  });
-
-export const areModelRefsEqual = (
-  left: Array<{ providerID: string; modelID: string }>,
-  right: Array<{ providerID: string; modelID: string }>
-): boolean =>
-  left.length === right.length &&
-  left.every(
-    (item, idx) =>
-      item.providerID === right[idx]?.providerID &&
-      item.modelID === right[idx]?.modelID
-  );
-
-export const areStringArraysEqual = (
-  left: string[],
-  right: string[]
-): boolean =>
-  left.length === right.length &&
-  left.every((value, idx) => value === right[idx]);
-
-export const areRecentEffortsEqual = (
-  left: Record<string, string[]>,
-  right: Record<string, string[]>
-): boolean => {
-  const leftKeys = Object.keys(left);
-  if (leftKeys.length !== Object.keys(right).length) return false;
-  return leftKeys.every(
-    (key) =>
-      Array.isArray(right[key]) && areStringArraysEqual(left[key], right[key])
-  );
+  }
+  if (isSettingsRecord(left) || isSettingsRecord(right)) {
+    if (!isSettingsRecord(left) || !isSettingsRecord(right)) return false;
+    // Match the JSON-file merge: keys with `undefined` values serialize away,
+    // so treat them as absent on both sides.
+    const leftEntries = Object.entries(left).filter(([, value]) => value !== undefined);
+    const rightEntries = Object.entries(right).filter(([, value]) => value !== undefined);
+    return (
+      leftEntries.length === rightEntries.length &&
+      leftEntries.every(([key, value]) => {
+        if (!Object.prototype.hasOwnProperty.call(right, key)) return false;
+        const other = right[key];
+        return other !== undefined && areSettingsValuesEqual(value, other);
+      })
+    );
+  }
+  return false;
 };

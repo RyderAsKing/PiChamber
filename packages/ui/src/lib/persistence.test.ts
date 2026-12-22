@@ -6,9 +6,7 @@ import { registerRuntimeAPIs } from '@/contexts/runtimeAPIRegistry';
 import { fetchPiChamberDefaults } from '@/stores/config/defaults';
 import { useMessageQueueStore } from '@/stores/messageQueueStore';
 import { useUIStore } from '@/stores/useUIStore';
-import { startAppearanceAutoSave } from './appearanceAutoSave';
 import type { DesktopSettings } from './desktop';
-import { startModelPrefsAutoSave } from './modelPrefsAutoSave';
 import {
   applyPersistedHomeDirectoryToWindow,
   buildDraftStarterMigrationPatch,
@@ -21,9 +19,10 @@ import {
   syncDesktopSettings,
   updateDesktopSettings,
 } from './persistence';
-import { sanitizeWebSettings } from './persistence/settingsSanitizers';
+import { sanitizeWebSettings } from './persistence/settingsFields';
 import { createProjectIdFromPath } from './projectId';
 import { switchRuntimeEndpoint } from './runtime-switch';
+import { startSettingsSync } from './settingsSync';
 
 type Doc = Record<string, unknown>;
 type Method = 'GET' | 'PUT';
@@ -111,22 +110,18 @@ afterEach(async () => {
 });
 
 describe('each setting', () => {
-  // Name, a saved value, a value no server should send, and whether a change in the UI store saves itself.
-  const settings: Array<[name: string, value: unknown, unusable: unknown, savesItself?: boolean]> = [
-    ['autoDeleteEnabled', true, 'yes', true],
-    ['autoSaveEnabled', false, 0, true],
-    ['autoDeleteAfterDays', 14, '14', true],
-    ['sessionRetentionAction', 'delete', 'burn', true],
-    ['showDeletionDialog', false, null, true],
-    ['nativeNotificationsEnabled', true, 'on', true],
-    ['notificationMode', 'always', 'never', true],
-    ['notifyOnCompletion', false, 1, true],
-    ['notifyOnError', false, 1, true],
-    ['notifyOnInputNeeded', false, 'yes', true],
-    ['summarizeLastMessage', true, 'yes', true],
-    ['summaryThreshold', 321, '321', true],
-    ['summaryLength', 123, null, true],
-    ['maxLastMessageLength', 456, null, true],
+  // Name, a saved value, and a value no server should send. A change in the UI store is the save.
+  const settings: Array<[name: string, value: unknown, unusable: unknown]> = [
+    ['autoDeleteEnabled', true, 'yes'],
+    ['autoSaveEnabled', false, 0],
+    ['autoDeleteAfterDays', 14, '14'],
+    ['sessionRetentionAction', 'delete', 'burn'],
+    ['showDeletionDialog', false, null],
+    ['nativeNotificationsEnabled', true, 'on'],
+    ['notificationMode', 'always', 'never'],
+    ['notifyOnCompletion', false, 1],
+    ['notifyOnError', false, 1],
+    ['notifyOnInputNeeded', false, 'yes'],
     ['timeFormatPreference', '24h', '25h'],
     ['weekStartPreference', 'monday', 'friday'],
     ['sidebarViewMode', 'timeline', 'grid'],
@@ -142,30 +137,30 @@ describe('each setting', () => {
     ['draftWallpaperMotion', false, 'no'],
     ['draftWallpaperPicture', true, 'yes'],
     ['draftWallpaperInSessions', true, 'yes'],
-    ['fontSize', 117, '117', true],
-    ['terminalFontSize', 17, '17', true],
-    ['terminalShell', 'fish', 'tcsh-from-the-attic', true],
-    ['terminalLoginShells', ['zsh'], 'zsh', true],
-    ['editorFontSize', 17, '17', true],
-    ['uiFont', 'geist-sans', 'wingdings', true],
-    ['monoFont', 'fira-code', 'wingdings', true],
-    ['padding', 117, '117', true],
-    ['cornerRadius', 7, '7', true],
-    ['inputBarOffset', 17, '17', true],
+    ['fontSize', 117, '117'],
+    ['terminalFontSize', 17, '17'],
+    ['terminalShell', 'fish', 'tcsh-from-the-attic'],
+    ['terminalLoginShells', ['zsh'], 'zsh'],
+    ['editorFontSize', 17, '17'],
+    ['uiFont', 'geist-sans', 'wingdings'],
+    ['monoFont', 'fira-code', 'wingdings'],
+    ['padding', 117, '117'],
+    ['inputBarOffset', 17, '17'],
     ['shortcutOverrides', { new_session: 'mod+j' }, ['mod+j']],
-    ['mobileKeyboardMode', 'native', 'floating', true],
-    ['favoriteModels', [model('a'), model('b')], 'a', true],
-    ['hiddenModels', [model('a')], {}, true],
-    ['collapsedModelProviders', ['acme'], 'acme', true],
-    ['recentModels', [model('a')], null, true],
-    ['recentAgents', ['scout'], 'scout', true],
-    ['recentEfforts', { 'acme/a': ['high'] }, ['high'], true],
-    ['diffLayoutPreference', 'side-by-side', 'stacked', true],
-    ['showAllAgentResponses', true, 'yes', true],
-    ['gitChangesViewMode', 'tree', 'grid', true],
+    ['commandTriggers', [{ id: 'a', label: 'Plan', command: 'plan' }], { label: 'Plan' }],
+    ['mobileKeyboardMode', 'native', 'floating'],
+    ['favoriteModels', [model('a'), model('b')], 'a'],
+    ['hiddenModels', [model('a')], {}],
+    ['collapsedModelProviders', ['acme'], 'acme'],
+    ['recentModels', [model('a')], null],
+    ['recentAgents', ['scout'], 'scout'],
+    ['recentEfforts', { 'acme/a': ['high'] }, ['high']],
+    ['diffLayoutPreference', 'side-by-side', 'stacked'],
+    ['showAllAgentResponses', true, 'yes'],
+    ['gitChangesViewMode', 'tree', 'grid'],
   ];
 
-  test.each(settings)('%s %p is read, reset, and saved', async (name, value, unusable, savesItself = false) => {
+  test.each(settings)('%s %p is read, reset, and saved', async (name, value, unusable) => {
     const { [name]: initial } = byDefault;
     expect(value).not.toEqual(initial);
     const host = await read({ [name]: value });
@@ -184,11 +179,11 @@ describe('each setting', () => {
     expect(ui()[name]).toEqual(initial);
     expect(host.puts).toEqual([]);
 
-    const stops = [startAppearanceAutoSave(), startModelPrefsAutoSave()];
+    const stop = startSettingsSync();
     useUIStore.setState({ [name]: value });
     await pass(200);
-    stops.forEach((stop) => stop());
-    expect(host.puts).toEqual(savesItself ? [{ [name]: value }] : []);
+    stop();
+    expect(host.puts).toEqual([{ [name]: value }]);
   });
 
   test('a follow-up behavior is read, also from the switch it replaced', async () => {
@@ -224,11 +219,11 @@ describe('each setting', () => {
 
   test('a list of folders drops repeats and entries without a path', () => {
     const { projects } = sanitizeWebSettings({
-      projects: [{ path: '/work/a/', label: ' A ' }, { path: '/work/a' }, { label: 'nowhere' }, null, { path: '/work/b', color: 'red' }],
+      projects: [{ path: '/work/a/', label: ' A ' }, { path: '/work/a' }, { label: 'nowhere' }, null, { path: '/work/b', color: 'red', defaultModel: 'acme/a' }],
     })!;
     expect(projects).toEqual([
       { id: createProjectIdFromPath('/work/a')!, path: '/work/a', label: 'A' },
-      { id: createProjectIdFromPath('/work/b')!, path: '/work/b', color: 'red' },
+      { id: createProjectIdFromPath('/work/b')!, path: '/work/b', color: 'red', defaultModel: 'acme/a' },
     ]);
   });
 });
@@ -680,7 +675,7 @@ describe('changes that save themselves', () => {
   test('model choices go out when the app closes or changes server, only the changed ones', async () => {
     const saved = { hiddenModels: [model('a'), model('b')], favoriteModels: [model('a')] };
     const old = await read(saved);
-    const stop = startModelPrefsAutoSave();
+    const stop = startSettingsSync();
     store().toggleFavoriteModel('acme', 'a');
     store().toggleFavoriteModel('acme', 'c');
     const next = await read(saved);
@@ -698,7 +693,7 @@ describe('changes that save themselves', () => {
   test('looking again does not undo a choice not sent yet', async () => {
     const host = await read({ hiddenModels: [model('a')] });
     await pass(5_000);
-    const stop = startModelPrefsAutoSave();
+    const stop = startSettingsSync();
     store().toggleHiddenModel('acme', 'b');
     const chosen = store().hiddenModels;
     await refresh();
@@ -708,16 +703,34 @@ describe('changes that save themselves', () => {
     stop();
   });
 
-  test('appearance saves once however often it is started, and can start again', async () => {
+  test('each change is saved once however often it is started, and it can start again', async () => {
     const host = await read();
-    const stop = startAppearanceAutoSave();
-    startAppearanceAutoSave()();
+    const stop = startSettingsSync();
+    startSettingsSync()();
     store().setTerminalShell('fish');
     await pass(200);
     stop();
     store().setTerminalShell('zsh');
     await pass(200);
     expect(host.puts).toEqual([{ terminalShell: 'fish' }]);
-    startAppearanceAutoSave()();
+    startSettingsSync()();
+  });
+
+  test('settings are read again when the page is seen or the network is back, until it stops', async () => {
+    const host = await read();
+    const stop = startSettingsSync();
+    const signals = [() => window.dispatchEvent(new Event('focus')), () => window.dispatchEvent(new Event('online')), () => document.dispatchEvent(new Event('visibilitychange'))];
+    for (const signal of signals) {
+      await pass(5_000);
+      await settle(signal);
+    }
+    expect(host.gets).toBe(3);
+    Object.assign(document, { visibilityState: 'hidden' });
+    await pass(5_000);
+    await settle(signals[2]);
+    Object.assign(document, { visibilityState: 'visible' });
+    stop();
+    for (const signal of signals) await settle(signal);
+    expect(host.gets).toBe(3);
   });
 });

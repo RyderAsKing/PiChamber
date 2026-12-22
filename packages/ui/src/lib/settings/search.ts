@@ -96,8 +96,6 @@ const SETTINGS_SEARCH_ITEMS: readonly SettingsSearchItem[] = [
     title: "Dock badge",
     description: "Show a count of chats with unseen activity on the macOS dock icon.",
     keywords: ['dock', 'badge', 'unread', 'unseen', 'counter', 'count', 'notification', 'macos'],
-    // Exactly matches the render guard in PiChamberVisualSettings: any darwin
-    // Electron shell (isMac already implies isDesktopShell), local or remote host.
     isAvailable: (ctx) => ctx.isMac,
   },
   {
@@ -120,7 +118,7 @@ const SETTINGS_SEARCH_ITEMS: readonly SettingsSearchItem[] = [
     id: 'appearance.mobile-keyboard-mode',
     page: 'appearance',
     title: "Mobile keyboard behavior",
-    description: "Default browser behavior is safest. Resize content asks supported browsers to shrink the app when the on-screen keyboard opens.",
+    description: "Shrink the app when the on-screen keyboard opens, or leave it to the browser.",
     keywords: ['mobile', 'keyboard', 'resize'],
     isAvailable: (ctx) => ctx.isMobile && ctx.isWeb && !ctx.isDesktop,
   },

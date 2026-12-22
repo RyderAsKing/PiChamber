@@ -222,7 +222,7 @@ describe('Pi UI settings store', () => {
       diffLayoutPreference: 'side-by-side',
       draftStartersVisible: false,
       gitChangesViewMode: 'tree',
-      autoCreateWorktree: true,
+      wrapLinesByDefault: true,
       ...retiredPortable,
       ...retiredLocal,
     })).resolves.toMatchObject({
@@ -230,7 +230,7 @@ describe('Pi UI settings store', () => {
       diffLayoutPreference: 'side-by-side',
       draftStartersVisible: false,
       gitChangesViewMode: 'tree',
-      autoCreateWorktree: true,
+      wrapLinesByDefault: true,
     });
     const readBack = await store.read();
     for (const key of [...Object.keys(retiredPortable), ...Object.keys(retiredLocal)]) {
@@ -240,7 +240,7 @@ describe('Pi UI settings store', () => {
     expect(readBack.diffLayoutPreference).toBe('side-by-side');
     expect(readBack.draftStartersVisible).toBe(false);
     expect(readBack.gitChangesViewMode).toBe('tree');
-    expect(readBack.autoCreateWorktree).toBe(true);
+    expect(readBack.wrapLinesByDefault).toBe(true);
     // Retired keys never reach either backing file.
     const portable = await readJson(file);
     const runtime = await readJson(runtimeFile);

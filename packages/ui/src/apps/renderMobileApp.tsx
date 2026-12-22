@@ -7,14 +7,12 @@ import { DiffWorkerProvider } from '@/contexts/DiffWorkerProvider';
 import { ThemeSystemProvider } from '@/contexts/ThemeSystemContext';
 import { getRegisteredRuntimeAPIs } from '@/contexts/runtimeAPIRegistry';
 import type { RuntimeAPIs } from '@/lib/api/types';
-import { startAppearanceAutoSave } from '@/lib/appearanceAutoSave';
 import { getDeviceInfo } from '@/lib/device';
 import { markAppBootReady } from './appBootReady';
 import { installMobileWidgetSnapshotBridge } from './mobileWidgetSnapshot';
 import { applyPersistedDirectoryPreferences } from '@/lib/directoryPersistence';
 import { syncDesktopSettings } from '@/lib/persistence';
-import { startSettingsResumeSync } from '@/lib/settingsResumeSync';
-import { startModelPrefsAutoSave } from '@/lib/modelPrefsAutoSave';
+import { startSettingsSync } from '@/lib/settingsSync';
 import { startTypographyWatcher } from '@/lib/typographyWatcher';
 import { preloadMarkdownRenderer } from '@/components/chat/markdownRendererLoader';
 import { SessionAuthGate } from '@/components/auth/SessionAuthGate';
@@ -36,9 +34,7 @@ const initializeSharedPreferences = () => {
       console.error('[mobile-main] settings init failed:', err);
     }
 
-    startAppearanceAutoSave();
-    startModelPrefsAutoSave();
-    startSettingsResumeSync();
+    startSettingsSync();
     startTypographyWatcher();
   })().finally(() => {
     // Persisted typography/appearance is now applied — release the splash gate so the

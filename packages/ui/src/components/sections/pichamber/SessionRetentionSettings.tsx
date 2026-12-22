@@ -9,7 +9,6 @@ import {
   SETTINGS_NUMBER_UNIT_CLASS,
 } from '@/components/sections/shared/SettingsSection';
 import { useUIStore } from '@/stores/useUIStore';
-import { updateDesktopSettings } from '@/lib/persistence';
 import { useSessionAutoCleanup } from '@/hooks/useSessionAutoCleanup';
 import { formatSessionCount } from '@/lib/sessionRetention';
 
@@ -21,20 +20,12 @@ const SUGGESTED_DELETE_DAYS = 30;
 
 const dayUnit = (days: number): string => (days === 1 ? 'day' : 'days');
 
-interface ArchiveAndDeleteFieldsProps {
-  archiveAfterDays: number;
-  deleteAfterDays: number;
-  onArchiveAfterDaysChange: (days: number) => void;
-  onDeleteAfterDaysChange: (days: number) => void;
-}
-
-/** The two day settings; 0 is off. Takes values as props so it renders without the store. */
-export const ArchiveAndDeleteFields: React.FC<ArchiveAndDeleteFieldsProps> = ({
-  archiveAfterDays,
-  deleteAfterDays,
-  onArchiveAfterDaysChange,
-  onDeleteAfterDaysChange,
-}) => {
+/** The two day settings; 0 is off. */
+const ArchiveAndDeleteFields: React.FC = () => {
+  const archiveAfterDays = useUIStore((state) => state.sessionAutoArchiveAfterDays);
+  const deleteAfterDays = useUIStore((state) => state.sessionAutoDeleteAfterDays);
+  const setArchiveAfterDays = useUIStore((state) => state.setSessionAutoArchiveAfterDays);
+  const setDeleteAfterDays = useUIStore((state) => state.setSessionAutoDeleteAfterDays);
   const archiveOff = archiveAfterDays === 0;
   const deleteOff = deleteAfterDays === 0;
   // The example uses the current values when both are on, else the suggested ones.
@@ -59,8 +50,8 @@ export const ArchiveAndDeleteFields: React.FC<ArchiveAndDeleteFieldsProps> = ({
           <NumberInput
             value={archiveOff ? undefined : archiveAfterDays}
             fallbackValue={SUGGESTED_ARCHIVE_DAYS}
-            onValueChange={onArchiveAfterDaysChange}
-            onClear={() => onArchiveAfterDaysChange(0)}
+            onValueChange={setArchiveAfterDays}
+            onClear={() => setArchiveAfterDays(0)}
             emptyLabel={'Off'}
             placeholder={'Off'}
             min={MIN_DAYS}
@@ -76,7 +67,7 @@ export const ArchiveAndDeleteFields: React.FC<ArchiveAndDeleteFieldsProps> = ({
               variant="outline"
               size="xs"
               className="ml-1 !font-normal"
-              onClick={() => onArchiveAfterDaysChange(SUGGESTED_ARCHIVE_DAYS)}
+              onClick={() => setArchiveAfterDays(SUGGESTED_ARCHIVE_DAYS)}
             >
               {"Turn on"}
             </Button>
@@ -94,8 +85,8 @@ export const ArchiveAndDeleteFields: React.FC<ArchiveAndDeleteFieldsProps> = ({
           <NumberInput
             value={deleteOff ? undefined : deleteAfterDays}
             fallbackValue={SUGGESTED_DELETE_DAYS}
-            onValueChange={onDeleteAfterDaysChange}
-            onClear={() => onDeleteAfterDaysChange(0)}
+            onValueChange={setDeleteAfterDays}
+            onClear={() => setDeleteAfterDays(0)}
             emptyLabel={'Off'}
             placeholder={'Off'}
             min={MIN_DAYS}
@@ -118,20 +109,6 @@ export const ArchiveAndDeleteFields: React.FC<ArchiveAndDeleteFieldsProps> = ({
  * manual run.
  */
 export const SessionRetentionSettings: React.FC = () => {
-  const archiveAfterDays = useUIStore((state) => state.sessionAutoArchiveAfterDays);
-  const deleteAfterDays = useUIStore((state) => state.sessionAutoDeleteAfterDays);
-  const setArchiveAfterDays = useUIStore((state) => state.setSessionAutoArchiveAfterDays);
-  const setDeleteAfterDays = useUIStore((state) => state.setSessionAutoDeleteAfterDays);
-
-  const changeArchiveAfterDays = React.useCallback((days: number) => {
-    setArchiveAfterDays(days);
-    void updateDesktopSettings({ sessionAutoArchiveAfterDays: days });
-  }, [setArchiveAfterDays]);
-  const changeDeleteAfterDays = React.useCallback((days: number) => {
-    setDeleteAfterDays(days);
-    void updateDesktopSettings({ sessionAutoDeleteAfterDays: days });
-  }, [setDeleteAfterDays]);
-
   const { archiveCandidates, deleteCandidates, isRunning, runCleanup } = useSessionAutoCleanup({ autoRun: false });
 
   const handleRunCleanup = React.useCallback(async () => {
@@ -169,12 +146,7 @@ export const SessionRetentionSettings: React.FC = () => {
       contentClassName="space-y-4"
       info={"Archived sessions move to the Archived section at the bottom of the sidebar. Search and Timeline show them in place, and sending a message brings one back."}
     >
-      <ArchiveAndDeleteFields
-        archiveAfterDays={archiveAfterDays}
-        deleteAfterDays={deleteAfterDays}
-        onArchiveAfterDaysChange={changeArchiveAfterDays}
-        onDeleteAfterDaysChange={changeDeleteAfterDays}
-      />
+      <ArchiveAndDeleteFields />
 
       <SettingsFieldRow
         settingsItem="sessions.auto-cleanup"

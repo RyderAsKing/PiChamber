@@ -16,9 +16,7 @@ import { WorktreeCreationToasts } from '@/components/worktree/WorktreeCreationTo
 import { useRouter } from '@/hooks/useRouter';
 import type { RuntimeAPIs } from '@/lib/api/types';
 import { syncDesktopSettings } from '@/lib/persistence';
-import { startSettingsResumeSync } from '@/lib/settingsResumeSync';
-import { startAppearanceAutoSave } from '@/lib/appearanceAutoSave';
-import { startModelPrefsAutoSave } from '@/lib/modelPrefsAutoSave';
+import { startSettingsSync } from '@/lib/settingsSync';
 import { preloadDesktopViews } from '@/lib/lazyViews';
 import { subscribeRuntimeEndpointChanged } from '@/lib/runtime-switch';
 import { WindowTitleEffect } from '@/hooks/useWindowTitle';
@@ -68,23 +66,15 @@ function App({ apis }: { apis?: RuntimeAPIs }) {
   // not fetched against a runtime that has not been unlocked yet.
   React.useEffect(() => {
     let active = true;
-    let stopAppearanceAutoSave: (() => void) | null = null;
-    let stopModelPrefsAutoSave: (() => void) | null = null;
-    let stopSettingsResumeSync: (() => void) | null = null;
+    let stop: (() => void) | null = null;
 
     void syncDesktopSettings().then(() => {
-      if (active) {
-        stopAppearanceAutoSave = startAppearanceAutoSave();
-        stopModelPrefsAutoSave = startModelPrefsAutoSave();
-        stopSettingsResumeSync = startSettingsResumeSync();
-      }
+      if (active) stop = startSettingsSync();
     });
 
     return () => {
       active = false;
-      stopAppearanceAutoSave?.();
-      stopModelPrefsAutoSave?.();
-      stopSettingsResumeSync?.();
+      stop?.();
     };
   }, [runtimeEndpointEpoch]);
 
