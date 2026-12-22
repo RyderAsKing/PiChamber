@@ -3680,7 +3680,7 @@ export class PiSessionStore {
       if (change.providers) this.requestProviderCatalogRefresh(directory);
       if (change.commands) invalidateCommandCatalogCache(directory);
       if (change.resources) {
-        invalidateSkillsLoadCache(directory);
+        invalidateSkillsLoadCache();
         if (normalizePath(directory) === normalizePath(this.state.directory ?? '')) {
           void useSkillsStore.getState().loadSkills();
         }

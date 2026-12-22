@@ -2,18 +2,19 @@ import { create } from "zustand";
 import { devtools } from "zustand/middleware";
 
 import { piClient } from "@/lib/pi/client";
+import type { PiPromptTemplateUpdateInput, PiResourceListResponse } from "@/lib/pi/protocol";
+import type { PiResource } from "@/lib/pi/types";
 import { getRuntimeKey } from "@/lib/runtime-switch";
 import { isSessionBusyError } from "@/lib/pi/mutation-status";
 import { invalidateCommandCatalogCache } from "@/lib/pi/commandCatalog";
-
-export type PromptTemplateLocation = "global" | "project" | "package" | "path";
+import { createDirectoryListCache, directoryListKey } from "./utils/directoryListCache";
 
 export interface PromptTemplate {
   id: string;
   name: string;
   description?: string;
   content?: string;
-  location: PromptTemplateLocation;
+  location: PiResource["location"];
   editable: boolean;
 }
 
@@ -47,312 +48,125 @@ interface PromptTemplatesStore {
       directory?: string;
     },
   ) => Promise<PromptMutationResult>;
-  updatePrompt: (
-    id: string,
-    updates: {
-      name?: string;
-      description?: string;
-      content?: string;
-      location?: PromptTemplateScopeFilter;
-    },
-    directory?: string,
-  ) => Promise<PromptMutationResult>;
+  updatePrompt: (id: string, updates: PiPromptTemplateUpdateInput, directory?: string) => Promise<PromptMutationResult>;
   deletePrompt: (id: string, directory?: string) => Promise<PromptMutationResult>;
-  getPromptById: (id: string) => PromptTemplate | undefined;
 }
 
-const CACHE_TTL_MS = 5_000;
-const loadedAtByKey = new Map<string, number>();
-const inFlightByKey = new Map<string, Promise<boolean>>();
-const promptsByKey = new Map<string, PromptTemplate[]>();
-const revisionByKey = new Map<string, number>();
+const cache = createDirectoryListCache<PromptTemplate>();
+export const invalidatePromptTemplatesLoadCache = cache.invalidate;
+export const promptTemplatesCacheKey = directoryListKey;
 
-export const promptTemplatesCacheKey = (runtimeKey: string, directory?: string) =>
-  `${runtimeKey}\n${directory?.trim() ?? ""}`;
-
-const bumpRevision = (cacheKey: string): void => {
-  revisionByKey.set(cacheKey, (revisionByKey.get(cacheKey) ?? 0) + 1);
-  inFlightByKey.delete(cacheKey);
-};
-
-export const invalidatePromptTemplatesLoadCache = (
-  directory?: string | null,
-) => {
-  const runtimeKey = getRuntimeKey();
-  if (typeof directory === "string" && directory.trim().length > 0) {
-    const cacheKey = promptTemplatesCacheKey(runtimeKey, directory);
-    loadedAtByKey.delete(cacheKey);
-    bumpRevision(cacheKey);
-    return;
-  }
-  const keys = new Set([
-    ...loadedAtByKey.keys(),
-    ...inFlightByKey.keys(),
-    ...promptsByKey.keys(),
-  ]);
-  for (const cacheKey of keys) {
-    if (!cacheKey.startsWith(`${runtimeKey}\n`)) continue;
-    loadedAtByKey.delete(cacheKey);
-    bumpRevision(cacheKey);
-  }
-};
-
-const invalidateRuntimeTimestamps = (runtimeKey: string) => {
-  const keys = new Set([
-    ...loadedAtByKey.keys(),
-    ...inFlightByKey.keys(),
-    ...promptsByKey.keys(),
-  ]);
-  for (const cacheKey of keys) {
-    if (!cacheKey.startsWith(`${runtimeKey}\n`)) continue;
-    loadedAtByKey.delete(cacheKey);
-    bumpRevision(cacheKey);
-  }
-};
-
-const toPrompts = (
-  response: Awaited<ReturnType<typeof piClient.listResources>>,
-): PromptTemplate[] =>
+const toPrompts = (response: PiResourceListResponse): PromptTemplate[] =>
   response.prompts.map((prompt) => ({
     id: prompt.id,
     name: prompt.name,
-    ...(typeof prompt.description === "string"
-      ? { description: prompt.description }
-      : {}),
-    ...(typeof prompt.content === "string" ? { content: prompt.content } : {}),
-    location: (["global", "project", "package", "path"] as const).includes(
-      prompt.location as PromptTemplateLocation,
-    )
-      ? (prompt.location as PromptTemplateLocation)
-      : "path",
+    description: prompt.description,
+    content: prompt.content,
+    location: prompt.location,
     editable: prompt.editable === true,
   }));
 
 export const usePromptTemplatesStore = create<PromptTemplatesStore>()(
   devtools(
-    (set, get) => ({
-      prompts: [],
-      isLoading: false,
-      selectedPromptId: null,
-      activeCacheKey: "",
-      promptDraft: null,
-      setSelectedPrompt: (id) => set({ selectedPromptId: id }),
-      setPromptDraft: (draft) => set({ promptDraft: draft }),
-      resetForRuntimeSwitch: () => {
-        loadedAtByKey.clear();
-        inFlightByKey.clear();
-        promptsByKey.clear();
-        revisionByKey.clear();
-        set({
-          prompts: [],
-          isLoading: false,
-          selectedPromptId: null,
-          activeCacheKey: "",
-          promptDraft: null,
-        });
-      },
-      loadPrompts: async (directory?: string) => {
+    (set, get) => {
+      /** Sends one change and shows the list the server answers with, unless another folder is open by then. */
+      const save = async (
+        directory: string | undefined,
+        locations: Array<PromptTemplate["location"] | undefined>,
+        send: (scope: { runtimeKey: string }) => Promise<PiResourceListResponse>,
+        changes: (prompts: PromptTemplate[], state: PromptTemplatesStore) => Partial<PromptTemplatesStore>,
+      ): Promise<PromptMutationResult> => {
         const runtimeKey = getRuntimeKey();
-        const normalizedDirectory =
-          typeof directory === "string" && directory.trim().length > 0
-            ? directory.trim()
-            : undefined;
-        const cacheKey = promptTemplatesCacheKey(runtimeKey, normalizedDirectory);
-        const now = Date.now();
-        const cached = promptsByKey.get(cacheKey);
-        set({
-          activeCacheKey: cacheKey,
-          prompts: cached ?? [],
-          isLoading: true,
-        });
-        const cachedAt = loadedAtByKey.get(cacheKey) ?? 0;
-        if (cachedAt > 0 && now - cachedAt < CACHE_TTL_MS) {
-          set({ isLoading: false });
-          return true;
-        }
-        const existing = inFlightByKey.get(cacheKey);
-        if (existing) return existing;
-        const requestRevision = revisionByKey.get(cacheKey) ?? 0;
-        const request = (async () => {
-          try {
-            const response = await piClient.listResources({
-              directory: normalizedDirectory ?? undefined,
-              runtimeKey,
-            });
-            if (getRuntimeKey() !== runtimeKey) return false;
-            if ((revisionByKey.get(cacheKey) ?? 0) !== requestRevision) {
-              set((state) =>
-                state.activeCacheKey === cacheKey ? { isLoading: false } : state,
-              );
-              return true;
-            }
-            const prompts = toPrompts(response);
-            promptsByKey.set(cacheKey, prompts);
-            loadedAtByKey.set(cacheKey, Date.now());
-            set((state) =>
-              state.activeCacheKey === cacheKey
-                ? {
-                    prompts,
-                    isLoading: false,
-                    ...(state.selectedPromptId &&
-                    !prompts.some(
-                      (prompt) => prompt.id === state.selectedPromptId,
-                    )
-                      ? { selectedPromptId: null }
-                      : {}),
-                  }
-                : state,
-            );
-            return true;
-          } catch {
-            set((state) =>
-              state.activeCacheKey === cacheKey ? { isLoading: false } : state,
-            );
-            return false;
-          }
-        })();
-        inFlightByKey.set(cacheKey, request);
         try {
-          return await request;
-        } finally {
-          if (inFlightByKey.get(cacheKey) === request) inFlightByKey.delete(cacheKey);
+          const response = await send({ runtimeKey });
+          const result = response.deferred === true ? "deferred" : true;
+          if (getRuntimeKey() !== runtimeKey) return result;
+          const cacheKey = directoryListKey(runtimeKey, directory);
+          const prompts = toPrompts(response);
+          cache.replace(cacheKey, prompts);
+          set((state) => state.activeCacheKey === cacheKey
+            ? { prompts, isLoading: false, ...changes(prompts, state) }
+            : state);
+          // A global prompt is a command in every folder; a project's only in its own.
+          invalidateCommandCatalogCache(locations.includes("global") ? null : directory);
+          return result;
+        } catch (error) {
+          return isSessionBusyError(error) ? 'busy' : false;
         }
-      },
-      createPrompt: async (name, content, options) => {
-        const runtimeKey = getRuntimeKey();
-        const directory = options.directory?.trim()
-          ? options.directory.trim()
-          : undefined;
-        try {
-          const response = await piClient.createPromptTemplate(
-            {
-              name,
-              description: options.description,
-              content,
-              location: options.location,
-            },
+      };
+
+      /** The saved prompt when it can be changed: Pi owns the file, and a project's prompt has a folder. */
+      const findEditable = (id: string, directory: string | undefined): PromptTemplate | undefined => {
+        const prompt = get().prompts.find((item) => item.id === id);
+        return prompt?.editable && (prompt.location !== "project" || directory) ? prompt : undefined;
+      };
+
+      const selectNamed = (name: string, location: PromptTemplate["location"]) => (prompts: PromptTemplate[]) => ({
+        selectedPromptId: prompts.find((prompt) => prompt.name === name && prompt.location === location)?.id ?? null,
+      });
+
+      return {
+        prompts: [],
+        isLoading: false,
+        selectedPromptId: null,
+        activeCacheKey: "",
+        promptDraft: null,
+        setSelectedPrompt: (id) => set({ selectedPromptId: id }),
+        setPromptDraft: (draft) => set({ promptDraft: draft }),
+        resetForRuntimeSwitch: () => {
+          cache.clear();
+          set({ prompts: [], isLoading: false, selectedPromptId: null, activeCacheKey: "", promptDraft: null });
+        },
+        loadPrompts: async (rawDirectory) => {
+          const directory = rawDirectory?.trim() || undefined;
+          const runtimeKey = getRuntimeKey();
+          const cacheKey = directoryListKey(runtimeKey, directory);
+          set({ activeCacheKey: cacheKey, prompts: cache.get(cacheKey) ?? [], isLoading: true });
+          return cache.load(
+            cacheKey,
+            async () => toPrompts(await piClient.listResources({ directory, runtimeKey })),
+            (prompts) => set((state) => {
+              if (state.activeCacheKey !== cacheKey) return state;
+              if (!prompts) return { isLoading: false };
+              const selected = prompts.find((prompt) => prompt.id === state.selectedPromptId);
+              return { prompts, isLoading: false, selectedPromptId: selected?.id ?? null };
+            }),
+          );
+        },
+        createPrompt: (name, content, { description, location, directory: rawDirectory }) => {
+          const directory = rawDirectory?.trim() || undefined;
+          return save(
             directory,
-            { runtimeKey },
+            [location],
+            (client) => piClient.createPromptTemplate({ name, description, content, location }, directory, client),
+            (prompts) => ({ promptDraft: null, ...selectNamed(name, location)(prompts) }),
           );
-          if (getRuntimeKey() !== runtimeKey) return response.deferred === true ? "deferred" : true;
-          const cacheKey = promptTemplatesCacheKey(runtimeKey, directory);
-          const prompts = toPrompts(response);
-          bumpRevision(cacheKey);
-          promptsByKey.set(cacheKey, prompts);
-          invalidateRuntimeTimestamps(runtimeKey);
-          loadedAtByKey.set(cacheKey, Date.now());
-          const created = prompts.find(
-            (prompt) =>
-              prompt.name === name &&
-              prompt.location === options.location,
+        },
+        updatePrompt: async (id, updates, rawDirectory) => {
+          const directory = rawDirectory?.trim() || undefined;
+          const prompt = findEditable(id, directory);
+          if (!prompt || (updates.location === "project" && !directory)) return false;
+          return save(
+            directory,
+            [prompt.location, updates.location],
+            (client) => piClient.updatePromptTemplate(id, updates, directory, client),
+            // A rename or move gives the prompt a new id.
+            selectNamed(updates.name ?? prompt.name, updates.location ?? prompt.location),
           );
-          set((state) => state.activeCacheKey === cacheKey ? {
-            prompts,
-            promptDraft: null,
-            selectedPromptId: created?.id ?? null,
-            isLoading: false,
-          } : state);
-          // Global prompts affect every directory catalog; project prompts
-          // affect only their owning effective directory.
-          invalidateCommandCatalogCache(
-            options.location === "global" ? null : directory,
+        },
+        deletePrompt: async (id, rawDirectory) => {
+          const directory = rawDirectory?.trim() || undefined;
+          const prompt = findEditable(id, directory);
+          if (!prompt) return false;
+          return save(
+            directory,
+            [prompt.location],
+            (client) => piClient.deletePromptTemplate(id, directory, client),
+            (_prompts, state) => (state.selectedPromptId === id ? { selectedPromptId: null } : {}),
           );
-          return response.deferred === true ? "deferred" : true;
-        } catch (error) {
-          return isSessionBusyError(error) ? 'busy' : false;
-        }
-      },
-      updatePrompt: async (id, updates, directory?: string) => {
-        const runtimeKey = getRuntimeKey();
-        const prompt = get().prompts.find((item) => item.id === id);
-        if (!prompt) return false;
-        if (prompt.editable !== true) return false;
-        const wantedDirectory =
-          typeof directory === "string" && directory.trim().length > 0
-            ? directory.trim()
-            : undefined;
-        if ((prompt.location === "project" || updates.location === "project") && !wantedDirectory) return false;
-        try {
-          const response = await piClient.updatePromptTemplate(
-            prompt.id,
-            {
-              ...(updates.name !== undefined ? { name: updates.name } : {}),
-              ...(updates.description !== undefined
-                ? { description: updates.description }
-                : {}),
-              ...(updates.content !== undefined
-                ? { content: updates.content }
-                : {}),
-              ...(updates.location !== undefined
-                ? { location: updates.location }
-                : {}),
-            },
-            wantedDirectory,
-            { runtimeKey },
-          );
-          if (getRuntimeKey() !== runtimeKey) return response.deferred === true ? "deferred" : true;
-          const cacheKey = promptTemplatesCacheKey(runtimeKey, wantedDirectory);
-          const prompts = toPrompts(response);
-          bumpRevision(cacheKey);
-          promptsByKey.set(cacheKey, prompts);
-          invalidateRuntimeTimestamps(runtimeKey);
-          loadedAtByKey.set(cacheKey, Date.now());
-          const updated = prompts.find((item) =>
-            item.name === (updates.name ?? prompt.name)
-            && item.location === (updates.location ?? prompt.location));
-          set((state) => state.activeCacheKey === cacheKey ? {
-            prompts,
-            selectedPromptId: updated?.id ?? null,
-            isLoading: false,
-          } : state);
-          invalidateCommandCatalogCache(
-            prompt.location === "global" || updates.location === "global"
-              ? null
-              : wantedDirectory,
-          );
-          return response.deferred === true ? "deferred" : true;
-        } catch (error) {
-          return isSessionBusyError(error) ? 'busy' : false;
-        }
-      },
-      deletePrompt: async (id, directory?: string) => {
-        const runtimeKey = getRuntimeKey();
-        const prompt = get().prompts.find((item) => item.id === id);
-        if (!prompt) return false;
-        if (prompt.editable !== true) return false;
-        const wantedDirectory = directory?.trim()
-          ? directory.trim()
-          : undefined;
-        if (prompt.location === "project" && !wantedDirectory) return false;
-        try {
-          const response = await piClient.deletePromptTemplate(
-            prompt.id,
-            wantedDirectory,
-            { runtimeKey },
-          );
-          if (getRuntimeKey() !== runtimeKey) return response.deferred === true ? "deferred" : true;
-          const cacheKey = promptTemplatesCacheKey(runtimeKey, wantedDirectory);
-          const prompts = toPrompts(response);
-          bumpRevision(cacheKey);
-          promptsByKey.set(cacheKey, prompts);
-          invalidateRuntimeTimestamps(runtimeKey);
-          loadedAtByKey.set(cacheKey, Date.now());
-          set((state) => state.activeCacheKey === cacheKey ? {
-            prompts,
-            ...(state.selectedPromptId === id ? { selectedPromptId: null } : {}),
-            isLoading: false,
-          } : state);
-          invalidateCommandCatalogCache(
-            prompt.location === "global" ? null : wantedDirectory,
-          );
-          return response.deferred === true ? "deferred" : true;
-        } catch (error) {
-          return isSessionBusyError(error) ? 'busy' : false;
-        }
-      },
-      getPromptById: (id) =>
-        get().prompts.find((prompt) => prompt.id === id),
-    }),
+        },
+      };
+    },
     { name: "prompt-templates-store" },
   ),
 );

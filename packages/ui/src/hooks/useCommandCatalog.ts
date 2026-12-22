@@ -59,7 +59,7 @@ export function useCommandCatalog(directory?: string): {
     s.prompts.map((p) => `${p.id}:${p.name}:${p.location}`).join("|"),
   );
   const skillSignature = useSkillsStore((s) =>
-    s.skills.map((sk) => `${sk.id}:${sk.name}:${sk.scope}`).join("|"),
+    s.skills.map((sk) => `${sk.id}:${sk.name}:${sk.location}`).join("|"),
   );
 
   const [commands, setCommands] = React.useState<CatalogCommand[]>(() => {

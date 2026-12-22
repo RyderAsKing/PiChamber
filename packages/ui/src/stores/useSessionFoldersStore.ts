@@ -1,6 +1,6 @@
 import { create } from 'zustand';
 import { devtools } from 'zustand/middleware';
-import { getDeferredSafeStorage, getSafeStorage } from './utils/safeStorage';
+import { getSafeStorage } from './utils/safeStorage';
 import { runtimeFetch } from '@/lib/runtime-fetch';
 import { getRuntimeKey } from '@/lib/runtime-switch';
 
@@ -45,22 +45,18 @@ const FOLDERS_STORAGE_KEY = 'oc.sessions.folders';
 const COLLAPSED_STORAGE_KEY = 'oc.sessions.folderCollapse';
 const STORAGE_INDEX_KEY = 'oc.sessions.folders.v2.index';
 const SESSION_FOLDERS_API_PATH = '/api/pi/session-folders';
+const BROWSER_WRITE_DEBOUNCE_MS = 300;
 const DISK_WRITE_DEBOUNCE_MS = 250;
 
-const safeStorage = getDeferredSafeStorage();
-const immediateSafeStorage = getSafeStorage();
-let diskWriteTimer: ReturnType<typeof setTimeout> | null = null;
-let diskHydrated = false;
-let diskHydrationInFlight = false;
-let diskRehydrateRequested = false;
-let persistFoldersTimer: ReturnType<typeof setTimeout> | undefined;
-let persistCollapsedTimer: ReturnType<typeof setTimeout> | undefined;
-let pendingFoldersMap: SessionFoldersMap | null = null;
-let pendingCollapsedIds: Set<string> | null = null;
-let pendingBrowserRuntimeKey: string | null = null;
-let activeFolderRuntimeKey = getRuntimeKey();
-let folderRuntimeGeneration = 0;
-let folderMutationRevision = 0;
+const storage = getSafeStorage();
+let activeRuntimeKey = getRuntimeKey();
+/** Moves on with every server switch, so an answer meant for the previous one is dropped. */
+let runtimeGeneration = 0;
+let mutationRevision = 0;
+let hydrationRun = 0;
+let diskWriteTimer: ReturnType<typeof setTimeout> | undefined;
+let browserWriteTimer: ReturnType<typeof setTimeout> | undefined;
+let pendingBrowserWrite: (SessionFoldersState & { runtimeKey: string }) | null = null;
 const lastDiskUpdatedAtByRuntime = new Map<string, number>();
 
 type FolderStorageIndex = {
@@ -70,614 +66,284 @@ type FolderStorageIndex = {
 };
 
 const runtimeStorageKey = (base: string, runtimeKey: string) => `${base}.v2:${encodeURIComponent(runtimeKey)}`;
-const readStorageIndex = (): FolderStorageIndex => {
+
+const readJson = (key: string): unknown => {
   try {
-    const parsed = JSON.parse(safeStorage.getItem(STORAGE_INDEX_KEY) ?? '') as Partial<FolderStorageIndex>;
-    return parsed.version === 2 && Array.isArray(parsed.runtimes)
-      ? { version: 2, legacyClaimed: Boolean(parsed.legacyClaimed), runtimes: parsed.runtimes }
-      : { version: 2, legacyClaimed: false, runtimes: [] };
+    return JSON.parse(storage.getItem(key) ?? 'null');
   } catch {
-    return { version: 2, legacyClaimed: false, runtimes: [] };
+    return null;
   }
 };
 
-const touchRuntimeStorage = (runtimeKey: string, updatedAt = Date.now(), targetStorage: Storage = safeStorage): void => {
-  const index = readStorageIndex();
-  const runtimes = [
-    { runtimeKey, updatedAt },
-    ...index.runtimes.filter((entry) => entry.runtimeKey !== runtimeKey),
-  ];
-  targetStorage.setItem(STORAGE_INDEX_KEY, JSON.stringify({ version: 2, legacyClaimed: index.legacyClaimed, runtimes }));
+const readStorageIndex = (): FolderStorageIndex => {
+  const saved = readJson(STORAGE_INDEX_KEY) as Partial<FolderStorageIndex> | null;
+  return saved?.version === 2 && Array.isArray(saved.runtimes)
+    ? { version: 2, legacyClaimed: Boolean(saved.legacyClaimed), runtimes: saved.runtimes }
+    : { version: 2, legacyClaimed: false, runtimes: [] };
 };
 
+const touchRuntimeStorage = (runtimeKey: string, updatedAt = Date.now()): void => {
+  const index = readStorageIndex();
+  const runtimes = [{ runtimeKey, updatedAt }, ...index.runtimes.filter((entry) => entry.runtimeKey !== runtimeKey)];
+  storage.setItem(STORAGE_INDEX_KEY, JSON.stringify({ ...index, runtimes }));
+};
+
+/** Folders saved before they were kept per server go to the first server that asks. */
 const claimLegacyStorage = (runtimeKey: string): void => {
   const index = readStorageIndex();
   if (index.legacyClaimed) return;
-  const legacyFolders = safeStorage.getItem(FOLDERS_STORAGE_KEY);
-  const legacyCollapsed = safeStorage.getItem(COLLAPSED_STORAGE_KEY);
-  if (legacyFolders) safeStorage.setItem(runtimeStorageKey(FOLDERS_STORAGE_KEY, runtimeKey), legacyFolders);
-  if (legacyCollapsed) safeStorage.setItem(runtimeStorageKey(COLLAPSED_STORAGE_KEY, runtimeKey), legacyCollapsed);
-  const next = { ...index, legacyClaimed: true };
-  safeStorage.setItem(STORAGE_INDEX_KEY, JSON.stringify(next));
-  if (safeStorage.getItem(STORAGE_INDEX_KEY) === JSON.stringify(next)) {
-    safeStorage.removeItem(FOLDERS_STORAGE_KEY);
-    safeStorage.removeItem(COLLAPSED_STORAGE_KEY);
+  const legacyKeys = [FOLDERS_STORAGE_KEY, COLLAPSED_STORAGE_KEY];
+  for (const key of legacyKeys) {
+    const legacy = storage.getItem(key);
+    if (legacy) storage.setItem(runtimeStorageKey(key, runtimeKey), legacy);
   }
+  storage.setItem(STORAGE_INDEX_KEY, JSON.stringify({ ...index, legacyClaimed: true }));
+  for (const key of legacyKeys) storage.removeItem(key);
   touchRuntimeStorage(runtimeKey, 0);
 };
 
-const schedulePersistToDisk = (foldersMap: SessionFoldersMap, collapsedFolderIds: Set<string>): void => {
-  if (typeof window === 'undefined') {
-    return;
-  }
-
-  if (diskWriteTimer) {
-    clearTimeout(diskWriteTimer);
-  }
-
-  const foldersSnapshot = JSON.parse(JSON.stringify(foldersMap)) as SessionFoldersMap;
-  const collapsedSnapshot = Array.from(collapsedFolderIds);
-  const runtimeKey = activeFolderRuntimeKey;
-  const generation = folderRuntimeGeneration;
+const scheduleDiskWrite = ({ foldersMap, collapsedFolderIds }: SessionFoldersState): void => {
+  if (typeof window === 'undefined') return;
+  clearTimeout(diskWriteTimer);
+  const runtimeKey = activeRuntimeKey;
+  const generation = runtimeGeneration;
+  const isCurrent = () => runtimeKey === getRuntimeKey() && generation === runtimeGeneration;
 
   diskWriteTimer = setTimeout(() => {
-    diskWriteTimer = null;
-    if (runtimeKey !== getRuntimeKey() || generation !== folderRuntimeGeneration) return;
+    if (!isCurrent()) return;
     const updatedAt = Math.max(Date.now(), (lastDiskUpdatedAtByRuntime.get(runtimeKey) ?? 0) + 1);
     lastDiskUpdatedAtByRuntime.set(runtimeKey, updatedAt);
-    const payload = {
-      version: 1,
-      foldersMap: foldersSnapshot,
-      collapsedFolderIds: collapsedSnapshot,
-      updatedAt,
-    };
     void runtimeFetch(SESSION_FOLDERS_API_PATH, {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(payload),
+      body: JSON.stringify({ version: 1, foldersMap, collapsedFolderIds: [...collapsedFolderIds], updatedAt }),
     }).then((response) => {
-      if (response.status !== 409) return;
-      if (runtimeKey !== getRuntimeKey() || generation !== folderRuntimeGeneration) return;
       // Another server committed the authoritative revision first. Re-read it
       // instead of leaving this browser on a snapshot the server rejected.
-      diskHydrated = false;
-      diskRehydrateRequested = true;
-      void hydrateSessionFoldersFromDisk();
+      if (response.status === 409 && isCurrent()) void hydrateSessionFoldersFromDisk();
     }).catch(() => { /* best-effort */ });
   }, DISK_WRITE_DEBOUNCE_MS);
 };
 
-const readPersistedFolders = (runtimeKey = activeFolderRuntimeKey): SessionFoldersMap => {
-  try {
-    claimLegacyStorage(runtimeKey);
-    const raw = safeStorage.getItem(runtimeStorageKey(FOLDERS_STORAGE_KEY, runtimeKey));
-    if (!raw) {
-      return {};
-    }
-    const parsed = JSON.parse(raw) as Record<string, unknown>;
-    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-      return {};
-    }
-    const result: SessionFoldersMap = {};
-    for (const [scopeKey, value] of Object.entries(parsed)) {
-      if (!Array.isArray(value)) {
-        continue;
-      }
-      const folders: SessionFolder[] = [];
-      for (const entry of value) {
-        if (!entry || typeof entry !== 'object') continue;
-        const candidate = entry as Record<string, unknown>;
-        const id = typeof candidate.id === 'string' ? candidate.id.trim() : '';
-        const name = typeof candidate.name === 'string' ? candidate.name.trim() : '';
-        const createdAt = typeof candidate.createdAt === 'number' ? candidate.createdAt : 0;
-        if (!id || !name) continue;
-        const sessionIds = Array.isArray(candidate.sessionIds)
-          ? (candidate.sessionIds as unknown[]).filter((v): v is string => typeof v === 'string' && v.trim().length > 0)
-          : [];
-        const parentId = typeof candidate.parentId === 'string' ? candidate.parentId : null;
-        folders.push({ id, name, sessionIds, createdAt, parentId });
-      }
-      if (folders.length > 0) {
-        result[scopeKey] = folders;
-      }
-    }
-    return result;
-  } catch {
-    return {};
-  }
+const readSavedFolder = (value: unknown): SessionFolder | null => {
+  if (!value || typeof value !== 'object') return null;
+  const saved = value as Record<string, unknown>;
+  const id = typeof saved.id === 'string' ? saved.id.trim() : '';
+  const name = typeof saved.name === 'string' ? saved.name.trim() : '';
+  if (!id || !name) return null;
+  return {
+    id,
+    name,
+    sessionIds: Array.isArray(saved.sessionIds)
+      ? saved.sessionIds.filter((sessionId): sessionId is string => typeof sessionId === 'string' && sessionId.trim().length > 0)
+      : [],
+    createdAt: typeof saved.createdAt === 'number' ? saved.createdAt : 0,
+    parentId: typeof saved.parentId === 'string' ? saved.parentId : null,
+  };
 };
 
-const readPersistedCollapsed = (runtimeKey = activeFolderRuntimeKey): Set<string> => {
-  try {
-    claimLegacyStorage(runtimeKey);
-    const raw = safeStorage.getItem(runtimeStorageKey(COLLAPSED_STORAGE_KEY, runtimeKey));
-    if (!raw) {
-      return new Set();
-    }
-    const parsed = JSON.parse(raw) as unknown;
-    if (!Array.isArray(parsed)) {
-      return new Set();
-    }
-    return new Set(parsed.filter((v): v is string => typeof v === 'string'));
-  } catch {
-    return new Set();
+const readBrowserState = (runtimeKey: string): SessionFoldersState => {
+  claimLegacyStorage(runtimeKey);
+  const savedFolders = readJson(runtimeStorageKey(FOLDERS_STORAGE_KEY, runtimeKey));
+  const savedCollapsed = readJson(runtimeStorageKey(COLLAPSED_STORAGE_KEY, runtimeKey));
+  const foldersMap: SessionFoldersMap = {};
+  for (const [scopeKey, saved] of Object.entries(savedFolders ?? {})) {
+    const folders = Array.isArray(saved) ? saved.map(readSavedFolder).filter((folder) => folder !== null) : [];
+    if (folders.length > 0) foldersMap[scopeKey] = folders;
   }
+  return {
+    foldersMap,
+    collapsedFolderIds: new Set(Array.isArray(savedCollapsed)
+      ? savedCollapsed.filter((id): id is string => typeof id === 'string')
+      : []),
+  };
 };
 
-const persistFolders = (foldersMap: SessionFoldersMap): void => {
-  pendingFoldersMap = foldersMap;
-  pendingBrowserRuntimeKey = activeFolderRuntimeKey;
-  clearTimeout(persistFoldersTimer);
-  persistFoldersTimer = setTimeout(() => {
-    try {
-      const runtimeKey = pendingBrowserRuntimeKey ?? activeFolderRuntimeKey;
-      safeStorage.setItem(runtimeStorageKey(FOLDERS_STORAGE_KEY, runtimeKey), JSON.stringify(foldersMap));
-      touchRuntimeStorage(runtimeKey);
-      pendingFoldersMap = null;
-    } catch {
-      // ignored
-    }
-  }, 300);
+const flushBrowserWrite = (): void => {
+  clearTimeout(browserWriteTimer);
+  if (!pendingBrowserWrite) return;
+  const { runtimeKey, foldersMap, collapsedFolderIds } = pendingBrowserWrite;
+  pendingBrowserWrite = null;
+  storage.setItem(runtimeStorageKey(FOLDERS_STORAGE_KEY, runtimeKey), JSON.stringify(foldersMap));
+  storage.setItem(runtimeStorageKey(COLLAPSED_STORAGE_KEY, runtimeKey), JSON.stringify([...collapsedFolderIds]));
+  touchRuntimeStorage(runtimeKey);
 };
 
-const persistCollapsed = (collapsedFolderIds: Set<string>): void => {
-  pendingCollapsedIds = collapsedFolderIds;
-  pendingBrowserRuntimeKey = activeFolderRuntimeKey;
-  clearTimeout(persistCollapsedTimer);
-  persistCollapsedTimer = setTimeout(() => {
-    try {
-      const runtimeKey = pendingBrowserRuntimeKey ?? activeFolderRuntimeKey;
-      safeStorage.setItem(runtimeStorageKey(COLLAPSED_STORAGE_KEY, runtimeKey), JSON.stringify(Array.from(collapsedFolderIds)));
-      touchRuntimeStorage(runtimeKey);
-      pendingCollapsedIds = null;
-    } catch {
-      // ignored
-    }
-  }, 300);
-};
-
-const flushPendingBrowserPersistence = (): void => {
-  if (persistFoldersTimer) clearTimeout(persistFoldersTimer);
-  if (persistCollapsedTimer) clearTimeout(persistCollapsedTimer);
-  persistFoldersTimer = undefined;
-  persistCollapsedTimer = undefined;
-
-  const runtimeKey = pendingBrowserRuntimeKey ?? activeFolderRuntimeKey;
-  let wrote = false;
-  if (pendingFoldersMap !== null) {
-    const key = runtimeStorageKey(FOLDERS_STORAGE_KEY, runtimeKey);
-    const value = JSON.stringify(pendingFoldersMap);
-    safeStorage.setItem(key, value);
-    immediateSafeStorage.setItem(key, value);
-    pendingFoldersMap = null;
-    wrote = true;
-  }
-  if (pendingCollapsedIds !== null) {
-    const key = runtimeStorageKey(COLLAPSED_STORAGE_KEY, runtimeKey);
-    const value = JSON.stringify(Array.from(pendingCollapsedIds));
-    safeStorage.setItem(key, value);
-    immediateSafeStorage.setItem(key, value);
-    pendingCollapsedIds = null;
-    wrote = true;
-  }
-  if (wrote) {
-    const updatedAt = Date.now();
-    touchRuntimeStorage(runtimeKey, updatedAt);
-    touchRuntimeStorage(runtimeKey, updatedAt, immediateSafeStorage);
-  }
-  pendingBrowserRuntimeKey = null;
+const scheduleBrowserWrite = (state: SessionFoldersState): void => {
+  pendingBrowserWrite = { ...state, runtimeKey: activeRuntimeKey };
+  clearTimeout(browserWriteTimer);
+  browserWriteTimer = setTimeout(flushBrowserWrite, BROWSER_WRITE_DEBOUNCE_MS);
 };
 
 if (typeof window !== 'undefined') {
-  const flushPending = () => {
-    try { flushPendingBrowserPersistence(); } catch { /* ignored */ }
-  };
-  window.addEventListener('pagehide', flushPending, { capture: true });
-  window.addEventListener('beforeunload', flushPending, { capture: true });
-  if (typeof document !== 'undefined') {
-    document.addEventListener('visibilitychange', () => {
-      if (document.visibilityState === 'hidden') flushPending();
-    });
-    document.addEventListener('freeze', flushPending);
-  }
+  window.addEventListener('pagehide', flushBrowserWrite, { capture: true });
+  window.addEventListener('beforeunload', flushBrowserWrite, { capture: true });
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'hidden') flushBrowserWrite();
+  });
+  document.addEventListener('freeze', flushBrowserWrite);
 }
 
-const persistState = (foldersMap: SessionFoldersMap, collapsedFolderIds: Set<string>): void => {
-  folderMutationRevision += 1;
-  persistFolders(foldersMap);
-  persistCollapsed(collapsedFolderIds);
-  schedulePersistToDisk(foldersMap, collapsedFolderIds);
-};
+const createFolderId = (): string => (
+  // Without HTTPS a browser has no randomUUID.
+  crypto.randomUUID?.() ?? `folder_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`
+);
 
-const createFolderId = (): string => {
-  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
-    return crypto.randomUUID();
-  }
-  return `folder_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
-};
-
-const syncCollapsedAfterFolderCleanup = (
-  prevFolders: SessionFolder[],
-  nextFolders: SessionFolder[],
-  collapsedFolderIds: Set<string>,
-): Set<string> | null => {
-  const nextFolderIds = new Set(nextFolders.map((folder) => folder.id));
-  let nextCollapsed: Set<string> | null = null;
-
-  for (const folder of prevFolders) {
-    if (!nextFolderIds.has(folder.id) && collapsedFolderIds.has(folder.id)) {
-      if (!nextCollapsed) {
-        nextCollapsed = new Set(collapsedFolderIds);
-      }
-      nextCollapsed.delete(folder.id);
-    }
-  }
-
-  return nextCollapsed;
+/** Moves the sessions into `targetId`, or out of every folder when it is null. Null when nothing would change. */
+const moveSessions = (
+  folders: SessionFolder[],
+  sessionIds: string[],
+  targetId: string | null,
+): SessionFolder[] | null => {
+  const moved = new Set(sessionIds.filter(Boolean));
+  if (moved.size === 0 || (targetId && !folders.some((folder) => folder.id === targetId))) return null;
+  const isInPlace = folders.every((folder) => (
+    folder.id === targetId
+      ? [...moved].every((id) => folder.sessionIds.includes(id))
+      : !folder.sessionIds.some((id) => moved.has(id))
+  ));
+  if (isInPlace) return null;
+  return folders.map((folder) => {
+    const kept = folder.sessionIds.filter((id) => !moved.has(id));
+    if (folder.id === targetId) return { ...folder, sessionIds: [...kept, ...moved] };
+    return kept.length === folder.sessionIds.length ? folder : { ...folder, sessionIds: kept };
+  });
 };
 
 // --- Store ---
 
 export const useSessionFoldersStore = create<SessionFoldersStore>()(
   devtools(
-    (set, get) => ({
-      foldersMap: readPersistedFolders(),
-      collapsedFolderIds: readPersistedCollapsed(),
+    (set, get) => {
+      const commit = (changes: Partial<SessionFoldersState>): void => {
+        mutationRevision += 1;
+        set(changes);
+        scheduleBrowserWrite(get());
+        scheduleDiskWrite(get());
+      };
 
-      resetForRuntimeSwitch: (runtimeKey: string): void => {
-        try { flushPendingBrowserPersistence(); } catch { /* deferred storage retains failed writes */ }
-        activeFolderRuntimeKey = runtimeKey;
-        folderRuntimeGeneration += 1;
-        folderMutationRevision = 0;
-        diskHydrated = false;
-        diskHydrationInFlight = false;
-        diskRehydrateRequested = false;
-        if (diskWriteTimer) clearTimeout(diskWriteTimer);
-        diskWriteTimer = null;
-        set({
-          foldersMap: readPersistedFolders(runtimeKey),
-          collapsedFolderIds: readPersistedCollapsed(runtimeKey),
-        });
-        queueMicrotask(() => void hydrateSessionFoldersFromDisk());
-      },
+      const updateScope = (scopeKey: string, change: (folders: SessionFolder[]) => SessionFolder[] | null): void => {
+        const folders = get().foldersMap[scopeKey];
+        const next = folders && change(folders);
+        if (next) commit({ foldersMap: { ...get().foldersMap, [scopeKey]: next } });
+      };
 
-      getFoldersForScope: (scopeKey: string): SessionFolder[] => {
-        if (!scopeKey) return [];
-        return get().foldersMap[scopeKey] ?? [];
-      },
+      return {
+        ...readBrowserState(activeRuntimeKey),
 
-      createFolder: (scopeKey: string, name: string, parentId?: string | null): SessionFolder => {
-        const trimmed = name.trim() || 'New folder';
-        const folder: SessionFolder = {
-          id: createFolderId(),
-          name: trimmed,
-          sessionIds: [],
-          createdAt: Date.now(),
-          parentId: parentId ?? null,
-        };
-        const current = get().foldersMap;
-        const scopeFolders = current[scopeKey] ?? [];
-        const nextMap: SessionFoldersMap = {
-          ...current,
-          [scopeKey]: [...scopeFolders, folder],
-        };
-        set({ foldersMap: nextMap });
-        persistState(nextMap, get().collapsedFolderIds);
-        return folder;
-      },
+        resetForRuntimeSwitch: (runtimeKey) => {
+          flushBrowserWrite();
+          clearTimeout(diskWriteTimer);
+          activeRuntimeKey = runtimeKey;
+          runtimeGeneration += 1;
+          set(readBrowserState(runtimeKey));
+          queueMicrotask(() => void hydrateSessionFoldersFromDisk());
+        },
 
-      renameFolder: (scopeKey: string, folderId: string, name: string): void => {
-        const trimmed = name.trim();
-        if (!trimmed || !scopeKey) return;
-        const current = get().foldersMap;
-        const scopeFolders = current[scopeKey];
-        if (!scopeFolders) return;
-        const nextFolders = scopeFolders.map((folder) =>
-          folder.id === folderId ? { ...folder, name: trimmed } : folder,
-        );
-        const nextMap: SessionFoldersMap = { ...current, [scopeKey]: nextFolders };
-        set({ foldersMap: nextMap });
-        persistState(nextMap, get().collapsedFolderIds);
-      },
+        getFoldersForScope: (scopeKey) => get().foldersMap[scopeKey] ?? [],
 
-      deleteFolder: (scopeKey: string, folderId: string): void => {
-        if (!scopeKey) return;
-        const current = get().foldersMap;
-        const scopeFolders = current[scopeKey];
-        if (!scopeFolders) return;
-        // Also delete all sub-folders of this folder
-        const idsToDelete = new Set<string>([folderId]);
-        let changed = true;
-        while (changed) {
-          changed = false;
-          for (const f of scopeFolders) {
-            if (f.parentId && idsToDelete.has(f.parentId) && !idsToDelete.has(f.id)) {
-              idsToDelete.add(f.id);
-              changed = true;
+        createFolder: (scopeKey, name, parentId) => {
+          const folder: SessionFolder = {
+            id: createFolderId(),
+            name: name.trim() || 'New folder',
+            sessionIds: [],
+            createdAt: Date.now(),
+            parentId: parentId ?? null,
+          };
+          commit({ foldersMap: { ...get().foldersMap, [scopeKey]: [...get().getFoldersForScope(scopeKey), folder] } });
+          return folder;
+        },
+
+        renameFolder: (scopeKey, folderId, rawName) => {
+          const name = rawName.trim();
+          if (!name) return;
+          updateScope(scopeKey, (folders) => folders.map((folder) => (folder.id === folderId ? { ...folder, name } : folder)));
+        },
+
+        deleteFolder: (scopeKey, folderId) => {
+          const folders = get().foldersMap[scopeKey];
+          if (!folders) return;
+          // A Set visits what is added while it is walked, so this reaches folders at any depth.
+          const deleted = new Set([folderId]);
+          for (const parentId of deleted) {
+            for (const folder of folders) {
+              if (folder.parentId === parentId) deleted.add(folder.id);
             }
           }
-        }
-        const nextFolders = scopeFolders.filter((folder) => !idsToDelete.has(folder.id));
-        const nextMap: SessionFoldersMap = { ...current, [scopeKey]: nextFolders };
-        const collapsed = get().collapsedFolderIds;
-        const nextCollapsed = syncCollapsedAfterFolderCleanup(scopeFolders, nextFolders, collapsed);
-        set(nextCollapsed
-          ? { foldersMap: nextMap, collapsedFolderIds: nextCollapsed }
-          : { foldersMap: nextMap });
-        persistState(nextMap, nextCollapsed ?? collapsed);
-      },
-
-      addSessionToFolder: (scopeKey: string, folderId: string, sessionId: string): void => {
-        if (!scopeKey || !folderId || !sessionId) return;
-        const current = get().foldersMap;
-        const scopeFolders = current[scopeKey];
-        if (!scopeFolders) return;
-
-        const targetFolder = scopeFolders.find((folder) => folder.id === folderId);
-        if (!targetFolder) return;
-
-        const sessionFolderCount = scopeFolders.reduce(
-          (count, folder) => count + (folder.sessionIds.includes(sessionId) ? 1 : 0),
-          0,
-        );
-        if (targetFolder.sessionIds.includes(sessionId) && sessionFolderCount === 1) {
-          return;
-        }
-
-        // Remove session from any existing folder first, then add to target
-        const nextFolders = scopeFolders.map((folder) => {
-          const withoutSession = folder.sessionIds.filter((id) => id !== sessionId);
-          if (folder.id === folderId) {
-            return { ...folder, sessionIds: [...withoutSession, sessionId] };
-          }
-          if (withoutSession.length !== folder.sessionIds.length) {
-            return { ...folder, sessionIds: withoutSession };
-          }
-          return folder;
-        });
-
-        const nextMap: SessionFoldersMap = { ...current, [scopeKey]: nextFolders };
-        const nextCollapsed = syncCollapsedAfterFolderCleanup(scopeFolders, nextFolders, get().collapsedFolderIds);
-
-        set(nextCollapsed
-          ? { foldersMap: nextMap, collapsedFolderIds: nextCollapsed }
-          : { foldersMap: nextMap });
-        persistState(nextMap, nextCollapsed ?? get().collapsedFolderIds);
-      },
-
-      addSessionsToFolder: (scopeKey: string, folderId: string, sessionIds: string[]): void => {
-        if (!scopeKey || !folderId || sessionIds.length === 0) return;
-        const current = get().foldersMap;
-        const scopeFolders = current[scopeKey];
-        if (!scopeFolders) return;
-
-        const idSet = new Set(sessionIds.filter((id) => typeof id === 'string' && id.length > 0));
-        if (idSet.size === 0) return;
-
-        const targetFolder = scopeFolders.find((folder) => folder.id === folderId);
-        if (!targetFolder) return;
-
-        let changed = false;
-        for (const folder of scopeFolders) {
-          for (const id of idSet) {
-            if (!folder.sessionIds.includes(id)) continue;
-            if (folder.id !== folderId || !targetFolder.sessionIds.includes(id)) {
-              changed = true;
-              break;
-            }
-          }
-          if (changed) break;
-        }
-        if (!changed) {
-          for (const id of idSet) {
-            if (!targetFolder.sessionIds.includes(id)) {
-              changed = true;
-              break;
-            }
-          }
-        }
-        if (!changed) return;
-
-        const nextFolders = scopeFolders.map((folder) => {
-          const withoutSessions = folder.sessionIds.filter((id) => !idSet.has(id));
-          if (folder.id === folderId) {
-            return { ...folder, sessionIds: [...withoutSessions, ...idSet] };
-          }
-          if (withoutSessions.length !== folder.sessionIds.length) {
-            return { ...folder, sessionIds: withoutSessions };
-          }
-          return folder;
-        });
-
-        const nextMap: SessionFoldersMap = { ...current, [scopeKey]: nextFolders };
-        const nextCollapsed = syncCollapsedAfterFolderCleanup(scopeFolders, nextFolders, get().collapsedFolderIds);
-
-        set(nextCollapsed
-          ? { foldersMap: nextMap, collapsedFolderIds: nextCollapsed }
-          : { foldersMap: nextMap });
-        persistState(nextMap, nextCollapsed ?? get().collapsedFolderIds);
-      },
-
-      removeSessionsFromFolders: (scopeKey: string, sessionIds: string[]): void => {
-        if (!scopeKey || sessionIds.length === 0) return;
-        const current = get().foldersMap;
-        const scopeFolders = current[scopeKey];
-        if (!scopeFolders) return;
-
-        const idSet = new Set(sessionIds.filter((id) => typeof id === 'string' && id.length > 0));
-        if (idSet.size === 0) return;
-
-        let changed = false;
-        const nextFolders = scopeFolders.map((folder) => {
-          const filtered = folder.sessionIds.filter((id) => !idSet.has(id));
-          if (filtered.length !== folder.sessionIds.length) {
-            changed = true;
-            return { ...folder, sessionIds: filtered };
-          }
-          return folder;
-        });
-
-        if (!changed) return;
-        const nextMap: SessionFoldersMap = { ...current, [scopeKey]: nextFolders };
-        const nextCollapsed = syncCollapsedAfterFolderCleanup(scopeFolders, nextFolders, get().collapsedFolderIds);
-
-        set(nextCollapsed
-          ? { foldersMap: nextMap, collapsedFolderIds: nextCollapsed }
-          : { foldersMap: nextMap });
-        persistState(nextMap, nextCollapsed ?? get().collapsedFolderIds);
-      },
-
-      removeSessionFromFolder: (scopeKey: string, sessionId: string): void => {
-        if (!scopeKey || !sessionId) return;
-        const current = get().foldersMap;
-        const scopeFolders = current[scopeKey];
-        if (!scopeFolders) return;
-
-        let changed = false;
-        const nextFolders = scopeFolders.map((folder) => {
-          const filtered = folder.sessionIds.filter((id) => id !== sessionId);
-          if (filtered.length !== folder.sessionIds.length) {
-            changed = true;
-            return { ...folder, sessionIds: filtered };
-          }
-          return folder;
-        });
-
-        if (!changed) return;
-        const nextMap: SessionFoldersMap = { ...current, [scopeKey]: nextFolders };
-        const nextCollapsed = syncCollapsedAfterFolderCleanup(scopeFolders, nextFolders, get().collapsedFolderIds);
-
-        set(nextCollapsed
-          ? { foldersMap: nextMap, collapsedFolderIds: nextCollapsed }
-          : { foldersMap: nextMap });
-        persistState(nextMap, nextCollapsed ?? get().collapsedFolderIds);
-      },
-
-      removeSessionEverywhere: (runtimeKey: string, sessionId: string): void => {
-        if (!runtimeKey || runtimeKey !== activeFolderRuntimeKey || runtimeKey !== getRuntimeKey() || !sessionId) return;
-        const current = get().foldersMap;
-        let nextMap: SessionFoldersMap | null = null;
-
-        for (const [scopeKey, scopeFolders] of Object.entries(current)) {
-          let scopeChanged = false;
-          const nextFolders = scopeFolders.map((folder) => {
-            const sessionIds = folder.sessionIds.filter((id) => id !== sessionId);
-            if (sessionIds.length === folder.sessionIds.length) return folder;
-            scopeChanged = true;
-            return { ...folder, sessionIds };
+          commit({
+            foldersMap: { ...get().foldersMap, [scopeKey]: folders.filter((folder) => !deleted.has(folder.id)) },
+            collapsedFolderIds: new Set([...get().collapsedFolderIds].filter((id) => !deleted.has(id))),
           });
-          if (!scopeChanged) continue;
-          nextMap ??= { ...current };
-          nextMap[scopeKey] = nextFolders;
-        }
+        },
 
-        if (!nextMap) return;
-        set({ foldersMap: nextMap });
-        persistState(nextMap, get().collapsedFolderIds);
-      },
+        addSessionToFolder: (scopeKey, folderId, sessionId) => get().addSessionsToFolder(scopeKey, folderId, [sessionId]),
 
-      toggleFolderCollapse: (folderId: string): void => {
-        const collapsed = get().collapsedFolderIds;
-        const next = new Set(collapsed);
-        if (next.has(folderId)) {
-          next.delete(folderId);
-        } else {
-          next.add(folderId);
-        }
-        set({ collapsedFolderIds: next });
-        persistState(get().foldersMap, next);
-      },
+        addSessionsToFolder: (scopeKey, folderId, sessionIds) => {
+          if (folderId) updateScope(scopeKey, (folders) => moveSessions(folders, sessionIds, folderId));
+        },
 
-      getSessionFolderId: (scopeKey: string, sessionId: string): string | null => {
-        if (!scopeKey || !sessionId) return null;
-        const scopeFolders = get().foldersMap[scopeKey];
-        if (!scopeFolders) return null;
-        for (const folder of scopeFolders) {
-          if (folder.sessionIds.includes(sessionId)) {
-            return folder.id;
-          }
-        }
-        return null;
-      },
-    }),
+        removeSessionFromFolder: (scopeKey, sessionId) => get().removeSessionsFromFolders(scopeKey, [sessionId]),
+
+        removeSessionsFromFolders: (scopeKey, sessionIds) => {
+          updateScope(scopeKey, (folders) => moveSessions(folders, sessionIds, null));
+        },
+
+        removeSessionEverywhere: (runtimeKey, sessionId) => {
+          if (runtimeKey !== activeRuntimeKey || runtimeKey !== getRuntimeKey()) return;
+          const changed = Object.entries(get().foldersMap).flatMap(([scopeKey, folders]) => {
+            const next = moveSessions(folders, [sessionId], null);
+            return next ? [[scopeKey, next] as const] : [];
+          });
+          if (changed.length > 0) commit({ foldersMap: { ...get().foldersMap, ...Object.fromEntries(changed) } });
+        },
+
+        toggleFolderCollapse: (folderId) => {
+          const collapsedFolderIds = new Set(get().collapsedFolderIds);
+          if (!collapsedFolderIds.delete(folderId)) collapsedFolderIds.add(folderId);
+          commit({ collapsedFolderIds });
+        },
+
+        getSessionFolderId: (scopeKey, sessionId) => (
+          get().getFoldersForScope(scopeKey).find((folder) => folder.sessionIds.includes(sessionId))?.id ?? null
+        ),
+      };
+    },
     { name: 'session-folders-store' },
   ),
 );
 
+/** Takes the server's folders unless this browser changed its own meanwhile or already holds newer ones. */
 const hydrateSessionFoldersFromDisk = async (): Promise<void> => {
-  if (typeof window === 'undefined' || diskHydrationInFlight || (diskHydrated && !diskRehydrateRequested)) {
-    return;
-  }
-
-  diskRehydrateRequested = false;
-  diskHydrationInFlight = true;
-  const runtimeKey = activeFolderRuntimeKey;
-  const generation = folderRuntimeGeneration;
-  const baselineMutationRevision = folderMutationRevision;
-  let completed = false;
-
+  if (typeof window === 'undefined') return;
+  const run = (hydrationRun += 1);
+  const runtimeKey = activeRuntimeKey;
+  const generation = runtimeGeneration;
+  const baselineRevision = mutationRevision;
   try {
-    const response = await runtimeFetch(SESSION_FOLDERS_API_PATH).catch(() => null);
-    if (!response || !response.ok) {
-      return;
-    }
-
-    const parsed = await response.json().catch(() => null) as {
+    const response = await runtimeFetch(SESSION_FOLDERS_API_PATH);
+    if (!response.ok) return;
+    const saved = await response.json() as {
       exists?: boolean;
       foldersMap?: SessionFoldersMap;
       collapsedFolderIds?: string[];
       updatedAt?: number;
-    } | null;
+    };
+    if (run !== hydrationRun || generation !== runtimeGeneration || runtimeKey !== getRuntimeKey()) return;
+    if (!saved.exists) return;
 
-    if (!parsed) {
-      return;
-    }
-
-    if (parsed.exists === false) {
-      completed = true;
-      return;
-    }
-
-    const diskFolders = parsed.foldersMap && typeof parsed.foldersMap === 'object'
-      ? parsed.foldersMap
-      : {};
-    const diskCollapsed = Array.isArray(parsed.collapsedFolderIds)
-      ? new Set(parsed.collapsedFolderIds.filter((value): value is string => typeof value === 'string'))
-      : new Set<string>();
-
-    if (generation !== folderRuntimeGeneration || runtimeKey !== getRuntimeKey()) return;
+    const diskUpdatedAt = saved.updatedAt ?? 0;
+    lastDiskUpdatedAtByRuntime.set(runtimeKey, Math.max(lastDiskUpdatedAtByRuntime.get(runtimeKey) ?? 0, diskUpdatedAt));
     const browserUpdatedAt = readStorageIndex().runtimes.find((entry) => entry.runtimeKey === runtimeKey)?.updatedAt ?? 0;
-    const diskUpdatedAt = typeof parsed.updatedAt === 'number' && Number.isFinite(parsed.updatedAt) ? parsed.updatedAt : 0;
-    if (diskUpdatedAt > 0) {
-      lastDiskUpdatedAtByRuntime.set(runtimeKey, Math.max(lastDiskUpdatedAtByRuntime.get(runtimeKey) ?? 0, diskUpdatedAt));
-    }
-    const hasDiskAuthority = parsed.exists === true || diskUpdatedAt > 0;
-    if (hasDiskAuthority && folderMutationRevision === baselineMutationRevision && diskUpdatedAt >= browserUpdatedAt) {
-      useSessionFoldersStore.setState({ foldersMap: diskFolders, collapsedFolderIds: diskCollapsed });
-      persistFolders(diskFolders);
-      persistCollapsed(diskCollapsed);
-    }
-    completed = true;
+    if (mutationRevision !== baselineRevision || diskUpdatedAt < browserUpdatedAt) return;
+    const state = {
+      foldersMap: saved.foldersMap ?? {},
+      collapsedFolderIds: new Set(saved.collapsedFolderIds ?? []),
+    };
+    useSessionFoldersStore.setState(state);
+    scheduleBrowserWrite(state);
   } catch {
-    // ignored
-  } finally {
-    if (generation === folderRuntimeGeneration && runtimeKey === getRuntimeKey()) {
-      diskHydrationInFlight = false;
-      if (completed) diskHydrated = true;
-      if (diskRehydrateRequested) {
-        diskHydrated = false;
-        queueMicrotask(() => void hydrateSessionFoldersFromDisk());
-      }
-    }
+    // The browser's copy stays; the next switch or conflict reads again.
   }
 };
 
-const bootstrapSessionFoldersDiskHydration = (): void => {
-  if (typeof window === 'undefined') {
-    return;
-  }
-
-  void hydrateSessionFoldersFromDisk();
-};
-
-bootstrapSessionFoldersDiskHydration();
+void hydrateSessionFoldersFromDisk();
