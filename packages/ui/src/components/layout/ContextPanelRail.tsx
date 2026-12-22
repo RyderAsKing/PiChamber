@@ -23,7 +23,6 @@ import { ContextProgressIcon } from '@/components/ui/ContextProgressIcon';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
 import { useEffectiveDirectory } from '@/hooks/useEffectiveDirectory';
 import { useRuntimeAPIs } from '@/hooks/useRuntimeAPIs';
-import { useDeviceInfo } from '@/lib/device';
 import { useConfigStore } from '@/stores/useConfigStore';
 import { useSelectionStore } from '@/sync/selection-store';
 import { useSessionMessageRecords } from '@/sync/sync-context';
@@ -34,6 +33,7 @@ import {
   getGitRailPresentation,
   getVisibleContextRailSurfaces,
   sortContextSurfaces,
+  toGitHubRailScopeState,
 } from '@/lib/surfaces/registry';
 import { isRailPanelId, reorderRailGroup, type RailPanelEntry } from '@/lib/surfaces/panels';
 import {
@@ -293,7 +293,6 @@ export const ContextPanelRail: React.FC = () => {
   const setContextRailPanelHidden = useUIStore((state) => state.setContextRailPanelHidden);
   const closeContextRailPanel = useUIStore((state) => state.closeContextRailPanel);
   const shortcutOverrides = useUIStore((state) => state.shortcutOverrides);
-  const { screenWidth } = useDeviceInfo();
   const { git, github } = useRuntimeAPIs();
   const gitStatus = useGitStatus(directoryKey || null);
   const isGitRepo = useIsGitRepo(directoryKey || null);
@@ -526,26 +525,16 @@ export const ContextPanelRail: React.FC = () => {
   );
 
   const githubScopeEntry = useGitHubScopeStore((state) => (directoryKey ? state.entriesByDirectory[directoryKey] ?? null : null));
-  const githubScope = React.useMemo(() => {
-    if (!githubScopeEntry) return { isLoading: true, hasResult: false, hasGitHubRepo: false, hasError: false };
-    const repos = githubScopeEntry.scope?.repositories ?? [];
-    return {
-      isLoading: githubScopeEntry.isLoading,
-      hasResult: Boolean(githubScopeEntry.scope || githubScopeEntry.error),
-      hasGitHubRepo: repos.some((entry) => Boolean(entry.host && entry.owner && entry.repo && !entry.disabledReason)),
-      hasError: Boolean(githubScopeEntry.error && !githubScopeEntry.scope),
-    };
-  }, [githubScopeEntry]);
+  const githubScope = React.useMemo(() => toGitHubRailScopeState(githubScopeEntry), [githubScopeEntry]);
 
   const surfaces = React.useMemo(() => {
     return getVisibleContextRailSurfaces({
       railOrder: contextRailOrder,
-      screenWidth,
       tabs,
       githubScope,
       hasExtensionContent,
     });
-  }, [contextRailOrder, screenWidth, tabs, githubScope, hasExtensionContent]);
+  }, [contextRailOrder, tabs, githubScope, hasExtensionContent]);
 
   const panelRailIds = React.useMemo(() => railPanels.rail.map((panel) => panel.railId as string), [railPanels.rail]);
 

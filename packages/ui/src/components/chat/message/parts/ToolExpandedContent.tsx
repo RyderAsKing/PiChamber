@@ -37,9 +37,8 @@ const FileChange: React.FC<{ path: string; displayPath: string; patch: string; d
     const [mode, setMode] = React.useState<DiffViewMode>('unified');
     const canDraw = /^@@ -\d/m.test(patch);
     const openDiff = () => {
-        const ui = useUIStore.getState();
-        if (ui.isMobile) ui.navigateToDiff(displayPath);
-        else ui.openContextDiff(directory, displayPath);
+        if (mobileActions) mobileActions.openChanges({ diffPath: displayPath });
+        else useUIStore.getState().openContextDiff(directory, displayPath);
     };
     const actions = [
         { label: 'Open file at first change', icon: 'file-edit', run: () => void openToolFile(directory, path, getFirstChangedLine(patch) ?? 1, mobileActions) },

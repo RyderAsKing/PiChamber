@@ -37,7 +37,6 @@ export const reconnectAppForTransportSwitch = (): void => {
 
 export const resetAppForRuntimeEndpointChange = (detail: RuntimeEndpointChangedDetail): void => {
   useSessionUIStore.getState().prepareForRuntimeSwitch(detail.previousRuntimeKey);
-  useUIStore.getState().prepareForRuntimeSwitch(detail.previousRuntimeKey);
   // Clear ownership before the generation bump so mounted views cannot attach
   // an old PTY ID on the new runtime.
   useTerminalStore.getState().clearAll();
@@ -89,13 +88,9 @@ export const resetAppForRuntimeEndpointChange = (detail: RuntimeEndpointChangedD
   useGitHubPrStatusStore.getState().resetForRuntimeSwitch();
   useFilesViewTabsStore.getState().resetForRuntimeSwitch(detail.runtimeKey);
   useSessionUIStore.getState().restoreForRuntimeSwitch(detail.runtimeKey);
-  useUIStore.getState().restoreForRuntimeSwitch(detail.runtimeKey);
   const uiState = useUIStore.getState();
   updateBrowserURL({
     sessionId: useSessionUIStore.getState().currentSessionId,
-    tab: uiState.activeMainTab,
-    isSettingsOpen: uiState.isSettingsDialogOpen,
-    settingsPath: uiState.settingsPage,
-    diffFile: uiState.pendingDiffFile,
-  }, { replace: true, force: true });
+    settingsPage: uiState.isSettingsDialogOpen ? uiState.settingsPage : null,
+  }, { replace: true });
 };

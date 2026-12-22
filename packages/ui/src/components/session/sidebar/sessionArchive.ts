@@ -1,7 +1,10 @@
 import { toast } from '@/components/ui';
+import { getSessionDisplayTitle } from '@/lib/chat/sessionTitle';
+import type { Session } from '@/lib/chat/types';
 import { formatSessionCount } from '@/lib/sessionRetention';
 import { isSessionPinned, useSessionPinnedStore } from '@/stores/useSessionPinnedStore';
 import { useSessionUIStore } from '@/sync/session-ui-store';
+import { forksOf } from './sessionDelete';
 
 /**
  * Archive from the sidebar: no confirmation, a toast that names what went
@@ -28,6 +31,16 @@ const setPinned = (target: SessionArchiveTarget, pinned: boolean) => {
   if (isSessionPinned(pins.ids, target.directory, target.sessionId) === pinned) return;
   pins.toggle({ directory: target.directory, sessionId: target.sessionId });
 };
+
+/** Archives one session, with the forks it has among `sessions`. */
+export const archiveSessionWithUndo = (session: Session, sessions: readonly Session[]): Promise<void> => archiveSessionsWithUndo(
+  [{
+    sessionId: session.id,
+    directory: session.directory ?? null,
+    forkIds: forksOf(sessions, session.id).map((fork) => fork.id),
+  }],
+  { title: getSessionDisplayTitle(session, 'Untitled session') },
+);
 
 export const archiveSessionsWithUndo = async (
   targets: readonly SessionArchiveTarget[],

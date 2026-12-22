@@ -23,7 +23,6 @@ export interface ProjectActionsButtonProps {
   directory: string;
   className?: string;
   compact?: boolean;
-  allowMobile?: boolean;
 }
 
 export const ProjectActionsButton = ({
@@ -31,7 +30,6 @@ export const ProjectActionsButton = ({
   directory,
   className,
   compact = false,
-  allowMobile = false,
 }: ProjectActionsButtonProps) => {
   const {
     shouldRender,
@@ -45,7 +43,7 @@ export const ProjectActionsButton = ({
     handleSelectAction,
     openProjectActionsSettings,
     openContextPreview,
-  } = useProjectActionsRunner({ projectRef, directory, allowMobile });
+  } = useProjectActionsRunner({ projectRef, directory });
 
   if (!shouldRender || !resolvedSelected) {
     return null;

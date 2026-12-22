@@ -87,14 +87,12 @@ export const hasBlockingChatOverlay = (): boolean => {
   const {
     isCommandPaletteOpen,
     isHelpDialogOpen,
-    isSessionSwitcherOpen,
     isSettingsDialogOpen,
   } = useUIStore.getState();
 
   return (
     isCommandPaletteOpen ||
     isHelpDialogOpen ||
-    isSessionSwitcherOpen ||
     isSettingsDialogOpen
   );
 };

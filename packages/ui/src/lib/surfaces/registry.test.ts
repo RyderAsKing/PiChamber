@@ -9,13 +9,12 @@ import {
 
 const baseOptions = {
   railOrder: [],
-  screenWidth: 1200,
   tabs: [],
 } as const;
 
 describe('getVisibleContextRailSurfaces', () => {
   test('does not include removed surfaces like walkthrough or notes', () => {
-    const surfaces = getVisibleContextRailSurfaces({ ...baseOptions, screenWidth: 2400 });
+    const surfaces = getVisibleContextRailSurfaces(baseOptions);
     expect(CONTEXT_SURFACES.some((surface: { id: string }) => surface.id === 'walkthrough')).toBe(false);
     expect(CONTEXT_SURFACES.some((surface: { id: string }) => surface.id === 'notes')).toBe(false);
     expect(surfaces.some((surface) => surface.id === 'context')).toBe(true);

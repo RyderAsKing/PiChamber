@@ -50,8 +50,6 @@ export function getDeviceInfo(): DeviceInfo {
     // tablet/desktop branches scattered across shared components.
     // Tablet layout upgrades gate on useTabletLayout() (a size class) instead.
     deviceType = 'mobile';
-  } else if (hasTouchInput && width <= MOBILE_MAX_WIDTH_PX) {
-    deviceType = 'mobile';
   } else if (hasTouchInput && (width <= TABLET_MAX_WIDTH_PX || isExplicitTablet())) {
     deviceType = 'tablet';
   }

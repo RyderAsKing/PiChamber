@@ -223,7 +223,6 @@ export const isGitHubRepoAvailable = (scope: GitHubRailScopeState | undefined): 
 
 type VisibleRailSurfacesOptions = {
   railOrder: readonly string[];
-  screenWidth: number;
   tabs: readonly { mode: ContextPanelMode }[];
   /** GitHub scope state for the current directory. Omitted callers keep the
    * previous behavior for non-github surfaces; github-repo surfaces hide

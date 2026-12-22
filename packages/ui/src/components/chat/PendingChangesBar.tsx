@@ -101,7 +101,6 @@ export const PendingChangesBar: React.FC<{ align?: 'start' | 'end' }> = React.me
         setIsExpanded(false);
         const store = useUIStore.getState();
         if (mobileActions) mobileActions.openChanges({ diffPath: path, staged: onlyStaged });
-        else if (store.isMobile) store.navigateToDiff(path, onlyStaged);
         else store.openContextDiff(currentDirectory, path, onlyStaged);
     };
 

@@ -16,7 +16,6 @@ import {
   usePullFilesEntry,
 } from '@/stores/useGitHubPullRequestsStore';
 import { useGitStore } from '@/stores/useGitStore';
-import { useUIStore } from '@/stores/useUIStore';
 import { useSessionUIStore } from '@/sync/session-ui-store';
 import { GitHubChecksGlyph, GitHubDiffStat, GitHubMetaRow } from '../GitHubDetailScaffold';
 import {
@@ -274,7 +273,6 @@ export const PullDetail: React.FC<{
               size="xs"
               onClick={() => {
                 useSessionUIStore.getState().openNewSessionDraft({ directoryOverride: checkedOut.path });
-                useUIStore.getState().setActiveMainTab('chat');
               }}
             >
               Open session here

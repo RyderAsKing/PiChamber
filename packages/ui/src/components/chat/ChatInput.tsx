@@ -1302,7 +1302,6 @@ const ChatInputComponent: React.FC<ChatInputProps> = ({
         // the current view.
         toast.info('Worktree queued', draftAtSend.id ? { id: `worktree-queued:${draftAtSend.id}` } : undefined);
         useSessionUIStore.getState().openNewSessionDraft();
-        useUIStore.getState().setActiveMainTab('chat');
         worktreeCreationReceipt = await worktreeRequest;
         if (!worktreeCreationReceipt) {
           // Task-owned recovery: the failed prompt/mentions/attachments are

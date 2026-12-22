@@ -4,135 +4,59 @@ import { ErrorBoundary } from '../ui/ErrorBoundary';
 import { useUIStore } from '@/stores/useUIStore';
 import { usePanelSlide } from './usePanelSlide';
 
-const SIDEBAR_CONTENT_WIDTH = 280;
-const SIDEBAR_MIN_WIDTH = 280;
-const SIDEBAR_MAX_WIDTH = 500;
+const MIN_WIDTH = 280;
+const MAX_WIDTH = 500;
 
-interface SidebarProps {
-    isOpen: boolean;
-    isMobile: boolean;
-    children: React.ReactNode;
-}
+const clampWidth = (width: number) => Math.min(MAX_WIDTH, Math.max(MIN_WIDTH, width));
 
-export const Sidebar: React.FC<SidebarProps> = ({ isOpen, isMobile, children }) => {
+/** The sessions sidebar: slides in and out, and resizes from its right edge. */
+export const Sidebar: React.FC<{ isOpen: boolean; children: React.ReactNode }> = ({ isOpen, children }) => {
     const sidebarWidth = useUIStore((state) => state.sidebarWidth);
     const setSidebarWidth = useUIStore((state) => state.setSidebarWidth);
-    const [isResizing, setIsResizing] = React.useState(false);
-    const startXRef = React.useRef(0);
-    const startWidthRef = React.useRef(sidebarWidth || SIDEBAR_CONTENT_WIDTH);
-    const resizingWidthRef = React.useRef<number | null>(null);
-    const activeResizePointerIDRef = React.useRef<number | null>(null);
-    const sidebarRef = React.useRef<HTMLElement | null>(null);
-
-    const clampSidebarWidth = React.useCallback((value: number) => {
-        return Math.min(SIDEBAR_MAX_WIDTH, Math.max(SIDEBAR_MIN_WIDTH, value));
-    }, []);
-
-    const applyLiveWidth = React.useCallback((nextWidth: number) => {
-        const sidebar = sidebarRef.current;
-        if (!sidebar) {
-            return;
-        }
-
-        sidebar.style.width = `${nextWidth}px`;
-        sidebar.style.minWidth = `${nextWidth}px`;
-        sidebar.style.maxWidth = `${nextWidth}px`;
-        sidebar.style.setProperty('--oc-left-sidebar-width', `${nextWidth}px`);
-    }, []);
-
-    React.useEffect(() => {
-        if (isMobile && isResizing) {
-            setIsResizing(false);
-        }
-    }, [isMobile, isResizing]);
-
-    React.useEffect(() => {
-        if (!isResizing) {
-            resizingWidthRef.current = null;
-            activeResizePointerIDRef.current = null;
-        }
-    }, [isResizing]);
-
     const slide = usePanelSlide(isOpen);
+    const sidebarRef = React.useRef<HTMLElement | null>(null);
+    // While dragging, the width is written straight to the element: rendering
+    // the session list for every pointer move would not keep up.
+    const dragRef = React.useRef<{ pointerId: number; startX: number; startWidth: number; width: number } | null>(null);
+    const [isResizing, setIsResizing] = React.useState(false);
 
-    if (isMobile) {
-        return null;
-    }
-
-    const openWidth = Math.min(
-        SIDEBAR_MAX_WIDTH,
-        Math.max(SIDEBAR_MIN_WIDTH, sidebarWidth || SIDEBAR_CONTENT_WIDTH)
-    );
-    const appliedWidth = slide.layoutVisible ? openWidth : 0;
+    const openWidth = clampWidth(sidebarWidth || MIN_WIDTH);
+    const layoutWidth = isResizing && dragRef.current ? dragRef.current.width : slide.layoutVisible ? openWidth : 0;
 
     const handlePointerDown = (event: React.PointerEvent) => {
-        if (!isOpen) {
-            return;
-        }
-
-        try {
-            event.currentTarget.setPointerCapture(event.pointerId);
-        } catch {
-            // ignore
-        }
-
-        activeResizePointerIDRef.current = event.pointerId;
+        event.currentTarget.setPointerCapture(event.pointerId);
+        dragRef.current = { pointerId: event.pointerId, startX: event.clientX, startWidth: openWidth, width: openWidth };
         setIsResizing(true);
-        startXRef.current = event.clientX;
-        startWidthRef.current = appliedWidth;
-        resizingWidthRef.current = appliedWidth;
-        applyLiveWidth(appliedWidth);
         event.preventDefault();
     };
 
     const handlePointerMove = (event: React.PointerEvent) => {
-        if (isMobile || !isResizing || activeResizePointerIDRef.current !== event.pointerId) {
-            return;
-        }
-
-        const delta = event.clientX - startXRef.current;
-        const nextWidth = clampSidebarWidth(startWidthRef.current + delta);
-        if (resizingWidthRef.current === nextWidth) {
-            return;
-        }
-
-        resizingWidthRef.current = nextWidth;
-        applyLiveWidth(nextWidth);
+        const drag = dragRef.current;
+        const sidebar = sidebarRef.current;
+        if (!sidebar || drag?.pointerId !== event.pointerId) return;
+        drag.width = clampWidth(drag.startWidth + event.clientX - drag.startX);
+        const width = `${drag.width}px`;
+        Object.assign(sidebar.style, { width, minWidth: width, maxWidth: width });
+        sidebar.style.setProperty('--oc-left-sidebar-width', width);
     };
 
     const handlePointerEnd = (event: React.PointerEvent) => {
-        if (activeResizePointerIDRef.current !== event.pointerId || isMobile) {
-            return;
-        }
-
-        try {
-            event.currentTarget.releasePointerCapture(event.pointerId);
-        } catch {
-            // ignore
-        }
-
-        const finalWidth = clampSidebarWidth(resizingWidthRef.current ?? appliedWidth);
-        activeResizePointerIDRef.current = null;
-        resizingWidthRef.current = null;
+        const drag = dragRef.current;
+        if (drag?.pointerId !== event.pointerId) return;
+        dragRef.current = null;
         setIsResizing(false);
-        setSidebarWidth(finalWidth);
+        setSidebarWidth(drag.width);
     };
-
-    const currentWidth = isResizing ? (resizingWidthRef.current ?? appliedWidth) : appliedWidth;
-    const layoutWidth = isResizing ? currentWidth : appliedWidth;
 
     return (
         <aside
             ref={sidebarRef}
-            className={cn(
-                'relative flex h-full overflow-hidden motion-reduce:transition-none',
-                'bg-sidebar',
-            )}
+            className="relative flex h-full overflow-hidden bg-sidebar motion-reduce:transition-none"
             style={{
                 width: `${layoutWidth}px`,
                 minWidth: `${layoutWidth}px`,
                 maxWidth: `${layoutWidth}px`,
-                ['--oc-left-sidebar-width' as string]: `${isResizing ? currentWidth : openWidth}px`,
+                ['--oc-left-sidebar-width' as string]: `${isResizing ? layoutWidth : openWidth}px`,
                 overflowX: 'clip',
                 transform: isResizing || slide.slidIn ? 'translateX(0)' : 'translateX(-100%)',
                 transition: isResizing ? 'none' : slide.transition,
@@ -140,25 +64,25 @@ export const Sidebar: React.FC<SidebarProps> = ({ isOpen, isMobile, children }) 
             aria-hidden={!isOpen || layoutWidth === 0}
         >
             {isOpen && (
-                <div
-                    className="pointer-events-none absolute inset-0 z-30 shadow-[inset_-2px_0_10px_-2px_rgb(0_0_0_/_0.06)]"
-                    aria-hidden="true"
-                />
-            )}
-            {isOpen && (
-                <div
-                    className={cn(
-                        'absolute right-0 top-0 z-20 h-full w-[3px] cursor-col-resize hover:bg-[var(--interactive-border)]/80 transition-colors',
-                        isResizing && 'bg-[var(--interactive-border)]'
-                    )}
-                    onPointerDown={handlePointerDown}
-                    onPointerMove={handlePointerMove}
-                    onPointerUp={handlePointerEnd}
-                    onPointerCancel={handlePointerEnd}
-                    role="separator"
-                    aria-orientation="vertical"
-                    aria-label={"Resize left panel"}
-                />
+                <>
+                    <div
+                        className="pointer-events-none absolute inset-0 z-30 shadow-[inset_-2px_0_10px_-2px_rgb(0_0_0_/_0.06)]"
+                        aria-hidden="true"
+                    />
+                    <div
+                        className={cn(
+                            'absolute right-0 top-0 z-20 h-full w-[3px] cursor-col-resize transition-colors hover:bg-[var(--interactive-border)]/80',
+                            isResizing && 'bg-[var(--interactive-border)]',
+                        )}
+                        onPointerDown={handlePointerDown}
+                        onPointerMove={handlePointerMove}
+                        onPointerUp={handlePointerEnd}
+                        onPointerCancel={handlePointerEnd}
+                        role="separator"
+                        aria-orientation="vertical"
+                        aria-label="Resize left panel"
+                    />
+                </>
             )}
             <div
                 className={cn(
@@ -167,7 +91,6 @@ export const Sidebar: React.FC<SidebarProps> = ({ isOpen, isMobile, children }) 
                     !isOpen && 'pointer-events-none select-none',
                 )}
                 style={{ width: 'var(--oc-left-sidebar-width)', overflowX: 'hidden' }}
-                aria-hidden={!isOpen}
             >
                 <div className="min-h-0 flex-1 overflow-y-auto">
                     <ErrorBoundary>{children}</ErrorBoundary>

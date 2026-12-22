@@ -7,8 +7,6 @@ import { Button } from '@/components/ui/button';
 import { TooltipProvider } from '@/components/ui/tooltip';
 import { BackgroundTasksMenu } from '@/components/worktree/BackgroundTasksMenu';
 import { useDebouncedValue } from '@/hooks/useDebouncedValue';
-import { getSessionDisplayTitle } from '@/lib/chat/sessionTitle';
-import type { Session } from '@/lib/chat/types';
 import { useDeviceInfo } from '@/lib/device';
 import { normalizePath } from '@/lib/pathNormalization';
 import { DEFAULT_SIDEBAR_VIEW_MODE, isSidebarViewMode } from '@/lib/sidebarViewMode';
@@ -23,8 +21,8 @@ import { useSessionUIStore } from '@/sync/session-ui-store';
 import { BulkActionBar } from './sidebar/BulkActionBar';
 import { FolderSession } from './sidebar/FolderSession';
 import { useSidebarSessions } from './sidebar/hooks/useSidebarSessions';
-import { archiveSessionsWithUndo } from './sidebar/sessionArchive';
-import { deleteSessionsAndTell } from './sidebar/sessionDelete';
+import { archiveSessionWithUndo } from './sidebar/sessionArchive';
+import { sessionDeleteRequest } from './sidebar/sessionDelete';
 import { SessionDeleteDialog } from './sidebar/SessionDeleteDialog';
 import { SidebarContext, type DeleteRequest, type Sidebar } from './sidebar/sidebarContext';
 import { SidebarConnectionBanner } from './sidebar/SidebarConnectionBanner';
@@ -45,21 +43,6 @@ interface SessionSidebarProps {
   onNavigateAway?: () => void;
   allowReselect?: boolean;
 }
-
-/** On phones the sidebar covers the chat, so going to the chat closes it. */
-const showChat = (mobileVariant: boolean) => {
-  const ui = useUIStore.getState();
-  ui.closeMainSurfaces();
-  if (!mobileVariant) return;
-  ui.setActiveMainTab('chat');
-  ui.setSessionSwitcherOpen(false);
-};
-
-/** The forks of a session, and theirs. */
-const forksOf = (sessions: readonly Session[], sessionId: string): Session[] => {
-  const forks = sessions.filter((session) => session.parentID === sessionId);
-  return [...forks, ...forks.flatMap((fork) => forksOf(sessions, fork.id))];
-};
 
 const SessionSidebarComponent: React.FC<SessionSidebarProps> = ({
   isVisible = true,
@@ -104,10 +87,10 @@ const SessionSidebarComponent: React.FC<SessionSidebarProps> = ({
       confirmDelete,
       select: (sessionId, directory, { keepPanelOpen = false } = {}) => {
         streamPerfMark('navigation.session_select');
-        const { mobileVariant, allowReselect, onSessionSelected } = latestRef.current;
+        const { allowReselect, onSessionSelected } = latestRef.current;
         const ui = useSessionUIStore.getState();
         const isNew = ui.currentSessionId !== sessionId;
-        showChat(mobileVariant);
+        useUIStore.getState().closeMainSurfaces();
         setSearchText(null);
         if (isNew) {
           streamPerfMark('navigation.session_state_set');
@@ -116,28 +99,15 @@ const SessionSidebarComponent: React.FC<SessionSidebarProps> = ({
         if (!keepPanelOpen && (isNew || allowReselect)) onSessionSelected?.(sessionId);
       },
       archive: (session) => {
-        const forkIds = forksOf(latestRef.current.openSessions, session.id).map((fork) => fork.id);
-        void archiveSessionsWithUndo(
-          [{ sessionId: session.id, directory: session.directory ?? null, forkIds }],
-          { title: getSessionDisplayTitle(session, 'Untitled session') },
-        );
+        void archiveSessionWithUndo(session, latestRef.current.openSessions);
       },
       remove: (session, { skipConfirm = false } = {}) => {
-        const forks = forksOf(latestRef.current.openSessions, session.id);
-        const run = () => void deleteSessionsAndTell([session.id, ...forks.map((fork) => fork.id)]);
-        if (skipConfirm) {
-          run();
-          return;
-        }
-        const withForks = forks.length > 0 ? ` and its ${forks.length} ${forks.length === 1 ? 'sub-task' : 'sub-tasks'}` : '';
-        confirmDelete({
-          title: 'Delete session?',
-          description: `"${getSessionDisplayTitle(session)}"${withForks} will be permanently deleted.`,
-          run,
-        });
+        const request = sessionDeleteRequest(session, latestRef.current.openSessions);
+        if (skipConfirm) request.run();
+        else confirmDelete(request);
       },
       newSession: (options) => {
-        showChat(latestRef.current.mobileVariant);
+        useUIStore.getState().closeMainSurfaces();
         useSessionUIStore.getState().openNewSessionDraft(options);
         latestRef.current.onNavigateAway?.();
       },
@@ -198,7 +168,6 @@ const SessionSidebarComponent: React.FC<SessionSidebarProps> = ({
 
   const openSettings = (page?: string) => {
     const ui = useUIStore.getState();
-    if (mobileVariant) ui.setSessionSwitcherOpen(false);
     onNavigateAway?.();
     if (mobileAppActions) {
       mobileAppActions.openSettings(page);
@@ -208,13 +177,8 @@ const SessionSidebarComponent: React.FC<SessionSidebarProps> = ({
     ui.setSettingsDialogOpen(true);
   };
   const openDraftInFolder = React.useCallback((projectId: string, directory: string) => {
-    if (latestRef.current.mobileVariant) showChat(true);
     useSessionUIStore.getState().openNewSessionDraft({ selectedProjectId: projectId, directoryOverride: directory });
   }, []);
-  const startSession = () => {
-    useUIStore.getState().setActiveMainTab('chat');
-    actions.newSession();
-  };
 
   return (
     <SidebarContext.Provider value={sidebar}>
@@ -222,7 +186,7 @@ const SessionSidebarComponent: React.FC<SessionSidebarProps> = ({
       <TooltipProvider delay={400} closeDelay={150} timeout={600}>
         <div data-session-sidebar="" className="relative flex h-full flex-col overflow-x-hidden text-foreground">
           <FolderSession sections={sections} select={actions.select} openDraft={openDraftInFolder} />
-          {mobileVariant ? null : <SidebarNav onNewSession={startSession} />}
+          {mobileVariant ? null : <SidebarNav onNewSession={() => actions.newSession()} />}
           <SidebarHeader
             search={{ text: searchText, setText: setSearchText, matches: query ? countSessions(shown) : null }}
             folderFilter={isWorkspace ? null : {
@@ -255,7 +219,7 @@ const SessionSidebarComponent: React.FC<SessionSidebarProps> = ({
           {mobileVariant && !hasSelection ? (
             <div className="flex shrink-0 flex-col gap-2 px-4 pb-[calc(0.75rem+var(--oc-safe-area-bottom,0px))] pt-2">
               <BackgroundTasksMenu variant="mobile" />
-              <Button type="button" size="lg" className="w-full" onClick={startSession}>
+              <Button type="button" size="lg" className="w-full" onClick={() => actions.newSession()}>
                 <Icon name="chat-new" className="size-4" />
                 New session
               </Button>

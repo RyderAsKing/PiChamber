@@ -61,10 +61,9 @@
   - Code `pre` / font-mono blocks in messages
   - `FileAttachment` scroll container
   - `SidebarHeader` mobile tabs
-  - `Header` main tab strip
   - `FilesView` editor tabs, `PierreDiffViewer`
 
-- **Touch-action**: chat containers (`chatMainRef`, `mainInteractiveRef`, drawer drawers) use `pan-x pan-y` (previously `pan-y`) so horizontal descendants can scroll natively; `preventDefault` is only called after horizontal intent is locked.
+- **Touch-action**: chat containers (`chatMainRef`, drawer drawers) use `pan-x pan-y` (previously `pan-y`) so horizontal descendants can scroll natively; `preventDefault` is only called after horizontal intent is locked.
 
 ## Shared Mobile Files and Changes Ownership
 
@@ -98,7 +97,7 @@ leave the dirty editor intact.
 
 ## Git View Lazy Mount
 
-- `MainLayout` does not mount `GitView` on initial mobile chat startup. It mounts the right-drawer view only when `(mobileRightSidebarOpen || mobileRightDrawerVisible)`; a route-addressable mobile `activeMainTab === 'git'` mounts the full view only when the drawer is closed, so `?tab=git` cannot produce a blank main area.
+- The desktop `ContextPanel` and the phone's `MobileWorkspaceDrawer` are the only places that mount `GitView`, and both mount it when it is first opened.
 
 - Draft/identity state survives drawer unmount via `gitViewSnapshots` (per-directory LRU in `git/gitViewSnapshots.ts`). Branch integration and commit log/history dialogs live in `git/UpdateBranchDialog.tsx` and `git/GitHistoryDialog.tsx`.
 

@@ -145,7 +145,6 @@ export const DirectoryExplorerDialog: React.FC<DirectoryExplorerDialogProps> = (
   const { pending, error, clearError, addFolder, cloneRepository, createProject } = useAddFolderSubmit({
     open,
     onClose: handleClose,
-    isMobile,
   });
 
   React.useEffect(() => {

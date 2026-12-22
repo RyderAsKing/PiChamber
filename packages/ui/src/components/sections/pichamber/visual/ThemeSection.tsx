@@ -13,9 +13,7 @@ import {
 import { SettingsInfoHint } from '@/components/sections/shared/SettingsInfoHint';
 import { cn } from '@/lib/utils';
 import { useThemeSystem } from '@/contexts/useThemeSystem';
-import { isDesktopShell, isWebRuntime } from '@/lib/desktop';
-import { useDeviceInfo } from '@/lib/device';
-import { getStoredMobileLayoutPreference, setStoredMobileLayoutPreference, type MobileLayoutPreference } from '@/lib/mobileLayoutPreference';
+import { isDesktopShell } from '@/lib/desktop';
 import { useUIStore } from '@/stores/useUIStore';
 import type { ThemeMode } from '@/types/theme';
 import { COLLAPSED_THEME_COUNT, type ThemeFamily, collapsedFamilies, familyOf, themeFamilies } from './themeFamilies';
@@ -27,11 +25,6 @@ const MODES: Array<{ value: ThemeMode; label: string }> = [
   { value: 'system', label: 'System' },
   { value: 'light', label: 'Light' },
   { value: 'dark', label: 'Dark' },
-];
-
-const MOBILE_LAYOUTS: Array<{ value: MobileLayoutPreference; label: string }> = [
-  { value: 'default', label: 'Old' },
-  { value: 'new', label: 'New' },
 ];
 
 /** One theme family as a radio pill: its swatch, in the half the mode shows, and its name. */
@@ -90,7 +83,6 @@ export const ThemeSection: React.FC = () => {
     customThemesLoading,
     reloadCustomThemes,
   } = useThemeSystem();
-  const { isMobile } = useDeviceInfo();
   const dockBadge = useUIStore((state) => state.dockBadgeEnabled);
   const setDockBadge = useUIStore((state) => state.setDockBadgeEnabled);
   const [themesReloading, setThemesReloading] = React.useState(false);
@@ -161,21 +153,6 @@ export const ThemeSection: React.FC = () => {
           </div>
         </div>
       </SettingsControlGroup>
-
-      {isMobile && isWebRuntime() && !isDesktopShell() && (
-        <SettingsStackedField label={'Mobile layout'}>
-          <SettingsChipGroup
-            value={getStoredMobileLayoutPreference()}
-            options={MOBILE_LAYOUTS}
-            onChange={(layout) => {
-              if (layout === getStoredMobileLayoutPreference()) return;
-              setStoredMobileLayoutPreference(layout);
-              window.location.reload();
-            }}
-            aria-label={'Mobile layout'}
-          />
-        </SettingsStackedField>
-      )}
 
       <WallpaperSettings />
 

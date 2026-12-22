@@ -1019,11 +1019,6 @@ export const FilesView: React.FC<FilesViewProps> = ({ mode = 'full', chrome = 'd
       await handleSelectFile(intent.file);
       return;
     }
-    if (intent.kind === 'tab') {
-      useUIStore.getState().setActiveMainTab(intent.tab);
-      return;
-    }
-
     if (root) removeOpenPath(root, intent.path);
     if (selectedFile?.path !== intent.path) return;
     if (intent.nextFile) {

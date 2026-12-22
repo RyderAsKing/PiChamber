@@ -345,8 +345,7 @@ const ChatPane: React.FC<ChatContainerProps> = ({ active = true, autoOpenDraft =
                 return;
             }
 
-            const { activeMainTab } = useUIStore.getState();
-            if (activeMainTab !== 'chat' || hasBlockingChatOverlay()) {
+            if (hasBlockingChatOverlay()) {
                 return;
             }
 

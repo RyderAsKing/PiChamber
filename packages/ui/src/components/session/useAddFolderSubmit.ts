@@ -1,7 +1,6 @@
 import React from 'react';
 import { runtimeFetch } from '@/lib/runtime-fetch';
 import { useProjectsStore } from '@/stores/useProjectsStore';
-import { useUIStore } from '@/stores/useUIStore';
 import { useSessionUIStore } from '@/sync/session-ui-store';
 import { trimTrailingSeparators } from './directoryExplorerPaths';
 
@@ -38,15 +37,11 @@ const postJson = (path: string, body: unknown, query?: Record<string, string>) =
 export function useAddFolderSubmit({
   open,
   onClose,
-  isMobile,
 }: {
   open: boolean;
   onClose: () => void;
-  isMobile: boolean;
 }) {
   const addProject = useProjectsStore((s) => s.addProject);
-  const setActiveMainTab = useUIStore((s) => s.setActiveMainTab);
-  const setSessionSwitcherOpen = useUIStore((s) => s.setSessionSwitcherOpen);
   const openNewSessionDraft = useSessionUIStore((s) => s.openNewSessionDraft);
 
   const [pending, setPending] = React.useState<AddFolderPending | null>(null);
@@ -65,13 +60,11 @@ export function useAddFolderSubmit({
         setError('PiChamber couldn’t add this folder. Check that the path is a folder.');
         return false;
       }
-      setActiveMainTab('chat');
-      if (isMobile) setSessionSwitcherOpen(false);
       openNewSessionDraft({ selectedProjectId: project.id, directoryOverride: project.path });
       onClose();
       return true;
     },
-    [addProject, isMobile, onClose, openNewSessionDraft, setActiveMainTab, setSessionSwitcherOpen],
+    [addProject, onClose, openNewSessionDraft],
   );
 
   const run = React.useCallback(

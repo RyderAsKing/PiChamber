@@ -40,7 +40,8 @@ import { getSessionDisplayTitle } from '@/lib/chat/sessionTitle';
 import { FileTypeIcon } from '@/components/icons/FileTypeIcon';
 import type { Session } from '@/lib/chat/types';
 import { formatShortcutForDisplay, getEffectiveShortcutCombo } from '@/lib/shortcuts';
-import { canUseElectronDesktopIPC, invokeDesktop, isDesktopShell, isWebRuntime } from '@/lib/desktop';
+import { openDraftMiniChat } from '@/components/session/openMiniChat';
+import { canUseElectronDesktopIPC, isDesktopShell, isWebRuntime } from '@/lib/desktop';
 import { SETTINGS_PAGE_METADATA, type SettingsRuntimeContext } from '@/lib/settings/metadata';
 
 const EMPTY_PINNED_SESSION_IDS = new Set<string>();
@@ -97,10 +98,8 @@ export const CommandPalette: React.FC = () => {
 const CommandPaletteDialog: React.FC<{ onOpenChangeComplete: (open: boolean) => void }> = ({ onOpenChangeComplete }) => {
   const isCommandPaletteOpen = useUIStore((s) => s.isCommandPaletteOpen);
   const setCommandPaletteOpen = useUIStore((s) => s.setCommandPaletteOpen);
-  const setActiveMainTab = useUIStore((s) => s.setActiveMainTab);
   const setSettingsDialogOpen = useUIStore((s) => s.setSettingsDialogOpen);
   const setSettingsPage = useUIStore((s) => s.setSettingsPage);
-  const setSessionSwitcherOpen = useUIStore((s) => s.setSessionSwitcherOpen);
   const toggleSidebar = useUIStore((s) => s.toggleSidebar);
   const openContextOverview = useUIStore((s) => s.openContextOverview);
   const openContextSurface = useUIStore((s) => s.openContextSurface);
@@ -121,7 +120,6 @@ const CommandPaletteDialog: React.FC<{ onOpenChangeComplete: (open: boolean) => 
   ));
   const currentDirectory = useDirectoryStore((s) => s.currentDirectory);
   const homeDirectory = useDirectoryStore((s) => s.homeDirectory);
-  const activeProject = useProjectsStore((s) => s.getActiveProject());
   const projects = useProjectsStore((s) => s.projects);
   const effectiveDirectory = useEffectiveDirectory();
   const searchFiles = useFileSearchStore((s) => s.searchFiles);
@@ -184,8 +182,6 @@ const CommandPaletteDialog: React.FC<{ onOpenChangeComplete: (open: boolean) => 
         shortcutId: 'new_chat',
         searchText: "New session",
         onSelect: run(() => {
-          setActiveMainTab('chat');
-          setSessionSwitcherOpen(false);
           openNewSessionDraft();
         }),
       },
@@ -200,22 +196,11 @@ const CommandPaletteDialog: React.FC<{ onOpenChangeComplete: (open: boolean) => 
       },
       {
         id: 'toggle-sidebar',
-        title: isMobile
-          ? "Show session switcher"
-          : "Toggle sidebar",
+        title: "Toggle sidebar",
         icon: <Icon name="layout-left" className="mr-2 h-4 w-4" />,
         shortcutId: 'toggle_sidebar',
-        searchText: isMobile
-          ? "Show session switcher"
-          : "Toggle sidebar",
-        onSelect: run(() => {
-          if (isMobile) {
-            const { isSessionSwitcherOpen } = useUIStore.getState();
-            setSessionSwitcherOpen(!isSessionSwitcherOpen);
-          } else {
-            toggleSidebar();
-          }
-        }),
+        searchText: "Toggle sidebar",
+        onSelect: run(toggleSidebar),
       },
       {
         id: 'toggle-terminal',
@@ -252,30 +237,18 @@ const CommandPaletteDialog: React.FC<{ onOpenChangeComplete: (open: boolean) => 
         icon: <Icon name="window" className="mr-2 h-4 w-4" />,
         shortcutId: 'new_mini_chat',
         searchText: "New Mini Chat window",
-        onSelect: run(() => {
-          void invokeDesktop('desktop_open_draft_mini_chat_window', {
-            directory: normalizePath(currentDirectory || activeProject?.path || ''),
-            projectId: activeProject?.id ?? null,
-          }).catch((error) => {
-            console.warn('[command-palette] failed to open draft mini chat window', error);
-          });
-        }),
+        onSelect: run(openDraftMiniChat),
       });
     }
     return list;
   }, [
     run,
-    isMobile,
-    setActiveMainTab,
-    setSessionSwitcherOpen,
     openNewSessionDraft,
     toggleSidebar,
     openContextSurface,
     currentDirectory,
     openContextOverview,
     setSettingsDialogOpen,
-    activeProject?.id,
-    activeProject?.path,
   ]);
 
   // ---------------------------------------------------------------------------

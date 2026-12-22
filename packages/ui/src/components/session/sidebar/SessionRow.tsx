@@ -7,17 +7,17 @@ import { ProjectIcon } from '@/components/ui/ProjectIcon';
 import { WorkingMark } from '@/components/ui/WorkingMark';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
 import { toast } from '@/components/ui';
+import { openSessionMiniChat } from '@/components/session/openMiniChat';
+import { SessionRenameForm } from '@/components/session/SessionRenameForm';
 import { SessionActivityDuration } from '@/components/session/SessionActivityDuration';
 import { SessionSandboxMark } from '@/components/session/SessionSandboxMark';
 import { titleSwapClassName, useGeneratedTitleSwap } from '@/components/session/useGeneratedTitleSwap';
 import { openPullRequestInSurface } from '@/components/views/github/openPullRequestInSurface';
 import { useShiftKeyHeld } from '@/hooks/useShiftKeyHeld';
 import { getSessionDisplayTitle } from '@/lib/chat/sessionTitle';
-import { copyTextToClipboard } from '@/lib/clipboard';
-import { canUseElectronDesktopIPC, invokeDesktop } from '@/lib/desktop';
+import { copyWithToast } from '@/lib/copyWithToast';
+import { canUseElectronDesktopIPC } from '@/lib/desktop';
 import { exportSession } from '@/lib/exportSession';
-import { getRuntimeBearerTokenSync } from '@/lib/runtime-auth';
-import { getRuntimeApiBaseUrl } from '@/lib/runtime-switch';
 import { formatSnoozeWake, resolveSnoozePresets } from '@/lib/sessionShelf';
 import { cn } from '@/lib/utils';
 import { useGitBranchLabel, useIsGitRepo } from '@/stores/useGitStore';
@@ -139,62 +139,6 @@ const ArchiveOrDelete: React.FC<{ onArchive: () => void; onDelete: () => void }>
   );
 };
 
-/** Enter, the check mark or a press elsewhere saves; Escape and the cross do not. */
-const RenameForm: React.FC<{ sessionId: string; title: string; compact: boolean; onDone: () => void }> = ({ sessionId, title, compact, onDone }) => {
-  const [draft, setDraft] = React.useState(title);
-  const formRef = React.useRef<HTMLFormElement>(null);
-  const savingRef = React.useRef(false);
-  const save = async () => {
-    if (savingRef.current) return;
-    savingRef.current = true;
-    const next = draft.trim();
-    try {
-      if (next && next !== title) await useSessionUIStore.getState().updateSessionTitle(sessionId, next);
-    } catch (error) {
-      console.warn('[session-sidebar] rename failed', error);
-      toast.error('Could not rename the session');
-    }
-    onDone();
-  };
-  const saveRef = React.useRef(save);
-  saveRef.current = save;
-  React.useEffect(() => {
-    const onMouseDown = (event: MouseEvent) => {
-      if (!formRef.current?.contains(event.target as Node)) void saveRef.current();
-    };
-    document.addEventListener('mousedown', onMouseDown);
-    return () => document.removeEventListener('mousedown', onMouseDown);
-  }, []);
-
-  return (
-    <form
-      ref={formRef}
-      data-session-rename-form={sessionId}
-      className={cn('flex min-w-0 flex-1 items-center gap-2', compact ? 'min-h-5' : 'min-h-8')}
-      onPointerDown={(event) => event.stopPropagation()}
-      onSubmit={(event) => { event.preventDefault(); void save(); }}
-    >
-      <input
-        autoFocus
-        value={draft}
-        placeholder="Rename"
-        onChange={(event) => setDraft(event.target.value)}
-        onKeyDown={(event) => {
-          event.stopPropagation();
-          if (event.key === 'Escape') onDone();
-        }}
-        className="min-w-0 flex-1 bg-transparent typography-ui-label text-foreground outline-none placeholder:text-muted-foreground"
-      />
-      <button type="submit" aria-label="Save session name" title="Save session name" className={cn('shrink-0 text-muted-foreground hover:text-foreground', focusRing)}>
-        <Icon name="check" className="size-4" />
-      </button>
-      <button type="button" onClick={onDone} aria-label="Cancel renaming session" title="Cancel renaming session" className={cn('shrink-0 text-muted-foreground hover:text-foreground', focusRing)}>
-        <Icon name="close" className="size-4" />
-      </button>
-    </form>
-  );
-};
-
 const MenuItem: React.FC<{ icon: IconName; label: string; disabled?: boolean; danger?: boolean; onClick: () => void }> = ({ icon, label, danger, ...props }) => (
   <ContextMenuItem {...props} className={danger ? 'text-destructive focus:text-destructive' : undefined}>
     <Icon name={icon} className="mr-1 size-4" />
@@ -202,24 +146,9 @@ const MenuItem: React.FC<{ icon: IconName; label: string; disabled?: boolean; da
   </ContextMenuItem>
 );
 
-const copySessionId = async (sessionId: string) => {
-  const result = await copyTextToClipboard(sessionId).catch(() => null);
-  if (result?.ok) toast.success('Session ID copied');
-  else toast.error('Failed to copy session ID');
-};
-
 const restoreSession = async (sessionId: string) => {
   if (await useSessionUIStore.getState().unarchiveSession(sessionId)) toast.success('Session unarchived');
   else toast.error('Could not unarchive the session');
-};
-
-const openMiniChatWindow = (sessionId: string, directory: string) => {
-  invokeDesktop('desktop_open_session_mini_chat_window', {
-    sessionId,
-    directory,
-    apiBaseUrl: getRuntimeApiBaseUrl(),
-    clientToken: getRuntimeBearerTokenSync(),
-  }).catch((error) => console.warn('[session-sidebar] failed to open mini chat window', error));
 };
 
 interface SessionRowProps {
@@ -383,7 +312,7 @@ const SessionRowComponent: React.FC<SessionRowProps> = ({ node, project, showFol
                 </span>
               ) : null}
               {renaming ? (
-                <RenameForm sessionId={id} title={title} compact={isTree} onDone={() => setRenaming(false)} />
+                <SessionRenameForm sessionId={id} title={title} className={isTree ? 'min-h-5' : 'min-h-8'} onDone={() => setRenaming(false)} />
               ) : (
                 <button
                   type="button"
@@ -500,7 +429,7 @@ const SessionRowComponent: React.FC<SessionRowProps> = ({ node, project, showFol
         </ContextMenuTrigger>
         <ContextMenuContent className="min-w-[180px]" finalFocus={() => !renameNextRef.current}>
           <MenuItem icon="pencil-ai" label="Rename" onClick={() => { renameNextRef.current = true; }} />
-          <MenuItem icon="file-copy" label="Copy session ID" onClick={() => void copySessionId(id)} />
+          <MenuItem icon="file-copy" label="Copy session ID" onClick={() => void copyWithToast(id, 'session ID')} />
           <MenuItem
             icon={isPinned ? 'unpin' : 'pushpin'}
             label={isPinned ? 'Unpin session' : 'Pin session'}
@@ -524,7 +453,7 @@ const SessionRowComponent: React.FC<SessionRowProps> = ({ node, project, showFol
           ) : null}
           <MenuItem icon="download" label="Export Markdown" onClick={() => void exportSession({ id, title: session.title, directory })} />
           {canUseElectronDesktopIPC() ? (
-            <MenuItem icon="window" label="Open in Mini Chat window" disabled={!directory} onClick={() => openMiniChatWindow(id, directory!)} />
+            <MenuItem icon="window" label="Open in Mini Chat window" disabled={!directory} onClick={() => openSessionMiniChat(id, directory!)} />
           ) : null}
           <ContextMenuSeparator />
           {archived

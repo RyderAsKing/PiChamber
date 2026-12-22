@@ -28,6 +28,7 @@ import { useEffectiveDirectory } from '@/hooks/useEffectiveDirectory';
 import { useRuntimeAPIs } from '@/hooks/useRuntimeAPIs';
 import { useGitHubScopeStore } from '@/stores/useGitHubScopeStore';
 import { normalizeDirectoryPathKey } from '@/lib/directoryPathKey';
+import { TabletHeader } from './TabletHeader';
 import { DedicatedMobileAppProvider, type MobileAppActions } from './mobileAppContext';
 import { getAutoConnectTargetLabel } from './mobileConnections';
 import { isCapacitorMobileApp, useNativeAndroidBackButton } from './mobileNativeChrome';
@@ -42,7 +43,6 @@ import {
   settleTabletPanel,
 } from './drawerSurface';
 import { IpadSidebarResizeHandle } from './IpadSidebarResizeHandle';
-import { Header } from '@/components/layout/Header';
 import { TitlebarLeftControls } from '@/components/layout/TitlebarLeftControls';
 import { usePanelSlide } from '@/components/layout/usePanelSlide';
 import {
@@ -232,10 +232,6 @@ export const MobileShell: React.FC<MobileShellProps> = ({ onActiveConnectionDele
       setWorkspaceOpenSafely(true);
     }
   }, [workspaceOpen, workspaceTab, setWorkspaceTab, setWorkspaceOpenSafely]);
-
-  const handleToggleWorkspace = React.useCallback(() => {
-    setWorkspaceOpenSafely(!workspaceOpen);
-  }, [workspaceOpen, setWorkspaceOpenSafely]);
 
   const handleTabletSessionsOpenChange = React.useCallback((nextOpen: boolean) => {
     if (!nextOpen && !roomyForPanels) setSidebarOpen(false);
@@ -565,13 +561,11 @@ export const MobileShell: React.FC<MobileShellProps> = ({ onActiveConnectionDele
         <div className="relative flex h-full min-w-0 flex-1 flex-col" data-page-scroll-lock="true">
           {isTabletLayout ? (
             <>
-              <TitlebarLeftControls />
-              <Header
-                onToggleRightDrawer={handleToggleWorkspace}
-                rightDrawerOpen={workspaceOpen}
-                tabletWorkspaceTab={workspaceTab}
-                onSelectTabletWorkspaceTab={handleTabletWorkspaceTabSelect}
-                tabletGitHubTabsAvailable={githubTabsAvailable}
+              <TitlebarLeftControls tablet />
+              <TabletHeader
+                openTab={workspaceOpen ? workspaceTab : null}
+                onSelectTab={handleTabletWorkspaceTabSelect}
+                githubTabsAvailable={githubTabsAvailable}
               />
             </>
           ) : (

@@ -18,9 +18,8 @@ import {
   restoreWorktreeFailedSend,
 } from '@/components/chat/composer/submit/worktreeFailedSend';
 import { useWorktreeCreationStore, type WorktreeCreationEntry } from '@/stores/useWorktreeCreationStore';
-import { useUIStore } from '@/stores/useUIStore';
 import { useSessionUIStore } from '@/sync/session-ui-store';
-import { DESKTOP_HEADER_ICON_BUTTON_CLASS } from '@/components/layout/header/HeaderIconActionButton';
+import { HEADER_BUTTON_CLASS } from '@/components/layout/header/headerButton';
 
 /**
  * Concise stable task identifier for screen-reader Restore draft names.
@@ -81,7 +80,6 @@ export const BackgroundTasksMenu: React.FC<{ variant?: 'desktop' | 'mobile' }> =
       sessionState.openNewSessionDraft({ directoryOverride: receipt.path });
     }
     useWorktreeCreationStore.getState().clearEntry(entry.key);
-    useUIStore.getState().setActiveMainTab('chat');
     setOpen(false);
   };
 
@@ -92,7 +90,7 @@ export const BackgroundTasksMenu: React.FC<{ variant?: 'desktop' | 'mobile' }> =
           type="button"
           className={cn(
             variant === 'desktop'
-              ? DESKTOP_HEADER_ICON_BUTTON_CLASS
+              ? HEADER_BUTTON_CLASS
               : 'pointer-events-auto inline-flex h-10 w-full items-center justify-center gap-2 rounded-lg border border-border bg-sidebar px-3 typography-ui-label font-medium text-foreground shadow-lg hover:bg-interactive-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary',
             variant === 'desktop' && 'relative w-auto px-2.5',
           )}

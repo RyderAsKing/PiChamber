@@ -57,7 +57,6 @@ export function ArchiveView(): React.ReactNode {
 function ArchiveDialog({ onOpenChangeComplete }: { onOpenChangeComplete: (open: boolean) => void }): React.ReactNode {
   const open = useAnimatedOpen(useUIStore((state) => state.isArchivePageOpen));
   const setOpen = useUIStore((state) => state.setArchivePageOpen);
-  const setActiveMainTab = useUIStore((state) => state.setActiveMainTab);
   const setCurrentSession = useSessionUIStore((state) => state.setCurrentSession);
   const unarchiveSession = useSessionUIStore((state) => state.unarchiveSession);
   const homeDirectory = useDirectoryStore((state) => state.homeDirectory);
@@ -115,9 +114,8 @@ function ArchiveDialog({ onOpenChangeComplete }: { onOpenChangeComplete: (open: 
   const openSession = React.useCallback((session: Session) => {
     const directory = normalizePath(resolveGlobalSessionDirectory(session));
     setCurrentSession(session.id, directory ?? undefined);
-    setActiveMainTab('chat');
     setOpen(false);
-  }, [setActiveMainTab, setCurrentSession, setOpen]);
+  }, [setCurrentSession, setOpen]);
 
   const restoreSession = (session: Session) => {
     void unarchiveSession(session.id).then((success) => {

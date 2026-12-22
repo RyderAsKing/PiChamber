@@ -36,13 +36,11 @@ export type UrlWatchEntry = {
 export interface UseProjectActionsRunnerProps {
   projectRef: ProjectRef | null;
   directory: string;
-  allowMobile?: boolean;
 }
 
 export function useProjectActionsRunner({
   projectRef,
   directory,
-  allowMobile = false,
 }: UseProjectActionsRunnerProps) {
   const { currentTheme } = useThemeSystem();
   const { terminal } = useRuntimeAPIs();
@@ -297,10 +295,6 @@ export function useProjectActionsRunner({
   ]);
 
   const runAction = React.useCallback(async (action: PiChamberProjectAction) => {
-    if (!allowMobile && isMobile) {
-      return;
-    }
-
     if (!normalizedDirectory) {
       toast.error("No active directory for action");
       return;
@@ -459,8 +453,6 @@ export function useProjectActionsRunner({
     currentTheme.colors.syntax.base.foreground,
     currentTheme.metadata.variant,
     getOrCreateActionTab,
-    allowMobile,
-    isMobile,
     normalizedDirectory,
     terminalLoginShell,
     terminalShell,
@@ -577,7 +569,7 @@ export function useProjectActionsRunner({
     return state.sessions.get(previewRun.directory)?.tabs.find((tab) => tab.id === previewRun.tabId)?.previewUrl ?? null;
   });
 
-  const shouldRender = Boolean((allowMobile || !isMobile) && stableProjectRef && normalizedDirectory);
+  const shouldRender = Boolean(stableProjectRef && normalizedDirectory);
   const resolvedSelected = selectedAction ?? displayActions[0] ?? null;
 
   return {

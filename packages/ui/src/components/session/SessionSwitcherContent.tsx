@@ -7,7 +7,6 @@ import { useGlobalSessionStatus, useSessionPendingInput } from '@/sync/sync-cont
 import { formatNeedsInputLabel, resolveSessionAttention } from './sidebar/sessionAttention';
 import { SessionNeedsInputIndicator } from './sidebar/SessionNeedsInputIndicator';
 import { useSwitcherItems, type SwitcherItem } from '@/components/session/sidebar/hooks/useSwitcherItems';
-import { useUIStore } from '@/stores/useUIStore';
 import { resolveGlobalSessionDirectory } from '@/lib/chat/sessionDirectory';
 import { formatSessionCompactDateLabel } from './sidebar/utils';
 import { getSessionDisplayTitle } from '@/lib/chat/sessionTitle';
@@ -20,13 +19,11 @@ import { cn } from '@/lib/utils';
 export default function SwitcherContent({ onSelect }: { onSelect: () => void }): React.ReactElement {
   const items = useSwitcherItems(true);
   const openNewSessionDraft = useSessionUIStore((state) => state.openNewSessionDraft);
-  const setActiveMainTab = useUIStore((state) => state.setActiveMainTab);
 
   const handleNewSession = React.useCallback(() => {
-    setActiveMainTab('chat');
     onSelect();
     openNewSessionDraft();
-  }, [onSelect, openNewSessionDraft, setActiveMainTab]);
+  }, [onSelect, openNewSessionDraft]);
 
   const [expandedParents, setExpandedParents] = React.useState<Set<string>>(new Set());
   const toggleParent = React.useCallback((sessionId: string) => {

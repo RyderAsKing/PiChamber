@@ -25,9 +25,8 @@ import { createPortal } from 'react-dom';
 import { TerminalSandboxNote } from '@/components/views/terminal/TerminalSandboxNote';
 
 type TerminalViewProps = {
-  visible?: boolean;
+  visible: boolean;
   /** Main-view host only: shows a close button that exits the full-page terminal overlay. */
-  onCloseView?: () => void;
   /**
    * Panel host only: element in the host header that owns the tab
    * controls. When provided, the dropdown + action buttons portal there
@@ -36,7 +35,7 @@ type TerminalViewProps = {
   terminalHeaderSlot?: HTMLDivElement | null;
 };
 
-export const TerminalView: React.FC<TerminalViewProps> = ({ visible, onCloseView, terminalHeaderSlot }) => {
+export const TerminalView: React.FC<TerminalViewProps> = ({ visible, terminalHeaderSlot }) => {
   const { terminal, runtime } = useRuntimeAPIs();
   const { currentTheme } = useThemeSystem();
   const terminalAppearanceRef = React.useRef<{
@@ -118,9 +117,7 @@ export const TerminalView: React.FC<TerminalViewProps> = ({ visible, onCloseView
   const isConnecting = activeTab?.isConnecting ?? false;
   const previewUrl = activeTab?.previewUrl ?? null;
 
-  const activeMainTab = useUIStore((state) => state.activeMainTab);
-  const isTerminalActive = activeMainTab === 'terminal';
-  const isTerminalVisible = visible ?? isTerminalActive;
+  const isTerminalVisible = visible;
   const [hasOpenedTerminalViewport, setHasOpenedTerminalViewport] = React.useState(isTerminalVisible);
 
   React.useEffect(() => {
@@ -444,18 +441,6 @@ export const TerminalView: React.FC<TerminalViewProps> = ({ visible, onCloseView
                   <span className="whitespace-nowrap">{'Preview'}</span>
                 </Button>
               ) : null}
-              {onCloseView ? (
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="icon"
-                  onClick={onCloseView}
-                  title={'Close terminal view'}
-                  aria-label={'Close terminal view'}
-                >
-                  <Icon name="close" className="size-4" />
-                </Button>
-              ) : null}
             </>
           }
         />
@@ -470,19 +455,6 @@ export const TerminalView: React.FC<TerminalViewProps> = ({ visible, onCloseView
         {headerControls && !terminalHeaderSlot ? (
             <div className="flex items-center gap-2 pl-1 pr-1">
               {headerControls}
-              {onCloseView ? (
-                <Button
-                  type="button"
-                  size="xs"
-                  variant="ghost"
-                  className="h-7 w-7 shrink-0 p-0"
-                  onClick={onCloseView}
-                  title={'Close terminal view'}
-                  aria-label={'Close terminal view'}
-                >
-                  <Icon name="close" className="h-4 w-4" />
-                </Button>
-              ) : null}
             </div>
         ) : null}
 

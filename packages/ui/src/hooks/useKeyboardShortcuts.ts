@@ -1,597 +1,241 @@
-/* eslint-disable */
 import React from 'react';
-import { isTerminalEventTarget } from '@/lib/terminalFocus';
-import { useSessionUIStore } from '@/sync/session-ui-store';
-import * as sessionActions from '@/sync/session-actions';
-import { normalizeContextPanelDirectoryKey, useUIStore } from '@/stores/useUIStore';
+
+import { getPiSessionStore } from '@/apps/pi-session-store';
+import { hasBlockingChatOverlay } from '@/components/chat/chatContainerNavigation';
+import { focusChatInput } from '@/components/chat/composer/editor/dom';
+import { selectRailPanels, showingRailPanel } from '@/components/extensions/railPanels';
+import { openDraftMiniChat } from '@/components/session/openMiniChat';
+import { toast } from '@/components/ui';
 import { useThemeSystem } from '@/contexts/useThemeSystem';
+import { getEffectiveDirectory } from '@/hooks/useEffectiveDirectory';
 import { useCurrentSessionActivity } from '@/hooks/useSessionActivity';
-import { useConfigStore } from '@/stores/useConfigStore';
-import { canUseElectronDesktopIPC, invokeDesktop } from '@/lib/desktop';
+import { addSelectionToChat } from '@/lib/addSelectionToChat';
+import { canUseElectronDesktopIPC } from '@/lib/desktop';
+import { cycleDraftFolder, cycleSessionFolder } from '@/lib/folderCycle';
+import { cycleComposerThinking } from '@/lib/pi/apply-composer-thinking';
+import { triggerPromptText } from '@/lib/pi/command-triggers';
 import {
   eventMatchesShortcut,
   eventMatchesShortcutPrefix,
   getEffectiveShortcutCombo,
   getEffectiveShortcutPrefix,
-  normalizeCombo,
 } from '@/lib/shortcuts';
-import { getContextRailItems } from '@/lib/surfaces/registry';
-import { selectRailPanels, showingRailPanel } from '@/components/extensions/railPanels';
+import { getContextRailItems, toGitHubRailScopeState } from '@/lib/surfaces/registry';
+import { isTerminalEventTarget } from '@/lib/terminalFocus';
+import { useConfigStore } from '@/stores/useConfigStore';
 import { useGitHubScopeStore } from '@/stores/useGitHubScopeStore';
-import { useDirectoryStore } from '@/stores/useDirectoryStore';
-import { useProjectsStore } from '@/stores/useProjectsStore';
-import { useEffectiveDirectory } from '@/hooks/useEffectiveDirectory';
-import { toast } from '@/components/ui';
-import { cycleComposerThinking } from '@/lib/pi/apply-composer-thinking';
-import { addSelectionToChat } from '@/lib/addSelectionToChat';
-import { cycleDraftFolder, cycleSessionFolder } from '@/lib/folderCycle';
+import { normalizeContextPanelDirectoryKey, useUIStore } from '@/stores/useUIStore';
+import * as sessionActions from '@/sync/session-actions';
+import { useSessionUIStore } from '@/sync/session-ui-store';
 import { hasOpenDropdown } from './keyboard-shortcut-dom';
-import { getPiSessionStore } from '@/apps/pi-session-store';
-import { triggerPromptText } from '@/lib/pi/command-triggers';
-import { focusChatInput } from '@/components/chat/composer/editor/dom';
-import type { CommandTrigger } from '@/lib/pi/command-triggers';
-import type { ShortcutCombo } from '@/lib/shortcuts';
 
-export const shouldHandleModelSelectorShortcut = (
-  event: KeyboardEvent,
-  shortcut: ShortcutCombo,
-): boolean => !event.repeat && eventMatchesShortcut(event, shortcut);
+const ESCAPE_AGAIN_MS = 3000;
+const THEME_MODES = ['light', 'dark', 'system'] as const;
 
-/** Run a command trigger through the normal authenticated prompt path. */
-const fireCommandTrigger = (trigger: CommandTrigger): void => {
-  const sessionId = useSessionUIStore.getState().currentSessionId;
-  if (!sessionId) return;
-  void getPiSessionStore().prompt(sessionId, triggerPromptText(trigger), 'prompt').catch(() => {});
+const DROPDOWN_SELECTOR = [
+  '[data-slot="dropdown-menu-content"]',
+  '[data-slot="select-content"]',
+  '[role="combobox"]',
+  '[role="listbox"]',
+  '[role="menu"]',
+  '[role="menuitem"]',
+  '[role="option"]',
+].join(',');
+
+const isInside = (target: EventTarget | null, selector: string): boolean =>
+  target instanceof Element && target.closest(selector) !== null;
+
+const toggleTerminal = (): boolean => {
+  const directory = getEffectiveDirectory();
+  if (useUIStore.getState().isMobile || !directory) return false;
+  useUIStore.getState().openContextSurface(directory, 'terminal');
+  return true;
 };
 
+/** Opens or closes the panel at a place on the rail, counted as its number badges count. */
+const switchRailPanel = (position: number): boolean => {
+  const ui = useUIStore.getState();
+  const directory = normalizeContextPanelDirectoryKey(getEffectiveDirectory() ?? '');
+  if (ui.isMobile || !directory) return false;
+  const panel = ui.contextPanelByDirectory[directory];
+  const { currentSessionId } = useSessionUIStore.getState();
+  const session = currentSessionId ? getPiSessionStore().getState().reducer.bySession.get(currentSessionId) : undefined;
+  const { rail, overflow } = selectRailPanels(session, ui.contextRailOrder, ui.contextRailHidden, showingRailPanel(panel));
+  const item = getContextRailItems({
+    railOrder: ui.contextRailOrder,
+    tabs: panel?.tabs ?? [],
+    githubScope: toGitHubRailScopeState(useGitHubScopeStore.getState().entriesByDirectory[directory]),
+    hasExtensionContent: Boolean(session?.extensionWidgets.size) || overflow.length > 0,
+    panels: rail,
+  })[position - 1];
+  if (item?.kind === 'panel') ui.openContextRailPanel(directory, item.panel.railId, item.panel.label);
+  else if (item) ui.openContextSurface(directory, item.surface.mode);
+  return item !== undefined;
+};
+
+const cycleFavoriteModel = (step: 1 | -1): boolean => {
+  const { favoriteModels, addRecentModel } = useUIStore.getState();
+  if (hasBlockingChatOverlay() || favoriteModels.length === 0) return false;
+  const { currentProviderId, currentModelId, setProvider, setModel } = useConfigStore.getState();
+  const index = favoriteModels.findIndex((model) => model.providerID === currentProviderId && model.modelID === currentModelId);
+  // With another model selected, forward starts at the first favorite and backward at the last.
+  const from = index === -1 && step === -1 ? 0 : index;
+  const next = favoriteModels[(from + step + favoriteModels.length) % favoriteModels.length];
+  setProvider(next.providerID);
+  setModel(next.modelID);
+  addRecentModel(next.providerID, next.modelID);
+  return true;
+};
+
+/**
+ * What each shortcut does, in the order they are matched. One that returns
+ * false did nothing, and the key keeps its normal meaning.
+ */
+const ACTIONS: ReadonlyArray<readonly [actionId: string, run: (event: KeyboardEvent) => boolean | void]> = [
+  ['open_command_palette', () => useUIStore.getState().toggleCommandPalette()],
+  ['open_timeline_dialog', () => useUIStore.getState().setTimelineDialogOpen(true)],
+  ['open_help', () => useUIStore.getState().toggleHelpDialog()],
+  ['new_mini_chat', () => openDraftMiniChat()],
+  ['new_chat', () => useSessionUIStore.getState().openNewSessionDraft()],
+  ['open_settings', () => {
+    const ui = useUIStore.getState();
+    ui.setSettingsDialogOpen(!ui.isSettingsDialogOpen);
+  }],
+  ['add_selection_to_chat', () => void addSelectionToChat()],
+  ['toggle_sidebar', () => useUIStore.getState().toggleSidebar()],
+  ['focus_input', () => void focusChatInput()],
+  ['cycle_session_folder', () => cycleSessionFolder()],
+  ['cycle_draft_folder', () => cycleDraftFolder()],
+  ['open_right_sidebar', () => {
+    const directory = getEffectiveDirectory();
+    return !useUIStore.getState().isMobile && directory !== undefined && useUIStore.getState().showContextPanel(directory);
+  }],
+  ['toggle_terminal', toggleTerminal],
+  ['open_model_selector', (event) => {
+    if (event.repeat || hasBlockingChatOverlay()) return false;
+    const ui = useUIStore.getState();
+    ui.setModelSelectorOpen(!ui.isModelSelectorOpen);
+  }],
+  ['cycle_thinking_variant', () => {
+    if (hasBlockingChatOverlay() || useConfigStore.getState().getCurrentModelVariants().length === 0) return false;
+    void cycleComposerThinking(1).catch(() => toast.error("Couldn't update thinking"));
+  }],
+  ['cycle_favorite_model_forward', () => cycleFavoriteModel(1)],
+  ['cycle_favorite_model_backward', () => cycleFavoriteModel(-1)],
+];
+
+/** The user's own command shortcuts come last, so none can shadow a built-in one. */
+const runCommandTrigger = (event: KeyboardEvent): void => {
+  if (isInside(event.target, DROPDOWN_SELECTOR)) return;
+  const trigger = useUIStore.getState().commandTriggers.find(({ combo }) => combo && eventMatchesShortcut(event, combo));
+  if (!trigger) return;
+  event.preventDefault();
+  event.stopPropagation();
+  const { currentSessionId } = useSessionUIStore.getState();
+  if (currentSessionId) void getPiSessionStore().prompt(currentSessionId, triggerPromptText(trigger), 'prompt').catch(() => {});
+};
+
+const hasRunningShellCommand = (sessionId: string): boolean => Boolean(getPiSessionStore().getState().reducer.bySession
+  .get(sessionId)?.bashExecutions?.some((execution) => execution.phase === 'running'));
+
 export const useKeyboardShortcuts = () => {
-  const openNewSessionDraft = useSessionUIStore((s) => s.openNewSessionDraft);
-  const armAbortPrompt = useSessionUIStore((s) => s.armAbortPrompt);
-  const clearAbortPrompt = useSessionUIStore((s) => s.clearAbortPrompt);
-  const currentSessionId = useSessionUIStore((s) => s.currentSessionId);
-  const abortCurrentOperation = sessionActions.abortCurrentOperation;
-  const toggleCommandPalette = useUIStore((s) => s.toggleCommandPalette);
-  const toggleHelpDialog = useUIStore((s) => s.toggleHelpDialog);
-  const toggleSidebar = useUIStore((s) => s.toggleSidebar);
-  const currentShortcutDirectory = useDirectoryStore((s) => s.currentDirectory);
-  const effectiveDirectory = useEffectiveDirectory();
-
-  // The terminal lives in the context panel; this mirrors the rail behavior.
-  const toggleTerminalSurface = React.useCallback(() => {
-    if (!currentShortcutDirectory) return;
-    useUIStore.getState().openContextSurface(normalizeContextPanelDirectoryKey(currentShortcutDirectory), 'terminal');
-  }, [currentShortcutDirectory]);
-  const isMobile = useUIStore((s) => s.isMobile);
-  const setSessionSwitcherOpen = useUIStore((s) => s.setSessionSwitcherOpen);
-  const setActiveMainTab = useUIStore((s) => s.setActiveMainTab);
-  const setSettingsDialogOpen = useUIStore((s) => s.setSettingsDialogOpen);
-  const setModelSelectorOpen = useUIStore((s) => s.setModelSelectorOpen);
-  const setTimelineDialogOpen = useUIStore((s) => s.setTimelineDialogOpen);
-  const shortcutOverrides = useUIStore((s) => s.shortcutOverrides);
-  const currentDirectory = useDirectoryStore((s) => s.currentDirectory);
-  const activeProject = useProjectsStore((s) => s.getActiveProject());
   const { themeMode, setThemeMode } = useThemeSystem();
-  const { phase: sessionPhase } = useCurrentSessionActivity();
-  const abortPrimedUntilRef = React.useRef<number | null>(null);
-  const abortPrimedTimeoutRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
-  const themeModeRef = React.useRef(themeMode);
-  // Currently held physical keys (lowercased), used to match chord prefixes
-  // whose primary key must be held while the activating key is pressed.
-  const heldKeysRef = React.useRef<Set<string>>(new Set());
+  const { phase } = useCurrentSessionActivity();
+  const latest = React.useRef({ themeMode, setThemeMode, phase });
+  latest.current = { themeMode, setThemeMode, phase };
 
   React.useEffect(() => {
-    themeModeRef.current = themeMode;
-  }, [themeMode]);
+    /** Keys that are down: a rail prefix can include a plain key. */
+    const heldKeys = new Set<string>();
+    let escapeTimer: ReturnType<typeof setTimeout> | undefined;
+    const matches = (event: KeyboardEvent, actionId: string) =>
+      eventMatchesShortcut(event, getEffectiveShortcutCombo(actionId, useUIStore.getState().shortcutOverrides));
 
-  const resetAbortPriming = React.useCallback(() => {
-    if (abortPrimedTimeoutRef.current) {
-      clearTimeout(abortPrimedTimeoutRef.current);
-      abortPrimedTimeoutRef.current = null;
-    }
-    abortPrimedUntilRef.current = null;
-    clearAbortPrompt();
-  }, [clearAbortPrompt]);
-
-  React.useEffect(() => {
-    const combo = (actionId: string) => getEffectiveShortcutCombo(actionId, shortcutOverrides);
-    const switchSurfacePrefix = getEffectiveShortcutPrefix('switch_context_surface', shortcutOverrides);
-    const dropdownTargetSelector = [
-      '[data-slot="dropdown-menu-content"]',
-      '[data-slot="select-content"]',
-      '[role="combobox"]',
-      '[role="listbox"]',
-      '[role="menu"]',
-      '[role="menuitem"]',
-      '[role="option"]',
-      '[data-radix-popper-content-wrapper]',
-    ].join(',');
-
-    const isDropdownEventTarget = (target: EventTarget | null) => {
-      return target instanceof Element && Boolean(target.closest(dropdownTargetSelector));
+    const forgetEscape = () => {
+      clearTimeout(escapeTimer);
+      escapeTimer = undefined;
+      useSessionUIStore.getState().clearAbortPrompt();
     };
 
-    const handleTerminalShortcutCapture = (e: KeyboardEvent) => {
-      if (!isTerminalEventTarget(e.target)) {
+    /** Escape closes Settings, or stops the open session's work when pressed twice. */
+    const handleEscape = (event: KeyboardEvent) => {
+      const ui = useUIStore.getState();
+      const wasPressed = escapeTimer !== undefined;
+      if (isInside(event.target, '[role="dialog"]') || isTerminalEventTarget(event.target)
+        || isInside(event.target, DROPDOWN_SELECTOR) || hasOpenDropdown()) return forgetEscape();
+      if (ui.isSettingsDialogOpen) {
+        event.preventDefault();
+        ui.setSettingsDialogOpen(false);
+        return forgetEscape();
+      }
+      const { currentSessionId, armAbortPrompt } = useSessionUIStore.getState();
+      // A running shell command (`!cmd`) is stopped before the agent turn, as
+      // in the Pi CLI; it can run while the session is otherwise idle.
+      const inShell = currentSessionId !== null && hasRunningShellCommand(currentSessionId);
+      if (!currentSessionId || hasBlockingChatOverlay() || document.querySelector('[data-settings-view="true"]')
+        || (latest.current.phase === 'idle' && !inShell)) return forgetEscape();
+
+      event.preventDefault();
+      if (!wasPressed) {
+        armAbortPrompt();
+        escapeTimer = setTimeout(forgetEscape, ESCAPE_AGAIN_MS);
         return;
       }
-
-      if (eventMatchesShortcut(e, combo('toggle_terminal'))) {
-        const { isMobile } = useUIStore.getState();
-        if (isMobile) {
-          return;
-        }
-        e.preventDefault();
-        e.stopPropagation();
-        toggleTerminalSurface();
-        return;
+      forgetEscape();
+      if (inShell) {
+        void sessionActions.abortShellCommand(currentSessionId).catch(() => toast.error('Failed to stop the shell command'));
+      } else {
+        sessionActions.abortCurrentOperation(currentSessionId);
       }
     };
 
-    const handleEscapeKeyDownCapture = (e: KeyboardEvent) => {
-      if (e.key !== 'Escape') return;
-
-      const target = e.target as Element | null;
-      const isInsideDialog = Boolean(target?.closest('[role="dialog"]'));
-      const isSettingsMounted = Boolean(document.querySelector('[data-settings-view="true"]'));
-      const isInsideTerminal = isTerminalEventTarget(target);
-      const hasDropdownInteraction = isDropdownEventTarget(target) || hasOpenDropdown();
-
-      const {
-        isSettingsDialogOpen,
-        isCommandPaletteOpen,
-        isHelpDialogOpen,
-        isSessionSwitcherOpen,
-        activeMainTab,
-      } = useUIStore.getState();
-
-      if (isInsideDialog || isInsideTerminal || hasDropdownInteraction) {
-        resetAbortPriming();
-        return;
-      }
-
-      if (isSettingsDialogOpen) {
-        e.preventDefault();
-        setSettingsDialogOpen(false);
-        resetAbortPriming();
-        return;
-      }
-
-      if (isSettingsMounted) {
-        resetAbortPriming();
-        return;
-      }
-
-      const hasOverlay = isCommandPaletteOpen || isHelpDialogOpen || isSessionSwitcherOpen;
-      const isChatActive = activeMainTab === 'chat';
-
-      if (hasOverlay || !isChatActive) {
-        resetAbortPriming();
-        return;
-      }
-
-      const sessionId = currentSessionId;
-      // A running shell command (`!cmd`) is stopped before the agent turn,
-      // as in the Pi CLI; it can run while the session is otherwise idle.
-      const bashRunning = Boolean(sessionId && getPiSessionStore().getState().reducer.bySession
-        .get(sessionId)?.bashExecutions?.some((execution) => execution.phase === 'running'));
-      if ((sessionPhase === 'idle' && !bashRunning) || !sessionId) {
-        resetAbortPriming();
-        return;
-      }
-
-      const now = Date.now();
-      const primedUntil = abortPrimedUntilRef.current;
-
-      if (primedUntil && now < primedUntil) {
-        e.preventDefault();
-        resetAbortPriming();
-        if (bashRunning) {
-          void sessionActions.abortShellCommand(sessionId).catch(() => {
-            toast.error('Failed to stop the shell command');
-          });
-        } else {
-          void abortCurrentOperation(sessionId);
-        }
-        return;
-      }
-
-      e.preventDefault();
-      armAbortPrompt();
-      const expiresAt = now + 3000;
-      abortPrimedUntilRef.current = expiresAt;
-
-      if (abortPrimedTimeoutRef.current) {
-        clearTimeout(abortPrimedTimeoutRef.current);
-      }
-
-      const delay = Math.max(expiresAt - now, 0);
-      abortPrimedTimeoutRef.current = setTimeout(() => {
-        if (abortPrimedUntilRef.current && Date.now() >= abortPrimedUntilRef.current) {
-          resetAbortPriming();
-        }
-      }, delay || 0);
+    const cycleTheme = () => {
+      const { themeMode: mode, setThemeMode: setMode } = latest.current;
+      const focused = document.activeElement;
+      setMode(THEME_MODES[(THEME_MODES.indexOf(mode) + 1) % THEME_MODES.length]);
+      requestAnimationFrame(() => {
+        if (focused instanceof HTMLElement && focused.isConnected) focused.focus({ preventScroll: true });
+      });
     };
 
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' || isTerminalEventTarget(e.target)) {
-        return;
-      }
-
-      const isChatInputTarget = (target: EventTarget | null) => {
-        return target instanceof Element && Boolean(target.closest('[data-chat-input="true"]'));
-      };
-
-      if (eventMatchesShortcut(e, combo('open_command_palette'))) {
-        e.preventDefault();
-        toggleCommandPalette();
-        return;
-      }
-
-      if (eventMatchesShortcut(e, combo('open_timeline_dialog'))) {
-        e.preventDefault();
-        setTimelineDialogOpen(true);
-        return;
-      }
-
-      if (eventMatchesShortcut(e, combo('open_help'))) {
-        e.preventDefault();
-        toggleHelpDialog();
-        return;
-      }
-
-      if (canUseElectronDesktopIPC() && eventMatchesShortcut(e, combo('new_mini_chat'))) {
-        e.preventDefault();
-        void invokeDesktop('desktop_open_draft_mini_chat_window', {
-          directory: currentDirectory || activeProject?.path || '',
-          projectId: activeProject?.id ?? null,
-        }).catch((error) => {
-          console.warn('[keyboard-shortcuts] failed to open draft mini chat window', error);
-        });
-        return;
-      }
-
-      const matchedNewSessionShortcut = eventMatchesShortcut(e, combo('new_chat'));
-
-      if (matchedNewSessionShortcut) {
-        e.preventDefault();
-
-        setActiveMainTab('chat');
-        setSessionSwitcherOpen(false);
-        openNewSessionDraft();
-        return;
-      }
-
-      if (eventMatchesShortcut(e, combo('cycle_theme'))) {
-        e.preventDefault();
-        const modes: Array<'light' | 'dark' | 'system'> = ['light', 'dark', 'system'];
-        const activeElement = document.activeElement as HTMLElement | null;
-        const currentIndex = modes.indexOf(themeModeRef.current);
-        const nextIndex = (currentIndex + 1) % modes.length;
-        setThemeMode(modes[nextIndex]);
-        requestAnimationFrame(() => {
-          if (typeof document === 'undefined' || typeof window === 'undefined') {
-            return;
-          }
-          if (!document.hasFocus()) {
-            window.focus();
-          }
-          if (activeElement && document.contains(activeElement)) {
-            activeElement.focus({ preventScroll: true });
-          }
-        });
-        return;
-      }
-
-      if (eventMatchesShortcut(e, combo('open_settings'))) {
-        e.preventDefault();
-        const { isSettingsDialogOpen } = useUIStore.getState();
-        setSettingsDialogOpen(!isSettingsDialogOpen);
-        return;
-      }
-
-      if (eventMatchesShortcut(e, combo('add_selection_to_chat'))) {
-        e.preventDefault();
-        addSelectionToChat();
-        return;
-      }
-
-      if (eventMatchesShortcut(e, combo('toggle_sidebar'))) {
-        e.preventDefault();
-        const { isMobile, isSessionSwitcherOpen } = useUIStore.getState();
-        if (isMobile) {
-          setSessionSwitcherOpen(!isSessionSwitcherOpen);
-        } else {
-          toggleSidebar();
-        }
-        return;
-      }
-
-      if (eventMatchesShortcut(e, combo('focus_input'))) {
-        e.preventDefault();
-        focusChatInput();
-        return;
-      }
-
-      if (eventMatchesShortcut(e, combo('cycle_session_folder'))) {
-        if (!cycleSessionFolder()) {
-          return;
-        }
-        e.preventDefault();
-        return;
-      }
-
-      if (eventMatchesShortcut(e, combo('cycle_draft_folder'))) {
-        if (!cycleDraftFolder()) {
-          return;
-        }
-        e.preventDefault();
-        return;
-      }
-
-
-      // Single right-sidebar shortcut: open the context panel.
-      if (eventMatchesShortcut(e, combo('open_right_sidebar'))) {
-        const state = useUIStore.getState();
-        if (state.isMobile || !currentDirectory) {
-          return;
-        }
-        e.preventDefault();
-        const directory = normalizeContextPanelDirectoryKey(currentDirectory);
-        const panelState = state.contextPanelByDirectory[directory];
-        if (panelState?.isOpen) {
-          return;
-        }
-        if (panelState?.activeTabId) {
-          state.setActiveContextPanelTab(directory, panelState.activeTabId);
-        } else {
-          state.openContextSurface(directory, 'git');
-        }
-        return;
-      }
-
-      if (eventMatchesShortcut(e, combo('toggle_terminal'))) {
-        const { isMobile } = useUIStore.getState();
-        if (isMobile) {
-          return;
-        }
-        e.preventDefault();
-        toggleTerminalSurface();
-        return;
-      }
-
-      // Configured prefix + digit (default: Cmd/Ctrl + 1..9, with 0 for the
-      // 10th surface): open/close the matching context panel rail surface. The
-      // digit maps to the currently visible rail order, matching the number
-      // badges shown while holding the modifier. `e.repeat` guard keeps
-      // holding a digit from toggling.
-      const switchSurfaceDigit = e.key.length === 1 && e.key >= '0' && e.key <= '9'
-        ? (e.key === '0' ? 10 : Number(e.key))
-        : null;
-      if (switchSurfaceDigit !== null
-        && !e.repeat
-        && eventMatchesShortcutPrefix(e, switchSurfacePrefix, heldKeysRef.current)) {
-        const state = useUIStore.getState();
-        if (state.isMobile || !effectiveDirectory) {
-          return;
-        }
-        const directory = normalizeContextPanelDirectoryKey(effectiveDirectory);
-        const panelState = state.contextPanelByDirectory[directory];
-        // Mirror the rail's github-repo visibility so shortcut digits map to
-        // the same surfaces the rail renders (loading hides, failure shows).
-        let githubScope: { isLoading: boolean; hasResult: boolean; hasGitHubRepo: boolean; hasError: boolean } | undefined;
-        const scopeEntry = useGitHubScopeStore.getState().entriesByDirectory[directory] ?? null;
-        if (scopeEntry) {
-          const repos = scopeEntry.scope?.repositories ?? [];
-          githubScope = {
-            isLoading: scopeEntry.isLoading,
-            hasResult: Boolean(scopeEntry.scope || scopeEntry.error),
-            hasGitHubRepo: repos.some((candidate) => Boolean(candidate.host && candidate.owner && candidate.repo && !candidate.disabledReason)),
-            hasError: Boolean(scopeEntry.error && !scopeEntry.scope),
-          };
-        }
-        // And its session-driven surfaces (extension widgets, sub-agent calls).
-        const railSession = currentSessionId
-          ? getPiSessionStore().getState().reducer.bySession.get(currentSessionId)
-          : undefined;
-        const railTabs = panelState?.tabs ?? [];
-        const railPanels = selectRailPanels(railSession, state.contextRailOrder, state.contextRailHidden, showingRailPanel(panelState));
-        const railItems = getContextRailItems({
-          railOrder: state.contextRailOrder,
-          screenWidth: window.innerWidth,
-          tabs: railTabs,
-          githubScope,
-          hasExtensionContent: Boolean(railSession?.extensionWidgets.size) || railPanels.overflow.length > 0,
-          panels: railPanels.rail,
-        });
-        const target = railItems[switchSurfaceDigit - 1];
-        if (!target) {
-          return;
-        }
-        e.preventDefault();
-        if (target.kind === 'panel') {
-          state.openContextRailPanel(directory, target.panel.railId, target.panel.label);
-        } else {
-          state.openContextSurface(directory, target.surface.mode);
-        }
-        return;
-      }
-
-      // Cmd/Ctrl+Shift+M: Open model selector (same conditions as double-ESC: chat tab, no overlays)
-      if (shouldHandleModelSelectorShortcut(e, combo('open_model_selector'))) {
-        const {
-          isSettingsDialogOpen,
-          isCommandPaletteOpen,
-          isHelpDialogOpen,
-          isSessionSwitcherOpen,
-          activeMainTab,
-          isModelSelectorOpen,
-        } = useUIStore.getState();
-
-        // Skip if settings open
-        if (isSettingsDialogOpen) {
-          return;
-        }
-
-        // Skip if any overlay open or not on chat tab
-        const hasOverlay = isCommandPaletteOpen || isHelpDialogOpen || isSessionSwitcherOpen;
-        const isChatActive = activeMainTab === 'chat';
-
-        if (hasOverlay || !isChatActive) {
-          return;
-        }
-
-        e.preventDefault();
-        setModelSelectorOpen(!isModelSelectorOpen);
-        return;
-      }
-
-      // Cmd/Ctrl+Shift+T: Cycle thinking (same gating as Shift+M)
-      if (eventMatchesShortcut(e, combo('cycle_thinking_variant'))) {
-        const {
-          isSettingsDialogOpen,
-          isCommandPaletteOpen,
-          isHelpDialogOpen,
-          isSessionSwitcherOpen,
-          activeMainTab,
-        } = useUIStore.getState();
-
-        if (isSettingsDialogOpen) {
-          return;
-        }
-
-        const hasOverlay = isCommandPaletteOpen || isHelpDialogOpen || isSessionSwitcherOpen;
-        const isChatActive = activeMainTab === 'chat';
-
-        if (hasOverlay || !isChatActive) {
-          return;
-        }
-
-        const configState = useConfigStore.getState();
-        const variants = configState.getCurrentModelVariants();
-        if (variants.length === 0) {
-          return;
-        }
-
-        e.preventDefault();
-        void cycleComposerThinking(1).catch(() => {
-          toast.error("Couldn't update thinking");
-        });
-
-        return;
-      }
-
-      // Ctrl+] / Ctrl+[: Cycle through starred models (same gating as Shift+M)
-      if (
-        eventMatchesShortcut(e, combo('cycle_favorite_model_forward')) ||
-        eventMatchesShortcut(e, combo('cycle_favorite_model_backward'))
-      ) {
-        const {
-          isSettingsDialogOpen,
-          isCommandPaletteOpen,
-          isHelpDialogOpen,
-          isSessionSwitcherOpen,
-          activeMainTab,
-          favoriteModels,
-          addRecentModel,
-        } = useUIStore.getState();
-
-        if (isSettingsDialogOpen) {
-          return;
-        }
-
-        const hasOverlay = isCommandPaletteOpen || isHelpDialogOpen || isSessionSwitcherOpen;
-        const isChatActive = activeMainTab === 'chat';
-
-        if (hasOverlay || !isChatActive || favoriteModels.length === 0) {
-          return;
-        }
-
-        e.preventDefault();
-
-        const { currentProviderId, currentModelId, setProvider, setModel } = useConfigStore.getState();
-        const len = favoriteModels.length;
-        const currentIdx = favoriteModels.findIndex(
-          (f) => f.providerID === currentProviderId && f.modelID === currentModelId,
-        );
-        const delta = eventMatchesShortcut(e, combo('cycle_favorite_model_forward')) ? 1 : -1;
-        const next = favoriteModels[(currentIdx + delta + len) % len];
-
-        setProvider(next.providerID);
-        setModel(next.modelID);
-        addRecentModel(next.providerID, next.modelID);
-        return;
-      }
-
-      // User-authored command triggers match last so they can never shadow a
-      // built-in action bound to the same key.
-      const commandTriggers = useUIStore.getState().commandTriggers;
-      if (commandTriggers.length > 0 && !isDropdownEventTarget(e.target)) {
-        for (const candidate of commandTriggers) {
-          if (!candidate.combo || !eventMatchesShortcut(e, candidate.combo)) continue;
-          e.preventDefault();
-          e.stopPropagation();
-          fireCommandTrigger(candidate);
-          return;
-        }
+    const handleCapture = (event: KeyboardEvent) => {
+      heldKeys.add(event.key.toLowerCase());
+      if (event.key === 'Escape') handleEscape(event);
+      else if (isTerminalEventTarget(event.target) && matches(event, 'toggle_terminal') && toggleTerminal()) {
+        event.preventDefault();
+        event.stopPropagation();
       }
     };
 
-    // Track held physical keys so chord prefixes (e.g. a configured
-    // `mod+p`) can require their primary key to stay held. Capture phase runs
-    // before handleKeyDown, so the set is current when chord matching runs.
-    const handleKeyHoldDown = (e: KeyboardEvent) => {
-      heldKeysRef.current.add(e.key.toLowerCase());
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape' || isTerminalEventTarget(event.target)) return;
+      const action = ACTIONS.find(([id]) => matches(event, id) && (id !== 'new_mini_chat' || canUseElectronDesktopIPC()));
+      if (action) {
+        if (action[1](event) !== false) event.preventDefault();
+      } else if (matches(event, 'cycle_theme')) {
+        event.preventDefault();
+        cycleTheme();
+      } else if (/^\d$/.test(event.key) && !event.repeat && eventMatchesShortcutPrefix(
+        event, getEffectiveShortcutPrefix('switch_context_surface', useUIStore.getState().shortcutOverrides), heldKeys,
+      )) {
+        if (switchRailPanel(Number(event.key) || 10)) event.preventDefault();
+      } else {
+        runCommandTrigger(event);
+      }
     };
-    const handleKeyUp = (e: KeyboardEvent) => {
-      heldKeysRef.current.delete(e.key.toLowerCase());
-    };
-    const handleWindowBlur = () => {
-      heldKeysRef.current.clear();
-    };
+    const handleKeyUp = (event: KeyboardEvent) => heldKeys.delete(event.key.toLowerCase());
+    const handleBlur = () => heldKeys.clear();
 
-    window.addEventListener('keydown', handleKeyHoldDown, true);
-    window.addEventListener('keyup', handleKeyUp, true);
-    window.addEventListener('blur', handleWindowBlur);
-    window.addEventListener('keydown', handleTerminalShortcutCapture, true);
-    window.addEventListener('keydown', handleEscapeKeyDownCapture, true);
+    window.addEventListener('keydown', handleCapture, true);
     window.addEventListener('keydown', handleKeyDown);
-
+    window.addEventListener('keyup', handleKeyUp, true);
+    window.addEventListener('blur', handleBlur);
     return () => {
-      window.removeEventListener('keydown', handleKeyHoldDown, true);
-      window.removeEventListener('keyup', handleKeyUp, true);
-      window.removeEventListener('blur', handleWindowBlur);
-      window.removeEventListener('keydown', handleTerminalShortcutCapture, true);
-      window.removeEventListener('keydown', handleEscapeKeyDownCapture, true);
+      forgetEscape();
+      window.removeEventListener('keydown', handleCapture, true);
       window.removeEventListener('keydown', handleKeyDown);
+      window.removeEventListener('keyup', handleKeyUp, true);
+      window.removeEventListener('blur', handleBlur);
     };
-  }, [
-    openNewSessionDraft,
-    abortCurrentOperation,
-    toggleCommandPalette,
-    toggleHelpDialog,
-    toggleSidebar,
-    toggleTerminalSurface,
-    isMobile,
-    setSessionSwitcherOpen,
-    setActiveMainTab,
-    setSettingsDialogOpen,
-    setModelSelectorOpen,
-    setTimelineDialogOpen,
-    setThemeMode,
-    sessionPhase,
-    armAbortPrompt,
-    resetAbortPriming,
-    currentSessionId,
-    currentDirectory,
-    effectiveDirectory,
-    activeProject?.id,
-    activeProject?.path,
-    shortcutOverrides,
-  ]);
-
-  React.useEffect(() => {
-    return () => {
-      resetAbortPriming();
-    };
-  }, [resetAbortPriming]);
+  }, []);
 };

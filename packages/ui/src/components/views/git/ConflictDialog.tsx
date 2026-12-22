@@ -10,7 +10,6 @@ import { Button } from '@/components/ui/button';
 
 import { useSessionUIStore } from '@/sync/session-ui-store';
 import { attachContext, contextFile, useInputStore } from '@/sync/input-store';
-import { useUIStore } from '@/stores/useUIStore';
 import { toast } from '@/components/ui';
 import { Icon } from "@/components/icon/Icon";
 import type { MergeConflictDetails } from '@/lib/api/types';
@@ -40,7 +39,6 @@ export const ConflictDialog: React.FC<ConflictDialogProps> = ({
   const openNewSessionDraft = useSessionUIStore((state) => state.openNewSessionDraft);
   const currentSessionId = useSessionUIStore((state) => state.currentSessionId);
   const setPendingInputText = useInputStore((state) => state.setPendingInputText);
-  const setActiveMainTab = useUIStore((state) => state.setActiveMainTab);
 
   const [isLoading, setIsLoading] = React.useState(false);
   const [conflictDetails, setConflictDetails] = React.useState<MergeConflictDetails | null>(null);
@@ -128,7 +126,6 @@ Inspect each conflicted file and both sides of every conflict. Report a concise 
     setPendingInputText(context.text, 'replace');
     attachContext(context.filename, context.details);
 
-    setActiveMainTab('chat');
     onClearState?.();
     onOpenChange(false);
   };
@@ -145,8 +142,6 @@ Inspect each conflicted file and both sides of every conflict. Report a concise 
       initialPrompt: context.text,
       files: [contextFile(context.filename, context.details)],
     });
-    // Navigate to chat tab so user sees the new session
-    setActiveMainTab('chat');
     onClearState?.();
     onOpenChange(false);
   };

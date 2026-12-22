@@ -7,14 +7,12 @@ import type { CommandTrigger } from '@/lib/pi/command-triggers';
 import type { DraftStarterRef } from '@/lib/draftStarters';
 import { DEFAULT_MONO_FONT, DEFAULT_UI_FONT, type MonoFontOption, type UiFontOption } from '@/lib/fontOptions';
 import { getStoredMobileKeyboardMode, type MobileKeyboardMode } from '@/lib/mobileKeyboardMode';
-import { getRuntimeKey } from '@/lib/runtime-switch';
 import type { TerminalShell } from '@/lib/api/types';
 import { DEFAULT_SIDEBAR_VIEW_MODE, type SidebarViewMode } from '@/lib/sidebarViewMode';
 import { DEFAULT_WALLPAPER, isWallpaper, type Wallpaper } from '@/lib/wallpaper';
 import { isSessionRetentionDaysSetting } from '@/lib/sessionRetention';
 import { useFilesViewTabsStore } from './useFilesViewTabsStore';
 import {
-  type MainTab,
   type PendingDiffScope,
   type ContextPanelMode,
   type ContextPanelTab,
@@ -50,19 +48,15 @@ import {
 } from './ui/browserPages';
 import { sanitizeGitHubSelectionByDirectory, clampGitHubSelectionRoots } from './ui/githubSelection';
 
-export type { MainTab, PendingDiffScope, ContextPanelMode };
+export type { PendingDiffScope, ContextPanelMode };
 export { normalizeContextPanelDirectoryKey };
 
 export type ChatLinkTarget = 'system' | 'pichamber';
 export type TimeFormatPreference = 'auto' | '12h' | '24h';
 type ModelRef = { providerID: string; modelID: string };
-type MainTabGuard = (nextTab: MainTab) => boolean;
 
 const LEFT_SIDEBAR_MIN_WIDTH = 280;
 const MAX_HIDDEN_RAIL_PANELS = 200;
-const activeMainTabByRuntime = new Map<string, MainTab>();
-
-const runtimeMemoryKey = (value?: string | null): string => (value ?? getRuntimeKey()).trim() || 'default';
 
 interface UIValues {
   isSidebarOpen: boolean;
@@ -94,10 +88,7 @@ interface UIValues {
   chatLinkTarget: ChatLinkTarget;
   /** Persisted per-directory `host/owner/repo` pick for the GitHub surfaces. */
   githubSelectedRepoByDirectory: Record<string, string>;
-  isSessionSwitcherOpen: boolean;
   isSessionDropdownOpen: boolean;
-  activeMainTab: MainTab;
-  mainTabGuard: MainTabGuard | null;
   pendingDiffFile: string | null;
   pendingDiffStaged: boolean;
   pendingDiffScope: PendingDiffScope | null;
@@ -193,10 +184,7 @@ const createInitialValues = (): UIValues => ({
   browserRoutePreference: null,
   chatLinkTarget: 'system',
   githubSelectedRepoByDirectory: {},
-  isSessionSwitcherOpen: false,
   isSessionDropdownOpen: false,
-  activeMainTab: 'chat',
-  mainTabGuard: null,
   pendingDiffFile: null,
   pendingDiffStaged: false,
   pendingDiffScope: null,
@@ -278,8 +266,6 @@ const PERSISTED_VALUES = [
   'contextEditorTreeVisible',
   'contextEditorTreeWidth',
   'githubSelectedRepoByDirectory',
-  'isSessionSwitcherOpen',
-  'activeMainTab',
   'settingsPage',
   'settingsProjectsSelectedId',
   'showDeletionDialog',
@@ -330,9 +316,7 @@ const PERSISTED_VALUES = [
 const PLAIN_VALUES = [
   'browserRoutePreference',
   'chatLinkTarget',
-  'isSessionSwitcherOpen',
   'isSessionDropdownOpen',
-  'mainTabGuard',
   'pendingFileNavigation',
   'pendingFileFocusPath',
   'isCommandPaletteOpen',
@@ -430,14 +414,12 @@ interface UIActions {
   setActiveContextPanelTab: (directory: string, tabID: string) => void;
   reorderContextPanelTabs: (directory: string, activeTabID: string, overTabID: string) => void;
   closeContextPanelTab: (directory: string, tabID: string) => void;
+  /** Opens the panel at its last tab, or at Git. False when it was open already. */
+  showContextPanel: (directory: string) => boolean;
   closeContextPanel: (directory: string) => void;
   toggleContextPanelExpanded: (directory: string) => void;
   setContextPanelWidth: (directory: string, width: number) => void;
-  setActiveMainTab: (tab: MainTab) => void;
-  prepareForRuntimeSwitch: (runtimeKey?: string | null) => void;
-  restoreForRuntimeSwitch: (runtimeKey?: string | null) => void;
   setPendingDiffFile: (filePath: string | null, staged?: boolean, scope?: PendingDiffScope | null) => void;
-  navigateToDiff: (filePath: string, staged?: boolean, scope?: PendingDiffScope | null) => void;
   setIsMobile: (isMobile: boolean) => void;
   toggleCommandPalette: () => void;
   toggleHelpDialog: () => void;
@@ -607,8 +589,6 @@ const createUIStore = (
     const next = updateBrowserTabPages(current, update);
     if (next !== current) set({ contextPanelByDirectory: { ...byDirectory, [key]: next } });
   };
-
-  const showsMainTab = (tab: MainTab): boolean => get().mainTabGuard?.(tab) !== false;
 
   return {
     ...createInitialValues(),
@@ -804,6 +784,14 @@ const createUIStore = (
       }
     },
 
+    showContextPanel: (directory) => {
+      const panel = get().contextPanelByDirectory[directoryKey(directory)];
+      if (panel?.isOpen) return false;
+      if (panel?.activeTabId) get().setActiveContextPanelTab(directory, panel.activeTabId);
+      else get().openContextSurface(directory, 'git');
+      return true;
+    },
+
     closeContextPanel: (directory) =>
       updatePanel(directory, (panel) => (panel.isOpen ? { ...panel, isOpen: false } : panel)),
 
@@ -813,29 +801,11 @@ const createUIStore = (
     setContextPanelWidth: (directory, width) =>
       updatePanel(directory, (panel) => ({ ...panel, width: clampContextPanelWidth(width) })),
 
-    setActiveMainTab: (tab) => {
-      if (!showsMainTab(tab)) return;
-      activeMainTabByRuntime.set(runtimeMemoryKey(), tab);
-      set({ activeMainTab: tab });
-    },
-
-    prepareForRuntimeSwitch: (runtimeKey) => {
-      activeMainTabByRuntime.set(runtimeMemoryKey(runtimeKey), get().activeMainTab);
-    },
-
-    restoreForRuntimeSwitch: (runtimeKey) =>
-      set({ activeMainTab: activeMainTabByRuntime.get(runtimeMemoryKey(runtimeKey)) ?? 'chat' }),
-
     setPendingDiffFile: (filePath, staged = false, scope = null) => set({
       pendingDiffFile: filePath,
       pendingDiffStaged: filePath ? staged : false,
       pendingDiffScope: filePath ? scope : null,
     }),
-
-    navigateToDiff: (filePath, staged = false, scope = null) => {
-      if (!showsMainTab('diff')) return;
-      set({ pendingDiffFile: filePath, pendingDiffStaged: staged, pendingDiffScope: scope, activeMainTab: 'diff' });
-    },
 
     setIsMobile: (isMobile) => set({ isMobile }),
 

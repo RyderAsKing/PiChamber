@@ -7,7 +7,6 @@ import {
   wrapMarkdownSelectionForChat,
 } from '@/components/chat/message/selectionMarkdown';
 import { useInputStore } from '@/sync/input-store';
-import { useUIStore } from '@/stores/useUIStore';
 
 const CHAT_INPUT_HOST_SELECTOR = '[data-chat-input="true"]';
 
@@ -151,8 +150,6 @@ export const captureSelectionMarkdownForChat = (): string | null => {
 export const addSelectionToChat = (): boolean => {
   const markdown = captureSelectionMarkdownForChat();
 
-  useUIStore.getState().setActiveMainTab('chat');
-  useUIStore.getState().setSessionSwitcherOpen(false);
 
   if (markdown) {
     useInputStore.getState().setPendingInputText(markdown, 'append');
