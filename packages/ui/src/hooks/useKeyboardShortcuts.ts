@@ -124,6 +124,9 @@ const ACTIONS: ReadonlyArray<readonly [actionId: string, run: (event: KeyboardEv
   ['cycle_favorite_model_backward', () => cycleFavoriteModel(-1)],
 ];
 
+const isAction = (event: KeyboardEvent, actionId: string): boolean =>
+  eventMatchesShortcut(event, getEffectiveShortcutCombo(actionId, useUIStore.getState().shortcutOverrides));
+
 /** The user's own command shortcuts come last, so none can shadow a built-in one. */
 const runCommandTrigger = (event: KeyboardEvent): void => {
   if (isInside(event.target, DROPDOWN_SELECTOR)) return;
@@ -148,8 +151,6 @@ export const useKeyboardShortcuts = () => {
     /** Keys that are down: a rail prefix can include a plain key. */
     const heldKeys = new Set<string>();
     let escapeTimer: ReturnType<typeof setTimeout> | undefined;
-    const matches = (event: KeyboardEvent, actionId: string) =>
-      eventMatchesShortcut(event, getEffectiveShortcutCombo(actionId, useUIStore.getState().shortcutOverrides));
 
     const forgetEscape = () => {
       clearTimeout(escapeTimer);
@@ -201,7 +202,7 @@ export const useKeyboardShortcuts = () => {
     const handleCapture = (event: KeyboardEvent) => {
       heldKeys.add(event.key.toLowerCase());
       if (event.key === 'Escape') handleEscape(event);
-      else if (isTerminalEventTarget(event.target) && matches(event, 'toggle_terminal') && toggleTerminal()) {
+      else if (isTerminalEventTarget(event.target) && isAction(event, 'toggle_terminal') && toggleTerminal()) {
         event.preventDefault();
         event.stopPropagation();
       }
@@ -209,10 +210,10 @@ export const useKeyboardShortcuts = () => {
 
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'Escape' || isTerminalEventTarget(event.target)) return;
-      const action = ACTIONS.find(([id]) => matches(event, id) && (id !== 'new_mini_chat' || canUseElectronDesktopIPC()));
+      const action = ACTIONS.find(([id]) => isAction(event, id) && (id !== 'new_mini_chat' || canUseElectronDesktopIPC()));
       if (action) {
         if (action[1](event) !== false) event.preventDefault();
-      } else if (matches(event, 'cycle_theme')) {
+      } else if (isAction(event, 'cycle_theme')) {
         event.preventDefault();
         cycleTheme();
       } else if (/^\d$/.test(event.key) && !event.repeat && eventMatchesShortcutPrefix(
@@ -237,5 +238,22 @@ export const useKeyboardShortcuts = () => {
       window.removeEventListener('keyup', handleKeyUp, true);
       window.removeEventListener('blur', handleBlur);
     };
+  }, []);
+};
+
+const MINI_CHAT_ACTIONS = ACTIONS.filter(([id]) => [
+  'focus_input', 'new_mini_chat', 'new_chat', 'open_model_selector',
+  'cycle_thinking_variant', 'cycle_favorite_model_forward', 'cycle_favorite_model_backward',
+].includes(id));
+
+/** The shortcuts of a Mini Chat window, which has only a conversation. */
+export const useMiniChatKeyboardShortcuts = () => {
+  React.useEffect(() => {
+    const handleKeyDown = (event: KeyboardEvent) => {
+      const action = MINI_CHAT_ACTIONS.find(([id]) => isAction(event, id));
+      if (action && action[1](event) !== false) event.preventDefault();
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
   }, []);
 };

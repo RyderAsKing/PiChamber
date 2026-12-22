@@ -15,38 +15,7 @@ import { normalizePath } from '@/lib/pathNormalization';
 import { PiSessionCatalogFeeder } from '@/sync/pi-session-catalog-feeder';
 import { WorktreeDiscovery } from '@/sync/worktree-discovery';
 import { useConfigStoreReconciliation } from '@/apps/useConfigStoreReconciliation';
-
-const MINI_CHAT_PRESENCE_CHANNEL = 'pichamber:mini-chat-presence';
-
-type MiniChatPresenceMessage = {
-  type?: string;
-  sessionId?: string;
-  directory?: string;
-  viewed?: boolean;
-};
-
-const MiniChatPresenceBridge: React.FC = () => {
-  React.useEffect(() => {
-    if (typeof BroadcastChannel === 'undefined') return;
-
-    const channel = new BroadcastChannel(MINI_CHAT_PRESENCE_CHANNEL);
-    channel.onmessage = (event) => {
-      const data = event.data as MiniChatPresenceMessage | null;
-      if (data?.type !== 'mini-chat-session-presence' || !data.sessionId || !data.directory) {
-        return;
-      }
-
-      const viewed = data.viewed !== false;
-      if (viewed) {
-        markSessionViewed(data.sessionId);
-      }
-    };
-
-    return () => channel.close();
-  }, []);
-
-  return null;
-};
+import { useMiniChatPresence } from '@/apps/miniChatPresence';
 
 export function SyncRuntimeEffects({ embeddedBackgroundWorkEnabled }: {
   embeddedBackgroundWorkEnabled: boolean;
@@ -87,7 +56,7 @@ const PiSessionBootstrapBridge: React.FC = () => {
     if (normalizePath(store.getState().directory) !== normalizePath(directory)) return;
     const currentDirectory = useDirectoryStore.getState().currentDirectory;
     if (normalizePath(currentDirectory) !== normalizePath(directory)) {
-      useDirectoryStore.getState().setDirectory(directory, { showOverlay: false });
+      useDirectoryStore.getState().setDirectory(directory);
     }
     void useConfigStore.getState().activateDirectory(directory);
   }, [directory, store]);
@@ -138,7 +107,8 @@ const PiSessionBootstrapBridge: React.FC = () => {
   return null;
 };
 
-const ConfigStoreBootstrap: React.FC = () => {
+/** Loads the app's configuration and keeps it loaded across reconnects. */
+export const ConfigStoreBootstrap: React.FC = () => {
   const store = React.useMemo(() => getPiSessionStore(), []);
   // Only `directory` and `connection` (chrome) are consumed below;
   // subscribe on `chrome` so token deltas do not wake this bridge.
@@ -175,13 +145,13 @@ export function SyncAppEffects({ embeddedBackgroundWorkEnabled }: {
   useWindowControlsOverlayLayout();
   useKeyboardShortcuts();
   useDesktopMenuActions();
+  useMiniChatPresence();
 
   return (
     <>
       <ConfigStoreBootstrap />
       <SyncRuntimeEffects embeddedBackgroundWorkEnabled={embeddedBackgroundWorkEnabled} />
       <PiSessionBootstrapBridge />
-      <MiniChatPresenceBridge />
       <WorktreeDiscovery />
     </>
   );

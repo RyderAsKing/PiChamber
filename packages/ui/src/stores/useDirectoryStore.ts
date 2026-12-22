@@ -15,7 +15,7 @@ interface DirectoryStore {
   homeDirectory: string;
   isHomeReady: boolean;
 
-  setDirectory: (path: string, options?: { showOverlay?: boolean }) => void;
+  setDirectory: (path: string) => void;
   goHome: () => Promise<void>;
   resetForRuntimeSwitch: () => void;
   discardUnconfirmedBootDirectory: () => string | null;

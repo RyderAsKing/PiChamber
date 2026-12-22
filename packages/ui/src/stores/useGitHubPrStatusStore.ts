@@ -165,14 +165,15 @@ export const usePrVisualSummary = (key?: string | null): PrVisualSummary | null 
   return React.useMemo(() => entry && toPrVisualSummary(entry), [entry]);
 };
 
-/** Asks about the branch a row shows; the store keeps asking after that. */
-export const useEnsureGitHubPrStatus = (
-  directory: string | null,
-  branch: string | null,
-  github?: GitHubAPI | null,
-): void => {
+/**
+ * Asks about the branch a row shows, and again when a turn there ends: the agent may have pushed or opened a pull
+ * request. The store keeps asking after that.
+ */
+export const useEnsureGitHubPrStatus = (directory: string | null, branch: string | null, isWorking = false): void => {
   React.useEffect(() => {
-    const api = github ?? getRegisteredRuntimeAPIs()?.github;
-    if (api && directory && branch) void useGitHubPrStatusStore.getState().refresh(directory, branch, api);
-  }, [directory, branch, github]);
+    const github = getRegisteredRuntimeAPIs()?.github;
+    if (!github || !directory || !branch) return;
+    const { results, refresh } = useGitHubPrStatusStore.getState();
+    if (!isWorking || !results[getGitHubPrStatusKey(directory, branch)]) void refresh(directory, branch, github);
+  }, [directory, branch, isWorking]);
 };

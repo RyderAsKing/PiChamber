@@ -184,9 +184,8 @@ const SessionRowComponent: React.FC<SessionRowProps> = ({ node, project, showFol
 
   const prDirectory = normalizePath(worktree?.path) ?? directory;
   const pr = usePrVisualSummary(branch && prDirectory ? getGitHubPrStatusKey(prDirectory, branch) : null);
-  useEnsureGitHubPrStatus(prDirectory, branch);
-
   const { isWorking, isUnread, needsInput } = useSessionAttention(id, isActive);
+  useEnsureGitHubPrStatus(prDirectory, branch, isWorking);
   const showTurnTime = useHasSessionActivityDuration(id, isWorking) && isWorking;
   const needsInputDot = needsInput ? <SessionNeedsInputIndicator label={needsInput} /> : null;
 

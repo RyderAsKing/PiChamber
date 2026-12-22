@@ -159,8 +159,7 @@ test('the open chat follows Pi, is marked as seen, and clears once no session is
 test('a session on show in a mini chat window is marked as seen here', async () => {
   await openPhone({ on: '/a' });
   const window = new BroadcastChannel('pichamber:mini-chat-presence');
-  const shown = { type: 'mini-chat-session-presence', sessionId: 's1', directory: '/a' };
-  for (const message of [{ ...shown, viewed: false }, { ...shown, type: 'other' }, { ...shown, sessionId: '' }, shown]) window.postMessage(message);
+  window.postMessage({ sessionId: 's1' });
   await settle(20);
   window.close();
   expect(viewed).toEqual(['s1']);

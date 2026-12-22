@@ -117,7 +117,7 @@ export const useSessionUIStore = create<SessionUIState>()((set, get) => ({
 
     try {
       if (resolvedDir && directoryState.currentDirectory !== resolvedDir) {
-        directoryState.setDirectory(resolvedDir, { showOverlay: false })
+        directoryState.setDirectory(resolvedDir)
       }
       if (sessionProject && projectsState.activeProjectId !== sessionProject.id) {
         projectsState.setActiveProjectIdOnly(sessionProject.id)
@@ -152,7 +152,7 @@ export const useSessionUIStore = create<SessionUIState>()((set, get) => ({
     const restoredDraft = memory?.draft ? cloneDraft(memory.draft) : { ...DEFAULT_DRAFT }
     const restoredDirectory = memory?.directory ?? null
     if (restoredDirectory) {
-      useDirectoryStore.getState().setDirectory(restoredDirectory, { showOverlay: false })
+      useDirectoryStore.getState().setDirectory(restoredDirectory)
     }
     set({
       currentSessionId: restoredSessionId,
