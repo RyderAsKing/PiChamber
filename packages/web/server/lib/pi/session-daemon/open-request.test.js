@@ -1,54 +1,31 @@
 import { describe, expect, it } from 'vitest';
 
-import { normalizeOpenRequestUrl, OPEN_REQUEST_MAX_URL_LENGTH, resolveOpenRequestSession } from './open-request.js';
+import { normalizeOpenRequestUrl, resolveOpenRequestSession } from './open-request.js';
 
-describe('normalizeOpenRequestUrl', () => {
-  it('accepts http(s) URLs and rejects everything else', () => {
-    expect(normalizeOpenRequestUrl(' http://localhost:3000/review ')).toBe('http://localhost:3000/review');
-    expect(normalizeOpenRequestUrl('https://example.com')).toBe('https://example.com/');
-    expect(normalizeOpenRequestUrl('file:///etc/passwd')).toBeNull();
-    expect(normalizeOpenRequestUrl('javascript:alert(1)')).toBeNull();
-    expect(normalizeOpenRequestUrl('/relative')).toBeNull();
-    expect(normalizeOpenRequestUrl(42)).toBeNull();
-    expect(normalizeOpenRequestUrl(`http://a.test/${'x'.repeat(OPEN_REQUEST_MAX_URL_LENGTH)}`)).toBeNull();
-  });
+it.each([
+  [' http://localhost:3000/review ', 'http://localhost:3000/review'],
+  ['https://example.com', 'https://example.com/'],
+  ['file:///etc/passwd', null],
+  ['javascript:alert(1)', null],
+  ['/relative', null],
+  [42, null],
+  [`http://a.test/${'x'.repeat(4096)}`, null],
+])('opens web pages only (%#)', (value, expected) => {
+  expect(normalizeOpenRequestUrl(value)).toBe(expected);
 });
 
-describe('resolveOpenRequestSession', () => {
-  const residents = [
-    { sessionId: 'a', directory: '/repo/a', busy: false },
-    { sessionId: 'b', directory: '/repo/b', busy: true },
-    { sessionId: 'c', directory: '/repo/c', busy: false },
-  ];
-
-  it('uses the requested session when it is resident', () => {
-    expect(resolveOpenRequestSession({ requestedSessionId: 'c', residents })).toEqual({
-      sessionId: 'c', directory: '/repo/c', attributed: true,
-    });
+describe('the session a page is shown in', () => {
+  const rows = (...busy) => ['a', 'b', 'c'].map((id) => ({ sessionId: id, directory: `/${id}`, busy: busy.includes(id) }));
+  it.each([
+    ['the one that asked', { requestedSessionId: 'c', residents: rows('b') }, 'c', true],
+    ['the only busy one, when the one that asked is gone', { requestedSessionId: 'gone', residents: rows('b') }, 'b', true],
+    ['the latest one, as a guess, when several are busy', { residents: rows('a', 'b', 'c'), recent: { sessionId: 'c' } }, 'c', false],
+    ['the first one, as a guess, when nothing is known', { residents: rows(), recent: { sessionId: 'gone' } }, 'a', false],
+  ])('is %s', (_name, input, sessionId, attributed) => {
+    expect(resolveOpenRequestSession(input)).toEqual({ sessionId, directory: `/${sessionId}`, attributed });
   });
 
-  it('falls back to the sole busy session when the requested one is unknown', () => {
-    expect(resolveOpenRequestSession({ requestedSessionId: 'gone', residents })).toEqual({
-      sessionId: 'b', directory: '/repo/b', attributed: true,
-    });
-  });
-
-  it('rides on the most recent session, unattributed, when several are busy', () => {
-    const allBusy = residents.map((row) => ({ ...row, busy: true }));
-    expect(resolveOpenRequestSession({ residents: allBusy, recent: { sessionId: 'c' } })).toEqual({
-      sessionId: 'c', directory: '/repo/c', attributed: false,
-    });
-  });
-
-  it('rides on the first resident when nothing is busy or recent', () => {
-    const idle = residents.map((row) => ({ ...row, busy: false }));
-    expect(resolveOpenRequestSession({ residents: idle, recent: { sessionId: 'missing' } })).toEqual({
-      sessionId: 'a', directory: '/repo/a', attributed: false,
-    });
-  });
-
-  it('returns null with no resident sessions', () => {
-    expect(resolveOpenRequestSession({ residents: [] })).toBeNull();
+  it('is none without sessions', () => {
     expect(resolveOpenRequestSession({ requestedSessionId: 'a', residents: undefined })).toBeNull();
   });
 });

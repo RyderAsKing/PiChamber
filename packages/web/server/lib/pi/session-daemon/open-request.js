@@ -3,7 +3,7 @@
 // because it owns sessions and their busy state; the PiChamber server owns
 // intake and device delivery (lib/open-url).
 
-export const OPEN_REQUEST_MAX_URL_LENGTH = 4096;
+const OPEN_REQUEST_MAX_URL_LENGTH = 4096;
 
 /** Returns the normalized http(s) URL, or null when the value is not one. */
 export const normalizeOpenRequestUrl = (value) => {

@@ -4,9 +4,9 @@
 // `session.input` events. Sources are daemon-hosted blocking requests (today
 // Pi extension dialogs) and registered session engines reporting through the
 // engine contract. The contract never assumes a Pi runtime.
-export const PENDING_INPUT_KINDS = Object.freeze(['input', 'approval']);
+const PENDING_INPUT_KINDS = Object.freeze(['input', 'approval']);
 
-export const MAX_PENDING_INPUT_COUNT = 99;
+const MAX_PENDING_INPUT_COUNT = 99;
 
 const isRecord = (value) => Boolean(value) && typeof value === 'object' && !Array.isArray(value);
 

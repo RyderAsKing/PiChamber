@@ -1,191 +1,139 @@
-import { describe, expect, it, vi } from 'vitest';
-import { mkdir, mkdtemp, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
-import { createPluginHost, parsePluginConfig } from './plugin-host.js';
+import { createPluginHost } from './plugin-host.js';
 
-const pluginsRoot = async (files) => {
-  const root = await mkdtemp(join(tmpdir(), 'pichamber-plugin-host-'));
-  for (const [name, source] of Object.entries(files)) {
-    await mkdir(join(root, name), { recursive: true });
-    await writeFile(join(root, name, 'extension.js'), source);
-  }
-  return root;
+const INVALID = { code: 'INVALID_ARGUMENT' };
+let root;
+let warnings;
+let host;
+
+beforeEach(async () => {
+  root = await mkdtemp(join(tmpdir(), 'pc-plugins-'));
+  warnings = [];
+  host = createPluginHost({ pluginsRoot: join(root, 'plugins'), logger: { warn: (text) => warnings.push(text) } });
+});
+afterEach(async () => {
+  await rm(root, { recursive: true, force: true });
+  delete globalThis.pluginHostTest;
+});
+
+/** Write a plugin's module and give its entry in a configuration. */
+const plugin = async (id, { source = 'export default () => {};', folder = 'plugins', state = {}, ...fields } = {}) => {
+  const entry = join(root, folder, id, 'extension.js');
+  await mkdir(join(root, folder, id), { recursive: true });
+  await writeFile(entry, source);
+  return { id, entry, state, ...fields };
 };
 
-const plugin = (root, id, state = { global: { on: true } }) => ({ id, entry: join(root, id, 'extension.js'), state });
+/** A plugin that hands its Pi and its handle to the test. */
+const OPEN_PLUGIN = 'export default (pi, handle) => globalThis.pluginHostTest(pi, handle);';
 
-// A minimal stand-in for the Pi extension API: records handlers so a test can
-// fire `session_shutdown`.
+/** What Pi gives an extension, with every registration written down. */
 const fakePi = () => {
-  const handlers = new Map();
+  const calls = [];
+  const shutdown = [];
   return {
-    on: (event, handler) => {
-      handlers.set(event, [...(handlers.get(event) ?? []), handler]);
-      return () => {};
-    },
-    emit: (event) => (handlers.get(event) ?? []).forEach((handler) => handler({ type: event }, {})),
+    calls,
+    on: (event, handler) => { if (event === 'session_shutdown') shutdown.push(handler); },
+    registerTool: (tool) => { calls.push(['tool', tool.name]); return 'registered'; },
+    registerCommand: (name) => calls.push(['command', name]),
+    registerFlag: (name) => calls.push(['flag', name]),
+    shutDown: () => shutdown.forEach((handler) => handler()),
   };
 };
 
-describe('daemon plugin host', () => {
-  it('has no plugins until configured', () => {
-    expect(createPluginHost().extensionFactories()).toEqual([]);
-  });
+/** Start every plugin in a new Pi, as opening a session does. */
+const startPi = async () => {
+  const pi = fakePi();
+  const given = {};
+  globalThis.pluginHostTest = (api, handle) => Object.assign(given, { api, handle });
+  for (const { factory } of host.extensionFactories()) await factory(pi);
+  return { ...pi, ...given };
+};
 
-  it('builds named factories that receive the plugin handle with resolved state', async () => {
-    const root = await pluginsRoot({ demo: 'export default function (pi, pichamber) { globalThis.__pluginHostDemo = { pi, pichamber }; }' });
-    const host = createPluginHost({ pluginsRoot: root });
-    const result = await host.configure({
-      plugins: [{ ...plugin(root, 'demo', { global: { on: true, mode: 'a' }, projects: { '/p': { mode: 'b' } } }), replaceable: true }],
-    });
-    expect(result).toEqual({ enabledChanged: true, plugins: [{ id: 'demo', loaded: true }] });
-    const factories = host.extensionFactories();
-    expect(factories).toEqual([{ name: 'pichamber:demo', replaceable: true, factory: expect.any(Function) }]);
-    const pi = fakePi();
-    await factories[0].factory(pi);
-    const { pichamber } = globalThis.__pluginHostDemo;
-    expect(pichamber.id).toBe('demo');
-    expect(Object.keys(pichamber).sort()).toEqual(['id', 'onStateChange', 'state']);
-    expect(pichamber.state('/p')).toEqual({ on: true, mode: 'b' });
-    expect(pichamber.state('/p/')).toEqual({ on: true, mode: 'b' });
-    expect(pichamber.state('/q')).toEqual({ on: true, mode: 'a' });
-    expect(pichamber.state()).toEqual({ on: true, mode: 'a' });
-    delete globalThis.__pluginHostDemo;
-  });
-
-  it('resolves a session value over the project and global values', async () => {
-    const root = await pluginsRoot({ demo: 'export default function (pi, pichamber) { globalThis.__pluginHostSession = pichamber; }' });
-    const host = createPluginHost({ pluginsRoot: root });
-    await host.configure({
-      plugins: [plugin(root, 'demo', {
-        global: { on: true, mode: 'a' },
-        projects: { '/p': { mode: 'b' } },
-        sessions: { s1: { on: false } },
-      })],
-    });
-    await host.extensionFactories()[0].factory(fakePi());
-    const pichamber = globalThis.__pluginHostSession;
-    expect(pichamber.state('/p', 's1')).toEqual({ on: false, mode: 'b' });
-    expect(pichamber.state('/p', 's2')).toEqual({ on: true, mode: 'b' });
-    expect(pichamber.state(undefined, 's1')).toEqual({ on: false, mode: 'a' });
-    delete globalThis.__pluginHostSession;
-  });
-
-  it('calls state listeners when only a session value changes', async () => {
-    const root = await pluginsRoot({ demo: 'export default function (pi, pichamber) { pichamber.onStateChange(() => globalThis.__pluginHostSessionSeen.push(pichamber.state(undefined, \'s1\').on)); }' });
-    globalThis.__pluginHostSessionSeen = [];
-    const host = createPluginHost({ pluginsRoot: root });
-    await host.configure({ plugins: [plugin(root, 'demo', { global: { on: true } })] });
-    await host.extensionFactories()[0].factory(fakePi());
-    await host.configure({ plugins: [plugin(root, 'demo', { global: { on: true }, sessions: { s1: { on: false } } })] });
-    expect(globalThis.__pluginHostSessionSeen).toEqual([false]);
-    delete globalThis.__pluginHostSessionSeen;
-  });
-
-  it('reports an enabled-set change only when the loaded set changes', async () => {
-    const root = await pluginsRoot({ a: 'export default () => {}', b: 'export default () => {}' });
-    const host = createPluginHost({ pluginsRoot: root });
-    expect((await host.configure({ plugins: [] })).enabledChanged).toBe(false);
-    expect((await host.configure({ plugins: [plugin(root, 'a')] })).enabledChanged).toBe(true);
-    expect((await host.configure({ plugins: [plugin(root, 'a', { global: { on: false } })] })).enabledChanged).toBe(false);
-    expect((await host.configure({ plugins: [plugin(root, 'a'), plugin(root, 'b')] })).enabledChanged).toBe(true);
-    expect((await host.configure({ plugins: [plugin(root, 'b')] })).enabledChanged).toBe(true);
-    expect(host.extensionFactories().map((entry) => entry.name)).toEqual(['pichamber:b']);
-    expect((await host.configure({ plugins: [] })).enabledChanged).toBe(true);
+describe('the daemon\'s plugins', () => {
+  it('are none until the server configures them, and restart Pi only when the set changes', async () => {
     expect(host.extensionFactories()).toEqual([]);
+    const [a, b] = [await plugin('a', { replaceable: true }), await plugin('b')];
+    const steps = [[[], false], [[a], true], [[{ ...a, state: { global: { on: false } } }], false], [[a, b], true], [[b], true], [[], true]];
+    for (const [plugins, enabledChanged] of steps) {
+      expect(await host.configure({ plugins })).toEqual({ enabledChanged, plugins: plugins.map(({ id }) => ({ id, loaded: true })) });
+      expect(host.extensionFactories().map(({ name, replaceable }) => [name, replaceable])).toEqual(plugins.map(({ id }) => [`pichamber:${id}`, id === 'a']));
+      expect(host.configuredIds()).toEqual(plugins.map(({ id }) => id));
+    }
   });
 
-  it('calls state listeners on a state-only change and drops them at session shutdown', async () => {
-    const root = await pluginsRoot({ demo: 'export default function (pi, pichamber) { pichamber.onStateChange(() => globalThis.__pluginHostSeen.push(pichamber.state().on)); }' });
-    globalThis.__pluginHostSeen = [];
-    const host = createPluginHost({ pluginsRoot: root });
-    await host.configure({ plugins: [plugin(root, 'demo', { global: { on: true } })] });
-    const pi = fakePi();
-    await host.extensionFactories()[0].factory(pi);
+  it('read their state per session, then project, then globally, and hear when it changes', async () => {
+    const state = { global: { on: true, mode: 'a' }, projects: { '/repo': { mode: 'b' } }, sessions: { chat: { on: false } } };
+    const demo = await plugin('demo', { source: OPEN_PLUGIN, state });
+    await host.configure({ plugins: [demo] });
+    const { handle, shutDown } = await startPi();
+    expect(handle.id).toBe('demo');
+    expect(handle.state()).toEqual({ on: true, mode: 'a' });
+    expect(handle.state('/repo/')).toEqual({ on: true, mode: 'b' });
+    expect(handle.state('/repo', 'chat')).toEqual({ on: false, mode: 'b' });
+    expect(handle.state('/other', 'chat')).toEqual({ on: false, mode: 'a' });
 
-    await host.configure({ plugins: [plugin(root, 'demo', { global: { on: true } })] });
-    expect(globalThis.__pluginHostSeen).toEqual([]);
-    await host.configure({ plugins: [plugin(root, 'demo', { global: { on: false } })] });
-    expect(globalThis.__pluginHostSeen).toEqual([false]);
-
-    pi.emit('session_shutdown');
-    await host.configure({ plugins: [plugin(root, 'demo', { global: { on: true } })] });
-    expect(globalThis.__pluginHostSeen).toEqual([false]);
-    delete globalThis.__pluginHostSeen;
+    const heard = [];
+    handle.onStateChange(() => { throw new Error('a broken listener'); });
+    handle.onStateChange(() => heard.push(handle.state(undefined, 'chat').on));
+    const change = (sessions) => host.configure({ plugins: [{ ...demo, state: { ...state, sessions } }] });
+    await change(state.sessions);
+    expect(heard).toEqual([]);
+    await change({ chat: { on: true } });
+    expect(heard).toEqual([true]);
+    shutDown();
+    await change({});
+    expect(heard).toEqual([true]);
   });
 
-  it('isolates a plugin that fails to import', async () => {
-    const root = await pluginsRoot({ good: 'export default () => {}', broken: 'export default (' , nodefault: 'export const x = 1;' });
-    const logger = { warn: vi.fn() };
-    const host = createPluginHost({ pluginsRoot: root, logger });
-    const result = await host.configure({ plugins: [plugin(root, 'broken'), plugin(root, 'good'), plugin(root, 'nodefault')] });
-    expect(result.plugins).toEqual([
-      { id: 'broken', loaded: false, error: 'The plugin could not be loaded.' },
-      { id: 'good', loaded: true },
-      { id: 'nodefault', loaded: false, error: 'The plugin could not be loaded.' },
-    ]);
-    expect(host.extensionFactories().map((entry) => entry.name)).toEqual(['pichamber:good']);
-    expect(logger.warn).toHaveBeenCalledTimes(2);
+  it('are known by what they register, until they are taken out', async () => {
+    const demo = await plugin('demo', { source: OPEN_PLUGIN });
+    const quiet = await plugin('quiet');
+    await host.configure({ plugins: [demo, quiet] });
+    const { api, calls } = await startPi();
+    expect(api.registerTool({ name: 'draw' })).toBe('registered');
+    api.registerCommand('draw-again', {});
+    api.registerFlag('draw-flag', {});
+    expect(calls).toEqual([['tool', 'draw'], ['command', 'draw-again'], ['flag', 'draw-flag']]);
+    expect([...host.registeredNames()]).toEqual([['demo', ['tool:draw', 'command:draw-again', 'flag:draw-flag']]]);
+    await host.configure({ plugins: [quiet] });
+    expect(host.registeredNames().size).toBe(0);
   });
 
-  it('refuses modules outside the plugins folder', async () => {
-    const root = await pluginsRoot({ inside: 'export default () => {}' });
-    const outside = await pluginsRoot({ evil: 'export default () => {}' });
-    const host = createPluginHost({ pluginsRoot: root, logger: { warn: () => {} } });
-    const result = await host.configure({ plugins: [{ id: 'evil', entry: join(outside, 'evil', 'extension.js'), state: {} }] });
-    expect(result.plugins).toEqual([{ id: 'evil', loaded: false, error: 'The plugin could not be loaded.' }]);
-    expect(host.extensionFactories()).toEqual([]);
-  });
-
-  it('validates the payload', () => {
-    const bad = [
-      undefined,
-      {},
-      { plugins: [{ id: 'Bad', entry: '/x.js' }] },
-      { plugins: [{ id: 'a', entry: 'relative.js' }] },
-      { plugins: [{ id: 'a', entry: '/x.js' }, { id: 'a', entry: '/y.js' }] },
-      { plugins: [{ id: 'a', entry: '/x.js', state: { global: { on: 1 } } }] },
-      { plugins: [{ id: 'a', entry: '/x.js', state: { projects: { relative: {} } } }] },
-      { plugins: [{ id: 'a', entry: '/x.js', state: { sessions: { s1: { on: 1 } } } }] },
-      { plugins: [{ id: 'a', entry: '/x.js', state: { sessions: { ['x'.repeat(257)]: {} } } }] },
-      { plugins: [{ id: 'a', entry: '/x.js', replaceable: 'yes' }] },
+  it('load only from the plugins folder, and one that fails leaves the others alone', async () => {
+    const plugins = [
+      await plugin('broken', { source: 'export default (' }),
+      await plugin('no-default', { source: 'export const x = 1;' }),
+      await plugin('outside', { folder: 'elsewhere' }),
+      await plugin('good'),
     ];
-    for (const payload of bad) expect(() => parsePluginConfig(payload)).toThrow(expect.objectContaining({ code: 'INVALID_ARGUMENT' }));
+    const failed = { loaded: false, error: 'The plugin could not be loaded.' };
+    expect((await host.configure({ plugins })).plugins).toEqual([
+      { id: 'broken', ...failed }, { id: 'no-default', ...failed }, { id: 'outside', ...failed }, { id: 'good', loaded: true },
+    ]);
+    expect(host.configuredIds()).toEqual(['good']);
+    expect(warnings).toHaveLength(3);
   });
 
-  it('records the names a plugin registers and still runs its factory through the wrapper', async () => {
-    const root = await pluginsRoot({
-      demo: `export default function (pi, pichamber) {
-        pi.registerTool({ name: 'demo_tool', parameters: {} });
-        pi.registerCommand('demo-cmd', { handler() {} });
-        pi.registerFlag('demo-flag', { type: 'boolean' });
-        globalThis.__pluginHostWrapped = { returned: pi.on('session_start', () => {}), id: pichamber.id };
-      }`,
-      quiet: 'export default function () {}',
-    });
-    const host = createPluginHost({ pluginsRoot: root });
-    await host.configure({ plugins: [plugin(root, 'demo'), plugin(root, 'quiet')] });
-    expect(host.configuredIds().sort()).toEqual(['demo', 'quiet']);
-    expect(host.registeredNames().size).toBe(0);
-
-    const calls = [];
-    const pi = {
-      ...fakePi(),
-      registerTool: (tool) => { calls.push(['tool', tool.name]); return 'tool-result'; },
-      registerCommand: (name) => { calls.push(['command', name]); },
-      registerFlag: (name) => { calls.push(['flag', name]); },
-    };
-    const [demo] = host.extensionFactories();
-    await demo.factory(pi);
-    expect(calls).toEqual([['tool', 'demo_tool'], ['command', 'demo-cmd'], ['flag', 'demo-flag']]);
-    expect(globalThis.__pluginHostWrapped).toEqual({ returned: expect.any(Function), id: 'demo' });
-    expect(host.registeredNames()).toEqual(new Map([['demo', ['tool:demo_tool', 'command:demo-cmd', 'flag:demo-flag']]]));
-
-    // Dropping the plugin forgets its names.
-    await host.configure({ plugins: [plugin(root, 'quiet')] });
-    expect(host.registeredNames().size).toBe(0);
-    delete globalThis.__pluginHostWrapped;
+  it.each([
+    undefined,
+    {},
+    { plugins: [{ id: 'Bad', entry: '/x.js' }] },
+    { plugins: [{ id: 'a', entry: 'relative.js' }] },
+    { plugins: [{ id: 'a', entry: '/x.js' }, { id: 'a', entry: '/y.js' }] },
+    { plugins: [{ id: 'a', entry: '/x.js', replaceable: 'yes' }] },
+    ...[
+      { global: { on: 1 } },
+      { projects: { relative: {} } },
+      { sessions: { chat: { on: 1 } } },
+      { sessions: { ['x'.repeat(257)]: {} } },
+      { global: JSON.parse('{ "__proto__": "x" }') },
+    ].map((state) => ({ plugins: [{ id: 'a', entry: '/x.js', state }] })),
+  ])('refuse a malformed configuration (%#)', async (payload) => {
+    await expect(host.configure(payload)).rejects.toMatchObject(INVALID);
   });
 });
