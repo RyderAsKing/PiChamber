@@ -7,18 +7,17 @@ import { useTitlebarMetrics } from '@/components/layout/useTitlebarMetrics';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
 import { cn } from '@/lib/utils';
 import { MobileSessionMetadataButton } from './MobileSessionMetadata';
-import { getVisibleMobileWorkspaceTabs, type MobileWorkspaceTab } from './mobileWorkspaceTabs';
+import type { MobileWorkspaceTab, MobileWorkspaceTabDef } from './mobileWorkspaceTabs';
 
 interface TabletHeaderProps {
+  tabs: readonly MobileWorkspaceTabDef[];
   /** The workspace tab on screen, if the workspace is open. */
   openTab: MobileWorkspaceTab | null;
   onSelectTab: (tab: MobileWorkspaceTab) => void;
-  /** Whether the project has a GitHub repository to show PRs and issues of. */
-  githubTabsAvailable: boolean;
 }
 
 /** The tablet header: the workspace tabs, context usage and project actions. The session is named in the sidebar. */
-export const TabletHeader: React.FC<TabletHeaderProps> = ({ openTab, onSelectTab, githubTabsAvailable }) => {
+export const TabletHeader: React.FC<TabletHeaderProps> = ({ tabs, openTab, onSelectTab }) => {
   const headerRef = React.useRef<HTMLElement>(null);
   useTitlebarMetrics(headerRef);
   const [metadataOpen, setMetadataOpen] = React.useState(false);
@@ -34,7 +33,7 @@ export const TabletHeader: React.FC<TabletHeaderProps> = ({ openTab, onSelectTab
         <TitlebarSpacer controlsWidth="2.75rem" />
         <div className="ml-auto flex shrink-0 items-center gap-1">
           <div className="flex items-center gap-0.5 rounded-lg bg-[var(--surface-muted)]/50 p-0.5" role="tablist" aria-label="Workspace">
-            {getVisibleMobileWorkspaceTabs(githubTabsAvailable).map(({ id, icon, label }) => (
+            {tabs.map(({ id, icon, label }) => (
               <Tooltip key={id}>
                 <TooltipTrigger asChild>
                   <button

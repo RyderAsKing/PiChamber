@@ -11,8 +11,6 @@
 
 const DEEP_LINK_SCHEME = 'pichamber';
 
-export type SessionsFilter = 'all' | 'attention' | 'recent';
-export type ViewTarget = 'files' | 'mcp' | 'instances' | 'update';
 
 /**
  * Every navigable destination the app exposes to the outside world. New widget/notification
@@ -21,12 +19,11 @@ export type ViewTarget = 'files' | 'mcp' | 'instances' | 'update';
  */
 export type DeepLinkIntent =
   | { type: 'session'; sessionId: string; directory?: string }
-  | { type: 'new-session'; directory?: string; projectId?: string; agent?: string; model?: string }
-  | { type: 'sessions'; filter?: SessionsFilter }
-  | { type: 'status' }
+  | { type: 'new-session'; directory?: string; projectId?: string }
+  | { type: 'sessions' }
   | { type: 'settings'; section?: string }
   | { type: 'changes'; path?: string; staged?: boolean }
-  | { type: 'view'; target: ViewTarget };
+  | { type: 'view'; target: 'files' | 'instances' | 'update' };
 
 const trimSlashes = (value: string): string => value.replace(/^\/+|\/+$/g, '');
 
@@ -82,20 +79,13 @@ export function parseDeepLink(raw: string | null | undefined): DeepLinkIntent | 
         type: 'new-session',
         directory: query.get('dir') ?? undefined,
         projectId: query.get('project') ?? undefined,
-        agent: query.get('agent') ?? undefined,
-        model: query.get('model') ?? undefined,
       };
 
-    case 'sessions': {
-      const filter = query.get('filter');
-      return {
-        type: 'sessions',
-        filter: filter === 'attention' || filter === 'recent' || filter === 'all' ? filter : undefined,
-      };
-    }
-
+    // The widgets also send a filter, and `status` for what is running: the
+    // sessions list shows both.
+    case 'sessions':
     case 'status':
-      return { type: 'status' };
+      return { type: 'sessions' };
 
     case 'settings':
       return { type: 'settings', section: rest[0] || query.get('section') || undefined };
@@ -113,7 +103,7 @@ export function parseDeepLink(raw: string | null | undefined): DeepLinkIntent | 
       if (target === 'changes') {
         return { type: 'changes' };
       }
-      if (target === 'files' || target === 'mcp' || target === 'instances' || target === 'update') {
+      if (target === 'files' || target === 'instances' || target === 'update') {
         return { type: 'view', target };
       }
       return null;

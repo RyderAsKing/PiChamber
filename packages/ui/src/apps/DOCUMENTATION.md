@@ -1,79 +1,29 @@
-# Mobile App Surfaces — Gesture and Layout Contracts
+# Mobile App
 
-## Gesture Ownership
+`MobileApp.tsx` chooses between the logo, the server list and the shell. `mobile/useServerConnection.ts` owns the connection behind that choice: the launch, resume, network changes, and an outage from start to end (`mobile/mobileConnectionRecovery.ts`). `mobile/useMobileServers.ts` owns the saved servers for the welcome screen and the servers page.
 
-- **Phone drawers** (`MobileSessionsSheet`, `MobileWorkspaceDrawer` with `variant=\"drawer\"`) own their drag surfaces via `useDrawerSwipe`. The drawer element itself is the touch surface (portaled to `document.body`), outside the chat. `useEdgeSwipe` owns the **chat** surface (`chatMainRef`) for opening drawers from content. Tablet sidebars own a separate two-layer panel surface.
+`MobileShell.tsx` lays out the connected app and owns which panels are open. Sessions have a drawer on a phone and a side panel on a tablet; the workspace has a drawer unless the tablet has room for a panel (`roomyForPanels`). "Tablet" is a size class (`useTabletLayout`), so folding a phone changes the layout while the app runs.
 
-- **Event surfaces are distinct** because phone drawers are portaled outside the chat element. Sharing geometry (`gestureMath`) is intentional, but hooks remain separate: `useDrawerSwipe` attaches to the drawer/scrim, `useEdgeSwipe` attaches to the chat. Do not merge the hooks; keep the event targets separate.
+`deepLinks.ts` parses `pichamber://` links and `deepLinkNavigation.ts` applies them, holding the newest until the app is connected and the shell is mounted.
 
-- **Direction is decided once** after `DRAG_THRESHOLD` and `MAX_OFF_AXIS`. Vertical or wrong-direction gestures reset tracking without side-effects. Both left and right panels follow the same `gestureMath` thresholds (`VELOCITY_THRESHOLD`, `SETTLE_PROGRESS`).
+## Drawers, panels and swipes
 
-## Abort and Cleanup Invariants
-
-- **Single cancellation path**: `cancelGesture` in `useDrawerSwipe` and `cancelGesture`/`abortDraggingWithSnap` in `useEdgeSwipe` always:
-  - Restores drawer to known starting state (`transform: none` when open, scrim `opacity: 1`, `pointerEvents: auto`).
-  - Restores `transition` (phone: `MOBILE_DRAWER_DURATION_MS` easing; tablet inner: `200ms cubic-bezier(0.22,1,0.36,1)`).
-  - Clears transient flags (`tracking`, `isDragging`, `hasDecided`); progress is kept in refs rather than per-frame DOM datasets.
-  - Never calls `onClose` for an aborted gesture.
-
-- **Triggers**: multi-touch (`touches.length !== 1`), `touchcancel`, and hook cleanup/unmount all go through the same path. A second drag starting before the previous settle finishes interrupts the running transition (`transition: none` on the new `touchstart`) and recomputes from the current finger.
-
-- **Settle only fires `onClose` for a committed close** (progress < `SETTLE_PROGRESS` or closing fling). Aborted gestures snap back to `wasOpen` with an explicit `onLeftProgress( wasOpen ? 1 : 0 )` + `onDragEnd(wasOpen)`.
-
-- **Stale timeouts are cleared** via `dragTimeoutsRef` in `MobileShell` before any new drag or open/close state change.
-
-## Ref-Based Surface Control (No Per-Frame Queries)
-
-- `MobileShell` owns `phoneLeftDrawerRef` / `phoneLeftScrimRef` / `phoneLeftRootRef` (and right equivalents) and passes them into `MobileSessionsSheet` / `MobileWorkspaceDrawer` via `drawerRefExternal` etc. The drawer components merge external and internal refs with callback refs.
-
-- `useEdgeSwipe`'s `onLeftProgress`/`onRightProgress` mutate **only via refs** (`applyPhoneDrawerProgress`, `applyTabletPanelProgress`). No `document.querySelector` or `getBoundingClientRect` per `touchmove`. Width helpers use `ref.current?.offsetWidth` (fallback `window.innerWidth`), not queries.
-
-- **Drawer-surface adapter** (`drawerSurface.ts`) owns all imperative style writes. `MobileShell` is responsible only for open state (`setSidebarOpen`, `setSessionsSheetOpenSafely`, `setWorkspaceOpenSafely`) and for committing `didSettleOpen` after `finish`. No React `setState` occurs inside `onLeftProgress`/`onRightProgress`.
-
-- **Verification**: `bun test -t \"mobile drawer lifecycle\"` asserts no `querySelector` in the hot path, that closed tablet shells use `inert`, and that `MobileShell` no longer contains `style.transition = ''` for React-owned closed styles. The chat tree and panel modules are memoized so sidebar state changes do not rerender unrelated heavy surfaces.
-
-## Tablet Layout Without Reflow
-
-- **Two layers**:
-  - Outer *layout shell* (`aside` with `asideRef`) owns `width`/`minWidth`/`maxWidth` (0 when closed, `leftResize.width` / `rightResize.width` when open) and commits layout width without a CSS width transition.
-  - Inner *surface* (`leftPanelInnerRef` / `rightPanelInnerRef`) owns a fixed `width: var(--oc-ipad-sidebar-width)` and `transform`.
-
-- **During an opening drag** (closed → preview), shell stays `width: 0` and `overflow: visible`; inner translates from `translateX(-w)` (left) or `translateX(w)` (right) toward `0`. Chat does not reflow per-move. Closed tablet shells use `inert`, and the session sidebar receives `isVisible={false}`, so hidden sidebar work is gated.
-
-- **During a closing drag** (open → preview), shell stays `width: w` and inner translates outward. Only `inner.transform` is mutated per-move.
-
-- **On settle or cancellation**, inner animates to its final `translateX` with `200ms` easing, and temporary shell overflow is cleared after `220ms`. The shell's `width` is committed via React state (`sidebarOpen`/`workspaceOpen`) once; it is not CSS-transitioned, so chat reflows once instead of on every animation frame.
-
-- Both sides and both directions are covered; `usePanelSlide` still drives the non-drag open/close `transform` for the left sidebar's inner surface.
-
-- **Toggle-only titlebar controls** have a fixed `2.5rem` header reservation. Do not measure and publish their width through root CSS variables on each sidebar toggle: those geometry reads synchronously resolve the invalidated layout tree. Window chrome is fixed (classic minimize/maximize/close on the right for frameless Windows/Linux; native OS-owned traffic lights on macOS), so the left overlay only holds the frameless app menu plus the sidebar toggle. Only the frameless app-menu cluster is measured, to preserve the existing `--oc-titlebar-controls-width` / `--oc-titlebar-overlay-width` reservation contract with the header and sidebar strip.
-
-## Horizontal-Scroll Exclusions
-
-- **Shared predicate**: `isSwipeExcludedTarget` in `gestureMath` (selector `button, a, input, textarea, select, [contenteditable], [data-no-drawer-swipe]` + `scrollWidth > clientWidth && overflowX auto|scroll`). Single source for both hooks. `useEdgeSwipe` (content surface) always excludes interactive controls; `useDrawerSwipe` (drawer-local close) passes `{ excludeInteractive: false }` so a swipe anywhere on the drawer can close it — only the explicit `[data-no-drawer-swipe]` marker and horizontal scrollers remain excluded.
-
-- **Applied for both open and closed states on the content surface**: `useEdgeSwipe` checks `isSwipeExcludedTarget` before tracking even when a drawer is already open. Previously it only checked when closed, causing horizontal scroll inside code blocks / terminal / composer / tab lists to be hijacked as a close gesture.
-
-- **Explicit markers** (`data-no-drawer-swipe="true"`) on:
-  - `MobileWorkspaceDrawer` tab strip
-  - `ComposerFooter` mobile actions
-  - `TerminalView` quick-keys bar
-  - Code `pre` / font-mono blocks in messages
-  - `FileAttachment` scroll container
-  - `SidebarHeader` mobile tabs
-  - `PierreDiffViewer`
-
-- **Touch-action**: chat containers (`chatMainRef`, drawer drawers) use `pan-x pan-y` (previously `pan-y`) so horizontal descendants can scroll natively; `preventDefault` is only called after horizontal intent is locked.
+- `useSwipe.ts` is the only gesture code. `MobileShell` puts it on the chat, where a swipe closes the panel it pushes away or else opens the one it uncovers; `PhoneDrawer` puts it on the open drawer, which only closes.
+- A touch becomes a swipe or a scroll once, at its first real movement, and only a swipe calls `preventDefault`. Both surfaces allow `pan-x pan-y`, so code blocks and tab strips scroll sideways by themselves.
+- A swipe never starts in a sideways scroller or under `data-no-drawer-swipe`. In the chat it does not start on a control either; in a drawer it may.
+- A second finger, `touchcancel` or unmounting puts the panel back where it was. Only a lifted finger changes the open state.
+- `panelSurface.ts` holds the styles of an open and a closed panel. React renders them, and a drag writes to the same elements: nothing renders while the finger moves, and what a drag leaves behind equals what React renders next. Change a panel's resting styles there, not in a component.
+- A tablet panel has two layers. The shell takes the layout width at once, never animated, so the chat reflows one time; the content keeps its full width and slides. While dragged open it shows over the chat from a shell of no width.
+- Closed panels are `inert`. Phone drawers stay mounted so that they open with their content.
 
 ## Shared Mobile Files and Changes Ownership
 
-- Dedicated mobile no longer owns parallel Files or Changes controllers. `MobileWorkspaceDrawer` lazy-loads the shared `FilesView` and `GitView` entrypoints instead.
-- Files uses `FilesView chrome="mobile" isVisible={open && tab === 'files'}`; desktop's `ContextPanel` uses the same view beside `SidebarFilesTree`. In `components/views/files/`:
+- `MobileWorkspace` shows the shared `FilesView` and `GitView`, lazy-loaded, with `chrome="mobile"`. A pane mounts when its tab is first opened and then stays mounted, told whether it is visible. Desktop's `ContextPanel` uses the same view beside `SidebarFilesTree`. In `components/views/files/`:
   - `fileDocument.ts` holds one open file: its text, the user's edits, its revision and guarded saves. A document with edits outlives its editor, so switching or closing files never loses them. Its requests stop when another server is in use. A file that is gone closes through `useUIStore.closeFiles`, which closes its panel tab and its open path together.
   - `FileEditor.tsx` shows a document: path bar or phone header, actions (`FileActions.tsx`), editor (`useCodeEditor.ts`) or preview (`FilePreview.tsx`, mode in `useViewMode.ts`). It owns autosave timing and the two-second check for changes on disk, which stops while hidden.
   - `useFolders.ts` keeps the last listing of up to eight projects for `SidebarFilesTree` and `PhoneFolder.tsx`. An old listing shows at once and is read again; one that did not change keeps its identity, the newest request wins, and a failed folder leaves the others alone. The tree reads its folders again when git status changes.
   - `useFilesViewSearch.ts` owns search requests and `FileOperationDialog.tsx` creates, renames and deletes for the desktop tree.
-- Changes uses `GitView chrome="mobile"`. `components/views/git/MobileGitChrome.tsx` owns the mobile list/detail route and presentation; `GitView` owns authoritative status, remotes, index mutation queue/rollback, revert, commit, sync, and diff prefetch. The drawer passes `isActive={open && tab === 'changes'}` so hidden Changes work stays gated.
+- Changes uses `GitView chrome="mobile"`. `components/views/git/MobileGitChrome.tsx` owns the mobile list/detail route and presentation; `GitView` owns authoritative status, remotes, index mutation queue/rollback, revert, commit, sync, and diff prefetch.
 - Every drawer tab (Changes, Files, Terminal, Pull requests, Issues) starts with `MobileSurfaceHeader`: one `h-11` row, 12px leading inset, 36px trailing icon buttons. Tab-specific chrome must render through its `leading`/`title`/`actions` slots rather than a bespoke header so the tabs stay visually aligned on tablet and phone.
 - Mobile commit/sync behavior stays visually scoped to the mobile surface: desktop commit-and-push fireworks are not triggered by `chrome="mobile"`.
 
@@ -87,7 +37,7 @@
 
 ## Git View Lazy Mount
 
-- The desktop `ContextPanel` and the phone's `MobileWorkspaceDrawer` are the only places that mount `GitView`, and both mount it when it is first opened.
+- The desktop `ContextPanel` and `MobileWorkspace` are the only places that mount `GitView`, and both mount it when it is first opened.
 
 - `GitView` only lays the panel out. `git/useGitRepository.ts` holds what it shows and keeps it current, `git/useGitActions.ts` syncs, commits and changes branches (unfinished commit messages live there per folder, so they survive the drawer closing), and `git/useGitIndexMoves.ts` stages and unstages one group at a time. A merge or rebase belongs to `git/BranchUpdate.tsx` from start to finish: its dialog, stashing first, conflicts, and the notice of one in progress. History and the graph read the log themselves when `git/GitHistoryDialog.tsx` opens.
 
@@ -95,34 +45,10 @@
 
 ## Mobile Workspace GitHub Tabs
 
-- `mobileWorkspaceTabs.ts` owns `MobileWorkspaceTab` (`changes` | `files` | `terminal` | `pull-requests` | `issues`), the drawer/header tab definitions (short labels "PRs" / "Issues"), and the pure helpers `sanitizeMobileWorkspaceTab`, `isMobileGitHubTab`, `getVisibleMobileWorkspaceTabs`, `resolveMobileWorkspaceTab`.
-- Availability reuses the shared `github-repo` rule: `MobileShell` resolves the effective directory, ensures scope through `useGitHubScopeStore` (same path as the desktop rail), derives `toGitHubRailScopeState` + `isGitHubRepoAvailable` from `lib/surfaces/registry`, and passes a boolean down. The drawer and the tablet header switcher stay presentation-only. Tabs hide while scope loads with no result, show with >=1 GitHub repo, and show on scope failure so the failure renders inside the surfaces.
-- An active GitHub tab that becomes unavailable falls back to Changes (`resolveMobileWorkspaceTab` effect in `MobileShell`). Mobile has no rail-style open-tab exception: scope failure counts as available, so the fallback only fires while loading or at zero repos.
-- Keep-alive follows the drawer's `visitedTabs` precedent: PRs/Issues panes stay mounted once visited (hidden with `hidden`), unlike desktop's singleton remount-on-switch. Restoration comes from staying mounted plus the stores' last-known-first snapshots; hidden cost is focus-gated revalidation only (no list polling). The `PullRequestsSurface` / `IssuesSurface` chunks lazy-load on first visit, like Files/Git.
-- Intentional v1 parity differences with desktop: PR detail is Overview + Checks (the drawer renders `PullRequestsSurface hideFilesTab`, which omits the Files tab and skips the files fetch; Files/review on mobile is a follow-up), and there is no composer link picker on mobile. Drawer tab buttons meet 44px touch targets (`min-h-[44px]`, `size-11` close); the tablet header workspace switcher uses 44px icon buttons; safe-area insets follow the existing drawer precedent.
-
-## Tablet-Layout Subscriptions
-
-- `useTabletLayout` is now `useSyncExternalStore` with a single global `resize` listener and a single `matchMedia('(orientation: landscape)')` listener. Stable snapshots (`isSameTabletLayout`) avoid re-renders when values are equal.
-
-- SSR snapshot is `{ enabled: false, roomyForPanels: false }`. Cleanup removes listeners and nulls the snapshot when the last consumer unsubscribes. Fold/orientation transitions are coalesced via `requestAnimationFrame`.
-
-- `readTabletLayout` remains the pure geometry helper (phone vs tablet vs foldable vs `isIPadApp` override, `WORKSPACE_PANEL_MIN_WIDTH_PX` gate).
-
-## Validation Checklist
-
-- `bun test` — `gestureMath.test.ts` (velocity/progress, two-finger, touchcancel, second-drag, tablet open), `tabletLayout.test.ts`, `mobileWorkspaceTabs.test.ts` (github availability, visible tabs, sanitizer, fallback).
-- `bun run type-check` — workspace-wide.
-- `bun run lint` — workspace-wide (only pre-existing `ComposerEditor` warning).
-- `bun run dead-code` — no new unused exports.
-- `git diff --check` — no whitespace errors.
-- Manual profiles on a WebView/Chrome: no `querySelector` in `touchmove` timeline, no Git chunk before drawer open, no React renders from drag moves, no stale transforms after `touchcancel`/multi-touch, horizontal scrolling in code/terminal/composer/tabs remains functional.
-
-## Failure and Rollback
-
-- A failed gesture leaves the drawer in its starting state (open or closed) with transitions cleared. No partial opacity/transform remains.
-- A failed `readTabletLayout` (e.g., `window` undefined during SSR) returns the default layout without throwing.
-- `GitView` mount failure does not affect chat; the drawer can be retried. No optimistic state is stranded.
+- PRs and Issues follow the desktop rail's `github-repo` rule (`isGitHubRepoAvailable`): hidden while the repository is looked up, shown once there is one, and shown when the lookup failed, so the failure is visible. While they are hidden, a chosen GitHub tab shows Changes.
+- Unlike on desktop the panes stay mounted, so an open pull request is still there on the way back; hidden ones only revalidate on focus.
+- On purpose for now: a pull request has no Files tab here (`hideFilesTab`, which also skips fetching them), and the composer has no link picker.
+- Touch targets in the tab strip and the tablet header are 44px.
 
 ## Installed PWA viewport
 

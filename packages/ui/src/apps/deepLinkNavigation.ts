@@ -3,143 +3,87 @@ import React from 'react';
 import { isCapacitorApp } from '@/lib/platform';
 import { useSessionUIStore } from '@/sync/session-ui-store';
 
-import { parseDeepLink, type DeepLinkIntent, type SessionsFilter, type ViewTarget } from './deepLinks';
+import { parseDeepLink, type DeepLinkIntent } from './deepLinks';
+import type { MobileAppActions } from './mobileAppContext';
 
 /**
- * Navigation layer for {@link DeepLinkIntent}s — the only place that knows how to *apply* a
- * deep link. Producers (widgets, Live Activities) feed intents
- * in via {@link useDeepLinkSource}; the surfaces that can satisfy them register imperative
- * handlers via {@link useDeepLinkHandlers}. Session/new-session navigation goes straight to
- * the session store (always available), so those resolve even before the shell has mounted.
- *
- * Intents that arrive before the app is ready (cold launch from a tap/widget) or before their
- * handler is registered are stashed in a module-level holder that survives the connect flow
- * and PiSessionProvider remount, then applied as soon as the app becomes ready / the handler
- * appears. Only the most recent intent is kept (newest wins) — a burst of taps shouldn't queue.
+ * Applies deep links (from widgets, Live Activities and outside links). A link
+ * that arrives before the app is connected, or before the panels it opens are
+ * mounted, waits here; it outlives the connect flow and a remounted session
+ * provider. Only the newest one waits.
  */
 
-interface DeepLinkHandlers {
-  /** Open the sessions sheet, optionally pre-filtered (filter support is best-effort for now). */
-  openSessions?: (filter?: SessionsFilter) => void;
-  /** Open a non-session surface (files / mcp / instances / update). */
-  openView?: (target: ViewTarget) => void;
-  /** Open the Changes surface, optionally jumping straight to a file diff. */
-  openChanges?: (options?: { path?: string; staged?: boolean }) => void;
-  /** Open Settings, optionally at a specific section. */
-  openSettings?: (section?: string) => void;
-}
+type DeepLinkShell = Pick<MobileAppActions, 'openChanges' | 'openFiles' | 'openSettings' | 'openInstances' | 'openUpdate'> & {
+  openSessions: () => void;
+};
 
-let handlers: DeepLinkHandlers = {};
+let shell: DeepLinkShell | null = null;
 let ready = false;
 let pending: DeepLinkIntent | null = null;
 
+/** Whether the intent could be applied yet. */
 const execute = (intent: DeepLinkIntent): boolean => {
-  switch (intent.type) {
-    case 'session':
-      void useSessionUIStore.getState().setCurrentSession(intent.sessionId, intent.directory ?? null);
-      return true;
-
-    case 'new-session': {
-      const store = useSessionUIStore.getState();
-      store.openNewSessionDraft();
-      if (intent.directory || intent.projectId) {
-        store.setNewSessionDraftTarget({
-          directoryOverride: intent.directory ?? null,
-          projectId: intent.projectId ?? null,
-          selectedProjectId: intent.projectId ?? null,
-        });
-      }
-      return true;
+  if (intent.type === 'session') {
+    void useSessionUIStore.getState().setCurrentSession(intent.sessionId, intent.directory ?? null);
+    return true;
+  }
+  if (intent.type === 'new-session') {
+    const store = useSessionUIStore.getState();
+    store.openNewSessionDraft();
+    if (intent.directory || intent.projectId) {
+      store.setNewSessionDraftTarget({
+        directoryOverride: intent.directory ?? null,
+        projectId: intent.projectId ?? null,
+        selectedProjectId: intent.projectId ?? null,
+      });
     }
-
+    return true;
+  }
+  if (!shell) return false;
+  switch (intent.type) {
     case 'sessions':
-      if (!handlers.openSessions) return false;
-      handlers.openSessions(intent.filter);
+      shell.openSessions();
       return true;
-
-    case 'status':
-      // The old input-bar status panel is gone — recent sessions with statuses
-      // now live in the sessions drawer, so route status links there.
-      if (!handlers.openSessions) return false;
-      handlers.openSessions();
-      return true;
-
-    case 'view':
-      if (!handlers.openView) return false;
-      handlers.openView(intent.target);
-      return true;
-
     case 'changes':
-      if (!handlers.openChanges) return false;
-      handlers.openChanges({ path: intent.path, staged: intent.staged });
+      shell.openChanges({ diffPath: intent.path, staged: intent.staged });
       return true;
-
     case 'settings':
-      if (!handlers.openSettings) return false;
-      handlers.openSettings(intent.section);
+      shell.openSettings(intent.section);
+      return true;
+    case 'view':
+      if (intent.target === 'files') shell.openFiles();
+      // Not every build has these two; then there is nothing to open.
+      if (intent.target === 'instances') shell.openInstances?.();
+      if (intent.target === 'update') shell.openUpdate?.();
       return true;
   }
 };
 
 const flush = (): void => {
-  if (!ready || !pending) return;
-  const intent = pending;
-  // Drop the stash before executing; if the handler isn't registered yet, execute() returns
-  // false and we re-stash so a later registerDeepLinkHandlers() flush can retry it.
-  pending = null;
-  if (!execute(intent)) {
-    pending = intent;
-  }
+  if (ready && pending && execute(pending)) pending = null;
 };
 
-/** Apply an intent now if possible, otherwise stash it until the app is ready / a handler appears. */
-const applyDeepLinkIntent = (intent: DeepLinkIntent): void => {
-  pending = intent;
-  flush();
-};
-
-/** Convenience: parse a raw `pichamber://…` URL and apply it. No-op for unrecognised URLs. */
 const applyDeepLinkUrl = (raw: string | null | undefined): void => {
-  const intent = parseDeepLink(raw);
-  if (intent) {
-    applyDeepLinkIntent(intent);
-  }
-};
-
-const setReady = (value: boolean): void => {
-  ready = value;
+  pending = parseDeepLink(raw) ?? pending;
   flush();
 };
 
-/**
- * Register the surfaces that can satisfy shell-scoped intents (sessions/settings/views/changes).
- * Call from the component that owns those panels; the handlers are torn down on unmount.
- * Registering also flushes any pending intent that was waiting for these handlers.
- */
-export const useDeepLinkHandlers = (next: DeepLinkHandlers): void => {
+/** For the component that owns the panels: applies the links that open them, and any that waited for it. */
+export const useDeepLinkShell = (next: DeepLinkShell): void => {
   React.useEffect(() => {
-    handlers = next;
+    shell = next;
     flush();
-    return () => {
-      if (handlers === next) {
-        handlers = {};
-      }
-    };
+    return () => { shell = null; };
   }, [next]);
 };
 
-/**
- * Single native entry point for deep links. Subscribes to the custom URL scheme
- * (`App.appUrlOpen` — widgets, Live Activities, external links),
- * normalising each into a {@link DeepLinkIntent}.
- * The listener is registered UNCONDITIONALLY so a cold-launch open isn't lost while
- * the app is still connecting; intents stash until `ready` (connected + initialized).
- */
+/** Listens for opened links from the start, so one that launched the app is not lost while it connects. */
 export const useDeepLinkSource = (options: { ready: boolean }): void => {
   const { ready: isReady } = options;
 
   React.useEffect(() => {
-    setReady(isReady);
+    ready = isReady;
+    flush();
   }, [isReady]);
 
   React.useEffect(() => {

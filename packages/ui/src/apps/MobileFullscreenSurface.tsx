@@ -3,30 +3,18 @@ import { createPortal } from 'react-dom';
 
 import { Icon } from '@/components/icon/Icon';
 import { cn } from '@/lib/utils';
+import { mobileSurfaceRoot } from './surfaceRoot';
 
-const SURFACE_ROOT_ID = 'mobile-surface-root';
 const ENTER_DELAY_MS = 16;
 // Enter-slide duration. Heavy content is revealed when this transition actually
 // ends (transitionend); this also feeds the fallback timer.
 const ENTER_DURATION_MS = 200;
 
-const ensureSurfaceRoot = (): HTMLElement | null => {
-  if (typeof document === 'undefined') return null;
-  let root = document.getElementById(SURFACE_ROOT_ID);
-  if (!root) {
-    root = document.createElement('div');
-    root.id = SURFACE_ROOT_ID;
-    document.body.appendChild(root);
-  }
-  return root;
-};
-
 type MobileFullscreenSurfaceProps = {
   onClose: () => void;
-  title?: string;
-  /** If true, render no header and let the child render its own (with its own back button). */
+  /** Names the page, and heads it unless the page brings its own header. */
+  title: string;
   headerless?: boolean;
-  ariaLabel?: string;
   /**
    * `dialog` packs the same surface into a centered card over a scrim instead
    * of covering the app. Tablets use it: a settings or instances page stretched
@@ -44,11 +32,9 @@ export const MobileFullscreenSurface: React.FC<MobileFullscreenSurfaceProps> = (
   onClose,
   title,
   headerless = false,
-  ariaLabel,
   variant = 'fullscreen',
   children,
 }) => {
-  const rootRef = React.useRef<HTMLElement | null>(null);
   const [entered, setEntered] = React.useState(false);
   const [contentReady, setContentReady] = React.useState(false);
   const surfaceRef = React.useRef<HTMLElement | null>(null);
@@ -62,10 +48,6 @@ export const MobileFullscreenSurface: React.FC<MobileFullscreenSurfaceProps> = (
   React.useEffect(() => {
     onCloseRef.current = onClose;
   }, [onClose]);
-
-  if (typeof document !== 'undefined' && !rootRef.current) {
-    rootRef.current = ensureSurfaceRoot();
-  }
 
   React.useEffect(() => {
     const id = window.setTimeout(() => setEntered(true), ENTER_DELAY_MS);
@@ -131,8 +113,6 @@ export const MobileFullscreenSurface: React.FC<MobileFullscreenSurfaceProps> = (
     };
   }, []);
 
-  if (!rootRef.current) return null;
-
   const isDialog = variant === 'dialog';
 
   const surface = (
@@ -140,7 +120,7 @@ export const MobileFullscreenSurface: React.FC<MobileFullscreenSurfaceProps> = (
       ref={surfaceRef}
       role="dialog"
       aria-modal="true"
-      aria-label={ariaLabel}
+      aria-label={title}
       tabIndex={-1}
       className={cn(
         'flex flex-col bg-background text-foreground',
@@ -182,7 +162,7 @@ export const MobileFullscreenSurface: React.FC<MobileFullscreenSurfaceProps> = (
             <Icon name="close" className="size-5" />
           </button>
           <div className="min-w-0 flex-1 px-1">
-            {title ? <h2 className="truncate typography-ui-label text-foreground">{title}</h2> : null}
+            <h2 className="truncate typography-ui-label text-foreground">{title}</h2>
           </div>
         </header>
       ) : null}
@@ -197,7 +177,7 @@ export const MobileFullscreenSurface: React.FC<MobileFullscreenSurfaceProps> = (
     </section>
   );
 
-  if (!isDialog) return createPortal(surface, rootRef.current);
+  if (!isDialog) return createPortal(surface, mobileSurfaceRoot());
 
   return createPortal(
     <div
@@ -213,6 +193,6 @@ export const MobileFullscreenSurface: React.FC<MobileFullscreenSurfaceProps> = (
         {surface}
       </div>
     </div>,
-    rootRef.current,
+    mobileSurfaceRoot(),
   );
 };

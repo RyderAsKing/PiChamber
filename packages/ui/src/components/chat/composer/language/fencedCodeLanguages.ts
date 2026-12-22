@@ -22,7 +22,7 @@
  * paint — it renders through the custom `composerLanguage` decorations — so
  * no pack (including markdown) needs to stay eager. `languageByExtension.ts`
  * keeps its synchronous imports for the file viewer, which is only reachable
- * from lazy chunks (`MainLayout`, `ContextPanel`, `MobileWorkspaceDrawer`),
+ * from lazy chunks (`MainLayout`, `ContextPanel`, `MobileWorkspace`),
  * and is therefore not part of the eager graph once the composer stops
  * importing it.
  */

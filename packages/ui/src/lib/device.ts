@@ -20,6 +20,8 @@ const TABLET_MAX_WIDTH_PX = 1024;
 
 const matchesMedia = (query: string): boolean => window.matchMedia?.(query).matches ?? false;
 
+export const prefersReducedMotion = (): boolean => matchesMedia('(prefers-reduced-motion: reduce)');
+
 const hasDesktopSurfaceOverride = (): boolean => (
   new URLSearchParams(window.location.search).get('surface') === 'desktop'
 );
