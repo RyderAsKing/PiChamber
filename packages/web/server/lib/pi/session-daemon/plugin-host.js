@@ -58,7 +58,7 @@ const parseState = (value) => {
 };
 
 /** Validate the `plugins.configure` payload. Throws INVALID_ARGUMENT. */
-export const parsePluginConfig = (payload) => {
+const parsePluginConfig = (payload) => {
   if (!isRecord(payload) || !Array.isArray(payload.plugins) || payload.plugins.length > MAX_PLUGINS) throw invalid();
   const seen = new Set();
   return payload.plugins.map((plugin) => {

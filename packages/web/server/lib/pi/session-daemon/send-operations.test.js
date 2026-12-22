@@ -45,7 +45,10 @@ describe('sending the same message twice', () => {
     const mismatch = { code: 'OPERATION_PAYLOAD_MISMATCH' };
     await expect(send('sessions.prompt', 'op', 'other')).rejects.toMatchObject(mismatch);
     await expect(send('sessions.prompt', 'op', 'hello', { model: { providerId: 'test', modelId: 'other' } })).rejects.toMatchObject(mismatch);
-    await send('sessions.prompt', 'another-op', 'hello');
+    const withModel = (model) => send('sessions.prompt', 'another-op', 'hello', { model });
+    await withModel({ providerId: 'test', modelId: 'model' });
+    // The same fields in another order are the same message.
+    await expect(withModel({ modelId: 'model', providerId: 'test' })).resolves.toMatchObject({ deduplicated: true });
 
     const streamEpoch = await restart();
     await expect(send('sessions.prompt', 'op', 'hello', { streamEpoch })).rejects.toMatchObject({ code: 'STALE_STREAM_EPOCH' });

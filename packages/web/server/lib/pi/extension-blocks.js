@@ -14,7 +14,7 @@
 import { normalizeExtensionCommandArgs, parseExtensionCommandName } from './extension-commands.js';
 
 export const CARD_COMPONENTS = Object.freeze(['markdown', 'kv', 'list', 'table', 'progress', 'badges', 'code', 'steps']);
-export const BLOCK_COMPONENTS = Object.freeze([...CARD_COMPONENTS, 'section', 'items', 'actions']);
+const BLOCK_COMPONENTS = Object.freeze([...CARD_COMPONENTS, 'section', 'items', 'actions']);
 const CARD_COMPONENT_SET = new Set(CARD_COMPONENTS);
 const BLOCK_COMPONENT_SET = new Set(BLOCK_COMPONENTS);
 
