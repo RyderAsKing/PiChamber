@@ -453,7 +453,7 @@ test('a menu opens for what is typed, takes the keys, and puts the choice in', a
 
 test('a snippet is written out in the message that is sent', async () => {
   await open();
-  await settle(() => useSnippetsStore.setState({ snippets: [{ name: 'sig', content: 'Best, R', source: 'global' }] as never, activeCacheKey: `${getRuntimeKey()}\n/repo` }));
+  await settle(() => useSnippetsStore.setState({ snippets: [{ name: 'sig', aliases: [], content: 'Best, R', source: 'global' }] as never, activeCacheKey: `${getRuntimeKey()}\n/repo` }));
   await type('bye #sig ');
   await press('Enter');
   expect(sent()).toEqual(['prompt bye Best, R ']);

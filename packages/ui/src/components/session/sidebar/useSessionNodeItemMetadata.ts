@@ -7,7 +7,7 @@ import { getGitHubPrStatusKey, useEnsureGitHubPrStatus, usePrVisualSummary } fro
 import { useSessionMultiSelectStore } from '@/stores/useSessionMultiSelectStore';
 import { useGlobalSessionStatus, useSessionPendingInput } from '@/sync/sync-context';
 import { useHasSessionActivityDuration } from '@/sync/session-activity-timing';
-import { useNotificationStore, useSessionUnseenCount } from '@/sync/notification-store';
+import { useSessionUnseenCount } from '@/sync/notification-store';
 import { hasPendingInput, resolveSessionAttention } from './sessionAttention';
 import { isSessionPinned } from '@/stores/useSessionPinnedStore';
 import { getSessionDisplayTitle } from '@/lib/chat/sessionTitle';
@@ -94,9 +94,7 @@ export function useSessionNodeItemMetadata({
       case 'merged':
         return 'Merged';
       case 'open':
-        return prSummary.canMerge === true ||
-          prSummary.mergeableState === 'clean' ||
-          prSummary.checks?.state === 'success'
+        return prSummary.mergeableState === 'clean' || prSummary.checksState === 'success'
           ? 'Ready to merge'
           : 'PR open';
       case 'blocked':
@@ -128,15 +126,11 @@ export function useSessionNodeItemMetadata({
   const isExpanded = hasSessionSearchQuery ? true : expandedParents.has(expansionKey);
 
   const unseenCount = useSessionUnseenCount(session.id);
-  const unseenHasError = useNotificationStore(
-    React.useCallback((state) => state.index.session.unseenHasError[session.id] ?? false, [session.id]),
-  );
   const pendingInput = useSessionPendingInput(session.id);
   const attention = resolveSessionAttention({
     pendingInput,
     isStreaming,
     unseenCount,
-    unseenHasError,
     isActive,
   });
   const needsAttention = unseenCount > 0 || hasPendingInput(pendingInput);

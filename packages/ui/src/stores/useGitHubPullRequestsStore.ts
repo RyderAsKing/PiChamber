@@ -209,7 +209,7 @@ const createStore = (
       const { results, refresh } = useGitHubPrStatusStore.getState();
       for (const key of Object.keys(results)) {
         const [, entryDirectory, branch] = key.split('\n');
-        if (branch && entryDirectory === directoryKey) void refresh(directoryKey, branch, github, { force: true }).catch(() => {});
+        if (branch && entryDirectory === directoryKey) void refresh(directoryKey, branch, github, { force: true });
       }
     },
 
@@ -232,7 +232,7 @@ subscribeRuntimeEndpointChanged(() => useGitHubPullRequestsStore.getState().rese
 export const subscribeToAgentTurnCompletion = (onTurn?: (directory: string) => void): (() => void) => {
   const seenIds = new Set<string>();
   const takeNew = () => useNotificationStore.getState().list.filter((notice) => {
-    const id = `${notice.type}:${notice.session ?? ''}:${notice.time}`;
+    const id = `${notice.type}:${notice.session}:${notice.time}`;
     return !seenIds.has(id) && seenIds.add(id);
   });
   takeNew();

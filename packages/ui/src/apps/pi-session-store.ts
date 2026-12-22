@@ -22,7 +22,7 @@ import { reconnectPiSession } from '@/lib/pi/reconnect';
 import { PiStreamCadence } from '@/lib/pi/stream-cadence';
 import { invalidateCommandCatalogCache } from '@/lib/pi/commandCatalog';
 import { createPiEventStream, setPiSessionStreamEpochResolver, type PiStreamHandle, type PiStreamHandlers } from '@/lib/pi/transport';
-import type { PiExtensionSurfaceDismissEvent, PiSessionDetailResponse, PiSessionEvent, PiSessionListItem, PiSessionOpenUrlEvent, PiPendingInputListResponse, PiPendingInputSummary } from '@/lib/pi/protocol';
+import type { PiEvent, PiEventPayloads, PiSessionDetailResponse, PiSessionEvent, PiSessionListItem, PiPendingInputListResponse, PiPendingInputSummary } from '@/lib/pi/protocol';
 import type { PiExtensionSurfaceState } from '@/lib/pi/reducers/customSurfaceReducers';
 import { isValidPendingInputSummary } from '@/lib/pi/protocol';
 import type { PiSession, PiSessionId, PiThinkingLevel } from '@/lib/pi/types';
@@ -220,7 +220,7 @@ export const subscribeDraftEvents = (
  * Returns an unsubscribe function.
  */
 export const subscribeOpenRequests = (
-  listener: (event: PiSessionOpenUrlEvent) => void,
+  listener: (event: PiEvent<'session.openUrl'>) => void,
 ): (() => void) => getPiSessionStore().subscribeOpenRequests(listener);
 
 /**
@@ -229,7 +229,7 @@ export const subscribeOpenRequests = (
  */
 export interface ExtensionSurfaceDismissal {
   sessionId: PiSessionId;
-  reason: PiExtensionSurfaceDismissEvent['payload']['reason'];
+  reason: PiEventPayloads['extension.custom.dismiss']['reason'];
   surface: PiExtensionSurfaceState;
 }
 
@@ -1296,7 +1296,7 @@ export class PiSessionStore {
     this.draftSequence = -1;
     this.draftResets.notify();
   }
-  private openRequests = createListeners<PiSessionOpenUrlEvent>('open-request');
+  private openRequests = createListeners<PiEvent<'session.openUrl'>>('open-request');
   subscribeOpenRequests = this.openRequests.subscribe;
   private emitPendingInputTransitions(transitions: readonly PendingInputTransition[]): void {
     for (const transition of transitions) {
@@ -3355,7 +3355,7 @@ export class PiSessionStore {
       notifySessionTurnComplete(
         sessionId,
         directory,
-        notification?.kind === 'error' ? { error: notification.error ?? {} } : undefined,
+        notification?.kind === 'error' ? 'error' : 'turn-complete',
       );
     }
     if (notification) {

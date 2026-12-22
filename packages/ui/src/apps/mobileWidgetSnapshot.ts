@@ -91,7 +91,7 @@ export const buildMobileWidgetSnapshot = (): MobileWidgetSnapshot => {
     if (record.archived) continue;
     sessions.push(liveSessionRecordToUiSession(record));
   }
-  const unseenBySession = useNotificationStore.getState().index.session.unseenCount;
+  const unseenBySession = useNotificationStore.getState().unseenCount;
   const projects = useProjectsStore.getState().projects;
   const homeDirectory = useDirectoryStore.getState().homeDirectory ?? null;
   const pinnedSessionIds = useSessionPinnedStore.getState().ids;

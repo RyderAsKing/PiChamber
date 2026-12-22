@@ -12,137 +12,69 @@ import {
 
 const PERF_HUD_UPDATE_MS = 250;
 
-type MemoryPerformance = Performance & {
-  memory?: { usedJSHeapSize: number };
-};
+const readHeapUsedBytes = (): number | undefined =>
+  (performance as Performance & { memory?: { usedJSHeapSize: number } }).memory?.usedJSHeapSize;
 
-type PerfHudRuntimeDeps = {
-  now?: () => number;
-  requestFrame?: (callback: FrameRequestCallback) => number;
-  cancelFrame?: (id: number) => void;
-  observeLongTasks?: (onLongTask: (durationMs: number) => void) => () => void;
-  readHeapUsedBytes?: () => number | null;
-  getStreamSnapshot?: typeof getStreamPerfSnapshot;
-  getSessionLoadEventCount?: typeof getSessionLoadPerformanceEventCount;
-};
-
-const defaultNow = (): number => (
-  typeof performance !== 'undefined' && typeof performance.now === 'function'
-    ? performance.now()
-    : Date.now()
-);
-
-const defaultReadHeapUsedBytes = (): number | null => {
-  if (typeof performance === 'undefined') return null;
-  const used = (performance as MemoryPerformance).memory?.usedJSHeapSize;
-  return typeof used === 'number' && Number.isFinite(used) ? used : null;
-};
-
-const defaultObserveLongTasks = (onLongTask: (durationMs: number) => void): (() => void) => {
-  if (typeof PerformanceObserver === 'undefined') return () => undefined;
+const observeLongTasks = (onLongTask: (durationMs: number) => void): (() => void) => {
   try {
     const observer = new PerformanceObserver((list) => {
-      for (const entry of list.getEntries()) {
-        if (typeof entry.duration === 'number' && entry.duration > 0) {
-          onLongTask(entry.duration);
-        }
-      }
+      for (const entry of list.getEntries()) onLongTask(entry.duration);
     });
     observer.observe({ type: 'longtask', buffered: true });
     return () => observer.disconnect();
   } catch {
+    // Only Chromium reports long tasks.
     return () => undefined;
   }
 };
 
-export const buildPerfHudSnapshot = (
-  vitals: Omit<PerfHudSnapshot, 'capturedAt' | 'stream' | 'sessionLoadEvents'>,
-  deps: Pick<PerfHudRuntimeDeps, 'getStreamSnapshot' | 'getSessionLoadEventCount'> = {},
-): PerfHudSnapshot => {
-  const streamSnapshot = (deps.getStreamSnapshot ?? getStreamPerfSnapshot)();
-  const sessionLoadEvents = (deps.getSessionLoadEventCount ?? getSessionLoadPerformanceEventCount)();
-
-  const stream = selectTopCounters(
-    streamSnapshot.entries.map((entry) => ({ metric: entry.metric, value: entry.count })),
-  );
-  return {
-    ...vitals,
-    capturedAt: Date.now(),
-    stream,
-    sessionLoadEvents,
-  };
-};
-
-type PerfHudRuntimeHandle = {
-  stop: () => void;
-  reset: () => void;
-};
-
+/** Measures frames until stopped and publishes a snapshot four times a second. It holds counts only, never session ids. */
 export const startPerfHudRuntime = (
   onUpdate: (snapshot: PerfHudSnapshot) => void,
-  deps: PerfHudRuntimeDeps = {},
-): PerfHudRuntimeHandle => {
-  const now = deps.now ?? defaultNow;
-  const requestFrame = deps.requestFrame ?? ((callback) => window.requestAnimationFrame(callback));
-  const cancelFrame = deps.cancelFrame ?? ((id) => window.cancelAnimationFrame(id));
-  const observeLongTasks = deps.observeLongTasks ?? defaultObserveLongTasks;
-  const readHeapUsedBytes = deps.readHeapUsedBytes ?? defaultReadHeapUsedBytes;
+): { stop: () => void; reset: () => void } => {
   const frames = createFrameStats();
-  let longTaskCount = 0;
-  let lastLongTaskMs = 0;
-  let longTaskTotalMs = 0;
+  let longTasks = { count: 0, lastMs: 0, totalMs: 0 };
   let lastPublishAt = 0;
-  let frameId = 0;
   let stopped = false;
 
-  const stopLongTasks = observeLongTasks((durationMs) => {
-    longTaskCount += 1;
-    lastLongTaskMs = durationMs;
-    longTaskTotalMs += durationMs;
+  const stopLongTasks = observeLongTasks((lastMs) => {
+    longTasks = { count: longTasks.count + 1, lastMs, totalMs: longTasks.totalMs + lastMs };
   });
 
   const publish = (at: number): void => {
+    lastPublishAt = at;
     const frame = frames.snapshot();
-    onUpdate(buildPerfHudSnapshot({
+    onUpdate({
       fps: frame.fps,
       frameMs: { last: frame.lastMs, p95: frame.p95Ms },
-      longTasks: { count: longTaskCount, lastMs: lastLongTaskMs, totalMs: longTaskTotalMs },
+      longTasks,
       heapUsedMb: heapBytesToMb(readHeapUsedBytes()),
-    }, deps));
-    lastPublishAt = at;
+      capturedAt: Date.now(),
+      stream: selectTopCounters(getStreamPerfSnapshot().entries.map(({ metric, count }) => ({ metric, value: count }))),
+      sessionLoadEvents: getSessionLoadPerformanceEventCount(),
+    });
   };
 
-  const tick = (timestamp: number): void => {
+  const tick = (at: number): void => {
     if (stopped) return;
-    const at = typeof timestamp === 'number' && Number.isFinite(timestamp) ? timestamp : now();
     frames.sample(at);
-    if (lastPublishAt === 0 || at - lastPublishAt >= PERF_HUD_UPDATE_MS) {
-      publish(at);
-    }
-    frameId = requestFrame(tick);
+    if (lastPublishAt === 0 || at - lastPublishAt >= PERF_HUD_UPDATE_MS) publish(at);
+    frameId = window.requestAnimationFrame(tick);
   };
-
-  frameId = requestFrame(tick);
+  let frameId = window.requestAnimationFrame(tick);
 
   return {
-    stop() {
+    stop: () => {
       stopped = true;
-      cancelFrame(frameId);
+      window.cancelAnimationFrame(frameId);
       stopLongTasks();
-      frames.reset();
     },
-    reset() {
+    reset: () => {
       frames.reset();
-      longTaskCount = 0;
-      lastLongTaskMs = 0;
-      longTaskTotalMs = 0;
-      resetPerfHudCounters();
-      publish(now());
+      longTasks = { count: 0, lastMs: 0, totalMs: 0 };
+      resetStreamPerf();
+      resetSessionLoadPerformanceEvents();
+      publish(performance.now());
     },
   };
-};
-
-const resetPerfHudCounters = (): void => {
-  resetStreamPerf();
-  resetSessionLoadPerformanceEvents();
 };

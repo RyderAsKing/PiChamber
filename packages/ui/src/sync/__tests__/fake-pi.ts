@@ -293,13 +293,7 @@ export class FakePi {
     resetSessionOrdering();
     resetSessionActivityTiming();
     clearAllRevertNavigations();
-    useNotificationStore.setState({
-      list: [],
-      index: {
-        session: { unseenCount: {}, unseenHasError: {} },
-        project: { unseenCount: {}, unseenHasError: {} },
-      },
-    });
+    useNotificationStore.setState({ list: [], unseenCount: {} });
   }
 
   private async request(name: RequestName, args: unknown[]): Promise<unknown> {

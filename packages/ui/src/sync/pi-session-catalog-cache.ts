@@ -1,5 +1,5 @@
 import { normalizePath } from '@/lib/pathNormalization';
-import { getDeferredSafeStorage } from '@/stores/utils/safeStorage';
+import { getDeferredSafeStorage, type SafeStorage } from '@/stores/utils/safeStorage';
 import type { PiSessionId } from '@/lib/pi/types';
 import type { LiveSessionRecord, PiSessionCatalogState } from '@/sync/pi-session-catalog';
 
@@ -168,7 +168,7 @@ const serializeCatalog = (catalog: PiSessionCatalogState, updatedAt: number): Ca
 };
 
 export const createPiSessionCatalogCache = (
-  storage: Storage = getDeferredSafeStorage(),
+  storage: SafeStorage = getDeferredSafeStorage(),
   options: CacheOptions = {},
 ): PiSessionCatalogCache => {
   const flushDelayMs = options.flushDelayMs ?? DEFAULT_FLUSH_DELAY_MS;

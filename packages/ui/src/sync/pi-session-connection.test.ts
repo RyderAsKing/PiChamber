@@ -500,7 +500,7 @@ describe('reading a chat while events arrive', () => {
     pi.add('open');
     pi.add('background');
     await pi.attach('/repo', 'open');
-    const unseen = (id: string) => useNotificationStore.getState().sessionUnseenCount(id);
+    const unseen = (id: string) => useNotificationStore.getState().unseenCount[id] ?? 0;
     await pi.emit('session.lifecycle', 'background', { state: 'idle' });
     expect(unseen('background')).toBe(0);
     for (const id of ['background', 'open']) {

@@ -29,7 +29,7 @@ beforeEach(() => {
   useProjectsStore.setState({ projects: [], activeProjectId: null });
   useNotificationStore.setState({
     list: [],
-    index: { session: { unseenCount: {}, unseenHasError: {} }, project: { unseenCount: {}, unseenHasError: {} } },
+    unseenCount: {},
   });
   useSessionPinnedStore.setState({ ids: new Set(), touchedAt: {} });
   resetSessionOrdering();
@@ -41,7 +41,7 @@ afterEach(() => {
   useProjectsStore.setState({ projects: [], activeProjectId: null });
   useNotificationStore.setState({
     list: [],
-    index: { session: { unseenCount: {}, unseenHasError: {} }, project: { unseenCount: {}, unseenHasError: {} } },
+    unseenCount: {},
   });
   useSessionPinnedStore.setState({ ids: new Set(), touchedAt: {} });
   resetSessionOrdering();
@@ -73,14 +73,7 @@ describe('buildMobileWidgetSnapshot', () => {
       activeProjectId: 'p-a',
     });
     useNotificationStore.setState({
-      list: [
-        { type: 'turn-complete', session: 's-1', directory: '/proj-a', time: Date.now(), viewed: false },
-        { type: 'turn-complete', session: 'child-1', directory: '/proj-a', time: Date.now(), viewed: false },
-      ],
-      index: {
-        session: { unseenCount: { 's-1': 1, 'child-1': 1 }, unseenHasError: {} },
-        project: { unseenCount: {}, unseenHasError: {} },
-      },
+      unseenCount: { 's-1': 1, 'child-1': 1 },
     });
     const pinnedKey = getPinnedSessionKey(getRuntimeKey(), '/proj-a', 's-6');
     if (pinnedKey) {

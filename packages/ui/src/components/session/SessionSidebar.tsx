@@ -180,7 +180,7 @@ const SessionSidebarComponent: React.FC<SessionSidebarProps> = ({
   const activeSessionIdSet = React.useMemo(() => new Set(activeSessionIds), [activeSessionIds]);
   const unreadSessionIds = useNotificationStore(useShallow(
     (state) => isVisible
-      ? Object.entries(state.index.session.unseenCount)
+      ? Object.entries(state.unseenCount)
         .filter(([, count]) => count > 0)
         .map(([sessionId]) => sessionId)
         .sort()
