@@ -15,13 +15,13 @@ import { generateWithSmallModel } from './small-model-generation.js';
  */
 
 /** Titles are capped exactly like a derived first-prompt title. */
-export const SESSION_TITLE_MAX_CHARS = 50;
+const SESSION_TITLE_MAX_CHARS = 50;
 
 /** Bound the whole conversation a regeneration sends the model. */
-export const TITLE_CONTEXT_MAX_CHARS = 8_000;
+const TITLE_CONTEXT_MAX_CHARS = 8_000;
 
 /** Bound the first request inside it, so recent turns always get room. */
-export const TITLE_FIRST_MESSAGE_MAX_CHARS = 2_000;
+const TITLE_FIRST_MESSAGE_MAX_CHARS = 2_000;
 
 /** Bound the current title quoted back to the model. */
 const CURRENT_TITLE_MAX_CHARS = 100;
@@ -61,12 +61,11 @@ const messageText = (content) => cleanText(typeof content === 'string'
 const isHighSurrogate = (code) => code >= 0xd800 && code <= 0xdbff;
 const isLowSurrogate = (code) => code >= 0xdc00 && code <= 0xdfff;
 
-/** The first `max` characters, never splitting a surrogate pair. */
-const head = (text, max) => {
-  if (text.length <= max) return text;
-  const end = max > 0 && isHighSurrogate(text.charCodeAt(max - 1)) ? max - 1 : max;
-  return `${text.slice(0, Math.max(0, end - 1))}…`;
-};
+/** `text` up to `end`, or one less where that would split a surrogate pair. */
+const cut = (text, end) => text.slice(0, isHighSurrogate(text.charCodeAt(end - 1)) ? end - 1 : end);
+
+/** The first `max` characters, the ellipsis included. */
+const head = (text, max) => (text.length <= max ? text : `${cut(text, max - 1)}…`);
 
 /** The last `max` characters, never splitting a surrogate pair. */
 const tail = (text, max) => {
@@ -121,7 +120,7 @@ const conversationPrompt = (text, currentTitle) => (
  * Returns `''` when the conversation has no user text, which is a failure for
  * a title, not an empty title.
  */
-export const buildTitlePrompt = ({ conversation, currentTitle } = {}) => {
+const buildTitlePrompt = ({ conversation, currentTitle }) => {
   const rows = Array.isArray(conversation)
     ? conversation
       .filter((row) => row?.role === 'user' || row?.role === 'assistant')
@@ -153,7 +152,7 @@ export const buildTitlePrompt = ({ conversation, currentTitle } = {}) => {
  * unusable, which callers treat as a failure so a bad answer can never erase
  * the title a session already has.
  */
-export const sanitizeSessionTitle = (text, { maxLength = SESSION_TITLE_MAX_CHARS, redact } = {}) => {
+const sanitizeSessionTitle = (text, redact) => {
   if (typeof text !== 'string') return '';
   const cleaned = (typeof redact === 'function' ? redact(text) : text)
     .replace(CONTROL_CHARACTERS, ' ')
@@ -161,8 +160,8 @@ export const sanitizeSessionTitle = (text, { maxLength = SESSION_TITLE_MAX_CHARS
     .replace(SURROUNDING_DECORATION, '')
     .trim();
   if (!cleaned) return '';
-  if (cleaned.length <= maxLength) return cleaned;
-  return `${cleaned.slice(0, maxLength).trim()}…`;
+  if (cleaned.length <= SESSION_TITLE_MAX_CHARS) return cleaned;
+  return `${cut(cleaned, SESSION_TITLE_MAX_CHARS).trim()}…`;
 };
 
 const normalizeModelRef = (value) => (
@@ -238,7 +237,7 @@ export const createSessionTitleGenerator = ({
     model: normalizeModelRef(model),
     thinkingLevel: 'off',
   });
-  const title = sanitizeSessionTitle(result?.text, { redact });
+  const title = sanitizeSessionTitle(result?.text, redact);
   if (!title) throw noCode('SMALL_MODEL_FAILED', 'The small model returned no usable title');
   return title;
 };
