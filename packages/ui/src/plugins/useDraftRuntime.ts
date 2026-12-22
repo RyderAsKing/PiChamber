@@ -81,15 +81,6 @@ export function useDraftRuntime(): void {
   }, [directory, draftId, sending, status]);
 }
 
-interface DraftComposerControls {
-  controls: PiComposerControl[];
-  /** `remembered` until the draft's runtime reported its own. */
-  source: 'runtime' | 'remembered';
-  status: DraftRuntimeStatus | null;
-  /** The clicks still on their way. */
-  picks: DraftPicks;
-}
-
 const NO_CONTROLS: PiComposerControl[] = [];
 const NO_PICKS: DraftPicks = {};
 
@@ -98,7 +89,13 @@ const NO_PICKS: DraftPicks = {};
  * (kept while it restarts), else what this folder's extensions last
  * declared, with the draft's waiting clicks.
  */
-export function useDraftComposerControls(draftId: string | null): DraftComposerControls {
+export function useDraftComposerControls(draftId: string | null): {
+  controls: PiComposerControl[];
+  /** Null until its draft session starts. */
+  status: DraftRuntimeStatus | null;
+  /** The clicks still on their way. */
+  picks: DraftPicks;
+} {
   const draft = useSessionUIStore((state) => state.newSessionDraft);
   const defaultDirectory = usePiSessionSnapshot((state) => resolveDraftDefaultDirectory(state.directory), undefined, 'chrome');
   const entry = useDraftRuntimeStore((state) => state.entry);
@@ -117,7 +114,6 @@ export function useDraftComposerControls(draftId: string | null): DraftComposerC
   const picks = React.useMemo(() => Object.fromEntries(Object.entries(values).filter(([, pick]) => !pick.settled)), [values]);
   return {
     controls: ownControls ?? remembered,
-    source: ownControls ? 'runtime' : 'remembered',
     status: own?.status ?? null,
     picks,
   };
