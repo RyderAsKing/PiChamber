@@ -28,9 +28,7 @@ const EMPTY_USER_HISTORY: string[] = [];
 const EMPTY_MESSAGE_RECORDS: ReturnType<typeof piProjectedToRecords> = [];
 const READY_LOAD_STATE = {
   loading: false,
-  complete: true,
   status: 'ready' as const,
-  cursor: undefined,
   error: null as string | null,
   errorCode: null as PiErrorCode | null,
   /** Server reason code with `SANDBOX_UNAVAILABLE`. */
@@ -391,9 +389,7 @@ export function useSessionMessageLoadState(sessionID: string, _directory?: strin
     if (sessionError) {
       return {
         loading: false,
-        complete: false,
         status: 'error' as const,
-        cursor: undefined,
         error: sessionError.message ?? 'Session load failed',
         errorCode: sessionError.code as PiErrorCode,
         errorReason: sessionError.reason ?? null,
@@ -402,9 +398,7 @@ export function useSessionMessageLoadState(sessionID: string, _directory?: strin
     const isLoading = selectedSessionId === sessionID || connection === 'loading';
     return {
       loading: isLoading,
-      complete: false,
       status: isLoading ? ('loading' as const) : ('ready' as const),
-      cursor: undefined,
       error: null,
       errorCode: null,
       errorReason: null,

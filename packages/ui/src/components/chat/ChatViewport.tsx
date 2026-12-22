@@ -5,7 +5,6 @@ import { StatusRowContainer } from './StatusRowContainer';
 import { PromptNavigatorRail } from './components/PromptNavigatorRail';
 import { ScrollShadow } from '@/components/ui/ScrollShadow';
 import type { AnimationHandlers, ContentChangeReason } from '@/hooks/useChatAutoFollow';
-import { Button } from '@/components/ui/button';
 import { OverlayScrollbar } from '@/components/ui/OverlayScrollbar';
 import { cn } from '@/lib/utils';
 import type { StreamPhase } from './message/types';
@@ -15,7 +14,6 @@ import {
   type SessionMessageRecord,
   shouldIgnoreChatNavigationTarget,
 } from './chatContainerNavigation';
-import { WorkingMark } from '@/components/ui/WorkingMark';
 
 export type ChatViewportProps = {
   currentSessionId: string;
@@ -27,7 +25,6 @@ export type ChatViewportProps = {
   messageListRef: React.RefObject<MessageListHandle | null>;
   pendingRevealWork: boolean;
   renderedMessages: SessionMessageRecord[];
-  isLoadingOlder: boolean;
   sessionIsWorking: boolean;
   sessionAwaitingRecovery: boolean;
   /** Plain prompt send still waiting for the server user-message echo. */
@@ -46,11 +43,8 @@ export type ChatViewportProps = {
   } | null;
   handleMessageContentChange: (reason?: ContentChangeReason) => void;
   getAnimationHandlers: (messageId: string) => AnimationHandlers;
-  handleHistoryScroll: () => void;
   scrollToBottom: () => void;
   isProgrammaticFollowActive: boolean;
-  showLoadOlderButton: boolean;
-  onLoadOlder: () => void;
   turnIds: string[];
   activeTurnId: string | null;
   onSelectTurn: (turnId: string) => void;
@@ -92,7 +86,6 @@ export const ChatViewport = React.memo(
     messageListRef,
     pendingRevealWork,
     renderedMessages,
-    isLoadingOlder,
     sessionIsWorking,
     sessionAwaitingRecovery,
     awaitingPromptEcho,
@@ -102,11 +95,8 @@ export const ChatViewport = React.memo(
     compactionOverlay,
     handleMessageContentChange,
     getAnimationHandlers,
-    handleHistoryScroll,
     scrollToBottom,
     isProgrammaticFollowActive,
-    showLoadOlderButton,
-    onLoadOlder,
     turnIds,
     activeTurnId,
     onSelectTurn,
@@ -200,26 +190,10 @@ export const ChatViewport = React.memo(
             hideTopShadow={false}
             tabIndex={0}
             onClick={focusScrollContainer}
-            onScroll={handleHistoryScroll}
             data-scroll-shadow="true"
             data-scrollbar="chat"
           >
             <div className="relative z-0 min-h-full">
-              {showLoadOlderButton && (
-                <div className="flex justify-center pt-3 pb-1">
-                  <Button
-                    variant="secondary"
-                    size="sm"
-                    onClick={onLoadOlder}
-                    disabled={isLoadingOlder}
-                  >
-                    {isLoadingOlder && (
-                      <WorkingMark className="size-4" />
-                    )}
-                    {"Load older messages"}
-                  </Button>
-                </div>
-              )}
               <MessageList
                 key={currentSessionKey}
                 ref={messageListRef}
@@ -235,7 +209,6 @@ export const ChatViewport = React.memo(
                 compactionOverlay={compactionOverlay}
                 onMessageContentChange={handleMessageContentChange}
                 getAnimationHandlers={getAnimationHandlers}
-                isLoadingOlder={isLoadingOlder}
                 scrollToBottom={scrollToBottom}
                 scrollRef={scrollRef}
                 directory={directory}
@@ -306,7 +279,6 @@ export const ChatViewport = React.memo(
       prev.messageListRef === next.messageListRef &&
       prev.pendingRevealWork === next.pendingRevealWork &&
       prev.renderedMessages === next.renderedMessages &&
-      prev.isLoadingOlder === next.isLoadingOlder &&
       prev.sessionIsWorking === next.sessionIsWorking &&
       prev.sessionAwaitingRecovery === next.sessionAwaitingRecovery &&
       prev.awaitingPromptEcho === next.awaitingPromptEcho &&
@@ -316,11 +288,8 @@ export const ChatViewport = React.memo(
       prev.compactionOverlay === next.compactionOverlay &&
       prev.handleMessageContentChange === next.handleMessageContentChange &&
       prev.getAnimationHandlers === next.getAnimationHandlers &&
-      prev.handleHistoryScroll === next.handleHistoryScroll &&
       prev.scrollToBottom === next.scrollToBottom &&
       prev.isProgrammaticFollowActive === next.isProgrammaticFollowActive &&
-      prev.showLoadOlderButton === next.showLoadOlderButton &&
-      prev.onLoadOlder === next.onLoadOlder &&
       prev.turnIds === next.turnIds &&
       prev.activeTurnId === next.activeTurnId &&
       prev.onSelectTurn === next.onSelectTurn &&

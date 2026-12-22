@@ -13,6 +13,7 @@ import { type MessageListHandle } from './MessageList';
 import ScrollToBottomButton from './components/ScrollToBottomButton';
 import { useChatAutoFollow } from '@/hooks/useChatAutoFollow';
 import { useChatTimelineController } from './hooks/useChatTimelineController';
+import { useLoadOlderHistory } from './hooks/useLoadOlderHistory';
 import { TimelineDialog } from './TimelineDialog';
 import { useChatTurnNavigation } from './hooks/useChatTurnNavigation';
 import { useChatSurfaceMode } from './chatSurfaceContext';
@@ -40,7 +41,6 @@ import {
     useSessionRunningCommand,
 } from '@/sync/sync-context';
 import { useSync } from '@/sync/use-sync';
-import { isMobileSurfaceRuntime } from '@/lib/runtimeSurface';
 import { getRuntimeKey } from '@/lib/runtime-switch';
 import { createFirstVisibleSessionPerformanceTracker } from '@/sync/session-load-performance';
 import { resolveSessionWorkingPresentation } from './lib/turns/assistantWorkingState';
@@ -98,7 +98,6 @@ export const ChatContainer: React.FC<ChatContainerProps> = ({ active = true, aut
         (sessionId: string) => sync.ensureSessionRenderable(sessionId),
         [sync],
     );
-    const loadMoreMessages = React.useCallback(async () => undefined, []);
 
     // UI store
     const isExpandedInput = useUIStore((state) => state.isExpandedInput);
@@ -225,16 +224,6 @@ export const ChatContainer: React.FC<ChatContainerProps> = ({ active = true, aut
         };
     }, [activeRetryStatus, retryFallbackTimestamp]);
 
-    // History metadata — use sync's hasMore/isLoading
-    const historyMeta = React.useMemo(() => {
-        if (!currentSessionId) return null;
-        return {
-            limit: sessionMessages.length,
-            complete: sessionMessageLoadState.complete || !sessionMessageLoadState.cursor,
-            loading: sessionMessageLoadState.status === 'loading',
-        };
-    }, [currentSessionId, sessionMessageLoadState.complete, sessionMessageLoadState.cursor, sessionMessageLoadState.status, sessionMessages.length]);
-
     const { isMobile } = useDeviceInfo();
     const chatSurfaceMode = useChatSurfaceMode();
     const draftOpen = Boolean(newSessionDraft?.open);
@@ -287,10 +276,7 @@ export const ChatContainer: React.FC<ChatContainerProps> = ({ active = true, aut
         sessionId: currentSessionId,
         sessionKey: currentSessionKey,
         messages: viewportMessages,
-        historyMeta,
-        scrollRef,
         messageListRef,
-        loadMoreMessages,
         goToBottom,
         releaseAutoFollow,
         isPinned,
@@ -299,14 +285,9 @@ export const ChatContainer: React.FC<ChatContainerProps> = ({ active = true, aut
     const resumeToLatestInstant = React.useCallback(() => {
         goToBottom('instant');
     }, [goToBottom]);
-    // Mobile loads older history via an explicit top button instead of a
-    // scroll-position trigger (see handleHistoryScroll in the controller).
-    const showLoadOlderButton = isMobileSurfaceRuntime()
-        && timelineController.canLoadEarlier;
-    const timelineLoadEarlier = timelineController.loadEarlier;
-    const handleLoadOlderClick = React.useCallback(() => {
-        void timelineLoadEarlier({ userInitiated: true });
-    }, [timelineLoadEarlier]);
+    // Scrolling up loads older messages by itself (MessageList); the prompt
+    // rail and the timeline dialog ask for them here.
+    const olderHistory = useLoadOlderHistory(currentSessionId);
 
     React.useEffect(() => {
         activeTurnChangeRef.current = timelineController.handleActiveTurnChange;
@@ -323,7 +304,6 @@ export const ChatContainer: React.FC<ChatContainerProps> = ({ active = true, aut
     const handlePromptNavigatorSelect = React.useCallback((turnId: string) => {
         void navigation.scrollToTurnId(turnId, { behavior: 'smooth' });
     }, [navigation]);
-    const canLoadEarlierPrompts = timelineController.canLoadEarlier;
     const showPromptNavigator = !isMobile
         && !isDesktopExpandedInput
         && timelineController.turnIds.length >= 2;
@@ -597,7 +577,7 @@ export const ChatContainer: React.FC<ChatContainerProps> = ({ active = true, aut
         );
     }
 
-	if (sessionMessages.length === 0 && sessionNotices.length === 0 && !sessionIsWorking && !sessionAwaitingRecovery) {
+	if (sessionMessages.length === 0 && sessionNotices.length === 0 && !autoFollowActive && !sessionAwaitingRecovery) {
 		return (
 			// A transcript-less extension command has configured the backend but has
 			// not started the conversation. Keep the materialized session selected
@@ -648,7 +628,6 @@ export const ChatContainer: React.FC<ChatContainerProps> = ({ active = true, aut
                 messageListRef={messageListRef}
                 pendingRevealWork={timelineController.pendingRevealWork}
                 renderedMessages={timelineController.renderedMessages}
-                isLoadingOlder={timelineController.isLoadingOlder}
                 sessionIsWorking={sessionIsWorking}
                 sessionAwaitingRecovery={sessionAwaitingRecovery}
                 awaitingPromptEcho={awaitingPromptEcho}
@@ -658,18 +637,15 @@ export const ChatContainer: React.FC<ChatContainerProps> = ({ active = true, aut
                 compactionOverlay={compactionOverlay}
                 handleMessageContentChange={handleMessageContentChange}
                 getAnimationHandlers={getAnimationHandlers}
-                handleHistoryScroll={timelineController.handleHistoryScroll}
                 scrollToBottom={resumeToLatestInstant}
                 isProgrammaticFollowActive={isFollowingProgrammatically}
-                showLoadOlderButton={showLoadOlderButton}
-                onLoadOlder={handleLoadOlderClick}
                 turnIds={timelineController.turnIds}
                 activeTurnId={timelineController.activeTurnId}
                 onSelectTurn={handlePromptNavigatorSelect}
                 showPromptNavigator={showPromptNavigator}
-                canLoadEarlierPrompts={canLoadEarlierPrompts}
-                isLoadingOlderPrompts={timelineController.isLoadingOlder}
-                onLoadEarlierPrompts={handleLoadOlderClick}
+                canLoadEarlierPrompts={olderHistory.available}
+                isLoadingOlderPrompts={olderHistory.loading}
+                onLoadEarlierPrompts={olderHistory.load}
             />
 
             <div className={composerBarClassName(isDesktopExpandedInput, overlayDims)}>
@@ -692,11 +668,9 @@ export const ChatContainer: React.FC<ChatContainerProps> = ({ active = true, aut
                 open={isTimelineDialogOpen}
                 onOpenChange={setTimelineDialogOpen}
                 onScrollToMessage={timelineController.scrollToMessage}
-                onScrollByTurnOffset={navigation.scrollByTurnOffset}
-                onResumeToLatest={resumeToLatestInstant}
-                canLoadEarlier={timelineController.canLoadEarlier}
-                isLoadingEarlier={timelineController.isLoadingOlder}
-                onLoadEarlier={handleLoadOlderClick}
+                canLoadEarlier={olderHistory.available}
+                isLoadingEarlier={olderHistory.loading}
+                onLoadEarlier={olderHistory.load}
                 onRevert={async (messageId) => {
                     if (!currentSessionId) return;
                     const entryId = messageId.includes(':') ? messageId.split(':')[0] ?? messageId : messageId;

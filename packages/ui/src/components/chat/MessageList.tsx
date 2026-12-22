@@ -4,7 +4,7 @@ import { elementScroll, useVirtualizer as useTanstackVirtualizer, type ReactVirt
 import FoldedHistoryGate from './components/FoldedHistoryGate';
 import { TurnBlock } from './components/TurnBlock';
 import { UngroupedMessageRow } from './components/UngroupedMessageRow';
-import { HISTORY_GATE_ESTIMATED_SIZE, nextRevealedOlderCount, revealedCountForTurn, shouldFoldHistoryTurn } from './lib/turns/foldHistoryTurns';
+import { HISTORY_FOLD_REVEAL_BATCH, HISTORY_GATE_ESTIMATED_SIZE, nextRevealedOlderCount, revealedCountForTurn, shouldFoldHistoryTurn } from './lib/turns/foldHistoryTurns';
 import type { AnimationHandlers, ContentChangeReason } from '@/hooks/useChatAutoFollow';
 import type { ChatMessageEntry, TurnRecord } from './lib/turns/types';
 import { useTurnRecords } from './hooks/useTurnRecords';
@@ -21,13 +21,12 @@ import { hasPendingUserSendAnimation, consumePendingUserSendAnimation } from '@/
 import { streamPerfCount, streamPerfMark, streamPerfMeasure } from '@/stores/utils/streamDebug';
 import type { StreamPhase } from './message/types';
 import type { PiCompactionInfo } from '@/lib/pi/types';
-import { useSessionBashExecutions, useSessionHistoryPagination, useSessionParts, useSessionExtensionNotices } from '@/sync/sync-context';
+import { useSessionBashExecutions, useSessionHistoryPagination, useSessionParts, useSessionExtensionNotices, useSessionStreamingMessageId } from '@/sync/sync-context';
 import { useUIStore } from '@/stores/useUIStore';
 import { isMobileSurfaceRuntime } from '@/lib/runtimeSurface';
 import { isMeasurableScrollElement } from './lib/scroll/readyScrollElement';
 import { dedupeMessagesById } from './lib/messageListHelpers';
 
-const MESSAGE_LIST_VIRTUALIZE_THRESHOLD = 5;
 const EMPTY_STATIC_ENTRY_MESSAGES: ChatMessageEntry[] = [];
 const EMPTY_UNGROUPED_MESSAGE_IDS = new Set<string>();
 const TIMELINE_CACHE_LIMIT = 16;
@@ -50,7 +49,6 @@ const sameKeys = (a: readonly string[] | undefined, b: readonly string[] | undef
 // while the estimated spacer still occupies the history height, so older
 // turns vanish and only the non-virtualized live tail remains visible.
 type TanstackVirtualizerInstance = ReactVirtualizer<HTMLDivElement, HTMLDivElement>;
-type HistoryEngine = 'none' | 'tanstack';
 
 const TANSTACK_ESTIMATED_ENTRY_SIZE = 320;
 const TANSTACK_OVERSCAN = 8;
@@ -60,12 +58,6 @@ const TANSTACK_MOBILE_OVERSCAN = 16;
 const resolveTanstackOverscan = (): number => (
     isMobileSurfaceRuntime() ? TANSTACK_MOBILE_OVERSCAN : TANSTACK_OVERSCAN
 );
-// Post-prepend anchor hold: measurements of freshly
-// prepended rows settle over multiple frames, so a single restore can be
-// invalidated by the next measurement pass. Re-assert the anchor until it
-// holds still for STABLE_FRAMES consecutive frames, giving up at MAX_FRAMES.
-const ANCHOR_HOLD_STABLE_FRAMES = 30;
-const ANCHOR_HOLD_MAX_FRAMES = 180;
 // Adaptive estimate bounds: only trust the session average once a few rows
 // are measured, and keep it inside sane turn-height bounds.
 const TANSTACK_ESTIMATE_MIN_SAMPLES = 5;
@@ -171,7 +163,6 @@ interface MessageListProps {
     } | null;
     onMessageContentChange: (reason?: ContentChangeReason) => void;
     getAnimationHandlers: (messageId: string) => AnimationHandlers;
-    isLoadingOlder: boolean;
     scrollToBottom?: () => void;
     scrollRef?: React.RefObject<HTMLDivElement | null>;
     directory?: string;
@@ -180,11 +171,6 @@ interface MessageListProps {
 export interface MessageListHandle {
     scrollToTurnId: (turnId: string, options?: { behavior?: ScrollBehavior }) => boolean;
     scrollToMessageId: (messageId: string, options?: { behavior?: ScrollBehavior }) => boolean;
-    captureViewportAnchor: () => { messageId: string; offsetTop: number } | null;
-    restoreViewportAnchor: (anchor: { messageId: string; offsetTop: number }) => boolean;
-    holdViewportAnchor: (anchor: { messageId: string; offsetTop: number }) => void;
-    isHistoryVirtualized: () => boolean;
-    scrollToBottom: () => void;
 }
 
 
@@ -201,7 +187,7 @@ interface MessageListEntryProps {
     activeStreamingMessageId?: string | null;
     activeStreamingPhase?: StreamPhase | null;
     onLoadOlderHistory?: (foldedCount: number) => void;
-    onLoadAllHistory?: (foldedCount: number) => void;
+    onLoadAllHistory?: () => void;
 }
 
 const MessageListEntry = React.memo(({
@@ -242,7 +228,7 @@ const MessageListEntry = React.memo(({
             <FoldedHistoryGate
                 foldedCount={entry.turns.length}
                 onLoadOlder={() => onLoadOlderHistory?.(entry.turns.length)}
-                onLoadAll={() => onLoadAllHistory?.(entry.turns.length)}
+                onLoadAll={() => onLoadAllHistory?.()}
             />
         );
     }
@@ -271,8 +257,6 @@ MessageListEntry.displayName = 'MessageListEntry';
 // Inner component that renders staged turn entries.
 type StaticHistoryListProps = {
     entries: RenderEntry[];
-    engine: HistoryEngine;
-    contentRef: React.RefObject<HTMLDivElement | null>;
     scrollRef?: React.RefObject<HTMLDivElement | null>;
     registerTanstackVirtualizer?: (virtualizer: TanstackVirtualizerInstance | null) => void;
     virtualizerKey: string;
@@ -282,7 +266,7 @@ type StaticHistoryListProps = {
     shouldAnimateUserMessage: (message: ChatMessageEntry) => boolean;
     onUserAnimationConsumed: (messageId: string) => void;
     onLoadOlderHistory: (foldedCount: number) => void;
-    onLoadAllHistory: (foldedCount: number) => void;
+    onLoadAllHistory: () => void;
 };
 
 type RevealViewportSnapshot = {
@@ -294,16 +278,14 @@ type RevealViewportSnapshot = {
     } | null;
 };
 
-const StaticHistoryList = React.memo(({ entries, engine, contentRef, scrollRef, registerTanstackVirtualizer, virtualizerKey, onMessageContentChange, getAnimationHandlers, scrollToBottom, shouldAnimateUserMessage, onUserAnimationConsumed, onLoadOlderHistory, onLoadAllHistory, }: StaticHistoryListProps) => {
-    const isTanstack = engine === 'tanstack';
-
+const StaticHistoryList = React.memo(({ entries, scrollRef, registerTanstackVirtualizer, virtualizerKey, onMessageContentChange, getAnimationHandlers, scrollToBottom, shouldAnimateUserMessage, onUserAnimationConsumed, onLoadOlderHistory, onLoadAllHistory, }: StaticHistoryListProps) => {
     // --- Quiet-window prepend (mobile) --------------------------------------
     // Gesture tracking for the deferred-prepend decision. Refs only: reading
     // them never re-renders, and the render-phase reconcile below needs them.
     const touchActiveRef = React.useRef(false);
     const lastScrollAtRef = React.useRef(0);
     const holdSinceRef = React.useRef<number | null>(null);
-    const deferPrepends = isTanstack && isMobileSurfaceRuntime();
+    const deferPrepends = isMobileSurfaceRuntime();
 
     React.useEffect(() => {
         if (!deferPrepends) return;
@@ -378,9 +360,7 @@ const StaticHistoryList = React.memo(({ entries, engine, contentRef, scrollRef, 
     // Initial-only read: measurement cache restore is a mount-time concern;
     // afterwards the live virtualizer owns measurements.
     const [initialMeasurements] = React.useState(() => (
-        isTanstack
-            ? readTanstackTimelineCache(virtualizerKey, entries.map((entry) => entry.key))
-            : undefined
+        readTanstackTimelineCache(virtualizerKey, entries.map((entry) => entry.key))
     ));
 
     const sizeContainerRef = React.useRef<HTMLDivElement | null>(null);
@@ -392,11 +372,6 @@ const StaticHistoryList = React.memo(({ entries, engine, contentRef, scrollRef, 
     const estimatedEntrySizeRef = React.useRef(TANSTACK_ESTIMATED_ENTRY_SIZE);
     const [scrollElement, setScrollElement] = React.useState<HTMLDivElement | null>(null);
     React.useLayoutEffect(() => {
-        if (!isTanstack) {
-            setScrollElement((previous) => (previous === null ? previous : null));
-            return;
-        }
-
         let observer: ResizeObserver | undefined;
         let frame = 0;
         const adopt = (): boolean => {
@@ -430,8 +405,8 @@ const StaticHistoryList = React.memo(({ entries, engine, contentRef, scrollRef, 
             if (frame) window.cancelAnimationFrame(frame);
             observer?.disconnect();
         };
-    }, [isTanstack, scrollRef, virtualizerKey]);
-    const virtualizerReady = isTanstack && isMeasurableScrollElement(scrollElement);
+    }, [scrollRef, virtualizerKey]);
+    const virtualizerReady = isMeasurableScrollElement(scrollElement);
     const tanstackVirtualizer = useTanstackVirtualizer<HTMLDivElement, HTMLDivElement>({
         count: renderEntries.length,
         enabled: virtualizerReady,
@@ -455,6 +430,9 @@ const StaticHistoryList = React.memo(({ entries, engine, contentRef, scrollRef, 
         // viewport must not move what the user is reading, and iOS-specific
         // touch/momentum deferral for those adjustments lives in the core.
         anchorTo: 'end',
+        // Never "at the end" by the library's own reckoning: it does not know
+        // about the live turn drawn below this list.
+        scrollEndThreshold: -1,
         initialOffset: () => Number.MAX_SAFE_INTEGER,
         initialMeasurementsCache: initialMeasurements,
     });
@@ -462,16 +440,17 @@ const StaticHistoryList = React.memo(({ entries, engine, contentRef, scrollRef, 
     // remeasures, prepended pages). A row growing inside the viewport —
     // expanding a tool call or thinking block — must grow DOWNWARD naturally;
     // the end-anchored default made it expand upward. At the bottom,
-    // app-level auto-follow owns pinning, so skip there too instead of
-    // double-writing. (This is an instance field, not a constructor option.)
+    // app-level auto-follow owns pinning: a second write here would undo it.
+    // Ask the element, because the library's own offset is behind it until
+    // the next scroll event. (An instance field, not a constructor option.)
     tanstackVirtualizer.shouldAdjustScrollPositionOnItemSizeChange = (item, _delta, instance) => {
-        if (instance.isAtEnd(TANSTACK_AT_END_THRESHOLD_PX)) return false;
+        const element = instance.scrollElement;
+        if (element && element.scrollHeight - element.clientHeight - element.scrollTop <= TANSTACK_AT_END_THRESHOLD_PX) return false;
         const firstVisibleIndex = instance.range?.startIndex;
         return firstVisibleIndex !== undefined && item.index < firstVisibleIndex;
     };
 
     React.useEffect(() => {
-        if (!isTanstack) return;
         const sizes = tanstackVirtualizer.itemSizeCache;
         if (sizes.size >= TANSTACK_ESTIMATE_MIN_SAMPLES) {
             let total = 0;
@@ -515,55 +494,40 @@ const StaticHistoryList = React.memo(({ entries, engine, contentRef, scrollRef, 
         );
     }, [getAnimationHandlers, onLoadAllHistory, onLoadOlderHistory, onMessageContentChange, onUserAnimationConsumed, scrollToBottom, shouldAnimateUserMessage]);
 
-    if (engine === 'none' || (engine === 'tanstack' && !virtualizerReady)) {
-        // At most one pre-paint frame while the forwarded scroller is still
-        // 0×0. Rendering the plain rows keeps history visible and gives the
-        // scroller a real height so TanStack never attaches to an empty rect.
-        return (
-            <div ref={contentRef} className="relative w-full">
-                {renderEntries.map((entry) => (
-                    <div
-                        key={entry.key}
-                        data-turn-entry={entry.key}
-                    >
-                        {renderEntry(entry)}
-                    </div>
-                ))}
+    // Until the scroller has a size (its first commit) every row is drawn, in
+    // the same tree, so the rows are kept when the virtualizer takes over.
+    const rows = virtualizerReady
+        ? tanstackVirtualizer.getVirtualItems()
+        : renderEntries.map((_, index) => ({ index, start: 0 }));
+    // Rendered rows stay in normal flow inside a single offset wrapper (not
+    // per-row absolute positioning). The offset MUST be padding, not
+    // transform: a transformed ancestor would become the containing block
+    // for positioned descendants. Padding only changes when the virtual
+    // window shifts — not per scroll frame — so the layout cost is negligible.
+    return (
+        <div
+            ref={sizeContainerRef}
+            className="relative w-full"
+            style={{ height: virtualizerReady ? tanstackVirtualizer.getTotalSize() : undefined }}
+        >
+            <div style={{ paddingTop: `${rows[0]?.start ?? 0}px` }}>
+                {rows.map(({ index }) => {
+                    const entry = renderEntries[index];
+                    if (!entry) return null;
+                    return (
+                        <div
+                            key={entry.key}
+                            data-index={index}
+                            ref={virtualizerReady ? tanstackVirtualizer.measureElement : undefined}
+                            data-turn-entry={entry.key}
+                        >
+                            {renderEntry(entry)}
+                        </div>
+                    );
+                })}
             </div>
-        );
-    }
-
-    if (engine === 'tanstack') {
-        const virtualItems = tanstackVirtualizer.getVirtualItems();
-        const startOffset = virtualItems[0]?.start ?? 0;
-        // Rendered rows stay in normal flow inside a single offset wrapper (not
-        // per-row absolute positioning). The offset MUST be padding, not
-        // transform: a transformed ancestor would become the containing block
-        // for positioned descendants. Padding only changes when the virtual
-        // window shifts — not per scroll frame — so the layout cost is negligible.
-        return (
-            <div ref={sizeContainerRef} className="relative w-full" style={{ height: tanstackVirtualizer.getTotalSize() }}>
-                <div style={{ paddingTop: `${startOffset}px` }}>
-                    {virtualItems.map((item) => {
-                        const entry = renderEntries[item.index];
-                        if (!entry) return null;
-                        return (
-                            <div
-                                key={entry.key}
-                                data-index={item.index}
-                                ref={tanstackVirtualizer.measureElement}
-                                data-turn-entry={entry.key}
-                            >
-                                {renderEntry(entry)}
-                            </div>
-                        );
-                    })}
-                </div>
-            </div>
-        );
-    }
-
-    return null;
+        </div>
+    );
 });
 
 StaticHistoryList.displayName = 'StaticHistoryList';
@@ -597,13 +561,17 @@ const StreamingTailContent: React.FC<{
     activeStreamingMessageId,
     activeStreamingPhase,
 }) => {
-    const liveParts = useSessionParts(sessionId, activeStreamingMessageId ?? '', directory);
+    // The entry's own parts stop at the start of the live message. While the
+    // connection is unverified no message counts as streaming, but what
+    // arrived before stays on screen.
+    const liveMessageId = useSessionStreamingMessageId(sessionId ?? '');
+    const liveParts = useSessionParts(sessionId, liveMessageId ?? '', directory);
     const showAllAgentResponses = useUIStore((state) => state.showAllAgentResponses);
     const liveEntry = React.useMemo(() => buildLiveStreamingEntry(entry, {
-        activeStreamingMessageId,
+        activeStreamingMessageId: liveMessageId,
         liveParts,
         revealAll: showAllAgentResponses,
-    }), [activeStreamingMessageId, entry, liveParts, showAllAgentResponses]);
+    }), [entry, liveMessageId, liveParts, showAllAgentResponses]);
 
     return (
         <MessageListEntry
@@ -686,9 +654,10 @@ const MessageList = React.forwardRef<MessageListHandle, MessageListProps>(({
         pendingRevealViewportRef.current = captureRevealViewport();
         setRevealedOlderTurns((current) => nextRevealedOlderCount(current, foldedCount));
     }, [captureRevealViewport, setRevealedOlderTurns]);
-    const loadAllHistory = React.useCallback((foldedCount: number) => {
+    const loadAllHistory = React.useCallback(() => {
         pendingRevealViewportRef.current = captureRevealViewport();
-        setRevealedOlderTurns((current) => current + foldedCount);
+        // Pages that arrive later stay open too, so scrolling up reads on.
+        setRevealedOlderTurns(Number.POSITIVE_INFINITY);
     }, [captureRevealViewport, setRevealedOlderTurns]);
     const revealFoldedTurn = React.useCallback((turnId: string, foldedTurns: readonly TurnRecord[], historyTurnCount: number) => {
         const ordinal = foldedTurns.findIndex((turn) => turn.turnId === turnId);
@@ -715,7 +684,6 @@ const MessageList = React.forwardRef<MessageListHandle, MessageListProps>(({
         [messages],
     );
 
-    const historyContentRef = React.useRef<HTMLDivElement | null>(null);
     const resolveScrollContainer = React.useCallback((): HTMLDivElement | null => {
         if (scrollRef?.current) {
             return scrollRef.current;
@@ -725,21 +693,6 @@ const MessageList = React.forwardRef<MessageListHandle, MessageListProps>(({
         }
         return document.querySelector<HTMLDivElement>('[data-scrollbar="chat"]');
     }, [scrollRef]);
-
-    const prepareOlderHistoryLoad = React.useCallback(() => {
-        pendingRevealViewportRef.current = captureRevealViewport();
-    }, [captureRevealViewport]);
-    const handleOlderHistoryLoadError = React.useCallback(() => {
-        pendingRevealViewportRef.current = null;
-    }, []);
-    useOlderHistoryDemand({
-        hasMoreBefore,
-        beforeCursor,
-        resolveScrollContainer,
-        loadOlder,
-        onBeforeLoad: prepareOlderHistoryLoad,
-        onLoadError: handleOlderHistoryLoadError,
-    });
 
     const displayMessages = React.useMemo(() => streamPerfMeasure('ui.message_list.retry_overlay_ms', () => {
         const withRetry = applyRetryOverlay(baseDisplayMessages, {
@@ -860,6 +813,16 @@ const MessageList = React.forwardRef<MessageListHandle, MessageListProps>(({
             ...visible,
         ];
     }, [revealedOlderCount, staticRenderEntries, trailingEntryFirstMessage]);
+    const historyGate = historyEntries.find((entry) => entry.kind === 'history-gate');
+    // Older turns arrive folded, so they never fill the page: enough of them
+    // waiting behind the gate is what ends the demand.
+    const foldedTurnCount = historyGate?.kind === 'history-gate' ? historyGate.turns.length : 0;
+    useOlderHistoryDemand({
+        wanted: hasMoreBefore && foldedTurnCount <= HISTORY_FOLD_REVEAL_BATCH,
+        beforeCursor,
+        resolveScrollContainer,
+        loadOlder,
+    });
     React.useLayoutEffect(() => {
         const revealSnapshot = pendingRevealViewportRef.current;
         if (revealSnapshot) {
@@ -895,15 +858,6 @@ const MessageList = React.forwardRef<MessageListHandle, MessageListProps>(({
         const turnElement = container?.querySelector<HTMLElement>(`[data-turn-id="${turnId}"]`);
         turnElement?.scrollIntoView({ block: 'start' });
     }, [historyEntries, resolveScrollContainer, scrollRef]);
-    // Mobile always starts with the same virtualized engine it will use after
-    // pagination. Switching a short list from normal DOM to TanStack during a
-    // prepend remounts the history subtree, and the newly enabled end-anchored
-    // virtualizer initializes at the bottom before it has prior keyed state.
-    // Desktop keeps the small-list threshold where that transition is not tied
-    // to the explicit mobile load-older interaction.
-    const shouldVirtualizeHistory = isMobileSurfaceRuntime()
-        || historyEntries.length >= MESSAGE_LIST_VIRTUALIZE_THRESHOLD;
-    const historyEngine: HistoryEngine = shouldVirtualizeHistory ? 'tanstack' : 'none';
     const tanstackVirtualizerRef = React.useRef<TanstackVirtualizerInstance | null>(null);
     const registerTanstackVirtualizer = React.useCallback((virtualizer: TanstackVirtualizerInstance | null) => {
         tanstackVirtualizerRef.current = virtualizer;
@@ -1023,10 +977,6 @@ const MessageList = React.forwardRef<MessageListHandle, MessageListProps>(({
             return false;
         }
 
-        if (!shouldVirtualizeHistory) {
-            return false;
-        }
-
         const virtualizer = tanstackVirtualizerRef.current;
         if (!virtualizer) {
             return false;
@@ -1038,7 +988,7 @@ const MessageList = React.forwardRef<MessageListHandle, MessageListProps>(({
         // path below.
         virtualizer.scrollToIndex(index, { align: 'start', behavior: 'auto' });
         return true;
-    }, [historyEntries.length, shouldVirtualizeHistory]);
+    }, [historyEntries.length]);
 
     const scrollMessageElementIntoView = React.useCallback((messageId: string, behavior: ScrollBehavior = 'auto') => {
         const container = resolveScrollContainer();
@@ -1153,119 +1103,6 @@ const MessageList = React.forwardRef<MessageListHandle, MessageListProps>(({
                     ? scheduleDeferredMessageScroll(turnId, messageId, behavior)
                     : false;
             },
-
-            holdViewportAnchor: (anchor) => {
-                const container = resolveScrollContainer();
-                if (!container || typeof window === 'undefined') {
-                    return;
-                }
-
-                let frames = 0;
-                let stable = 0;
-                let cancelled = false;
-                const cancelOnUserInput = () => {
-                    cancelled = true;
-                    container.removeEventListener('touchstart', cancelOnUserInput);
-                    container.removeEventListener('wheel', cancelOnUserInput);
-                };
-                container.addEventListener('touchstart', cancelOnUserInput, { passive: true });
-                container.addEventListener('wheel', cancelOnUserInput, { passive: true });
-                const step = () => {
-                    if (cancelled) return;
-                    const element = findMessageElement(anchor.messageId);
-                    if (element) {
-                        const delta = element.getBoundingClientRect().top
-                            - container.getBoundingClientRect().top
-                            - anchor.offsetTop;
-                        if (Math.abs(delta) > 0.5) {
-                            container.scrollTop += delta;
-                            stable = 0;
-                        } else {
-                            stable += 1;
-                        }
-                    }
-                    frames += 1;
-                    if (stable >= ANCHOR_HOLD_STABLE_FRAMES || frames >= ANCHOR_HOLD_MAX_FRAMES) {
-                        container.removeEventListener('touchstart', cancelOnUserInput);
-                        container.removeEventListener('wheel', cancelOnUserInput);
-                        return;
-                    }
-                    window.requestAnimationFrame(step);
-                };
-                window.requestAnimationFrame(step);
-            },
-
-            isHistoryVirtualized: () => shouldVirtualizeHistory,
-
-            captureViewportAnchor: () => {
-                const container = resolveScrollContainer();
-                if (!container) {
-                    return null;
-                }
-
-                const containerRect = container.getBoundingClientRect();
-                const nodes: HTMLElement[] = Array.from(container.querySelectorAll<HTMLElement>('[data-message-id]'));
-                const firstVisible = nodes.find((node) => node.getBoundingClientRect().bottom > containerRect.top + 1);
-                if (!firstVisible) {
-                    return null;
-                }
-
-                const messageId = firstVisible.dataset.messageId;
-                if (!messageId) {
-                    return null;
-                }
-
-                return {
-                    messageId,
-                    offsetTop: firstVisible.getBoundingClientRect().top - containerRect.top,
-                };
-            },
-
-            restoreViewportAnchor: (anchor: { messageId: string; offsetTop: number }) => {
-                const container = resolveScrollContainer();
-                if (!container) {
-                    return false;
-                }
-
-                if (!messageIndexMap.has(anchor.messageId)) {
-                    return false;
-                }
-
-                const applyAnchor = (): boolean => {
-                    const element = findMessageElement(anchor.messageId);
-                    if (!element) {
-                        return false;
-                    }
-                    const containerRect = container.getBoundingClientRect();
-                    const targetTop = element.getBoundingClientRect().top - containerRect.top;
-                    const delta = targetTop - anchor.offsetTop;
-                    if (delta !== 0) {
-                        container.scrollTop += delta;
-                    }
-                    return true;
-                };
-
-                if (!applyAnchor()) {
-                    const index = messageIndexMap.get(anchor.messageId);
-                    if (typeof index === 'number' && index < historyEntries.length) {
-                        return scrollHistoryIndexIntoView(index);
-                    }
-                }
-
-                return applyAnchor();
-            },
-
-            scrollToBottom: () => {
-                if (shouldVirtualizeHistory && historyEntries.length > 0 && tanstackVirtualizerRef.current) {
-                    tanstackVirtualizerRef.current.scrollToEnd();
-                    return;
-                }
-                const container = resolveScrollContainer();
-                if (!container) return;
-                // Overshoot so the browser clamps to the exact fractional
-                // maximum (scrollHeight is integer-rounded) — see useChatAutoFollow.
-                container.scrollTop = container.scrollHeight + 4096;
-            },
         };
 
         if (typeof ref === 'function') {
@@ -1280,68 +1117,59 @@ const MessageList = React.forwardRef<MessageListHandle, MessageListProps>(({
         return () => {
             objectRef.current = null;
         };
-    }, [allEntries, findMessageElement, historyEntries, messageIndexMap, projection.messageToTurnId, resolveScrollContainer, revealFoldedTurn, scheduleDeferredMessageScroll, scrollHistoryIndexIntoView, scrollMessageElementIntoView, shouldVirtualizeHistory, trailingStreamingEntry, turnIndexMap, ref]);
-
-    const disableFadeIn = false;
+    }, [allEntries, findMessageElement, historyEntries, messageIndexMap, projection.messageToTurnId, resolveScrollContainer, revealFoldedTurn, scheduleDeferredMessageScroll, scrollHistoryIndexIntoView, scrollMessageElementIntoView, trailingStreamingEntry, turnIndexMap, ref]);
 
     return (
-        <div>
-                <FadeInDisabledProvider disabled={disableFadeIn}>
-                    <div className="relative w-full">
-                        {/* Virtualized history rows unmount/remount during scroll;
-                            re-running the reveal fade on every remount reads as
-                            blinking. History content is never "new", so fade-in
-                            is disabled there — the streaming tail keeps it. */}
-                        <FadeInDisabledProvider disabled={shouldVirtualizeHistory}>
-                            <StaticHistoryList
-                                key={sessionKey}
-                                entries={historyEntries}
-                                engine={historyEngine}
-                                contentRef={historyContentRef}
-                                scrollRef={scrollRef}
-                                registerTanstackVirtualizer={registerTanstackVirtualizer}
-                                virtualizerKey={sessionKey}
-                                onMessageContentChange={stableHistoryContentChange}
-                                getAnimationHandlers={stableGetAnimationHandlers}
-                                scrollToBottom={stableScrollToBottom}
-                                shouldAnimateUserMessage={shouldAnimateUserMessage}
-                                onUserAnimationConsumed={onUserAnimationConsumed}
-                                onLoadOlderHistory={loadOlderHistory}
-                                onLoadAllHistory={loadAllHistory}
-                                                />
-                        </FadeInDisabledProvider>
-                        {trailingStreamingEntry ? (
-                            <StreamingTailContent
-                                entry={trailingStreamingEntry}
-                                sessionId={sessionKey ?? null}
-                                directory={directory}
-                                onMessageContentChange={stableTailContentChange}
-                                getAnimationHandlers={stableGetAnimationHandlers}
-                                scrollToBottom={stableScrollToBottom}
-                                sessionIsWorking={sessionIsWorking}
-                                sessionAwaitingRecovery={sessionAwaitingRecovery}
-                                awaitingPromptEcho={awaitingPromptEcho}
-                                shouldAnimateUserMessage={shouldAnimateUserMessage}
-                                onUserAnimationConsumed={onUserAnimationConsumed}
-                                activeStreamingMessageId={activeStreamingMessageId}
-                                activeStreamingPhase={activeStreamingPhase}
-                                                />
-                        ) : null}
-                        {trailingUngroupedEntries.map((entry) => (
-                            <MessageListEntry
-                                key={entry.key}
-                                entry={entry}
-                                onMessageContentChange={stableTailContentChange}
-                                getAnimationHandlers={stableGetAnimationHandlers}
-                                scrollToBottom={stableScrollToBottom}
-                                sessionIsWorking={sessionIsWorking}
-                                shouldAnimateUserMessage={shouldAnimateUserMessage}
-                                onUserAnimationConsumed={onUserAnimationConsumed}
-                            />
-                        ))}
-                    </div>
-                </FadeInDisabledProvider>
-
+        <div className="relative w-full">
+            {/* Virtualized history rows unmount/remount during scroll;
+                re-running the reveal fade on every remount reads as
+                blinking. History content is never "new", so fade-in
+                is disabled there — the streaming tail keeps it. */}
+            <FadeInDisabledProvider disabled>
+                <StaticHistoryList
+                    key={sessionKey}
+                    entries={historyEntries}
+                    scrollRef={scrollRef}
+                    registerTanstackVirtualizer={registerTanstackVirtualizer}
+                    virtualizerKey={sessionKey}
+                    onMessageContentChange={stableHistoryContentChange}
+                    getAnimationHandlers={stableGetAnimationHandlers}
+                    scrollToBottom={stableScrollToBottom}
+                    shouldAnimateUserMessage={shouldAnimateUserMessage}
+                    onUserAnimationConsumed={onUserAnimationConsumed}
+                    onLoadOlderHistory={loadOlderHistory}
+                    onLoadAllHistory={loadAllHistory}
+                />
+            </FadeInDisabledProvider>
+            {trailingStreamingEntry ? (
+                <StreamingTailContent
+                    entry={trailingStreamingEntry}
+                    sessionId={sessionKey ?? null}
+                    directory={directory}
+                    onMessageContentChange={stableTailContentChange}
+                    getAnimationHandlers={stableGetAnimationHandlers}
+                    scrollToBottom={stableScrollToBottom}
+                    sessionIsWorking={sessionIsWorking}
+                    sessionAwaitingRecovery={sessionAwaitingRecovery}
+                    awaitingPromptEcho={awaitingPromptEcho}
+                    shouldAnimateUserMessage={shouldAnimateUserMessage}
+                    onUserAnimationConsumed={onUserAnimationConsumed}
+                    activeStreamingMessageId={activeStreamingMessageId}
+                    activeStreamingPhase={activeStreamingPhase}
+                />
+            ) : null}
+            {trailingUngroupedEntries.map((entry) => (
+                <MessageListEntry
+                    key={entry.key}
+                    entry={entry}
+                    onMessageContentChange={stableTailContentChange}
+                    getAnimationHandlers={stableGetAnimationHandlers}
+                    scrollToBottom={stableScrollToBottom}
+                    sessionIsWorking={sessionIsWorking}
+                    shouldAnimateUserMessage={shouldAnimateUserMessage}
+                    onUserAnimationConsumed={onUserAnimationConsumed}
+                />
+            ))}
         </div>
     );
 });

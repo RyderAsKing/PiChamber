@@ -10,6 +10,7 @@ import { Input } from '@/components/ui/input';
 import { Button } from '@/components/ui/button';
 import { useSessionUIStore } from '@/sync/session-ui-store';
 import { useSessionMessageRecords } from '@/sync/sync-context';
+import { usePiSessionSnapshot, usePiSessionStore } from '@/sync/pi-session-context';
 import { Icon } from "@/components/icon/Icon";
 import { getFullText, getMessagePreview } from './lib/messagePreview';
 import { cn } from '@/lib/utils';
@@ -18,13 +19,12 @@ import { toast } from '@/components/ui';
 import type { PiSessionTreeNode } from '@/lib/pi/protocol';
 import { describeSandboxSendError } from '@/lib/pi/sandboxText';
 import { WorkingMark } from '@/components/ui/WorkingMark';
+import { useSessionStreaming } from './message/useMessageHistoryActions';
 
 interface TimelineDialogProps {
     open: boolean;
     onOpenChange: (open: boolean) => void;
     onScrollToMessage?: (messageId: string) => void | Promise<boolean>;
-    onScrollByTurnOffset?: (offset: number) => void;
-    onResumeToLatest?: () => void;
     canLoadEarlier?: boolean;
     isLoadingEarlier?: boolean;
     onLoadEarlier?: () => void;
@@ -36,8 +36,6 @@ const TimelineDialogContent: React.FC<TimelineDialogProps> = ({
     open,
     onOpenChange,
     onScrollToMessage,
-    onScrollByTurnOffset,
-    onResumeToLatest,
     canLoadEarlier = false,
     isLoadingEarlier = false,
     onLoadEarlier,
@@ -46,34 +44,16 @@ const TimelineDialogContent: React.FC<TimelineDialogProps> = ({
 }) => {
     const { isMobile } = useDeviceInfo();
     const currentSessionId = useSessionUIStore((state) => state.currentSessionId);
-    const [sessionTreeRevision, setSessionTreeRevision] = React.useState(0);
-    React.useEffect(() => {
-        if (!currentSessionId) {
-            setSessionTreeRevision(0);
-            return;
-        }
-        const update = () => {
-            try {
-                // eslint-disable-next-line @typescript-eslint/no-require-imports
-                const { getPiSessionStore } = require('@/apps/pi-session-store');
-                setSessionTreeRevision(getPiSessionStore().getState().reducer.bySession.get(currentSessionId)?.sessionTreeRevision ?? 0);
-            } catch {
-                setSessionTreeRevision(0);
-            }
-        };
-        update();
-        try {
-            // eslint-disable-next-line @typescript-eslint/no-require-imports
-            const { getPiSessionStore } = require('@/apps/pi-session-store');
-            return getPiSessionStore().subscribe(update, `session:${currentSessionId}`);
-        } catch {
-            return;
-        }
-    }, [currentSessionId]);
+    const store = usePiSessionStore();
+    const sessionTreeRevision = usePiSessionSnapshot(
+        (state) => state.reducer.bySession.get(currentSessionId ?? '')?.sessionTreeRevision ?? 0,
+        undefined,
+        `session:${currentSessionId ?? ''}`,
+    );
     const [labelsByEntryId, setLabelsByEntryId] = React.useState<Map<string, string>>(new Map());
     const labelsSessionRef = React.useRef<string | null>(null);
     React.useEffect(() => {
-        if (!open || !currentSessionId) return;
+        if (!currentSessionId) return;
         if (labelsSessionRef.current !== currentSessionId) {
             labelsSessionRef.current = currentSessionId;
             setLabelsByEntryId(new Map());
@@ -81,9 +61,7 @@ const TimelineDialogContent: React.FC<TimelineDialogProps> = ({
         let cancelled = false;
         void (async () => {
             try {
-                // eslint-disable-next-line @typescript-eslint/no-require-imports
-                const { getPiSessionStore } = require('@/apps/pi-session-store');
-                const tree = await getPiSessionStore().tree(currentSessionId);
+                const tree = await store.tree(currentSessionId);
                 if (cancelled) return;
                 const labels = new Map<string, string>();
                 const visit = (node: PiSessionTreeNode) => {
@@ -98,34 +76,8 @@ const TimelineDialogContent: React.FC<TimelineDialogProps> = ({
             }
         })();
         return () => { cancelled = true; };
-    }, [currentSessionId, open, sessionTreeRevision]);
-    const [isStreaming, setIsStreaming] = React.useState(false);
-    React.useEffect(() => {
-        if (!currentSessionId) {
-            setIsStreaming(false);
-            return;
-        }
-        const update = () => {
-            // PiSessionStore is the source for streaming, not the legacy sync store.
-            // Dynamically import to avoid cycle in some test setups.
-            try {
-                // eslint-disable-next-line @typescript-eslint/no-require-imports
-                const { getPiSessionStore } = require('@/apps/pi-session-store');
-                const rec = getPiSessionStore().getState().reducer.bySession.get(currentSessionId);
-                setIsStreaming(rec?.lifecycle === 'busy' || rec?.lifecycle === 'retry');
-            } catch {
-                setIsStreaming(false);
-            }
-        };
-        update();
-        try {
-            // eslint-disable-next-line @typescript-eslint/no-require-imports
-            const { getPiSessionStore } = require('@/apps/pi-session-store');
-            return getPiSessionStore().subscribe(update, `session:${currentSessionId}`);
-        } catch {
-            return;
-        }
-    }, [currentSessionId]);
+    }, [currentSessionId, sessionTreeRevision, store]);
+    const isStreaming = useSessionStreaming(currentSessionId);
     const messages = useSessionMessageRecords(currentSessionId ?? '');
     const [searchQuery, setSearchQuery] = React.useState('');
     const [selectedIndex, setSelectedIndex] = React.useState(0);
@@ -133,7 +85,6 @@ const TimelineDialogContent: React.FC<TimelineDialogProps> = ({
     const listRef = React.useRef<HTMLDivElement | null>(null);
     const pendingLoadAnchorRef = React.useRef<{ messageId: string; top: number } | null>(null);
     const preservingLoadPositionRef = React.useRef(false);
-    const wasOpenRef = React.useRef(open);
 
     const formatDateGroup = React.useCallback((timestamp: number): string => {
         return new Date(timestamp).toLocaleDateString('en-US', {
@@ -198,22 +149,6 @@ const TimelineDialogContent: React.FC<TimelineDialogProps> = ({
 
         preservingLoadPositionRef.current = false;
     }, [filteredMessages.length, isLoadingEarlier]);
-
-    React.useLayoutEffect(() => {
-        const wasOpen = wasOpenRef.current;
-        wasOpenRef.current = open;
-
-        if (!open || wasOpen || preservingLoadPositionRef.current || searchQuery.trim()) {
-            return;
-        }
-
-        const container = listRef.current;
-        if (!container) {
-            return;
-        }
-
-        container.scrollTop = container.scrollHeight;
-    }, [open, searchQuery]);
 
     React.useLayoutEffect(() => {
         const anchor = pendingLoadAnchorRef.current;
@@ -338,16 +273,14 @@ const TimelineDialogContent: React.FC<TimelineDialogProps> = ({
         }
     }, [filteredMessages, navigateToMessage, selectedIndex]);
 
-    void onScrollByTurnOffset;
-    void onResumeToLatest;
     // Auto-focus the list when dialog opens so arrow keys work immediately (desktop).
     // On mobile, the search input autoFocus takes precedence.
     React.useEffect(() => {
-        if (!open || isMobile) return;
+        if (isMobile) return;
         // Focus the list container after the dialog animation.
         const timer = window.setTimeout(() => listRef.current?.focus(), 100);
         return () => window.clearTimeout(timer);
-    }, [open, isMobile]);
+    }, [isMobile]);
 
     if (!currentSessionId) return null;
 
@@ -362,7 +295,7 @@ const TimelineDialogContent: React.FC<TimelineDialogProps> = ({
                         {"Conversation timeline"}
                     </DialogTitle>
                     <DialogDescription>
-                        {isMobile ? "Tap a message, then Revert or Fork" : "Arrow keys to move • Enter to jump"}
+                        {isMobile ? "Tap a message, then choose what to do" : "Arrow keys to move • Enter to jump"}
                     </DialogDescription>
                 </DialogHeader>
 
@@ -440,7 +373,8 @@ const TimelineDialogContent: React.FC<TimelineDialogProps> = ({
                                             "group flex items-center gap-3 py-1.5 hover:bg-interactive-hover/30 rounded transition-colors cursor-pointer",
                                             isSelected && "bg-interactive-selection text-interactive-selection-foreground"
                                         )}
-                                        onClick={() => void navigateToMessage(message.info.id)}
+                                        // On a phone a tap picks the message for the buttons below.
+                                        onClick={() => isMobile ? setSelectedIndex(index) : void navigateToMessage(message.info.id)}
                                         onMouseEnter={() => setSelectedIndex(index)}
                                     >
                                         <span className={cn(
@@ -459,7 +393,6 @@ const TimelineDialogContent: React.FC<TimelineDialogProps> = ({
                                             isSelected ? "text-interactive-selection-foreground" : "text-foreground"
                                         )}>
                                             {snippet ?? (preview || "[No text content]")}
-                                            {!snippet && preview && preview.length >= 80 && '…'}
                                         </p>
 
                                     </div>
@@ -470,10 +403,19 @@ const TimelineDialogContent: React.FC<TimelineDialogProps> = ({
                 </div>
 
                 {selectedMessage && (
-                    <div className={cn("flex gap-2 mt-3", isMobile ? "flex-col" : "flex-row")}> 
+                    <div className={cn("flex gap-2 mt-3", isMobile ? "flex-col" : "flex-row")}>
+                        {isMobile && (
+                            <Button
+                                type="button"
+                                className="w-full justify-center h-11 text-base"
+                                onClick={() => void navigateToMessage(selectedMessage.info.id)}
+                            >
+                                Go to message
+                            </Button>
+                        )}
                         <Button
                             type="button"
-                            variant={isMobile ? "default" : "outline"}
+                            variant="outline"
                             size={isMobile ? "default" : "sm"}
                             className={cn(isMobile && "w-full justify-center h-11 text-base")}
                             disabled={isStreaming}

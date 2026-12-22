@@ -1,32 +1,18 @@
 import React from 'react';
 
-import { getPiSessionStore } from '@/apps/pi-session-store';
 import { toast } from '@/components/ui';
+import { usePiSessionSnapshot } from '@/sync/pi-session-context';
 import { useSessionUIStore } from '@/sync/session-ui-store';
 
 /** Whether Pi is answering in the session; history actions wait until it ends. */
-const useSessionStreaming = (sessionId?: string | null): boolean => {
-  const [isStreaming, setIsStreaming] = React.useState(() => {
-    if (!sessionId) return false;
-    const record = getPiSessionStore().getState().reducer.bySession.get(sessionId);
-    return record?.lifecycle === 'busy' || record?.lifecycle === 'retry';
-  });
-
-  React.useEffect(() => {
-    if (!sessionId) {
-      setIsStreaming(false);
-      return;
-    }
-    const update = () => {
-      const record = getPiSessionStore().getState().reducer.bySession.get(sessionId);
-      setIsStreaming(record?.lifecycle === 'busy' || record?.lifecycle === 'retry');
-    };
-    update();
-    return getPiSessionStore().subscribe(update, `session:${sessionId}`);
-  }, [sessionId]);
-
-  return isStreaming;
-};
+export const useSessionStreaming = (sessionId?: string | null): boolean => usePiSessionSnapshot(
+  (state) => {
+    const lifecycle = state.reducer.bySession.get(sessionId ?? '')?.lifecycle;
+    return lifecycle === 'busy' || lifecycle === 'retry';
+  },
+  undefined,
+  `session:${sessionId ?? ''}`,
+);
 
 /** Strips a part suffix like "c865141a:text:1" so a part id resolves to its entry; Pi only knows entry ids. */
 const toEntryId = (messageId: string) => (messageId.includes(':') ? messageId.split(':')[0] ?? messageId : messageId);

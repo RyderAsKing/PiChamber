@@ -22,7 +22,6 @@ const BLOCK_TAGS = new Set([
 
 const normalizeLineBreaks = (value: string): string => value.replace(/\r\n?/g, '\n');
 export const trimSelectionValue = (value: string): string => normalizeLineBreaks(value).trim();
-const textToMarkdownInline = (value: string): string => value.replace(/\s+/g, ' ').trim();
 
 const getCodeLanguageFromClassName = (className: string): string => {
   return (className.match(/language-([\w+#.-]+)/)?.[1] || '').trim();
@@ -99,23 +98,22 @@ export const formatCodeSelectionMarkdown = (code: string, language = ''): string
 };
 
 const renderInlineMarkdownNode = (node: SelectionNode): string => {
-  if (node.type === 'text') {
-    return textToMarkdownInline(node.value);
-  }
-
-  const childText = node.children
-    .map((child) => renderInlineMarkdownNode(child))
-    .join('')
-    .replace(/\s+/g, ' ')
-    .trim();
-
-  if (!childText && node.tag !== 'br') return '';
+  if (node.type === 'text') return node.value.replace(/\s+/g, ' ');
   if (node.tag === 'br') return '\n';
-  if (node.tag === 'strong' || node.tag === 'b') return `**${childText}**`;
-  if (node.tag === 'em' || node.tag === 'i') return `*${childText}*`;
-  if (node.tag === 'code') return `\`${childText.replace(/`/g, '\\`')}\``;
-  if (node.tag === 'a') return node.href ? `[${childText}](${node.href})` : childText;
-  return childText;
+
+  const children = node.children.map((child) => renderInlineMarkdownNode(child)).join('').replace(/\s+/g, ' ');
+  const childText = children.trim();
+  // Spaces at the edges separate this from its neighbours, so they go outside the marks.
+  const spaced = (markdown: string): string => (
+    `${children.startsWith(' ') ? ' ' : ''}${markdown}${childText && children.endsWith(' ') ? ' ' : ''}`
+  );
+
+  if (!childText) return spaced('');
+  if (node.tag === 'strong' || node.tag === 'b') return spaced(`**${childText}**`);
+  if (node.tag === 'em' || node.tag === 'i') return spaced(`*${childText}*`);
+  if (node.tag === 'code') return spaced(`\`${childText.replace(/`/g, '\\`')}\``);
+  if (node.tag === 'a' && node.href) return spaced(`[${childText}](${node.href})`);
+  return children;
 };
 
 const renderListMarkdown = (list: Extract<SelectionNode, { type: 'element' }>, ordered: boolean): string => {

@@ -1,60 +1,36 @@
 import React from 'react';
 
 type OlderHistoryDemandOptions = {
-    hasMoreBefore: boolean;
+    /** False once nothing older exists, or enough of it already waits folded. */
+    wanted: boolean;
     beforeCursor?: string;
     resolveScrollContainer: () => HTMLDivElement | null;
     loadOlder: () => Promise<boolean>;
-    onBeforeLoad: () => void;
-    onLoadError: () => void;
 };
 
 const HISTORY_PREPEND_NEAR_TOP_VIEWPORTS = 1.5;
 
+/** Loads a page of older messages while the reader is near the top. */
 export const useOlderHistoryDemand = ({
-    hasMoreBefore,
+    wanted,
     beforeCursor,
     resolveScrollContainer,
     loadOlder,
-    onBeforeLoad,
-    onLoadError,
 }: OlderHistoryDemandOptions): void => {
     React.useEffect(() => {
-        if (!hasMoreBefore || !beforeCursor) return;
         const container = resolveScrollContainer();
-        if (!container) return;
+        if (!wanted || !beforeCursor || !container) return;
         let requested = false;
-        let continuationTimer: number | undefined;
-        let active = true;
         const requestIfNeeded = () => {
-            if (requested || !hasMoreBefore) return;
             const nearTop = container.scrollTop < container.clientHeight * HISTORY_PREPEND_NEAR_TOP_VIEWPORTS;
-            const underfilled = container.scrollHeight <= container.clientHeight + 1;
-            if (!nearTop && !underfilled) return;
+            if (requested || !nearTop) return;
             requested = true;
-            onBeforeLoad();
-            void loadOlder().then((hasNextPage) => {
-                if (!active) return;
-                requested = false;
-                if (hasNextPage) {
-                    // Let React commit any newly visible rows first. If the page
-                    // was entirely hidden by a turn gate, the unchanged top
-                    // demand advances to the next cursor without requiring a
-                    // scroll event that the browser cannot emit at scrollTop 0.
-                    continuationTimer = window.setTimeout(requestIfNeeded, 0);
-                }
-            }).catch(() => {
-                if (!active) return;
-                requested = false;
-                onLoadError();
-            });
+            // A page that arrives brings another cursor, which starts this
+            // effect over; one that did not is asked for again on the next scroll.
+            void loadOlder().catch(() => undefined).finally(() => { requested = false; });
         };
         container.addEventListener('scroll', requestIfNeeded, { passive: true });
         requestIfNeeded();
-        return () => {
-            active = false;
-            if (continuationTimer !== undefined) window.clearTimeout(continuationTimer);
-            container.removeEventListener('scroll', requestIfNeeded);
-        };
-    }, [beforeCursor, hasMoreBefore, loadOlder, onBeforeLoad, onLoadError, resolveScrollContainer]);
+        return () => container.removeEventListener('scroll', requestIfNeeded);
+    }, [beforeCursor, loadOlder, resolveScrollContainer, wanted]);
 };
