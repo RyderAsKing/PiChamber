@@ -1,8 +1,8 @@
 import { describe, expect, test } from 'bun:test';
 
 import {
+    extractFirstChangedLineFromDiff,
     getDiffPatchEntries,
-    getFirstChangedLineFromMetadata,
     getMutatedToolPaths,
     getPrimaryToolPath,
 } from './toolDiffUtils';
@@ -32,15 +32,12 @@ describe('the file a tool call opens, and every file it changed', () => {
         expect(getMutatedToolPaths(tool, input, metadata)).toEqual(changed);
     });
 
-    test.each<[string, string, Record<string, unknown> | undefined, string | undefined, number | undefined]>([
-        ['of the file asked for, past the unchanged lines', 'apply_patch', { patch: deleted.patch, files: [deleted, moved] }, moved.movePath, 43],
-        ['of the whole diff when that file is not listed', 'edit', { diff: moved.patch }, 'other.ts', 43],
-        ['of the first file without a whole diff', 'edit', { files: [deleted, moved] }, undefined, 3],
-        ['is the start of the change when lines were only removed', 'edit', { patch: '@@ -7,2 +7 @@\n same\n-old' }, undefined, 7],
-        ['is unknown without a diff', 'edit', undefined, undefined, undefined],
-        ['is not read for other tools', 'bash', { patch: moved.patch }, undefined, undefined],
-    ])('the first changed line %s', (_name, tool, metadata, path, line) => {
-        expect(getFirstChangedLineFromMetadata(tool, metadata, path)).toBe(line);
+    test.each<[string, string, number | undefined]>([
+        ['is past the unchanged lines', moved.patch, 43],
+        ['is the start of the change when lines were only removed', '@@ -7,2 +7 @@\n same\n-old', 7],
+        ['is unknown without a diff', '', undefined],
+    ])('the first changed line %s', (_name, patch, line) => {
+        expect(extractFirstChangedLineFromDiff(patch)).toBe(line);
     });
 });
 

@@ -3,7 +3,6 @@ import React from 'react';
 import { useMobileAppActions } from '@/apps/mobileAppContext';
 import { FileTypeIcon } from '@/components/icons/FileTypeIcon';
 import { Text } from '@/components/ui/text';
-import { RuntimeAPIContext } from '@/contexts/runtimeAPIContext';
 import type { ToolPart as ToolPartType } from '@/lib/chat/types';
 import { ensureOutsideFileGrantForDesktop } from '@/lib/outsideFileGrants';
 import {
@@ -337,7 +336,6 @@ interface StaticToolRowProps {
 }
 
 const StaticToolRowInner: React.FC<StaticToolRowProps> = ({ toolName, activity, animateTailText }) => {
-    const runtime = React.useContext(RuntimeAPIContext);
     const mobileActions = useMobileAppActions();
     const currentDirectory = useDirectoryStore((state) => state.currentDirectory);
     const isRunning = isActivityRunning(activity);
@@ -368,11 +366,6 @@ const StaticToolRowInner: React.FC<StaticToolRowProps> = ({ toolName, activity, 
     const handleFileClick = React.useCallback((filePath: string, offset?: number) => {
         const absolutePath = toAbsoluteFilePath(currentDirectory, filePath);
         if (!absolutePath) {
-            return;
-        }
-
-        if (runtime?.editor) {
-            void runtime.editor.openFile(absolutePath, offset);
             return;
         }
 
@@ -411,7 +404,7 @@ const StaticToolRowInner: React.FC<StaticToolRowProps> = ({ toolName, activity, 
             return;
         }
         uiStore.openContextFile(contextDirectory, absolutePath);
-    }, [currentDirectory, mobileActions, runtime]);
+    }, [currentDirectory, mobileActions]);
 
     const isSearchGroup = normalizedToolName === 'grep'
         || normalizedToolName === 'search'

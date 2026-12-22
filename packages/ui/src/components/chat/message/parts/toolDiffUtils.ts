@@ -223,26 +223,6 @@ export const getMutatedToolPaths = (
     return primaryPath ? [primaryPath] : [];
 };
 
-const supportsDiffMetadata = (toolName: string): boolean => (
-    toolName === 'edit' || toolName === 'multiedit' || toolName === 'apply_patch'
-);
-
-const getMetadataFileForPath = (
-    metadata: Record<string, unknown>,
-    preferredPath?: string,
-): Record<string, unknown> | undefined => {
-    const files = Array.isArray(metadata.files) ? metadata.files : [];
-    if (!preferredPath) {
-        const first = files[0];
-        return isRecord(first) ? first : undefined;
-    }
-
-    return files.find((file): file is Record<string, unknown> => (
-        isRecord(file)
-        && (file.relativePath === preferredPath || file.filePath === preferredPath || file.movePath === preferredPath)
-    ));
-};
-
 export const extractFirstChangedLineFromDiff = (diffText: string): number | undefined => {
     if (!diffText) {
         return undefined;
@@ -277,39 +257,6 @@ export const extractFirstChangedLineFromDiff = (diffText: string): number | unde
     }
 
     return firstHunkStart;
-};
-
-export const getFirstChangedLineFromMetadata = (
-    toolName: string,
-    metadata?: Record<string, unknown>,
-    preferredPath?: string,
-): number | undefined => {
-    if (!metadata || !supportsDiffMetadata(toolName)) {
-        return undefined;
-    }
-
-    if (preferredPath) {
-        const matchedFile = getMetadataFileForPath(metadata, preferredPath);
-        const matchedPatch = getPatchText(matchedFile?.patch) ?? getPatchText(matchedFile?.diff);
-        if (matchedPatch) {
-            const matchedLine = extractFirstChangedLineFromDiff(matchedPatch);
-            if (matchedLine !== undefined) {
-                return matchedLine;
-            }
-        }
-    }
-
-    const topLevelPatch = getPatchText(metadata.patch) ?? getPatchText(metadata.diff);
-    if (topLevelPatch) {
-        const topLevelLine = extractFirstChangedLineFromDiff(topLevelPatch);
-        if (topLevelLine !== undefined) {
-            return topLevelLine;
-        }
-    }
-
-    const firstFile = getMetadataFileForPath(metadata);
-    const firstPatch = getPatchText(firstFile?.patch) ?? getPatchText(firstFile?.diff);
-    return firstPatch ? extractFirstChangedLineFromDiff(firstPatch) : undefined;
 };
 
 const normalizeParsedPath = (path: string | undefined): string => {

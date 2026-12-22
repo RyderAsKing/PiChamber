@@ -1,6 +1,5 @@
 
 import React from 'react';
-import { RuntimeAPIContext } from '@/contexts/runtimeAPIContext';
 import { cn } from '@/lib/utils';
 import { getToolMetadata } from '@/lib/toolHelpers';
 import { AnsiText } from '@/components/chat/AnsiText';
@@ -31,11 +30,8 @@ import {
 } from './taskToolModel';
 import { areRenderRelevantPartsEqual } from '../renderCompare';
 import {
-    getFirstChangedLineFromMetadata,
     getMutatedToolPaths,
-    getPrimaryToolPath,
 } from './toolDiffUtils';
-import { toAbsoluteFilePath } from '@/lib/path-utils';
 import {
     getRelativePath,
     getToolDescription,
@@ -45,8 +41,7 @@ import {
     parseWriteLineCount,
     type ToolStateWithMetadata,
 } from './toolRenderUtils';
-import { ApplyPatchFileButtons } from './ApplyPatchFileButtons';
-import { openApplyPatchFileInEditor } from './applyPatchEditorAction';
+import { ApplyPatchFiles } from './ApplyPatchFiles';
 import { TaskToolSummary } from './TaskToolSummary';
 import { ToolExpandedContent } from './ToolExpandedContent';
 import { useDeferredExpandedContent } from './useDeferredExpandedContent';
@@ -496,62 +491,13 @@ const ToolPartContent: React.FC<ToolPartProps> = ({
         return null;
     }, [descriptionPath, normalizedPartTool, stateWithData, input]);
     const hasToolContext = Boolean(justificationText || description || diffStats || writeLineCount);
-    const runtime = React.useContext(RuntimeAPIContext);
 
-    const openApplyPatchFile = (file: Record<string, unknown>, event: React.MouseEvent<HTMLButtonElement>) => {
-        if (!runtime?.editor) {
-            return;
-        }
-
-        event.stopPropagation();
-        openApplyPatchFileInEditor({
-            currentDirectory,
-            editor: runtime.editor,
-            file,
-        });
-    };
-
-    const handleMainClick = (e: { stopPropagation: () => void }) => {
-        if (isTaskTool || hasExtensionRender || !runtime?.editor) {
-            onToggle(part.id);
-            return;
-        }
-
-        let filePath: unknown;
-        let targetLine: number | undefined;
-        if (normalizedPartTool === 'edit' || normalizedPartTool === 'multiedit') {
-            filePath = input?.filePath || input?.file_path || input?.path || metadata?.filePath || metadata?.file_path || metadata?.path;
-            if (typeof filePath === 'string') {
-                targetLine = getFirstChangedLineFromMetadata(normalizedPartTool, metadata, filePath);
-            }
-        } else if (normalizedPartTool === 'apply_patch') {
-            filePath = getPrimaryToolPath(normalizedPartTool, input, metadata);
-            if (typeof filePath === 'string') {
-                targetLine = getFirstChangedLineFromMetadata(normalizedPartTool, metadata, filePath);
-            }
-        } else if (['write', 'create', 'file_write'].includes(normalizedPartTool)) {
-            filePath = input?.filePath || input?.file_path || input?.path || metadata?.filePath || metadata?.file_path || metadata?.path;
-        } else if (normalizedPartTool === 'lsp') {
-            filePath = input?.filePath || input?.file_path || input?.path;
-            const line = input?.line;
-            targetLine = typeof line === 'number' && Number.isFinite(line) ? Math.trunc(line) : undefined;
-        }
-
-        if (typeof filePath === 'string') {
-            e.stopPropagation();
-            const absolutePath = toAbsoluteFilePath(currentDirectory, filePath);
-            runtime.editor.openFile(absolutePath, targetLine);
-        } else {
-            onToggle(part.id);
-        }
-    };
-
-    const handleMainKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
-        if (event.key !== 'Enter' && event.key !== ' ') {
-            return;
-        }
+    const handleToggle = () => onToggle(part.id);
+    const handleRowKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
+        if (event.target !== event.currentTarget) return;
+        if (event.key !== 'Enter' && event.key !== ' ') return;
         event.preventDefault();
-        handleMainClick(event);
+        handleToggle();
     };
 
     const iconStyle = !isTaskTool && isError ? TOOL_ERROR_ICON_STYLE : TOOL_NORMAL_ICON_STYLE;
@@ -573,13 +519,8 @@ const ToolPartContent: React.FC<ToolPartProps> = ({
                     isMultiFileApplyPatch ? 'flex-wrap items-start cursor-pointer' : 'items-center cursor-pointer',
                 )}
                 data-chat-activity-row="true"
-                onClick={isMultiFileApplyPatch ? () => onToggle(part.id) : handleMainClick}
-                onKeyDown={isMultiFileApplyPatch ? (event) => {
-                    if (event.target !== event.currentTarget) return;
-                    if (event.key !== 'Enter' && event.key !== ' ') return;
-                    event.preventDefault();
-                    onToggle(part.id);
-                } : handleMainKeyDown}
+                onClick={handleToggle}
+                onKeyDown={handleRowKeyDown}
                 role="button"
                 tabIndex={0}
             >
@@ -611,13 +552,10 @@ const ToolPartContent: React.FC<ToolPartProps> = ({
                                     {displayName}
                                 </MinDurationShineText>
                             </div>
-                            <ApplyPatchFileButtons
+                            <ApplyPatchFiles
                                 metadata={metadata}
                                 animate={animateTailText}
-                                showFileIcons
                                 textClassName={TOOL_ROW_DESCRIPTION_CLASS}
-                                openDiffLabel={"Open file diff"}
-                                onFileClick={runtime?.editor ? openApplyPatchFile : undefined}
                             />
                             {typeof effectiveTimeStart === 'number' ? (
                                 <span className={cn('ml-auto flex-shrink-0 tabular-nums text-subtle-foreground', TOOL_ROW_DESCRIPTION_CLASS)} aria-label="Tool duration">
@@ -636,7 +574,6 @@ const ToolPartContent: React.FC<ToolPartProps> = ({
                                 // and static rows come out the same height (the 14px
                                 // icon alone left these rows ~2px shorter).
                                 className="relative h-5 w-3.5 flex-shrink-0 cursor-pointer"
-                                onClick={(event) => { event.stopPropagation(); onToggle(part.id); }}
                             >
                                 <div
                                     className={cn(

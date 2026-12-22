@@ -10,7 +10,6 @@ import type { ToolPopupContent } from './message/types';
 import { FadeInOnReveal } from './message/FadeInOnReveal';
 import { useUIStore } from '@/stores/useUIStore';
 import { useEffectiveDirectory } from '@/hooks/useEffectiveDirectory';
-import { useRuntimeAPIs } from '@/hooks/useRuntimeAPIs';
 import { renderMarkdownBlocks, renderMarkdownSync, type RenderedBlock } from './markdown/markdownCore';
 import { isLiveMarkdownTailAppend, isPreformattedLiveMarkdown, streamParserFor } from './markdown/markdownStreamBlocks';
 import { ensureMarkdownShikiTheme } from './markdown/markdownTheme';
@@ -386,7 +385,6 @@ const MarkdownRendererImpl: React.FC<MarkdownRendererProps> = ({
   if (isStreaming) streamPerfCount('ui.markdown_renderer.render.streaming');
   streamPerfObserve('ui.markdown_renderer.content_len', content.length);
   const currentTheme = useCurrentMermaidTheme();
-  const { editor } = useRuntimeAPIs();
   const containerRef = React.useRef<HTMLDivElement>(null);
   const effectiveDirectory = useEffectiveDirectory() ?? '';
   const openContextPreview = useUIStore((state) => state.openContextPreview);
@@ -407,8 +405,6 @@ const MarkdownRendererImpl: React.FC<MarkdownRendererProps> = ({
   useFileReferenceInteractions({
     containerRef,
     effectiveDirectory,
-    editor,
-    preferRuntimeEditor: false,
     enabled: enableFileReferences && !isStreaming,
   });
   useExternalLinkInteractions({ containerRef, effectiveDirectory });
@@ -471,7 +467,6 @@ const SimpleMarkdownRendererImpl: React.FC<{
   allowMermaidWheelEvents = false,
   enableFileReferences = true,
 }) => {
-  const { editor } = useRuntimeAPIs();
   const currentTheme = useCurrentMermaidTheme();
   const containerRef = React.useRef<HTMLDivElement>(null);
   const effectiveDirectory = useEffectiveDirectory() ?? '';
@@ -491,8 +486,6 @@ const SimpleMarkdownRendererImpl: React.FC<{
   useFileReferenceInteractions({
     containerRef,
     effectiveDirectory,
-    editor,
-    preferRuntimeEditor: false,
     enabled: enableFileReferences,
   });
   useExternalLinkInteractions({ containerRef, effectiveDirectory, enabled: !disableLinkSafety });

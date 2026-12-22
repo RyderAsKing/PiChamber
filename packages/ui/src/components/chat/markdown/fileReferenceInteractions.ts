@@ -3,7 +3,6 @@ import { runtimeFetch } from '@/lib/runtime-fetch';
 import { isExternalHttpUrl } from '@/lib/url';
 import { useUIStore } from '@/stores/useUIStore';
 import { openChatLink } from '../openRequestActions';
-import type { EditorAPI } from '@/lib/api/types';
 import { isDesktopLocalOriginActive, isDesktopShell } from '@/lib/desktop';
 import { isMobileSurfaceRuntime } from '@/lib/runtimeSurface';
 import { toast } from '@/components/ui';
@@ -493,14 +492,10 @@ const openLocalFileLink = async (
 export const useFileReferenceInteractions = ({
   containerRef,
   effectiveDirectory,
-  editor,
-  preferRuntimeEditor,
   enabled,
 }: {
   containerRef: React.RefObject<HTMLDivElement | null>;
   effectiveDirectory: string;
-  editor?: EditorAPI;
-  preferRuntimeEditor?: boolean;
   enabled: boolean;
 }) => {
   const annotationDebounceRef = React.useRef<number | null>(null);
@@ -621,19 +616,6 @@ export const useFileReferenceInteractions = ({
         return;
       }
 
-      if (preferRuntimeEditor && editor) {
-        void editor.openFile(
-          resolved.resolvedPath,
-          Number.isFinite(resolved.line ?? Number.NaN)
-            ? Math.max(1, Math.trunc(resolved.line as number))
-            : undefined,
-          Number.isFinite(resolved.column ?? Number.NaN)
-            ? Math.max(1, Math.trunc(resolved.column as number))
-            : undefined
-        );
-        return;
-      }
-
       // Outside files are marked on desktop without a stat (the grant reads
       // them), so a failed grant is the first sign the file cannot be read.
       if (
@@ -717,5 +699,5 @@ export const useFileReferenceInteractions = ({
       container.removeEventListener('click', handleClick);
       container.removeEventListener('keydown', handleKeyDown);
     };
-  }, [containerRef, editor, effectiveDirectory, preferRuntimeEditor, enabled]);
+  }, [containerRef, effectiveDirectory, enabled]);
 };

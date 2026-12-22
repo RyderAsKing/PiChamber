@@ -1,7 +1,6 @@
 import React from 'react';
 import { useGitStore, useIsGitRepo } from '@/stores/useGitStore';
 import { useUIStore } from '@/stores/useUIStore';
-import { RuntimeAPIContext } from '@/contexts/runtimeAPIContext';
 import { useMobileAppActions } from '@/apps/mobileAppContext';
 import { useEffectiveDirectory } from '@/hooks/useEffectiveDirectory';
 import { useTabletLayout } from '@/lib/device';
@@ -21,7 +20,6 @@ export const PendingChangesBar: React.FC<{ align?: 'start' | 'end' }> = React.me
     const [isExpanded, setIsExpanded] = React.useState(false);
     const popoverRef = React.useRef<HTMLDivElement>(null);
     const currentDirectory = useEffectiveDirectory() ?? null;
-    const runtime = React.useContext(RuntimeAPIContext);
     const isGitRepo = useIsGitRepo(currentDirectory);
     const gitStatus = useGitStore((s) =>
         currentDirectory ? s.directories.get(currentDirectory)?.status ?? null : null,
@@ -69,20 +67,12 @@ export const PendingChangesBar: React.FC<{ align?: 'start' | 'end' }> = React.me
 
         setIsExpanded(false);
 
-        const absolutePath = file.path;
-
         // Dedicated mobile root: open the per-file diff inside the mobile Changes surface.
         if (mobileActions) {
             mobileActions.openChanges({
                 diffPath: file.relativePath,
                 staged: file.hasStagedChanges && !file.hasWorkingChanges,
             });
-            return;
-        }
-
-        const editor = runtime?.editor;
-        if (editor) {
-            void editor.openFile(absolutePath);
             return;
         }
 
