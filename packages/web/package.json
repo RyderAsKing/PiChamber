@@ -102,6 +102,6 @@
     "README.md",
     "LICENSE",
     "!**/*.test.js",
-    "!**/*.test-kit.js"
+    "!**/*test-kit.js"
   ]
 }
