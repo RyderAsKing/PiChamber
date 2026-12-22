@@ -134,7 +134,9 @@ device to show), and `unavailable`.
 
 Messages from the viewer: `viewport`, `mouse`, `key`, `text`,
 `navigate`, `back`, `forward`, `reload`, `stop`, `dialog`, `file-chooser`,
-`download-cancel` (`id`), `inspect`, and `ack`. They apply in arrival order; acks skip the queue.
+`download-cancel` (`id`), `inspect`, and `ack`. They apply in arrival order; acks skip the queue, and so
+do dialog answers, since the click that opened a dialog waits in it until the
+dialog is answered.
 Mouse moves and wheel events never wait for Chrome: while one is on its way
 to the page, newer moves replace it and newer wheel movement is added up into
 one event (a change of modifiers starts a new one). Chrome answers a wheel

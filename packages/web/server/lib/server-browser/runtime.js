@@ -229,6 +229,12 @@ export const createServerBrowserRuntime = ({
         tab?.ackFrame(viewer);
         return;
       }
+      // The click or key that opened a dialog waits in the queue until the
+      // dialog is answered, so the answer cannot wait behind it.
+      if (message.type === 'dialog') {
+        void handle(message).catch(() => {});
+        return;
+      }
       queue = queue.then(() => handle(message)).catch(() => {});
     });
 
