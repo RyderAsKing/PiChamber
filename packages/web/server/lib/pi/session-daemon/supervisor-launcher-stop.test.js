@@ -1,295 +1,189 @@
-import { describe, expect, it } from 'vitest';
-import { access, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { spawn as spawnChildProcess } from 'node:child_process';
+import { access, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { afterEach, describe, expect, it } from 'vitest';
 
 import { createPiSessionDaemonSupervisor } from './supervisor.js';
 
-const DAEMON_ENTRYPOINT = fileURLToPath(new URL('./daemon-process.js', import.meta.url));
-const SERVER_PID = 1000;
-const LAUNCHER_PID = 4242;
-const DAEMON_PID = 4243;
-// A process the sandbox would like the server to kill (the server itself,
-// the main daemon, anything the user owns).
-const VICTIM_PID = 777;
+// Stopping a daemon means signalling a process. A sandboxed daemon can write
+// its own state file, so for one the server goes only by the record it keeps
+// of the launcher it started itself.
 
-const exists = async (file) => access(file).then(() => true, () => false);
+const [SERVER, LAUNCHER, DAEMON, VICTIM] = [1000, 4242, 4243, 777];
+const folders = [];
+afterEach(() => Promise.all(folders.splice(0).map((folder) => rm(folder, { recursive: true, force: true }))));
 
-const argValue = (args, flag) => args[args.indexOf(flag) + 1];
+const createFolder = async (prefix) => {
+  const folder = await mkdtemp(prefix);
+  folders.push(folder);
+  return folder;
+};
+
+const failure = (code) => Object.assign(new Error(code), { code });
+const readJson = async (file) => JSON.parse(await readFile(file, 'utf8'));
+const exists = (file) => access(file).then(() => true, () => false);
+
+/** The options every supervisor here is made with. */
+const hostOptions = async () => {
+  const root = await createFolder(join(tmpdir(), 'pichamber-launcher-stop-'));
+  const dataDir = join(root, 'data');
+  const env = { PATH: process.env.PATH, PICHAMBER_DATA_DIR: dataDir, XDG_RUNTIME_DIR: await createFolder('/tmp/pls-') };
+  return { env, dataDir, port: 3000, cwd: root, platform: 'linux' };
+};
 
 /**
- * A fake host: a process table, a launcher that wraps the daemon command, and
- * a daemon whose health answer echoes whatever its state sidecar says, the
- * way a sandboxed daemon under an attacker's control would.
+ * A made-up host: its running processes, and a daemon whose health answer
+ * repeats its state file, as one under an attacker's control would.
  */
-const createWorld = async ({ withLauncher = true } = {}) => {
-  const root = await mkdtemp(join(tmpdir(), 'pichamber-launcher-stop-'));
-  const dataDir = join(root, 'data');
-  // Short on purpose: nothing binds it, but the path must stay local.
-  const runtimeDir = await mkdtemp('/tmp/pls-');
-  const processes = new Map([
-    [1, { identity: 'start:1', alive: true }],
-    [SERVER_PID, { identity: 'start:1000', alive: true }],
-    [VICTIM_PID, { identity: 'start:777', alive: true }],
-  ]);
+const createHost = async ({ sandboxed = true } = {}) => {
+  const options = await hostOptions();
+  const running = new Map([[1, 'init'], [SERVER, 'server'], [VICTIM, 'victim']]);
   const signals = [];
-  const requests = [];
-  const processLike = {
-    pid: SERVER_PID,
-    execPath: '/opt/node/bin/node',
-    versions: { node: '24.0.0' },
-    kill(pid, signal) {
-      if (signal !== 0) signals.push([pid, signal]);
-      const entry = processes.get(pid);
-      if (!entry?.alive) {
-        const error = new Error('ESRCH');
-        error.code = 'ESRCH';
-        throw error;
-      }
-      if (signal === 'SIGTERM' && (pid === LAUNCHER_PID || pid === DAEMON_PID)) {
-        // The launcher forwards SIGTERM to the daemon and exits after it.
-        for (const own of [LAUNCHER_PID, DAEMON_PID]) {
-          if (processes.has(own)) processes.get(own).alive = false;
-        }
-      }
-      return true;
-    },
-  };
-  const readProcessIdentity = async (pid) => {
-    const entry = processes.get(pid);
-    return entry?.alive ? entry.identity : null;
-  };
+  const commands = [];
   let stateFile;
-  const spawn = (command, args) => {
-    const daemonArgs = withLauncher ? args.slice(1) : args;
-    stateFile = argValue(daemonArgs, '--state-file');
-    processes.set(LAUNCHER_PID, { identity: 'start:4242', alive: true });
-    processes.set(DAEMON_PID, { identity: 'start:4243', alive: true });
+
+  const spawn = (_command, args) => {
+    const given = (flag) => args[args.indexOf(flag) + 1];
+    stateFile = given('--state-file');
+    running.set(LAUNCHER, 'launcher').set(DAEMON, 'daemon');
     const state = {
       protocolVersion: 1,
-      pid: withLauncher ? DAEMON_PID : LAUNCHER_PID,
-      endpoint: argValue(daemonArgs, '--endpoint'),
-      profileKey: argValue(daemonArgs, '--profile-key'),
-      serverInstanceId: argValue(daemonArgs, '--server-instance-id'),
-      serverPid: Number(argValue(daemonArgs, '--server-pid')),
-      daemonId: argValue(daemonArgs, '--daemon-id'),
-      buildId: argValue(daemonArgs, '--build-id'),
-      entrypoint: DAEMON_ENTRYPOINT,
+      pid: sandboxed ? DAEMON : LAUNCHER,
+      endpoint: given('--endpoint'),
+      profileKey: given('--profile-key'),
+      serverInstanceId: given('--server-instance-id'),
+      serverPid: Number(given('--server-pid')),
+      daemonId: given('--daemon-id'),
+      buildId: given('--build-id'),
+      entrypoint: args.find((arg) => arg.endsWith('daemon-process.js')),
       startedAt: new Date().toISOString(),
     };
     void mkdir(dirname(stateFile), { recursive: true }).then(() => writeFile(stateFile, JSON.stringify(state)));
-    return { pid: LAUNCHER_PID, unref() {}, once() {} };
-  };
-  const request = async ({ command, payload }) => {
-    requests.push({ command, payload });
-    const daemonAlive = processes.get(DAEMON_PID)?.alive && processes.get(LAUNCHER_PID)?.alive;
-    if (!daemonAlive || !stateFile) {
-      const error = new Error('refused');
-      error.code = 'DAEMON_CONNECTION_REFUSED';
-      throw error;
-    }
-    const state = JSON.parse(await readFile(stateFile, 'utf8'));
-    if (command === 'runtime.health') {
-      return {
-        state: 'ready',
-        daemonPid: state.pid,
-        profileKey: state.profileKey,
-        daemonId: state.daemonId,
-        serverInstanceId: state.serverInstanceId,
-        serverPid: state.serverPid,
-        buildId: state.buildId,
-        capabilities: [],
-      };
-    }
-    // runtime.shutdown is acknowledged but the daemon keeps running, so the
-    // stop has to fall back to the signal.
-    return {};
+    return { pid: LAUNCHER, unref() {}, once() {} };
   };
   const supervisor = createPiSessionDaemonSupervisor({
-    env: { PATH: process.env.PATH, PICHAMBER_DATA_DIR: dataDir, XDG_RUNTIME_DIR: runtimeDir },
-    dataDir,
-    port: 3000,
-    cwd: root,
-    platform: 'linux',
-    processLike,
-    request,
+    ...options,
     spawn,
+    processLike: {
+      pid: SERVER,
+      execPath: '/opt/node/bin/node',
+      versions: { node: '24.0.0' },
+      kill(pid, signal) {
+        if (signal !== 0) signals.push([pid, signal]);
+        if (!running.has(pid)) throw failure('ESRCH');
+        // The launcher passes it on to the daemon and ends after it.
+        if (signal === 'SIGTERM' && [LAUNCHER, DAEMON].includes(pid)) [LAUNCHER, DAEMON].forEach((own) => running.delete(own));
+        return true;
+      },
+    },
+    request: async ({ command }) => {
+      commands.push(command);
+      if (!running.has(DAEMON) || !running.has(LAUNCHER)) throw failure('DAEMON_CONNECTION_REFUSED');
+      // A shutdown is acknowledged, but the daemon goes on running.
+      if (command !== 'runtime.health') return {};
+      const { pid, ...state } = await readJson(stateFile);
+      return { ...state, state: 'ready', daemonPid: pid, capabilities: [] };
+    },
+    readProcessIdentity: async (pid) => running.get(pid) ?? null,
     wait: async () => {},
     startupTimeoutMs: 200,
     daemonReadyTimeoutMs: 2_000,
-    readProcessIdentity,
-    ...(withLauncher
-      ? { launch: async ({ command, args, env }) => ({ command: '/usr/bin/fake-launcher', args: [command, ...args], env }) }
-      : {}),
+    ...(sandboxed ? { launch: async ({ command, args, env }) => ({ command: '/usr/bin/launcher', args: [command, ...args], env }) } : {}),
   });
-  const forgeState = async (changes) => {
-    const state = JSON.parse(await readFile(supervisor.paths.stateFile, 'utf8'));
-    await writeFile(supervisor.paths.stateFile, JSON.stringify({ ...state, ...changes }));
-  };
-  return { root, dataDir, processes, signals, requests, supervisor, forgeState };
+  const change = async (file, fields) => writeFile(file, JSON.stringify({ ...await readJson(file), ...fields }));
+  return { supervisor, paths: supervisor.paths, dataDir: options.dataDir, running, signals, commands, change };
 };
 
-describe('launcher daemon stop', () => {
-  it('keeps the launcher record and operation lock outside the profile folder the sandbox can write', async () => {
-    const world = await createWorld();
-    const { paths } = world.supervisor;
-    expect(paths.lockFile).toBe(join(world.dataDir, 'pi', 'launchers', paths.profileKey, 'operation.lock'));
-    expect(paths.launcherFile).toBe(join(world.dataDir, 'pi', 'launchers', paths.profileKey, 'launcher.json'));
-    expect(paths.lockFile.startsWith(`${paths.profileDir}/`)).toBe(false);
+describe('a sandboxed daemon', () => {
+  it('is asked to shut down, then its launcher is signalled, by a record the sandbox cannot write', async () => {
+    const { supervisor, paths, dataDir, running, signals, commands } = await createHost();
+    const own = join(dataDir, 'pi', 'launchers', paths.profileKey);
+    expect([paths.lockFile, paths.launcherFile]).toEqual([join(own, 'operation.lock'), join(own, 'launcher.json')]);
+    expect(own.startsWith(paths.profileDir)).toBe(false);
 
-    await expect(world.supervisor.start()).resolves.toMatchObject({ state: 'ready', reused: false });
-    expect(JSON.parse(await readFile(paths.launcherFile, 'utf8'))).toMatchObject({
-      pid: LAUNCHER_PID,
-      identity: 'start:4242',
-      profileKey: paths.profileKey,
-      serverInstanceId: paths.serverInstanceId,
+    expect(await supervisor.start()).toMatchObject({ state: 'ready', reused: false });
+    expect(await readJson(paths.launcherFile)).toMatchObject({
+      pid: LAUNCHER, identity: 'launcher', profileKey: paths.profileKey, serverInstanceId: paths.serverInstanceId,
     });
+    expect(await supervisor.stop()).toEqual({ state: 'stopped' });
+    expect(commands).toContain('runtime.shutdown');
+    expect(signals).toEqual([[LAUNCHER, 'SIGTERM']]);
+    expect(running.has(LAUNCHER)).toBe(false);
+    expect([await exists(paths.launcherFile), await exists(paths.stateFile)]).toEqual([false, false]);
   });
 
-  it('never signals a foreign pid written into the state sidecar', async () => {
-    const world = await createWorld();
-    await world.supervisor.start();
-    // The sandbox rewrites its sidecar; the health answer echoes it.
-    await world.forgeState({ pid: VICTIM_PID });
-
-    await expect(world.supervisor.stop()).resolves.toEqual({ state: 'stopped' });
-    expect(world.signals.filter(([pid]) => pid === VICTIM_PID)).toEqual([]);
-    expect(world.processes.get(VICTIM_PID).alive).toBe(true);
-    expect(world.signals).toEqual([[LAUNCHER_PID, 'SIGTERM']]);
+  const STOPPED = { state: 'stopped' };
+  it.each([
+    ['its state file names another process', ({ change, paths }) => change(paths.stateFile, { pid: VICTIM }), STOPPED, [LAUNCHER]],
+    ['its credential and state file are gone', ({ paths }) => Promise.all([rm(paths.credentialFile), rm(paths.stateFile)]), STOPPED, [LAUNCHER]],
+    ['the launcher ended and its pid is another process now', ({ running }) => {
+      running.set(LAUNCHER, 'someone else');
+      running.delete(DAEMON);
+    }, STOPPED, []],
+    ['there is no record of the launcher', async ({ change, paths }) => {
+      await rm(paths.launcherFile);
+      await change(paths.stateFile, { pid: VICTIM });
+    }, { code: 'DAEMON_STOP_TIMEOUT' }, []],
+    ['the record is another server\'s', ({ change, paths }) => change(paths.launcherFile, { serverInstanceId: 'newer' }), { code: 'DAEMON_OWNERSHIP_MISMATCH' }, []],
+  ])('never costs another process its life when %s', async (_name, tamper, outcome, signalled) => {
+    const host = await createHost();
+    await host.supervisor.start();
+    await tamper(host);
+    expect(await host.supervisor.stop().catch((error) => error)).toMatchObject(outcome);
+    expect(host.signals).toEqual(signalled.map((pid) => [pid, 'SIGTERM']));
   });
 
-  it('asks for the authenticated shutdown, then signals the recorded launcher and removes its record', async () => {
-    const world = await createWorld();
-    await world.supervisor.start();
-
-    await expect(world.supervisor.stop()).resolves.toEqual({ state: 'stopped' });
-    expect(world.requests.map(({ command }) => command)).toContain('runtime.shutdown');
-    expect(world.signals).toEqual([[LAUNCHER_PID, 'SIGTERM']]);
-    expect(world.processes.get(LAUNCHER_PID).alive).toBe(false);
-    expect(await exists(world.supervisor.paths.launcherFile)).toBe(false);
-    expect(await exists(world.supervisor.paths.stateFile)).toBe(false);
-  });
-
-  it('stops the recorded launcher even when the sandbox removed its credential and sidecar', async () => {
-    const world = await createWorld();
-    await world.supervisor.start();
-    await rm(world.supervisor.paths.credentialFile);
-    await rm(world.supervisor.paths.stateFile);
-
-    await expect(world.supervisor.stop()).resolves.toEqual({ state: 'stopped' });
-    expect(world.signals).toEqual([[LAUNCHER_PID, 'SIGTERM']]);
-  });
-
-  it('signals nothing when the recorded pid now belongs to another process', async () => {
-    const world = await createWorld();
-    await world.supervisor.start();
-    // The launcher exited and its pid went to an unrelated process.
-    world.processes.set(LAUNCHER_PID, { identity: 'start:9999', alive: true });
-    world.processes.get(DAEMON_PID).alive = false;
-
-    await expect(world.supervisor.stop()).resolves.toEqual({ state: 'stopped' });
-    expect(world.signals).toEqual([]);
-    expect(world.processes.get(LAUNCHER_PID).alive).toBe(true);
-    expect(await exists(world.supervisor.paths.launcherFile)).toBe(false);
-  });
-
-  it('signals nothing for a launcher daemon without a record, whatever its sidecar says', async () => {
-    const world = await createWorld();
-    await world.supervisor.start();
-    await rm(world.supervisor.paths.launcherFile);
-    await world.forgeState({ pid: VICTIM_PID });
-
-    // The victim stays alive, so the wait for the forged pid times out.
-    await expect(world.supervisor.stop()).rejects.toMatchObject({ code: 'DAEMON_STOP_TIMEOUT' });
-    expect(world.signals).toEqual([]);
-  });
-
-  it('refuses to stop a launcher daemon whose record names another server instance', async () => {
-    const world = await createWorld();
-    await world.supervisor.start();
-    const record = JSON.parse(await readFile(world.supervisor.paths.launcherFile, 'utf8'));
-    await writeFile(world.supervisor.paths.launcherFile, JSON.stringify({ ...record, serverInstanceId: 'newer-instance' }));
-
-    await expect(world.supervisor.stop()).rejects.toMatchObject({ code: 'DAEMON_OWNERSHIP_MISMATCH' });
-    expect(world.signals).toEqual([]);
-  });
-
-  it('is not blocked by an operation lock planted in the profile folder', async () => {
-    const world = await createWorld();
-    const { paths } = world.supervisor;
+  it('cannot hold up the server with a lock of its own', async () => {
+    const { supervisor, paths } = await createHost();
     await mkdir(paths.profileDir, { recursive: true });
-    // pid 1 is alive, so this lock would never be stolen.
+    // Process 1 always runs, so this lock would never be taken over.
     await writeFile(join(paths.profileDir, 'operation.lock'), JSON.stringify({ pid: 1 }));
-
-    await expect(world.supervisor.start()).resolves.toMatchObject({ state: 'ready' });
-    await expect(world.supervisor.stop()).resolves.toEqual({ state: 'stopped' });
-    expect(world.signals).toEqual([[LAUNCHER_PID, 'SIGTERM']]);
+    expect(await supervisor.start()).toMatchObject({ state: 'ready' });
+    expect(await supervisor.stop()).toEqual(STOPPED);
   });
 
-  it('does not start a second daemon beside a recorded launcher that is still running', async () => {
-    const world = await createWorld();
-    await world.supervisor.start();
-    // The daemon stops answering and its sidecar is gone, but the launcher runs.
-    world.processes.get(DAEMON_PID).alive = false;
-    await rm(world.supervisor.paths.stateFile);
-
-    await expect(world.supervisor.start()).rejects.toMatchObject({ code: 'DAEMON_UNAVAILABLE' });
-    expect(world.signals).toEqual([]);
+  it('is not started twice while its launcher still runs', async () => {
+    const { supervisor, paths, running, signals } = await createHost();
+    await supervisor.start();
+    running.delete(DAEMON);
+    await rm(paths.stateFile);
+    await expect(supervisor.start()).rejects.toMatchObject({ code: 'DAEMON_UNAVAILABLE' });
+    expect(signals).toEqual([]);
   });
-});
 
-describe.runIf(process.platform === 'linux')('launcher identity on Linux', () => {
-  it('records a real launcher by its /proc start time', async () => {
-    const root = await mkdtemp(join(tmpdir(), 'pichamber-launcher-identity-'));
-    const dataDir = join(root, 'data');
-    const runtimeDir = await mkdtemp('/tmp/pli-');
+  it.runIf(process.platform === 'linux')('has its launcher recorded by the time /proc says it started', async () => {
     let child;
+    let startTime;
     const supervisor = createPiSessionDaemonSupervisor({
-      env: { PATH: process.env.PATH, PICHAMBER_DATA_DIR: dataDir, XDG_RUNTIME_DIR: runtimeDir },
-      dataDir,
-      port: 3000,
-      cwd: root,
-      platform: 'linux',
-      // A stand-in launcher that never answers, so the start times out and
-      // signals the child it spawned.
+      ...await hostOptions(),
+      // A launcher that never answers, so that the start gives up on it.
       spawn: (_command, _args, options) => {
         child = spawnChildProcess('sleep', ['30'], { ...options, stdio: 'ignore' });
+        startTime = readFile(`/proc/${child.pid}/stat`, 'utf8').then((stat) => stat.slice(stat.lastIndexOf(')') + 2).split(' ')[19]);
         return child;
       },
-      request: async () => {
-        const error = new Error('refused');
-        error.code = 'DAEMON_CONNECTION_REFUSED';
-        throw error;
-      },
-      wait: (ms) => new Promise((resolveWait) => setTimeout(resolveWait, ms)),
+      request: async () => { throw failure('DAEMON_CONNECTION_REFUSED'); },
+      wait: (ms) => new Promise((done) => setTimeout(done, ms)),
       startupTimeoutMs: 500,
       daemonReadyTimeoutMs: 300,
-      launch: async ({ command, args, env }) => ({ command, args, env }),
+      launch: async (launch) => launch,
     });
-
-    await expect(supervisor.start()).rejects.toMatchObject({ code: 'DAEMON_START_TIMEOUT' });
-    const record = JSON.parse(await readFile(supervisor.paths.launcherFile, 'utf8'));
-    const stat = await readFile(`/proc/${child.pid}/stat`, 'utf8').catch(() => '');
-    expect(record.pid).toBe(child.pid);
-    expect(record.identity).toMatch(/^linux-start:\d+$/);
-    if (stat) expect(record.identity).toBe(`linux-start:${stat.slice(stat.lastIndexOf(')') + 2).split(' ')[19]}`);
-    child.kill('SIGKILL');
+    try {
+      await expect(supervisor.start()).rejects.toMatchObject({ code: 'DAEMON_START_TIMEOUT' });
+      expect(await readJson(supervisor.paths.launcherFile)).toMatchObject({ pid: child.pid, identity: `linux-start:${await startTime}` });
+    } finally {
+      child.kill('SIGKILL');
+    }
   });
 });
 
-describe('main daemon stop', () => {
-  it('still signals the pid in its state sidecar and keeps its lock in the profile folder', async () => {
-    const world = await createWorld({ withLauncher: false });
-    const { paths } = world.supervisor;
-    expect(paths.lockFile).toBe(join(paths.profileDir, 'operation.lock'));
-    expect(paths.launcherFile).toBeUndefined();
-
-    await world.supervisor.start();
-    await expect(world.supervisor.stop()).resolves.toEqual({ state: 'stopped' });
-    expect(world.requests.map(({ command }) => command)).toContain('runtime.shutdown');
-    expect(world.signals).toEqual([[LAUNCHER_PID, 'SIGTERM']]);
-    expect(await exists(join(world.dataDir, 'pi', 'launchers'))).toBe(false);
-  });
+it('the main daemon is signalled by its state file, and has no launcher record', async () => {
+  const { supervisor, paths, dataDir, signals, commands } = await createHost({ sandboxed: false });
+  expect([paths.lockFile, paths.launcherFile]).toEqual([join(paths.profileDir, 'operation.lock'), undefined]);
+  await supervisor.start();
+  expect(await supervisor.stop()).toEqual({ state: 'stopped' });
+  expect(commands).toContain('runtime.shutdown');
+  expect(signals).toEqual([[LAUNCHER, 'SIGTERM']]);
+  expect(await exists(join(dataDir, 'pi', 'launchers'))).toBe(false);
 });

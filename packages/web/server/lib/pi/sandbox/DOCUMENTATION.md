@@ -60,9 +60,7 @@ The composition root (`packages/web/server/index.js`) creates the manager with t
 
 - `nono-launcher.test.js`: probe codes and host kinds, the profile for each, the macOS port flags, and the custom profile (save, refusal, reset, an invalid or symlinked file failing closed).
 - `launcher.test.js`: host and port validation.
-- `trust-ask.test.js`: the trust-ask list.
-- `worktree-ids.test.js`: the remembered worktree ids.
-- `sandboxed-folders.test.js`: the sandboxed folder record and the main daemon's reader.
+- `sandbox-records.test.js`: the trust-ask list, the sandboxed folder record with the main daemon's reader, and the remembered worktree ids.
 - `../routes-sandbox.test.js`: routing, fail closed, read-only transcripts, switching, staleness, the profile routes, OAuth, trust reset, overlapping saves, forged transcript headers, path spellings, worktree ids, and unapplied settings.
 - `../session-daemon/supervisor-sandbox.test.js` and `../session-daemon/supervisor-sandbox-nono.e2e.test.js`: the launched command and socket path limits. The e2e test runs the daemon under real nono and checks from inside the sandbox what it can reach: the project, other folders and sessions, Pi's config, the main credential, a loopback TCP server, a granted local port, and a Unix socket outside (reachable only on WSL2). It skips when the probe says nono cannot run; `PICHAMBER_REQUIRE_NONO_E2E=1` makes that a failure.
 - CI. GitHub's Linux runners have no Landlock, so the Linux and WSL2 paths are run by hand on a Landlock host. `.github/workflows/sandbox-macos.yml` runs the e2e test on macOS with a checksum-verified nono release whenever this folder or `../session-daemon` changes.
