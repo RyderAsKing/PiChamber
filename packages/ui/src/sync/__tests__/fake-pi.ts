@@ -32,10 +32,22 @@ export interface FakeSession {
   older: FakeMessage[];
   lifecycle: 'idle' | 'busy' | 'retry' | 'error';
   lastSequence: number;
+  /** Left out of its folder's listing, as a session written a moment ago can be. */
+  unlisted?: boolean;
   /** Extra fields for its list row, such as `live`, `inputState`, `preview`. */
   row: Record<string, unknown>;
   /** Extra fields for its detail response, such as `runStartedAt`. */
   detail: Record<string, unknown>;
+}
+
+/** The daemon of one sandboxed project, behind the same server and event stream. */
+export interface FakeBox {
+  stream: string;
+  /** Undefined while it is not running: its sessions are history read from disk. */
+  epoch: string | undefined;
+  sequence: number;
+  /** Why it is not running. */
+  reason?: string;
 }
 
 interface HeldAnswer {
@@ -79,12 +91,16 @@ export class FakePi {
   sequence = 0;
   /** Reported by health probes instead of `ready`. */
   unavailable: string | null = null;
+  /** The server no longer accepts this client's login. */
+  unauthorized = false;
   projects: Array<{ directory: string; selected?: boolean }> = [];
   settings: Record<string, unknown> = { version: 1 };
   pendingInput: Array<{ sessionId: string; directory: string; pending: unknown }> = [];
   /** Fields the daemon and its extensions give the next created session. */
   created: Partial<FakeSession> = {};
   readonly sessions = new Map<string, FakeSession>();
+  /** Folders whose sessions another daemon runs. */
+  readonly boxes = new Map<string, FakeBox>();
   /** Every request in order, as `name` or `name:subject`. */
   requests: string[] = [];
   /** Arguments of every request, by name. */
@@ -179,7 +195,9 @@ export class FakePi {
     fields: Record<string, unknown> = {},
   ): Promise<void> {
     const session = this.sessions.get(sessionId);
-    const sequence = typeof fields.sequence === 'number' ? fields.sequence : ++this.sequence;
+    const box = this.boxes.get(session?.directory ?? '/repo');
+    const daemon = box ?? this;
+    const sequence = typeof fields.sequence === 'number' ? fields.sequence : ++daemon.sequence;
     if (session) {
       session.lastSequence = Math.max(session.lastSequence, sequence);
       if (name === 'session.lifecycle') session.lifecycle = payload.state as FakeSession['lifecycle'];
@@ -192,7 +210,8 @@ export class FakePi {
       sequence,
       sessionId,
       directory: session?.directory ?? '/repo',
-      streamEpoch: this.epoch,
+      streamEpoch: daemon.epoch,
+      ...(box ? { stream: box.stream, cursor: `${box.stream}:${sequence}` } : {}),
       payload,
       ...fields,
     } as unknown as PiSessionEvent);
@@ -202,7 +221,8 @@ export class FakePi {
   emitSnapshot(sessionId: string, fields: Record<string, unknown> = {}): Promise<void> {
     const session = this.sessions.get(sessionId);
     const lifecycle = session?.lifecycle ?? 'idle';
-    this.sequence += 1;
+    const daemon = this.boxes.get(session?.directory ?? '/repo') ?? this;
+    daemon.sequence += 1;
     return this.emit('session.snapshot', sessionId, {
       snapshot: {
         sessionId,
@@ -210,10 +230,21 @@ export class FakePi {
         lifecycle,
         isStreaming: lifecycle === 'busy',
         queue: { steering: 0, followUp: 0 },
-        lastSequence: this.sequence,
+        lastSequence: daemon.sequence,
         ...fields,
       },
-    }, { sequence: this.sequence });
+    }, { sequence: daemon.sequence });
+  }
+
+  /** Hand a folder's sessions to another daemon, or back to the main one. */
+  async move(directory: string, box?: FakeBox): Promise<void> {
+    if (box) this.boxes.set(directory, box);
+    else this.boxes.delete(directory);
+    for (const session of this.sessions.values()) {
+      if (session.directory !== directory) continue;
+      session.lastSequence = (box ?? this).sequence;
+      await this.emit('session.moved', session.id, {}, { sequence: 0, streamEpoch: undefined, stream: undefined, cursor: undefined });
+    }
   }
 
   async push(event: PiSessionEvent): Promise<void> {
@@ -240,12 +271,15 @@ export class FakePi {
     await settle();
   }
 
-  /** A new daemon process: another epoch, sequences from zero. It greets the client with `sessionId`'s snapshot. */
-  async restart(sessionId: string): Promise<void> {
+  /**
+   * A new daemon process: another epoch, sequences from zero.
+   * It greets the client with `sessionId`'s snapshot, or says nothing.
+   */
+  async restart(sessionId?: string): Promise<void> {
     this.epoch = 'epoch-2';
     this.sequence = 0;
     for (const session of this.sessions.values()) session.lastSequence = 0;
-    await this.emitSnapshot(sessionId);
+    if (sessionId) await this.emitSnapshot(sessionId);
   }
 
   listRow(session: FakeSession): PiSessionListItem {
@@ -311,15 +345,16 @@ export class FakePi {
       case 'listProjects':
         return { projects: this.projects };
       case 'health':
+        if (this.epoch && !this.unavailable) observePiStreamEpoch(getRuntimeKey(), this.epoch);
         return this.health();
       case 'getSettings':
         return { pi: { global: {}, project: { trusted: true } }, pichamber: this.settings };
       case 'listSessions':
         return {
           sessions: [...this.sessions.values()]
-            .filter((session) => session.directory === fields.directory)
+            .filter((session) => session.directory === fields.directory && !session.unlisted)
             .map((session) => this.listRow(session)),
-          streamEpoch: this.epoch,
+          ...this.stampOf(fields.directory as string),
         };
       case 'listPendingInput':
         return { sessions: this.pendingInput, sequence: this.sequence, streamEpoch: this.epoch };
@@ -369,7 +404,7 @@ export class FakePi {
       case 'updateExtensionDraft':
         return undefined;
       case 'runBash':
-        return { id: 'shell-1' };
+        return { id: 'bash-1' };
       case 'sendPrompt':
       case 'sendSteer':
       case 'sendFollowUp':
@@ -411,6 +446,7 @@ export class FakePi {
   }
 
   detailOf(session: FakeSession): Record<string, unknown> {
+    const box = this.boxes.get(session.directory);
     return {
       session: this.sessionOf(session),
       messages: session.messages.map((message, index) => ({
@@ -422,16 +458,25 @@ export class FakePi {
       isStreaming: session.lifecycle === 'busy',
       hasMoreBefore: session.older.length > 0,
       beforeCursor: session.older.length > 0 ? session.messages[0]?.id : undefined,
-      streamEpoch: this.epoch,
+      ...this.stampOf(session.directory),
+      ...(box && !box.epoch ? { readOnly: true, readOnlyReason: box.reason, lastSequence: -1, lifecycle: 'idle', isStreaming: false } : {}),
       ...session.detail,
     };
   }
 
+  /** Which daemon an answer about this folder comes from. */
+  private stampOf(directory: string): { streamEpoch?: string; stream?: string } {
+    const box = this.boxes.get(directory);
+    return box ? { streamEpoch: box.epoch, stream: box.stream } : { streamEpoch: this.epoch };
+  }
+
   private async fetch(url: URL, signal?: AbortSignal | null): Promise<Response> {
+    if (this.unauthorized) return new Response(null, { status: 401 });
     if (url.pathname === '/api/pi/runtime') {
       return Response.json(this.health(), { status: this.unavailable ? 503 : 200 });
     }
     if (url.pathname !== '/api/pi/events') return new Response(null, { status: 404 });
+    signal?.throwIfAborted();
     const encoder = new TextEncoder();
     let controller!: ReadableStreamDefaultController<Uint8Array>;
     const body = new ReadableStream<Uint8Array>({ start: (value) => { controller = value; } });
