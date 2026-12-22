@@ -1,7 +1,7 @@
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { validateLocalPath, unsupportedAppSpecificOpenError } from '../path-open-utils.mjs';
+import { validateLocalPath } from '../path-open-utils.mjs';
 
 const assert = (condition, message) => {
   if (!condition) {
@@ -43,25 +43,16 @@ try {
     () => validateLocalPath('   '),
     'Path is required',
   );
-  const inaccessiblePath = path.join(tempRoot, 'inaccessible');
-  await fs.mkdir(inaccessiblePath, { mode: 0o700 });
-  await fs.chmod(inaccessiblePath, 0o000);
-  let inaccessibleMessage = '';
-  try {
-    inaccessibleMessage = await expectRejects(
-      'inaccessible path',
-      () => validateLocalPath(inaccessiblePath),
-      'is not accessible',
-    );
-  } finally {
-    await fs.chmod(inaccessiblePath, 0o700).catch(() => {});
+  // Root can read a directory whatever its mode, so there is nothing to refuse.
+  if (process.getuid?.() !== 0) {
+    const inaccessiblePath = path.join(tempRoot, 'inaccessible');
+    await fs.mkdir(inaccessiblePath, { mode: 0o000 });
+    try {
+      await expectRejects('inaccessible path', () => validateLocalPath(inaccessiblePath), 'is not accessible');
+    } finally {
+      await fs.chmod(inaccessiblePath, 0o700).catch(() => {});
+    }
   }
-
-  const unsupported = unsupportedAppSpecificOpenError('projects', 'linux');
-  assert(
-    unsupported.includes('not supported on Linux') && unsupported.includes('default open action'),
-    'unsupported app-specific Linux message should point to default open action',
-  );
 
   console.log(JSON.stringify({
     ok: true,
@@ -69,8 +60,6 @@ try {
     validatedDirectory: validatedDirectory.path,
     missingMessage,
     emptyMessage,
-    inaccessibleMessage,
-    unsupported,
   }, null, 2));
 } finally {
   await fs.rm(tempRoot, { recursive: true, force: true });

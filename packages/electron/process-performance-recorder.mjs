@@ -1,3 +1,4 @@
+import { once } from 'node:events';
 import fs from 'node:fs';
 import path from 'node:path';
 
@@ -90,20 +91,22 @@ export const createProcessPerformanceRecorder = ({
   let timer = null;
   let startedAt = 0;
   let outputPath = null;
-  let active = false;
 
-  const stopAfterError = (error) => {
-    logger.error?.('[performance] process recorder stopped after a write failure', error);
-    active = false;
+  const release = () => {
     if (timer !== null) clearIntervalFn(timer);
     timer = null;
-    const failedStream = stream;
+    const released = stream;
     stream = null;
-    failedStream?.destroy();
+    return released;
+  };
+
+  const stopAfterError = (error) => {
+    logger.error('[performance] process recorder stopped after a write failure', error);
+    release()?.destroy();
   };
 
   const capture = () => {
-    if (!active || !stream) return;
+    if (!stream) return;
     try {
       const sample = buildProcessPerformanceSample({
         recordedAt: now().toISOString(),
@@ -120,54 +123,33 @@ export const createProcessPerformanceRecorder = ({
   };
 
   const start = async () => {
-    if (active) return { active: true, outputPath };
-
+    if (stream) return { active: true, outputPath };
     try {
       makeDirectory(outputDirectory, { recursive: true, mode: 0o700 });
       const timestamp = now().toISOString().replace(/[:.]/g, '-');
       outputPath = path.join(outputDirectory, `process-performance-${timestamp}.ndjson`);
       stream = createWriteStream(outputPath, { flags: 'wx', mode: 0o600 });
-      await new Promise((resolve, reject) => {
-        const handleOpenError = (error) => reject(error);
-        stream.once('error', handleOpenError);
-        stream.once('open', () => {
-          stream.off('error', handleOpenError);
-          resolve();
-        });
-      });
-      stream.on('error', stopAfterError);
-      startedAt = monotonicNow();
-      active = true;
-      capture();
-      timer = setIntervalFn(capture, sampleIntervalMs);
-      timer?.unref?.();
-      logger.info?.(`[performance] recording Electron process metrics to ${outputPath}`);
-      return { active: true, outputPath };
+      await once(stream, 'open');
     } catch (error) {
-      active = false;
-      stream?.destroy();
-      stream = null;
-      outputPath = null;
-      logger.error?.('[performance] failed to start process recorder', error);
+      release()?.destroy();
+      logger.error('[performance] failed to start process recorder', error);
       return { active: false, outputPath: null };
     }
+    stream.on('error', stopAfterError);
+    startedAt = monotonicNow();
+    timer = setIntervalFn(capture, sampleIntervalMs);
+    timer.unref();
+    logger.info(`[performance] recording Electron process metrics to ${outputPath}`);
+    capture();
+    return { active: Boolean(stream), outputPath };
   };
 
   const stop = () => {
-    if (timer !== null) clearIntervalFn(timer);
-    timer = null;
-    const currentStream = stream;
-    stream = null;
-    const wasActive = active;
-    active = false;
-    currentStream?.end();
-    if (wasActive) logger.info?.('[performance] stopped recording Electron process metrics');
+    const stopped = release();
+    if (!stopped) return;
+    stopped.end();
+    logger.info('[performance] stopped recording Electron process metrics');
   };
 
-  return {
-    start,
-    stop,
-    isActive: () => active,
-    getOutputPath: () => outputPath,
-  };
+  return { start, stop, isActive: () => stream !== null };
 };

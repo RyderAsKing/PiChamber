@@ -26,7 +26,7 @@
   ],
   "desktopPrerequisites": [
     "Electron runtime dependencies installed via bun install",
-    "Bun available for sidecar compilation",
+    "Bun available for bundling the main process",
     "macOS: Xcode + build tools for notarized packaging",
     "Windows: NSIS installed for installer creation",
     "Linux: native x64 or arm64 host (no cross-arch packaging); AppImages need FUSE/libfuse2 or APPIMAGE_EXTRACT_AND_RUN=1, while .deb/.rpm/pacman packages are recommended; pacman packages need bsdtar (libarchive-tools) for installed desktop use"
@@ -40,14 +40,14 @@
     "bundle:main": "bun ./scripts/bundle-main.mjs",
     "generate:macos-icon": "node ./scripts/generate-macos-icon-assets.cjs",
     "rebuild:native": "node ./scripts/rebuild-native.mjs",
-    "test:architecture": "node --test ./desktop-window-behavior.test.mjs ./startup-url-selection.test.mjs ./scripts/target-architecture.test.mjs ./scripts/verify-update-manifest.test.mjs ./scripts/ensure-electron.test.mjs ./path-open-utils.test.mjs ./process-performance-recorder.test.mjs ./quit-server-stop.test.mjs ./notification-tags.test.mjs ./notification-window-routing.test.mjs ./dock-badge.test.mjs ./browser-webview.test.mjs",
+    "test:architecture": "node --test ./desktop-window-behavior.test.mjs ./startup-url-selection.test.mjs ./deep-link-url.test.mjs ./host-records.test.mjs ./runtime-request-headers.test.mjs ./scripts/target-architecture.test.mjs ./scripts/verify-update-manifest.test.mjs ./scripts/ensure-electron.test.mjs ./path-open-utils.test.mjs ./process-performance-recorder.test.mjs ./quit-server-stop.test.mjs ./notification-tags.test.mjs ./notification-window-routing.test.mjs ./dock-badge.test.mjs ./browser-webview.test.mjs",
     "test:updater": "node --test ./app-version.test.mjs ./linux-appimage-update.test.mjs ./linux-package-update.test.mjs ./updater-capability.test.mjs ./updater-channel.test.mjs ./updater-check.test.mjs ./updater-feed.test.mjs ./scripts/finalize-latest-yml.test.mjs ./scripts/updater-e2e-fixture.test.mjs",
     "test:linux-desktop": "node --test ./linux-autostart.test.mjs && node ./scripts/smoke-linux-app-discovery.mjs && node ./scripts/smoke-path-open-utils.mjs",
     "updater:e2e:fixture": "node ./scripts/updater-e2e-fixture.mjs",
     "verify:update-manifest": "node ./scripts/verify-update-manifest.mjs",
     "package": "bun run build:web-assets && bun run bundle:main && bun run rebuild:native && node ./scripts/package.mjs",
     "finalize:latest-yml": "node ./scripts/finalize-latest-yml.mjs",
-    "type-check": "node --check ./main.mjs && node --check ./preload.mjs",
+    "type-check": "node --check ./preload.mjs && bun run bundle:main",
     "lint": "node -e \"process.exit(0)\""
   },
   "build": {

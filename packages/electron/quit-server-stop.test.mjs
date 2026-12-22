@@ -68,18 +68,4 @@ describe('quit-server-stop', () => {
     const result = await stopper.requestStop(null);
     assert.equal(result.stopped, false);
   });
-
-  it('re-arms after reset for a fresh server start', async () => {
-    let calls = 0;
-    const stopper = createQuitServerStop({ timeoutMs: 1000 });
-    const handle = {
-      stop: async () => {
-        calls += 1;
-      },
-    };
-    await stopper.requestStop(handle);
-    stopper.reset();
-    await stopper.requestStop(handle);
-    assert.equal(calls, 2);
-  });
 });

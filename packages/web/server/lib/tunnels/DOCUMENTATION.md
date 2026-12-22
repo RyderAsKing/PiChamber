@@ -40,4 +40,4 @@ use `pichamber tunnel start` after the server is running.
   and calls the server lifecycle routes.
 - `packages/web/server/index.js` creates the tunnel service and registers the
   authenticated routes.
-- `packages/electron/main.mjs` reads tunnel status for native quit-risk UI.
+- `packages/electron/quit.mjs` reads tunnel status for native quit-risk UI.

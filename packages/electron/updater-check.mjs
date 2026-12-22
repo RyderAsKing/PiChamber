@@ -75,7 +75,7 @@ export const fetchRelevantChangelogNotes = async ({
   }
 };
 
-export const isMissingUpdateFeedError = (error) => {
+const isMissingUpdateFeedError = (error) => {
   const message = error instanceof Error ? error.message : String(error ?? '');
   return error?.statusCode === 404
     || error?.code === 'ERR_UPDATER_CHANNEL_FILE_NOT_FOUND'

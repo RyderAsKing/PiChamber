@@ -129,7 +129,7 @@ const lightGlyph = await png(recolorSvg(glyphSvg, '#000000'), 1024);
 write(path.join(electronIcons, 'AppIcon.icon/Assets/app-icon-glyph-dark 4.png'), darkGlyph);
 write(path.join(electronIcons, 'AppIcon.icon/Assets/app-icon-glyph-light 2.png'), lightGlyph);
 
-// Windows notification-area glyphs: main.mjs swaps between them by the
+// Windows notification-area glyphs: tray.mjs swaps between them by the
 // taskbar theme (white on a dark taskbar, dark on a light one). Sizes cover
 // 100%-400% display scaling of the 16 px small icon.
 const winTraySizes = [16, 20, 24, 32, 40, 48, 64];

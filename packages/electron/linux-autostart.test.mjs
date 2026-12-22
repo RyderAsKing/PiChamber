@@ -4,71 +4,31 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 
-import {
-  buildLinuxAutostartDesktopEntry,
-  readLinuxAutostartEnabled,
-  resolveLinuxAutostartFilePath,
-  resolveLinuxLaunchExecutable,
-  setLinuxAutostartEnabled,
-} from './linux-autostart.mjs';
-
-test('prefers APPIMAGE path for Linux autostart Exec', () => {
-  assert.equal(
-    resolveLinuxLaunchExecutable({
-      env: { APPIMAGE: '/home/user/PiChamber.AppImage' },
-      execPath: '/tmp/.mount_PiChXXXX/pichamber',
-    }),
-    '/home/user/PiChamber.AppImage',
-  );
-});
-
-test('builds a background autostart desktop entry', () => {
-  const entry = buildLinuxAutostartDesktopEntry({
-    executable: '/home/user/Open Chamber.AppImage',
-    backgroundArg: '--background',
-  });
-  assert.match(entry, /Type=Application/);
-  assert.match(entry, /Exec="\/home\/user\/Open Chamber\.AppImage" --background/);
-  assert.match(entry, /X-GNOME-Autostart-enabled=true/);
-});
+import { readLinuxAutostartEnabled, setLinuxAutostartEnabled } from './linux-autostart.mjs';
 
 test('writes and removes the XDG autostart file', async () => {
   const homeDir = await fs.mkdtemp(path.join(os.tmpdir(), 'pichamber-autostart-'));
   const env = { XDG_CONFIG_HOME: path.join(homeDir, 'config') };
-  const filePath = resolveLinuxAutostartFilePath({ env, homeDir });
+  const filePath = path.join(env.XDG_CONFIG_HOME, 'autostart', 'pichamber.desktop');
+  const enable = async (options) => {
+    await setLinuxAutostartEnabled({ enabled: true, backgroundArg: '--background', env, homeDir, ...options });
+    return fs.readFile(filePath, 'utf8');
+  };
 
   try {
     assert.equal(await readLinuxAutostartEnabled({ env, homeDir }), false);
 
-    const enabled = await setLinuxAutostartEnabled({
-      enabled: true,
-      backgroundArg: '--background',
-      env: { ...env, APPIMAGE: '/opt/PiChamber.AppImage' },
-      homeDir,
-    });
-    assert.equal(enabled.enabled, true);
-    assert.equal(enabled.filePath, filePath);
+    // An AppImage's own path wins over the mounted executable.
+    const entry = await enable({ env: { ...env, APPIMAGE: '/opt/PiChamber.AppImage' } });
+    assert.match(entry, /Type=Application/);
+    assert.match(entry, /X-GNOME-Autostart-enabled=true/);
+    assert.match(entry, /Exec=\/opt\/PiChamber\.AppImage --background/);
     assert.equal(await readLinuxAutostartEnabled({ env, homeDir }), true);
 
-    const contents = await fs.readFile(filePath, 'utf8');
-    assert.match(contents, /Exec=\/opt\/PiChamber\.AppImage --background/);
+    assert.match(await enable({ executable: '/home/user/Open Chamber.AppImage' }), /Exec="\/home\/user\/Open Chamber\.AppImage" --background/);
+    assert.match(await enable({ executable: 'pichamber' }), /Exec=pichamber --background/);
 
-    await setLinuxAutostartEnabled({
-      enabled: true,
-      executable: 'pichamber',
-      backgroundArg: '--background',
-      env,
-      execPath: '/nix/store/abc-pichamber-1.1.1/opt/PiChamber/pichamber-bin',
-      homeDir,
-    });
-    assert.match(await fs.readFile(filePath, 'utf8'), /Exec=pichamber --background/);
-
-    const disabled = await setLinuxAutostartEnabled({
-      enabled: false,
-      env,
-      homeDir,
-    });
-    assert.equal(disabled.enabled, false);
+    await setLinuxAutostartEnabled({ enabled: false, env, homeDir });
     assert.equal(await readLinuxAutostartEnabled({ env, homeDir }), false);
   } finally {
     await fs.rm(homeDir, { recursive: true, force: true });

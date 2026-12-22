@@ -1,101 +1,54 @@
-import fs from 'node:fs';
-import fsp from 'node:fs/promises';
+import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 
 const AUTOSTART_FILE_NAME = 'pichamber.desktop';
 
-export const resolveLinuxAutostartDirectory = ({
-  env = process.env,
-  homeDir = os.homedir(),
-} = {}) => {
-  const configHome = typeof env.XDG_CONFIG_HOME === 'string' && env.XDG_CONFIG_HOME.trim()
-    ? env.XDG_CONFIG_HOME.trim()
-    : path.join(homeDir || os.homedir(), '.config');
-  return path.join(configHome, 'autostart');
-};
-
-export const resolveLinuxAutostartFilePath = (options = {}) =>
-  path.join(resolveLinuxAutostartDirectory(options), AUTOSTART_FILE_NAME);
-
-export const resolveLinuxLaunchExecutable = ({
-  env = process.env,
-  execPath = process.execPath,
-} = {}) => {
-  const appImage = typeof env.APPIMAGE === 'string' ? env.APPIMAGE.trim() : '';
-  if (appImage && path.isAbsolute(appImage)) {
-    return appImage;
-  }
-  return execPath;
-};
+const autostartFilePath = ({ env = process.env, homeDir = os.homedir() } = {}) => path.join(
+  env.XDG_CONFIG_HOME?.trim() || path.join(homeDir, '.config'),
+  'autostart',
+  AUTOSTART_FILE_NAME,
+);
 
 const quoteDesktopExecArg = (value) => {
-  const text = String(value ?? '');
-  if (!/[ \t\n"$\\]/.test(text)) {
-    return text;
-  }
-  return `"${text.replace(/(["\\$`])/g, '\\$1')}"`;
+  if (!/[ \t\n"$\\]/.test(value)) return value;
+  return `"${value.replace(/(["\\$`])/g, '\\$1')}"`;
 };
 
-export const buildLinuxAutostartDesktopEntry = ({
-  appName = 'PiChamber',
-  executable,
-  backgroundArg,
-  env = process.env,
-  execPath = process.execPath,
-} = {}) => {
-  const launchPath = executable || resolveLinuxLaunchExecutable({ env, execPath });
-  const args = [quoteDesktopExecArg(launchPath)];
-  if (typeof backgroundArg === 'string' && backgroundArg.trim()) {
-    args.push(backgroundArg.trim());
-  }
-  return [
-    '[Desktop Entry]',
-    'Type=Application',
-    `Name=${appName}`,
-    `Exec=${args.join(' ')}`,
-    'Terminal=false',
-    'X-GNOME-Autostart-enabled=true',
-    'StartupWMClass=pichamber',
-    '',
-  ].join('\n');
-};
+const autostartDesktopEntry = ({ appName, executable, backgroundArg }) => [
+  '[Desktop Entry]',
+  'Type=Application',
+  `Name=${appName}`,
+  `Exec=${quoteDesktopExecArg(executable)} ${backgroundArg}`,
+  'Terminal=false',
+  'X-GNOME-Autostart-enabled=true',
+  'StartupWMClass=pichamber',
+  '',
+].join('\n');
 
-export const readLinuxAutostartEnabled = async (options = {}) => {
-  const filePath = resolveLinuxAutostartFilePath(options);
+export const readLinuxAutostartEnabled = async (options) => {
   try {
-    await fsp.access(filePath, fs.constants.F_OK);
+    await fs.access(autostartFilePath(options));
     return true;
   } catch {
     return false;
   }
 };
 
+/** An AppImage starts from its own file: `process.execPath` is its temporary mount. */
 export const setLinuxAutostartEnabled = async ({
   enabled,
   appName = 'PiChamber',
-  executable,
-  backgroundArg,
   env = process.env,
-  execPath = process.execPath,
-  homeDir = os.homedir(),
-} = {}) => {
-  const directory = resolveLinuxAutostartDirectory({ env, homeDir });
-  const filePath = path.join(directory, AUTOSTART_FILE_NAME);
-
+  executable = env.APPIMAGE?.trim() || process.execPath,
+  backgroundArg,
+  homeDir,
+}) => {
+  const filePath = autostartFilePath({ env, homeDir });
   if (!enabled) {
-    await fsp.rm(filePath, { force: true });
-    return { supported: true, enabled: false, filePath };
+    await fs.rm(filePath, { force: true });
+    return;
   }
-
-  await fsp.mkdir(directory, { recursive: true });
-  const contents = buildLinuxAutostartDesktopEntry({
-    appName,
-    executable,
-    backgroundArg,
-    env,
-    execPath,
-  });
-  await fsp.writeFile(filePath, contents, 'utf8');
-  return { supported: true, enabled: true, filePath };
+  await fs.mkdir(path.dirname(filePath), { recursive: true });
+  await fs.writeFile(filePath, autostartDesktopEntry({ appName, executable, backgroundArg }));
 };

@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url';
 
 export const parseUpdateManifest = (content) => {
   const version = content.match(/^version:\s*(\S+)\s*$/m)?.[1] || '';
+  const releaseDate = content.match(/^releaseDate:\s*'?([^'\s]+)'?\s*$/m)?.[1] || '';
   const lines = content.split(/\r?\n/);
   const files = [];
   let entry = null;
@@ -23,6 +24,7 @@ export const parseUpdateManifest = (content) => {
   if (entry) files.push(entry);
   return {
     version,
+    releaseDate,
     files: files.filter((file) => file.url && file.sha512 && Number.isSafeInteger(file.size)),
   };
 };

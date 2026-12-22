@@ -46,35 +46,6 @@ const resolveBun = () => {
   return resolved || 'bun';
 };
 
-const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
-
-const removeDir = async (target) => {
-  for (let attempt = 0; attempt < 5; attempt += 1) {
-    try {
-      await fs.rm(target, { recursive: true, force: true });
-      return;
-    } catch (error) {
-      if (attempt === 4) throw error;
-      if (!['ENOTEMPTY', 'EBUSY', 'EPERM'].includes(error?.code)) throw error;
-      await sleep(100 * (attempt + 1));
-    }
-  }
-};
-
-const copyDir = async (src, dst) => {
-  await fs.mkdir(dst, { recursive: true });
-  const entries = await fs.readdir(src, { withFileTypes: true });
-  for (const entry of entries) {
-    const from = path.join(src, entry.name);
-    const to = path.join(dst, entry.name);
-    if (entry.isDirectory()) {
-      await copyDir(from, to);
-    } else {
-      await fs.copyFile(from, to);
-    }
-  }
-};
-
 const bunExe = resolveBun();
 
 console.log('[electron] building web UI dist...');
@@ -83,8 +54,9 @@ run(bunExe, ['run', 'build'], webDir);
 console.log('[electron] staging packaged resources...');
 await fs.mkdir(resourcesDir, { recursive: true });
 const stagedWebDistDir = await fs.mkdtemp(path.join(resourcesDir, 'web-dist-staging-'));
-await copyDir(webDistDir, stagedWebDistDir);
-await removeDir(resourcesWebDistDir);
+await fs.cp(webDistDir, stagedWebDistDir, { recursive: true });
+// Windows can hold a file open for a moment after the last run.
+await fs.rm(resourcesWebDistDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 await fs.rename(stagedWebDistDir, resourcesWebDistDir);
 
 console.log(`[electron] web assets ready: ${resourcesWebDistDir}`);

@@ -2,6 +2,7 @@ import fsp from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
+import { once } from 'node:events';
 
 const TRANSACTION_FILE_NAME = 'linux-appimage-update.json';
 const BACKUP_SUFFIX = '.previous';
@@ -17,44 +18,20 @@ const assertAbsolutePath = (value, label) => {
   return path.normalize(value);
 };
 
-const extractAppImage = (appImagePath, temporaryDirectory) => new Promise((resolve, reject) => {
-  let child;
-  try {
-    child = spawn(appImagePath, ['--appimage-extract'], {
-      cwd: temporaryDirectory,
-      stdio: 'ignore',
-    });
-  } catch (error) {
-    reject(error);
-    return;
-  }
-
-  let settled = false;
-  const timer = setTimeout(() => {
-    if (settled) return;
-    settled = true;
-    child.kill('SIGKILL');
-    reject(new Error(`The downloaded AppImage could not be extracted within ${MAX_EXTRACT_MS}ms`));
-  }, MAX_EXTRACT_MS);
-
-  const finish = (callback, value) => {
-    if (settled) return;
-    settled = true;
-    clearTimeout(timer);
-    callback(value);
-  };
-  child.once('error', (error) => finish(reject, error));
-  child.once('exit', (code, signal) => {
-    if (code === 0) {
-      finish(resolve);
-      return;
-    }
-    const detail = signal ? ` (signal ${signal})` : '';
-    finish(reject, new Error(`The downloaded AppImage could not be extracted${detail}`));
+const extractAppImage = async (appImagePath, cwd) => {
+  const child = spawn(appImagePath, ['--appimage-extract'], {
+    cwd,
+    stdio: 'ignore',
+    timeout: MAX_EXTRACT_MS,
+    killSignal: 'SIGKILL',
   });
-});
+  const [code, signal] = await once(child, 'exit');
+  if (code !== 0) {
+    throw new Error(`The downloaded AppImage could not be extracted${signal ? ` (signal ${signal})` : ''}`);
+  }
+};
 
-const defaultExtract = async (appImagePath) => {
+const checkAppImageContents = async (appImagePath) => {
   const temporaryDirectory = await fsp.mkdtemp(path.join(os.tmpdir(), 'pichamber-appimage-'));
   try {
     await extractAppImage(appImagePath, temporaryDirectory);
@@ -77,15 +54,11 @@ const defaultExtract = async (appImagePath) => {
   }
 };
 
-export const validateLinuxAppImage = async ({
-  appImagePath,
-  stat = fsp.stat,
-  extract = defaultExtract,
-} = {}) => {
+export const validateLinuxAppImage = async ({ appImagePath }) => {
   const candidate = assertAbsolutePath(appImagePath, 'AppImage path');
   let info;
   try {
-    info = await stat(candidate);
+    info = await fsp.stat(candidate);
   } catch {
     throw new Error(`The downloaded AppImage cannot be found at ${candidate}`);
   }
@@ -96,47 +69,40 @@ export const validateLinuxAppImage = async ({
     throw new Error(`The downloaded AppImage is not executable at ${candidate}`);
   }
 
-  await extract(candidate);
-  return { path: candidate, size: info.size };
+  await checkAppImageContents(candidate);
 };
 
-const readJson = async (filePath, readFile = fsp.readFile) => {
-  try {
-    return JSON.parse(await readFile(filePath, 'utf8'));
-  } catch (error) {
-    if (isMissing(error)) return null;
-    throw new Error(`The Linux update recovery record is invalid at ${filePath}`);
-  }
-};
+const removeFile = (filePath) => fsp.rm(filePath, { force: true });
 
-const writeJsonAtomically = async (filePath, value, {
-  writeFile = fsp.writeFile,
-  rename = fsp.rename,
-} = {}) => {
-  const temporaryPath = `${filePath}.${process.pid}.${Date.now()}.tmp`;
-  await writeFile(temporaryPath, `${JSON.stringify(value)}\n`, { mode: 0o600 });
-  await rename(temporaryPath, filePath);
+const writeTransaction = async (transactionPath, transaction) => {
+  const temporaryPath = `${transactionPath}.${process.pid}.${Date.now()}.tmp`;
+  await fsp.writeFile(temporaryPath, `${JSON.stringify(transaction)}\n`, { mode: 0o600 });
+  await fsp.rename(temporaryPath, transactionPath);
 };
 
 const resolveTransactionPath = (appDataDirectory) => (
   path.join(assertAbsolutePath(appDataDirectory, 'App data directory'), TRANSACTION_FILE_NAME)
 );
 
-const chooseBackupPath = async (currentPath, stat = fsp.stat, now = Date.now) => {
-  const base = `${currentPath}${BACKUP_SUFFIX}`;
+/** The update in progress for this AppImage, if there is one. */
+const readTransaction = async (transactionPath, currentPath) => {
   try {
-    await stat(base);
+    const transaction = JSON.parse(await fsp.readFile(transactionPath, 'utf8'));
+    return transaction?.currentPath === currentPath ? transaction : null;
   } catch (error) {
-    if (isMissing(error)) return base;
-    throw error;
+    if (isMissing(error)) return null;
+    throw new Error(`The Linux update recovery record is invalid at ${transactionPath}`);
   }
-  return `${base}.${now()}`;
 };
 
-const removeIfPresent = async (filePath, rm = fsp.rm) => {
-  await rm(filePath, { force: true }).catch((error) => {
-    if (!isMissing(error)) throw error;
-  });
+const fileExists = async (filePath) => {
+  try {
+    await fsp.stat(filePath);
+    return true;
+  } catch (error) {
+    if (isMissing(error)) return false;
+    throw error;
+  }
 };
 
 export const installLinuxAppImageUpdate = async ({
@@ -145,15 +111,7 @@ export const installLinuxAppImageUpdate = async ({
   appDataDirectory,
   version = '',
   validate = validateLinuxAppImage,
-  stat = fsp.stat,
-  copyFile = fsp.copyFile,
-  chmod = fsp.chmod,
-  rename = fsp.rename,
-  rm = fsp.rm,
-  mkdir = fsp.mkdir,
-  writeFile = fsp.writeFile,
-  now = Date.now,
-} = {}) => {
+}) => {
   const current = assertAbsolutePath(currentPath, 'Current AppImage path');
   const downloaded = assertAbsolutePath(downloadedPath, 'Downloaded AppImage path');
   if (current === downloaded) {
@@ -164,7 +122,7 @@ export const installLinuxAppImageUpdate = async ({
 
   let currentInfo;
   try {
-    currentInfo = await stat(current);
+    currentInfo = await fsp.stat(current);
   } catch {
     throw new Error(`The running AppImage cannot be found at ${current}`);
   }
@@ -172,134 +130,79 @@ export const installLinuxAppImageUpdate = async ({
     throw new Error(`The running AppImage is not a regular file at ${current}`);
   }
 
-  const directory = path.dirname(current);
-  const temporaryPath = path.join(
-    directory,
-    `.${path.basename(current)}-${process.pid}-${now()}${TEMP_SUFFIX}`,
-  );
-  const backupPath = await chooseBackupPath(current, stat, now);
+  const now = Date.now();
+  const temporaryPath = path.join(path.dirname(current), `.${path.basename(current)}-${process.pid}-${now}${TEMP_SUFFIX}`);
+  const defaultBackupPath = `${current}${BACKUP_SUFFIX}`;
+  const backupPath = await fileExists(defaultBackupPath) ? `${defaultBackupPath}.${now}` : defaultBackupPath;
   const transactionPath = resolveTransactionPath(appDataDirectory);
 
-  await mkdir(directory, { recursive: true });
-  await mkdir(path.dirname(transactionPath), { recursive: true });
-  await copyFile(downloaded, temporaryPath);
-  await chmod(temporaryPath, 0o755);
+  await fsp.mkdir(path.dirname(transactionPath), { recursive: true });
+  await fsp.copyFile(downloaded, temporaryPath);
+  await fsp.chmod(temporaryPath, 0o755);
 
   const transaction = {
     currentPath: current,
     backupPath,
-    version: typeof version === 'string' ? version : '',
+    version,
     phase: 'staged',
     attempts: 0,
   };
-  await writeJsonAtomically(transactionPath, transaction, { writeFile, rename });
+  await writeTransaction(transactionPath, transaction);
 
   try {
     // Keep the last known-good image until the replacement has started
     // successfully. The final rename below is atomic on the same filesystem,
     // so desktop shortcuts keep pointing at the same path.
-    await copyFile(current, backupPath);
-    await chmod(backupPath, currentInfo.mode & 0o7777);
-    await rename(temporaryPath, current);
-
-    await writeJsonAtomically(transactionPath, {
-      ...transaction,
-      phase: 'installed',
-    }, { writeFile, rename });
+    await fsp.copyFile(current, backupPath);
+    await fsp.chmod(backupPath, currentInfo.mode & 0o7777);
+    await fsp.rename(temporaryPath, current);
+    await writeTransaction(transactionPath, { ...transaction, phase: 'installed' });
   } catch (error) {
-    await removeIfPresent(temporaryPath, rm);
-    await removeIfPresent(transactionPath, rm);
+    await removeFile(temporaryPath);
+    await removeFile(transactionPath);
     throw new Error(`Could not install the downloaded AppImage: ${error instanceof Error ? error.message : error}`);
   }
 
-  return { currentPath: current, backupPath, transactionPath, version: transaction.version };
+  return { currentPath: current, backupPath, transactionPath, version };
 };
 
-const restoreBackup = async ({
-  currentPath,
-  backupPath,
-  copyFile = fsp.copyFile,
-  chmod = fsp.chmod,
-  rename = fsp.rename,
-  rm = fsp.rm,
-  stat = fsp.stat,
-  now = Date.now,
-} = {}) => {
-  const restoreTempPath = `${currentPath}.${process.pid}.${now()}.restore.tmp`;
-  const backupInfo = await stat(backupPath);
-  await copyFile(backupPath, restoreTempPath);
-  await chmod(restoreTempPath, backupInfo.mode & 0o7777);
-  await rename(restoreTempPath, currentPath);
-  await removeIfPresent(backupPath, rm);
+const restoreBackup = async (currentPath, backupPath) => {
+  const temporaryPath = `${currentPath}.${process.pid}.${Date.now()}.restore.tmp`;
+  const { mode } = await fsp.stat(backupPath);
+  await fsp.copyFile(backupPath, temporaryPath);
+  await fsp.chmod(temporaryPath, mode & 0o7777);
+  await fsp.rename(temporaryPath, currentPath);
+  await removeFile(backupPath);
 };
 
-export const recoverLinuxAppImageUpdate = async ({
-  appImagePath,
-  appDataDirectory,
-  readFile = fsp.readFile,
-  writeFile = fsp.writeFile,
-  rename = fsp.rename,
-  rm = fsp.rm,
-  copyFile = fsp.copyFile,
-  chmod = fsp.chmod,
-  stat = fsp.stat,
-  now = Date.now,
-} = {}) => {
+/**
+ * Called early on every start. The first start after an update only counts the
+ * attempt; if that start never confirmed the update, the next one puts the
+ * previous AppImage back.
+ */
+export const recoverLinuxAppImageUpdate = async ({ appImagePath, appDataDirectory }) => {
   const current = assertAbsolutePath(appImagePath, 'AppImage path');
   const transactionPath = resolveTransactionPath(appDataDirectory);
-  const transaction = await readJson(transactionPath, readFile);
-  if (!transaction || transaction.currentPath !== current) return { pending: false, recovered: false };
+  const transaction = await readTransaction(transactionPath, current);
+  if (!transaction) return { pending: false, recovered: false };
 
-  const backupPath = typeof transaction.backupPath === 'string'
-    ? transaction.backupPath
-    : `${current}${BACKUP_SUFFIX}`;
-  const backupExists = await stat(backupPath).then(() => true).catch((error) => {
-    if (isMissing(error)) return false;
-    throw error;
-  });
-
-  if (!backupExists) {
-    await removeIfPresent(transactionPath, rm);
-    return { pending: false, recovered: false };
+  const backupPath = transaction.backupPath || `${current}${BACKUP_SUFFIX}`;
+  const canRestore = await fileExists(backupPath);
+  if (canRestore && transaction.phase === 'installed' && !transaction.attempts) {
+    await writeTransaction(transactionPath, { ...transaction, attempts: 1 });
+    return { pending: true, recovered: false, version: transaction.version };
   }
-
-  if (transaction.phase !== 'installed') {
-    await restoreBackup({ currentPath: current, backupPath, copyFile, chmod, rename, rm, stat, now });
-    await removeIfPresent(transactionPath, rm);
-    return { pending: false, recovered: true };
-  }
-
-  if (Number(transaction.attempts) > 0) {
-    await restoreBackup({ currentPath: current, backupPath, copyFile, chmod, rename, rm, stat, now });
-    await removeIfPresent(transactionPath, rm);
-    return { pending: false, recovered: true };
-  }
-
-  await writeJsonAtomically(transactionPath, {
-    ...transaction,
-    attempts: 1,
-  }, { writeFile, rename });
-  return {
-    pending: true,
-    recovered: false,
-    version: typeof transaction.version === 'string' ? transaction.version : '',
-  };
+  if (canRestore) await restoreBackup(current, backupPath);
+  await removeFile(transactionPath);
+  return { pending: false, recovered: canRestore };
 };
 
-export const confirmLinuxAppImageUpdate = async ({
-  appImagePath,
-  appDataDirectory,
-  readFile = fsp.readFile,
-  rm = fsp.rm,
-} = {}) => {
+export const confirmLinuxAppImageUpdate = async ({ appImagePath, appDataDirectory }) => {
   const current = assertAbsolutePath(appImagePath, 'AppImage path');
   const transactionPath = resolveTransactionPath(appDataDirectory);
-  const transaction = await readJson(transactionPath, readFile);
-  if (!transaction || transaction.currentPath !== current) return false;
-
-  if (typeof transaction.backupPath === 'string') {
-    await removeIfPresent(transaction.backupPath, rm);
-  }
-  await removeIfPresent(transactionPath, rm);
+  const transaction = await readTransaction(transactionPath, current);
+  if (!transaction) return false;
+  if (transaction.backupPath) await removeFile(transaction.backupPath);
+  await removeFile(transactionPath);
   return true;
 };
