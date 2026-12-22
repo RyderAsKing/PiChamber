@@ -56,21 +56,29 @@ const once = <T>(make: () => T): (() => T) => {
 export const getSafeStorage = once(() => createSafeStorage('localStorage'));
 export const getSafeSessionStorage = once(() => createSafeStorage('sessionStorage'));
 
-const deferredFlushers = new Set<() => void>();
+const pageEndCallbacks = new Set<() => void>();
 
 const listenForPageEnd = once(() => {
     if (typeof window === 'undefined') return true;
-    const flushAll = () => deferredFlushers.forEach((flush) => flush());
-    window.addEventListener('pagehide', flushAll, { capture: true });
-    window.addEventListener('beforeunload', flushAll, { capture: true });
+    const runAll = () => pageEndCallbacks.forEach((callback) => callback());
+    window.addEventListener('pagehide', runAll, { capture: true });
+    window.addEventListener('beforeunload', runAll, { capture: true });
     if (typeof document !== 'undefined') {
+        // The dependable ones in a phone's web view, where a hidden page may never come back.
         document.addEventListener('visibilitychange', () => {
-            if (document.visibilityState === 'hidden') flushAll();
+            if (document.visibilityState === 'hidden') runAll();
         });
-        document.addEventListener('freeze', flushAll);
+        document.addEventListener('freeze', runAll);
     }
     return true;
 });
+
+/** Runs the callback whenever the page goes away or into the background: the last chance to save. */
+export const onPageEnd = (callback: () => void): (() => void) => {
+    pageEndCallbacks.add(callback);
+    listenForPageEnd();
+    return () => pageEndCallbacks.delete(callback);
+};
 
 /** Holds writes until the current task is done or the page goes away, so bursts serialize and save once per key. */
 const createDeferredWrites = <T>(serialize: (value: T) => string) => {
@@ -92,8 +100,7 @@ const createDeferredWrites = <T>(serialize: (value: T) => string) => {
             }
         }
     };
-    deferredFlushers.add(flush);
-    listenForPageEnd();
+    onPageEnd(flush);
 
     const put = (key: string, value: T | null): void => {
         pending.set(key, value);

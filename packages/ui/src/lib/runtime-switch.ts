@@ -1,14 +1,7 @@
 import { refreshRuntimeUrlAuthToken, setRuntimeAuthApiBaseUrl, setRuntimeBearerToken, setRuntimeExtraHeaders } from '@/lib/runtime-auth';
 import { configureRuntimeUrlResolver } from '@/lib/runtime-url';
 import { getDeferredSafeStorage } from '@/stores/utils/safeStorage';
-import {
-  activateRelayTunnel,
-  deactivateRelayTunnel,
-  getActiveRelayTunnel,
-  type RelayRuntimeDescriptor,
-} from '@/lib/relay/runtime-tunnel';
-
-export { getActiveRelayTunnel };
+import { activateRelayTunnel, deactivateRelayTunnel, type RelayRuntimeDescriptor } from '@/lib/relay/runtime-tunnel';
 
 export type RuntimeEndpointChangedDetail = {
   apiBaseUrl: string;
@@ -47,15 +40,34 @@ const readPersistedRuntime = (): { apiBaseUrl: string; runtimeKey: string } | nu
 };
 
 const persistLastRuntimeEndpoint = (apiBaseUrl: string, runtimeKey: string): void => {
+  const storage = getDeferredSafeStorage();
+  if (runtimeKey === 'mobile-disconnected' || !apiBaseUrl) {
+    storage.removeItem(LAST_RUNTIME_STORAGE_KEY);
+    return;
+  }
+  storage.setItem(LAST_RUNTIME_STORAGE_KEY, JSON.stringify({ apiBaseUrl, runtimeKey }));
+};
+
+/** What the page or the desktop preload says about its server, before and after a switch. */
+type RuntimeGlobals = {
+  __PICHAMBER_API_BASE_URL__?: string;
+  __PICHAMBER_LOCAL_ORIGIN__?: string;
+  __PICHAMBER_CLIENT_TOKEN__?: string;
+  __PICHAMBER_RUNTIME_HEADERS__?: Record<string, string>;
+};
+
+const readRuntimeGlobal = (key: '__PICHAMBER_API_BASE_URL__' | '__PICHAMBER_LOCAL_ORIGIN__'): string => {
+  const value = typeof window === 'undefined' ? undefined : (window as RuntimeGlobals)[key];
+  return typeof value === 'string' ? value : '';
+};
+
+const writeRuntimeGlobal = <K extends keyof RuntimeGlobals>(key: K, value: RuntimeGlobals[K]): void => {
+  if (typeof window === 'undefined') return;
   try {
-    const storage = getDeferredSafeStorage();
-    if (runtimeKey === 'mobile-disconnected' || !apiBaseUrl) {
-      storage.removeItem(LAST_RUNTIME_STORAGE_KEY);
-      return;
-    }
-    storage.setItem(LAST_RUNTIME_STORAGE_KEY, JSON.stringify({ apiBaseUrl, runtimeKey }));
+    (window as RuntimeGlobals)[key] = value;
   } catch {
-    // Best-effort cache — full storage must never break runtime switching.
+    // Electron preload exposes some initial globals through contextBridge, which
+    // makes them read-only. Runtime switching must still update in-memory state.
   }
 };
 
@@ -66,30 +78,11 @@ const hydratePersistedRuntime = (): void => {
   if (!persisted) return;
   activeApiBaseUrl = persisted.apiBaseUrl;
   activeRuntimeKey = persisted.runtimeKey;
-  try {
-    (window as typeof window & { __PICHAMBER_API_BASE_URL__?: string }).__PICHAMBER_API_BASE_URL__ = persisted.apiBaseUrl;
-  } catch { /* read-only contextBridge */ }
+  writeRuntimeGlobal('__PICHAMBER_API_BASE_URL__', persisted.apiBaseUrl);
   // The URL-token base is left alone here: until the restore installs this
   // runtime's bearer through `switchRuntimeEndpoint`, a mint would send the
   // app's own local bearer to the restored server.
   configureRuntimeUrlResolver({ apiBaseUrl: persisted.apiBaseUrl, realtimeBaseUrl: persisted.apiBaseUrl });
-};
-
-const setWindowRuntimeValue = <K extends '__PICHAMBER_API_BASE_URL__' | '__PICHAMBER_CLIENT_TOKEN__' | '__PICHAMBER_RUNTIME_HEADERS__'>(
-  runtimeWindow: typeof window & {
-    __PICHAMBER_API_BASE_URL__?: string;
-    __PICHAMBER_CLIENT_TOKEN__?: string;
-    __PICHAMBER_RUNTIME_HEADERS__?: Record<string, string>;
-  },
-  key: K,
-  value: (typeof runtimeWindow)[K],
-): void => {
-  try {
-    runtimeWindow[key] = value;
-  } catch {
-    // Electron preload exposes some initial globals through contextBridge, which
-    // makes them read-only. Runtime switching must still update in-memory state.
-  }
 };
 
 const normalizeRuntimeUrlKey = (value: string): string => {
@@ -107,30 +100,20 @@ const normalizeRuntimeUrlKey = (value: string): string => {
   }
 };
 
-const readInjectedApiBaseUrl = (): string => {
-  if (typeof window === 'undefined') return '';
-  const injected = (window as typeof window & { __PICHAMBER_API_BASE_URL__?: string }).__PICHAMBER_API_BASE_URL__;
-  return typeof injected === 'string' ? injected.trim() : '';
-};
-
-const readInjectedLocalOrigin = (): string => {
-  if (typeof window === 'undefined') return '';
-  const injected = (window as typeof window & { __PICHAMBER_LOCAL_ORIGIN__?: string }).__PICHAMBER_LOCAL_ORIGIN__;
-  return typeof injected === 'string' ? injected.trim() : '';
-};
-
-const sameOrigin = (left: string, right: string): boolean => {
-  if (!left || !right) return false;
+/** 'local' for the app's own server, otherwise a key made from the address. */
+const deriveRuntimeKey = (apiBaseUrl: string): string => {
   try {
-    return new URL(left).origin === new URL(right).origin;
+    const localOrigin = new URL(readRuntimeGlobal('__PICHAMBER_LOCAL_ORIGIN__').trim()).origin;
+    if (new URL(apiBaseUrl).origin === localOrigin) return 'local';
   } catch {
-    return false;
+    // No local server, or no address yet.
   }
+  return normalizeRuntimeUrlKey(apiBaseUrl);
 };
 
 export const getRuntimeApiBaseUrl = (): string => {
   hydratePersistedRuntime();
-  return activeApiBaseUrl || readInjectedApiBaseUrl();
+  return activeApiBaseUrl || readRuntimeGlobal('__PICHAMBER_API_BASE_URL__').trim();
 };
 
 // `getRuntimeKey` keys caches, stores, and persisted state across the whole UI,
@@ -145,24 +128,15 @@ export const getRuntimeApiBaseUrl = (): string => {
 // allocates nothing and still recomputes the moment any input changes.
 let cachedRuntimeKey = '';
 let cachedActiveApiBaseUrl: string | null = null;
-let cachedRawApiBaseUrl: string | undefined;
-let cachedRawLocalOrigin: string | undefined;
-
-const readRawRuntimeGlobal = (key: '__PICHAMBER_API_BASE_URL__' | '__PICHAMBER_LOCAL_ORIGIN__'): string | undefined => {
-  if (typeof window === 'undefined') return undefined;
-  const value = (window as typeof window & {
-    __PICHAMBER_API_BASE_URL__?: string;
-    __PICHAMBER_LOCAL_ORIGIN__?: string;
-  })[key];
-  return typeof value === 'string' ? value : undefined;
-};
+let cachedRawApiBaseUrl = '';
+let cachedRawLocalOrigin = '';
 
 export const getRuntimeKey = (): string => {
   hydratePersistedRuntime();
   if (activeRuntimeKey) return activeRuntimeKey;
 
-  const rawApiBaseUrl = readRawRuntimeGlobal('__PICHAMBER_API_BASE_URL__');
-  const rawLocalOrigin = readRawRuntimeGlobal('__PICHAMBER_LOCAL_ORIGIN__');
+  const rawApiBaseUrl = readRuntimeGlobal('__PICHAMBER_API_BASE_URL__');
+  const rawLocalOrigin = readRuntimeGlobal('__PICHAMBER_LOCAL_ORIGIN__');
   if (
     cachedActiveApiBaseUrl === activeApiBaseUrl
     && cachedRawApiBaseUrl === rawApiBaseUrl
@@ -171,10 +145,7 @@ export const getRuntimeKey = (): string => {
     return cachedRuntimeKey;
   }
 
-  const apiBaseUrl = getRuntimeApiBaseUrl();
-  cachedRuntimeKey = sameOrigin(apiBaseUrl, readInjectedLocalOrigin())
-    ? 'local'
-    : normalizeRuntimeUrlKey(apiBaseUrl);
+  cachedRuntimeKey = deriveRuntimeKey(getRuntimeApiBaseUrl());
   cachedActiveApiBaseUrl = activeApiBaseUrl;
   cachedRawApiBaseUrl = rawApiBaseUrl;
   cachedRawLocalOrigin = rawLocalOrigin;
@@ -188,16 +159,27 @@ export const initializeRuntimeEndpoint = (options: { apiBaseUrl?: string | null;
     return;
   }
 
-  const apiBaseUrl = options.apiBaseUrl?.trim() || readInjectedApiBaseUrl();
+  const apiBaseUrl = options.apiBaseUrl?.trim() || readRuntimeGlobal('__PICHAMBER_API_BASE_URL__').trim();
   if (!apiBaseUrl) {
     return;
   }
 
   activeApiBaseUrl = apiBaseUrl;
-  activeRuntimeKey = options.runtimeKey?.trim() || (sameOrigin(apiBaseUrl, readInjectedLocalOrigin()) ? 'local' : normalizeRuntimeUrlKey(apiBaseUrl));
+  activeRuntimeKey = options.runtimeKey?.trim() || deriveRuntimeKey(apiBaseUrl);
 };
 
-export const switchRuntimeEndpoint = (options: { apiBaseUrl: string; clientToken?: string | null; runtimeKey?: string | null; requestHeaders?: Record<string, string> | null; relay?: RelayRuntimeDescriptor | null }): void => {
+const announce = (eventName: string, detail: RuntimeEndpointChangedDetail): void => {
+  if (typeof window === 'undefined') return;
+  window.dispatchEvent(new CustomEvent<RuntimeEndpointChangedDetail>(eventName, { detail }));
+};
+
+export const switchRuntimeEndpoint = (options: {
+  apiBaseUrl: string;
+  clientToken?: string | null;
+  runtimeKey?: string | null;
+  requestHeaders?: Record<string, string> | null;
+  relay?: RelayRuntimeDescriptor | null;
+}): void => {
   const apiBaseUrl = options.apiBaseUrl.trim();
   const previousApiBaseUrl = getRuntimeApiBaseUrl();
   const previousRuntimeKey = getRuntimeKey();
@@ -210,21 +192,12 @@ export const switchRuntimeEndpoint = (options: { apiBaseUrl: string; clientToken
   runtimeEndpointGeneration += 1;
   persistLastRuntimeEndpoint(apiBaseUrl, runtimeKey);
   const detail = { apiBaseUrl, previousApiBaseUrl, runtimeKey, previousRuntimeKey };
-  if (typeof window !== 'undefined') {
-    window.dispatchEvent(new CustomEvent<RuntimeEndpointChangedDetail>(RUNTIME_ENDPOINT_WILL_CHANGE_EVENT, { detail }));
-  }
+  announce(RUNTIME_ENDPOINT_WILL_CHANGE_EVENT, detail);
   activeApiBaseUrl = apiBaseUrl;
   activeRuntimeKey = runtimeKey;
-  if (typeof window !== 'undefined') {
-    const runtimeWindow = window as typeof window & {
-      __PICHAMBER_API_BASE_URL__?: string;
-      __PICHAMBER_CLIENT_TOKEN__?: string;
-      __PICHAMBER_RUNTIME_HEADERS__?: Record<string, string>;
-    };
-    setWindowRuntimeValue(runtimeWindow, '__PICHAMBER_API_BASE_URL__', apiBaseUrl);
-    setWindowRuntimeValue(runtimeWindow, '__PICHAMBER_CLIENT_TOKEN__', options.clientToken || undefined);
-    setWindowRuntimeValue(runtimeWindow, '__PICHAMBER_RUNTIME_HEADERS__', options.requestHeaders || undefined);
-  }
+  writeRuntimeGlobal('__PICHAMBER_API_BASE_URL__', apiBaseUrl);
+  writeRuntimeGlobal('__PICHAMBER_CLIENT_TOKEN__', options.clientToken || undefined);
+  writeRuntimeGlobal('__PICHAMBER_RUNTIME_HEADERS__', options.requestHeaders || undefined);
   configureRuntimeUrlResolver({ apiBaseUrl, realtimeBaseUrl: apiBaseUrl });
   setRuntimeAuthApiBaseUrl(apiBaseUrl);
   setRuntimeExtraHeaders(options.requestHeaders || null);
@@ -238,27 +211,17 @@ export const switchRuntimeEndpoint = (options: { apiBaseUrl: string; clientToken
     deactivateRelayTunnel();
   }
   void refreshRuntimeUrlAuthToken(apiBaseUrl).catch(() => {});
-  if (typeof window !== 'undefined') {
-    window.dispatchEvent(new CustomEvent<RuntimeEndpointChangedDetail>(RUNTIME_ENDPOINT_CHANGED_EVENT, {
-      detail,
-    }));
-  }
+  announce(RUNTIME_ENDPOINT_CHANGED_EVENT, detail);
 };
 
-export const subscribeRuntimeEndpointWillChange = (callback: (detail: RuntimeEndpointChangedDetail) => void): (() => void) => {
+const subscribeTo = (eventName: string) => (
+  callback: (detail: RuntimeEndpointChangedDetail) => void,
+): (() => void) => {
   if (typeof window === 'undefined') return () => {};
-  const listener = (event: Event) => {
-    callback((event as CustomEvent<RuntimeEndpointChangedDetail>).detail);
-  };
-  window.addEventListener(RUNTIME_ENDPOINT_WILL_CHANGE_EVENT, listener);
-  return () => window.removeEventListener(RUNTIME_ENDPOINT_WILL_CHANGE_EVENT, listener);
+  const listener = (event: Event) => callback((event as CustomEvent<RuntimeEndpointChangedDetail>).detail);
+  window.addEventListener(eventName, listener);
+  return () => window.removeEventListener(eventName, listener);
 };
 
-export const subscribeRuntimeEndpointChanged = (callback: (detail: RuntimeEndpointChangedDetail) => void): (() => void) => {
-  if (typeof window === 'undefined') return () => {};
-  const listener = (event: Event) => {
-    callback((event as CustomEvent<RuntimeEndpointChangedDetail>).detail);
-  };
-  window.addEventListener(RUNTIME_ENDPOINT_CHANGED_EVENT, listener);
-  return () => window.removeEventListener(RUNTIME_ENDPOINT_CHANGED_EVENT, listener);
-};
+export const subscribeRuntimeEndpointWillChange = subscribeTo(RUNTIME_ENDPOINT_WILL_CHANGE_EVENT);
+export const subscribeRuntimeEndpointChanged = subscribeTo(RUNTIME_ENDPOINT_CHANGED_EVENT);

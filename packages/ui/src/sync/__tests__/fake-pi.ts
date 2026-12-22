@@ -5,6 +5,7 @@ import { observePiStreamEpoch, resetPiRuntimeHealthCache } from '@/lib/pi/transp
 import { getRuntimeKey } from '@/lib/runtime-switch';
 import { useNotificationStore } from '@/sync/notification-store';
 import { clearAllRevertNavigations } from '@/sync/revert-navigation-store';
+import { getSafeStorage } from '@/stores/utils/safeStorage';
 import { resetSessionActivityTiming } from '@/sync/session-activity-timing';
 import { resetSessionOrdering } from '@/sync/session-ordering';
 
@@ -292,6 +293,8 @@ export class FakePi {
     resetPiRuntimeHealthCache();
     resetSessionOrdering();
     resetSessionActivityTiming();
+    // Rows an earlier test's store saved for the next start.
+    getSafeStorage().removeItem('pichamber.piSessionCatalog.v1');
     clearAllRevertNavigations();
     useNotificationStore.setState({ list: [], unseenCount: {} });
   }

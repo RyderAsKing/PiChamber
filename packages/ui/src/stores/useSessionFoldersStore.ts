@@ -1,6 +1,6 @@
 import { create } from 'zustand';
 import { devtools } from 'zustand/middleware';
-import { getSafeStorage } from './utils/safeStorage';
+import { getSafeStorage, onPageEnd } from './utils/safeStorage';
 import { runtimeFetch } from '@/lib/runtime-fetch';
 import { getRuntimeKey } from '@/lib/runtime-switch';
 
@@ -175,14 +175,7 @@ const scheduleBrowserWrite = (state: SessionFoldersState): void => {
   browserWriteTimer = setTimeout(flushBrowserWrite, BROWSER_WRITE_DEBOUNCE_MS);
 };
 
-if (typeof window !== 'undefined') {
-  window.addEventListener('pagehide', flushBrowserWrite, { capture: true });
-  window.addEventListener('beforeunload', flushBrowserWrite, { capture: true });
-  document.addEventListener('visibilitychange', () => {
-    if (document.visibilityState === 'hidden') flushBrowserWrite();
-  });
-  document.addEventListener('freeze', flushBrowserWrite);
-}
+onPageEnd(flushBrowserWrite);
 
 const createFolderId = (): string => (
   // Without HTTPS a browser has no randomUUID.

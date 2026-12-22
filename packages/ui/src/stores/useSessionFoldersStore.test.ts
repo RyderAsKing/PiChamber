@@ -28,6 +28,7 @@ const safeStorage = {
 mock.module('./utils/safeStorage', () => ({
   getDeferredSafeStorage: () => safeStorage,
   getSafeStorage: () => safeStorage,
+  onPageEnd: () => () => {},
 }));
 
 mock.module('@/lib/runtime-fetch', () => ({
