@@ -469,4 +469,3 @@ test('the logo gives way after six seconds, for a session already open, and for 
   await event('online');
   expect(sees()).toEqual(shell);
 });
-
