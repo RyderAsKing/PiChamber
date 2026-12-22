@@ -1,874 +1,265 @@
+const COMMIT_HASH = /^[0-9a-fA-F]{7,40}$/;
+
+class InvalidGitRequest extends Error {}
+
+function requireInput(valid, message) {
+  if (!valid) throw new InvalidGitRequest(message);
+}
+
+const isText = (value) => typeof value === 'string' && value !== '';
+
+function readDirectory(value) {
+  const raw = Array.isArray(value) ? value[0] : value;
+  return typeof raw === 'string' ? raw.trim() : '';
+}
+
+function readContextLines(value) {
+  const lines = value ? parseInt(String(value), 10) : undefined;
+  return Number.isFinite(lines) ? lines : 3;
+}
+
+function readCommitHash(req) {
+  const hash = req.body?.hash;
+  requireInput(isText(hash) && COMMIT_HASH.test(hash), 'Invalid commit hash');
+  return hash;
+}
+
+function readFilePaths(req) {
+  const { path, paths } = req.body || {};
+  const filePaths = Array.isArray(paths) ? paths : [path];
+  requireInput(filePaths.some((value) => typeof value === 'string' && value.trim()), 'path parameter is required');
+  return filePaths;
+}
+
+function gitErrorText(error) {
+  const parts = [error?.message, error?.stderr, error?.stdout]
+    .map((value) => (typeof value === 'string' ? value.trim() : ''))
+    .filter(Boolean);
+  return parts.length ? parts.join('\n') : String(error ?? '');
+}
+
+const isNonRepoGitError = (error) => /not a git repository/i.test(gitErrorText(error));
+
+const nonRepoStatusPayload = () => ({
+  isGitRepository: false,
+  files: [],
+  branch: null,
+  ahead: 0,
+  behind: 0,
+});
+
 export function registerGitRoutes(app) {
-  let gitLibraries = null;
-  const getGitLibraries = async () => {
-    if (!gitLibraries) {
-      gitLibraries = await import('./index.js');
-    }
-    return gitLibraries;
-  };
-
-  const resolveDirectoryQuery = (value) => {
-    const raw = Array.isArray(value) ? value[0] : value;
-    if (typeof raw !== 'string') {
-      return null;
-    }
-    const trimmed = raw.trim();
-    return trimmed || null;
-  };
-
-  const extractGitErrorText = (error) => {
-    const message = typeof error?.message === 'string' ? error.message : '';
-    const stderr = typeof error?.stderr === 'string' ? error.stderr : '';
-    const stdout = typeof error?.stdout === 'string' ? error.stdout : '';
-    const fallback = !message && error != null ? String(error) : '';
-    return [message, stderr, stdout, fallback]
-      .map((value) => String(value || '').trim())
-      .filter(Boolean)
-      .join('\n');
-  };
-
-  const isNonRepoGitError = (error) => /not a git repository/i.test(extractGitErrorText(error));
-
-  const nonRepoStatusPayload = () => ({
-    isGitRepository: false,
-    files: [],
-    branch: null,
-    ahead: 0,
-    behind: 0,
-  });
-
-  app.get('/api/git/check', async (req, res) => {
-    const { isGitRepository } = await getGitLibraries();
-    try {
-      const directory = resolveDirectoryQuery(req.query.directory);
-      if (!directory) {
-        return res.status(400).json({ error: 'directory parameter is required' });
-      }
-
-      const isRepo = await isGitRepository(directory);
-      res.json({ isGitRepository: isRepo });
-    } catch (error) {
-      if (isNonRepoGitError(error)) {
-        console.warn('Git check treated non-repository path as not a git repo:', extractGitErrorText(error));
-        return res.json({ isGitRepository: false });
-      }
-      console.error('Failed to check git repository:', error);
-      res.status(500).json({ error: 'Failed to check git repository' });
-    }
-  });
-
-  app.post('/api/git/init', async (req, res) => {
-    const { initRepository } = await getGitLibraries();
-    try {
-      const directory = resolveDirectoryQuery(req.query.directory);
-      if (!directory) {
-        return res.status(400).json({ error: 'directory parameter is required' });
-      }
-      res.json(await initRepository(directory));
-    } catch (error) {
-      console.error('Failed to initialize git repository:', error);
-      res.status(400).json({ error: error.message || 'Failed to initialize Git repository' });
-    }
-  });
-
-  app.get('/api/git/status', async (req, res) => {
-    const { getStatus, isGitRepository } = await getGitLibraries();
-
-    try {
-      const directory = resolveDirectoryQuery(req.query.directory);
-      if (!directory) {
-        return res.status(400).json({ error: 'directory parameter is required' });
-      }
-
-      const isRepo = await isGitRepository(directory);
-      if (!isRepo) {
-        return res.json(nonRepoStatusPayload());
-      }
-
-      const mode = req.query.mode === 'light' ? 'light' : undefined;
-      const status = await getStatus(directory, { mode });
-      res.json(status);
-    } catch (error) {
-      // Non-repo / GitError must not abort callers that enumerate projects or
-      // sessions (e.g. sidebar discovery). Log a warning and continue.
-      if (isNonRepoGitError(error)) {
-        console.warn('Git status skipped for non-repository path:', extractGitErrorText(error));
-        return res.json(nonRepoStatusPayload());
-      }
-      console.error('Failed to get git status:', error);
-      res.status(500).json({ error: error.message || 'Failed to get git status' });
-    }
-  });
-
-  app.get('/api/git/worktrees', async (req, res) => {
-    const { getWorktrees } = await getGitLibraries();
-    try {
-      const directory = resolveDirectoryQuery(req.query.directory);
-      if (!directory) {
-        return res.status(400).json({ error: 'directory parameter is required' });
-      }
-      res.json({ worktrees: await getWorktrees(directory) });
-    } catch (error) {
-      console.error('Failed to list git worktrees:', error);
-      res.status(500).json({ error: error.message || 'Failed to list git worktrees' });
-    }
-  });
-
-  app.post('/api/git/worktrees/validate', async (req, res) => {
-    const { validateWorktreeCreate } = await getGitLibraries();
-    try {
-      const directory = resolveDirectoryQuery(req.query.directory);
-      if (!directory) {
-        return res.status(400).json({ error: 'directory parameter is required' });
-      }
-      res.json(await validateWorktreeCreate(directory, req.body ?? {}));
-    } catch (error) {
-      console.error('Failed to validate git worktree:', error);
-      res.status(400).json({ error: error.message || 'Failed to validate git worktree' });
-    }
-  });
-
-  app.post('/api/git/worktrees', async (req, res) => {
-    const { createWorktree } = await getGitLibraries();
-    try {
-      const directory = resolveDirectoryQuery(req.query.directory);
-      if (!directory) {
-        return res.status(400).json({ error: 'directory parameter is required' });
-      }
-      res.status(201).json(await createWorktree(directory, req.body ?? {}));
-    } catch (error) {
-      console.error('Failed to create git worktree:', error);
-      res.status(400).json({ error: error.message || 'Failed to create git worktree' });
-    }
-  });
-
-  app.delete('/api/git/worktrees', async (req, res) => {
-    const { removeWorktree } = await getGitLibraries();
-    try {
-      const directory = resolveDirectoryQuery(req.query.directory);
-      if (!directory) {
-        return res.status(400).json({ error: 'directory parameter is required' });
-      }
-
-      const worktreeDirectory = resolveDirectoryQuery(req.body?.directory);
-      if (!worktreeDirectory) {
-        return res.status(400).json({ error: 'worktree directory is required' });
-      }
-
-      const payload = {
-        directory: worktreeDirectory,
-        force: req.body?.force === true,
-        // User-facing removal must target an entry currently registered by Git;
-        // orphan cleanup remains an internal service capability.
-        allowOrphanCleanup: false,
-      };
-      res.json({ success: await removeWorktree(directory, payload) });
-    } catch (error) {
-      console.error('Failed to remove git worktree:', error);
-      res.status(400).json({ error: error.message || 'Failed to remove git worktree' });
-    }
-  });
-
-  app.get('/api/git/worktrees/bootstrap-status', async (req, res) => {
-    const { getWorktreeBootstrapStatus } = await getGitLibraries();
-    try {
-      const directory = resolveDirectoryQuery(req.query.directory);
-      if (!directory) {
-        return res.status(400).json({ error: 'directory parameter is required' });
-      }
-      res.json(await getWorktreeBootstrapStatus(directory));
-    } catch (error) {
-      console.error('Failed to get git worktree bootstrap status:', error);
-      res.status(500).json({ error: error.message || 'Failed to get git worktree bootstrap status' });
-    }
-  });
-
-  app.get('/api/git/diff', async (req, res) => {
-    const { getDiff, resolveDiffSource } = await getGitLibraries();
-    try {
-      const directory = req.query.directory;
-      if (!directory) {
-        return res.status(400).json({ error: 'directory parameter is required' });
-      }
-
-      const path = req.query.path;
-      if (!path || typeof path !== 'string') {
-        return res.status(400).json({ error: 'path parameter is required' });
-      }
-
-      let source;
+  /**
+   * One Git route. `run(git, directory, req)` returns the JSON answer. A failure answers `failureStatus` with Git's
+   * own message, or `Failed to <task>` when it has none.
+   */
+  const route = (method, path, task, run, { successStatus = 200, failureStatus = 500 } = {}) => {
+    app[method](`/api/git/${path}`, async (req, res) => {
+      const git = await import('./index.js');
       try {
-        source = resolveDiffSource({
-          source: req.query.source,
-          staged: req.query.staged === 'true',
-        });
+        const directory = readDirectory(req.query.directory);
+        requireInput(directory, 'directory parameter is required');
+        const answer = await run(git, directory, req);
+        res.status(successStatus).json(answer);
       } catch (error) {
-        return res.status(400).json({ error: error.message });
+        if (error instanceof InvalidGitRequest) {
+          return res.status(400).json({ error: error.message });
+        }
+        console.error(`Failed to ${task}:`, error);
+        res.status(error.statusCode || failureStatus).json({
+          error: error.message || `Failed to ${task}`,
+          ...(typeof error.code === 'string' ? { code: error.code } : {}),
+          ...(typeof error.currentBranch === 'string' || error.currentBranch === null
+            ? { currentBranch: error.currentBranch }
+            : {}),
+        });
       }
-      const context = req.query.context ? parseInt(String(req.query.context), 10) : undefined;
+    });
+  };
 
-      const diff = await getDiff(directory, {
-        path,
-        source,
-        contextLines: Number.isFinite(context) ? context : 3,
-      });
-
-      res.json({ diff });
+  // A folder that is no repository must not abort callers that go through every project (the sidebar does).
+  const orNonRepository = async (payload, run) => {
+    try {
+      return await run();
     } catch (error) {
-      console.error('Failed to get git diff:', error);
-      res.status(500).json({ error: error.message || 'Failed to get git diff' });
+      if (!isNonRepoGitError(error)) throw error;
+      console.warn('Git treated a path as not a repository:', gitErrorText(error));
+      return payload;
     }
+  };
+
+  route('get', 'check', 'check git repository', (git, directory) => (
+    orNonRepository({ isGitRepository: false }, async () => ({ isGitRepository: await git.isGitRepository(directory) }))
+  ));
+
+  route('post', 'init', 'initialize Git repository', (git, directory) => git.initRepository(directory), { failureStatus: 400 });
+
+  route('get', 'status', 'get git status', (git, directory, req) => (
+    orNonRepository(nonRepoStatusPayload(), async () => {
+      if (!await git.isGitRepository(directory)) return nonRepoStatusPayload();
+      return git.getStatus(directory, { mode: req.query.mode === 'light' ? 'light' : undefined });
+    })
+  ));
+
+  route('get', 'worktrees', 'list git worktrees', async (git, directory) => ({ worktrees: await git.getWorktrees(directory) }));
+
+  route('post', 'worktrees/validate', 'validate git worktree', (git, directory, req) => (
+    git.validateWorktreeCreate(directory, req.body ?? {})
+  ), { failureStatus: 400 });
+
+  route('post', 'worktrees', 'create git worktree', (git, directory, req) => (
+    git.createWorktree(directory, req.body ?? {})
+  ), { successStatus: 201, failureStatus: 400 });
+
+  route('delete', 'worktrees', 'remove git worktree', async (git, directory, req) => {
+    const worktreeDirectory = readDirectory(req.body?.directory);
+    requireInput(worktreeDirectory, 'worktree directory is required');
+    return { success: await git.removeWorktree(directory, { directory: worktreeDirectory, force: req.body.force === true }) };
+  }, { failureStatus: 400 });
+
+  route('get', 'worktrees/bootstrap-status', 'get git worktree bootstrap status', (git, directory) => (
+    git.getWorktreeBootstrapStatus(directory)
+  ));
+
+  route('get', 'diff', 'get git diff', async (git, directory, req) => {
+    const { path } = req.query;
+    requireInput(isText(path), 'path parameter is required');
+    let source;
+    try {
+      source = git.resolveDiffSource({ source: req.query.source, staged: req.query.staged === 'true' });
+    } catch (error) {
+      throw new InvalidGitRequest(error.message);
+    }
+    return { diff: await git.getDiff(directory, { path, source, contextLines: readContextLines(req.query.context) }) };
   });
 
-  app.get('/api/git/file-diff', async (req, res) => {
-    const { getFileDiff } = await getGitLibraries();
-    try {
-      const directory = req.query.directory;
-      if (!directory || typeof directory !== 'string') {
-        return res.status(400).json({ error: 'directory parameter is required' });
-      }
-
-      const pathParam = req.query.path;
-      if (!pathParam || typeof pathParam !== 'string') {
-        return res.status(400).json({ error: 'path parameter is required' });
-      }
-
-      const staged = req.query.staged === 'true';
-
-      const result = await getFileDiff(directory, {
-        path: pathParam,
-        staged,
-      });
-
-      res.json({
-        original: result.original,
-        modified: result.modified,
-        path: result.path,
-        isBinary: Boolean(result.isBinary),
-      });
-    } catch (error) {
-      console.error('Failed to get git file diff:', error);
-      res.status(500).json({ error: error.message || 'Failed to get git file diff' });
-    }
+  route('get', 'file-diff', 'get git file diff', async (git, directory, req) => {
+    const { path } = req.query;
+    requireInput(isText(path), 'path parameter is required');
+    return git.getFileDiff(directory, { path, staged: req.query.staged === 'true' });
   });
 
-  app.get('/api/git/range-diff', async (req, res) => {
-    const { getRangeDiff } = await getGitLibraries();
-    try {
-      const directory = req.query.directory;
-      if (!directory || typeof directory !== 'string') {
-        return res.status(400).json({ error: 'directory parameter is required' });
-      }
-
-      const base = req.query.base;
-      const head = req.query.head;
-      if (!base || typeof base !== 'string' || !head || typeof head !== 'string') {
-        return res.status(400).json({ error: 'base and head parameters are required' });
-      }
-
-      const pathParam = typeof req.query.path === 'string' && req.query.path ? req.query.path : undefined;
-      const context = req.query.context ? parseInt(String(req.query.context), 10) : undefined;
-
-      const diff = await getRangeDiff(directory, {
+  route('get', 'range-diff', 'get git range diff', async (git, directory, req) => {
+    const { base, head, path } = req.query;
+    requireInput(isText(base) && isText(head), 'base and head parameters are required');
+    return {
+      diff: await git.getRangeDiff(directory, {
         base,
         head,
-        path: pathParam,
-        contextLines: Number.isFinite(context) ? context : 3,
-      });
-
-      res.json({ diff });
-    } catch (error) {
-      console.error('Failed to get git range diff:', error);
-      res.status(500).json({ error: error.message || 'Failed to get git range diff' });
-    }
+        path: isText(path) ? path : undefined,
+        contextLines: readContextLines(req.query.context),
+      }),
+    };
   });
 
-  app.post('/api/git/revert', async (req, res) => {
-    const { revertFile } = await getGitLibraries();
-    try {
-      const directory = req.query.directory;
-      if (!directory) {
-        return res.status(400).json({ error: 'directory parameter is required' });
-      }
-
-      const { path, scope } = req.body || {};
-      if (!path || typeof path !== 'string') {
-        return res.status(400).json({ error: 'path parameter is required' });
-      }
-
-      await revertFile(directory, path, { scope });
-      res.json({ success: true });
-    } catch (error) {
-      console.error('Failed to revert git file:', error);
-      res.status(500).json({ error: error.message || 'Failed to revert git file' });
-    }
+  route('post', 'revert', 'revert git file', async (git, directory, req) => {
+    const { path, scope } = req.body || {};
+    requireInput(isText(path), 'path parameter is required');
+    await git.revertFile(directory, path, { scope });
+    return { success: true };
   });
 
-  app.post('/api/git/stage', async (req, res) => {
-    const { stageFiles } = await getGitLibraries();
-    try {
-      const directory = req.query.directory;
-      if (!directory) {
-        return res.status(400).json({ error: 'directory parameter is required' });
-      }
-
-      const { path, paths } = req.body || {};
-      const filePaths = Array.isArray(paths) ? paths : [path];
-      if (!filePaths.some((value) => typeof value === 'string' && value.trim())) {
-        return res.status(400).json({ error: 'path parameter is required' });
-      }
-
-      await stageFiles(directory, filePaths);
-      res.json({ success: true });
-    } catch (error) {
-      console.error('Failed to stage git file:', error);
-      res.status(500).json({ error: error.message || 'Failed to stage git file' });
-    }
+  route('post', 'stage', 'stage git file', async (git, directory, req) => {
+    await git.stageFiles(directory, readFilePaths(req));
+    return { success: true };
   });
 
-  app.post('/api/git/unstage', async (req, res) => {
-    const { unstageFiles } = await getGitLibraries();
-    try {
-      const directory = req.query.directory;
-      if (!directory) {
-        return res.status(400).json({ error: 'directory parameter is required' });
-      }
-
-      const { path, paths } = req.body || {};
-      const filePaths = Array.isArray(paths) ? paths : [path];
-      if (!filePaths.some((value) => typeof value === 'string' && value.trim())) {
-        return res.status(400).json({ error: 'path parameter is required' });
-      }
-
-      await unstageFiles(directory, filePaths);
-      res.json({ success: true });
-    } catch (error) {
-      console.error('Failed to unstage git file:', error);
-      res.status(500).json({ error: error.message || 'Failed to unstage git file' });
-    }
+  route('post', 'unstage', 'unstage git file', async (git, directory, req) => {
+    await git.unstageFiles(directory, readFilePaths(req));
+    return { success: true };
   });
 
-  app.post('/api/git/pull', async (req, res) => {
-    const { pull } = await getGitLibraries();
-    try {
-      const directory = req.query.directory;
-      if (!directory) {
-        return res.status(400).json({ error: 'directory parameter is required' });
-      }
+  route('post', 'pull', 'pull from remote', (git, directory, req) => git.pull(directory, req.body));
+  route('post', 'push', 'push to remote', (git, directory, req) => git.push(directory, req.body));
+  route('post', 'fetch', 'fetch from remote', (git, directory, req) => git.fetch(directory, req.body));
+  route('get', 'remotes', 'get remotes', (git, directory) => git.getRemotes(directory));
 
-      const result = await pull(directory, req.body);
-      res.json(result);
-    } catch (error) {
-      console.error('Failed to pull:', error);
-      res.status(500).json({ error: error.message || 'Failed to pull from remote' });
-    }
+  route('get', 'stashes', 'list stashes', async (git, directory) => ({ stashes: await git.listStashes(directory) }));
+  route('post', 'stashes/file-counts', 'count stash files', async (git, directory, req) => (
+    { counts: await git.countStashFiles(directory, req.body?.refs) }
+  ));
+  route('post', 'stash', 'stash changes', (git, directory, req) => git.stashPush(directory, req.body));
+  route('post', 'stash/apply', 'apply stash', (git, directory, req) => git.stashApply(directory, req.body));
+  route('post', 'stash/pop', 'pop stash', (git, directory, req) => git.stashPop(directory, req.body));
+  route('post', 'stash/drop', 'drop stash', (git, directory, req) => git.stashDrop(directory, req.body));
+
+  route('post', 'rebase', 'rebase', (git, directory, req) => git.rebase(directory, req.body));
+  route('post', 'rebase/abort', 'abort rebase', (git, directory) => git.abortRebase(directory));
+  route('post', 'rebase/continue', 'continue rebase', (git, directory) => git.continueRebase(directory));
+  route('post', 'merge', 'merge', (git, directory, req) => git.merge(directory, req.body));
+  route('post', 'merge/abort', 'abort merge', (git, directory) => git.abortMerge(directory));
+  route('post', 'merge/continue', 'continue merge', (git, directory) => git.continueMerge(directory));
+  route('get', 'conflict-details', 'get conflict details', (git, directory) => git.getConflictDetails(directory));
+
+  route('post', 'commit', 'create commit', (git, directory, req) => {
+    const { message, addAll, files, stageFiles } = req.body || {};
+    requireInput(message, 'message is required');
+    return git.commit(directory, message, { addAll, files, stageFiles });
   });
 
-  app.post('/api/git/push', async (req, res) => {
-    const { push } = await getGitLibraries();
-    try {
-      const directory = req.query.directory;
-      if (!directory) {
-        return res.status(400).json({ error: 'directory parameter is required' });
-      }
+  route('get', 'branches', 'get branches', (git, directory) => git.getBranches(directory));
 
-      const result = await push(directory, req.body);
-      res.json(result);
-    } catch (error) {
-      console.error('Failed to push:', error);
-      res.status(500).json({ error: error.message || 'Failed to push to remote' });
-    }
+  route('post', 'branches', 'create branch', (git, directory, req) => {
+    const { name, startPoint } = req.body || {};
+    requireInput(name, 'name is required');
+    return git.createBranch(directory, name, { startPoint });
   });
 
-  app.get('/api/git/stashes', async (req, res) => {
-    const { listStashes } = await getGitLibraries();
-    try {
-      const directory = req.query.directory;
-      if (!directory) return res.status(400).json({ error: 'directory parameter is required' });
-      res.json({ stashes: await listStashes(directory) });
-    } catch (error) {
-      console.error('Failed to list stashes:', error);
-      res.status(500).json({ error: error.message || 'Failed to list stashes' });
-    }
+  route('put', 'branches/rename', 'rename branch', (git, directory, req) => {
+    const { oldName, newName } = req.body || {};
+    requireInput(oldName, 'oldName is required');
+    requireInput(newName, 'newName is required');
+    return git.renameBranch(directory, oldName, newName);
   });
 
-  app.post('/api/git/stashes/file-counts', async (req, res) => {
-    const { countStashFiles } = await getGitLibraries();
-    try {
-      const directory = req.query.directory;
-      if (!directory) return res.status(400).json({ error: 'directory parameter is required' });
-      res.json({ counts: await countStashFiles(directory, req.body?.refs) });
-    } catch (error) {
-      console.error('Failed to count stash files:', error);
-      res.status(500).json({ error: error.message || 'Failed to count stash files' });
-    }
+  route('post', 'checkout', 'checkout branch', (git, directory, req) => {
+    const body = req.body || {};
+    const { branch, expectedCurrent, localOnly } = body;
+    const hasExpectedCurrent = Object.hasOwn(body, 'expectedCurrent');
+    requireInput(typeof branch === 'string' && branch.trim(), 'branch is required');
+    requireInput(
+      !hasExpectedCurrent || expectedCurrent === null || typeof expectedCurrent === 'string',
+      'expectedCurrent must be a branch name or null',
+    );
+    requireInput(localOnly === undefined || typeof localOnly === 'boolean', 'localOnly must be a boolean');
+    return git.checkoutBranch(directory, branch, {
+      ...(hasExpectedCurrent ? { expectedCurrent } : {}),
+      ...(localOnly ? { localOnly: true } : {}),
+    });
   });
 
-  app.post('/api/git/stash', async (req, res) => {
-    const { stashPush } = await getGitLibraries();
-    try {
-      const directory = req.query.directory;
-      if (!directory) return res.status(400).json({ error: 'directory parameter is required' });
-      res.json(await stashPush(directory, req.body));
-    } catch (error) {
-      console.error('Failed to stash changes:', error);
-      res.status(500).json({ error: error.message || 'Failed to stash changes' });
-    }
+  route('post', 'checkout-commit', 'checkout commit', (git, directory, req) => git.checkoutCommit(directory, readCommitHash(req)));
+  route('post', 'cherry-pick', 'cherry-pick', (git, directory, req) => git.cherryPick(directory, readCommitHash(req)));
+  route('post', 'revert-commit', 'revert commit', (git, directory, req) => git.revertCommit(directory, readCommitHash(req)));
+
+  route('post', 'reset-to-commit', 'reset', (git, directory, req) => {
+    const hash = readCommitHash(req);
+    const { mode, force } = req.body;
+    requireInput(['soft', 'mixed', 'hard'].includes(mode), 'mode must be soft, mixed, or hard');
+    return git.resetToCommit(directory, hash, mode, force === true);
   });
 
-  app.post('/api/git/stash/apply', async (req, res) => {
-    const { stashApply } = await getGitLibraries();
-    try {
-      const directory = req.query.directory;
-      if (!directory) return res.status(400).json({ error: 'directory parameter is required' });
-      res.json(await stashApply(directory, req.body));
-    } catch (error) {
-      console.error('Failed to apply stash:', error);
-      res.status(500).json({ error: error.message || 'Failed to apply stash' });
-    }
+  route('get', 'log', 'get commit log', (git, directory, req) => {
+    const { maxCount, from, to, file, all } = req.query;
+    return git.getLog(directory, {
+      maxCount: maxCount ? parseInt(maxCount, 10) : undefined,
+      from,
+      to,
+      file,
+      all: all === 'true',
+    });
   });
 
-  app.post('/api/git/stash/pop', async (req, res) => {
-    const { stashPop } = await getGitLibraries();
-    try {
-      const directory = req.query.directory;
-      if (!directory) return res.status(400).json({ error: 'directory parameter is required' });
-      res.json(await stashPop(directory, req.body));
-    } catch (error) {
-      console.error('Failed to pop stash:', error);
-      res.status(500).json({ error: error.message || 'Failed to pop stash' });
-    }
+  route('get', 'commit-files', 'get commit files', (git, directory, req) => {
+    requireInput(req.query.hash, 'hash parameter is required');
+    return git.getCommitFiles(directory, req.query.hash);
   });
 
-  app.post('/api/git/stash/drop', async (req, res) => {
-    const { stashDrop } = await getGitLibraries();
-    try {
-      const directory = req.query.directory;
-      if (!directory) return res.status(400).json({ error: 'directory parameter is required' });
-      res.json(await stashDrop(directory, req.body));
-    } catch (error) {
-      console.error('Failed to drop stash:', error);
-      res.status(500).json({ error: error.message || 'Failed to drop stash' });
-    }
+  route('get', 'commit-file-diff', 'get commit file diff', (git, directory, req) => {
+    const { hash, path, binary } = req.query;
+    requireInput(isText(hash), 'hash parameter is required');
+    requireInput(COMMIT_HASH.test(hash), 'hash must be a valid commit SHA');
+    requireInput(isText(path), 'path parameter is required');
+    return git.getCommitFileDiff(directory, hash, path, binary === 'true');
   });
-
-  app.post('/api/git/fetch', async (req, res) => {
-    const { fetch: gitFetch } = await getGitLibraries();
-    try {
-      const directory = req.query.directory;
-      if (!directory) {
-        return res.status(400).json({ error: 'directory parameter is required' });
-      }
-
-      const result = await gitFetch(directory, req.body);
-      res.json(result);
-    } catch (error) {
-      console.error('Failed to fetch:', error);
-      res.status(500).json({ error: error.message || 'Failed to fetch from remote' });
-    }
-  });
-
-  app.get('/api/git/remotes', async (req, res) => {
-    const { getRemotes } = await getGitLibraries();
-    try {
-      const directory = req.query.directory;
-      if (!directory) {
-        return res.status(400).json({ error: 'directory parameter is required' });
-      }
-
-      const remotes = await getRemotes(directory);
-      res.json(remotes);
-    } catch (error) {
-      console.error('Failed to get remotes:', error);
-      res.status(500).json({ error: error.message || 'Failed to get remotes' });
-    }
-  });
-
-  app.post('/api/git/rebase', async (req, res) => {
-    const { rebase } = await getGitLibraries();
-    try {
-      const directory = req.query.directory;
-      if (!directory) {
-        return res.status(400).json({ error: 'directory parameter is required' });
-      }
-
-      const result = await rebase(directory, req.body);
-      res.json(result);
-    } catch (error) {
-      console.error('Failed to rebase:', error);
-      res.status(500).json({ error: error.message || 'Failed to rebase' });
-    }
-  });
-
-  app.post('/api/git/rebase/abort', async (req, res) => {
-    const { abortRebase } = await getGitLibraries();
-    try {
-      const directory = req.query.directory;
-      if (!directory) {
-        return res.status(400).json({ error: 'directory parameter is required' });
-      }
-
-      const result = await abortRebase(directory);
-      res.json(result);
-    } catch (error) {
-      console.error('Failed to abort rebase:', error);
-      res.status(500).json({ error: error.message || 'Failed to abort rebase' });
-    }
-  });
-
-  app.post('/api/git/merge', async (req, res) => {
-    const { merge } = await getGitLibraries();
-    try {
-      const directory = req.query.directory;
-      if (!directory) {
-        return res.status(400).json({ error: 'directory parameter is required' });
-      }
-
-      const result = await merge(directory, req.body);
-      res.json(result);
-    } catch (error) {
-      console.error('Failed to merge:', error);
-      res.status(500).json({ error: error.message || 'Failed to merge' });
-    }
-  });
-
-  app.post('/api/git/merge/abort', async (req, res) => {
-    const { abortMerge } = await getGitLibraries();
-    try {
-      const directory = req.query.directory;
-      if (!directory) {
-        return res.status(400).json({ error: 'directory parameter is required' });
-      }
-
-      const result = await abortMerge(directory);
-      res.json(result);
-    } catch (error) {
-      console.error('Failed to abort merge:', error);
-      res.status(500).json({ error: error.message || 'Failed to abort merge' });
-    }
-  });
-
-  app.post('/api/git/rebase/continue', async (req, res) => {
-    const { continueRebase } = await getGitLibraries();
-    try {
-      const directory = req.query.directory;
-      if (!directory) {
-        return res.status(400).json({ error: 'directory parameter is required' });
-      }
-
-      const result = await continueRebase(directory);
-      res.json(result);
-    } catch (error) {
-      console.error('Failed to continue rebase:', error);
-      res.status(500).json({ error: error.message || 'Failed to continue rebase' });
-    }
-  });
-
-  app.post('/api/git/merge/continue', async (req, res) => {
-    const { continueMerge } = await getGitLibraries();
-    try {
-      const directory = req.query.directory;
-      if (!directory) {
-        return res.status(400).json({ error: 'directory parameter is required' });
-      }
-
-      const result = await continueMerge(directory);
-      res.json(result);
-    } catch (error) {
-      console.error('Failed to continue merge:', error);
-      res.status(500).json({ error: error.message || 'Failed to continue merge' });
-    }
-  });
-
-  app.get('/api/git/conflict-details', async (req, res) => {
-    const { getConflictDetails } = await getGitLibraries();
-    try {
-      const directory = req.query.directory;
-      if (!directory) {
-        return res.status(400).json({ error: 'directory parameter is required' });
-      }
-
-      const result = await getConflictDetails(directory);
-      res.json(result);
-    } catch (error) {
-      console.error('Failed to get conflict details:', error);
-      res.status(500).json({ error: error.message || 'Failed to get conflict details' });
-    }
-  });
-
-  app.post('/api/git/commit', async (req, res) => {
-    const { commit } = await getGitLibraries();
-    try {
-      const directory = req.query.directory;
-      if (!directory) {
-        return res.status(400).json({ error: 'directory parameter is required' });
-      }
-
-      const { message, addAll, files, stageFiles } = req.body;
-      if (!message) {
-        return res.status(400).json({ error: 'message is required' });
-      }
-
-      const result = await commit(directory, message, {
-        addAll,
-        files,
-        stageFiles,
-      });
-      res.json(result);
-    } catch (error) {
-      console.error('Failed to commit:', error);
-      res.status(500).json({ error: error.message || 'Failed to create commit' });
-    }
-  });
-
-  app.get('/api/git/branches', async (req, res) => {
-    const { getBranches } = await getGitLibraries();
-    try {
-      const directory = req.query.directory;
-      if (!directory) {
-        return res.status(400).json({ error: 'directory parameter is required' });
-      }
-
-      const branches = await getBranches(directory);
-      res.json(branches);
-    } catch (error) {
-      console.error('Failed to get branches:', error);
-      res.status(500).json({ error: error.message || 'Failed to get branches' });
-    }
-  });
-
-  app.post('/api/git/branches', async (req, res) => {
-    const { createBranch } = await getGitLibraries();
-    try {
-      const directory = req.query.directory;
-      if (!directory) {
-        return res.status(400).json({ error: 'directory parameter is required' });
-      }
-
-      const { name, startPoint } = req.body;
-      if (!name) {
-        return res.status(400).json({ error: 'name is required' });
-      }
-
-      const result = await createBranch(directory, name, { startPoint });
-      res.json(result);
-    } catch (error) {
-      console.error('Failed to create branch:', error);
-      res.status(500).json({ error: error.message || 'Failed to create branch' });
-    }
-  });
-
-
-  app.put('/api/git/branches/rename', async (req, res) => {
-    const { renameBranch } = await getGitLibraries();
-    try {
-      const directory = req.query.directory;
-      if (!directory) {
-        return res.status(400).json({ error: 'directory parameter is required' });
-      }
-
-      const { oldName, newName } = req.body;
-      if (!oldName) {
-        return res.status(400).json({ error: 'oldName is required' });
-      }
-      if (!newName) {
-        return res.status(400).json({ error: 'newName is required' });
-      }
-
-      const result = await renameBranch(directory, oldName, newName);
-      res.json(result);
-    } catch (error) {
-      console.error('Failed to rename branch:', error);
-      res.status(500).json({ error: error.message || 'Failed to rename branch' });
-    }
-  });
-  app.post('/api/git/checkout', async (req, res) => {
-    const { checkoutBranch } = await getGitLibraries();
-    try {
-      const directory = req.query.directory;
-      if (!directory) {
-        return res.status(400).json({ error: 'directory parameter is required' });
-      }
-
-      const { branch, expectedCurrent, localOnly } = req.body;
-      if (typeof branch !== 'string' || !branch.trim()) {
-        return res.status(400).json({ error: 'branch is required' });
-      }
-      if (
-        Object.prototype.hasOwnProperty.call(req.body, 'expectedCurrent')
-        && expectedCurrent !== null
-        && typeof expectedCurrent !== 'string'
-      ) {
-        return res.status(400).json({ error: 'expectedCurrent must be a branch name or null' });
-      }
-      if (localOnly !== undefined && typeof localOnly !== 'boolean') {
-        return res.status(400).json({ error: 'localOnly must be a boolean' });
-      }
-
-      const options = {
-        ...(Object.prototype.hasOwnProperty.call(req.body, 'expectedCurrent') ? { expectedCurrent } : {}),
-        ...(localOnly === true ? { localOnly: true } : {}),
-      };
-      const result = await checkoutBranch(directory, branch, options);
-      res.json(result);
-    } catch (error) {
-      console.error('Failed to checkout branch:', error);
-      res.status(error.statusCode || 500).json({
-        error: error.message || 'Failed to checkout branch',
-        ...(typeof error.code === 'string' ? { code: error.code } : {}),
-        ...(typeof error.currentBranch === 'string' || error.currentBranch === null
-          ? { currentBranch: error.currentBranch }
-          : {}),
-      });
-    }
-  });
-
-  app.post('/api/git/checkout-commit', async (req, res) => {
-    const { checkoutCommit } = await getGitLibraries();
-    try {
-      const directory = req.query.directory;
-      if (!directory) {
-        return res.status(400).json({ error: 'directory parameter is required' });
-      }
-      const { hash } = req.body;
-      if (!req.body.hash || typeof req.body.hash !== 'string' || !/^[0-9a-fA-F]{7,40}$/.test(req.body.hash)) {
-        return res.status(400).json({ error: 'Invalid commit hash' });
-      }
-      const result = await checkoutCommit(directory, hash);
-      res.json(result);
-    } catch (error) {
-      console.error('Failed to checkout commit:', error);
-      res.status(500).json({ error: error.message || 'Failed to checkout commit' });
-    }
-  });
-
-  app.post('/api/git/cherry-pick', async (req, res) => {
-    const { cherryPick } = await getGitLibraries();
-    try {
-      const directory = req.query.directory;
-      if (!directory) {
-        return res.status(400).json({ error: 'directory parameter is required' });
-      }
-      const { hash } = req.body;
-      if (!req.body.hash || typeof req.body.hash !== 'string' || !/^[0-9a-fA-F]{7,40}$/.test(req.body.hash)) {
-        return res.status(400).json({ error: 'Invalid commit hash' });
-      }
-      const result = await cherryPick(directory, hash);
-      res.json(result);
-    } catch (error) {
-      console.error('Failed to cherry-pick:', error);
-      res.status(500).json({ error: error.message || 'Failed to cherry-pick' });
-    }
-  });
-
-  app.post('/api/git/revert-commit', async (req, res) => {
-    const { revertCommit } = await getGitLibraries();
-    try {
-      const directory = req.query.directory;
-      if (!directory) {
-        return res.status(400).json({ error: 'directory parameter is required' });
-      }
-      const { hash } = req.body;
-      if (!req.body.hash || typeof req.body.hash !== 'string' || !/^[0-9a-fA-F]{7,40}$/.test(req.body.hash)) {
-        return res.status(400).json({ error: 'Invalid commit hash' });
-      }
-      const result = await revertCommit(directory, hash);
-      res.json(result);
-    } catch (error) {
-      console.error('Failed to revert commit:', error);
-      res.status(500).json({ error: error.message || 'Failed to revert commit' });
-    }
-  });
-
-  app.post('/api/git/reset-to-commit', async (req, res) => {
-    const { resetToCommit } = await getGitLibraries();
-    try {
-      const directory = req.query.directory;
-      if (!directory) {
-        return res.status(400).json({ error: 'directory parameter is required' });
-      }
-      const { hash, mode, force } = req.body;
-      if (!req.body.hash || typeof req.body.hash !== 'string' || !/^[0-9a-fA-F]{7,40}$/.test(req.body.hash)) {
-        return res.status(400).json({ error: 'Invalid commit hash' });
-      }
-      if (!['soft', 'mixed', 'hard'].includes(mode)) {
-        return res.status(400).json({ error: 'mode must be soft, mixed, or hard' });
-      }
-      const result = await resetToCommit(directory, hash, mode, force === true);
-      res.json(result);
-    } catch (error) {
-      console.error('Failed to reset to commit:', error);
-      res.status(500).json({ error: error.message || 'Failed to reset' });
-    }
-  });
-
-  app.get('/api/git/log', async (req, res) => {
-    const { getLog } = await getGitLibraries();
-    try {
-      const directory = req.query.directory;
-      if (!directory) {
-        return res.status(400).json({ error: 'directory parameter is required' });
-      }
-
-      const { maxCount, from, to, file } = req.query;
-      const all = req.query.all === 'true';
-      const log = await getLog(directory, {
-        maxCount: maxCount ? parseInt(maxCount) : undefined,
-        from,
-        to,
-        file,
-        all
-      });
-      res.json(log);
-    } catch (error) {
-      console.error('Failed to get log:', error);
-      res.status(500).json({ error: error.message || 'Failed to get commit log' });
-    }
-  });
-
-  app.get('/api/git/commit-files', async (req, res) => {
-    const { getCommitFiles } = await getGitLibraries();
-    try {
-      const { directory, hash } = req.query;
-      if (!directory) {
-        return res.status(400).json({ error: 'directory parameter is required' });
-      }
-      if (!hash) {
-        return res.status(400).json({ error: 'hash parameter is required' });
-      }
-
-      const result = await getCommitFiles(directory, hash);
-      res.json(result);
-    } catch (error) {
-      console.error('Failed to get commit files:', error);
-      res.status(500).json({ error: error.message || 'Failed to get commit files' });
-    }
-  });
-
-  app.get('/api/git/commit-file-diff', async (req, res) => {
-    const { getCommitFileDiff } = await getGitLibraries();
-    try {
-      const { directory, hash, path: filePath } = req.query;
-      if (!directory || typeof directory !== 'string') {
-        return res.status(400).json({ error: 'directory parameter is required' });
-      }
-      if (!hash || typeof hash !== 'string') {
-        return res.status(400).json({ error: 'hash parameter is required' });
-      }
-      if (!/^[0-9a-fA-F]{7,40}$/.test(hash)) {
-        return res.status(400).json({ error: 'hash must be a valid commit SHA' });
-      }
-      if (!filePath || typeof filePath !== 'string') {
-        return res.status(400).json({ error: 'path parameter is required' });
-      }
-
-      const isBinary = req.query.binary === 'true';
-      const result = await getCommitFileDiff(directory, hash, filePath, isBinary);
-      res.json(result);
-    } catch (error) {
-      console.error('Failed to get commit file diff:', error);
-      res.status(500).json({ error: error.message || 'Failed to get commit file diff' });
-    }
-  });
-
 }
