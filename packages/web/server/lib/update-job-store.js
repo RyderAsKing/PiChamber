@@ -91,7 +91,7 @@ export const createUpdateJobStore = ({
     // The job file outlives the worker (it sits in the data folder, a volume
     // in a container), and a later process can get the worker's pid, so the
     // pid must still belong to the worker that recorded it.
-    if (answers && await isRecordedProcess({ pid: job.workerPid, startId: job.workerStart }, { readStart })) return job;
+    if (answers && await isRecordedProcess({ pid: job.workerPid, startId: job.workerStart, recordedAt: job.updatedAt }, { readStart })) return job;
     return writeFileValue({
       ...job,
       state: 'failed',

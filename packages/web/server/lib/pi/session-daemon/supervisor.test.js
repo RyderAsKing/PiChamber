@@ -588,7 +588,9 @@ describe('Pi session daemon supervisor', () => {
       await expect(supervisor.start()).resolves.toMatchObject({ state: 'ready', reused: false });
       // The new daemon records its own start beside its pid.
       const state = JSON.parse(await readFile(supervisor.paths.stateFile, 'utf8'));
-      if (process.platform === 'linux' || process.platform === 'darwin') expect(state.pidStart).toMatch(/^(\d+(@[0-9a-f-]+)?|darwin-\d+)$/);
+      if (process.platform === 'linux' || process.platform === 'darwin' || process.platform === 'win32') {
+        expect(state.pidStart).toMatch(/^(\d+(@[0-9a-f-]+)?|darwin-\d+|win32-\d+)$/);
+      }
     }, 20_000);
 
     it('still refuses while the process that wrote the state file runs', async () => {
@@ -610,6 +612,159 @@ describe('Pi session daemon supervisor', () => {
       supervisor = createPiSessionDaemonSupervisor({ env, cwd, startupTimeoutMs: 5_000 });
       await expect(supervisor.start()).resolves.toMatchObject({ state: 'ready', reused: false });
     }, 20_000);
+
+    it('serializes concurrent stale operation-lock reclamation across server processes', async () => {
+      const { env, cwd, profileDir } = await setup();
+      const stalePid = 36;
+      const daemonPid = 55_001;
+      const procA = { pid: 40_101, execPath: process.execPath, versions: {}, kill: () => true };
+      const procB = { pid: 40_102, execPath: process.execPath, versions: {}, kill: () => true };
+      await writeFile(join(profileDir, 'operation.lock'), JSON.stringify({
+        pid: stalePid,
+        startTime: '1@boot-before-restart',
+        nonce: 'server-before-restart',
+        claimedAt: new Date().toISOString(),
+      }));
+
+      let bStartedProbing;
+      const bIsProbing = new Promise((resolve) => { bStartedProbing = resolve; });
+      let releaseBProbe;
+      const bProbeGate = new Promise((resolve) => { releaseBProbe = resolve; });
+      let aSpawned;
+      const aDidSpawn = new Promise((resolve) => { aSpawned = resolve; });
+      let allowDaemonReady;
+      const daemonMayBeReady = new Promise((resolve) => { allowDaemonReady = resolve; });
+
+      const readStartFor = (caller) => async (pid) => {
+        if (pid === procA.pid) return { id: '40101@boot-after', startedAtMs: null };
+        if (pid === procB.pid) return { id: '40102@boot-after', startedAtMs: null };
+        if (pid === daemonPid) return { id: '55001@boot-after', startedAtMs: null };
+        if (pid === stalePid) {
+          if (caller === 'B') {
+            bStartedProbing();
+            await bProbeGate;
+          }
+          return { id: '2@boot-after', startedAtMs: null };
+        }
+        return null;
+      };
+
+      let spawnCalls = 0;
+      let spawnedDaemonId = null;
+      let spawnedServerInstanceId = null;
+      let spawnedServerPid = procA.pid;
+      let spawnedBuildId = null;
+      let daemonReady = false;
+      const stateFile = join(profileDir, 'daemon-state.json');
+
+      const spawn = (_command, args) => {
+        spawnCalls += 1;
+        const flag = (name) => args[args.indexOf(name) + 1];
+        spawnedDaemonId = flag('--daemon-id');
+        spawnedServerInstanceId = flag('--server-instance-id');
+        spawnedServerPid = procA.pid;
+        spawnedBuildId = flag('--build-id');
+        const endpoint = flag('--endpoint');
+        const profileKey = flag('--profile-key');
+        const entrypoint = args[0];
+        aSpawned();
+        void daemonMayBeReady.then(async () => {
+          await writeFile(stateFile, JSON.stringify({
+            protocolVersion: 1,
+            pid: daemonPid,
+            pidStart: '55001@boot-after',
+            endpoint,
+            entrypoint,
+            profileKey,
+            daemonId: spawnedDaemonId,
+            serverInstanceId: spawnedServerInstanceId,
+            serverPid: spawnedServerPid,
+            runtime: 'node',
+            buildId: spawnedBuildId,
+            startedAt: new Date().toISOString(),
+          }));
+          daemonReady = true;
+        });
+        return { pid: daemonPid, once() {}, unref() {} };
+      };
+
+      const request = async ({ command, payload }) => {
+        if (!daemonReady) {
+          const error = new Error('not ready');
+          error.code = 'DAEMON_CONNECT_FAILED';
+          throw error;
+        }
+        if (command === 'runtime.health') {
+          return {
+            state: 'ready',
+            protocolVersion: 1,
+            daemonPid,
+            profileKey: 'web',
+            daemonId: spawnedDaemonId,
+            serverInstanceId: spawnedServerInstanceId,
+            serverPid: spawnedServerPid,
+            buildId: spawnedBuildId,
+            capabilities: [],
+            streamEpoch: 'epoch-1',
+          };
+        }
+        if (command === 'runtime.claim') {
+          const current = JSON.parse(await readFile(stateFile, 'utf8'));
+          spawnedServerInstanceId = payload.serverInstanceId;
+          spawnedServerPid = payload.serverPid;
+          await writeFile(stateFile, JSON.stringify({
+            ...current,
+            serverInstanceId: spawnedServerInstanceId,
+            serverPid: spawnedServerPid,
+          }));
+          return { claimed: true };
+        }
+        throw new Error(`Unexpected command ${command}`);
+      };
+
+      const supervisorB = createPiSessionDaemonSupervisor({
+        env,
+        cwd,
+        processLike: procB,
+        readStart: readStartFor('B'),
+        spawn,
+        request,
+        wait: (ms) => new Promise((resolve) => setTimeout(resolve, Math.min(ms, 5))),
+        startupTimeoutMs: 2_000,
+        daemonReadyTimeoutMs: 2_000,
+      });
+      const supervisorA = createPiSessionDaemonSupervisor({
+        env,
+        cwd,
+        processLike: procA,
+        readStart: readStartFor('A'),
+        spawn,
+        request,
+        wait: (ms) => new Promise((resolve) => setTimeout(resolve, Math.min(ms, 5))),
+        startupTimeoutMs: 2_000,
+        daemonReadyTimeoutMs: 2_000,
+      });
+
+      const bStart = supervisorB.start();
+      await bIsProbing;
+
+      const aStart = supervisorA.start();
+      await aDidSpawn;
+
+      // Release B's stale probe while A still holds operation.lock waiting for readiness.
+      releaseBProbe();
+      await new Promise((resolve) => setTimeout(resolve, 40));
+
+      expect(spawnCalls).toBe(1);
+      expect(JSON.parse(await readFile(join(profileDir, 'operation.lock'), 'utf8'))).toMatchObject({ pid: procA.pid });
+
+      allowDaemonReady();
+      await expect(aStart).resolves.toMatchObject({ state: 'ready', reused: false });
+      await expect(bStart).resolves.toMatchObject({ state: 'ready', reused: true });
+      expect(spawnCalls).toBe(1);
+      await expect(readFile(join(profileDir, 'operation.lock'), 'utf8')).rejects.toMatchObject({ code: 'ENOENT' });
+      await expect(readFile(join(profileDir, 'operation.lock.reclaim'), 'utf8')).rejects.toMatchObject({ code: 'ENOENT' });
+    });
   });
 
   it('keeps per-profile daemons independent across one data directory', async () => {

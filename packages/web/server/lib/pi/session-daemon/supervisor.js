@@ -1,13 +1,13 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { execFile, spawn as spawnChildProcess } from 'node:child_process';
 import { closeSync, openSync } from 'node:fs';
-import { chmod, lstat, mkdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
+import { chmod, lstat, mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { userInfo } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
 
 import { resolvePiChamberDataDir } from '../../pichamber-data-dir.js';
-import { readSmallRegularFile } from '../../server/cross-process-lock.js';
+import { CrossProcessLockError, readSmallRegularFile, withCrossProcessLock } from '../../server/cross-process-lock.js';
 import { isRecordedProcess, readProcessStart } from '../../server/process-identity.js';
 import { resolveServerProfile } from '../../server/server-profile.js';
 import { isLocalSessionDaemonEndpoint } from './session-daemon.js';
@@ -148,9 +148,6 @@ const readProcessIdentityFor = (platform) => async (pid) => {
   return null;
 };
 
-const RETRYABLE_LOCK_CREATE_CODES = new Set(['EEXIST', 'EPERM', 'EACCES', 'EBUSY', 'EAGAIN']);
-const FRESH_LOCK_MS = 250;
-
 const chmodIfPossible = async (filePath, mode) => {
   try {
     // A sandbox daemon can write its own profile folder; chmod follows a
@@ -163,17 +160,6 @@ const chmodIfPossible = async (filePath, mode) => {
   }
 };
 
-const readLockClaim = async (lockFile) => {
-  try {
-    const claim = JSON.parse(await readFile(lockFile, 'utf8'));
-    if (Number.isInteger(claim?.pid) && claim.pid > 0) return { claim };
-    return { stale: true };
-  } catch (error) {
-    if (error?.code === 'ENOENT') return { missing: true };
-    return { stale: true };
-  }
-};
-
 // Whether the process a pid record names is still running: the pid answers
 // and, where the platform can tell, still belongs to the process that wrote
 // the record (`process-identity.js`). A container numbers pids from 1 on
@@ -182,25 +168,6 @@ const readLockClaim = async (lockFile) => {
 const isRecordedPidRunning = async (processLike, readStart, { pid, startId, recordedAt }) => (
   isPidAlive(processLike, pid) && await isRecordedProcess({ pid, startId, recordedAt }, { readStart })
 );
-
-const shouldStealOperationLock = async (lockFile, processLike, readStart) => {
-  const result = await readLockClaim(lockFile);
-  if (result.missing) return false;
-  if (result.claim && await isRecordedPidRunning(processLike, readStart, {
-    pid: result.claim.pid,
-    startId: result.claim.startTime,
-    recordedAt: result.claim.claimedAt,
-  })) return false;
-  if (result.stale) {
-    try {
-      const info = await stat(lockFile);
-      if (Date.now() - info.mtimeMs < FRESH_LOCK_MS) return false;
-    } catch (error) {
-      return error?.code === 'ENOENT' ? false : true;
-    }
-  }
-  return true;
-};
 
 const resolvePiSessionDaemonPaths = ({
   env = process.env,
@@ -364,45 +331,34 @@ export const createPiSessionDaemonSupervisor = ({
   });
 
   const withOperationLock = async (operation) => {
-    const deadline = Date.now() + startupTimeoutMs;
-    const nonce = randomUUID();
-    const startTime = (await readStart(processLike.pid))?.id;
     // The profile folder for the main daemon; the launcher folder for a
     // launcher daemon.
     await mkdir(dirname(paths.lockFile), { recursive: true, mode: 0o700 });
     await chmodIfPossible(dirname(paths.lockFile), 0o700);
-    while (true) {
-      try {
-        await writeFile(
-          paths.lockFile,
-          JSON.stringify({
-            pid: processLike.pid,
-            ...(startTime ? { startTime } : {}),
-            nonce,
-            claimedAt: new Date().toISOString(),
-          }),
-          { flag: 'wx', mode: 0o600 },
+    let acquired = false;
+    try {
+      return await withCrossProcessLock(
+        paths.lockFile,
+        async () => {
+          acquired = true;
+          await chmodIfPossible(paths.lockFile, 0o600);
+          return operation();
+        },
+        {
+          timeoutMs: startupTimeoutMs,
+          retryDelayMs: RETRY_DELAY_MS,
+          processLike,
+          wait,
+          readStart,
+        },
+      );
+    } catch (error) {
+      if (!acquired && error instanceof CrossProcessLockError) {
+        throw new PiSessionDaemonUnavailableError(
+          error.code === 'LOCK_TIMEOUT' ? 'DAEMON_LOCK_TIMEOUT' : 'DAEMON_LOCK_UNAVAILABLE',
         );
-        await chmodIfPossible(paths.lockFile, 0o600);
-      } catch (error) {
-        if (!RETRYABLE_LOCK_CREATE_CODES.has(error?.code)) throw new PiSessionDaemonUnavailableError('DAEMON_LOCK_UNAVAILABLE');
-        if (await shouldStealOperationLock(paths.lockFile, processLike, readStart)) {
-          await rm(paths.lockFile, { force: true });
-        }
-        if (Date.now() >= deadline) throw new PiSessionDaemonUnavailableError('DAEMON_LOCK_TIMEOUT');
-        await wait(RETRY_DELAY_MS);
-        continue;
       }
-      try {
-        return await operation();
-      } finally {
-        try {
-          const claim = JSON.parse(await readFile(paths.lockFile, 'utf8'));
-          if (claim?.pid === processLike.pid && claim?.nonce === nonce) await rm(paths.lockFile, { force: true });
-        } catch {
-          // A missing or already-replaced lock must not remove another owner.
-        }
-      }
+      throw error;
     }
   };
 

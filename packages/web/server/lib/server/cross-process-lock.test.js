@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -143,6 +143,193 @@ describe('cross-process lock', () => {
     it('steals a claim with this process\'s pid that this process does not hold', async () => {
       const attempt = await setup({ pid: processLike.pid, startTime: '100@boot-a', claimedAt: new Date().toISOString() });
       await expect(attempt(() => ({ id: '100@boot-a', startedAtMs: null }))).resolves.toBe('acquired');
+    });
+
+    it('serializes concurrent stale-claim reclamation across processes when probes finish out of order', async () => {
+      const root = await mkdtemp(join(tmpdir(), 'pichamber-lock-'));
+      const lockFile = join(root, 'concurrent-reclaim.lock');
+      const stalePid = 36;
+      const procA = { pid: 40_001, kill: () => true };
+      const procB = { pid: 40_002, kill: () => true };
+      await writeFile(lockFile, JSON.stringify({
+        pid: stalePid,
+        startTime: '100@boot-a',
+        nonce: 'stale-owner',
+        claimedAt: new Date().toISOString(),
+      }));
+
+      let releaseBProbe;
+      const bProbeGate = new Promise((resolve) => { releaseBProbe = resolve; });
+      let bStartedProbing;
+      const bIsProbing = new Promise((resolve) => { bStartedProbing = resolve; });
+      let aEntered;
+      const aDidEnter = new Promise((resolve) => { aEntered = resolve; });
+      let releaseA;
+      const aMayFinish = new Promise((resolve) => { releaseA = resolve; });
+
+      const readStartFor = (caller) => async (pid) => {
+        if (pid === procA.pid) return { id: '40001@boot-b', startedAtMs: null };
+        if (pid === procB.pid) return { id: '40002@boot-b', startedAtMs: null };
+        if (pid === stalePid) {
+          if (caller === 'B') {
+            bStartedProbing();
+            await bProbeGate;
+          }
+          return { id: '200@boot-b', startedAtMs: null };
+        }
+        return null;
+      };
+
+      let active = 0;
+      let maximumActive = 0;
+      const order = [];
+
+      const bPromise = withCrossProcessLock(lockFile, async () => {
+        active += 1;
+        maximumActive = Math.max(maximumActive, active);
+        order.push('B in');
+        active -= 1;
+        order.push('B out');
+        return 'B';
+      }, { processLike: procB, readStart: readStartFor('B'), timeoutMs: 2_000, retryDelayMs: 5 });
+
+      // Wait until B has read the stale lock and is mid-probe before A reclaims it.
+      await bIsProbing;
+
+      const aPromise = withCrossProcessLock(lockFile, async () => {
+        active += 1;
+        maximumActive = Math.max(maximumActive, active);
+        order.push('A in');
+        aEntered();
+        await aMayFinish;
+        active -= 1;
+        order.push('A out');
+        return 'A';
+      }, { processLike: procA, readStart: readStartFor('A'), timeoutMs: 2_000, retryDelayMs: 5 });
+
+      await aDidEnter;
+      // Now let B's older stale probe finish while A holds the live replacement lock.
+      releaseBProbe();
+      await new Promise((resolve) => setTimeout(resolve, 40));
+
+      expect(maximumActive).toBe(1);
+      expect(order).toEqual(['A in']);
+      expect(JSON.parse(await readFile(lockFile, 'utf8'))).toMatchObject({ pid: procA.pid });
+
+      releaseA();
+      await expect(Promise.all([aPromise, bPromise])).resolves.toEqual(['A', 'B']);
+      expect(maximumActive).toBe(1);
+      expect(order).toEqual(['A in', 'A out', 'B in', 'B out']);
+      await expect(readFile(lockFile, 'utf8')).rejects.toMatchObject({ code: 'ENOENT' });
+      await expect(readFile(`${lockFile}.reclaim`, 'utf8')).rejects.toMatchObject({ code: 'ENOENT' });
+    });
+
+    it('serializes simultaneous stale-claim reclamation across processes', async () => {
+      const root = await mkdtemp(join(tmpdir(), 'pichamber-lock-'));
+      const lockFile = join(root, 'simultaneous-reclaim.lock');
+      const stalePid = 36;
+      const procA = { pid: 40_011, kill: () => true };
+      const procB = { pid: 40_012, kill: () => true };
+      await writeFile(lockFile, JSON.stringify({
+        pid: stalePid,
+        startTime: '100@boot-a',
+        nonce: 'stale-owner',
+        claimedAt: new Date().toISOString(),
+      }));
+
+      let probingCount = 0;
+      let bothProbing;
+      const allProbing = new Promise((resolve) => { bothProbing = resolve; });
+      let releaseBoth;
+      const probeGate = new Promise((resolve) => { releaseBoth = resolve; });
+
+      const readStart = async (pid) => {
+        if (pid === procA.pid) return { id: '40011@boot-b', startedAtMs: null };
+        if (pid === procB.pid) return { id: '40012@boot-b', startedAtMs: null };
+        if (pid === stalePid) {
+          probingCount += 1;
+          if (probingCount === 2) bothProbing();
+          await probeGate;
+          return { id: '200@boot-b', startedAtMs: null };
+        }
+        return null;
+      };
+
+      let active = 0;
+      let maximumActive = 0;
+      const run = (processLike, label) => withCrossProcessLock(lockFile, async () => {
+        active += 1;
+        maximumActive = Math.max(maximumActive, active);
+        await new Promise((resolve) => setTimeout(resolve, 25));
+        active -= 1;
+        return label;
+      }, { processLike, readStart, timeoutMs: 2_000, retryDelayMs: 5 });
+
+      const first = run(procA, 'A');
+      const second = run(procB, 'B');
+      await allProbing;
+      releaseBoth();
+
+      await expect(Promise.all([first, second])).resolves.toEqual(['A', 'B']);
+      expect(maximumActive).toBe(1);
+      await expect(readFile(lockFile, 'utf8')).rejects.toMatchObject({ code: 'ENOENT' });
+      await expect(readFile(`${lockFile}.reclaim`, 'utf8')).rejects.toMatchObject({ code: 'ENOENT' });
+    });
+
+    it('recovers when a previous reclaimer crashed and left a stale reclaim guard', async () => {
+      const root = await mkdtemp(join(tmpdir(), 'pichamber-lock-'));
+      const lockFile = join(root, 'crashed-reclaim.lock');
+      const deadPid = 987_654_321;
+      await writeFile(lockFile, JSON.stringify({ pid: deadPid, nonce: 'dead-lock-owner' }));
+      await writeFile(`${lockFile}.reclaim`, JSON.stringify({ pid: deadPid, nonce: 'dead-reclaim-owner' }));
+      const past = new Date(Date.now() - 1_000);
+      await utimes(`${lockFile}.reclaim`, past, past);
+
+      const processLike = {
+        pid: process.pid,
+        kill(pid, signal) {
+          if (pid === deadPid && signal === 0) {
+            const error = new Error('ESRCH');
+            error.code = 'ESRCH';
+            throw error;
+          }
+          return process.kill(pid, signal);
+        },
+      };
+
+      await expect(withCrossProcessLock(lockFile, async () => 'acquired', {
+        processLike,
+        timeoutMs: 2_000,
+        retryDelayMs: 5,
+      })).resolves.toBe('acquired');
+      await expect(readFile(lockFile, 'utf8')).rejects.toMatchObject({ code: 'ENOENT' });
+      await expect(readFile(`${lockFile}.reclaim`, 'utf8')).rejects.toMatchObject({ code: 'ENOENT' });
+    });
+
+    it('serializes concurrent reclamation of a stale malformed lock across processes', async () => {
+      const root = await mkdtemp(join(tmpdir(), 'pichamber-lock-'));
+      const lockFile = join(root, 'malformed-reclaim.lock');
+      const procA = { pid: 40_021, kill: () => true };
+      const procB = { pid: 40_022, kill: () => true };
+      await writeFile(lockFile, '{');
+      const past = new Date(Date.now() - 1_000);
+      await utimes(lockFile, past, past);
+
+      const readStart = async (pid) => ({ id: `${pid}@boot-b`, startedAtMs: null });
+      let active = 0;
+      let maximumActive = 0;
+      const run = (processLike, label) => withCrossProcessLock(lockFile, async () => {
+        active += 1;
+        maximumActive = Math.max(maximumActive, active);
+        await new Promise((resolve) => setTimeout(resolve, 25));
+        active -= 1;
+        return label;
+      }, { processLike, readStart, timeoutMs: 2_000, retryDelayMs: 5 });
+
+      await expect(Promise.all([run(procA, 'A'), run(procB, 'B')])).resolves.toEqual(['A', 'B']);
+      expect(maximumActive).toBe(1);
+      await expect(readFile(lockFile, 'utf8')).rejects.toMatchObject({ code: 'ENOENT' });
+      await expect(readFile(`${lockFile}.reclaim`, 'utf8')).rejects.toMatchObject({ code: 'ENOENT' });
     });
   });
 });
