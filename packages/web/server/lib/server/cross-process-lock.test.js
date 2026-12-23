@@ -3,7 +3,7 @@ import { mkdtemp, readFile, rm, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import { withCrossProcessLock } from './cross-process-lock.js';
+import { readSmallRegularFile, withCrossProcessLock } from './cross-process-lock.js';
 
 describe('cross-process lock', () => {
   it('serializes concurrent critical sections', async () => {
@@ -328,6 +328,110 @@ describe('cross-process lock', () => {
 
       await expect(Promise.all([run(procA, 'A'), run(procB, 'B')])).resolves.toEqual(['A', 'B']);
       expect(maximumActive).toBe(1);
+      await expect(readFile(lockFile, 'utf8')).rejects.toMatchObject({ code: 'ENOENT' });
+      await expect(readFile(`${lockFile}.reclaim`, 'utf8')).rejects.toMatchObject({ code: 'ENOENT' });
+    });
+
+    it('does not reclaim a live lock when reading its claim fails with a transient I/O error', async () => {
+      const root = await mkdtemp(join(tmpdir(), 'pichamber-lock-'));
+      const lockFile = join(root, 'unreadable.lock');
+      const liveClaim = JSON.stringify({
+        pid: otherPid,
+        startTime: '100@boot-a',
+        nonce: 'live-owner',
+        claimedAt: new Date(Date.now() - 10_000).toISOString(),
+      });
+      await writeFile(lockFile, liveClaim);
+      const past = new Date(Date.now() - 1_000);
+      await utimes(lockFile, past, past);
+
+      let ran = false;
+      await expect(withCrossProcessLock(lockFile, async () => {
+        ran = true;
+        return 'acquired';
+      }, {
+        processLike,
+        readStart: async () => ({ id: '100@boot-a', startedAtMs: null }),
+        readSmallFile: async () => {
+          const error = new Error('too many open files');
+          error.code = 'EMFILE';
+          throw error;
+        },
+        timeoutMs: 60,
+        retryDelayMs: 10,
+      })).rejects.toMatchObject({ code: 'LOCK_TIMEOUT' });
+
+      expect(ran).toBe(false);
+      await expect(readFile(lockFile, 'utf8')).resolves.toBe(liveClaim);
+      await expect(readFile(`${lockFile}.reclaim`, 'utf8')).rejects.toMatchObject({ code: 'ENOENT' });
+    });
+
+    it('times out without running the operation when a stale probe finishes past the deadline', async () => {
+      const root = await mkdtemp(join(tmpdir(), 'pichamber-lock-'));
+      const lockFile = join(root, 'expired-probe.lock');
+      const staleClaim = JSON.stringify({
+        pid: otherPid,
+        startTime: '100@boot-a',
+        nonce: 'stale-owner',
+        claimedAt: new Date().toISOString(),
+      });
+      await writeFile(lockFile, staleClaim);
+
+      let ran = false;
+      await expect(withCrossProcessLock(lockFile, async () => {
+        ran = true;
+        return 'acquired';
+      }, {
+        processLike,
+        readStart: async (pid) => {
+          if (pid === otherPid) {
+            await new Promise((resolve) => setTimeout(resolve, 80));
+            return { id: '200@boot-b', startedAtMs: null };
+          }
+          return { id: '40000@boot-b', startedAtMs: null };
+        },
+        timeoutMs: 30,
+        retryDelayMs: 5,
+      })).rejects.toMatchObject({ code: 'LOCK_TIMEOUT' });
+
+      expect(ran).toBe(false);
+      await expect(readFile(lockFile, 'utf8')).resolves.toBe(staleClaim);
+      await expect(readFile(`${lockFile}.reclaim`, 'utf8')).rejects.toMatchObject({ code: 'ENOENT' });
+    });
+
+    it('releases the lock and times out if the deadline expires while completing reclamation', async () => {
+      const root = await mkdtemp(join(tmpdir(), 'pichamber-lock-'));
+      const lockFile = join(root, 'expired-reclaim.lock');
+      await writeFile(lockFile, JSON.stringify({
+        pid: otherPid,
+        startTime: '100@boot-a',
+        nonce: 'stale-owner',
+        claimedAt: new Date().toISOString(),
+      }));
+
+      let lockReads = 0;
+      let ran = false;
+      await expect(withCrossProcessLock(lockFile, async () => {
+        ran = true;
+        return 'acquired';
+      }, {
+        processLike,
+        readStart: async (pid) => (pid === otherPid
+          ? { id: '200@boot-b', startedAtMs: null }
+          : { id: '40000@boot-b', startedAtMs: null }),
+        readSmallFile: async (file) => {
+          if (file === lockFile) {
+            lockReads += 1;
+            // Delay the re-read inside reclaimStaleLock so acquisition finishes after deadline.
+            if (lockReads === 2) await new Promise((resolve) => setTimeout(resolve, 80));
+          }
+          return readSmallRegularFile(file);
+        },
+        timeoutMs: 35,
+        retryDelayMs: 5,
+      })).rejects.toMatchObject({ code: 'LOCK_TIMEOUT' });
+
+      expect(ran).toBe(false);
       await expect(readFile(lockFile, 'utf8')).rejects.toMatchObject({ code: 'ENOENT' });
       await expect(readFile(`${lockFile}.reclaim`, 'utf8')).rejects.toMatchObject({ code: 'ENOENT' });
     });
