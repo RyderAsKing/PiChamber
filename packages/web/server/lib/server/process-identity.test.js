@@ -3,6 +3,7 @@ import { spawn } from 'node:child_process';
 
 import {
   createDarwinStartReader,
+  createOwnStartReader,
   createWin32StartReader,
   isRecordedProcess,
   parseProcessStat,
@@ -106,6 +107,30 @@ describe('process identity', () => {
     });
   });
 
+  describe('this process\'s own start', () => {
+    it('is read once, also by callers asking at the same time', async () => {
+      let calls = 0;
+      const readOwn = createOwnStartReader(async () => {
+        calls += 1;
+        return { id: 'win32-1', startedAtMs: 1 };
+      }, { retry: false });
+      await expect(Promise.all([readOwn(), readOwn()])).resolves.toEqual(Array(2).fill({ id: 'win32-1', startedAtMs: 1 }));
+      await readOwn();
+      expect(calls).toBe(1);
+    });
+
+    it.each([[true, 2], [false, 1]])('after a failed read, with retry %s, is asked for %i times', async (retry, expected) => {
+      let calls = 0;
+      const readOwn = createOwnStartReader(async () => {
+        calls += 1;
+        return null;
+      }, { retry });
+      await readOwn();
+      await readOwn();
+      expect(calls).toBe(expected);
+    });
+  });
+
   describe('isRecordedProcess', () => {
     const recordedAt = '2026-12-08T00:29:29.148Z';
     const recorded = Date.parse(recordedAt);
@@ -121,6 +146,33 @@ describe('process identity', () => {
       expect(await isRecordedProcess({ pid: 36, startId: 'darwin-1765326344' }, { readStart: now('darwin-1765326345') })).toBe(false);
       expect(await isRecordedProcess({ pid: 36, startId: 'win32-134424502300433648' }, { readStart: now('win32-134424502300433648') })).toBe(true);
       expect(await isRecordedProcess({ pid: 36, startId: 'win32-134424502300433648' }, { readStart: now('win32-134424502300433649') })).toBe(false);
+    });
+
+    it('reuses that a record holds for trustMs, and never that it is stale', async () => {
+      let calls = 0;
+      let id = 'win32-1';
+      let time = 1_000;
+      const check = (startId) => isRecordedProcess({ pid: 9_036, startId }, {
+        readStart: async () => {
+          calls += 1;
+          return { id, startedAtMs: null };
+        },
+        trustMs: 5_000,
+        now: () => time,
+      });
+      expect(await check('win32-1')).toBe(true);
+      expect(await check('win32-1')).toBe(true);
+      expect(calls).toBe(1);
+
+      // Another record naming the same pid is looked up on its own.
+      expect(await check('win32-2')).toBe(false);
+      expect(calls).toBe(2);
+
+      // The pid passes to the process that second record names.
+      id = 'win32-2';
+      expect(await check('win32-2')).toBe(true);
+      time += 5_000;
+      expect(await check('win32-1')).toBe(false);
     });
 
     it('trusts the pid when nothing can be read, and not a zombie', async () => {

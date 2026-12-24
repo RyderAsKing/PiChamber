@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { constants } from 'node:fs';
-import { lstat, mkdir, open, rm, writeFile } from 'node:fs/promises';
+import { mkdir, open, rm, stat, writeFile } from 'node:fs/promises';
 import { dirname, resolve } from 'node:path';
 
 import { isRecordedProcess, processWideSet, readProcessStart } from './process-identity.js';
@@ -96,130 +96,25 @@ export const readSmallRegularFile = async (file, maxBytes = SMALL_FILE_MAX_BYTES
   }
 };
 
-const readClaim = async (lockFile, readSmallFile = readSmallRegularFile) => {
+const readClaim = async (lockFile) => {
   try {
-    const raw = await readSmallFile(lockFile);
-    const claim = JSON.parse(raw);
-    if (
-      Number.isInteger(claim?.pid)
-      && claim.pid > 0
-      && (claim.nonce === undefined || (typeof claim.nonce === 'string' && claim.nonce.length > 0))
-    ) {
-      return { claim, raw };
+    const claim = JSON.parse(await readSmallRegularFile(lockFile));
+    if (Number.isInteger(claim?.pid) && claim.pid > 0 && typeof claim.nonce === 'string' && claim.nonce.length > 0) {
+      return { claim };
     }
-    return { malformed: true, raw };
+    return { malformed: true };
   } catch (error) {
     if (error?.code === 'ENOENT') return { missing: true };
-    if (error instanceof SyntaxError || error?.code === 'ENOTREGULAR' || error?.code === 'ELOOP') {
-      return { malformed: true };
-    }
-    return { unreadable: true };
+    return { malformed: true };
   }
 };
 
-const statLock = async (lockFile) => {
+const isFreshLock = async (lockFile) => {
   try {
-    const info = await lstat(lockFile);
-    return { size: info.size, mtimeMs: info.mtimeMs };
+    const info = await stat(lockFile);
+    return Date.now() - info.mtimeMs < FRESH_LOCK_MS;
   } catch (error) {
-    if (error?.code === 'ENOENT') return { missing: true };
-    return null;
-  }
-};
-
-const createClaimPayload = ({ pid, startTime, nonce }) => JSON.stringify({
-  pid,
-  ...(startTime ? { startTime } : {}),
-  nonce,
-  claimedAt: new Date().toISOString(),
-});
-
-const releaseOwnLockFile = async (file, { pid, nonce, readSmallFile = readSmallRegularFile }) => {
-  try {
-    const current = JSON.parse(await readSmallFile(file));
-    if (current?.pid === pid && current?.nonce === nonce) {
-      await rm(file, { force: true });
-    }
-  } catch {
-    // A missing, replaced, or unreadable lock must never remove another owner.
-  }
-};
-
-const matchesStaleObservation = async (lockFile, observed, observedStat, readSmallFile) => {
-  const current = await readClaim(lockFile, readSmallFile);
-  if (observed.claim) {
-    return Boolean(current.claim && current.raw === observed.raw);
-  }
-  if (!current.malformed || !observedStat || observedStat.missing) return false;
-  const currentStat = await statLock(lockFile);
-  if (!currentStat || currentStat.missing) return false;
-  return Date.now() - currentStat.mtimeMs >= FRESH_LOCK_MS
-    && currentStat.size === observedStat.size
-    && currentStat.mtimeMs === observedStat.mtimeMs;
-};
-
-const cleanupStaleReclaimGuard = async (reclaimFile, { processLike, readStart, readSmallFile }) => {
-  const observed = await readClaim(reclaimFile, readSmallFile);
-  if (observed.missing) return;
-  if (observed.claim) {
-    if (await isClaimLive(observed.claim, { processLike, readStart })) return;
-    const current = await readClaim(reclaimFile, readSmallFile);
-    if (!current.claim || current.raw !== observed.raw) return;
-    await rm(reclaimFile, { force: true }).catch(() => {});
-    return;
-  }
-  if (observed.malformed) {
-    const info = await statLock(reclaimFile);
-    if (!info || info.missing || Date.now() - info.mtimeMs < FRESH_LOCK_MS) return;
-    await rm(reclaimFile, { force: true }).catch(() => {});
-  }
-};
-
-// Serializes stale-lock reclamation across processes so a slow identity probe
-// finishing after another process already reclaimed and replaced `lockFile`
-// cannot unlink the live replacement.
-const reclaimStaleLock = async (
-  lockFile,
-  { observed, observedStat, nonce, startTime, claimPayload, processLike, readStart, readSmallFile },
-) => {
-  const reclaimFile = `${lockFile}.reclaim`;
-  const reclaimNonce = randomUUID();
-  heldNonces.add(reclaimNonce);
-  try {
-    await writeFile(
-      reclaimFile,
-      createClaimPayload({ pid: processLike.pid, startTime, nonce: reclaimNonce }),
-      { flag: 'wx', mode: 0o600 },
-    );
-  } catch (error) {
-    heldNonces.delete(reclaimNonce);
-    if (!RETRYABLE_CODES.has(error?.code)) throw new CrossProcessLockError('LOCK_UNAVAILABLE');
-    await cleanupStaleReclaimGuard(reclaimFile, { processLike, readStart, readSmallFile });
-    return false;
-  }
-
-  try {
-    if (!(await matchesStaleObservation(lockFile, observed, observedStat, readSmallFile))) {
-      return false;
-    }
-    try {
-      await rm(lockFile, { force: true });
-    } catch (error) {
-      if (RETRYABLE_CODES.has(error?.code)) return false;
-      throw new CrossProcessLockError('LOCK_UNAVAILABLE');
-    }
-    heldNonces.add(nonce);
-    try {
-      await writeFile(lockFile, claimPayload(), { flag: 'wx', mode: 0o600 });
-      return true;
-    } catch (error) {
-      heldNonces.delete(nonce);
-      if (RETRYABLE_CODES.has(error?.code)) return false;
-      throw new CrossProcessLockError('LOCK_UNAVAILABLE');
-    }
-  } finally {
-    await releaseOwnLockFile(reclaimFile, { pid: processLike.pid, nonce: reclaimNonce, readSmallFile });
-    heldNonces.delete(reclaimNonce);
+    return error?.code !== 'ENOENT';
   }
 };
 
@@ -240,7 +135,6 @@ export const withCrossProcessLock = async (
     processLike = process,
     wait = delay,
     readStart = readProcessStart,
-    readSmallFile = readSmallRegularFile,
   } = {},
 ) => {
   if (typeof lockFile !== 'string' || lockFile.length === 0) {
@@ -250,76 +144,73 @@ export const withCrossProcessLock = async (
     throw new CrossProcessLockError('INVALID_OPERATION');
   }
   const deadline = Date.now() + timeoutMs;
-  const endTurn = await takeTurn(`${processLike.pid}\0${resolve(lockFile)}`, deadline);
+  const endTurn = await takeTurn(resolve(lockFile), deadline);
   try {
-    return await contend(lockFile, operation, { deadline, retryDelayMs, processLike, wait, readStart, readSmallFile });
+    return await contend(lockFile, operation, { deadline, retryDelayMs, processLike, wait, readStart });
   } finally {
     endTurn();
   }
 };
 
-const contend = async (lockFile, operation, { deadline, retryDelayMs, processLike, wait, readStart, readSmallFile }) => {
+const contend = async (lockFile, operation, { deadline, retryDelayMs, processLike, wait, readStart }) => {
   await mkdir(dirname(lockFile), { recursive: true, mode: 0o700 });
   const nonce = randomUUID();
   const startTime = (await readStart(processLike.pid))?.id;
-  const claimPayload = () => createClaimPayload({ pid: processLike.pid, startTime, nonce });
 
   while (true) {
-    let acquired = false;
-    let reclaimed = false;
     // Registered before the claim exists, so no other caller in this process
     // can read the claim while its nonce is unknown and steal it.
     heldNonces.add(nonce);
     try {
-      await writeFile(lockFile, claimPayload(), { flag: 'wx', mode: 0o600 });
-      acquired = true;
+      await writeFile(
+        lockFile,
+        JSON.stringify({
+          pid: processLike.pid,
+          ...(startTime ? { startTime } : {}),
+          nonce,
+          claimedAt: new Date().toISOString(),
+        }),
+        { flag: 'wx', mode: 0o600 },
+      );
     } catch (error) {
       heldNonces.delete(nonce);
       if (!RETRYABLE_CODES.has(error?.code)) throw new CrossProcessLockError('LOCK_UNAVAILABLE');
-      const observed = await readClaim(lockFile, readSmallFile);
+      const observed = await readClaim(lockFile);
       if (observed.claim) {
-        if (!(await isClaimLive(observed.claim, { processLike, readStart }))) {
+        if (await isClaimLive(observed.claim, { processLike, readStart })) {
           if (Date.now() >= deadline) throw new CrossProcessLockError('LOCK_TIMEOUT');
-          acquired = await reclaimStaleLock(lockFile, {
-            observed,
-            nonce,
-            startTime,
-            claimPayload,
-            processLike,
-            readStart,
-            readSmallFile,
-          });
-          reclaimed = acquired;
+          await wait(retryDelayMs);
+          continue;
         }
+        // Checking the owner can be slow (Windows asks PowerShell), long
+        // enough for another process to steal the claim and take the lock.
+        // Only the claim that was checked may be removed.
+        const current = await readClaim(lockFile);
+        if (current.claim?.nonce === observed.claim.nonce) await rm(lockFile, { force: true });
       } else if (observed.malformed) {
-        const observedStat = await statLock(lockFile);
-        if (observedStat && !observedStat.missing && Date.now() - observedStat.mtimeMs >= FRESH_LOCK_MS) {
+        if (await isFreshLock(lockFile)) {
           if (Date.now() >= deadline) throw new CrossProcessLockError('LOCK_TIMEOUT');
-          acquired = await reclaimStaleLock(lockFile, {
-            observed,
-            observedStat,
-            nonce,
-            startTime,
-            claimPayload,
-            processLike,
-            readStart,
-            readSmallFile,
-          });
-          reclaimed = acquired;
+          await wait(retryDelayMs);
+          continue;
         }
+        await rm(lockFile, { force: true });
       }
-      if (!acquired) {
-        if (Date.now() >= deadline) throw new CrossProcessLockError('LOCK_TIMEOUT');
-        await wait(retryDelayMs);
-        continue;
-      }
+      if (Date.now() >= deadline) throw new CrossProcessLockError('LOCK_TIMEOUT');
+      await wait(retryDelayMs);
+      continue;
     }
 
     try {
-      if (reclaimed && Date.now() >= deadline) throw new CrossProcessLockError('LOCK_TIMEOUT');
       return await operation();
     } finally {
-      await releaseOwnLockFile(lockFile, { pid: processLike.pid, nonce, readSmallFile });
+      try {
+        const current = JSON.parse(await readSmallRegularFile(lockFile));
+        if (current?.pid === processLike.pid && current?.nonce === nonce) {
+          await rm(lockFile, { force: true });
+        }
+      } catch {
+        // A missing, replaced, or unreadable lock must never remove another owner.
+      }
       heldNonces.delete(nonce);
     }
   }

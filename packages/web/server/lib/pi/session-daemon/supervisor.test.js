@@ -763,7 +763,6 @@ describe('Pi session daemon supervisor', () => {
       await expect(bStart).resolves.toMatchObject({ state: 'ready', reused: true });
       expect(spawnCalls).toBe(1);
       await expect(readFile(join(profileDir, 'operation.lock'), 'utf8')).rejects.toMatchObject({ code: 'ENOENT' });
-      await expect(readFile(join(profileDir, 'operation.lock.reclaim'), 'utf8')).rejects.toMatchObject({ code: 'ENOENT' });
     });
   });
 
