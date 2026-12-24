@@ -19,7 +19,7 @@ const { SkillsPage } = await import('../skills/SkillsPage');
 interface Entry { id: string; name: string; content: string; description?: string; aliases?: string[]; scope?: string; location?: string; editable?: boolean }
 
 /** The server's snippets, prompts and skills, and the answer it gives changes to prompts. */
-let server: { snippets: Entry[]; prompts: Entry[]; skills: Entry[]; deferred: boolean };
+let server: { snippets: Entry[]; prompts: Entry[]; skills: Entry[]; deferred: boolean; refuses?: boolean };
 const change = (list: 'snippets' | 'prompts' | 'skills') => {
   const answer = () => structuredClone(server) as never;
   return {
@@ -28,7 +28,9 @@ const change = (list: 'snippets' | 'prompts' | 'skills') => {
       return answer();
     },
     update: async (id: string, changes: Partial<Entry>) => {
-      server[list] = server[list].map((entry) => (entry.id === id ? { ...entry, ...changes } : entry));
+      if (server.refuses) throw new Error('No');
+      const kept = Object.fromEntries(Object.entries(changes).map(([key, value]) => [key, typeof value === 'string' ? value.trim() : value]));
+      server[list] = server[list].map((entry) => (entry.id === id ? { ...entry, ...kept } : entry));
       return answer();
     },
     remove: async (id: string) => {
@@ -147,6 +149,24 @@ describe('the editor', () => {
     await settle();
     expect(server[list].some((entry) => entry.id === id)).toBe(false);
     expect(said.at(-1)).toBe(deleted);
+  });
+
+  test.each([
+    [SnippetsPage, 'tone snippet, project'],
+    [PromptTemplatesPage, 'review prompt, global'],
+  ] as const)('%p has nothing left to save once the server took a change without its spaces', async (Page, card) => {
+    const page = await open(Page);
+    await page.click(card);
+    server.refuses = true;
+    for (const [status, shown] of [['refused', 'Unsaved changes'], ['saved', 'No changes']] as const) {
+      await page.type('Description', ' ');
+      await page.click('Save changes');
+      await settle();
+      expect([status, page.has(shown)]).toEqual([status, true]);
+      server.refuses = false;
+    }
+    await page.type('Description', ' x');
+    expect(page.has('Unsaved changes')).toBe(true);
   });
 
   test('refuses aliases chat could not call, and a project snippet with no project', async () => {

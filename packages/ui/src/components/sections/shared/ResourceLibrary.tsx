@@ -312,8 +312,8 @@ interface ResourceEditorPageProps {
   draft: Partial<ResourceForm> | null;
   directory: string | undefined;
   onBack: () => void;
-  /** Saves the form, whose name is already a valid one, and says how it went. */
-  onSave: (form: ResourceForm, saved: ResourceForm) => Promise<void>;
+  /** Saves the form, whose name is already a valid one, and says how it went; false when it was not saved. */
+  onSave: (form: ResourceForm, saved: ResourceForm) => Promise<boolean>;
   /** Deletes the item and says how it went; false keeps the question open. */
   onDelete: () => Promise<boolean>;
   newDescription: string;
@@ -343,6 +343,8 @@ export const ResourceEditorPage: React.FC<ResourceEditorPageProps> = ({
     content: source?.content ?? '',
   } satisfies ResourceForm);
   const [form, setForm] = React.useState<ResourceForm>(() => JSON.parse(saved));
+  // The form as last sent. The server may keep it without the spaces around a value.
+  const [sent, setSent] = React.useState<ResourceForm | null>(null);
   const [saving, setSaving] = React.useState(false);
   const [deleting, setDeleting] = React.useState(false);
   const [confirming, setConfirming] = React.useState(false);
@@ -361,7 +363,7 @@ export const ResourceEditorPage: React.FC<ResourceEditorPageProps> = ({
   }
 
   const set = (change: Partial<ResourceForm>) => setForm((current) => ({ ...current, ...change }));
-  const dirty = JSON.stringify(form) !== saved;
+  const dirty = form !== sent && JSON.stringify(form) !== saved;
   const called = `${kind.prefix}${form.name.trim() || 'name'}`;
   const editable = !item?.readOnly;
 
@@ -373,7 +375,7 @@ export const ResourceEditorPage: React.FC<ResourceEditorPageProps> = ({
       return;
     }
     setSaving(true);
-    await onSave(wanted, JSON.parse(saved));
+    if (await onSave(wanted, JSON.parse(saved))) setSent(form);
     setSaving(false);
   };
   const remove = async () => {

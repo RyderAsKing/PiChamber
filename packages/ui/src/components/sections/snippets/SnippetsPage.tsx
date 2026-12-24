@@ -55,6 +55,7 @@ export const SnippetsPage: React.FC = () => {
         : await store.createSnippet(name, content, { description, aliases, scope, directory });
       if (ok) toast.success(selected ? 'Snippet updated' : 'Snippet created');
       else toast.error(selected ? 'Failed to update snippet' : 'Failed to create snippet');
+      return ok;
     };
     return (
       <ResourceEditorPage

@@ -55,11 +55,11 @@ export const PromptTemplatesPage: React.FC = () => {
         : await store.createPrompt(name, content, { description, location: scope, directory });
       if (result === false) {
         toast.error(selected ? 'Failed to update prompt template' : 'Failed to create prompt template');
-        return;
+        return false;
       }
       if (result === 'busy') {
         toast.info(busySettingsMessage(`Prompt /${name}`));
-        return;
+        return false;
       }
       if (result === 'deferred') toast.info(deferredSettingsMessage(`Prompt /${name}`));
       else toast.success(`Prompt /${name} ${selected ? 'updated' : 'created'}`);
@@ -75,6 +75,7 @@ export const PromptTemplatesPage: React.FC = () => {
           toast.warning('The prompt was updated, but one or more pinned starters could not be updated.');
         }
       }
+      return true;
     };
     return (
       <ResourceEditorPage
