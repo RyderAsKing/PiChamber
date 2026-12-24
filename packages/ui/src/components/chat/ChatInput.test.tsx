@@ -418,8 +418,9 @@ test.each([
 test('each session keeps its own text, saved as the page is left', async () => {
   await open();
   await type('for one');
+  const undoable = editor.draftKey;
   await settle(() => ui().setCurrentSession('s2', '/repo'));
-  expect(text).toBe('');
+  expect([text, editor.draftKey === undoable]).toEqual(['', false]);
   await type('for two');
   await settle(() => window.dispatchEvent(new Event('pagehide')));
   expect([savedDraft('s1'), savedDraft('s2')]).toEqual(['for one', 'for two']);

@@ -22,7 +22,7 @@
  */
 
 import React from 'react';
-import { history, historyKeymap, standardKeymap } from '@codemirror/commands';
+import { historyKeymap, standardKeymap } from '@codemirror/commands';
 import { Compartment, EditorState, Prec, type Extension } from '@codemirror/state';
 import {
     EditorView,
@@ -39,6 +39,7 @@ import { composerLanguage, setLanguageContext } from './composerLanguage';
 import type { ComposerEditorViewStore } from './viewStore';
 import { composerEditorTheme, composerNativeSelectionExtension } from './theme';
 import { handleComposerHostMouseDown } from './hostMouseDown';
+import { keepUndoWithin, undoHistory } from './undoHistory';
 
 export interface ComposerSelection {
     start: number;
@@ -72,6 +73,8 @@ export interface ComposerEditorHandle {
 
 export interface ComposerEditorProps {
     value: string;
+    /** The draft `value` belongs to. Undo does not reach past a change of it. */
+    draftKey: string;
     onChange: (change: ComposerChange) => void;
     /**
      * Key press before CodeMirror handles it. Return true to consume the
@@ -150,6 +153,7 @@ export const ComposerEditor = React.forwardRef<ComposerEditorHandle, ComposerEdi
     function ComposerEditor(props, ref) {
         const {
             value,
+            draftKey,
             languageContext,
             placeholder,
             editable = true,
@@ -245,7 +249,7 @@ export const ComposerEditor = React.forwardRef<ComposerEditorHandle, ComposerEdi
                 state: EditorState.create({
                     doc: handlersRef.current.value,
                     extensions: [
-                        history(),
+                        undoHistory(),
                         // `drawSelection()` must stay even though the native
                         // selection is what actually shows (see the theme's
                         // comment on `composerNativeSelectionExtension`):
@@ -382,6 +386,11 @@ export const ComposerEditor = React.forwardRef<ComposerEditorHandle, ComposerEdi
                 });
             });
         }, [value]);
+
+        // After the text of the new draft is in place.
+        React.useEffect(() => {
+            if (viewRef.current) keepUndoWithin(viewRef.current, draftKey);
+        }, [draftKey]);
 
         React.useEffect(() => {
             viewRef.current?.dispatch({ effects: setLanguageContext.of(languageContext) });

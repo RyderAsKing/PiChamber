@@ -1,7 +1,8 @@
 import { describe, expect, test } from 'bun:test';
+import { undo } from '@codemirror/commands';
 import { StreamLanguage } from '@codemirror/language';
 import { shell } from '@codemirror/legacy-modes/mode/shell';
-import { EditorState } from '@codemirror/state';
+import { EditorState, Transaction, type TransactionSpec } from '@codemirror/state';
 import { drawSelection, EditorView } from '@codemirror/view';
 import { generateThemeCss } from '@/lib/theme/cssGenerator';
 import dracula from '@/lib/theme/themes/dracula-dark.json';
@@ -9,6 +10,7 @@ import type { Theme } from '@/types/theme';
 import { highlightFencedCode, preloadFencedCodeLanguages } from '../../composerCodeHighlight';
 import { codeLanguagesChanged, composerLanguage, setLanguageContext } from '../editor/composerLanguage';
 import { handleComposerHostMouseDown } from '../editor/hostMouseDown';
+import { keepUndoWithin, undoHistory } from '../editor/undoHistory';
 import { composerEditorTheme, composerNativeSelectionExtension } from '../editor/theme';
 import { __setFencedLanguagePackLoaderForTests, getLoadedFencedLanguage, loadFencedLanguage } from './fencedCodeLanguages';
 import { tokenizeComposer, type ComposerLanguageContext } from './tokenize';
@@ -191,4 +193,25 @@ describe('the editor', () => {
     expect(steps).toEqual(caret === null ? [] : ['prevent', 'focus', 'move']);
     expect(state.selection.main.head).toBe(caret ?? 0);
   });
+});
+
+test('undo takes back what was typed, but never brings in the text of another draft', () => {
+  const view = {
+    state: EditorState.create({ extensions: undoHistory() }),
+    dispatch(change: TransactionSpec | Transaction) {
+      view.state = (change instanceof Transaction ? change : view.state.update(change)).state;
+    },
+  };
+  const write = (text: string) => view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: text } });
+  const undone = () => { undo(view as never); return view.state.doc.toString(); };
+  keepUndoWithin(view as never, 'one');
+  write('for one');
+  expect(undone()).toBe('');
+  write('for one');
+  keepUndoWithin(view as never, 'one');
+  write('for two');
+  keepUndoWithin(view as never, 'two');
+  expect(undone()).toBe('for two');
+  write('more');
+  expect(undone()).toBe('for two');
 });

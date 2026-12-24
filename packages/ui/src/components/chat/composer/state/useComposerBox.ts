@@ -109,8 +109,8 @@ function createBox(initial: string, shown: ChatDraftIdentity | null, setText: (t
   return box;
 }
 
-/** `onSwitch` runs when the box moves on to another draft. */
-export function useComposerBox(identity: ChatDraftIdentity | null, onSwitch: () => void): { text: string; box: ComposerBox } {
+/** `draftKey` is the draft `text` belongs to, a render behind `identity`. `onSwitch` runs when the box moves on to another draft. */
+export function useComposerBox(identity: ChatDraftIdentity | null, onSwitch: () => void): { text: string; draftKey: string; box: ComposerBox } {
   const [restored] = React.useState(() => readChatDraft(identity));
   const [text, setText] = React.useState(restored.text);
   const [box] = React.useState(() => {
@@ -119,6 +119,7 @@ export function useComposerBox(identity: ChatDraftIdentity | null, onSwitch: () 
     return created;
   });
   const key = keyOf(identity);
+  const [draftKey, setDraftKey] = React.useState(key);
   const onSwitchRef = React.useRef(onSwitch);
   React.useEffect(() => { onSwitchRef.current = onSwitch; });
 
@@ -134,6 +135,7 @@ export function useComposerBox(identity: ChatDraftIdentity | null, onSwitch: () 
     if (keyOf(box.shown) === key) return;
     box.save(box.shown, box.textRef.current);
     box.shown = identity;
+    setDraftKey(key);
     const next = readChatDraft(identity);
     box.set(next.text, next.confirmedMentions);
     onSwitchRef.current();
@@ -173,5 +175,5 @@ export function useComposerBox(identity: ChatDraftIdentity | null, onSwitch: () 
     else box.save(box.shown, box.textRef.current);
   }, [box, key, sentDraftClear]);
 
-  return { text, box };
+  return { text, draftKey, box };
 }

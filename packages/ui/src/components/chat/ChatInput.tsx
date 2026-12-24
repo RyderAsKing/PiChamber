@@ -99,7 +99,7 @@ export const ChatInput = React.memo(function ChatInput({ scrollToBottom, showExt
   const isShell = mode !== 'normal';
   const runtimeKey = getRuntimeKey();
   const identity = React.useMemo(() => createChatDraftIdentity(runtimeKey, directory, sessionId), [directory, runtimeKey, sessionId]);
-  const { text, box } = useComposerBox(identity, () => { setMode('normal'); history.reset(); });
+  const { text, draftKey, box } = useComposerBox(identity, () => { setMode('normal'); history.reset(); });
   const menu = useComposerMenu(box, text, directory ?? null, useExtensionOverlayDims(sessionId));
   const insertStarter = useComposerRequests(box);
   useExtensionEditor(box, text, sessionId, directory ?? null);
@@ -332,6 +332,7 @@ export const ChatInput = React.memo(function ChatInput({ scrollToBottom, showExt
                     editorRef={box.editorRef}
                     viewStore={viewStore}
                     value={text}
+                    draftKey={draftKey}
                     directory={directory}
                     mentions={box.mentions}
                     mode={mode}
