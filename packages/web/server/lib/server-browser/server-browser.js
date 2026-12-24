@@ -95,6 +95,8 @@ export const createServerBrowser = ({
   let clearing = null;
   // The last Chrome to be stopped still holds the profile until this resolves.
   let stopped = Promise.resolve();
+  // The server is closing: Chrome does not start again.
+  let shuttingDown = false;
   let lastFailure = null;
   let browserIdleTimer = null;
   // Tabs still opening, by key.
@@ -297,6 +299,7 @@ export const createServerBrowser = ({
     // that is being deleted.
     await stopped;
     while (clearing) await clearing.catch(() => {});
+    if (shuttingDown) throw new Error('The server is closing');
     if (browser) return browser;
     if (launching) return launching;
     const current = status();
@@ -425,6 +428,9 @@ export const createServerBrowser = ({
   };
 
   const shutdown = async () => {
+    shuttingDown = true;
+    // A launch in progress would leave Chrome running after the server.
+    if (launching) await within(launching.catch(() => {}), CLOSE_TIMEOUT_MS);
     await stopBrowser('closed');
     uploads.clear();
     await downloads.dispose();

@@ -211,6 +211,19 @@ describe('Chrome', () => {
     expect(chrome.closed).toBe(true);
     expect(signedIn).toEqual([false, false]);
   });
+
+  it('does not outlive the server when that closes during a launch, nor start after', async () => {
+    const chrome = createFakeChrome();
+    let finishLaunch;
+    const { browser } = start({ launchChrome: () => new Promise((resolve) => { finishLaunch = () => resolve(chrome.context); }) });
+    const opened = browser.openTab('tab').catch(() => {});
+    await vi.waitFor(() => expect(finishLaunch).toBeTypeOf('function'));
+    const closed = browser.shutdown();
+    finishLaunch();
+    await Promise.all([closed, opened]);
+    expect(chrome.closed).toBe(true);
+    await expect(browser.openTab('other')).rejects.toThrow('The server is closing');
+  });
 });
 
 describe('server-network rule', () => {
