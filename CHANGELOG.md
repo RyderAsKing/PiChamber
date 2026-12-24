@@ -41,6 +41,7 @@ Release notes from before 0.1.0 are in [docs/legacy-changelog.md](docs/legacy-ch
 - **A project action ends when its command does.** A build or test started from the project's action button showed Stop until you pressed it. With bash, zsh, and fish on Linux and macOS it now turns back into Run by itself.
 - **Enter ends a word before it does anything else.** While typing with an input method, as for Japanese or Chinese, the Enter that picks a word also ran the selected search result, chose a model, or created a branch. It no longer does.
 - **Snippets are always written out.** A message with a `#snippet` that was sent right after the page loaded, such as a queued one, could reach Pi with only the snippet's name.
+- **Turning a tablet keeps Settings in view.** With the workspace panel open, turning the tablet upright put that panel over Settings. Escape in Settings also closes only Settings now, not the panel behind it.
 - **Buttons no longer cover each other in narrow windows.** In Settings, buttons such as Browse and Add a device sat under the window's close button. On a new session, the changed files lay over New worktree.
 - **Diffs recover from a failed load.** When the code that draws diffs could not be loaded once, every diff stayed blank until you reloaded the page. The next one you open now loads it again.
 - **A refused /compact keeps your instructions.** They were gone when Pi could not start compacting, whether typed or waiting as a follow-up.

@@ -127,8 +127,9 @@ export const MobileShell: React.FC<{ onActiveConnectionDeleted: () => void }> = 
     },
   });
 
-  useCloseOnEscape(sessionsOpen && !isTablet, closeSessions);
-  useCloseOnEscape(workspaceOpen, closeWorkspace);
+  // A page over them has Escape to itself.
+  useCloseOnEscape(sessionsOpen && !isTablet && !page, closeSessions);
+  useCloseOnEscape(workspaceOpen && !page, closeWorkspace);
 
   // Where the chat is, for sheets and pickers over the page: they centre on it, not on the window.
   const leftInset = isTablet && sessionsOpen ? sessionsSize.width : 0;

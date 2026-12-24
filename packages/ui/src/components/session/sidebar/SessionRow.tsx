@@ -309,7 +309,7 @@ const SessionRowComponent: React.FC<SessionRowProps> = ({ node, project, showFol
                 <button
                   type="button"
                   onClick={handlePress}
-                  onDoubleClick={(event) => { event.stopPropagation(); setRenaming(true); }}
+                  onDoubleClick={(event) => { event.stopPropagation(); if (!selecting) setRenaming(true); }}
                   className={cn('flex min-w-0 flex-1 cursor-pointer select-none flex-col gap-1.5 overflow-hidden text-left text-foreground', focusRing)}
                 >
                   <div className={cn('flex w-full min-w-0 flex-1 gap-1.5 overflow-hidden', isTree ? 'items-center' : 'items-start')}>

@@ -1,11 +1,14 @@
-const SURFACE_ROOT_ID = 'mobile-surface-root';
+const LAYERS = ['drawers', 'pages'] as const;
 
-/** Where drawers and full-screen pages are drawn: over the app, the latest opened on top. */
-export const mobileSurfaceRoot = (): HTMLElement => {
-  const existing = document.getElementById(SURFACE_ROOT_ID);
-  if (existing) return existing;
-  const root = document.createElement('div');
-  root.id = SURFACE_ROOT_ID;
-  document.body.appendChild(root);
-  return root;
+/**
+ * Where drawers and full-screen pages are drawn, over the app. Pages have the
+ * top layer: turning a tablet makes its workspace panel a drawer, which must
+ * not come up over the page the user is in.
+ */
+export const mobileSurfaceRoot = (layer: (typeof LAYERS)[number]): HTMLElement => {
+  const [drawers, pages] = LAYERS.map((name) => {
+    const id = `mobile-surface-${name}`;
+    return document.getElementById(id) ?? document.body.appendChild(Object.assign(document.createElement('div'), { id }));
+  });
+  return layer === 'drawers' ? drawers : pages;
 };

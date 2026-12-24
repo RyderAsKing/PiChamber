@@ -279,6 +279,8 @@ test('selected sessions are archived or deleted together', async () => {
   await page.click(title('alpha-now'));
   await page.fire(title('beta-yesterday'), 'click', { shiftKey: true });
   expect(page.has('3 selected')).toBe(true); // home-now lies between them
+  await page.fire(title('alpha-now'), 'dblclick');
+  expect(page.has('Rename')).toBe(false);
   await page.press(page.container, 'Backspace', { ctrlKey: true });
   await settle(20);
   expect(pi.requests.filter((request) => request.startsWith('archiveSession'))).toHaveLength(3);

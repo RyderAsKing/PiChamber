@@ -139,7 +139,7 @@ export const MobileFullscreenSurface: React.FC<MobileFullscreenSurfaceProps> = (
     </section>
   );
 
-  if (!isDialog) return createPortal(surface, mobileSurfaceRoot());
+  if (!isDialog) return createPortal(surface, mobileSurfaceRoot('pages'));
 
   return createPortal(
     <div
@@ -155,6 +155,6 @@ export const MobileFullscreenSurface: React.FC<MobileFullscreenSurfaceProps> = (
         {surface}
       </div>
     </div>,
-    mobileSurfaceRoot(),
+    mobileSurfaceRoot('pages'),
   );
 };

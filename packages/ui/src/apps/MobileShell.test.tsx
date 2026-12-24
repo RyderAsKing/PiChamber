@@ -264,11 +264,36 @@ test.each<[string, string[], string]>([
   expect(wholePage.has(text)).toBe(true);
 });
 
+const resizeTo = ([innerWidth, innerHeight]: number[]) => {
+  Object.assign(globalThis, { innerWidth, innerHeight });
+  return settle(() => { window.dispatchEvent(new Event('resize')); });
+};
+
+test('a page stays on top when the tablet is turned, and Escape closes it alone', async () => {
+  setGlobal('Capacitor', { isNativePlatform: () => true });
+  const links = await mount(<Links ready={false} />);
+  await settle();
+  await open(TABLET);
+  await links.render(<Links ready />);
+  await page.click('changes');
+  openUrl({ url: 'pichamber://settings' });
+  await until(() => wholePage.has('Settings at nav'));
+
+  await resizeTo(PORTRAIT_TABLET);
+  await until(() => wholePage.select('aside').length === 1);
+  // Both cover the whole screen, and the later one covers the other.
+  expect(wholePage.select('[role=dialog]').map((panel) => panel.getAttribute('aria-label'))).toEqual(['Workspace', 'Settings']);
+
+  await wholePage.press('Settings at nav', 'Escape');
+  expect(openPanels()).toEqual(['Workspace', 'Sessions']);
+  await wholePage.press('Chat', 'Escape');
+  expect(openPanels()).toEqual(['Sessions']);
+});
+
 test('folding a tablet shut puts its sidebar away', async () => {
   await open(TABLET);
   expect(openPanels()).toEqual(['Sessions']);
-  Object.assign(globalThis, { innerWidth: PHONE[0], innerHeight: PHONE[1] });
-  await settle(() => { window.dispatchEvent(new Event('resize')); });
+  await resizeTo(PHONE);
   await until(() => wholePage.has('List'));
   expect(openPanels()).toEqual([]);
   expect(useUIStore.getState().isSidebarOpen).toBe(false);
