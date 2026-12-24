@@ -299,10 +299,15 @@ if (typeof window !== "undefined") {
     const detail = (event as CustomEvent<{ lastDirectory?: string } | null>).detail
     if (!detail || typeof detail !== "object") return
     if (detail.lastDirectory) {
-      // A session or draft opened in home while it stood in keeps it in view.
-      const { currentSessionId, newSessionDraft } = useSessionUIStore.getState()
-      const isHomeInUse = Boolean(currentSessionId || newSessionDraft.directoryOverride)
-      useDirectoryStore.getState().confirmBootDirectory(isHomeInUse ? null : detail.lastDirectory)
+      // On a new device home can be in view first. A session or draft that was
+      // opened there keeps it, and a draft without a folder yet takes the last one.
+      const { currentSessionId, newSessionDraft: draft, setNewSessionDraftTarget } = useSessionUIStore.getState()
+      const isHomeInUse = Boolean(currentSessionId || draft.selectedProjectId || draft.directoryOverride)
+      const directory = isHomeInUse ? null : normalizePath(detail.lastDirectory)
+      const hasMoved = useDirectoryStore.getState().confirmBootDirectory(directory)
+      if (hasMoved && draft.open) {
+        setNewSessionDraftTarget({ projectId: findProjectForDirectory(directory)?.id, directoryOverride: directory })
+      }
       return
     }
     const stale = normalizePath(useDirectoryStore.getState().discardUnconfirmedBootDirectory())

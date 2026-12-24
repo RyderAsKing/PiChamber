@@ -18,7 +18,7 @@ interface DirectoryStore {
   goHome: () => Promise<void>;
   resetForRuntimeSwitch: () => void;
   discardUnconfirmedBootDirectory: () => string | null;
-  confirmBootDirectory: (lastDirectory: string | null) => void;
+  confirmBootDirectory: (standInFor: string | null) => boolean;
   synchronizeHomeDirectory: (path: string) => void;
 }
 
@@ -123,17 +123,18 @@ export const useDirectoryStore = create<DirectoryStore>()(
       // answered. A later response without one (another client moved to a
       // folder that has since gone) is not about the path this client booted
       // in, and must not pull it out of the folder it is working in.
-      // On a new device home may have arrived first; it then makes way for the
-      // folder the settings name, or for null when home was chosen meanwhile.
-      confirmBootDirectory: (lastDirectory) => {
+      // On a new device home may have arrived first. It then makes way for the
+      // given folder, which is null to keep it; the result tells whether it did.
+      confirmBootDirectory: (standInFor) => {
         const isStandIn = homeStandsIn;
         unconfirmedBootDirectory = null;
         homeStandsIn = false;
         settingsHaveAnswered = true;
-        if (!isStandIn || !lastDirectory) return;
-        const directory = resolveDirectoryPath(lastDirectory, get().homeDirectory);
+        if (!isStandIn || !standInFor) return false;
+        const directory = resolveDirectoryPath(standInFor, get().homeDirectory);
         piClient.setDirectory(directory);
         set({ currentDirectory: directory });
+        return true;
       },
 
       resetForRuntimeSwitch: () => {
