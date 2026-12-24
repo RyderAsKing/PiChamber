@@ -45,7 +45,7 @@ test.each<[string, () => Promise<unknown>, ...unknown[]]>([
   ['worktree start', () => git.getGitWorktreeBootstrapStatus('/repo'), 'GET worktrees/bootstrap-status?directory=/repo'],
   ['revert file', () => git.revertGitFile('/repo', 'a.ts', { scope: 'working' }), 'POST revert?directory=/repo', { path: 'a.ts', scope: 'working' }],
   ['stage one', () => git.stageGitFile('/repo', 'a.ts'), 'POST stage?directory=/repo', { paths: ['a.ts'] }],
-  ['stage many', () => git.stageGitFiles('/repo', [' a.ts ', '', 'b.ts']), 'POST stage?directory=/repo', { paths: ['a.ts', 'b.ts'] }],
+  ['stage many', () => git.stageGitFiles('/repo', [' a.ts ', '', 'b.ts']), 'POST stage?directory=/repo', { paths: [' a.ts ', 'b.ts'] }],
   ['unstage one', () => git.unstageGitFile('/repo', 'a.ts'), 'POST unstage?directory=/repo', { paths: ['a.ts'] }],
   ['unstage many', () => git.unstageGitFiles('/repo', ['a.ts']), 'POST unstage?directory=/repo', { paths: ['a.ts'] }],
   ['commit', () => git.createGitCommit('/repo', 'Fix', { files: ['a.ts'] }), 'POST commit?directory=/repo', { message: 'Fix', addAll: false, files: ['a.ts'] }],
@@ -80,7 +80,7 @@ test.each<[string, () => Promise<unknown>, ...unknown[]]>([
 });
 
 test('staging nothing asks nothing', async () => {
-  await expect(git.stageGitFiles('/repo', [' '])).rejects.toThrow('path is required to stage git changes');
+  await expect(git.stageGitFiles('/repo', [''])).rejects.toThrow('path is required to stage git changes');
   await expect(git.unstageGitFiles('/repo', [])).rejects.toThrow('path is required to unstage git changes');
   expect(asked).toEqual([]);
 });

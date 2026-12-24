@@ -179,7 +179,7 @@ describe('staging', () => {
     const other = file('other.ts');
     await load({ ...withFiles(file('a.ts', index, working), other), diffStats: { 'a.ts': { insertions: 1, deletions: 2 } } });
     const before = at()!.status!;
-    expect(store().moveStatusPathsOptimistically('/repo', [' a.ts '], direction)).toBe(before);
+    expect(store().moveStatusPathsOptimistically('/repo', ['a.ts'], direction)).toBe(before);
     const now = at()!.status!;
     expect(now.files).toEqual([...(after ? [file('a.ts', ...after)] : []), other]);
     expect(now.files.at(-1)).toBe(before.files[1]);

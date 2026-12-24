@@ -27,7 +27,7 @@ function readCommitHash(req) {
 function readFilePaths(req) {
   const { path, paths } = req.body || {};
   const filePaths = Array.isArray(paths) ? paths : [path];
-  requireInput(filePaths.some((value) => typeof value === 'string' && value.trim()), 'path parameter is required');
+  requireInput(filePaths.some(isText), 'path parameter is required');
   return filePaths;
 }
 

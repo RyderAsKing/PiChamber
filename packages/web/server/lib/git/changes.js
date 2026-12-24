@@ -4,6 +4,7 @@ import { fsp, linesOf, rawOrEmpty, requireGitDirectory, succeeds, trimmed, trimm
 import {
   createRepositoryGitContext,
   isMissingPathspecError,
+  readStatus,
   resolveGitFileContext,
   resolveRepoPaths,
   withGitIndexMutationQueue,
@@ -87,8 +88,11 @@ export async function stashPop(directory, options = {}) {
   return stashDrop(directory, options);
 }
 
+/** Names as they are: a space at either end is part of one. */
+const namesIn = (paths) => unique(paths.filter((name) => typeof name === 'string' && name));
+
 const requireFilePaths = (directory, paths) => {
-  const filePaths = unique(trimmedList(Array.isArray(paths) ? paths : [paths]));
+  const filePaths = namesIn(Array.isArray(paths) ? paths : [paths]);
   if (filePaths.length === 0) {
     throw new Error('path is required');
   }
@@ -135,9 +139,9 @@ export async function commit(directory, message, options = {}) {
   return withGitIndexMutationQueue(directory, async () => {
     const context = await createRepositoryGitContext(directory);
     const { git } = context;
-    const requestedFiles = trimmedList(Array.isArray(options.files) ? options.files : []);
+    const requestedFiles = namesIn(Array.isArray(options.files) ? options.files : []);
     // Callers that name the files to stage commit the index as it then is, not whole files.
-    const filesToStage = Array.isArray(options.stageFiles) ? trimmedList(options.stageFiles) : null;
+    const filesToStage = Array.isArray(options.stageFiles) ? namesIn(options.stageFiles) : null;
     let committedPaths;
     let temporarilyUnstaged = [];
 
@@ -145,7 +149,7 @@ export async function commit(directory, message, options = {}) {
       if (options.addAll) {
         await git.add('.');
       } else if (requestedFiles.length > 0) {
-        const status = await git.status();
+        const status = await readStatus(git);
         const changed = new Map(status.files.map((file) => [file.path, file]));
         const selected = (await resolveRepoPaths(context, requestedFiles)).filter((filePath) => changed.has(filePath));
         if (selected.length === 0) {

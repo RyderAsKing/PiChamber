@@ -15,6 +15,7 @@ import {
   mentions,
   orConflicts,
   readMerge,
+  readStatus,
 } from './repository.js';
 
 const branchCheckouts = createKeyedQueue();
@@ -251,8 +252,8 @@ export async function continueRebase(directory) {
 
 export async function continueMerge(directory) {
   const { git, repoRoot } = await createRepositoryGitContext(directory);
-  const { conflicted } = await git.status();
-  if (conflicted?.length > 0) return { success: false, conflict: true, conflictFiles: conflicted };
+  const { conflicted } = await readStatus(git);
+  if (conflicted.length > 0) return { success: false, conflict: true, conflictFiles: conflicted };
   try {
     return await orConflicts(git, UNRESOLVED_CONFLICTS, () => (
       runWithoutEditor(repoRoot, ['commit', '--no-edit'], 'Failed to continue merge')
@@ -276,7 +277,7 @@ export async function getConflictDetails(directory) {
 
   return {
     statusPorcelain: await rawOrEmpty(git, ['status', '--porcelain']),
-    unmergedFiles: linesOf(await rawOrEmpty(git, ['diff', '--name-only', '--diff-filter=U'])),
+    unmergedFiles: (await readStatus(git)).conflicted,
     diff: await rawOrEmpty(git, ['diff']),
     headInfo: headInfo.trim(),
     operation: rebaseHead ? 'rebase' : 'merge',

@@ -282,6 +282,23 @@ describe('changing files and folders', () => {
     expect(await fsPromises.readdir(root)).toEqual([]);
   });
 
+  it('never renames one onto another', async () => {
+    await write({ 'a.txt': 'a', 'b.txt': 'b' });
+    const api = await start();
+    expect(await api.post('rename', { oldPath: at('a.txt'), newPath: at('b.txt') })).toMatchObject({ status: 409, body: { error: 'b.txt already exists' } });
+    expect((await api.post('rename', { oldPath: at('a.txt'), newPath: at('a.txt') })).status).toBe(200);
+    expect([await read('a.txt'), await read('b.txt')]).toEqual(['a', 'b']);
+  });
+
+  it.skipIf(process.platform === 'win32')('takes a space at the end of a name for a part of it', async () => {
+    await write({ 'a.txt': 'kept', 'a.txt ': 'spaced', 'lib/x': '', 'lib /y': '' });
+    const api = await start();
+    expect((await api.get('read', { path: at('a.txt ') })).body).toBe('spaced');
+    expect((await api.get('list', { path: at('lib ') })).body.entries.map(({ name }) => name)).toEqual(['y']);
+    expect((await api.post('delete', { path: at('a.txt ') })).status).toBe(200);
+    expect(await fsPromises.readdir(root)).toEqual(['a.txt', 'lib', 'lib ']);
+  });
+
   it.skipIf(process.platform === 'win32')('deletes and renames a link, not what it points at', async () => {
     await fsPromises.writeFile(path.join(outside, 'kept.txt'), 'kept');
     await fsPromises.symlink(outside, at('link'));

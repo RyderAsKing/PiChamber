@@ -85,7 +85,7 @@ const changeWorktrees = async <T>(method: Method, directory: string, action: str
 };
 
 const changeIndex = async (directory: string, action: 'stage' | 'unstage', filePaths: string[]): Promise<void> => {
-  const paths = filePaths.map((path) => path.trim()).filter(Boolean);
+  const paths = filePaths.filter(Boolean);
   if (paths.length === 0) throw new Error(`path is required to ${action} git changes`);
   await change('POST', directory, action, `${action} git changes`, { paths });
 };

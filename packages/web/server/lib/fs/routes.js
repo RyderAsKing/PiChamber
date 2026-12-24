@@ -22,10 +22,10 @@ const pruneOutsideFileGrants = () => {
 /** An answer other than success, thrown from a route. `extra` joins `error` in the body. */
 const refusal = (status, error, extra = {}) => Object.assign(new Error(error), { status, body: { error, ...extra } });
 
+/** The path as it was sent: a space at its end is part of a name. */
 const requirePath = (value, message = 'Path is required') => {
-  const trimmed = typeof value === 'string' ? value.trim() : '';
-  if (!trimmed) throw refusal(400, message);
-  return trimmed;
+  if (typeof value !== 'string' || !value.trim()) throw refusal(400, message);
+  return value;
 };
 
 // File-save revision protocol (finding #8).
@@ -313,8 +313,8 @@ export const registerFsRoutes = (app, {
   });
 
   route('post', '/api/fs/clone', { failure: 'Failed to clone repository' }, async (req) => {
-    const remote = requirePath(req.body?.remoteUrl, 'Repository URL is required');
-    const destination = requirePath(req.body?.destinationPath, 'Destination path is required');
+    const remote = requirePath(req.body?.remoteUrl, 'Repository URL is required').trim();
+    const destination = requirePath(req.body?.destinationPath, 'Destination path is required').trim();
     let target = path.resolve(normalizeDirectoryPath(destination));
     if (/[\\/]$/.test(destination) || (await statIfPresent(target))?.isDirectory()) {
       target = path.join(target, deriveCloneDirectoryName(remote));
@@ -521,6 +521,14 @@ export const registerFsRoutes = (app, {
     const from = await resolveForChange(req, oldPath, { entry: true });
     const to = await resolveForChange(req, newPath, { entry: true });
     if (from.base !== to.base) throw refusal(400, 'Source and destination must share the same workspace root');
+    const [source, taken] = await Promise.all([fsPromises.lstat(from.resolved), fsPromises.lstat(to.resolved).catch((error) => {
+      if (error?.code === 'ENOENT') return null;
+      throw error;
+    })]);
+    // Where case does not count, a name that only changes its case finds itself.
+    if (taken && (taken.ino !== source.ino || taken.dev !== source.dev)) {
+      throw refusal(409, `${path.basename(to.resolved)} already exists`);
+    }
     await fsPromises.rename(from.resolved, to.resolved);
     return { success: true, path: to.resolved };
   });
@@ -593,8 +601,9 @@ export const registerFsRoutes = (app, {
     // only used to read directory contents — returning real paths for entries
     // breaks file-tree expansion when listing through a symlink, because the
     // UI rejects expanded paths that fall outside the workspace root.
-    const rawPath = typeof req.query.path === 'string' ? req.query.path.trim() : '';
-    const requestedPath = path.resolve(normalizeDirectoryPath(rawPath || os.homedir()));
+    const { path: rawPath } = req.query;
+    const isNamed = typeof rawPath === 'string' && rawPath.trim() !== '';
+    const requestedPath = path.resolve(normalizeDirectoryPath(isNamed ? rawPath : os.homedir()));
     const realPath = await fsPromises.realpath(requestedPath);
     await requireDirectory(realPath);
     const dirents = await fsPromises.readdir(realPath, { withFileTypes: true });

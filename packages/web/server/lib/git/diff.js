@@ -127,7 +127,7 @@ const looksBinaryBySniff = async (absolutePath) => {
 
 const isBinaryDiff = async (repoRoot, repoPath, staged) => {
   const numstat = async (...args) => {
-    const [entry] = parseNumstat((await runGitCommand(repoRoot, ['diff', '--numstat', ...args])).stdout);
+    const [entry] = parseNumstat((await runGitCommand(repoRoot, ['diff', '--numstat', '-z', ...args])).stdout);
     return entry;
   };
   const entry = staged

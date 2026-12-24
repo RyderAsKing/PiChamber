@@ -48,8 +48,8 @@ describe('contextPanel domain logic', () => {
   });
 
   describe('normalizeContextTargetPath', () => {
-    test('normalizes backslashes to forward slashes and trims', () => {
-      expect(normalizeContextTargetPath('  src\\components\\App.tsx  ')).toBe('src/components/App.tsx');
+    test('normalizes backslashes to forward slashes, and keeps a name as it is', () => {
+      expect(normalizeContextTargetPath('src\\components\\App.tsx ')).toBe('src/components/App.tsx ');
     });
 
     test('returns null for empty or non-string inputs', () => {

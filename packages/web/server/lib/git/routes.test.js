@@ -312,7 +312,7 @@ describe('git routes index mutations', () => {
     const response = createMockResponse();
 
     await getRoute('POST', '/api/git/stage')(
-      { query: { directory: '/repo' }, body: { paths: [' ', null] } },
+      { query: { directory: '/repo' }, body: { paths: ['', null] } },
       response,
     );
 

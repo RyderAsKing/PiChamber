@@ -32,6 +32,8 @@ Release notes from before 0.1.0 are in [docs/legacy-changelog.md](docs/legacy-ch
 - **Replies stream without missing letters.** While a reply was being written, text could lose a character, bracket, digit, or blank line that repeated the one before it (`1000` showed as `100`), and snapped into place only when the reply finished.
 - **HTML files show their page again.** In the Files panel, Show page preview switched between two views of the source instead of opening the page. The page's own styles, scripts, and images load with it, in any project, and an open preview follows changes to its file.
 - **An open PDF keeps its place.** The Files panel loaded it again every 45 seconds, which put you back on its first page.
+- **Renaming never replaces another file.** Giving a file or folder a name that was already taken silently overwrote the file that had it. It is now refused.
+- **File names that start or end with a space work.** The Files and Git panels acted on the name without the space, which failed or, with both files present, read, staged, or deleted the wrong one.
 - **Saving a file asks once.** With automatic saving on, a file that could not be saved, or that had changed on disk, showed its error or question again every second and a half. It now waits for your next edit. Opening a folder's path shows the folder in the tree instead of an error.
 - **Copy from the terminal on a phone.** Holding a word selected it, but the selection was gone when you tapped Copy.
 - **Restart works in a terminal that never started.** After a shell failed to start or its connection failed, Restart did nothing. It now starts a new shell. The note under an exited shell no longer shows a literal `\r\n`.

@@ -1,10 +1,11 @@
 import path from 'path';
 import { isPathInside } from '../path-inside.js';
-import { linesOf, rawOrEmpty, runGitCommand, unique } from './command.js';
+import { rawOrEmpty, runGitCommand, unique } from './command.js';
 import {
   createRepositoryGitContext,
   orConflicts,
   parseNumstat,
+  readStatus,
   resolveGitFileContext,
   toGitPath,
 } from './repository.js';
@@ -35,7 +36,7 @@ export async function revertCommit(directory, hash) {
 export async function resetToCommit(directory, hash, mode, force = false) {
   assertCommitHash(hash);
   const { git } = await createRepositoryGitContext(directory);
-  if (mode === 'hard' && !force && !(await git.status()).isClean()) {
+  if (mode === 'hard' && !force && (await readStatus(git)).files.length > 0) {
     throw new Error('Cannot hard reset: uncommitted changes in working tree. Stash or commit first, or use force.');
   }
   await git.raw(['reset', `--${mode}`, hash]);
@@ -120,21 +121,23 @@ export async function getLog(directory, options = {}) {
 
 export async function getCommitFiles(directory, commitHash) {
   const { git } = await createRepositoryGitContext(directory);
-  const entries = parseNumstat(await git.raw(['show', '--numstat', '--format=', commitHash]));
+  const show = (format) => git.raw(['show', format, '--format=', '-z', commitHash]);
+  const entries = parseNumstat(await show('--numstat'));
 
   const statusByPath = new Map();
-  for (const line of linesOf(await rawOrEmpty(git, ['show', '--name-status', '--format=', commitHash]))) {
-    const [, status, paths] = line.match(/^([AMDRC])\d*\t(.+)$/) ?? [];
+  const fields = (await show('--name-status').catch(() => '')).split('\0');
+  while (fields.length > 1) {
+    const [status] = fields.shift();
     // A rename or copy names both paths; the numbers are listed under the new one.
-    if (status) statusByPath.set(paths.split('\t').pop(), status);
+    if (status === 'R' || status === 'C') fields.shift();
+    statusByPath.set(fields.shift(), status);
   }
 
   return {
-    files: entries.map((entry) => ({
+    files: entries.map(({ from, ...entry }) => ({
       ...entry,
-      changeType: statusByPath.get(renamedPath(entry.path))
-        ?? statusByPath.get(entry.path)
-        ?? (entry.path.includes(' => ') ? 'R' : 'M'),
+      path: from === null ? entry.path : `${from} => ${entry.path}`,
+      changeType: statusByPath.get(entry.path) ?? (from === null ? 'M' : 'R'),
     })),
   };
 }

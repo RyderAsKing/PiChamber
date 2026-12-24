@@ -687,9 +687,8 @@ const createUIStore = (
 
     openContextPanelTab: (directory, tab) => updatePanel(directory, (panel) => upsertContextPanelTab(panel, tab)),
 
-    openContextDiff: (directory, filePath, staged = false, scope = null) => {
+    openContextDiff: (directory, path, staged = false, scope = null) => {
       const key = directoryKey(directory);
-      const path = (filePath || '').trim();
       if (!key || !path) return;
 
       // Leaving an open file for its changes: remember the way back.

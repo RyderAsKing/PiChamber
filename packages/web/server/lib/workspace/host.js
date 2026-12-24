@@ -14,8 +14,7 @@ import { findExecutableOnPath, isExecutableFile } from '../tunnels/executable-se
 
 export const normalizeDirectoryPath = (value) => {
   if (typeof value !== 'string') return '';
-  const requested = value.trim();
-  return path.resolve(requested === '~' ? os.homedir() : requested);
+  return path.resolve(value === '~' ? os.homedir() : value);
 };
 
 const buildAugmentedPath = () => mergePathValues(process.env.PATH || '', process.env.Path || '', path.delimiter);

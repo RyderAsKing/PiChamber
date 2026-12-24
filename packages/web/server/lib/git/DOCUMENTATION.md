@@ -95,7 +95,7 @@ The following functions are exported and used by the web server:
 - `ahead`: Number of commits ahead of upstream.
 - `behind`: Number of commits behind upstream.
 - `upstreamComparison`: Optional comparison against `upstream/<current-branch>`, with `{ remote, branch, ahead, behind }`.
-- `files`: Array of file objects with `path`, `index`, `working_dir` status codes.
+- `files`: Array of file objects with `path`, `index`, `working_dir` status codes. Names are exactly Git's: they are read from `-z` output through `readStatus` and `parseNumstat`, not simple-git's status, which takes spaces off the ends of a name. Nothing that carries a file's path may trim it.
 - `isClean`: Boolean indicating if working tree is clean.
 - `diffStats`: Object mapping file paths to `{ insertions, deletions }`.
 - `mergeInProgress`: Object with `{ head, message }` if merge in progress.

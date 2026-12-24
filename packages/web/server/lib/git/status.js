@@ -7,7 +7,7 @@ import {
   requireGitDirectory,
   trimmed,
 } from './command.js';
-import { createRepositoryGitContext, isGitRepository, parseNumstat, readMerge, readRebase, renamedPath } from './repository.js';
+import { createRepositoryGitContext, isGitRepository, parseNumstat, readMerge, readRebase, readStatus } from './repository.js';
 
 const remoteExistenceCache = new Map();
 
@@ -61,19 +61,15 @@ const countNewFileLines = async (absolutePath) => {
   return text ? text.split('\n').length - (text.endsWith('\n') ? 1 : 0) : 0;
 };
 
-/** Git quotes and escapes non-ASCII names otherwise, unlike the status the counts belong to. */
-const PLAIN_NAMES = ['-c', 'core.quotepath=false'];
-
 const readDiffStats = async ({ git, repoRoot }, files) => {
   const stats = new Map();
   const [staged, working] = await Promise.all([
-    git.raw([...PLAIN_NAMES, 'diff', '--cached', '--numstat']).catch(() => ''),
-    git.raw([...PLAIN_NAMES, 'diff', '--numstat']).catch(() => ''),
+    git.raw(['diff', '--cached', '--numstat', '-z']).catch(() => ''),
+    git.raw(['diff', '--numstat', '-z']).catch(() => ''),
   ]);
   for (const entry of [...parseNumstat(staged), ...parseNumstat(working)]) {
-    const filePath = renamedPath(entry.path);
-    const total = stats.get(filePath) ?? { insertions: 0, deletions: 0 };
-    stats.set(filePath, {
+    const total = stats.get(entry.path) ?? { insertions: 0, deletions: 0 };
+    stats.set(entry.path, {
       insertions: total.insertions + entry.insertions,
       deletions: total.deletions + entry.deletions,
     });
@@ -121,9 +117,8 @@ export async function getStatus(directory, options = {}) {
     const context = await createRepositoryGitContext(directory);
     const { repoRoot, git } = context;
 
-    // Use -uall to show all untracked files individually, not just directories
-    const status = await git.status(['-uall']);
-    const tracking = status.tracking || null;
+    const status = await readStatus(git);
+    const { tracking } = status;
     let { ahead, behind } = status;
     let upstreamComparison;
 
@@ -148,8 +143,8 @@ export async function getStatus(directory, options = {}) {
       ahead,
       behind,
       upstreamComparison,
-      files: status.files.map(({ path: filePath, index, working_dir }) => ({ path: filePath, index, working_dir })),
-      isClean: status.isClean(),
+      files: status.files,
+      isClean: status.files.length === 0,
       diffStats: lightMode ? undefined : await readDiffStats(context, status.files),
       mergeInProgress: merge && { head: merge.head.slice(0, 7), message: merge.message.split('\n')[0] },
       rebaseInProgress: await readRebase(context),

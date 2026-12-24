@@ -87,8 +87,9 @@ export const resolveSharedContextPanelWidth = (candidate: {
 
 const trimmed = (value: unknown): string => (typeof value === 'string' ? value.trim() : '');
 
+/** A space at either end of a file's name is part of it. */
 export const normalizeContextTargetPath = (value: unknown): string | null =>
-  trimmed(value).replace(/\\/g, '/') || null;
+  typeof value === 'string' && value.trim() ? value.replace(/\\/g, '/') : null;
 
 export const normalizeContextTabLabel = (value: unknown): string | null =>
   trimmed(value).slice(0, CONTEXT_PANEL_MAX_LABEL_LENGTH) || null;

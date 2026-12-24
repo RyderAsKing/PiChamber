@@ -31,7 +31,7 @@ const moveFile = (file: StatusFile, direction: 'stage' | 'unstage'): StatusFile 
 
 /** The status right after staging or unstaging, before Git says so; the same object if nothing moves. */
 export const moveFiles = (status: GitStatus, paths: string[], direction: 'stage' | 'unstage'): GitStatus => {
-  const moving = new Set(paths.map((path) => path.trim()));
+  const moving = new Set(paths);
   let moved = false;
   const files = status.files.flatMap((file) => {
     const next = moving.has(file.path) ? moveFile(file, direction) : file;

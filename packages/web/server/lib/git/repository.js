@@ -5,7 +5,6 @@ import {
   createGit,
   createKeyedQueue,
   fsp,
-  linesOf,
   normalizeDirectoryPath,
   parseGitErrorText,
   rawOrEmpty,
@@ -92,6 +91,36 @@ export const mentions = (error, phrases) => {
   return phrases.some((phrase) => message.includes(phrase));
 };
 
+/** How many fields stand before the name, by the kind of a line that has some. */
+const STATUS_FIELDS = { 1: 8, 2: 9, u: 10 };
+
+/**
+ * The branch and every changed file, new ones one by one. simple-git's own
+ * status takes the spaces off both ends of a name, which can name another file.
+ */
+export const readStatus = async (git) => {
+  const status = { current: null, tracking: null, ahead: 0, behind: 0, files: [], conflicted: [] };
+  const lines = (await git.raw(['status', '--porcelain=v2', '--branch', '--untracked-files=all', '-z'])).split('\0');
+  while (lines.length > 0) {
+    const line = lines.shift();
+    const parts = line.split(' ');
+    const [kind, field, ...values] = parts;
+    if (field === 'branch.head') status.current = values[0] === '(detached)' ? 'HEAD' : values[0];
+    else if (field === 'branch.upstream') status.tracking = values[0];
+    else if (field === 'branch.ab') [status.ahead, status.behind] = values.map((count) => Math.abs(Number(count)) || 0);
+    else if (kind === '?') status.files.push({ path: line.slice(2), index: '?', working_dir: '?' });
+    else if (Object.hasOwn(STATUS_FIELDS, kind)) {
+      const filePath = parts.slice(STATUS_FIELDS[kind]).join(' ');
+      const [index, workingDir] = field.replaceAll('.', ' ');
+      status.files.push({ path: filePath, index, working_dir: workingDir });
+      if (kind === 'u') status.conflicted.push(filePath);
+      // The name it had before follows.
+      if (kind === '2') lines.shift();
+    }
+  }
+  return status;
+};
+
 /** Runs a Git step that may stop on conflicts, and then answers with the files in conflict instead of failing. */
 export const orConflicts = async (git, phrases, step) => {
   try {
@@ -99,8 +128,8 @@ export const orConflicts = async (git, phrases, step) => {
     return { success: true, conflict: false };
   } catch (error) {
     if (!mentions(error, phrases)) throw error;
-    const status = await git.status().catch(() => null);
-    return { success: false, conflict: true, conflictFiles: status?.conflicted || [] };
+    const status = await readStatus(git).catch(() => null);
+    return { success: false, conflict: true, conflictFiles: status?.conflicted ?? [] };
   }
 };
 
@@ -128,24 +157,24 @@ export async function initRepository(directory) {
   return { created: true };
 }
 
-/** The lines of `git diff --numstat`: `<added>\t<deleted>\t<path>`, with `-` for both counts of a binary file. */
-export const parseNumstat = (raw) => linesOf(raw).flatMap((line) => {
-  const [added, deleted, ...pathParts] = line.split('\t');
-  const filePath = pathParts.join('\t');
-  if (!filePath) return [];
-  return [{
-    path: filePath,
-    insertions: parseInt(added, 10) || 0,
-    deletions: parseInt(deleted, 10) || 0,
-    isBinary: added === '-' && deleted === '-',
-  }];
-});
-
-/** The new name in numstat's `old => new` and `src/{old => new}/file`. */
-export const renamedPath = (filePath) => {
-  const [, prefix, destination, suffix] = filePath.match(/^(.*)\{[^{}]*\s=>\s([^{}]*)\}(.*)$/) ?? [];
-  if (destination !== undefined) return `${prefix}${destination}${suffix}`.replace(/\/+/g, '/');
-  return filePath.split(' => ').pop().trim();
+/** The entries of `git diff --numstat -z`: `<added>\t<deleted>\t<path>`, with `-` for both counts of a binary file. */
+export const parseNumstat = (raw) => {
+  const fields = raw.split('\0');
+  const entries = [];
+  while (fields.length > 0) {
+    const [, added, deleted, name] = fields.shift().match(/^(\d+|-)\t(\d+|-)\t([^]*)$/) ?? [];
+    if (added === undefined) continue;
+    // A rename has no name here; the old and the new one follow.
+    const from = name ? null : fields.shift();
+    entries.push({
+      path: name || fields.shift(),
+      from,
+      insertions: parseInt(added, 10) || 0,
+      deletions: parseInt(deleted, 10) || 0,
+      isBinary: added === '-' && deleted === '-',
+    });
+  }
+  return entries;
 };
 
 const readGitInternalFile = async ({ repoRoot, git }, gitPath) => {

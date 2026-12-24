@@ -8,10 +8,12 @@ import {
   checkoutBranch,
   checkoutCommit,
   cherryPick,
+  commit,
   continueMerge,
   continueRebase,
   createWorktree,
   getBranches,
+  getCommitFiles,
   getConflictDetails,
   getDiff,
   getFileDiff,
@@ -169,6 +171,26 @@ describe('repositories and status', () => {
     const { files, diffStats } = await getStatus(dir);
     expect(files.map((file) => file.path).sort()).toEqual(['café.txt', 'new.txt']);
     expect(diffStats).toEqual({ 'café.txt': { insertions: 1, deletions: 0 }, 'new.txt': { insertions: 1, deletions: 0 } });
+  });
+
+  it.skipIf(process.platform === 'win32')('names files as they are, spaces at the ends included, and changes only those', async () => {
+    const { dir, git, write } = repository({ 'a.txt': 'one\n', ' a.txt': 'one\n', 'a.txt ': 'one\n', 'old': 'a\nb\nc\n' });
+    write({ ' a.txt': 'two\n', 'a.txt ': 'one\ntwo\n', ' new ': 'n\n' });
+    git('mv', 'old', 'é => new ');
+    const listed = async () => (await getStatus(dir)).files.map((file) => `${file.index}${file.working_dir} ${file.path}|`).sort();
+    expect(await listed()).toEqual([' M  a.txt|', ' M a.txt |', '??  new |', 'R  é => new |']);
+    expect((await getStatus(dir)).diffStats).toEqual({
+      ' a.txt': { insertions: 1, deletions: 1 }, 'a.txt ': { insertions: 1, deletions: 0 }, ' new ': { insertions: 1, deletions: 0 }, 'é => new ': { insertions: 0, deletions: 0 },
+    });
+    await stageFiles(dir, [' a.txt', ' new ']);
+    expect(await listed()).toEqual([' M a.txt |', 'A   new |', 'M   a.txt|', 'R  é => new |']);
+    await unstageFiles(dir, [' new ']);
+    await commit(dir, 'spaces', { files: ['a.txt ', 'é => new '], stageFiles: ['a.txt '] });
+    expect(await listed()).toEqual(['??  new |', 'M   a.txt|']);
+    expect((await getCommitFiles(dir, 'HEAD')).files).toEqual([
+      { path: 'a.txt ', changeType: 'M', insertions: 1, deletions: 0, isBinary: false },
+      { path: 'old => é => new ', changeType: 'R', insertions: 0, deletions: 0, isBinary: false },
+    ]);
   });
 
   it('makes a folder a repository, even inside another one, and leaves an existing one alone', async () => {
