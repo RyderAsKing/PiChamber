@@ -2,6 +2,7 @@ import { act, mount, settle, wholePage } from '@/test-kit/page';
 import { FakePi, type FakeSession } from '@/sync/__tests__/fake-pi';
 import { afterEach, beforeEach, expect, mock, setSystemTime, test } from 'bun:test';
 import { getDefaultTheme } from '@/lib/theme/themes';
+import { switchRuntimeEndpoint } from '@/lib/runtime-switch';
 import { useProjectsStore } from '@/stores/useProjectsStore';
 import { useUIStore } from '@/stores/useUIStore';
 import { useDirectoryStore } from '@/stores/useDirectoryStore';
@@ -415,4 +416,26 @@ test('the keyboard still opens a row or folds a folder after its menu was dismis
   expect(useSessionUIStore.getState().currentSessionId).toBe('beta-yesterday');
   await rightClickThenEnter(page.find('Alpha'));
   expect(rows()).toEqual(['beta-yesterday', 'home-now']);
+});
+
+test('a folder folded just before a switch of server is not saved on the new one', async () => {
+  const saves: unknown[] = [];
+  const { fetch } = globalThis;
+  globalThis.fetch = Object.assign(async (input: string | URL | Request, init?: RequestInit) => {
+    if (init?.method === 'PUT') saves.push(JSON.parse(String(init.body)));
+    return fetch(input, init);
+  }, fetch);
+  try {
+    await open('folder');
+    await page.click('Alpha');
+    await page.unmount();
+    switchRuntimeEndpoint({ apiBaseUrl: 'http://other.test', runtimeKey: 'other' });
+    useProjectsStore.getState().resetForRuntimeSwitch();
+    await settle(1_100);
+    // The folders of the new server are not known yet, so this would have emptied its list.
+    expect(saves).toEqual([]);
+  } finally {
+    globalThis.fetch = fetch;
+    switchRuntimeEndpoint({ apiBaseUrl: '' });
+  }
 });

@@ -9,6 +9,7 @@ import { ProjectIcon } from '@/components/ui/ProjectIcon';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
 import { WorkingMark } from '@/components/ui/WorkingMark';
 import { updateDesktopSettings } from '@/lib/persistence';
+import { getRuntimeKey } from '@/lib/runtime-switch';
 import { formatSessionCount } from '@/lib/sessionRetention';
 import { sessionEvents } from '@/lib/sessionEvents';
 import { cn, formatPathForDisplay } from '@/lib/utils';
@@ -37,7 +38,10 @@ let saveTimer: ReturnType<typeof setTimeout> | undefined;
 const saveCollapsed = (collapsed: ReadonlySet<string>) => {
   writeStored(COLLAPSED_KEY, [...collapsed]);
   clearTimeout(saveTimer);
+  const runtimeKey = getRuntimeKey();
   saveTimer = setTimeout(() => {
+    // After a switch of server the folders are another server's, or not known yet.
+    if (getRuntimeKey() !== runtimeKey) return;
     const projects = useProjectsStore.getState().projects.map((project) => ({ ...project, sidebarCollapsed: collapsed.has(project.id) }));
     void updateDesktopSettings({ projects }).catch(() => {});
   }, SAVE_DELAY_MS);
