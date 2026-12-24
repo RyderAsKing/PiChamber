@@ -4,15 +4,20 @@ import type { PiSessionStore } from '@/apps/pi-session-store';
 import { FakeClock } from '@/lib/pi/__tests__/fake-clock';
 import { PiRequestError } from '@/lib/pi/client';
 import { getObservedPiStreamEpoch } from '@/lib/pi/transport';
-import { getRuntimeKey } from '@/lib/runtime-switch';
+import { getRuntimeKey, switchRuntimeEndpoint } from '@/lib/runtime-switch';
 import { useNotificationStore } from '@/sync/notification-store';
 import { useSessionActivityTimingStore } from '@/sync/session-activity-timing';
 import { FakePi, settle, waitFor, type FakeMessage } from '@/sync/__tests__/fake-pi';
 
 let pi: FakePi;
 let clock: FakeClock;
+const globals = globalThis as unknown as { window?: EventTarget };
 beforeEach(() => { pi = new FakePi(); clock = new FakeClock(); });
-afterEach(() => { clock.uninstall(); pi.dispose(); });
+afterEach(() => {
+  clock.uninstall();
+  pi.dispose();
+  delete globals.window;
+});
 
 const user = (id: string): FakeMessage => ({ id, role: 'user', text: id });
 const chat = (store: PiSessionStore, id: string) => store.getState().reducer.bySession.get(id);
@@ -61,6 +66,28 @@ test('a daemon that answers but cannot list sessions is asked less and less ofte
   await clock.advance(8_000);
   expect(store.getState()).toMatchObject({ connection: 'ready', selectedSessionId: 's1' });
   expect(asked()).toBe(6);
+});
+
+test('the waits of one server do not delay the next one', async () => {
+  const runtimeKey = getRuntimeKey();
+  // The switch is announced on `window`, which a new store listens to.
+  globals.window = new EventTarget();
+  const store = pi.newStore();
+  try {
+    clock.install();
+    pi.add('s1');
+    pi.fail('listSessions', new PiRequestError('DAEMON_REQUEST_FAILED', 'boom'));
+    await store.start({ directory: '/repo', sessionId: 's1' });
+    await clock.advance(7_000);
+    switchRuntimeEndpoint({ apiBaseUrl: 'http://other.test' });
+    pi.fail('listSessions', new PiRequestError('DAEMON_REQUEST_FAILED', 'boom'), true);
+    await store.start({ directory: '/repo', sessionId: 's1' });
+    expect(store.getState().connection).toBe('error');
+    await clock.advance(0);
+    expect(store.getState().connection).toBe('ready');
+  } finally {
+    switchRuntimeEndpoint({ apiBaseUrl: 'http://localhost:0', runtimeKey });
+  }
 });
 
 describe('a restarted daemon', () => {

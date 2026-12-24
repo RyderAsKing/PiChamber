@@ -55,6 +55,7 @@ export class Connection {
     this.closeStream();
     this.streamGeneration += 1;
     this.readyRevision += 1;
+    this.failedRestarts = 0;
   }
 
   /** The first folder of this runtime is shown: the next failure restarts without a wait again. */
@@ -87,8 +88,9 @@ export class Connection {
     let restartTimer: ReturnType<typeof setTimeout> | undefined;
     const restart = () => {
       if (!isCurrent()) return;
-      this.failedRestarts += 1;
+      const failedRestarts = this.failedRestarts + 1;
       this.clear();
+      this.failedRestarts = failedRestarts;
       const { directory, selectedSessionId } = core.state;
       void focus.start({ directory, sessionId: selectedSessionId });
     };
