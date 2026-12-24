@@ -86,8 +86,10 @@ const TurnItem: React.FC<TurnItemProps> = ({
         () => (showWorkingStatus || !hasActivity ? undefined : summarizeTurnActivity(turn.activityParts)),
         [hasActivity, showWorkingStatus, turn.activityParts],
     );
+    // An unfinished turn that shows no working status (a retry, an outage)
+    // still opens when the rail holds its latest text, which shows nowhere else.
     const [isActivityExpanded, setIsActivityExpanded] = React.useState(
-        () => showWorkingStatus && hasActivity && !hasFinalText,
+        () => (showWorkingStatus && hasActivity && !hasFinalText) || Boolean(turn.foldedReplyPartId),
     );
     const userToggledActivityRef = React.useRef(false);
     const autoCollapsedActivityRef = React.useRef(false);

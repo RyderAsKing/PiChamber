@@ -12,6 +12,11 @@ import { promisify } from 'node:util';
 import updaterPkg from 'electron-updater';
 import { createTrayController } from './tray.mjs';
 import { createNotificationTagRegistry, isCloseableInputNotification } from './notification-tags.mjs';
+import {
+  createWindowTargetRegistry,
+  normalizeHostKey,
+  selectNotificationTargetWindow,
+} from './notification-window-routing.mjs';
 import { createDockBadgeAggregator, originOfUrl } from './dock-badge.mjs';
 import { findBrowserWebview } from './browser-webview.mjs';
 import {
@@ -1318,12 +1323,8 @@ const isAnyWindowFocused = () =>
     (window) => !window.isDestroyed() && window.isFocused(),
   );
 
-const focusForegroundWindow = () => {
-  const windows = BrowserWindow.getAllWindows().filter((window) => !window.isDestroyed());
-  if (windows.length === 0) return;
-  const target = state.mainWindow && !state.mainWindow.isDestroyed()
-    ? state.mainWindow
-    : windows.find((window) => window.isVisible()) || windows[0];
+const focusWindow = (target) => {
+  if (!target || target.isDestroyed()) return;
   // macOS: bring the app to foreground FIRST. When the window is minimized
   // to the Dock or hidden via Cmd+H, the app is in the background, and
   // subsequent window.show/restore/focus calls won't pull it forward
@@ -1333,6 +1334,49 @@ const focusForegroundWindow = () => {
   target.show();
   target.focus();
   if (typeof target.moveTop === 'function') target.moveTop();
+};
+
+const focusForegroundWindow = () => {
+  const windows = BrowserWindow.getAllWindows().filter((window) => !window.isDestroyed());
+  if (windows.length === 0) return;
+  const target = state.mainWindow && !state.mainWindow.isDestroyed()
+    ? state.mainWindow
+    : windows.find((window) => window.isVisible()) || windows[0];
+  focusWindow(target);
+};
+
+// Track lightweight `{ sessionId, directory, hostKey, isMiniChat }` per live
+// webContents.id so notification clicks focus the matching window instead of
+// broadcasting `pichamber:open-session` to every open window.
+const windowTargetRegistry = createWindowTargetRegistry();
+const windowTargetCleanupBySender = new Set();
+
+const ensureWindowTargetCleanup = (contents) => {
+  const contentsId = contents?.id;
+  if (!Number.isInteger(contentsId) || windowTargetCleanupBySender.has(contentsId)) return;
+  windowTargetCleanupBySender.add(contentsId);
+  try {
+    contents.once('destroyed', () => {
+      windowTargetCleanupBySender.delete(contentsId);
+      windowTargetRegistry.remove(contentsId);
+    });
+  } catch {
+    windowTargetCleanupBySender.delete(contentsId);
+  }
+};
+
+const resolveWindowHostKey = (browserWindow, senderUrl, { isLocal = false, requestedHostKey = '' } = {}) => {
+  if (isLocal && requestedHostKey) {
+    const normalized = normalizeHostKey(requestedHostKey);
+    if (normalized) return normalized;
+  }
+  const runtimeConfig = browserWindow && !browserWindow.isDestroyed() ? browserWindow.__ocRuntimeConfig : null;
+  const fromConfig = normalizeHostKey(runtimeConfig?.relayHostId || runtimeConfig?.apiBaseUrl || '');
+  if (fromConfig) return fromConfig;
+  if (isLocal) {
+    return normalizeHostKey(state.sidecarUrl || state.localOrigin || '');
+  }
+  return normalizeHostKey(originOfUrl(senderUrl));
 };
 
 // Keep references to live notifications so they aren't garbage-collected
@@ -1380,7 +1424,7 @@ const claimNativeNotification = (payload) => {
   return true;
 };
 
-const maybeShowNativeNotification = (rawInput) => {
+const maybeShowNativeNotification = (rawInput, context = {}) => {
   const payload = normalizeNotificationInput(rawInput);
   const requireHidden = Boolean(payload.requireHidden ?? payload.require_hidden);
 
@@ -1406,6 +1450,7 @@ const maybeShowNativeNotification = (rawInput) => {
   const directory = typeof payload.directory === 'string' && payload.directory.trim()
     ? payload.directory.trim()
     : null;
+  const hostKey = normalizeHostKey(context.hostKey || payload.hostKey || '');
 
   const notification = new Notification({
     title,
@@ -1428,9 +1473,23 @@ const maybeShowNativeNotification = (rawInput) => {
   };
 
   notification.on('click', () => {
-    focusForegroundWindow();
-    if (sessionId) {
-      emitToAllWindows('pichamber:open-session', { sessionId, directory });
+    const selection = selectNotificationTargetWindow({
+      windows: BrowserWindow.getAllWindows(),
+      targetRegistry: windowTargetRegistry,
+      miniChatWindowsBySession: state.miniChatWindowsBySession,
+      mainWindowId: state.mainWindow && !state.mainWindow.isDestroyed() ? state.mainWindow.id : null,
+      lastFocusedWindowId: state.lastFocusedWindowId,
+      sessionId: sessionId || '',
+      directory: directory || '',
+      hostKey,
+    });
+    if (selection?.window) {
+      focusWindow(selection.window);
+      if (sessionId && selection.emitSession) {
+        emitToWindow(selection.window, 'pichamber:open-session', { sessionId, directory });
+      }
+    } else {
+      focusForegroundWindow();
     }
     release();
   });
@@ -1637,7 +1696,9 @@ const spawnLocalServer = async () => {
     attachSignals: false,
     exitOnShutdown: false,
     apiOnly: false,
-    onDesktopNotification: (payload) => maybeShowNativeNotification(payload),
+    onDesktopNotification: (payload) => maybeShowNativeNotification(payload, {
+      hostKey: state.sidecarUrl || state.localOrigin || '',
+    }),
     getIsWindowFocused: isAnyWindowFocused,
     getDesktopRuntimeConfig: () => ({
       apiBaseUrl: state.apiBaseUrl || '',
@@ -2475,10 +2536,12 @@ const createBrowserWindow = ({ label, restoreGeometry, url, runtimeConfig = {} }
   };
 
   const browserWindow = new BrowserWindow(options);
+  const contentsId = browserWindow.webContents.id;
   browserWindow.__ocLabel = label || nextWindowLabel();
   browserWindow.__ocRuntimeConfig = { apiBaseUrl: desktopApiBaseUrl, clientToken: desktopClientToken, requestHeaders: desktopRequestHeaders };
   browserWindow.__ocInitScript = buildInitScript(desktopLocalOrigin, state.bootOutcome, desktopApiBaseUrl, desktopClientToken, desktopRequestHeaders);
   browserWindow.__ocTitleBarOverlayEnabled = titleBarOverlayEnabled;
+  ensureWindowTargetCleanup(browserWindow.webContents);
 
   if (useSaved && saved.maximized) {
     browserWindow.maximize();
@@ -2486,6 +2549,7 @@ const createBrowserWindow = ({ label, restoreGeometry, url, runtimeConfig = {} }
 
   browserWindow.on('focus', () => {
     state.focusedWindowIds.add(browserWindow.id);
+    state.lastFocusedWindowId = browserWindow.id;
   });
   browserWindow.on('blur', () => {
     state.focusedWindowIds.delete(browserWindow.id);
@@ -2575,6 +2639,8 @@ const createBrowserWindow = ({ label, restoreGeometry, url, runtimeConfig = {} }
   });
   browserWindow.on('closed', () => {
     state.focusedWindowIds.delete(browserWindow.id);
+    windowTargetRegistry.remove(contentsId);
+    windowTargetCleanupBySender.delete(contentsId);
     if (state.mainWindow && browserWindow.id === state.mainWindow.id) {
       state.mainWindow = null;
     }
@@ -2909,18 +2975,32 @@ const createMiniChatWindow = async ({ mode, sessionId = '', directory = '', proj
       sandbox: false,
     },
   });
+  const miniChatContentsId = browserWindow.webContents.id;
   browserWindow.__ocLabel = nextWindowLabel();
   browserWindow.__ocRuntimeConfig = effectiveRuntimeConfig;
   browserWindow.__ocInitScript = buildInitScript(desktopLocalOrigin, state.bootOutcome, desktopApiBaseUrl, desktopClientToken, desktopRequestHeaders);
   browserWindow.__ocMiniChat = true;
   browserWindow.__ocMiniChatSessionId = sessionWindowKey;
   browserWindow.__ocPinned = false;
+  ensureWindowTargetCleanup(browserWindow.webContents);
+  windowTargetRegistry.set(miniChatContentsId, {
+    sessionId: mode === 'session' ? sessionId : '',
+    directory,
+    hostKey: effectiveRuntimeConfig.apiBaseUrl || state.sidecarUrl || state.localOrigin || '',
+    isMiniChat: true,
+  });
 
   if (sessionWindowKey) {
     state.miniChatWindowsBySession.set(sessionWindowKey, browserWindow);
   }
 
+  browserWindow.on('focus', () => {
+    state.lastFocusedWindowId = browserWindow.id;
+  });
+
   browserWindow.on('closed', () => {
+    windowTargetRegistry.remove(miniChatContentsId);
+    windowTargetCleanupBySender.delete(miniChatContentsId);
     if (browserWindow.__ocMiniChatSessionId) {
       const existing = state.miniChatWindowsBySession.get(browserWindow.__ocMiniChatSessionId);
       if (existing?.id === browserWindow.id) {
@@ -4008,9 +4088,40 @@ const handleInvoke = async (browserWindow, command, args = {}, senderContext) =>
       return { mime, base64: bytes.toString('base64'), size: bytes.length };
     }
 
-    case 'desktop_notify':
-      maybeShowNativeNotification(args);
+    case 'desktop_set_window_session': {
+      const senderId = senderContext?.senderId;
+      const sender = senderContext?.sender;
+      if (Number.isInteger(senderId) && sender) {
+        const isLocal = senderContext.isLocal === true;
+        const requestedHostKey = typeof args?.hostKey === 'string'
+          ? args.hostKey
+          : (typeof args?.apiBaseUrl === 'string' ? args.apiBaseUrl : '');
+        const hostKey = resolveWindowHostKey(browserWindow, senderContext.senderUrl || '', {
+          isLocal,
+          requestedHostKey,
+        });
+        ensureWindowTargetCleanup(sender);
+        windowTargetRegistry.set(senderId, {
+          sessionId: typeof args?.sessionId === 'string' ? args.sessionId : '',
+          directory: typeof args?.directory === 'string' ? args.directory : '',
+          hostKey,
+          isMiniChat: browserWindow?.__ocMiniChat === true,
+        });
+      }
       return null;
+    }
+
+    case 'desktop_notify': {
+      const senderId = senderContext?.senderId;
+      const tracked = Number.isInteger(senderId) ? windowTargetRegistry.get(senderId) : undefined;
+      const hostKey = tracked?.hostKey || resolveWindowHostKey(
+        browserWindow,
+        senderContext?.senderUrl || '',
+        { isLocal: senderContext ? senderContext.isLocal === true : true },
+      );
+      maybeShowNativeNotification(args, { hostKey });
+      return null;
+    }
 
     case 'desktop_notification_close': {
       // Local-only like `desktop_notify`: NOT in COMMANDS_SAFE_FOR_REMOTE,
@@ -4966,6 +5077,7 @@ const COMMANDS_SAFE_FOR_REMOTE = new Set([
   'desktop_new_window_at_url',
   'desktop_new_window_for_host',
   'desktop_set_window_title',
+  'desktop_set_window_session',
   'desktop_set_window_theme',
   'desktop_is_window_fullscreen',
   'desktop_start_window_drag',
@@ -4989,7 +5101,13 @@ ipcMain.handle('pichamber:invoke', async (event, command, args) => {
   const senderUrl = event.sender?.getURL?.() || '';
   const senderContext = senderId === undefined || senderId === null
     ? undefined
-    : { senderId, origin: originOfUrl(senderUrl) };
+    : {
+      senderId,
+      sender: event.sender,
+      senderUrl,
+      isLocal: isLocalSender(event.sender),
+      origin: originOfUrl(senderUrl),
+    };
   if (senderContext && !dockBadgeCleanupBySender.has(senderId)) {
     dockBadgeCleanupBySender.add(senderId);
     try {

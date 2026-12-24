@@ -82,6 +82,9 @@ export interface TurnRecord {
     /** Mid-turn response part ids that Show all agent responses also renders
      *  in the response body, muted; they stay in the activity rail too. */
     revealedPartIds?: ReadonlySet<string>;
+    /** The turn's latest text, while activity after it keeps it in the rail.
+     *  `settleTurnReply` returns it to the body once the turn stops working. */
+    foldedReplyPartId?: string;
     summary: TurnSummaryRecord;
     summaryText?: string;
     hasTools: boolean;

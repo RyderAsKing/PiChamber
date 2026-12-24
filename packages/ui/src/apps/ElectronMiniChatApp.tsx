@@ -19,6 +19,8 @@ import { useSync } from '@/sync/use-sync';
 import { SyncRuntimeEffects } from './AppEffects';
 import { useAppFontEffects } from './useAppFontEffects';
 import { useMiniChatKeyboardShortcuts } from '@/hooks/useMiniChatKeyboardShortcuts';
+import { reportDesktopWindowSession } from '@/lib/desktopNative';
+import { getRuntimeApiBaseUrl, getRuntimeKey, subscribeRuntimeEndpointChanged } from '@/lib/runtime-switch';
 const MINI_CHAT_PRESENCE_CHANNEL = 'pichamber:mini-chat-presence';
 
 type MiniChatMode = 'session' | 'draft';
@@ -48,6 +50,7 @@ const MiniChatBootstrap: React.FC<{ config: MiniChatConfig }> = ({ config }) => 
   const currentDirectory = useDirectoryStore((state) => state.currentDirectory);
   const setDirectory = useDirectoryStore((state) => state.setDirectory);
   const currentSessionId = useSessionUIStore((state) => state.currentSessionId);
+  const currentSessionDirectory = useSessionUIStore((state) => state.currentSessionDirectory);
   const draftOpen = useSessionUIStore((state) => Boolean(state.newSessionDraft?.open));
   const draftDirectory = useSessionUIStore((state) => {
     if (!state.newSessionDraft?.open) return '';
@@ -154,6 +157,23 @@ const MiniChatBootstrap: React.FC<{ config: MiniChatConfig }> = ({ config }) => 
     window.addEventListener('pichamber:open-session', onOpenSession);
     return () => window.removeEventListener('pichamber:open-session', onOpenSession);
   }, [sessions, setCurrentSession, sync]);
+
+  React.useEffect(() => {
+    const sendReport = () => {
+      const reportedSessionId = currentSessionId
+        ?? (!draftOpen && !sessionBootstrappedRef.current && config.mode === 'session' ? config.sessionId : null);
+      const reportedDirectory = currentSessionId
+        ? currentSessionDirectory
+        : (draftDirectory ?? config.directory ?? currentDirectory);
+      void reportDesktopWindowSession({
+        sessionId: reportedSessionId,
+        directory: reportedDirectory,
+        hostKey: getRuntimeApiBaseUrl() || getRuntimeKey(),
+      });
+    };
+    sendReport();
+    return subscribeRuntimeEndpointChanged(sendReport);
+  }, [config.directory, config.mode, config.sessionId, currentDirectory, currentSessionDirectory, currentSessionId, draftDirectory, draftOpen]);
 
   React.useEffect(() => {
     if (config.mode !== 'draft' || draftOpen || currentSessionId) return;

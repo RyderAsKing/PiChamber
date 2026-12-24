@@ -253,3 +253,68 @@ describe('SttWorkerClient lifecycle', () => {
     await expect(next).resolves.toMatchObject({ text: 'after idle' });
   });
 });
+
+describe('SttWorkerClient changeModelFiles', () => {
+  test('changes files without starting a worker when none is running', async () => {
+    const { client, workers } = createHarness();
+    const changes = [];
+    await expect(client.changeModelFiles('parakeet', () => { changes.push('moved'); return 'done'; })).resolves.toBe('done');
+    expect(changes).toEqual(['moved']);
+    expect(workers).toHaveLength(0);
+  });
+
+  test('waits for the transcription ahead of it, then frees the model', async () => {
+    const { client, workers } = createHarness();
+    const order = [];
+    const transcription = client.transcribe({ modelId: 'parakeet' }).then(() => order.push('transcribed'));
+    const change = client.changeModelFiles('parakeet', () => { order.push('moved'); });
+    await waitFor(() => workers[0]?.sent.length === 1);
+    expect(order).toEqual([]);
+    workers[0].respond(workers[0].sent[0].requestId);
+    await transcription;
+    await waitFor(() => workers[0].sent.length === 2);
+    expect(order).toEqual(['transcribed', 'moved']);
+    expect(workers[0].sent[1]).toMatchObject({ type: 'evict', modelId: 'parakeet' });
+    workers[0].respond(workers[0].sent[1].requestId, { freed: 1 });
+    await change;
+  });
+
+  test('holds a later transcription until the files are in place', async () => {
+    const { client, workers } = createHarness();
+    await requestAndRespond(client, workers);
+    let finishChange;
+    const change = client.changeModelFiles('parakeet', () => new Promise((resolve) => { finishChange = resolve; }));
+    const transcription = client.transcribe({ modelId: 'parakeet' });
+    await sleep(10);
+    expect(workers[0].sent).toHaveLength(1);
+    finishChange();
+    await waitFor(() => workers[0].sent.length === 2);
+    expect(workers[0].sent[1]).toMatchObject({ type: 'evict' });
+    workers[0].respond(workers[0].sent[1].requestId, { freed: 1 });
+    await change;
+    await waitFor(() => workers[0].sent.length === 3);
+    expect(workers[0].sent[2]).toMatchObject({ type: 'transcribe' });
+    workers[0].respond(workers[0].sent[2].requestId);
+    await transcription;
+  });
+
+  test('shuts the worker down when it cannot confirm the model was freed', async () => {
+    const { client, workers } = createHarness();
+    await requestAndRespond(client, workers);
+    const change = client.changeModelFiles('parakeet', () => {});
+    await waitFor(() => workers[0].sent.length === 2);
+    workers[0].respondError(workers[0].sent[1].requestId, 'busy');
+    await change;
+    expect(client.worker).toBe(null);
+    expect(workers[0].disconnectCalls).toBe(1);
+  });
+
+  test('frees the model even when the change fails', async () => {
+    const { client, workers } = createHarness();
+    await requestAndRespond(client, workers);
+    const change = client.changeModelFiles('parakeet', () => { throw new Error('rename failed'); });
+    await waitFor(() => workers[0].sent.length === 2);
+    workers[0].respond(workers[0].sent[1].requestId, { freed: 1 });
+    await expect(change).rejects.toThrow('rename failed');
+  });
+});
