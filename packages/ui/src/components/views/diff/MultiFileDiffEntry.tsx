@@ -207,6 +207,8 @@ export const MultiFileDiffEntry = React.memo<MultiFileDiffEntryProps>(function M
         await git.revertGitFile(directory, file.path, { scope: 'working' });
       }
       setDiffRetryNonce((nonce) => nonce + 1);
+      // A read begun before the change would answer with the files as they were.
+      useGitStore.getState().dropRunningStatus(directory);
       await fetchStatus(directory, git);
     } catch (error) {
       toast.error(errorMessage(error, `Failed to ${action === 'discard' ? 'revert' : action} changes`));

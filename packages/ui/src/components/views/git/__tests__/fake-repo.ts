@@ -98,19 +98,25 @@ export class FakeRepo {
     return this.#act(`abort ${operation}`);
   }
 
+  #status = () => ({
+    current: this.current,
+    tracking: this.tracking,
+    ahead: this.ahead,
+    behind: this.behind,
+    files: Object.entries(this.files).map(([path, letters]) => ({ path, index: letters[0]!, working_dir: letters[1]! })),
+    isClean: Object.keys(this.files).length === 0,
+    diffStats: Object.fromEntries(Object.keys(this.files).map((path) => [path, { insertions: 1, deletions: 1 }])),
+    mergeInProgress: this.inProgress === 'merge' ? { head: 'main', message: 'main' } : null,
+    rebaseInProgress: this.inProgress === 'rebase' ? { headName: 'feature', onto: 'main' } : null,
+  } as GitStatus);
+
   readonly api: GitAPI = {
     checkIsGitRepository: async () => this.isRepository,
-    getGitStatus: async (): Promise<GitStatus> => ({
-      current: this.current,
-      tracking: this.tracking,
-      ahead: this.ahead,
-      behind: this.behind,
-      files: Object.entries(this.files).map(([path, letters]) => ({ path, index: letters[0]!, working_dir: letters[1]! })),
-      isClean: Object.keys(this.files).length === 0,
-      diffStats: Object.fromEntries(Object.keys(this.files).map((path) => [path, { insertions: 1, deletions: 1 }])),
-      mergeInProgress: this.inProgress === 'merge' ? { head: 'main', message: 'main' } : null,
-      rebaseInProgress: this.inProgress === 'rebase' ? { headName: 'feature', onto: 'main' } : null,
-    } as GitStatus),
+    getGitStatus: async (): Promise<GitStatus> => {
+      const status = this.#status();
+      await this.held.get('status');
+      return status;
+    },
     getGitBranches: async (): Promise<GitBranch> => ({ all: this.branches, current: this.current, branches: {}, defaultBranches: { origin: 'main' } } as GitBranch),
     getRemotes: async () => this.remotes,
     getGitLog: async (_directory, options) => {

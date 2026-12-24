@@ -117,6 +117,20 @@ describe('the changes', () => {
     expect(enabled('Stage x.ts')).toBe(true);
   });
 
+  test('show what an action did, though an older read of the status is still under way', async () => {
+    await open({ 'x.ts': ' M' });
+    await toggle('x.ts');
+    let answer = () => {};
+    repo.held.set('status', new Promise((resolve) => { answer = resolve; }));
+    const { currentDirectory } = useDirectoryStore.getState();
+    const older = useGitStore.getState().fetchStatus(currentDirectory, repo.api);
+    repo.held.clear();
+    await click('Stage x.ts');
+    answer();
+    await settle(() => older);
+    expect(changes()).toEqual(['M x.ts, Staged']);
+  });
+
   test('say when there is no text to compare', async () => {
     repo.binary = ['song.mp3'];
     await open({ 'song.mp3': ' M', 'logo.png': ' M' });
