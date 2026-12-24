@@ -1,6 +1,6 @@
 import { projectTurnRecords } from '@/components/chat/lib/turns/projectTurnRecords';
 import type { ChatMessageEntry } from '@/components/chat/lib/turns/types';
-import { countPatchLines, describeToolCall, getToolPatch, isFileEditTool, normalizeToolName } from '@/lib/chat/tools';
+import { countPatchLines, describeToolCall, getEditedLines, getToolPatch, isFileEditTool, normalizeToolName } from '@/lib/chat/tools';
 import type { Part, ToolPart } from '@/lib/chat/types';
 import type { TurnSnapshotDiff } from './diffTypes';
 
@@ -74,7 +74,7 @@ const editedFiles = (parts: Part[], directory: string): TurnSnapshotDiff[] => {
     const { path } = describeToolCall(tool, directory);
     if (!path) continue;
     const patch = getToolPatch(tool);
-    const { added, removed } = countPatchLines(patch);
+    const { added, removed } = getEditedLines(tool);
     const earlier = files.get(path);
     files.set(path, {
       file: path,

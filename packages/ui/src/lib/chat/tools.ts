@@ -85,6 +85,11 @@ export const countPatchLines = (patch: string): { added: number; removed: number
   return { added, removed };
 };
 
+/** The lines an edit added and removed, also when its patch is left out until opened. */
+export const getEditedLines = (part: ToolPart): { added: number; removed: number } => (
+  part.state?.patchLines ?? countPatchLines(getToolPatch(part))
+);
+
 /** The new file's line number of the first change, or of its place when lines only went away. */
 export const getFirstChangedLine = (patch: string): number | undefined => {
   let line: number | undefined;

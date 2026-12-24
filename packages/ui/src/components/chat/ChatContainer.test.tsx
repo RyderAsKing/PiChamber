@@ -6,6 +6,7 @@ import { PiRequestError } from '@/lib/pi/client';
 import { setMobileConnectionUncertain } from '@/apps/mobile/mobileRecoveryStatus';
 
 const patchOf = (path: string, line = 4) => `--- a/${path}\n+++ b/${path}\n@@ -${line} +${line} @@\n-old\n+new`;
+const longPatch = `--- a/src/a.ts\n+++ b/src/a.ts\n@@ -1 +1,300 @@\n-old\n${Array.from({ length: 300 }, (_, line) => `+line ${line}`).join('\n')}`;
 const activity = () => page.select('[data-turn-activity-toggle=true]')[0]!;
 /** The rows under a turn's line, once it is open. */
 const rows = () => page.select('[data-turn-activity-rail=true]').map((panel) => panel.textContent).join('');
@@ -89,6 +90,7 @@ test.each<[string, string, Fields, closed: string, open: string | null]>([
   ['a search', 'grep', { input: { pattern: 'foo' }, output: 'a.ts:1: foo' }, 'Search filesfoo1.0s', 'Pattern: fooa.ts:1: foo'],
   ['a new file', 'write', { input: { path: '/repo/n.ts', content: 'one\ntwo' }, output: 'ok' }, 'Write filen.ts+21.0s', 'n.ts--- /dev/null\n+++ b/repo/n.ts\n@@ -0,0 +1,2 @@\n+one\n+two'],
   ['an edit', 'edit', { input: { path: '/repo/src/a.ts' }, metadata: { patch: patchOf('src/a.ts') } }, 'Edit filesrc/a.ts+1/-11.0s', `src/a.ts${patchOf('src/a.ts')}`],
+  ['an edit too long to keep whole', 'edit', { input: { path: '/repo/src/a.ts' }, metadata: { patch: longPatch } }, 'Edit filesrc/a.ts+300/-11.0s', `src/a.ts${longPatch}`],
   ['another tool: its JSON as a summary', 'linear_list_issues', { input: { limit: 1 }, output: json }, 'Linear list issues1.0s', 'Limit: 1Issues (1)OPE-1 · Example'],
   ['another tool that failed', 'my_tool', { state: 'error', error: 'It broke' }, 'My tool1.0s', 'Error:It broke'],
   ['lines an extension draws', 'crew', { render: { call: ['\x1b[1mTask\x1b[0m'], result: ['short'], resultExpanded: ['long', 'form'] } }, 'Crew1.0s', 'Tasklongform'],

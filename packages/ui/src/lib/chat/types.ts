@@ -74,6 +74,8 @@ export interface ToolState {
   error?: string;
   title?: string;
   metadata?: Record<string, unknown>;
+  /** The line counts of a patch too long to keep in `metadata`. */
+  patchLines?: { added: number; removed: number };
   time?: { start?: number; end?: number };
   [key: string]: unknown;
 }

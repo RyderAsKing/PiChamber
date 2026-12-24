@@ -6,7 +6,7 @@ import {
     describeTool,
     describeToolCall,
     getToolInput,
-    getToolPatch,
+    getEditedLines,
     normalizeToolName,
 } from '@/lib/chat/tools';
 import { AnsiText } from '@/components/chat/AnsiText';
@@ -58,7 +58,7 @@ const ToolCallDetails: React.FC<{ part: ToolPartType; toolName: string; director
     const { path, text } = describeToolCall(part, directory);
     const lines = React.useMemo(() => {
         const { content } = getToolInput(part);
-        if (toolName === 'edit') return countPatchLines(getToolPatch(part));
+        if (toolName === 'edit') return getEditedLines(part);
         if (toolName === 'write' && typeof content === 'string' && content) return countPatchLines(buildNewFilePatch('', content));
         return { added: 0, removed: 0 };
     }, [part, toolName]);
