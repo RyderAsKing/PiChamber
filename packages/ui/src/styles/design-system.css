@@ -14,6 +14,9 @@
     --oc-scrollbar-thumb: oklch(0.32 0.03 50 / 0.4);
     --oc-scrollbar-thumb-hover: oklch(0.32 0.03 50 / 0.6);
     --padding-scale: 1;
+    /* For the slide-in-* animations of tw-animate-css, which read this variable.
+       Tailwind's own utilities inline it from the theme below. */
+    --spacing: calc(0.25rem * var(--padding-scale));
     /* Shared glass surfaces. Semantic surface tokens provide each tint. */
     --oc-glass-blur: 22px;
     --oc-glass-opacity: 52%;
