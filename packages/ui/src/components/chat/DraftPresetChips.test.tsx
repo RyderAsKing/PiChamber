@@ -1,4 +1,4 @@
-import { mount, setGlobal, settle, wholePage } from '@/test-kit/page';
+import { act, deferred, mount, setGlobal, settle, wholePage } from '@/test-kit/page';
 import { beforeEach, expect, mock, test } from 'bun:test';
 import { FakeFiles } from '@/components/views/files/__tests__/fake-files';
 
@@ -89,6 +89,21 @@ test('a change that was not saved is undone and says so', async () => {
   await page.click('Remove Ship it');
   await settle(5);
   expect([page.chips().includes('Ship it'), toasts]).toEqual([true, ['Could not save the starters']]);
+});
+
+test('a change still being saved does not bring its starters into the project opened meanwhile', async () => {
+  const page = await open();
+  const held = deferred();
+  const write = files.writeFile;
+  files.writeFile = async (...args) => {
+    await held.promise;
+    return write(...args);
+  };
+  await page.click('Remove Review');
+  await act(async () => useProjectsStore.setState({ projects: [project, { id: 'q', path: '/other' }], activeProjectId: 'q' } as never));
+  held.resolve();
+  await settle(5);
+  expect([page.chips(), ownStarters()]).toEqual([['Plan the work', 'Review'], ['ship-it']]);
 });
 
 test('a pinned prompt keeps its place when renamed, and stays pinned when moved', async () => {

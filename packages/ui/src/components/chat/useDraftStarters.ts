@@ -48,8 +48,11 @@ export const useDraftStarters = () => {
   const runtimeKey = React.useSyncExternalStore(subscribeRuntimeEndpointChanged, getRuntimeKey);
 
   const [projectStarters, setProjectStarters] = React.useState<DraftStarterRef[]>([]);
+  // Counts changes to the list on screen, so an older save's answer does not replace what is shown now.
+  const projectEdit = React.useRef(0);
   React.useEffect(() => {
     let isCurrent = true;
+    projectEdit.current += 1;
     setProjectStarters([]);
     if (project) {
       getProjectDraftStarters(project).then((starters) => { if (isCurrent) setProjectStarters(starters); }, () => undefined);
@@ -106,11 +109,13 @@ export const useDraftStarters = () => {
   const change = (scope: StarterScope, update: (starters: DraftStarterRef[]) => DraftStarterRef[]) => {
     const apply = (starters: DraftStarterRef[]) => sanitizeStarterRefs(update(starters));
     const before = projectStarters;
-    if (scope === 'project') setProjectStarters(apply(before));
+    const edit = scope === 'project' ? ++projectEdit.current : null;
+    const show = (starters: DraftStarterRef[]) => { if (edit === projectEdit.current) setProjectStarters(starters); };
+    show(apply(before));
     changePinnedStarters(scope, project, apply).then(
-      (saved) => { if (scope === 'project') setProjectStarters(saved); },
+      show,
       (error) => {
-        setProjectStarters(before);
+        show(before);
         toast.error('Could not save the starters', { description: errorMessage(error) });
       },
     );
