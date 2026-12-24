@@ -495,7 +495,7 @@ export async function startWebUiServer(options = {}) {
     getPort: boundPort,
     getDaemonProfileKey: () => piSessionDaemonRuntime?.paths?.profileKey ?? null,
     getTailscaleStatus: () => tailscaleService.getStatus(),
-    getQuitRiskStatus: () => ({ tunnel: { active: false }, tailscale: tailscaleService.getTransports() }),
+    getQuitRiskStatus: () => ({ tunnel: { active: tunnelService.isActive() }, tailscale: tailscaleService.getTransports() }),
     isReady: () => !stopped,
     stop: async ({ exitProcess = false } = {}) => {
       if (stopped) return;
@@ -510,6 +510,7 @@ export async function startWebUiServer(options = {}) {
         openUrlIntake.stop(),
         piSandboxManager.stop(),
         workspaceRuntime.shutdown(),
+        tunnelService.stop(),
         piSessionDaemonRuntime ? piSessionDaemonRuntime.stop() : Promise.resolve(),
         tailscaleService.shutdown(),
         close(server),

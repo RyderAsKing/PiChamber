@@ -18,6 +18,8 @@ Ephemeral quick tunnels (`*.trycloudflare.com`) were removed: their URL changed 
 - `POST /api/pichamber/tunnel/start` – body `{ mode, token, hostname, configPath, connectTtlMs, sessionTtlMs }`. `mode` is required (`managed-remote` or `managed-local`); `quick` is rejected with code `quick_tunnel_removed` (HTTP 410) and a missing mode with `validation_error` (HTTP 422).
 - `POST /api/pichamber/tunnel/stop` – stops the child, clears `tunnelAuthController`, and returns how many links and sessions that ended
 
+One tunnel runs at a time. Starts are taken one after the other, and the running tunnel goes only once the new one is up, so a start that fails leaves it as it was. Only when `cloudflared` reports that its port is taken (a config with a fixed `metrics` address) does the old one end first. Stop also ends a start that is under way or waiting. When `cloudflared` exits by itself, the tunnel counts as stopped.
+
 `pichamber tunnel doctor` uses `check`; whether a mode has what it needs is worked out in the CLI, which owns the profiles.
 
 All routes are behind `uiAuthController.requireAuth`, so a bearer client or UI session is required; anonymous callers get `401`.
@@ -33,7 +35,7 @@ Remote traffic is still authenticated by `tunnelAuthController` and `uiAuthContr
 
 ## Systemd on Linux remote servers
 
-The tunnel child is normally supervised by the PiChamber server process (it dies when the server stops, and `stop` kills `SIGINT`). On a Linux remote server the same `cloudflared` can be run as a managed systemd service if the operator prefers:
+The tunnel child is normally supervised by the PiChamber server process (shutting the server down stops it, and `stop` sends `SIGINT`). On a Linux remote server the same `cloudflared` can be run as a managed systemd service if the operator prefers:
 
 ```
 # /etc/systemd/system/pichamber-cloudflared.service

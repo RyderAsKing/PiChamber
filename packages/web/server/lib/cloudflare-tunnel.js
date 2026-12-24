@@ -92,13 +92,15 @@ function readConfigHostname(file, label) {
 
 const getDefaultCloudflaredConfigPath = () => path.join(os.homedir(), '.cloudflared', 'config.yml');
 
-/** Resolves once cloudflared's own output, or its staying alive, says the tunnel is up. */
-const waitForManagedTunnelReady = (child, modeLabel) => new Promise((resolve, reject) => {
+/** Resolves once cloudflared's own output, or its staying alive, says the tunnel is up. Rejects when `signal` aborts first. */
+const waitForManagedTunnelReady = (child, modeLabel, signal) => new Promise((resolve, reject) => {
   let sawOutput = false;
+  let isPortTaken = false;
 
   const settle = (error) => {
     clearTimeout(fallbackTimer);
     clearTimeout(hardTimeout);
+    signal.removeEventListener('abort', cancel);
     child.stdout.off('data', inspectChunk);
     child.stderr.off('data', inspectChunk);
     if (error) reject(error);
@@ -108,6 +110,7 @@ const waitForManagedTunnelReady = (child, modeLabel) => new Promise((resolve, re
   const inspectChunk = (chunk) => {
     for (const line of chunk.toString('utf8').split(/\r?\n/).map((entry) => entry.trim()).filter(Boolean)) {
       sawOutput = true;
+      isPortTaken ||= /address already in use/i.test(line);
       if (READY_LOG_PATTERNS.some((pattern) => pattern.test(line))) return settle();
       if (FATAL_LOG_PATTERNS.some((pattern) => pattern.test(line))) {
         return settle(new Error(`Cloudflared failed to start ${modeLabel}: ${line}`));
@@ -115,9 +118,14 @@ const waitForManagedTunnelReady = (child, modeLabel) => new Promise((resolve, re
     }
   };
 
+  const cancel = () => settle(new Error('The tunnel was stopped before it was up'));
+  signal.addEventListener('abort', cancel);
   child.stdout.on('data', inspectChunk);
   child.stderr.on('data', inspectChunk);
-  child.once('exit', (code) => settle(new Error(`Cloudflared exited while starting ${modeLabel} (code ${code ?? 'unknown'})`)));
+  child.once('exit', (code) => settle(Object.assign(
+    new Error(`Cloudflared exited while starting ${modeLabel} (code ${code ?? 'unknown'})`),
+    isPortTaken ? { code: 'port_in_use' } : {},
+  )));
   child.once('error', (error) => settle(new Error(`Cloudflared could not start: ${error.message}`)));
   const fallbackTimer = setTimeout(() => { if (sawOutput) settle(); }, MANAGED_TUNNEL_LIVENESS_FALLBACK_MS);
   const hardTimeout = setTimeout(() => {
@@ -125,8 +133,8 @@ const waitForManagedTunnelReady = (child, modeLabel) => new Promise((resolve, re
   }, MANAGED_TUNNEL_STARTUP_TIMEOUT_MS);
 });
 
-/** Run cloudflared until its tunnel is up. `onEnd` runs once it is gone or could not start. */
-const runCloudflared = async ({ binaryPath, args, publicUrl, modeLabel, onEnd = () => {} }) => {
+/** Run cloudflared until its tunnel is up. `ended` resolves once it is gone. */
+const runCloudflared = async ({ binaryPath, args, publicUrl, modeLabel, signal }) => {
   const child = spawn(binaryPath, args, {
     stdio: ['ignore', 'pipe', 'pipe'],
     windowsHide: true,
@@ -135,40 +143,47 @@ const runCloudflared = async ({ binaryPath, args, publicUrl, modeLabel, onEnd = 
   // Drained without logging: it can hold sensitive output.
   child.stdout.on('data', () => {});
   child.stderr.on('data', (chunk) => process.stderr.write(chunk));
-  child.on('error', (error) => {
-    console.error(`Cloudflared error: ${error.message}`);
-    onEnd();
+  const ended = new Promise((resolve) => {
+    child.on('error', (error) => {
+      console.error(`Cloudflared error: ${error.message}`);
+      resolve();
+    });
+    child.on('exit', resolve);
   });
-  child.on('exit', onEnd);
-  const stop = () => {
-    child.kill('SIGINT');
-    onEnd();
-  };
+  const stop = () => { child.kill('SIGINT'); };
   try {
-    await waitForManagedTunnelReady(child, modeLabel);
+    await waitForManagedTunnelReady(child, modeLabel, signal);
   } catch (error) {
     stop();
     throw error;
   }
-  return { publicUrl, stop };
+  return { publicUrl, stop, ended };
 };
 
-export async function startCloudflareManagedRemoteTunnel({ binaryPath, token, hostname }) {
+export async function startCloudflareManagedRemoteTunnel({ binaryPath, token, hostname, signal }) {
   // A file, because a token in the arguments shows in the process list.
   const tokenDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pichamber-cf-token-'));
   const tokenFile = path.join(tokenDir, 'token');
   fs.writeFileSync(tokenFile, token, { encoding: 'utf8', mode: 0o600 });
-  return runCloudflared({
-    binaryPath,
-    args: ['tunnel', 'run', '--token-file', tokenFile],
-    publicUrl: `https://${hostname.toLowerCase()}`,
-    modeLabel: 'managed-remote tunnel',
-    onEnd: () => fs.rmSync(tokenDir, { recursive: true, force: true }),
-  });
+  const removeToken = () => fs.rmSync(tokenDir, { recursive: true, force: true });
+  try {
+    const tunnel = await runCloudflared({
+      binaryPath,
+      args: ['tunnel', 'run', '--token-file', tokenFile],
+      publicUrl: `https://${hostname.toLowerCase()}`,
+      modeLabel: 'managed-remote tunnel',
+      signal,
+    });
+    void tunnel.ended.then(removeToken);
+    return { ...tunnel, stop: () => { tunnel.stop(); removeToken(); } };
+  } catch (error) {
+    removeToken();
+    throw error;
+  }
 }
 
 /** `configPath` '' means cloudflared's own default config. */
-export async function startCloudflareManagedLocalTunnel({ binaryPath, configPath, hostname }) {
+export async function startCloudflareManagedLocalTunnel({ binaryPath, configPath, hostname, signal }) {
   const effectiveConfigPath = configPath || getDefaultCloudflaredConfigPath();
   const configHostname = readConfigHostname(effectiveConfigPath, `Managed local tunnel${configPath ? '' : ' default'} config`);
   const resolvedHost = normalizeHostname(hostname) || configHostname;
@@ -180,5 +195,6 @@ export async function startCloudflareManagedLocalTunnel({ binaryPath, configPath
     args: ['tunnel', ...(configPath ? ['--config', configPath] : []), 'run'],
     publicUrl: `https://${resolvedHost}`,
     modeLabel: 'managed-local tunnel',
+    signal,
   });
 }

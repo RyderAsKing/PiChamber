@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { afterEach, beforeEach, expect, test, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 
 import { afterTest } from '../http.test-kit.js';
 import { createTunnelAuth } from './tunnel-auth.js';
@@ -16,15 +16,35 @@ beforeEach(() => {
 });
 afterEach(() => { vi.unstubAllEnvs(); });
 
-/** Puts a stand-in `cloudflared` first on PATH that connects and then waits. */
+/**
+ * Puts a stand-in `cloudflared` first on PATH that connects and then waits.
+ * The token says what else it does. Answers with who still runs.
+ */
 const useFakeCloudflared = () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pichamber-tunnel-test-'));
   afterTest(async () => {
     await service.stop();
     fs.rmSync(dir, { recursive: true, force: true });
   });
-  fs.writeFileSync(path.join(dir, 'cloudflared'), '#!/bin/sh\n[ "$1" = --version ] && { echo "cloudflared version 1"; exit 0; }\necho "Registered tunnel connection"\nexec sleep 30\n', { mode: 0o755 });
+  fs.writeFileSync(path.join(dir, 'cloudflared'), `#!/bin/sh
+[ "$1" = --version ] && { echo "cloudflared version 1"; exit 0; }
+cd "${dir}"
+token=$(cat "$4")
+echo "$$ $token" >> started
+trap '[ "$token" = one-port ] && rmdir port 2>/dev/null; exit 0' INT
+[ "$token" = refused ] && { echo "Unauthorized: Invalid tunnel secret"; }
+[ "$token" = one-port ] && { mkdir port 2>/dev/null || { echo "listen tcp 127.0.0.1:2000: bind: address already in use"; exit 1; }; }
+[ "$token" = slow ] || echo "Registered tunnel connection"
+until [ -e "end $token" ]; do sleep 0.02; done
+`, { mode: 0o755 });
   vi.stubEnv('PATH', `${dir}${path.delimiter}${process.env.PATH}`);
+  const isAlive = (pid) => { try { return process.kill(pid, 0); } catch { return false; } };
+  const started = () => (fs.existsSync(path.join(dir, 'started')) ? fs.readFileSync(path.join(dir, 'started'), 'utf8').trim().split('\n') : []);
+  return {
+    started: () => started().map((line) => line.split(' ')[1]),
+    running: () => started().filter((line) => isAlive(Number(line.split(' ')[0]))).map((line) => line.split(' ')[1]),
+    end: (token) => fs.writeFileSync(path.join(dir, `end ${token}`), ''),
+  };
 };
 
 const connect = (url) => {
@@ -65,4 +85,52 @@ test.skipIf(process.platform === 'win32')('a link signs in for the time asked fo
 
   expect(await service.stop()).toEqual({ ok: true, revokedBootstrapCount: 1, invalidatedSessionCount: 0 });
   expect(connect(second.connectUrl)).toMatchObject({ ok: false, reason: 'inactive' });
+});
+
+describe.skipIf(process.platform === 'win32')('the tunnel that runs', () => {
+  const startWith = (token) => service.start({ ...REMOTE, token, hostname: `${token}.example.com` });
+  const url = async () => (await service.getStatus()).url;
+
+  test('ends with its cloudflared', async () => {
+    const cloudflared = useFakeCloudflared();
+    const { connectUrl } = await startWith('first');
+    expect(service.isActive()).toBe(true);
+    cloudflared.end('first');
+    await vi.waitFor(() => expect(service.isActive()).toBe(false));
+    expect(await service.getStatus()).toMatchObject({ active: false, url: null, hasBootstrapToken: false });
+    expect(connect(connectUrl)).toMatchObject({ ok: false, reason: 'inactive' });
+  });
+
+  test('stays when its replacement cannot start', async () => {
+    const cloudflared = useFakeCloudflared();
+    const { connectUrl } = await startWith('first');
+    await expect(startWith('refused')).rejects.toThrow('Unauthorized');
+    await vi.waitFor(() => expect(cloudflared.running()).toEqual(['first']));
+    expect([await url(), connect(connectUrl).ok]).toEqual(['https://first.example.com', true]);
+  });
+
+  test('is the last one asked for, and the only one', async () => {
+    const cloudflared = useFakeCloudflared();
+    await Promise.all([startWith('first'), startWith('second')]);
+    expect(await url()).toBe('https://second.example.com');
+    await vi.waitFor(() => expect(cloudflared.running()).toEqual(['second']));
+  });
+
+  test('makes room for one that needs its port', async () => {
+    const cloudflared = useFakeCloudflared();
+    await startWith('one-port');
+    expect(await startWith('one-port')).toMatchObject({ replacedTunnel: true, revokedBootstrapCount: 1 });
+    expect(cloudflared.started()).toEqual(['one-port', 'one-port', 'one-port']);
+    expect([service.isActive(), cloudflared.running()]).toEqual([true, ['one-port']]);
+  });
+
+  test('is none after Stop, also when one was starting or waiting to', async () => {
+    const cloudflared = useFakeCloudflared();
+    const starts = Promise.allSettled([startWith('slow'), startWith('second')]);
+    await vi.waitFor(() => expect(cloudflared.running()).toEqual(['slow']));
+    await service.stop();
+    expect((await starts).map(({ status }) => status)).toEqual(['rejected', 'rejected']);
+    await vi.waitFor(() => expect(cloudflared.running()).toEqual([]));
+    expect([service.isActive(), cloudflared.started()]).toEqual([false, ['slow']]);
+  });
 });

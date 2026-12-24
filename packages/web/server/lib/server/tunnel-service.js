@@ -21,6 +21,16 @@ const positiveOr = (value, fallback) => (Number.isFinite(value) && value > 0 ? v
 
 export const createTunnelService = ({ getPort, tunnelAuthController }) => {
   let active = null; // { controller, url, mode }
+  /** Aborts what is starting, or waits to. */
+  let starting = new AbortController();
+  /** One start at a time, so each finds the tunnel of the one before and replaces it. */
+  let lastStart = Promise.resolve();
+
+  const endActive = () => {
+    active?.controller.stop();
+    active = null;
+    return tunnelAuthController.clearActiveTunnel();
+  };
 
   const getStatus = async () => ({
     active: Boolean(active),
@@ -47,9 +57,53 @@ export const createTunnelService = ({ getPort, tunnelAuthController }) => {
   };
 
   const stop = async () => {
-    active?.controller.stop();
-    active = null;
-    return { ok: true, ...tunnelAuthController.clearActiveTunnel() };
+    starting.abort();
+    starting = new AbortController();
+    return { ok: true, ...endActive() };
+  };
+
+  const connect = async ({ mode, hostname, token, configPath, connectTtlMs, sessionTtlMs }, signal) => {
+    const { available, path: binaryPath } = await checkCloudflaredAvailable();
+    if (!available) {
+      throw codedError('missing_dependency', getTunnelDependencyInstallInfo(process.platform).message);
+    }
+    if (signal.aborted) throw new Error('The tunnel was stopped before it started');
+
+    const run = () => (mode === 'managed-remote'
+      ? startCloudflareManagedRemoteTunnel({ binaryPath, token, hostname, signal })
+      : startCloudflareManagedLocalTunnel({ binaryPath, configPath, hostname, signal }));
+    const replaced = active;
+    let revoked;
+    // The old tunnel goes once the new one is up, so a start that fails leaves it as it was.
+    const controller = await run().catch((error) => {
+      if (error.code !== 'port_in_use' || !replaced) throw error;
+      // The config names one metrics port, which only one cloudflared can have.
+      revoked = endActive();
+      return replaced.controller.ended.then(run);
+    });
+    if (signal.aborted) {
+      controller.stop();
+      throw new Error('The tunnel was stopped before it was up');
+    }
+
+    revoked ??= endActive();
+    active = { controller, url: controller.publicUrl, mode };
+    void controller.ended.then(() => { if (active?.controller === controller) endActive(); });
+    tunnelAuthController.setActiveTunnel({ tunnelId: crypto.randomUUID(), publicUrl: active.url, mode });
+    const bootstrap = tunnelAuthController.issueBootstrapToken({
+      ttlMs: positiveOr(connectTtlMs, BOOTSTRAP_TTL_MS),
+      sessionTtlMs: positiveOr(sessionTtlMs, SESSION_TTL_MS),
+    });
+
+    return {
+      ok: true,
+      url: active.url,
+      mode,
+      provider: 'cloudflare',
+      connectUrl: `${active.url}/connect?t=${encodeURIComponent(bootstrap.token)}`,
+      bootstrapExpiresAt: bootstrap.expiresAt,
+      ...(replaced ? { replacedTunnel: true, replaced: { mode: replaced.mode }, ...revoked } : {}),
+    };
   };
 
   const start = async (options) => {
@@ -68,39 +122,11 @@ export const createTunnelService = ({ getPort, tunnelAuthController }) => {
       throw codedError('mode_unsupported', `Unsupported tunnel mode: ${mode}`);
     }
 
-    const previousMode = active?.mode;
-    const revoked = active ? await stop() : null;
-
-    const { available, path: binaryPath } = await checkCloudflaredAvailable();
-    if (!available) {
-      throw codedError('missing_dependency', getTunnelDependencyInstallInfo(process.platform).message);
-    }
-
-    const controller = mode === 'managed-remote'
-      ? await startCloudflareManagedRemoteTunnel({ binaryPath, token, hostname })
-      : await startCloudflareManagedLocalTunnel({ binaryPath, configPath: trimmed(options.configPath), hostname });
-    active = { controller, url: controller.publicUrl, mode };
-    tunnelAuthController.setActiveTunnel({ tunnelId: crypto.randomUUID(), publicUrl: active.url, mode });
-    const bootstrap = tunnelAuthController.issueBootstrapToken({
-      ttlMs: positiveOr(options.connectTtlMs, BOOTSTRAP_TTL_MS),
-      sessionTtlMs: positiveOr(options.sessionTtlMs, SESSION_TTL_MS),
-    });
-
-    return {
-      ok: true,
-      url: active.url,
-      mode,
-      provider: 'cloudflare',
-      connectUrl: `${active.url}/connect?t=${encodeURIComponent(bootstrap.token)}`,
-      bootstrapExpiresAt: bootstrap.expiresAt,
-      ...(revoked ? {
-        replacedTunnel: true,
-        replaced: { mode: previousMode },
-        revokedBootstrapCount: revoked.revokedBootstrapCount,
-        invalidatedSessionCount: revoked.invalidatedSessionCount,
-      } : {}),
-    };
+    const { signal } = starting;
+    const started = lastStart.then(() => connect({ ...options, mode, hostname, token, configPath: trimmed(options.configPath) }, signal));
+    lastStart = started.catch(() => {});
+    return started;
   };
 
-  return { getStatus, check, start, stop };
+  return { isActive: () => Boolean(active), getStatus, check, start, stop };
 };
