@@ -16,6 +16,13 @@ export const ProjectIdentityFields = ({ project }: { project: ProjectEntry }) =>
   const update = useProjectsStore((state) => state.updateProjectMeta);
   React.useEffect(() => { void loadProviders(); }, [loadProviders]);
 
+  // A name saved from another device replaces this one, or the next save would undo it.
+  const [known, setKnown] = React.useState(project.label);
+  if (known !== project.label) {
+    setKnown(project.label);
+    if (name.trim() !== project.label) setName(project.label ?? '');
+  }
+
   const label = name.trim();
   useAutoSave(label && label !== project.label ? label : null, () => update(project.id, { label }));
 

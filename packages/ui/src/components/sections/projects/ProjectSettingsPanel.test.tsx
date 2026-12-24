@@ -68,6 +68,15 @@ test('what was edited just before leaving is saved', async () => {
   expect([stored().projectActions[0].command, renamed]).toEqual(['make lint', [['p', { label: 'Renamed' }]]]);
 });
 
+test('a name changed on another device is taken over, not changed back', async () => {
+  const Panel = () => <ProjectSettingsPanel project={useProjectsStore((state) => state.projects[0])} />;
+  const page = await mount(<Panel />);
+  await settle(5);
+  useProjectsStore.setState({ projects: [{ ...project, label: 'Elsewhere' }] });
+  await settle(500);
+  expect([(page.find('Project name') as unknown as HTMLInputElement).value, renamed]).toEqual(['Elsewhere', []]);
+});
+
 test.each<[name: string, spoil: () => void, reason: string]>([
   ['cannot be read', () => { files.failing.readFile = 'Server is away'; }, 'Server is away'],
   ['is damaged', () => { files.put(config, '{"projectActions": ['); }, 'is damaged'],
