@@ -74,19 +74,24 @@ const useDecorateContext = (
   deferCodeLineNumberSync: boolean,
   mermaidExport: boolean,
   onPreviewLoopback?: (url: string) => void,
-): DecorateContext => React.useMemo(() => {
-  const colors = mermaidColorsFromTheme(currentTheme);
-  const themeId = currentTheme.metadata?.id ?? 'theme';
-  const renderMermaid = (source: string): MermaidRender =>
-    mermaidRenders.getOrMake(`${themeId}:svg:${source}`, () => {
-      try {
-        return { svg: renderMermaidSVG(source, colors) };
-      } catch {
-        return {};
-      }
-    });
-  return { mermaidExport, deferCodeLineNumberSync, renderMermaid, onPreviewLoopback };
-}, [currentTheme, mermaidExport, deferCodeLineNumberSync, onPreviewLoopback]);
+): DecorateContext => {
+  const renderMermaid = React.useMemo(() => {
+    const colors = mermaidColorsFromTheme(currentTheme);
+    const themeId = currentTheme.metadata?.id ?? 'theme';
+    return (source: string): MermaidRender =>
+      mermaidRenders.getOrMake(`${themeId}:svg:${source}`, () => {
+        try {
+          return { svg: renderMermaidSVG(source, colors) };
+        } catch {
+          return {};
+        }
+      });
+  }, [currentTheme]);
+  return React.useMemo(
+    () => ({ mermaidExport, deferCodeLineNumberSync, renderMermaid, onPreviewLoopback }),
+    [renderMermaid, mermaidExport, deferCodeLineNumberSync, onPreviewLoopback],
+  );
+};
 
 const resetMarkdownBlockLayout = (el: HTMLElement): void => {
   el.style.display = 'contents';
@@ -155,6 +160,8 @@ const useMorphdomMarkdown = ({
 
   const mermaidViewerRef = React.useRef<ReturnType<typeof createMermaidViewerRegistry> | null>(null);
   const previousBlocksRef = React.useRef<RenderedBlock[] | null>(null);
+  // What the diagrams were drawn with: their colours are part of the drawing.
+  const drawnMermaidRef = React.useRef(ctx.renderMermaid);
   const previousCacheKeyRef = React.useRef(cacheKey);
   if (previousCacheKeyRef.current !== cacheKey) {
     previousCacheKeyRef.current = cacheKey;
@@ -240,6 +247,8 @@ const useMorphdomMarkdown = ({
 
     void renderMarkdownBlocks(text, streaming, cacheKey).then((blocks) => {
       if (!active) return;
+      const newColors = drawnMermaidRef.current !== ctx.renderMermaid;
+      drawnMermaidRef.current = ctx.renderMermaid;
       const existing = Array.from(target.querySelectorAll<HTMLElement>(':scope > [data-md-block]'));
 
       // Reconcile per block: only re-morph blocks whose content changed, leaving
@@ -259,7 +268,7 @@ const useMorphdomMarkdown = ({
           return;
         }
         resetMarkdownBlockLayout(el);
-        if (el.getAttribute('data-md-id') === block.id) return;
+        if (el.getAttribute('data-md-id') === block.id && !(newColors && shouldRefreshMermaidViewers(el))) return;
 
         const temp = document.createElement('div');
         temp.innerHTML = block.html;

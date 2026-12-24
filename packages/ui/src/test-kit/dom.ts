@@ -245,7 +245,11 @@ export class PageElement extends PageNode {
     for (let node: PageElement | null = this; node; node = node.parentElement) if (node.matches(selector)) return node;
     return null;
   }
-  querySelectorAll(selector: string) { return this.descendants().filter((element) => element.matches(selector)); }
+  querySelectorAll(selector: string): PageElement[] {
+    if (!selector.startsWith(':scope > ')) return this.descendants().filter((element) => element.matches(selector));
+    const own = selector.slice(':scope > '.length);
+    return this.childNodes.filter((child): child is PageElement => child instanceof PageElement && child.matches(own));
+  }
   querySelector(selector: string) { return this.querySelectorAll(selector)[0] ?? null; }
 
   focus() {
