@@ -1554,6 +1554,22 @@ describe('/api/fs/pick-directory', () => {
     expect(res.body).toEqual({ path: '/home/user/src' });
   });
 
+  it('starts the picker only at a folder that exists', async () => {
+    const pickDirectory = vi.fn(async () => ({ status: 'cancelled' }));
+    const handler = registerPick({
+      pickDirectory,
+      fsPromises: {
+        stat: vi.fn(async (target) => {
+          if (target !== '/home/user') throw Object.assign(new Error('missing'), { code: 'ENOENT' });
+          return { isDirectory: () => true };
+        }),
+      },
+    });
+    await callPick(handler, { path: '/home/user' });
+    await callPick(handler, { path: '/home/user/not-yet' });
+    expect(pickDirectory.mock.calls.map(([options]) => options.defaultPath)).toEqual(['/home/user', '']);
+  });
+
   it('returns cancelled without treating it as an empty success path', async () => {
     const handler = registerPick({
       pickDirectory: vi.fn(async () => ({ status: 'cancelled' })),

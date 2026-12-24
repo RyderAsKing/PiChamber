@@ -1517,10 +1517,13 @@ export const registerFsRoutes = (app, dependencies) => {
   app.post('/api/fs/pick-directory', async (req, res) => {
     const requestedPath = typeof req.body?.path === 'string' ? req.body.path.trim() : '';
     try {
+      // macOS refuses to open its picker at a folder that does not exist, which
+      // reads as the user cancelling. Open it at its own default instead.
+      const startStats = requestedPath ? await fsPromises.stat(requestedPath).catch(() => null) : null;
       const picked = await pickDirectory({
         platform,
         spawn,
-        defaultPath: requestedPath,
+        defaultPath: startStats?.isDirectory() ? requestedPath : '',
       });
       if (picked?.status === 'cancelled') {
         return res.json({ cancelled: true });

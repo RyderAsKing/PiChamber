@@ -2,6 +2,9 @@ const isRootPath = (value: string): boolean => value === '/';
 
 const isWindowsPath = (value: string): boolean => /^[a-zA-Z]:(?:\/|$)/.test(value) || value.startsWith('//');
 
+/** `//server` or `//server/share`: nothing above either can be listed. */
+const isNetworkRootPath = (value: string): boolean => /^\/\/[^/]+(?:\/[^/]+)?$/.test(value);
+
 export const normalizeSeparators = (value: string): string => value.replace(/\\/g, '/');
 
 /**
@@ -12,7 +15,7 @@ export const normalizeSeparators = (value: string): string => value.replace(/\\/
 export const collapsePathSeparators = (value: string, homeDirectory: string): string => {
   const normalized = normalizeSeparators(value);
   if (normalized.startsWith('//') && isWindowsPath(normalizeSeparators(homeDirectory))) {
-    return `//${normalized.slice(2).replace(/\/{2,}/g, '/')}`;
+    return `//${normalized.replace(/^\/+/, '').replace(/\/{2,}/g, '/')}`;
   }
   return normalized.replace(/\/{2,}/g, '/');
 };
@@ -56,7 +59,7 @@ export const getBrowseParentPath = (value: string): string | null => {
     || trimmed === '~/'
     || trimmed === '/'
     || /^[a-zA-Z]:\/?$/.test(trimmed)
-    || /^\/\/[^/]+\/[^/]+$/.test(trimmed)
+    || isNetworkRootPath(trimmed)
   ) return null;
   const lastSeparator = getLastPathSeparatorIndex(trimmed);
   if (lastSeparator < 0) return null;
@@ -87,51 +90,22 @@ export const normalizeDirectoryPath = (path: string | null | undefined): string 
   return normalized.toLowerCase();
 };
 
-export const displayPathToAbsolutePath = (value: string, homeDirectory: string): string => {
-  const trimmed = value.trim();
-  if (trimmed === '~') return homeDirectory;
-  if (trimmed.startsWith('~/')) {
-    return homeDirectory === '/' ? trimmed.slice(1) : `${homeDirectory}${trimmed.slice(1)}`;
-  }
-  return trimmed;
+/** Writes a leading `~` out as the server's home folder. Other paths, or an unknown home, are left alone. */
+export const expandHomePath = (value: string, homeDirectory: string): string => {
+  const normalized = normalizeSeparators(value);
+  if (!homeDirectory || (normalized !== '~' && !normalized.startsWith('~/'))) return value;
+  const home = trimTrailingSeparators(normalizeSeparators(homeDirectory));
+  if (normalized === '~') return home;
+  return isRootPath(home) ? normalized.slice(1) : `${home}${normalized.slice(1)}`;
 };
 
-export const absolutePathToDisplayPath = (absolute: string, homeDirectory: string): string => {
-  const normalizedAbsolute = trimTrailingSeparators(normalizeSeparators(absolute.trim()));
-  const normalizedHome = trimTrailingSeparators(normalizeSeparators(homeDirectory.trim()));
-  if (!normalizedAbsolute) return '';
-  if (!normalizedHome) return ensureBrowseDirectoryPath(normalizedAbsolute);
-
-  const caseInsensitive = isWindowsPath(normalizedHome) || isWindowsPath(normalizedAbsolute);
-  const matchesHome = caseInsensitive
-    ? normalizedAbsolute.toLowerCase() === normalizedHome.toLowerCase()
-    : normalizedAbsolute === normalizedHome;
-  if (matchesHome) {
-    return '~/';
-  }
-
-  const homePrefix = `${normalizedHome}/`;
-  const matchesPrefix = caseInsensitive
-    ? normalizedAbsolute.toLowerCase().startsWith(homePrefix.toLowerCase())
-    : normalizedAbsolute.startsWith(homePrefix);
-  if (matchesPrefix) {
-    return `~/${normalizedAbsolute.slice(normalizedHome.length + 1)}/`;
-  }
-
-  return ensureBrowseDirectoryPath(normalizedAbsolute);
-};
-
+/** Where the dialog's path field starts: the default folder, else the server's home folder. */
 export const resolveInitialBrowseQuery = (
   defaultProjectsDir: string | null | undefined,
   homeDirectory: string,
 ): string => {
-  const trimmed = typeof defaultProjectsDir === 'string' ? defaultProjectsDir.trim() : '';
-  if (!trimmed) return '~/';
-  const normalized = collapsePathSeparators(trimmed, homeDirectory);
-  if (normalized === '~' || normalized.startsWith('~/')) {
-    return ensureBrowseDirectoryPath(normalized);
-  }
-  return absolutePathToDisplayPath(normalized, homeDirectory);
+  const start = defaultProjectsDir?.trim() || '~/';
+  return ensureBrowseDirectoryPath(expandHomePath(collapsePathSeparators(start, homeDirectory), homeDirectory));
 };
 
 /** Whether a path says where it is by itself: `/srv`, `~/code`, `C:\source`, `\\server\share`. */
@@ -148,7 +122,7 @@ export const getAbsoluteParentPath = (value: string): string | null => {
     !normalized
     || normalized === '/'
     || /^[a-zA-Z]:\/$/.test(normalized)
-    || /^\/\/[^/]+\/[^/]+$/.test(normalized)
+    || isNetworkRootPath(normalized)
   ) return null;
   const lastSeparator = getLastPathSeparatorIndex(normalized);
   if (lastSeparator < 0) return null;

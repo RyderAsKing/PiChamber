@@ -120,7 +120,7 @@ const renderAtHome = async () => {
   await act(async () => root.render(<Probe />));
   await answer('/home/u/', ['code', 'notes']);
   expect(result().isSettled).toBe(true);
-  expect(rowNames()).toEqual(['code', 'notes']);
+  expect(rowNames()).toEqual(['..', 'code', 'notes']);
 };
 
 afterEach(async () => {
@@ -142,16 +142,16 @@ describe('useDirectoryBrowser folder moves', () => {
     });
 
     // Still reading: the path and the list both still show home.
-    expect(result().query).toBe('~/');
-    expect(rowNames()).toEqual(['code', 'notes']);
+    expect(result().query).toBe('/home/u/');
+    expect(rowNames()).toEqual(['..', 'code', 'notes']);
     expect(result().isSettled).toBe(true);
 
     await answer('/home/u/code/', ['api']);
 
     expect(await move).toBe(true);
-    expect(result().query).toBe('~/code/');
+    expect(result().query).toBe('/home/u/code/');
     expect(rowNames()).toEqual(['..', 'api']);
-    expect(result().rows[0]?.target).toBe('~/');
+    expect(result().rows[0]?.target).toBe('/home/u/');
     expect(result().isSettled).toBe(true);
   });
 
@@ -170,7 +170,7 @@ describe('useDirectoryBrowser folder moves', () => {
 
     expect(await second).toBe(true);
     expect(await first).toBe(false);
-    expect(result().query).toBe('~/notes/');
+    expect(result().query).toBe('/home/u/notes/');
     expect(rowNames()).toEqual(['..', 'drafts']);
   });
 
@@ -178,11 +178,13 @@ describe('useDirectoryBrowser folder moves', () => {
     await renderAtHome();
 
     await act(async () => result().setQuery('~/code/'));
+    // `~/` is written out as it is typed.
+    expect(result().query).toBe('/home/u/code/');
 
     expect(result().isSettled).toBe(false);
-    expect(rowNames()).toEqual(['code']);
+    expect(rowNames()).toEqual(['..', 'code']);
     // Rows carry their own targets, so the one still shown opens the right folder.
-    expect(result().rows[0]?.target).toBe('~/code/');
+    expect(result().rows[1]?.target).toBe('/home/u/code/');
 
     await answer('/home/u/code/', ['api']);
 
@@ -214,7 +216,7 @@ describe('useDirectoryBrowser folder moves', () => {
     await act(async () => {
       root.render(<Probe defaultProjectsDir={null} />);
     });
-    expect(result().query).toBe('~/');
+    expect(result().query).toBe('/home/u/');
 
     // The server's settings land, then the user types, then another device
     // changes the setting.

@@ -5,13 +5,13 @@ import {
   SettingsFieldRow,
   SettingsSection,
 } from '@/components/sections/shared/SettingsSection';
-import { isFullPath } from '@/components/session/directoryExplorerPaths';
+import { expandHomePath, isFullPath } from '@/components/session/directoryExplorerPaths';
 import { toast } from '@/components/ui';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { useFileSystemAccess } from '@/hooks/useFileSystemAccess';
 import { canRequestNativeDirectoryAccess, requestDirectoryAccess } from '@/lib/desktop';
-import { pickLocalDirectory } from '@/lib/fsApi';
+import { getFilesystemHome, pickLocalDirectory } from '@/lib/fsApi';
 import { updateDesktopSettings } from '@/lib/persistence';
 import { getRuntimeEndpointGeneration, subscribeRuntimeEndpointChanged } from '@/lib/runtime-switch';
 import { useUIStore } from '@/stores/useUIStore';
@@ -26,12 +26,33 @@ export const DefaultProjectsFolderSection: React.FC = () => {
   const [draft, setDraft] = React.useState<string | null>(null);
   const [busy, setBusy] = React.useState<'picking' | 'saving' | null>(null);
 
-  // A path typed for one server means nothing on the next.
-  React.useEffect(() => subscribeRuntimeEndpointChanged(() => setDraft(null)), []);
+  const [homeDirectory, setHomeDirectory] = React.useState('');
+
+  // A path typed for one server means nothing on the next, and the home folder
+  // is that server's.
+  React.useEffect(() => {
+    let cancelled = false;
+    const loadHome = async () => {
+      const generation = getRuntimeEndpointGeneration();
+      const home = await getFilesystemHome();
+      if (!cancelled && getRuntimeEndpointGeneration() === generation) setHomeDirectory(home ?? '');
+    };
+    void loadHome();
+    const unsubscribe = subscribeRuntimeEndpointChanged(() => {
+      setDraft(null);
+      setHomeDirectory('');
+      void loadHome();
+    });
+    return () => {
+      cancelled = true;
+      unsubscribe();
+    };
+  }, []);
 
   const displayedValue = draft ?? savedDir ?? '';
   const trimmedValue = displayedValue.trim();
-  const isDirty = draft !== null && (trimmedValue || null) !== savedDir;
+  const targetPath = expandHomePath(trimmedValue, homeDirectory);
+  const isDirty = draft !== null && (targetPath || null) !== savedDir;
 
   const save = React.useCallback(async (path: string | null) => {
     const value = path?.trim() || null;
@@ -61,7 +82,7 @@ export const DefaultProjectsFolderSection: React.FC = () => {
     try {
       let pickedPath: string;
       if (canRequestNativeDirectoryAccess()) {
-        const result = await requestDirectoryAccess(trimmedValue);
+        const result = await requestDirectoryAccess(targetPath);
         if (!result.success || !result.path) {
           if (result.error && result.error !== 'Directory selection cancelled') {
             toast.error('Failed to select directory', { description: result.error });
@@ -70,7 +91,7 @@ export const DefaultProjectsFolderSection: React.FC = () => {
         }
         pickedPath = result.path;
       } else {
-        const picked = await pickLocalDirectory(trimmedValue);
+        const picked = await pickLocalDirectory(targetPath);
         if (picked.status === 'cancelled') return;
         if (picked.status !== 'picked') {
           toast.error("Couldn't open a folder picker", { description: picked.error });
@@ -96,7 +117,7 @@ export const DefaultProjectsFolderSection: React.FC = () => {
     } finally {
       setBusy(null);
     }
-  }, [save, startAccessing, trimmedValue]);
+  }, [save, startAccessing, targetPath]);
 
   return (
     <SettingsSection
@@ -111,12 +132,12 @@ export const DefaultProjectsFolderSection: React.FC = () => {
             readOnly={busy !== null}
             onChange={(event) => setDraft(event.target.value)}
             onKeyDown={(event) => {
-              if (event.key === 'Enter' && isDirty) {
+              if (event.key === 'Enter' && isDirty && busy === null) {
                 event.preventDefault();
-                void save(trimmedValue);
+                void save(targetPath);
               }
             }}
-            placeholder="~/"
+            placeholder={homeDirectory || '~/'}
             aria-label="Default projects folder"
             className="h-8 w-[20rem] max-w-full rounded-md px-3 font-mono"
           />
@@ -130,7 +151,7 @@ export const DefaultProjectsFolderSection: React.FC = () => {
             {'Browse'}
           </Button>
           {isDirty ? (
-            <Button variant="solid" size="sm" onClick={() => void save(trimmedValue)} disabled={busy !== null}>
+            <Button variant="solid" size="sm" onClick={() => void save(targetPath)} disabled={busy !== null}>
               {'Save'}
             </Button>
           ) : savedDir ? (

@@ -92,11 +92,11 @@ const INPUT_LABEL: Record<Step, string> = {
 
 const INPUT_PLACEHOLDER: Record<Step, string> = {
   source: 'Choose a source, type a path, or paste a Git URL',
-  folder: '~/',
+  folder: 'Folder path',
   'clone-url': 'https://github.com/owner/repo.git',
-  'clone-location': '~/',
+  'clone-location': 'Folder path',
   'new-name': 'Project name',
-  'new-location': '~/',
+  'new-location': 'Folder path',
 };
 
 /** Typing one of these into the first step skips straight to that source. */
@@ -198,12 +198,8 @@ export const DirectoryExplorerDialog: React.FC<DirectoryExplorerDialogProps> = (
   // What the step would do, and whether it can.
   const existingNames = React.useMemo(() => new Set(browser.entries.map((entry) => entry.name)), [browser.entries]);
   const location = browser.browseDirectoryDisplayPath;
-  const locationProblem: string | null = browser.browseErrorReason === 'not-found'
-    ? 'This folder doesn’t exist. Pick a location that does.'
-    : browser.browseErrorReason
-      ? 'PiChamber can’t read this location.'
-      : null;
-  const cloneLocationProblem: string | null =
+  // A location that doesn't exist yet is fine: finishing the step creates it.
+  const locationProblem: string | null =
     browser.browseErrorReason && browser.browseErrorReason !== 'not-found'
       ? 'PiChamber can’t read this location.'
       : null;
@@ -239,8 +235,8 @@ export const DirectoryExplorerDialog: React.FC<DirectoryExplorerDialogProps> = (
     submitVerb = 'Clone';
     pendingLabel = 'Cloning…';
     const target = childDisplayPath(location, cloneName);
-    if (cloneLocationProblem) {
-      summary = { tone: 'problem', text: cloneLocationProblem };
+    if (locationProblem) {
+      summary = { tone: 'problem', text: locationProblem };
     } else if (existingNames.has(cloneName)) {
       summary = { tone: 'problem', text: 'Already exists:', path: target };
     } else {
@@ -539,7 +535,7 @@ export const DirectoryExplorerDialog: React.FC<DirectoryExplorerDialogProps> = (
         ? { tone: 'quiet', text: 'This folder doesn’t exist yet. Adding it creates it.' }
         : step === 'clone-location'
           ? { tone: 'quiet', text: 'This folder doesn’t exist yet. Cloning creates it.' }
-          : { tone: 'problem', text: 'This folder doesn’t exist. Pick a location that does.' };
+          : { tone: 'quiet', text: 'This folder doesn’t exist yet. Creating the project creates it.' };
     } else if (browser.browseErrorReason) {
       notice = {
         tone: 'problem',
