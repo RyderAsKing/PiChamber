@@ -32,6 +32,10 @@ test('a branch diff lists each file with its own patch and status', () => {
   const added = file('n.ts', 'n.ts', 'new file mode 100644\n--- /dev/null\n+++ b/n.ts\n@@ -0,0 +1 @@\n+one');
   const removed = file('o.ts', 'o.ts', 'deleted file mode 100644\n--- a/o.ts\n+++ /dev/null\n@@ -1 +0,0 @@\n-one');
   const moved = file('a b.ts', 'c.ts', 'similarity index 100%\nrename from a b.ts\nrename to c.ts');
+  // Git quotes a name with anything but plain characters in it.
+  const quoted = 'diff --git "a/caf\\303\\251 \\"b\\".ts" "b/caf\\303\\251 \\"b\\".ts"\n@@ -1 +1 @@\n-a\n+b\n';
+  const toQuoted = 'diff --git a/c.ts "b/tab\\there \\360\\237\\230\\200.ts"\nsimilarity index 100%\nrename from c.ts\nrename to x\n';
+  expect(parseRangeDiff(quoted + toQuoted).map(({ file: name }) => name)).toEqual(['café "b".ts', 'tab\there 😀.ts']);
   expect(parseRangeDiff(added + removed + moved)).toEqual([
     { file: 'n.ts', status: 'added', additions: 1, deletions: 0, patch: added },
     { file: 'o.ts', status: 'deleted', additions: 0, deletions: 1, patch: removed },

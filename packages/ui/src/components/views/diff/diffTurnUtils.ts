@@ -29,15 +29,26 @@ export const getFirstChangedModifiedLine = (original: string, modified: string):
   return 1;
 };
 
+/** A path as `diff --git` names it: in quotes with C escapes when it holds more than plain characters. */
+const unquotePath = (name: string): string => {
+  if (!name.startsWith('"')) return name;
+  const escapes: Record<string, string> = { a: '\x07', b: '\b', t: '\t', n: '\n', v: '\v', f: '\f', r: '\r' };
+  // Escaped bytes come one by one, and only together are they a character.
+  return name.slice(1, -1).replace(/(?:\\[0-3][0-7]{2})+|\\(.)/g, (match, char?: string) => (
+    char ? escapes[char] ?? char : new TextDecoder().decode(Uint8Array.from(match.slice(1).split('\\'), (byte) => parseInt(byte, 8)))
+  ));
+};
+
+const DIFF_PATHS = /^("a\/(?:[^"\\]|\\.)*"|a\/.+) ("b\/(?:[^"\\]|\\.)*"|b\/.+)$/;
+
 export const parseRangeDiff = (value: string): TurnSnapshotDiff[] => {
   const chunks = value.split(/^diff --git /m).slice(1);
   return chunks.flatMap((chunk) => {
     const [header = ''] = chunk.split('\n', 1);
-    const separator = header.lastIndexOf(' b/');
-    if (separator <= 2) return [];
+    const paths = DIFF_PATHS.exec(header.trimEnd());
+    if (!paths) return [];
 
-    const fromPath = header.slice(2, separator);
-    const toPath = header.slice(separator + 3).trim();
+    const [fromPath, toPath] = paths.slice(1).map((name) => unquotePath(name).slice(2));
     const body = `diff --git ${chunk}`;
     const status = body.includes('\nnew file mode ')
       ? 'added'
