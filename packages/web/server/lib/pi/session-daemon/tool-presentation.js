@@ -6,7 +6,9 @@ import { createSkillReadClassifier } from './skill-read-classifier.js';
 /** A Pi tool result as tool part fields. The path of a temporary output file is never sent. */
 export const projectToolResult = (result, isError) => {
   const output = redactAttachmentPaths(textFromContent(result?.content));
-  const { fullOutputPath, ...metadata } = redactAttachmentValues(result?.details) ?? {};
+  // An extension may give any value; the characters of a string are no fields.
+  const details = typeof result?.details === 'object' ? result.details : {};
+  const { fullOutputPath, ...metadata } = redactAttachmentValues(details) ?? {};
   return {
     ...(output ? { output } : {}),
     ...(Object.keys(metadata).length > 0 ? { metadata } : {}),

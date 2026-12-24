@@ -139,8 +139,9 @@ describe('a streamed turn', () => {
     const [completed] = toolParts(await daemon.request('sessions.open', { sessionId, directory: pi.project }));
 
     // A failed tool does not end the turn: the next message answers the same prompt.
+    // Details that are no object, as some extensions send, are no metadata.
     session.emit('tool_execution_start', { toolCallId: 'failing', toolName: 'bash', args: {} });
-    session.emit('tool_execution_end', { toolCallId: 'failing', toolName: 'bash', result: { content: [text('command failed')] }, isError: true });
+    session.emit('tool_execution_end', { toolCallId: 'failing', toolName: 'bash', result: { content: [text('command failed')], details: 'exit 1' }, isError: true });
     session.emit('message_start', { message: { role: 'assistant', timestamp: 2 } });
     session.emit('message_update', textDelta('Recovered'));
     session.emit('message_end', { message: { role: 'assistant', content: [text('Recovered')], usage: { ...USAGE, input: NaN, cost: null } } });
@@ -175,6 +176,7 @@ describe('a streamed turn', () => {
     expect(end.render).toBeUndefined();
     expect(failingStart.toolCallId).toBe('failing');
     expect(failingEnd).toMatchObject({ toolCallId: 'failing', state: 'error', isError: true, error: 'command failed' });
+    expect(failingEnd.metadata).toBeUndefined();
     expect(events.all('session.tool.start')).toHaveLength(2);
     expect(events.all('session.tool.update')).toEqual([]);
     expect(running).toMatchObject({ toolCallId: 'call', state: 'running', startedAt: start.startedAt });
