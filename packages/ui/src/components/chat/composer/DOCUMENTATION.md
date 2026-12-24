@@ -124,6 +124,9 @@ synchronous packs only for the lazy file viewer.
 - `/undo`, `/redo`, `/timeline`, and `/compact` (`slashCommands.ts`) are run by
   PiChamber and never reach the model as text, typed or queued. Only `/compact`
   waits for a running turn. In a new session they are refused and the text stays.
+- The same text and files cannot leave the same draft again while Pi has not
+  answered (`goingOut` in `useComposerSubmit.ts`), as they are still in the box.
+- A follow-up taken back for editing goes above the text being written.
 - A shell command never waits for a turn and needs no model, except in a new
   session, which needs one to be created.
 - Nothing is added to a message that the user cannot see: text the app
@@ -148,7 +151,10 @@ deleted must not be written again.
 
 Names picked from the `@` menu are kept with the draft (`box.mentions`), so a
 name that does not look like a path stays a mention. The set is one object for
-the life of the box.
+the life of the box. A shell command is saved with its `!` or `!!`
+(`box.marks`), which the box does not show as text. Undo stays within a draft
+(`editor/undoHistory.ts`), and dictated words go to the draft that was on screen
+when dictation was finished.
 
 `ctx.ui.setEditorText()` and `pasteToEditor()` from an extension apply once, and
 only while their session is on screen. A reconnect never replays them over newer
