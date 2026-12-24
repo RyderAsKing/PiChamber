@@ -13,6 +13,7 @@ import { StickyHorizontalScrollbar } from '@/components/views/StickyHorizontalSc
 import { base64UrlEncode } from '@/lib/connectionPayload';
 import { getImageMimeType, getLanguageFromExtension } from '@/lib/fileTypes';
 import { getRelativeFilePath, isFilePathWithinDirectory } from '@/lib/path-utils';
+import { getRuntimeUrlResolver } from '@/lib/runtime-url';
 import { getFileName } from './filesViewModel';
 import { useAssetUrl } from './useAssetUrl';
 import type { FileFormat } from './useViewMode';
@@ -90,13 +91,14 @@ export const SourceView: React.FC<{ path: string; text: string; wrapLines: boole
   );
 };
 
-/** The project is part of the address, so the page's own scripts, styles and images are found too. */
+/**
+ * The project is part of the address, so the page's own scripts, styles and images are found too.
+ * The address carries no sign-in token: those scripts could read it.
+ */
 const HtmlPreview: React.FC<{ root: string; path: string; version: string }> = ({ root, path, version }) => {
-  const { url, error } = useAssetUrl(`/api/fs/serve/${[base64UrlEncode(root), ...getRelativeFilePath(path, root).split('/').map(encodeURIComponent)].join('/')}`, { version });
-  if (error) return <FileMessage error>{error}</FileMessage>;
-  return url ? (
-    <iframe src={url} className="block h-full w-full border-none" sandbox="allow-scripts allow-same-origin allow-forms" title="HTML preview" />
-  ) : null;
+  const file = getRelativeFilePath(path, root).split('/').map(encodeURIComponent).join('/');
+  const url = getRuntimeUrlResolver().api(`/api/fs/serve/${base64UrlEncode(root)}/${file}`, { version });
+  return <iframe src={url} className="block h-full w-full border-none" sandbox="allow-scripts allow-same-origin allow-forms" title="HTML preview" />;
 };
 
 /** Beyond this a note takes a while to draw. */

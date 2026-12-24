@@ -313,7 +313,10 @@ describe('an open file', () => {
     files.put('/repo/data.json', '{"count":1}');
     await open(['note.md', 'data.json', 'index.html']);
     await choose('Show page preview');
-    expect(page.select('iframe')[0]?.getAttribute('src')).toContain(`/api/fs/serve/${Buffer.from('/repo').toString('base64url')}/index.html`);
+    const address = page.select('iframe')[0]?.getAttribute('src');
+    expect(address).toContain(`/api/fs/serve/${Buffer.from('/repo').toString('base64url')}/index.html`);
+    // The page's scripts could read it there.
+    expect(address).not.toContain('oc_url_token');
     await choose('Show source');
     expect(editor().value).toBe('<p>');
     await choose('Show page preview');
