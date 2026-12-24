@@ -48,13 +48,13 @@ const LabelsAndAssigneesEditor: React.FC<{
 }> = ({ directory, repo, github, issue, busy, onSave, onClose }) => {
   const [labels, setLabels] = React.useState(() => (issue.labels ?? []).map((label) => label.name));
   const [assignees, setAssignees] = React.useState(() => (issue.assignees ?? []).map((user) => user.login));
-  const candidates = useRepoMeta(directory, repo, github);
+  const meta = useRepoMeta(directory, repo, github);
   return (
     <div className="flex flex-col gap-2 py-1">
       <p className="typography-micro font-medium text-muted-foreground">Labels</p>
-      <GitHubLabelPicker candidates={candidates.labels} loading={candidates.loading} selected={labels} onChange={setLabels} />
+      <GitHubLabelPicker meta={meta} selected={labels} onChange={setLabels} />
       <p className="typography-micro font-medium text-muted-foreground">Assignees</p>
-      <GitHubAssigneePicker candidates={candidates.assignees} loading={candidates.loading} selected={assignees} onChange={setAssignees} />
+      <GitHubAssigneePicker meta={meta} selected={assignees} onChange={setAssignees} />
       <div className="flex gap-2">
         <Button type="button" size="sm" onClick={() => onSave({ labels, assignees })} disabled={busy}>Save</Button>
         <Button type="button" variant="outline" size="sm" onClick={onClose} disabled={busy}>Cancel</Button>

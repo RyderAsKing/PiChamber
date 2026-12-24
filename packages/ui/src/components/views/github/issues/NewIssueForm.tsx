@@ -33,7 +33,7 @@ export const NewIssueForm: React.FC<{
   const [templateName, setTemplateName] = React.useState('');
   const [templates, setTemplates] = React.useState<GitHubIssueTemplate[]>([]);
   const [templatesNote, setTemplatesNote] = React.useState<string | null>(null);
-  const { labels: metaLabels, assignees: metaAssignees, loading: metaLoading } = useRepoMeta(directory, repo, github);
+  const meta = useRepoMeta(directory, repo, github);
   const [saving, setSaving] = React.useState(false);
   const [errors, setErrors] = React.useState<{ title?: string; body?: string }>({});
 
@@ -162,12 +162,12 @@ export const NewIssueForm: React.FC<{
 
         <div className="flex flex-col gap-1">
           <span className="typography-micro font-medium text-muted-foreground">Labels</span>
-          <GitHubLabelPicker candidates={metaLabels} loading={metaLoading} selected={labels} onChange={setLabels} />
+          <GitHubLabelPicker meta={meta} selected={labels} onChange={setLabels} />
         </div>
 
         <div className="flex flex-col gap-1">
           <span className="typography-micro font-medium text-muted-foreground">Assignees</span>
-          <GitHubAssigneePicker candidates={metaAssignees} loading={metaLoading} selected={assignees} onChange={setAssignees} />
+          <GitHubAssigneePicker meta={meta} selected={assignees} onChange={setAssignees} />
         </div>
 
         <div className="flex gap-2">

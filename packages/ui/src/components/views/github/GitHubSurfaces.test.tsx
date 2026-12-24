@@ -113,7 +113,7 @@ class FakeGitHub {
       this.pulls = this.pulls.map((pr) => (pr.number === number ? { ...pr, state: action === 'close' ? 'closed' : 'merged' } : pr));
       return { ok: true };
     },
-    repoMeta: () => ({ labels: [], assignees: [] }),
+    repoMeta: () => ({ labels: [{ name: 'bug' }], assignees: [{ login: 'kim' }] }),
     agentContext: (_dir: string, _repo: string, kind: string, number: number) => ({ text: `everything about ${kind} ${number}` }),
     invalidate: () => ({ ok: true }),
   };
@@ -257,6 +257,21 @@ test('a title edit is saved, and one that fails keeps what was typed', async () 
   await click('Save');
   expect(github.issues[0].title).toBe('Login is quick');
   expect(page.find('Login is quick').tagName).toBe('H1');
+});
+
+test('labels and people that could not be read say so, and are there after Retry', async () => {
+  await openIssue();
+  await click('More issue actions');
+  github.down.add('repoMeta');
+  await click('Edit labels and assignees');
+  expect(page.has('Could not load labels: repoMeta is down. Retry')).toBe(true);
+  expect(page.has('Could not load assignees: repoMeta is down. Retry')).toBe(true);
+  github.down.clear();
+  await click('Retry loading labels');
+  await click('bug');
+  await click('kim');
+  await click('Save');
+  expect(github.issues[0]).toMatchObject({ labels: ['bug'], assignees: ['kim'] });
 });
 
 test('actions the viewer may not take are off and say why', async () => {
