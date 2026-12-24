@@ -133,6 +133,10 @@ export const sanitizeWebSettings = (payload: unknown): DesktopSettings | null =>
       (entry): entry is string => typeof entry === 'string' && entry.length > 0
     );
   }
+  // null is a saved "start at home", so it is kept rather than dropped.
+  if (candidate.defaultProjectsDir === null || typeof candidate.defaultProjectsDir === 'string') {
+    result.defaultProjectsDir = candidate.defaultProjectsDir;
+  }
   if (Array.isArray(candidate.pinnedDirectories)) {
     result.pinnedDirectories = Array.from(
       new Set(

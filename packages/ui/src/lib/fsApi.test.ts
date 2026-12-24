@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, mock, test } from "bun:test"
-import { getFilesystemHome, getFilesystemHomeState, resetFilesystemHomeCache } from "./fsApi"
+import { getFilesystemHome, getFilesystemHomeState, listLocalDirectory, resetFilesystemHomeCache } from "./fsApi"
 import { getProjectActionsState, getProjectDraftStarters } from "./pichamberConfig"
 import { resolveFreshFilesystemHome } from "@/components/session/directoryExplorerTypes"
 
@@ -12,6 +12,7 @@ const originalWindow = (globalThis as { window?: unknown }).window
 
 let homeCalls = 0
 let readCalls = 0
+let listResponder: () => Response = () => jsonResponse({ entries: [] })
 let homeResponder: () => Response = () =>
   jsonResponse({ home: "/home/tester", pichamberDataDir: "/home/tester/.config/pichamber" })
 
@@ -34,6 +35,9 @@ const installFetchMock = (): void => {
     if (parsed.pathname === "/api/fs/read") {
       readCalls += 1
       return new Response(null, { status: 404 })
+    }
+    if (parsed.pathname === "/api/fs/list") {
+      return listResponder()
     }
     return new Response(null, { status: 500 })
   }) as unknown as typeof fetch
@@ -153,5 +157,36 @@ describe("getFilesystemHome boot dedup", () => {
     expect(await resolveFreshFilesystemHome()).toBe("/home/tester")
     expect(await resolveFreshFilesystemHome()).toBe("/home/tester")
     expect(homeCalls).toBe(3)
+  })
+})
+
+describe("listLocalDirectory error handling", () => {
+  beforeEach(() => {
+    listResponder = () => jsonResponse({ entries: [] })
+    installFetchMock()
+  })
+
+  afterEach(() => {
+    globalThis.fetch = originalFetch
+    restoreWindow()
+  })
+
+  test("returns an empty array on HTTP failure by default and throws FilesystemError when throwOnError is set", async () => {
+    listResponder = () => jsonResponse({ error: "Directory not found", reason: "not-found" }, { status: 404 })
+    expect(await listLocalDirectory("/missing")).toEqual([])
+    const missingErr = await listLocalDirectory("/missing", { throwOnError: true }).catch((error) => error)
+    expect(missingErr).toMatchObject({
+      name: "FilesystemError",
+      reason: "not-found",
+      status: 404,
+    })
+
+    listResponder = () => jsonResponse({ error: "Access denied", reason: "os-permission" }, { status: 403 })
+    const deniedErr = await listLocalDirectory("/denied", { throwOnError: true }).catch((error) => error)
+    expect(deniedErr).toMatchObject({
+      name: "FilesystemError",
+      reason: "os-permission",
+      status: 403,
+    })
   })
 })

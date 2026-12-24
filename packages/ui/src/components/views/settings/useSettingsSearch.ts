@@ -1,6 +1,7 @@
 import React from "react";
 import { useSnippetsStore } from "@/stores/useSnippetsStore";
 import { usePromptTemplatesStore } from "@/stores/usePromptTemplatesStore";
+import { useUIStore } from "@/stores/useUIStore";
 import { usePiProviderSelectionStore } from "@/lib/pi/provider-selection";
 import {
   buildSettingsSearchResults,
@@ -87,6 +88,10 @@ export function useSettingsSearch({
 
       if (result.id === "providers.connect") {
         usePiProviderSelectionStore.getState().setSelectedProviderId(null);
+      }
+
+      if (result.id === "projects.default-folder") {
+        useUIStore.getState().setSettingsProjectsSelectedId(null);
       }
 
       return result.id;

@@ -57,7 +57,7 @@ const PORTABLE_FIELDS = new Set([
 // portable file.
 const LOCAL_FIELDS = new Set([
   'lastDirectory', 'homeDirectory', 'projects', 'activeProjectId', 'sandboxDefaults',
-  'securityScopedBookmarks', 'pinnedDirectories', 'openInAppId',
+  'securityScopedBookmarks', 'pinnedDirectories', 'defaultProjectsDir', 'openInAppId',
   'terminalShell', 'terminalLoginShells', 'desktopLanAccessEnabled',
   'desktopKeepAwakeEnabled', 'desktopProcessPerformanceRecordingEnabled',
   'desktopMinimizeToTrayEnabled', 'desktopCloseToTrayEnabled', 'desktopMacMenuBarEnabled',
@@ -73,6 +73,7 @@ const LOCAL_FIELDS = new Set([
 ]);
 
 const RETENTION_FIELDS = ['sessionAutoArchiveAfterDays', 'sessionAutoDeleteAfterDays'];
+const MAX_PATH_LENGTH = 4096;
 const MAX_RETENTION_DAYS = 365;
 const NEW_INSTALL_AUTO_ARCHIVE_DAYS = 7;
 // Old "delete after N days" now archives at N and deletes this long after
@@ -82,6 +83,12 @@ const MIGRATED_DELETE_AFTER_ARCHIVE_DAYS = 30;
 const LEGACY_RETENTION_DAYS = 30;
 
 const isRetentionDays = (value) => Number.isInteger(value) && value >= 0 && value <= MAX_RETENTION_DAYS;
+
+// A full path or one under home; a relative one would depend on where the
+// server was started. Not checked against the disk: Add folder can create a
+// folder that is not there yet, and a drive may be unmounted.
+const isDefaultProjectsDir = (value) => value === null
+  || (typeof value === 'string' && /^(?:[/\\]|~(?:[/\\]|$)|[a-zA-Z]:(?:[/\\]|$))/.test(value) && value.length <= MAX_PATH_LENGTH && !value.includes('\0'));
 
 const isRecord = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
 
@@ -289,6 +296,9 @@ export const createPiUiSettingsStore = ({
       if (Object.hasOwn(changes, field) && !isRetentionDays(changes[field])) {
         throw new Error('UI_SETTINGS_INVALID');
       }
+    }
+    if (Object.hasOwn(changes, 'defaultProjectsDir') && !isDefaultProjectsDir(changes.defaultProjectsDir)) {
+      throw new Error('UI_SETTINGS_INVALID');
     }
     return runMutation(async () => {
       const current = await readLocked();
