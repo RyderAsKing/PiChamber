@@ -42,7 +42,6 @@ Browser-owned URLs cannot attach the normal `Authorization` header. Use short-li
 
 Prefer focused coverage in:
 
-- `packages/ui/src/lib/runtime-url.test.ts`
-- `packages/ui/src/lib/runtime-auth.test.ts`
+- `packages/ui/src/lib/runtime.test.ts`
 - `packages/web/server/lib/ui-auth/ui-auth.test.js`
 - `packages/web/server/lib/preview/proxy-runtime.test.js`

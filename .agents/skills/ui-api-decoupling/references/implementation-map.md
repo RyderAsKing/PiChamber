@@ -35,8 +35,8 @@ Review every cache keyed only by session ID, directory, URL, or entity ID. Add r
 
 - Pi client/protocol: `packages/ui/src/lib/pi/client.test.ts`, `protocol.test.ts`
 - Pi routes: `packages/web/server/lib/pi/routes.test.js`
-- HTTP/request fidelity: `packages/ui/src/lib/runtime-fetch.test.ts`
-- URL/auth: `packages/ui/src/lib/runtime-url.test.ts`, `runtime-auth.test.ts`
+- HTTP/request fidelity: `packages/ui/src/lib/runtime.test.ts`
+- URL/auth: `packages/ui/src/lib/runtime.test.ts`
 - Server auth: `packages/web/server/lib/ui-auth/ui-auth.test.js`
 
 Also run focused tests beside new runtime implementations and validation required by each affected workspace.
