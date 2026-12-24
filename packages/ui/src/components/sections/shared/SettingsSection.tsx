@@ -139,9 +139,10 @@ export const SettingsStackedField: React.FC<FieldProps & { descriptionPlacement?
 export const SettingsFieldRow: React.FC<FieldProps & {
   /** Put the control at the right end where there is room. */
   alignEnd?: boolean;
-}> = ({ label, description, info, children, settingsItem, className, controlClassName, alignEnd = true }) => (
+  labelClassName?: string;
+}> = ({ label, description, info, children, settingsItem, className, labelClassName, controlClassName, alignEnd = true }) => (
   <div data-settings-item={settingsItem} className={cn('flex flex-col gap-2 py-0.5 @xl:flex-row @xl:items-center @xl:gap-8', className)}>
-    <div className="min-w-0 @xl:w-56 @xl:shrink-0">
+    <div className={cn('min-w-0 @xl:w-56 @xl:shrink-0', labelClassName)}>
       <FieldLabel info={info}>{label}</FieldLabel>
       <Helper className="mt-0.5">{description}</Helper>
     </div>

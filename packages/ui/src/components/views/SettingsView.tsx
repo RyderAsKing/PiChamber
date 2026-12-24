@@ -407,7 +407,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         <MobileSettingsHeader
           mobileStage={mobileStage}
           activePageMeta={activePageMeta}
-              showBackButton={showBackButton}
+          showBackButton={showBackButton}
           mobileBackButtonLabel={mobileBackButtonLabel}
           onBack={handleBack}
           showOpenPageSidebarButton={Boolean(showOpenPageSidebarButton)}
