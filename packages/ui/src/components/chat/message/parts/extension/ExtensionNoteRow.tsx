@@ -116,7 +116,7 @@ export const ExtensionNoteRow: React.FC<ExtensionNoteRowProps> = ({
                         name="arrow-right-s"
                         aria-hidden="true"
                         className={cn(
-                            'size-3.5 shrink-0 text-muted-foreground opacity-0 transition-[opacity,transform] duration-150 group-hover/extension-note:opacity-100 group-focus-visible/extension-note:opacity-100',
+                            'size-3.5 shrink-0 text-muted-foreground opacity-0 transition-[opacity,rotate] duration-150 group-hover/extension-note:opacity-100 group-focus-visible/extension-note:opacity-100',
                             isDetailsOpen && 'rotate-90 opacity-100',
                         )}
                     />

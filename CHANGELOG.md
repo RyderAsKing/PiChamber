@@ -38,6 +38,8 @@ Release notes from before 0.1.0 are in [docs/legacy-changelog.md](docs/legacy-ch
 - **Copy from the terminal on a phone.** Holding a word selected it, but the selection was gone when you tapped Copy.
 - **Restart works in a terminal that never started.** After a shell failed to start or its connection failed, Restart did nothing. It now starts a new shell. The note under an exited shell no longer shows a literal `\r\n`.
 - **A project action ends when its command does.** A build or test started from the project's action button showed Stop until you pressed it. With bash, zsh, and fish on Linux and macOS it now turns back into Run by itself.
+- **Buttons no longer cover each other in narrow windows.** In Settings, buttons such as Browse and Add a device sat under the window's close button. On a new session, the changed files lay over New worktree.
+- **Diffs recover from a failed load.** When the code that draws diffs could not be loaded once, every diff stayed blank until you reloaded the page. The next one you open now loads it again.
 - **A refused /compact keeps your instructions.** They were gone when Pi could not start compacting, whether typed or waiting as a follow-up.
 - **A dictation over five minutes is kept.** At the five-minute limit the recording was thrown away with an error. It now stops there and puts your words in the message box.
 - **Diagrams no longer contact Google.** Every Mermaid diagram asked Google Fonts for a font it did not need. Downloaded SVG files no longer do either.

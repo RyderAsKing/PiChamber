@@ -3,6 +3,7 @@ import type { SupportedLanguages } from '@pierre/diffs';
 import type { WorkerPoolManager } from '@pierre/diffs/worker';
 
 import { useOptionalThemeSystem } from './useThemeSystem';
+import { importWithChunkRecovery } from '@/lib/chunkLoadRecovery';
 import { getDefaultTheme } from '@/lib/theme/themes';
 import type { Theme } from '@/types/theme';
 // NOTE: keep provider lightweight; avoid main-thread diff parsing here.
@@ -55,15 +56,20 @@ type PoolModules = {
 let poolModulesPromise: Promise<PoolModules> | null = null;
 
 const loadPoolModules = (): Promise<PoolModules> => {
-  poolModulesPromise ??= Promise.all([
+  poolModulesPromise ??= importWithChunkRecovery(() => Promise.all([
     import('@pierre/diffs/worker'),
     import('@/lib/diff/workerFactory'),
     import('@/lib/shiki/appThemeRegistry'),
-  ]).then(([workerModule, factoryModule, themeRegistryModule]) => ({
+  ])).then(([workerModule, factoryModule, themeRegistryModule]) => ({
     WorkerPoolManager: workerModule.WorkerPoolManager,
     workerFactory: factoryModule.workerFactory,
     ensurePierreThemeRegistered: themeRegistryModule.ensurePierreThemeRegistered,
-  }));
+  }), (error: unknown) => {
+    // No diff is drawn without a pool, so the next one that opens asks again.
+    poolModulesPromise = null;
+    poolsRequested.clear();
+    throw error;
+  });
   return poolModulesPromise;
 };
 
@@ -72,6 +78,8 @@ const poolsRequested = new Set<WorkerPoolStyle>();
 const poolListeners = new Set<() => void>();
 
 let renderThemes: { light: Theme; dark: Theme } | null = null;
+
+const reportFailure = (error: unknown) => console.warn('Could not start the diff workers', error);
 
 const notifyPoolListeners = () => {
   for (const listener of poolListeners) listener();
@@ -116,7 +124,7 @@ const ensurePool = (style: WorkerPoolStyle): void => {
     pools[style] = pool;
     applyRenderOptions(style, pool, modules);
     notifyPoolListeners();
-  });
+  }).catch(reportFailure);
 };
 
 const subscribeToPools = (listener: () => void): (() => void) => {
@@ -138,7 +146,7 @@ const setRenderThemes = (light: Theme, dark: Theme) => {
       const pool = pools[style];
       if (pool) applyRenderOptions(style, pool, modules);
     }
-  });
+  }).catch(reportFailure);
 };
 
 /**

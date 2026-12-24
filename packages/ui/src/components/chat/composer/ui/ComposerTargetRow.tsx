@@ -95,8 +95,9 @@ const SELECT_CLASS = 'h-7 min-w-0 w-fit max-w-[48vw] gap-1 border-transparent bg
 function DesktopTarget({ target, changes }: { target: Target; changes: React.ReactNode }) {
   const { isDraft, projects, project, branch, branches, loadingBranches, hasBranches, pickProject, pickBranch } = target;
   return (
-    <div className="mb-3 flex min-w-0 w-full items-center justify-between gap-2 pl-2 pr-1">
-      <div className="flex min-w-0 items-center gap-1">
+    <div className="mb-3 flex min-w-0 w-full flex-wrap items-center justify-between gap-2 pl-2 pr-1">
+      {/* The changes go below when they would leave this less than its basis. */}
+      <div className={cn('flex min-w-0 items-center gap-1', isDraft && 'grow basis-80')}>
         {isDraft ? (
           <Select value={project.id} onValueChange={pickProject}>
             {/* Folder and worktree keep their width; the branch middle-truncates instead. */}
@@ -131,7 +132,7 @@ function DesktopTarget({ target, changes }: { target: Target; changes: React.Rea
           </>
         ) : null}
       </div>
-      {changes ? <div className="min-w-0 shrink-0">{changes}</div> : null}
+      {changes ? <div className="ml-auto min-w-0 shrink-0">{changes}</div> : null}
     </div>
   );
 }

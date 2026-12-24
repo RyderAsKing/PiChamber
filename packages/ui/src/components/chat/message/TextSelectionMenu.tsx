@@ -331,7 +331,7 @@ export const TextSelectionMenu: React.FC<TextSelectionMenuProps> = ({ containerR
           'rounded-2xl border border-[var(--interactive-border)]',
           'bg-[var(--surface-elevated)] p-2 shadow-lg',
           'safe-area-bottom',
-          'transition-[opacity,transform] duration-200 ease-out will-change-[opacity,transform]',
+          'transition-[opacity,translate] duration-200 ease-out will-change-[opacity,translate]',
           isOpening ? 'opacity-0 translate-y-[4px]' : 'opacity-100 translate-y-0'
         )}
         style={{
@@ -410,7 +410,7 @@ export const TextSelectionMenu: React.FC<TextSelectionMenuProps> = ({ containerR
           'rounded-lg border border-[var(--interactive-border)]',
           'bg-[var(--surface-elevated)] shadow-none',
           'px-1.5 py-1',
-          'transition-[opacity,transform] duration-200 ease-out will-change-[opacity,transform]',
+          'transition-[opacity,translate] duration-200 ease-out will-change-[opacity,translate]',
           isOpening ? 'opacity-0 translate-y-[4px]' : 'opacity-100 translate-y-0'
         )}
       >

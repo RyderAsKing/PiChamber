@@ -47,6 +47,7 @@ export const SettingsWindow: React.FC<SettingsWindowProps> = ({ open, onOpenChan
         <div className="fixed inset-0 z-50 flex items-center justify-center pointer-events-none">
           <Dialog.Popup
             aria-describedby={descriptionId}
+            data-settings-window
             className={cn(
               'relative pointer-events-auto',
               'w-[92vw] max-w-[1120px] h-[84vh] max-h-[900px]',
