@@ -230,6 +230,21 @@ describe('dictation', () => {
     expect(received).toHaveLength(requests);
   });
 
+  test('a service that fails during a long recording ends in an error, and the server runs on', async () => {
+    const unhandled = vi.fn();
+    process.on('unhandledRejection', unhandled);
+    afterTest(() => process.off('unhandledRejection', unhandled));
+    const { open, received } = await startDictation({ status: 400 });
+    const client = await open();
+    for (let index = 0; index < 62; index += 1) client.audio(index, index === 60 ? QUIET : LOUD);
+    await vi.waitFor(() => expect(received).toHaveLength(1));
+    // Long enough for the refusal to come back while the recording still runs.
+    await new Promise((resolve) => { setTimeout(resolve, 200); });
+    client.send({ type: 'finish', recordingId: RECORDING, finalSequence: 61 });
+    expect(await client.next('error')).toMatchObject({ code: 'TRANSCRIPTION_FAILED' });
+    expect(unhandled).not.toHaveBeenCalled();
+  });
+
   test('a recording stops at five minutes, and a cancelled one is never transcribed', async () => {
     const { open, received } = await startDictation();
     const client = await open();

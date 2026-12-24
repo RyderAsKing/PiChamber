@@ -105,10 +105,14 @@ export class SttStreamManager {
     if (!bytes || peak < SILENCE_PEAK) return;
     const pcm16 = chunks.length === 1 ? chunks[0] : Buffer.concat(chunks, bytes);
     const previous = state.jobs.at(-1) ?? Promise.resolve();
-    state.jobs.push(previous.then(() => {
+    const job = previous.then(() => {
       if (!this.streams.has(state.id)) return { text: '' };
       return state.transcriber.transcribe(pcm16);
-    }));
+    });
+    // Its failure is reported when the recording finishes, which may be never;
+    // until then an unhandled one would end the server.
+    job.catch(() => {});
+    state.jobs.push(job);
   }
 
   finish(recordingId, finalSequence) {
