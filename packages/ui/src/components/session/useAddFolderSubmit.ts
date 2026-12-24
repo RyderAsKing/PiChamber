@@ -90,6 +90,7 @@ export function useAddFolderSubmit({
   const cloneRepository = React.useCallback(
     (remoteUrl: string, location: string) =>
       run('clone', async () => {
+        const generation = getRuntimeEndpointGeneration();
         const response = await runtimeFetch('/api/fs/clone', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
@@ -109,6 +110,7 @@ export function useAddFolderSubmit({
         if (typeof data.path !== 'string' || !data.path) {
           throw new Error('The clone finished, but the server didn’t say where. Add the folder from Folder on this server.');
         }
+        assertSameServer(generation);
         addAndOpen(data.path);
       }),
     [addAndOpen, run],
@@ -131,6 +133,7 @@ export function useAddFolderSubmit({
             const reason = await readResponseError(initialized, 'git init failed.');
             throw new Error(`The folder was created, but git init failed: ${reason}`);
           }
+          assertSameServer(generation);
         }
         addAndOpen(target);
       }),

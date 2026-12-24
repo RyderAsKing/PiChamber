@@ -1518,12 +1518,14 @@ export const registerFsRoutes = (app, dependencies) => {
     const requestedPath = typeof req.body?.path === 'string' ? req.body.path.trim() : '';
     try {
       // macOS refuses to open its picker at a folder that does not exist, which
-      // reads as the user cancelling. Open it at its own default instead.
-      const startStats = requestedPath ? await fsPromises.stat(requestedPath).catch(() => null) : null;
+      // reads as the user cancelling, so open it at its own default instead. The
+      // other pickers cope, and under WSL the path may be one Linux can't stat.
+      const checkStart = platform === 'darwin' && requestedPath !== '';
+      const startStats = checkStart ? await fsPromises.stat(requestedPath).catch(() => null) : null;
       const picked = await pickDirectory({
         platform,
         spawn,
-        defaultPath: startStats?.isDirectory() ? requestedPath : '',
+        defaultPath: checkStart && !startStats?.isDirectory() ? '' : requestedPath,
       });
       if (picked?.status === 'cancelled') {
         return res.json({ cancelled: true });

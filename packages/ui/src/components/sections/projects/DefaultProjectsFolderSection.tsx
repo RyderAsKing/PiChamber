@@ -63,7 +63,9 @@ export const DefaultProjectsFolderSection: React.FC = () => {
     }
     const generation = getRuntimeEndpointGeneration();
     setBusy('saving');
-    await updateDesktopSettings({ defaultProjectsDir: value }, { immediate: true });
+    // Not `immediate`: that skips the wait for the startup settings load, whose
+    // older answer could then replace this one.
+    await updateDesktopSettings({ defaultProjectsDir: value });
     setBusy(null);
     if (getRuntimeEndpointGeneration() !== generation) return;
     // The server's answer updates the store. If it did not take the value (the

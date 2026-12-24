@@ -1514,7 +1514,7 @@ describe('/api/fs/home', () => {
 });
 
 describe('/api/fs/pick-directory', () => {
-  const registerPick = ({ pickDirectory, fsPromises }) => {
+  const registerPick = ({ pickDirectory, fsPromises, platform = 'linux' }) => {
     const { app, getRoute } = createRouteRegistry();
     registerFsRoutes(app, {
       os: { homedir: () => '/home/user' },
@@ -1531,6 +1531,7 @@ describe('/api/fs/pick-directory', () => {
       buildAugmentedPath: () => '/usr/bin',
       resolveGitBinaryForSpawn: () => 'git',
       pichamberUserConfigRoot: '/home/user/.config',
+      platform,
       pickDirectory,
     });
     return getRoute('POST', '/api/fs/pick-directory');
@@ -1554,9 +1555,10 @@ describe('/api/fs/pick-directory', () => {
     expect(res.body).toEqual({ path: '/home/user/src' });
   });
 
-  it('starts the picker only at a folder that exists', async () => {
+  it('starts the macOS picker only at a folder that exists', async () => {
     const pickDirectory = vi.fn(async () => ({ status: 'cancelled' }));
     const handler = registerPick({
+      platform: 'darwin',
       pickDirectory,
       fsPromises: {
         stat: vi.fn(async (target) => {
@@ -1568,6 +1570,16 @@ describe('/api/fs/pick-directory', () => {
     await callPick(handler, { path: '/home/user' });
     await callPick(handler, { path: '/home/user/not-yet' });
     expect(pickDirectory.mock.calls.map(([options]) => options.defaultPath)).toEqual(['/home/user', '']);
+  });
+
+  it('passes on a Windows start path that Linux cannot check, for WSL', async () => {
+    const pickDirectory = vi.fn(async () => ({ status: 'cancelled' }));
+    const handler = registerPick({
+      pickDirectory,
+      fsPromises: { stat: vi.fn(async () => { throw Object.assign(new Error('missing'), { code: 'ENOENT' }); }) },
+    });
+    await callPick(handler, { path: 'C:\\Users\\dev' });
+    expect(pickDirectory.mock.calls[0][0].defaultPath).toBe('C:\\Users\\dev');
   });
 
   it('returns cancelled without treating it as an empty success path', async () => {
