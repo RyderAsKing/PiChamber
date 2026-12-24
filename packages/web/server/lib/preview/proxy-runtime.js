@@ -38,6 +38,13 @@ const withoutPiChamberParams = (search) => {
   return query && `?${query}`;
 };
 
+// A script's own fetch must get the HTML it asked for: a fragment's first
+// element is what it looks for. Browsers leave Sec-Fetch-Dest out on a
+// plain-HTTP address of the network; the Accept of a page load tells there.
+const loadsPage = ({ 'sec-fetch-dest': destination, accept }) => (
+  destination ? destination !== 'empty' : !accept || accept.includes('application/xhtml+xml')
+);
+
 /**
  * Shows a dev server's pages inside PiChamber. `POST /api/preview/targets`
  * registers an address; its pages are then served, for half an hour and only
@@ -132,7 +139,10 @@ export const createPreviewProxyRuntime = ({ app, server, express, uiAuthControll
     res.removeHeader('etag');
     res.removeHeader('last-modified');
     const text = body.toString('utf8');
-    if (kind === 'text/html') return injectPreviewBridge(rewriter.html(text), { targetOrigin: origin, nonce });
+    if (kind === 'text/html') {
+      const html = rewriter.html(text);
+      return loadsPage(req.headers) ? injectPreviewBridge(html, { targetOrigin: origin, nonce }) : html;
+    }
     if (kind === 'text/css') return rewriter.css(text);
     return rewriter.javascript(path === '/@vite/client' ? rewriter.viteClient(text) : text);
   };

@@ -229,6 +229,21 @@ describe('a proxied answer', () => {
     expect(text.replace(/<script nonce=.*?<\/script>/s, '|')).toBe(expected);
   });
 
+  it.each([
+    ['a fetch', { 'sec-fetch-dest': 'empty', accept: 'text/html' }, false],
+    // Browsers send no Sec-Fetch-Dest to a plain-HTTP address on the network.
+    ['a fetch over the network', { accept: '*/*' }, false],
+    ['a frame', { 'sec-fetch-dest': 'iframe', accept: '*/*' }, true],
+    ['a frame over the network', { accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8' }, true],
+  ])('answers %s with its script only when that loads a page', async (_case, headers, hasScript) => {
+    const { open, answers } = await setup();
+    const { get } = await open();
+    answers['/row'] = { body: '<li>One</li>' };
+    const { text } = await get('/row', headers);
+    expect(text.endsWith('<li>One</li>')).toBe(true);
+    expect(text.includes('<script')).toBe(hasScript);
+  });
+
   it('keeps redirects inside the proxy unless they leave the dev server', async () => {
     const { open, answers, devPort } = await setup();
     const { base, token, get } = await open();
