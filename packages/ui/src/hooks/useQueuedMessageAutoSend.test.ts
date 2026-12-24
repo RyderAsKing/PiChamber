@@ -9,7 +9,6 @@ import { observePiStreamEpoch } from '@/lib/pi/transport';
 import { getRuntimeKey } from '@/lib/runtime-switch';
 import { getMessageQueueKey, useMessageQueueStore, type MessageQueueTarget, type QueuedMessage } from '@/stores/messageQueueStore';
 import { useDirectoryStore } from '@/stores/useDirectoryStore';
-import { useSnippetsStore } from '@/stores/useSnippetsStore';
 import { connectStore, insideStore } from '@/sync/__tests__/store-inside';
 import { withoutSession } from '@/sync/pi-session/core';
 
@@ -113,7 +112,8 @@ test('an idle session is sent its queue in order, one at a time, as it was writt
 
 test('snippets are written out, and /compact is run here instead of reaching the model', async () => {
   await live('s1');
-  useSnippetsStore.setState({ snippets: [{ name: 'sig', aliases: [], content: 'Best, R', source: 'global' }] as never, activeCacheKey: `${getRuntimeKey()}\n/repo` });
+  // As after a reload: nothing has asked for the folder's snippets yet.
+  const list = spyOn(piClient, 'listSnippets').mockImplementation(async () => ({ snippets: [{ id: 'sig', name: 'sig', content: 'Best, R', scope: 'global' }] }) as never);
   const compacted: unknown[][] = [];
   const compact = spyOn(store, 'compact').mockImplementation(async (...args) => { compacted.push(args); });
   await start();
@@ -126,6 +126,7 @@ test('snippets are written out, and /compact is run here instead of reaching the
   await settle(() => { queue('/compact keep dates'); queue('next'); });
   await settle();
   compact.mockRestore();
+  list.mockRestore();
   expect([texts(), waiting(), marks()]).toEqual([['bye Best, R', 'next'], ['/compact keep dates'], [true, undefined]]);
   expect(queues().sendingIds).toEqual({});
 });

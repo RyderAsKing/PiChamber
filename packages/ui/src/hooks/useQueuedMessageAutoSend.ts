@@ -11,7 +11,7 @@ import { getRuntimeKey } from '@/lib/runtime-switch';
 import { useDirectoryStore } from '@/stores/useDirectoryStore';
 import { normalizePath } from '@/lib/pathNormalization';
 import { toast } from '@/components/ui';
-import { expandSnippets } from '@/components/chat/composer/submit/buildOutgoingMessage';
+import { useSnippetsStore } from '@/stores/useSnippetsStore';
 import { localCommandName, runLocalCommand } from '@/components/chat/composer/submit/slashCommands';
 
 /** Hydration-demand backoff lives in the per-target failure map under this
@@ -337,7 +337,8 @@ export function useQueuedMessageAutoSend(enabledOrOptions?: boolean | { enabled?
         // gate and arrival follows up rather than failing SESSION_BUSY. The
         // stable queue id travels as operationId so a receipt check can
         // reconcile an uncertain delivery, never as an automatic retry.
-        await useSessionUIStore.getState().sendMessage(expandSnippets(claimed.content, target.directory), { providerID, modelID, variant: captured?.variant }, {
+        const text = await useSnippetsStore.getState().expandText(claimed.content, target.directory);
+        await useSessionUIStore.getState().sendMessage(text, { providerID, modelID, variant: captured?.variant }, {
           attachments: claimed.attachments ?? [],
           target,
           delivery: 'followUp',

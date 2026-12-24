@@ -7,12 +7,13 @@ import { getChatDraftIdentityKey, type ChatDraftIdentity } from '@/lib/chatDraft
 import { createMessageQueueTarget, useMessageQueueStore } from '@/stores/messageQueueStore';
 import { areAttachmentsReadyToSend, hasPendingAttachmentUploads, type AttachedFile } from '@/stores/types/sessionTypes';
 import { useConfigStore } from '@/stores/useConfigStore';
+import { useSnippetsStore } from '@/stores/useSnippetsStore';
 import { serializeAttachmentsForQueue, useInputStore } from '@/sync/input-store';
 import { useSessionUIStore } from '@/sync/session-ui-store';
 import type { SendMessageOptions } from '@/sync/session-ui-types';
 import type { ComposerBox } from '../state/useComposerBox';
 import { useDraftBranchCheckout } from '../state/useDraftBranchCheckout';
-import { attachmentsForSend, expandSnippets } from './buildOutgoingMessage';
+import { attachmentsForSend } from './buildOutgoingMessage';
 import { reportSendFailure } from './sendFailure';
 import { sendFollowUpNow } from './sendFollowUpNow';
 import { localCommandName, runLocalCommand, slashCommandName } from './slashCommands';
@@ -120,7 +121,7 @@ export function useComposerSubmit(box: ComposerBox, options: ComposerSubmitOptio
             }
 
             const send = (extra: SendMessageOptions) => useSessionUIStore.getState().sendMessage(
-                isShell ? text : expandSnippets(text, directory),
+                outgoingText,
                 { providerID: currentProviderId, modelID: currentModelId, variant: currentVariant },
                 {
                     attachments: attachmentsForSend(files),
@@ -137,7 +138,10 @@ export function useComposerSubmit(box: ComposerBox, options: ComposerSubmitOptio
                 if (draft.id && ui.sendingNewSessionDraftId === draft.id) return;
                 ui.setSendingNewSessionDraftId(draft.id);
             }
+            if (sessionId) goingOut.add(outgoing);
+            let outgoingText = text;
             try {
+                if (!isShell) outgoingText = await useSnippetsStore.getState().expandText(text, directory);
                 if (draft?.worktreeIntent) {
                     await sendFromNewWorktree({
                         draft,
@@ -157,12 +161,13 @@ export function useComposerSubmit(box: ComposerBox, options: ComposerSubmitOptio
                 if (branchCheckoutReceipt === null) return;
 
                 const target = sessionId ? createMessageQueueTarget(sessionId, directory) : null;
+                // The user may have left the draft meanwhile. It is still what this starts.
+                const open = useSessionUIStore.getState().newSessionDraft;
                 const sending = send({
-                    ...(target && { target }),
+                    ...(target ? { target } : draft && { draftSnapshot: open.id === draft.id ? open : draft }),
                     ...(delivery && { delivery }),
                     ...(branchCheckoutReceipt && { branchCheckoutReceipt }),
                 });
-                if (sessionId) goingOut.add(outgoing);
                 onSend();
                 if (isMobile) box.editorRef.current?.blur();
                 else box.editorRef.current?.focus();

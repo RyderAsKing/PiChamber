@@ -92,6 +92,10 @@ const { useSnippetsStore } = await import('@/stores/useSnippetsStore');
 const { useUIStore } = await import('@/stores/useUIStore');
 const { useWorktreeCreationStore } = await import('@/stores/useWorktreeCreationStore');
 
+/** Pi's answer when it is asked for the folder's snippets. */
+let listSnippets: () => Promise<{ snippets: object[] }>;
+piClient.listSnippets = (() => listSnippets()) as never;
+
 holdWaitsFrom(250);
 
 const ui = () => useSessionUIStore.getState();
@@ -160,7 +164,8 @@ beforeEach(async () => {
   useUIStore.setState({ isMobile: false });
   useDirectoryStore.setState({ currentDirectory: '/repo' });
   useMessageQueueStore.setState({ queuedMessages: {}, sendingIds: {}, followUpBehavior: 'queue' });
-  useSnippetsStore.setState({ snippets: [] });
+  useSnippetsStore.getState().resetForRuntimeSwitch();
+  listSnippets = async () => ({ snippets: [] });
   useWorktreeCreationStore.getState().resetForRuntimeSwitch();
   useConfigStore.setState({ currentProviderId: 'acme', currentModelId: 'large', currentVariant: undefined, modelsMetadata: new Map() });
   pi.add('s1', { messages: [{ id: 'u1', role: 'user', text: 'first', createdAt: 1 }, { id: 'a1', role: 'assistant', text: 'ok', createdAt: 2 }, { id: 'u2', role: 'user', text: 'second', createdAt: 3 }] });
@@ -359,8 +364,8 @@ test('a /compact that Pi refuses keeps its instructions, typed or waiting', asyn
 
 test('a waiting follow-up sent now goes out as it was written, whatever the box holds', async () => {
   await busy();
+  listSnippets = async () => ({ snippets: snippet });
   await open();
-  await settle(() => useSnippetsStore.setState({ snippets: snippet, activeCacheKey: `${getRuntimeKey()}\n/repo` }));
   for (const waiting of ['bye #sig ', '/compact ']) { await type(waiting); await press('Enter'); }
   await type('!ls');
   for (const button of page.all('Send now with steering').reverse()) { await settle(() => button.click()); await settle(); }
@@ -650,13 +655,34 @@ test('a menu opens for what is typed, takes the keys, and puts the choice in', a
   expect(sent()).toEqual(['prompt fix #123']);
 });
 
-const snippet = [{ name: 'sig', aliases: [], content: 'Best, R', source: 'global' }] as never;
+const snippet = [{ id: 'sig', name: 'sig', content: 'Best, R', scope: 'global' }];
 test('a snippet is written out in the message that is sent', async () => {
+  const list = deferred<{ snippets: object[] }>();
+  listSnippets = () => list.promise;
   await open();
-  await settle(() => useSnippetsStore.setState({ snippets: snippet, activeCacheKey: `${getRuntimeKey()}\n/repo` }));
+  await type('bye #sig ');
+  // The message waits for the list, once however often Enter is pressed.
+  await press('Enter');
+  await press('Enter');
+  expect([sent(), text]).toEqual([[], 'bye #sig ']);
+  await settle(() => list.resolve({ snippets: snippet }));
+  expect(sent()).toEqual(['prompt bye Best, R ']);
+  expect(text).toBe('');
+});
+
+test('a first message that waits for its snippets still starts its own chat when another one is opened', async () => {
+  const list = deferred<{ snippets: object[] }>();
+  listSnippets = () => list.promise;
+  await open(null);
   await type('bye #sig ');
   await press('Enter');
+  await settle(() => ui().setCurrentSession('s1', '/repo'));
+  await settle(() => list.resolve({ snippets: snippet }));
+  await until(() => sent().length > 0);
   expect(sent()).toEqual(['prompt bye Best, R ']);
+  expect(pi.requests.filter((name) => name.startsWith('createSession'))).toHaveLength(1);
+  expect(pi.requests).not.toContain('sendPrompt:s1');
+  expect(ui().currentSessionId).toBe('s1');
 });
 
 test.each<[how: string, prepare: () => void, reached: string[], kept: string[], said: string[], typed?: string]>([

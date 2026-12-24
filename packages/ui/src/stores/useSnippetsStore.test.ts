@@ -73,11 +73,28 @@ describe("useSnippetsStore", () => {
   test("expands #name tokens literally without Pi template variables", async () => {
     await useSnippetsStore.getState().loadSnippets("/work");
     expect(
-      useSnippetsStore.getState().expandText("Use #note now", "/work"),
+      await useSnippetsStore.getState().expandText("Use #note now", "/work"),
     ).toBe("Use Content now");
     expect(
-      useSnippetsStore.getState().expandText("Keep $1 and $@", "/work"),
+      await useSnippetsStore.getState().expandText("Keep $1 and $@", "/work"),
     ).toBe("Keep $1 and $@");
+  });
+
+  test("asks for a folder's snippets it has not read yet, only for text that may name one", async () => {
+    const asked: Array<string | undefined> = [];
+    const answer = snippetsImpl;
+    snippetsImpl = (directory) => { asked.push(directory); return answer(directory); };
+    const { expandText, loadSnippets } = useSnippetsStore.getState();
+    expect(await expandText("See a#b and # here", "/cold")).toBe("See a#b and # here");
+    expect(asked).toEqual([]);
+
+    // The settings page opens the same folder meanwhile, and gets the list too.
+    const [text] = await Promise.all([expandText("Use #note", "/cold"), loadSnippets("/cold")]);
+    expect([text, asked]).toEqual(["Use Content", ["/cold"]]);
+    expect(useSnippetsStore.getState()).toMatchObject({ isLoading: false, snippets: [{ id: "s1" }] });
+
+    snippetsImpl = async () => { throw new Error("offline"); };
+    expect(await expandText("Use #note", "/unread")).toBe("Use #note");
   });
 
   test("preserves cached snippets until an explicit invalidation", async () => {
@@ -155,7 +172,7 @@ describe("useSnippetsStore", () => {
     });
     invalidateSnippetsLoadCache("/work");
     await useSnippetsStore.getState().loadSnippets("/work");
-    expect(useSnippetsStore.getState().expandText("#note", "/work")).toBe(
+    expect(await useSnippetsStore.getState().expandText("#note", "/work")).toBe(
       "Project",
     );
   });
@@ -168,7 +185,7 @@ describe("useSnippetsStore", () => {
     });
     invalidateSnippetsLoadCache("/work");
     await useSnippetsStore.getState().loadSnippets("/work");
-    expect(useSnippetsStore.getState().expandText("Use #n now", "/work")).toBe(
+    expect(await useSnippetsStore.getState().expandText("Use #n now", "/work")).toBe(
       "Use Hello $1 $@ now",
     );
   });

@@ -2,8 +2,9 @@ import { toast } from '@/components/ui';
 import { useConfigStore } from '@/stores/useConfigStore';
 import { useMessageQueueStore, type MessageQueueTarget } from '@/stores/messageQueueStore';
 import { isQueuedSendUnconfirmedError } from '@/stores/queuedSendReceipt';
+import { useSnippetsStore } from '@/stores/useSnippetsStore';
 import { useSessionUIStore } from '@/sync/session-ui-store';
-import { attachmentsForSend, expandSnippets } from './buildOutgoingMessage';
+import { attachmentsForSend } from './buildOutgoingMessage';
 import { reportSendFailure } from './sendFailure';
 import { localCommandName, runLocalCommand } from './slashCommands';
 
@@ -46,7 +47,7 @@ export async function sendFollowUpNow(target: MessageQueueTarget, messageId: str
         const attachments = attachmentsForSend(entry.attachments);
         try {
             await useSessionUIStore.getState().sendMessage(
-                expandSnippets(entry.content, target.directory),
+                await useSnippetsStore.getState().expandText(entry.content, target.directory),
                 { providerID, modelID, variant: entry.sendConfig?.variant },
                 { target, delivery: 'steer', operationId: entry.id, streamEpoch: attempt.streamEpoch, attachments },
             );

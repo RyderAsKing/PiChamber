@@ -40,9 +40,14 @@ interface SnippetsStore {
   ) => Promise<boolean>;
   updateSnippet: (id: string, updates: PiSnippetUpdateInput, directory?: string) => Promise<boolean>;
   deleteSnippet: (id: string, directory?: string) => Promise<boolean>;
-  /** Replaces `#snippet` tokens with their content before sending. `#` is the only trigger for snippets. */
-  expandText: (text: string, directory?: string) => string;
+  /**
+   * Replaces `#snippet` tokens with their content before sending. `#` is the only trigger for snippets.
+   * Loads the folder's snippets when nothing has yet; the text stays as written when that fails.
+   */
+  expandText: (text: string, directory?: string) => Promise<string>;
 }
+
+const SNIPPET_TOKEN = /(^|\s)#([A-Za-z0-9][A-Za-z0-9_-]*)/g;
 
 const cache = createDirectoryListCache<Snippet>();
 export const invalidateSnippetsLoadCache = cache.invalidate;
@@ -90,6 +95,22 @@ export const useSnippetsStore = create<SnippetsStore>()(
         };
       };
 
+      /** Loads a folder's list, and shows it when that folder is the open one. */
+      const load = (directory: string | undefined): Promise<boolean> => {
+        const runtimeKey = getRuntimeKey();
+        const cacheKey = directoryListKey(runtimeKey, directory);
+        return cache.load(cacheKey, async () => {
+          const response = await piClient.listSnippets(directory, { runtimeKey });
+          if (getRuntimeKey() === runtimeKey) set({ snippetsFile: response.file || null });
+          return toSnippets(response);
+        }, (snippets) => set((state) => {
+          if (state.activeCacheKey !== cacheKey) return state;
+          if (!snippets) return { isLoading: false };
+          const selected = snippets.find((snippet) => snippet.id === state.selectedSnippetId);
+          return { snippets, isLoading: false, selectedSnippetId: selected?.id ?? null };
+        }));
+      };
+
       return {
         snippets: [],
         snippetsFile: null,
@@ -104,19 +125,9 @@ export const useSnippetsStore = create<SnippetsStore>()(
           set({ snippets: [], snippetsFile: null, isLoading: false, selectedSnippetId: null, activeCacheKey: "", snippetDraft: null });
         },
         loadSnippets: async (directory) => {
-          const runtimeKey = getRuntimeKey();
-          const cacheKey = directoryListKey(runtimeKey, directory);
+          const cacheKey = directoryListKey(getRuntimeKey(), directory);
           set({ activeCacheKey: cacheKey, snippets: cache.get(cacheKey) ?? [], isLoading: true });
-          return cache.load(cacheKey, async () => {
-            const response = await piClient.listSnippets(directory, { runtimeKey });
-            if (getRuntimeKey() === runtimeKey) set({ snippetsFile: response.file || null });
-            return toSnippets(response);
-          }, (snippets) => set((state) => {
-            if (state.activeCacheKey !== cacheKey) return state;
-            if (!snippets) return { isLoading: false };
-            const selected = snippets.find((snippet) => snippet.id === state.selectedSnippetId);
-            return { snippets, isLoading: false, selectedSnippetId: selected?.id ?? null };
-          }));
+          return load(directory);
         },
         createSnippet: (name, content, { description, aliases, scope, directory: rawDirectory }) => {
           const directory = rawDirectory?.trim() || undefined;
@@ -147,10 +158,11 @@ export const useSnippetsStore = create<SnippetsStore>()(
             (_snippets, state) => (state.selectedSnippetId === id ? { selectedSnippetId: null } : {}),
           );
         },
-        expandText: (text, directory) => {
-          if (!text.includes("#")) return text;
+        expandText: async (text, directory) => {
+          if (text.search(SNIPPET_TOKEN) < 0) return text;
           const cacheKey = directoryListKey(getRuntimeKey(), directory);
-          const snippets = cache.get(cacheKey) ?? (get().activeCacheKey === cacheKey ? get().snippets : []);
+          if (!cache.get(cacheKey)) await load(directory);
+          const snippets = cache.get(cacheKey) ?? [];
           // The first entry for a name wins, so a project's snippet hides a global one.
           const contentByName = new Map<string, string>();
           for (const source of ["project", "global"]) {
@@ -162,13 +174,10 @@ export const useSnippetsStore = create<SnippetsStore>()(
               }
             }
           }
-          return text.replace(
-            /(^|\s)#([A-Za-z0-9][A-Za-z0-9_-]*)/g,
-            (match, prefix: string, name: string) => {
-              const content = contentByName.get(name.toLowerCase());
-              return content !== undefined ? `${prefix}${content}` : match;
-            },
-          );
+          return text.replace(SNIPPET_TOKEN, (match, prefix: string, name: string) => {
+            const content = contentByName.get(name.toLowerCase());
+            return content !== undefined ? `${prefix}${content}` : match;
+          });
         },
       };
     },
