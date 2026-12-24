@@ -2,6 +2,7 @@ import { create } from 'zustand';
 import { devtools, persist, createJSONStorage } from 'zustand/middleware';
 import type { PersistStorage } from 'zustand/middleware';
 
+import { TERMINAL_TABS_KEY } from '@/lib/tabStorage';
 import { getSafeSessionStorage } from '@/stores/utils/safeStorage';
 
 export interface TerminalChunk {
@@ -396,7 +397,7 @@ export const useTerminalStore = create<TerminalStore>()(
         };
       },
       {
-        name: 'terminal-store',
+        name: TERMINAL_TABS_KEY,
         storage: createDedupedTerminalStorage(),
         partialize: partializeTerminalStore,
         merge: (persistedState, currentState) => {

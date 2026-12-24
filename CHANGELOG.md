@@ -37,6 +37,7 @@ Release notes from before 0.1.0 are in [docs/legacy-changelog.md](docs/legacy-ch
 - **File names that start or end with a space work.** The Files and Git panels acted on the name without the space, which failed or, with both files present, read, staged, or deleted the wrong one.
 - **Saving a file asks once.** With automatic saving on, a file that could not be saved, or that had changed on disk, showed its error or question again every second and a half. It now waits for your next edit. Opening a folder's path shows the folder in the tree instead of an error.
 - **Copy from the terminal on a phone.** Holding a word selected it, but the selection was gone when you tapped Copy.
+- **A duplicated browser tab has its own terminals.** Both tabs used to show the same ones, so closing a terminal in one closed it in the other. The new tab now starts without any.
 - **Restart works in a terminal that never started.** After a shell failed to start or its connection failed, Restart did nothing. It now starts a new shell. The note under an exited shell no longer shows a literal `\r\n`.
 - **A project action ends when its command does.** A build or test started from the project's action button showed Stop until you pressed it. With bash, zsh, and fish on Linux and macOS it now turns back into Run by itself.
 - **Enter ends a word before it does anything else.** While typing with an input method, as for Japanese or Chinese, the Enter that picks a word also ran the selected search result, chose a model, or created a branch. It no longer does.

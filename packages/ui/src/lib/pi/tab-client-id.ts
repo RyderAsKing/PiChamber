@@ -1,7 +1,7 @@
+import { TAB_CLIENT_ID_KEY } from '@/lib/tabStorage';
 import { createBrowserUuid } from '@/lib/uuid';
 import { getSafeSessionStorage } from '@/stores/utils/safeStorage';
 
-const STORAGE_KEY = 'pichamber.tab-client-id';
 let clientId: string | null = null;
 
 /**
@@ -14,7 +14,7 @@ let clientId: string | null = null;
 export const getTabClientId = (): string => {
   if (clientId) return clientId;
   const storage = getSafeSessionStorage();
-  clientId = storage.getItem(STORAGE_KEY) || createBrowserUuid();
-  storage.setItem(STORAGE_KEY, clientId);
+  clientId = storage.getItem(TAB_CLIENT_ID_KEY) || createBrowserUuid();
+  storage.setItem(TAB_CLIENT_ID_KEY, clientId);
   return clientId;
 };
