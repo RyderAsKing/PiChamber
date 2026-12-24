@@ -63,6 +63,7 @@ export const findProjectForDirectory = (directory: string | null) => {
 export const resolveDraftTarget = (requested: {
   selectedProjectId?: string | null;
   directoryOverride?: string | null;
+  automatic?: boolean;
 } = {}): DraftTarget & {
   /** Select the project like the folder picker would, or the composer moves the draft to the active one. */
   activateProject?: boolean;
@@ -76,7 +77,13 @@ export const resolveDraftTarget = (requested: {
   const withoutPlaceholder = (directory: string | null | undefined): string | null => (
     !isHomeReady && directory === '/' ? null : normalizePath(directory)
   );
-  const inView = withoutPlaceholder(currentDirectory);
+  // On a browser's first visit home is in view only because no folder was
+  // chosen yet. Left empty, that draft follows the project the server's
+  // settings name, which may arrive after home does.
+  const isFirstDraft = requested.automatic
+    && isGlobalSessionDirectory(currentDirectory, homeDirectory)
+    && !readPersistedDraftTarget()?.projectId;
+  const inView = isFirstDraft ? null : withoutPlaceholder(currentDirectory);
   const directory = normalizePath(requested.directoryOverride);
 
   // A project registered at home replaces "Don't work in a folder".
