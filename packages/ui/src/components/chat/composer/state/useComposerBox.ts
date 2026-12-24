@@ -28,6 +28,8 @@ export interface ComposerBox {
   textRef: { current: string };
   /** File mentions picked by the user, for names that do not look like a path. One set for life. */
   mentions: Set<string>;
+  /** The `!` or `!!` of a shell command, which the draft keeps and the text does not show. */
+  marks: string;
   /** Shows `text`, with the caret at its end; `mentions` replaces the picked ones. */
   set: (text: string, mentions?: Iterable<string>) => void;
   /** Puts `text` at the caret and focuses the box. */
@@ -46,10 +48,12 @@ export interface ComposerBox {
 
 const keyOf = (identity: ChatDraftIdentity | null) => identity ? getChatDraftIdentityKey(identity) : '';
 
-function createBox(initial: string, shown: ChatDraftIdentity | null, setText: (text: string) => void): ComposerBox {
+function createBox(draft: string, shown: ChatDraftIdentity | null, setText: (text: string) => void): ComposerBox {
+  const marks = /^!{0,2}/.exec(draft)![0];
   const box: ComposerBox = {
     editorRef: { current: null },
-    textRef: { current: initial },
+    textRef: { current: draft.slice(marks.length) },
+    marks,
     mentions: new Set(),
     shown,
     set(text, mentions) {
@@ -85,8 +89,9 @@ function createBox(initial: string, shown: ChatDraftIdentity | null, setText: (t
       requestAnimationFrame(focus);
       setTimeout(focus, 60);
     },
-    save(identity, text) {
+    save(identity, written) {
       if (!identity) return;
+      const text = written && box.marks + written;
       const mentions = new Set([...box.mentions].filter((mention) => text.includes(`@${mention}`)));
       const saved = readChatDraft(identity);
       if (saved.text === text && saved.confirmedMentions.size === mentions.size && [...mentions].every((mention) => saved.confirmedMentions.has(mention))) return;
@@ -112,12 +117,12 @@ function createBox(initial: string, shown: ChatDraftIdentity | null, setText: (t
 /** `draftKey` is the draft `text` belongs to, a render behind `identity`. `onSwitch` runs when the box moves on to another draft. */
 export function useComposerBox(identity: ChatDraftIdentity | null, onSwitch: () => void): { text: string; draftKey: string; box: ComposerBox } {
   const [restored] = React.useState(() => readChatDraft(identity));
-  const [text, setText] = React.useState(restored.text);
   const [box] = React.useState(() => {
-    const created = createBox(restored.text, identity, setText);
+    const created = createBox(restored.text, identity, (next) => setText(next));
     for (const mention of restored.confirmedMentions) created.mentions.add(mention);
     return created;
   });
+  const [text, setText] = React.useState(box.textRef.current);
   const key = keyOf(identity);
   const [draftKey, setDraftKey] = React.useState(key);
   const onSwitchRef = React.useRef(onSwitch);

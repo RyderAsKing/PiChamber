@@ -65,6 +65,9 @@ const GitHubLinkPicker = lazyWithChunkRecovery(
 
 const MemoModelControls = React.memo(ModelControls);
 
+/** By how many `!` start the draft. */
+const MODES: ComposerMode[] = ['normal', 'shell', 'shell-private'];
+
 interface ChatInputProps {
   scrollToBottom?: () => void;
   /** Show the session's extension statuses right above the box. */
@@ -92,14 +95,19 @@ export const ChatInput = React.memo(function ChatInput({ scrollToBottom, showExt
 
   // The text, and what else writes into it.
   const history = useMessageHistory(useUserMessageHistory(sessionId ?? ''));
-  /** Read as the text changes, which can be before the next render. */
-  const modeRef = React.useRef<ComposerMode>('normal');
-  const [mode, showMode] = React.useState<ComposerMode>('normal');
-  const setMode = (next: ComposerMode) => { modeRef.current = next; showMode(next); };
-  const isShell = mode !== 'normal';
   const runtimeKey = getRuntimeKey();
   const identity = React.useMemo(() => createChatDraftIdentity(runtimeKey, directory, sessionId), [directory, runtimeKey, sessionId]);
   const { text, draftKey, box } = useComposerBox(identity, () => { setMode('normal'); history.reset(); });
+  const [initialMode] = React.useState(() => MODES[box.marks.length]!);
+  /** Read as the text changes, which can be before the next render. */
+  const modeRef = React.useRef<ComposerMode>(initialMode);
+  const [mode, showMode] = React.useState<ComposerMode>(initialMode);
+  const setMode = (next: ComposerMode) => {
+    modeRef.current = next;
+    box.marks = '!'.repeat(MODES.indexOf(next));
+    showMode(next);
+  };
+  const isShell = mode !== 'normal';
   const menu = useComposerMenu(box, text, directory ?? null, useExtensionOverlayDims(sessionId));
   const insertStarter = useComposerRequests(box);
   useExtensionEditor(box, text, sessionId, directory ?? null);

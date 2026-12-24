@@ -132,7 +132,7 @@ export function useComposerSubmit(box: ComposerBox, options: ComposerSubmitOptio
                     await sendFromNewWorktree({
                         draft,
                         intent: draft.worktreeIntent,
-                        prompt: written,
+                        prompt: box.marks + written,
                         mentions: [...box.mentions],
                         files,
                         git,

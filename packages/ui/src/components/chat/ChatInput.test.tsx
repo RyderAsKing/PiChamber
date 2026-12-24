@@ -429,6 +429,23 @@ test('each session keeps its own text, saved as the page is left', async () => {
   expect(shown()).toBe('|for one|');
 });
 
+test.each([['!ls', 'Output sent to the model'], ['!!ls', 'Output not sent to the model']])('%s is still a shell command in a chat that is opened again, also on a new page', async (typed, says) => {
+  await open();
+  await type(typed);
+  await settle(() => ui().setCurrentSession('s2', '/repo'));
+  expect(page.has(says)).toBe(false);
+  await settle(() => ui().setCurrentSession('s1', '/repo'));
+  await settle();
+  expect([text, page.has(says)]).toEqual(['ls', true]);
+  await page.unmount();
+  page = await mount(<ChatInput />);
+  await settle();
+  expect([text, page.has(says)]).toEqual(['ls', true]);
+  await page.click('Run command');
+  await settle();
+  expect([sent(), savedDraft('s1')]).toEqual([['runbash ls'], '']);
+});
+
 test.each<[name: string, act: () => unknown, says: string]>([
   ['no model is chosen', () => useConfigStore.setState({ currentModelId: '' }), 'Select a provider and model before sending a message.'],
   ['the phone has lost its server', () => setMobileConnectionUncertain(true), 'Connection lost. Waiting to reconnect — your draft is kept.'],
@@ -592,11 +609,12 @@ test('a snippet is written out in the message that is sent', async () => {
   expect(sent()).toEqual(['prompt bye Best, R ']);
 });
 
-test.each<[how: string, prepare: () => void, reached: string[], kept: string[], said: string[]]>([
+test.each<[how: string, prepare: () => void, reached: string[], kept: string[], said: string[], typed?: string]>([
   ['is made', () => {}, ['prompt fix @a.ts'], [], ['Worktree queued']],
+  ['is made for a shell command that fails', () => pi.fail('runBash', new Error('no')), ['runbash ls'], ['!ls'], ['Worktree queued', 'Prompt failed to send: Your prompt was kept in Background tasks. Use Restore draft to retry.'], '!ls'],
   ['cannot be made', () => { git = null; }, [], ['fix @a.ts', 'a.txt'], ['Worktree queued', 'Worktree creation failed: Your prompt was kept in Background tasks. Use Restore draft to retry.']],
   ['is made but Pi refuses the message', () => pi.fail('sendPrompt', new Error('no')), ['prompt fix @a.ts'], ['fix @a.ts', 'a.txt'], ['Worktree queued', 'Prompt failed to send: Your prompt was kept in Background tasks. Use Restore draft to retry.']],
-])('a first message for a new worktree leaves the box free, and the worktree %s', async (_, prepare, reached, kept, said) => {
+])('a first message for a new worktree leaves the box free, and the worktree %s', async (_, prepare, reached, kept, said, typed = 'fix @a.ts') => {
   const made = deferred();
   git = {
     checkIsGitRepository: async () => false,
@@ -615,9 +633,9 @@ test.each<[how: string, prepare: () => void, reached: string[], kept: string[], 
   const task = ui().newSessionDraft.id!;
   page = await mount(<ChatInput />);
   await settle();
-  await type('fix @a.ts');
-  await settle(() => input().addAttachedFile(textFile('a.txt')));
-  await page.click('Send message');
+  await type(typed);
+  if (typed !== '!ls') await settle(() => input().addAttachedFile(textFile('a.txt')));
+  await page.click(typed === '!ls' ? 'Run command' : 'Send message');
   await until(() => toasts.length > 0);
   expect([text, files(), sent()]).toEqual(['', [], []]);
   expect(ui().newSessionDraft).toMatchObject({ open: true, worktreeIntent: null });
