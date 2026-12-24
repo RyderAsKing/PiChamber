@@ -46,7 +46,7 @@ Release notes from before 0.1.0 are in [docs/legacy-changelog.md](docs/legacy-ch
 - **A refused /compact keeps your instructions.** They were gone when Pi could not start compacting, whether typed or waiting as a follow-up.
 - **A dictation over five minutes is kept.** At the five-minute limit the recording was thrown away with an error. It now stops there and puts your words in the message box.
 - **Diagrams no longer contact Google.** Every Mermaid diagram asked Google Fonts for a font it did not need. Downloaded SVG files no longer do either.
-- **Add to chat keeps the spaces** around bold, code, and linked words in the text you selected.
+- **Add to chat keeps what you selected.** Tables arrive as tables instead of run-together cells, nested lists and code inside a list keep their lines, formulas arrive once and as written, and the spaces around bold, code, and linked words stay.
 - **Changed files count right away.** The number on the Git button and the changed files above the message box missed files that Pi changed quickly or out of view, until you opened the Git panel.
 - **The Git panel stays usable and current.** Its buttons no longer stay disabled when you stage something during a refresh, and the branch it shows is right immediately after a checkout, merge, or stash.
 - **The Git page stops working when nothing changes.** On a phone, the Git page with a list of changes redrew itself without end and kept a processor core busy. A changed image opened in the list was downloaded again on every answer. Both now load once and stay idle.
