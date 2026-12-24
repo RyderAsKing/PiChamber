@@ -147,7 +147,11 @@ export const useDirectoryStore = create<DirectoryStore>()(
         if (!isKnownHome(home)) return;
         safeStorage.setItem('homeDirectory', home);
         void updateDesktopSettings({ homeDirectory: home });
-        if (followsHome || next !== currentDirectory) {
+        if (followsHome) {
+          // Home stands in until a folder is picked. Saving it would replace
+          // the folder the server remembers, which may still be on its way.
+          piClient.setDirectory(home);
+        } else if (next !== currentDirectory) {
           piClient.setDirectory(next);
           saveLastDirectory(next);
         }

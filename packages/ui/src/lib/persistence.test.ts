@@ -3,6 +3,7 @@ import { holdWaitsFrom, pass } from '@/test-kit/clock';
 import { deferred, setGlobal, settle } from '@/test-kit/page';
 import { fetchPiChamberDefaults } from '@/stores/config/defaults';
 import { useMessageQueueStore } from '@/stores/messageQueueStore';
+import { useDirectoryStore } from '@/stores/useDirectoryStore';
 import { useUIStore } from '@/stores/useUIStore';
 import type { DesktopSettings } from './desktop';
 import {
@@ -516,6 +517,21 @@ describe('a save before the first read', () => {
     await pass(200);
     await release();
     expect([host.gets, host.puts]).toEqual([1, []]);
+  });
+
+  test('home, where a new device starts, does not replace the folder the server remembers', async () => {
+    const it = server({ lastDirectory: '/srv/app' });
+    const { setDirectory, synchronizeHomeDirectory } = useDirectoryStore.getState();
+    await settle(() => synchronizeHomeDirectory('/home/me'));
+    expect(useDirectoryStore.getState().currentDirectory).toBe('/home/me');
+    await sync();
+    await pass(200);
+    expect([it.saved, localStorage.getItem('lastDirectory')]).toMatchObject([{ homeDirectory: '/home/me', lastDirectory: '/srv/app' }, '/srv/app']);
+
+    // Home picked by hand is a choice like any other.
+    await settle(() => setDirectory('/home/me'));
+    await pass(200);
+    expect(it.saved.lastDirectory).toBe('/home/me');
   });
 
   test('goes out when the read fails, or has not answered in 3 seconds', async () => {

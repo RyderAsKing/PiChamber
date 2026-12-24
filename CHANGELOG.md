@@ -20,6 +20,7 @@ Release notes from before 0.1.0 are in [docs/legacy-changelog.md](docs/legacy-ch
 - **The caret stays where you edit.** Wrapping a selected word in backticks, quotes, or brackets, starting a code fence, and pasting a link over selected words no longer send the caret to the end of the message.
 - **Queued messages always find a model.** With no model selected, a queued message waited without a word. It is now sent with the model you used last.
 - **Your open folder stays yours.** After you opened a folder on one device, saving any setting on another switched that one to it, and a new session could start in the wrong folder.
+- **A new device leaves the last folder alone.** Opening PiChamber for the first time on another device could make your home folder the one that every device starts in.
 - **Quick changes in Settings all stick.** A setting changed while the one before it was still being saved could jump back to its old value and stay there.
 - **Stop works while an extension asks.** Stop did nothing while a tool waited for your answer to a question. It now takes the question back and ends the turn.
 - **Each folder offers its own models.** A model that a project's own extension adds was also offered in other folders, where sending with it failed, or was missing in the project itself. A folder you open for the first time no longer starts without a model now and then.
