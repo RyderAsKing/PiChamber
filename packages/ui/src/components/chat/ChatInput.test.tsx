@@ -34,6 +34,8 @@ mock.module('./composer/editor/ComposerEditor', () => ({
       if (text === props.value) return;
       text = props.value;
       selection = { start: text.length, end: text.length };
+      // CodeMirror reports every change of its document, also this one.
+      props.onChange({ value: text, selection, fromPaste: false, insertedText: text });
     }, [props.value]);
     return null;
   },
@@ -779,6 +781,7 @@ test.each<[name: string, act: () => unknown, after: string]>([
   ['an undone message, which never replaces text', () => input().setPendingRevertText('old'), 'my text|'],
   ['dictation', () => { dictation.state = 'recording'; }, 'my text spoken words|'],
   ['an extension writing', () => pi.emit('extension.editor', 's1', { text: ' pasted', mode: 'paste' }), 'my text pasted|'],
+  ['a shell command an extension writes, in shell mode,', () => pi.emit('extension.editor', 's1', { text: '!ls' }), 'ls|'],
   ['an extension replacing', () => pi.emit('extension.editor', 's1', { text: 'theirs' }), 'theirs|'],
 ])('%s goes where it belongs', async (name, happen, after) => {
   await open();

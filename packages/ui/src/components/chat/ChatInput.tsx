@@ -167,10 +167,9 @@ export const ChatInput = React.memo(function ChatInput({ scrollToBottom, showExt
   };
 
   const onChange = ({ value, selection, fromPaste, insertedText }: ComposerChange) => {
-    // The editor also reports the text it was given.
-    if (value === box.textRef.current) return;
     // A leading `!` starts a shell command, a second one keeps it from the
-    // model. Neither stays in the text.
+    // model. Neither stays in the text, also when it was not typed: a recalled
+    // message, or one an extension writes.
     const marks = Math.min(/^!*/.exec(value)![0].length, { normal: 2, shell: 1, 'shell-private': 0 }[modeRef.current]);
     if (marks > 0) {
       setMode(marks === 2 || modeRef.current === 'shell' ? 'shell-private' : 'shell');
@@ -179,6 +178,8 @@ export const ChatInput = React.memo(function ChatInput({ scrollToBottom, showExt
       box.editorRef.current?.replaceRange(0, marks, '', Math.max(0, selection.start - marks));
       return;
     }
+    // The editor also reports the text it was given.
+    if (value === box.textRef.current) return;
     box.set(value);
     // A pasted `@` is part of the text, not a search.
     if (modeRef.current !== 'normal' || (fromPaste && insertedText.includes('@'))) menu.close();
