@@ -131,8 +131,8 @@ const watch = async (options: Options = {}) => {
   }, { fromSequence: 7, streamEpoch: 'epoch-a', ...options });
   await settle();
   const send = async (...frames: string[]) => { frames.forEach((frame) => last().write(frame)); await settle(); };
-  /** Drop the stream and wait for the next one. */
-  const resubscribe = async () => { last().drop(); await clock.advance(1_000); };
+  /** Drop the stream and wait for the next one, whose first sign of life says that the daemon has it. */
+  const resubscribe = async () => { last().drop(); await clock.advance(1_000); last().heartbeat(); await settle(); };
   return { stream, seen, send, resubscribe };
 };
 
@@ -409,6 +409,19 @@ describe('a daemon that restarts', () => {
     expect(seen.epochs).toEqual(['epoch-b']);
     // The old cursor means nothing to the new daemon.
     expect(last().query).toEqual({ capabilities: 'events.streamEpoch', streamEpoch: 'epoch-b' });
+  });
+
+  // The server opens the stream at once and holds it until its daemon runs.
+  test('is noticed when the next connection opened before the new daemon was up', async () => {
+    const { seen } = await watch();
+    server.healthStatus = 503;
+    last().drop();
+    await clock.advance(1_000);
+    expect(seen.epochs).toEqual([]);
+    Object.assign(server, { healthStatus: 200, epoch: 'epoch-b' });
+    last().heartbeat();
+    await settle();
+    expect(seen.epochs).toEqual(['epoch-b']);
   });
 
   for (const [situation, status] of [['the same daemon', 200], ['a daemon that cannot be checked', 503]] as const) {

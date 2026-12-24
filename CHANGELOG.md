@@ -98,6 +98,12 @@ Release notes from before 0.1.0 are in [docs/legacy-changelog.md](docs/legacy-ch
 - **A folder keeps working** when the session last used in it was deleted from disk.
 - **A new browser opens in your project.** On its first visit the new session stayed on Don't work in a folder until you picked one.
 - **Closing the window hides it again on macOS** after you cancel Quit.
+- **An open page notices a restarted server.** When PiChamber restarted or updated during a turn, the page could go on showing the turn as running, and Stop did nothing until you reloaded.
+- **A message goes out once.** Pressing Enter again before Pi had answered could send the same message, or run the same shell command, twice.
+- **Shell commands stay shell commands.** A `!command` left in the message box came back as plain text after you switched sessions, and was then sent to the model.
+- **Undo stays in its session.** Undo in the message box could bring back text from the session you had open before.
+- **Dictated words go where you spoke them.** Switching sessions while a recording was being transcribed put its words in the other session. The server also no longer stops when the speech service fails partway through a dictation longer than a minute.
+- **Editing a queued message keeps your text.** Edit on a waiting follow-up replaced what you were typing. The follow-up now goes above it.
 
 ## [1.1.3] - 2026-12-11
 

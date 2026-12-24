@@ -383,6 +383,7 @@ export const createPiEventStream = (
   /** True once any connection of this stream has become ready. Later ready
    *  connections are resubscribes whose epoch must be re-verified. */
   let hasBeenReady = false;
+  let isResubscribe = false;
   let reconnectTimer: ReturnType<typeof setTimeout> | undefined;
   /** Runs out when a connection is not ready, or then not alive, in time. */
   let livenessTimer: ReturnType<typeof setTimeout> | undefined;
@@ -427,11 +428,7 @@ export const createPiEventStream = (
   const markReady = (connectionId: number) => {
     if (!isCurrent(connectionId)) return;
     expectLifeWithin(HEARTBEAT_TIMEOUT_MS, 'heartbeat-timeout', connectionId);
-    // A resubscribe may land on a restarted daemon that sends nothing for a
-    // session it no longer holds, so no foreign-epoch frame would ever arrive.
-    // Verify the stream lifetime once per resubscribe instead. The first
-    // connection is attached under the owner's health-verified epoch.
-    if (hasBeenReady) void verifyEpochAfterResubscribe(connectionId);
+    isResubscribe = hasBeenReady;
     hasBeenReady = true;
   };
 
@@ -445,6 +442,13 @@ export const createPiEventStream = (
       }, HEALTH_RESET_MS);
       recordMobileDiagnostic('stream-ready', { code: 'sse' });
       handlers.onReconnect?.();
+      // A resubscribe may land on a restarted daemon that sends nothing for a
+      // session it no longer holds, so no foreign-epoch frame would ever arrive.
+      // Verify the stream lifetime once per resubscribe instead, and only now:
+      // the server opens the stream before its daemon runs, and health cannot
+      // name the epoch until then. The first connection is attached under the
+      // owner's health-verified epoch.
+      if (isResubscribe) void verifyEpochAfterResubscribe(connectionId);
     }
     expectLifeWithin(HEARTBEAT_TIMEOUT_MS, 'heartbeat-timeout', connectionId);
   };
