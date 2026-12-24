@@ -15,12 +15,14 @@
 
 import React from 'react';
 
-/** Text as the box holds it: without the `!` that starts a shell command, and with plain line ends. */
-const asShown = (text: string) => text.replace(/^!{1,2}/, '').replace(/\r\n?/g, '\n');
+/** The box holds plain line ends. */
+const asShown = (text: string) => text.replace(/\r\n?/g, '\n');
+/** A shell command with nothing typed is empty too. */
+const isEmpty = (text: string) => /^!{0,2}$/.test(text);
 
 /**
- * `older` and `newer` take the text now in the box and return the text to show,
- * or null when the key has nowhere to go. `reset` leaves history without the
+ * `older` and `newer` take the message now in the box, with the `!` of a shell
+ * command, and return the one to show, or null when the key has nowhere to go. `reset` leaves history without the
  * stashed draft, after a send.
  */
 export function useMessageHistory(history: readonly string[]) {
@@ -32,7 +34,7 @@ export function useMessageHistory(history: readonly string[]) {
         const index = isShown ? recalled.index + 1 : 0;
         if (index >= history.length) return null;
         // An emptied box holds nothing to come back to, so the earlier draft stays.
-        const stashedDraft = recalled && (isShown || !currentText) ? recalled.stashedDraft : currentText;
+        const stashedDraft = recalled && (isShown || isEmpty(currentText)) ? recalled.stashedDraft : currentText;
         setRecalled({ index, text: history[index], stashedDraft });
         return history[index];
     }, [history, recalled]);
@@ -40,7 +42,7 @@ export function useMessageHistory(history: readonly string[]) {
     const newer = React.useCallback((currentText: string): string | null => {
         if (!recalled) return null;
         const isShown = asShown(currentText) === asShown(recalled.text);
-        if (!isShown && currentText) return null;
+        if (!isShown && !isEmpty(currentText)) return null;
         const index = isShown ? recalled.index - 1 : -1;
         const text = index < 0 ? recalled.stashedDraft : history[index] ?? null;
         setRecalled(index < 0 || text === null ? null : { ...recalled, index, text });

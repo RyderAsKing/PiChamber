@@ -16,7 +16,7 @@ Release notes from before 0.1.0 are in [docs/legacy-changelog.md](docs/legacy-ch
 - **An open sidebar is there from the start.** On some launches it slid in, and a click on it at that moment went nowhere.
 - **Dialogs animate every time.** The command palette, the archive, Settings, and the issue and pull request picker skipped their opening or closing animation in some cases.
 - **Tailscale status is right after approval.** Remote access kept its waiting-for-approval error after you approved it and the address went live. A Tailscale command that could not start at all is now reported as an error instead of failing unexpectedly.
-- **Up recalls your last message first.** The arrow keys in the message box started from the oldest message of the session instead of the newest. After you empty or edit a recalled message, Up starts at the newest again and Down keeps your edit.
+- **Up recalls your last message first.** The arrow keys in the message box started from the oldest message of the session instead of the newest. After you empty or edit a recalled message, Up starts at the newest again and Down keeps your edit. A message recalled while the box was set to run a shell command is a message again, not a command.
 - **The caret stays where you edit.** Wrapping a selected word in backticks, quotes, or brackets, starting a code fence, and pasting a link over selected words no longer send the caret to the end of the message.
 - **Queued messages always find a model.** With no model selected, a queued message waited without a word. It is now sent with the model you used last.
 - **Your open folder stays yours.** After you opened a folder on one device, saving any setting on another switched that one to it, and a new session could start in the wrong folder.

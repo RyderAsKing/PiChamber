@@ -594,6 +594,19 @@ test('Up recalls earlier messages and Down comes back to what was being typed', 
   }
   expect(afterEdit).toEqual(['|second', '|second', 'draft|', 'draft|', '|second', 'mine|', '|second', 'mine|']);
 
+  // A recalled message is a message, also when the box was at a shell command,
+  // which Down brings back as one.
+  await write('');
+  await type('!!ls');
+  await write('ls', 0);
+  await press('ArrowUp');
+  expect([shown(), page.has('Run command')]).toEqual(['|second', false]);
+  await write('second', 6);
+  await press('ArrowDown');
+  expect([shown(), page.has('Run command')]).toEqual(['ls|', true]);
+  await press('Enter');
+  expect(sent()).toEqual(['runbash ls']);
+
   await write('draft', 0);
   await press('ArrowUp');
   await settle(() => ui().setCurrentSession('s2', '/repo'));

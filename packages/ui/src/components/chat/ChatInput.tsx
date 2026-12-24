@@ -108,6 +108,11 @@ export const ChatInput = React.memo(function ChatInput({ scrollToBottom, showExt
     showMode(next);
   }, [box]);
   const isShell = mode !== 'normal';
+  const showMessage = React.useCallback((message: string) => {
+    const marks = /^!{0,2}/.exec(message)![0].length;
+    setMode(MODES[marks]!);
+    box.set(message.slice(marks));
+  }, [box, setMode]);
   const menu = useComposerMenu(box, text, directory ?? null, useExtensionOverlayDims(sessionId));
   const insertStarter = useComposerRequests(box);
   useExtensionEditor(box, text, sessionId, directory ?? null);
@@ -358,7 +363,7 @@ export const ChatInput = React.memo(function ChatInput({ scrollToBottom, showExt
                     editable={canWrite}
                     listbox={menu.listbox}
                     onChange={onChange}
-                    onKeyDown={(event) => handleComposerKey(event, { box, menu, history, mode, setMode, isMobile, onEnter: primaryAction })}
+                    onKeyDown={(event) => handleComposerKey(event, { box, menu, history, mode, setMode, showMessage, isMobile, onEnter: primaryAction })}
                     onPaste={onPaste}
                     onVisualLineCount={setLines}
                     onFocus={mobileShell.onEditorFocus}

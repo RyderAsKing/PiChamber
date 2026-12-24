@@ -35,13 +35,15 @@ interface ComposerKeys {
   history: ReturnType<typeof useMessageHistory>;
   mode: ComposerMode;
   setMode: (mode: ComposerMode) => void;
+  /** Puts a whole message in the box, as the kind its `!` make it. */
+  showMessage: (message: string) => void;
   isMobile: boolean;
   /** Enter; `now` with Ctrl or Cmd held. */
   onEnter: (now: boolean) => void;
 }
 
 /** What the message box does with a key before the editor sees it. Returns whether it took the key. */
-export function handleComposerKey(event: KeyboardEvent, { box, menu, history, mode, setMode, isMobile, onEnter }: ComposerKeys): boolean {
+export function handleComposerKey(event: KeyboardEvent, { box, menu, history, mode, setMode, showMessage, isMobile, onEnter }: ComposerKeys): boolean {
   const editor = box.editorRef.current;
   if (!editor || isIMECompositionEvent(event)) return false;
   const { key } = event;
@@ -55,15 +57,15 @@ export function handleComposerKey(event: KeyboardEvent, { box, menu, history, mo
   } else if (menu.kind && PICKER_KEYS.has(key) && menu.pickerRef.current?.handleKeyDown(key)) {
     event.stopPropagation();
   } else if (!menu.kind && key === 'ArrowUp' && end === 0) {
-    const recalled = history.older(text);
+    const recalled = history.older(box.marks + text);
     if (recalled !== null) {
-      box.set(recalled);
+      showMessage(recalled);
       // Stays at the start, so the next press goes further back.
       requestAnimationFrame(() => editor.setSelection(0));
     }
   } else if (!menu.kind && key === 'ArrowDown' && start === text.length) {
-    const recalled = history.newer(text);
-    if (recalled !== null) box.set(recalled);
+    const recalled = history.newer(box.marks + text);
+    if (recalled !== null) showMessage(recalled);
   } else if (key === 'Enter' && !event.shiftKey && (!isMobile || withModifier)) {
     onEnter(withModifier);
   } else {
