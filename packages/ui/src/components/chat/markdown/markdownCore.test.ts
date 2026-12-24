@@ -14,6 +14,7 @@ mock.module('dompurify', () => ({
 }));
 
 const { renderMarkdownBlocks, renderMarkdownSync } = await import('./markdownCore');
+const { prepareUserMarkdownContent } = await import('../message/parts/userTextPartContent');
 
 let replies = 0;
 const settled = async (text: string, key = `reply-${replies += 1}`) => (await renderMarkdownBlocks(text, false, key)).map(({ html }) => html).join('\n');
@@ -67,4 +68,23 @@ test('HTML in a reply is shown, never run', async () => {
   const html = await settled('Hi <b onclick="x()">you</b>\n\n<style>@import url("//x");</style>');
   expect(html).toBe('<p>Hi &lt;b onclick=&quot;x()&quot;&gt;you&lt;/b&gt;</p>\n&lt;style&gt;@import url(&quot;//x&quot;);&lt;/style&gt;');
   expect(rules.FORBID_TAGS).toEqual(expect.arrayContaining(['script', 'style']));
+});
+
+test.each([
+  ['in a sentence', 'Use `a && <b>`, not <b> & "c"', '<p>Use <code>a &amp;&amp; &lt;b&gt;</code>, not &lt;b&gt; &amp; &quot;c&quot;</p>\n'],
+  ['between longer marks', '``a`<b>`` <i>', '<p><code>a`&lt;b&gt;</code> &lt;i&gt;</p>\n'],
+  ['in a fence, even one left open', '```\n<a>\n```\n<i>\n~~~\n<b>', '<pre><code>&lt;a&gt;\n</code></pre>\n<p>&lt;i&gt;</p>\n<pre><code>&lt;b&gt;\n</code></pre>\n'],
+  ['indented after an empty line', 'if (a) {\n\n    b < c && d\n\tgo("e")\n}', '<p>if (a) {</p>\n<pre><code>b &lt; c &amp;&amp; d\ngo(&quot;e&quot;)\n</code></pre>\n<p>}</p>\n'],
+  ['that names a skill', '/skill:review\n```\n/skill:review\n```', '<p><a href="#pichamber-skill:review">/skill:review</a></p>\n<pre><code>/skill:review\n</code></pre>\n'],
+])('code in a prompt reads as it was typed %s', (_, textContent, html) => {
+  const shown = renderMarkdownSync(prepareUserMarkdownContent({ textContent, skillNames: new Set(['review']) }));
+  // A line's end carries the spaces that break it.
+  expect(shown.replace(/(<a href="[^"]*")[^>]*>/, '$1>').replace(/ +(?=\n|<\/p>)/g, '')).toBe(html);
+});
+
+test.each([
+  ['a stray backtick', 'it`s <b>\n> not a quote', '<p>it`s &lt;b&gt;<br>&gt; not a quote</p>\n'],
+  ['markup typed as text', '&lt; <!-- x -->', '<p>&amp;lt; &lt;!-- x --&gt;</p>\n'],
+])('the rest of a prompt is text: %s', (_, textContent, html) => {
+  expect(renderMarkdownSync(prepareUserMarkdownContent({ textContent, skillNames: new Set() }))).toBe(html);
 });
