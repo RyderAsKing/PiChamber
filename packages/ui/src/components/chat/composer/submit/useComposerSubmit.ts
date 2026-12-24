@@ -3,7 +3,7 @@ import React from 'react';
 import { isMobileConnectionUncertain } from '@/apps/mobile/mobileRecoveryStatus';
 import { toast } from '@/components/ui';
 import { useRuntimeAPIs } from '@/hooks/useRuntimeAPIs';
-import type { ChatDraftIdentity } from '@/lib/chatDraftPersistence';
+import { getChatDraftIdentityKey, type ChatDraftIdentity } from '@/lib/chatDraftPersistence';
 import { createMessageQueueTarget, useMessageQueueStore } from '@/stores/messageQueueStore';
 import { areAttachmentsReadyToSend, hasPendingAttachmentUploads, type AttachedFile } from '@/stores/types/sessionTypes';
 import { useConfigStore } from '@/stores/useConfigStore';
@@ -39,6 +39,14 @@ interface ComposerSubmitOptions {
     onSend: () => void;
     scrollToBottom?: () => void;
 }
+
+/**
+ * What is on its way to Pi. The box keeps its text until Pi has it, so a second
+ * Enter would send it again. Not a ref: the box can be mounted anew meanwhile.
+ */
+const goingOut = new Set<string>();
+const outgoingKey = (identity: ChatDraftIdentity | null, text: string, files: readonly AttachedFile[]) =>
+    JSON.stringify([identity && getChatDraftIdentityKey(identity), text, files.map(({ id }) => id)]);
 
 /** Says what keeps the message from going out, if anything does. */
 function isHeldBack(files: readonly AttachedFile[]): boolean {
@@ -80,6 +88,8 @@ export function useComposerSubmit(box: ComposerBox, options: ComposerSubmitOptio
             }
             if (!written.trim() && files.length === 0) return;
             if (!sessionId && !draft) return;
+            const outgoing = outgoingKey(identity, written, files);
+            if (goingOut.has(outgoing)) return;
 
             const command = isShell ? null : localCommandName(text);
             if (command) {
@@ -142,6 +152,7 @@ export function useComposerSubmit(box: ComposerBox, options: ComposerSubmitOptio
                     ...(delivery && { delivery }),
                     ...(branchCheckoutReceipt && { branchCheckoutReceipt }),
                 });
+                if (sessionId) goingOut.add(outgoing);
                 onSend();
                 if (isMobile) box.editorRef.current?.blur();
                 else box.editorRef.current?.focus();
@@ -156,6 +167,7 @@ export function useComposerSubmit(box: ComposerBox, options: ComposerSubmitOptio
                 useInputStore.getState().detachAttachedFiles(files.map(({ id }) => id));
                 box.sent(identity, written);
             } finally {
+                goingOut.delete(outgoing);
                 const { sendingNewSessionDraftId, setSendingNewSessionDraftId } = useSessionUIStore.getState();
                 if (draft && sendingNewSessionDraftId === draft.id) setSendingNewSessionDraftId(null);
             }
@@ -176,6 +188,7 @@ export function useComposerSubmit(box: ComposerBox, options: ComposerSubmitOptio
             }
             const target = sessionId ? createMessageQueueTarget(sessionId, directory) : null;
             if (isHeldBack(files) || queueing || !target || (!written.trim() && files.length === 0)) return;
+            if (goingOut.has(outgoingKey(identity, written, files))) return;
 
             queueing = true;
             try {

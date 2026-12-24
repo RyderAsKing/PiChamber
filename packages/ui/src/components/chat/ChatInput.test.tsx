@@ -244,6 +244,32 @@ test('a follow-up takes its files along, and they are sent with it', async () =>
   expect([queued(), files()]).toEqual([[], ['b.txt']]);
 });
 
+test.each<[typed: string, behavior: 'queue' | 'steer', running: boolean, expected: string[]]>([
+  ['go', 'queue', false, ['prompt go']],
+  ['go', 'steer', false, ['prompt go']],
+  ['go', 'steer', true, ['steer go']],
+  ['!ls', 'queue', false, ['runbash ls']],
+])('%s with follow-ups on %s is sent once, however often Enter is pressed (in a turn: %p)', async (typed, behavior, running, expected) => {
+  if (running) await busy();
+  useMessageQueueStore.setState({ followUpBehavior: behavior });
+  await open();
+  await type(typed);
+  const answers = (['sendPrompt', 'sendSteer', 'runBash'] as const).map((name) => pi.hold(name));
+  await press('Enter');
+  await press('Enter');
+  // The chat of a first message replaces the empty one, box included.
+  await page.unmount();
+  page = await mount(<ChatInput />);
+  if (typed === 'go') await press('Enter');
+  await settle(() => answers.forEach((answer) => answer.release()));
+  await settle();
+  expect([sent(), queued(), text]).toEqual([expected, [], '']);
+  // The same words can go out again afterwards.
+  await type(typed);
+  await press('Enter');
+  expect(sent().length + queued().length).toBe(2);
+});
+
 test('text for Pi is a file the user sees, beside a message or in a new chat', async () => {
   await open();
   await settle(() => attachContext('page-console.md', 'an error'));
