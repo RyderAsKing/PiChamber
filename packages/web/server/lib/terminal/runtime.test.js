@@ -280,6 +280,20 @@ describe('a running terminal', () => {
     expect(processes[0].writes).toEqual([`${ESC}[?997;2n`, `${ESC}[?997;1n`]);
   });
 
+  it.skipIf(process.platform === 'win32')('knows when a command runs in a real shell', async () => {
+    const { base, cwd, create } = await start({ loadPtyProvider: async () => ({ backend: 'node-pty', spawn: (await import('node-pty')).spawn }) });
+    fs.mkdirSync(path.join(cwd, 'wait'));
+    await create({ shell: 'sh' });
+    const atPrompt = async () => (await request(`${base}/api/terminal/term/prompt`)).body.atPrompt;
+    const device = await connect(base);
+    await device.attach();
+    await vi.waitFor(async () => expect(await atPrompt()).toBe(true));
+    device.send({ t: 'write', s: 'term', d: 'while [ -d wait ]; do sleep 0.05; done | cat\r' });
+    await vi.waitFor(async () => expect(await atPrompt()).toBe(false));
+    fs.rmdirSync(path.join(cwd, 'wait'));
+    await vi.waitFor(async () => expect(await atPrompt()).toBe(true));
+  });
+
   it.each([
     ['text', 'BAD_FRAME'],
     [createTerminalWsControlFrame({ t: 'attach', v: 2, s: 'term' }), 'BAD_FRAME'],

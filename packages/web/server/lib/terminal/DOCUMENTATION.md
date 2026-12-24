@@ -18,7 +18,7 @@
 - `detach` removes only that attachment.
 - Creation carries the active UI appearance. The PTY sets `COLORFGBG` and answers OSC 10, OSC 11, Mode 2031, and primary-device-attribute queries immediately, including queries emitted before a WebSocket attachment exists. The DA1 fallback prevents Fish from waiting ten seconds for a renderer that cannot observe or answer its startup query. Subscribed TUIs receive a Mode 2031 notification when the appearance changes.
 
-HTTP remains the authenticated command plane for create, resize, appearance updates, restart, close, and force-kill. There is no SSE output or HTTP input compatibility path.
+HTTP remains the authenticated command plane for create, resize, appearance updates, restart, close, and force-kill. `GET /api/terminal/:sessionId/prompt` answers `{ atPrompt }`: whether the shell itself is in front of its terminal, from the foreground process group (`foreground.js`), or null where that cannot be told (Windows, an exited shell). Project actions ask it before they show a run as finished. There is no SSE output or HTTP input compatibility path.
 
 ## PTY Lifecycle
 

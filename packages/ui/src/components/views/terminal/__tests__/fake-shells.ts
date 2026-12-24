@@ -7,6 +7,8 @@ export class FakeShells implements TerminalAPI {
   open: string[] = [];
   log: string[] = [];
   failing: string | null = null;
+  /** What the server says of every shell. */
+  atPrompt = false;
   held: Promise<void> | undefined;
   private started = 0;
 
@@ -24,6 +26,7 @@ export class FakeShells implements TerminalAPI {
     return { close: () => { if (this.listeners.get(sessionId) === handlers) this.listeners.delete(sessionId); } };
   };
   sendInput = async (sessionId: string, data: string) => { this.log.push(`${sessionId} < ${JSON.stringify(data)}`); };
+  isAtPrompt = async () => this.atPrompt;
   resize = async ({ sessionId, cols, rows }: { sessionId: string; cols: number; rows: number }) => { this.log.push(`${sessionId} ${cols}x${rows}`); };
   listShells = async () => [];
   updateAppearance = async () => undefined;

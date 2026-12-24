@@ -1,9 +1,11 @@
 import { mount, setGlobal, settle, wholePage } from '@/test-kit/page';
-import { pass } from '@/test-kit/clock';
+import { holdWaitsFrom, pass } from '@/test-kit/clock';
 import { beforeEach, expect, mock, test } from 'bun:test';
 import { FakeFiles } from '@/components/views/files/__tests__/fake-files';
 import { FakeShells } from '@/components/views/terminal/__tests__/fake-shells';
 import { getDefaultTheme } from '@/lib/theme/themes';
+
+holdWaitsFrom(300);
 
 let shells: FakeShells;
 let files: FakeFiles;
@@ -84,6 +86,27 @@ test('an ended shell ends the run, and the next one gets a new shell in the same
   expect(useTerminalStore.getState().getDirectoryState('/repo')!.tabs.filter(({ label }) => label === 'Action: Start it')).toHaveLength(1);
 });
 
+test('a run ends when its command does, not at a prompt between its lines or in a program', async () => {
+  const page = await open([dev]);
+  await page.choose('Start it');
+  const isRunning = async (output: string, atPrompt = true) => {
+    shells.atPrompt = atPrompt;
+    await print(output, sequence += 1);
+    await pass(300);
+    return page.has('Stop Start it');
+  };
+  let sequence = 0;
+  expect(await isRunning('\x1b[?2004h$ make up')).toBe(true);
+  expect(await isRunning('\x1b[?2004l\r\nbuilding\x1b[?2004h$ \x1b[?2004lserving')).toBe(true);
+  expect(await isRunning('\x1b[?2004h> an editor', false)).toBe(true);
+  expect(await isRunning('\x1b[?2004l\x1b[?20')).toBe(true);
+  expect(await isRunning('04h$ ')).toBe(false);
+  expect(page.has('Run Start it')).toBe(true);
+  await page.click('Run Start it');
+  await settle(5);
+  expect(typed()).toEqual(['shell-1 < "make up\\r"', 'shell-1 < "make up\\r"']);
+});
+
 test('an action that ignores Stop is ended after a second', async () => {
   const page = await open([dev]);
   await page.choose('Start it');
@@ -131,6 +154,17 @@ test('Auto-discover shows the address in the preview, or the terminal when none 
   expect(panel()).toBe('preview http://localhost:5173');
   await page.click('Open preview');
   expect(opened).toEqual([]);
+
+  // A server that fails at once shows why.
+  await page.click('Stop Auto-discover');
+  await pass(1000);
+  useUIStore.setState({ contextPanelByDirectory: {} });
+  await page.click('Run Auto-discover');
+  await settle(5);
+  shells.atPrompt = true;
+  await shells.send(shells.open.at(-1)!, { type: 'data', data: '\x1b[?2004lno such script\x1b[?2004h$ ', sequence: 1 });
+  await pass(300);
+  expect([panel(), page.has('Run Auto-discover')]).toEqual(['terminal', true]);
 
   files.remove('/repo/a.ts');
   files.put('/repo/b.ts', '');

@@ -35,6 +35,7 @@ Release notes from before 0.1.0 are in [docs/legacy-changelog.md](docs/legacy-ch
 - **Saving a file asks once.** With automatic saving on, a file that could not be saved, or that had changed on disk, showed its error or question again every second and a half. It now waits for your next edit. Opening a folder's path shows the folder in the tree instead of an error.
 - **Copy from the terminal on a phone.** Holding a word selected it, but the selection was gone when you tapped Copy.
 - **Restart works in a terminal that never started.** After a shell failed to start or its connection failed, Restart did nothing. It now starts a new shell. The note under an exited shell no longer shows a literal `\r\n`.
+- **A project action ends when its command does.** A build or test started from the project's action button showed Stop until you pressed it. With bash, zsh, and fish on Linux and macOS it now turns back into Run by itself.
 - **Add to chat keeps the spaces** around bold, code, and linked words in the text you selected.
 - **Changed files count right away.** The number on the Git button and the changed files above the message box missed files that Pi changed quickly or out of view, until you opened the Git panel.
 - **The Git panel stays usable and current.** Its buttons no longer stay disabled when you stage something during a refresh, and the branch it shows is right immediately after a checkout, merge, or stash.

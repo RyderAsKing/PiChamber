@@ -76,6 +76,8 @@ export interface TerminalAPI {
   createSession(options: CreateTerminalOptions): Promise<TerminalSession>;
   connect(sessionId: string, handlers: TerminalHandlers): Subscription;
   sendInput(sessionId: string, input: string): Promise<void>;
+  /** Whether nothing runs in the shell. False also when the server cannot tell. */
+  isAtPrompt(sessionId: string): Promise<boolean>;
   resize(payload: ResizeTerminalPayload): Promise<void>;
   updateAppearance(sessionId: string, appearance: Pick<CreateTerminalOptions, 'themeMode' | 'terminalBackground' | 'terminalForeground'>): Promise<void>;
   close(sessionId: string): Promise<void>;

@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 
 import { resolveLinuxPtyLaunch } from '../inherited-env.js';
 import { serveAuthenticatedWebSocket } from '../security/authenticated-websocket.js';
+import { isShellInFront } from './foreground.js';
 import { sanitizeTerminalHistoryChunk } from './history.js';
 import { createTerminalShellResolver, getTerminalShellLoginArgs, normalizeTerminalShell } from './shells.js';
 import {
@@ -294,6 +295,7 @@ export function createTerminalRuntime({
     const { id, cols, rows, status } = await createSession(req.body ?? {});
     return { sessionId: id, cols, rows, status };
   }));
+  app.get('/api/terminal/:sessionId/prompt', answerFor(async (session) => ({ atPrompt: await isShellInFront(session.process?.pid) }), 500));
   app.post('/api/terminal/:sessionId/resize', answerFor((session, { cols, rows }) => {
     checkSize(cols, rows);
     session.process?.resize(cols, rows);

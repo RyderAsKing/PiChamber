@@ -8,15 +8,18 @@ import type { ProjectAction } from './pichamberConfig';
 import { openExternalUrl } from './url';
 
 /**
- * Project actions run in a terminal tab of their own. A run lasts until it is
- * stopped, its shell ends, or its tab goes. It lives here and not in the button
- * that started it, so its address opens once however often the button is drawn.
+ * Project actions run in a terminal tab of their own. A run lasts until its
+ * command finishes, it is stopped, its shell ends, or its tab goes. It lives
+ * here and not in the button that started it, so its address opens once however
+ * often the button is drawn.
  */
 
 export const AUTO_DISCOVER: ProjectAction = { id: '__pichamber_auto_discover_preview__', name: 'Auto-discover', command: '', icon: 'scan-2', autoOpenUrl: true };
 
 const PREVIEW_WAIT_MS = 15_000;
 const STOP_WAIT_MS = 1_000;
+/** A shell shows its prompt for a moment between the lines of a longer command. */
+const PROMPT_WAIT_MS = 300;
 
 const starting = new Set<string>();
 /** The tab each action last ran in, for its next run. */
@@ -69,6 +72,26 @@ const createUrlFinder = () => {
     const lines = `${rest}${output}`.split(/[\r\n]+/);
     rest = (lines.pop() ?? '').slice(-4096);
     return findPrintedUrl(lines.join('\n'));
+  };
+};
+
+const PASTE_MODE_ON = '\x1b[?2004h';
+const PASTE_MODE_OFF = '\x1b[?2004l';
+
+/**
+ * Follows a shell through output that arrives in pieces. Bash, zsh and fish
+ * turn bracketed paste on at their prompt, and off for each line they run.
+ */
+const createPromptFinder = () => {
+  let rest = '';
+  let hasRun = false;
+  /** Whether a prompt follows a line that ran. Null when the output says nothing of either. */
+  return (output: string): boolean | null => {
+    const text = `${rest}${output}`;
+    rest = text.slice(1 - PASTE_MODE_ON.length);
+    const [on, off] = [text.lastIndexOf(PASTE_MODE_ON), text.lastIndexOf(PASTE_MODE_OFF)];
+    if (off !== -1) hasRun = true;
+    return on === off ? null : hasRun && on > off;
   };
 };
 
@@ -132,15 +155,37 @@ const start = async (key: string, chosen: ProjectAction, { actions, directory, t
     store.updateProjectActionRunStatus(key, 'running');
     revealTerminal(directory, tabId);
   }, PREVIEW_WAIT_MS) : undefined;
+
+  let isAfterPrompt: ((output: string) => boolean | null) | null = null;
+  let promptTimer: ReturnType<typeof setTimeout> | undefined;
+  /** Ends the run once the shell is back at its prompt. Other programs turn bracketed paste on too, so the server has the last word. */
+  const followPrompt = (output: string) => {
+    const isBack = isAfterPrompt?.(output) ?? null;
+    if (isBack === null) return;
+    clearTimeout(promptTimer);
+    promptTimer = undefined;
+    if (!isBack) return;
+    const timer = setTimeout(async () => {
+      const isDone = await terminal.isAtPrompt(sessionId).catch(() => false);
+      if (!isDone || promptTimer !== timer) return;
+      const hasNoAddress = useTerminalStore.getState().projectActionRuns[key]?.status === 'waiting-for-preview';
+      endRun(key);
+      if (hasNoAddress) revealTerminal(directory, tabId);
+    }, PROMPT_WAIT_MS);
+    promptTimer = timer;
+  };
+
   const connection = terminal.connect(sessionId, {
     onEvent: ({ type, data, sequence, replayData }) => {
       if (type === 'snapshot') {
         store.replaceBuffer(directory, tabId, data ?? '', sequence ?? 0);
         store.setConnecting(directory, tabId, false);
+        followPrompt(data ?? '');
       } else if (type === 'data' && data) {
         store.appendToBuffer(directory, tabId, data, sequence, replayData);
         const url = findUrl?.(data);
         if (url) openFoundUrl(url);
+        followPrompt(data);
       } else if (type === 'exit') {
         store.setTabLifecycle(directory, tabId, 'exited');
         endRun(key);
@@ -157,6 +202,8 @@ const start = async (key: string, chosen: ProjectAction, { actions, directory, t
   });
   cleanups.set(key, () => {
     clearTimeout(previewTimer);
+    clearTimeout(promptTimer);
+    promptTimer = undefined;
     stopWatching();
     connection.close();
   });
@@ -164,6 +211,7 @@ const start = async (key: string, chosen: ProjectAction, { actions, directory, t
   store.setTabPreviewUrl(directory, tabId, previewUrl, { locked: Boolean(customUrl) });
   // Read from here on, so an address from the tab's last run is not opened again.
   if (chosen.autoOpenUrl && !customUrl) findUrl = createUrlFinder();
+  isAfterPrompt = createPromptFinder();
   const typed = command.trim().replace(/\r\n?/g, '\n').replace(/(?![\t\n])\p{Cc}/gu, '');
   await terminal.sendInput(sessionId, `${typed}\r`);
 
