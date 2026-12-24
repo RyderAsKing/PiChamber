@@ -18,7 +18,15 @@
 - `detach` removes only that attachment.
 - Creation carries the active UI appearance. The PTY sets `COLORFGBG` and answers OSC 10, OSC 11, Mode 2031, and primary-device-attribute queries immediately, including queries emitted before a WebSocket attachment exists. The DA1 fallback prevents Fish from waiting ten seconds for a renderer that cannot observe or answer its startup query. Subscribed TUIs receive a Mode 2031 notification when the appearance changes.
 
-HTTP remains the authenticated command plane for create, resize, appearance updates, restart, close, and force-kill. `GET /api/terminal/:sessionId/prompt` answers `{ atPrompt }`: whether the shell itself is in front of its terminal, from the foreground process group (`foreground.js`), or null where that cannot be told (Windows, an exited shell). Project actions ask it before they show a run as finished. There is no SSE output or HTTP input compatibility path.
+HTTP remains the authenticated command plane for create, resize, appearance updates, restart, close, and force-kill. `GET /api/terminal/:sessionId/prompt` answers `{ atPrompt }`: whether the shell itself is in front of its terminal, from the foreground process group (`foreground.js`), or null where that cannot be told (an exited shell, Windows). On Windows it answers for Command Prompt only, from whether it has child processes. Project actions ask it before they show a run as finished. There is no SSE output or HTTP input compatibility path.
+
+## Prompt Detection
+
+A project action ends when its shell is back at the prompt (`ui/src/lib/projectActionRuns.ts`). How the client can tell depends on the shell:
+
+- Bash 5.1+, zsh, fish, and nu turn bracketed paste on at their prompt and off for each line they run. Programs do so too, so the route above must agree.
+- PowerShell and Command Prompt say nothing by themselves. `getPromptMarkSetup` in `shells.js` starts them with a prompt that ends in `OSC 7373 ; prompt ST`, a sequence of PiChamber's own that terminals ignore. Command Prompt gets it through `PROMPT`, PowerShell through `-NoExit -Command`, which wraps the prompt the profile set. The client counts these marks and does not look at the text around them, because older Windows versions send them ahead of it. Command Prompt also shows its prompt with each line of a batch file, so for it the route must agree.
+- Dash, ksh, and older bash give no sign. The client asks the route whenever the output pauses, and takes the shell for done once it is in front after a command was. A new shell looks idle while it starts, so a command that was never seen running counts as done after ten seconds.
 
 ## PTY Lifecycle
 

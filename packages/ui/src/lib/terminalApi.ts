@@ -498,7 +498,7 @@ export const terminalApi: TerminalAPI = {
   sendInput: (sessionId, data) => transport.write(sessionId, data),
   async isAtPrompt(sessionId) {
     const { atPrompt } = await (await request(`${sessionId}/prompt`, 'GET', 'Terminal command failed')).json() as { atPrompt?: unknown };
-    return atPrompt === true;
+    return typeof atPrompt === 'boolean' ? atPrompt : null;
   },
   async resize({ sessionId, cols, rows }) {
     await command(`${sessionId}/resize`, { cols, rows });

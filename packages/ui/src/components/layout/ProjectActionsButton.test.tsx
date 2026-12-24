@@ -1,6 +1,6 @@
 import { mount, setGlobal, settle, wholePage } from '@/test-kit/page';
 import { holdWaitsFrom, pass } from '@/test-kit/clock';
-import { beforeEach, expect, mock, test } from 'bun:test';
+import { beforeEach, describe, expect, mock, test } from 'bun:test';
 import { FakeFiles } from '@/components/views/files/__tests__/fake-files';
 import { FakeShells } from '@/components/views/terminal/__tests__/fake-shells';
 import { getDefaultTheme } from '@/lib/theme/themes';
@@ -105,6 +105,73 @@ test('a run ends when its command does, not at a prompt between its lines or in 
   await page.click('Run Start it');
   await settle(5);
   expect(typed()).toEqual(['shell-1 < "make up\\r"', 'shell-1 < "make up\\r"']);
+});
+
+describe('a run ends by itself', () => {
+  /** What comes out of a shell, what the server says of it once it is quiet, and whether the run goes on. */
+  type Step = [output: string, atPrompt: boolean | null, isRunning: boolean];
+  const mark = 'C:\\repo>\x1b]7373;prompt\x1b\\';
+  const twoLines = { ...dev, command: 'one\ntwo' };
+  test.each<[name: string, action: typeof dev, first: Step[], again: Step[]]>([
+    ['in PowerShell, which marks its prompt and where the server cannot tell', dev,
+      [[mark, null, true], ['make up\r\nbuilding', null, true], [mark.slice(0, 12), null, true], [mark.slice(12), null, false]],
+      [['make up\r\n', null, true], [mark, null, false]]],
+    ['in cmd, once nothing that a batch file started is left', dev,
+      [[`${mark}make up\r\n${mark}build\r\n`, false, true], [`done\r\n${mark}`, true, false]],
+      [[mark, false, true], [mark, true, false]]],
+    ['after the last of several lines', twoLines,
+      [[mark, null, true], [`one\r\n${mark}two\r\n`, null, true], [mark, null, false]],
+      [[mark, null, true], [mark, null, false]]],
+    ['in a shell that says nothing, when it is in front again', dev,
+      [['$ make up\r\n', false, true], ['serving\r\n', true, true], ['$ ', true, false]],
+      [['make up\r\n', false, true], ['\x1b[32m\r\n\x1b[0m', true, true], ['$ ', true, false]]],
+    ['in a shell that says nothing and the server knows nothing of', dev,
+      [['$ make up\r\n$ ', null, true]],
+      []],
+  ])('%s', async (_name, action, first, again) => {
+    const page = await open([action]);
+    await page.choose('Start it');
+    let sequence = 0;
+    for (const steps of [first, again]) {
+      for (const [output, atPrompt, isRunning] of steps) {
+        shells.atPrompt = atPrompt;
+        await print(output, sequence += 1);
+        await pass(300);
+        expect([output, page.has('Stop Start it')]).toEqual([output, isRunning]);
+      }
+      if (steps === first && again.length) await page.click('Run Start it');
+      await settle(5);
+    }
+  });
+
+  test('ten seconds after a new shell got a command too short to be seen, and at once in one used again', async () => {
+    shells.atPrompt = true;
+    const page = await open([dev]);
+    await page.choose('Start it');
+    await print('make up\r\n$ ', 1);
+    await pass(9_900);
+    expect(page.has('Stop Start it')).toBe(true);
+    await pass(100);
+    await page.click('Run Start it');
+    await settle(5);
+    // What it showed before is not the end of this command.
+    await shells.send('shell-1', { type: 'snapshot', data: 'make up\r\n$ ', sequence: 1 });
+    expect(page.has('Stop Start it')).toBe(true);
+    await print('make up\r\n$ ', 2);
+    await pass(300);
+    expect(page.has('Run Start it')).toBe(true);
+  });
+
+  test('counting prompts anew when the connection is back', async () => {
+    shells.atPrompt = null;
+    const page = await open([dev]);
+    await page.choose('Start it');
+    const whole = async (data: string) => { await shells.send('shell-1', { type: 'snapshot', data, sequence: 9 }); await pass(300); return page.has('Stop Start it'); };
+    expect([await whole(mark), await whole(`${mark}make up\r\n`), await whole(`${mark}make up\r\n${mark}`)]).toEqual([true, true, false]);
+    await page.click('Run Start it');
+    await settle(5);
+    expect([await whole(`${mark}make up\r\n${mark}`), await whole(`${mark}make up\r\n${mark}make up\r\n${mark}`)]).toEqual([true, false]);
+  });
 });
 
 test('an action that ignores Stop is ended after a second', async () => {

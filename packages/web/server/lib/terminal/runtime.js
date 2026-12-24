@@ -4,7 +4,7 @@ import { resolveLinuxPtyLaunch } from '../inherited-env.js';
 import { serveAuthenticatedWebSocket } from '../security/authenticated-websocket.js';
 import { isShellInFront } from './foreground.js';
 import { sanitizeTerminalHistoryChunk } from './history.js';
-import { createTerminalShellResolver, getTerminalShellLoginArgs, normalizeTerminalShell } from './shells.js';
+import { createTerminalShellResolver, getPromptMarkSetup, getTerminalShellLoginArgs, normalizeTerminalShell, shellIdFromPath } from './shells.js';
 import {
   TERMINAL_WS_MAX_PAYLOAD_BYTES,
   TERMINAL_WS_PATH,
@@ -77,8 +77,8 @@ export function createTerminalRuntime({
     const { id, executables } = await shellResolver.resolve(shell);
     let lastError = new Error('No executable shell found');
     for (const executable of executables) {
-      const args = loginShell ? getTerminalShellLoginArgs(executable) : [];
-      if (!args) throw new Error(`Terminal shell "${id}" does not support login mode`);
+      const loginArgs = loginShell ? getTerminalShellLoginArgs(executable) : [];
+      if (!loginArgs) throw new Error(`Terminal shell "${id}" does not support login mode`);
       const env = {
         ...process.env,
         PATH: buildAugmentedPath(),
@@ -91,10 +91,12 @@ export function createTerminalRuntime({
         NODE_CHANNEL_FD: '',
       };
       for (const name of PRIVATE_VARIABLES) delete env[name];
-      const launch = resolveLinuxPtyLaunch(executable, args);
+      const marks = getPromptMarkSetup(executable, env);
+      Object.assign(env, marks.env);
+      const launch = resolveLinuxPtyLaunch(executable, [...loginArgs, ...marks.args]);
       const options = { name: 'xterm-256color', cwd, cols, rows, env, ...(process.platform === 'win32' ? { useConpty: true } : {}) };
       try {
-        return { process: provider.spawn(launch.executable, launch.args, options), backend: provider.backend };
+        return { process: provider.spawn(launch.executable, launch.args, options), backend: provider.backend, shellId: shellIdFromPath(executable) };
       } catch (error) {
         lastError = error;
       }
@@ -174,9 +176,9 @@ export function createTerminalRuntime({
     if (!(await fs.promises.stat(cwd).catch(() => null))?.isDirectory()) throw new Error('Invalid working directory');
     checkSize(cols, rows);
     if (typeof loginShell !== 'boolean') throw new Error('Invalid terminal login mode');
-    const { process: pty, backend } = await spawnPty({ cwd, cols, rows, themeMode, shell, loginShell });
+    const { process: pty, backend, shellId } = await spawnPty({ cwd, cols, rows, themeMode, shell, loginShell });
     Object.assign(session, {
-      cwd, cols, rows, backend, process: pty, status: 'running', exitCode: null, signal: null,
+      cwd, cols, rows, backend, shellId, process: pty, status: 'running', exitCode: null, signal: null,
       history: '', pendingHistoryControlSequence: '', pendingThemeControlSequence: '', themeModeEnabled: false,
       themeMode: themeMode === 'light' ? 'light' : 'dark', terminalBackground, terminalForeground,
       lastActivity: Date.now(),
@@ -295,7 +297,7 @@ export function createTerminalRuntime({
     const { id, cols, rows, status } = await createSession(req.body ?? {});
     return { sessionId: id, cols, rows, status };
   }));
-  app.get('/api/terminal/:sessionId/prompt', answerFor(async (session) => ({ atPrompt: await isShellInFront(session.process?.pid) }), 500));
+  app.get('/api/terminal/:sessionId/prompt', answerFor(async (session) => ({ atPrompt: await isShellInFront(session.process?.pid, session.shellId) }), 500));
   app.post('/api/terminal/:sessionId/resize', answerFor((session, { cols, rows }) => {
     checkSize(cols, rows);
     session.process?.resize(cols, rows);

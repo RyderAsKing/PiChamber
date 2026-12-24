@@ -145,11 +145,12 @@ describe('starting a terminal', () => {
     [{ shell: 'zsh', loginShell: true }, ['/bin/zsh', '-l']],
     [{ shell: 'fish', loginShell: true }, ['/bin/fish', '--login']],
     [{ shell: 'nu', loginShell: true }, ['/bin/nu', '--login']],
+    [{ shell: 'pwsh', loginShell: true }, ['/bin/pwsh', '-Login', '-NoExit', '-Command', expect.stringContaining(']7373;prompt')]],
     // Auto takes the environment's choice before the platform's.
     [{}, ['/bin/bash']],
   ])('with %j runs %j', async (body, command) => {
     vi.stubEnv('PICHAMBER_TERMINAL_SHELL', '/bin/bash');
-    const { create, processes } = await start({ shells: ['sh', 'bash', 'zsh', 'fish', 'nu'] });
+    const { create, processes } = await start({ shells: ['sh', 'bash', 'zsh', 'fish', 'nu', 'pwsh'] });
     await create(body);
     expect(processes[0].command).toEqual(command);
   });

@@ -8,7 +8,7 @@ export class FakeShells implements TerminalAPI {
   log: string[] = [];
   failing: string | null = null;
   /** What the server says of every shell. */
-  atPrompt = false;
+  atPrompt: boolean | null = false;
   held: Promise<void> | undefined;
   private started = 0;
 

@@ -2,7 +2,7 @@ import path from 'node:path';
 
 import { expect, it } from 'vitest';
 
-import { createTerminalShellResolver } from './shells.js';
+import { createTerminalShellResolver, getPromptMarkSetup } from './shells.js';
 
 // What the terminal routes cannot show on this machine; runtime.test.js has the rest.
 it('finds shells on Windows, where PowerShell has no login mode', async () => {
@@ -21,4 +21,14 @@ it('finds shells on Windows, where PowerShell has no login mode', async () => {
     { id: 'bash', name: 'bash', executable: installed[0], supportsLogin: true },
   ]);
   expect(await resolver.resolve('auto')).toEqual({ id: 'auto', executables: [installed[2], installed[1]] });
+});
+
+it('has Command Prompt mark its prompt once, after the one it had', () => {
+  const cmd = (env) => getPromptMarkSetup('C:\\Windows\\System32\\cmd.exe', env).env;
+  expect(cmd({})).toEqual({ PROMPT: '$P$G$e]7373;prompt$e\\' });
+  // Windows does not mind the case, but two of them would.
+  const marked = cmd({ Prompt: '$T$G' });
+  expect(marked).toEqual({ Prompt: '$T$G$e]7373;prompt$e\\' });
+  // As in a server started from one of its own terminals.
+  expect(cmd(marked)).toEqual(marked);
 });

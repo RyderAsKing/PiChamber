@@ -20,6 +20,8 @@ const PREVIEW_WAIT_MS = 15_000;
 const STOP_WAIT_MS = 1_000;
 /** A shell shows its prompt for a moment between the lines of a longer command. */
 const PROMPT_WAIT_MS = 300;
+/** A shell that does not tell of its prompt may take this long to start, and looks idle meanwhile. */
+const SHELL_START_MS = 10_000;
 
 const starting = new Set<string>();
 /** The tab each action last ran in, for its next run. */
@@ -53,7 +55,8 @@ const parseUrl = (value: string): URL | null => {
   }
 };
 
-const ANSI_SEQUENCE = new RegExp(`${String.fromCharCode(27)}\\[[0-9;?]*[ -/]*[@-~]`, 'g');
+const ESC = String.fromCharCode(27);
+const ANSI_SEQUENCE = new RegExp(`${ESC}\\[[0-9;?]*[ -/]*[@-~]`, 'g');
 const LOCAL_HOSTS = ['localhost', '127.0.0.1', '0.0.0.0', '[::1]'];
 
 /** The address a server most likely answers at: one with a port, on this machine, with the shortest path. */
@@ -75,24 +78,56 @@ const createUrlFinder = () => {
   };
 };
 
-const PASTE_MODE_ON = '\x1b[?2004h';
-const PASTE_MODE_OFF = '\x1b[?2004l';
+/** Bracketed paste going on or off, or the mark the server has some shells print. */
+const PROMPT_SIGNAL = new RegExp(`${ESC}\\[\\?2004([hl])|${ESC}\\]7373;prompt`, 'g');
+const LONGEST_SIGNAL = 13;
 
 /**
  * Follows a shell through output that arrives in pieces. Bash, zsh and fish
  * turn bracketed paste on at their prompt, and off for each line they run.
+ * PowerShell and cmd print a mark with each prompt (`terminal/shells.js`). It is
+ * counted, because on Windows it can overtake the text around it. The rest say
+ * nothing.
  */
-const createPromptFinder = () => {
+const createPromptFinder = (isReused: boolean, lineCount: number) => {
   let rest = '';
   let hasRun = false;
-  /** Whether a prompt follows a line that ran. Null when the output says nothing of either. */
-  return (output: string): boolean | null => {
-    const text = `${rest}${output}`;
-    rest = text.slice(1 - PASTE_MODE_ON.length);
-    const [on, off] = [text.lastIndexOf(PASTE_MODE_ON), text.lastIndexOf(PASTE_MODE_OFF)];
-    if (off !== -1) hasRun = true;
-    return on === off ? null : hasRun && on > off;
+  let marks = 0;
+  /** The mark of the prompt after the last line. A new shell first shows one before any. */
+  let lastMark = isReused ? lineCount : lineCount + 1;
+  let isFirst = true;
+  const finder = {
+    hasSignals: false,
+    /** `isWhole` when the output is all there is so far, and not what came after the last. Null when it says nothing. */
+    read: (output: string, isWhole: boolean): 'running' | 'prompt' | 'marked prompt' | null => {
+      if (isWhole) marks = 0;
+      const text = isWhole ? output : `${rest}${output}`;
+      let end = 0;
+      let isMark = false;
+      let isOn = false;
+      for (const signal of text.matchAll(PROMPT_SIGNAL)) {
+        end = signal.index + signal[0].length;
+        isMark = !signal[1];
+        isOn = signal[1] === 'h';
+        if (isMark) marks += 1;
+        else if (!isOn) hasRun = true;
+      }
+      rest = text.slice(Math.max(end, text.length - LONGEST_SIGNAL));
+      finder.hasSignals ||= end > 0;
+      const isFromBefore = isFirst && isReused && isWhole;
+      isFirst = false;
+      if (isFromBefore) {
+        // The shell's output up to this command, which follows it.
+        lastMark = marks + lineCount;
+        hasRun = false;
+        return null;
+      }
+      if (!end) return null;
+      if (isMark) return marks >= lastMark ? 'marked prompt' : 'running';
+      return isOn && hasRun ? 'prompt' : 'running';
+    },
   };
+  return finder;
 };
 
 type StartOptions = {
@@ -126,6 +161,7 @@ const start = async (key: string, chosen: ProjectAction, { actions, directory, t
   store.setConnecting(directory, tabId, true);
   const tab = tabOf(directory, tabId);
   let sessionId = tab?.lifecycle === 'running' ? tab.terminalSessionId : null;
+  const isReused = Boolean(sessionId);
   if (!sessionId) {
     try {
       ({ sessionId } = await terminal.createSession({ cwd: directory, sessionId: tabId, ...shell }));
@@ -156,23 +192,47 @@ const start = async (key: string, chosen: ProjectAction, { actions, directory, t
     revealTerminal(directory, tabId);
   }, PREVIEW_WAIT_MS) : undefined;
 
-  let isAfterPrompt: ((output: string) => boolean | null) | null = null;
+  const typed = command.trim().replace(/\r\n?/g, '\n').replace(/(?![\t\n])\p{Cc}/gu, '');
+  const prompt = createPromptFinder(isReused, typed.split('\n').length);
+  let sentAt = 0;
+  let hasBeenBusy = false;
+  let lastLine = '';
   let promptTimer: ReturnType<typeof setTimeout> | undefined;
-  /** Ends the run once the shell is back at its prompt. Other programs turn bracketed paste on too, so the server has the last word. */
-  const followPrompt = (output: string) => {
-    const isBack = isAfterPrompt?.(output) ?? null;
-    if (isBack === null) return;
-    clearTimeout(promptTimer);
-    promptTimer = undefined;
-    if (!isBack) return;
+  /** Asks the server whether the shell is done, unless it prints more first. */
+  const checkPrompt = (wait: number, isDone: (atPrompt: boolean | null) => boolean) => {
     const timer = setTimeout(async () => {
-      const isDone = await terminal.isAtPrompt(sessionId).catch(() => false);
-      if (!isDone || promptTimer !== timer) return;
+      const atPrompt = await terminal.isAtPrompt(sessionId).catch(() => undefined);
+      if (atPrompt === undefined || promptTimer !== timer || !isDone(atPrompt)) return;
       const hasNoAddress = useTerminalStore.getState().projectActionRuns[key]?.status === 'waiting-for-preview';
       endRun(key);
       if (hasNoAddress) revealTerminal(directory, tabId);
-    }, PROMPT_WAIT_MS);
+    }, wait);
     promptTimer = timer;
+  };
+  /** For a shell that does not tell of its prompt: it is done when it is in front again after a command was. */
+  const isQuietShellDone = (atPrompt: boolean | null): boolean => {
+    if (prompt.hasSignals || atPrompt === null) return false;
+    hasBeenBusy ||= !atPrompt;
+    if (!atPrompt || hasBeenBusy || isReused) return atPrompt;
+    // The command was too short to be seen, or the shell has not begun.
+    const startLeft = sentAt + SHELL_START_MS - Date.now();
+    if (startLeft > 0) checkPrompt(startLeft, isQuietShellDone);
+    return startLeft <= 0;
+  };
+  /** Ends the run once the shell is back at its prompt. */
+  const followPrompt = (output: string, isWhole = false) => {
+    const found = prompt.read(output, isWhole);
+    if (!sentAt || (!found && prompt.hasSignals)) return;
+    clearTimeout(promptTimer);
+    promptTimer = undefined;
+    if (found) {
+      // Other programs turn bracketed paste on too, so there the server must agree. A mark is the shell's own.
+      if (found !== 'running') checkPrompt(PROMPT_WAIT_MS, (atPrompt) => atPrompt ?? found === 'marked prompt');
+      return;
+    }
+    lastLine = `${lastLine}${output}`.split(/[\r\n]+/).pop()!.slice(-4096);
+    // A prompt leaves the line it is on unfinished, unlike most output.
+    if (!hasBeenBusy || lastLine.replace(ANSI_SEQUENCE, '').trim()) checkPrompt(PROMPT_WAIT_MS, isQuietShellDone);
   };
 
   const connection = terminal.connect(sessionId, {
@@ -180,7 +240,7 @@ const start = async (key: string, chosen: ProjectAction, { actions, directory, t
       if (type === 'snapshot') {
         store.replaceBuffer(directory, tabId, data ?? '', sequence ?? 0);
         store.setConnecting(directory, tabId, false);
-        followPrompt(data ?? '');
+        followPrompt(data ?? '', true);
       } else if (type === 'data' && data) {
         store.appendToBuffer(directory, tabId, data, sequence, replayData);
         const url = findUrl?.(data);
@@ -211,8 +271,7 @@ const start = async (key: string, chosen: ProjectAction, { actions, directory, t
   store.setTabPreviewUrl(directory, tabId, previewUrl, { locked: Boolean(customUrl) });
   // Read from here on, so an address from the tab's last run is not opened again.
   if (chosen.autoOpenUrl && !customUrl) findUrl = createUrlFinder();
-  isAfterPrompt = createPromptFinder();
-  const typed = command.trim().replace(/\r\n?/g, '\n').replace(/(?![\t\n])\p{Cc}/gu, '');
+  sentAt = Date.now();
   await terminal.sendInput(sessionId, `${typed}\r`);
 
   if (previewUrl) {

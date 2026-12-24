@@ -39,7 +39,8 @@ Release notes from before 0.1.0 are in [docs/legacy-changelog.md](docs/legacy-ch
 - **Copy from the terminal on a phone.** Holding a word selected it, but the selection was gone when you tapped Copy.
 - **A duplicated browser tab has its own terminals.** Both tabs used to show the same ones, so closing a terminal in one closed it in the other. The new tab now starts without any.
 - **Restart works in a terminal that never started.** After a shell failed to start or its connection failed, Restart did nothing. It now starts a new shell. The note under an exited shell no longer shows a literal `\r\n`.
-- **A project action ends when its command does.** A build or test started from the project's action button showed Stop until you pressed it. With bash, zsh, and fish on Linux and macOS it now turns back into Run by itself.
+- **A project action ends when its command does.** A build or test started from the project's action button showed Stop until you pressed it. It now turns back into Run by itself, in every shell on Linux and macOS and in Command Prompt and PowerShell on Windows.
+- **Project actions run in PowerShell on Linux and macOS.** In a new terminal the action's command was typed but never started.
 - **Enter ends a word before it does anything else.** While typing with an input method, as for Japanese or Chinese, the Enter that picks a word also ran the selected search result, chose a model, or created a branch. It no longer does.
 - **Snippets are always written out.** A message with a `#snippet` that was sent right after the page loaded, such as a queued one, could reach Pi with only the snippet's name.
 - **Turning a tablet keeps Settings in view.** With the workspace panel open, turning the tablet upright put that panel over Settings. Escape in Settings also closes only Settings now, not the panel behind it.
