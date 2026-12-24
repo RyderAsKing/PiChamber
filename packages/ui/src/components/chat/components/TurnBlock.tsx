@@ -6,6 +6,7 @@ import {
   resolveTurnStreamingAssistantId,
   shouldShowTurnWorkingStatus,
 } from '../lib/turns/assistantWorkingState';
+import { settleTurnReply } from '../lib/turns/settleTurnReply';
 import type { ChatMessageEntry, TurnGroupingContext, TurnRecord } from '../lib/turns/types';
 import type { StreamPhase } from '../message/types';
 import {
@@ -42,7 +43,7 @@ export interface TurnBlockProps {
 
 export const TurnBlock = React.memo(
   ({
-    turn,
+    turn: projectedTurn,
     isLastTurn,
     nextEntryFirstMessage,
     sessionIsWorking,
@@ -56,6 +57,27 @@ export const TurnBlock = React.memo(
     activeStreamingMessageId,
     activeStreamingPhase,
   }: TurnBlockProps) => {
+    const turnOwnsAuthoritativeStream = turnContainsMessageId(projectedTurn, activeStreamingMessageId);
+    // Only the latest turn can be the one an outage interrupted. Its last
+    // assistant keeps completion chrome hidden until authoritative state
+    // returns; settled history keeps its footers.
+    const turnAwaitingRecovery = isLastTurn && sessionAwaitingRecovery;
+    const showWorkingStatus = shouldShowTurnWorkingStatus({
+      isLastTurn,
+      sessionIsWorking,
+      turnIsInActiveStream: projectedTurn.stream.isStreaming && turnOwnsAuthoritativeStream,
+      activeStreamingMessageId,
+      isSteering: projectedTurn.isSteering,
+      awaitingPromptEcho,
+    });
+    // A turn that may still continue, including one waiting out an outage,
+    // keeps text before its latest activity in the rail as progress.
+    const mayContinue = showWorkingStatus || turnAwaitingRecovery;
+    const turn = React.useMemo(
+      () => (mayContinue ? projectedTurn : settleTurnReply(projectedTurn)),
+      [mayContinue, projectedTurn],
+    );
+
     const messageOrder = React.useMemo(() => {
       const ordered = [turn.userMessage, ...turn.assistantMessages];
       const lookup = new Map<string, number>();
@@ -87,11 +109,6 @@ export const TurnBlock = React.memo(
     const turnIsInActiveStream = React.useMemo(() => {
       return turnContainsMessageId(turn, streamingAssistantMessageId);
     }, [turn, streamingAssistantMessageId]);
-    const turnOwnsAuthoritativeStream = turnContainsMessageId(turn, activeStreamingMessageId);
-    // Only the latest turn can be the one an outage interrupted. Its last
-    // assistant keeps completion chrome hidden until authoritative state
-    // returns; settled history keeps its footers.
-    const turnAwaitingRecovery = isLastTurn && sessionAwaitingRecovery;
 
     const activityOwnerMessageId = React.useMemo(() => {
       if (turnIsInActiveStream && streamingAssistantMessageId) {
@@ -265,14 +282,6 @@ export const TurnBlock = React.memo(
     // Catalog busy and incomplete historical timestamps must not make settled
     // sessions pay the full remount cost on every navigation.
     const deferEarlierAssistantMessages = !turnContainsMessageId(turn, activeStreamingMessageId);
-    const showWorkingStatus = shouldShowTurnWorkingStatus({
-      isLastTurn,
-      sessionIsWorking,
-      turnIsInActiveStream: turn.stream.isStreaming && turnOwnsAuthoritativeStream,
-      activeStreamingMessageId,
-      isSteering: turn.isSteering,
-      awaitingPromptEcho,
-    });
 
     return (
       <TurnItem

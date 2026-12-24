@@ -76,6 +76,8 @@ interface ProjectActivityResult {
     activitySegments: TurnActivityGroup[];
     /** Justification part ids the response block also shows; empty when off. */
     revealedPartIds: ReadonlySet<string>;
+    /** The summary text, when it is in the rail only because activity follows it. */
+    foldedReplyPartId?: string;
     hasTools: boolean;
     hasReasoning: boolean;
 }
@@ -87,6 +89,7 @@ export const projectTurnActivity = (input: ProjectActivityInput): ProjectActivit
     const revealedPartIds = new Set<string>();
     let hasTools = false;
     let hasReasoning = false;
+    let foldedReplyPartId: string | undefined;
     let lastNonTextActivityMessageIndex = -1;
     let lastNonTextActivityPartIndex = -1;
 
@@ -156,12 +159,12 @@ export const projectTurnActivity = (input: ProjectActivityInput): ProjectActivit
                     || (messageIndex === lastNonTextActivityMessageIndex
                         && partIndex < lastNonTextActivityPartIndex)
                 );
-            const isConfirmedSummaryText = part.type === 'text'
+            const isSummaryText = part.type === 'text'
                 && typeof text === 'string'
                 && (finish === 'stop' || typeof finish !== 'string')
                 && input.summarySourceMessageId === message.info.id
-                && input.summarySourcePartId === partId
-                && !isBeforeLastNonTextActivity;
+                && input.summarySourcePartId === partId;
+            const isConfirmedSummaryText = isSummaryText && !isBeforeLastNonTextActivity;
             const isBeforeSummaryText = summarySourceMessageIndex >= 0
                 && (
                     messageIndex < summarySourceMessageIndex
@@ -206,6 +209,9 @@ export const projectTurnActivity = (input: ProjectActivityInput): ProjectActivit
                 kind,
             };
             activityParts.push(activity);
+            if (kind === 'justification' && isSummaryText && !messageIsCompactionSummary) {
+                foldedReplyPartId = activity.id;
+            }
             if (
                 kind === 'justification'
                 && input.revealAllJustification === true
@@ -274,6 +280,7 @@ export const projectTurnActivity = (input: ProjectActivityInput): ProjectActivit
         activityParts,
         activitySegments,
         revealedPartIds: revealedPartIds.size > 0 ? revealedPartIds : NO_REVEALED_PART_IDS,
+        foldedReplyPartId,
         hasTools,
         hasReasoning,
     };
