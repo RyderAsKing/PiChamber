@@ -299,7 +299,10 @@ if (typeof window !== "undefined") {
     const detail = (event as CustomEvent<{ lastDirectory?: string } | null>).detail
     if (!detail || typeof detail !== "object") return
     if (detail.lastDirectory) {
-      useDirectoryStore.getState().confirmBootDirectory()
+      // A session or draft opened in home while it stood in keeps it in view.
+      const { currentSessionId, newSessionDraft } = useSessionUIStore.getState()
+      const isHomeInUse = Boolean(currentSessionId || newSessionDraft.directoryOverride)
+      useDirectoryStore.getState().confirmBootDirectory(isHomeInUse ? null : detail.lastDirectory)
       return
     }
     const stale = normalizePath(useDirectoryStore.getState().discardUnconfirmedBootDirectory())

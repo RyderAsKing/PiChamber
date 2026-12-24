@@ -5,6 +5,7 @@ import { fetchPiChamberDefaults } from '@/stores/config/defaults';
 import { useMessageQueueStore } from '@/stores/messageQueueStore';
 import { useDirectoryStore } from '@/stores/useDirectoryStore';
 import { useUIStore } from '@/stores/useUIStore';
+import { useSessionUIStore } from '@/sync/session-ui-store';
 import type { DesktopSettings } from './desktop';
 import {
   applyPersistedHomeDirectoryToWindow,
@@ -27,7 +28,7 @@ type Method = 'GET' | 'PUT';
 holdWaitsFrom(200);
 
 /** Settings servers by address. Each keeps one document, merged as the real one does. */
-const servers = new Map<string, { respond: (method: Method, body: string) => Promise<Response> }>();
+const servers = new Map<string, { saved: Doc; respond: (method: Method, body: string) => Promise<Response> }>();
 
 const server = (saved: Doc = {}, key = `server-${servers.size}`) => {
   const url = `https://${key}.test`;
@@ -532,6 +533,29 @@ describe('a save before the first read', () => {
     await settle(() => setDirectory('/home/me'));
     await pass(200);
     expect(it.saved.lastDirectory).toBe('/home/me');
+  });
+
+  // Home and the settings are asked for at the same time, so either may come first.
+  const home = () => useDirectoryStore.getState().synchronizeHomeDirectory('/home/me');
+  const settings = (lastDirectory?: string) => async () => {
+    servers.get('server-new.test')!.saved = { draftStartersScheduleTaskAdded: true, autoSaveEnabled: true, lastDirectory };
+    await syncDesktopSettings();
+  };
+  const draft = (options?: { automatic: boolean }) => () => useSessionUIStore.getState().openNewSessionDraft(options);
+  test.each<[string, Array<() => unknown>, folder: string]>([
+    ['the last folder, when home was there first', [home, settings('/srv/app')], '/srv/app'],
+    ['the last folder, with the draft that waited for one', [home, draft({ automatic: true }), settings('/srv/app')], '/srv/app'],
+    ['home, when it was picked meanwhile', [home, () => useDirectoryStore.getState().setDirectory('/home/me'), settings('/srv/app')], '/home/me'],
+    ['home, when a draft was opened there meanwhile', [home, draft(), settings('/srv/app')], '/home/me'],
+    ['the first last folder, not where another device went since', [home, settings('/srv/app'), settings('/srv/lib')], '/srv/app'],
+    ['home, when there was no last folder at first', [settings(), home, settings('/srv/lib')], '/home/me'],
+  ])('a new device starts in %s', async (_name, steps, folder) => {
+    server({}, 'server-new');
+    useDirectoryStore.getState().resetForRuntimeSwitch();
+    for (const step of steps) await settle(async () => { await step(); });
+    expect(useDirectoryStore.getState().currentDirectory).toBe(folder);
+    expect(useSessionUIStore.getState().newSessionDraft.directoryOverride ?? folder).toBe(folder);
+    useSessionUIStore.getState().closeNewSessionDraft();
   });
 
   test('goes out when the read fails, or has not answered in 3 seconds', async () => {

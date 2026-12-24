@@ -18,7 +18,7 @@ interface DirectoryStore {
   goHome: () => Promise<void>;
   resetForRuntimeSwitch: () => void;
   discardUnconfirmedBootDirectory: () => string | null;
-  confirmBootDirectory: () => void;
+  confirmBootDirectory: (lastDirectory: string | null) => void;
   synchronizeHomeDirectory: (path: string) => void;
 }
 
@@ -71,6 +71,12 @@ piClient.setDirectory(initialCurrentDirectory);
 // settings arrive.
 let unconfirmedBootDirectory = cachedDirectory || null;
 
+// Home is in view only because neither this client nor, so far, the server's
+// settings named a folder. Only the first settings answer may move it: a later
+// one tells of a folder another client went to.
+let homeStandsIn = false;
+let settingsHaveAnswered = false;
+
 const saveLastDirectory = (directory: string): void => {
   safeStorage.setItem('lastDirectory', directory);
   void updateDesktopSettings({ lastDirectory: directory });
@@ -85,6 +91,7 @@ export const useDirectoryStore = create<DirectoryStore>()(
 
       setDirectory: (path) => {
         const directory = resolveDirectoryPath(path, get().homeDirectory || safeStorage.getItem('homeDirectory'));
+        homeStandsIn = false;
         piClient.setDirectory(directory);
         saveLastDirectory(directory);
         set({ currentDirectory: directory, isHomeReady: true });
@@ -99,6 +106,8 @@ export const useDirectoryStore = create<DirectoryStore>()(
       discardUnconfirmedBootDirectory: () => {
         const stale = unconfirmedBootDirectory;
         unconfirmedBootDirectory = null;
+        homeStandsIn = false;
+        settingsHaveAnswered = true;
         const { currentDirectory, homeDirectory, isHomeReady } = get();
         if (!stale || currentDirectory !== stale) return null;
         // The home sync fills an empty directory in, but would leave a draft on
@@ -114,12 +123,23 @@ export const useDirectoryStore = create<DirectoryStore>()(
       // answered. A later response without one (another client moved to a
       // folder that has since gone) is not about the path this client booted
       // in, and must not pull it out of the folder it is working in.
-      confirmBootDirectory: () => {
+      // On a new device home may have arrived first; it then makes way for the
+      // folder the settings name, or for null when home was chosen meanwhile.
+      confirmBootDirectory: (lastDirectory) => {
+        const isStandIn = homeStandsIn;
         unconfirmedBootDirectory = null;
+        homeStandsIn = false;
+        settingsHaveAnswered = true;
+        if (!isStandIn || !lastDirectory) return;
+        const directory = resolveDirectoryPath(lastDirectory, get().homeDirectory);
+        piClient.setDirectory(directory);
+        set({ currentDirectory: directory });
       },
 
       resetForRuntimeSwitch: () => {
         unconfirmedBootDirectory = null;
+        homeStandsIn = false;
+        settingsHaveAnswered = false;
         homeResolveGeneration += 1;
         safeStorage.removeItem('lastDirectory');
         safeStorage.removeItem('homeDirectory');
@@ -150,6 +170,7 @@ export const useDirectoryStore = create<DirectoryStore>()(
         if (followsHome) {
           // Home stands in until a folder is picked. Saving it would replace
           // the folder the server remembers, which may still be on its way.
+          homeStandsIn = !settingsHaveAnswered;
           piClient.setDirectory(home);
         } else if (next !== currentDirectory) {
           piClient.setDirectory(next);
