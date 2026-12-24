@@ -106,22 +106,25 @@ describe('live status in a listing', () => {
     expect(readiness('working')).toBe('busy');
   });
 
-  test('counts with no folder open, because events still arrive to settle it', async () => {
-    pi.add('s1', { directory: '/other', row: { live: { lifecycle: 'busy', sequence: 4 } } });
-    const store = pi.newStore();
-    await store.connectWithoutProject();
-    await settle();
-    await store.refreshDirectoryCatalog('/other');
-    expect(rowOf(store, 's1')?.lifecycle).toBe('busy');
-    await pi.emit('session.lifecycle', 's1', { state: 'idle' }, { sequence: 9 });
-    expect(rowOf(store, 's1')?.lifecycle).toBe('idle');
-  });
+  for (const [situation, open] of [
+    ['no folder', (store: PiSessionStore) => store.connectWithoutProject()],
+    ['an empty folder', (store: PiSessionStore) => store.start({ directory: '/empty' })],
+  ] as const) {
+    test(`counts with ${situation} open, because events still arrive to settle it`, async () => {
+      pi.add('s1', { directory: '/other', row: { live: { lifecycle: 'busy', sequence: 4 } } });
+      const store = pi.newStore();
+      await open(store);
+      await settle();
+      await store.refreshDirectoryCatalog('/other');
+      expect(rowOf(store, 's1')?.lifecycle).toBe('busy');
+      await pi.emit('session.lifecycle', 's1', { state: 'idle' }, { sequence: 9 });
+      expect(rowOf(store, 's1')?.lifecycle).toBe('idle');
+    });
+  }
 
   test('is ignored without an event stream, because nothing could ever settle it', async () => {
     pi.add('s1', { directory: '/other', row: { live: { lifecycle: 'busy', sequence: 4 } } });
-    // An empty folder opens no event stream.
-    const store = await pi.attach('/empty');
-    expect(pi.streams).toHaveLength(0);
+    const store = pi.newStore();
     await store.refreshDirectoryCatalog('/other');
     expect(rowOf(store, 's1')?.lifecycle).toBe('idle');
   });

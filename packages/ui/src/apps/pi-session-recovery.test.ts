@@ -187,6 +187,7 @@ describe('a restarted daemon', () => {
     await answer.release();
     const id = await creating;
     // At the old position, everything the new daemon says would be ignored.
+    pi.sessions.get(id)!.messages.push({ id: 'a1', role: 'assistant', text: '' });
     await pi.emit('assistant.message.start', id, { messageId: 'a1', role: 'assistant', startedAt: 5 });
     expect(chat(store, id)?.lastSequence).toBe(1);
     expect(shown(store, id)).toEqual(['a1']);

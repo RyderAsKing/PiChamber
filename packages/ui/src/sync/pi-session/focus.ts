@@ -335,7 +335,11 @@ export class Focus {
         const initialDetail = shown.detail ?? await takePrefetch(shown.sessionId)?.catch(() => undefined);
         if (isCurrent()) await transcripts.hydrate(shown.sessionId, { initialHealth, initialDetail });
       }
-      if (isCurrent() && core.state.connection === 'ready') connection.markAttached();
+      if (!isCurrent() || core.state.connection !== 'ready') return;
+      // An empty folder has no transcript to attach with, and the other
+      // folders' rows still need the events.
+      connection.attach();
+      connection.markAttached();
     } catch (error) {
       if (!isCurrent()) return;
       if (asError(error).code !== 'INVALID_ARGUMENT') {
