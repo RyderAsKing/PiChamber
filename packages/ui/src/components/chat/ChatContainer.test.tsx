@@ -40,6 +40,20 @@ describe('a finished turn', () => {
     expect(page.select('[data-turn-activity-toggle=true]')).toEqual([]);
   });
 
+  test.each([
+    ['ends on a tool', []],
+    ['thinks once more', [{ parts: [{ type: 'thinking', text: 'Done?' }] }]],
+    ['fails after its last tool', [{ error: { code: 'overloaded', message: 'Too busy' } }]],
+  ] as Array<[string, Fields[]]>)('that %s still ends on what it said last', async (_name, later) => {
+    const [asked, first] = turn([says('First.'), tool('bash', { input: { command: 'ls' } }), says('All set.'), tool('bash', { input: { command: 'pwd' } })]);
+    await open([asked!, first!, ...later.map((fields) => ({ ...first!, id: id('a'), createdAt: 48_000, parts: [], ...fields }))]);
+    expect(said()).toContain('All set.');
+    expect(page.text()).not.toContain('First.');
+    await page.click(activity());
+    expect(rows()).toMatch(/^First\..*ls.*pwd/);
+    expect(rows()).not.toContain('All set.');
+  });
+
   test('that failed says why, and keeps what was written with the work', async () => {
     await open(turn([says('Half an')], { error: { code: 'overloaded', message: 'Too busy' } }));
     expect(said()).toEqual(['Fix it', 'Worked for 47.0s', 'Failed to send message with error:\n`Too busy`']);
@@ -215,6 +229,15 @@ describe('when a session cannot be shown', () => {
   });
 });
 
+test('a chat opened while Pi retries shows what it said before its last tool', async () => {
+  await open(
+    [...turn([says('Let me check.'), tool('bash')]), { id: id('a'), role: 'assistant', text: '', createdAt: 50_000, error: { code: 'overloaded', message: 'Too busy' } }],
+    { lifecycle: 'retry' },
+  );
+  expect(activity().getAttribute('aria-expanded')).toBe('true');
+  expect(rows()).toContain('Let me check.');
+});
+
 describe('while Pi works', () => {
   const reply = (messageId: string, parentId = 'u7') => event('assistant.message.start', { messageId, role: 'assistant', parentId, startedAt: Date.now() });
   const write = (messageId: string, delta: string) => event('assistant.message.delta', { messageId, contentIndex: 0, delta });
@@ -243,6 +266,26 @@ describe('while Pi works', () => {
     expect(isOpen()).toBe('true');
     await run('pwd', 'a8');
     expect(isOpen()).toBe('true');
+  });
+
+  test('text before a tool stays with the work until the turn ends there', async () => {
+    await write('a7', 'Let me check.');
+    expect(said()).toContain('Let me check.');
+    await run('ls', 'a7');
+    expect(isOpen()).toBe('true');
+    expect(rows()).toContain('Let me check.');
+    await run('ls', 'a7', 'end', { state: 'completed', endedAt: Date.now() });
+    await event('assistant.message.end', { messageId: 'a7' });
+    // Neither a lost connection nor a retry is the end.
+    await settle(() => setMobileConnectionUncertain(true));
+    expect(rows()).toContain('Let me check.');
+    await settle(() => setMobileConnectionUncertain(false));
+    await event('session.lifecycle', { state: 'retry', attempt: 2, message: 'Overloaded' });
+    expect(rows()).toContain('Let me check.');
+
+    await event('session.lifecycle', { state: 'idle' });
+    expect(rows()).not.toContain('Let me check.');
+    expect(said()).toContain('Let me check.');
   });
 
   test('a message sent meanwhile ends the turn as steered', async () => {

@@ -1,6 +1,7 @@
 import React from 'react';
 
 import { isLastTurnWorking } from '../lib/turns/assistantWorkingState';
+import { settleTurnReply } from '../lib/turns/settleTurnReply';
 import { partitionTurnNotices } from '../lib/turns/placeTurnNotices';
 import { summarizeTurnActivity } from '../lib/turns/summarizeTurnActivity';
 import type { SessionActivity, TurnRecord } from '../lib/turns/types';
@@ -20,14 +21,25 @@ const findAnswerMessageId = ({ summary, activityParts }: TurnRecord): string | u
 );
 
 /** A prompt with everything Pi did and said about it. */
-export const TurnBlock = React.memo(({ turn, session }: {
+export const TurnBlock = React.memo(({ turn: projectedTurn, session }: {
     turn: TurnRecord;
     /** Given to the last turn only. An earlier one is never live. */
     session?: SessionActivity;
 }) => {
-    const { turnId, activityParts, assistantMessages } = turn;
-    const isWorking = session !== undefined && isLastTurnWorking(turn, session);
+    const isWorking = session !== undefined && isLastTurnWorking(projectedTurn, session);
     const isAwaitingRecovery = !isWorking && session?.isAwaitingRecovery === true;
+    // A turn that may still go on keeps its latest text with the work that
+    // follows it. That includes one waiting for the connection, and one that
+    // retries: its failed message still holds the stream, so it does not count
+    // as working.
+    const mayContinue = isWorking
+        || session?.isAwaitingRecovery === true
+        || (session?.isWorking === true && !session.awaitingPromptEcho);
+    const turn = React.useMemo(
+        () => (mayContinue ? projectedTurn : settleTurnReply(projectedTurn)),
+        [mayContinue, projectedTurn],
+    );
+    const { turnId, activityParts, assistantMessages } = turn;
     const streamingMessageId = isWorking ? session.streamingMessageId : null;
     const hasActivity = activityParts.length > 0;
     const answerMessageId = findAnswerMessageId(turn);
@@ -35,6 +47,7 @@ export const TurnBlock = React.memo(({ turn, session }: {
         hasActivity,
         isWorking,
         hasAnswer: answerMessageId !== undefined,
+        holdsReply: turn.foldedReplyPartId !== undefined,
     });
 
     // With artifacts, the text between tool calls leaves the rail and sits in

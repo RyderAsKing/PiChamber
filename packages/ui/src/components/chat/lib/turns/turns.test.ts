@@ -123,8 +123,14 @@ describe('what a turn did, and what it answered', () => {
             [reply('a1', 'u1', 0, 1, [text('p1')], stop), reply('a2', 'u1', 0, 1, [text('p2')], stop)],
             ['p1:justification'], 'p2'],
         ['the answer is the last message that stopped normally',
-            [reply('a1', 'u1', 0, 1, [text('p1')], stop), reply('a2', 'u1', 0, 1, [tool('t1'), text('p2')])],
-            ['t1:tool', 'p2:justification'], 'p1'],
+            [reply('a1', 'u1', 0, 1, [text('p1')], stop), reply('a2', 'u1', 0, 1, [text('p2')], { finish: 'error' })],
+            ['p2:justification'], 'p1'],
+        ['a reply still being written is the answer, not the text of an earlier tool call',
+            [reply('a1', 'u1', 0, 1, [text('p1'), tool('t1')], stop), reply('a2', 'u1', 0, undefined, [text('p2')])],
+            ['p1:justification', 't1:tool'], 'p2'],
+        ['text that work follows is progress, though it is the last text',
+            [reply('a1', 'u1', 0, 1, [text('p1'), tool('t1')], stop), reply('a2', 'u1', 0, undefined, [tool('t2')])],
+            ['p1:justification', 't1:tool', 't2:tool'], 'p1'],
         ['a failed reply is not an answer, though it is the last text',
             [reply('a1', 'u1', 0, 1, [text('p1')], { finish: 'error' })], ['p1:justification'], 'p1'],
         ['blank text and blank thinking are left out',
@@ -348,8 +354,8 @@ describe('live parts in the last turn', () => {
 
     test.each<[string, Part[], string[]]>([
         ['a tool that changes state', [tool('t1', 'bash', {}, 'completed'), text('p1')], ['t0', 'p0', 't1']],
-        ['a tool that arrives', [tool('t1', 'bash', {}, 'running'), text('p1'), tool('t2')], ['t0', 'p0', 't1', 't2']],
-        ['text replaced by thinking', [tool('t1', 'bash', {}, 'running'), thinking('r1')], ['t0', 't1', 'r1']],
+        ['a tool that arrives', [tool('t1', 'bash', {}, 'running'), text('p1'), tool('t2')], ['t0', 'p0', 't1', 'p1', 't2']],
+        ['text replaced by thinking', [tool('t1', 'bash', {}, 'running'), thinking('r1')], ['t0', 'p0', 't1', 'r1']],
         ['text with another id', [tool('t1', 'bash', {}, 'running'), text('p9')], ['t0', 'p0', 't1']],
     ])('%s is read again', (_name, parts, rail) => {
         const before = lastTurn([user('u1'), done, reply('a2', 'u1', 2, undefined, [tool('t1', 'bash', {}, 'running'), text('p1')])]);

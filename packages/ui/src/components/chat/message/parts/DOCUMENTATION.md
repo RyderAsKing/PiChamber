@@ -29,6 +29,13 @@ The body of a reply never holds tools or thinking. With Settings → Chat →
 "Show all agent responses", `revealedPartIds` names the earlier text that the
 body shows as well; the rail and its counts stay the same.
 
+Text that a tool or thinking follows is progress while the turn can go on. When
+the turn ends there, that text is its answer: the projection names it in
+`foldedReplyPartId`, and `TurnBlock.tsx` moves it from the rail to the body
+(`lib/turns/settleTurnReply.ts`) once the turn is not working, retrying, or
+waiting for the connection. The projection cannot decide this, because every
+message of a working turn is complete while a tool runs.
+
 ## Tools
 
 `lib/chat/tools.ts` is the one place that knows Pi's tools: their titles, icons,

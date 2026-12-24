@@ -7,13 +7,15 @@ import { useContentChange } from '../contentChangeContext';
  * lead to more work, unless the person chose otherwise. Once settled only
  * they change it.
  */
-export const useTurnActivityDisclosure = ({ hasActivity, isWorking, hasAnswer }: {
+export const useTurnActivityDisclosure = ({ hasActivity, isWorking, hasAnswer, holdsReply }: {
     hasActivity: boolean;
     isWorking: boolean;
     hasAnswer: boolean;
+    /** The activity holds the latest text of a turn that may go on, which shows nowhere else. */
+    holdsReply: boolean;
 }): { isExpanded: boolean; toggle: () => void } => {
     const contentChanged = useContentChange();
-    const [isExpanded, setIsExpanded] = React.useState(isWorking && hasActivity && !hasAnswer);
+    const [isExpanded, setIsExpanded] = React.useState((isWorking && hasActivity && !hasAnswer) || holdsReply);
     const chosenRef = React.useRef(false);
     const hadAnswerRef = React.useRef(hasAnswer);
 
