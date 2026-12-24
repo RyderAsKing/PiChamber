@@ -34,7 +34,8 @@ const originOf = (address) => (typeof address === 'string' && URL.canParse(addre
 // its own parameters exactly as they were sent.
 const withoutPiChamberParams = (search) => {
   const parts = search.slice(1).split('&').filter((part) => !PICHAMBER_PARAMS.includes([...new URLSearchParams(part).keys()][0]));
-  return parts.length > 0 ? `?${parts.join('&')}` : '';
+  const query = parts.join('&');
+  return query && `?${query}`;
 };
 
 /**

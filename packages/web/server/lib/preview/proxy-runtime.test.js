@@ -142,7 +142,10 @@ describe('the dev server', () => {
     // Broken percent-encoding is the dev server's to judge.
     expect((await get('/bad?%zz=%', headers, extra)).status).toBe(200);
 
-    expect(seen.map(({ url }) => url)).toEqual(['/feedback?q=a+b', '/socket?room=1', '/bad?%zz=%']);
+    // What a page names with a relative address has the token in its cookie only.
+    expect((await send(`${origin}${base}/app.js`, { headers: { ...headers, cookie: token } })).status).toBe(200);
+
+    expect(seen.map(({ url }) => url)).toEqual(['/feedback?q=a+b', '/socket?room=1', '/bad?%zz=%', '/app.js']);
     for (const request of seen) {
       expect(request.headers).toMatchObject({ origin: devOrigin, referer: `${devOrigin}//other.example/x?x=1`, 'x-inertia': 'true', 'x-inertia-version': 'v1' });
       expect(JSON.stringify(request)).not.toMatch(/secret|oc_/);
