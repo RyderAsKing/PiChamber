@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'bun:test';
 
 import { PiRequestError } from '@/lib/pi/client';
-import { hydrateSessionFromDetail } from '@/lib/pi/event-reducer';
+import { hydrateSessionFromDetail, uniqueSessionMessages } from '@/lib/pi/event-reducer';
 
 import {
   asError,
@@ -65,6 +65,18 @@ describe('a session read from the server while it is already here', () => {
     expect(merged.toolsByCallId.get('call-1')).toBe('old');
     expect(merged.hasMoreBefore).toBe(false);
     expect(merged.beforeCursor).toBeUndefined();
+  });
+
+  test('keeps the earlier steps of a turn that is longer than the page', () => {
+    // A page that starts inside a turn also carries the prompt of that turn.
+    const [older, prompt, step, last] = ['older', 'prompt', 'step', 'last'].map((id, index) => message(id, index));
+    const merged = mergeHydratedSession(
+      session({ lastSequence: 6, hasMoreBefore: true, beforeCursor: 'last', messages: [prompt, last] }),
+      session({ hasMoreBefore: false, messages: [older, prompt, step, last] }),
+    );
+    expect(uniqueSessionMessages(merged).map(({ id }) => id)).toEqual(['older', 'prompt', 'step', 'last']);
+    expect(merged.parts.get('step:part')?.text).toBe('step');
+    expect(merged.hasMoreBefore).toBe(false);
   });
 
   test('drops the older pages when messages between them and the read are missing', () => {

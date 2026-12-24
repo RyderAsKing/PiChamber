@@ -105,11 +105,14 @@ const extensionStateOf = (session: PiReducerSessionState) => ({
   bashExecutions: session.bashExecutions,
 });
 
-/** What was paged in before the load's first message; none when the two do not meet. */
-const olderPagesOf = (existing: PiReducerSessionState, fetched: PiReducerSessionState): PiReducerMessage[] => {
-  const first = uniqueSessionMessages(fetched)[0];
+/**
+ * What was paged in before the load's page; none when the two do not meet. The
+ * cursor says where the page begins: its first message can be the prompt of a
+ * turn that began before it.
+ */
+const olderPagesOf = (existing: PiReducerSessionState, { beforeCursor }: PiReducerSessionState): PiReducerMessage[] => {
   const messages = uniqueSessionMessages(existing);
-  return first ? messages.slice(0, Math.max(0, messages.findIndex(({ id }) => id === first.id))) : [];
+  return messages.slice(0, Math.max(0, messages.findIndex(({ id }) => id === beforeCursor)));
 };
 
 /**
