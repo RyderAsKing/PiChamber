@@ -225,7 +225,7 @@ const SessionSidebarComponent: React.FC<SessionSidebarProps> = ({
               </Button>
             </div>
           ) : null}
-          {selecting ? <BulkActionBar /> : null}
+          {selecting ? <BulkActionBar isEditingFolder={editingFolder !== null} /> : null}
           {mobileVariant ? null : <SidebarFooter onOpenSettings={openSettings} />}
 
           <ProjectEditDialog

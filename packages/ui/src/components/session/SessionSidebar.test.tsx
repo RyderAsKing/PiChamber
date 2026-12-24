@@ -439,3 +439,20 @@ test('a folder folded just before a switch of server is not saved on the new one
     switchRuntimeEndpoint({ apiBaseUrl: '' });
   }
 });
+
+test('keys pressed in the Edit folder dialog leave the selection alone', async () => {
+  await open('folder');
+  await page.click('Select sessions');
+  await page.click(title('alpha-now'));
+  await page.fire('Beta', 'contextmenu', { button: 2, clientX: 5, clientY: 5 });
+  await settle(20);
+  await wholePage.click('Edit folder');
+  await settle(20);
+  const button = wholePage.select('[role=dialog] button')[0];
+  await wholePage.press(button, 'Backspace', { ctrlKey: true, metaKey: true });
+  await settle(20);
+  expect(rows()).toContain('alpha-now');
+  await wholePage.press(button, 'Escape');
+  await settle(20);
+  expect([...useSessionMultiSelectStore.getState().selectedIds]).toEqual(['alpha-now']);
+});

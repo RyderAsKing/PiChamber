@@ -47,7 +47,7 @@ const unarchive = async (ids: string[]) => {
  * mode. A selection with any open session archives those; one of archived
  * sessions only is deleted or brought back.
  */
-export const BulkActionBar: React.FC = () => {
+export const BulkActionBar: React.FC<{ isEditingFolder: boolean }> = ({ isEditingFolder }) => {
   const { confirmDelete } = useSidebar();
   const selectedIds = useSessionMultiSelectStore((state) => state.selectedIds);
   const openSessions = useCatalogUiSessions({ archived: false });
@@ -73,6 +73,8 @@ export const BulkActionBar: React.FC = () => {
   removeRef.current = remove;
 
   React.useEffect(() => {
+    // The keys pressed then are for the Edit folder dialog.
+    if (isEditingFolder) return;
     const onKeyDown = (event: KeyboardEvent) => {
       const target = event.target as HTMLElement | null;
       if (target?.isContentEditable || target?.tagName === 'INPUT' || target?.tagName === 'TEXTAREA') return;
@@ -88,7 +90,7 @@ export const BulkActionBar: React.FC = () => {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, []);
+  }, [isEditingFolder]);
 
   if (selectedIds.size === 0) return null;
   return (
