@@ -102,11 +102,11 @@ export const ChatInput = React.memo(function ChatInput({ scrollToBottom, showExt
   /** Read as the text changes, which can be before the next render. */
   const modeRef = React.useRef<ComposerMode>(initialMode);
   const [mode, showMode] = React.useState<ComposerMode>(initialMode);
-  const setMode = (next: ComposerMode) => {
+  const setMode = React.useCallback((next: ComposerMode) => {
     modeRef.current = next;
     box.marks = '!'.repeat(MODES.indexOf(next));
     showMode(next);
-  };
+  }, [box]);
   const isShell = mode !== 'normal';
   const menu = useComposerMenu(box, text, directory ?? null, useExtensionOverlayDims(sessionId));
   const insertStarter = useComposerRequests(box);
@@ -196,9 +196,13 @@ export const ChatInput = React.memo(function ChatInput({ scrollToBottom, showExt
   const onPaste = useComposerPaste(box, hasPlace, isShell);
   const drop = useComposerDrop(box, hasPlace);
   const editQueued = React.useCallback((content: string) => {
-    box.set(content);
+    // What is being written stays, below the follow-up. That one is a message,
+    // also when the box was at a shell command.
+    const written = box.textRef.current.trim() && box.marks + box.textRef.current;
+    setMode('normal');
+    box.set(written ? `${content}\n\n${written}` : content);
     box.focusSoon();
-  }, [box]);
+  }, [box, setMode]);
 
   // The editor is kept while dictation takes its place.
   const [viewStore] = React.useState(createComposerEditorViewStore);

@@ -348,6 +348,24 @@ test('a waiting follow-up sent now goes out as it was written, whatever the box 
   expect([sent().sort(), queued(), text, page.has('Run command')]).toEqual([['compactsession ', 'steer bye Best, R '], [], 'ls', true]);
 });
 
+test('a waiting follow-up taken back for editing keeps what is being typed, and is a message again', async () => {
+  await busy();
+  await open();
+  const editLater = async (typed: string) => {
+    await type('later');
+    await press('Enter');
+    await type(typed);
+    await page.click('Edit');
+    await settle();
+    const now = [text, queued(), page.has('Run command')];
+    await write('');
+    return now;
+  };
+  expect(await editLater('')).toEqual(['later', [], false]);
+  expect(await editLater('typing')).toEqual(['later\n\ntyping', [], false]);
+  expect(await editLater('!ls')).toEqual(['later\n\n!ls', [], false]);
+});
+
 test('a new chat on the branch that is checked out already is sent at the first press', async () => {
   git = {
     checkIsGitRepository: async () => false,
