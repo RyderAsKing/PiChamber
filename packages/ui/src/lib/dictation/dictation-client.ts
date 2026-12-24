@@ -24,6 +24,7 @@ export class DictationClient {
   private socketStarted = false;
   private chunks: Uint8Array[] = [];
   private audioBytes = 0;
+  private full = false;
   private finishing = false;
   private cancelled = false;
   private failures = 0;
@@ -37,14 +38,17 @@ export class DictationClient {
     private readonly providerConfigId: string,
     private readonly onState: (state: ConnectionState) => void,
     private readonly onError: (error: Error) => void,
+    /** The recording is as long as the server takes. What it holds can still be finished. */
+    private readonly onFull: () => void,
   ) {}
 
   begin(): void { void this.connect(); }
 
   append(chunk: Uint8Array): void {
-    if (this.cancelled || this.finishing || !chunk.byteLength) return;
+    if (this.cancelled || this.finishing || this.full || !chunk.byteLength) return;
     if (this.audioBytes + chunk.byteLength > MAX_AUDIO_BYTES) {
-      this.fail(new Error('Recording reached the five minute limit'));
+      this.full = true;
+      this.onFull();
       return;
     }
     const retained = chunk.slice();

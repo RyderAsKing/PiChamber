@@ -119,8 +119,15 @@ test('snippets are written out, and /compact is run here instead of reaching the
   await start();
   await settle(() => { queue('/compact keep names'); queue('bye #sig'); });
   await settle();
-  compact.mockRestore();
   expect([compacted, texts(), waiting()]).toEqual([[['s1', 'keep names']], ['bye Best, R'], []]);
+
+  // One that Pi refuses keeps its instructions, and lets later messages go.
+  compact.mockImplementation(async () => { throw new Error('Nothing to compact.'); });
+  await settle(() => { queue('/compact keep dates'); queue('next'); });
+  await settle();
+  compact.mockRestore();
+  expect([texts(), waiting(), marks()]).toEqual([['bye Best, R', 'next'], ['/compact keep dates'], [true, undefined]]);
+  expect(queues().sendingIds).toEqual({});
 });
 
 /** What the next message's row says about its last try. */

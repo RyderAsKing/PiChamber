@@ -73,8 +73,8 @@ mock.module('./composer/ui/ComposerAutocompletePopups', () => ({
     return props.open ? <p>{`Menu ${props.open}: ${props.query}`}</p> : null;
   },
 }));
-const dictation = { available: true, state: 'idle', error: null as string | null, elapsedSeconds: 0, subscribeLevel: () => () => {}, start: async () => {}, cancel: () => {}, finish: async () => { dictation.state = 'idle'; return ' spoken words '; } };
-mock.module('@/lib/dictation/use-composer-dictation', () => ({ useComposerDictation: () => dictation }));
+const dictation = { full: () => {}, available: true, state: 'idle', error: null as string | null, elapsedSeconds: 0, subscribeLevel: () => () => {}, start: async () => {}, cancel: () => {}, finish: async () => { dictation.state = 'idle'; return ' spoken words '; } };
+mock.module('@/lib/dictation/use-composer-dictation', () => ({ useComposerDictation: (full: () => void) => { dictation.full = full; return dictation; } }));
 
 const { ChatInput } = await import('./ChatInput');
 const { getPiSessionStore } = await import('@/apps/pi-session-store');
@@ -336,6 +336,25 @@ test('a waiting follow-up is sent now on its own, once, and leaves what is being
   await page.click('Send now with steering');
   expect(page.all('Check delivery status')).toHaveLength(1);
   expect(toasts).toEqual(['Pi said no.', 'Follow-up status uncertain. Check status before retrying.']);
+});
+
+test('a /compact that Pi refuses keeps its instructions, typed or waiting', async () => {
+  await open();
+  pi.fail('compactSession', new Error('Nothing to compact.'), true);
+  await type('/compact keep names');
+  await press('Enter');
+  expect([text, toasts]).toEqual(['/compact keep names', ['Nothing to compact.']]);
+  await press('Enter');
+  expect([sent().length, text]).toEqual([2, '']);
+
+  await busy();
+  await type('/compact keep dates');
+  await press('Enter');
+  pi.fail('compactSession', new Error('Nothing to compact.'), true);
+  await page.click('Send now with steering');
+  expect(queued()).toMatchObject([{ content: '/compact keep dates', sendFailed: true }]);
+  await page.click('Send now with steering');
+  expect(queued()).toEqual([]);
 });
 
 test('a waiting follow-up sent now goes out as it was written, whatever the box holds', async () => {
@@ -832,6 +851,15 @@ test.each<[name: string, act: () => unknown, after: string]>([
     await page.render(<ChatInput />);
   }
   expect(shown()).toBe(after);
+});
+
+test('a dictation that has reached its longest is finished by itself', async () => {
+  await open();
+  await write('my text');
+  await page.click('Start dictation');
+  await settle(() => dictation.full());
+  await settle(80);
+  expect([shown(), toasts]).toEqual(['my text spoken words|', ['Dictation stops after five minutes. Your words so far are being transcribed.']]);
 });
 
 test('dictated words go to the chat they were finished in, and replace nothing there', async () => {

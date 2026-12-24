@@ -21,8 +21,8 @@ export async function sendFollowUpNow(target: MessageQueueTarget, messageId: str
     try {
         const command = localCommandName(entry.content);
         if (command) {
-            await runLocalCommand(command, entry.content, target.sessionId);
-            queue.completeQueuedSend(target, entry.id);
+            if (await runLocalCommand(command, entry.content, target.sessionId)) queue.completeQueuedSend(target, entry.id);
+            else queue.markSendFailed(target, entry.id);
             return;
         }
 

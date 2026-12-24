@@ -27,6 +27,12 @@ settings, so app startup issues the request once instead of once per consumer.
   download-progress poll, where a memoized snapshot would freeze progress
   output. Mount and background reads use the memoized path.
 
+## Recording limit
+
+A recording holds at most five minutes, as the server does. At that point the
+client ignores further audio and calls `onFull`, and the composer finishes the
+recording, so the words spoken until then are kept.
+
 ## Failure semantics
 
 A failed status read is never cached as "dictation unavailable". The composer

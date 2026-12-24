@@ -31,15 +31,17 @@ export const localCommandName = (text: string): LocalCommandName | null => {
     return name !== null && Object.hasOwn(LOCAL_COMMANDS, name) ? name as LocalCommandName : null;
 };
 
-/** Runs the local command a message holds, and says so when it fails. A new session has nothing to act on yet. */
-export async function runLocalCommand(name: LocalCommandName, text: string, sessionId: string | null): Promise<void> {
+/** Runs the local command a message holds. False when it failed, which it also says. A new session has nothing to act on yet. */
+export async function runLocalCommand(name: LocalCommandName, text: string, sessionId: string | null): Promise<boolean> {
     if (!sessionId) {
         toast.error(`Open a session to use /${name}.`);
-        return;
+        return false;
     }
     try {
         await LOCAL_COMMANDS[name](sessionId, text.replace(/^\s*\/\S+/, '').trim());
+        return true;
     } catch (error) {
         toast.error(errorMessage(error, `/${name} failed.`));
+        return false;
     }
 }

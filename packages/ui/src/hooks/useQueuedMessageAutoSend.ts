@@ -291,12 +291,12 @@ export function useQueuedMessageAutoSend(enabledOrOptions?: boolean | { enabled?
       const localCommand = localCommandName(claimed.content);
       if (localCommand) {
         inFlightSessionsRef.current.add(targetKey);
-        try {
-          await runLocalCommand(localCommand, claimed.content, sessionId);
-        } finally {
-          inFlightSessionsRef.current.delete(targetKey);
-          useMessageQueueStore.getState().completeQueuedSend(target, claimed.id);
-        }
+        const isDone = await runLocalCommand(localCommand, claimed.content, sessionId);
+        inFlightSessionsRef.current.delete(targetKey);
+        const { completeQueuedSend, markSendFailed, clearSending } = useMessageQueueStore.getState();
+        if (isDone) completeQueuedSend(target, claimed.id);
+        else markSendFailed(target, claimed.id);
+        clearSending(target, claimed.id);
         return;
       }
 

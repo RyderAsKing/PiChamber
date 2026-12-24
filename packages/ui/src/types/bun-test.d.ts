@@ -52,9 +52,11 @@ declare module "bun:test" {
   export function afterEach(fn: () => void | Promise<void>): void;
   export function afterAll(fn: () => void | Promise<void>): void;
   export function setSystemTime(now?: Date | number): void;
-  export function spyOn<T extends object, K extends keyof T>(target: T, method: K): {
-    mockImplementation(fn: T[K]): { mockRestore(): void };
-  };
+  interface Spy<F> {
+    mockImplementation(fn: F): Spy<F>;
+    mockRestore(): void;
+  }
+  export function spyOn<T extends object, K extends keyof T>(target: T, method: K): Spy<T[K]>;
   export function mock<T extends (...args: never[]) => unknown>(fn?: T): T;
   export namespace mock {
     function module(moduleName: string, factory: () => Record<string, unknown>): void;

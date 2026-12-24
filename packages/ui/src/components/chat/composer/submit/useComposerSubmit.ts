@@ -93,12 +93,22 @@ export function useComposerSubmit(box: ComposerBox, options: ComposerSubmitOptio
 
             const command = isShell ? null : localCommandName(text);
             if (command) {
-                if (sessionId) {
-                    onSend();
-                    box.sent(identity, written);
+                if (!sessionId) {
+                    await runLocalCommand(command, text, sessionId);
+                    return;
                 }
+                const clearBox = () => { onSend(); box.sent(identity, written); };
+                if (command === 'compact') {
+                    // It may carry instructions, which stay until Pi has them.
+                    goingOut.add(outgoing);
+                    if (await runLocalCommand(command, text, sessionId)) clearBox();
+                    goingOut.delete(outgoing);
+                    return;
+                }
+                // The others may write in the box themselves.
+                clearBox();
                 await runLocalCommand(command, text, sessionId);
-                if (sessionId && (command === 'undo' || command === 'redo')) scrollToBottom?.();
+                if (command !== 'timeline') scrollToBottom?.();
                 return;
             }
 
