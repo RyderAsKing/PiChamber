@@ -599,24 +599,28 @@ export const oneLine = (value, max) => string(value)?.replace(/[\u0000-\u001f\u0
 // The working text keeps ESC, so its terminal colours survive.
 export const workingText = (value) => string(value)?.replace(/[\u0000-\u001a\u001c-\u001f\u007f-\u009f]/g, ' ').trim().slice(0, 200);
 
+const DIALOG_TEXT_CHARS = 10_000;
+
 /** A question an extension asks, or null when it could not be shown or answered. */
 export const projectExtensionDialog = (value) => {
   const dialog = pick(value, {
     requestId: stringUpTo(512),
     method: oneOf('select', 'confirm', 'input', 'editor', 'form', 'choose'),
-    title: stringUpTo(512),
   });
-  if (Object.keys(dialog).length < 3) return null;
+  if (Object.keys(dialog).length < 2) return null;
   const chooseFields = dialog.method === 'choose' ? projectExtensionChooseFields(value) : undefined;
   if (chooseFields?.choices.length === 0) return null;
   return {
     ...dialog,
+    // Extensions put a whole request in the title (#234), or none at all. The
+    // turn waits for the answer, so a dialog is never dropped over its title.
+    title: clipped(DIALOG_TEXT_CHARS)(value.title) ?? '',
     ...chooseFields,
     ...pick(value, {
-      message: clipped(2000),
+      message: clipped(DIALOG_TEXT_CHARS),
       options: listOf(clipped(256), 20),
       placeholder: clipped(512),
-      prefill: clipped(10_000),
+      prefill: clipped(DIALOG_TEXT_CHARS),
       fields: (fields) => (Array.isArray(fields) ? sanitizeExtensionFormFields(fields) : undefined),
       timeoutMs: (timeoutMs) => (timeoutMs <= 600_000 ? wholeAmount(timeoutMs) : undefined),
     }),

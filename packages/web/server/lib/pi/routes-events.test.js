@@ -112,6 +112,11 @@ describe('projectEventFrame', () => {
       { ...choose, choices: [{ id: 'x', label: 'X' }], allowNote: 'yes', toolCallId: 'c'.repeat(300) },
       { ...choose, choices: [{ id: 'x', label: 'X' }] },
     ],
+    // Extensions put a whole permission request in the title, or none at all; the turn waits for an answer either way.
+    ...['x'.repeat(5_000), ''].map((title) => (
+      ['extension.dialog', { requestId: 'r', method: 'confirm', title, message: 'm'.repeat(5_000) }, { requestId: 'r', method: 'confirm', title, message: 'm'.repeat(5_000) }]
+    )),
+    ['extension.dialog', { requestId: 'r', method: 'input' }, { requestId: 'r', method: 'input', title: '' }],
     ['extension.control', { control: { ...cycle, extra: 'dropped' } }, { control: cycle }],
     ['extension.control', { id: 'mode', removed: true }, { id: 'mode', removed: true }],
     ['extension.panel', { panel: { ...panel, extra: 'dropped' } }, { panel }],
