@@ -127,8 +127,7 @@ export const DefaultProjectsFolderSection: React.FC = () => {
             <Button variant="solid" size="sm" onClick={() => void save(trimmedValue)} disabled={busy !== null}>
               {'Save'}
             </Button>
-          ) : null}
-          {savedDir || draft ? (
+          ) : savedDir ? (
             <Button variant="ghost" size="sm" onClick={() => void save(null)} disabled={busy !== null}>
               {'Clear'}
             </Button>
