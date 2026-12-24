@@ -399,3 +399,20 @@ test('the workspace bar picks a folder and opens its latest session', async () =
   await page.click('All sessions');
   expect(rows()).toHaveLength(4);
 });
+
+test('the keyboard still opens a row or folds a folder after its menu was dismissed', async () => {
+  await open('folder');
+  const rightClickThenEnter = async (target: ReturnType<typeof title>) => {
+    await page.fire(target, 'mousedown', { button: 2 });
+    await page.fire(target, 'contextmenu', { button: 2, clientX: 5, clientY: 5 });
+    await settle(20);
+    await wholePage.press(wholePage.select('[role=menu]')[0], 'Escape');
+    await settle(20);
+    // Enter on a button is a click without a press before it.
+    await page.click(target);
+  };
+  await rightClickThenEnter(title('beta-yesterday'));
+  expect(useSessionUIStore.getState().currentSessionId).toBe('beta-yesterday');
+  await rightClickThenEnter(page.find('Alpha'));
+  expect(rows()).toEqual(['beta-yesterday', 'home-now']);
+});

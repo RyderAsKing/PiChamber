@@ -142,7 +142,8 @@ const Folder: React.FC<FolderProps> = ({ section: { project, sessions }, collaps
             onClick={(event) => {
               // Dropping the focus lets the hover actions hide when the pointer leaves.
               event.currentTarget.blur();
-              if (!pressOpensMenuRef.current) onToggle(project.id);
+              // A keyboard press has no click count, and no mouse press before it to reset the ref.
+              if (!pressOpensMenuRef.current || event.detail === 0) onToggle(project.id);
             }}
             className={cn(
               treeRowGapClassName,

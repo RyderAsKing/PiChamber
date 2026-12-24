@@ -227,7 +227,8 @@ const SessionRowComponent: React.FC<SessionRowProps> = ({ node, project, showFol
 
   const pressOpensMenuRef = React.useRef(false);
   const handlePress = (event: React.MouseEvent<HTMLElement>) => {
-    if (pressOpensMenuRef.current) return;
+    // A keyboard press has no click count, and no mouse press before it to reset the ref.
+    if (pressOpensMenuRef.current && event.detail > 0) return;
     if (selecting) {
       const selection = useSessionMultiSelectStore.getState();
       if (event.shiftKey) {
