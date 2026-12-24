@@ -798,6 +798,24 @@ test.each<[name: string, act: () => unknown, after: string]>([
   expect(shown()).toBe(after);
 });
 
+test('dictated words go to the chat they were finished in, and replace nothing there', async () => {
+  const words = deferred<string>();
+  const { finish } = dictation;
+  dictation.finish = () => words.promise.then((said) => { dictation.state = 'idle'; return said; });
+  await open();
+  await write('one', 0, 3);
+  await page.click('Start dictation');
+  dictation.state = 'recording';
+  await settle(() => ui().setCurrentSession('s2', '/repo'));
+  await settle(() => input().setPendingInputText('two'));
+  await page.click('Finish dictation');
+  await settle(() => ui().setCurrentSession('s1', '/repo'));
+  await settle(() => words.resolve('said'));
+  await settle(80);
+  dictation.finish = finish;
+  expect([text, savedDraft('s2')]).toEqual(['one', 'two said']);
+});
+
 test('an extension that watches the draft is told of it, after a pause, while the page is in use', async () => {
   const drafts = () => (pi.inputs.get('updateExtensionDraft') ?? []).map(([draft]) => (draft as { text: string }).text);
   const watch = (enabled: boolean) => say('s1', 'extension.editor.track', { enabled });
