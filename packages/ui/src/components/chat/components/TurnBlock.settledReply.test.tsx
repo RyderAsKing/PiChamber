@@ -8,6 +8,7 @@ import type { TurnGroupingContext, TurnRecord } from '../lib/turns/types';
 // which text parts each side is handed: the activity rail, and the body, which
 // drops the activity parts `revealedPartIds` does not name, as ChatMessage does.
 let rail: string[] = [];
+let railOpen = false;
 let body: string[] = [];
 let muted: string[] = [];
 
@@ -29,7 +30,8 @@ mock.module('@/components/chat/components/MessageRow', () => ({
     },
 }));
 mock.module('@/components/chat/components/TurnActivityRail', () => ({
-    default: ({ turn }: { turn: TurnRecord }) => {
+    default: ({ turn, isExpanded }: { turn: TurnRecord; isExpanded: boolean }) => {
+        railOpen = isExpanded;
         rail = turn.activityParts.map((activity) => activity.id);
         return null;
     },
@@ -119,6 +121,15 @@ describe('TurnBlock reply of a turn that ends on activity', () => {
     test('a retry does not settle the turn while the errored message keeps the stream id', () => {
         const retrying = [...endsOnTool(), entry('a3', 'assistant', [], 'error')];
         expect(show(retrying, { working: true, streamingId: 'a3' }).body).toEqual([]);
+    });
+
+    test('a turn first shown mid-retry or mid-outage opens the rail that holds its text', () => {
+        show([...endsOnTool(), entry('a3', 'assistant', [], 'error')], { working: true, streamingId: 'a3' });
+        expect(railOpen).toBe(true);
+        show(endsOnTool(), { recovering: true });
+        expect(railOpen).toBe(true);
+        show(endsOnTool());
+        expect(railOpen).toBe(false);
     });
 
     test('a new prompt waiting for its echo leaves the previous reply in the body', () => {
