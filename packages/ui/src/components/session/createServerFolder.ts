@@ -1,5 +1,5 @@
 import { runtimeFetch } from '@/lib/runtime-fetch';
-import { getRuntimeEndpointGeneration } from '@/lib/runtime-switch';
+import { getRuntimeKey } from '@/lib/runtime-switch';
 import { getAbsoluteParentPath } from './directoryExplorerPaths';
 
 const FALLBACK_ERROR = 'Couldn’t create the folder.';
@@ -21,10 +21,12 @@ export const readResponseError = async (response: Response, fallback: string): P
   return fallback;
 };
 
-export const assertSameServer = (generation: number): void => {
-  if (getRuntimeEndpointGeneration() !== generation) {
-    throw new Error('You switched servers before this finished. Try again.');
-  }
+/** Compares the server, not the connection: a phone reconnecting to the same server may carry on. */
+export const assertSameServer = (
+  runtimeKey: string,
+  message = 'You switched servers before this finished. Try again.',
+): void => {
+  if (getRuntimeKey() !== runtimeKey) throw new Error(message);
 };
 
 /**
@@ -33,11 +35,11 @@ export const assertSameServer = (generation: number): void => {
  * user chose, and steps up while the server says that one won't do.
  */
 export const createServerFolder = async (target: string, location: string): Promise<void> => {
-  const generation = getRuntimeEndpointGeneration();
+  const runtimeKey = getRuntimeKey();
   let workspace: string | null = location;
   let lastError = FALLBACK_ERROR;
   while (workspace) {
-    assertSameServer(generation);
+    assertSameServer(runtimeKey);
     const response = await runtimeFetch('/api/fs/mkdir', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },

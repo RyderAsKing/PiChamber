@@ -1,6 +1,6 @@
 import React from 'react';
 import { runtimeFetch } from '@/lib/runtime-fetch';
-import { getRuntimeEndpointGeneration } from '@/lib/runtime-switch';
+import { getRuntimeKey } from '@/lib/runtime-switch';
 import { useProjectsStore } from '@/stores/useProjectsStore';
 import { useUIStore } from '@/stores/useUIStore';
 import { useSessionUIStore } from '@/sync/session-ui-store';
@@ -78,9 +78,9 @@ export function useAddFolderSubmit({
   const addFolder = React.useCallback(
     (target: string, options: { create: boolean; location: string }) =>
       run('add', async () => {
-        const generation = getRuntimeEndpointGeneration();
+        const runtimeKey = getRuntimeKey();
         if (options.create) await createServerFolder(target, options.location);
-        assertSameServer(generation);
+        assertSameServer(runtimeKey);
         addAndOpen(target);
       }),
     [addAndOpen, run],
@@ -90,7 +90,7 @@ export function useAddFolderSubmit({
   const cloneRepository = React.useCallback(
     (remoteUrl: string, location: string) =>
       run('clone', async () => {
-        const generation = getRuntimeEndpointGeneration();
+        const runtimeKey = getRuntimeKey();
         const response = await runtimeFetch('/api/fs/clone', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
@@ -110,7 +110,10 @@ export function useAddFolderSubmit({
         if (typeof data.path !== 'string' || !data.path) {
           throw new Error('The clone finished, but the server didn’t say where. Add the folder from Folder on this server.');
         }
-        assertSameServer(generation);
+        assertSameServer(
+          runtimeKey,
+          `The clone finished on the server you switched from, in ${data.path}. Add the folder there.`,
+        );
         addAndOpen(data.path);
       }),
     [addAndOpen, run],
@@ -121,9 +124,9 @@ export function useAddFolderSubmit({
     (location: string, name: string, initGit: boolean) =>
       run('create', async () => {
         const target = `${trimTrailingSeparators(location)}/${name.trim()}`;
-        const generation = getRuntimeEndpointGeneration();
+        const runtimeKey = getRuntimeKey();
         await createServerFolder(target, location);
-        assertSameServer(generation);
+        assertSameServer(runtimeKey);
         if (initGit) {
           const initialized = await runtimeFetch('/api/git/init', {
             method: 'POST',
@@ -133,7 +136,7 @@ export function useAddFolderSubmit({
             const reason = await readResponseError(initialized, 'git init failed.');
             throw new Error(`The folder was created, but git init failed: ${reason}`);
           }
-          assertSameServer(generation);
+          assertSameServer(runtimeKey);
         }
         addAndOpen(target);
       }),

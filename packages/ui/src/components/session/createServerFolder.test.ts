@@ -2,11 +2,11 @@ import { beforeEach, describe, expect, mock, test } from 'bun:test';
 
 type Reply = { status: number; error?: string };
 
-let generation = 0;
+let runtimeKey = 'a';
 let answer: (workspace: string) => Reply = () => ({ status: 200 });
 const workspaces: string[] = [];
 
-mock.module('@/lib/runtime-switch', () => ({ getRuntimeEndpointGeneration: () => generation }));
+mock.module('@/lib/runtime-switch', () => ({ getRuntimeKey: () => runtimeKey }));
 mock.module('@/lib/runtime-fetch', () => ({
   runtimeFetch: async (_path: string, init: { query: { directory: string } }) => {
     workspaces.push(init.query.directory);
@@ -18,7 +18,7 @@ mock.module('@/lib/runtime-fetch', () => ({
 const { createServerFolder } = await import('./createServerFolder');
 
 beforeEach(() => {
-  generation = 0;
+  runtimeKey = 'a';
   workspaces.length = 0;
 });
 
@@ -55,7 +55,7 @@ describe('createServerFolder', () => {
 
   test('never continues on another server', async () => {
     answer = () => {
-      generation += 1;
+      runtimeKey = 'b';
       return { status: 400, error: 'Directory not found' };
     };
     await expect(createServerFolder('/home/u/code/app', '/home/u/code')).rejects.toThrow('You switched servers');
