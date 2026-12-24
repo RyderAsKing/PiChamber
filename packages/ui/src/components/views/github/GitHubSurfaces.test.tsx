@@ -240,11 +240,14 @@ test('an issue is commented on and closed in one press, and its draft survives a
 
 test('a title edit is saved, and one that fails keeps what was typed', async () => {
   await openIssue();
-  const edit = async (title: string) => { await page.type('Title', title); await click('Save'); };
   await click('More issue actions');
   await click('Edit title');
+  await page.type('Title', 'Login is quick');
+  await click('Close issue');
+  await click('Close as completed');
+  expect(github.issues[0].state).toBe('closed');
   github.down.add('issueUpdate');
-  await edit('Login is quick');
+  await click('Save');
   expect(toasts).toEqual(['issueUpdate is down']);
   expect(page.has('Title')).toBe(true);
   github.down.clear();

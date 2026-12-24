@@ -122,8 +122,8 @@ export const IssueDetail: React.FC<{ directory: string; repo: string; number: nu
   const update = (patch: Parameters<ReturnType<typeof store>['updateIssue']>[3]) => store().updateIssue(directory, repo, number, patch, github);
   const saveOrSay = async (patch: Parameters<typeof update>[0]) => {
     const result = await update(patch);
-    if (result.ok) setEditing(null);
-    else toast.error(gitHubErrorText(result, 'Update failed'));
+    if (!result.ok) toast.error(gitHubErrorText(result, 'Update failed'));
+    return result.ok;
   };
   const stateButton = (action: IssueStateAction) => (
     <GitHubConfirmButton
@@ -232,7 +232,7 @@ export const IssueDetail: React.FC<{ directory: string; repo: string; number: nu
                 github={github}
                 issue={issue}
                 busy={acting}
-                onSave={(patch) => void saveOrSay(patch)}
+                onSave={async (patch) => { if (await saveOrSay(patch)) setEditing(null); }}
                 onClose={() => setEditing(null)}
               />
             ) : null}
