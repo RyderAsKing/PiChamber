@@ -4,9 +4,14 @@ const isWindowsPath = (value: string): boolean => /^[a-zA-Z]:(?:\/|$)/.test(valu
 
 export const normalizeSeparators = (value: string): string => value.replace(/\\/g, '/');
 
-export const collapsePathSeparators = (value: string): string => {
+/**
+ * Repeated separators become one. A leading `//` names a network share only on
+ * a Windows server; elsewhere `//srv` is `/srv`, and keeping both spellings
+ * would add the same folder as two projects.
+ */
+export const collapsePathSeparators = (value: string, homeDirectory: string): string => {
   const normalized = normalizeSeparators(value);
-  if (normalized.startsWith('//')) {
+  if (normalized.startsWith('//') && isWindowsPath(normalizeSeparators(homeDirectory))) {
     return `//${normalized.slice(2).replace(/\/{2,}/g, '/')}`;
   }
   return normalized.replace(/\/{2,}/g, '/');
@@ -122,12 +127,15 @@ export const resolveInitialBrowseQuery = (
 ): string => {
   const trimmed = typeof defaultProjectsDir === 'string' ? defaultProjectsDir.trim() : '';
   if (!trimmed) return '~/';
-  const normalized = normalizeSeparators(trimmed);
+  const normalized = collapsePathSeparators(trimmed, homeDirectory);
   if (normalized === '~' || normalized.startsWith('~/')) {
     return ensureBrowseDirectoryPath(normalized);
   }
-  return absolutePathToDisplayPath(trimmed, homeDirectory);
+  return absolutePathToDisplayPath(normalized, homeDirectory);
 };
+
+/** Whether a path says where it is by itself: `/srv`, `~/code`, `C:\source`, `\\server\share`. */
+export const isFullPath = (value: string): boolean => /^(?:\/|~(?:\/|$)|[a-zA-Z]:(?:\/|$))/.test(normalizeSeparators(value.trim()));
 
 export const preserveRootSeparator = (value: string): string => {
   const trimmed = trimTrailingSeparators(value);

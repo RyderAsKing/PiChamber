@@ -5,6 +5,7 @@ import {
   SettingsFieldRow,
   SettingsSection,
 } from '@/components/sections/shared/SettingsSection';
+import { isFullPath } from '@/components/session/directoryExplorerPaths';
 import { toast } from '@/components/ui';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -34,6 +35,11 @@ export const DefaultProjectsFolderSection: React.FC = () => {
 
   const save = React.useCallback(async (path: string | null) => {
     const value = path?.trim() || null;
+    // `code` would mean a folder inside wherever the server was started.
+    if (value !== null && !isFullPath(value)) {
+      toast.error('Enter a full path, such as ~/code');
+      return;
+    }
     const generation = getRuntimeEndpointGeneration();
     setBusy('saving');
     await updateDesktopSettings({ defaultProjectsDir: value }, { immediate: true });

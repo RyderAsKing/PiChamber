@@ -84,10 +84,11 @@ const LEGACY_RETENTION_DAYS = 30;
 
 const isRetentionDays = (value) => Number.isInteger(value) && value >= 0 && value <= MAX_RETENTION_DAYS;
 
-// Not checked against the disk: Add folder can create a folder that is not
-// there yet, and a drive may be unmounted.
+// A full path or one under home; a relative one would depend on where the
+// server was started. Not checked against the disk: Add folder can create a
+// folder that is not there yet, and a drive may be unmounted.
 const isDefaultProjectsDir = (value) => value === null
-  || (typeof value === 'string' && value.trim().length > 0 && value.length <= MAX_PATH_LENGTH && !value.includes('\0'));
+  || (typeof value === 'string' && /^(?:[/\\]|~(?:[/\\]|$)|[a-zA-Z]:(?:[/\\]|$))/.test(value) && value.length <= MAX_PATH_LENGTH && !value.includes('\0'));
 
 const isRecord = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
 

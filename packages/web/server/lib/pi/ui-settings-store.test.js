@@ -190,10 +190,14 @@ describe('Pi UI settings store', () => {
     await expect(readJson(runtimeFile)).resolves.toEqual({ defaultProjectsDir: '/not/there/yet' });
     expect(await readJson(file)).not.toHaveProperty('defaultProjectsDir');
 
-    for (const invalid of [7, '', '  ', '/a\0b', 'x'.repeat(4097), ['/work']]) {
+    for (const invalid of [7, '', '  ', 'code', './code', '~other', '/a\0b', `/${'x'.repeat(4096)}`, ['/work']]) {
       await expect(store.write({ defaultProjectsDir: invalid })).rejects.toThrow('UI_SETTINGS_INVALID');
     }
     await expect(store.read()).resolves.toMatchObject({ defaultProjectsDir: '/not/there/yet' });
+
+    for (const valid of ['~', '~/code', 'C:\\source', 'D:/', '\\\\server\\share']) {
+      await expect(store.write({ defaultProjectsDir: valid })).resolves.toMatchObject({ defaultProjectsDir: valid });
+    }
 
     await expect(store.write({ defaultProjectsDir: null })).resolves.toMatchObject({ defaultProjectsDir: null });
   });

@@ -102,7 +102,7 @@ export function useAddFolderSubmit({
           let created = false;
           for (let depth = 0; depth < 32 && workspace; depth += 1) {
             if (getRuntimeEndpointGeneration() !== generation) {
-              throw new Error('The runtime changed. Try the folder again.');
+              throw new Error('You switched servers before this finished. Try again.');
             }
             const response = await postJson('/api/fs/mkdir', { path: target }, { directory: workspace });
             if (response.ok) {
@@ -123,7 +123,7 @@ export function useAddFolderSubmit({
           if (!created) throw new Error(lastError);
         }
         if (getRuntimeEndpointGeneration() !== generation) {
-          throw new Error('The runtime changed. Try the folder again.');
+          throw new Error('You switched servers before this finished. Try again.');
         }
         addAndOpen(target);
       }),

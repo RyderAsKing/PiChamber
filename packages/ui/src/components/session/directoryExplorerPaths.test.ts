@@ -8,6 +8,7 @@ import {
   getAbsoluteParentPath,
   getBrowseCurrentFolderName,
   getBrowseParentPath,
+  isFullPath,
   normalizeDirectoryPath,
   preserveRootSeparator,
   resolveInitialBrowseQuery,
@@ -80,9 +81,18 @@ describe('directoryExplorerPaths', () => {
     expect(preserveRootSeparator('C:/source/')).toBe('C:/source');
     expect(preserveRootSeparator('/')).toBe('/');
 
-    expect(collapsePathSeparators('//server//share///repo//')).toBe('//server/share/repo/');
-    expect(collapsePathSeparators('\\\\server\\share\\\\repo')).toBe('//server/share/repo');
-    expect(collapsePathSeparators('/opt//source///repo')).toBe('/opt/source/repo');
+    expect(collapsePathSeparators('//server//share///repo//', 'C:\\Users\\dev')).toBe('//server/share/repo/');
+    expect(collapsePathSeparators('\\\\server\\share\\\\repo', 'C:/Users/dev')).toBe('//server/share/repo');
+    expect(collapsePathSeparators('/opt//source///repo', '/home/dev')).toBe('/opt/source/repo');
+    // Not a share on Linux or macOS: one folder must not become two projects.
+    expect(collapsePathSeparators('//opt/source', '/home/dev')).toBe('/opt/source');
+    expect(resolveInitialBrowseQuery('//opt/source', '/home/dev')).toBe('/opt/source/');
+    expect(resolveInitialBrowseQuery('\\\\server\\share', 'C:\\Users\\dev')).toBe('//server/share/');
+  });
+
+  test('tells a full path from a relative one', () => {
+    expect(['/srv', '~', '~/code', '~\\code', 'C:\\source', 'c:', '\\\\server\\share'].filter((path) => !isFullPath(path))).toEqual([]);
+    expect(['', 'code', './code', '../code', '~other', 'abc:/x'].filter(isFullPath)).toEqual([]);
   });
 
   test('resolves absolute parent paths and handles root home directory expansion', () => {

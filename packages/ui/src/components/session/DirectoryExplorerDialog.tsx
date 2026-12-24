@@ -415,7 +415,7 @@ export const DirectoryExplorerDialog: React.FC<DirectoryExplorerDialogProps> = (
       setProjectName(value);
       return;
     }
-    browser.setQuery(collapsePathSeparators(value));
+    browser.setQuery(collapsePathSeparators(value, browser.explorerRootDirectory));
   };
 
   const handleKeyDown = (event: React.KeyboardEvent<HTMLInputElement>) => {
