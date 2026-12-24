@@ -236,6 +236,10 @@ export const createSessionResidency = ({
   };
 
   const startIn = async (cwd) => {
+    // Somebody may have deleted its file since. One that is there and cannot
+    // be read is still reported.
+    const last = dormant;
+    if (last && await isFileAbsent(last.sessionFile) && dormant === last) dormant = undefined;
     const isActiveFolder = !active && cwd === resolve(directories.defaultDirectory());
     let runtime;
     if (dormant && resolve(dormant.cwd) === cwd) {

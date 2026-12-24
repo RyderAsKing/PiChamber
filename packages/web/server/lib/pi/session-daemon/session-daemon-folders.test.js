@@ -139,7 +139,7 @@ describe('a folder\'s commands, skills, and models', () => {
     };
     names['providers.refresh'] = names['providers.list'];
     return {
-      pi, alpha, beta, refreshed,
+      pi, alpha, beta, daemon, refreshed,
       read: async (command, directory) => names[command](await daemon.request(command, directory ? { directory } : {})),
       started: () => pi.runtimes.map((runtime) => basename(runtime.cwd)),
     };
@@ -219,6 +219,17 @@ describe('a folder\'s commands, skills, and models', () => {
     expect(own.disposed).toBe(0);
     expect(await read('extensions.list', alpha)).toEqual(['alpha-command']);
     expect(started()).toEqual(['beta', 'alpha', 'alpha']);
+  });
+
+  // Deleted in a terminal, or by the pi CLI, once nothing here held it.
+  it('still come when the file of the session last used there is gone', async () => {
+    const { pi, beta, daemon, read } = await start({ idleTimeoutMs: 40 });
+    const record = await pi.addSession('used', { cwd: beta });
+    await daemon.request('sessions.open', { sessionId: 'used', directory: beta });
+    await vi.waitFor(() => expect(pi.runtimes[0].disposed).toBe(1), { timeout: 4_000 });
+    await rm(record.path);
+    expect(await read('extensions.list', beta)).toEqual(['beta-command']);
+    expect(pi.runtimes[1].options.sessionFile).toBeUndefined();
   });
 });
 
