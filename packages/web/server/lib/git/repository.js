@@ -141,6 +141,13 @@ export const parseNumstat = (raw) => linesOf(raw).flatMap((line) => {
   }];
 });
 
+/** The new name in numstat's `old => new` and `src/{old => new}/file`. */
+export const renamedPath = (filePath) => {
+  const [, prefix, destination, suffix] = filePath.match(/^(.*)\{[^{}]*\s=>\s([^{}]*)\}(.*)$/) ?? [];
+  if (destination !== undefined) return `${prefix}${destination}${suffix}`.replace(/\/+/g, '/');
+  return filePath.split(' => ').pop().trim();
+};
+
 const readGitInternalFile = async ({ repoRoot, git }, gitPath) => {
   const internalPath = await rawOrEmpty(git, ['rev-parse', '--git-path', gitPath]);
   return internalPath ? fsp.readFile(path.resolve(repoRoot, internalPath), 'utf8').catch(() => '') : '';

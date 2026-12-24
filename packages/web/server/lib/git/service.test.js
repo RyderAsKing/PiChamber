@@ -161,6 +161,16 @@ describe('repositories and status', () => {
     expect(await getRemotes(plain)).toEqual([]);
   });
 
+  it('counts the changed lines of renamed and non-ASCII files under the names it lists', async () => {
+    const { dir, git, write } = repository({ 'old.txt': 'a\nb\nc\nd\ne\nf\n', 'café.txt': 'one\n' });
+    git('mv', 'old.txt', 'new.txt');
+    write({ 'new.txt': 'a\nb\nc\nd\ne\nf\ng\n', 'café.txt': 'one\ntwo\n' });
+    git('add', '-A');
+    const { files, diffStats } = await getStatus(dir);
+    expect(files.map((file) => file.path).sort()).toEqual(['café.txt', 'new.txt']);
+    expect(diffStats).toEqual({ 'café.txt': { insertions: 1, deletions: 0 }, 'new.txt': { insertions: 1, deletions: 0 } });
+  });
+
   it('makes a folder a repository, even inside another one, and leaves an existing one alone', async () => {
     const parent = folder();
     const child = path.join(parent, 'child');

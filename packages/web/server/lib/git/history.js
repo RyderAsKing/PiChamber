@@ -118,13 +118,6 @@ export async function getLog(directory, options = {}) {
   return { all, latest: all[0] || null, total: baseLog.total };
 }
 
-/** The new name in numstat's `old => new` and `src/{old => new}/file`. */
-const renamedPath = (filePath) => {
-  const [, prefix, destination, suffix] = filePath.match(/^(.*)\{[^{}]*\s=>\s([^{}]*)\}(.*)$/) ?? [];
-  if (destination !== undefined) return `${prefix}${destination}${suffix}`.replace(/\/+/g, '/');
-  return filePath.split(' => ').pop().trim();
-};
-
 export async function getCommitFiles(directory, commitHash) {
   const { git } = await createRepositoryGitContext(directory);
   const entries = parseNumstat(await git.raw(['show', '--numstat', '--format=', commitHash]));

@@ -7,7 +7,7 @@ import {
   requireGitDirectory,
   trimmed,
 } from './command.js';
-import { createRepositoryGitContext, isGitRepository, parseNumstat, readMerge, readRebase } from './repository.js';
+import { createRepositoryGitContext, isGitRepository, parseNumstat, readMerge, readRebase, renamedPath } from './repository.js';
 
 const remoteExistenceCache = new Map();
 
@@ -61,15 +61,19 @@ const countNewFileLines = async (absolutePath) => {
   return text ? text.split('\n').length - (text.endsWith('\n') ? 1 : 0) : 0;
 };
 
+/** Git quotes and escapes non-ASCII names otherwise, unlike the status the counts belong to. */
+const PLAIN_NAMES = ['-c', 'core.quotepath=false'];
+
 const readDiffStats = async ({ git, repoRoot }, files) => {
   const stats = new Map();
   const [staged, working] = await Promise.all([
-    git.raw(['diff', '--cached', '--numstat']).catch(() => ''),
-    git.raw(['diff', '--numstat']).catch(() => ''),
+    git.raw([...PLAIN_NAMES, 'diff', '--cached', '--numstat']).catch(() => ''),
+    git.raw([...PLAIN_NAMES, 'diff', '--numstat']).catch(() => ''),
   ]);
   for (const entry of [...parseNumstat(staged), ...parseNumstat(working)]) {
-    const total = stats.get(entry.path) ?? { insertions: 0, deletions: 0 };
-    stats.set(entry.path, {
+    const filePath = renamedPath(entry.path);
+    const total = stats.get(filePath) ?? { insertions: 0, deletions: 0 };
+    stats.set(filePath, {
       insertions: total.insertions + entry.insertions,
       deletions: total.deletions + entry.deletions,
     });
