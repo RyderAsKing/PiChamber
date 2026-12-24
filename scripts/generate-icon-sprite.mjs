@@ -88,6 +88,8 @@ for (const remixName of variableByRemixName.keys()) {
 // --- Find the icons the source names ---
 
 const NAME = `["']([a-z][a-z0-9-]*)["']`
+/** A name an expression comes to: the whole of it, or a branch of `? :` or `??`. */
+const RESULT = `(?:^|\\?\\?|[?:])\\s*${NAME}`
 
 /** The text of each brace block that `opening`, a pattern ending in "{", starts. */
 const blocksAfter = (content, opening) => Array.from(content.matchAll(opening), (match) => {
@@ -106,17 +108,20 @@ const blocksAfter = (content, opening) => Array.from(content.matchAll(opening), 
 const namesIn = (content) => {
   const texts = [
     // <Icon name="x">, icon="x" and icon: "x"
-    [content, `<Icon\\b[^>]*\\bname={?\\s*${NAME}`],
-    [content, `\\b[Ii]con(?:=(?:{\\s*)?|:\\s*)${NAME}`],
+    [content, `(?:<Icon\\b[^>]*\\bname|\\b[Ii]con)=${NAME}`],
+    [content, `\\b[Ii]con:\\s*${NAME}`],
+    // The same with an expression: name={condition ? "x" : "y"}
+    ...blocksAfter(content, /(?:<Icon\b[^>]*\bname|\b[Ii]con)={/g).map((body) => [body, RESULT]),
+    ...Array.from(content.matchAll(/\b[Ii]con:\s*([^,;{\n]*)/g), ([, value]) => [value, RESULT]),
     // Functions that return an IconName, and records that hold them
     ...blocksAfter(content, /function\s+\w+\s*\([^)]*\)\s*:\s*IconName(?:\s*\|\s*null)?\s*{/g)
       .map((body) => [body, `\\breturn\\s+${NAME}`]),
-    ...blocksAfter(content, /:\s*Record<[^>]*IconName[^>]*>\s*=\s*{/g).map((body) => [body, NAME]),
+    ...blocksAfter(content, /:\s*Record<[^={]*\bIconName\b[^={]*>\s*=\s*{/g).map((body) => [body, NAME]),
   ]
   // const iconName = condition ? "x" : "y"
   if (/<Icon\b/.test(content)) {
     for (const [, initializer] of content.matchAll(/\b(?:const|let|var)\s+\w*IconName\b[^=]*=\s*([^]*?);/g)) {
-      texts.push([initializer, `(?:^|\\?\\?|[?:])\\s*${NAME}`])
+      texts.push([initializer, RESULT])
     }
   }
   return texts.flatMap(([text, pattern]) => Array.from(text.matchAll(new RegExp(pattern, "g")), ([, name]) => name))
