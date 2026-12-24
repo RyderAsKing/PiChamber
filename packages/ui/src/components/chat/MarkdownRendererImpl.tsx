@@ -1,6 +1,5 @@
 import React from 'react';
 import morphdom from 'morphdom';
-import { renderMermaidSVG } from 'beautiful-mermaid';
 import { cn } from '@/lib/utils';
 import { useOptionalThemeSystem } from '@/contexts/useThemeSystem';
 import { getDefaultTheme } from '@/lib/theme/themes';
@@ -21,7 +20,7 @@ import {
 import { createMermaidViewerRegistry, shouldRefreshMermaidViewers } from './markdown/mermaidViewer';
 import { streamPerfCount, streamPerfObserve } from '@/stores/utils/streamDebug';
 import { useMarkdownLinks } from './markdown/markdownLinks';
-import { mermaidRenders, mermaidColorsFromTheme, useMermaidPreview } from './markdown/mermaidInteractions';
+import { drawMermaid, mermaidRenders, mermaidColorsFromTheme, useMermaidPreview } from './markdown/mermaidInteractions';
 
 const useCurrentMermaidTheme = () => {
   const themeSystem = useOptionalThemeSystem();
@@ -81,7 +80,7 @@ const useDecorateContext = (
     return (source: string): MermaidRender =>
       mermaidRenders.getOrMake(`${themeId}:svg:${source}`, () => {
         try {
-          return { svg: renderMermaidSVG(source, colors) };
+          return { svg: drawMermaid(source, colors) };
         } catch {
           return {};
         }

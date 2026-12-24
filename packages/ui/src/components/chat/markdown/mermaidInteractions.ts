@@ -1,4 +1,5 @@
 import React from 'react';
+import { renderMermaidSVG } from 'beautiful-mermaid';
 import type { Theme } from '@/types/theme';
 import { useOpenChatPreview } from '../chatPreviewContext';
 import type { MermaidRender } from './decorate';
@@ -33,6 +34,12 @@ export const useMermaidPreview = (containerRef: React.RefObject<HTMLDivElement |
 
 /** Diagrams drawn lately, by theme, mode, and source: layout is slow, and a reply being written asks for each one again and again. */
 export const mermaidRenders = new RecentMap<MermaidRender>(100);
+
+/** The library asks Google for its fonts in every drawing. The app draws with its own, and asks no one. */
+const WEB_FONTS = /^\s*@import url\('https:\/\/fonts\.googleapis\.com\/[^']*'\);\n/gm;
+
+export const drawMermaid = (source: string, colors: ReturnType<typeof mermaidColorsFromTheme>): string =>
+  renderMermaidSVG(source, colors).replace(WEB_FONTS, '');
 
 export const mermaidColorsFromTheme = (theme: Theme) => ({
   bg: theme.colors.surface.elevated,

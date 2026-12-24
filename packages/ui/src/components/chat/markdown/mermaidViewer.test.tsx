@@ -7,7 +7,7 @@ import { createMermaidViewerRegistry, getMermaidViewerController, shouldRefreshM
 /** A 400 by 200 diagram in a square of 300 pixels, so it is fitted with room above and below. */
 const diagram = async (svg: Record<string, string> = { viewBox: '0 0 400 200' }) => {
   const draw = (size: Record<string, string>) => (
-    <div data-markdown="mermaid-block"><div data-markdown="mermaid-viewport"><div data-markdown="mermaid" data-md-original-svg={JSON.stringify(size)}>
+    <div data-markdown="mermaid-block" data-md-source={size.viewBox?.replaceAll(',', ' ')}><div data-markdown="mermaid-viewport"><div data-markdown="mermaid" data-md-original-svg={JSON.stringify(size)}>
       <svg {...size} /><button>Copy</button>
     </div></div></div>
   );
@@ -91,12 +91,20 @@ test('drags with the main button, and only a real drag swallows the click after 
   expect(shown()).toBe('-40 -100 400 400');
 });
 
-test('follows the diagrams on the page: a changed one is fitted anew, a removed one lets go', async () => {
+test('follows the diagrams on the page: new colours keep the view, a changed one is fitted anew, a removed one lets go', async () => {
   const page = await diagram();
   const first = page.controls();
   first!.zoomIn();
   page.viewers.refresh();
   expect(page.controls()).toBe(first);
+  await page.redraw({ viewBox: '0,0,400,200' });
+  page.viewers.refresh();
+  expect(page.controls()).not.toBe(first);
+  expect(page.shown()).toBe('40 -60 320 320');
+  await page.fire(window as never, 'resize');
+  expect(page.shown()).toBe('40 -60 320 320');
+  page.controls()!.fit();
+  expect(page.shown()).toBe('0 -100 400 400');
   await page.redraw({ viewBox: '0 0 600 600' });
   page.viewers.refresh();
   expect(page.controls()).not.toBe(first);

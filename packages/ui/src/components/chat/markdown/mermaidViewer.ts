@@ -21,6 +21,8 @@ type MermaidViewerController = {
   zoomIn: () => void;
   zoomOut: () => void;
   fit: () => void;
+  /** The part of the diagram now on screen. */
+  shown: () => MermaidViewBox;
   cleanup: () => void;
 };
 
@@ -262,7 +264,7 @@ const isPanExcludedTarget = (target: EventTarget | null): boolean => (
   target instanceof Element && Boolean(target.closest('button, a, [role="button"]'))
 );
 
-const createMermaidViewerController = (block: HTMLElement): MermaidViewerController | null => {
+const createMermaidViewerController = (block: HTMLElement, startAt?: MermaidViewBox): MermaidViewerController | null => {
   const viewport = getSvgViewport(block);
   const svg = block.querySelector<SVGSVGElement>('[data-markdown="mermaid"] svg');
   if (!viewport || !svg) {
@@ -380,7 +382,12 @@ const createMermaidViewerController = (block: HTMLElement): MermaidViewerControl
     }
   };
 
+  let size = getViewportSize(viewport);
+  // An observer also reports the size it starts with, which moves nothing.
   const onResize = (): void => {
+    const next = getViewportSize(viewport);
+    if (next.width === size.width && next.height === size.height) return;
+    size = next;
     fit();
   };
 
@@ -392,12 +399,14 @@ const createMermaidViewerController = (block: HTMLElement): MermaidViewerControl
   window.addEventListener('resize', onResize);
   const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(onResize);
   observer?.observe(viewport);
-  fit();
+  if (startAt) applyViewBox(startAt);
+  else fit();
 
   return {
     zoomIn,
     zoomOut,
     fit,
+    shown: () => currentBox,
     cleanup: () => {
       viewport.removeEventListener('wheel', onWheel);
       viewport.removeEventListener('pointerdown', onPointerDown);
@@ -419,14 +428,20 @@ const createMermaidViewerController = (block: HTMLElement): MermaidViewerControl
 export const createMermaidViewerRegistry = (container: HTMLElement): { refresh: () => void; cleanup: () => void } => {
   const controllers = new Map<HTMLElement, MermaidViewerController>();
   const signatures = new Map<HTMLElement, string>();
+  const sources = new Map<HTMLElement, string | null>();
 
   const refresh = (): void => {
+    // The same diagram in the colours of another theme stays where it was moved to.
+    const kept = new Map<HTMLElement, MermaidViewBox>();
     for (const [block, controller] of Array.from(controllers.entries())) {
       const signature = getBlockViewerSignature(block);
       if (!container.contains(block) || signature !== signatures.get(block)) {
+        const source = block.getAttribute('data-md-source');
+        if (source && source === sources.get(block)) kept.set(block, controller.shown());
         controller.cleanup();
         controllers.delete(block);
         signatures.delete(block);
+        sources.delete(block);
       }
     }
 
@@ -434,12 +449,13 @@ export const createMermaidViewerRegistry = (container: HTMLElement): { refresh: 
       if (controllers.has(block) || block.querySelector('[data-markdown="mermaid"] svg') === null) {
         continue;
       }
-      const controller = createMermaidViewerController(block);
+      const controller = createMermaidViewerController(block, kept.get(block));
       if (!controller) {
         continue;
       }
       controllers.set(block, controller);
       signatures.set(block, getBlockViewerSignature(block));
+      sources.set(block, block.getAttribute('data-md-source'));
       controllerByBlock.set(block, controller);
     }
   };
@@ -450,6 +466,7 @@ export const createMermaidViewerRegistry = (container: HTMLElement): { refresh: 
     }
     controllers.clear();
     signatures.clear();
+    sources.clear();
   };
 
   refresh();
