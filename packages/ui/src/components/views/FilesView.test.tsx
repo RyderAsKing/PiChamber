@@ -1,8 +1,9 @@
 import { act, mount, setGlobal, settle, wholePage } from '@/test-kit/page';
 import { pass } from '@/test-kit/clock';
-import { beforeEach, describe, expect, mock, spyOn, test } from 'bun:test';
+import { beforeEach, describe, expect, mock, setSystemTime, spyOn, test } from 'bun:test';
 import React from 'react';
 import { EditorState } from '@codemirror/state';
+import { acquireRuntimeUrlAuthToken } from '@/lib/runtime-auth';
 import { getRuntimeKey, switchRuntimeEndpoint } from '@/lib/runtime-switch';
 import { getDefaultTheme } from '@/lib/theme/themes';
 import { useDirectoryStore } from '@/stores/useDirectoryStore';
@@ -351,6 +352,25 @@ describe('an open file', () => {
     expect(after).not.toBe(before);
     await pass(4_000);
     expect(address()).toBe(after);
+  });
+
+  test('a PDF is not loaded again when the pass in its address is replaced', async () => {
+    let passes = 0;
+    setGlobal('fetch', async () => Response.json({ token: `pass-${passes += 1}`, expiresInMs: 60_000 }));
+    // The pass of an earlier test is too old by now.
+    setSystemTime(Date.now() + 3_600_000);
+    files.put('/repo/paper.pdf', '1');
+    await open(['paper.pdf']);
+    await settle(50);
+    const address = () => page.select('iframe')[0]?.getAttribute('src');
+    expect(address()).toContain('oc_url_token=pass-1');
+    // Something else, the Browser panel say, keeps a fresh pass at hand.
+    const release = acquireRuntimeUrlAuthToken();
+    await pass(200_000);
+    await settle(20);
+    release();
+    expect(passes).toBeGreaterThan(1);
+    expect(address()).toContain('oc_url_token=pass-1');
   });
 
   test('can be saved while its preview shows', async () => {
