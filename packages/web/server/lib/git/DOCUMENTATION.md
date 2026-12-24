@@ -7,7 +7,8 @@ This module provides Git repository operations for the web server runtime, inclu
 - `packages/web/server/lib/git/`: Git module directory containing all Git-related functionality.
   - `index.js`: Public API entry point imported by `packages/web/server/index.js`.
   - `routes.js`: `/api/git/*` endpoints. One `route` helper checks the directory, answers bad input with 400 and turns a failure into the route's error answer.
-  - `command.js`: Finds Git, builds its environment, and runs it: simple-git pinned to a folder, or the command itself. Also the queue per key.
+  - `binary.js`: Finds the Git to start, for this module and for cloning and ignore checks in `../fs`.
+  - `command.js`: Builds Git's environment and runs it: simple-git pinned to a folder, or the command itself. Also the queue per key.
   - `repository.js`: What a repository is: its root, the files and branches in it, its index queue, and a merge or rebase under way.
   - `status.js`, `diff.js`, `history.js`: Status, diffs, and commits with the operations on one commit.
   - `changes.js`: Stage, unstage, revert, commit and stash.

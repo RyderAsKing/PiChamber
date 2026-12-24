@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { registerFsRoutes } from '../fs/routes.js';
+import { resolveGitBinary } from '../git/binary.js';
 import { registerGitRoutes } from '../git/routes.js';
 import { registerGitHubRoutes } from '../github/index.js';
 import { createPreviewProxyRuntime } from '../preview/proxy-runtime.js';
@@ -43,7 +44,7 @@ export const registerWorkspaceIntegrations = ({
     normalizeDirectoryPath,
     resolveProjectDirectory,
     buildAugmentedPath,
-    resolveGitBinaryForSpawn: () => findExecutableOnPath('git') ?? 'git',
+    resolveGitBinaryForSpawn: resolveGitBinary,
     configRoots: [path.join(os.homedir(), '.config'), path.join(dataDir, 'projects')],
   });
   const terminalRuntime = createTerminalRuntime({

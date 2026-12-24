@@ -38,6 +38,8 @@ export const presentTailscaleStatus = (status: TailscaleStatus): TailscalePresen
     return { pill: 'Not signed in', tone: 'warning', missing: 'sign-in', headline: 'Tailscale is installed but you are not signed in.' };
   }
   switch (state) {
+    // A newer server can answer with a state this app does not know.
+    default: return { pill: 'Unknown', tone: 'neutral', headline: errorMessage ?? undefined };
     case 'off': return { pill: 'Off', tone: 'neutral' };
     case 'unavailable': return { pill: 'Unavailable', tone: 'neutral', missing: 'other', headline: errorMessage ?? 'Tailscale is not available on this computer.' };
     case 'blocked': return { pill: 'Blocked', tone: 'warning' };

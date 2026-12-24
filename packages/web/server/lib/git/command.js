@@ -4,7 +4,7 @@ import path from 'path';
 import os from 'os';
 import { execFile } from 'child_process';
 import { promisify } from 'util';
-import { isExecutableFile } from '../tunnels/executable-search.js';
+import { resolveGitBinary } from './binary.js';
 
 export const fsp = fs.promises;
 
@@ -58,49 +58,6 @@ export const requireGitDirectory = (value) => {
   const directory = normalizeDirectoryPath(value);
   if (typeof directory !== 'string' || !directory) throw new Error('Git directory is required');
   return directory;
-};
-
-// A `git.cmd` shim needs a shell to run; the `git.exe` beside it does not.
-const preferGitExe = (candidate) => {
-  const exe = candidate.replace(/\.(cmd|bat|com)$/i, '.exe');
-  return exe !== candidate && isExecutableFile(exe) ? exe : candidate;
-};
-
-const findExecutables = (candidates) => trimmedList(candidates).map(preferGitExe).filter((candidate) => isExecutableFile(candidate));
-
-const windowsGitInstallCandidates = () => (
-  trimmedList([process.env.ProgramFiles, process.env['ProgramFiles(x86)'], process.env.LocalAppData]).flatMap((root) => [
-    path.join(root, 'Git', 'cmd', 'git.exe'),
-    path.join(root, 'Git', 'bin', 'git.exe'),
-    path.join(root, 'Git', 'mingw64', 'bin', 'git.exe'),
-    path.join(root, 'Programs', 'Git', 'cmd', 'git.exe'),
-    path.join(root, 'Programs', 'Git', 'bin', 'git.exe'),
-  ])
-);
-
-const findWindowsGit = () => {
-  const [explicit] = findExecutables([process.env.GIT_BINARY, process.env.PICHAMBER_GIT_BINARY]);
-  if (explicit) return explicit;
-
-  const pathFolders = trimmedList((process.env.PATH || '').split(path.delimiter));
-  const onPath = pathFolders.flatMap((folder) => [path.join(folder, 'git.exe'), path.join(folder, 'git')]);
-  if (findExecutables(onPath).length > 0) return 'git';
-
-  const installed = findExecutables(windowsGitInstallCandidates());
-  const executables = installed.filter((candidate) => candidate.toLowerCase().endsWith('.exe'));
-  // simple-git takes a path with only these characters without complaint.
-  return executables.find((candidate) => /^([a-z]:)?([a-z0-9/.\\_~-]+)$/i.test(candidate))
-    ?? executables[0]
-    ?? installed[0]
-    ?? 'git.exe';
-};
-
-let resolvedGitBinary = null;
-
-export const resolveGitBinary = () => {
-  if (process.platform !== 'win32') return 'git';
-  resolvedGitBinary ??= findWindowsGit();
-  return resolvedGitBinary;
 };
 
 const isSocketPath = async (candidate) => (
@@ -179,7 +136,7 @@ export const createGit = (directory) => {
   const baseDir = requireGitDirectory(directory);
   const binary = resolveGitBinary();
   const options = { baseDir, binary };
-  if (binary === 'git' || binary === 'git.exe') return simpleGit(options);
+  if (binary === 'git') return simpleGit(options);
 
   // The path came from this machine's own install, so simple-git's warning about it says nothing new.
   const originalWarn = console.warn;

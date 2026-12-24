@@ -1,4 +1,5 @@
-import { execFileAsync, fsp, rawOrEmpty, resolveGitBinary, runGitCommand, succeeds, trimmed } from './command.js';
+import { resolveGitBinary } from './binary.js';
+import { execFileAsync, fsp, rawOrEmpty, runGitCommand, succeeds, trimmed } from './command.js';
 import { createRepositoryGitContext, parseNumstat, resolveGitFileContext } from './repository.js';
 
 const IMAGE_MAX_BYTES = 50 * 1024 * 1024;

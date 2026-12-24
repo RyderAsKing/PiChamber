@@ -170,6 +170,7 @@ describe('Tailscale', () => {
     ['no permission', { state: 'error', errorCode: 'permission_denied' }, ['Permission needed', 'sudo tailscale set --operator=$USER'], ['Copy fix command', 'Try again']],
     ['another error', { state: 'error', errorMessage: 'It broke.' }, ['Error', 'It broke.'], ['Try again']],
     ['an error without words', { state: 'error' }, ['Error', 'Something went wrong. Nothing was changed.'], ['Try again']],
+    ['a state from a newer server', { state: 'paused' as never, errorMessage: 'Paused by your admin.' }, ['Unknown', 'Paused by your admin.'], []],
     ['on, private', { state: 'active', url: TAILNET, config: { enabled: true, mode: 'private', httpsPort: 443 } }, ['On · Private', TAILNET, 'signed in to your Tailscale'], ['Copy Tailscale address']],
     ['on, public, not in DNS yet', { state: 'active', url: TAILNET, publicDns: 'pending', config: { enabled: true, mode: 'public', httpsPort: 443 } }, ['On · Public', 'waiting for DNS'], []],
     ['on, public, DNS unread', { state: 'active', url: TAILNET, publicDns: 'unknown', config: { enabled: true, mode: 'public', httpsPort: 443 } }, ["Couldn't check public DNS"], []],
