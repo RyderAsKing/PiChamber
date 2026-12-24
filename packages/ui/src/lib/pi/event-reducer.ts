@@ -56,7 +56,7 @@ export type {
   PiReducerState,
 } from './reducers/reducerTypes';
 export { createReducerPartMap, createReducerState } from './reducers/reducerTypes';
-export { aliasSyntheticUserIfPersisted, createReducerSession } from './reducers/reducerHelpers';
+export { aliasSyntheticUserIfPersisted, createReducerSession, uniqueSessionMessages } from './reducers/reducerHelpers';
 export { dismissExtensionDialog } from './reducers/extensionReducers';
 export { dropExtensionSurface } from './reducers/customSurfaceReducers';
 export { hydrateSessionFromDetail, projectSession } from './reducers/sessionProjection';

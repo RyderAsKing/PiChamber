@@ -472,15 +472,15 @@ describe('reading a chat while events arrive', () => {
     await pi.emit('assistant.message.start', 's1', { messageId: 'a1', role: 'assistant', parentId: 'user-s1-2', startedAt: 3 });
     await pi.emit('assistant.message.delta', 's1', { messageId: 'a1', contentIndex: 0, delta: 'half' });
 
-    // The file now holds the prompt under its own id, but not the running reply.
-    session.messages.push(user('entry-user', 'write a poem'));
+    // The prompt is stored by now, so a read has it under its own id; the running reply keeps its live one.
+    session.messages.push(user('entry-user', 'write a poem'), assistant('a1', 'half'));
     await pi.emitSnapshot('s1');
     expect(shown(store, 's1')).toEqual(['old: prior', 'entry-user: write a poem', 'a1: half']);
     expect(chat(store, 's1')?.lifecycle).toBe('busy');
     expect(chat(store, 's1')?.streamingMessages.has('a1')).toBe(true);
 
     // The rest of the reply was lost with the replay window.
-    session.messages.push(assistant('a1', 'half plus the rest'));
+    session.messages.splice(-1, 1, assistant('a1', 'half plus the rest'));
     session.lifecycle = 'idle';
     await pi.emitSnapshot('s1');
     expect(shown(store, 's1')).toEqual(['old: prior', 'entry-user: write a poem', 'a1: half plus the rest']);
@@ -572,8 +572,9 @@ describe('dropping idle transcripts', () => {
     expect(chat(store, 's1')).toBeUndefined();
 
     session.lifecycle = 'busy';
+    session.messages.push(user('u-new', 'how are you?'));
     await pi.emit('assistant.message.start', 's1', { messageId: 'user-s1-9', role: 'user', text: 'how are you?', startedAt: 9 });
-    expect(shown(store, 's1')).toEqual(['u-old: prior prompt', 'user-s1-9: how are you?']);
+    expect(shown(store, 's1')).toEqual(['u-old: prior prompt', 'u-new: how are you?']);
   });
 });
 

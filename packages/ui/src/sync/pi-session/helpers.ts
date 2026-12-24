@@ -2,7 +2,9 @@ import {
   aliasSyntheticUserIfPersisted,
   createReducerPartMap,
   createReducerState,
+  type PiReducerMessage,
   type PiReducerSessionState,
+  uniqueSessionMessages,
 } from '@/lib/pi/event-reducer';
 import { PiRequestError } from '@/lib/pi/client';
 import type { PiSessionLifecycleState } from '@/lib/pi/types';
@@ -103,7 +105,42 @@ const extensionStateOf = (session: PiReducerSessionState) => ({
   bashExecutions: session.bashExecutions,
 });
 
-/** A loaded session, with what this client knows that the load does not. */
+/** What was paged in before the load's first message; none when the two do not meet. */
+const olderPagesOf = (existing: PiReducerSessionState, fetched: PiReducerSessionState): PiReducerMessage[] => {
+  const first = uniqueSessionMessages(fetched)[0];
+  const messages = uniqueSessionMessages(existing);
+  return first ? messages.slice(0, Math.max(0, messages.findIndex(({ id }) => id === first.id))) : [];
+};
+
+/**
+ * Drop the stored copy of every reply that `existing` still has under its live
+ * id. Pi stores a reply when it ends, so the copy is never the older one.
+ */
+const dropStoredCopies = (session: PiReducerSessionState, existing: PiReducerSessionState): void => {
+  const toolCallsOf = (from: PiReducerSessionState, { id }: PiReducerMessage) => (
+    (from.partOrder.get(id) ?? []).flatMap((partId) => from.parts.get(partId)?.tool?.toolCallId ?? [])
+  );
+  const isOnlyIn = (other: PiReducerSessionState) => ({ id, role }: PiReducerMessage) => (
+    role === 'assistant' && !other.messages.has(id)
+  );
+  // Newest first, as a short answer can repeat.
+  const stored = uniqueSessionMessages(session).filter(isOnlyIn(existing)).reverse();
+  for (const live of uniqueSessionMessages(existing).filter(isOnlyIn(session)).reverse()) {
+    const calls = toolCallsOf(existing, live);
+    const index = stored.findIndex((reply) => {
+      const storedCalls = toolCallsOf(session, reply);
+      if (calls.length > 0 && storedCalls.length > 0) return storedCalls.some((call) => calls.includes(call));
+      return reply.text !== '' && reply.text === live.text && reply.createdAt >= live.createdAt;
+    });
+    if (index >= 0) session.messages.delete(stored.splice(index, 1)[0].id);
+  }
+};
+
+/**
+ * A loaded session, with what this client knows that the load does not. A load
+ * at or past this client's position holds every message up to there, under the
+ * ids Pi stored them with, so its messages replace the live copies.
+ */
 export const mergeHydratedSession = (
   fetched: PiReducerSessionState,
   existing: PiReducerSessionState | undefined,
@@ -132,14 +169,17 @@ export const mergeHydratedSession = (
   };
   if (existing.messages.size === 0 && !keepExisting) return { ...fetched, ...localState };
 
-  const keepPagedHistory = fetched.hasMoreBefore === true && existing.messages.size > 0;
+  const olderPages = fetched.hasMoreBefore === true && !existingIsNewer ? olderPagesOf(existing, fetched) : [];
+  const keepPaging = existing.hasMoreBefore !== undefined
+    && fetched.hasMoreBefore === true
+    && (existingIsNewer ? existing.messages.size > 0 : olderPages.length > 0);
   // A running extension command belongs to the lifecycle it came with. Mixed,
   // a busy session would read as a model turn (Stop, Steer, Thinking), or an
   // idle one as held.
-  const { lifecycle, runningCommand, streamingMessages } = keepExisting ? existing : fetched;
+  const { lifecycle, runningCommand } = keepExisting ? existing : fetched;
   const session: PiReducerSessionState = {
     ...fetched,
-    ...(keepPagedHistory && existing.hasMoreBefore !== undefined
+    ...(keepPaging
       ? { hasMoreBefore: existing.hasMoreBefore, beforeCursor: existing.beforeCursor }
       : {}),
     lifecycle,
@@ -149,20 +189,19 @@ export const mergeHydratedSession = (
     partOrder: new Map(fetched.partOrder),
     parts: createReducerPartMap(fetched.parts),
     toolsByCallId: new Map(fetched.toolsByCallId),
-    streamingMessages: new Set(streamingMessages),
+    streamingMessages: new Set((existingIsNewer ? existing : fetched).streamingMessages),
     queue: existing.queue.steering > 0 || existing.queue.followUp > 0 ? existing.queue : fetched.queue,
     model: (keepExisting && existing.model) || fetched.model || existing.model,
     thinking: (keepExisting && existing.thinking) || fetched.thinking || existing.thinking,
     ...(existingIsNewer ? extensionStateOf(existing) : {}),
     ...localState,
   };
-  if (!keepExisting && !keepPagedHistory) return session;
-
-  for (const [id, message] of existing.messages) {
-    if (keepExisting || !session.messages.has(id)) aliasSyntheticUserIfPersisted(session, id, message);
-  }
-  for (const [id, order] of existing.partOrder) {
-    if (!keepExisting && session.partOrder.has(id)) continue;
+  if (existingIsNewer) dropStoredCopies(session, existing);
+  const kept = existingIsNewer ? existing.messages : new Map(olderPages.map((message) => [message.id, message]));
+  for (const [id, message] of kept) {
+    aliasSyntheticUserIfPersisted(session, id, message);
+    const order = existing.partOrder.get(id);
+    if (!order) continue;
     session.partOrder.set(id, order);
     for (const partId of order) {
       const part = existing.parts.get(partId);
@@ -170,7 +209,7 @@ export const mergeHydratedSession = (
     }
   }
   for (const [callId, messageId] of existing.toolsByCallId) {
-    if (keepExisting || !session.toolsByCallId.has(callId)) session.toolsByCallId.set(callId, messageId);
+    if (kept.has(messageId)) session.toolsByCallId.set(callId, messageId);
   }
   return session;
 };

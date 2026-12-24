@@ -51,7 +51,10 @@ describe('a session read from the server while it is already here', () => {
   test('keeps the older pages, with their tool results, that were loaded before', () => {
     const here = session({
       hasMoreBefore: false,
-      messages: [message('old', 1, { type: 'tool', toolCallId: 'call-1', name: 'read', output: 'complete', state: 'completed' })],
+      messages: [
+        message('old', 1, { type: 'tool', toolCallId: 'call-1', name: 'read', output: 'complete', state: 'completed' }),
+        message('new', 2),
+      ],
     });
     const merged = mergeHydratedSession(
       session({ lastSequence: 6, hasMoreBefore: true, beforeCursor: 'new', messages: [message('new', 2)] }),
@@ -62,6 +65,14 @@ describe('a session read from the server while it is already here', () => {
     expect(merged.toolsByCallId.get('call-1')).toBe('old');
     expect(merged.hasMoreBefore).toBe(false);
     expect(merged.beforeCursor).toBeUndefined();
+  });
+
+  test('drops the older pages when messages between them and the read are missing', () => {
+    const merged = mergeHydratedSession(
+      session({ lastSequence: 6, hasMoreBefore: true, beforeCursor: 'new', messages: [message('new', 2)] }),
+      session({ hasMoreBefore: false, messages: [message('old', 1)] }),
+    );
+    expect([[...merged.messages.keys()], merged.hasMoreBefore, merged.beforeCursor]).toEqual([['new'], true, 'new']);
   });
 
   test('keeps notices, which only exist here, even before the first message', () => {

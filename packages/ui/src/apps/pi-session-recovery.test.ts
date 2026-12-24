@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import type { PiSessionStore } from '@/apps/pi-session-store';
 import { FakeClock } from '@/lib/pi/__tests__/fake-clock';
 import { PiRequestError } from '@/lib/pi/client';
+import { projectSession } from '@/lib/pi/event-reducer';
 import { getObservedPiStreamEpoch } from '@/lib/pi/transport';
 import { getRuntimeKey, switchRuntimeEndpoint } from '@/lib/runtime-switch';
 import { useNotificationStore } from '@/sync/notification-store';
@@ -281,6 +282,64 @@ describe('reconnecting to the same daemon', () => {
       expect(rowOf(store, 'open')?.lifecycle).toBe(expected);
       await send.release();
       await prompt;
+    });
+  }
+
+  // Pi stores each step of a turn under an id of its own, which only a read tells.
+  for (const [situation, older, ended, late] of [
+    ['during a turn', false, false, false],
+    ['during a turn in a long chat', true, false, false],
+    ['after a turn in a long chat', true, true, false],
+    ['during a turn, with the read answered after newer events', false, false, true],
+  ] as const) {
+    test(`shows each step once ${situation}`, async () => {
+      const reply = (id: string, text: string, createdAt: number, tool: Array<Record<string, unknown>> = []) => (
+        { id, role: 'assistant' as const, text, createdAt, parts: [{ type: 'text', id: `${id}:text:0`, index: 0, text }, ...tool] }
+      );
+      const session = pi.add('open', {
+        messages: [{ id: 'first', role: 'user', text: 'first', createdAt: 1 }],
+        older: older ? [{ id: 'older', role: 'user', text: 'older', createdAt: 0 }] : [],
+      });
+      const store = await pi.attach('/repo', 'open');
+      const texts = () => projectSession(chat(store, 'open')!).messages.map(({ role, text }) => `${role}: ${text}`);
+      const [prompt, step, last] = ['user-open-1', 'assistant-open-2', 'assistant-open-9'];
+      const start = (messageId: string, fields: Record<string, unknown>) => (
+        pi.emit('assistant.message.start', 'open', { messageId, role: 'assistant', parentId: prompt, ...fields })
+      );
+      const say = (messageId: string, delta: string) => (
+        pi.emit('assistant.message.delta', 'open', { messageId, partId: `${messageId}:text:0`, contentIndex: 0, delta })
+      );
+      const finish = async () => {
+        await pi.emit('assistant.message.end', 'open', { messageId: last, text: 'Done' });
+        await pi.emit('session.lifecycle', 'open', { state: 'idle' });
+      };
+      await pi.emit('session.lifecycle', 'open', { state: 'busy' });
+      await start(prompt, { role: 'user', parentId: undefined, text: 'go', startedAt: 10 });
+      await start(step, { startedAt: 11 });
+      await say(step, 'Looking');
+      await pi.emit('assistant.message.end', 'open', { messageId: step, text: 'Looking', continuing: true });
+      const tool = { toolCallId: 'call-1', name: 'read', state: 'completed' };
+      await pi.emit('session.tool.start', 'open', { ...tool, messageId: step, partId: `${step}:tool:call-1`, state: 'running' });
+      await pi.emit('session.tool.end', 'open', { ...tool, messageId: step, partId: `${step}:tool:call-1`, output: 'x' });
+      await start(last, { startedAt: 30 });
+      await say(last, 'Do');
+      if (ended) await finish();
+
+      session.messages = [
+        ...session.messages,
+        { id: 'stored-1', role: 'user', text: 'go', createdAt: 10 },
+        reply('stored-2', 'Looking', 12, [{ ...tool, type: 'tool', id: 'stored-2:tool:call-1', index: 1, output: 'x' }]),
+        ended ? reply('stored-3', 'Done', 35) : reply(last, 'Do', 30),
+      ];
+      const read = late ? pi.hold('getSession:open') : undefined;
+      if (late) await pi.emitSnapshot('open', { resync: true });
+      else await pi.reconnect();
+      if (!ended) await say(last, 'ne');
+      await read?.release();
+      const expected = ['user: first', 'user: go', 'assistant: Looking'];
+      expect(texts().slice(0, 3)).toEqual(expected);
+      if (!ended) await finish();
+      expect(texts()).toEqual([...expected, 'assistant: Done']);
     });
   }
 
