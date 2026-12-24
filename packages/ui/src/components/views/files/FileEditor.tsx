@@ -177,11 +177,13 @@ export const FileEditor: React.FC<FileEditorProps> = ({ root, path, isVisible, w
     : undefined;
 
   const readOptions = document.readOptions;
+  const version = String(file.version);
   const assetQuery = {
     path,
     directory: root,
     allowOutsideWorkspace: readOptions.allowOutsideWorkspace ? 'true' : undefined,
     outsideFileGrant: readOptions.outsideFileGrant,
+    version,
   };
 
   const renderContent = () => {
@@ -197,7 +199,7 @@ export const FileEditor: React.FC<FileEditorProps> = ({ root, path, isVisible, w
     if (kind === 'pdf') return <PdfPreview path={path} query={assetQuery} />;
     if (kind === 'binary') return <BinaryNotice onDownload={() => download()} onShare={share} />;
     if (mode === 'preview' && format !== 'text') {
-      return <FormatPreview format={format} path={path} root={root} text={file.draft} onEdit={(text) => { if (canEdit) document.edit(text); }} />;
+      return <FormatPreview format={format} path={path} root={root} text={file.draft} version={version} onEdit={(text) => { if (canEdit) document.edit(text); }} />;
     }
     if (isEditing) {
       return (

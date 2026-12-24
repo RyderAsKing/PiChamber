@@ -331,6 +331,25 @@ describe('an open file', () => {
     expect(page.select('iframe')).toHaveLength(1);
   });
 
+  test.each([['index.html', 'iframe'], ['photo.png', 'img'], ['paper.pdf', 'iframe']])('%s is loaded again when it changes, and only then', async (name, element) => {
+    files.put(`/repo/${name}`, '1');
+    localStorage.setItem('pichamber:files:html-viewer-mode', 'preview');
+    await open([name]);
+    await settle(50);
+    const address = () => page.select(element)[0]?.getAttribute('src');
+    const before = address();
+    await pass(4_000);
+    expect(address()).toBe(before);
+    files.put(`/repo/${name}`, '2');
+    await pass(4_000);
+    await settle(20);
+    const after = address();
+    expect(after).toBeTruthy();
+    expect(after).not.toBe(before);
+    await pass(4_000);
+    expect(address()).toBe(after);
+  });
+
   test('can be saved while its preview shows', async () => {
     files.put('/repo/todo.md', 'one');
     await open(['todo.md']);

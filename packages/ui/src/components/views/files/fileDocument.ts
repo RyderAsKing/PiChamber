@@ -25,6 +25,8 @@ export type FileState = {
   status: 'loading' | 'ready' | 'failed';
   error: string | null;
   kind: FileKind;
+  /** Goes up with each version on disk, so a page or a picture is loaded again. */
+  version: number;
   /** What is on disk, as far as known, and what the user made of it. Both with plain line ends. */
   content: string;
   draft: string;
@@ -67,7 +69,7 @@ export class FileDocument {
     private files: FilesAPI,
   ) {
     this.state = {
-      status: 'loading', error: null, kind: kindFromName(path), content: '', draft: '', saving: false, refused: false, conflict: null,
+      status: 'loading', error: null, kind: kindFromName(path), version: 0, content: '', draft: '', saving: false, refused: false, conflict: null,
     };
   }
 
@@ -127,7 +129,7 @@ export class FileDocument {
   async reload() {
     const load = ++this.load;
     const kind = kindFromName(this.path);
-    if (kind !== 'text' && kind !== 'svg') return this.set({ status: 'ready' });
+    if (kind !== 'text' && kind !== 'svg') return this.set({ status: 'ready', version: load });
     if (this.state.status === 'failed') this.set({ status: 'loading', error: null });
     try {
       if (!this.reachable) return;
@@ -137,7 +139,7 @@ export class FileDocument {
       const content = normalizeEditorLineEndings(raw);
       this.revision = revision;
       this.lineEnding = detectFileLineEnding(raw);
-      this.set({ status: 'ready', kind, content, draft: content, refused: false });
+      this.set({ status: 'ready', kind, version: load, content, draft: content, refused: false });
     } catch (error) {
       if (load !== this.load || !this.reachable) return;
       if (isNoFileError(error)) {
@@ -149,10 +151,15 @@ export class FileDocument {
 
   /** Follows a change made by another program. Edits are never replaced: saving them asks. */
   async check() {
-    if (this.state.status !== 'ready' || this.revision === undefined || this.dirty || this.running || !this.reachable) return;
+    const { status, kind } = this.state;
+    // Pictures and PDFs are not read here, so the first look only notes which version is shown.
+    const isAsset = kind === 'image' || kind === 'pdf';
+    if (status !== 'ready' || (this.revision === undefined && !isAsset) || this.dirty || this.running || !this.reachable) return;
     const known = this.revision;
     const now = await this.files.statFile(this.path, { ...this.readOptions, knownRevision: known }).catch(() => null);
-    if (now?.revision && now.revision !== known && this.revision === known && !this.dirty) await this.reload();
+    if (!now?.revision || now.revision === known || this.revision !== known || this.dirty) return;
+    if (isAsset) this.revision = now.revision;
+    if (known !== undefined) await this.reload();
   }
 
   edit(draft: string) {
@@ -189,7 +196,7 @@ export class FileDocument {
       });
       if (!result.success) throw new Error('Failed to write file');
       this.revision = result.revision;
-      this.set({ saving: false, content: draft, conflict: null });
+      this.set({ saving: false, version: ++this.load, content: draft, conflict: null });
       if (this.reachable) sessionEvents.requestGitRefresh({ directory: this.root, paths: [getDisplayPath(this.root, this.path)] });
     } catch (error) {
       if (!isFileRevisionConflict(error)) {

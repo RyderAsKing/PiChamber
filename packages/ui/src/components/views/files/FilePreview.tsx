@@ -91,8 +91,8 @@ export const SourceView: React.FC<{ path: string; text: string; wrapLines: boole
 };
 
 /** The project is part of the address, so the page's own scripts, styles and images are found too. */
-const HtmlPreview: React.FC<{ root: string; path: string }> = ({ root, path }) => {
-  const { url, error } = useAssetUrl(`/api/fs/serve/${[base64UrlEncode(root), ...getRelativeFilePath(path, root).split('/').map(encodeURIComponent)].join('/')}`);
+const HtmlPreview: React.FC<{ root: string; path: string; version: string }> = ({ root, path, version }) => {
+  const { url, error } = useAssetUrl(`/api/fs/serve/${[base64UrlEncode(root), ...getRelativeFilePath(path, root).split('/').map(encodeURIComponent)].join('/')}`, { version });
   if (error) return <FileMessage error>{error}</FileMessage>;
   return url ? (
     <iframe src={url} className="block h-full w-full border-none" sandbox="allow-scripts allow-same-origin allow-forms" title="HTML preview" />
@@ -115,10 +115,11 @@ export const FormatPreview: React.FC<{
   path: string;
   root: string;
   text: string;
+  version: string;
   onEdit: (text: string) => void;
-}> = ({ format, path, root, text, onEdit }) => {
+}> = ({ format, path, root, text, version, onEdit }) => {
   if (format === 'html') {
-    return isFilePathWithinDirectory(path, root) ? <HtmlPreview root={root} path={path} />
+    return isFilePathWithinDirectory(path, root) ? <HtmlPreview root={root} path={path} version={version} />
       : <FileMessage>This page is outside the project, so only its source can be shown.</FileMessage>;
   }
   if (format === 'diagram') return <div className="h-full min-h-[400px] overflow-hidden"><DiagramEditor xml={text} onChange={onEdit} /></div>;
