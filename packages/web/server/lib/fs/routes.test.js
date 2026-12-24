@@ -264,9 +264,21 @@ describe('reading a file', () => {
     const disposition = async (name) => (await api.get('raw', { path: at(name), download: 'true' })).header('content-disposition');
     expect(await disposition('logo.png')).toBe('attachment; filename="logo.png"; filename*=UTF-8\'\'logo.png');
     expect(await disposition('文件.txt')).toBe(`attachment; filename=".txt"; filename*=UTF-8''${encodeURIComponent('文件.txt')}`);
-    expect((await api.get(page('page.html'))).header('content-type')).toContain('text/html');
     expect((await api.get('raw', { path: at('gone') })).status).toBe(404);
     expect((await api.get('raw', { path: root })).status).toBe(400);
+  });
+});
+
+describe('a page of a project', () => {
+  it('finds its own files, also with a pass in its address, and nothing of PiChamber\'s', async () => {
+    await write({ 'site/index.html': '<p>', 'site/app.js': '1' });
+    await fsPromises.mkdir(path.join(outside, '.config'));
+    await fsPromises.writeFile(path.join(outside, '.config', 'settings.json'), '{}');
+    const api = await start();
+    expect((await api.get(page('site/index.html'))).header('content-type')).toContain('text/html');
+    expect((await api.get(page('site/app.js').replace('/site', '.a-pass/site'))).status).toBe(200);
+    expect((await api.get('read', { path: path.join(outside, '.config', 'settings.json') })).status).toBe(200);
+    expect((await api.get(page(encodeURIComponent('../outside/.config/settings.json')))).status).toBe(400);
   });
 });
 

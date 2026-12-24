@@ -414,13 +414,17 @@ export const registerFsRoutes = (app, {
   });
 
   // A page to look at, by its project and its path in there. The project is in
-  // the path, base64url, so the page's own relative links keep it.
-  route('get', /^\/api\/fs\/serve\/([\w-]+)\/(.+)$/, { failure: 'Failed to serve file', ...FILE_ERRORS }, async (req, res) => {
+  // the path, base64url, so the page's own relative links keep it. So is the
+  // pass of a reader without a session cookie, which sign-in has checked.
+  route('get', /^\/api\/fs\/serve\/([\w-]+)(?:\.[\w-]+)?\/(.+)$/, { failure: 'Failed to serve file', ...FILE_ERRORS }, async (req, res) => {
     if (req.query.allowOutsideWorkspace === 'true') {
       throw refusal(403, 'allowOutsideWorkspace is not permitted for this endpoint');
     }
     const directory = Buffer.from(req.params[0], 'base64url').toString();
-    const { file, stats } = await openFile({ query: { directory } }, path.resolve(directory, req.params[1]));
+    const target = path.resolve(directory, req.params[1]);
+    // The page's own scripts can ask too, so not PiChamber's config or another worktree.
+    if (!isPathInside(path.resolve(directory), target)) throw refusal(400, 'Path is outside of active workspace');
+    const { file, stats } = await openFile({ query: { directory } }, target);
     if (stats.size > MAX_SERVE_BYTES) throw refusal(413, 'File too large to serve');
     await sendBytes(res, file, mimeTypeOf(file));
   });

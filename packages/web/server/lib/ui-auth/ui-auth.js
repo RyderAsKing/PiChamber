@@ -18,6 +18,7 @@ const SESSION_TTL_MS = 12 * 60 * 60 * 1000;
 const TRUSTED_DEVICE_SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 const URL_AUTH_TOKEN_TTL_MS = 60 * 1000;
 const URL_AUTH_TOKEN_PREFIX = 'oc_url_';
+const PAGE_PASS_TTL_MS = 60 * 60 * 1000;
 
 const LOGIN_ATTEMPT_LIMITS = {
   maxAttempts: Number(process.env.PICHAMBER_RATE_LIMIT_MAX_ATTEMPTS) || 10,
@@ -45,7 +46,8 @@ const EVENT_STREAM_PATH = '/api/pi/events';
 // bearer-only client such as the mobile app has no session cookie to fall
 // back on, so it takes the short-lived URL token. `/api/fs/serve/*` stays off
 // the list: it renders workspace HTML with scripts, which could read the
-// token from its own URL and use it elsewhere.
+// token from its own URL and use it elsewhere. Pages have a pass of their own
+// (PAGE_WITH_PASS).
 const URL_AUTH_HTTP_PATHS = new Set([EVENT_STREAM_PATH, '/api/fs/raw']);
 
 const isEventStreamRequest = (req) => req.method === 'GET' && requestUrlOf(req)?.pathname === EVENT_STREAM_PATH;
@@ -65,6 +67,17 @@ const getUrlAuthTokenFromRequest = (req) => {
     : req.method === 'GET' && URL_AUTH_HTTP_PATHS.has(url.pathname);
   const token = allowed ? url.searchParams.get('oc_url_token')?.trim() : '';
   return token?.startsWith(URL_AUTH_TOKEN_PREFIX) ? token.slice(URL_AUTH_TOKEN_PREFIX.length) : null;
+};
+
+// A previewed page of a project, with the pass its reader was given. It is
+// matched on the address as sent, as the route does: tidied up first (`..`
+// steps), an address could show this check one project and the route another.
+const PAGE_WITH_PASS = /^\/api\/fs\/serve\/([\w-]+)\.([\w-]+)\//;
+
+/** The project a request for a page is for and the pass in its address, or null. */
+const getPagePassFromRequest = (req) => {
+  const match = req.method === 'GET' ? PAGE_WITH_PASS.exec(req.originalUrl || req.url) : null;
+  return match && { project: match[1], token: Buffer.from(match[2], 'base64url').toString() };
 };
 
 // Principal of a request authenticated by the local CLI token. It has the
@@ -97,15 +110,30 @@ export const createUiAuth = ({
   let jwtSecret = getOrCreateJwtSecret();
   const getUrlAuthEncryptionKey = () => crypto.createHash('sha256').update(jwtSecret).digest();
 
+  const encryptForAddress = (claims, expiresAt) => new EncryptJWT(claims)
+    .setProtectedHeader({ alg: 'dir', enc: 'A256GCM' })
+    .setIssuedAt()
+    .setExpirationTime(Math.floor(expiresAt / 1000))
+    .encrypt(getUrlAuthEncryptionKey());
+
   const issueUrlAuthTokenForSession = async (sessionToken) => {
     const expiresAt = Date.now() + URL_AUTH_TOKEN_TTL_MS;
-    const encryptedToken = await new EncryptJWT({ type: 'url-auth', sessionToken })
-      .setProtectedHeader({ alg: 'dir', enc: 'A256GCM' })
-      .setIssuedAt()
-      .setExpirationTime(Math.floor(expiresAt / 1000))
-      .encrypt(getUrlAuthEncryptionKey());
+    const encryptedToken = await encryptForAddress({ type: 'url-auth', sessionToken }, expiresAt);
     // A client counts `expiresInMs` on its own clock; `expiresAt` is for older ones.
     return { token: `${URL_AUTH_TOKEN_PREFIX}${encryptedToken}`, expiresAt, expiresInMs: URL_AUTH_TOKEN_TTL_MS };
+  };
+
+  /**
+   * Lets the reader's browser load a project's pages, which cannot sign in. The pages' own scripts can
+   * read it from their address, so it opens nothing but that project's files, and only to read.
+   */
+  const answerPagePass = async (req, res, sessionToken) => {
+    const directory = req.body?.directory;
+    if (typeof directory !== 'string' || !directory) return res.status(400).json({ error: 'Directory is required' });
+    const claims = { type: 'page', project: Buffer.from(directory).toString('base64url'), sessionToken };
+    const pass = Buffer.from(await encryptForAddress(claims, Date.now() + PAGE_PASS_TTL_MS)).toString('base64url');
+    res.setHeader('Cache-Control', 'no-store');
+    return res.json({ pass });
   };
 
   const isSessionValid = async (token) => {
@@ -131,14 +159,16 @@ export const createUiAuth = ({
   };
 
   const authenticateUrlAuthToken = async (req) => {
-    const token = getUrlAuthTokenFromRequest(req);
+    const page = getPagePassFromRequest(req);
+    const token = page ? page.token : getUrlAuthTokenFromRequest(req);
     if (!token) return null;
     try {
       const { payload } = await jwtDecrypt(token, getUrlAuthEncryptionKey(), {
         keyManagementAlgorithms: ['dir'],
         contentEncryptionAlgorithms: ['A256GCM'],
       });
-      if (payload.type !== 'url-auth' || typeof payload.sessionToken !== 'string' || !payload.sessionToken) return null;
+      if (payload.type !== (page ? 'page' : 'url-auth') || payload.project !== page?.project) return null;
+      if (typeof payload.sessionToken !== 'string' || !payload.sessionToken) return null;
       // The 60-second token TTL gates establishment only; it is not a
       // connection lifetime grant. Re-validate the embedded principal against
       // the credential store (revocation) and the current signing secret
@@ -250,6 +280,7 @@ export const createUiAuth = ({
         res.setHeader('Cache-Control', 'no-store');
         res.json(await issueUrlAuthTokenForSession(principal));
       },
+      handlePagePass: async (req, res) => answerPagePass(req, res, await principalOf(req, res, { allowUrlToken: false })),
       handlePasskeyStatus: (_req, res) => {
         res.json({ enabled: false, hasPasskeys: false, passkeyCount: 0, rpID: null });
       },
@@ -434,6 +465,13 @@ export const createUiAuth = ({
     return res.json(await issueUrlAuthTokenForSession(sessionToken));
   };
 
+  const handlePagePass = async (req, res) => {
+    const sessionToken = await resolveAuthenticatedSessionToken(req, { allowUrlToken: false });
+    if (sessionToken) return answerPagePass(req, res, sessionToken);
+    clearSessionCookie(req, res);
+    return respondUnauthorized(req, res);
+  };
+
   const handleSessionCreate = async (req, res) => {
     if (!admitAttempt(req, res)) return;
 
@@ -513,6 +551,7 @@ export const createUiAuth = ({
     handleSessionStatus,
     handleSessionCreate,
     handleUrlAuthToken,
+    handlePagePass,
     handlePasskeyStatus: passkeyRoute((req) => passkeyController.getStatus(req)),
     handlePasskeyRegistrationOptions: passkeyRoute((req) => passkeyController.beginRegistration(req, {
       label: typeof req.body?.label === 'string' ? req.body.label : '',

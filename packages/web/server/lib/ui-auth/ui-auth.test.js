@@ -136,6 +136,34 @@ describe('tokens for addresses that cannot carry a header', () => {
     expect(await ask(request(withToken('/api/pi/events', phone.token)))).toBe(401);
   });
 
+  it('open the pages of one project with a pass of their own, to read only', async () => {
+    const { ask, pair, devices, auth, urlToken } = start();
+    const phone = await pair('Phone');
+    const passFor = async (directory, headers = bearer(phone.token)) => {
+      const res = response();
+      await auth.handlePagePass(request('/auth/page-pass', { accept: 'application/json', ...headers }, { method: 'POST', body: { directory } }), res);
+      return res;
+    };
+    expect([(await passFor('/repo', {})).statusCode, (await passFor(undefined)).statusCode]).toEqual([401, 400]);
+    const { body: { pass }, getHeader } = await passFor('/repo');
+    expect(getHeader('cache-control')).toBe('no-store');
+    const project = (directory) => Buffer.from(directory).toString('base64url');
+    const own = `/api/fs/serve/${project('/repo')}.${pass}`;
+    expect(await ask(request(`${own}/site/index.html?version=1`))).toBe('ok');
+    expect(await ask(request(`${own}/site/app.js`))).toBe('ok');
+
+    const other = `/api/fs/serve/${project('/other')}`;
+    // The last one names /repo once its `..` steps are taken, but the route reads it as /other.
+    for (const url of [`${other}.${pass}/index.html`, `${other}/index.html`, `${other}/a%2Fb/../../${project('/repo')}.${pass}/..%2F..%2Fsecret`,
+      withToken('/api/fs/raw?path=%2Frepo%2Fa.png', pass), withToken('/api/fs/raw?path=%2Frepo%2Fa.png', `oc_url_${Buffer.from(pass, 'base64url')}`),
+      `${own.replace(pass, Buffer.from((await urlToken(bearer(phone.token))).body.token.slice('oc_url_'.length)).toString('base64url'))}/index.html`]) {
+      expect([url, await ask(request(url))]).toEqual([url, 401]);
+    }
+    expect(await ask(request(`${own}/index.html`, {}, { method: 'POST' }))).toBe(401);
+    await devices.revokeClient(phone.id);
+    expect(await ask(request(`${own}/site/index.html`))).toBe(401);
+  });
+
   it('outlive a restart, but not the device they were made for', async () => {
     const before = start();
     const phone = await before.pair('Phone');

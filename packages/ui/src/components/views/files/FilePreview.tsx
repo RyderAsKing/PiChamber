@@ -10,12 +10,11 @@ import { ErrorBoundary } from '@/components/ui/ErrorBoundary';
 import { JsonTreeView } from '@/components/ui/JsonTreeView';
 import { PIERRE_STICKY_SCROLLBAR_HIDE_CSS } from '@/components/views/pierreScrollSync';
 import { StickyHorizontalScrollbar } from '@/components/views/StickyHorizontalScrollbar';
-import { base64UrlEncode } from '@/lib/connectionPayload';
 import { getImageMimeType, getLanguageFromExtension } from '@/lib/fileTypes';
-import { getRelativeFilePath, isFilePathWithinDirectory } from '@/lib/path-utils';
-import { getRuntimeUrlResolver } from '@/lib/runtime-url';
+import { isFilePathWithinDirectory } from '@/lib/path-utils';
 import { getFileName } from './filesViewModel';
 import { useAssetUrl } from './useAssetUrl';
+import { usePageUrl } from './usePageUrl';
 import type { FileFormat } from './useViewMode';
 
 export const FileMessage: React.FC<{ children: React.ReactNode; error?: boolean }> = ({ children, error = false }) => (
@@ -91,14 +90,10 @@ export const SourceView: React.FC<{ path: string; text: string; wrapLines: boole
   );
 };
 
-/**
- * The project is part of the address, so the page's own scripts, styles and images are found too.
- * The address carries no sign-in token: those scripts could read it.
- */
 const HtmlPreview: React.FC<{ root: string; path: string; version: string }> = ({ root, path, version }) => {
-  const file = getRelativeFilePath(path, root).split('/').map(encodeURIComponent).join('/');
-  const url = getRuntimeUrlResolver().api(`/api/fs/serve/${base64UrlEncode(root)}/${file}`, { version });
-  return <iframe src={url} className="block h-full w-full border-none" sandbox="allow-scripts allow-same-origin allow-forms" title="HTML preview" />;
+  const { url, error } = usePageUrl(root, path, version);
+  if (error) return <FileMessage error>{error}</FileMessage>;
+  return url ? <iframe src={url} className="block h-full w-full border-none" sandbox="allow-scripts allow-same-origin allow-forms" title="HTML preview" /> : null;
 };
 
 /** Beyond this a note takes a while to draw. */

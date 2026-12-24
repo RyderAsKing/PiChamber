@@ -27,7 +27,7 @@ Own filesystem API behavior for the web server runtime, including workspace-boun
     - `GET /api/fs/stat`
     - `GET /api/fs/raw`
     - `GET /api/fs/project-icon`
-    - `GET /api/fs/serve/<project directory, base64url>/<path in it>`: a page for the Files preview. The project is part of the path so that the page's relative links keep it; without one the server would only know its own cwd.
+    - `GET /api/fs/serve/<project directory, base64url>/<path in it>`: a page for the Files preview. The project is part of the path so that the page's relative links keep it; without one the server would only know its own cwd. A `.<pass>` may follow the project (see `../ui-auth/DOCUMENTATION.md`). Only files inside the project are served here, not PiChamber's config or other worktrees, because the page's own scripts can ask too.
     - `POST /api/fs/write`
     - `POST /api/fs/delete`
     - `POST /api/fs/rename`

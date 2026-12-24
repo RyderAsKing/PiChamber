@@ -3,7 +3,7 @@ import { pass } from '@/test-kit/clock';
 import { beforeEach, describe, expect, mock, setSystemTime, spyOn, test } from 'bun:test';
 import React from 'react';
 import { EditorState } from '@codemirror/state';
-import { acquireRuntimeUrlAuthToken } from '@/lib/runtime-auth';
+import { acquireRuntimeUrlAuthToken, setRuntimeBearerToken } from '@/lib/runtime-auth';
 import { getRuntimeKey, switchRuntimeEndpoint } from '@/lib/runtime-switch';
 import { getDefaultTheme } from '@/lib/theme/themes';
 import { useDirectoryStore } from '@/stores/useDirectoryStore';
@@ -318,6 +318,7 @@ describe('an open file', () => {
     expect(address).toContain(`/api/fs/serve/${Buffer.from('/repo').toString('base64url')}/index.html`);
     // The page's scripts could read it there.
     expect(address).not.toContain('oc_url_token');
+    expect(address).not.toContain('pass');
     await choose('Show source');
     expect(editor().value).toBe('<p>');
     await choose('Show page preview');
@@ -352,6 +353,38 @@ describe('an open file', () => {
     expect(after).not.toBe(before);
     await pass(4_000);
     expect(address()).toBe(after);
+  });
+
+  test('a page has a pass for its project in its address where a cookie cannot sign it in', async () => {
+    setRuntimeBearerToken('device-token');
+    let answer = () => Response.json({ pass: 'page-pass' });
+    const asked: string[] = [];
+    setGlobal('fetch', async (url: RequestInfo | URL, init?: RequestInit) => {
+      if (!String(url).includes('/auth/page-pass')) return Response.json({ token: 'pass', expiresAt: Date.now() + 600_000 });
+      asked.push(`${init?.body} ${new Headers(init?.headers).get('authorization')}`);
+      return answer();
+    });
+    files.put('/repo/site/index.html', '<p>');
+    localStorage.setItem('pichamber:files:html-viewer-mode', 'preview');
+    await open(['site/index.html']);
+    await settle(50);
+    const address = () => page.select('iframe')[0]?.getAttribute('src');
+    const project = Buffer.from('/repo').toString('base64url');
+    expect(address()).toContain(`/api/fs/serve/${project}.page-pass/site/index.html`);
+    expect(asked).toEqual(['{"directory":"/repo"} Bearer device-token']);
+
+    // A server without passes, then one that refuses.
+    answer = () => new Response('', { status: 404 });
+    files.put('/repo/site/index.html', '<b>');
+    await pass(4_000);
+    await settle(20);
+    expect(address()).toContain(`/api/fs/serve/${project}/site/index.html`);
+    answer = () => new Response('', { status: 401 });
+    files.put('/repo/site/index.html', '<i>');
+    await pass(4_000);
+    await settle(20);
+    expect([address(), page.text().includes('The server refused to show this page (401)')]).toEqual([undefined, true]);
+    setRuntimeBearerToken(null);
   });
 
   test('a PDF is not loaded again when the pass in its address is replaced', async () => {

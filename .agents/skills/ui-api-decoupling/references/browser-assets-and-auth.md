@@ -6,6 +6,7 @@
 |---|---|
 | UI can fetch a small authenticated asset | `runtimeFetch`, read `blob()`, render an object URL |
 | Browser must own a URL (`iframe`, download/open link, large/raw image, rewritten subresource) | `getRuntimeUrlResolver().authenticatedAsset(...)` |
+| A project's HTML page, whose own scripts run | `usePageUrl` (Files panel): a pass for that project's files only, never `oc_url_token` |
 | SSE | `getRuntimeUrlResolver().sse(...)` and owning transport |
 | WebSocket | `getRuntimeUrlResolver().websocket(...)` plus `openRuntimeWebSocket` where required |
 

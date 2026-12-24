@@ -32,6 +32,7 @@ export const registerSignInRoutes = (app, { tunnelAuthController, uiAuthControll
   });
 
   app.post('/auth/url-token', auth.handleUrlAuthToken);
+  app.post('/auth/page-pass', auth.handlePagePass);
 
   app.get('/auth/passkey/status', (req, res) => (isTunnelRequest(tunnelAuthController, req)
     ? res.json({ enabled: false, hasPasskeys: false, passkeyCount: 0, rpID: null, tunnelLocked: true })
