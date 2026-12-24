@@ -17,6 +17,7 @@ import {
 import { useSessions, useSessionMessageRecords } from '@/sync/sync-context';
 import { copyTextToClipboard } from '@/lib/clipboard';
 import { getSessionDisplayTitle } from '@/lib/chat/sessionTitle';
+import { GeneratedSessionTitle } from '@/components/session/GeneratedSessionTitle';
 import { useTransientValue } from '@/hooks/useTransientValue';
 import {
   derivePartsLabel,
@@ -374,7 +375,11 @@ export const ContextPanelContent: React.FC = () => {
 
         {/* ── Session header ── */}
         <div className="mb-6">
-          <h2 className="typography-ui-header font-semibold text-foreground truncate">{viewModel.sessionTitle}</h2>
+          <h2 className="typography-ui-header font-semibold text-foreground truncate">
+            {currentSessionId ? (
+              <GeneratedSessionTitle sessionId={currentSessionId} title={viewModel.sessionTitle} />
+            ) : viewModel.sessionTitle}
+          </h2>
           <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 typography-micro text-subtle-foreground">
             <span>{viewModel.providerModel.providerName} / {viewModel.providerModel.modelName}</span>
             {viewModel.createdAt && (

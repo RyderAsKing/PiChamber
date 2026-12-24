@@ -357,6 +357,10 @@ export const applyPiEvent = (
     case 'session.updated':
       // Title/metadata lives in the live catalog, not the transcript reducer.
       break;
+    case 'session.title':
+      // Title-generation busy state lives in the live catalog, not the
+      // transcript reducer. Kept explicit so the exhaustive switch compiles.
+      break;
     case 'session.input':
       // Pending-input state lives in the live catalog, not the transcript
       // reducer. Kept explicit so the exhaustive switch still compiles.

@@ -134,7 +134,8 @@ const normalizeProjectPath = (value: string): string => {
   if (normalized === '/') {
     return '/';
   }
-  return normalized.length > 1 ? normalized.replace(/\/+$/, '') : normalized;
+  const trimmedTrailing = normalized.length > 1 ? normalized.replace(/\/+$/, '') : normalized;
+  return /^[a-zA-Z]:$/.test(trimmedTrailing) ? `${trimmedTrailing}/` : trimmedTrailing;
 };
 
 const deriveProjectLabel = (path: string): string => {

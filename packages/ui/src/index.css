@@ -923,19 +923,6 @@ html:not(.dark) .chat-scroll {
   }
 }
 
-/* Diff toolbar: the walkthrough label goes first. Review is the primary action
-   in this row, so it keeps its label longest; the walkthrough is reachable from
-   the rail as well and reads fine as an icon. */
-@container diff-toolbar (max-width: 36rem) {
-  .diff-toolbar__walkthrough-label {
-    display: none;
-  }
-
-  .diff-toolbar__walkthrough-button {
-    padding-inline: 0.5rem;
-  }
-}
-
 /* Then the rest, once the panel is genuinely tight. */
 @container diff-toolbar (max-width: 28rem) {
   .diff-toolbar__scope-count,
@@ -946,18 +933,6 @@ html:not(.dark) .chat-scroll {
 
   .diff-toolbar__review-button,
   .diff-toolbar__expand-button {
-    padding-inline: 0.5rem;
-  }
-}
-
-/* Pull request actions: the walkthrough label goes first, since merge controls
-   are the reason the row exists. */
-@container pr-actions (max-width: 30rem) {
-  .pr-actions__walkthrough-label {
-    display: none;
-  }
-
-  .pr-actions__walkthrough-button {
     padding-inline: 0.5rem;
   }
 }

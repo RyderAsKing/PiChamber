@@ -43,7 +43,7 @@ export const createSmallModelGenerator = ({
   createSession = createAgentSessionFromServices,
   createRuntime = createAgentSessionRuntime,
   inMemorySession = (cwd) => SessionManager.inMemory(cwd),
-} = {}) => async ({ directory, prompt, model }) => {
+} = {}) => async ({ directory, prompt, model, thinkingLevel }) => {
   if (typeof directory !== 'string' || directory.length === 0) throw new Error('Small-model directory is required');
   if (typeof prompt !== 'string' || prompt.trim().length === 0) throw new Error('Small-model prompt is required');
   if (!model || typeof model.providerId !== 'string' || typeof model.modelId !== 'string') {
@@ -76,6 +76,8 @@ export const createSmallModelGenerator = ({
         sessionManager,
         sessionStartEvent,
         model: selectedModel,
+        // Unset keeps Pi's default; Pi clamps a given level to the model.
+        ...(thinkingLevel ? { thinkingLevel } : {}),
         noTools: 'all',
       })),
       services,

@@ -6,12 +6,13 @@ import { MiddleTruncate } from '@/components/ui/MiddleTruncate';
 import { Icon } from '@/components/icon/Icon';
 import type { IconName } from '@/components/icon/icons';
 import { useProjectsStore } from '@/stores/useProjectsStore';
+import { useUIStore } from '@/stores/useUIStore';
 import { useDeviceInfo } from '@/lib/device';
 import { cn } from '@/lib/utils';
 import { childDisplayPath, folderNameProblem, repositoryFolderName } from './addFolderNames';
 import { type KeyHint, Kbd, KeyHints } from '@/components/ui/KeyHints';
 import { PaletteRow } from './AddFolderPaletteParts';
-import { normalizeDirectoryPath, normalizeSeparators, trimTrailingSeparators } from './directoryExplorerPaths';
+import { collapsePathSeparators, normalizeDirectoryPath, normalizeSeparators, trimTrailingSeparators } from './directoryExplorerPaths';
 import {
   type BrowseRow,
   type DirectoryExplorerDialogProps,
@@ -91,11 +92,11 @@ const INPUT_LABEL: Record<Step, string> = {
 
 const INPUT_PLACEHOLDER: Record<Step, string> = {
   source: 'Choose a source, type a path, or paste a Git URL',
-  folder: '~/',
+  folder: 'Folder path',
   'clone-url': 'https://github.com/owner/repo.git',
-  'clone-location': '~/',
+  'clone-location': 'Folder path',
   'new-name': 'Project name',
-  'new-location': '~/',
+  'new-location': 'Folder path',
 };
 
 /** Typing one of these into the first step skips straight to that source. */
@@ -116,6 +117,7 @@ const folderNameOf = (path: string) => trimTrailingSeparators(normalizeSeparator
 
 export const DirectoryExplorerDialog: React.FC<DirectoryExplorerDialogProps> = ({ open, onOpenChange }) => {
   const projects = useProjectsStore((s) => s.projects);
+  const defaultProjectsDir = useUIStore((s) => s.defaultProjectsDir);
   const { isMobile, isTablet } = useDeviceInfo();
   const isTouchLayout = isMobile || isTablet;
 
@@ -141,7 +143,7 @@ export const DirectoryExplorerDialog: React.FC<DirectoryExplorerDialogProps> = (
 
   const handleClose = React.useCallback(() => onOpenChange(false), [onOpenChange]);
 
-  const browser = useDirectoryBrowser({ open, addedProjectPaths });
+  const browser = useDirectoryBrowser({ open, addedProjectPaths, defaultProjectsDir });
   const { pending, error, clearError, addFolder, cloneRepository, createProject } = useAddFolderSubmit({
     open,
     onClose: handleClose,
@@ -196,9 +198,9 @@ export const DirectoryExplorerDialog: React.FC<DirectoryExplorerDialogProps> = (
   // What the step would do, and whether it can.
   const existingNames = React.useMemo(() => new Set(browser.entries.map((entry) => entry.name)), [browser.entries]);
   const location = browser.browseDirectoryDisplayPath;
-  const locationProblem: string | null = browser.browseErrorReason === 'not-found'
-    ? 'This folder doesn’t exist. Pick a location that does.'
-    : browser.browseErrorReason
+  // A location that doesn't exist yet is fine: finishing the step creates it.
+  const locationProblem: string | null =
+    browser.browseErrorReason && browser.browseErrorReason !== 'not-found'
       ? 'PiChamber can’t read this location.'
       : null;
   const browsing = !browser.isSettled || browser.isPickingLocation;
@@ -263,7 +265,7 @@ export const DirectoryExplorerDialog: React.FC<DirectoryExplorerDialogProps> = (
     if (step === 'folder') {
       void addFolder(browser.targetPath, {
         create: browser.shouldCreateTarget,
-        location: browser.browseDirectoryAbsolutePath,
+        location: browser.createLocation,
       });
     } else if (step === 'clone-location') {
       void cloneRepository(remoteUrl, browser.browseDirectoryAbsolutePath);
@@ -409,7 +411,7 @@ export const DirectoryExplorerDialog: React.FC<DirectoryExplorerDialogProps> = (
       setProjectName(value);
       return;
     }
-    browser.setQuery(normalizeSeparators(value).replace(/\/{2,}/g, '/'));
+    browser.setQuery(collapsePathSeparators(value, browser.explorerRootDirectory));
   };
 
   const handleKeyDown = (event: React.KeyboardEvent<HTMLInputElement>) => {
@@ -531,7 +533,9 @@ export const DirectoryExplorerDialog: React.FC<DirectoryExplorerDialogProps> = (
     if (browser.browseErrorReason === 'not-found') {
       notice = step === 'folder'
         ? { tone: 'quiet', text: 'This folder doesn’t exist yet. Adding it creates it.' }
-        : { tone: 'problem', text: 'This folder doesn’t exist. Pick a location that does.' };
+        : step === 'clone-location'
+          ? { tone: 'quiet', text: 'This folder doesn’t exist yet. Cloning creates it.' }
+          : { tone: 'quiet', text: 'This folder doesn’t exist yet. Creating the project creates it.' };
     } else if (browser.browseErrorReason) {
       notice = {
         tone: 'problem',

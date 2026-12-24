@@ -133,6 +133,10 @@ export const sanitizeWebSettings = (payload: unknown): DesktopSettings | null =>
       (entry): entry is string => typeof entry === 'string' && entry.length > 0
     );
   }
+  // null is a saved "start at home", so it is kept rather than dropped.
+  if (candidate.defaultProjectsDir === null || typeof candidate.defaultProjectsDir === 'string') {
+    result.defaultProjectsDir = candidate.defaultProjectsDir;
+  }
   if (Array.isArray(candidate.pinnedDirectories)) {
     result.pinnedDirectories = Array.from(
       new Set(
@@ -279,12 +283,6 @@ export const sanitizeWebSettings = (payload: unknown): DesktopSettings | null =>
   ) {
     result.smallModelOverride = candidate.smallModelOverride;
   }
-  if (
-    typeof candidate.walkthroughModelOverride === 'string' &&
-    candidate.walkthroughModelOverride.length > 0
-  ) {
-    result.walkthroughModelOverride = candidate.walkthroughModelOverride;
-  }
   if (typeof candidate.autoCreateWorktree === 'boolean') {
     result.autoCreateWorktree = candidate.autoCreateWorktree;
   }
@@ -345,170 +343,6 @@ export const sanitizeWebSettings = (payload: unknown): DesktopSettings | null =>
       Math.round(candidate.maxLastMessageLength)
     );
   }
-  if (typeof candidate.usageAutoRefresh === 'boolean') {
-    result.usageAutoRefresh = candidate.usageAutoRefresh;
-  }
-  if (
-    typeof candidate.usageRefreshIntervalMs === 'number' &&
-    Number.isFinite(candidate.usageRefreshIntervalMs)
-  ) {
-    result.usageRefreshIntervalMs = candidate.usageRefreshIntervalMs;
-  }
-  if (
-    candidate.usageDisplayMode === 'usage' ||
-    candidate.usageDisplayMode === 'remaining'
-  ) {
-    result.usageDisplayMode = candidate.usageDisplayMode;
-  }
-  if (typeof candidate.usageShowPredValues === 'boolean') {
-    result.usageShowPredValues = candidate.usageShowPredValues;
-  }
-  if (Array.isArray(candidate.usageDropdownProviders)) {
-    result.usageDropdownProviders = candidate.usageDropdownProviders.filter(
-      (entry): entry is string => typeof entry === 'string' && entry.length > 0
-    );
-  }
-
-  if (
-    candidate.usageSelectedModels &&
-    typeof candidate.usageSelectedModels === 'object'
-  ) {
-    const selectedModels: Record<string, string[]> = {};
-    for (const [providerId, models] of Object.entries(
-      candidate.usageSelectedModels
-    )) {
-      if (Array.isArray(models)) {
-        selectedModels[providerId] = models.filter(
-          (m): m is string => typeof m === 'string'
-        );
-      }
-    }
-    if (Object.keys(selectedModels).length > 0) {
-      result.usageSelectedModels = selectedModels;
-    }
-  }
-
-  if (
-    candidate.usageCollapsedFamilies &&
-    typeof candidate.usageCollapsedFamilies === 'object'
-  ) {
-    const collapsedFamilies: Record<string, string[]> = {};
-    for (const [providerId, families] of Object.entries(
-      candidate.usageCollapsedFamilies
-    )) {
-      if (Array.isArray(families)) {
-        collapsedFamilies[providerId] = families.filter(
-          (f): f is string => typeof f === 'string'
-        );
-      }
-    }
-    if (Object.keys(collapsedFamilies).length > 0) {
-      result.usageCollapsedFamilies = collapsedFamilies;
-    }
-  }
-
-  if (
-    candidate.usageExpandedFamilies &&
-    typeof candidate.usageExpandedFamilies === 'object'
-  ) {
-    const expandedFamilies: Record<string, string[]> = {};
-    for (const [providerId, families] of Object.entries(
-      candidate.usageExpandedFamilies
-    )) {
-      if (Array.isArray(families)) {
-        expandedFamilies[providerId] = families.filter(
-          (f): f is string => typeof f === 'string'
-        );
-      }
-    }
-    if (Object.keys(expandedFamilies).length > 0) {
-      result.usageExpandedFamilies = expandedFamilies;
-    }
-  }
-
-  if (
-    candidate.usageModelGroups &&
-    typeof candidate.usageModelGroups === 'object'
-  ) {
-    const modelGroups: Record<
-      string,
-      {
-        customGroups?: Array<{
-          id: string;
-          label: string;
-          models: string[];
-          order: number;
-        }>;
-        modelAssignments?: Record<string, string>;
-        renamedGroups?: Record<string, string>;
-      }
-    > = {};
-    for (const [providerId, config] of Object.entries(
-      candidate.usageModelGroups
-    )) {
-      if (config && typeof config === 'object') {
-        const typedConfig = config as Record<string, unknown>;
-        const providerConfig: {
-          customGroups?: Array<{
-            id: string;
-            label: string;
-            models: string[];
-            order: number;
-          }>;
-          modelAssignments?: Record<string, string>;
-          renamedGroups?: Record<string, string>;
-        } = {};
-
-        if (Array.isArray(typedConfig.customGroups)) {
-          providerConfig.customGroups = typedConfig.customGroups
-            .filter(
-              (g): g is Record<string, unknown> => g && typeof g === 'object'
-            )
-            .map((g) => ({
-              id: String(g.id ?? ''),
-              label: String(g.label ?? ''),
-              models: Array.isArray(g.models)
-                ? g.models.filter((m): m is string => typeof m === 'string')
-                : [],
-              order: typeof g.order === 'number' ? g.order : 0,
-            }));
-        }
-
-        if (
-          typedConfig.modelAssignments &&
-          typeof typedConfig.modelAssignments === 'object'
-        ) {
-          providerConfig.modelAssignments = Object.fromEntries(
-            Object.entries(
-              typedConfig.modelAssignments as Record<string, unknown>
-            )
-              .filter(([, v]) => typeof v === 'string')
-              .map(([k, v]) => [k, String(v)])
-          );
-        }
-
-        if (
-          typedConfig.renamedGroups &&
-          typeof typedConfig.renamedGroups === 'object'
-        ) {
-          providerConfig.renamedGroups = Object.fromEntries(
-            Object.entries(
-              typedConfig.renamedGroups as Record<string, unknown>
-            )
-              .filter(([, v]) => typeof v === 'string')
-              .map(([k, v]) => [k, String(v)])
-          );
-        }
-
-        if (Object.keys(providerConfig).length > 0) {
-          modelGroups[providerId] = providerConfig;
-        }
-      }
-    }
-    if (Object.keys(modelGroups).length > 0) {
-      result.usageModelGroups = modelGroups;
-    }
-  }
 
   if (
     typeof candidate.timeFormatPreference === 'string' &&
@@ -528,12 +362,6 @@ export const sanitizeWebSettings = (payload: unknown): DesktopSettings | null =>
   }
   if (isSidebarViewMode(candidate.sidebarViewMode)) {
     result.sidebarViewMode = candidate.sidebarViewMode;
-  }
-  // Retired: the server reads it once to migrate to auto-archive. Whole days
-  // from 1 to 90, or 0 for off.
-  const autoSettle = candidate.sidebarAutoSettleAfterDays;
-  if (typeof autoSettle === 'number' && Number.isInteger(autoSettle) && autoSettle >= 0 && autoSettle <= 90) {
-    result.sidebarAutoSettleAfterDays = autoSettle;
   }
   if (isSessionRetentionDaysSetting(candidate.sessionAutoArchiveAfterDays)) {
     result.sessionAutoArchiveAfterDays = candidate.sessionAutoArchiveAfterDays;

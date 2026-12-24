@@ -52,7 +52,6 @@ const thinkingSelectOptions = (levels: PiThinkingLevel[], stored?: PiThinkingLev
 
 export const DefaultsSettings: React.FC = () => {
   const providers = useConfigStore((state) => state.providers);
-  const modelsMetadata = useConfigStore((state) => state.modelsMetadata);
   const loadProviders = useConfigStore((state) => state.loadProviders);
   const setProvider = useConfigStore((state) => state.setProvider);
   const setModel = useConfigStore((state) => state.setModel);
@@ -74,9 +73,6 @@ export const DefaultsSettings: React.FC = () => {
 
   React.useEffect(() => {
     void loadProviders({ source: 'sessionsDefaults' });
-    // Structured-output gating reads modelsMetadata; start it on demand when
-    // this surface mounts if idle has not fired yet (deduped).
-    useConfigStore.getState().ensureModelMetadata();
   }, [loadProviders]);
 
   React.useEffect(() => {
@@ -86,7 +82,7 @@ export const DefaultsSettings: React.FC = () => {
         const snapshot = await piClient.getSettings(providerScope());
         if (!active) return;
         let next = snapshot.pichamber;
-        if (!next.defaultModel && !next.smallModel && !next.walkthroughModel) {
+        if (!next.defaultModel && !next.smallModel) {
           const runtimeSettings = getRegisteredRuntimeAPIs()?.settings;
           if (runtimeSettings) {
             try {
@@ -99,7 +95,6 @@ export const DefaultsSettings: React.FC = () => {
                 await updateDesktopSettings({
                   defaultModel: '',
                   smallModelOverride: '',
-                  walkthroughModelOverride: '',
                 });
               }
             } catch {
@@ -151,11 +146,6 @@ export const DefaultsSettings: React.FC = () => {
     if (!key) return;
     void persist({ defaultThinkingByModel: { [key]: level } });
   }, [persist]);
-
-  const isStructuredOutputCapable = React.useCallback(
-    (providerId: string, modelId: string) => modelsMetadata.get(`${providerId}/${modelId}`)?.structured_output !== false,
-    [modelsMetadata],
-  );
 
   if (loadState === 'loading') {
     return null;
@@ -236,27 +226,13 @@ export const DefaultsSettings: React.FC = () => {
         <SettingsFieldRow
           settingsItem="sessions.small-model"
           label="Small model"
-          info="A cheap model for quick utility tasks like short recaps and summaries."
+          info="A cheap model for quick tasks like session titles and worktree names. When it is not set, titles use the session's own model and worktree names use the default model."
         >
           <SettingsModelPicker
             value={pichamber?.smallModel ?? null}
-            noneLabel="Use default small model"
+            noneLabel="Not set"
             ariaLabel="Small model"
             onChange={(model) => { void persist({ smallModel: model }); }}
-          />
-        </SettingsFieldRow>
-
-        <SettingsFieldRow
-          settingsItem="sessions.walkthrough-model"
-          label="Changes walkthrough model"
-          info="The AI review of your changes needs structured output and room for a whole diff, which a cheap small model often cannot give. Models the catalog reports as unable to produce structured output are hidden from this picker. Leave it unset and the small model is used."
-        >
-          <SettingsModelPicker
-            value={pichamber?.walkthroughModel ?? null}
-            noneLabel="Small model"
-            ariaLabel="Changes walkthrough model"
-            isModelAllowed={isStructuredOutputCapable}
-            onChange={(model) => { void persist({ walkthroughModel: model }); }}
           />
         </SettingsFieldRow>
 
@@ -304,6 +280,15 @@ export const DefaultsSettings: React.FC = () => {
             </SelectContent>
           </Select>
         </SettingsFieldRow>
+
+        <SettingsCheckboxRow
+          settingsItem="sessions.auto-generate-titles"
+          checked={pichamber?.autoGenerateTitles !== false}
+          onChange={(checked) => { void persist({ autoGenerateTitles: checked }); }}
+          label="Generate session titles"
+          ariaLabel="Generate session titles"
+          info="A new session first shows the start of your first message, then a model replaces it with a short name: the small model if you picked one, otherwise the model the session uses. If that fails, the start of your message stays. Turn this off to keep it every time. Either way you can rename a session, and the button beside the title writes a new name from your first request and the recent conversation."
+        />
 
         <SettingsInset className={SETTINGS_OPTION_STACK_CLASS}>
           <SettingsCheckboxRow

@@ -1,29 +1,13 @@
 import React from 'react';
 import { runtimeFetch } from '@/lib/runtime-fetch';
+import { getRuntimeKey } from '@/lib/runtime-switch';
 import { useProjectsStore } from '@/stores/useProjectsStore';
 import { useUIStore } from '@/stores/useUIStore';
 import { useSessionUIStore } from '@/sync/session-ui-store';
+import { assertSameServer, createServerFolder, readResponseError } from './createServerFolder';
 import { trimTrailingSeparators } from './directoryExplorerPaths';
 
 export type AddFolderPending = 'add' | 'clone' | 'create';
-
-const readError = async (response: Response, fallback: string): Promise<string> => {
-  try {
-    const body = (await response.json()) as { error?: unknown };
-    if (typeof body.error === 'string' && body.error.trim()) return body.error.trim();
-  } catch {
-    // Not JSON; the fallback says what failed.
-  }
-  return fallback;
-};
-
-const postJson = (path: string, body: unknown, query?: Record<string, string>) =>
-  runtimeFetch(path, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    query,
-    body: JSON.stringify(body),
-  });
 
 /**
  * The Add folder dialog's three ways to finish: add a folder (creating it
@@ -94,10 +78,9 @@ export function useAddFolderSubmit({
   const addFolder = React.useCallback(
     (target: string, options: { create: boolean; location: string }) =>
       run('add', async () => {
-        if (options.create) {
-          const response = await postJson('/api/fs/mkdir', { path: target }, { directory: options.location });
-          if (!response.ok) throw new Error(await readError(response, 'Couldn’t create the folder.'));
-        }
+        const runtimeKey = getRuntimeKey();
+        if (options.create) await createServerFolder(target, options.location);
+        assertSameServer(runtimeKey);
         addAndOpen(target);
       }),
     [addAndOpen, run],
@@ -107,13 +90,18 @@ export function useAddFolderSubmit({
   const cloneRepository = React.useCallback(
     (remoteUrl: string, location: string) =>
       run('clone', async () => {
-        const response = await postJson('/api/fs/clone', {
-          remoteUrl: remoteUrl.trim(),
-          destinationPath: `${trimTrailingSeparators(location)}/`,
+        const runtimeKey = getRuntimeKey();
+        const response = await runtimeFetch('/api/fs/clone', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            remoteUrl: remoteUrl.trim(),
+            destinationPath: `${trimTrailingSeparators(location)}/`,
+          }),
         });
         if (!response.ok) {
           // git prefixes its reason with progress and "fatal:"; the reason is what helps.
-          const reason = (await readError(response, 'The clone failed.'))
+          const reason = (await readResponseError(response, 'The clone failed.'))
             .replace(/^Cloning into '[^']*'\.\.\.\s*/, '')
             .replace(/^fatal:\s*/, '');
           throw new Error(reason.charAt(0).toUpperCase() + reason.slice(1));
@@ -122,27 +110,33 @@ export function useAddFolderSubmit({
         if (typeof data.path !== 'string' || !data.path) {
           throw new Error('The clone finished, but the server didn’t say where. Add the folder from Folder on this server.');
         }
+        assertSameServer(
+          runtimeKey,
+          `The clone finished on the server you switched from, in ${data.path}. Add the folder there.`,
+        );
         addAndOpen(data.path);
       }),
     [addAndOpen, run],
   );
 
-  /** Creates `location/name`, then optionally runs `git init` in it. */
+  /** Creates `location/name`, and `location` if it is missing, then optionally runs `git init` in it. */
   const createProject = React.useCallback(
     (location: string, name: string, initGit: boolean) =>
       run('create', async () => {
         const target = `${trimTrailingSeparators(location)}/${name.trim()}`;
-        const created = await postJson('/api/fs/mkdir', { path: target }, { directory: location });
-        if (!created.ok) throw new Error(await readError(created, 'Couldn’t create the folder.'));
+        const runtimeKey = getRuntimeKey();
+        await createServerFolder(target, location);
+        assertSameServer(runtimeKey);
         if (initGit) {
           const initialized = await runtimeFetch('/api/git/init', {
             method: 'POST',
             query: { directory: target },
           });
           if (!initialized.ok) {
-            const reason = await readError(initialized, 'git init failed.');
+            const reason = await readResponseError(initialized, 'git init failed.');
             throw new Error(`The folder was created, but git init failed: ${reason}`);
           }
+          assertSameServer(runtimeKey);
         }
         addAndOpen(target);
       }),

@@ -164,7 +164,7 @@ const ChatSectionContent: React.FC = () => {
     );
 };
 
-// Sessions section: default/small/walkthrough models, thinking, session retention
+// Sessions section: default/small models, thinking, session retention
 const SessionsSectionContent: React.FC = () => {
     return (
         <>

@@ -1,9 +1,15 @@
 import React, { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, describe, expect, mock, test } from 'bun:test';
+import { FilesystemError } from '@/lib/api/files-errors';
 
 type Entry = { name: string; path: string; isDirectory: boolean };
-type PendingRead = { path: string; resolve: (entries: Entry[]) => void };
+type PendingRead = {
+  path: string;
+  options?: { respectGitignore?: boolean; throwOnError?: boolean };
+  resolve: (entries: Entry[]) => void;
+  reject: (error: unknown) => void;
+};
 
 // Each folder read waits until the test answers it, so the test controls the order.
 const reads: PendingRead[] = [];
@@ -16,10 +22,19 @@ const answer = async (path: string, names: string[]) => {
     read?.resolve(names.map((name) => ({ name, path: `${base}${name}`, isDirectory: true })));
   });
 };
+const failRead = async (path: string, error: unknown) => {
+  const index = reads.findIndex((read) => read.path === path);
+  if (index < 0) throw new Error(`No pending read for ${path}`);
+  const [read] = reads.splice(index, 1);
+  await act(async () => {
+    read?.reject(error);
+  });
+};
 
 mock.module('@/lib/fsApi', () => ({
   getFilesystemHome: async () => '/home/u',
-  listLocalDirectory: (path: string) => new Promise<Entry[]>((resolve) => reads.push({ path, resolve })),
+  listLocalDirectory: (path: string, options?: { respectGitignore?: boolean; throwOnError?: boolean }) =>
+    new Promise<Entry[]>((resolve, reject) => reads.push({ path, options, resolve, reject })),
   pickLocalDirectory: async () => ({ status: 'cancelled' }),
 }));
 mock.module('@/components/ui', () => ({ toast: { error: () => undefined } }));
@@ -39,8 +54,8 @@ type HookResult = ReturnType<typeof useDirectoryBrowser>;
 
 let latest: HookResult | null = null;
 const noAddedProjects = new Set<string>();
-const Probe = () => {
-  latest = useDirectoryBrowser({ open: true, addedProjectPaths: noAddedProjects });
+const Probe = ({ defaultProjectsDir }: { defaultProjectsDir?: string | null }) => {
+  latest = useDirectoryBrowser({ open: true, addedProjectPaths: noAddedProjects, defaultProjectsDir });
   return null;
 };
 
@@ -105,7 +120,7 @@ const renderAtHome = async () => {
   await act(async () => root.render(<Probe />));
   await answer('/home/u/', ['code', 'notes']);
   expect(result().isSettled).toBe(true);
-  expect(rowNames()).toEqual(['code', 'notes']);
+  expect(rowNames()).toEqual(['..', 'code', 'notes']);
 };
 
 afterEach(async () => {
@@ -127,16 +142,16 @@ describe('useDirectoryBrowser folder moves', () => {
     });
 
     // Still reading: the path and the list both still show home.
-    expect(result().query).toBe('~/');
-    expect(rowNames()).toEqual(['code', 'notes']);
+    expect(result().query).toBe('/home/u/');
+    expect(rowNames()).toEqual(['..', 'code', 'notes']);
     expect(result().isSettled).toBe(true);
 
     await answer('/home/u/code/', ['api']);
 
     expect(await move).toBe(true);
-    expect(result().query).toBe('~/code/');
+    expect(result().query).toBe('/home/u/code/');
     expect(rowNames()).toEqual(['..', 'api']);
-    expect(result().rows[0]?.target).toBe('~/');
+    expect(result().rows[0]?.target).toBe('/home/u/');
     expect(result().isSettled).toBe(true);
   });
 
@@ -155,7 +170,7 @@ describe('useDirectoryBrowser folder moves', () => {
 
     expect(await second).toBe(true);
     expect(await first).toBe(false);
-    expect(result().query).toBe('~/notes/');
+    expect(result().query).toBe('/home/u/notes/');
     expect(rowNames()).toEqual(['..', 'drafts']);
   });
 
@@ -163,15 +178,114 @@ describe('useDirectoryBrowser folder moves', () => {
     await renderAtHome();
 
     await act(async () => result().setQuery('~/code/'));
+    // `~/` is written out as it is typed.
+    expect(result().query).toBe('/home/u/code/');
 
     expect(result().isSettled).toBe(false);
-    expect(rowNames()).toEqual(['code']);
+    expect(rowNames()).toEqual(['..', 'code']);
     // Rows carry their own targets, so the one still shown opens the right folder.
-    expect(result().rows[0]?.target).toBe('~/code/');
+    expect(result().rows[1]?.target).toBe('/home/u/code/');
 
     await answer('/home/u/code/', ['api']);
 
     expect(result().isSettled).toBe(true);
     expect(rowNames()).toEqual(['..', 'api']);
+  });
+
+  test('opens at defaultProjectsDir when configured', async () => {
+    const dom = installMinimalDom();
+    restoreFns.push(dom.restore);
+    const root = createRoot(dom.container);
+    roots.push(root);
+    await act(async () => {
+      root.render(<Probe defaultProjectsDir="/opt/source" />);
+    });
+
+    expect(result().query).toBe('/opt/source/');
+    await answer('/opt/source/', ['alpha', 'beta']);
+
+    expect(result().isSettled).toBe(true);
+    expect(result().rows.filter((row) => row.type === 'directory').map((row) => row.name)).toEqual(['alpha', 'beta']);
+  });
+
+  test('a default folder that arrives after opening is used until the user types a path', async () => {
+    const dom = installMinimalDom();
+    restoreFns.push(dom.restore);
+    const root = createRoot(dom.container);
+    roots.push(root);
+    await act(async () => {
+      root.render(<Probe defaultProjectsDir={null} />);
+    });
+    expect(result().query).toBe('/home/u/');
+
+    // The server's settings land, then the user types, then another device
+    // changes the setting.
+    await act(async () => {
+      root.render(<Probe defaultProjectsDir="/opt/source" />);
+    });
+    expect(result().query).toBe('/opt/source/');
+    await act(async () => {
+      result().setQuery('/srv/');
+    });
+    await act(async () => {
+      root.render(<Probe defaultProjectsDir="/opt/other" />);
+    });
+    expect(result().query).toBe('/srv/');
+  });
+
+  test('preserves not-found and os-permission errors for a configured defaultProjectsDir', async () => {
+    const dom = installMinimalDom();
+    restoreFns.push(dom.restore);
+    const root = createRoot(dom.container);
+    roots.push(root);
+    await act(async () => {
+      root.render(<Probe defaultProjectsDir="/opt/missing" />);
+    });
+
+    expect(reads[0]?.options?.throwOnError).toBe(true);
+    await failRead('/opt/missing/', new FilesystemError('Directory not found', { reason: 'not-found', status: 404 }));
+
+    expect(result().isSettled).toBe(true);
+    expect(result().browseErrorReason).toBe('not-found');
+    expect(result().shouldCreateTarget).toBe(true);
+    expect(result().createLocation).toBe('/opt');
+    expect(rowNames()).toEqual(['..']);
+
+    await act(async () => {
+      root.render(<Probe defaultProjectsDir="/opt/denied" />);
+    });
+    await act(async () => {
+      result().setQuery('/opt/denied/');
+    });
+    await failRead('/opt/denied/', new FilesystemError('Access denied', { reason: 'os-permission', status: 403 }));
+
+    expect(result().browseErrorReason).toBe('os-permission');
+    expect(result().shouldCreateTarget).toBe(false);
+    expect(rowNames()).toEqual(['..']);
+  });
+
+  test('keeps browseDirectoryAbsolutePath as createLocation for typed leaf creation', async () => {
+    await renderAtHome();
+    await act(async () => result().setQuery('~/new-project'));
+
+    expect(result().isSettled).toBe(true);
+    expect(result().shouldCreateTarget).toBe(true);
+    expect(result().targetPath).toBe('/home/u/new-project');
+    expect(result().createLocation).toBe('/home/u/');
+  });
+
+  test('keeps the drive-root separator in targetPath for Windows drive roots', async () => {
+    const dom = installMinimalDom();
+    restoreFns.push(dom.restore);
+    const root = createRoot(dom.container);
+    roots.push(root);
+    await act(async () => {
+      root.render(<Probe defaultProjectsDir="C:\\" />);
+    });
+
+    expect(result().query).toBe('C:/');
+    expect(result().targetPath).toBe('C:/');
+    await answer('C:/', ['source']);
+    expect(result().targetPath).toBe('C:/');
   });
 });

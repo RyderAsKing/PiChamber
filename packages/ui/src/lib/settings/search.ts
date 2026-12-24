@@ -254,6 +254,13 @@ const SETTINGS_SEARCH_ITEMS: readonly SettingsSearchItem[] = [
     isAvailable: (ctx) => ctx.isCapacitor === true,
   },
   {
+    id: 'about.diagnostics',
+    page: 'about',
+    title: "Diagnostics",
+    description: "Run read-only checks for runtime versions, tools, daemons, and platform settings, and copy a sanitized report.",
+    keywords: ['diagnostics', 'health', 'bug report', 'node', 'bun', 'git', 'npm', 'gh', 'nono', 'windows', 'longpaths', 'autocrlf', 'pathext', 'sandbox'],
+  },
+  {
     id: 'general.chat-link-target',
     page: 'general',
     title: "Open chat links in",
@@ -345,15 +352,15 @@ const SETTINGS_SEARCH_ITEMS: readonly SettingsSearchItem[] = [
     id: 'sessions.small-model',
     page: 'sessions',
     title: "Small model",
-    description: "A cheap model for quick utility tasks like short recaps and summaries.",
+    description: "A cheap model for quick tasks like session titles and worktree names.",
     keywords: ['small model', 'utility', 'summary', 'recap', 'cheap', 'override', 'picker'],
   },
   {
-    id: 'sessions.walkthrough-model',
+    id: 'sessions.auto-generate-titles',
     page: 'sessions',
-    title: "Changes walkthrough model",
-    description: "The AI review of your changes needs structured output and room for a whole diff, which a cheap small model often cannot give. Models the catalog reports as unable to produce structured output are hidden from this picker. Leave it unset and the small model is used.",
-    keywords: ['walkthrough', 'diff', 'review', 'changes', 'structured output', 'model', 'override', 'picker'],
+    title: "Generate session titles",
+    description: "Name a new session from your first message with the small model, or the session's own model, and save that name.",
+    keywords: ['title', 'titles', 'session name', 'naming', 'rename', 'auto title', 'small model', 'generate'],
   },
   {
     id: 'sessions.auto-archive',
@@ -500,6 +507,13 @@ const SETTINGS_SEARCH_ITEMS: readonly SettingsSearchItem[] = [
     title: "Sandbox",
     description: "Run a project's sessions inside nono, with allowed hosts, local ports and extra folders.",
     keywords: ['sandbox', 'nono', 'isolation', 'landlock', 'allowed hosts', 'ports', 'extra folders'],
+  },
+  {
+    id: 'projects.default-folder',
+    page: 'projects',
+    title: "Default projects folder",
+    description: "Folder that Add folder starts in, on every device.",
+    keywords: ['default', 'folder', 'directory', 'root', 'source', 'repos', 'browse', 'add folder', 'add project'],
   },
   {
     id: 'projects.sandboxing',

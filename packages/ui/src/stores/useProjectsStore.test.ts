@@ -160,4 +160,19 @@ describe("useProjectsStore settings synchronization", () => {
     expect(useProjectsStore.getState().activeProjectId).toBe(null)
     expect(useProjectsStore.getState().manualProjectOrder).toEqual([])
   })
+
+  test("preserves the trailing slash for Windows drive root projects", () => {
+    useProjectsStore.setState({
+      projects: [],
+      activeProjectId: null,
+      manualProjectOrder: [],
+    })
+
+    const added = useProjectsStore.getState().addProject("C:\\")
+    expect(added?.path).toBe("C:/")
+
+    const duplicate = useProjectsStore.getState().addProject("C:/")
+    expect(duplicate?.id).toBe(added?.id)
+    expect(useProjectsStore.getState().projects).toHaveLength(1)
+  })
 })

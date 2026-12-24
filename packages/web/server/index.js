@@ -19,7 +19,9 @@ import { registerTailscaleRoutes } from './lib/tailscale/routes.js';
 import { registerPiRuntimeRoutes } from './lib/pi/routes.js';
 import { createPiDaemonPool } from './lib/pi/session-daemon/daemon-pool.js';
 import { createPluginService } from './lib/plugins/service.js';
-import { createPluginDaemonSync } from './lib/plugins/daemon-sync.js';
+import { combineDaemonReadyHooks, createPluginDaemonSync } from './lib/plugins/daemon-sync.js';
+import { createPiSettingsStore } from './lib/pi/settings-store.js';
+import { titleSettingsFrom } from './lib/pi/title-generation.js';
 import { registerPluginRoutes } from './lib/plugins/routes.js';
 import { createFeaturedSource, DEFAULT_FEATURED_URL } from './lib/marketplace/featured.js';
 import { createNpmRegistry } from './lib/marketplace/npm-registry.js';
@@ -54,6 +56,7 @@ import {
   registerCommonRequestMiddleware,
   registerServerStatusRoutes,
 } from './lib/server/core-routes.js';
+import { collectServerDiagnostics } from './lib/server/diagnostics.js';
 import { createTunnelAuth } from './lib/server/tunnel-auth.js';
 import { createUiAuth } from './lib/ui-auth/ui-auth.js';
 import { resolveUiAuthStartupCredentials } from './lib/ui-auth/startup-credentials.js';
@@ -69,6 +72,15 @@ const PICHAMBER_VERSION = (() => {
     return JSON.parse(fs.readFileSync(path.resolve(__dirname, '..', 'package.json'), 'utf8')).version || 'unknown';
   } catch {
     return 'unknown';
+  }
+})();
+const PI_SDK_VERSION = (() => {
+  try {
+    const pkg = JSON.parse(fs.readFileSync(path.resolve(__dirname, '..', 'package.json'), 'utf8'));
+    const version = pkg?.dependencies?.['@earendil-works/pi-coding-agent'];
+    return typeof version === 'string' && version.trim() ? version.trim() : null;
+  } catch {
+    return null;
   }
 })();
 
@@ -275,14 +287,21 @@ export async function startWebUiServer(options = {}) {
   app.use(requestSecurity.rejectCrossSiteRequests);
   app.use(compression({ filter: (req, res) => req.path === '/api/pi/events' || req.headers.accept?.includes('text/event-stream') ? false : compression.filter(req, res) }));
 
+  // Declared before `registerAuthAndAccessRoutes` so `/api/system/diagnostics`
+  // can query the live pool and sandbox status lazily without eager probing.
+  let piDaemonPool = null;
+  let piSandboxManager = null;
+  const serverDistribution = detectLinuxDistribution();
+  const deploymentKind = process.env.PICHAMBER_DEPLOYMENT_KIND === 'docker' ? 'docker' : 'host';
+
   registerServerStatusRoutes(app, {
     express,
     process,
     pichamberVersion: PICHAMBER_VERSION,
     runtimeName: process.env.PICHAMBER_RUNTIME || 'web',
-    deploymentKind: process.env.PICHAMBER_DEPLOYMENT_KIND === 'docker' ? 'docker' : 'host',
+    deploymentKind,
     serverPlatform: process.platform,
-    serverDistribution: detectLinuxDistribution(),
+    serverDistribution,
     serverStartedAt,
     gracefulShutdown,
     getHealthSnapshot: () => ({ pi: { state: 'ready' }, apiOnly }),
@@ -308,6 +327,29 @@ export async function startWebUiServer(options = {}) {
     getServerId: serverIdResolver.getServerId,
     getServerLabel: () => os.hostname() || 'PiChamber',
     getPublicUrl: () => publicUrl,
+    getDiagnostics: () => collectServerDiagnostics({
+      pichamberVersion: PICHAMBER_VERSION,
+      piVersion: PI_SDK_VERSION,
+      deploymentKind,
+      platform: process.platform,
+      arch: process.arch,
+      distribution: serverDistribution,
+      getLiveDaemonCount: async () => {
+        if (!piDaemonPool) return null;
+        let count = 0;
+        for (const entry of piDaemonPool.live()) {
+          if (typeof entry.runtime?.isRunning === 'function') {
+            if (await entry.runtime.isRunning()) count += 1;
+          } else if (typeof entry.runtime?.isLive === 'function') {
+            if (entry.runtime.isLive() === true) count += 1;
+          } else {
+            return null;
+          }
+        }
+        return count;
+      },
+      getSandboxLaunchers: () => piSandboxManager?.launcherStatus() ?? null,
+    }),
   });
   // Plugins: the server owns manifests and state and pushes the enabled set
   // to every daemon (lib/plugins/DOCUMENTATION.md). A health probe runs the
@@ -318,15 +360,24 @@ export async function startWebUiServer(options = {}) {
     buildConfig: (scope) => pluginService.daemonConfig(scope),
     refresh: () => piSessionDaemonRuntime?.health(),
   });
+  // Session title settings: pushed the same way, because a sandboxed
+  // project's daemon cannot read the PiChamber data folder they live in.
+  const piSettingsStore = createPiSettingsStore();
+  const titleDaemonSync = createPluginDaemonSync({
+    command: 'titles.configure',
+    label: 'titles',
+    buildConfig: async () => titleSettingsFrom(await piSettingsStore.read()),
+    refresh: () => piSessionDaemonRuntime?.health(),
+  });
   // The main daemon is today's supervisor; project daemons register here.
-  const piDaemonPool = createPiDaemonPool({ getMainRuntime: () => piSessionDaemonRuntime });
+  piDaemonPool = createPiDaemonPool({ getMainRuntime: () => piSessionDaemonRuntime });
   // Sandboxed projects get their own daemon, started through nono on first
   // use. With no sandboxed project this registers nothing and probes nothing.
   let piRuntimeRoutes = null;
   // Folders whose Pi trust stays "ask" after their sandbox was turned off;
   // the daemons read the same file (sandbox/trust-ask.js).
   const piTrustAsk = createTrustAskStore({ dataDir: PICHAMBER_DATA_DIR });
-  const piSandboxManager = createProjectSandboxManager({
+  piSandboxManager = createProjectSandboxManager({
     daemonPool: piDaemonPool,
     trustAsk: piTrustAsk,
     uiSettingsStore,
@@ -347,7 +398,10 @@ export async function startWebUiServer(options = {}) {
     supervisorOptions: ({ roots } = {}) => ({
       port: boundPort() ?? port,
       version: PICHAMBER_VERSION,
-      onDaemonReady: pluginDaemonSync.onDaemonReadyFor({ roots }),
+      onDaemonReady: combineDaemonReadyHooks(
+        pluginDaemonSync.onDaemonReadyFor({ roots }),
+        titleDaemonSync.onDaemonReady,
+      ),
     }),
   });
   piRuntimeRoutes = registerPiRuntimeRoutes(app, {
@@ -355,6 +409,8 @@ export async function startWebUiServer(options = {}) {
     sandboxManager: piSandboxManager,
     trustAsk: piTrustAsk,
     uiSettingsStore,
+    settingsStore: piSettingsStore,
+    onPiChamberSettingsChanged: titleDaemonSync.changed,
     onSessionDeleted: async (sessionId) => {
       if (await pluginService.forgetSession(sessionId)) pluginDaemonSync.changed();
     },
@@ -423,7 +479,7 @@ export async function startWebUiServer(options = {}) {
     dataDir: PICHAMBER_DATA_DIR,
     port: typeof resolvedPort === 'number' ? resolvedPort : port,
     version: PICHAMBER_VERSION,
-    onDaemonReady: pluginDaemonSync.onDaemonReady,
+    onDaemonReady: combineDaemonReadyHooks(pluginDaemonSync.onDaemonReady, titleDaemonSync.onDaemonReady),
   });
   if (typeof resolvedPort === 'number') {
     process.send?.({

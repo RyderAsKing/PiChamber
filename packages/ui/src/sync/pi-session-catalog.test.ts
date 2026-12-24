@@ -13,6 +13,7 @@ import {
   applyHydratedChange,
   applyLifecycleChange,
   applyTitleChange,
+  applyTitleGenerating,
   initialCatalog,
   listLiveSessionRecordsFromCatalog,
   listUiSessionsFromCatalog,
@@ -94,6 +95,21 @@ const sessionUpdatedEvent = (sessionId: string, directory: string, title: string
   sessionId,
   directory,
   payload: { title },
+});
+
+const sessionTitleEvent = (
+  sessionId: string,
+  directory: string,
+  generating: boolean,
+  sequence = 1,
+): PiSessionEvent => ({
+  protocolVersion: 1,
+  kind: 'event',
+  name: 'session.title',
+  sequence,
+  sessionId,
+  directory,
+  payload: { generating },
 });
 
 const userMessageStartEvent = (sessionId: string, directory: string, text: string, sequence = 1): PiSessionEvent => ({
@@ -1043,6 +1059,80 @@ describe('PiSessionStore catalog', () => {
     }
   });
 
+  // The throbber's whole feed: the daemon announces a generation this client
+  // did not start, and the catalogue is its only home.
+  test('session.title drives the busy flag for a generation the client did not start', async () => {
+    const stubs = stubDaemons({
+      listSessions: async () => ({ sessions: [listItem('s-1', '/repo-a', { title: 'why is the sky blue' })] }),
+    });
+    const store = new PiSessionStore();
+    try {
+      await store.refreshDirectoryCatalog('/repo-a');
+      await tickMicrotasks();
+      expect(store.getState().catalog.byId.get('s-1')?.titleGenerating).toBeUndefined();
+
+      const internal = store as unknown as { commitEvents: (events: PiSessionEvent[]) => void };
+      internal.commitEvents([sessionTitleEvent('s-1', '/repo-a', true, 1)]);
+      await tickMicrotasks();
+      expect(store.getState().catalog.byId.get('s-1')?.titleGenerating).toBe(true);
+      // The title itself is untouched until the generation writes one.
+      expect(store.getState().catalog.byId.get('s-1')?.title).toBe('why is the sky blue');
+
+      internal.commitEvents([sessionTitleEvent('s-1', '/repo-a', false, 2)]);
+      await tickMicrotasks();
+      expect(store.getState().catalog.byId.get('s-1')?.titleGenerating).toBeUndefined();
+
+      // An announcement for an unknown session creates no stub row.
+      internal.commitEvents([sessionTitleEvent('unknown', '/repo-a', true, 3)]);
+      await tickMicrotasks();
+      expect(store.getState().catalog.byId.has('unknown')).toBe(false);
+    } finally {
+      stubs.restore();
+      store.dispose();
+    }
+  });
+
+  test('a snapshot baseline clears a generation whose end event was missed', async () => {
+    const stubs = stubDaemons({
+      listSessions: async () => ({ sessions: [listItem('s-1', '/repo-a', { title: 'why is the sky blue' })] }),
+    });
+    const store = new PiSessionStore();
+    try {
+      await store.refreshDirectoryCatalog('/repo-a');
+      await tickMicrotasks();
+      const internal = store as unknown as { commitEvents: (events: PiSessionEvent[]) => void };
+      internal.commitEvents([sessionTitleEvent('s-1', '/repo-a', true)]);
+      await tickMicrotasks();
+      expect(store.getState().catalog.byId.get('s-1')?.titleGenerating).toBe(true);
+
+      // The client reconnected and missed the end event: the snapshot is the
+      // recovery baseline, so the throbber stops instead of spinning forever.
+      internal.commitEvents([{
+        protocolVersion: 1,
+        kind: 'event',
+        name: 'session.snapshot',
+        sequence: 2,
+        sessionId: 's-1',
+        directory: '/repo-a',
+        payload: {
+          snapshot: {
+            sessionId: 's-1',
+            directory: '/repo-a',
+            isStreaming: false,
+            lifecycle: 'idle',
+            queue: { steering: 0, followUp: 0 },
+            lastSequence: 2,
+          } as never,
+        },
+      }]);
+      await tickMicrotasks();
+      expect(store.getState().catalog.byId.get('s-1')?.titleGenerating).toBeUndefined();
+    } finally {
+      stubs.restore();
+      store.dispose();
+    }
+  });
+
   test('session.updated from another device fills a stub title without waiting for a list', async () => {
     const store = new PiSessionStore();
     try {
@@ -1793,6 +1883,39 @@ describe('catalog-owner list/mutation reconciliation', () => {
       stubs.restore();
       store.dispose();
     }
+  });
+
+  test('title-generation busy state is set, cleared, and never recency-bearing', () => {
+    const baseline = applyDirectoryListToCatalog(initialCatalog(), '/repo-a', [
+      listItem('s-1', '/repo-a', { title: 'why is the sky blue', updatedAt: 5 }),
+    ], 10);
+    const generating = applyTitleGenerating(baseline, 's-1', true);
+    expect(generating.byId.get('s-1')?.titleGenerating).toBe(true);
+    // The sidebar must not reorder when a generation starts.
+    expect(generating.byId.get('s-1')?.updatedAt).toBe(5);
+    // Reference-stable when the flag already holds the requested value.
+    expect(applyTitleGenerating(generating, 's-1', true)).toBe(generating);
+
+    const settled = applyTitleGenerating(generating, 's-1', false);
+    expect(settled.byId.get('s-1')?.titleGenerating).toBeUndefined();
+    expect('titleGenerating' in (settled.byId.get('s-1') as object)).toBe(false);
+    expect(applyTitleGenerating(settled, 's-1', false)).toBe(settled);
+
+    // An unknown session is a no-op, never a stub.
+    expect(applyTitleGenerating(settled, 'nope', true)).toBe(settled);
+  });
+
+  test('a listing never clears a generation that is still running', () => {
+    const baseline = applyDirectoryListToCatalog(initialCatalog(), '/repo-a', [
+      listItem('s-1', '/repo-a', { title: 'why is the sky blue', updatedAt: 5 }),
+    ], 10);
+    const generating = applyTitleGenerating(baseline, 's-1', true);
+    // A list that races the generation carries no title-generation state, so
+    // it must not end the throbber the daemon has not ended yet.
+    const relisted = applyDirectoryListToCatalog(generating, '/repo-a', [
+      listItem('s-1', '/repo-a', { title: 'why is the sky blue', updatedAt: 5 }),
+    ], 20);
+    expect(relisted.byId.get('s-1')?.titleGenerating).toBe(true);
   });
 
   test('reconciliation helper never rejects a whole directory for one mutated row', async () => {

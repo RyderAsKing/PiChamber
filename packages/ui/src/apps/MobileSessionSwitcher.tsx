@@ -6,6 +6,7 @@ import { formatSessionCompactDateLabel } from '@/components/session/sidebar/util
 import { useSwitcherItems } from '@/components/session/sidebar/hooks/useSwitcherItems';
 import { cn } from '@/lib/utils';
 import { getSessionDisplayTitle } from '@/lib/chat/sessionTitle';
+import { GeneratedSessionTitle } from '@/components/session/GeneratedSessionTitle';
 import { resolveGlobalSessionDirectory } from '@/lib/chat/sessionDirectory';
 import { useProjectsStore } from '@/stores/useProjectsStore';
 import { useSessionUnseenCount } from '@/sync/notification-store';
@@ -58,9 +59,11 @@ const SwitcherRow: React.FC<{
       style={{ touchAction: 'manipulation' }}
     >
       <span className="flex min-w-0 flex-1 flex-col">
-        <span className={cn('block truncate typography-ui-label', active ? 'text-primary' : 'text-foreground')}>
-          {getSessionTitle(session, "Untitled session")}
-        </span>
+        <GeneratedSessionTitle
+          sessionId={session.id}
+          title={getSessionTitle(session, "Untitled session")}
+          className={cn('block truncate typography-ui-label', active ? 'text-primary' : 'text-foreground')}
+        />
         {meta ? (
           <span className="block truncate typography-micro text-muted-foreground">{meta}</span>
         ) : null}

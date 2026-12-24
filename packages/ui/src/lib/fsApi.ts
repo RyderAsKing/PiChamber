@@ -1,3 +1,4 @@
+import { FilesystemError, parseFilesystemErrorReason } from './api/files-errors';
 import { runtimeFetch } from './runtime-fetch';
 import { getRuntimeKey } from './runtime-switch';
 import { getRuntimeUrlResolver } from './runtime-url';
@@ -108,7 +109,7 @@ export const getFilesystemHomeState = async (options?: {
 
 export async function listLocalDirectory(
   directoryPath: string | null | undefined,
-  options?: { respectGitignore?: boolean }
+  options?: { respectGitignore?: boolean; throwOnError?: boolean }
 ): Promise<FilesystemEntry[]> {
   if (!directoryPath || directoryPath.trim().length === 0) return [];
   const query: Record<string, string | boolean> = { path: directoryPath };
@@ -118,10 +119,29 @@ export async function listLocalDirectory(
   const url = getRuntimeUrlResolver().api('/api/fs/list', query);
   const response = await runtimeFetch(url);
   if (!response.ok) {
-    return [];
+    if (!options?.throwOnError) {
+      return [];
+    }
+    const error = await response.json().catch(() => ({ error: response.statusText })) as {
+      error?: string;
+      reason?: unknown;
+    };
+    throw new FilesystemError(
+      error.error || 'Failed to list directory',
+      {
+        reason: parseFilesystemErrorReason(error.reason),
+        status: response.status,
+      },
+    );
   }
   const data = (await response.json()) as { entries?: FilesystemEntry[] };
-  return Array.isArray(data.entries) ? data.entries : [];
+  if (options?.throwOnError && (!data || !Array.isArray(data.entries))) {
+    throw new FilesystemError('Directory listing returned an invalid response', {
+      reason: 'invalid-response',
+      status: response.status,
+    });
+  }
+  return Array.isArray(data?.entries) ? data.entries : [];
 }
 
 export async function searchFiles(

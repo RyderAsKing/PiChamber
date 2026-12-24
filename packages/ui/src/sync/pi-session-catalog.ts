@@ -95,6 +95,12 @@ export interface LiveSessionRecord {
    *  unknown (older server, or never observed). Absent observations keep
    *  the current value — unknown never clears a known state. */
   pendingInput?: PiPendingInputSummary | null;
+  /** The daemon is writing this session's title from its prompt right now,
+   *  automatically on a new chat's first prompt or on an explicit
+   *  regeneration. Event-driven only: a listing never carries it, so it
+   *  survives a list unchanged and is cleared solely by the daemon's own
+   *  `session.title` end, a deletion, or a fresh snapshot baseline. */
+  titleGenerating?: true;
   /** True iff the session's transcript currently lives in `reducer.bySession`. */
   hydrated: boolean;
 }
@@ -192,6 +198,7 @@ const recordsStructurallyEqual = (left: LiveSessionRecord, right: LiveSessionRec
   && left.lifecycle === right.lifecycle
   && left.retry === right.retry
   && left.hydrated === right.hydrated
+  && left.titleGenerating === right.titleGenerating
   && pendingInputEqual(left.pendingInput, right.pendingInput)
 );
 
@@ -334,6 +341,9 @@ export const applyDirectoryListToCatalog = (
       lifecycle,
       ...(retry ? { retry } : {}),
       ...(pendingInput !== undefined ? { pendingInput } : {}),
+      // A listing carries no title-generation state, so an in-flight
+      // generation survives the list it races rather than being cleared by it.
+      ...(existing?.titleGenerating ? { titleGenerating: true as const } : {}),
       hydrated: existing?.hydrated ?? false,
     };
     if (existing && recordsStructurallyEqual(existing, nextRecord)) {
@@ -472,6 +482,31 @@ export const applyTitleChange = (
   if (existing.title === title && existing.updatedAt === updatedAt) return state;
   const nextById = new Map(state.byId);
   nextById.set(sessionId, { ...existing, title, updatedAt });
+  return { ...state, byId: nextById };
+};
+
+/**
+ * Record or clear that the daemon is writing this session's title right now.
+ * Event-driven and never recency-bearing: it must not bump `updatedAt`, or the
+ * sidebar would reorder when a generation starts. Reference-stable when the
+ * flag already holds the requested value, including clearing an absent one.
+ */
+export const applyTitleGenerating = (
+  state: PiSessionCatalogState,
+  sessionId: PiSessionId,
+  generating: boolean,
+): PiSessionCatalogState => {
+  const existing = state.byId.get(sessionId);
+  if (!existing) return state;
+  if (Boolean(existing.titleGenerating) === generating) return state;
+  const nextById = new Map(state.byId);
+  if (generating) {
+    nextById.set(sessionId, { ...existing, titleGenerating: true });
+  } else {
+    const rest = { ...existing };
+    delete rest.titleGenerating;
+    nextById.set(sessionId, rest);
+  }
   return { ...state, byId: nextById };
 };
 
