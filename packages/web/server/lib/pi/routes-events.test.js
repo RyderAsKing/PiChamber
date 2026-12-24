@@ -116,6 +116,10 @@ describe('projectEventFrame', () => {
     ...['x'.repeat(5_000), ''].map((title) => (
       ['extension.dialog', { requestId: 'r', method: 'confirm', title, message: 'm'.repeat(5_000) }, { requestId: 'r', method: 'confirm', title, message: 'm'.repeat(5_000) }]
     )),
+    // The picked option is sent back as it is shown, so the extension must recognise it.
+    ...[Array.from({ length: 60 }, (_, index) => `branch-${index}`), [`Always allow ${'x'.repeat(1_000)}`, 'Deny']].map((options) => (
+      ['extension.dialog', { requestId: 'r', method: 'select', title: 'Pick', options }, { requestId: 'r', method: 'select', title: 'Pick', options }]
+    )),
     ['extension.dialog', { requestId: 'r', method: 'input' }, { requestId: 'r', method: 'input', title: '' }],
     ['extension.control', { control: { ...cycle, extra: 'dropped' } }, { control: cycle }],
     ['extension.control', { id: 'mode', removed: true }, { id: 'mode', removed: true }],

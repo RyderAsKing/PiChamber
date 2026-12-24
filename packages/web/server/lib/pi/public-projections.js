@@ -618,7 +618,8 @@ export const projectExtensionDialog = (value) => {
     ...chooseFields,
     ...pick(value, {
       message: clipped(DIALOG_TEXT_CHARS),
-      options: listOf(clipped(256), 20),
+      // Bounded so a question stays far below the event stream's buffer limit.
+      options: listOf(clipped(2_000), 500),
       placeholder: clipped(512),
       prefill: clipped(DIALOG_TEXT_CHARS),
       fields: (fields) => (Array.isArray(fields) ? sanitizeExtensionFormFields(fields) : undefined),
