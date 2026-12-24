@@ -155,7 +155,8 @@ describe('what leaves the server', () => {
   it('removes paths and credentials from error text and caps it', () => {
     const message = sanitizeErrorMessage(
       'npm ERR! enoent /srv/agent/npm/package.json while fetching https://u:p@registry.example.com/x (C:\\Users\\me\\npm)',
-      ['/srv/agent'],
+      // A server may run in the root folder, or without a home folder.
+      ['/srv/agent', '/', ''],
     );
     for (const secret of ['/srv', 'u:p@', 'Users']) expect(message).not.toContain(secret);
     expect(message).toContain('https://registry.example.com/x');

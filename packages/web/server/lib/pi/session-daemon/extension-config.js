@@ -96,7 +96,7 @@ const readInstalledPackage = (installedPath) => {
 
 /** Error text from npm, git, or Pi: server paths and credentials removed, length capped. */
 export const sanitizeErrorMessage = (message, knownPaths = []) => {
-  const withoutKnown = knownPaths.toSorted((a, b) => b.length - a.length)
+  const withoutKnown = knownPaths.filter((path) => path.length > 1).toSorted((a, b) => b.length - a.length)
     .reduce((text, path) => text.replaceAll(path, '<path>'), String(message ?? ''));
   const text = stripUrlCredentials(withoutKnown)
     .replace(/(^|[\s'"`(=:])(?:[A-Za-z]:)?~?[\\/](?!\/)[^\s'"`)]*/g, '$1<path>')
