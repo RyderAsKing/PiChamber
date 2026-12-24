@@ -1,7 +1,8 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { readFile, writeFile } from 'node:fs/promises';
 
-import { cleanUpPi, createPi, deferred } from './pi-test-kit.js';
+import { deriveSessionTitle as clientTitleOf } from '../../../../../ui/src/lib/chat/deriveSessionTitle.ts';
+import { cleanUpPi, createPi, deferred, userEntry } from './pi-test-kit.js';
 
 const SMALL_MODEL = { providerId: 'anthropic', modelId: 'claude-haiku-4-5' };
 const PROMPT = 'Fix the login redirect bug';
@@ -65,6 +66,30 @@ describe('automatic titles', () => {
     await prompt();
     await generating(false);
     expect(names).toEqual([PROMPT, TITLE]);
+  });
+
+  // The daemon that created the session is gone, so its transcript tells
+  // whether the name came from a client or a person.
+  const LONG = 'Please fix the `login` redirect @src/auth.ts, which loops for <b>every</b> user since Monday\nSecond line';
+  const named = (name) => ({ type: 'session_info', id: `name-${name}`, name });
+  it.each([
+    ['replace a draft\'s name', PROMPT, [named(clientTitleOf(PROMPT)), userEntry('u1', PROMPT)], [TITLE]],
+    ['replace a draft\'s shortened name', LONG, [named(clientTitleOf(LONG)), userEntry('u1', [{ type: 'text', text: LONG }])], [TITLE]],
+    ['are written from the first prompt of a session without a name', PROMPT, [userEntry('u1', PROMPT)], [PROMPT, TITLE]],
+    ['leave a name given before the first prompt', PROMPT, [named('My title'), userEntry('u1', PROMPT)], []],
+    ['leave a name given after the first prompt', PROMPT, [userEntry('u1', PROMPT), named(PROMPT)], []],
+    ['leave a name that replaced a draft\'s', PROMPT, [named(PROMPT), userEntry('u1', PROMPT), named('My title')], []],
+  ])('%s after a daemon restart', async (_name, first, entries, told) => {
+    const { pi, daemon, events, calls } = await start();
+    const record = await pi.addSession('continued', { entries });
+    record.names.push(...entries.flatMap(({ name }) => name ?? []));
+    await daemon.request('sessions.open', { sessionId: record.id });
+    await daemon.request('sessions.prompt', { sessionId: record.id, text: 'And the logout one' });
+    const isWritten = told.includes(TITLE);
+    if (isWritten) await events.next('session.title', ({ generating }) => !generating);
+    await events.caughtUp();
+    expect(events.all('session.updated').map(({ payload }) => payload.title)).toEqual(told);
+    expect(calls.map(({ conversation }) => conversation)).toEqual(isWritten ? [[{ role: 'user', text: first.replace('\n', ' ') }]] : []);
   });
 
   it.each([

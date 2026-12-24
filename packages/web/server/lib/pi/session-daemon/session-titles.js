@@ -4,10 +4,46 @@ import { readFile } from 'node:fs/promises';
 import { parseSessionEntries, SessionManager } from '@earendil-works/pi-coding-agent';
 
 import { parseTitleSettingsPayload, resolveTitleModel, titleConversation } from '../title-generation.js';
-import { redactAttachmentPaths } from './attachments.js';
+import { redactAttachmentPaths, textFromContent } from './attachments.js';
 import { invalidArgument, isId, SessionDaemonProtocolError } from './ipc-protocol.js';
 import { deriveSessionTitle } from './session-catalog.js';
 import { modelRefOf } from './session-transcript.js';
+
+/**
+ * The name the web client gives a new session, from the prompt it is about to
+ * send: `packages/ui/src/lib/chat/deriveSessionTitle.ts`. Lists use the
+ * daemon's own `deriveSessionTitle`, which reads some prompts differently.
+ */
+const clientTitleOf = (prompt) => {
+  const line = prompt
+    .replace(/```[\s\S]*?```/g, ' ')
+    .replace(/`[^`]+`/g, ' ')
+    .replace(/\[attachment:[^\]]+\]/g, ' ')
+    .replace(/(^|\s)@[\w.-]+/g, ' ')
+    .replace(/<[^>]+>/g, ' ')
+    .split('\n')
+    .map((candidate) => candidate.trim())
+    .find(Boolean) ?? '';
+  const title = line.replace(/\s+/g, ' ');
+  return title.length > 50 ? `${title.slice(0, 50).trimEnd()}…` : title;
+};
+
+const isUserMessage = ({ type, message }) => type === 'message' && message?.role === 'user';
+/** The text of the first prompt in these transcript entries, or an empty string. */
+const firstPrompt = (entries) => textFromContent(entries.find(isUserMessage)?.message.content) || '';
+
+/**
+ * Whether the one name a session ever had is what a client took from its
+ * first prompt. This is how a placeholder is known after the daemon that
+ * noted it is gone; a name a person typed differs or came later.
+ */
+const hasPlaceholderName = (sessionManager) => {
+  const entries = sessionManager.getEntries();
+  const [name, ...later] = entries.filter(({ type }) => type === 'session_info');
+  return Boolean(name?.name) && later.length === 0
+    && entries.indexOf(name) < entries.findIndex(isUserMessage)
+    && name.name === clientTitleOf(firstPrompt(entries));
+};
 
 /**
  * `generate({ directory, conversation, currentTitle, model, sessionModels })`
@@ -29,7 +65,7 @@ export const createSessionTitles = ({
   const readSettings = async () => configured ?? await readUnpushedSettings() ?? { autoGenerateTitles: false, model: null };
   // The name a client stored with a new session, which it derived from the
   // prompt it was about to send. While the session still has it, nobody has
-  // named the session yet.
+  // named the session yet. An earlier daemon's are read from the transcript.
   const placeholders = new Map();
   /** How many titles are being written per session; clients hear the first start and the last end. */
   const runs = new Map();
@@ -39,7 +75,10 @@ export const createSessionTitles = ({
 
   const publishTitle = (sessionId, title, directory) => publish('session.updated', { title: redactAttachmentPaths(title) }, sessionId, directory);
   /** A name somebody chose, or an empty string. */
-  const chosenName = (sessionId, name) => (name && name !== placeholders.get(sessionId) ? name : '');
+  const chosenName = (sessionId, sessionManager) => {
+    const name = sessionManager.getSessionName();
+    return !name || name === placeholders.get(sessionId) || hasPlaceholderName(sessionManager) ? '' : name;
+  };
 
   /** Save a name like a rename: Pi announces it for a session in memory, and this does for a stored one. */
   const save = async (sessionId, directory, title) => {
@@ -59,7 +98,7 @@ export const createSessionTitles = ({
     if (resident) {
       return {
         conversation: titleConversation({ messages: resident.messages }),
-        currentTitle: chosenName(sessionId, resident.sessionManager.getSessionName()),
+        currentTitle: chosenName(sessionId, resident.sessionManager),
         sessionModel: modelRefOf(resident.model),
         sessionModels: resident.modelRuntime,
       };
@@ -72,7 +111,7 @@ export const createSessionTitles = ({
       .map(({ message }) => modelRefOf({ provider: message.provider, id: message.model }));
     return {
       conversation: titleConversation({ entries }),
-      currentTitle: chosenName(sessionId, manager.getSessionName()),
+      currentTitle: chosenName(sessionId, manager),
       sessionModel: models.findLast(Boolean) ?? null,
     };
   };
@@ -101,14 +140,14 @@ export const createSessionTitles = ({
     }
   };
 
-  const writeAutomatic = async ({ sessionId, directory, prompt, ...models }) => {
+  const writeAutomatic = async ({ sessionId, directory, conversation, ...models }) => {
     const settings = await readSettings();
     if (!settings.autoGenerateTitles) return;
     // Asked again when the title is there: a name the user gave meanwhile wins.
     const isUnnamed = async () => !(await readSource(sessionId, directory)).currentTitle;
     if (!await isUnnamed() || automatic.has(sessionId)) return;
     automatic.add(sessionId);
-    await write({ sessionId, directory, settings, ...models, conversation: [{ role: 'user', text: prompt }], isWanted: isUnnamed });
+    await write({ sessionId, directory, settings, ...models, conversation, isWanted: isUnnamed });
   };
 
   return {
@@ -125,18 +164,21 @@ export const createSessionTitles = ({
     },
 
     /**
-     * Title an unnamed session from the prompt just sent. The derived title is
-     * only announced, since lists derive it too; the small model's, when that
-     * is turned on, is saved and never holds up the prompt.
+     * Title an unnamed session from its first prompt, which is the one just
+     * sent unless the session has a history. The derived title is only
+     * announced, since lists derive it too; the small model's, when that is
+     * turned on, is saved and never holds up the prompt.
      */
     titleFromPrompt({ session, cwd: directory }, prompt) {
-      const { sessionId } = session;
-      const name = session.sessionManager.getSessionName();
-      const derived = name ? '' : deriveSessionTitle(prompt);
+      const { sessionId, sessionManager } = session;
+      const entries = sessionManager.getBranch();
+      const derived = sessionManager.getSessionName() ? '' : deriveSessionTitle(redactAttachmentPaths(firstPrompt(entries) || prompt));
       if (derived) publishTitle(sessionId, derived, directory);
       // A slash command is no conversation, unless it reaches the model as text.
-      if (chosenName(sessionId, name) || prompt.startsWith('/')) return;
-      void writeAutomatic({ sessionId, directory, prompt, sessionModel: modelRefOf(session.model), sessionModels: session.modelRuntime }).catch((error) => {
+      if (chosenName(sessionId, sessionManager) || prompt.startsWith('/')) return;
+      const history = titleConversation({ entries });
+      const conversation = history.some(({ role }) => role === 'user') ? history : [{ role: 'user', text: prompt }];
+      void writeAutomatic({ sessionId, directory, conversation, sessionModel: modelRefOf(session.model), sessionModels: session.modelRuntime }).catch((error) => {
         console.warn('[pi] session title generation failed', error?.code ?? 'UNKNOWN');
       });
     },
