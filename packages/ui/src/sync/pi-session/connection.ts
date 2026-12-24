@@ -28,6 +28,8 @@ export class Connection {
   /** Advances when the owned stream comes back by itself while a reconnect still runs. */
   private readyRevision = 0;
   private isReconnecting = false;
+  /** The newest first attach, while it runs. */
+  private attaching: Promise<boolean> | null = null;
   /** Restarts in a row that ended in another failure. */
   private failedRestarts = 0;
   private isAskingWhyStarting = false;
@@ -187,14 +189,31 @@ export class Connection {
     else core.commit({ connection: 'ready', error: null });
   }
 
-  /** First attach: open the event stream together with a session. Part of a transcript read, whose checks it uses. */
-  async attachWithSession(
+  /** Settles when no first attach runs any more, however the last one ended. */
+  async whenAttached(): Promise<void> {
+    while (this.attaching) await this.attaching.catch(() => undefined);
+  }
+
+  /**
+   * First attach: open the event stream together with a session. Part of a
+   * transcript read, whose checks it uses. False when a newer attach took over
+   * and this session was not read.
+   */
+  attachWithSession(...read: Parameters<Connection['openWithSession']>): Promise<boolean> {
+    const attaching = this.openWithSession(...read).finally(() => {
+      if (this.attaching === attaching) this.attaching = null;
+    });
+    this.attaching = attaching;
+    return attaching;
+  }
+
+  private async openWithSession(
     sessionId: PiSessionId,
     directory: string,
     options: HydrateOptions,
     isWanted: () => boolean,
     readCurrent: () => Promise<PiSessionDetailResponse | undefined>,
-  ): Promise<void> {
+  ): Promise<boolean> {
     const { core, epochs, resets, transcripts, events } = this.store;
     // Events that arrive while the session is read wait for it, then take the
     // same path as live ones. A draft's events touch no session.
@@ -225,7 +244,7 @@ export class Connection {
       return waiting;
     };
     try {
-      if (!isCurrent()) return;
+      if (!isCurrent()) return false;
       let { known } = options;
       if (known && attached.detail) {
         // The answer handed in can come from a daemon that restarted before
@@ -234,17 +253,18 @@ export class Connection {
         if (!epochs.isResponseCurrent(known)) known = undefined;
       }
       const detail = known ?? attached.detail ?? await readCurrent();
-      if (!detail || !isWanted()) return;
+      if (!isCurrent()) return false;
+      if (!detail || !isWanted()) return true;
       const waiting = keepStream();
       transcripts.commitDetail(detail);
       events.commit(waiting);
     } catch (error) {
-      if (!isRuntimeCurrent()) return;
+      if (!isCurrent()) return false;
       // The daemon has just answered, so a failed read of one session, such as
       // a stale deep link, must not cost the others their stream or events.
       if (isInvalidSessionError(error) || isSessionScopedRefusal(error)) {
         transcripts.handleRefusal(sessionId, directory, error, keepStream());
-        return;
+        return true;
       }
       if (asError(error).code !== 'DAEMON_REQUEST_FAILED') throw error;
       events.commit(keepStream());
@@ -252,6 +272,7 @@ export class Connection {
     } finally {
       if (this.stream !== attached.stream) attached.stream.dispose();
     }
+    return true;
   }
 
   /** The way to the same server changed: open the stream again on the new one. */

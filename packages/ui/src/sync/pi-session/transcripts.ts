@@ -114,8 +114,13 @@ export class Transcripts {
     };
     this.clearLoadError(sessionId);
     try {
-      if (!attachedStream) await connection.attachWithSession(sessionId, directory, options, isWanted, readCurrent);
-      else if (!known) await readAndCommit();
+      if (!attachedStream) {
+        if (await connection.attachWithSession(sessionId, directory, options, isWanted, readCurrent)) return;
+        // Another session's read opened the stream instead: read this one through
+        // that. After a failure the connection starts over and reads it itself.
+        await connection.whenAttached();
+        if (isWanted() && core.state.connection !== 'error') await this.load(sessionId, { force: options.force, known });
+      } else if (!known) await readAndCommit();
       else if (isWanted() && epochs.isResponseCurrent(known)) this.commitDetail(known);
     } catch (error) {
       if (!isRuntimeCurrent()) return;

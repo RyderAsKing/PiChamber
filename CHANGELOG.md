@@ -90,6 +90,13 @@ Release notes from before 0.1.0 are in [docs/legacy-changelog.md](docs/legacy-ch
 - **Add folder says what is wrong.** A folder that does not exist or cannot be read looked empty. It now says so, and offers to create a missing one.
 - **Update dialogs can be closed** after you switch servers during an update.
 - **Extension settings name the sandbox** when a sandboxed project that cannot start is why they do not load. The Install dialog said "Checking this project…" forever.
+- **A chat no longer hangs on the logo at launch.** A session picked while the app was still connecting, or one whose file cannot be read, could keep loading until you left it and came back. This happened mostly while another session waited for an answer.
+- **A reconnect shows each step once.** Finished steps and replies could appear twice after the connection dropped and came back. The sidebar also follows live changes when PiChamber opens on a folder without sessions.
+- **Extension questions always show, with every option.** A question with a very long title, or none, never appeared and left the turn waiting. Long requests now show in full, and all options are listed instead of the first 20.
+- **Automatic titles after a restart.** A session that still has the title from its first prompt gets its automatic title after PiChamber restarts, and one started in the pi CLI is titled from its first prompt, not its latest.
+- **Pull requests and issues load after a repository is renamed.** They failed with "Moved Permanently" until the remote was updated.
+- **A folder keeps working** when the session last used in it was deleted from disk.
+- **Closing the window hides it again on macOS** after you cancel Quit.
 
 ## [1.1.3] - 2026-12-11
 

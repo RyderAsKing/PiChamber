@@ -91,6 +91,40 @@ test('the waits of one server do not delay the next one', async () => {
   }
 });
 
+describe('a chat chosen while the app still connects through another one', () => {
+  const unreadable = new PiRequestError('MALFORMED_SESSION_JSONL', 'broken');
+  // The app starts on `first`. Its folder has its own daemon, so it is read once
+  // before the event stream opens and once more after it.
+  for (const [situation, steps, error] of [
+    ['the first one catches up with it', ['choose', 'read first', 'read first again', 'read chosen'], undefined],
+    ['the first one catches up with it and it is unreadable', ['choose', 'read first', 'read first again', 'read chosen'], unreadable],
+    ['it catches up with the first one', ['read first', 'choose', 'read chosen', 'read first again'], undefined],
+  ] as const) {
+    test(`is read, and live updates arrive, when ${situation}`, async () => {
+      pi.boxes.set('/box', { stream: 'box', epoch: 'box-1', sequence: 0 });
+      pi.add('first', { directory: '/box' });
+      pi.add('chosen', { directory: '/box', messages: [user('c1')] });
+      if (error) pi.fail('getSession:chosen', error);
+      const store = pi.newStore();
+      const answers = [pi.hold('getSession:first'), pi.hold('getSession:first'), pi.hold('getSession:chosen')];
+      const work = [store.start({ directory: '/box', sessionId: 'first' })];
+      await settle();
+      for (const step of steps) {
+        if (step === 'choose') work.push(store.select('chosen'));
+        else await answers[['read first', 'read first again', 'read chosen'].indexOf(step)].release();
+        await settle();
+      }
+      await Promise.all(work);
+
+      expect(store.getState().sessionLoadErrorById.get('chosen')).toBe(error);
+      expect(shown(store, 'chosen')).toEqual(error ? [] : ['c1']);
+      await pi.emit('session.lifecycle', 'chosen', { state: 'busy' });
+      expect(rowOf(store, 'chosen')?.lifecycle).toBe('busy');
+      expect(pi.streams.filter((stream) => stream.open)).toHaveLength(1);
+    });
+  }
+});
+
 describe('a restarted daemon', () => {
   for (const [situation, notice] of [
     ['its first snapshot', () => pi.restart('open')],
