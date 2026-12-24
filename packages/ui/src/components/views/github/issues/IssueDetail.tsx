@@ -101,7 +101,8 @@ export const IssueDetail: React.FC<{ directory: string; repo: string; number: nu
   const acting = useGitHubIssuesStore((state) => state.actingActions[`${repo}#${number}`] ?? false);
   const { start: startSession, isStarting } = useStartIssueSession(github);
   const [closeAs, setCloseAs] = React.useState<Exclude<IssueStateAction, 'reopen'>>('close-completed');
-  const [editing, setEditing] = React.useState<'title' | 'meta' | null>(null);
+  const [editingTitle, setEditingTitle] = React.useState(false);
+  const [editingMeta, setEditingMeta] = React.useState(false);
   const [startOpen, setStartOpen] = React.useState(false);
   const [asking, setAsking] = React.useState(false);
 
@@ -179,13 +180,13 @@ export const IssueDetail: React.FC<{ directory: string; repo: string; number: nu
           )}
           <GitHubActionButton icon="send-plane-2" label={asking ? 'Asking…' : 'Ask agent'} title="Add this issue to the composer" disabled={asking} onClick={() => void askAgent()} />
           <GitHubActionButton icon="external-link" label="Open on GitHub" variant="ghost" onClick={() => void openExternalUrl(issue.url)} />
-          <GitHubMoreMenu kind="issue" url={issue.url} editGate={editGate} onEditTitle={() => setEditing('title')} />
+          <GitHubMoreMenu kind="issue" url={issue.url} editGate={editGate} onEditTitle={() => setEditingTitle(true)} />
         </div>
       ) : null}
     >
       {issue ? (
         <>
-          {editing === 'title' ? <GitHubTitleEditor title={issue.title} onSave={(title) => update({ title })} onClose={() => setEditing(null)} /> : null}
+          {editingTitle ? <GitHubTitleEditor title={issue.title} onSave={(title) => update({ title })} onClose={() => setEditingTitle(false)} /> : null}
           <div className="flex flex-col gap-1.5 py-1">
             <GitHubMetaRow icon="user" label="Assignees">
               <span className="flex min-w-0 flex-wrap items-center gap-1.5">
@@ -199,7 +200,7 @@ export const IssueDetail: React.FC<{ directory: string; repo: string; number: nu
                   type="button"
                   variant="ghost"
                   size="xs"
-                  onClick={() => setEditing('meta')}
+                  onClick={() => setEditingMeta(true)}
                   aria-label="Edit labels and assignees"
                   title={labelsGate.reason ?? 'Edit labels and assignees'}
                   disabled={!labelsGate.allowed}
@@ -225,15 +226,15 @@ export const IssueDetail: React.FC<{ directory: string; repo: string; number: nu
                 <span className="typography-micro text-muted-foreground">None</span>
               )}
             </GitHubMetaRow>
-            {editing === 'meta' ? (
+            {editingMeta ? (
               <LabelsAndAssigneesEditor
                 directory={directory}
                 repo={repo}
                 github={github}
                 issue={issue}
                 busy={acting}
-                onSave={async (patch) => { if (await saveOrSay(patch)) setEditing(null); }}
-                onClose={() => setEditing(null)}
+                onSave={async (patch) => { if (await saveOrSay(patch)) setEditingMeta(false); }}
+                onClose={() => setEditingMeta(false)}
               />
             ) : null}
           </div>

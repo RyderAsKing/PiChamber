@@ -113,6 +113,7 @@ class FakeGitHub {
       this.pulls = this.pulls.map((pr) => (pr.number === number ? { ...pr, state: action === 'close' ? 'closed' : 'merged' } : pr));
       return { ok: true };
     },
+    repoMeta: () => ({ labels: [], assignees: [] }),
     agentContext: (_dir: string, _repo: string, kind: string, number: number) => ({ text: `everything about ${kind} ${number}` }),
     invalidate: () => ({ ok: true }),
   };
@@ -246,6 +247,8 @@ test('a title edit is saved, and one that fails keeps what was typed', async () 
   await click('Close issue');
   await click('Close as completed');
   expect(github.issues[0].state).toBe('closed');
+  await click('Edit labels and assignees');
+  expect(page.find('Title').value).toBe('Login is quick');
   github.down.add('issueUpdate');
   await click('Save');
   expect(toasts).toEqual(['issueUpdate is down']);
