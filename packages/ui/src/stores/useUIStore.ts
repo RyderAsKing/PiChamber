@@ -61,6 +61,8 @@ const MAX_HIDDEN_RAIL_PANELS = 200;
 
 interface UIValues {
   isSidebarOpen: boolean;
+  /** The window got too narrow for the open sidebar, so it is closed until there is room again. */
+  sidebarWaitsForRoom: boolean;
   sidebarWidth: number;
   hasManuallyResizedLeftSidebar: boolean;
   contextPanelByDirectory: Record<string, ContextPanelDirectoryState>;
@@ -172,6 +174,7 @@ interface UIValues {
 
 const createInitialValues = (): UIValues => ({
   isSidebarOpen: true,
+  sidebarWaitsForRoom: false,
   sidebarWidth: LEFT_SIDEBAR_MIN_WIDTH,
   hasManuallyResizedLeftSidebar: false,
   contextPanelByDirectory: {},
@@ -911,7 +914,10 @@ export const useUIStore = create<UIStore>()(
         applyTypography(state.fontSize);
         applyPadding(state.padding);
       },
-      partialize: (state) => Object.fromEntries(PERSISTED_VALUES.map((key) => [key, state[key]])),
+      partialize: (state) => Object.fromEntries(PERSISTED_VALUES.map((key) => [
+        key,
+        key === 'isSidebarOpen' ? state.isSidebarOpen || state.sidebarWaitsForRoom : state[key],
+      ])),
     }),
     { name: 'ui-store' },
   ),

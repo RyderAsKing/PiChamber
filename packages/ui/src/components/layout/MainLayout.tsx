@@ -37,10 +37,11 @@ const useCloseSurfacesOnNavigation = (sidebarCovers: boolean) => {
 
   // It starts closed when the window narrows, and comes back when it widens.
   React.useEffect(() => {
-    const { isSidebarOpen, setSidebarOpen } = useUIStore.getState();
-    if (!sidebarCovers || !isSidebarOpen) return;
-    setSidebarOpen(false);
-    return () => setSidebarOpen(true);
+    if (!sidebarCovers || !useUIStore.getState().isSidebarOpen) return;
+    useUIStore.setState({ isSidebarOpen: false, sidebarWaitsForRoom: true });
+    return () => {
+      useUIStore.setState({ isSidebarOpen: true, sidebarWaitsForRoom: false });
+    };
   }, [sidebarCovers]);
 };
 
