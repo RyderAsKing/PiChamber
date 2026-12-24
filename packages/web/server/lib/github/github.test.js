@@ -220,6 +220,21 @@ describe('when GitHub refuses', () => {
     expect((await get('issues')).body).toEqual({ error });
   });
 
+  it('follows a renamed repository, but never to another host', async () => {
+    const moved = (location) => new Answer(301, { message: 'Moved Permanently' }, { Location: location });
+    const { get, sent } = await start({
+      'GET issues/1': moved('https://api.github.com/repositories/7/issues/1'),
+      'GET /repositories/7/issues/1': issue(1),
+      'GET issues/2': moved('https://example.com/repositories/7/issues/2'),
+      'GET issues/3': moved('https://api.github.com/repos/octocat/hello-world/issues/3'),
+    });
+    expect(await get('issues/1')).toMatchObject({ status: 200, body: { issue: { number: 1, title: 'Issue 1' } } });
+    // `start` refuses a request to any other host.
+    expect((await get('issues/2')).status).toBe(502);
+    expect((await get('issues/3')).status).toBe(502);
+    expect(sent.filter(({ route }) => route === 'GET issues/3')).toHaveLength(2);
+  });
+
   it('says it could not be reached', async () => {
     const { get } = await start({ 'GET issues': () => { throw new Error(`socket ${TOKEN}`); } });
     expect(await get('issues')).toMatchObject({ status: 502, body: { error: { message: 'Could not reach GitHub during issue list.' } } });

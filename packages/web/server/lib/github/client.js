@@ -102,21 +102,28 @@ export const createGitHubClient = ({ fetchImpl = globalThis.fetch } = {}) => {
     for (const [key, value] of Object.entries(query)) {
       if (value !== undefined && value !== null && value !== '') url.searchParams.set(key, String(value));
     }
+    const answerFrom = (address) => fetchImpl(address.toString(), {
+      method,
+      headers: new Headers({
+        Accept: accept,
+        Authorization: `Bearer ${credential.token}`,
+        'X-GitHub-Api-Version': '2022-11-28',
+        'User-Agent': 'PiChamber',
+        ...(body === undefined ? {} : { 'Content-Type': 'application/json' }),
+        ...(etag ? { 'If-None-Match': etag } : {}),
+      }),
+      body: body === undefined ? undefined : JSON.stringify(body),
+      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+      redirect: 'manual',
+    });
     try {
-      return await fetchImpl(url.toString(), {
-        method,
-        headers: new Headers({
-          Accept: accept,
-          Authorization: `Bearer ${credential.token}`,
-          'X-GitHub-Api-Version': '2022-11-28',
-          'User-Agent': 'PiChamber',
-          ...(body === undefined ? {} : { 'Content-Type': 'application/json' }),
-          ...(etag ? { 'If-None-Match': etag } : {}),
-        }),
-        body: body === undefined ? undefined : JSON.stringify(body),
-        signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
-        redirect: 'manual',
-      });
+      const response = await answerFrom(url);
+      const location = response.headers.get('location');
+      if (method !== 'GET' || ![301, 302, 307].includes(response.status) || !location) return response;
+      // A renamed or transferred repository. Followed once, and only on the
+      // same host: the request carries the token.
+      const moved = new URL(location, url);
+      return moved.origin === origin ? await answerFrom(moved) : response;
     } catch (error) {
       throw failed(['TimeoutError', 'AbortError'].includes(error?.name)
         ? `GitHub request timed out during ${operation}.`

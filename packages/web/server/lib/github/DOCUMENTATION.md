@@ -22,7 +22,8 @@ Sandboxing: Only Pi session daemons (the agent) run in the sandbox. PiChamber's 
     failed `--json` spawn on every call.
   - `credential.js`: per-operation token pinning, fingerprinting, viewer cache.
   - `client.js`: native-fetch REST + GraphQL, 8 s timeout, ETag cache,
-    rate-limit detection, taxonomy error mapping, host safety.
+    rate-limit detection, taxonomy error mapping, host safety. A read of a
+    renamed or transferred repository follows one redirect on the same host.
   - `repo-scope.js`: §4 discovery, remote parsing, allow-list matching, fork
     metadata and viewer rights.
   - `templates.js`: issue-template listing (`.github/ISSUE_TEMPLATE/*.md`
