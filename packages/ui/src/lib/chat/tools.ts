@@ -78,9 +78,13 @@ export const describeToolCall = (part: ToolPart, directory: string): { path?: st
 export const countPatchLines = (patch: string): { added: number; removed: number } => {
   let added = 0;
   let removed = 0;
-  for (const line of patch.split('\n')) {
-    if (line.startsWith('+') && !line.startsWith('+++')) added += 1;
-    else if (line.startsWith('-') && !line.startsWith('---')) removed += 1;
+  const lines = patch.split('\n');
+  for (let index = 0; index < lines.length; index += 1) {
+    const line = lines[index]!;
+    // A file's two header lines. Alone, `--- ` is a removed line that starts with `-- `.
+    if (line.startsWith('--- ') && lines[index + 1]?.startsWith('+++ ')) index += 1;
+    else if (line.startsWith('+')) added += 1;
+    else if (line.startsWith('-')) removed += 1;
   }
   return { added, removed };
 };

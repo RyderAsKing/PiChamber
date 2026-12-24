@@ -43,6 +43,7 @@ const moved = '--- a/a.ts\n+++ b/a.ts\n@@ -42,2 +42,2 @@\n same\n-before\n+after
 test.each<[string, string, number | undefined, { added: number; removed: number }]>([
   ['past the unchanged lines', moved, 43, { added: 1, removed: 1 }],
   ['the start of the change when lines only went away', '@@ -7,2 +7 @@\n same\n-old', 7, { added: 0, removed: 1 }],
+  ['past a removed SQL comment', '--- a/a.sql\n+++ b/a.sql\n@@ -3,2 +3,2 @@\n--- old\n-x\n+++ y\n+z', 3, { added: 2, removed: 2 }],
   ['a file emptied', '@@ -1 +0,0 @@\n-old', 1, { added: 0, removed: 1 }],
   ['unknown without a patch', '', undefined, { added: 0, removed: 0 }],
 ])('the first changed line is %s', (_name, patch, line, counts) => {
