@@ -70,9 +70,13 @@ export const TurnBlock = React.memo(
       isSteering: projectedTurn.isSteering,
       awaitingPromptEcho,
     });
-    // A turn that may still continue, including one waiting out an outage,
-    // keeps text before its latest activity in the rail as progress.
-    const mayContinue = showWorkingStatus || turnAwaitingRecovery;
+    // A turn that may still continue keeps text before its latest activity in
+    // the rail as progress. That includes one waiting out an outage, and the
+    // latest turn of a retrying session: its errored message still holds the
+    // stream id, so showWorkingStatus alone reads as finished.
+    const mayContinue = showWorkingStatus
+      || turnAwaitingRecovery
+      || (isLastTurn && sessionIsWorking && !awaitingPromptEcho);
     const turn = React.useMemo(
       () => (mayContinue ? projectedTurn : settleTurnReply(projectedTurn)),
       [mayContinue, projectedTurn],

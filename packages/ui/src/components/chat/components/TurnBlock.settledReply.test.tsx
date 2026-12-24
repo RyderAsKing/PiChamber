@@ -61,7 +61,7 @@ const tool = (id: string, status = 'completed'): Part => ({
 
 const show = (
     assistants: ReturnType<typeof entry>[],
-    { working = false, recovering = false, revealAll = false } = {},
+    { working = false, recovering = false, revealAll = false, awaitingPromptEcho = false, streamingId = null as string | null } = {},
 ) => {
     rail = [];
     body = [];
@@ -76,11 +76,12 @@ const show = (
             isLastTurn
             sessionIsWorking={working}
             sessionAwaitingRecovery={recovering}
+            awaitingPromptEcho={awaitingPromptEcho}
             onMessageContentChange={() => {}}
             getAnimationHandlers={() => ({}) as never}
             shouldAnimateUserMessage={() => false}
             onUserAnimationConsumed={() => {}}
-            activeStreamingMessageId={null}
+            activeStreamingMessageId={streamingId}
             activeStreamingPhase={null}
         />,
     );
@@ -113,6 +114,15 @@ describe('TurnBlock reply of a turn that ends on activity', () => {
 
     test('an outage does not settle the turn', () => {
         expect(show(endsOnTool(), { recovering: true }).body).toEqual([]);
+    });
+
+    test('a retry does not settle the turn while the errored message keeps the stream id', () => {
+        const retrying = [...endsOnTool(), entry('a3', 'assistant', [], 'error')];
+        expect(show(retrying, { working: true, streamingId: 'a3' }).body).toEqual([]);
+    });
+
+    test('a new prompt waiting for its echo leaves the previous reply in the body', () => {
+        expect(show(endsOnTool(), { working: true, awaitingPromptEcho: true }).body).toEqual(['reply']);
     });
 
     test('with all responses shown, only the settled reply loses the muted colour', () => {
