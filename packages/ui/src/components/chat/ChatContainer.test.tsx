@@ -35,9 +35,9 @@ describe('a finished turn', () => {
     expect(activity().getAttribute('aria-expanded')).toBe('false');
   });
 
-  test('without tools is only its time', async () => {
-    await open(turn([says('Hello')]));
-    expect(said()).toEqual(['Fix it', 'Worked for 47.0s', 'Hello']);
+  test.each([[46_000, '47.0s'], [58_970, '1m 0s'], [118_600, '2m 0s'], [89_400, '1m 30s']])('without tools is only its time: %d ms and a second is %s', async (durationMs, time) => {
+    await open(turn([says('Hello')], { durationMs }));
+    expect(said()).toEqual(['Fix it', `Worked for ${time}`, 'Hello']);
     expect(page.select('[data-turn-activity-toggle=true]')).toEqual([]);
   });
 
