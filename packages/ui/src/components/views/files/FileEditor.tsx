@@ -83,8 +83,9 @@ export const FileEditor: React.FC<FileEditorProps> = ({ root, path, isVisible, w
   const kind = file.kind === 'pdf' && getClientPlatform() === 'android' ? 'binary' : file.kind;
   const canEdit = isReady && kind === 'text' && isInside && file.content.length <= MAX_EDIT_CHARS;
   const isEditing = canEdit && mode === 'edit';
-  const hasEdits = canEdit && (isEditing || format === 'diagram');
   const isDirty = file.draft !== file.content;
+  // Edits not saved yet can be saved from the preview too.
+  const hasEdits = canEdit && (isEditing || isDirty || format === 'diagram');
 
   React.useEffect(() => document.open(), [document]);
 
@@ -103,7 +104,7 @@ export const FileEditor: React.FC<FileEditorProps> = ({ root, path, isVisible, w
   }, [autoSave, document, file.draft, file.refused, file.saving, isDirty]);
 
   React.useEffect(() => {
-    if (!isVisible || !hasEdits) return;
+    if (!isVisible || !canEdit) return;
     const onKeyDown = (event: KeyboardEvent) => {
       if (!hasModifier(event) || event.shiftKey || event.altKey) return;
       const key = event.key.toLowerCase();
@@ -114,7 +115,7 @@ export const FileEditor: React.FC<FileEditorProps> = ({ root, path, isVisible, w
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [document, hasEdits, isEditing, isVisible]);
+  }, [canEdit, document, isEditing, isVisible]);
 
   const showEditor = React.useCallback(() => show('edit'), [show]);
   useRequestedPosition({ path, ready: file.status !== 'loading', canEdit, editing: isEditing, showEditor, view });

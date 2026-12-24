@@ -331,6 +331,20 @@ describe('an open file', () => {
     expect(page.select('iframe')).toHaveLength(1);
   });
 
+  test('can be saved while its preview shows', async () => {
+    files.put('/repo/todo.md', 'one');
+    await open(['todo.md']);
+    await edit('two');
+    await page.click('Switch to preview mode');
+    await choose('Save now');
+    expect(onDisk('todo.md')).toBe('two');
+    await page.click('Switch to edit mode');
+    await edit('three');
+    await page.click('Switch to preview mode');
+    await save();
+    expect(onDisk('todo.md')).toBe('three');
+  });
+
   test('can be copied and downloaded from its menu', async () => {
     const copied: string[] = [];
     setGlobal('navigator', { ...navigator, clipboard: { writeText: async (text: string) => { copied.push(text); } } });
