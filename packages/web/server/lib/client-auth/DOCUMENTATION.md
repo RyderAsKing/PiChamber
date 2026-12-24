@@ -25,7 +25,9 @@ revoked or globally invalidated.
   into trusted-device client tokens.
 - `principal-tracker.js`: the revocation coordinator, which knows the live
   connections by principal and closes them on revocation. WebSockets register
-  with it through `../security/authenticated-websocket.js`.
+  with it through `../security/authenticated-websocket.js`. Every WebSocket
+  endpoint is added with `../security/upgrade-endpoints.js`, which refuses a
+  path that none of them serves.
 
 ## Principal model
 

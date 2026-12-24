@@ -162,8 +162,9 @@ describe('the dev server', () => {
     expect(seen[1].headers.referer).toBeUndefined();
     // Another site cannot open a WebSocket at all.
     expect((await get('/', { ...foreign, ...upgrade })).status).toBe(403);
-    // Nor can anyone without this preview's token.
+    // Nor can anyone without this preview's token, or at an address nobody serves.
     expect((await send(`${origin}${base}/`, { headers: { origin, ...upgrade } })).status).toBe(403);
+    expect((await send(`${origin}/api/no-such-socket`, { headers: { origin, ...upgrade } })).status).toBe(404);
     expect(seen).toHaveLength(2);
   });
 

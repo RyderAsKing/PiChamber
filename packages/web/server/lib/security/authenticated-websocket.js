@@ -1,9 +1,9 @@
 import { WebSocketServer } from 'ws';
 
+import { onWebSocketUpgrade } from './upgrade-endpoints.js';
+
 const HEARTBEAT_MS = 30_000;
 const CLOSE_GRACE_MS = 1000;
-
-const requestPathname = (url) => (URL.canParse(url ?? '', 'http://localhost') ? new URL(url, 'http://localhost').pathname : '');
 
 /**
  * One of PiChamber's own WebSocket endpoints, at `path` on `server`. A socket
@@ -44,19 +44,19 @@ export const serveAuthenticatedWebSocket = ({ server, path, maxPayload, security
     sockets.handleUpgrade(req, socket, head, (ws) => sockets.emit('connection', ws, req));
   };
 
-  const onUpgrade = (req, socket, head) => {
-    if (requestPathname(req.url) !== path) return;
-    // Node removes its own error handler from an upgraded socket, so a client
-    // that resets the connection during the checks would crash the process.
-    socket.on('error', () => socket.destroy());
-    open(req, socket, head).catch(() => security.rejectWebSocketUpgrade(socket, 500, 'Upgrade failed'));
-  };
-  server.on('upgrade', onUpgrade);
+  const forget = onWebSocketUpgrade({
+    server,
+    security,
+    matches: (pathname) => pathname === path,
+    handle: (req, socket, head) => {
+      open(req, socket, head).catch(() => security.rejectWebSocketUpgrade(socket, 500, 'Upgrade failed'));
+    },
+  });
 
   return {
     close: async () => {
       closed = true;
-      server.off('upgrade', onUpgrade);
+      forget();
       for (const client of sockets.clients) client.terminate();
       await Promise.race([
         new Promise((resolve) => sockets.close(resolve)),

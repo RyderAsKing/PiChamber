@@ -3,6 +3,7 @@ import crypto from 'node:crypto';
 import { createProxyMiddleware, responseInterceptor } from 'http-proxy-middleware';
 
 import { buildCookie, isSecureRequest, readCookie } from '../security/cookies.js';
+import { onWebSocketUpgrade } from '../security/upgrade-endpoints.js';
 import { injectPreviewBridge } from './bridge-script.js';
 import {
   PICHAMBER_PARAMS,
@@ -179,14 +180,18 @@ export const createPreviewProxyRuntime = ({ app, server, express, uiAuthControll
     next();
   }, proxy);
 
-  server.on('upgrade', (req, socket, head) => {
-    if (!req.url.startsWith(PREVIEW_PROXY_PATH)) return;
-    const { target, status, error } = targetOf(req);
-    if (!target) return security.rejectWebSocketUpgrade(socket, status, error);
-    if (!security.isUpgradeOriginAllowed(req, Boolean(uiAuthController?.enabled))) {
-      return security.rejectWebSocketUpgrade(socket, 403, 'Invalid origin');
-    }
-    req.previewTarget = target;
-    proxy.upgrade(req, socket, head);
+  onWebSocketUpgrade({
+    server,
+    security,
+    matches: (pathname) => pathname.startsWith(PREVIEW_PROXY_PATH),
+    handle: (req, socket, head) => {
+      const { target, status, error } = targetOf(req);
+      if (!target) return security.rejectWebSocketUpgrade(socket, status, error);
+      if (!security.isUpgradeOriginAllowed(req, Boolean(uiAuthController?.enabled))) {
+        return security.rejectWebSocketUpgrade(socket, 403, 'Invalid origin');
+      }
+      req.previewTarget = target;
+      proxy.upgrade(req, socket, head);
+    },
   });
 };
