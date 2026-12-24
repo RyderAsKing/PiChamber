@@ -66,7 +66,7 @@ const DefaultProjectsFolderRow: React.FC<{ server: string }> = ({ server }) => {
           readOnly={isBusy}
           onChange={(event) => setDraft(event.target.value)}
           onKeyDown={(event) => {
-            if (event.key !== 'Enter' || event.nativeEvent.isComposing || !isChanged || isBusy) return;
+            if (event.key !== 'Enter' || !isChanged || isBusy) return;
             event.preventDefault();
             void save(folder || null);
           }}

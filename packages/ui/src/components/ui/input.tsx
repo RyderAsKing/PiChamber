@@ -1,8 +1,9 @@
 import * as React from "react"
 
+import { isIMECompositionEvent } from "@/lib/ime"
 import { cn } from "@/lib/utils"
 
-function Input({ className, type, ...props }: React.ComponentProps<"input">) {
+function Input({ className, type, onKeyDown, ...props }: React.ComponentProps<"input">) {
   return (
     <input
       type={type}
@@ -21,6 +22,11 @@ function Input({ className, type, ...props }: React.ComponentProps<"input">) {
       autoCorrect="off"
       autoCapitalize="off"
       {...props}
+      onKeyDown={(event) => {
+        // The input method takes this key: Enter picks a word, Escape drops it.
+        if (isIMECompositionEvent(event)) event.stopPropagation()
+        else onKeyDown?.(event)
+      }}
     />
   )
 }

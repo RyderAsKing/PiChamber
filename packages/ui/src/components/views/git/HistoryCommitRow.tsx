@@ -10,6 +10,7 @@ import type { CommitFileEntry, GitAPI, GitConflictableResult, GitLogEntry } from
 import { copyWithToast } from '@/lib/copyWithToast';
 import { errorMessage } from '@/lib/errorMessage';
 import { getLanguageFromExtension } from '@/lib/fileTypes';
+import { isIMECompositionEvent } from '@/lib/ime';
 import { formatDateTimeForPreference } from '@/lib/timeFormat';
 import { cn } from '@/lib/utils';
 import { useUIStore } from '@/stores/useUIStore';
@@ -112,6 +113,7 @@ const CommitActions: React.FC<CommitProps & {
             value={branchName}
             onChange={(event) => setBranchName(event.target.value)}
             onKeyDown={(event) => {
+              if (isIMECompositionEvent(event)) return;
               if (event.key === 'Enter') createBranch();
               if (event.key !== 'Escape') return;
               // Closes the field, not the dialog around it.

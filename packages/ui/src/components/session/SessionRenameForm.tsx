@@ -1,6 +1,7 @@
 import React from 'react';
 import { Icon } from '@/components/icon/Icon';
 import { toast } from '@/components/ui';
+import { isIMECompositionEvent } from '@/lib/ime';
 import { cn } from '@/lib/utils';
 import { useSessionUIStore } from '@/sync/session-ui-store';
 
@@ -48,7 +49,7 @@ export const SessionRenameForm: React.FC<{ sessionId: string; title: string; cla
         onChange={(event) => setDraft(event.target.value)}
         onKeyDown={(event) => {
           event.stopPropagation();
-          if (event.key === 'Escape') onDone();
+          if (event.key === 'Escape' && !isIMECompositionEvent(event)) onDone();
         }}
         className="min-w-0 flex-1 bg-transparent typography-ui-label text-foreground outline-none placeholder:text-muted-foreground"
       />

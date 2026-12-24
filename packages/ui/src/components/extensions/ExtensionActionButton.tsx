@@ -4,6 +4,7 @@ import { Icon } from '@/components/icon/Icon';
 import { WorkingMark } from '@/components/ui/WorkingMark';
 import { toast } from '@/components/ui';
 import { Button } from '@/components/ui/button';
+import { isIMECompositionEvent } from '@/lib/ime';
 import { extensionActionKey, isOpenAction, type ExtensionUiAction, type ExtensionUiCommandAction, type ExtensionUiOpenAction } from '@/lib/pi/extension-ui';
 import { useSessionDirectory } from '@/sync/sync-context';
 import { isKnownIcon } from './knownIcon';
@@ -135,7 +136,7 @@ const CommandActionButton: React.FC<{ action: ExtensionUiCommandAction; sessionI
                     aria-label={action.promptForArgs?.label ?? action.label}
                     className="h-6 min-w-0 flex-1 rounded-md border bg-transparent px-2 text-xs focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-interactive-focus sm:w-40 sm:flex-none"
                     onKeyDown={(event) => {
-                        if (event.key === 'Escape') {
+                        if (event.key === 'Escape' && !isIMECompositionEvent(event)) {
                             event.stopPropagation();
                             setPrompting(false);
                         }

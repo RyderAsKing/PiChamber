@@ -308,6 +308,8 @@ describe('branches', () => {
     await picker();
     await click('Create new branch...');
     await wholePage.type('New branch name', name);
+    await wholePage.press('New branch name', 'Enter', { isComposing: true });
+    expect(repo.done).toEqual([]);
     await wholePage.press('New branch name', 'Enter');
     await settle(20);
   };

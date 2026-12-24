@@ -13,6 +13,7 @@ import type {
   SettingsPageSlug,
   SettingsRuntimeContext,
 } from "@/lib/settings/metadata";
+import { isIMECompositionEvent } from "@/lib/ime";
 import { useConfigStore } from "@/stores/useConfigStore";
 import { useProjectsStore } from "@/stores/useProjectsStore";
 import { useUIStore } from "@/stores/useUIStore";
@@ -184,6 +185,7 @@ export function useSettingsSearch({
 
   const handleSettingsSearchKeyDown = React.useCallback(
     (event: React.KeyboardEvent<HTMLInputElement>) => {
+      if (isIMECompositionEvent(event)) return;
       if (event.key === "Escape") {
         event.preventDefault();
         if (settingsSearchQuery.trim()) {

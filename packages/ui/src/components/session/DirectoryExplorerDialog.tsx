@@ -8,6 +8,7 @@ import { Kbd, KeyHints, type KeyHint } from '@/components/ui/KeyHints';
 import { MiddleTruncate } from '@/components/ui/MiddleTruncate';
 import { useDeviceInfo } from '@/lib/device';
 import { errorMessage } from '@/lib/errorMessage';
+import { isIMECompositionEvent } from '@/lib/ime';
 import { cn } from '@/lib/utils';
 import { useProjectsStore } from '@/stores/useProjectsStore';
 import { folderKey, nameProblem, repositoryName } from './addFolderPaths';
@@ -315,7 +316,7 @@ const AddFolder: React.FC<{ inputRef: React.RefObject<HTMLInputElement | null>; 
   };
 
   const handleKeyDown = (event: React.KeyboardEvent) => {
-    if (event.nativeEvent.isComposing) return;
+    if (isIMECompositionEvent(event)) return;
     const move = { ArrowDown: 1, ArrowUp: -1 }[event.key];
     if (move && items.length > 0) {
       highlight(items[Math.min(items.length - 1, Math.max(0, activeIndex + move))].key);
@@ -420,7 +421,7 @@ const AddFolder: React.FC<{ inputRef: React.RefObject<HTMLInputElement | null>; 
                 aria-label="Name"
                 value={name}
                 onChange={(event) => setName(event.target.value)}
-                onKeyDown={(event) => { if (event.key === 'Enter' && !event.nativeEvent.isComposing) act(); }}
+                onKeyDown={(event) => { if (event.key === 'Enter' && !isIMECompositionEvent(event)) act(); }}
                 spellCheck={false}
                 autoComplete="off"
                 disabled={isPending}

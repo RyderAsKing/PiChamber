@@ -158,6 +158,9 @@ test('a session is renamed from its row or its menu', async () => {
 
   await choose('home-now', 'Rename');
   await page.type('Rename', 'Never mind');
+  // Safari ends the word first; the key code still says the input method took the key.
+  await page.press('Rename', 'Escape', { keyCode: 229 });
+  expect(page.has('Rename')).toBe(true);
   await page.press('Rename', 'Escape');
   expect(page.has('Rename')).toBe(false);
   expect(sent('renameSession')).toMatchObject([{ sessionId: 'alpha-now', title: 'First' }, { sessionId: 'alpha-old', title: 'Second' }]);

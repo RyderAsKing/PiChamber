@@ -7,6 +7,7 @@ import { toast } from '@/components/ui';
 import type { GitHubAPI, GitHubPullRequestFile, GitHubReviewThread } from '@/lib/api/types';
 import { fileDiffFromPatch } from '@/lib/diff/patchFileDiff';
 import { getLanguageFromExtension } from '@/lib/fileTypes';
+import { isIMECompositionEvent } from '@/lib/ime';
 import { onSubmitChord } from '@/lib/submitChord';
 import { cn } from '@/lib/utils';
 import { createBrowserUuid } from '@/lib/uuid';
@@ -39,7 +40,7 @@ const CommentField: React.FC<Omit<React.ComponentProps<'textarea'>, 'onSubmit' |
     onChange={(event) => onChange(event.target.value)}
     onKeyDown={(event) => {
       onSubmitChord(event, onSubmit);
-      if (event.key !== 'Escape' || event.nativeEvent.isComposing) return;
+      if (event.key !== 'Escape' || isIMECompositionEvent(event)) return;
       event.preventDefault();
       onCancel();
     }}

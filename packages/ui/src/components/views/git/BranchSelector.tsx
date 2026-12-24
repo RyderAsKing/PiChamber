@@ -7,6 +7,7 @@ import { Icon } from '@/components/icon/Icon';
 import { MiddleTruncate } from '@/components/ui/MiddleTruncate';
 import { WorkingMark } from '@/components/ui/WorkingMark';
 import type { GitRemote } from '@/lib/api/types';
+import { isIMECompositionEvent } from '@/lib/ime';
 import { BranchCommand } from './BranchCommand';
 import type { GitActions } from './useGitActions';
 import type { GitRepository } from './useGitRepository';
@@ -62,6 +63,7 @@ const CreateBranch: React.FC<{ remotes: GitRemote[]; onCreate: GitActions['creat
           onKeyDown={(event) => {
             // The menu would take letters as a search for its rows.
             event.stopPropagation();
+            if (isIMECompositionEvent(event)) return;
             if (event.key === 'Enter') submit();
             else if (event.key === 'Escape') setStep('closed');
             else return;

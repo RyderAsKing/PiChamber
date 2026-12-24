@@ -5,6 +5,7 @@ import type { IconName } from '@/components/icon/icons';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
 import { ProjectIcon } from '@/components/ui/ProjectIcon';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
+import { isIMECompositionEvent } from '@/lib/ime';
 import { sessionEvents } from '@/lib/sessionEvents';
 import { cn } from '@/lib/utils';
 import { useSessionMultiSelectStore } from '@/stores/useSessionMultiSelectStore';
@@ -115,7 +116,7 @@ const SearchField: React.FC<{ search: SidebarSearch; className: string }> = ({ s
           value={text ?? ''}
           onChange={(event) => setText(event.target.value)}
           onKeyDown={(event) => {
-            if (event.key !== 'Escape') return;
+            if (event.key !== 'Escape' || isIMECompositionEvent(event)) return;
             event.stopPropagation();
             setText(text ? '' : null);
           }}

@@ -105,6 +105,10 @@ describe('the timeline', () => {
     await wholePage.type('Search messages...', 'nothing like it');
     expect(wholePage.has('No messages found')).toBe(true);
     await wholePage.type('Search messages...', 'ask 2');
+    // The Enter that ends a word in Japanese or Chinese belongs to the input method.
+    await wholePage.press('Search messages...', 'Enter', { isComposing: true });
+    await settle(20);
+    expect(isOpen()).toBe(true);
     await wholePage.press('Search messages...', 'Enter');
     await settle(20);
     expect(isOpen()).toBe(false);

@@ -4,6 +4,7 @@ import { AnsiText } from '@/components/chat/AnsiText';
 import { focusChatInputIfOrphaned } from '@/components/chat/composer/editor/dom';
 import { Icon } from '@/components/icon/Icon';
 import { Button } from '@/components/ui/button';
+import { isIMECompositionEvent } from '@/lib/ime';
 import { stripAnsi } from '@/lib/pi/ansi';
 import type { PiExtensionDialogPayload } from '@/lib/pi/protocol';
 import { cn } from '@/lib/utils';
@@ -85,7 +86,7 @@ const DialogCard: React.FC<{ sessionId: string; request: PiExtensionDialogPayloa
   };
 
   const onKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
-    if (event.nativeEvent.isComposing) return;
+    if (isIMECompositionEvent(event)) return;
     if (event.key === 'Escape') {
       event.preventDefault();
       event.stopPropagation();
