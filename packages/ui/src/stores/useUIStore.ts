@@ -206,8 +206,12 @@ interface UIStore {
   diffWrapLinesOverride: boolean | null;
   /** Persisted default for line wrapping in the file viewer and diffs. */
   wrapLinesByDefault: boolean;
-  /** Optional per-runtime parent folder (e.g. `C:\source` or `~/code`) for Add folder and Command Palette. */
-  defaultProjectsDirByRuntime: Record<string, string>;
+  /**
+   * Folder Add folder starts in (`~/code`, `C:\source`), or null for home. A
+   * path on the server, so its UI settings own it: this holds what they last
+   * said and is not persisted on the device.
+   */
+  defaultProjectsDir: string | null;
   gitChangesViewMode: 'flat' | 'tree';
   isTimelineDialogOpen: boolean;
   isPromptNavigatorPanelOpen: boolean;
@@ -374,8 +378,7 @@ interface UIStore {
   setDiffFileLayout: (filePath: string, mode: 'inline' | 'side-by-side') => void;
   setDiffWrapLines: (wrap: boolean) => void;
   setWrapLinesByDefault: (value: boolean) => void;
-  setDefaultProjectsDir: (value: string | null, runtimeKey?: string) => void;
-  getDefaultProjectsDir: (runtimeKey?: string) => string | null;
+  setDefaultProjectsDir: (value: string | null) => void;
   setGitChangesViewMode: (mode: 'flat' | 'tree') => void;
   setTimelineDialogOpen: (open: boolean) => void;
   setPromptNavigatorPanelOpen: (open: boolean) => void;
@@ -501,7 +504,7 @@ export const useUIStore = create<UIStore>()(
         diffFileLayout: {},
         diffWrapLinesOverride: null,
         wrapLinesByDefault: true,
-        defaultProjectsDirByRuntime: {},
+        defaultProjectsDir: null,
         gitChangesViewMode: 'flat',
         isTimelineDialogOpen: false,
         isPromptNavigatorPanelOpen: false,
@@ -1103,7 +1106,9 @@ export const useUIStore = create<UIStore>()(
 
         restoreForRuntimeSwitch: (runtimeKey?: string | null) => {
           const restored = activeMainTabByRuntime.get(runtimeMemoryKey(runtimeKey)) ?? 'chat';
-          set({ activeMainTab: restored });
+          // The previous server's folder must not open on this one while its
+          // own settings load.
+          set({ activeMainTab: restored, defaultProjectsDir: null });
         },
 
         setPendingDiffFile: (filePath, staged = false, scope = null) => {
@@ -1418,23 +1423,8 @@ export const useUIStore = create<UIStore>()(
           set({ wrapLinesByDefault: value, diffWrapLinesOverride: null });
         },
 
-        setDefaultProjectsDir: (value, runtimeKey) => {
-          const key = runtimeMemoryKey(runtimeKey);
-          const trimmed = typeof value === 'string' ? value.trim() : '';
-          set((state) => {
-            const next = { ...state.defaultProjectsDirByRuntime };
-            if (trimmed) {
-              next[key] = trimmed;
-            } else {
-              delete next[key];
-            }
-            return { defaultProjectsDirByRuntime: next };
-          });
-        },
-
-        getDefaultProjectsDir: (runtimeKey) => {
-          const key = runtimeMemoryKey(runtimeKey);
-          return get().defaultProjectsDirByRuntime[key] ?? null;
+        setDefaultProjectsDir: (value) => {
+          set({ defaultProjectsDir: value?.trim() || null });
         },
 
         setGitChangesViewMode: (mode) => {
@@ -1758,15 +1748,12 @@ export const useUIStore = create<UIStore>()(
       {
         name: 'ui-store',
         storage: createDeferredSafeJSONStorage(),
-        version: 23,
+        version: 22,
         migrate: (persistedState, version) => {
           if (!persistedState || typeof persistedState !== 'object') {
             return persistedState;
           }
           const state = persistedState as Record<string, unknown>;
-
-          // v22 -> v23: migrate legacy scalar defaultProjectsDir into
-          // defaultProjectsDirByRuntime (handled below for all versions).
 
           // v21 -> v22: the Agents surface is the Sub-agents plugin's panel,
           // opened through the generic `extension-panel` mode.
@@ -1999,27 +1986,6 @@ export const useUIStore = create<UIStore>()(
             state.wrapLinesByDefault = true;
           }
 
-          const rawDefaultProjectsByRuntime = (state as { defaultProjectsDirByRuntime?: unknown }).defaultProjectsDirByRuntime;
-          const sanitizedDefaultProjectsByRuntime: Record<string, string> = {};
-          if (rawDefaultProjectsByRuntime && typeof rawDefaultProjectsByRuntime === 'object' && !Array.isArray(rawDefaultProjectsByRuntime)) {
-            for (const [rawKey, rawVal] of Object.entries(rawDefaultProjectsByRuntime as Record<string, unknown>)) {
-              const key = rawKey.trim();
-              const val = typeof rawVal === 'string' ? rawVal.trim() : '';
-              if (key && val) sanitizedDefaultProjectsByRuntime[key] = val;
-            }
-          }
-          // Migrate legacy scalar value from earlier dev builds into the active runtime key.
-          const legacyDefaultProjectsDir = (state as { defaultProjectsDir?: unknown }).defaultProjectsDir;
-          if (typeof legacyDefaultProjectsDir === 'string') {
-            const legacyTrimmed = legacyDefaultProjectsDir.trim();
-            const currentKey = runtimeMemoryKey();
-            if (legacyTrimmed && !sanitizedDefaultProjectsByRuntime[currentKey]) {
-              sanitizedDefaultProjectsByRuntime[currentKey] = legacyTrimmed;
-            }
-          }
-          state.defaultProjectsDirByRuntime = sanitizedDefaultProjectsByRuntime;
-          delete (state as { defaultProjectsDir?: unknown }).defaultProjectsDir;
-
           state.contextRailOrder = Array.isArray(state.contextRailOrder)
             ? (state.contextRailOrder as unknown[]).filter((id): id is string => typeof id === 'string' && id.trim() !== '' && id !== 'pr' && id !== 'diff' && id !== 'chat' && id !== 'notes')
             : [];
@@ -2076,7 +2042,6 @@ export const useUIStore = create<UIStore>()(
           diffLayoutPreference: state.diffLayoutPreference,
           showAllAgentResponses: state.showAllAgentResponses,
           wrapLinesByDefault: state.wrapLinesByDefault,
-          defaultProjectsDirByRuntime: state.defaultProjectsDirByRuntime,
           gitChangesViewMode: state.gitChangesViewMode,
           nativeNotificationsEnabled: state.nativeNotificationsEnabled,
           notificationMode: state.notificationMode,

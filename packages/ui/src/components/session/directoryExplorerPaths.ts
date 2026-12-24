@@ -82,13 +82,6 @@ export const normalizeDirectoryPath = (path: string | null | undefined): string 
   return normalized.toLowerCase();
 };
 
-export const normalizeProjectComparisonPath = (path: string | null | undefined): string | null => {
-  if (!path) return null;
-  const normalized = preserveRootSeparator(normalizeSeparators(path.trim()));
-  if (!normalized) return null;
-  return isWindowsPath(normalized) ? normalized.toLowerCase() : normalized;
-};
-
 export const displayPathToAbsolutePath = (value: string, homeDirectory: string): string => {
   const trimmed = value.trim();
   if (trimmed === '~') return homeDirectory;
@@ -153,18 +146,4 @@ export const getAbsoluteParentPath = (value: string): string | null => {
   if (lastSeparator < 0) return null;
   if (lastSeparator === 0) return '/';
   return preserveRootSeparator(normalized.slice(0, lastSeparator));
-};
-
-export const resolveDefaultProjectsAbsolutePath = (
-  defaultProjectsDir: string | null | undefined,
-  homeDirectory: string,
-): string => {
-  const trimmed = typeof defaultProjectsDir === 'string' ? defaultProjectsDir.trim() : '';
-  if (!trimmed) return '';
-  const normalized = normalizeSeparators(trimmed);
-  if (homeDirectory) {
-    return preserveRootSeparator(displayPathToAbsolutePath(normalized, trimTrailingSeparators(normalizeSeparators(homeDirectory))));
-  }
-  if (normalized === '~' || normalized.startsWith('~/')) return '';
-  return preserveRootSeparator(normalized);
 };

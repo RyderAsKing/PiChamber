@@ -512,8 +512,8 @@ const SETTINGS_SEARCH_ITEMS: readonly SettingsSearchItem[] = [
     id: 'projects.default-folder',
     page: 'projects',
     title: "Default projects folder",
-    description: "Starting directory for Add folder and Command Palette subfolder search.",
-    keywords: ['default', 'folder', 'directory', 'root', 'source', 'repos', 'browse', 'add folder', 'command palette'],
+    description: "Folder that Add folder starts in, on every device.",
+    keywords: ['default', 'folder', 'directory', 'root', 'source', 'repos', 'browse', 'add folder', 'add project'],
   },
   {
     id: 'projects.sandboxing',

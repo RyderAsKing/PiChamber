@@ -90,7 +90,6 @@ export function useDirectoryBrowser({
     if (!open) return;
     generationRef.current += 1;
     hasEditedQueryRef.current = false;
-    setQueryState(resolveInitialBrowseQuery(defaultProjectsDir, homeDirectory));
     setListing(null);
     setIsPickingLocation(false);
     setShowHidden(false);
@@ -99,17 +98,21 @@ export function useDirectoryBrowser({
     const resolveHome = async () => {
       const resolved = await resolveFreshFilesystemHome();
       if (cancelled) return;
-      const nextHome = resolved || homeDirectory || '';
-      setDialogHomeDirectory(nextHome);
-      if (defaultProjectsDir && !hasEditedQueryRef.current) {
-        setQueryState(resolveInitialBrowseQuery(defaultProjectsDir, nextHome));
-      }
+      setDialogHomeDirectory(resolved || homeDirectory || '');
     };
     void resolveHome();
     return () => {
       cancelled = true;
     };
-  }, [defaultProjectsDir, homeDirectory, open]);
+  }, [homeDirectory, open]);
+
+  // Start in the default folder. The setting or the home it is shown against
+  // can arrive after the dialog opens, but never replaces a path the user has
+  // typed or moved to. Runs after the reset above.
+  React.useEffect(() => {
+    if (!open || hasEditedQueryRef.current) return;
+    setQueryState(resolveInitialBrowseQuery(defaultProjectsDir, explorerRootDirectory));
+  }, [defaultProjectsDir, explorerRootDirectory, homeDirectory, open]);
 
   const browseDirectoryDisplayPath = React.useMemo(() => getBrowseDirectoryPath(query), [query]);
   const browseFilterQuery = React.useMemo(
@@ -152,6 +155,7 @@ export function useDirectoryBrowser({
    */
   const navigate = React.useCallback(
     async (displayPath: string): Promise<boolean> => {
+      hasEditedQueryRef.current = true;
       const nextQuery = ensureBrowseDirectoryPath(displayPath);
       if (!explorerRootDirectory) {
         setQuery(nextQuery);

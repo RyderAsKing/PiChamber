@@ -11,63 +11,51 @@ import { Input } from '@/components/ui/input';
 import { useFileSystemAccess } from '@/hooks/useFileSystemAccess';
 import { canRequestNativeDirectoryAccess, requestDirectoryAccess } from '@/lib/desktop';
 import { pickLocalDirectory } from '@/lib/fsApi';
-import { getRuntimeKey, subscribeRuntimeEndpointChanged } from '@/lib/runtime-switch';
-import { formatShortcutForDisplay, getEffectiveShortcutCombo } from '@/lib/shortcuts';
+import { updateDesktopSettings } from '@/lib/persistence';
+import { getRuntimeEndpointGeneration, subscribeRuntimeEndpointChanged } from '@/lib/runtime-switch';
 import { useUIStore } from '@/stores/useUIStore';
 
-const normalizeRuntimeKey = (value: string): string => value.trim() || 'default';
-
+/**
+ * The folder Add folder starts in. It is a path on the server, so it is saved
+ * there and every device connected to it starts in the same place.
+ */
 export const DefaultProjectsFolderSection: React.FC = () => {
-  const [runtimeKey, setRuntimeKey] = React.useState(() => normalizeRuntimeKey(getRuntimeKey()));
-  const savedDir = useUIStore((state) => state.defaultProjectsDirByRuntime[runtimeKey] ?? null);
-  const setDefaultProjectsDir = useUIStore((state) => state.setDefaultProjectsDir);
-  const shortcutOverrides = useUIStore((state) => state.shortcutOverrides);
+  const savedDir = useUIStore((state) => state.defaultProjectsDir);
   const { startAccessing } = useFileSystemAccess();
   const [draft, setDraft] = React.useState<string | null>(null);
-  const [isPicking, setIsPicking] = React.useState(false);
-  const mutationSeqRef = React.useRef(0);
+  const [busy, setBusy] = React.useState<'picking' | 'saving' | null>(null);
 
-  React.useEffect(() => () => {
-    mutationSeqRef.current += 1;
-  }, []);
-
-  React.useEffect(() => subscribeRuntimeEndpointChanged((detail) => {
-    mutationSeqRef.current += 1;
-    setRuntimeKey(normalizeRuntimeKey(detail.runtimeKey));
-    setDraft(null);
-  }), []);
-
-  const commandPaletteShortcut = React.useMemo(
-    () => formatShortcutForDisplay(getEffectiveShortcutCombo('open_command_palette', shortcutOverrides)),
-    [shortcutOverrides],
-  );
-  const sectionInfo = `Starts the Add folder dialog in this directory and lets Command Palette (${commandPaletteShortcut}) fuzzy-search its subfolders for the active server. Folders are not added or trusted until you open one.`;
+  // A path typed for one server means nothing on the next.
+  React.useEffect(() => subscribeRuntimeEndpointChanged(() => setDraft(null)), []);
 
   const displayedValue = draft ?? savedDir ?? '';
-  const trimmedDraft = displayedValue.trim();
-  const isDirty = draft !== null && (trimmedDraft || null) !== (savedDir ?? null);
+  const trimmedValue = displayedValue.trim();
+  const isDirty = draft !== null && (trimmedValue || null) !== savedDir;
 
-  const handleSave = React.useCallback(() => {
-    mutationSeqRef.current += 1;
-    setDefaultProjectsDir(trimmedDraft || null, runtimeKey);
+  const save = React.useCallback(async (path: string | null) => {
+    const value = path?.trim() || null;
+    const generation = getRuntimeEndpointGeneration();
+    setBusy('saving');
+    await updateDesktopSettings({ defaultProjectsDir: value }, { immediate: true });
+    setBusy(null);
+    if (getRuntimeEndpointGeneration() !== generation) return;
+    // The server's answer updates the store. If it did not take the value (the
+    // request failed, or an older server ignored the field), keep the draft.
+    if (useUIStore.getState().defaultProjectsDir !== value) {
+      setDraft(value ?? '');
+      toast.error("Couldn't save the default projects folder");
+      return;
+    }
     setDraft(null);
-  }, [runtimeKey, setDefaultProjectsDir, trimmedDraft]);
-
-  const handleClear = React.useCallback(() => {
-    mutationSeqRef.current += 1;
-    setDefaultProjectsDir(null, runtimeKey);
-    setDraft(null);
-  }, [runtimeKey, setDefaultProjectsDir]);
+  }, []);
 
   const handleBrowse = React.useCallback(async () => {
-    if (isPicking) return;
-    const targetRuntimeKey = runtimeKey;
-    const pickSeq = ++mutationSeqRef.current;
-    setIsPicking(true);
+    const generation = getRuntimeEndpointGeneration();
+    setBusy('picking');
     try {
-      let pickedPath: string | null = null;
+      let pickedPath: string;
       if (canRequestNativeDirectoryAccess()) {
-        const result = await requestDirectoryAccess(trimmedDraft);
+        const result = await requestDirectoryAccess(trimmedValue);
         if (!result.success || !result.path) {
           if (result.error && result.error !== 'Directory selection cancelled') {
             toast.error('Failed to select directory', { description: result.error });
@@ -76,7 +64,7 @@ export const DefaultProjectsFolderSection: React.FC = () => {
         }
         pickedPath = result.path;
       } else {
-        const picked = await pickLocalDirectory(trimmedDraft || undefined);
+        const picked = await pickLocalDirectory(trimmedValue);
         if (picked.status === 'cancelled') return;
         if (picked.status !== 'picked') {
           toast.error("Couldn't open a folder picker", { description: picked.error });
@@ -85,63 +73,63 @@ export const DefaultProjectsFolderSection: React.FC = () => {
         pickedPath = picked.path;
       }
 
-      if (mutationSeqRef.current !== pickSeq) return;
       const access = await startAccessing(pickedPath);
-      if (mutationSeqRef.current !== pickSeq) return;
+      // The picked path belongs to the server the picker opened for.
+      if (getRuntimeEndpointGeneration() !== generation) return;
       if (!access.success) {
         toast.error('Failed to open directory', {
           description: access.error || 'Desktop could not grant file access.',
         });
         return;
       }
-      setDefaultProjectsDir(pickedPath, targetRuntimeKey);
-      setDraft(null);
+      await save(pickedPath);
     } catch (error) {
       toast.error('Failed to select directory', {
         description: error instanceof Error ? error.message : 'Unknown error occurred.',
       });
     } finally {
-      setIsPicking(false);
+      setBusy(null);
     }
-  }, [isPicking, runtimeKey, setDefaultProjectsDir, startAccessing, trimmedDraft]);
+  }, [save, startAccessing, trimmedValue]);
 
   return (
     <SettingsSection
       title="Default projects folder"
-      info={sectionInfo}
+      info={'Add folder starts here instead of your home folder. Saved on the server, so every device connected to it uses the same folder.'}
       settingsItem="projects.default-folder"
     >
       <SettingsFieldRow label="Directory">
         <div className="flex flex-wrap items-center gap-2">
           <Input
             value={displayedValue}
+            readOnly={busy !== null}
             onChange={(event) => setDraft(event.target.value)}
             onKeyDown={(event) => {
               if (event.key === 'Enter' && isDirty) {
                 event.preventDefault();
-                handleSave();
+                void save(trimmedValue);
               }
             }}
             placeholder="~/"
             aria-label="Default projects folder"
-            className="h-9 w-[20rem] max-w-full font-mono"
+            className="h-8 w-[20rem] max-w-full rounded-md px-3 font-mono"
           />
           <Button
             variant="outline"
             size="sm"
             onClick={() => void handleBrowse()}
-            disabled={isPicking}
+            disabled={busy !== null}
           >
             <Icon name="folder-6" className="size-4" aria-hidden />
             {'Browse'}
           </Button>
           {isDirty ? (
-            <Button variant="solid" size="sm" onClick={handleSave}>
+            <Button variant="solid" size="sm" onClick={() => void save(trimmedValue)} disabled={busy !== null}>
               {'Save'}
             </Button>
           ) : null}
           {savedDir || draft ? (
-            <Button variant="ghost" size="sm" onClick={handleClear}>
+            <Button variant="ghost" size="sm" onClick={() => void save(null)} disabled={busy !== null}>
               {'Clear'}
             </Button>
           ) : null}

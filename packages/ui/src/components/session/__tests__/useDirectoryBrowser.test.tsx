@@ -206,6 +206,31 @@ describe('useDirectoryBrowser folder moves', () => {
     expect(result().rows.filter((row) => row.type === 'directory').map((row) => row.name)).toEqual(['alpha', 'beta']);
   });
 
+  test('a default folder that arrives after opening is used until the user types a path', async () => {
+    const dom = installMinimalDom();
+    restoreFns.push(dom.restore);
+    const root = createRoot(dom.container);
+    roots.push(root);
+    await act(async () => {
+      root.render(<Probe defaultProjectsDir={null} />);
+    });
+    expect(result().query).toBe('~/');
+
+    // The server's settings land, then the user types, then another device
+    // changes the setting.
+    await act(async () => {
+      root.render(<Probe defaultProjectsDir="/opt/source" />);
+    });
+    expect(result().query).toBe('/opt/source/');
+    await act(async () => {
+      result().setQuery('/srv/');
+    });
+    await act(async () => {
+      root.render(<Probe defaultProjectsDir="/opt/other" />);
+    });
+    expect(result().query).toBe('/srv/');
+  });
+
   test('preserves not-found and os-permission errors for a configured defaultProjectsDir', async () => {
     const dom = installMinimalDom();
     restoreFns.push(dom.restore);

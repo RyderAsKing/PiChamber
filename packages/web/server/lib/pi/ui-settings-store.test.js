@@ -182,6 +182,22 @@ describe('Pi UI settings store', () => {
     await expect(store.read()).resolves.toMatchObject({ desktopUpdateChannel: 'rc', serverUpdateChannel: 'stable' });
   });
 
+  it('keeps the default projects folder in host-local state and rejects anything but a path or null', async () => {
+    const { file, runtimeFile, store } = await makeStore();
+
+    // The folder does not have to exist: Add folder can create it.
+    await expect(store.write({ defaultProjectsDir: '/not/there/yet' })).resolves.toMatchObject({ defaultProjectsDir: '/not/there/yet' });
+    await expect(readJson(runtimeFile)).resolves.toEqual({ defaultProjectsDir: '/not/there/yet' });
+    expect(await readJson(file)).not.toHaveProperty('defaultProjectsDir');
+
+    for (const invalid of [7, '', '  ', '/a\0b', 'x'.repeat(4097), ['/work']]) {
+      await expect(store.write({ defaultProjectsDir: invalid })).rejects.toThrow('UI_SETTINGS_INVALID');
+    }
+    await expect(store.read()).resolves.toMatchObject({ defaultProjectsDir: '/not/there/yet' });
+
+    await expect(store.write({ defaultProjectsDir: null })).resolves.toMatchObject({ defaultProjectsDir: null });
+  });
+
   it('rejects prototype-polluting keys', async () => {
     const { store } = await makeStore();
     const changes = JSON.parse('{"__proto__":{"polluted":true}}');

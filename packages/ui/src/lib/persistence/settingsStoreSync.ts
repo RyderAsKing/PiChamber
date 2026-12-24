@@ -255,6 +255,12 @@ export const applyDesktopUiPreferences = (settings: DesktopSettings): void => {
     store.setDraftWallpaperImageVersion(settings.draftWallpaperImageVersion);
   }
   if (
+    (settings.defaultProjectsDir === null || typeof settings.defaultProjectsDir === 'string')
+    && settings.defaultProjectsDir !== store.defaultProjectsDir
+  ) {
+    store.setDefaultProjectsDir(settings.defaultProjectsDir);
+  }
+  if (
     typeof settings.terminalFontSize === 'number' &&
     Number.isFinite(settings.terminalFontSize) &&
     settings.terminalFontSize !== store.terminalFontSize

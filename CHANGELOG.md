@@ -6,6 +6,7 @@ Release notes from before 0.1.0 are in [docs/legacy-changelog.md](docs/legacy-ch
 
 ## [Unreleased]
 
+- **Add folder can start in your projects folder (#347).** Settings → Projects gains Default projects folder. Set it to where you keep your code, such as `~/code` or `C:\source`, and Add folder opens there instead of in your home folder. It is saved on the server, so every device connected to it starts in the same place. A folder that does not exist yet can be set too: adding or cloning into it creates it. The Command Palette's Add folder command is now called Add new project, and searching for either name finds it.
 - **A settings change waits for background subagent runs.** A session whose extension reported background work through the session liveness registry was still reloaded or recreated after a settings, extension, or resource change, which ran `session_shutdown` and stopped the run. Resource reloads and runtime recreation now wait while that work is active and apply at the next lifecycle edge, as idle unloading already did.
 
 ## [1.1.3] - 2026-12-11

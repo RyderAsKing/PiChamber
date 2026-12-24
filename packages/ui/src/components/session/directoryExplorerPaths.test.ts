@@ -9,9 +9,7 @@ import {
   getBrowseCurrentFolderName,
   getBrowseParentPath,
   normalizeDirectoryPath,
-  normalizeProjectComparisonPath,
   preserveRootSeparator,
-  resolveDefaultProjectsAbsolutePath,
   resolveInitialBrowseQuery,
 } from './directoryExplorerPaths';
 
@@ -60,7 +58,7 @@ describe('directoryExplorerPaths', () => {
     expect(getBrowseParentPath('//server/share/repo/')).toBe('//server/share/');
   });
 
-  test('resolves initial browse query and absolute path from defaultProjectsDir', () => {
+  test('resolves the initial browse query from defaultProjectsDir', () => {
     const winHome = 'C:\\Users\\dev';
     expect(resolveInitialBrowseQuery(null, winHome)).toBe('~/');
     expect(resolveInitialBrowseQuery('   ', winHome)).toBe('~/');
@@ -68,28 +66,12 @@ describe('directoryExplorerPaths', () => {
     expect(resolveInitialBrowseQuery('C:\\', winHome)).toBe('C:/');
     expect(resolveInitialBrowseQuery('C:\\Users\\dev\\code', winHome)).toBe('~/code/');
     expect(resolveInitialBrowseQuery('~/code', winHome)).toBe('~/code/');
-
-    expect(resolveDefaultProjectsAbsolutePath(null, winHome)).toBe('');
-    expect(resolveDefaultProjectsAbsolutePath('C:\\', winHome)).toBe('C:/');
-    expect(resolveDefaultProjectsAbsolutePath('C:/', winHome)).toBe('C:/');
-    expect(resolveDefaultProjectsAbsolutePath('C:\\', '')).toBe('C:/');
-    expect(resolveDefaultProjectsAbsolutePath('C:\\source\\', winHome)).toBe('C:/source');
-    expect(resolveDefaultProjectsAbsolutePath('~/code', winHome)).toBe('C:/Users/dev/code');
-    expect(resolveDefaultProjectsAbsolutePath('~/code', '')).toBe('');
-    expect(resolveDefaultProjectsAbsolutePath('C:\\source', '')).toBe('C:/source');
-    expect(resolveDefaultProjectsAbsolutePath('/', '/Users/dev')).toBe('/');
   });
 
   test('preserves case-sensitive POSIX paths while matching Windows paths case-insensitively', () => {
     expect(absolutePathToDisplayPath('/home/Dev/repos', '/home/dev')).toBe('/home/Dev/repos/');
     expect(absolutePathToDisplayPath('/home/dev/repos', '/home/dev')).toBe('~/repos/');
     expect(absolutePathToDisplayPath('c:\\Users\\DEV\\code', 'C:\\Users\\dev')).toBe('~/code/');
-
-    expect(normalizeProjectComparisonPath('/opt/source/Foo/')).toBe('/opt/source/Foo');
-    expect(normalizeProjectComparisonPath('/opt/source/foo/')).toBe('/opt/source/foo');
-    expect(normalizeProjectComparisonPath('C:\\Source\\Foo\\')).toBe('c:/source/foo');
-    expect(normalizeProjectComparisonPath('C:\\')).toBe('c:/');
-    expect(normalizeProjectComparisonPath('c:/')).toBe('c:/');
   });
 
   test('preserves drive root separators and UNC prefixes when collapsing slashes', () => {
@@ -105,7 +87,6 @@ describe('directoryExplorerPaths', () => {
 
   test('resolves absolute parent paths and handles root home directory expansion', () => {
     expect(displayPathToAbsolutePath('~/code', '/')).toBe('/code');
-    expect(resolveDefaultProjectsAbsolutePath('~/code', '/')).toBe('/code');
 
     expect(getAbsoluteParentPath('/home/dev/new/')).toBe('/home/dev');
     expect(getAbsoluteParentPath('/home')).toBe('/');

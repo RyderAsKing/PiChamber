@@ -58,14 +58,6 @@ import { MiddleTruncate } from '@/components/ui/MiddleTruncate';
 import { sessionEvents } from '@/lib/sessionEvents';
 import { useProjectsStore } from '@/stores/useProjectsStore';
 import { getProjectDisplayLabel } from '@/lib/projectDisplayLabel';
-import { getRuntimeEndpointGeneration, getRuntimeKey, subscribeRuntimeEndpointChanged } from '@/lib/runtime-switch';
-import { isFilesystemError } from '@/lib/api/files-errors';
-import { listLocalDirectory } from '@/lib/fsApi';
-import {
-  normalizeProjectComparisonPath,
-  normalizeSeparators,
-  resolveDefaultProjectsAbsolutePath,
-} from '@/components/session/directoryExplorerPaths';
 import { buildCommandPaletteFileSearchKey, scoreCommandPaletteFiles } from './commandPaletteFilesState';
 
 type CommandEntry = {
@@ -119,14 +111,8 @@ export const CommandPalette: React.FC = () => {
   ));
   const currentDirectory = useDirectoryStore((s) => s.currentDirectory);
   const homeDirectory = useDirectoryStore((s) => s.homeDirectory);
-  const isHomeReady = useDirectoryStore((s) => s.isHomeReady);
   const activeProject = useProjectsStore((s) => s.getActiveProject());
   const projects = useProjectsStore((s) => s.projects);
-  const [runtimeKey, setRuntimeKey] = React.useState(() => getRuntimeKey().trim() || 'default');
-  React.useEffect(() => subscribeRuntimeEndpointChanged((detail) => {
-    setRuntimeKey(detail.runtimeKey.trim() || 'default');
-  }), []);
-  const defaultProjectsDir = useUIStore((s) => s.defaultProjectsDirByRuntime[runtimeKey] ?? null);
   const effectiveDirectory = useEffectiveDirectory();
   const searchFiles = useFileSearchStore((s) => s.searchFiles);
   const { files: filesApi, git: gitApi } = useRuntimeAPIs();
@@ -139,46 +125,9 @@ export const CommandPalette: React.FC = () => {
   );
 
   const [query, setQuery] = React.useState('');
-  const [projectFoldersState, setProjectFoldersState] = React.useState<{
-    runtimeKey: string;
-    root: string;
-    entries: Array<{ name: string; path: string }>;
-  } | null>(null);
   const debouncedQuery = useDebouncedValue(query, 200);
   const trimmedQuery = debouncedQuery.trim();
   const liveTrimmed = query.trim();
-
-  const defaultProjectsRoot = React.useMemo(
-    () => resolveDefaultProjectsAbsolutePath(defaultProjectsDir, isHomeReady ? homeDirectory : ''),
-    [defaultProjectsDir, homeDirectory, isHomeReady],
-  );
-
-  // List direct subfolders of the configured default projects directory once
-  // per palette open so typing filters instantaneously without background scans.
-  React.useEffect(() => {
-    setProjectFoldersState(null);
-    if (!isCommandPaletteOpen || !defaultProjectsRoot) {
-      return;
-    }
-    let cancelled = false;
-    void listLocalDirectory(defaultProjectsRoot)
-      .then((entries) => {
-        if (cancelled) return;
-        const dirs = entries
-          .filter((entry) => entry.isDirectory)
-          .map((entry) => ({ name: entry.name, path: normalizeSeparators(entry.path) }))
-          .sort((left, right) => left.name.localeCompare(right.name));
-        setProjectFoldersState({ runtimeKey, root: defaultProjectsRoot, entries: dirs });
-      })
-      .catch(() => {
-        if (!cancelled) {
-          setProjectFoldersState({ runtimeKey, root: defaultProjectsRoot, entries: [] });
-        }
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [isCommandPaletteOpen, defaultProjectsRoot, runtimeKey]);
 
   // Clear query on open (not close) so content stays visible through the
   // close animation instead of emptying mid-flight.
@@ -232,9 +181,9 @@ export const CommandPalette: React.FC = () => {
       },
       {
         id: 'add-project',
-        title: "Add folder",
+        title: "Add new project",
         icon: <Icon name="folder-add" className="mr-2 h-4 w-4" />,
-        searchText: "Add folder",
+        searchText: "Add new project Add project Add folder",
         onSelect: run(() => {
           sessionEvents.requestDirectoryDialog();
         }),
@@ -487,55 +436,25 @@ export const CommandPalette: React.FC = () => {
     });
   }, [projects, liveTrimmed, hasQuery]);
 
-  const addedProjectPaths = React.useMemo(
-    () => new Set(
-      projects
-        .map((project) => normalizeProjectComparisonPath(project.path))
-        .filter((path): path is string => Boolean(path)),
-    ),
-    [projects],
-  );
-
-  const scoredProjectFolders = React.useMemo(() => {
-    if (
-      !hasQuery
-      || !defaultProjectsRoot
-      || projectFoldersState?.root !== defaultProjectsRoot
-      || projectFoldersState.runtimeKey !== runtimeKey
-    ) return [];
-    const includeHidden = liveTrimmed.startsWith('.');
-    const candidates = projectFoldersState.entries.filter((entry) => {
-      if (!includeHidden && entry.name.startsWith('.')) return false;
-      const normalized = normalizeProjectComparisonPath(entry.path);
-      return Boolean(normalized && !addedProjectPaths.has(normalized));
-    });
-    return scoreByFuzzyQuery(candidates, liveTrimmed, (entry) => entry.name, {
-      limit: 7,
-      threshold: 0.4,
-    });
-  }, [addedProjectPaths, defaultProjectsRoot, hasQuery, liveTrimmed, projectFoldersState, runtimeKey]);
-
   const visibleCommands = scoredCommands.map((x) => x.item);
   const visibleSettings = scoredSettings.map((x) => x.item);
   const visibleSessions = scoredSessions.map((x) => x.item);
   const visibleFiles = hasQuery ? scoredFiles.map((x) => x.item) : [];
   const visibleProjects = hasQuery ? scoredProjects.map((x) => x.item) : [];
-  const visibleProjectFolders = hasQuery ? scoredProjectFolders.map((x) => x.item) : [];
 
-  const groupOrder = React.useMemo<('commands' | 'settings' | 'sessions' | 'files' | 'projects' | 'folders')[]>(() => {
+  const groupOrder = React.useMemo<('commands' | 'settings' | 'sessions' | 'files' | 'projects')[]>(() => {
     if (!hasQuery) return ['commands', 'sessions'];
     const best = (arr: { score: number }[]): number => (arr.length ? arr[0].score : Infinity);
-    const groups: { key: 'commands' | 'settings' | 'sessions' | 'files' | 'projects' | 'folders'; score: number }[] = [
+    const groups: { key: 'commands' | 'settings' | 'sessions' | 'files' | 'projects'; score: number }[] = [
       { key: 'commands', score: best(scoredCommands) },
       { key: 'settings', score: best(scoredSettings) },
       { key: 'sessions', score: best(scoredSessions) },
       { key: 'files', score: best(scoredFiles) },
       { key: 'projects', score: best(scoredProjects) },
-      { key: 'folders', score: best(scoredProjectFolders) },
     ];
     groups.sort((a, b) => a.score - b.score);
     return groups.map((g) => g.key);
-  }, [hasQuery, scoredCommands, scoredSettings, scoredSessions, scoredFiles, scoredProjects, scoredProjectFolders]);
+  }, [hasQuery, scoredCommands, scoredSettings, scoredSessions, scoredFiles, scoredProjects]);
 
   const handleOpenSession = React.useCallback(
     (session: Session) => {
@@ -563,34 +482,6 @@ export const CommandPalette: React.FC = () => {
     (projectId: string, projectPath: string) => {
       close();
       openNewSessionDraft({ selectedProjectId: projectId, directoryOverride: projectPath });
-    },
-    [close, openNewSessionDraft],
-  );
-
-  const handleOpenProjectFolder = React.useCallback(
-    async (folderPath: string) => {
-      const generation = getRuntimeEndpointGeneration();
-      try {
-        await listLocalDirectory(folderPath, { throwOnError: true });
-      } catch (error) {
-        if (getRuntimeEndpointGeneration() !== generation) return;
-        const reason = isFilesystemError(error) ? error.reason : 'unknown';
-        const message = reason === 'not-found'
-          ? 'Folder no longer exists'
-          : reason === 'os-permission'
-            ? 'Permission denied for project folder'
-            : 'Could not open project folder';
-        toast.error(message);
-        return;
-      }
-      if (getRuntimeEndpointGeneration() !== generation) return;
-      const added = useProjectsStore.getState().addProject(folderPath);
-      if (!added) {
-        toast.error('Could not open project folder');
-        return;
-      }
-      close();
-      openNewSessionDraft({ selectedProjectId: added.id, directoryOverride: added.path });
     },
     [close, openNewSessionDraft],
   );
@@ -750,27 +641,6 @@ export const CommandPalette: React.FC = () => {
                         </CommandItem>
                       );
                     })}
-                  </CommandGroup>
-                );
-              }
-              if (groupKey === 'folders' && visibleProjectFolders.length > 0) {
-                return (
-                  <CommandGroup key="folders" heading={"Project folders"}>
-                    {visibleProjectFolders.map((folder) => (
-                      <CommandItem
-                        key={`folder:${folder.path}`}
-                        value={`folder:${folder.path}`}
-                        onSelect={() => {
-                          void handleOpenProjectFolder(folder.path);
-                        }}
-                      >
-                        <Icon name="folder-6" className="mr-2 size-4 shrink-0 text-muted-foreground" aria-hidden />
-                        <span className="truncate">{folder.name}</span>
-                        <span className="ml-auto inline-flex items-center text-muted-foreground typography-meta truncate max-w-[160px]">
-                          {folder.path}
-                        </span>
-                      </CommandItem>
-                    ))}
                   </CommandGroup>
                 );
               }

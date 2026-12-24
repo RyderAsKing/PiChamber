@@ -337,6 +337,7 @@ export const materializeAuthoritativeUiSettings = (
     sessionAutoDeleteAfterDays: defaults.sessionAutoDeleteAfterDays,
     expandedEditorToolbar: defaults.expandedEditorToolbar,
     wrapLinesByDefault: defaults.wrapLinesByDefault,
+    defaultProjectsDir: defaults.defaultProjectsDir,
     draftStartersVisible: defaults.draftStartersVisible,
     draftWallpaper: defaults.draftWallpaper,
     draftWallpaperMotion: defaults.draftWallpaperMotion,
