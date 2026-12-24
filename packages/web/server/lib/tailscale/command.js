@@ -22,7 +22,11 @@ export const resolveTailscaleExecutable = ({ platform = process.platform, env = 
  */
 export const createTailscaleCommand = (executable) => (args, { timeoutMs, signal, onOutput } = {}) => new Promise((resolve) => {
   let output = '';
-  const child = execFile(executable, args, { timeout: timeoutMs, killSignal: 'SIGKILL', signal, windowsHide: true }, (error, stdout) => {
+  const child = execFile(executable, args, {
+    timeout: timeoutMs, killSignal: 'SIGKILL', signal, windowsHide: true,
+    // The status names every device of the tailnet; Node's default ends the command at 1 MB.
+    maxBuffer: Infinity,
+  }, (error, stdout) => {
     let reason;
     if (error?.code === 'ENOENT') reason = 'missing';
     else if (error?.killed) reason = 'timeout';

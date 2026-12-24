@@ -631,6 +631,9 @@ describe.skipIf(process.platform === 'win32')('running tailscale', () => {
     expect(result).toEqual({ ok: false, code: 3, stdout: 'serve a b\n', reason: 'exit' });
     expect([output.length, printed.at(-1)]).toEqual(['serve a b\nwarning\n'.length, output]);
     expect(await createTailscaleCommand(install('echo done'))(['status'])).toMatchObject({ ok: true, stdout: 'done\n' });
+    // The status of a tailnet with thousands of devices.
+    const large = await createTailscaleCommand(install('head -c 3000000 /dev/zero'))(['status', '--json']);
+    expect([large.ok, large.stdout.length]).toEqual([true, 3_000_000]);
   });
 
   it('says so when Tailscale is not installed', async () => {
