@@ -96,6 +96,7 @@ Release notes from before 0.1.0 are in [docs/legacy-changelog.md](docs/legacy-ch
 - **Automatic titles after a restart.** A session that still has the title from its first prompt gets its automatic title after PiChamber restarts, and one started in the pi CLI is titled from its first prompt, not its latest.
 - **Pull requests and issues load after a repository is renamed.** They failed with "Moved Permanently" until the remote was updated.
 - **A folder keeps working** when the session last used in it was deleted from disk.
+- **A new browser opens in your project.** On its first visit the new session stayed on Don't work in a folder until you picked one.
 - **Closing the window hides it again on macOS** after you cancel Quit.
 
 ## [1.1.3] - 2026-12-11
