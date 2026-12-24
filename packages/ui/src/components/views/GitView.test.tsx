@@ -24,6 +24,7 @@ mock.module('@/contexts/useThemeSystem', () => ({ useThemeSystem: () => theme, u
 
 const { GitView } = await import('./GitView');
 await import('./DiffView');
+const { CreatePullRequestForm } = await import('./git/CreatePullRequestForm');
 const { RuntimeAPIContext } = await import('@/contexts/runtimeAPIContext');
 
 /** Whether the header has little room. */
@@ -607,4 +608,23 @@ describe('stashes', () => {
     await click('Stash 2 files');
     expect([repo.done.at(-1), toasts, wholePage.has('for later')]).toEqual(['stash for later', ['index.lock exists', 'Changes stashed'], true]);
   });
+});
+
+test('a pull request keeps its text and the branch it goes to while its form is closed', async () => {
+  repo.branches.push('remotes/origin/release');
+  const form = (
+    <RuntimeAPIContext value={{ git: repo.api } as never}>
+      <CreatePullRequestForm directory="/repo" headBranch="feature" defaultBranch="main" hasUpstream onCollapse={() => {}} />
+    </RuntimeAPIContext>
+  );
+  page = await mount(form);
+  await settle(20);
+  await wholePage.type('Pull request title', 'Ship it');
+  await click('Base branch');
+  await click('release');
+  await page.unmount();
+  page = await mount(form);
+  await settle(20);
+  const title = page.find('Pull request title') as unknown as HTMLInputElement;
+  expect([title.value, page.find('Base branch').textContent]).toEqual(['Ship it', 'release']);
 });

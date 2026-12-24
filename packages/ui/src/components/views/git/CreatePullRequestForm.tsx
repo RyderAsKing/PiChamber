@@ -80,7 +80,7 @@ export const CreatePullRequestForm: React.FC<{
   const [baseSearch, setBaseSearch] = React.useState('');
   const [fieldErrors, setFieldErrors] = React.useState<CreatePullRequestErrors>({});
   const [submitError, setSubmitError] = React.useState<string | null>(null);
-  const baseCustomized = React.useRef(false);
+  const baseCustomized = React.useRef(Boolean(saved?.base));
   const fieldRef = React.useRef<HTMLTextAreaElement>(null);
 
   // Adopt upstream default changes only while the user hasn't picked a base.
