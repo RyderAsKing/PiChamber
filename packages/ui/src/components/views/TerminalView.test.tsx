@@ -109,6 +109,17 @@ test('a shell that could not start, or was lost, can be started again', async ()
   expect(page.shown()).toBe('newer');
 });
 
+test('a terminal opened again after its shell could not start tries once more', async () => {
+  shells.failing = 'No shell here';
+  const first = await start();
+  expect([first.has('No shell here'), shells.asked()]).toEqual([true, ['start in /repo']]);
+  await first.unmount();
+  shells.failing = null;
+  const again = await start();
+  await prompt('shell-1');
+  expect(again.shown()).toBe('$ ');
+});
+
 test('after a new connection every tab listens again, and nothing typed meanwhile is sent', async () => {
   const page = await start();
   await prompt('shell-1');

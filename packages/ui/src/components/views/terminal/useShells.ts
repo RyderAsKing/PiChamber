@@ -42,6 +42,8 @@ export const useShells = ({ directory, isOpen, onReady }: { directory: string | 
 
   const size = React.useRef({ cols: 80, rows: 24 });
   const starting = React.useRef(new Set<string>());
+  /** Tabs whose shell could not start: they wait for a Restart, or for the terminal to be opened again. */
+  const failed = React.useRef(new Set<string>());
   const connections = React.useRef(new Map<string, { generation: number; close: () => void }>());
   const latest = React.useRef({ activeTabId: state?.activeTabId, appearance, onReady });
   latest.current = { activeTabId: state?.activeTabId, appearance, onReady };
@@ -54,6 +56,7 @@ export const useShells = ({ directory, isOpen, onReady }: { directory: string | 
   const start = React.useCallback(async (cwd: string, tabId: string) => {
     if (starting.current.has(tabId)) return;
     starting.current.add(tabId);
+    failed.current.delete(tabId);
     const store = useTerminalStore.getState();
     report(tabId);
     store.setConnecting(cwd, tabId, true);
@@ -70,7 +73,8 @@ export const useShells = ({ directory, isOpen, onReady }: { directory: string | 
       if (cols !== options.cols || rows !== options.rows) void terminal.resize({ sessionId, cols, rows }).catch(() => undefined);
     } catch (error) {
       if (tabOf(cwd, tabId)?.terminalSessionId) return;
-      store.setTabLifecycle(cwd, tabId, 'exited');
+      failed.current.add(tabId);
+      store.setConnecting(cwd, tabId, false);
       report(tabId, { message: errorMessage(error, 'Failed to start terminal session'), isLost: true });
     } finally {
       starting.current.delete(tabId);
@@ -83,7 +87,7 @@ export const useShells = ({ directory, isOpen, onReady }: { directory: string | 
       useTerminalStore.getState().ensureDirectory(directory);
       return;
     }
-    if (!activeTab || activeTab.terminalSessionId || activeTab.lifecycle === 'exited') return;
+    if (!activeTab || activeTab.terminalSessionId || activeTab.lifecycle === 'exited' || failed.current.has(activeTab.id)) return;
     const hasOutput = useTerminalStore.getState().getBuffer(directory, activeTab.id).byteLength > 0;
     if (!isActionTab(activeTab) || !hasOutput) void start(directory, activeTab.id);
   }, [activeTab, directory, isOpen, start, state]);
