@@ -186,7 +186,7 @@ export class PiService {
   }
 
   async renameSession({ sessionId, title }: { sessionId: PiSessionId; title: string }, scope?: PiClientScope): Promise<void> {
-    await request('PATCH', sessionPath(sessionId), scope, { body: { sessionId, title } });
+    await request('PATCH', sessionPath(sessionId), scope, { body: { sessionId, title }, retry: true });
   }
 
   /**
@@ -212,7 +212,7 @@ export class PiService {
 
   async deleteSession(sessionId: PiSessionId, scope?: PiClientScope): Promise<boolean> {
     try {
-      await request('DELETE', sessionPath(sessionId), scope, { query: { directory: scope?.directory } });
+      await request('DELETE', sessionPath(sessionId), scope, { query: { directory: scope?.directory }, retry: true });
     } catch (error) {
       const isAlreadyDeleted = error instanceof PiRequestError && error.status === 404;
       if (!isAlreadyDeleted) throw error;
@@ -223,6 +223,7 @@ export class PiService {
   async archiveSession({ sessionId, archived }: { sessionId: PiSessionId; archived: boolean }, scope?: PiClientScope): Promise<void> {
     await request('POST', sessionPath(sessionId, '/archive'), scope, {
       body: { sessionId, archived, directory: scope?.directory || undefined },
+      retry: true,
     });
   }
 
@@ -347,15 +348,15 @@ export class PiService {
   }
 
   async abortSession(sessionId: PiSessionId, scope?: PiClientScope): Promise<void> {
-    await request('POST', sessionPath(sessionId, '/abort'), scope);
+    await request('POST', sessionPath(sessionId, '/abort'), scope, { retry: true });
   }
 
   async setSessionModel({ sessionId, model }: { sessionId: PiSessionId; model: PiModelRef }, scope?: PiClientScope): Promise<void> {
-    await request('POST', sessionPath(sessionId, '/model'), scope, { body: { sessionId, model } });
+    await request('POST', sessionPath(sessionId, '/model'), scope, { body: { sessionId, model }, retry: true });
   }
 
   async setSessionThinking({ sessionId, thinking }: { sessionId: PiSessionId; thinking: PiThinkingLevel }, scope?: PiClientScope): Promise<void> {
-    await request('POST', sessionPath(sessionId, '/thinking'), scope, { body: { sessionId, thinking } });
+    await request('POST', sessionPath(sessionId, '/thinking'), scope, { body: { sessionId, thinking }, retry: true });
   }
 
   async compactSession(input: PiCompactInput, scope?: PiClientScope): Promise<void> {
@@ -378,7 +379,7 @@ export class PiService {
   }
 
   async abortBash(sessionId: PiSessionId, scope?: PiClientScope): Promise<void> {
-    await request('POST', sessionPath(sessionId, '/bash/abort'), scope);
+    await request('POST', sessionPath(sessionId, '/bash/abort'), scope, { retry: true });
   }
 
   // ----- Providers --------------------------------------------------------

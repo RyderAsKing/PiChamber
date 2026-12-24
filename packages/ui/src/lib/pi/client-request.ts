@@ -61,7 +61,9 @@ export interface RequestOptions {
    * Ask once more after a lost connection or a daemon that is restarting.
    * On for GET. Every other call goes out once, because the server may have
    * done the work before its answer was lost; the ones that turn this on
-   * only read, or carry a number the daemon drops repeats by.
+   * come to the same when they are done twice: they only read, say what a
+   * session should be (a name, a model, stopped), or carry a number the
+   * daemon drops repeats by.
    */
   retry?: boolean;
   timeoutMs?: number;
