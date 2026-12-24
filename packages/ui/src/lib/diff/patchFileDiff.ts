@@ -16,7 +16,8 @@ export const fileDiffFromPatch = (
   patch: string,
   contextLines = DEFAULT_PATCH_CONTEXT_LINES
 ): FileDiffMetadata => fileDiffs.getOrMake(`${file}\0${contextLines}\0${patch}`, () => {
-  const complete = completePatchContents(patch);
+  // GitHub sends hunks alone. Their lines can look like a header: a removed `-- x` over an added `++ y`.
+  const complete = patch.startsWith('@@') ? undefined : completePatchContents(patch);
   if (!complete) return parsePatchFiles(withPatchHeader(file, patch))[0]?.files[0] ?? emptyFileDiff(file);
   return processFile(trimPatchContext(patch, contextLines), {
     oldFile: { name: file, contents: complete.before },
@@ -29,7 +30,7 @@ const withPatchHeader = (file: string, patch: string): string => {
     return patch;
   }
 
-  if (patch.startsWith('diff --git ') || /^--- [^\n]*\r?\n\+\+\+ /m.test(patch)) {
+  if (!patch.startsWith('@@') && (patch.startsWith('diff --git ') || /^--- [^\n]*\r?\n\+\+\+ /m.test(patch))) {
     return patch;
   }
 
