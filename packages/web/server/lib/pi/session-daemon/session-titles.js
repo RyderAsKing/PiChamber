@@ -3,7 +3,7 @@
 import { readFile } from 'node:fs/promises';
 import { parseSessionEntries, SessionManager } from '@earendil-works/pi-coding-agent';
 
-import { parseTitleSettingsPayload, resolveTitleModel, titleConversation } from '../title-generation.js';
+import { cutText, parseTitleSettingsPayload, resolveTitleModel, titleConversation } from '../title-generation.js';
 import { redactAttachmentPaths, textFromContent } from './attachments.js';
 import { invalidArgument, isId, SessionDaemonProtocolError } from './ipc-protocol.js';
 import { deriveSessionTitle } from './session-catalog.js';
@@ -25,7 +25,7 @@ const clientTitleOf = (prompt) => {
     .map((candidate) => candidate.trim())
     .find(Boolean) ?? '';
   const title = line.replace(/\s+/g, ' ');
-  return title.length > 50 ? `${title.slice(0, 50).trimEnd()}…` : title;
+  return title.length > 50 ? `${cutText(title, 50).trimEnd()}…` : title;
 };
 
 const isUserMessage = ({ type, message }) => type === 'message' && message?.role === 'user';

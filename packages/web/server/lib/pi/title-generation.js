@@ -62,10 +62,10 @@ const isHighSurrogate = (code) => code >= 0xd800 && code <= 0xdbff;
 const isLowSurrogate = (code) => code >= 0xdc00 && code <= 0xdfff;
 
 /** `text` up to `end`, or one less where that would split a surrogate pair. */
-const cut = (text, end) => text.slice(0, isHighSurrogate(text.charCodeAt(end - 1)) ? end - 1 : end);
+export const cutText = (text, end) => text.slice(0, isHighSurrogate(text.charCodeAt(end - 1)) ? end - 1 : end);
 
 /** The first `max` characters, the ellipsis included. */
-const head = (text, max) => (text.length <= max ? text : `${cut(text, max - 1)}…`);
+const head = (text, max) => (text.length <= max ? text : `${cutText(text, max - 1)}…`);
 
 /** The last `max` characters, never splitting a surrogate pair. */
 const tail = (text, max) => {
@@ -161,7 +161,7 @@ const sanitizeSessionTitle = (text, redact) => {
     .trim();
   if (!cleaned) return '';
   if (cleaned.length <= SESSION_TITLE_MAX_CHARS) return cleaned;
-  return `${cut(cleaned, SESSION_TITLE_MAX_CHARS).trim()}…`;
+  return `${cutText(cleaned, SESSION_TITLE_MAX_CHARS).trim()}…`;
 };
 
 const normalizeModelRef = (value) => (

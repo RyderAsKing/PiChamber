@@ -4,6 +4,7 @@ import { existsSync } from 'node:fs';
 import { readdir } from 'node:fs/promises';
 import { join } from 'node:path';
 
+import { cutText } from '../title-generation.js';
 import { redactAttachmentPaths, textFromContent } from './attachments.js';
 import { SessionDaemonProtocolError } from './ipc-protocol.js';
 import {
@@ -26,7 +27,7 @@ export const deriveSessionTitle = (text) => {
     .split(/\r?\n/)
     .find((candidate) => candidate.trim().length > 0) ?? '';
   const title = line.replace(/\s+/g, ' ').trim();
-  return title.length > MAX_DERIVED_TITLE_LENGTH ? `${title.slice(0, MAX_DERIVED_TITLE_LENGTH).trim()}…` : title;
+  return title.length > MAX_DERIVED_TITLE_LENGTH ? `${cutText(title, MAX_DERIVED_TITLE_LENGTH).trim()}…` : title;
 };
 
 const notFound = () => new SessionDaemonProtocolError('INVALID_SESSION', 'The Pi session does not exist.');
