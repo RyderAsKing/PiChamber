@@ -118,11 +118,11 @@ describe('opening the Git panel', () => {
     git.broken = new Set(['status', 'branches', 'remotes']);
     await release();
     expect(git.asked()).toContain('remotes');
-    expect(at()).toEqual({ ...before!, lastRepoCheckAt: Date.now() });
+    expect(at()).toEqual({ ...before!, lastRepoCheckAt: Date.now(), statusError: 'status failed' });
 
     git.broken.clear();
     await settle(() => store().ensureAll('/repo', git.api));
-    expect(at()?.lastRemotesFetch).toBe(Date.now());
+    expect(at()).toMatchObject({ lastRemotesFetch: Date.now(), statusError: null });
   });
 });
 

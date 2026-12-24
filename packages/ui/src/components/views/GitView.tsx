@@ -1,5 +1,6 @@
 import React from 'react';
 import { createPortal } from 'react-dom';
+import { Button } from '@/components/ui/button';
 import { WorkingMark } from '@/components/ui/WorkingMark';
 import { warmDiffWorkers } from '@/contexts/DiffWorkerProvider';
 import { useFireworksCelebration } from '@/contexts/FireworksContext';
@@ -69,7 +70,7 @@ const useReadAhead = ({ git, directory, files, staged }: GitRepository) => {
 
 const DesktopGit: React.FC<FolderProps> = ({ directory, isActive, gitHeaderSlot = null, onlyFilePath = null }) => {
   const repository = useGitRepository(directory, isActive);
-  const { isGitRepo, status, files, staged, branchBase, currentBranch } = repository;
+  const { isGitRepo, status, statusError, files, staged, branchBase, currentBranch, refresh } = repository;
   const { triggerFireworks } = useFireworksCelebration();
   const actions = useGitActions(repository, triggerFireworks);
   useReadAhead(repository);
@@ -95,6 +96,17 @@ const DesktopGit: React.FC<FolderProps> = ({ directory, isActive, gitHeaderSlot 
           <DiffView diffScope="turn" toolbarSlot={gitHeaderSlot} />
         </React.Suspense>
       </div>
+    );
+  }
+  if (!status && statusError) {
+    return (
+      <Centered>
+        <div className="flex max-w-sm flex-col items-center gap-2">
+          <p className="text-foreground">Failed to load repository</p>
+          <p className="typography-meta break-words">{statusError}</p>
+          <Button type="button" size="sm" variant="outline" onClick={() => void refresh()}>Retry</Button>
+        </div>
+      </Centered>
     );
   }
   if (!isGitRepo || !status) return <Centered><WorkingMark className="size-4" />Checking repository...</Centered>;

@@ -26,6 +26,8 @@ export class FakeRepo {
   stashes: string[] = [];
   inProgress: 'merge' | 'rebase' | null = null;
   conflictsWith: Conflicted | null = null;
+  /** What the files say now. */
+  text = 'full change';
   /** Files git calls binary. */
   binary: string[] = [];
   isRepository = true;
@@ -113,6 +115,7 @@ export class FakeRepo {
   readonly api: GitAPI = {
     checkIsGitRepository: async () => this.isRepository,
     getGitStatus: async (): Promise<GitStatus> => {
+      await this.#read('status');
       const status = this.#status();
       await this.held.get('status');
       return status;
@@ -131,7 +134,7 @@ export class FakeRepo {
     },
     getGitFileDiff: async (_directory, { path, staged }) => {
       await this.#read('diff');
-      return { original: 'before', modified: staged ? 'staged change' : 'full change', isBinary: this.binary.includes(path), path };
+      return { original: 'before', modified: staged ? 'staged change' : this.text, isBinary: this.binary.includes(path), path };
     },
     getGitRangeDiff: async (_directory, { base }) => ({ diff: patchOf('committed.ts', 'before', `since ${base}`) }),
     getCommitFiles: async () => {

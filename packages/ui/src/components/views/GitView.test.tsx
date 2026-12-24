@@ -6,6 +6,7 @@ import { useDirectoryStore } from '@/stores/useDirectoryStore';
 import { useGitStore } from '@/stores/useGitStore';
 import { useUIStore } from '@/stores/useUIStore';
 import { getRuntimeKey } from '@/lib/runtime-switch';
+import { sessionEvents } from '@/lib/sessionEvents';
 import { FakeRepo } from './git/__tests__/fake-repo';
 
 let toasts: string[] = [];
@@ -67,6 +68,15 @@ const row = (path: string) => page.select('div[role=button]').find((element) => 
 const toggle = async (path: string) => { await page.click(row(path)); await settle(20); };
 const diffOf = (path: string) => (page.has(`Diff of ${path}`) ? page.find(`Diff of ${path}`).textContent.trim() : null);
 const enabled = (name: string) => !page.find(name).hasAttribute('disabled');
+
+test.each(['desktop', 'mobile'] as const)('on %s, a repository that cannot be read says why, and can be asked again', async (chrome) => {
+  repo.broken.set('status', 'fetch failed');
+  await open({ 'x.ts': ' M' }, { chrome });
+  expect(page.lines()).toEqual(expect.arrayContaining(['Failed to load repository', 'fetch failed']));
+  repo.broken.clear();
+  await click('Retry');
+  expect(page.lines().join()).toContain('x.ts');
+});
 
 describe('the changes', () => {
   const four = { 'b.ts': ' M', 'a.ts': 'M ', 'c.ts': 'MM', 'new.ts': '??' };
@@ -479,6 +489,15 @@ describe('on a phone', () => {
     repo.broken.clear();
     await click('Retry');
     expect(diffOf('a.ts')).toBe('staged change');
+  });
+
+  test('an open file follows what changes in it', async () => {
+    await open({ 'a.ts': ' M' }, { ...phone, initialDiffPath: 'a.ts' });
+    expect(diffOf('a.ts')).toBe('full change');
+    repo.text = 'edited again';
+    sessionEvents.requestGitRefresh({ directory: useDirectoryStore.getState().currentDirectory, paths: ['a.ts'] });
+    await settle(60);
+    expect(diffOf('a.ts')).toBe('edited again');
   });
 
   test('a changed picture shows before and after', async () => {

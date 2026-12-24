@@ -14,6 +14,8 @@ export interface DirectoryGitState {
   lastBranchesFetch: number;
   lastRemotesFetch: number;
   isLoadingStatus: boolean;
+  /** Why the last read of the status failed. */
+  statusError: string | null;
 }
 
 export const createEmptyDirectoryState = (): DirectoryGitState => ({
@@ -27,6 +29,7 @@ export const createEmptyDirectoryState = (): DirectoryGitState => ({
   lastBranchesFetch: 0,
   lastRemotesFetch: 0,
   isLoadingStatus: false,
+  statusError: null,
 });
 
 /**

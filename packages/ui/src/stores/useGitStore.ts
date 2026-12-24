@@ -1,6 +1,7 @@
 import { create } from 'zustand';
 import { devtools } from 'zustand/middleware';
 import { useThrottledStore } from '@/hooks/useThrottledStore';
+import { errorMessage } from '@/lib/errorMessage';
 import { getRuntimeKey } from '@/lib/runtime-switch';
 import { type DirectoryGitState, type GitStore, createEmptyDirectoryState } from './git/gitStoreTypes';
 import { seedDirectoriesFromBranchCache, writeCachedBranches } from './git/gitBranchCache';
@@ -50,14 +51,14 @@ export const useGitStore = create<GitStore>()(
         },
 
         fetchStatus: (directory, git, { silent = false } = {}) => shareRequest(directory, 'status', async (isCurrent) => {
-          if (!silent) update(directory, { isLoadingStatus: true });
+          if (!silent) update(directory, { isLoadingStatus: true, statusError: null });
           try {
             const { isGitRepo, lastRepoCheckAt } = stateOf(directory);
             if (isGitRepo !== true || isOlderThan(lastRepoCheckAt, REPO_CHECK_STALE_MS)) {
               const isRepository = await git.checkIsGitRepository(directory);
               if (!isCurrent()) return;
               const now = Date.now();
-              update(directory, { isGitRepo: isRepository, lastRepoCheckAt: now, ...(isRepository ? {} : { status: null, lastStatusFetch: now }) });
+              update(directory, { isGitRepo: isRepository, lastRepoCheckAt: now, ...(isRepository ? {} : { status: null, lastStatusFetch: now, statusError: null }) });
               if (!isRepository) return;
             }
 
@@ -67,16 +68,17 @@ export const useGitStore = create<GitStore>()(
             const lastStatusFetch = Date.now();
             // Keep the same object while nothing changed, so nothing renders again.
             if (JSON.stringify(before.status) === JSON.stringify(status)) {
-              update(directory, { lastStatusFetch });
+              update(directory, { lastStatusFetch, statusError: null });
               return;
             }
             const changed = changedPaths(before.status, status);
             const diffCache = new Map(before.diffCache);
             for (const path of changed) diffCache.delete(path);
             if (changed.length > 0) supersedeRequests(directory, 'diffs');
-            update(directory, { status, diffCache, lastStatusFetch });
+            update(directory, { status, diffCache, lastStatusFetch, statusError: null });
           } catch (error) {
             console.error('Failed to fetch git status:', error);
+            if (isCurrent()) update(directory, { statusError: errorMessage(error) });
           } finally {
             if (isCurrent() && stateOf(directory).isLoadingStatus) update(directory, { isLoadingStatus: false });
           }
@@ -210,6 +212,7 @@ export const useGitBranches = (directory: string | null) => useDirectory(directo
 export const useGitRemotes = (directory: string | null) => useDirectory(directory, (state) => state.remotes, null);
 export const useIsGitRepo = (directory: string | null) => useDirectory(directory, (state) => state.isGitRepo, null);
 export const useGitBranchLabel = (directory: string | null) => useDirectory(directory, (state) => state.status?.current?.trim() ?? null, null);
+export const useGitStatusError = (directory: string | null) => useDirectory(directory, (state) => state.statusError, null);
 export const useGitLoadingStatus = (directory: string | null) => useDirectory(directory, (state) => state.isLoadingStatus, false);
 
 const allBranchesCacheRef = { current: new Map<string, string>() };

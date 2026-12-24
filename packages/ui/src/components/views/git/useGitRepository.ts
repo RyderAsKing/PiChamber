@@ -3,7 +3,7 @@ import type { GitStatus } from '@/lib/api/types';
 import { useRuntimeAPIs } from '@/hooks/useRuntimeAPIs';
 import { normalizePath } from '@/lib/pathNormalization';
 import { sessionEvents } from '@/lib/sessionEvents';
-import { useGitBranches, useGitLoadingStatus, useGitRemotes, useGitStatus, useGitStore, useIsGitRepo } from '@/stores/useGitStore';
+import { useGitBranches, useGitLoadingStatus, useGitRemotes, useGitStatus, useGitStatusError, useGitStore, useIsGitRepo } from '@/stores/useGitStore';
 import { describeBranches } from './baseBranch';
 import { isStagedStatusFile, isWorkingStatusFile } from './gitStatusPredicates';
 
@@ -20,6 +20,7 @@ export function useGitRepository(directory: string, isActive: boolean) {
   const branches = useGitBranches(directory);
   const storedRemotes = useGitRemotes(directory);
   const isLoading = useGitLoadingStatus(directory);
+  const statusError = useGitStatusError(directory);
 
   React.useEffect(() => {
     if (!isActive) return;
@@ -46,6 +47,7 @@ export function useGitRepository(directory: string, isActive: boolean) {
     isGitRepo,
     status,
     isLoading,
+    statusError,
     refresh,
     branchInfo: branches?.branches,
     ...React.useMemo(() => describeFiles(status), [status]),

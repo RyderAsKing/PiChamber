@@ -11,6 +11,7 @@ import { useLoaded } from '@/hooks/useLoaded';
 import { errorMessage } from '@/lib/errorMessage';
 import { DiffView } from '@/lib/lazyViews';
 import { getGitRailPresentation } from '@/lib/surfaces/registry';
+import { useGitStore } from '@/stores/useGitStore';
 import { InlineDiffViewer } from '../diff/InlineDiffViewer';
 import { BranchSelector } from './BranchSelector';
 import { ChangesPanel } from './ChangesPanel';
@@ -34,6 +35,13 @@ const Message: React.FC<{ title: string; children?: React.ReactNode; icon?: 'git
 );
 
 const Detail: React.FC<{ children: React.ReactNode }> = ({ children }) => <p className="typography-meta text-muted-foreground">{children}</p>;
+
+const Failure: React.FC<{ title: string; error: string; onRetry: () => void }> = ({ title, error, onRetry }) => (
+  <Message title={title}>
+    <Detail>{error}</Detail>
+    <Button type="button" size="sm" variant="outline" onClick={onRetry}>Retry</Button>
+  </Message>
+);
 
 /** The page while there is no repository to show. */
 const PlainPage: React.FC<{ isGitRepo: boolean | null; place?: string; children: React.ReactNode }> = ({ isGitRepo, place, children }) => {
@@ -59,22 +67,17 @@ interface SelectedFile {
 const FileDiffPage: React.FC<SelectedFile & { repository: GitRepository; onBack: () => void }> = ({ path, staged, repository, onBack }) => {
   const { git, directory, files } = repository;
   const isChanged = files.some((file) => file.path === path);
+  // The status is read again after each change, also one that leaves it the same.
+  const statusReadAt = useGitStore((state) => state.directories.get(directory)?.lastStatusFetch);
   const { data: diff, error, reload } = useLoaded(React.useMemo(() => (
-    isChanged ? () => git.getGitFileDiff(directory, { path, staged: staged || undefined }) : null
-  ), [directory, git, isChanged, path, staged]));
+    isChanged && statusReadAt ? () => git.getGitFileDiff(directory, { path, staged: staged || undefined }) : null
+  ), [directory, git, isChanged, path, staged, statusReadAt]));
 
   const content = () => {
     if (!isChanged) {
       return <Message icon="git-branch" title="File is no longer changed"><Detail>Go back to Changes and refresh the list.</Detail></Message>;
     }
-    if (error) {
-      return (
-        <Message title="Failed to load diff">
-          <Detail>{error}</Detail>
-          <Button type="button" size="sm" variant="outline" onClick={reload}>Retry</Button>
-        </Message>
-      );
-    }
+    if (error) return <Failure title="Failed to load diff" error={error} onRetry={reload} />;
     if (!diff) return <Message icon="working" title="Loading diff..." />;
     if (diff.isBinary) return <Message icon="git-branch" title="Content of this file cannot be viewed." />;
     return (
@@ -104,7 +107,7 @@ interface MobileGitChromeProps {
 
 /** The Git panel on a phone: the changed files with a commit box, or one file's diff. */
 export const MobileGitChrome: React.FC<MobileGitChromeProps> = ({ repository, actions, initialFile }) => {
-  const { git, directory, isGitRepo, status, files, staged, working, refresh } = repository;
+  const { git, directory, isGitRepo, status, statusError, files, staged, working, refresh } = repository;
   const { move, isMoving } = useGitIndexMoves(repository);
   const [selected, setSelected] = React.useState(initialFile);
   const [reverting, setReverting] = React.useState<ReadonlySet<string>>(new Set());
@@ -130,6 +133,9 @@ export const MobileGitChrome: React.FC<MobileGitChromeProps> = ({ repository, ac
         </React.Suspense>
       </PlainPage>
     );
+  }
+  if (!status && statusError) {
+    return <PlainPage isGitRepo={isGitRepo} place={directory}><Failure title="Failed to load repository" error={statusError} onRetry={() => void refresh()} /></PlainPage>;
   }
   if (!isGitRepo || !status) {
     return <PlainPage isGitRepo={isGitRepo} place={directory}><Message icon="working" title="Checking repository..." /></PlainPage>;
