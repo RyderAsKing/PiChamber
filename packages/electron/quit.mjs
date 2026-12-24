@@ -77,7 +77,10 @@ export const requestQuitWithConfirmation = async () => {
       cancelId: 1,
     });
     if (response === 0) performConfirmedQuit();
+    // Staying: closing the window hides it again, as before.
+    else state.quitRequested = false;
   } catch (error) {
+    state.quitRequested = false;
     log.warn('[electron] quit confirmation dialog failed:', error);
   } finally {
     state.quitConfirmationPending = false;
