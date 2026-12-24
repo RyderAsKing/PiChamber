@@ -104,6 +104,9 @@ Release notes from before 0.1.0 are in [docs/legacy-changelog.md](docs/legacy-ch
 - **Undo stays in its session.** Undo in the message box could bring back text from the session you had open before.
 - **Dictated words go where you spoke them.** Switching sessions while a recording was being transcribed put its words in the other session. The server also no longer stops when the speech service fails partway through a dictation longer than a minute.
 - **Editing a queued message keeps your text.** Edit on a waiting follow-up replaced what you were typing. The follow-up now goes above it.
+- **Code in your prompts reads as you typed it.** `<div>` in backticks, an indented block, or a code fence left open showed `&lt;div&gt;` in the sent message.
+- **Long edits show their line counts.** An edit with a long patch had no `+N/-M` on its row until you opened it, and counted as 0 in the changes of the last turn.
+- **Diagrams follow the theme.** After a theme switch, diagrams kept the old colors until the chat was opened again. Tables copied or downloaded as Markdown keep their columns when a cell holds a `|`, and a turn just under two minutes no longer says "1m 60s".
 
 ## [1.1.3] - 2026-12-11
 
