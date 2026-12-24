@@ -247,9 +247,10 @@ const tableToTSV = ({ headers, rows }: { headers: string[]; rows: string[][] }):
   [headers, ...rows].map((row) => row.join('\t')).join('\n');
 
 const tableToMarkdown = ({ headers, rows }: { headers: string[]; rows: string[][] }): string => {
-  const head = `| ${headers.join(' | ')} |`;
-  const sep = `| ${headers.map(() => '---').join(' | ')} |`;
-  const body = rows.map((row) => `| ${row.join(' | ')} |`).join('\n');
+  const line = (cells: string[]) => `| ${cells.map((cell) => cell.replace(/\|/g, '\\|')).join(' | ')} |`;
+  const head = line(headers);
+  const sep = line(headers.map(() => '---'));
+  const body = rows.map(line).join('\n');
   return `${head}\n${sep}\n${body}`;
 };
 
