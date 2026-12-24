@@ -10,6 +10,7 @@ import { SettingsPageLayout } from '@/components/sections/shared/SettingsPageLay
 import { SETTINGS_HELPER_CLASS, SettingsSection } from '@/components/sections/shared/SettingsSection';
 import { ProjectCard } from '@/components/sections/projects/ProjectCard';
 import { ProjectSettingsPanel } from '@/components/sections/projects/ProjectSettingsPanel';
+import { DefaultProjectsFolderSection } from '@/components/sections/projects/DefaultProjectsFolderSection';
 import { SandboxingSection } from '@/components/sections/projects/SandboxingSection';
 import { useProjectSandboxStore } from '@/stores/useProjectSandboxStore';
 import { useDeviceInfo } from '@/lib/device';
@@ -135,6 +136,7 @@ export const ProjectsPage: React.FC = () => {
             </Button>
           </div>
         </SettingsSection>
+        <DefaultProjectsFolderSection />
         <SandboxingSection />
       </SettingsPageLayout>
     );
@@ -199,6 +201,7 @@ export const ProjectsPage: React.FC = () => {
           </div>
         )}
       </SettingsSection>
+      <DefaultProjectsFolderSection />
       <SandboxingSection />
     </SettingsPageLayout>
   );

@@ -488,6 +488,13 @@ const SETTINGS_SEARCH_ITEMS: readonly SettingsSearchItem[] = [
     keywords: ['sandbox', 'nono', 'isolation', 'landlock', 'allowed hosts', 'ports', 'extra folders'],
   },
   {
+    id: 'projects.default-folder',
+    page: 'projects',
+    title: "Default projects folder",
+    description: "Folder that Add folder starts in, on every device.",
+    keywords: ['default', 'folder', 'directory', 'root', 'source', 'repos', 'browse', 'add folder', 'add project'],
+  },
+  {
     id: 'projects.sandboxing',
     page: 'projects',
     title: "Sandboxing",

@@ -70,7 +70,8 @@ const useCommandRows = (directory: string): PaletteRow[] => React.useMemo(() => 
   return [
     command('new-session', 'New session', 'chat-new', () => useSessionUIStore.getState().openNewSessionDraft(), 'new_chat'),
     ...(canUseElectronDesktopIPC() ? [command('new-mini-chat', 'New Mini Chat window', 'window', openDraftMiniChat, 'new_mini_chat')] : []),
-    command('add-project', 'Add folder', 'folder-add', () => sessionEvents.requestDirectoryDialog()),
+    // Found by the names its dialog and buttons use, too.
+    { ...command('add-project', 'Add new project', 'folder-add', () => sessionEvents.requestDirectoryDialog()), searchText: 'Add new project Add project Add folder' },
     command('toggle-sidebar', 'Toggle sidebar', 'layout-left', ui.toggleSidebar, 'toggle_sidebar'),
     ...(directory ? [
       command('toggle-terminal', 'Toggle terminal', 'terminal-box', () => ui.openContextSurface(directory, 'terminal'), 'toggle_terminal'),

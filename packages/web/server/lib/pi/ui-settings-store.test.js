@@ -91,11 +91,21 @@ it.each([
   '[]',
   '{"desktopUpdateChannel":"beta"}',
   '{"serverUpdateChannel":"nightly"}',
+  ...[7, '', '  ', 'code', './code', '~other', '/a\0b', `/${'x'.repeat(4096)}`, ['/work']].map((folder) => JSON.stringify({ defaultProjectsDir: folder })),
   ...[-1, 366, 1.5, '"7"', null].flatMap((days) => [`{"sessionAutoArchiveAfterDays":${days}}`, `{"sessionAutoDeleteAfterDays":${days}}`]),
 ])('refuses to write %s', async (changes) => {
   const { store } = await createStore();
   await expect(store.write(JSON.parse(changes))).rejects.toThrow('UI_SETTINGS_INVALID');
   expect(await store.read()).toEqual(NEW_INSTALL);
+});
+
+it('keeps the default projects folder with this host, also one that does not exist yet', async () => {
+  const { store, local, portable } = await createStore();
+  for (const folder of ['/not/there/yet', '~', '~/code', 'C:\\source', 'D:/', '\\\\server\\share', null]) {
+    expect(await store.write({ defaultProjectsDir: folder })).toMatchObject({ defaultProjectsDir: folder });
+    expect(await local()).toMatchObject({ defaultProjectsDir: folder });
+  }
+  expect(await portable()).not.toHaveProperty('defaultProjectsDir');
 });
 
 it('never keeps a last folder this host does not have, as a client from another machine sends', async () => {

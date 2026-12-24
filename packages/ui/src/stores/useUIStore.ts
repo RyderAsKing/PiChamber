@@ -147,6 +147,12 @@ interface UIValues {
   diffWrapLinesOverride: boolean | null;
   /** Persisted default for line wrapping in the file viewer and diffs. */
   wrapLinesByDefault: boolean;
+  /**
+   * Folder Add folder starts in (`~/code`, `C:\source`), or null for home. A
+   * path on the server, so its UI settings own it: this holds what they last
+   * said, and is not kept in this browser.
+   */
+  defaultProjectsDir: string | null;
   gitChangesViewMode: 'flat' | 'tree';
   /** True also renders a turn's mid-turn agent responses above its final
    *  reply; they stay in the activity rail too. False shows only the final
@@ -234,6 +240,7 @@ const createInitialValues = (): UIValues => ({
   diffFileLayout: {},
   diffWrapLinesOverride: null,
   wrapLinesByDefault: true,
+  defaultProjectsDir: null,
   gitChangesViewMode: 'flat',
   showAllAgentResponses: false,
   nativeNotificationsEnabled: false,

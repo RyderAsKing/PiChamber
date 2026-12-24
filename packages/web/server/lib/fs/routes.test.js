@@ -201,6 +201,19 @@ describe('staying inside the project', () => {
     expect([await fsPromises.readdir(outside), await fsPromises.readFile(secret(), 'utf8'), await read('a.txt')]).toEqual([['secret.txt'], 'secret', 'a']);
   });
 
+  it.skipIf(process.platform === 'win32')('is also the folder a link to it leads to', async () => {
+    await write({ 'a.txt': 'a' });
+    const link = path.join(outside, 'linked');
+    await fsPromises.symlink(root, link);
+    const api = await start();
+    expect(await api.post('mkdir', { path: path.join(link, 'new/deep') })).toMatchObject({ status: 200, body: { path: path.join(link, 'new/deep') } });
+    expect((await api.get('read', { path: path.join(link, 'a.txt') })).body).toBe('a');
+    expect((await fsPromises.stat(at('new/deep'))).isDirectory()).toBe(true);
+    // The link itself lies outside.
+    expect((await api.post('delete', { path: link })).status).toBe(403);
+    expect((await api.get('read', { path: path.join(link, '../secret.txt') })).status).toBe(400);
+  });
+
   it('allows the project settings kept in PiChamber\'s data folder, and nothing beside them', async () => {
     const api = await start();
     const kept = (name) => path.join(outside, 'data', name);
@@ -395,6 +408,14 @@ describe('the server machine\'s own windows and folders', () => {
     expect(await pick({ status: 'cancelled' })).toEqual([200, { cancelled: true }]);
     expect(await pick({ status: 'unavailable' })).toEqual([501, { error: 'Folder picker is not available on this host.' }]);
     expect((await pick({ status: 'ok', path: '' }))[0]).toBe(500);
+  });
+
+  it('starts the macOS picker only at a folder that exists; the others cope, and under WSL Linux cannot tell', async () => {
+    const pickDirectory = vi.fn(async () => ({ status: 'cancelled' }));
+    for (const [platform, from] of [['darwin', root], ['darwin', at('not-yet')], ['linux', 'C:\\Users\\dev']]) {
+      await (await start({ platform, pickDirectory })).post('pick-directory', { path: from });
+    }
+    expect(pickDirectory.mock.calls.map(([options]) => options.defaultPath)).toEqual([root, '', 'C:\\Users\\dev']);
   });
 
   it('sends a project\'s icon sandboxed, and tells none from an error', async () => {

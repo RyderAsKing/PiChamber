@@ -5,11 +5,13 @@ import { isFilesystemError, type FilesystemErrorReason } from '@/lib/api/files-e
 import { canRequestNativeDirectoryAccess, requestDirectoryAccess } from '@/lib/desktop';
 import { errorMessage } from '@/lib/errorMessage';
 import { getFilesystemHome, pickLocalDirectory } from '@/lib/fsApi';
+import { getRuntimeKey, subscribeRuntimeEndpointChanged } from '@/lib/runtime-switch';
 import { useDirectoryStore } from '@/stores/useDirectoryStore';
-import { asFolder, folderKey, folderOf, nameOf, parentOf, toAbsolute, toShown, withoutEnd } from './addFolderPaths';
+import { useUIStore } from '@/stores/useUIStore';
+import { asFolder, asOnePath, expandHome, folderKey, folderOf, isWholePath, nameOf, parentOf, startFolder, withSlashes, withoutEnd } from './addFolderPaths';
 
-/** One folder's subfolders, with the path as shown and as the server knows it. */
-type Listing = { shown: string; absolute: string; names: string[]; error: FilesystemErrorReason | null };
+/** One folder's subfolders. */
+type Listing = { folder: string; names: string[]; error: FilesystemErrorReason | null };
 
 /** `target` is the path field's value once the row is opened. */
 export type BrowseRow = { name: string; isParent: boolean; target: string; isAdded: boolean };
@@ -18,7 +20,7 @@ export type BrowseRow = { name: string; isParent: boolean; target: string; isAdd
 const LOADING_NOTICE_DELAY_MS = 250;
 
 /** The system's own dialog: the desktop app's, or one opened on the server's screen. Null when it is cancelled. */
-const pickWithSystemDialog = async (from: string): Promise<string | null> => {
+export const pickWithSystemDialog = async (from: string): Promise<string | null> => {
   if (!canRequestNativeDirectoryAccess()) return pickLocalDirectory(from);
   const { path, error } = await requestDirectoryAccess(from);
   if (error && error !== 'Directory selection cancelled') throw new Error(error);
@@ -37,30 +39,45 @@ const pickWithSystemDialog = async (from: string): Promise<string | null> => {
 export function useDirectoryBrowser(addedFolders: Set<string>) {
   const { files } = useRuntimeAPIs();
   const storedHome = useDirectoryStore((state) => state.homeDirectory);
+  const defaultFolder = useUIStore((state) => state.defaultProjectsDir);
   const [freshHome, setFreshHome] = React.useState('');
   const home = freshHome || storedHome;
-  const [query, setQuery] = React.useState('~/');
+  // Null until the person types a path or moves to one. Until then the field
+  // follows the default folder and the home, which can arrive after it opens.
+  const [chosen, setChosen] = React.useState<string | null>(null);
+  // `~/` is a shortcut for typing: the field shows the folder it stands for.
+  const query = chosen === null ? startFolder(defaultFolder, home) : chosen.startsWith('~/') ? expandHome(chosen, home) : chosen;
   const [listing, setListing] = React.useState<Listing | null>(null);
   const [isSlow, setSlow] = React.useState(false);
   const [isPicking, setPicking] = React.useState(false);
   const [showHidden, setShowHidden] = React.useState(false);
   const lastMove = React.useRef(0);
 
+  // Folders and the home are one server's: another one starts over.
+  const server = React.useSyncExternalStore(subscribeRuntimeEndpointChanged, getRuntimeKey);
   React.useEffect(() => {
-    void getFilesystemHome({ fresh: true }).then((path) => setFreshHome(path ?? ''));
-  }, []);
+    let isCurrent = true;
+    void getFilesystemHome({ fresh: true }).then((path) => { if (isCurrent) setFreshHome(path ?? ''); });
+    return () => {
+      isCurrent = false;
+      lastMove.current += 1;
+      setFreshHome('');
+      setChosen(null);
+      setListing(null);
+    };
+  }, [server]);
 
-  const folder = folderOf(query);
-  const location = home ? toAbsolute(folder, home) : '';
-  const isSettled = listing?.shown === folder && listing.absolute === location;
+  const isUsable = Boolean(home) && isWholePath(query);
+  const location = isUsable ? asFolder(expandHome(folderOf(query), home)) : '';
+  const isSettled = isUsable && listing?.folder === location;
 
-  const read = React.useCallback(async (shown: string, absolute: string): Promise<Listing> => {
+  const read = React.useCallback(async (folder: string): Promise<Listing> => {
     try {
-      const { entries } = await files.listDirectory(absolute);
+      const { entries } = await files.listDirectory(folder);
       const names = entries.filter((entry) => entry.isDirectory).map((entry) => entry.name);
-      return { shown, absolute, names: names.sort((left, right) => left.localeCompare(right)), error: null };
+      return { folder, names: names.sort((left, right) => left.localeCompare(right)), error: null };
     } catch (error) {
-      return { shown, absolute, names: [], error: isFilesystemError(error) ? error.reason : 'unknown' };
+      return { folder, names: [], error: isFilesystemError(error) ? error.reason : 'unknown' };
     }
   }, [files]);
 
@@ -69,21 +86,21 @@ export function useDirectoryBrowser(addedFolders: Set<string>) {
     if (!location || isSettled) return;
     let isCurrent = true;
     const timer = window.setTimeout(() => setSlow(true), LOADING_NOTICE_DELAY_MS);
-    void read(folder, location).then((next) => { if (isCurrent) setListing(next); });
+    void read(location).then((next) => { if (isCurrent) setListing(next); });
     return () => {
       isCurrent = false;
       window.clearTimeout(timer);
       setSlow(false);
     };
-  }, [folder, isSettled, location, read]);
+  }, [isSettled, location, read]);
 
   /** Shows this folder once it is read. False when something newer took its place. */
-  const moveTo = async (path: string, nextQuery = path): Promise<boolean> => {
+  const moveTo = async (folder: string, nextQuery = folder): Promise<boolean> => {
     const move = ++lastMove.current;
-    const next = await read(path, toAbsolute(path, home));
+    const next = await read(folder);
     if (move !== lastMove.current) return false;
     setListing(next);
-    setQuery(nextQuery);
+    setChosen(nextQuery);
     return true;
   };
 
@@ -92,7 +109,7 @@ export function useDirectoryBrowser(addedFolders: Set<string>) {
     setPicking(true);
     try {
       const path = await pickWithSystemDialog(target);
-      if (path) await moveTo(toShown(path, home));
+      if (path) await moveTo(asFolder(withSlashes(path)));
     } catch (error) {
       toast.error('Couldn’t pick a folder', { description: errorMessage(error, 'Unknown error occurred.') });
     } finally {
@@ -100,25 +117,25 @@ export function useDirectoryBrowser(addedFolders: Set<string>) {
     }
   };
 
-  const typedName = nameOf(query);
+  const typedName = query === '~' ? '' : nameOf(query);
   const error = isSettled ? listing.error : null;
   const names = isSettled ? listing.names : [];
-  const target = home ? withoutEnd(toAbsolute(query, home)) : '';
+  const target = isUsable ? withoutEnd(expandHome(query.trim(), home)) : '';
   const isAdded = addedFolders.has(folderKey(target));
 
   const rows: BrowseRow[] = [];
-  if (listing && !listing.error) {
-    const { shown, absolute } = listing;
+  if (listing) {
+    const { folder } = listing;
     // Until a typed folder is read, the part of the path typed into the one
     // still shown filters it, so the list doesn't jump when the read finishes.
-    const filter = isSettled ? typedName : query.startsWith(shown) ? query.slice(shown.length).split('/')[0] : '';
-    const parent = parentOf(shown);
-    if (parent) rows.push({ name: nameOf(withoutEnd(shown)), isParent: true, target: parent, isAdded: false });
+    const filter = isSettled ? typedName : query.startsWith(folder) ? query.slice(folder.length).split('/')[0] : '';
+    const parent = parentOf(folder);
+    if (parent) rows.push({ name: nameOf(withoutEnd(folder)), isParent: true, target: parent, isAdded: false });
     for (const name of listing.names) {
       if (!name.toLowerCase().startsWith(filter.toLowerCase())) continue;
       if (name.startsWith('.') && !showHidden && !filter.startsWith('.')) continue;
-      const isAdded = addedFolders.has(folderKey(`${asFolder(absolute)}${name}`));
-      rows.push({ name, isParent: false, target: `${asFolder(shown)}${name}/`, isAdded });
+      const isAdded = addedFolders.has(folderKey(`${folder}${name}`));
+      rows.push({ name, isParent: false, target: `${folder}${name}/`, isAdded });
     }
   }
 
@@ -126,10 +143,9 @@ export function useDirectoryBrowser(addedFolders: Set<string>) {
     query,
     type: (value: string) => {
       lastMove.current += 1;
-      setQuery(value);
+      setChosen(asOnePath(value, query, home));
     },
-    /** The folder being looked at, as shown and as the server knows it. */
-    folder,
+    /** The folder being looked at. Empty until the server's home is known, and for a path that isn't whole. */
     location,
     /** What is typed after it: a filter, or a folder still to be made. */
     typedName,
@@ -143,12 +159,10 @@ export function useDirectoryBrowser(addedFolders: Set<string>) {
     isSlow,
     target,
     isAdded,
-    /** The deepest folder known to exist that a new one goes in: the server only creates inside one that does. */
-    createIn: error === null ? location : query.startsWith('~') ? home : (/^([a-z]:)?\//i.exec(query)?.[0] ?? location),
     isNew: isSettled && Boolean(target) && !isAdded && (error === null || error === 'not-found')
       && (typedName ? !names.includes(typedName) : error === 'not-found'),
     moveTo,
-    retry: () => moveTo(folder, query),
+    retry: () => moveTo(location, query),
     browse,
     isPicking,
     /** The desktop app's dialog also grants the app access to what is picked. */

@@ -30,9 +30,10 @@ const readIconImage = (value: unknown): ProjectEntry['iconImage'] | undefined =>
   return { mime, updatedAt, source: image.source };
 };
 
+/** `/` between folders and none at the end, except for `/` itself and a drive: `C:` alone is not its root. */
 export const normalizeFolderPath = (value: string): string => {
   const path = value.trim().replace(/\\/g, '/');
-  return path.length > 1 ? path.replace(/\/+$/, '') : path;
+  return path.length > 1 ? path.replace(/\/+$/, '').replace(/^[a-z]:$/i, '$&/') : path;
 };
 
 /** The folder list from a settings document or the browser's copy of one: repeats and entries without a path are left out. */

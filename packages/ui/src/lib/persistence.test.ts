@@ -205,6 +205,35 @@ describe('each setting', () => {
     for (const value of dropped) expect(sanitizeWebSettings({ [name]: value })).toBeNull();
   });
 
+  test('the default projects folder is the server’s: kept while a save leaves it out, gone when the server has none', async () => {
+    const host = await read({ defaultProjectsDir: '~/code' });
+    expect(ui().defaultProjectsDir).toBe('~/code');
+    host.answer = { fontSize: 110, defaultProjectsDir: 7 };
+    const stop = startSettingsSync();
+    change({ fontSize: 110 });
+    await pass(200);
+    expect(ui()).toMatchObject({ fontSize: 110, defaultProjectsDir: '~/code' });
+    host.answer = undefined;
+    // Clearing it is saved, not dropped. The store changes with the answer.
+    change({ defaultProjectsDir: null });
+    expect(ui().defaultProjectsDir).toBe('~/code');
+    await pass(200);
+    expect(ui().defaultProjectsDir).toBeNull();
+    expect(host.puts).toEqual([{ fontSize: 110 }, { defaultProjectsDir: null }]);
+    host.saved.defaultProjectsDir = '/srv';
+    await pass(5_000);
+    await refresh();
+    expect(ui().defaultProjectsDir).toBe('/srv');
+    delete host.saved.defaultProjectsDir;
+    await pass(5_000);
+    await refresh();
+    expect(ui().defaultProjectsDir).toBeNull();
+    // Showing what the server said is not a change to save.
+    await pass(5_000);
+    expect(host.puts).toHaveLength(2);
+    stop();
+  });
+
   test('a list of folders drops repeats and entries without a path', () => {
     const { projects } = sanitizeWebSettings({
       projects: [{ path: '/work/a/', label: ' A ' }, { path: '/work/a' }, { label: 'nowhere' }, null, { path: '/work/b', color: 'red', defaultModel: 'acme/a' }],

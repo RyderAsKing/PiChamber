@@ -226,7 +226,10 @@ export const registerFsRoutes = (app, {
     const project = await resolveProjectDirectory(req);
     if (!project.directory) throw refusal(400, project.error || 'Active workspace is required');
     const resolved = path.resolve(normalizeDirectoryPath(requirePath(targetPath)));
-    const base = [project.directory, ...configRoots].map((root) => path.resolve(root)).find((root) => isPathInside(root, resolved))
+    const roots = [project.directory, ...configRoots].map((root) => path.resolve(root));
+    const base = roots.find((root) => isPathInside(root, resolved))
+      // The project's directory is its real one, and the page may know it by a link to it.
+      ?? (isPathInside(roots[0], await canonicalPath(resolved)) ? roots[0] : null)
       ?? (await worktreeRoots(project.directory)).find((root) => isPathInside(root, resolved));
     if (!base) throw refusal(400, 'Path is outside of active workspace');
     return { base, resolved };
@@ -559,7 +562,11 @@ export const registerFsRoutes = (app, {
   });
 
   route('post', '/api/fs/pick-directory', { failure: 'Failed to pick directory', ...HOST_PATH_ERRORS }, async (req) => {
-    const defaultPath = typeof req.body?.path === 'string' ? req.body.path.trim() : '';
+    let defaultPath = typeof req.body?.path === 'string' ? req.body.path.trim() : '';
+    // macOS refuses to open its picker at a folder that does not exist, which
+    // reads as the user cancelling, so it opens at its own default instead. The
+    // other pickers cope, and under WSL the path may be one Linux can't stat.
+    if (platform === 'darwin' && defaultPath && !(await linksToDirectory(defaultPath))) defaultPath = '';
     const picked = await pickDirectory({ platform, spawn, defaultPath });
     if (picked.status === 'cancelled') return { cancelled: true };
     if (picked.status === 'unavailable') throw refusal(501, 'Folder picker is not available on this host.');

@@ -74,7 +74,7 @@ test('with nothing typed it offers the commands and the five newest sessions', a
   await open();
   const [commands, sessions] = listed();
   expect(commands.map((row) => row.replace(/(Ctrl|⌘).*/, ''))).toEqual(
-    ['Commands', 'New session', 'Add folder', 'Toggle sidebar', 'Toggle terminal', 'Show context usage', 'Open settings…']);
+    ['Commands', 'New session', 'Add new project', 'Toggle sidebar', 'Toggle terminal', 'Show context usage', 'Open settings…']);
   expect(sessions).toEqual(['Sessions', 'Billing totalsAlpha', 'Login redirectAlphafix-login', 'Old oneAlpha', 'Older oneAlpha', 'Oldest oneAlpha']);
   // One read per folder on screen.
   expect(new Set(statusReads)).toEqual(new Set(['/work/alpha', '/elsewhere/fix']));
@@ -94,6 +94,8 @@ test('typed text searches everything, the best match first', async () => {
   expect(wholePage.text()).toContain('No results found.');
   await search('beta');
   expect(listed()).toEqual([['Projects', 'BBeta/work/…beta']]);
+  await search('add folder');
+  expect(listed()[0]).toEqual(['Commands', 'Add new project']);
   await search('corner radius');
   expect(listed()).toEqual([['Settings', 'Appearance']]);
 });

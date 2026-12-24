@@ -10,7 +10,7 @@ import { useDeviceInfo } from '@/lib/device';
 import { errorMessage } from '@/lib/errorMessage';
 import { cn } from '@/lib/utils';
 import { useProjectsStore } from '@/stores/useProjectsStore';
-import { asFolder, asOnePath, folderKey, nameProblem, repositoryName, withoutEnd, withSlashes } from './addFolderPaths';
+import { folderKey, nameProblem, repositoryName } from './addFolderPaths';
 import { addFolder, cloneRepository, createProject } from './addFolderRequests';
 import { useDirectoryBrowser } from './useDirectoryBrowser';
 
@@ -36,7 +36,7 @@ const STEPS: Record<Step, {
     placeholder: 'Choose a source, type a path, or paste a Git URL',
   },
   folder: {
-    back: 'source', task: 'Open folder', picksFolder: true, label: 'Folder path', placeholder: '~/',
+    back: 'source', task: 'Open folder', picksFolder: true, label: 'Folder path', placeholder: 'Folder path',
     description: 'Pick a folder on this server or type its path.',
   },
   'clone-url': {
@@ -44,7 +44,7 @@ const STEPS: Record<Step, {
     description: 'Paste the URL of the repository to clone.',
   },
   'clone-location': {
-    back: 'clone-url', task: 'Clone', picksFolder: true, label: 'Location', placeholder: '~/',
+    back: 'clone-url', task: 'Clone', picksFolder: true, label: 'Location', placeholder: 'Folder path',
     description: 'Pick the folder the repository is cloned into.',
   },
   'new-name': {
@@ -52,7 +52,7 @@ const STEPS: Record<Step, {
     description: 'Name the new project.',
   },
   'new-location': {
-    back: 'new-name', task: 'New project', picksFolder: true, label: 'Location', placeholder: '~/',
+    back: 'new-name', task: 'New project', picksFolder: true, label: 'Location', placeholder: 'Folder path',
     description: 'Pick the folder the new project goes in.',
   },
 };
@@ -64,7 +64,7 @@ const SOURCES: ReadonlyArray<{ step: Step; icon: IconName; title: string; descri
 ];
 
 /** Typing one of these into the first step skips straight to that source. */
-const PATH = /^(~|\/|[a-zA-Z]:[\\/])/;
+const PATH = /^(~|\/|\\\\|[a-zA-Z]:[\\/])/;
 const GIT_URL = /^((https?|ssh|git):\/\/|[\w.-]+@[\w.-]+:|git@)/i;
 
 /** The key that, with Enter, finishes the dialog. */
@@ -150,9 +150,8 @@ const AddFolder: React.FC<{ inputRef: React.RefObject<HTMLInputElement | null>; 
 
   /** For the two steps that put a new folder in the one being looked at. */
   const putHere = (folderName: string, says: string): Message => {
-    const path = `${asFolder(browser.folder)}${folderName}`;
-    if (browser.error === 'not-found') return { isProblem: true, text: 'This folder doesn’t exist. Pick a location that does.' };
-    if (browser.error) return { isProblem: true, text: 'PiChamber can’t read this location.' };
+    const path = browser.location && `${browser.location}${folderName}`;
+    if (isUnreadable) return { isProblem: true, text: 'PiChamber can’t read this location.' };
     if (step === 'new-location' && newNameProblem) return { isProblem: true, text: newNameProblem, path };
     return browser.names.includes(folderName) ? { isProblem: true, text: 'Already exists:', path } : { text: says, path };
   };
@@ -160,14 +159,14 @@ const AddFolder: React.FC<{ inputRef: React.RefObject<HTMLInputElement | null>; 
   if (step === 'folder') {
     // Named like the other location steps, so the highlighted folder in the
     // list never reads as the one being added.
-    const path = withoutEnd(browser.query.trim());
+    const path = browser.target;
     const says = browser.isAdded ? 'Already added:' : browser.isNew ? 'Creates and adds' : 'Adds';
     if (path && (browser.isAdded || !isUnreadable)) outcome = { text: says, path };
     action = {
       verb: browser.isAdded ? 'Added' : browser.isNew ? 'Create and add' : 'Add',
       pendingVerb: 'Adding…',
       can: Boolean(browser.target) && !browser.isAdded && !isUnreadable && isReady,
-      run: () => void finish(() => addFolder(browser.target, browser.isNew ? browser.createIn : undefined)),
+      run: () => void finish(() => addFolder(browser.target, { create: browser.isNew })),
     };
   } else if (step === 'clone-location') {
     outcome = putHere(repository, 'Clones into');
@@ -272,8 +271,8 @@ const AddFolder: React.FC<{ inputRef: React.RefObject<HTMLInputElement | null>; 
         ? { isProblem: true, text: newNameProblem }
         : { text: <>{'Press Enter to choose where '}{mono(newName)}{' goes.'}</> };
   } else if (browser.error === 'not-found') {
-    // The other steps say so above the list.
-    if (step === 'folder') notice = { text: 'This folder doesn’t exist yet. Adding it creates it.' };
+    const work = step === 'folder' ? 'Adding it' : step === 'clone-location' ? 'Cloning' : 'Creating the project';
+    notice = { text: `This folder doesn’t exist yet. ${work} creates it.` };
   } else if (browser.error) {
     const needsAccess = browser.error === 'os-permission';
     notice = {
@@ -305,13 +304,13 @@ const AddFolder: React.FC<{ inputRef: React.RefObject<HTMLInputElement | null>; 
     highlight(null);
     if (step === 'clone-url') return setUrl(next);
     if (step === 'new-name') return setName(next);
-    if (picksFolder) return browser.type(asOnePath(next));
+    if (picksFolder) return browser.type(next);
     const typed = next.trimStart();
     const isUrl = GIT_URL.test(typed);
     if (!isUrl && !PATH.test(typed)) return setFilter(next);
     setFilter('');
     if (isUrl) setUrl(typed);
-    else browser.type(typed === '~' ? '~/' : withSlashes(typed));
+    else browser.type(typed === '~' ? '~/' : typed);
     goTo(isUrl ? 'clone-url' : 'folder');
   };
 

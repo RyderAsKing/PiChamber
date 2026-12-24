@@ -152,6 +152,8 @@ const OTHER_FIELDS = {
   },
   activeProjectId: text,
   pinnedDirectories: texts(),
+  // null is a saved "start at home", so it is kept rather than dropped.
+  defaultProjectsDir: orNull(text),
   draftStarters: (value) => (Array.isArray(value) ? sanitizeStarterRefs(value) : undefined),
   draftStartersScheduleTaskAdded: flag,
   defaultModel: text,
@@ -194,6 +196,7 @@ export const withDefaultSettings = (settings: DesktopSettings): DesktopSettings 
     // The store starts from this device's last mode, which is not the default.
     mobileKeyboardMode: 'resize-content',
     filesViewShowGitignored: false,
+    defaultProjectsDir: null,
     ...settings,
   };
 };
@@ -217,6 +220,8 @@ export const applyDesktopUiPreferences = (document: DesktopSettings): void => {
   if (settings.followUpBehavior && settings.followUpBehavior !== useMessageQueueStore.getState().followUpBehavior) {
     useMessageQueueStore.getState().setFollowUpBehavior(settings.followUpBehavior);
   }
+  // Not a store field: its settings row saves it, and shows what the server answers.
+  if (settings.defaultProjectsDir !== undefined) useUIStore.setState({ defaultProjectsDir: settings.defaultProjectsDir });
   if (settings.filesViewShowGitignored !== undefined) {
     setFilesViewShowGitignored(settings.filesViewShowGitignored, { persist: false });
   }

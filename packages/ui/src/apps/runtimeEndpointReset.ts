@@ -79,6 +79,8 @@ export const resetAppForRuntimeEndpointChange = (detail: RuntimeEndpointChangedD
   useGitHubPrStatusStore.getState().resetForRuntimeSwitch();
   useFilesViewTabsStore.getState().resetForRuntimeSwitch(detail.runtimeKey);
   useSessionUIStore.getState().restoreForRuntimeSwitch(detail.runtimeKey);
+  // A folder on the previous server; the new one's settings bring its own.
+  useUIStore.setState({ defaultProjectsDir: null });
   const uiState = useUIStore.getState();
   updateBrowserURL({
     sessionId: useSessionUIStore.getState().currentSessionId,
