@@ -27,6 +27,50 @@ const isCompactionSummaryMessage = (message: ChatMessageEntry): boolean => {
     return (message.info as { summary?: unknown }).summary === true;
 };
 
+const isNonTextActivityPart = (part: ChatMessageEntry['parts'][number]): boolean => (
+    part.type === 'tool' || (part.type === 'reasoning' && getTextFromPart(part) !== undefined)
+);
+
+/**
+ * Finds the latest text part that sits after all tool/reasoning activity in a
+ * stopped or still-streaming assistant message. Pi stamps every completed
+ * non-error assistant message with `finish: 'stop'` (even tool-calling rounds),
+ * so a live final reply (`finish === undefined`) must take precedence over an
+ * earlier stopped message whose text preceded a tool call.
+ */
+const findLatestTrailingTextSummary = (
+    assistantMessages: ChatMessageEntry[],
+): TurnSummaryRecord | undefined => {
+    for (let messageIndex = assistantMessages.length - 1; messageIndex >= 0; messageIndex -= 1) {
+        const assistantMessage = assistantMessages[messageIndex];
+        if (!assistantMessage) continue;
+        if (isCompactionSummaryMessage(assistantMessage)) continue;
+
+        const finish = (assistantMessage.info as { finish?: unknown }).finish;
+        const canConfirmFinalText = finish === 'stop' || typeof finish !== 'string';
+
+        for (let partIndex = assistantMessage.parts.length - 1; partIndex >= 0; partIndex -= 1) {
+            const part = assistantMessage.parts[partIndex];
+            if (!part) continue;
+            if (isNonTextActivityPart(part)) {
+                return undefined;
+            }
+            if (!canConfirmFinalText || part.type !== 'text') continue;
+
+            const text = getTextFromPart(part);
+            if (!text) continue;
+
+            return {
+                text,
+                sourceMessageId: assistantMessage.info.id,
+                sourcePartId: part.id ?? `${assistantMessage.info.id}-part-${partIndex}-text`,
+            };
+        }
+    }
+
+    return undefined;
+};
+
 const findLatestTextSummary = (
     assistantMessages: ChatMessageEntry[],
     requireStoppedMessage: boolean,
@@ -56,7 +100,8 @@ const findLatestTextSummary = (
 };
 
 export const projectTurnSummary = (assistantMessages: ChatMessageEntry[]): TurnSummaryRecord => {
-    return findLatestTextSummary(assistantMessages, true)
+    return findLatestTrailingTextSummary(assistantMessages)
+        ?? findLatestTextSummary(assistantMessages, true)
         ?? findLatestTextSummary(assistantMessages, false)
         ?? {};
 };
