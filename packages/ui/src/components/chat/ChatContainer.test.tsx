@@ -246,6 +246,7 @@ describe('while Pi works', () => {
   const run = (toolCallId: string, messageId: string, phase = 'start', fields: Fields = {}) =>
     event(`session.tool.${phase}`, { toolCallId, partId: toolCallId, messageId, name: 'bash', state: 'running', input: { command: toolCallId }, startedAt: Date.now(), ...fields });
   const isOpen = () => activity().getAttribute('aria-expanded');
+  const tooBusy = { code: 'overloaded', message: 'Too busy' };
   beforeEach(async () => {
     await open([]);
     await event('session.lifecycle', { state: 'busy' });
@@ -253,7 +254,7 @@ describe('while Pi works', () => {
     await reply('a7');
   });
 
-  test('the activity is open until the answer starts, and again when more work follows', async () => {
+  test('the activity stays open through what Pi says between tools, and closes when the turn ends', async () => {
     await run('ls', 'a7');
     expect(isOpen()).toBe('true');
     expect(page.text()).toMatch(/^More.*Shell commandls/);
@@ -261,13 +262,50 @@ describe('while Pi works', () => {
     await run('ls', 'a7', 'end', { state: 'completed', output: 'ok', endedAt: Date.now() });
     await reply('a8');
     await write('a8', 'Almost');
-    expect(isOpen()).toBe('false');
-    await page.click(activity());
-    expect(isOpen()).toBe('true');
-    await write('a8', ' there');
     expect(isOpen()).toBe('true');
     await run('pwd', 'a8');
     expect(isOpen()).toBe('true');
+    await run('pwd', 'a8', 'end', { state: 'completed', output: 'ok', endedAt: Date.now() });
+    await reply('a9');
+    await write('a9', 'Done');
+    expect(isOpen()).toBe('true');
+    await event('assistant.message.end', { messageId: 'a9' });
+    await event('session.lifecycle', { state: 'idle' });
+    expect(isOpen()).toBe('false');
+    expect(said().at(-1)).toContain('Done');
+  });
+
+  test.each([
+    ['an answer that arrives whole with the end of the turn', [{ text: 'Done' }], 'false'],
+    ['a reply that failed halfway, which stays in view', [{ text: 'Half', error: tooBusy }], 'true'],
+    ['a full reply and then an error', [{ text: 'Done' }, { text: '', error: tooBusy }], 'true'],
+  ])('after %s the activity is open: %p, %p', async (_what, replies, open) => {
+    await run('ls', 'a7');
+    await run('ls', 'a7', 'end', { state: 'completed', endedAt: Date.now() });
+    await settle(() => {
+      replies.forEach((end, index) => {
+        const messageId = `a${8 + index}`;
+        pi.emit('assistant.message.start', 's1', { messageId, role: 'assistant', parentId: 'u7', startedAt: Date.now() });
+        pi.emit('assistant.message.end', 's1', { messageId, ...end });
+      });
+      pi.emit('session.lifecycle', 's1', { state: 'idle' });
+    });
+    expect(isOpen()).toBe(open);
+    expect(page.text()).toContain(replies[0]!.text);
+  });
+
+  test.each([['closed', 'false'], ['open', 'true']])('the activity a person left %s stays so, also when the turn ends', async (_left, open) => {
+    await run('ls', 'a7');
+    await page.click(activity());
+    expect(isOpen()).toBe('false');
+    await write('a7', 'Next');
+    await run('pwd', 'a7');
+    expect(isOpen()).toBe('false');
+    if (open === 'true') await page.click(activity());
+    await reply('a8');
+    await write('a8', 'Done');
+    await event('session.lifecycle', { state: 'idle' });
+    expect(isOpen()).toBe(open);
   });
 
   test('text before a tool stays with the work until the turn ends there', async () => {

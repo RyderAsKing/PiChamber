@@ -15,6 +15,7 @@ import {
     getVisibleTurnActivity,
     INITIAL_VISIBLE_TOOL_COUNT,
 } from './turnActivityModel';
+import { activityPanelId } from './turnActivityDisclosure';
 import AssistantTextPart from '../message/parts/AssistantTextPart';
 import ReasoningPart from '../message/parts/ReasoningPart';
 import { ReadToolRow } from '../message/parts/ReadToolRow';
@@ -146,7 +147,7 @@ const TurnActivityRail: React.FC<React.ComponentProps<typeof RailRows>> = (props
                 data-turn-activity-rail="true"
                 data-turn-activity-expanded={isExpanded ? 'true' : 'false'}
             >
-                <CollapsePanel id={`turn-${turn.turnId}-activity`} isOpen={isExpanded} keepMounted>
+                <CollapsePanel id={activityPanelId(turn.turnId)} isOpen={isExpanded} keepMounted>
                     <RailRows {...props} />
                 </CollapsePanel>
                 <span
