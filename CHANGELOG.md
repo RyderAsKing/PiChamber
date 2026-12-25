@@ -6,6 +6,13 @@ Release notes from before 0.1.0 are in [docs/legacy-changelog.md](docs/legacy-ch
 
 ## [Unreleased]
 
+## [1.1.4-rc.4] - 2026-12-25
+
+Two fixes found while testing rc.3: files and the terminal after switching servers, and slow server stops.
+
+- **Files and the terminal work right after switching servers (#357).** After the desktop or mobile app switched to another server, a session set to Don't work in a folder never learned that server's home folder. The terminal said `Invalid working directory` and files were listed but did not open, until the page was reloaded.
+- **Stopping or restarting the server no longer waits on an open tab (#358).** A browser or the desktop app can hold a spare connection it never uses, and the server waited for it, so a restart or an update could leave PiChamber unreachable for about a minute. It now waits only for requests in progress.
+
 ## [1.1.4-rc.3] - 2026-12-25
 
 Session titles written by a model, a default projects folder for Add folder, a Diagnostics report in About, and local dictation models that install in Docker, plus fixes for notification clicks on the desktop, the live activity list while a tool runs, and background subagent runs during a settings change.
