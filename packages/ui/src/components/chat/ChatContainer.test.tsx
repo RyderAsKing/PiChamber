@@ -294,18 +294,18 @@ describe('while Pi works', () => {
     expect(page.text()).toContain(replies[0]!.text);
   });
 
-  test('the activity stays as the person left it, also when the turn ends', async () => {
+  test.each([['closed', 'false'], ['open', 'true']])('the activity a person left %s stays so, also when the turn ends', async (_left, open) => {
     await run('ls', 'a7');
     await page.click(activity());
     expect(isOpen()).toBe('false');
     await write('a7', 'Next');
     await run('pwd', 'a7');
     expect(isOpen()).toBe('false');
-    await page.click(activity());
+    if (open === 'true') await page.click(activity());
     await reply('a8');
     await write('a8', 'Done');
     await event('session.lifecycle', { state: 'idle' });
-    expect(isOpen()).toBe('true');
+    expect(isOpen()).toBe(open);
   });
 
   test('text before a tool stays with the work until the turn ends there', async () => {

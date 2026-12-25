@@ -35,8 +35,14 @@ const openSession = async (options: Partial<Props> = {}) => {
     top: () => box.top,
     fromEnd: () => end() - box.top,
     scrollTo: (top: number) => act(async () => { scroller.scrollTop = top; scroller.dispatchEvent(new Event('scroll')); }),
-    /** The rows or the view change size and the browser says so; the position stays. */
-    resize: (change: Partial<typeof box>) => act(async () => { Object.assign(box, change); box.top = Math.min(box.top, end()); resized(); }),
+    /** The rows or the view change size and the browser says so; the position stays, unless the chat got too short for it. */
+    resize: (change: Partial<typeof box>) => act(async () => {
+      const from = box.top;
+      Object.assign(box, change);
+      box.top = Math.min(from, end());
+      if (box.top !== from) scroller.dispatchEvent(new Event('scroll'));
+      resized();
+    }),
     gesture: (type: string, detail: object) => act(async () => { scroller.dispatchEvent(Object.assign(new Event(type, { bubbles: true }), detail)); }),
   };
   await chat.resize({});
@@ -126,10 +132,10 @@ describe('when a turn ends and its activity closes above the answer', () => {
     chat.scroller.append(activity, answer);
     chat.scroller.getBoundingClientRect = () => box(0, 600);
     if (scrolledTo !== undefined) await chat.scrollTo(scrolledTo);
-    const close = async () => {
+    const close = async (steps = [120.4, 119.8, 59.8]) => {
       const mayClose = chat.hook.current.closeAbove('activity', 'a1');
       if (!mayClose) return false;
-      for (const step of [120.4, 119.8, 59.8]) {
+      for (const step of steps) {
         place -= step;
         await chat.resize({ height: 2000 - (700 - place) });
         // Real time: the place is kept on every frame.
@@ -146,11 +152,17 @@ describe('when a turn ends and its activity closes above the answer', () => {
     expect(chat.fromEnd()).toBe(0);
   });
 
-  test('a reader in the answer keeps seeing it at the same place', async () => {
-    const { chat, close, seenAt } = await withAnswer(900);
+  test.each([
+    ['in the middle', 900, undefined],
+    ['in the middle, with reduced motion', 900, [300]],
+    ['just above the end', 1330, undefined],
+    ['just above the end, with reduced motion', 1330, [300]],
+  ])('a reader in the answer, %s, keeps seeing it at the same place', async (_where, scrolledTo, steps) => {
+    const { chat, close, seenAt } = await withAnswer(scrolledTo);
     const before = seenAt();
-    expect(await close()).toBe(true);
+    expect(await close(steps)).toBe(true);
     expect(Math.abs(seenAt() - before)).toBeLessThan(1);
+    expect(chat.hook.current.isPinned).toBe(false);
     // Scrolling on is still theirs.
     await chat.scrollTo(700);
     await settled();

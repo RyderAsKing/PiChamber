@@ -42,6 +42,7 @@ const createChatFollow = (show: React.Dispatch<React.SetStateAction<View>>) => {
   let animatedUntil = 0;
   let ownScroll = { top: 0, until: 0 };
   let heldUntil = 0;
+  let placeKeptUntil = 0;
   let lastTop = 0;
   let lastWidth = 0;
 
@@ -90,7 +91,8 @@ const createChatFollow = (show: React.Dispatch<React.SetStateAction<View>>) => {
     const isScrollingDown = chat.scrollTop > lastTop + 0.5;
     lastTop = chat.scrollTop;
     if (!canScroll(chat)) isFollowing = true;
-    else if (isNearEnd(chat)) isFollowing ||= isScrollingDown || distanceFromEnd(chat) <= OWN_SCROLL_PX;
+    // A panel that closes can bring the end to a reader who did not go there.
+    else if (isNearEnd(chat)) isFollowing ||= isScrollingDown || (Date.now() >= placeKeptUntil && distanceFromEnd(chat) <= OWN_SCROLL_PX);
     else {
       const isOwn = Date.now() < ownScroll.until && Math.abs(chat.scrollTop - ownScroll.top) < OWN_SCROLL_PX;
       // While the end is held, only a gesture lets go: rows that get their
@@ -153,20 +155,25 @@ const createChatFollow = (show: React.Dispatch<React.SetStateAction<View>>) => {
       const view = scroller.getBoundingClientRect();
       const { top, bottom } = message.getBoundingClientRect();
       if (bottom <= view.top || top >= view.bottom) return false;
-      const until = Date.now() + ANIMATION_MS;
+      placeKeptUntil = Date.now() + ANIMATION_MS;
       let place = placeOf(message);
+      let scrolledTo = scroller.scrollTop;
       // What a whole-pixel scroll position could not take, for the next frame.
       let owed = 0;
       const keepPlace = () => {
         const now = findMessage(messageId);
         if (!now || chat !== scroller || isFollowing) return;
-        const from = scroller.scrollTop;
+        // At the end and further up than before, the browser moved the chat:
+        // it got too short. That is taken back; the reader's own scroll is not.
+        const isCutShort = scroller.scrollTop < scrolledTo && distanceFromEnd(scroller) < 1;
+        const from = isCutShort ? scrolledTo : scroller.scrollTop;
         const next = placeOf(now);
         owed += next - place;
         place = next;
         if (owed !== 0) scroller.scrollTop = from + owed;
-        owed -= scroller.scrollTop - from;
-        if (Date.now() < until) requestAnimationFrame(keepPlace);
+        scrolledTo = scroller.scrollTop;
+        owed -= scrolledTo - from;
+        if (Date.now() < placeKeptUntil) requestAnimationFrame(keepPlace);
       };
       requestAnimationFrame(keepPlace);
       return true;
